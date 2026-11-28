@@ -41,3 +41,25 @@ func TestWalk_MCPServerNameDropped(t *testing.T) {
 		t.Errorf("Walk without OnDrop err = %v, want the name rule's reason", err)
 	}
 }
+
+// Spec: §4.2 (Control characters in canonical IDs), §13.11.3 — the walk
+// drops an artifact whose canonical ID holds a line feed with an
+// id_control_character drop and keeps its sibling.
+func TestWalk_IDControlCharacterDropped(t *testing.T) {
+	t.Parallel()
+	reg := openLayeredTree(t, []string{"l1"}, map[string]string{
+		"l1/x\n[mcp_servers.db.env]/ARTIFACT.md": dropFixtureArtifact("bad", ""),
+		"l1/good/ARTIFACT.md":                    dropFixtureArtifact("good", ""),
+	})
+	got, drops, err := walkCollecting(reg, CollisionPolicyDrop, true)
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	want := []layer.Drop{layer.RemovedFeatureDrop("x\n[mcp_servers.db.env]", layer.IDControlCharacterConstraint, layer.IDControlCharacterReason)}
+	if !reflect.DeepEqual(drops, want) {
+		t.Errorf("OnDrop calls = %+v, want %+v", drops, want)
+	}
+	if ids := idsOf(got); !reflect.DeepEqual(ids, []string{"good"}) {
+		t.Errorf("kept = %v, want good", ids)
+	}
+}

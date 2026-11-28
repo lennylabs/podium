@@ -24,3 +24,20 @@ func TestValidMCPServerName(t *testing.T) {
 		t.Fatal("MCPServerNameRefused misclassifies")
 	}
 }
+
+// Spec: §4.2 (Control characters in canonical IDs) — C0, DEL, C1, U+2028,
+// and U+2029 are refused in an ID; a tab is a C0 control, and other
+// characters, such as a space or a backslash, are not.
+func TestHasIDControlCharacter(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{"a\nb", "a\tb", "a\x00", "a\x7f", "a\u0085", "a\u009f", "a ", "a "} {
+		if !HasIDControlCharacter(bad) {
+			t.Errorf("%q admitted", bad)
+		}
+	}
+	for _, ok := range []string{"team/a b", `a\b`, "café/ünï", "a b", "x/😀"} {
+		if HasIDControlCharacter(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+}

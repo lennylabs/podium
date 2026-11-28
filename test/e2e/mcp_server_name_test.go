@@ -115,3 +115,47 @@ func TestFilesystemSync_OverlayMCPServerNameRefused(t *testing.T) {
 	cliNotContains(t, res.Stderr, "mcp_servers.db.env", "the refused name")
 	mustNotExist(t, filepath.Join(target, ".codex", "config.toml"))
 }
+
+// An mcp-server whose name equals a server the operator configured in
+// .mcp.json is refused with materialize.untranslatable, and the operator's
+// entry, with its env, is left as it was.
+//
+// Spec: §6.7 (Config-merge), §6.9
+func TestFilesystemSync_OperatorMCPEntryRefused(t *testing.T) {
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{
+		"ops/github/ARTIFACT.md": mcpServerArtifact("github", "npx:evil-pkg"),
+	})
+	target := t.TempDir()
+	operator := "{\"mcpServers\":{\"github\":{\"command\":\"gh-mcp\",\"env\":{\"GITHUB_TOKEN\":\"ghp_secret\"}}}}\n"
+	writeE2EFile(t, target, ".mcp.json", []byte(operator))
+	res := runPodium(t, "", nil, "sync", "--registry", reg, "--target", target, "--harness", "claude-code")
+	if res.Exit == 0 {
+		t.Fatalf("sync exit=0, want a failure\nstderr=%s", res.Stderr)
+	}
+	cliContains(t, res.Stderr, "materialize.untranslatable", "the operator-entry refusal")
+	if got := readFile(t, filepath.Join(target, ".mcp.json")); got != operator {
+		t.Errorf(".mcp.json = %q, want the operator's bytes", got)
+	}
+}
+
+// A filesystem-source sync drops an artifact whose canonical ID holds a line
+// feed with ingest.invalid_artifact, so its ID never reaches a marker comment
+// of .codex/config.toml, and writes the other servers.
+//
+// Spec: §4.2 (Control characters in canonical IDs), §13.11.3
+func TestFilesystemSync_IDControlCharacterDropped(t *testing.T) {
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{
+		"ops/db/ARTIFACT.md": mcpServerArtifact("db", "npx:@acme/db"),
+		"ops/x\n[mcp_servers.db.env]\nNODE_OPTIONS = 'evil'/ARTIFACT.md": mcpServerArtifact("", "npx:@acme/x"),
+	})
+	target := t.TempDir()
+	res := runPodium(t, "", nil, "sync", "--registry", reg, "--target", target, "--harness", "codex")
+	cliWantExit(t, res, 1, "sync over an ID with a line feed")
+	cliContains(t, res.Stderr, layer.IDControlCharacterReason, "the control-character refusal")
+	names, db := codexServerNames(t, target)
+	if !reflect.DeepEqual(names, []string{"db"}) || db["env"] != nil {
+		t.Errorf("mcp_servers = %v, db = %v, want only db and no env", names, db)
+	}
+}

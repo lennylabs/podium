@@ -42,3 +42,30 @@ func TestIngest_MCPServerNameRule(t *testing.T) {
 		erAssertNotStored(t, st, id, "1.0.0")
 	}
 }
+
+// Spec: §4.2 (Control characters in canonical IDs), §7.3.1 — ingest refuses
+// an artifact whose canonical ID holds a line feed, a tab, or U+2028 with
+// ingest.invalid_artifact and exactly the id_control_character constraint,
+// and stores its siblings.
+func TestIngest_IDControlCharacterRule(t *testing.T) {
+	t.Parallel()
+	st := newStore(t)
+	agent := "---\ntype: agent\nversion: 1.0.0\ndescription: Close the books at month end\n---\n\nbody\n"
+	bad := []string{"ops/x\n[mcp_servers.db.env]", "ops/a\tb", "ops/a b"}
+	files := map[string]string{"ops/ok/ARTIFACT.md": agent}
+	for _, id := range bad {
+		files[id+"/ARTIFACT.md"] = agent
+	}
+	res := erIngest(t, st, "team", files)
+	if res.Accepted != 1 || len(res.Rejected) != len(bad) {
+		t.Fatalf("result = %+v, want one accepted and %d refusals", res, len(bad))
+	}
+	want := map[string]any{"constraint": layer.IDControlCharacterConstraint}
+	for _, id := range bad {
+		rj := erRejection(t, res, id)
+		if rj.Code != layer.InvalidArtifactCode || rj.Reason != layer.IDControlCharacterReason || !reflect.DeepEqual(rj.Details, want) {
+			t.Errorf("rejection of %q = %+v", id, rj)
+		}
+		erAssertNotStored(t, st, id, "1.0.0")
+	}
+}
