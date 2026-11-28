@@ -20,3 +20,28 @@ func TestFoldName_Edges(t *testing.T) {
 		t.Error("empty")
 	}
 }
+
+// Spec: §6.6.1 (Folded form) — review round 1 of #272 (M1): the fold is
+// idempotent for every code point, which a table that swapped case pairs,
+// as the Cherokee letters were swapped, is not; the capital and the small
+// Cherokee letter fold to one value; and U+0130 and U+0131 fold to i.
+func TestFoldName_IdempotentAndCherokee(t *testing.T) {
+	t.Parallel()
+	bad := 0
+	for r := rune(0); r <= 0x10FFFF; r++ {
+		if (r >= 0xD800 && r <= 0xDFFF) || r == '/' {
+			continue
+		}
+		if x := FoldName(string(r)); FoldName(x) != x {
+			bad++
+			if bad <= 5 {
+				t.Errorf("U+%04X folds to %+q and then to %+q", r, x, FoldName(x))
+			}
+		}
+	}
+	for _, pair := range [][2]string{{"Ꭰpay", "ꭰpay"}, {"Ᏸ", "ᏸ"}, {"İ", "i"}, {"ı", "I"}} {
+		if FoldName(pair[0]) != FoldName(pair[1]) {
+			t.Errorf("%+q and %+q fold apart: %+q, %+q", pair[0], pair[1], FoldName(pair[0]), FoldName(pair[1]))
+		}
+	}
+}

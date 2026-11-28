@@ -163,10 +163,17 @@ func (c *checkInstances) refreshedPublicGood() (sign.AttestationInstance, error)
 
 // refreshedPublicGoodIn is refreshedPublicGood with the root copy under
 // home, which podium sync and podium verify share with podium attest check.
+// An empty home keeps the TUF state in memory, seeded from the embedded
+// roots, and writes nothing (§4.7.11 Root copy, no usable home).
 func (c *checkInstances) refreshedPublicGoodIn(home string) (sign.AttestationInstance, error) {
 	embeddedAt, _ := buildinfo.ReleaseTime()
+	dir, memory := "", home == ""
+	if !memory {
+		dir = filepath.Join(home, filepath.FromSlash(attestRootDirSegments))
+	}
 	src, err := sign.NewTUFAttestationRoot(sign.TUFRootConfig{
-		Dir:          filepath.Join(home, filepath.FromSlash(attestRootDirSegments)),
+		Dir:          dir,
+		Memory:       memory,
 		MirrorURL:    attestTUFMirror,
 		EmbeddedTime: embeddedAt,
 		Refresh:      max(sign.DefaultRootRefresh, c.settings.timeout),

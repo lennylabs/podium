@@ -341,6 +341,11 @@ defaults:
   machine_file)` on standard error. A machine file that passes the check and
   does not parse refuses the run.
 - `pin_signers` takes effect when any file sets it to `true`.
+- The user's own `sync.yaml` and the machine file accept only the keys of the
+  `sync.yaml` schema, so a block written as a top-level `attestation:` or as
+  `defaults.attestations:` refuses the run rather than being dropped. A
+  workspace at the home directory is read once, as the user's file, and its
+  `sync.local.yaml` is not read.
 - A block that is not a mapping, a key of another name, and a value of another
   type refuse the run with `config.attestation_policy_unavailable` and exit
   status 2. So does a policy file that does not load, and
@@ -422,9 +427,9 @@ trust policy* states the format.
   layer subject with the layer digest. A layer signed under a root, as
   `podium attest --root` signs it, needs a `layer_roots` entry, and otherwise
   each artifact is refused with `materialize.attestation_mismatch` and the
-  constraint `layer_digest`. Once `~/.podium/sync.yaml` sets `layer_roots`,
-  every layer that holds an artifact that the user sources resolve to `require`
-  must be listed, because the repository chooses the layer's directory name;
+  constraint `layer_digest`. Once `~/.podium/sync.yaml` or the machine file
+  sets `layer_roots`, every layer that holds an artifact that the user sources
+  resolve to `require` must be listed, because the repository chooses the layer's directory name;
   an unlisted layer refuses such an artifact with the constraint
   `layer_root_unlisted`.
 

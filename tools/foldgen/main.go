@@ -4,20 +4,27 @@
 //
 // The folded form is NFC(casefold(NFD(x))) with the full case folding of
 // CaseFolding.txt (status C and F), the canonical caseless match of Unicode
-// chapter 3 (D145) with a final composition. The table carries the full case
-// folding, the full canonical decompositions, the canonical combining
-// classes, and the primary composites, so the Go code that applies it follows
-// neither the Unicode version that golang.org/x/text selects by Go release
-// nor any other library.
+// chapter 3 (D145) with a final composition. The case folding is read from
+// CaseFolding-17.0.0.txt beside this file, whose SHA-256 the generator
+// checks, and not from golang.org/x/text cases.Fold, which maps the capital
+// Cherokee letters to the small ones and the small ones to the capitals and
+// so is not a case folding of CaseFolding.txt. U+0130 and U+0131 also fold
+// to "i", as the NTFS upcase table resolves them, which only joins names
+// (fail closed). The decompositions, the combining classes, and the
+// composites come from the x/text norm tables of the same version. The
+// generator refuses a table whose fold is not idempotent.
 //
 // Run from this directory with a Go release whose golang.org/x/text tables
 // are the pinned version:
 //
-//	GOFLAGS=-mod=mod go run . -table ../../pkg/materialize/fold_tables.go -vectors ../../test/vectors/fold.json
+//	GOFLAGS=-mod=mod go run . -casefolding CaseFolding-17.0.0.txt -table ../../pkg/materialize/fold_tables.go -vectors ../../test/vectors/fold.json
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -30,7 +37,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -39,20 +45,35 @@ import (
 // together.
 const pinnedVersion = "17.0.0"
 
+// caseFoldingSHA256 is the digest of CaseFolding-17.0.0.txt of the Unicode
+// Character Database.
+const caseFoldingSHA256 = "ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183"
+
+// ntfsI are the code points that the fold maps to "i" beyond CaseFolding.txt:
+// the NTFS upcase table resolves U+0131 (dotless i) and U+0130 (capital I
+// with dot above) to the name of I, so names that differ by them name one
+// file there.
+var ntfsI = map[rune]string{0x130: "i", 0x131: "i"}
+
+// caseFold is the full case folding read from CaseFolding.txt.
+var caseFold = map[rune]string{}
+
 const (
 	hangulBase  = 0xAC00
 	hangulCount = 11172
 )
 
 func main() {
+	cf := flag.String("casefolding", "CaseFolding-17.0.0.txt", "path of CaseFolding.txt of the pinned version")
 	table := flag.String("table", "", "path of the Go table to write")
 	vectors := flag.String("vectors", "", "path of the vector file to write")
 	flag.Parse()
-	if norm.Version != pinnedVersion || cases.UnicodeVersion != pinnedVersion || unicode.Version != pinnedVersion {
-		log.Fatalf("golang.org/x/text tables are %s (norm) and %s (cases), unicode is %s; the pinned version is %s",
-			norm.Version, cases.UnicodeVersion, unicode.Version, pinnedVersion)
+	if norm.Version != pinnedVersion || unicode.Version != pinnedVersion {
+		log.Fatalf("golang.org/x/text norm tables are %s, unicode is %s; the pinned version is %s", norm.Version, unicode.Version, pinnedVersion)
 	}
+	readCaseFolding(*cf)
 	t := build()
+	checkIdempotent()
 	if *table != "" {
 		must(os.WriteFile(*table, t.goSource(), 0o644))
 	}
@@ -67,6 +88,92 @@ func must(err error) {
 	}
 }
 
+// readCaseFolding reads the C and F entries of CaseFolding.txt into
+// caseFold, after the checks of its version and digest, and applies ntfsI.
+func readCaseFolding(path string) {
+	raw, err := os.ReadFile(path)
+	must(err)
+	sum := sha256.Sum256(raw)
+	if got := hex.EncodeToString(sum[:]); got != caseFoldingSHA256 {
+		log.Fatalf("%s: SHA-256 %s, want %s", path, got, caseFoldingSHA256)
+	}
+	if !bytes.HasPrefix(raw, []byte("# CaseFolding-"+pinnedVersion+".txt")) {
+		log.Fatalf("%s is not CaseFolding-%s.txt", path, pinnedVersion)
+	}
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	for sc.Scan() {
+		line, _, _ := strings.Cut(sc.Text(), "#")
+		f := strings.Split(line, ";")
+		if len(f) < 3 {
+			continue
+		}
+		status := strings.TrimSpace(f[1])
+		if status != "C" && status != "F" {
+			continue
+		}
+		var from rune
+		_, err := fmt.Sscanf(strings.TrimSpace(f[0]), "%X", &from)
+		must(err)
+		var to []rune
+		for _, h := range strings.Fields(f[2]) {
+			var r rune
+			_, err := fmt.Sscanf(h, "%X", &r)
+			must(err)
+			to = append(to, r)
+		}
+		caseFold[from] = string(to)
+	}
+	must(sc.Err())
+}
+
+// preFold applies ntfsI before the decomposition, because U+0130
+// decomposes to I and U+0307 and would otherwise reach the case folding as
+// two code points.
+func preFold(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if v, ok := ntfsI[r]; ok {
+			b.WriteString(v)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// casefold applies caseFold to each code point of s.
+func casefold(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if v, ok := caseFold[r]; ok {
+			b.WriteString(v)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// checkIdempotent refuses a fold that changes its own result for a single
+// code point, which a case folding that swaps pairs would.
+func checkIdempotent() {
+	bad := 0
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if !utf8.ValidRune(r) || r == '/' {
+			continue
+		}
+		if x := fold(string(r)); fold(x) != x {
+			bad++
+			if bad <= 10 {
+				log.Printf("U+%04X: %+q folds to %+q", r, x, fold(x))
+			}
+		}
+	}
+	if bad > 0 {
+		log.Fatalf("the fold is not idempotent for %d code points", bad)
+	}
+}
+
 type tables struct {
 	fold    map[rune]string
 	decomp  map[rune]string
@@ -77,14 +184,13 @@ type tables struct {
 func isHangul(r rune) bool { return r >= hangulBase && r < hangulBase+hangulCount }
 
 func build() tables {
-	f := cases.Fold()
 	t := tables{fold: map[rune]string{}, decomp: map[rune]string{}, ccc: map[rune]uint8{}, compose: map[[2]rune]rune{}}
 	for r := rune(0); r <= unicode.MaxRune; r++ {
 		if !utf8.ValidRune(r) {
 			continue
 		}
 		s := string(r)
-		if v := f.String(s); v != s {
+		if v, ok := caseFold[r]; ok && v != s {
 			t.fold[r] = v
 		}
 		if c := norm.NFD.PropertiesString(s).CCC(); c != 0 {
@@ -134,6 +240,11 @@ func (t tables) goSource() []byte {
 	b.WriteString("package materialize\n\n")
 	b.WriteString("// FoldUnicodeVersion is the Unicode version of the tables below.\n")
 	b.WriteString("const FoldUnicodeVersion = \"" + pinnedVersion + "\"\n\n")
+	b.WriteString("// foldPre maps U+0130 and U+0131 to i before the decomposition, as the\n// NTFS upcase table resolves them.\nvar foldPre = map[rune]string{\n")
+	for _, r := range sortedKeys(ntfsI) {
+		fmt.Fprintf(&b, "0x%04X: %q,\n", r, ntfsI[r])
+	}
+	b.WriteString("}\n\n")
 	b.WriteString("// foldCase maps a code point to its full case folding (CaseFolding.txt\n// status C and F) where it differs.\nvar foldCase = map[rune]string{\n")
 	for _, r := range sortedKeys(t.fold) {
 		fmt.Fprintf(&b, "0x%04X: %q,\n", r, t.fold[r])
@@ -186,7 +297,7 @@ func segment(s string) string {
 		return r
 	}, s)
 	s = strings.TrimRight(s, ". ")
-	return norm.NFC.String(cases.Fold().String(norm.NFD.String(s)))
+	return norm.NFC.String(casefold(norm.NFD.String(preFold(s))))
 }
 
 // fold is the folded form of a path, segment by segment.
@@ -223,7 +334,7 @@ func vectorFile() []byte {
 	for _, s := range []string{
 		"ᾀ", "ᾀ", "ᾀ", "Finance/Pay", "café/pay", "café/pay",
 		"CAFÉ/PAY", ".claude/skills/pay./scripts/x.sh ", "a. . /b", "‌.git/HEAD", ".POD‌IUM/sync.lock",
-		"straße", "STRASSE", "İstanbul", "ﬃx", "각", "각", "Dž", "ǅ",
+		"straße", "STRASSE", "\u0130stanbul", "\u0131stanbul", "Istanbul", "\u13A0pay", "\uAB70pay", "\u13F0", "\u13F8", "ﬃx", "각", "각", "Dž", "ǅ",
 	} {
 		add(s)
 	}

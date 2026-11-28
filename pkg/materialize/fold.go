@@ -45,8 +45,11 @@ func FoldPath(p string) string {
 
 // FoldName returns the folded form of one name: the code points HFS+ ignores
 // and the trailing dots and spaces that Windows strips removed, then
-// NFC(casefold(NFD(x))) with the full case folding, which is the canonical
-// caseless match of Unicode chapter 3 (D145) with a final composition. Case
+// NFC(casefold(NFD(x))) with the full case folding of CaseFolding.txt
+// (status C and F), which is the canonical caseless match of Unicode chapter
+// 3 (D145) with a final composition. U+0130 and U+0131 also fold to "i", as
+// the NTFS upcase table resolves them, which joins more names and so fails
+// closed. Case
 // folding after the decomposition gives one value for names that differ only
 // in the order of their combining marks. A code point that is unassigned in
 // the pinned version folds to itself, and a byte that is not valid UTF-8 is
@@ -58,7 +61,7 @@ func FoldName(s string) string {
 	if isFoldStable(s) {
 		return s
 	}
-	d := decompose(s)
+	d := decompose(withPreFold(s))
 	folded := make([]rune, 0, len(d))
 	for _, r := range d {
 		if f, ok := foldCase[r]; ok {
@@ -68,6 +71,25 @@ func FoldName(s string) string {
 		folded = append(folded, r)
 	}
 	return compose(decomposeRunes(folded))
+}
+
+// withPreFold applies foldPre, which maps U+0130 and U+0131 to i before
+// the decomposition would split U+0130 into I and U+0307.
+func withPreFold(s string) string {
+	if !strings.ContainsAny(s, "\u0130\u0131") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if v, ok := foldPre[r]; ok {
+			b.WriteString(v)
+		} else {
+			b.WriteString(s[i : i+n])
+		}
+		i += n
+	}
+	return b.String()
 }
 
 // withoutHFSIgnored returns s without the code points HFS+ ignores. Unlike

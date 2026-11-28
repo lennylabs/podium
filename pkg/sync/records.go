@@ -174,7 +174,8 @@ func (e *RecordRefusedError) Unwrap() error { return e.Err }
 func Reconcile(target string, prior map[string]LockArtifact, current map[string]bool) []StaleFileKept {
 	// A marketplace lock records no artifact IDs, so no previous output is
 	// kept (§13.11.3 applies to a target lock that records the artifact).
-	return removeStalePaths(target, prior, current, keptOutput{})
+	left, _ := removeStalePaths(target, prior, current, keptOutput{}, nil)
+	return left
 }
 
 // PriorPaths returns the materialized paths a lock recorded, each mapped to the

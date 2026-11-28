@@ -139,7 +139,7 @@ func attestationNode(doc *yaml.Node) *yaml.Node {
 	if root.Kind != yaml.MappingNode {
 		return nil
 	}
-	defaults := findConfigKey(root, "defaults")
+	defaults := lookupMerged(root, "defaults")
 	if defaults == nil {
 		return nil
 	}
@@ -147,11 +147,44 @@ func attestationNode(doc *yaml.Node) *yaml.Node {
 	if defaults.Kind != yaml.MappingNode {
 		return nil
 	}
-	n := findConfigKey(defaults, "attestation")
+	n := lookupMerged(defaults, "attestation")
 	if n == nil || isNull(resolveAlias(n)) {
 		return nil
 	}
 	return resolveAlias(n)
+}
+
+// lookupMerged returns the value of key in the mapping m as YAML reads it: a
+// key of m itself, or else the key as a merge key (<<) of m supplies it,
+// from a mapping or from the mappings of a sequence, the earlier one first.
+// Defaults.AttestationBlock receives the block from the YAML decoder, which
+// follows merge keys, so ReadAttestationBlock follows them the same way and
+// the two entry points read one block from one file.
+//
+// Spec: §7.5.2 (defaults.attestation)
+func lookupMerged(m *yaml.Node, key string) *yaml.Node {
+	if n := findConfigKey(m, key); n != nil {
+		return n
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k := m.Content[i]
+		if k.Kind != yaml.ScalarNode || k.Value != "<<" || k.Tag != "!!merge" {
+			continue
+		}
+		v := resolveAlias(m.Content[i+1])
+		sources := []*yaml.Node{v}
+		if v.Kind == yaml.SequenceNode {
+			sources = v.Content
+		}
+		for _, src := range sources {
+			if src = resolveAlias(src); src.Kind == yaml.MappingNode {
+				if n := lookupMerged(src, key); n != nil {
+					return n
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // set decodes one key of the block.

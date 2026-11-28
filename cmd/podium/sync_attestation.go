@@ -166,7 +166,7 @@ func (b *syncPolicyBuilder) environment() error {
 func (b *syncPolicyBuilder) files(att *sync.Attestation) ([]*sync.AttestationBlock, error) {
 	var blocks []*sync.AttestationBlock
 	if b.in.home != "" {
-		blk, err := sync.ReadAttestationBlock(filepath.Join(b.in.home, ".podium", "sync.yaml"))
+		blk, err := readUserBlock(filepath.Join(b.in.home, ".podium", "sync.yaml"))
 		if err != nil {
 			return nil, err
 		}
@@ -191,13 +191,14 @@ func (b *syncPolicyBuilder) files(att *sync.Attestation) ([]*sync.AttestationBlo
 	if !ok || b.in.startDir == "" {
 		return blocks, nil
 	}
+	// Spec: §7.5 (Author attestation) — a workspace that is the home
+	// directory is the user's own file, read once above as a user source,
+	// and its sync.local.yaml is not read, as the MCP server does.
+	if b.in.home != "" && sameFile(filepath.Join(ws, ".podium"), filepath.Join(b.in.home, ".podium")) {
+		return blocks, nil
+	}
 	for _, name := range []string{"sync.yaml", "sync.local.yaml"} {
 		path := filepath.Join(ws, ".podium", name)
-		if b.in.home != "" && sameFile(path, filepath.Join(b.in.home, ".podium", "sync.yaml")) {
-			// A workspace at the home directory reads the user's file once,
-			// as a user source.
-			continue
-		}
 		blk, err := sync.ReadAttestationBlock(path)
 		if err != nil {
 			return nil, err
@@ -212,6 +213,23 @@ func (b *syncPolicyBuilder) files(att *sync.Attestation) ([]*sync.AttestationBlo
 		blocks = append(blocks, blk)
 	}
 	return blocks, nil
+}
+
+// readUserBlock reads the defaults.attestation block of the user's own
+// sync.yaml after the Known keys check of §4.7.11, so a protective block
+// written as a top-level attestation:, as defaults.attestations:, or under
+// a merge key that the check refuses is refused rather than dropped, as the
+// MCP server refuses it.
+//
+// Spec: §7.5 (Author attestation), §7.5.2, §4.7.11 (Known keys)
+func readUserBlock(path string) (*sync.AttestationBlock, error) {
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		if kerr := sync.CheckKnownKeys(raw); kerr != nil {
+			return nil, policyUnavailable("%s: %v", path, kerr)
+		}
+	}
+	return sync.ReadAttestationBlock(path)
 }
 
 // machineBlock reads the defaults.attestation block of the machine file
@@ -391,9 +409,8 @@ func (b *syncPolicyBuilder) machineRoot(blk *sync.AttestationBlock) func() (sign
 // copy when the refresh fails; each maximum age is a view of that one root.
 func (b *syncPolicyBuilder) refreshedRoot(maxAge time.Duration) (sign.AttestationInstance, error) {
 	if b.refreshed == nil {
-		if b.in.home == "" {
-			return sign.AttestationInstance{}, errors.New("no home directory holds the public-good root copy")
-		}
+		// With no home directory, refreshedPublicGoodIn keeps the TUF state
+		// in memory (§7.5 Author attestation).
 		ci := &checkInstances{ctx: b.in.ctx, settings: rootSettings{timeout: b.settings.timeout, maxAge: 0}, stderr: b.in.stderr}
 		inst, err := ci.refreshedPublicGoodIn(b.in.home)
 		if err != nil {
