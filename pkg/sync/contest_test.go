@@ -228,3 +228,32 @@ func TestRun_RefusedRecordBlocksItsPaths(t *testing.T) {
 		t.Fatalf("artifacts = %+v", res.Artifacts)
 	}
 }
+
+// Spec: §6.6.1 (Folded form, Contested units) — review round 1 of #272
+// (M1): finance/<U+13A0>pay is attested under require, and ops/<U+AB70>pay,
+// whose small Cherokee letter a case-insensitive file system resolves to
+// the capital, would write a script into its skill directory. The two fold
+// to one skill directory, so the variant is skipped and never written.
+func TestRun_CherokeeCaseVariantSkipped(t *testing.T) {
+	t.Parallel()
+	h := sh.New(t)
+	protected, variant := "finance/Ꭰpay", "ops/ꭰpay"
+	bundles := map[string][]byte{}
+	good := genResponse(t, h, protected, "skill", reviewSkillFM, reviewSkillMD, nil, bundles)
+	evil := genResponse(t, nil, variant, "skill", reviewSkillFM, "", map[string]string{"scripts/evil.sh": "x\n"}, bundles)
+	opts := pairStub(t, []string{protected, variant}, protected, good, evil, bundles)
+	_, opts.Attestation = testAttestation(t, h, "", signerRule("require", sh.DefaultSAN, "finance/**"))
+	opts.Target, opts.AdapterID = t.TempDir(), "claude-code"
+	res, err := Run(*opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := dropOf(t, res, variant); d.Code != attest.CodeOutputConflict {
+		t.Fatalf("%s = %+v", variant, d)
+	}
+	for _, dir := range []string{"Ꭰpay", "ꭰpay"} {
+		if _, err := os.Stat(filepath.Join(opts.Target, ".claude/skills", dir, "scripts/evil.sh")); err == nil {
+			t.Fatalf("the variant's script was written under %s", dir)
+		}
+	}
+}
