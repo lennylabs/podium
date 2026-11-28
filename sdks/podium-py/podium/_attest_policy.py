@@ -36,6 +36,9 @@ _RANK = {"": 0, NONE: 1, WARN: 2, REQUIRE: 3}
 
 PUBLIC_GOOD = "public-good"
 GITHUB = "github"
+# The nesting depth of a policy file that the parser reads.
+MAX_JSON_DEPTH = 64
+_JSON_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.DOTALL)
 _INSTANCE_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 USER = "user"
@@ -137,6 +140,18 @@ def _decode(raw: bytes) -> Any:
     def constant(name: str) -> Any:
         raise ValueError(f"JSON constant {name}")
 
+    # The nesting is bounded before the parse, as podium-ts bounds it, so a
+    # deeply nested file is refused with the policy code rather than by the
+    # interpreter's recursion limit.
+    depth = 0
+    for m in _JSON_TOKEN.finditer(text):
+        tok = m.group(0)
+        if tok in ("[", "{"):
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise policy_unavailable(f"the policy file nests deeper than {MAX_JSON_DEPTH} levels")
+        elif tok in ("]", "}"):
+            depth -= 1
     try:
         return json.loads(
             text,
@@ -145,7 +160,7 @@ def _decode(raw: bytes) -> Any:
             parse_float=_Num,
             parse_constant=constant,
         )
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise policy_unavailable(f"the policy file does not parse: {exc}") from exc
 
 
@@ -409,7 +424,7 @@ def load_root_file(path: str) -> bundles.Root:
         with open(path, "rb") as fh:
             raw = fh.read()
         return bundles.Root(raw)
-    except (OSError, ValueError, bundles.BundleRefusal) as exc:
+    except Exception as exc:  # noqa: BLE001 - no failure of a root file escapes without the policy code
         raise policy_unavailable(f"trusted root {path}: {exc}") from exc
 
 

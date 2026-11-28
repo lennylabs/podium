@@ -253,7 +253,12 @@ def resolve(
             scopes.append((policy.REPOSITORY, os.path.join(workspace, ".podium", name)))
     for cls, path in scopes:
         try:
-            source = _scope_source(cls, path, s, shared, env_root, env_age, max_age, load)
+            try:
+                source = _scope_source(cls, path, s, shared, env_root, env_age, max_age, load)
+            except AttestationFailure:
+                raise
+            except Exception as exc:  # noqa: BLE001 - every reader failure carries the policy code
+                raise policy_unavailable(f"{path}: {type(exc).__name__}") from exc
         except AttestationFailure as exc:
             if cls == policy.USER or exc.code != CODE_POLICY_UNAVAILABLE:
                 raise

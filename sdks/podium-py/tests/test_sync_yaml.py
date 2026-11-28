@@ -119,8 +119,9 @@ def test_block_values(tmp_path):
     assert b.values == {"policy": "require", "layer_roots": {"t": "/a/b/"}, "pin_signers": False, "policy_file": "p.json"}
     assert "policy" in b and "overlay" not in b
     assert _read(tmp_path, "defaults:\n  registry: x\n") is None
-    assert _read(tmp_path, "defaults: 3\n") is None
-    assert _read(tmp_path, "[1, 2]\n") is None
+    for refused in ("defaults: 3\n", "[1, 2]\n"):
+        with pytest.raises(sy.BlockError):
+            _read(tmp_path, refused)
     assert _read(tmp_path, "") is None
     assert _read(tmp_path, "defaults:\n  attestation: ~\n") is None
     assert sy.read_attestation_block(str(tmp_path / "none.yaml")) is None
@@ -206,11 +207,30 @@ _SCENARIOS = {
     "ws-self-merge": ({"ws/.podium/sync.yaml": "defaults: &d\n  <<: *d\n"}, "refused"),
     "ws-nested-merge-cycle": ({"ws/.podium/sync.yaml": "a: &a {x: &b {<<: *a}}\ndefaults: *b\n"}, "refused"),
     "user-alias-cycle": ({"home/.podium/sync.yaml": "defaults: &d {attestation: *d}\n"}, "refused"),
+    "ws-billion-laughs": ({"ws/.podium/sync.yaml": "{LAUGHS}"}, "refused"),
+    "ws-merge-chain-2000": ({"ws/.podium/sync.yaml": "{CHAIN}"}, "refused"),
+    "user-defaults-scalar": ({"home/.podium/sync.yaml": "defaults: 3\n"}, "refused"),
     "user-merge-dup-via-anchor": (
         {"home/.podium/sync.yaml": "defaults:\n  <<: [{attestation: {policy: none}}, {attestation: {policy: require}}]\n"},
         "refused",
     ),
 }
+
+
+def _laughs() -> str:
+    """Nine levels of ten aliases each (policyscenarios.billionLaughs)."""
+    b = "profiles:\n  l0: &l0 [lol]\n"
+    for i in range(1, 10):
+        b += f"  l{i}: &l{i} [" + ",".join([f"*l{i-1}"] * 10) + "]\n"
+    return b + "defaults:\n  attestation: {policy: warn}\n"
+
+
+def _chain(n: int) -> str:
+    """A chain of n merge keys (policyscenarios.mergeChain)."""
+    b = "profiles:\n  m0: &m0 {attestation: {policy: require}}\n"
+    for i in range(1, n):
+        b += f"  m{i}: &m{i} {{<<: *m{i-1}}}\n"
+    return b + f"defaults:\n  <<: *m{n-1}\n"
 
 
 # Spec: §4.7.11 (Policy sources), §7.5.2, §7.6.3
@@ -221,7 +241,7 @@ def test_policy_scenarios(tmp_path, name):
     for rel, body in files.items():
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(body.replace("{POLICY}", policy_text))
+        p.write_text(body.replace("{POLICY}", policy_text).replace("{LAUGHS}", _laughs()).replace("{CHAIN}", _chain(2000)))
     (tmp_path / "ws").mkdir(exist_ok=True)
     try:
         s = acfg.resolve(None, None, {}, str(tmp_path / "ws"), str(tmp_path / "home"))
@@ -364,3 +384,100 @@ def test_escapes_documents_and_directives(tmp_path):
     with pytest.raises(sy.BlockError):
         _read(tmp_path, "defaults:\n  attestation:\n    root_max_age: 1_0h\n")
     assert sy.go_tag("<<") == sy._STR and sy.go_tag("") == sy._NULL and sy.go_tag("~") == sy._NULL
+
+
+# Spec: §7.5.2 (defaults.attestation) — review round 3 of #273: yaml.v3's
+# schema decode runs first, with its excessive-aliasing rule.
+@pytest.mark.parametrize(
+    "text, refused",
+    [
+        ("{LAUGHS}", True),
+        ("{CHAIN300}", False),
+        ("{CHAIN500}", True),
+        ("{CHAIN2000}", True),
+        ("defaults: 3\n", True),
+        ("- a\n- b\n", True),
+        ("hello\n", True),
+        ("defaults:\n  registry: !!int abc\n  attestation: {policy: warn}\n", True),
+        ("defaults:\n  registry: !!binary '@@'\n  attestation: {policy: warn}\n", True),
+        ("defaults:\n  registry: !!binary aGk=\n  attestation: {policy: warn}\n", False),
+        ("defaults:\n  registry: [a]\n  attestation: {policy: warn}\n", True),
+        ("defaults:\n  registry: !custom x\n  attestation: {policy: warn}\n", False),
+        ("defaults:\n  <<: 3\n  attestation: {policy: warn}\n", True),
+        ("defaults:\n  <<: [{registry: a}, 3]\n  attestation: {policy: warn}\n", True),
+        ("x: &x 3\ndefaults:\n  <<: *x\n  attestation: {policy: warn}\n", True),
+        ("profiles: [a]\ndefaults: {attestation: {policy: warn}}\n", True),
+        ("profiles: {p: 3}\ndefaults: {attestation: {policy: warn}}\n", True),
+        ("profiles: {p: {include: x}}\ndefaults: {attestation: {policy: warn}}\n", True),
+        ("profiles: {p: {include: [a, {b: c}]}}\ndefaults: {attestation: {policy: warn}}\n", True),
+        ("targets: [{id: a, workflow: {publish: [{run: [x], skip_if_no_changes: yes, timeout: 30s}]}}]\ndefaults: {attestation: {policy: warn}}\n", False),
+        ("targets: [{id: a, workflow: {publish: [{skip_if_no_changes: maybe}]}}]\ndefaults: {attestation: {policy: warn}}\n", True),
+        ("targets: [{id: a, workflow: {publish: [{timeout: soon}]}}]\ndefaults: {attestation: {policy: warn}}\n", True),
+        ("targets: [{id: a, workflow: {publish: [{timeout: [1]}]}}]\ndefaults: {attestation: {policy: warn}}\n", True),
+        ("targets: [{id: a, git: {remote: r}, plugins: [{name: p, include: [a]}]}]\ndefaults: {attestation: {policy: warn}}\n", False),
+        ("targets: {a: 1}\ndefaults: {attestation: {policy: warn}}\n", True),
+        ("listing_budgets: [anything, {at: all}]\nunknown: [1]\ndefaults: {attestation: {policy: warn}}\n", False),
+        ("defaults:\n  registry: a\n  !!str registry: b\n  attestation: {policy: warn}\n", True),
+        ("profiles: {? [a] : {include: [a]}}\ndefaults: {attestation: {policy: warn}}\n", True),
+        ("x: &k registry\ndefaults:\n  *k : a\n  attestation: {policy: warn}\n", False),
+        ("x: &k {a: 1}\ndefaults:\n  <<: [*k, *k]\n  attestation: {policy: warn}\n", False),
+    ],
+)
+def test_schema_decode(tmp_path, text, refused):
+    text = text.replace("{LAUGHS}", _laughs())
+    for n in (300, 500, 2000):
+        text = text.replace("{CHAIN%d}" % n, _chain(n))
+    if refused:
+        with pytest.raises(sy.BlockError):
+            _read(tmp_path, text)
+    else:
+        _read(tmp_path, text)
+
+
+# Spec: §7.5.2, §7.6.3 — review round 3 of #273: nesting is bounded and every reader failure is coded.
+def test_nesting_bounds(tmp_path):
+    from podium import _attest_policy as ap
+
+    assert _read(tmp_path, "x: " + "[" * 254 + "]" * 254 + "\n") is None
+    for depth in (256, 20000):
+        with pytest.raises(sy.BlockError):
+            _read(tmp_path, "x: " + "[" * depth + "]" * depth + "\n")
+    with pytest.raises(RegistryError) as exc:
+        ap.parse_policy_document(b"[" * 65 + b"]" * 65)
+    assert exc.value.code == "config.attestation_policy_unavailable"
+    with pytest.raises(RegistryError):
+        ap.parse_policy_document(b"[" * 100000 + b"]" * 100000)
+    ap.parse_policy_document(b'{"version":1,"rules":[{"ids":["**"],"mode":"none","requirements":[]}]}')
+    # An ancestor's deep files are ignored by the workspace-file rule; the
+    # working directory's own refuses with the policy code.
+    ws = tmp_path / "ws"
+    (ws / ".podium").mkdir(parents=True)
+    (ws / "sub").mkdir()
+    (ws / ".podium" / "sync.yaml").write_text("x: " + "[" * 20000 + "]" * 20000 + "\n")
+    with pytest.warns(RuntimeWarning, match="workspace_file"):
+        acfg.resolve(None, None, {}, str(ws / "sub"), str(tmp_path / "home"))
+    with pytest.raises(RegistryError) as exc:
+        acfg.resolve(None, None, {}, str(ws), str(tmp_path / "home"))
+    assert exc.value.code == "config.attestation_policy_unavailable"
+    (ws / ".podium" / "sync.yaml").write_text("defaults:\n  attestation:\n    policy_file: p.json\n")
+    (ws / ".podium" / "p.json").write_text("[" * 100000 + "]" * 100000)
+    with pytest.warns(RuntimeWarning, match="workspace_file"):
+        acfg.resolve(None, None, {}, str(ws / "sub"), str(tmp_path / "home"))
+    with pytest.raises(RegistryError) as exc:
+        acfg.resolve(None, None, {}, str(ws), str(tmp_path / "home"))
+    assert exc.value.code == "config.attestation_policy_unavailable"
+
+
+# Spec: §7.5.2 — an unexpected failure of the reader is coded.
+def test_reader_failures_are_coded(tmp_path, monkeypatch):
+    def boom(raw):
+        raise RecursionError("deep")
+
+    monkeypatch.setattr(sy, "_compose", boom)
+    with pytest.raises(sy.BlockError):
+        _read(tmp_path, "defaults: {}\n")
+    monkeypatch.setattr(acfg, "_scope_source", lambda *a: (_ for _ in ()).throw(KeyError("x")))
+    (tmp_path / "home" / ".podium").mkdir(parents=True)
+    with pytest.raises(RegistryError) as exc:
+        acfg.resolve(None, None, {}, str(tmp_path), str(tmp_path / "home"))
+    assert exc.value.code == "config.attestation_policy_unavailable"

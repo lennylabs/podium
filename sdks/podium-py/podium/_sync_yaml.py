@@ -21,6 +21,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from . import _sync_schema as _schema
 from ._duration import parse_duration
 
 
@@ -128,8 +129,12 @@ def _timestamp(s: str) -> bool:
     return False
 
 
-def go_tag(value: str) -> str:
-    """Return the tag yaml.v3 resolves a plain scalar to (``resolve`` in resolve.go)."""
+def go_tag(value: str, timestamps: bool = True) -> str:
+    """Return the tag yaml.v3 resolves a plain scalar to (``resolve`` in resolve.go).
+
+    ``timestamps`` is false for a value with an explicit tag other than
+    ``!!timestamp``, which yaml.v3 does not read as a timestamp.
+    """
     hint = _HINTS.get(value[0], "") if value else "N"
     if not hint:
         return _STR
@@ -138,7 +143,7 @@ def go_tag(value: str) -> str:
     if hint == ".":
         return _TAG + "float" if _go_float(value) else _STR
     if hint in "DS":
-        if _timestamp(value):
+        if timestamps and _timestamp(value):
             return _TAG + "timestamp"
         plain = value.replace("_", "")
         if _go_int(plain) or _go_int(plain, signed=False):
@@ -154,34 +159,88 @@ def go_tag(value: str) -> str:
     return _STR
 
 
+# The nesting depth of a sync.yaml that the reader follows, as podium-ts
+# bounds it; a deeper document is refused rather than read recursively.
+MAX_DEPTH = 256
+
+
+class AliasRef:
+    """An alias occurrence in the node graph: ``target`` is the anchored node.
+
+    PyYAML's composer returns the anchored node itself for an alias, which
+    loses where the document used an alias. yaml.v3 keeps an alias node, and
+    its readers treat it apart (a key that is an alias is no scalar key, and
+    its value is the anchor name), so the loader keeps one as well.
+    """
+
+    __slots__ = ("target", "value")
+
+    def __init__(self, target, anchor: str) -> None:
+        self.target = target
+        self.value = anchor
+
+
+def deref(n):
+    """Follow an alias to the node it names (resolveAlias)."""
+    while isinstance(n, AliasRef):
+        n = n.target
+    return n
+
+
 def _loader():
     try:
         import yaml
+        from yaml.events import AliasEvent, MappingStartEvent, ScalarEvent, SequenceStartEvent
         from yaml.nodes import ScalarNode
     except ImportError as exc:  # pragma: no cover - PyYAML is a dependency of the package
         raise BlockError("the PyYAML package is not installed") from exc
 
     class Loader(yaml.SafeLoader):
-        """A loader that tags scalars as gopkg.in/yaml.v3 does.
+        """A loader that builds the node graph that gopkg.in/yaml.v3 builds.
 
         A plain scalar takes the tag that yaml.v3 resolves it to, a quoted or
-        block scalar is a string, and an explicit tag stays as written. The
-        double-quoted escapes are the ones yaml.v3 reads, so a slash escape refuses.
+        block scalar is a string, and an explicit tag stays as written. An
+        alias stays an ``AliasRef``, an anchor may be defined again, the
+        double-quoted escapes are yaml.v3's (no slash escape), a %YAML
+        directive must name 1.1, and nesting deeper than ``MAX_DEPTH``
+        refuses.
         """
 
         ESCAPE_REPLACEMENTS = {k: v for k, v in yaml.SafeLoader.ESCAPE_REPLACEMENTS.items() if k != "/"} | {"'": "'"}
+        depth = 0
 
         def process_directives(self):
-            # yaml.v3 reads a %YAML directive of version 1.1 alone.
             result = super().process_directives()
             if self.yaml_version is not None and tuple(self.yaml_version) != (1, 1):
                 raise yaml.parser.ParserError(None, None, "found incompatible YAML document", None)
             return result
 
+        def compose_node(self, parent, index):
+            if self.check_event(AliasEvent):
+                event = self.get_event()
+                if event.anchor not in self.anchors:
+                    raise yaml.composer.ComposerError(None, None, f"unknown anchor {event.anchor!r} referenced", event.start_mark)
+                return AliasRef(self.anchors[event.anchor], event.anchor)
+            anchor = self.peek_event().anchor
+            self.depth += 1
+            if self.depth > MAX_DEPTH:
+                raise yaml.composer.ComposerError(None, None, f"the document nests deeper than {MAX_DEPTH} levels", None)
+            try:
+                if self.check_event(ScalarEvent):
+                    return self.compose_scalar_node(anchor)
+                if self.check_event(SequenceStartEvent):
+                    return self.compose_sequence_node(anchor)
+                if self.check_event(MappingStartEvent):
+                    return self.compose_mapping_node(anchor)
+                raise yaml.composer.ComposerError(None, None, "unexpected event", None)  # pragma: no cover
+            finally:
+                self.depth -= 1
+
         def compose_scalar_node(self, anchor):
             event = self.get_event()
             tag = event.tag
-            if tag is None or tag == "!":
+            explicit = tag not in (None, "!")
+            if not explicit:
                 if event.style is not None:
                     tag = _STR
                 elif event.value == "<<":
@@ -189,6 +248,7 @@ def _loader():
                 else:
                     tag = go_tag(event.value)
             node = ScalarNode(tag, event.value, event.start_mark, event.end_mark, style=event.style)
+            node.explicit = explicit
             if anchor is not None:
                 self.anchors[anchor] = node
             return node
@@ -210,41 +270,6 @@ def _compose(raw: bytes):
         raise BlockError(f"the file does not parse: {exc}") from exc
 
 
-def _check_acyclic(root) -> None:
-    """Refuse a document whose aliases make a node reach itself.
-
-    An anchor referenced inside its own node, directly or through another
-    node or a merge key, has no finite reading, so the file is refused
-    rather than followed.
-    """
-    state: dict[int, int] = {}
-    stack = [(root, False)]
-    while stack:
-        node, done = stack.pop()
-        if node is None:
-            continue
-        if done:
-            state[id(node)] = 2
-            continue
-        mark = state.get(id(node))
-        if mark == 2:
-            continue
-        if mark == 1:
-            raise BlockError("an alias refers to a node that contains it")
-        state[id(node)] = 1
-        stack.append((node, True))
-        if _is_mapping(node):
-            children = [c for pair in node.value for c in pair]
-        elif _is_sequence(node):
-            children = list(node.value)
-        else:
-            children = []
-        for c in children:
-            if state.get(id(c)) == 1:
-                raise BlockError("an alias refers to a node that contains it")
-            stack.append((c, False))
-
-
 def _is_mapping(n) -> bool:
     return type(n).__name__ == "MappingNode"
 
@@ -257,49 +282,82 @@ def _is_sequence(n) -> bool:
     return type(n).__name__ == "SequenceNode"
 
 
-def _repeated_key(n, seen: set[int]) -> str | None:
-    """Return a scalar key that a mapping of the document gives twice."""
-    if n is None or id(n) in seen:
-        return None
-    seen.add(id(n))
+def _children(n) -> list:
     if _is_mapping(n):
-        keys: set[str] = set()
-        for k, _ in n.value:
-            if _is_scalar(k):
-                if k.value in keys:
-                    return k.value
-                keys.add(k.value)
-    if _is_mapping(n):
-        children = [c for pair in n.value for c in pair]
-    elif _is_sequence(n):
-        children = list(n.value)
-    else:
-        children = []
-    for c in children:
-        key = _repeated_key(c, seen)
-        if key is not None:
-            return key
+        return [c for pair in n.value for c in pair]
+    if _is_sequence(n):
+        return list(n.value)
+    return []
+
+
+def _check_acyclic(root) -> None:
+    """Refuse an alias that names a node that encloses it (checkAliasCycles).
+
+    The walk is iterative, so a long chain of aliases cannot exhaust the
+    interpreter's stack.
+    """
+    on_path: set[int] = set()
+    done: set[int] = set()
+    stack: list[tuple[object, bool]] = [(root, False)]
+    while stack:
+        node, leaving = stack.pop()
+        if leaving:
+            on_path.discard(id(node))
+            done.add(id(node))
+            continue
+        if node is None or id(node) in done:
+            continue
+        if isinstance(node, AliasRef):
+            if id(node.target) in on_path:
+                raise BlockError(f"alias *{node.value} names a node that encloses it")
+            stack.append((node.target, False))
+            continue
+        if id(node) in on_path:
+            continue
+        on_path.add(id(node))
+        stack.append((node, True))
+        for c in reversed(_children(node)):
+            stack.append((c, False))
+
+
+def _repeated_key(root) -> str | None:
+    """Return a scalar key that a mapping of the document gives twice (repeatedKey)."""
+    seen: set[int] = set()
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n is None or id(n) in seen:
+            continue
+        seen.add(id(n))
+        if isinstance(n, AliasRef):
+            stack.append(n.target)
+            continue
+        if _is_mapping(n):
+            keys: set[str] = set()
+            for k, _ in n.value:
+                if _is_scalar(k):
+                    if k.value in keys:
+                        return k.value
+                    keys.add(k.value)
+        stack.extend(reversed(_children(n)))
     return None
 
 
 def _find(m, key: str, seen: set[int] | None = None):
-    """Return the value of key in mapping m, following merge keys as YAML does.
-
-    ``seen`` holds the mappings already searched, so a merge cycle that the
-    cycle check did not see ends rather than recursing.
-    """
+    """Return the value of key in mapping m as YAML reads it (lookupMergedSeen)."""
     seen = set() if seen is None else seen
     if id(m) in seen:
         return None
     seen.add(id(m))
     for k, v in m.value:
-        if _is_scalar(k) and k.value == key and k.tag != _MERGE:
+        if k.value == key:
             return v
     for k, v in m.value:
         if not (_is_scalar(k) and k.value == "<<" and k.tag == _MERGE):
             continue
-        sources = v.value if _is_sequence(v) else [v]
-        for src in sources:
+        v = deref(v)
+        for src in v.value if _is_sequence(v) else [v]:
+            src = deref(src)
             if _is_mapping(src):
                 found = _find(src, key, seen)
                 if found is not None:
@@ -312,11 +370,18 @@ def _is_null(n) -> bool:
 
 
 def _check_known(top) -> None:
-    for k, v in top.value:
+    """Refuse a key of the user's file that the schema does not name (CheckKnownKeys)."""
+    if not _is_mapping(top):
+        return
+    for k, _ in top.value:
         if not _is_scalar(k) or k.value not in TOP_KEYS:
             raise BlockError(f"unknown key {getattr(k, 'value', '?')!r} at the top level; the keys are {', '.join(TOP_KEYS)}")
     for k, v in top.value:
-        if k.value == "defaults" and _is_mapping(v):
+        if k.value != "defaults":
+            continue
+        if isinstance(v, AliasRef):
+            v = v.target
+        if _is_mapping(v):
             for dk, _ in v.value:
                 if not _is_scalar(dk) or dk.value not in DEFAULTS_KEYS:
                     raise BlockError(
@@ -345,12 +410,14 @@ def _string(v, where: str) -> str:
 
 
 def _decode(path: str, node) -> Block:
+    """Decode the block's mapping (decodeAttestationBlock)."""
     if not _is_mapping(node):
         raise BlockError("defaults.attestation is not a mapping")
     b = Block(path)
     seen: set[str] = set()
     for k, v in node.value:
-        key = k.value if _is_scalar(k) else ""
+        key = k.value if _is_scalar(k) or isinstance(k, AliasRef) else ""
+        v = deref(v)
         if key not in KEYS or key in seen:
             raise BlockError(f"defaults.attestation: key {key!r} is unknown or given twice")
         seen.add(key)
@@ -386,6 +453,7 @@ def _layer_roots(v, where: str) -> dict[str, str]:
         raise BlockError(f"{where}: want a mapping of layer IDs to roots")
     out: dict[str, str] = {}
     for k, r in v.value:
+        k, r = deref(k), deref(r)
         if not _is_scalar(k) or not _is_scalar(r) or r.tag != _STR:
             raise BlockError(f"{where}: want a mapping of layer IDs to root strings")
         if k.value in out:
@@ -397,20 +465,7 @@ def _layer_roots(v, where: str) -> dict[str, str]:
     return out
 
 
-def read_attestation_block(path: str, user: bool = False) -> Block | None:
-    """Return the ``defaults.attestation`` block of one sync.yaml, or None.
-
-    A file that does not exist or sets no block returns None. A file that
-    does not parse, a key repeated in any mapping of the document, a block
-    that is not a mapping, a key of the block of another name, and a value
-    of another YAML type raise ``BlockError``. For the user's own file
-    (``user``), a top-level key or a key under ``defaults`` that the schema
-    does not name raises as well, so a block written as a top-level
-    ``attestation:``, as ``defaults.attestations:``, or under a merge key is
-    refused rather than dropped.
-
-    Spec: §7.5.2 (defaults.attestation), §4.7.11 (Known keys)
-    """
+def _read(path: str, user: bool) -> Block | None:
     try:
         with open(path, "rb") as fh:
             raw = fh.read()
@@ -420,17 +475,44 @@ def read_attestation_block(path: str, user: bool = False) -> Block | None:
         raise BlockError(f"cannot read the file: {exc}") from exc
     doc = _compose(raw)
     _check_acyclic(doc)
-    key = _repeated_key(doc, set())
+    _schema.decode(doc)
+    key = _repeated_key(doc)
     if key is not None:
         raise BlockError(f"key {key!r} is given twice in one mapping")
-    if not _is_mapping(doc):
-        return None
     if user:
         _check_known(doc)
-    defaults = _find(doc, "defaults")
+    root = deref(doc)
+    if not _is_mapping(root):
+        return None
+    defaults = _find(root, "defaults")
+    defaults = deref(defaults)
     if defaults is None or not _is_mapping(defaults):
         return None
     node = _find(defaults, "attestation")
-    if _is_null(node):
+    if _is_null(deref(node)):
         return None
-    return _decode(os.path.abspath(path), node)
+    return _decode(os.path.abspath(path), deref(node))
+
+
+def read_attestation_block(path: str, user: bool = False) -> Block | None:
+    """Return the ``defaults.attestation`` block of one sync.yaml, or None.
+
+    The file is read as Go's ``ReadAttestationBlock`` reads it: yaml.v3's
+    schema decode of the whole file runs first (``_sync_schema``), so a
+    file whose aliases expand beyond yaml.v3's limit, a scalar ``defaults``,
+    and a top-level sequence refuse; then an alias cycle, a key repeated in
+    any mapping of the document, a block that is not a mapping, a key of the
+    block of another name, and a value of another YAML type refuse. For the
+    user's own file (``user``), a key the schema does not name at the top
+    level or under ``defaults`` refuses as well. Every failure of the reader,
+    whatever its kind, is a ``BlockError``. A file that does not exist or
+    sets no block returns None.
+
+    Spec: §7.5.2 (defaults.attestation), §4.7.11 (Known keys)
+    """
+    try:
+        return _read(path, user)
+    except BlockError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - no failure of the reader escapes without a code
+        raise BlockError(f"the file cannot be read as a sync.yaml: {type(exc).__name__}") from exc
