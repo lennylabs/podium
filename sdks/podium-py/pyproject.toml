@@ -26,14 +26,16 @@ classifiers = [
 # with the Sigstore project's Python library, which verifies the chain, the
 # time, the signed certificate timestamp, the log entry, and the signature, so
 # the SDK carries no hand-written certificate path validation or RFC 3161
-# parsing. 4.5.1 is the floor because the suite runs the shared bundle vectors
-# on it and on 4.6.0, the release the design's library behaviour was read
-# from, and 5 may change the verifier API. A client whose policy is none, or
+# parsing. The pin is the newest release that is at least two weeks old,
+# 4.5.1, on which the suite runs the shared bundle vectors. The cap lifts to
+# admit 4.6.0, the release the design's library behaviour was read from and on
+# which the suite also passes, once 4.6.0 (2026-11-22) is two weeks old. A
+# client whose policy is none, or
 # whose signers are all key-based, does not need it; a key-based signer needs
 # cryptography alone, which the library also brings.
 [project.optional-dependencies]
 verify = ["cryptography>=42"]
-attest = ["sigstore>=4.5.1,<5"]
+attest = ["sigstore>=4.5.1,<4.6"]
 
 [tool.setuptools.packages.find]
 where = ["."]
