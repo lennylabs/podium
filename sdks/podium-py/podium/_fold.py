@@ -65,16 +65,17 @@ def fold_name(seg: str) -> str:
 
 
 def _drop_dot_after_i(cps: list[int]) -> list[int]:
-    """Drop the combining dot above (U+0307) that an ``i`` carries.
+    """Drop a U+0307 combining dot above in the After_I condition.
 
     U+0130 decomposes to ``I`` and U+0307, which case folding turns into
     ``i`` and the dot, and the NTFS upcase table resolves U+0130, ``I`` with
-    the dot, and ``i`` with the dot to one name with ``i``. The rule runs on
-    the decomposed, case-folded, canonically ordered sequence: in the
-    combining sequence of an ``i``, the first mark of combining class 230 is
-    dropped when it is U+0307. Marks of other classes commute with it, so
-    the result is the same for every canonically equivalent spelling, and
-    U+0130 folds to ``i`` as U+0131 does through the table.
+    the dot, and ``i`` with the dot to one name with ``i``. On the
+    decomposed, case-folded, canonically ordered sequence, a U+0307 is
+    dropped when it follows an ``i`` with no character of canonical
+    combining class 0 or 230 between them, which is the After_I condition of
+    Unicode. A mark of another class commutes with the dot, so every
+    canonically equivalent spelling folds alike, and ``i`` U+0301 U+0307
+    keeps its dot, because U+0301 is of class 230.
     """
     out: list[int] = []
     starter_i = False
