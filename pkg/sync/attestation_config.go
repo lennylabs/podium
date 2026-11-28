@@ -86,12 +86,53 @@ func CheckRepeatedKeys(data []byte) error {
 	return checkRepeatedKeys(&doc)
 }
 
-// checkRepeatedKeys is CheckRepeatedKeys over a decoded document.
+// checkRepeatedKeys is CheckRepeatedKeys over a decoded document. It
+// refuses an alias cycle first, so no walker of the document recurses
+// without end.
 func checkRepeatedKeys(doc *yaml.Node) error {
+	if err := checkAliasCycles(doc); err != nil {
+		return err
+	}
 	if key, ok := repeatedKey(doc, map[*yaml.Node]bool{}); ok {
 		return fmt.Errorf("key %q is given twice in one mapping", key)
 	}
 	return nil
+}
+
+// checkAliasCycles refuses a document in which an alias names a node that
+// encloses it, such as "defaults: &d {<<: *d}" or "a: &a [*a]". yaml.v3
+// parses such a document into a yaml.Node without an error (its struct
+// decoder refuses a merge of an enclosing node, "anchor 'd' value contains
+// itself", and a reference to an anchor defined later is refused at parse
+// time, "unknown anchor"), and a walker that follows aliases or merge keys
+// would recurse until the stack overflows. Every reader of a sync.yaml runs
+// this check before any such walk (§7.5.2).
+//
+// Spec: §7.5.2 (defaults.attestation)
+func checkAliasCycles(doc *yaml.Node) error {
+	done := map[*yaml.Node]bool{}
+	var walk func(n *yaml.Node, onPath map[*yaml.Node]bool) error
+	walk = func(n *yaml.Node, onPath map[*yaml.Node]bool) error {
+		if n == nil || done[n] {
+			return nil
+		}
+		if n.Kind == yaml.AliasNode {
+			if onPath[n.Alias] {
+				return fmt.Errorf("alias *%s names a node that encloses it", n.Value)
+			}
+			return walk(n.Alias, onPath)
+		}
+		onPath[n] = true
+		for _, c := range n.Content {
+			if err := walk(c, onPath); err != nil {
+				return err
+			}
+		}
+		delete(onPath, n)
+		done[n] = true
+		return nil
+	}
+	return walk(doc, map[*yaml.Node]bool{})
 }
 
 // repeatedKey returns a scalar key that a mapping of the document gives
@@ -218,6 +259,16 @@ func attestationNode(doc *yaml.Node) *yaml.Node {
 //
 // Spec: §7.5.2 (defaults.attestation)
 func lookupMerged(m *yaml.Node, key string) *yaml.Node {
+	return lookupMergedSeen(m, key, map[*yaml.Node]bool{})
+}
+
+// lookupMergedSeen is lookupMerged with the mappings already searched, so a
+// merge cycle that checkAliasCycles did not see ends rather than recursing.
+func lookupMergedSeen(m *yaml.Node, key string, seen map[*yaml.Node]bool) *yaml.Node {
+	if seen[m] {
+		return nil
+	}
+	seen[m] = true
 	if n := findConfigKey(m, key); n != nil {
 		return n
 	}
@@ -233,7 +284,7 @@ func lookupMerged(m *yaml.Node, key string) *yaml.Node {
 		}
 		for _, src := range sources {
 			if src = resolveAlias(src); src.Kind == yaml.MappingNode {
-				if n := lookupMerged(src, key); n != nil {
+				if n := lookupMergedSeen(src, key, seen); n != nil {
 					return n
 				}
 			}

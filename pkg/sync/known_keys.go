@@ -35,6 +35,9 @@ func CheckKnownKeys(data []byte) error {
 	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
 		return nil
 	}
+	if err := checkAliasCycles(&doc); err != nil {
+		return err
+	}
 	top := doc.Content[0]
 	if top.Kind != yaml.MappingNode {
 		return nil

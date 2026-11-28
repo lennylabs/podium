@@ -117,6 +117,18 @@ func Scenarios() []Scenario {
 		{Name: "user-merge-dup-via-anchor", cwd: "ws", files: map[string]string{
 			"home/.podium/sync.yaml": "defaults:\n  <<: [{attestation: {policy: none}}, {attestation: {policy: require}}]\n",
 		}},
+		{Name: "ws-self-merge", cwd: "ws", files: map[string]string{
+			"ws/.podium/sync.yaml": "defaults: &d\n  <<: *d\n",
+		}},
+		{Name: "ws-nested-merge-cycle", cwd: "ws", files: map[string]string{
+			"ws/.podium/sync.yaml": "a: &a {x: &b {<<: *a}}\ndefaults: *b\n",
+		}},
+		{Name: "user-alias-cycle", cwd: "ws", files: map[string]string{
+			"home/.podium/sync.yaml": "defaults: &d {attestation: *d}\n",
+		}},
+		{Name: "machine-alias-cycle", cwd: "ws", files: map[string]string{
+			"machine/sync.yaml": "a: &a [*a]\ndefaults: {attestation: {policy: warn}}\n",
+		}},
 		{Name: "ancestor-ws-broken", cwd: "ws/sub", files: map[string]string{
 			"ws/.podium/sync.yaml": "defaults:\n  attestation:\n    policy: strict\n",
 			"ws/sub/keep":          "",
@@ -217,6 +229,10 @@ var want = map[string]string{
 	"ws-alias-block-dup":              `ws-alias-block-dup: refused`,
 	"ws-quoted-dup":                   `ws-quoted-dup: refused`,
 	"user-merge-dup-via-anchor":       `user-merge-dup-via-anchor: refused`,
+	"ws-self-merge":                   `ws-self-merge: refused`,
+	"ws-nested-merge-cycle":           `ws-nested-merge-cycle: refused`,
+	"user-alias-cycle":                `user-alias-cycle: refused`,
+	"machine-alias-cycle":             `machine-alias-cycle: refused`,
 	"ancestor-ws-broken":              `ancestor-ws-broken: refused`,
 	"ancestor-ws-missing-policy-file": `ancestor-ws-missing-policy-file: refused`,
 	"user-dup-defaults":               `user-dup-defaults: refused`,
