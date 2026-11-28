@@ -45,3 +45,30 @@ func TestFoldName_IdempotentAndCherokee(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §6.6.1 (Folded form) — review round 2 of #272: U+0130 and its
+// canonical equivalents I+U+0307 and i+U+0307 fold to one value, i, which
+// APFS treats as one name; a U+0307 that another mark of its class blocks
+// from the i stays.
+func TestFoldName_DottedCapitalIDecomposed(t *testing.T) {
+	t.Parallel()
+	for _, n := range []string{"aİb", "aİb", "ai̇b", "aIb", "aıb"} {
+		if got := FoldName(n); got != "aib" {
+			t.Errorf("FoldName(%+q) = %+q, want \"aib\"", n, got)
+		}
+	}
+	if got := FoldName("í̇"); got != "í̇" {
+		t.Errorf("a blocked dot = %+q", got)
+	}
+	if got := FoldName("ị̇"); got != FoldName("Ị̇") || got != "ị" {
+		t.Errorf("a dot after a mark below = %+q", got)
+	}
+	// After_I: U+0327 is class 202, so the dot after it is dropped; a dot
+	// after another base stays.
+	if got := FoldName("İ̧"); got != "i̧" {
+		t.Errorf("I U+0327 U+0307 = %+q", got)
+	}
+	if got := FoldName("ȧ"); got != "ȧ" {
+		t.Errorf("a U+0307 = %+q", got)
+	}
+}

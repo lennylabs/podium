@@ -8,8 +8,11 @@
 // CaseFolding-17.0.0.txt beside this file, whose SHA-256 the generator
 // checks, and not from golang.org/x/text cases.Fold, which maps the capital
 // Cherokee letters to the small ones and the small ones to the capitals and
-// so is not a case folding of CaseFolding.txt. U+0130 and U+0131 also fold
-// to "i", as the NTFS upcase table resolves them, which only joins names
+// so is not a case folding of CaseFolding.txt. U+0131 folds to "i", and a
+// U+0307 whose nearest preceding starter is "i", with no other mark of its
+// combining class between them, is dropped after the case folding, so
+// U+0130 and its canonical equivalents I+U+0307 and i+U+0307 fold to "i",
+// as the NTFS upcase table and APFS resolve them; both only join names
 // (fail closed). The decompositions, the combining classes, and the
 // composites come from the x/text norm tables of the same version. The
 // generator refuses a table whose fold is not idempotent.
@@ -49,11 +52,37 @@ const pinnedVersion = "17.0.0"
 // Character Database.
 const caseFoldingSHA256 = "ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183"
 
-// ntfsI are the code points that the fold maps to "i" beyond CaseFolding.txt:
-// the NTFS upcase table resolves U+0131 (dotless i) and U+0130 (capital I
-// with dot above) to the name of I, so names that differ by them name one
-// file there.
-var ntfsI = map[rune]string{0x130: "i", 0x131: "i"}
+// ntfsI are the code points that the fold maps to "i" beyond CaseFolding.txt
+// before the decomposition: the NTFS upcase table resolves U+0131 (dotless
+// i) to the name of I. U+0130 decomposes to I and U+0307, so dropDotAfterI
+// joins it and its canonical equivalents after the case folding instead.
+var ntfsI = map[rune]string{0x131: "i"}
+
+// dropDotAfterI drops each U+0307 that follows "i" with no character of
+// canonical combining class 0 or 230 between them (the After_I condition of
+// Unicode chapter 3), in a decomposed and canonically ordered sequence.
+func dropDotAfterI(s string) string {
+	rs := []rune(s)
+	out := rs[:0:0]
+	starter := -1
+	blocked := false
+	for _, r := range rs {
+		c := norm.NFD.PropertiesString(string(r)).CCC()
+		if c == 0 {
+			starter, blocked = len(out), false
+			out = append(out, r)
+			continue
+		}
+		if r == 0x307 && starter >= 0 && out[starter] == 'i' && !blocked {
+			continue
+		}
+		if c == 230 {
+			blocked = true
+		}
+		out = append(out, r)
+	}
+	return string(out)
+}
 
 // caseFold is the full case folding read from CaseFolding.txt.
 var caseFold = map[rune]string{}
@@ -126,9 +155,7 @@ func readCaseFolding(path string) {
 	must(sc.Err())
 }
 
-// preFold applies ntfsI before the decomposition, because U+0130
-// decomposes to I and U+0307 and would otherwise reach the case folding as
-// two code points.
+// preFold applies ntfsI before the decomposition.
 func preFold(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -240,7 +267,7 @@ func (t tables) goSource() []byte {
 	b.WriteString("package materialize\n\n")
 	b.WriteString("// FoldUnicodeVersion is the Unicode version of the tables below.\n")
 	b.WriteString("const FoldUnicodeVersion = \"" + pinnedVersion + "\"\n\n")
-	b.WriteString("// foldPre maps U+0130 and U+0131 to i before the decomposition, as the\n// NTFS upcase table resolves them.\nvar foldPre = map[rune]string{\n")
+	b.WriteString("// foldPre maps U+0131 to i before the decomposition, as the NTFS upcase\n// table resolves it.\nvar foldPre = map[rune]string{\n")
 	for _, r := range sortedKeys(ntfsI) {
 		fmt.Fprintf(&b, "0x%04X: %q,\n", r, ntfsI[r])
 	}
@@ -297,7 +324,7 @@ func segment(s string) string {
 		return r
 	}, s)
 	s = strings.TrimRight(s, ". ")
-	return norm.NFC.String(casefold(norm.NFD.String(preFold(s))))
+	return norm.NFC.String(dropDotAfterI(norm.NFD.String(casefold(norm.NFD.String(preFold(s))))))
 }
 
 // fold is the folded form of a path, segment by segment.
@@ -334,7 +361,7 @@ func vectorFile() []byte {
 	for _, s := range []string{
 		"ᾀ", "ᾀ", "ᾀ", "Finance/Pay", "café/pay", "café/pay",
 		"CAFÉ/PAY", ".claude/skills/pay./scripts/x.sh ", "a. . /b", "‌.git/HEAD", ".POD‌IUM/sync.lock",
-		"straße", "STRASSE", "\u0130stanbul", "\u0131stanbul", "Istanbul", "\u13A0pay", "\uAB70pay", "\u13F0", "\u13F8", "ﬃx", "각", "각", "Dž", "ǅ",
+		"straße", "STRASSE", "\u0130stanbul", "I\u0307stanbul", "i\u0307stanbul", "\u0131stanbul", "Istanbul", "a\u0130b", "aI\u0307b", "ai\u0307b", "i\u0323\u0307", "i\u0301\u0307", "I\u0307\u0301", "I\u0327\u0307", "\u0130", "I\u0307", "i\u0307", "a\u0307", "j\u0307", "\u0131\u0307", "\u13A0pay", "\uAB70pay", "\u13F0", "\u13F8", "ﬃx", "각", "각", "Dž", "ǅ",
 	} {
 		add(s)
 	}

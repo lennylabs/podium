@@ -63,7 +63,62 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, blockError(path, "%v", err)
 	}
+	if err := checkRepeatedKeys(&doc); err != nil {
+		return nil, blockError(path, "%v", err)
+	}
 	return decodeAttestationBlock(path, attestationNode(&doc))
+}
+
+// CheckRepeatedKeys refuses a sync.yaml whose document gives one key twice
+// in any mapping, a merge key (<<) included, also in a mapping that no
+// reader decodes. Decoding into a yaml.Node keeps both entries, and a lookup
+// by name would take the first, so a leading "policy: none" would drop a
+// later require. podium sync, podium verify, and podium-mcp run this one
+// check on every sync.yaml they read, so a file loads for all of them or
+// for none (§7.5.2).
+//
+// Spec: §7.5.2 (defaults.attestation)
+func CheckRepeatedKeys(data []byte) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	return checkRepeatedKeys(&doc)
+}
+
+// checkRepeatedKeys is CheckRepeatedKeys over a decoded document.
+func checkRepeatedKeys(doc *yaml.Node) error {
+	if key, ok := repeatedKey(doc, map[*yaml.Node]bool{}); ok {
+		return fmt.Errorf("key %q is given twice in one mapping", key)
+	}
+	return nil
+}
+
+// repeatedKey returns a scalar key that a mapping of the document gives
+// twice. seen guards against alias cycles.
+func repeatedKey(n *yaml.Node, seen map[*yaml.Node]bool) (string, bool) {
+	if n == nil || seen[n] {
+		return "", false
+	}
+	seen[n] = true
+	if n.Kind == yaml.MappingNode {
+		keys := map[string]bool{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i]
+			if k.Kind == yaml.ScalarNode {
+				if keys[k.Value] {
+					return k.Value, true
+				}
+				keys[k.Value] = true
+			}
+		}
+	}
+	for _, c := range n.Content {
+		if key, ok := repeatedKey(c, seen); ok {
+			return key, true
+		}
+	}
+	return repeatedKey(n.Alias, seen)
 }
 
 // AttestationBlock decodes the defaults.attestation block that d holds,

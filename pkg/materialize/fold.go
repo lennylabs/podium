@@ -47,9 +47,10 @@ func FoldPath(p string) string {
 // and the trailing dots and spaces that Windows strips removed, then
 // NFC(casefold(NFD(x))) with the full case folding of CaseFolding.txt
 // (status C and F), which is the canonical caseless match of Unicode chapter
-// 3 (D145) with a final composition. U+0130 and U+0131 also fold to "i", as
-// the NTFS upcase table resolves them, which joins more names and so fails
-// closed. Case
+// 3 (D145) with a final composition. U+0131 also folds to "i", and a U+0307
+// that follows an i is dropped after the case folding, so U+0130 and its
+// canonical equivalents fold to "i", as the NTFS upcase table and APFS
+// resolve them; both join more names and so fail closed. Case
 // folding after the decomposition gives one value for names that differ only
 // in the order of their combining marks. A code point that is unassigned in
 // the pinned version folds to itself, and a byte that is not valid UTF-8 is
@@ -70,13 +71,13 @@ func FoldName(s string) string {
 		}
 		folded = append(folded, r)
 	}
-	return compose(decomposeRunes(folded))
+	return compose(dropDotAfterI(decomposeRunes(folded)))
 }
 
-// withPreFold applies foldPre, which maps U+0130 and U+0131 to i before
-// the decomposition would split U+0130 into I and U+0307.
+// withPreFold applies foldPre, which maps U+0131 to i before the
+// decomposition.
 func withPreFold(s string) string {
-	if !strings.ContainsAny(s, "\u0130\u0131") {
+	if !strings.ContainsRune(s, 0x131) {
 		return s
 	}
 	var b strings.Builder
@@ -104,6 +105,32 @@ func withoutHFSIgnored(s string) string {
 		i += n
 	}
 	return b.String()
+}
+
+// dropDotAfterI drops each U+0307 that follows i with no character of
+// canonical combining class 0 or 230 between them (the After_I condition of
+// Unicode chapter 3), in a decomposed and canonically ordered sequence, so U+0130 and its canonical equivalents
+// I+U+0307 and i+U+0307 fold to i, as APFS and the NTFS upcase table
+// resolve them. The rule only joins names, so it fails closed.
+func dropDotAfterI(rs []rune) []rune {
+	out := rs[:0]
+	starter, blocked := -1, false
+	for _, r := range rs {
+		c := foldCCC[r]
+		if c == 0 {
+			starter, blocked = len(out), false
+			out = append(out, r)
+			continue
+		}
+		if r == 0x307 && starter >= 0 && out[starter] == 'i' && !blocked {
+			continue
+		}
+		if c == 230 {
+			blocked = true
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // isFoldStable reports whether s is ASCII with no upper-case letter, which
