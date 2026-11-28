@@ -38,9 +38,12 @@ request, under every mode. The `attestationPolicy` option sets a default mode
 more policy files, beside `PODIUM_ATTESTATION_POLICY`,
 `PODIUM_ATTESTATION_POLICY_FILE`, and the `defaults.attestation` keys of the
 `sync.yaml` scopes. A policy above `none` verifies Sigstore bundles with the
-optional peer dependencies `@sigstore/verify`, `@sigstore/bundle`, and
-`@sigstore/protobuf-specs`, at the exact versions `package.json` names, which
-the client loads on first use. These versions are the ones whose behaviour the
+optional peer dependencies `@sigstore/verify`, `@sigstore/bundle`,
+`@sigstore/protobuf-specs`, and `@sigstore/core`, at the exact versions
+`package.json` names, which the client checks and loads on first use. The
+embedded public-good root expires `PODIUM_SIGSTORE_ROOT_MAX_AGE` after the
+release date that the publish job writes into `src/attest/root_date.ts`; a
+checkout carries none, so its root counts as expired. These versions are the ones whose behaviour the
 design measured: `@sigstore/verify` 4.1.3 matches a policy identity as an
 unanchored regular expression, so the client passes it no identity policy and
 compares the issuer, the identity, and the source and ref bindings on the raw
