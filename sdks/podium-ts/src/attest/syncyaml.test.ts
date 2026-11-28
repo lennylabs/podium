@@ -146,3 +146,19 @@ describe("escapes of a double-quoted scalar", () => {
     expect(outcome("defaults:\n  attestation:\n    policy_file: a\u0001b\n", false)).toBe("refused");
   });
 });
+
+// Deep nesting refuses with config.attestation_policy_unavailable rather
+// than escaping as a RangeError, in a sync.yaml and in a policy file.
+describe("deep nesting", () => {
+  for (const depth of [20_000, 100_000]) {
+    it(`refuses ${depth} levels of a flow sequence or mapping, and of block indentation`, () => {
+      expect(outcome(`defaults:\n  attestation: ${"[".repeat(depth)}\n`, false)).toBe("refused");
+      expect(outcome(`defaults:\n  attestation: ${"{a: ".repeat(depth)}b${"}".repeat(depth)}\n`, false)).toBe("refused");
+      expect(outcome(`x: ${"[".repeat(depth)}${"]".repeat(depth)}\n`, true)).toBe("refused");
+    });
+  }
+  it("refuses block indentation deeper than the bound", () => {
+    const lines = Array.from({ length: 2_000 }, (_, i) => `${" ".repeat(i)}k${i}:`);
+    expect(outcome(lines.join("\n") + "\n", false)).toBe("refused");
+  });
+});

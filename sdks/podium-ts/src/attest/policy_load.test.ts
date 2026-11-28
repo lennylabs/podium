@@ -255,3 +255,31 @@ describe("policy sources of the SDK", () => {
     }
   });
 });
+
+describe("deep nesting in a policy file", () => {
+  for (const depth of [20_000, 100_000]) {
+    it(`refuses ${depth} levels with config.attestation_policy_unavailable`, async () => {
+      await expect(parsePolicyDocument(enc(`{"version":1,"rules":${"[".repeat(depth)}${"]".repeat(depth)}}`))).rejects.toMatchObject({
+        code: "config.attestation_policy_unavailable",
+      });
+    });
+  }
+
+  it("ignores an ancestor workspace whose sync.yaml or policy file nests too deep, and refuses the working directory's own", async () => {
+    const ws = await mkdtemp(join(tmpdir(), "podium-deep-"));
+    try {
+      await mkdir(join(ws, ".podium"), { recursive: true });
+      await mkdir(join(ws, "sub"), { recursive: true });
+      vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+      await writeFile(join(ws, ".podium", "sync.yaml"), `defaults:\n  attestation: ${"[".repeat(20_000)}\n`);
+      expect((await resolveAttestation({}, {}, join(ws, "sub"), undefined)).policy.aboveNone()).toBe(false);
+      await expect(resolveAttestation({}, {}, ws, undefined)).rejects.toMatchObject({ code: "config.attestation_policy_unavailable" });
+      await writeFile(join(ws, ".podium", "deep.json"), `{"version":1,"rules":${"[".repeat(100_000)}}`);
+      await writeFile(join(ws, ".podium", "sync.yaml"), "defaults:\n  attestation:\n    policy_file: deep.json\n");
+      expect((await resolveAttestation({}, {}, join(ws, "sub"), undefined)).policy.aboveNone()).toBe(false);
+      await expect(resolveAttestation({}, {}, ws, undefined)).rejects.toMatchObject({ code: "config.attestation_policy_unavailable" });
+    } finally {
+      await rm(ws, { recursive: true, force: true });
+    }
+  });
+});

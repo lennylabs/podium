@@ -35,6 +35,12 @@ export interface Scalar {
 
 class Unsupported extends Error {}
 
+// MAX_NESTING bounds the depth of collections the reader descends into, so
+// a deeply nested file is refused with a code rather than overflowing the
+// stack. A sync.yaml nests a few levels; yaml.v3 allows 10,000, and a file
+// between the two bounds is refused here, which fails closed.
+const MAX_NESTING = 256;
+
 const scalar = (value: string, quoted: boolean): Scalar => ({ kind: "scalar", value, quoted });
 const NULL = scalar("", false);
 
@@ -114,6 +120,7 @@ function refuseIndicator(s: string): void {
 // Flow collections.
 class Flow {
   i = 0;
+  private depth = 0;
   constructor(private readonly s: string) {}
 
   ws(): void {
@@ -126,9 +133,13 @@ class Flow {
   node(): Node {
     this.ws();
     const c = this.s[this.i];
-    if (c === "{") return this.map();
-    if (c === "[") return this.seq();
-    return this.scalar(true);
+    if (c !== "{" && c !== "[") return this.scalar(true);
+    if (++this.depth > MAX_NESTING) throw new Unsupported(`nesting deeper than ${MAX_NESTING} levels`);
+    try {
+      return c === "{" ? this.map() : this.seq();
+    } finally {
+      this.depth--;
+    }
   }
 
   scalar(inFlow: boolean): Scalar {
@@ -206,6 +217,7 @@ interface Line {
 // Block structure.
 class Block {
   pos = 0;
+  private depth = 0;
   constructor(private readonly lines: Line[]) {}
 
   peek(): Line | undefined {
@@ -215,8 +227,13 @@ class Block {
   // node parses the block node whose lines begin at indent.
   node(indent: number): Node {
     const line = this.peek() as Line;
-    if (line.text.startsWith("- ") || line.text === "-") return this.seq(line.indent);
-    return this.map(indent);
+    if (++this.depth > MAX_NESTING) throw new Unsupported(`nesting deeper than ${MAX_NESTING} levels`);
+    try {
+      if (line.text.startsWith("- ") || line.text === "-") return this.seq(line.indent);
+      return this.map(indent);
+    } finally {
+      this.depth--;
+    }
   }
 
   // value parses what follows "key:" or "- " on a line: rest of the line, or
@@ -515,8 +532,11 @@ export function readAttestationBlock(text: string, file: string, user: boolean):
   try {
     root = parseSyncYAML(text);
   } catch (e) {
-    if (!(e instanceof Unsupported)) throw e;
-    throw refuse(`the SDK reads sync.yaml without a YAML library and does not read ${e.message}; write the file in block form`);
+    // Any other failure of the reader, such as a stack overflow that the
+    // depth bound should prevent, is a refusal with a code too, so the
+    // workspace_file rule still decides an ancestor's file.
+    const what = e instanceof Unsupported ? e.message : "a document the reader cannot read";
+    throw refuse(`the SDK reads sync.yaml without a YAML library and does not read ${what}; write the file in block form`);
   }
   if (!root) return undefined;
   const dup = repeatedKey(root);
