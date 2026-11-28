@@ -347,7 +347,7 @@ func renderEmitter(ctx context.Context, emitter adapter.MarketplaceEmitter, assi
 		for _, f := range out {
 			files = append(files, renderedFile{file: f, ownerID: a.record.ID})
 		}
-		units[a.record.ID] = append(units[a.record.ID], materialize.OutputUnits(a.record.ID, out, emitter.Units(src, out))...)
+		units[a.record.ID] = append(units[a.record.ID], materialize.OutputUnits(a.record.ID, out, emitter.Units(ctx, src, out))...)
 		seenPlugin[a.plugin.Name] = true
 	}
 	// Manifests, one render per plugin that contributed at least one artifact,

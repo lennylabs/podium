@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"path"
@@ -46,7 +47,7 @@ type Entry struct {
 type UnitStater interface {
 	// Units states the owned directories and the named entries of out, the
 	// output that Adapt or Component produced for src. It performs no I/O.
-	Units(src Source, out []File) Units
+	Units(ctx context.Context, src Source, out []File) Units
 }
 
 // statedUnits returns the units of out for src: the named entries of its
@@ -174,21 +175,25 @@ func modelSkillDir(src Source, dir string) string {
 // Claude Code layout.
 //
 // Spec: §6.6 (Output ownership), §6.7
-func (ClaudeCode) Units(src Source, out []File) Units {
+func (ClaudeCode) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, skillDir(src, path.Join(".claude", "skills", lastSegmentClaude(src.ArtifactID))))
 }
 
 // Units states nothing: Claude Desktop has no project output.
-func (ClaudeDesktop) Units(src Source, out []File) Units { return statedUnits(src, out) }
+func (ClaudeDesktop) Units(_ context.Context, src Source, out []File) Units {
+	return statedUnits(src, out)
+}
 
 // Units states nothing: Claude Cowork has no project output.
-func (ClaudeCowork) Units(src Source, out []File) Units { return statedUnits(src, out) }
+func (ClaudeCowork) Units(_ context.Context, src Source, out []File) Units {
+	return statedUnits(src, out)
+}
 
 // Units states the skill directory and the per-artifact trees of the
 // Cursor layout.
 //
 // Spec: §6.6 (Output ownership), §6.7
-func (Cursor) Units(src Source, out []File) Units {
+func (Cursor) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, skillDir(src, path.Join(".cursor", "skills", lastSeg(src.ArtifactID))))
 }
 
@@ -196,7 +201,7 @@ func (Cursor) Units(src Source, out []File) Units {
 // tables of the Codex inject block, such as [mcp_servers.<name>].
 //
 // Spec: §6.6 (Output ownership), §6.7
-func (Codex) Units(src Source, out []File) Units {
+func (Codex) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, skillDir(src, path.Join(".agents", "skills", lastSeg(src.ArtifactID))))
 }
 
@@ -204,7 +209,7 @@ func (Codex) Units(src Source, out []File) Units {
 // per-artifact trees of the Gemini CLI layout.
 //
 // Spec: §6.6 (Output ownership), §6.7
-func (Gemini) Units(src Source, out []File) Units {
+func (Gemini) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, modelSkillDir(src, path.Join(".gemini", "skills", lastSeg(src.ArtifactID))))
 }
 
@@ -212,24 +217,24 @@ func (Gemini) Units(src Source, out []File) Units {
 // per-artifact trees of the OpenCode layout.
 //
 // Spec: §6.6 (Output ownership), §6.7
-func (OpenCode) Units(src Source, out []File) Units {
+func (OpenCode) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, modelSkillDir(src, path.Join(".opencode", "skills", lastSeg(src.ArtifactID))))
 }
 
 // Units states the skill directory of the Pi layout.
 //
 // Spec: §6.6 (Output ownership), §6.7
-func (Pi) Units(src Source, out []File) Units {
+func (Pi) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, skillDir(src, path.Join(".pi", "skills", lastSeg(src.ArtifactID))))
 }
 
 // Units states nothing beyond the rule file, which is a file unit.
-func (Hermes) Units(src Source, out []File) Units { return statedUnits(src, out) }
+func (Hermes) Units(_ context.Context, src Source, out []File) Units { return statedUnits(src, out) }
 
 // Units states <id>/, the canonical layout's directory of the artifact.
 //
 // Spec: §6.6 (Output ownership), §6.7
-func (None) Units(src Source, out []File) Units {
+func (None) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, src.ArtifactID)
 }
 
@@ -237,7 +242,7 @@ func (None) Units(src Source, out []File) Units {
 // because it ships as a skill, and the hook resource tree.
 //
 // Spec: §7.8 (Output units)
-func (ClaudeMarketplace) Units(src Source, out []File) Units {
+func (ClaudeMarketplace) Units(_ context.Context, src Source, out []File) Units {
 	dir := ""
 	if t := frontmatterType(src.ArtifactBytes); t == "skill" || t == "rule" {
 		dir = path.Join(pluginSubtree(src.Plugin), "skills", lastSeg(src.ArtifactID))
@@ -248,14 +253,14 @@ func (ClaudeMarketplace) Units(src Source, out []File) Units {
 // Units states the skill directory of the plugin and the hook resource tree.
 //
 // Spec: §7.8 (Output units)
-func (CodexMarketplace) Units(src Source, out []File) Units {
+func (CodexMarketplace) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, skillDir(src, path.Join(pluginSubtree(src.Plugin), "skills", lastSeg(src.ArtifactID))))
 }
 
 // Units states the skill directory of the plugin.
 //
 // Spec: §7.8 (Output units)
-func (CursorMarketplace) Units(src Source, out []File) Units {
+func (CursorMarketplace) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, skillDir(src, path.Join(pluginSubtree(src.Plugin), "skills", lastSeg(src.ArtifactID))))
 }
 
@@ -263,18 +268,20 @@ func (CursorMarketplace) Units(src Source, out []File) Units {
 // has no skill directory.
 //
 // Spec: §7.8 (Output units)
-func (GeminiExtension) Units(src Source, out []File) Units { return statedUnits(src, out) }
+func (GeminiExtension) Units(_ context.Context, src Source, out []File) Units {
+	return statedUnits(src, out)
+}
 
 // Units states the skill directory of the package.
 //
 // Spec: §7.8 (Output units)
-func (PiPackage) Units(src Source, out []File) Units {
+func (PiPackage) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, skillDir(src, path.Join(piSkillsDir, lastSeg(src.ArtifactID))))
 }
 
 // Units states the skill directory of the tap.
 //
 // Spec: §7.8 (Output units)
-func (HermesTap) Units(src Source, out []File) Units {
+func (HermesTap) Units(_ context.Context, src Source, out []File) Units {
 	return statedUnits(src, out, modelSkillDir(src, path.Join(hermesSkillsDir, lastSeg(src.ArtifactID))))
 }

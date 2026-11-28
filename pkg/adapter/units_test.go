@@ -18,7 +18,7 @@ func unitsOf(t *testing.T, a interface {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return a.Units(src, out)
+	return a.Units(context.Background(), src, out)
 }
 
 const (
@@ -112,7 +112,7 @@ func TestEmitterUnits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		u := tc.e.Units(src, out)
+		u := tc.e.Units(context.Background(), src, out)
 		var entries []string
 		for _, e := range u.Entries {
 			entries = append(entries, e.Path+" "+strings.Join(e.Name, "."))

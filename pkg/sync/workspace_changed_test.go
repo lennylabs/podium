@@ -23,7 +23,9 @@ type switchableAdapter struct {
 
 func (switchableAdapter) ID() string { return "switchable" }
 
-func (switchableAdapter) Units(adapter.Source, []adapter.File) adapter.Units { return adapter.Units{} }
+func (switchableAdapter) Units(context.Context, adapter.Source, []adapter.File) adapter.Units {
+	return adapter.Units{}
+}
 
 func (a switchableAdapter) Adapt(_ context.Context, src adapter.Source) ([]adapter.File, error) {
 	return []adapter.File{{

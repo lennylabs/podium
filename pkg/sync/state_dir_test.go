@@ -367,7 +367,7 @@ type podiumLinkingAdapter struct {
 
 func (podiumLinkingAdapter) ID() string { return "podium-linking" }
 
-func (podiumLinkingAdapter) Units(adapter.Source, []adapter.File) adapter.Units {
+func (podiumLinkingAdapter) Units(context.Context, adapter.Source, []adapter.File) adapter.Units {
 	return adapter.Units{}
 }
 

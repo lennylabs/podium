@@ -43,7 +43,7 @@ func resolveRule(p *attest.Policy) materialize.Resolver {
 //
 // Spec: §6.6 step 5, §6.6.1, §6.6.2
 func (s *mcpServer) writeOwned(ctx context.Context, root, id string, a adapter.UnitStater, src adapter.Source, out []adapter.File) ([]string, error) {
-	units := materialize.OutputUnits(id, out, a.Units(src, out))
+	units := materialize.OutputUnits(id, out, a.Units(ctx, src, out))
 	for _, u := range units {
 		if err := materialize.CheckReservedUnit(u); err != nil {
 			return nil, attest.NewFailure(attest.CodeOutputConflict, attest.ConstraintReservedPath,

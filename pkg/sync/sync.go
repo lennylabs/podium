@@ -603,7 +603,7 @@ func adaptRecord(a adapter.HarnessAdapter, target string, rec materialRecord) (a
 	if err != nil {
 		return ar, false, fmt.Errorf("adapter %q failed for %s: %w", a.ID(), rec.ID, err)
 	}
-	stated := stripUnitPrefix(target, a.Units(src, out))
+	stated := stripUnitPrefix(target, a.Units(context.Background(), src, out))
 	stripHarnessConfigPrefix(target, out)
 	units := materialize.OutputUnits(rec.ID, out, stated)
 	for _, u := range units {
