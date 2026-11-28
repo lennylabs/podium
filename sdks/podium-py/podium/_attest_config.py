@@ -17,17 +17,24 @@ from __future__ import annotations
 
 import os
 import re
+import time
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from . import _attest_bundle as bundles
 from . import _attest_policy as policy
-from . import _config
-from ._attest_failure import CODE_CONFIG_INVALID, AttestationFailure, policy_unavailable
+from . import _config, _sync_yaml
+from ._attest_failure import (
+    CODE_ATTESTATION_ROOT_STALE,
+    CODE_CONFIG_INVALID,
+    CODE_POLICY_UNAVAILABLE,
+    AttestationFailure,
+    fail,
+    policy_unavailable,
+)
 
-_KEYS = ("policy", "policy_file", "trusted_root_file", "root_max_age", "overlay", "layer_roots", "pin_signers")
-_USER_ONLY = ("trusted_root_file", "root_max_age", "overlay", "layer_roots")
+DEFAULT_ROOT_MAX_AGE = 2160 * 3600.0
 
 DEFAULT_STALE_AFTER = 10.0
 
@@ -99,174 +106,6 @@ def _bounded(environ: Mapping[str, str], name: str, default: int, most: int) -> 
 # ---------------------------------------------------------------------------
 
 
-class BlockError(ValueError):
-    """A ``defaults.attestation`` block that the client cannot read."""
-
-
-def _scalar(text: str, where: str) -> str | bool | None:
-    """Read one plain or quoted YAML scalar of a block line."""
-    v = text.strip()
-    if v.startswith("'"):
-        end = v.rfind("'")
-        if end == 0 or v[end + 1 :].strip()[:1] not in ("", "#"):
-            raise BlockError(f"{where}: an unterminated quoted value")
-        return v[1:end].replace("''", "'")
-    if v.startswith('"'):
-        m = re.match(r'"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$', v)
-        if m is None:
-            raise BlockError(f"{where}: an unterminated quoted value")
-        return _unescape(m.group(1), where)
-    v = re.split(r"\s#", v, maxsplit=1)[0].strip()
-    if v[:1] in ("&", "*", "!", "|", ">", "{", "[", "%", "@", "`"):
-        raise BlockError(f"{where}: a value in a form the client does not read")
-    if v in ("", "~", "null", "Null", "NULL"):
-        return None
-    if v in ("true", "True", "TRUE"):
-        return True
-    if v in ("false", "False", "FALSE"):
-        return False
-    return v
-
-
-_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "n": "\n", "t": "\t", "r": "\r", "0": "\0", " ": " "}
-
-
-def _unescape(body: str, where: str) -> str:
-    out = []
-    i = 0
-    while i < len(body):
-        ch = body[i]
-        if ch == "\\":
-            nxt = body[i + 1 : i + 2]
-            if nxt not in _ESCAPES:
-                raise BlockError(f"{where}: an escape the client does not read")
-            out.append(_ESCAPES[nxt])
-            i += 2
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _indent(line: str) -> int:
-    return len(line) - len(line.lstrip(" "))
-
-
-def _content_lines(text: str) -> list[str]:
-    out = []
-    for raw in text.splitlines():
-        if "\t" in raw[: _indent(raw) + 1]:
-            raise BlockError("a tab in the indentation")
-        if raw.strip() and not raw.lstrip().startswith("#"):
-            out.append(raw.rstrip())
-    return out
-
-
-def _children(lines: list[str], start: int, parent_indent: int) -> tuple[list[tuple[str, str, int]], int]:
-    """Return the ``key: rest`` children of the block at start, and the index after it."""
-    out: list[tuple[str, str, int]] = []
-    i = start
-    child = None
-    while i < len(lines) and _indent(lines[i]) > parent_indent:
-        line = lines[i]
-        ind = _indent(line)
-        if child is None:
-            child = ind
-        if ind == child:
-            key, sep, rest = line.strip().partition(":")
-            if not sep or rest[:1] not in ("", " "):
-                raise BlockError(f"the line {line.strip()!r} is not a key and a value")
-            out.append((_scalar_key(key), rest, i))
-        elif ind < child:
-            raise BlockError("an indentation that matches no key")
-        i += 1
-    return out, i
-
-
-def _scalar_key(key: str) -> str:
-    key = key.strip()
-    if key[:1] in ("'", '"'):
-        return key[1:-1]
-    return key
-
-
-def read_attestation_block(path: str) -> dict[str, object] | None:
-    """Return the ``defaults.attestation`` block of one sync.yaml, or None.
-
-    The client carries no YAML parser, so it reads the block mapping form
-    that §7.5.2 shows: scalar keys, plain or quoted scalar values, and the
-    ``layer_roots`` mapping. A block that is not a mapping, a key of another
-    name, a key twice, a value of another type, and a form the client does
-    not read raise ``BlockError``. A file that holds no block returns None.
-
-    Spec: §7.5.2 (defaults.attestation)
-    """
-    try:
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
-    except FileNotFoundError:
-        return None
-    except (OSError, UnicodeDecodeError) as exc:
-        raise BlockError(f"cannot read the file: {exc}") from exc
-    lines = _content_lines(text)
-    top = [(i, line) for i, line in enumerate(lines) if _indent(line) == 0]
-    defaults = [i for i, line in top if re.match(r"defaults\s*:", line)]
-    if not defaults:
-        return None
-    if len(defaults) > 1:
-        raise BlockError("the file holds defaults twice")
-    keys, _ = _children(lines, defaults[0] + 1, 0)
-    found = [(rest, i) for key, rest, i in keys if key == "attestation"]
-    if not found:
-        return None
-    if len(found) > 1:
-        raise BlockError("defaults holds attestation twice")
-    rest, at = found[0]
-    head = _scalar(rest, "defaults.attestation")
-    entries, _ = _children(lines, at + 1, _indent(lines[at]))
-    if head is not None or (not entries and rest.strip()):
-        raise BlockError("defaults.attestation is not a mapping")
-    out: dict[str, object] = {}
-    for key, value, i in entries:
-        where = f"defaults.attestation.{key}"
-        if key not in _KEYS:
-            raise BlockError(f"defaults.attestation holds the unknown key {key!r}")
-        if key in out:
-            raise BlockError(f"defaults.attestation holds {key!r} twice")
-        if key == "layer_roots":
-            out[key] = _layer_roots(lines, i, value, where)
-            continue
-        v = _scalar(value, where)
-        if key == "pin_signers":
-            if not isinstance(v, bool) and v is not None:
-                raise BlockError(f"{where} is not a boolean")
-        elif v is not None and not isinstance(v, str):
-            raise BlockError(f"{where} is not a string")
-        if v is not None:
-            out[key] = v
-    return out
-
-
-def _layer_roots(lines: list[str], at: int, rest: str, where: str) -> dict[str, str]:
-    if rest.strip() == "{}":
-        return {}
-    if _scalar(rest, where) is not None:
-        raise BlockError(f"{where} is not a mapping")
-    entries, _ = _children(lines, at + 1, _indent(lines[at]))
-    out: dict[str, str] = {}
-    for key, value, _ in entries:
-        v = _scalar(value, f"{where}.{key}")
-        if not isinstance(v, str) or key in out:
-            raise BlockError(f"{where}.{key} is not a string, or is given twice")
-        out[key] = v
-    return out
-
-
-# ---------------------------------------------------------------------------
-# The policy of a client.
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class Settings:
     """The resolved attestation settings of a client."""
@@ -279,19 +118,89 @@ class Settings:
     notes: list[str] = field(default_factory=list)
 
 
-def _production_root() -> bundles.Root:
-    """Return the public-good root that the library keeps and refreshes.
+def _cached_root_age() -> float:
+    """Return the age in seconds of the library's cached public-good root."""
+    from sigstore._internal.tuf import DEFAULT_TUF_URL, TrustUpdater
 
-    The library refreshes it from the Sigstore TUF repository and caches it
-    in its own directory under the platform home.
+    path = TrustUpdater(DEFAULT_TUF_URL, True).get_trusted_root_path()
+    return time.time() - os.path.getmtime(path)
+
+
+def production_root(max_age: float):
+    """Return the loader of the public-good root that the library keeps.
+
+    The library refreshes the root from the Sigstore TUF repository and
+    caches it under the platform home. When the refresh fails, the cached
+    copy serves while it is younger than ``max_age`` seconds (zero removes
+    the limit), counted from the time the library last wrote it; an older
+    copy fails each check with ``materialize.attestation_root_stale``, as the
+    Go consumers fail on a root past ``PODIUM_SIGSTORE_ROOT_MAX_AGE``, because
+    such a root can list a key the Sigstore project has withdrawn. A root
+    that cannot be obtained at all raises
+    ``config.attestation_policy_unavailable``.
+
+    Spec: §4.7.11 (Maximum age), §7.6.3
     """
-    try:
-        from sigstore.models import ClientTrustConfig
 
-        inner = ClientTrustConfig.production().trusted_root._inner
+    def load() -> bundles.Root:
+        try:
+            from sigstore.models import ClientTrustConfig
+        except ImportError as exc:
+            raise policy_unavailable(str(exc)) from exc
+        try:
+            inner = ClientTrustConfig.production().trusted_root._inner
+        except Exception:  # noqa: BLE001 - a failed refresh falls back to the cached copy
+            try:
+                inner = ClientTrustConfig.production(offline=True).trusted_root._inner
+                age = _cached_root_age()
+            except Exception as exc:  # noqa: BLE001 - no copy at all leaves no root
+                raise policy_unavailable(f"the public-good trusted root cannot be obtained: {exc}") from exc
+            if max_age > 0 and age > max_age:
+                raise fail(CODE_ATTESTATION_ROOT_STALE, "", "the cached public-good root is past its maximum age")
         return bundles.Root(inner.to_json().encode("utf-8"))
-    except Exception as exc:  # noqa: BLE001 - every failure leaves no root
-        raise policy_unavailable(f"the public-good trusted root cannot be obtained: {exc}") from exc
+
+    return load
+
+
+def _duration_setting(value: str, name: str) -> float:
+    """Read a Go duration of zero or more, refusing another value."""
+    try:
+        d = parse_duration(value)
+    except ValueError:
+        d = -1.0
+    if d < 0:
+        raise policy_unavailable(f"{name} must be a duration of zero or more, such as 2160h, got {value!r}")
+    return d
+
+
+def _workspace_file_counts(path: str, workspace: str, cwd: str) -> bool:
+    """Apply the workspace-file rule: the file counts only where its owner wrote it.
+
+    A workspace file counts when its workspace is the working directory,
+    neither the file nor its ``.podium`` directory is a symbolic link, and
+    the user of the process owns the file by its own lstat. Any other file,
+    such as an ancestor's ``/tmp/.podium/sync.yaml`` that another local user
+    placed, is ignored with a warning.
+
+    Spec: §7.6.3
+    """
+    if not os.path.lexists(path):
+        return False
+    reason = ""
+    if os.path.realpath(workspace) != os.path.realpath(cwd):
+        reason = "it lies in an ancestor of the working directory"
+    elif os.path.islink(os.path.dirname(path)) or os.path.islink(path):
+        reason = "it or its .podium directory is a symbolic link"
+    elif hasattr(os, "getuid") and os.lstat(path).st_uid != os.getuid():
+        reason = "another user owns it"
+    if reason:
+        warnings.warn(
+            f"{CODE_POLICY_UNAVAILABLE} (constraint workspace_file): {path} is ignored, because {reason}",
+            RuntimeWarning,
+            stacklevel=5,
+        )
+        return False
+    return True
 
 
 def _files(value: object) -> list[str]:
@@ -336,7 +245,9 @@ def resolve(
     s.stale_after = read_stale_after(environ)
 
     env_root = (environ.get("PODIUM_ATTESTATION_TRUSTED_ROOT_FILE") or "").strip()
-    production = policy.PublicGoodRoot(load=_production_root)
+    env_age = (environ.get("PODIUM_SIGSTORE_ROOT_MAX_AGE") or "").strip()
+    max_age = _duration_setting(env_age, "PODIUM_SIGSTORE_ROOT_MAX_AGE") if env_age else DEFAULT_ROOT_MAX_AGE
+    production = policy.PublicGoodRoot(load=production_root(max_age))
     shared = policy.PublicGoodRoot(path=os.path.join(cwd, env_root)) if env_root else production
 
     def load(paths: list[str], base: str, pg: policy.PublicGoodRoot) -> list[policy.PolicyFile]:
@@ -366,30 +277,33 @@ def resolve(
         scopes.append((policy.USER, user_file))
     if workspace and (not home or os.path.abspath(workspace) != os.path.abspath(home)):
         for name in ("sync.yaml", "sync.local.yaml"):
-            scopes.append((policy.REPOSITORY, os.path.join(workspace, ".podium", name)))
+            path = os.path.join(workspace, ".podium", name)
+            if _workspace_file_counts(path, workspace, cwd):
+                scopes.append((policy.REPOSITORY, path))
     for cls, path in scopes:
         try:
-            block = read_attestation_block(path)
-        except BlockError as exc:
+            block = _sync_yaml.read_attestation_block(path, user=cls == policy.USER)
+        except _sync_yaml.BlockError as exc:
             raise policy_unavailable(f"{path}: {exc}") from exc
         if not block:
             continue
         base = os.path.dirname(path)
         pg = shared
         if cls == policy.USER:
-            if block.get("trusted_root_file") and not env_root:
-                pg = policy.PublicGoodRoot(path=os.path.join(base, str(block["trusted_root_file"])))
+            file_age = max_age
+            if block.get("root_max_age") is not None:
+                file_age = _duration_setting(str(block.get("root_max_age")), f"{path}: defaults.attestation.root_max_age")
+            if not env_root:
+                if block.get("trusted_root_file"):
+                    pg = policy.PublicGoodRoot(path=os.path.join(base, str(block.get("trusted_root_file"))))
+                elif not env_age and block.get("root_max_age") is not None:
+                    pg = policy.PublicGoodRoot(load=production_root(file_age))
             overlay = str(block.get("overlay") or "")
             if overlay not in ("", "allow", "deny"):
                 raise policy_unavailable(f"{path}: defaults.attestation.overlay is {overlay!r}, not allow or deny")
             s.overlay = overlay
-            if block.get("root_max_age"):
-                try:
-                    parse_duration(str(block["root_max_age"]))
-                except ValueError as exc:
-                    raise policy_unavailable(f"{path}: defaults.attestation.root_max_age is not a duration") from exc
         else:
-            for key in _USER_ONLY:
+            for key in _sync_yaml.USER_ONLY:
                 if key in block:
                     warnings.warn(
                         f"defaults.attestation.{key} in {path} takes effect only from ~/.podium/sync.yaml; ignored",

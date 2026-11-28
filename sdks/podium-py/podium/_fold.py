@@ -75,7 +75,9 @@ def _drop_dot_after_i(cps: list[int]) -> list[int]:
     combining class 0 or 230 between them, which is the After_I condition of
     Unicode. A mark of another class commutes with the dot, so every
     canonically equivalent spelling folds alike, and ``i`` U+0301 U+0307
-    keeps its dot, because U+0301 is of class 230.
+    keeps its dot, because U+0301 is of class 230. A dropped dot is no
+    character between them, so ``i`` U+0307 U+0307 and U+0130 U+0307 fold to
+    ``i`` too.
     """
     out: list[int] = []
     starter_i = False
@@ -83,10 +85,12 @@ def _drop_dot_after_i(cps: list[int]) -> list[int]:
         ccc = CCC.get(cp, 0)
         if ccc == 0:
             starter_i = cp == 0x69
-        elif starter_i and ccc == 230:
+        elif starter_i and cp == 0x0307:
+            # A dropped dot blocks nothing, so a second U+0307 after the
+            # same i is dropped too, and the fold is idempotent.
+            continue
+        elif ccc == 230:
             starter_i = False
-            if cp == 0x0307:
-                continue
         out.append(cp)
     return out
 

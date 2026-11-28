@@ -149,7 +149,7 @@ def test_key_signed_bundle_rules():
     assert _reason(lambda: v.accepts(ab.Signer(issuer="i", identity="x"))) == "issuer"
     assert _reason(lambda: ab.verify_key_signed(key_bundle(other, statement([("a", _D)])), pk)) == "signature"
     assert _reason(lambda: ab.verify_key_signed(key_bundle(key, statement([("a", _D)]), tlogEntries=[{}]), pk)) == "log_entry"
-    assert _reason(lambda: ab.verify_key_signed(key_bundle(key, statement([("a", _D)]), certificate={"rawBytes": "AA=="}), pk)) == "signature"
+    assert _reason(lambda: ab.verify_key_signed(key_bundle(key, statement([("a", _D)]), certificate={"rawBytes": "AA=="}), pk)) == "parse"
     for subjects in (
         [(".podium/signed-at/1", _D), (".podium/signed-at/2", _D)],
         [(".podium/signed-at/01", _D)],
@@ -421,3 +421,265 @@ def test_key_bundle_under_a_certificate_signer_is_invalid(tmp_path):
     with pytest.raises(RegistryError):
         checker.verify("team/apply", "", rec, {"attestations": [{"digest": ac.attestation_digest(raw)}]})
     assert key_policy_text(key.pem)
+
+
+# ---------------------------------------------------------------------------
+# Review round 1 of #273.
+# ---------------------------------------------------------------------------
+
+
+def _bundle_json() -> dict:
+    return json.loads(_bundle())
+
+
+# Spec: §4.7.11 (Bundle format) — protobuf JSON strictness of a key-signed bundle.
+def test_key_bundle_strictness():
+    key = SigningKey()
+    pk = ab.parse_public_key(key.pem)
+    stmt = statement([("team/x@1.0.0", _D)])
+    good = json.loads(key_bundle(key, stmt))
+
+    def variant(f) -> bytes:
+        d = json.loads(json.dumps(good))
+        f(d)
+        return json.dumps(d).encode()
+
+    dup = key_bundle(key, stmt).replace(b'"payload": ', b'"payload": "e30=", "payload": ', 1)
+    for raw in (
+        variant(lambda d: d.__setitem__("extra", 1)),
+        dup,
+        variant(lambda d: d["verificationMaterial"].__setitem__("x509CertificateChain", {"certificates": []})),
+        variant(lambda d: d.__setitem__("media_type", d["mediaType"])),
+        variant(lambda d: d["dsseEnvelope"].__setitem__("payload_type", "x")),
+        variant(lambda d: d.__setitem__("messageSignature", {"signature": "AA=="})),
+        variant(lambda d: d["verificationMaterial"].__setitem__("publicKey", "x")),
+        variant(lambda d: d["verificationMaterial"].__setitem__("tlogEntries", {})),
+        variant(lambda d: d["dsseEnvelope"]["signatures"][0].__setitem__("other", 1)),
+    ):
+        assert _reason(lambda: ab.verify_key_signed(raw, pk)) == "parse"
+    assert ab.verify_key_signed(variant(lambda d: d["verificationMaterial"].__setitem__("tlogEntries", None)), pk)
+
+
+# Spec: §4.7.11 (Bundle format) — a certificate bundle with a repeated envelope member.
+def test_certificate_bundle_duplicate_payload():
+    root = ab.Root(json.dumps(BUNDLES["roots"]["public-good"]).encode())
+    good = next(c for c in BUNDLES["cases"] if c["name"] == "valid on a transparency-log instance")
+    text = good["bundle"] if isinstance(good["bundle"], str) else json.dumps(good["bundle"])
+    legit = json.loads(text)["dsseEnvelope"]["payload"]
+    for a, b in ((legit, "e30="), ("e30=", legit)):
+        doc = text.replace(f'"payload": "{legit}"', f'"payload": "{a}", "payload": "{b}"', 1)
+        assert doc != text
+        assert _reason(lambda: ab.verify_certificate_bundle(doc.encode(), "p", root)) == "parse"
+
+
+# Spec: §4.7.11 (Acceptance conditions) — the library verifies the payload Podium code read.
+def test_payload_read_by_the_library_must_match(monkeypatch):
+    pytest.importorskip("sigstore")
+    root = ab.Root(json.dumps(BUNDLES["roots"]["public-good"]).encode())
+    good = next(c for c in BUNDLES["cases"] if c["name"] == "valid on a transparency-log instance")
+    raw = (good["bundle"] if isinstance(good["bundle"], str) else json.dumps(good["bundle"])).encode()
+    real = ab.load_sigstore
+
+    class Other:
+        def __init__(self, trusted_root):
+            pass
+
+        def verify_dsse(self, bundle, policy):
+            return ab.IN_TOTO_PAYLOAD_TYPE, b"{}"
+
+    def patched():
+        b, t, _, m, e = real()
+        return b, t, Other, m, e
+
+    monkeypatch.setattr(ab, "load_sigstore", patched)
+    assert _reason(lambda: ab.verify_certificate_bundle(raw, "p", root)) == "payload"
+
+
+# Spec: §4.7.11 (Log entries) — a malformed member refuses the bundle, and the next one meets the requirement.
+def test_malformed_log_entry_members_are_refusals():
+    pytest.importorskip("sigstore")
+    root = ab.Root(json.dumps(BUNDLES["roots"]["public-good"]).encode())
+    case = next(c for c in BUNDLES["cases"] if c["name"] == "valid on a transparency-log instance")
+    good = (case["bundle"] if isinstance(case["bundle"], str) else json.dumps(case["bundle"])).encode()
+
+    def mut(f) -> bytes:
+        d = json.loads(good)
+        f(d["verificationMaterial"]["tlogEntries"][0])
+        return json.dumps(d).encode()
+
+    bad = [
+        mut(lambda e: e.__setitem__("kindVersion", "x")),
+        mut(lambda e: e["inclusionProof"].__setitem__("checkpoint", "x")),
+        mut(lambda e: e.__setitem__("inclusionProof", [1])),
+    ]
+    for raw in bad:
+        assert _reason(lambda: ab.verify_certificate_bundle(raw, "public-good", root)) in ("parse", "log_entry")
+    store = {ac.attestation_digest(bad[0]): bad[0], ac.attestation_digest(good): good}
+    pf = ap.PolicyFile("p", ap.PolicyDocument(), {}, ap.PublicGoodRoot(load=lambda: root))
+    req = ap.Requirement((ap.PolicySigner(ab.Signer(**case["signer"]), "public-good"),))
+    checker = ac.Checker(ap.no_policy(), store.__getitem__)
+    st = ab.parse_statement(ab.parse_bundle(good).payload)
+    name, hexd = st.subjects[1][0], st.subjects[1][1]["sha256"]
+    digest, _ = checker._meet_requirement(pf, req, list(store.items()), name, ["sha256:" + hexd])
+    assert digest == "sha256:" + hexd
+
+
+# Spec: §4.7.11 (Attestation check) — no error leaves the check without a code.
+def test_unexpected_errors_become_codes(monkeypatch):
+    key = SigningKey()
+    raw = key_bundle(key, statement([("team/apply@1.0.0", _D)]))
+    f = ap.PolicyFile("p", ap.parse_policy_document(key_policy_text(key.pem).encode()), {})
+    pol = ap.Policy([ap.Source(ap.USER, "s", "", [f])])
+    checker = ac.Checker(pol, lambda d: raw)
+    rec = {"id": "team/apply", "version": "1.0.0", "type": "rule", "frontmatter": "", "manifest_body": "", "resources": {}}
+    members = {"attestations": [{"digest": ac.attestation_digest(raw)}]}
+
+    def boom(*a, **k):
+        raise KeyError("x")
+
+    monkeypatch.setattr(ab, "verify_key_signed", boom)
+    with pytest.raises(RegistryError) as exc:
+        checker.verify("team/apply", "", rec, members)
+    assert (exc.value.code, exc.value.details) == ("materialize.attestation_invalid", {"constraint": "parse"})
+    monkeypatch.setattr(checker, "_fetch", boom)
+    with pytest.raises(RegistryError) as exc:
+        checker.verify("team/apply", "", rec, members)
+    assert exc.value.code == "materialize.attestation_invalid"
+
+
+# Spec: §4.7.11 (Attestation check step 8) — the cache is bounded in bytes.
+def test_bundle_cache_is_bounded_in_bytes():
+    bodies = {}
+    for i in range(20):
+        b = bytes([i]) * 60
+        bodies[ac.attestation_digest(b)] = b
+    checker = ac.Checker(ap.no_policy(), bodies.__getitem__, max_bytes=64)
+    for d in bodies:
+        checker._bundle(d)
+        assert sum(len(b) for b in checker._bundles.values()) <= 16 * 64
+
+
+# Spec: §4.7.11 (Attestation check step 8) — the fetch timeout is a deadline on the whole fetch.
+def test_fetch_deadline_against_a_dripping_registry():
+    import http.server
+    import socketserver
+    import threading
+    import time
+
+    class Drip(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - signature inherited
+            self.send_response(200)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            try:
+                for _ in range(12):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.2)
+            except OSError:
+                pass
+
+        def log_message(self, *a):
+            pass
+
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Drip)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    try:
+        fetch = ac.http_bundle_fetcher(f"http://127.0.0.1:{srv.server_address[1]}", dict, 1 << 20, 0.5)
+        start = time.monotonic()
+        with pytest.raises(RegistryError) as exc:
+            fetch("sha256:" + "0" * 64)
+        assert exc.value.code == "network.registry_unreachable"
+        assert time.monotonic() - start < 1.5
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# Spec: §4.7.11 (Maximum age), §7.6.3 — the library's cached root.
+def test_production_root_freshness(monkeypatch):
+    pytest.importorskip("sigstore")
+    from sigstore import models
+    from podium import _attest_config as acfg
+
+    doc = json.dumps(BUNDLES["roots"]["public-good"])
+
+    class Inner:
+        def to_json(self):
+            return doc
+
+    class Config:
+        trusted_root = type("T", (), {"_inner": Inner()})()
+
+    calls = {"online": True}
+
+    def production(offline=False):
+        if not offline and not calls["online"]:
+            raise OSError("no network")
+        if offline and calls.get("no_cache"):
+            raise OSError("no cache")
+        return Config()
+
+    monkeypatch.setattr(models.ClientTrustConfig, "production", staticmethod(production))
+    assert acfg.production_root(1.0)().lists_logs() == (True, True)
+    calls["online"] = False
+    monkeypatch.setattr(acfg, "_cached_root_age", lambda: 10.0)
+    with pytest.raises(RegistryError) as exc:
+        acfg.production_root(5.0)()
+    assert exc.value.code == "materialize.attestation_root_stale"
+    assert acfg.production_root(0.0)().lists_logs() == (True, True)
+    assert acfg.production_root(60.0)().lists_logs() == (True, True)
+    calls["no_cache"] = True
+    with pytest.raises(RegistryError) as exc:
+        acfg.production_root(60.0)()
+    assert exc.value.code == "config.attestation_policy_unavailable"
+
+
+# Spec: §4.7.11 (Maximum age) — a stale root reaches the check with its own code.
+def test_stale_root_code_reaches_the_check():
+    from podium._attest_failure import fail
+
+    def stale():
+        raise fail("materialize.attestation_root_stale")
+
+    pf = ap.PolicyFile("p", ap.PolicyDocument(), {}, ap.PublicGoodRoot(load=stale))
+    ps = ap.PolicySigner(ab.Signer(issuer="i", identity="x"), "public-good")
+    checker = ac.Checker(ap.no_policy(), None)
+    with pytest.raises(RegistryError) as exc:
+        checker._verify_for(pf, ps, "d", b"{}")
+    assert exc.value.code == "materialize.attestation_root_stale"
+
+
+# Spec: §4.7.11 (Key-based signers) — PEM reading as Go's encoding/pem reads it.
+def test_pem_matches_go():
+    key = SigningKey()
+    pem = key.pem
+    body = "".join(pem.strip().splitlines()[1:-1])
+    head = body[:20]
+    ok = [
+        pem,
+        pem.replace(head, head[:10] + " " + head[10:]),
+        pem.replace(head, head[:10] + "\t" + head[10:]),
+        pem.replace("-----BEGIN PUBLIC KEY-----", "-----BEGIN PUBLIC KEY----- "),
+        pem.replace("-----BEGIN PUBLIC KEY-----\n", "-----BEGIN PUBLIC KEY-----\n\n"),
+        pem.replace("\n", "\r\n"),
+    ]
+    bad = [
+        pem.replace(head, head[:10] + ch + head[10:]) for ch in ("\x0c", "\x0b", " ", " ")
+    ] + [
+        pem.replace("\n-----END", "-----END"),
+        pem.replace("-----END PUBLIC KEY-----", "-----END PUBLIC KEY----- x"),
+        pem.replace("-----END PUBLIC KEY-----", "-----END PRIVATE KEY-----"),
+        pem + "\ntrailing",
+        "-----BEGIN PUBLIC KEY-----\n",
+        "-----BEGIN PUBLIC KEY\n" + body + "\n-----END PUBLIC KEY-----",
+    ]
+    for p in ok:
+        ab.parse_public_key(p)
+    for p in bad:
+        with pytest.raises(ValueError):
+            ab.parse_public_key(p)
+    assert ab._pem_decode("junk\n-----BEGIN X-----\n" + body + "\n-----END X-----\n")[0] == "X"
+    assert ab._pem_decode("-----BEGIN X-----\nk: v\n" + body + "\n-----END X-----\n")[1] == {"k": "v"}
+    assert ab._pem_decode("-----BEGIN X-----\n-----END X-----\n")[2] == b""

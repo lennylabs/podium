@@ -447,3 +447,33 @@ def test_skipped_taker_displaces_nothing():
 def test_resource_tree_exemption_needs_a_well_formed_id():
     assert out.reserved_violation(out.Unit(out.FILE, ".podium/resources/../x", ".."))
     assert out.reserved_violation(out.Unit(out.FILE, ".podium/resources/.x/y", ".x"))
+
+
+# Spec: §6.6, §7.6.3 — a symbolic link under the destination does not redirect a write.
+def test_materialize_resolves_directory_links(tmp_path, signing_key):
+    from podium import MaterializeError
+
+    dest = tmp_path / "dest"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (dest / "fin").mkdir(parents=True)
+    (dest / "fin" / "pay").symlink_to(outside)
+    owner = _owner(tmp_path, signing_key, ["fin/**"])
+    with pytest.raises(MaterializeError):
+        _artifact("fin/pay", owner).materialize(str(dest))
+    assert list(outside.iterdir()) == []
+    # A link inside the destination writes where it resolves, and the record
+    # lists the resolved units.
+    (dest / "fin" / "pay").unlink()
+    (dest / "real").mkdir()
+    (dest / "fin" / "pay").symlink_to(dest / "real")
+    _artifact("fin/pay", owner).materialize(str(dest))
+    assert (dest / "real" / "ARTIFACT.md").exists()
+    units = json.loads((dest / ".podium" / "outputs.json").read_text())["units"]
+    assert "real/ARTIFACT.md" in {u["path"] for u in units}
+    # A link at the written file itself is refused.
+    (dest / "real" / "ARTIFACT.md").unlink()
+    (dest / "real" / "ARTIFACT.md").symlink_to(outside / "x")
+    with pytest.raises(MaterializeError):
+        _artifact("fin/pay", owner).materialize(str(dest))
+    assert not (outside / "x").exists()

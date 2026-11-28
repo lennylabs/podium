@@ -179,6 +179,27 @@ def _safe_join(root: str, rel: str) -> str:
     return target
 
 
+def _resolved_under(root: str, path: str) -> str:
+    """Resolve path through its directory links and keep it inside root.
+
+    Spec: §6.6, §7.6.3
+
+    ``_safe_join`` refuses a path that escapes ``root`` by its text, and this
+    refuses one that a symbolic link under ``root`` carries out of it: the
+    path's directories resolve with ``realpath`` and must stay under the
+    resolved root, and the path itself is no symbolic link, as the Go writer
+    refuses a link at a written file. Returns the resolved path, which the
+    write and the ownership comparison use.
+    """
+    if os.path.islink(path):
+        raise MaterializeError(f"{path!r} is a symbolic link")
+    real_root = os.path.realpath(root)
+    real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    if real != real_root and not real.startswith(real_root.rstrip(os.sep) + os.sep):
+        raise MaterializeError(f"{path!r} resolves outside the destination root")
+    return real
+
+
 def _write_file(path: str, content: bytes) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as fh:
@@ -530,8 +551,11 @@ def _materialize_canonical(
         body = fetch(link["presigned_url"])
         _delivery.check_linked(body, link.get("content_hash") or "", f"large resource {rel!r}")
         files.append((path, body))
-    base = os.path.normpath(to)
-    owned = [(os.path.relpath(path, base).replace(os.sep, "/"), path, data) for path, data in files]
+    base = os.path.realpath(to)
+    owned = []
+    for path, data in files:
+        real = _resolved_under(to, path)
+        owned.append((os.path.relpath(real, base).replace(os.sep, "/"), real, data))
     _outputs.guarded_write(base, artifact_id, owned, owner.policy, owner.stale_after, _write_file)
     return [path for path, _ in files]
 

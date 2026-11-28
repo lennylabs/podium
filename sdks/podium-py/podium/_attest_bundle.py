@@ -276,6 +276,82 @@ class ParsedBundle:
     signature: bytes
 
 
+# The members of the bundle messages that a protobuf JSON reader admits,
+# by JSON name. A message is a dict of its members, a repeated message a
+# one-element list, and a scalar None. The groups list the members of one
+# oneof, of which a bundle sets at most one.
+_SCHEMA: dict = {
+    "mediaType": None,
+    "verificationMaterial": {
+        "publicKey": {"hint": None},
+        "x509CertificateChain": {"certificates": [{"rawBytes": None}]},
+        "certificate": {"rawBytes": None},
+        "tlogEntries": [
+            {
+                "logIndex": None,
+                "logId": {"keyId": None},
+                "kindVersion": {"kind": None, "version": None},
+                "integratedTime": None,
+                "inclusionPromise": {"signedEntryTimestamp": None},
+                "inclusionProof": {
+                    "logIndex": None,
+                    "rootHash": None,
+                    "treeSize": None,
+                    "hashes": None,
+                    "checkpoint": {"envelope": None},
+                },
+                "canonicalizedBody": None,
+            }
+        ],
+        "timestampVerificationData": {"rfc3161Timestamps": [{"signedTimestamp": None}]},
+    },
+    "dsseEnvelope": {"payload": None, "payloadType": None, "signatures": [{"sig": None, "keyid": None}]},
+    "messageSignature": {"messageDigest": {"algorithm": None, "digest": None}, "signature": None},
+}
+_ONEOFS = (
+    ("dsseEnvelope", "messageSignature"),
+    ("publicKey", "x509CertificateChain", "certificate"),
+)
+
+
+def _snake(name: str) -> str:
+    return re.sub(r"(?<!^)([A-Z])", r"_\1", name).lower()
+
+
+def _check_schema(obj: Any, schema: dict, where: str) -> None:
+    """Refuse a member a protobuf JSON reader refuses, as ``parse``.
+
+    A member of another name, a member given under both its JSON name and
+    its field name, two members of one oneof, and a message member that is
+    not an object or an array of objects are refused, as Go's protojson
+    refuses them when it reads a bundle.
+    """
+    if obj is None:
+        return
+    if not isinstance(obj, dict):
+        raise BundleRefusal("parse", f"{where} is not an object")
+    names = {n: n for n in schema} | {_snake(n): n for n in schema}
+    set_names: list[str] = []
+    for key, value in obj.items():
+        name = names.get(key)
+        if name is None:
+            raise BundleRefusal("parse", f"{where} holds the member {key!r}, which the bundle format does not name")
+        if name in set_names:
+            raise BundleRefusal("parse", f"{where} holds the member {name} twice")
+        set_names.append(name)
+        sub = schema[name]
+        if isinstance(sub, dict):
+            _check_schema(value, sub, f"{where}.{name}")
+        elif isinstance(sub, list) and value is not None:
+            if not isinstance(value, list):
+                raise BundleRefusal("parse", f"{where}.{name} is not an array")
+            for i, item in enumerate(value):
+                _check_schema(item, sub[0], f"{where}.{name}[{i}]")
+    for group in _ONEOFS:
+        if sum(1 for n in group if n in set_names and obj.get(n, obj.get(_snake(n))) is not None) > 1:
+            raise BundleRefusal("parse", f"{where} sets more than one of {', '.join(group)}")
+
+
 def parse_bundle(raw: bytes) -> ParsedBundle:
     """Apply the bundle format checks of §4.7.11 in Podium code.
 
@@ -289,6 +365,11 @@ def parse_bundle(raw: bytes) -> ParsedBundle:
     members = _decode_object(raw, "parse", "the bundle")
     if members.get("mediaType") not in MEDIA_TYPES:
         raise BundleRefusal("media_type", "the mediaType member names no accepted bundle version")
+    # A JSON reader keeps one of two same-named members, and two readers can
+    # keep different ones, so a repeated member anywhere refuses the bundle.
+    if _has_duplicate_member(raw):
+        raise BundleRefusal("parse", "an object of the bundle names one member twice")
+    _check_schema(members, _SCHEMA, "the bundle")
     material = _member(members, "verificationMaterial")
     if not isinstance(material, dict):
         raise BundleRefusal("parse", "the bundle carries no verification material")
@@ -593,9 +674,66 @@ def match_signer(f: CertificateFields, s: Signer) -> None:
 # Key-based signers.
 # ---------------------------------------------------------------------------
 
-_PEM_BLOCK = re.compile(
-    r"-----BEGIN ([^\r\n-]*)-----\r?\n((?:[^:\r\n]*\r?\n)*?)-----END \1-----", re.DOTALL
-)
+def _pem_line(data: str) -> tuple[str, str]:
+    """Port of encoding/pem getLine: one line without its end and trailing blanks."""
+    i = data.find("\n")
+    if i < 0:
+        i = j = len(data)
+    else:
+        j = i + 1
+        if i > 0 and data[i - 1] == "\r":
+            i -= 1
+    return data[:i].rstrip(" \t"), data[j:]
+
+
+def _pem_decode(data: str) -> tuple[str, dict[str, str], bytes, str] | None:
+    """Port of Go's encoding/pem Decode for the first block of data.
+
+    Returns the type, the headers, the bytes, and the rest, or None when no
+    block decodes. The body admits spaces, tabs, carriage returns, and line
+    feeds between its base64 characters and nothing else, as Go does.
+    """
+    rest = data
+    while True:
+        if rest.startswith("-----BEGIN "):
+            rest = rest[len("-----BEGIN ") :]
+        elif "\n-----BEGIN " in rest:
+            rest = rest.split("\n-----BEGIN ", 1)[1]
+        else:
+            return None
+        type_line, rest = _pem_line(rest)
+        if not type_line.endswith("-----"):
+            continue
+        ptype = type_line[: -len("-----")]
+        headers: dict[str, str] = {}
+        while True:
+            if not rest:
+                return None
+            line, nxt = _pem_line(rest)
+            if ":" not in line:
+                break
+            key, val = line.split(":", 1)
+            headers[key.strip()] = val.strip()
+            rest = nxt
+        if not headers and rest.startswith("-----END "):
+            end, trailer_at = 0, len("-----END ")
+        else:
+            end = rest.find("\n-----END ")
+            trailer_at = end + len("\n-----END ")
+        if end < 0:
+            continue
+        trailer = rest[trailer_at:]
+        need = len(ptype) + len("-----")
+        if len(trailer) < need or not trailer[:need].startswith(ptype) or not trailer[:need].endswith("-----"):
+            continue
+        if _pem_line(trailer[need:])[0]:
+            continue
+        body = "".join(ch for ch in rest[:end] if ch not in " \t\r\n")
+        try:
+            der = base64.b64decode(body.encode("ascii"), validate=True)
+        except (binascii.Error, ValueError, UnicodeEncodeError):
+            continue
+        return ptype, headers, der, _pem_line(rest[end + len("\n-----END ") - 1 :])[1]
 
 
 def _load_crypto():
@@ -632,15 +770,16 @@ def parse_public_key(text: str) -> PublicKey:
         raise ValueError("the public_key value does not open with a PEM block")
     if trimmed.count("-----BEGIN") != 1 or trimmed.count("-----END") != 1:
         raise ValueError("the public_key value holds text or a second block beside the PEM block")
-    m = _PEM_BLOCK.fullmatch(trimmed)
-    if m is None:
-        raise ValueError("the PEM block does not decode, holds a header line, or holds text after it")
-    if m.group(1) != "PUBLIC KEY":
-        raise ValueError(f"the PEM block has the type {m.group(1)!r}, not PUBLIC KEY")
-    try:
-        der = base64.b64decode("".join(m.group(2).split()), validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise ValueError("the PEM block does not decode") from exc
+    block = _pem_decode(trimmed)
+    if block is None:
+        raise ValueError("the PEM block does not decode")
+    ptype, headers, der, rest = block
+    if ptype != "PUBLIC KEY":
+        raise ValueError(f"the PEM block has the type {ptype!r}, not PUBLIC KEY")
+    if headers:
+        raise ValueError("the PEM block holds a header line")
+    if rest.strip(" \t\r\n"):
+        raise ValueError("the public_key value holds text or a second block after the PEM block")
     ec, _, serialization, _ = _load_crypto()
     try:
         key = serialization.load_der_public_key(der)
@@ -866,10 +1005,15 @@ def _check_log_entry(entry: dict[str, Any], root: Root) -> dict[str, Any]:
     if not isinstance(kind, str) or not isinstance(api_version, str):
         raise BundleRefusal("log_entry", "the log entry body names no kind or apiVersion")
     label = _member(entry, "kindVersion") or {}
+    if not isinstance(label, dict):
+        raise BundleRefusal("log_entry", "the kindVersion member is not an object")
     if label.get("kind") != kind or label.get("version") != api_version:
         raise BundleRefusal("log_entry", "the kindVersion label differs from the signed body")
     proof = _member(entry, "inclusionProof") or {}
-    envelope = (_member(proof, "checkpoint") or {}).get("envelope")
+    checkpoint = _member(proof, "checkpoint") or {}
+    if not isinstance(checkpoint, dict):
+        raise BundleRefusal("log_entry", "the checkpoint member is not an object")
+    envelope = checkpoint.get("envelope")
     if not isinstance(envelope, str) or not envelope:
         raise BundleRefusal("log_entry", "the entry carries no checkpoint")
     origin = envelope.split("\n", 1)[0]
@@ -1006,9 +1150,14 @@ def verify_certificate_bundle(raw: bytes, instance: str, root: Root) -> Verified
         raise BundleRefusal("parse", "the library does not parse the bundle") from exc
     recorder = _RecordingPolicy()
     try:
-        verifier_cls(trusted_root=root.library()).verify_dsse(bundle, recorder)
+        payload_type, payload = verifier_cls(trusted_root=root.library()).verify_dsse(bundle, recorder)
     except Exception as exc:  # noqa: BLE001 - the library refuses with several types
         raise BundleRefusal(_library_reason(exc), "the library refused the bundle") from exc
+    # The library decodes the envelope with its own reader. The statement
+    # this module read must be the payload whose signature the library
+    # verified, so a payload that two readers decode differently is refused.
+    if payload_type != b.payload_type or bytes(payload) != b.payload:
+        raise BundleRefusal("payload", "the payload the library verified differs from the payload read")
     from cryptography.hazmat.primitives.serialization import Encoding
 
     fields = read_certificate_fields(recorder.cert.public_bytes(Encoding.DER))

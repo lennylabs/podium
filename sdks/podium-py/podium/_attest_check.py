@@ -15,6 +15,7 @@ code of a failed requirement.
 from __future__ import annotations
 
 import hashlib
+import socket
 import threading
 import urllib.error
 import urllib.parse
@@ -36,6 +37,7 @@ from ._attest_failure import (
     CODE_ATTESTATION_INVALID,
     CODE_ATTESTATION_MISMATCH,
     CODE_ATTESTATION_MISSING,
+    CODE_ATTESTATION_ROOT_STALE,
     CODE_ATTESTATION_UNTRUSTED,
     CODE_REGISTRY_UNREACHABLE,
     AttestationFailure,
@@ -155,7 +157,10 @@ def http_bundle_fetcher(
     status and a malformed body are ``materialize.attestation_invalid``
     (``fetch``), a body beyond the base64 length of a bundle at the size
     limit by more than 1 KiB is ``limits``, and a transport failure is
-    ``network.registry_unreachable``. Each fetch runs under ``timeout``.
+    ``network.registry_unreachable``. ``timeout`` is a deadline on the whole
+    fetch, the connection, the headers, and every read of the body, so a
+    registry that sends its answer a byte at a time cannot hold the fetch
+    past it; a fetch that reaches it is ``network.registry_unreachable``.
 
     Spec: §4.7.11 (Attestation check step 8)
     """
@@ -164,9 +169,33 @@ def http_bundle_fetcher(
     def fetch(digest: str) -> bytes:
         url = base_url.rstrip("/") + "/v1/attestations/" + urllib.parse.quote(digest, safe=":")
         req = urllib.request.Request(url, headers=headers())
+        held: dict[str, object] = {}
+
+        def run() -> None:
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - the configured registry
+                    held["sock"] = getattr(getattr(resp.fp, "raw", None), "_sock", None)
+                    held["body"] = resp.read(limit + 1)
+            except BaseException as exc:  # noqa: BLE001 - handed to the caller below
+                held["error"] = exc
+
+        worker = threading.Thread(target=run, name="podium-bundle-fetch", daemon=True)
+        worker.start()
+        worker.join(timeout)
+        if worker.is_alive():
+            # Shutting the socket down wakes the worker's blocked read; closing
+            # the response would wait for the lock that read holds.
+            sock = held.get("sock")
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)  # type: ignore[attr-defined]
+                except OSError:
+                    pass
+            raise fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch reached its deadline")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - the configured registry
-                body = resp.read(limit + 1)
+            if "error" in held:
+                raise held["error"]  # type: ignore[misc]
+            body = held["body"]  # type: ignore[assignment]
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 raise BundleNotFound(digest) from exc
@@ -175,6 +204,7 @@ def http_bundle_fetcher(
             raise fail(CODE_ATTESTATION_INVALID, C_FETCH, f"the registry answered the bundle fetch with {exc.code}") from exc
         except (urllib.error.URLError, OSError) as exc:
             raise fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch did not reach the registry") from exc
+        assert isinstance(body, bytes)
         if len(body) > limit:
             raise fail(CODE_ATTESTATION_INVALID, C_LIMITS, "the bundle response exceeds the size limit")
         return decode_bundle_response(body)
@@ -220,7 +250,12 @@ class Checker:
             return res
         res.checked = True
         try:
-            self._check(requested_id, rec, members, res)
+            try:
+                self._check(requested_id, rec, members, res)
+            except AttestationFailure:
+                raise
+            except Exception as exc:  # noqa: BLE001 - no error leaves the check without a code
+                raise fail(CODE_ATTESTATION_INVALID, "", "the attestation check failed") from exc
         except AttestationFailure as exc:
             if res.resolution.mode == policy.REQUIRE:
                 raise
@@ -291,7 +326,10 @@ class Checker:
         raw = self.fetch_bundle(digest)  # type: ignore[misc]
         if attestation_digest(raw) == digest and len(raw) <= self.max_bytes:
             with self._lock:
-                if len(self._bundles) >= 256:
+                # The cache holds at most 256 bundles and 16 bundles of the
+                # size limit in bytes, and empties when either bound is met.
+                total = sum(len(b) for b in self._bundles.values())
+                if len(self._bundles) >= 256 or total + len(raw) > 16 * self.max_bytes:
                     self._bundles.clear()
                 self._bundles[digest] = raw
         return raw
@@ -314,6 +352,11 @@ class Checker:
                     v = self._verify_for(f, ps, digest, raw)
                 except bundles.BundleRefusal as exc:
                     observations.append(Observation(reason=exc.reason))
+                    continue
+                except (AttestationFailure, ImportError):
+                    raise
+                except Exception:  # noqa: BLE001 - a bundle no reader handles is a bundle that does not parse
+                    observations.append(Observation(reason="parse"))
                     continue
                 o = Observation(verified=True)
                 try:
@@ -339,6 +382,8 @@ class Checker:
         try:
             root = f.root(ps.instance)
         except AttestationFailure as exc:
+            if exc.code == CODE_ATTESTATION_ROOT_STALE:
+                raise
             raise fail(CODE_ATTESTATION_INVALID, "", f"the trusted root of instance {ps.instance} is not available: {exc.message}") from exc
         try:
             return self._memoized(

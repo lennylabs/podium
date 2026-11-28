@@ -57,7 +57,8 @@ is raised as an `AttestationWarning`. The `attestation_policy_file` argument
 names policy files and the `attestation_policy` argument sets a default mode,
 beside `PODIUM_ATTESTATION_POLICY_FILE`, `PODIUM_ATTESTATION_POLICY`, and the
 `defaults.attestation` block of `~/.podium/sync.yaml` and the workspace
-`sync.yaml`. Certificate signers need the `podium-sdk[attest]` extra, which
+`sync.yaml`, which the client parses with PyYAML by the rules `podium sync`
+applies. Certificate signers need the `podium-sdk[attest]` extra, which
 installs the Sigstore project's `sigstore` library, and an instance without a
 transparency log, such as `github`, is refused at construction because that
 library requires a log entry. Key-based signers need only `cryptography`.

@@ -317,57 +317,6 @@ def test_sync_yaml_sources(tmp_path, monkeypatch, signing_key):
     assert s.overlay == ""
 
 
-# Spec: §7.5.2 (defaults.attestation)
-@pytest.mark.parametrize(
-    "text",
-    [
-        "defaults:\n  attestation: require\n",
-        "defaults:\n  attestation:\n    policy: require\n    policy: warn\n",
-        "defaults:\n  attestation:\n    polcy: require\n",
-        "defaults:\n  attestation:\n    pin_signers: maybe\n",
-        "defaults:\n  attestation:\n    policy: true\n",
-        "defaults:\n  attestation:\n    policy: &a require\n",
-        "defaults:\n  attestation:\n    policy: \"re\\qquire\"\n",
-        "defaults:\n  attestation:\n    policy: 'require\n",
-        "defaults:\n  attestation:\n    layer_roots: x\n",
-        "defaults:\n  attestation:\n    layer_roots:\n      a: true\n",
-        "defaults:\n  attestation:\n    overlay: sometimes\n",
-        "defaults:\n  attestation:\n    root_max_age: forever\n",
-        "defaults:\n  x: 1\ndefaults:\n  y: 2\n",
-        "defaults:\n  attestation:\n    policy require\n",
-        "defaults:\n  attestation:\n      policy: warn\n    overlay: deny\n",
-        "defaults:\n  attestation:\n    policy: none\n  attestation:\n    policy: warn\n",
-        "defaults:\n\tattestation:\n",
-    ],
-)
-def test_malformed_attestation_blocks_refuse(tmp_path, text):
-    home = tmp_path / "home"
-    (home / ".podium").mkdir(parents=True)
-    (home / ".podium" / "sync.yaml").write_text(text, encoding="utf-8")
-    with pytest.raises(RegistryError) as exc:
-        acfg.resolve(None, None, {}, str(tmp_path), str(home))
-    assert exc.value.code == "config.attestation_policy_unavailable"
-
-
-# Spec: §7.5.2 (defaults.attestation)
-def test_attestation_block_forms(tmp_path):
-    p = tmp_path / "sync.yaml"
-    p.write_text(
-        "# c\ndefaults:\n  attestation:\n    policy: \"w\\\"a\\\\rn\"\n    overlay: ~\n    layer_roots: {}\n"
-        "    pin_signers: FALSE\nprofiles: {}\n",
-        encoding="utf-8",
-    )
-    assert acfg.read_attestation_block(str(p)) == {"policy": 'w"a\\rn', "layer_roots": {}, "pin_signers": False}
-    p.write_text("defaults:\n  registry: x\n", encoding="utf-8")
-    assert acfg.read_attestation_block(str(p)) is None
-    p.write_text("profiles: {}\n", encoding="utf-8")
-    assert acfg.read_attestation_block(str(p)) is None
-    p.write_bytes(b"\xff")
-    with pytest.raises(acfg.BlockError):
-        acfg.read_attestation_block(str(p))
-    assert acfg.read_attestation_block(str(tmp_path / "none.yaml")) is None
-
-
 # Spec: §6.6.2 (Locking), §13.12
 @pytest.mark.parametrize("value, seconds", [("10s", 10.0), ("0.5h", 1800.0), ("1h1m1s", 3661.0), ("+15s", 15.0), ("", 10.0)])
 def test_durations(value, seconds):
