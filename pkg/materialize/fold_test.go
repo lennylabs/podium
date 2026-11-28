@@ -63,4 +63,12 @@ func TestFoldName_DottedCapitalIDecomposed(t *testing.T) {
 	if got := FoldName("ị̇"); got != FoldName("Ị̇") || got != "ị" {
 		t.Errorf("a dot after a mark below = %+q", got)
 	}
+	// After_I: U+0327 is class 202, so the dot after it is dropped; a dot
+	// after another base stays.
+	if got := FoldName("İ̧"); got != "i̧" {
+		t.Errorf("I U+0327 U+0307 = %+q", got)
+	}
+	if got := FoldName("ȧ"); got != "ȧ" {
+		t.Errorf("a U+0307 = %+q", got)
+	}
 }

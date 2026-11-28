@@ -107,9 +107,9 @@ func withoutHFSIgnored(s string) string {
 	return b.String()
 }
 
-// dropDotAfterI drops each U+0307 whose nearest preceding starter is i with
-// no other mark of combining class 230 between them, in a decomposed and
-// canonically ordered sequence, so U+0130 and its canonical equivalents
+// dropDotAfterI drops each U+0307 that follows i with no character of
+// canonical combining class 0 or 230 between them (the After_I condition of
+// Unicode chapter 3), in a decomposed and canonically ordered sequence, so U+0130 and its canonical equivalents
 // I+U+0307 and i+U+0307 fold to i, as APFS and the NTFS upcase table
 // resolve them. The rule only joins names, so it fails closed.
 func dropDotAfterI(rs []rune) []rune {
