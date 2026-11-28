@@ -47,8 +47,11 @@ func writePolicyDir(t *testing.T, h *sh.Harness, dir, name, text string) string 
 
 // syncInputs returns loader inputs over env, home, and a workspace.
 func syncInputs(env map[string]string, home, ws string, stderr *bytes.Buffer) syncAttestationInputs {
+	// The machine file of a test is absent unless a test names one, so no
+	// test reads /etc/podium/sync.yaml of the machine it runs on.
 	return syncAttestationInputs{ctx: context.Background(), getenv: func(k string) string { return env[k] },
-		cwd: ws, startDir: ws, home: home, stderr: stderr, now: time.Now()}
+		cwd: ws, startDir: ws, home: home, stderr: stderr, now: time.Now(),
+		machine: sync.MachineFileOptions{Dir: filepath.Join(os.TempDir(), "podium-test-no-machine-file")}}
 }
 
 // Spec: §7.5 (Author attestation), §4.7.11 (Policy sources) — podium sync

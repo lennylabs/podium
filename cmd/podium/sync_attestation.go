@@ -32,9 +32,12 @@ type syncAttestationInputs struct {
 	// is where the workspace sync.yaml files are discovered.
 	cwd, startDir string
 	// home locates ~/.podium/sync.yaml and the root copy; empty skips both.
-	home   string
-	stderr io.Writer
-	now    time.Time
+	home string
+	// machine selects the machine file and the owners its check trusts.
+	// The zero value is the platform file under the production check.
+	machine sync.MachineFileOptions
+	stderr  io.Writer
+	now     time.Time
 }
 
 // newSyncAttestation builds the memoized §4.7.11 consumer trust policy
@@ -156,9 +159,10 @@ func (b *syncPolicyBuilder) environment() error {
 	return nil
 }
 
-// files adds the defaults.attestation blocks of the user's sync.yaml and of
-// the workspace files, and returns the blocks in precedence order, low to
-// high. The user's file supplies the overlay setting.
+// files adds the defaults.attestation blocks of the user's sync.yaml, of the
+// machine file, and of the workspace files, and returns the blocks in
+// precedence order, low to high. The two user files supply the overlay
+// setting and the layer roots.
 func (b *syncPolicyBuilder) files(att *sync.Attestation) ([]*sync.AttestationBlock, error) {
 	var blocks []*sync.AttestationBlock
 	if b.in.home != "" {
@@ -167,18 +171,21 @@ func (b *syncPolicyBuilder) files(att *sync.Attestation) ([]*sync.AttestationBlo
 			return nil, err
 		}
 		if blk != nil {
-			if err := b.addBlock(blk, attest.UserSource, b.userRoot(blk)); err != nil {
+			if err := b.addUserBlock(att, blk, b.userRoot(blk)); err != nil {
 				return nil, err
 			}
-			// Spec: §7.5 (Author attestation) — overlay and layer_roots
-			// take effect from the user's file alone.
-			att.Overlay = blk.Overlay
-			for id, root := range blk.LayerRoots {
-				att.LayerRoots[id] = root
-			}
-			att.UserLayerRoots = len(blk.LayerRoots) > 0
 			blocks = append(blocks, blk)
 		}
+	}
+	blk, err := b.machineBlock()
+	if err != nil {
+		return nil, err
+	}
+	if blk != nil {
+		if err := b.addUserBlock(att, blk, b.machineRoot(blk)); err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, blk)
 	}
 	ws, ok := sync.DiscoverWorkspace(b.in.startDir)
 	if !ok || b.in.startDir == "" {
@@ -205,6 +212,51 @@ func (b *syncPolicyBuilder) files(att *sync.Attestation) ([]*sync.AttestationBlo
 		blocks = append(blocks, blk)
 	}
 	return blocks, nil
+}
+
+// machineBlock reads the defaults.attestation block of the machine file
+// through its ownership check. A file that exists and fails the check is
+// ignored and reported on standard error with the machine_file warning
+// text, because the standard error is where podium sync reports; a file
+// that passes and does not parse refuses the invocation.
+//
+// Spec: §7.5 (Author attestation), §4.7.11 (Machine file)
+func (b *syncPolicyBuilder) machineBlock() (*sync.AttestationBlock, error) {
+	mf, err := sync.ReadMachineConfig(b.in.machine)
+	switch {
+	case errors.Is(err, sync.ErrMachineFileUnsafe):
+		_, _ = fmt.Fprintf(b.in.stderr, "warning: %s (constraint machine_file): ignoring the machine sync.yaml: %v\n", attest.CodePolicyUnavailable, err)
+		return nil, nil
+	case err != nil:
+		return nil, policyUnavailable("the machine sync.yaml: %v", err)
+	case mf == nil:
+		return nil, nil
+	}
+	return mf.Config.Defaults.AttestationBlock(mf.Path)
+}
+
+// addUserBlock adds the block of a user file, ~/.podium/sync.yaml or the
+// machine file, and folds its user-only keys into att: the stricter
+// overlay of the two files, and the layer roots of both, where a layer
+// that the two files map to different roots refuses the invocation
+// because neither root can be chosen over the other.
+//
+// Spec: §7.5 (Author attestation)
+func (b *syncPolicyBuilder) addUserBlock(att *sync.Attestation, blk *sync.AttestationBlock, root func() (sign.AttestationInstance, error)) error {
+	if err := b.addBlock(blk, attest.UserSource, root); err != nil {
+		return err
+	}
+	if blk.Overlay == sync.OverlayDeny || att.Overlay == "" {
+		att.Overlay = blk.Overlay
+	}
+	for id, r := range blk.LayerRoots {
+		if prev, ok := att.LayerRoots[id]; ok && prev != r {
+			return policyUnavailable("%s: defaults.attestation.layer_roots maps layer %q to %q, and another user file maps it to %q", blk.Path, id, r, prev)
+		}
+		att.LayerRoots[id] = r
+	}
+	att.UserLayerRoots = att.UserLayerRoots || len(blk.LayerRoots) > 0
+	return nil
 }
 
 // ignoreUserOnlyKeys names on standard error the keys that take effect from
@@ -310,6 +362,26 @@ func (b *syncPolicyBuilder) userRoot(blk *sync.AttestationBlock) func() (sign.At
 			return b.refreshedRoot(blk.RootMaxAge)
 		}
 		return b.environmentRoot()
+	}
+}
+
+// machineRoot returns the public-good root of the rules of the policy file
+// of the machine file: its trusted_root_file, or the refreshed root under
+// its root_max_age and the default age when it sets none. The root
+// settings of the environment do not apply, so neither a user nor a CI job
+// changes the root under which a rule of the machine file is checked.
+//
+// Spec: §7.5 (Author attestation), §4.7.11 (Machine file)
+func (b *syncPolicyBuilder) machineRoot(blk *sync.AttestationBlock) func() (sign.AttestationInstance, error) {
+	return func() (sign.AttestationInstance, error) {
+		if blk.TrustedRootFile != "" {
+			return publicGoodFromFile(blk.TrustedRootFile, b.in.now)
+		}
+		maxAge := sign.DefaultRootMaxAge
+		if blk.RootMaxAgeSet {
+			maxAge = blk.RootMaxAge
+		}
+		return b.refreshedRoot(maxAge)
 	}
 }
 
