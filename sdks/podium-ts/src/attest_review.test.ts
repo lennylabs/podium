@@ -3,7 +3,7 @@
 // Spec: §4.7.11, §6.6, §6.6.2, §7.5.2, §7.6.3
 
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -364,5 +364,27 @@ describe("the release date of the embedded root", () => {
   it("is empty in a checkout, in the line the release workflow stamps", async () => {
     const src = await readFile(new URL("./attest/root_date.ts", import.meta.url), "utf-8");
     expect(src).toMatch(/^export const EMBEDDED_ROOT_DATE = "";$/m);
+  });
+});
+
+// Review round 2 of #274: a dangling directory link at <id> that names a
+// path outside the destination writes nothing there.
+describe("a dangling directory link", () => {
+  it("writes nothing outside the destination", async () => {
+    const dest = await mkdtemp(join(tmpdir(), "podium-dest-"));
+    const outside = await mkdtemp(join(tmpdir(), "podium-outside-"));
+    try {
+      await mkdir(join(dest, "team"), { recursive: true });
+      await symlink(join(outside, "newdir"), join(dest, "team", "rule"));
+      const art = new LoadedArtifact({
+        id: "team/rule", type: "rule", version: "1.0.0", frontmatter: "---\ntype: rule\n---\n", manifest_body: "",
+        resources: { "x.sh": "x\n" }, large_resources: {},
+      });
+      await expect(art.materialize(dest)).rejects.toThrow();
+      expect(await readdir(outside)).toEqual([]);
+    } finally {
+      await rm(dest, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 });

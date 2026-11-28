@@ -55,22 +55,50 @@ function unquote(s: string): { value: string; rest: string } {
       }
       return { value: out, rest: s.slice(i + 1) };
     }
-    if (q === '"' && c === '"') {
-      const raw = s.slice(0, i + 1);
-      try {
-        return { value: JSON.parse(raw) as string, rest: s.slice(i + 1) };
-      } catch {
-        throw new Unsupported("a double-quoted scalar with an escape outside JSON's");
-      }
-    }
+    if (q === '"' && c === '"') return { value: out, rest: s.slice(i + 1) };
     if (q === '"' && c === "\\") {
-      i += 2;
+      const { text, length } = yamlEscape(s, i);
+      out += text;
+      i += length;
       continue;
     }
     out += c;
     i++;
   }
 }
+
+// YAML_ESCAPES are the one-character escapes of a double-quoted scalar
+// that gopkg.in/yaml.v3 decodes (scannerc.go); every other escape
+// character is "unknown escape character" there, \/ included, which JSON
+// admits.
+const YAML_ESCAPES: Record<string, string> = {
+  "0": "\0", a: "\x07", b: "\b", t: "\t", "\t": "\t", n: "\n", v: "\v", f: "\f", r: "\r", e: "\x1b",
+  " ": " ", '"': '"', "'": "'", "\\": "\\", N: "\x85", _: "\xa0", L: "\u2028", P: "\u2029",
+};
+const HEX_LENGTHS: Record<string, number> = { x: 2, u: 4, U: 8 };
+
+// yamlEscape decodes the escape that begins at s[i], a backslash, as
+// gopkg.in/yaml.v3 does: a one-character escape of YAML_ESCAPES, or \x,
+// \u, or \U with exactly 2, 4, or 8 hexadecimal digits naming a code point
+// that is no surrogate and at most U+10FFFF. Any other escape is refused.
+function yamlEscape(s: string, i: number): { text: string; length: number } {
+  const c = s[i + 1];
+  if (c === undefined) throw new Unsupported("a quoted scalar that spans lines");
+  if (Object.hasOwn(YAML_ESCAPES, c)) return { text: YAML_ESCAPES[c], length: 2 };
+  const n = HEX_LENGTHS[c];
+  if (n === undefined) throw new Unsupported("an escape that YAML does not define");
+  const digits = s.slice(i + 2, i + 2 + n);
+  if (digits.length !== n || !/^[0-9A-Fa-f]+$/.test(digits)) throw new Unsupported("an escape without its hexadecimal digits");
+  const cp = Number.parseInt(digits, 16);
+  if ((cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) throw new Unsupported("an escape of no Unicode character");
+  return { text: String.fromCodePoint(cp), length: 2 + n };
+}
+
+// YAML_PRINTABLE is the character set a YAML stream may hold, as
+// gopkg.in/yaml.v3 checks it on input: tab, line feed, carriage return,
+// U+0020 to U+007E, U+0085, U+00A0 to U+D7FF, U+E000 to U+FFFD, and
+// U+10000 and above.
+const NOT_PRINTABLE = /[^\t\n\r\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
 
 // stripComment removes a trailing comment and white space from plain text,
 // where a comment begins at a # after white space.
@@ -301,6 +329,7 @@ class Block {
 
 // parseSyncYAML parses a sync.yaml in the subset, or throws Unsupported.
 export function parseSyncYAML(text: string): Node | undefined {
+  if (NOT_PRINTABLE.test(text)) throw new Unsupported("a character that YAML does not allow in a stream");
   const lines: Line[] = [];
   let started = false;
   for (const raw of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {

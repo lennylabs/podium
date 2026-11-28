@@ -125,3 +125,24 @@ describe("the forms of review round 1 of #274", () => {
     expect(tagOf({ kind: "scalar", value: "12", quoted: true })).toBe("str");
   });
 });
+
+// Review round 2 of #274 (N1): a double-quoted scalar takes the escapes of
+// gopkg.in/yaml.v3 and no others, so \/, which JSON admits, refuses the file
+// as it refuses it in Go.
+describe("escapes of a double-quoted scalar", () => {
+  const value = (q: string) => readAttestationBlock(`defaults:\n  attestation: {policy_file: ${q}}\n`, "/w/sync.yaml", false)?.policy_file;
+  it("refuses an escape that yaml.v3 does not define", () => {
+    for (const q of ['"\\/x"', '"\\q"', '"\\x4"', '"\\uD800"', '"\\U00110000"', '"\\u00"']) {
+      expect(outcome(`defaults:\n  attestation: {policy_file: ${q}}\n`, false), q).toBe("refused");
+    }
+  });
+  it("decodes the escapes that yaml.v3 defines", () => {
+    expect(value('"a\\tb\\x41\\u00e9\\U0001F600\\_\\N\\L\\P\\e\\0\\ \\"\\\\\\\'"')).toBe(
+      "a\tbA\u00e9\u{1F600}\u00a0\u0085\u2028\u2029\u001b\u0000 \"\\'",
+    );
+    expect(value('"a\tb"')).toBe("a\tb");
+  });
+  it("refuses a character that a YAML stream may not hold", () => {
+    expect(outcome("defaults:\n  attestation:\n    policy_file: a\u0001b\n", false)).toBe("refused");
+  });
+});
