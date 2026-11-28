@@ -60,7 +60,8 @@ var ntfsI = map[rune]string{0x131: "i"}
 
 // dropDotAfterI drops each U+0307 that follows "i" with no character of
 // canonical combining class 0 or 230 between them (the After_I condition of
-// Unicode chapter 3), in a decomposed and canonically ordered sequence.
+// Unicode chapter 3), in a decomposed and canonically ordered sequence. A
+// dot that the rule drops does not count as a character between.
 func dropDotAfterI(s string) string {
 	rs := []rune(s)
 	out := rs[:0:0]
@@ -361,7 +362,7 @@ func vectorFile() []byte {
 	for _, s := range []string{
 		"ᾀ", "ᾀ", "ᾀ", "Finance/Pay", "café/pay", "café/pay",
 		"CAFÉ/PAY", ".claude/skills/pay./scripts/x.sh ", "a. . /b", "‌.git/HEAD", ".POD‌IUM/sync.lock",
-		"straße", "STRASSE", "\u0130stanbul", "I\u0307stanbul", "i\u0307stanbul", "\u0131stanbul", "Istanbul", "a\u0130b", "aI\u0307b", "ai\u0307b", "i\u0323\u0307", "i\u0301\u0307", "I\u0307\u0301", "I\u0327\u0307", "\u0130", "I\u0307", "i\u0307", "a\u0307", "j\u0307", "\u0131\u0307", "\u13A0pay", "\uAB70pay", "\u13F0", "\u13F8", "ﬃx", "각", "각", "Dž", "ǅ",
+		"straße", "STRASSE", "\u0130stanbul", "I\u0307stanbul", "i\u0307stanbul", "\u0131stanbul", "Istanbul", "a\u0130b", "aI\u0307b", "ai\u0307b", "i\u0323\u0307", "i\u0301\u0307", "I\u0307\u0301", "I\u0327\u0307", "i\u0307\u0307", "i\u0307\u0307\u0307", "\u0130\u0307", "I\u0307\u0307", "i\u0307\u0301\u0307", "\u0130", "I\u0307", "i\u0307", "a\u0307", "j\u0307", "\u0131\u0307", "\u13A0pay", "\uAB70pay", "\u13F0", "\u13F8", "ﬃx", "각", "각", "Dž", "ǅ",
 	} {
 		add(s)
 	}
