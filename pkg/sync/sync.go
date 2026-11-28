@@ -63,6 +63,10 @@ var (
 // directory where adapter output lands. AdapterID selects the HarnessAdapter
 // from the registry; the default is "none" (canonical layout pass-through).
 type Options struct {
+	// LockStaleAfter is the staleness limit of the lock of the output
+	// record, PODIUM_LOCK_STALE_AFTER, which the caller validates at its
+	// start; zero is the default of 10 seconds (§6.6.2 Locking).
+	LockStaleAfter  time.Duration
 	RegistryPath    string
 	Target          string
 	AdapterID       string
@@ -371,6 +375,13 @@ func Run(opts Options) (*Result, error) {
 	// attestation check decide each selected record before anything is
 	// written. A refused record is skipped and its previous output kept.
 	records, refused, blocked := checkSelected(context.Background(), selectRecords(opts.Scope, view.records, toggles), priorLock, view.att, res)
+	// Spec: §6.6.2 — the output record of the target, under its lock when
+	// the policy keeps one, is read before the comparison.
+	tr, err := openTargetRecord(opts.Target, view.att, opts.LockStaleAfter, opts.DryRun, res)
+	if err != nil {
+		return nil, err
+	}
+	defer tr.release()
 
 	adapted := make([]adaptedRecord, 0, len(records))
 	for _, rec := range records {
@@ -395,7 +406,7 @@ func Run(opts Options) (*Result, error) {
 	// Spec: §6.6 (Output ownership) — the output units of the run are
 	// compared before anything is written, and a record the attestation
 	// check refused still blocks the units its output would write.
-	ownershipRun(a, opts.Target, adapted, blocked, view.att, refused, res)
+	displaced := ownershipRun(a, opts.Target, adapted, blocked, view.att, tr, refused, res)
 	all := withoutIDs(view.records, refused)
 
 	allFiles := []adapter.File{}
@@ -475,8 +486,20 @@ func Run(opts Options) (*Result, error) {
 		currentPaths[f.Path] = true
 		fileMerge[f.Path] = mergeKind(f.Op)
 	}
-	changed, fileHashes, err := writeTarget(opts.Target, allFiles, currentPaths, priorPaths, kept)
+	// Spec: §6.6.1 — an ID under require that takes a unit from an ID
+	// under a less strict mode removes every recorded output of that ID.
+	if err := tr.removeDisplaced(opts.Target, displaced, res); err != nil {
+		return nil, err
+	}
+	changed, fileHashes, err := writeTarget(opts.Target, allFiles, currentPaths, priorPaths, kept, tr.check)
 	if err != nil {
+		return nil, err
+	}
+	written := map[string]bool{}
+	for _, art := range res.Artifacts {
+		written[art.ID] = true
+	}
+	if err := tr.update(opts.Target, adapted, written, displaced, priorLock, refused, view.att); err != nil {
 		return nil, err
 	}
 
@@ -978,12 +1001,12 @@ func selectRecords(scope ScopeFilter, all []materialRecord, toggles LockToggles)
 // The second result maps each current path to the digest of its bytes on disk
 // after the write, which is the §7.5.3 file hash (materialize.FileHash) the
 // lock records for a standalone path.
-func writeTarget(target string, files []adapter.File, current map[string]bool, prior map[string]LockArtifact, kept keptOutput) (bool, map[string]string, error) {
+func writeTarget(target string, files []adapter.File, current map[string]bool, prior map[string]LockArtifact, kept keptOutput, check func() error) (bool, map[string]string, error) {
 	priorOnly := priorOnlyPaths(current, prior)
 	beforeCurrent, unobservedCurrent := tolerantDigests(current, readRecorded(target))
 	beforePrior, unobservedPrior := tolerantDigests(priorOnly, readRecorded(target))
 
-	if err := materialize.WriteKeeping(target, files, kept.keepFunc()); err != nil {
+	if err := materialize.WriteChecked(target, files, kept.keepFunc(), check); err != nil {
 		return false, nil, err
 	}
 	// A workspace sync keeps a stale file the hash check refuses and only
