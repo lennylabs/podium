@@ -203,6 +203,9 @@ _SCENARIOS = {
         {"ws/.podium/sync.yaml": "defaults:\n  attestation: {policy: warn}\n  \"attestation\": {policy: none}\n"},
         "refused",
     ),
+    "ws-self-merge": ({"ws/.podium/sync.yaml": "defaults: &d\n  <<: *d\n"}, "refused"),
+    "ws-nested-merge-cycle": ({"ws/.podium/sync.yaml": "a: &a {x: &b {<<: *a}}\ndefaults: *b\n"}, "refused"),
+    "user-alias-cycle": ({"home/.podium/sync.yaml": "defaults: &d {attestation: *d}\n"}, "refused"),
     "user-merge-dup-via-anchor": (
         {"home/.podium/sync.yaml": "defaults:\n  <<: [{attestation: {policy: none}}, {attestation: {policy: require}}]\n"},
         "refused",
@@ -307,6 +310,16 @@ def test_alias_cycles_refuse(tmp_path, text):
     for user in (False, True):
         with pytest.raises(sy.BlockError):
             _read(tmp_path, text, user=user)
+
+
+# Spec: §7.5.2 (defaults.attestation) — the merge lookup ends on a cycle by itself.
+def test_merge_lookup_guards_cycles():
+    import yaml
+
+    m = yaml.compose("x: 1\n")
+    merge = yaml.ScalarNode(sy._MERGE, "<<")
+    m.value.append((merge, m))
+    assert sy._find(m, "absent") is None
 
 
 # Spec: §7.5.2 (defaults.attestation) — review round 2 of #273: yaml.v3 resolution.

@@ -282,8 +282,16 @@ def _repeated_key(n, seen: set[int]) -> str | None:
     return None
 
 
-def _find(m, key: str):
-    """Return the value of key in mapping m, following merge keys as YAML does."""
+def _find(m, key: str, seen: set[int] | None = None):
+    """Return the value of key in mapping m, following merge keys as YAML does.
+
+    ``seen`` holds the mappings already searched, so a merge cycle that the
+    cycle check did not see ends rather than recursing.
+    """
+    seen = set() if seen is None else seen
+    if id(m) in seen:
+        return None
+    seen.add(id(m))
     for k, v in m.value:
         if _is_scalar(k) and k.value == key and k.tag != _MERGE:
             return v
@@ -293,7 +301,7 @@ def _find(m, key: str):
         sources = v.value if _is_sequence(v) else [v]
         for src in sources:
             if _is_mapping(src):
-                found = _find(src, key)
+                found = _find(src, key, seen)
                 if found is not None:
                     return found
     return None
