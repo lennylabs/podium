@@ -79,9 +79,14 @@ function lost(detail: string): AttestationFailure {
 // through an open descriptor, which revalidates the attributes on NFS and
 // queries the server on SMB, and closes the descriptor.
 export async function readLock(fs: Fs, p: string): Promise<{ token: string; mtimeMs: number }> {
-  const h = await fs.open(p, "r");
+  // The lock is opened without following a link and without blocking, and
+  // must be a regular file, so a FIFO or a link at its path, such as one to
+  // /dev/stdin, neither hangs the reader nor reads another file.
+  const { constants } = await import("node:fs");
+  const h = await fs.open(p, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const st = await h.stat();
+    if (!st.isFile()) throw new NotRegular(p);
     const buf = new Uint8Array(64);
     const { bytesRead } = await h.read(buf, 0, 64, 0);
     return { token: new TextDecoder().decode(buf.subarray(0, bytesRead)), mtimeMs: st.mtimeMs };
@@ -89,6 +94,9 @@ export async function readLock(fs: Fs, p: string): Promise<{ token: string; mtim
     await h.close();
   }
 }
+
+// NotRegular reports a lock path that holds no regular file.
+class NotRegular extends Error {}
 
 // RecordLock is a held lock of the output record of one destination.
 export class RecordLock {
@@ -125,6 +133,7 @@ export class RecordLock {
     const lockPath = path.join(destination, ...OUTPUT_LOCK_PATH.split("/"));
     const deadline = Date.now() + waitMs;
     for (;;) {
+      await RecordLock.refuseIrregular(fs, lockPath);
       const created = await RecordLock.tryCreate(fs, lockPath);
       if (created) {
         const l = new RecordLock(fs, dir, lockPath, staleAfterMs, created.handle, created.token);
@@ -137,6 +146,21 @@ export class RecordLock {
         throw fail(CODE_OUTPUT_CONFLICT, C.record, `the lock of the output record outlasted the deadline: ${lockPath}`);
       }
       await sleep(jitter(200, 500));
+    }
+  }
+
+  // refuseIrregular fails at once, with the constraint record, when the lock
+  // path holds a link, a FIFO, or anything else that is no regular file,
+  // because no consumer creates such a lock and it never becomes stale.
+  private static async refuseIrregular(fs: Fs, lockPath: string): Promise<void> {
+    let st;
+    try {
+      st = await fs.lstat(lockPath);
+    } catch {
+      return;
+    }
+    if (!st.isFile()) {
+      throw fail(CODE_OUTPUT_CONFLICT, C.record, `the lock of the output record is not a regular file: ${lockPath}`);
     }
   }
 

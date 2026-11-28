@@ -378,6 +378,16 @@ describe("materialize() and output ownership (§6.6, §6.6.2)", () => {
     expect(warnings).toEqual(["team/rule: materialize.output_conflict (constraint record)"]);
   });
 
+  it("leaves an unreadable record as it is under a warn-only policy, and writes the output", async () => {
+    await mkdir(join(dest, ".podium"), { recursive: true });
+    await writeFile(join(dest, ".podium", "outputs.json"), "{not json");
+    vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+    const c = await client("finance/pay", "warn");
+    await (await c.loadArtifact("finance/pay")).materialize(dest);
+    expect(await readFile(join(dest, ".podium", "outputs.json"), "utf8")).toBe("{not json");
+    expect(await readFile(join(dest, "finance", "pay", "notes.txt"), "utf8")).toBe("hello\n");
+  });
+
   it("writes a record of an ID under none when the policy holds a rule above none", async () => {
     const stub = stubRegistry({ "/v1/load_artifact": await served(ruleBody("team/rule")) });
     const c = new Client({ registry: REGISTRY, fetcher: stub.fetcher, attestationPolicyFile: await policyFile(key, "require") });

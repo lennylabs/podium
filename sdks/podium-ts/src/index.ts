@@ -670,6 +670,9 @@ async function writeOwned(
   const lock = await RecordLock.acquire(root, staleAfterMs, 3 * staleAfterMs);
   try {
     let record;
+    // unreadable is set when the record does not parse; the client then
+    // leaves the file as it is, as §6.6.2 states, and records nothing.
+    let unreadable = false;
     try {
       const read = await readOutputRecord(root);
       warnEach(id, recordedPathWarnings(read.invalid));
@@ -679,6 +682,7 @@ async function writeOwned(
       const f = fail(CODE_OUTPUT_CONFLICT, C.record, err.message);
       if (policy.holdsRequire()) throw f;
       warnEach(id, [f]);
+      unreadable = true;
     }
     const resolve = (x: string) => {
       const r = policy.resolve(x);
@@ -696,6 +700,7 @@ async function writeOwned(
       dropped.push(other);
     }
     await write(check);
+    if (unreadable) return;
     const next = record ?? { units: [] };
     applyWrite(next, id, units, dropped);
     await check();

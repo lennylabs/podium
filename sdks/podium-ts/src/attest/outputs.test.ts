@@ -103,6 +103,8 @@ describe("reserved and recorded paths (§6.6, §7.5.3)", () => {
     expect(checkReservedUnit(file("a", "x/.podium"))).toBeDefined();
     expect(checkReservedUnit(file("a", ".podium/resources/a/x"))).toBeUndefined();
     expect(checkReservedUnit(file("a", ".podium/resources/b/x"))).toBeDefined();
+    expect(checkReservedUnit(file("..", ".podium/resources/../sync.yaml"))).toBeDefined();
+    expect(checkReservedUnit({ kind: "file", path: ".podium/resources/x/y", id: "x/..", reserved: false })).toBeDefined();
     for (const p of ["", "/abs", "a\\b", "a/\u0001", "a//b", "a/../b", "GIT~1/index"]) expect(checkRecordedPath(p)).toBeDefined();
   });
 });
@@ -288,6 +290,20 @@ describe("lock of the output record (§6.6.2 Locking)", () => {
     await l.refresh();
     await expect(l.check()).rejects.toMatchObject({ details: { constraint: "record" } });
     await l.release();
+  });
+
+  it("fails at once on a lock path that holds a FIFO or a link", async () => {
+    await mkdir(join(dest, ".podium"), { recursive: true });
+    await symlink("/dev/stdin", lockFile());
+    const started = Date.now();
+    await expect(RecordLock.acquire(dest, 10_000, 5_000)).rejects.toMatchObject({ details: { constraint: "record" } });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    await rm(lockFile());
+    if (process.platform !== "win32") {
+      const { execFileSync } = await import("node:child_process");
+      execFileSync("mkfifo", [lockFile()]);
+      await expect(RecordLock.acquire(dest, 10_000, 5_000)).rejects.toMatchObject({ details: { constraint: "record" } });
+    }
   });
 
   it("raises the staleness limit with a larger value", async () => {

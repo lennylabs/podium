@@ -11,7 +11,7 @@ import { C, CODE_OUTPUT_CONFLICT, fail, type AttestationFailure } from "./failur
 import { foldPath } from "./fold.js";
 import { isObject, JsonNumber, parseJsonBytes, type JsonValue } from "./json.js";
 import type { Mode } from "./policy.js";
-import { isControl, nonPortableSegment } from "./request.js";
+import { checkRequestedID, isControl, nonPortableSegment } from "./request.js";
 
 type Fs = typeof import("node:fs/promises");
 type Path = typeof import("node:path");
@@ -81,7 +81,16 @@ export function checkReservedUnit(u: Unit): string | undefined {
   if (rule) return rule;
   const folded = foldPath(u.path).split("/");
   if (folded.includes(".git")) return `.git segment in ${JSON.stringify(u.path)}`;
-  const tree = foldPath(`.podium/resources/${u.id}`) + "/";
+  // The exemption of the per-artifact tree reads the unit's ID, which a
+  // record can carry, so it applies only to a well-formed ID: an ID such as
+  // ".." would otherwise widen it to the whole of .podium/.
+  let idWellFormed = true;
+  try {
+    checkRequestedID(u.id);
+  } catch {
+    idWellFormed = false;
+  }
+  const tree = idWellFormed ? foldPath(`.podium/resources/${u.id}`) + "/" : "\0";
   if (folded[0] === ".podium" && !(folded.join("/") + "/").startsWith(tree)) {
     return `${JSON.stringify(u.path)} lies under .podium/ outside .podium/resources/${u.id}/`;
   }
