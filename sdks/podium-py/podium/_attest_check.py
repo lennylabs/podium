@@ -15,6 +15,7 @@ code of a failed requirement.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import socket
 import threading
 import urllib.error
@@ -148,6 +149,33 @@ def decode_bundle_response(body: bytes) -> bytes:
         raise fail(CODE_ATTESTATION_INVALID, C_FETCH, "the bundle is not in canonical base64") from exc
 
 
+def _opener(held: dict[str, object]) -> urllib.request.OpenerDirector:
+    """Return an opener whose connections record their socket in held once connected.
+
+    The fetch deadline shuts that socket down, which wakes a worker that a
+    registry holds before it sends its headers as well as after. Proxy
+    handling and the other handlers stay urllib's own.
+    """
+
+    def recording(base):
+        class Connection(base):
+            def connect(self):
+                super().connect()
+                held["sock"] = self.sock
+
+        return Connection
+
+    class HTTP(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(recording(http.client.HTTPConnection), req)
+
+    class HTTPS(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(recording(http.client.HTTPSConnection), req, context=self._context)
+
+    return urllib.request.build_opener(HTTP, HTTPS)
+
+
 def http_bundle_fetcher(
     base_url: str, headers: Callable[[], dict[str, str]], max_bytes: int, timeout: float
 ) -> Callable[[str], bytes]:
@@ -173,8 +201,7 @@ def http_bundle_fetcher(
 
         def run() -> None:
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - the configured registry
-                    held["sock"] = getattr(getattr(resp.fp, "raw", None), "_sock", None)
+                with _opener(held).open(req, timeout=timeout) as resp:  # noqa: S310 - the configured registry
                     held["body"] = resp.read(limit + 1)
             except BaseException as exc:  # noqa: BLE001 - handed to the caller below
                 held["error"] = exc
@@ -183,8 +210,10 @@ def http_bundle_fetcher(
         worker.start()
         worker.join(timeout)
         if worker.is_alive():
-            # Shutting the socket down wakes the worker's blocked read; closing
-            # the response would wait for the lock that read holds.
+            # Shutting the socket down wakes the worker wherever it blocks,
+            # before or after the headers; closing the response would wait
+            # for the lock that a blocked read holds. The connect itself runs
+            # under a socket timeout of the whole deadline, so it ends by then.
             sock = held.get("sock")
             if sock is not None:
                 try:

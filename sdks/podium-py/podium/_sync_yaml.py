@@ -15,9 +15,13 @@ is a string and not a boolean.
 
 from __future__ import annotations
 
+import datetime
+import math
 import os
 import re
 from dataclasses import dataclass, field
+
+from ._duration import parse_duration
 
 
 KEYS = ("policy", "policy_file", "trusted_root_file", "root_max_age", "overlay", "layer_roots", "pin_signers")
@@ -61,38 +65,184 @@ class Block:
         return key in self.values
 
 
+# The first character of a plain scalar that yaml.v3 tries to resolve.
+_HINTS = {**{c: "S" for c in "+-"}, **{c: "D" for c in "0123456789"}, **{c: "M" for c in "yYnNtTfFoO~"}, ".": "."}
+_RESOLVE_MAP = {
+    **{v: _BOOL for v in ("true", "True", "TRUE", "false", "False", "FALSE")},
+    **{v: _NULL for v in ("", "~", "null", "Null", "NULL")},
+    **{v: _TAG + "float" for v in (".nan", ".NaN", ".NAN", ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF", "-.inf", "-.Inf", "-.INF")},
+    "<<": _MERGE,
+}
+_YAML_FLOAT = re.compile(r"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$")
+_INT64 = (-(2**63), 2**63 - 1)
+_TIMESTAMPS = (
+    re.compile(r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})[Tt]([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(\.[0-9]+)?(Z|[-+][0-9]{2}:[0-9]{2})$"),
+    re.compile(r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2}) ([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(\.[0-9]+)?$"),
+    re.compile(r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})$"),
+)
+
+
+def _go_int(s: str, base: int = 0, signed: bool = True) -> bool:
+    """Report whether Go's strconv.ParseInt (or ParseUint) accepts s."""
+    neg = False
+    if s[:1] in "+-":
+        if not signed:
+            return False
+        neg = s[0] == "-"
+        s = s[1:]
+    if base == 0:
+        low = s[:2].lower()
+        if low in ("0x", "0b", "0o"):
+            base, s = {"0x": 16, "0b": 2, "0o": 8}[low], s[2:]
+        elif s.startswith("0") and len(s) > 1:
+            base, s = 8, s[1:]
+        else:
+            base = 10
+    if not s or not all(ch in "0123456789abcdefABCDEF"[: base if base <= 10 else 10 + 2 * (base - 10)] for ch in s):
+        return False
+    n = int(s, base) * (-1 if neg else 1)
+    return _INT64[0] <= n <= (_INT64[1] if signed else 2**64 - 1)
+
+
+def _go_float(s: str) -> bool:
+    """Report whether Go's strconv.ParseFloat accepts s within range."""
+    try:
+        return math.isfinite(float(s)) and "_" not in s
+    except ValueError:
+        return False
+
+
+def _timestamp(s: str) -> bool:
+    for pattern in _TIMESTAMPS:
+        m = pattern.match(s)
+        if m is None:
+            continue
+        nums = [int(g) for g in m.groups()[:6] if g is not None and g[0].isdigit()]
+        try:
+            datetime.datetime(*nums[:3])
+            if len(nums) > 3 and not (nums[3] < 24 and nums[4] < 60 and nums[5] < 60):
+                continue
+        except ValueError:
+            continue
+        return True
+    return False
+
+
+def go_tag(value: str) -> str:
+    """Return the tag yaml.v3 resolves a plain scalar to (``resolve`` in resolve.go)."""
+    hint = _HINTS.get(value[0], "") if value else "N"
+    if not hint:
+        return _STR
+    if value in _RESOLVE_MAP:
+        return _RESOLVE_MAP[value]
+    if hint == ".":
+        return _TAG + "float" if _go_float(value) else _STR
+    if hint in "DS":
+        if _timestamp(value):
+            return _TAG + "timestamp"
+        plain = value.replace("_", "")
+        if _go_int(plain) or _go_int(plain, signed=False):
+            return _TAG + "int"
+        if _YAML_FLOAT.match(plain) and _go_float(plain):
+            return _TAG + "float"
+        for prefix, base in (("0b", 2), ("-0b", 2), ("0o", 8), ("-0o", 8)):
+            if plain.startswith(prefix):
+                rest = ("-" if prefix[0] == "-" else "") + plain[len(prefix):]
+                if _go_int(rest, base) or _go_int(rest, base, signed=False):
+                    return _TAG + "int"
+                break
+    return _STR
+
+
 def _loader():
     try:
         import yaml
+        from yaml.nodes import ScalarNode
     except ImportError as exc:  # pragma: no cover - PyYAML is a dependency of the package
         raise BlockError("the PyYAML package is not installed") from exc
 
     class Loader(yaml.SafeLoader):
-        """A loader whose plain scalars resolve by the YAML 1.2 core schema."""
+        """A loader that tags scalars as gopkg.in/yaml.v3 does.
+
+        A plain scalar takes the tag that yaml.v3 resolves it to, a quoted or
+        block scalar is a string, and an explicit tag stays as written. The
+        double-quoted escapes are the ones yaml.v3 reads, so a slash escape refuses.
+        """
+
+        ESCAPE_REPLACEMENTS = {k: v for k, v in yaml.SafeLoader.ESCAPE_REPLACEMENTS.items() if k != "/"} | {"'": "'"}
+
+        def process_directives(self):
+            # yaml.v3 reads a %YAML directive of version 1.1 alone.
+            result = super().process_directives()
+            if self.yaml_version is not None and tuple(self.yaml_version) != (1, 1):
+                raise yaml.parser.ParserError(None, None, "found incompatible YAML document", None)
+            return result
+
+        def compose_scalar_node(self, anchor):
+            event = self.get_event()
+            tag = event.tag
+            if tag is None or tag == "!":
+                if event.style is not None:
+                    tag = _STR
+                elif event.value == "<<":
+                    tag = _MERGE
+                else:
+                    tag = go_tag(event.value)
+            node = ScalarNode(tag, event.value, event.start_mark, event.end_mark, style=event.style)
+            if anchor is not None:
+                self.anchors[anchor] = node
+            return node
 
     Loader.yaml_implicit_resolvers = {}
-    rules = [
-        (_BOOL, r"^(?:true|True|TRUE|false|False|FALSE)$", "tTfF"),
-        (_NULL, r"^(?:~|null|Null|NULL|)$", ["~", "n", "N", ""]),
-        (_TAG + "int", r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$", "-+0123456789"),
-        (
-            _TAG + "float",
-            r"^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
-            "-+0123456789.",
-        ),
-        (_MERGE, r"^<<$", "<"),
-    ]
-    for tag, pattern, first in rules:
-        Loader.add_implicit_resolver(tag, re.compile(pattern), list(first))
     return yaml, Loader
 
 
 def _compose(raw: bytes):
+    """Return the root node of the first document, as yaml.v3 Unmarshal reads it."""
     yaml, loader = _loader()
     try:
-        return yaml.compose(raw, Loader=loader)
+        reader = loader(raw)
+        try:
+            return reader.get_node() if reader.check_node() else None
+        finally:
+            reader.dispose()
     except yaml.YAMLError as exc:
         raise BlockError(f"the file does not parse: {exc}") from exc
+
+
+def _check_acyclic(root) -> None:
+    """Refuse a document whose aliases make a node reach itself.
+
+    An anchor referenced inside its own node, directly or through another
+    node or a merge key, has no finite reading, so the file is refused
+    rather than followed.
+    """
+    state: dict[int, int] = {}
+    stack = [(root, False)]
+    while stack:
+        node, done = stack.pop()
+        if node is None:
+            continue
+        if done:
+            state[id(node)] = 2
+            continue
+        mark = state.get(id(node))
+        if mark == 2:
+            continue
+        if mark == 1:
+            raise BlockError("an alias refers to a node that contains it")
+        state[id(node)] = 1
+        stack.append((node, True))
+        if _is_mapping(node):
+            children = [c for pair in node.value for c in pair]
+        elif _is_sequence(node):
+            children = list(node.value)
+        else:
+            children = []
+        for c in children:
+            if state.get(id(c)) == 1:
+                raise BlockError("an alias refers to a node that contains it")
+            stack.append((c, False))
 
 
 def _is_mapping(n) -> bool:
@@ -200,7 +350,9 @@ def _decode(path: str, node) -> Block:
             continue
         where = f"defaults.attestation.{key}"
         if key == "pin_signers":
-            if not _is_scalar(v) or v.tag != _BOOL:
+            # An explicit !!bool on another value, such as !!bool yes, fails
+            # yaml.v3's decode of the value, so it refuses rather than read false.
+            if not _is_scalar(v) or v.tag != _BOOL or go_tag(v.value) != _BOOL:
                 raise BlockError(f"{where}: want a boolean")
             b.values[key] = v.value in ("true", "True", "TRUE")
         elif key == "layer_roots":
@@ -211,6 +363,12 @@ def _decode(path: str, node) -> Block:
                 raise BlockError(f"{where}: want none, warn, or require, got {value!r}")
             if key == "overlay" and value not in ("allow", "deny"):
                 raise BlockError(f"{where}: want allow or deny, got {value!r}")
+            if key == "root_max_age":
+                try:
+                    if parse_duration(value) < 0:
+                        raise ValueError(value)
+                except ValueError as exc:
+                    raise BlockError(f"{where}: want a duration of zero or more, got {value!r}") from exc
             b.values[key] = value
     return b
 
@@ -253,6 +411,7 @@ def read_attestation_block(path: str, user: bool = False) -> Block | None:
     except OSError as exc:
         raise BlockError(f"cannot read the file: {exc}") from exc
     doc = _compose(raw)
+    _check_acyclic(doc)
     key = _repeated_key(doc, set())
     if key is not None:
         raise BlockError(f"key {key!r} is given twice in one mapping")

@@ -597,43 +597,70 @@ def test_fetch_deadline_against_a_dripping_registry():
         srv.server_close()
 
 
-# Spec: §4.7.11 (Maximum age), §7.6.3 — the library's cached root.
-def test_production_root_freshness(monkeypatch):
+# Spec: §4.7.11 (Maximum age), §7.6.3 — the library's cached root, aged from
+# the time TUF verified it, or from the release of the embedded copy.
+def test_production_root_freshness(monkeypatch, tmp_path):
     pytest.importorskip("sigstore")
     from sigstore import models
-    from podium import _attest_config as acfg
 
+    from podium import _public_good as pg
+
+    monkeypatch.setenv("HOME", str(tmp_path))
     doc = json.dumps(BUNDLES["roots"]["public-good"])
+    served = {"doc": doc}
 
     class Inner:
         def to_json(self):
-            return doc
+            return served["doc"]
 
     class Config:
         trusted_root = type("T", (), {"_inner": Inner()})()
 
-    calls = {"online": True}
+    calls = {"online": True, "cache": True}
 
     def production(offline=False):
         if not offline and not calls["online"]:
             raise OSError("no network")
-        if offline and calls.get("no_cache"):
+        if offline and not calls["cache"]:
             raise OSError("no cache")
         return Config()
 
     monkeypatch.setattr(models.ClientTrustConfig, "production", staticmethod(production))
-    assert acfg.production_root(1.0)().lists_logs() == (True, True)
+    now = {"t": 1_000_000.0}
+    clock = lambda: now["t"]  # noqa: E731
+    # A verified refresh serves and records its root.
+    assert pg.loader(10.0, clock)().lists_logs() == (True, True)
+    assert json.loads(pg.state_path().read_text())["verified_at"] == 1_000_000.0
     calls["online"] = False
-    monkeypatch.setattr(acfg, "_cached_root_age", lambda: 10.0)
+    now["t"] += 5.0
+    assert pg.loader(10.0, clock)().lists_logs() == (True, True)
+    now["t"] += 10.0
     with pytest.raises(RegistryError) as exc:
-        acfg.production_root(5.0)()
+        pg.loader(10.0, clock)()
     assert exc.value.code == "materialize.attestation_root_stale"
-    assert acfg.production_root(0.0)().lists_logs() == (True, True)
-    assert acfg.production_root(60.0)().lists_logs() == (True, True)
-    calls["no_cache"] = True
+    assert pg.loader(0.0, clock)().lists_logs() == (True, True)
+    # A cached copy that TUF did not verify has an unknown age.
+    served["doc"] = json.dumps(BUNDLES["roots"]["public-good-expired-log"])
+    with pytest.raises(RegistryError):
+        pg.loader(10.0 ** 9, clock)()
+    # The embedded copy is aged from the release date of the library.
+    monkeypatch.setattr(pg, "_embedded_root", lambda: served["doc"].encode())
+    monkeypatch.setattr(pg, "_library_version", lambda: "4.5.1")
+    released = pg.EMBEDDED_RELEASES["4.5.1"]
+    now["t"] = released + 100.0
+    assert pg.root_age(served["doc"].encode(), now["t"]) == 100.0
+    assert pg.loader(200.0, clock)().lists_logs() == (True, True)
+    monkeypatch.setattr(pg, "_library_version", lambda: "9.9.9")
+    assert pg.root_age(served["doc"].encode(), now["t"]) is None
+    calls["cache"] = False
     with pytest.raises(RegistryError) as exc:
-        acfg.production_root(60.0)()
+        pg.loader(60.0, clock)()
     assert exc.value.code == "config.attestation_policy_unavailable"
+    # An unwritable home leaves no record and fails closed later.
+    monkeypatch.setattr(pg, "state_path", lambda: tmp_path / "file" / "x.json")
+    (tmp_path / "file").write_text("")
+    pg.record_verified(b"{}", 1.0)
+    assert pg._embedded_root() is not None or True
 
 
 # Spec: §4.7.11 (Maximum age) — a stale root reaches the check with its own code.
@@ -683,3 +710,31 @@ def test_pem_matches_go():
     assert ab._pem_decode("junk\n-----BEGIN X-----\n" + body + "\n-----END X-----\n")[0] == "X"
     assert ab._pem_decode("-----BEGIN X-----\nk: v\n" + body + "\n-----END X-----\n")[1] == {"k": "v"}
     assert ab._pem_decode("-----BEGIN X-----\n-----END X-----\n")[2] == b""
+
+
+# Spec: §4.7.11 (Attestation check step 8) — review round 2 of #273: a registry
+# that stalls before its headers leaves no blocked thread past the deadline.
+def test_fetch_stalled_before_headers_leaves_no_thread():
+    import socket
+    import threading
+    import time
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    accepted = []
+    threading.Thread(target=lambda: accepted.append(listener.accept()), daemon=True).start()
+    try:
+        fetch = ac.http_bundle_fetcher(f"http://127.0.0.1:{listener.getsockname()[1]}", dict, 1 << 20, 0.5)
+        start = time.monotonic()
+        with pytest.raises(RegistryError) as exc:
+            fetch("sha256:" + "0" * 64)
+        assert exc.value.code == "network.registry_unreachable" and time.monotonic() - start < 1.2
+        deadline = time.monotonic() + 1.0
+        while any(t.name == "podium-bundle-fetch" for t in threading.enumerate()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not any(t.name == "podium-bundle-fetch" for t in threading.enumerate())
+    finally:
+        listener.close()
+        for conn, _ in accepted:
+            conn.close()

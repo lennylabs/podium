@@ -17,56 +17,24 @@ from __future__ import annotations
 
 import os
 import re
-import time
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from . import _attest_bundle as bundles
 from . import _attest_policy as policy
-from . import _config, _sync_yaml
+from . import _config, _public_good, _sync_yaml
+from ._duration import parse_duration
 from ._attest_failure import (
-    CODE_ATTESTATION_ROOT_STALE,
     CODE_CONFIG_INVALID,
     CODE_POLICY_UNAVAILABLE,
     AttestationFailure,
-    fail,
     policy_unavailable,
 )
 
 DEFAULT_ROOT_MAX_AGE = 2160 * 3600.0
 
 DEFAULT_STALE_AFTER = 10.0
-
-# Go's time.ParseDuration units in seconds.
-_UNITS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "μs": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}
-_DURATION_PART = re.compile(r"([0-9]*(?:\.[0-9]*)?)(ns|us|µs|μs|ms|s|m|h)")
-
-
-def parse_duration(text: str) -> float:
-    """Parse a Go duration such as ``1m30s`` and return seconds.
-
-    Raises ``ValueError`` for a value Go's ``time.ParseDuration`` refuses.
-    """
-    s = text
-    sign = 1.0
-    if s and s[0] in "+-":
-        sign = -1.0 if s[0] == "-" else 1.0
-        s = s[1:]
-    if s == "0":
-        return 0.0
-    if not s:
-        raise ValueError(f"invalid duration {text!r}")
-    total = 0.0
-    pos = 0
-    while pos < len(s):
-        m = _DURATION_PART.match(s, pos)
-        if m is None or m.group(1) in ("", "."):
-            raise ValueError(f"invalid duration {text!r}")
-        total += float(m.group(1)) * _UNITS[m.group(2)]
-        pos = m.end()
-    return sign * total
-
 
 def read_stale_after(environ: Mapping[str, str]) -> float:
     """Read ``PODIUM_LOCK_STALE_AFTER`` in seconds, validated at construction.
@@ -118,48 +86,9 @@ class Settings:
     notes: list[str] = field(default_factory=list)
 
 
-def _cached_root_age() -> float:
-    """Return the age in seconds of the library's cached public-good root."""
-    from sigstore._internal.tuf import DEFAULT_TUF_URL, TrustUpdater
-
-    path = TrustUpdater(DEFAULT_TUF_URL, True).get_trusted_root_path()
-    return time.time() - os.path.getmtime(path)
-
-
 def production_root(max_age: float):
-    """Return the loader of the public-good root that the library keeps.
-
-    The library refreshes the root from the Sigstore TUF repository and
-    caches it under the platform home. When the refresh fails, the cached
-    copy serves while it is younger than ``max_age`` seconds (zero removes
-    the limit), counted from the time the library last wrote it; an older
-    copy fails each check with ``materialize.attestation_root_stale``, as the
-    Go consumers fail on a root past ``PODIUM_SIGSTORE_ROOT_MAX_AGE``, because
-    such a root can list a key the Sigstore project has withdrawn. A root
-    that cannot be obtained at all raises
-    ``config.attestation_policy_unavailable``.
-
-    Spec: §4.7.11 (Maximum age), §7.6.3
-    """
-
-    def load() -> bundles.Root:
-        try:
-            from sigstore.models import ClientTrustConfig
-        except ImportError as exc:
-            raise policy_unavailable(str(exc)) from exc
-        try:
-            inner = ClientTrustConfig.production().trusted_root._inner
-        except Exception:  # noqa: BLE001 - a failed refresh falls back to the cached copy
-            try:
-                inner = ClientTrustConfig.production(offline=True).trusted_root._inner
-                age = _cached_root_age()
-            except Exception as exc:  # noqa: BLE001 - no copy at all leaves no root
-                raise policy_unavailable(f"the public-good trusted root cannot be obtained: {exc}") from exc
-            if max_age > 0 and age > max_age:
-                raise fail(CODE_ATTESTATION_ROOT_STALE, "", "the cached public-good root is past its maximum age")
-        return bundles.Root(inner.to_json().encode("utf-8"))
-
-    return load
+    """Return the loader of the library's public-good root under max_age seconds."""
+    return _public_good.loader(max_age)
 
 
 def _duration_setting(value: str, name: str) -> float:
@@ -173,34 +102,44 @@ def _duration_setting(value: str, name: str) -> float:
     return d
 
 
-def _workspace_file_counts(path: str, workspace: str, cwd: str) -> bool:
-    """Apply the workspace-file rule: the file counts only where its owner wrote it.
+def _own_workspace_file(path: str) -> bool:
+    """Report whether a workspace file is this user's own, by lstat.
 
-    A workspace file counts when its workspace is the working directory,
-    neither the file nor its ``.podium`` directory is a symbolic link, and
-    the user of the process owns the file by its own lstat. Any other file,
-    such as an ancestor's ``/tmp/.podium/sync.yaml`` that another local user
-    placed, is ignored with a warning.
-
-    Spec: §7.6.3
+    Neither the file nor its ``.podium`` directory is a symbolic link, and on
+    POSIX the user of the process owns the file. A file that does not exist
+    counts as the user's own. This is ``ownWorkspaceFile`` of podium-mcp.
     """
-    if not os.path.lexists(path):
+    if os.path.islink(os.path.dirname(path)):
         return False
-    reason = ""
-    if os.path.realpath(workspace) != os.path.realpath(cwd):
-        reason = "it lies in an ancestor of the working directory"
-    elif os.path.islink(os.path.dirname(path)) or os.path.islink(path):
-        reason = "it or its .podium directory is a symbolic link"
-    elif hasattr(os, "getuid") and os.lstat(path).st_uid != os.getuid():
-        reason = "another user owns it"
-    if reason:
-        warnings.warn(
-            f"{CODE_POLICY_UNAVAILABLE} (constraint workspace_file): {path} is ignored, because {reason}",
-            RuntimeWarning,
-            stacklevel=5,
-        )
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if os.path.islink(path):
         return False
-    return True
+    return not hasattr(os, "getuid") or st.st_uid == os.getuid()
+
+
+def _workspace_file_failed(path: str, workspace: str, cwd: str, exc: AttestationFailure) -> None:
+    """Apply the workspace-file rule of podium-mcp to a file that did not load.
+
+    The failure refuses construction only when the workspace is the working
+    directory and the file is the user's own; a file of an ancestor
+    workspace, such as ``/tmp/.podium/sync.yaml`` above a directory under
+    ``/tmp``, a linked file, and a file another user owns can be placed by
+    another local user, so they are ignored with a warning. A workspace
+    file that loads counts wherever it lies.
+
+    Spec: §4.7.11 (Keys), §7.6.3
+    """
+    if os.path.realpath(workspace) == os.path.realpath(cwd) and _own_workspace_file(path):
+        raise exc
+    warnings.warn(
+        f"{CODE_POLICY_UNAVAILABLE} (constraint workspace_file): ignoring the workspace file {path}, "
+        f"which is not this user's own file in the working directory: {exc.message}",
+        RuntimeWarning,
+        stacklevel=5,
+    )
 
 
 def _files(value: object) -> list[str]:
@@ -211,6 +150,40 @@ def _files(value: object) -> list[str]:
     if isinstance(value, (list, tuple)) and all(isinstance(v, str) and v for v in value):
         return list(value)
     raise policy_unavailable("attestation_policy_file must be a path or a list of paths")
+
+
+def _scope_source(cls, path, s, shared, env_root, env_age, max_age, load) -> policy.Source | None:
+    """Read one sync.yaml's block and load its policy file as a source."""
+    try:
+        block = _sync_yaml.read_attestation_block(path, user=cls == policy.USER)
+    except _sync_yaml.BlockError as exc:
+        raise policy_unavailable(f"{path}: {exc}") from exc
+    if not block:
+        return None
+    base = os.path.dirname(path)
+    pg = shared
+    if cls == policy.USER:
+        if not env_root:
+            if block.get("trusted_root_file"):
+                pg = policy.PublicGoodRoot(path=os.path.join(base, str(block.get("trusted_root_file"))))
+            elif not env_age and block.get("root_max_age") is not None:
+                age = _duration_setting(str(block.get("root_max_age")), f"{path}: defaults.attestation.root_max_age")
+                pg = policy.PublicGoodRoot(load=production_root(age))
+        s.overlay = str(block.get("overlay") or "")
+    else:
+        for key in _sync_yaml.USER_ONLY:
+            if key in block:
+                warnings.warn(
+                    f"defaults.attestation.{key} in {path} takes effect only from ~/.podium/sync.yaml; ignored",
+                    RuntimeWarning,
+                    stacklevel=5,
+                )
+    return policy.Source(
+        cls,
+        path,
+        policy.parse_mode(str(block.get("policy") or ""), f"{path}: defaults.attestation.policy"),
+        load(_files(block.get("policy_file")), base, pg),
+    )
 
 
 def resolve(
@@ -277,47 +250,17 @@ def resolve(
         scopes.append((policy.USER, user_file))
     if workspace and (not home or os.path.abspath(workspace) != os.path.abspath(home)):
         for name in ("sync.yaml", "sync.local.yaml"):
-            path = os.path.join(workspace, ".podium", name)
-            if _workspace_file_counts(path, workspace, cwd):
-                scopes.append((policy.REPOSITORY, path))
+            scopes.append((policy.REPOSITORY, os.path.join(workspace, ".podium", name)))
     for cls, path in scopes:
         try:
-            block = _sync_yaml.read_attestation_block(path, user=cls == policy.USER)
-        except _sync_yaml.BlockError as exc:
-            raise policy_unavailable(f"{path}: {exc}") from exc
-        if not block:
+            source = _scope_source(cls, path, s, shared, env_root, env_age, max_age, load)
+        except AttestationFailure as exc:
+            if cls == policy.USER or exc.code != CODE_POLICY_UNAVAILABLE:
+                raise
+            _workspace_file_failed(path, workspace or "", cwd, exc)
             continue
-        base = os.path.dirname(path)
-        pg = shared
-        if cls == policy.USER:
-            file_age = max_age
-            if block.get("root_max_age") is not None:
-                file_age = _duration_setting(str(block.get("root_max_age")), f"{path}: defaults.attestation.root_max_age")
-            if not env_root:
-                if block.get("trusted_root_file"):
-                    pg = policy.PublicGoodRoot(path=os.path.join(base, str(block.get("trusted_root_file"))))
-                elif not env_age and block.get("root_max_age") is not None:
-                    pg = policy.PublicGoodRoot(load=production_root(file_age))
-            overlay = str(block.get("overlay") or "")
-            if overlay not in ("", "allow", "deny"):
-                raise policy_unavailable(f"{path}: defaults.attestation.overlay is {overlay!r}, not allow or deny")
-            s.overlay = overlay
-        else:
-            for key in _sync_yaml.USER_ONLY:
-                if key in block:
-                    warnings.warn(
-                        f"defaults.attestation.{key} in {path} takes effect only from ~/.podium/sync.yaml; ignored",
-                        RuntimeWarning,
-                        stacklevel=4,
-                    )
-        sources.append(
-            policy.Source(
-                cls,
-                path,
-                policy.parse_mode(str(block.get("policy") or ""), f"{path}: defaults.attestation.policy"),
-                load(_files(block.get("policy_file")), base, pg),
-            )
-        )
+        if source is not None:
+            sources.append(source)
     s.policy = policy.Policy(sources)
     if s.policy.above_none():
         _check_library(s.policy)

@@ -233,37 +233,47 @@ def test_policy_scenarios(tmp_path, name):
     assert got == want
 
 
-# Spec: §7.6.3 — the workspace-file rule.
-def test_workspace_file_rule(tmp_path):
+# Spec: §4.7.11 (Keys), §7.6.3 — the workspace-file rule of podium-mcp.
+def test_workspace_file_rule(tmp_path, monkeypatch):
     ws = tmp_path / "ws"
     (ws / ".podium").mkdir(parents=True)
     (ws / "sub").mkdir()
-    (ws / ".podium" / "sync.yaml").write_text("defaults:\n  attestation: [oops]\n")
     home = tmp_path / "home"
     home.mkdir()
+    sync = ws / ".podium" / "sync.yaml"
+    # A broken ancestor file is ignored with a warning; a valid one counts.
+    sync.write_text("defaults:\n  attestation: [oops]\n")
     with pytest.warns(RuntimeWarning, match="constraint workspace_file"):
         s = acfg.resolve(None, None, {}, str(ws / "sub"), str(home))
     assert s.policy.resolve("x").mode == "none"
+    sync.write_text("defaults:\n  attestation:\n    policy: warn\n")
+    assert acfg.resolve(None, None, {}, str(ws / "sub"), str(home)).policy.resolve("x").mode == "warn"
+    # A broken file of the user's own in the working directory refuses.
+    sync.write_text("defaults:\n  attestation: [oops]\n")
     with pytest.raises(RegistryError):
         acfg.resolve(None, None, {}, str(ws), str(home))
+    sync.write_text("defaults:\n  attestation:\n    policy_file: missing.json\n")
+    with pytest.raises(RegistryError):
+        acfg.resolve(None, None, {}, str(ws), str(home))
+    # A linked file in the working directory: ignored when broken, read when valid.
     real = tmp_path / "real.yaml"
+    sync.unlink()
+    sync.symlink_to(real)
+    real.write_text("defaults:\n  attestation: [oops]\n")
+    with pytest.warns(RuntimeWarning, match="workspace_file"):
+        assert acfg.resolve(None, None, {}, str(ws), str(home)).policy.resolve("x").mode == "none"
     real.write_text("defaults:\n  attestation:\n    policy: require\n")
-    (ws / ".podium" / "sync.yaml").unlink()
-    (ws / ".podium" / "sync.yaml").symlink_to(real)
-    with pytest.warns(RuntimeWarning, match="symbolic link"):
-        s = acfg.resolve(None, None, {}, str(ws), str(home))
-    assert s.policy.resolve("x").mode == "none"
-    assert not acfg._workspace_file_counts(str(ws / ".podium" / "sync.local.yaml"), str(ws), str(ws))
+    assert acfg.resolve(None, None, {}, str(ws), str(home)).policy.resolve("x").mode == "require"
+    assert not acfg._own_workspace_file(str(sync))
+    assert acfg._own_workspace_file(str(ws / ".podium" / "sync.local.yaml"))
+    # A broken file another user owns is ignored.
+    sync.unlink()
+    sync.write_text("defaults:\n  attestation: [oops]\n")
     if hasattr(os, "getuid"):
-        (ws / ".podium" / "sync.yaml").unlink()
-        (ws / ".podium" / "sync.yaml").write_text("defaults:\n  attestation:\n    policy: warn\n")
-        real_uid = os.getuid
-        try:
-            os.getuid = lambda: real_uid() + 1  # type: ignore[assignment]
-            with pytest.warns(RuntimeWarning, match="another user"):
-                assert not acfg._workspace_file_counts(str(ws / ".podium" / "sync.yaml"), str(ws), str(ws))
-        finally:
-            os.getuid = real_uid  # type: ignore[assignment]
+        uid = os.getuid()
+        monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+        with pytest.warns(RuntimeWarning, match="workspace_file"):
+            acfg.resolve(None, None, {}, str(ws), str(home))
 
 
 # Spec: §4.7.11 (Maximum age), §7.6.3
@@ -280,3 +290,64 @@ def test_root_max_age_settings(tmp_path):
     acfg.resolve(None, None, {"PODIUM_SIGSTORE_ROOT_MAX_AGE": "0"}, str(tmp_path), str(home))
     acfg.resolve(None, None, {}, str(tmp_path), str(home))
     assert pathlib.Path(home).exists()
+
+
+# Spec: §7.5.2 (defaults.attestation) — review round 2 of #273: alias cycles refuse.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "defaults: &d\n  <<: *d\n",
+        "a: &a [*a]\n",
+        "x: &x\n  attestation:\n    <<: *x\ndefaults: *x\n",
+        "a: &a {b: &b {a: *a}}\ndefaults: *b\n",
+        "defaults: &d\n  attestation: *d\n",
+    ],
+)
+def test_alias_cycles_refuse(tmp_path, text):
+    for user in (False, True):
+        with pytest.raises(sy.BlockError):
+            _read(tmp_path, text, user=user)
+
+
+# Spec: §7.5.2 (defaults.attestation) — review round 2 of #273: yaml.v3 resolution.
+@pytest.mark.parametrize(
+    "value",
+    ["!!bool yes", "!!bool on", "!!bool 1", "!!bool no", "yes", "on", "1", '"true"'],
+)
+def test_pin_signers_takes_a_yaml_12_boolean(tmp_path, value):
+    with pytest.raises(sy.BlockError):
+        _read(tmp_path, f"defaults:\n  attestation:\n    pin_signers: {value}\n")
+
+
+# Spec: §7.5.2 (defaults.attestation)
+@pytest.mark.parametrize(
+    "value, refused",
+    [
+        ("0b11", True), ("1_000", True), ("0X1F", True), ("0x_1", True), ("1__0", True), ("+0b1", True), ("0B1", True),
+        ("2001-12-14", True), ("2001-12-14t21:59:43.10Z", True), ("2001-12-14 21:59:43.10", True), ("1_0.5", True),
+        ("017", True), ("08", True), (".5", True), ("+.5", True), ("1e3", True), (".NaN", True), ("-0", True),
+        ("0o8", False), ("12:30", False), ("2001-13-14", False), ("1e", False), (".5_0", False), ("p.json", False),
+        ("0xFFFFFFFFFFFFFFFFFF", False), ("yes", False), ("'0b11'", False), ("!!str 0b11", False), ("! 0b11", True),
+    ],
+)
+def test_plain_scalars_resolve_as_yaml_v3(tmp_path, value, refused):
+    text = f"defaults:\n  attestation:\n    policy_file: {value}\n"
+    if refused:
+        with pytest.raises(sy.BlockError):
+            _read(tmp_path, text)
+    else:
+        assert _read(tmp_path, text).get("policy_file")
+
+
+# Spec: §7.5.2 (defaults.attestation)
+def test_escapes_documents_and_directives(tmp_path):
+    with pytest.raises(sy.BlockError):
+        _read(tmp_path, 'defaults:\n  attestation:\n    policy_file: "p\\/x.json"\n')
+    assert _read(tmp_path, "defaults:\n  attestation:\n    policy_file: \"p\\'x\"\n").get("policy_file") == "p'x"
+    assert _read(tmp_path, "---\ndefaults:\n  attestation:\n    policy: require\n---\nx: [\n").get("policy") == "require"
+    assert _read(tmp_path, "%YAML 1.1\n---\ndefaults:\n  attestation:\n    policy: warn\n").get("policy") == "warn"
+    with pytest.raises(sy.BlockError):
+        _read(tmp_path, "%YAML 1.2\n---\ndefaults:\n  attestation:\n    policy: warn\n")
+    with pytest.raises(sy.BlockError):
+        _read(tmp_path, "defaults:\n  attestation:\n    root_max_age: 1_0h\n")
+    assert sy.go_tag("<<") == sy._STR and sy.go_tag("") == sy._NULL and sy.go_tag("~") == sy._NULL

@@ -20,10 +20,12 @@ classifiers = [
 # which can carry the user's protective policy (§4.7.11, §7.5.2), and a
 # hand-written reader of a YAML subset read flow mappings, anchors, merge
 # keys, and a byte order mark as no block, so it failed open. PyYAML parses
-# the file as Go's yaml.v3 does; it has no dependency of its own. The pin is
-# the newest release that is at least two weeks old, 6.0.3; the cap lifts to
-# admit 6.0.4 (2026-11-20) once it is two weeks old.
-dependencies = ["PyYAML>=6.0.3,<6.0.4"]
+# the file as Go's yaml.v3 does, through its composer with the scalar
+# resolution of yaml.v3 (podium/_sync_yaml.py); it has no dependency of its
+# own. The range admits every 6.x release from 6.0.1, so the SDK installs
+# beside packages that pin PyYAML themselves; the suite runs on 6.0.1 and
+# 6.0.3.
+dependencies = ["PyYAML>=6.0.1,<7"]
 
 # The client verifies delivery signatures (§4.7.9, §7.6.3) with an Ed25519
 # primitive the standard library lacks. A client that resolves the always
