@@ -116,7 +116,13 @@ func CheckReservedUnit(u Unit) error {
 			return fmt.Errorf("%w: .git segment in %q", ErrUnsafeRecordedPath, u.Path)
 		}
 	}
+	// The exemption of the per-artifact tree needs a well-formed ID: an
+	// ID of the output record such as ".." would otherwise widen the tree
+	// to .podium/ itself.
 	tree := FoldPath(path.Join(".podium", "resources", u.ID)) + "/"
+	if attest.CheckRequestedID(u.ID) != nil {
+		tree = "\x00"
+	}
 	switch {
 	case folded[0] == ".podium" && !strings.HasPrefix(strings.Join(folded, "/")+"/", tree):
 		return fmt.Errorf("%w: %q lies under .podium/ outside .podium/resources/%s/", ErrUnsafeRecordedPath, u.Path, u.ID)
@@ -193,6 +199,9 @@ type Outcome struct {
 	// Failures are the contests of a render, each of which fails the
 	// target.
 	Failures []Conflict
+	// takers are the IDs under require that take a unit of each displaced
+	// ID, which Compare reads once the skips are known.
+	takers map[string][]string
 }
 
 // side is one party of a contest: an ID with the unit it brings, and whether
@@ -262,6 +271,22 @@ func Compare(c Comparison) Outcome {
 		}
 		decide(&out, parties, ct.constraint, side3{a, ma, holds(a)}, side3{b, mb, holds(b)})
 	}
+	// A holder is displaced only by an ID under require that is written: a
+	// taker that another contest skips takes no unit and removes nothing.
+	for id, c := range out.Displaced {
+		written := false
+		for _, taker := range out.takers[id] {
+			if _, skipped := out.Skipped[taker]; !skipped {
+				written = true
+			}
+		}
+		if !written {
+			delete(out.Displaced, id)
+			continue
+		}
+		out.Displaced[id] = c
+	}
+	out.takers = nil
 	for id := range out.Skipped {
 		if parties[id].Blocked {
 			delete(out.Skipped, id)
@@ -297,6 +322,10 @@ func decide(out *Outcome, parties map[string]Party, constraint string, a, b side
 			if _, done := out.Displaced[y.id]; !done {
 				out.Displaced[y.id] = Conflict{ID: y.id, Other: x.id, Constraint: constraint, Unit: y.unit}
 			}
+			if out.takers == nil {
+				out.takers = map[string][]string{}
+			}
+			out.takers[y.id] = append(out.takers[y.id], x.id)
 		}
 	}
 	switch {
