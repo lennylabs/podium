@@ -63,7 +63,40 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, blockError(path, "%v", err)
 	}
+	if key, ok := repeatedKey(&doc, map[*yaml.Node]bool{}); ok {
+		return nil, blockError(path, "key %q is given twice in one mapping", key)
+	}
 	return decodeAttestationBlock(path, attestationNode(&doc))
+}
+
+// repeatedKey returns a scalar key that a mapping of the document gives
+// twice. Decoding into a yaml.Node keeps both entries, and a lookup by name
+// would take the first, so a leading "policy: none" would drop a later
+// require; the struct decoder of podium-mcp refuses such a file, and so
+// does this reader (§7.5.2). seen guards against alias cycles.
+func repeatedKey(n *yaml.Node, seen map[*yaml.Node]bool) (string, bool) {
+	if n == nil || seen[n] {
+		return "", false
+	}
+	seen[n] = true
+	if n.Kind == yaml.MappingNode {
+		keys := map[string]bool{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i]
+			if k.Kind == yaml.ScalarNode && k.Tag != "!!merge" {
+				if keys[k.Value] {
+					return k.Value, true
+				}
+				keys[k.Value] = true
+			}
+		}
+	}
+	for _, c := range n.Content {
+		if key, ok := repeatedKey(c, seen); ok {
+			return key, true
+		}
+	}
+	return repeatedKey(n.Alias, seen)
 }
 
 // AttestationBlock decodes the defaults.attestation block that d holds,
