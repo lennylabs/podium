@@ -129,6 +129,9 @@ func Scenarios() []Scenario {
 		{Name: "machine-alias-cycle", cwd: "ws", files: map[string]string{
 			"machine/sync.yaml": "a: &a [*a]\ndefaults: {attestation: {policy: warn}}\n",
 		}},
+		{Name: "ws-billion-laughs", cwd: "ws", files: map[string]string{"ws/.podium/sync.yaml": billionLaughs()}},
+		{Name: "ws-merge-chain-2000", cwd: "ws", files: map[string]string{"ws/.podium/sync.yaml": mergeChain(2000)}},
+		{Name: "user-defaults-scalar", cwd: "ws", files: map[string]string{"home/.podium/sync.yaml": "defaults: 3\n"}},
 		{Name: "ancestor-ws-broken", cwd: "ws/sub", files: map[string]string{
 			"ws/.podium/sync.yaml": "defaults:\n  attestation:\n    policy: strict\n",
 			"ws/sub/keep":          "",
@@ -233,8 +236,43 @@ var want = map[string]string{
 	"ws-nested-merge-cycle":           `ws-nested-merge-cycle: refused`,
 	"user-alias-cycle":                `user-alias-cycle: refused`,
 	"machine-alias-cycle":             `machine-alias-cycle: refused`,
+	"ws-billion-laughs":               `ws-billion-laughs: refused`,
+	"ws-merge-chain-2000":             `ws-merge-chain-2000: refused`,
+	"user-defaults-scalar":            `user-defaults-scalar: refused`,
 	"ancestor-ws-broken":              `ancestor-ws-broken: refused`,
 	"ancestor-ws-missing-policy-file": `ancestor-ws-missing-policy-file: refused`,
 	"user-dup-defaults":               `user-dup-defaults: refused`,
 	"user-dup-attestation":            `user-dup-attestation: refused`,
+}
+
+// billionLaughs is a document of nine levels of ten aliases each, which
+// yaml.v3's schema decoder refuses as excessive aliasing.
+func billionLaughs() string {
+	var b strings.Builder
+	b.WriteString("profiles:\n  l0: &l0 [lol]\n")
+	for i := 1; i <= 9; i++ {
+		fmt.Fprintf(&b, "  l%d: &l%d [", i, i)
+		for j := 0; j < 10; j++ {
+			if j > 0 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, "*l%d", i-1)
+		}
+		b.WriteString("]\n")
+	}
+	b.WriteString("defaults:\n  attestation: {policy: warn}\n")
+	return b.String()
+}
+
+// mergeChain is a chain of n merge keys that ends in an attestation block,
+// which yaml.v3's schema decoder refuses as excessive aliasing for n of
+// 2,000.
+func mergeChain(n int) string {
+	var b strings.Builder
+	b.WriteString("profiles:\n  m0: &m0 {attestation: {policy: require}}\n")
+	for i := 1; i < n; i++ {
+		fmt.Fprintf(&b, "  m%d: &m%d {<<: *m%d}\n", i, i, i-1)
+	}
+	fmt.Fprintf(&b, "defaults:\n  <<: *m%d\n", n-1)
+	return b.String()
 }

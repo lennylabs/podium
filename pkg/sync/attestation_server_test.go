@@ -149,7 +149,7 @@ func TestReadAttestationBlock(t *testing.T) {
 		!b.RootMaxAgeSet || b.RootMaxAge.Hours() != 24 || b.Overlay != OverlayDeny || !b.PinSigners || b.LayerRoots["team"] != "agents" {
 		t.Fatalf("block = %+v, %v", b, err)
 	}
-	for _, body := range []string{"defaults:\n  registry: x\n", "x: 1\n", "", "defaults:\n  attestation: ~\n", "defaults: 3\n", "- a\n"} {
+	for _, body := range []string{"defaults:\n  registry: x\n", "x: 1\n", "", "defaults:\n  attestation: ~\n"} {
 		if b, err := ReadAttestationBlock(write(body)); err != nil || b != nil {
 			t.Errorf("%q = %+v, %v, want no block", body, b, err)
 		}
@@ -166,6 +166,10 @@ func TestReadAttestationBlock(t *testing.T) {
 		"defaults:\n  attestation:\n    layer_roots:\n      team: [a]\n",
 		"defaults:\n  attestation:\n    policy: warn\n    policy: none\n",
 		"defaults: [unclosed\n",
+		// The schema decode that podium-mcp runs refuses these as well
+		// (§7.5.2), so no consumer reads them as a file with no block.
+		"defaults: 3\n",
+		"- a\n",
 	} {
 		if _, err := ReadAttestationBlock(write(body)); err == nil || !strings.Contains(err.Error(), attest.CodePolicyUnavailable) {
 			t.Errorf("%q = %v, want a refusal", body, err)
