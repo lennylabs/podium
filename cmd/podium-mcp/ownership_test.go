@@ -138,3 +138,25 @@ func TestWriteOwned_ReservedPathAndOtherErrors(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 }
+
+// Spec: §6.6.2 (Unreadable record) — review round 1 of #272 (M2): a
+// podium-mcp server under a warn policy leaves a record it cannot read as
+// it is.
+func TestWriteOwned_WarnLeavesAnUnreadableRecord(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	recPath := filepath.Join(root, filepath.FromSlash(materialize.OutputRecordPath))
+	if err := os.MkdirAll(filepath.Dir(recPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	planted := []byte(`{"version":2,"units":[]}`)
+	if err := os.WriteFile(recPath, planted, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadSkill(t, ownershipServer(t, attest.ModeWarn), root, "finance/pay", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(recPath); string(got) != string(planted) {
+		t.Fatalf("record replaced: %s", got)
+	}
+}

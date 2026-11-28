@@ -1,0 +1,156 @@
+// Package policyscenarios holds the scenarios of the consumer trust policy
+// sources that podium sync and podium-mcp both load, and the outcome each
+// consumer gives, so a test in each consumer's package checks it against
+// one table and the two consumers agree (§4.7.11 Policy sources, User
+// sources of the MCP server; §7.5 Author attestation). It was written for
+// review round 1 of #271, which found the consumers reading one set of
+// files differently.
+package policyscenarios
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	sh "github.com/lennylabs/podium/internal/testharness/sigstoreharness"
+	"github.com/lennylabs/podium/pkg/attest"
+)
+
+// Scenario is one set of inputs that both consumers load. Paths under
+// files are relative to a fresh root: home/ is the user's home, machine/ the
+// machine directory, ws/ a workspace. cwd is relative to the root.
+type Scenario struct {
+	Name  string
+	files map[string]string
+	cwd   string
+	// machineMode is the mode of machine/sync.yaml when the scenario writes it.
+	machineMode os.FileMode
+}
+
+const policyText = `{"version":1,"instances":[{"name":"github","trusted_root_file":"{ROOT}","transparency_log":"none"}],` +
+	`"rules":[{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"issuer":"https://accounts.acme.com","identity":"alice@acme.com","instance":"github"}]}]}]}`
+
+// Scenarios returns the shared scenarios.
+func Scenarios() []Scenario {
+	return []Scenario{
+		{Name: "user-require-ws-none", cwd: "ws", files: map[string]string{
+			"home/.podium/sync.yaml": "defaults:\n  attestation:\n    policy: require\n    policy_file: user.json\n",
+			"home/.podium/user.json": policyText,
+			"ws/.podium/sync.yaml":   "defaults:\n  attestation:\n    policy: none\n    overlay: allow\n    pin_signers: false\n    layer_roots: {team: a}\n",
+		}},
+		{Name: "machine-only", cwd: "ws", files: map[string]string{
+			"machine/sync.yaml":    "defaults:\n  attestation:\n    policy: warn\n    policy_file: m.json\n    overlay: deny\n",
+			"machine/m.json":       policyText,
+			"ws/.podium/sync.yaml": "defaults:\n  attestation:\n    policy: none\n",
+		}},
+		{Name: "machine-writable", cwd: "ws", machineMode: 0o666, files: map[string]string{
+			"machine/sync.yaml": "defaults:\n  attestation:\n    policy: require\n",
+		}},
+		{Name: "user-typo-defaults-attestations", cwd: "ws", files: map[string]string{
+			"home/.podium/sync.yaml": "defaults:\n  attestations:\n    policy: require\n",
+		}},
+		{Name: "user-top-level-attestation", cwd: "ws", files: map[string]string{
+			"home/.podium/sync.yaml": "attestation:\n  policy: require\n",
+		}},
+		{Name: "user-merge-key-defaults", cwd: "ws", files: map[string]string{
+			"home/.podium/sync.yaml": "defaults:\n  <<: {attestation: {policy: require}}\n",
+		}},
+		{Name: "ws-merge-key-defaults", cwd: "ws", files: map[string]string{
+			"ws/.podium/sync.yaml": "defaults:\n  <<: {attestation: {policy: require}}\n",
+		}},
+		{Name: "home-is-workspace-local", cwd: "home", files: map[string]string{
+			"home/.podium/sync.yaml":       "defaults:\n  attestation:\n    policy: warn\n",
+			"home/.podium/sync.local.yaml": "defaults:\n  attestation:\n    policy: require\n",
+		}},
+		{Name: "user-pin-signers-only", cwd: "ws", files: map[string]string{
+			"home/.podium/sync.yaml": "defaults:\n  attestation:\n    pin_signers: true\n",
+		}},
+		{Name: "user-bad-layer-root", cwd: "ws", files: map[string]string{
+			"home/.podium/sync.yaml": "defaults:\n  attestation:\n    layer_roots: {team: '../x'}\n",
+		}},
+		{Name: "ancestor-ws-broken", cwd: "ws/sub", files: map[string]string{
+			"ws/.podium/sync.yaml": "defaults:\n  attestation:\n    policy: strict\n",
+			"ws/sub/keep":          "",
+		}},
+	}
+}
+
+// Materialize writes the scenario under a new root and returns the
+// home, machine, and cwd directories.
+func Materialize(t *testing.T, s Scenario, rootFile string) (home, machine, cwd string) {
+	t.Helper()
+	root := t.TempDir()
+	home, machine = filepath.Join(root, "home"), filepath.Join(root, "machine")
+	for _, d := range []string{home, machine} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, body := range s.files {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(strings.ReplaceAll(body, "{ROOT}", rootFile)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.machineMode != 0 {
+		if err := os.Chmod(filepath.Join(machine, "sync.yaml"), s.machineMode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return home, machine, filepath.Join(root, filepath.FromSlash(s.cwd))
+}
+
+// Line renders the outcome of one scenario.
+func Line(name string, err error, pol *attest.Policy, overlay string, machineNotice bool) string {
+	if err != nil {
+		return fmt.Sprintf("%s: refused", name)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s: overlay=%q machine_notice=%v", name, overlay, machineNotice)
+	for _, id := range []string{"finance/x", "ops/x"} {
+		r := pol.Resolve(id)
+		fmt.Fprintf(&b, " %s=%s/%s/%d", id, r.Mode, r.UserMode, len(r.Matches))
+	}
+	return b.String()
+}
+
+// Root writes a GitHub-style trusted root and returns its path.
+func Root(t *testing.T) string {
+	p := filepath.Join(t.TempDir(), "github-root.json")
+	if err := os.WriteFile(p, sh.New(t).TrustedRootJSON(sh.GitHubStyleRoot()...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// Want returns the outcome line that consumer ("sync" or "mcp") gives a
+// scenario. The consumers agree on every scenario but ancestor-ws-broken:
+// the MCP server ignores, with the workspace_file notice, a workspace
+// sync.yaml that is not this user's own file in its working directory
+// (§4.7.11 Keys), and podium sync, whose environment is a user source and
+// which discovers the workspace from where it runs, refuses it.
+func Want(consumer, name string) string {
+	if name == "ancestor-ws-broken" && consumer == "mcp" {
+		return `ancestor-ws-broken: overlay="" machine_notice=false finance/x=none/none/0 ops/x=none/none/0`
+	}
+	return want[name]
+}
+
+var want = map[string]string{
+	"user-require-ws-none":            `user-require-ws-none: overlay="" machine_notice=false finance/x=require/require/1 ops/x=require/require/0`,
+	"machine-only":                    `machine-only: overlay="deny" machine_notice=false finance/x=require/require/1 ops/x=warn/warn/0`,
+	"machine-writable":                `machine-writable: overlay="" machine_notice=true finance/x=none/none/0 ops/x=none/none/0`,
+	"user-typo-defaults-attestations": `user-typo-defaults-attestations: refused`,
+	"user-top-level-attestation":      `user-top-level-attestation: refused`,
+	"user-merge-key-defaults":         `user-merge-key-defaults: refused`,
+	"ws-merge-key-defaults":           `ws-merge-key-defaults: overlay="" machine_notice=false finance/x=require/none/0 ops/x=require/none/0`,
+	"home-is-workspace-local":         `home-is-workspace-local: overlay="" machine_notice=false finance/x=warn/warn/0 ops/x=warn/warn/0`,
+	"user-pin-signers-only":           `user-pin-signers-only: overlay="" machine_notice=false finance/x=none/none/0 ops/x=none/none/0`,
+	"user-bad-layer-root":             `user-bad-layer-root: refused`,
+	"ancestor-ws-broken":              `ancestor-ws-broken: refused`,
+}

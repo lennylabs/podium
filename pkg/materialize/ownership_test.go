@@ -193,3 +193,23 @@ func TestCheckReservedUnit(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §6.6.1 (Contested units, Reserved paths) — review round 1 of #272
+// (nits): a holder under none whose unit two IDs under different require
+// rules both claim, which are both skipped, is not displaced, because no
+// claimant writes; and the exemption of .podium/resources/<id>/ needs a
+// well-formed ID, so a recorded ID ".." does not widen it to .podium/.
+func TestCompare_NoDisplacementWithoutAWriterAndReservedIDForm(t *testing.T) {
+	t.Parallel()
+	held := []Unit{dirUnit("h", "skills/pay")}
+	resolve := func(id string) (attest.Mode, string) { return none, id }
+	out := Compare(Comparison{Run: []Party{party("a", req, dirUnit("a", "skills/pay")), party("b", req, dirUnit("b", "skills/pay"))}, Record: held, Resolve: resolve})
+	if len(out.Skipped) != 2 || len(out.Displaced) != 0 {
+		t.Fatalf("outcome = %+v", out)
+	}
+	for _, id := range []string{"..", "a/..", ""} {
+		if err := CheckReservedUnit(fileUnit(id, ".podium/sync.yaml")); err == nil {
+			t.Errorf("id %q exempted .podium/sync.yaml", id)
+		}
+	}
+}

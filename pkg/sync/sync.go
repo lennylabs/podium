@@ -1010,8 +1010,12 @@ func writeTarget(target string, files []adapter.File, current map[string]bool, p
 		return false, nil, err
 	}
 	// A workspace sync keeps a stale file the hash check refuses and only
-	// reports it (§7.5.3); removeStalePaths has already named each one.
-	_ = removeStalePaths(target, prior, current, kept)
+	// reports it (§7.5.3); removeStalePaths has already named each one. A
+	// holder of the lock of the output record reads its token before each
+	// removal and removes nothing once it lost the lock (§6.6.2 Locking).
+	if _, err := removeStalePaths(target, prior, current, kept, check); err != nil {
+		return false, nil, err
+	}
 
 	afterCurrent, err := onDiskDigests(target, current)
 	if err != nil {
@@ -1113,7 +1117,7 @@ func mergeDigests(a, b map[string]string) map[string]string {
 // its only file is removed.
 //
 // Spec: §7.5.3
-func removeStalePaths(target string, prior map[string]LockArtifact, current map[string]bool, kept keptOutput) []StaleFileKept {
+func removeStalePaths(target string, prior map[string]LockArtifact, current map[string]bool, kept keptOutput, check func() error) ([]StaleFileKept, error) {
 	var live []os.FileInfo
 	var left []StaleFileKept
 	for _, p := range slices.Sorted(maps.Keys(prior)) {
@@ -1131,6 +1135,11 @@ func removeStalePaths(target string, prior map[string]LockArtifact, current map[
 		if aliasesLive(target, p, live) {
 			continue
 		}
+		if check != nil {
+			if err := check(); err != nil {
+				return left, err
+			}
+		}
 		if entry.Merge != "" {
 			reconcileOrphanConfig(target, p, entry.Merge, kept.keepFunc())
 			continue
@@ -1142,7 +1151,7 @@ func removeStalePaths(target string, prior map[string]LockArtifact, current map[
 			}
 		}
 	}
-	return left
+	return left, nil
 }
 
 // liveFiles returns the file information of every path the run wrote and

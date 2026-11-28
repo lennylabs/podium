@@ -213,8 +213,10 @@ func TestLoadSyncAttestation_RefreshedRoot(t *testing.T) {
 	if st, ok := inst.Root.(sign.AttestationRootStatusSource); !ok || st.Status().Digest == "" {
 		t.Fatal("the root reports no status")
 	}
-	if _, err := (&syncPolicyBuilder{in: syncAttestationInputs{}}).refreshedRoot(0); err == nil {
-		t.Fatal("no home directory must refuse a refreshed root")
+	// Spec: §7.5 (Author attestation) — with no home directory the
+	// refreshed root is kept in memory rather than refused.
+	if _, err := (&syncPolicyBuilder{in: syncAttestationInputs{ctx: context.Background(), stderr: &bytes.Buffer{}}, settings: rootSettings{timeout: time.Second}}).refreshedRoot(0); err != nil {
+		t.Fatalf("no home directory: %v", err)
 	}
 }
 
