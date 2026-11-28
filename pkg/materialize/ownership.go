@@ -419,3 +419,37 @@ func constraintOf(k UnitKind) string {
 	}
 	return attest.ConstraintFile
 }
+
+// TouchesRecord applies the check of a consumer with no policy (§6.6.2 A
+// consumer with no policy): it returns the first unit of units that would
+// write a file, add a named entry, or write inside a directory that the
+// record lists, under any ID, the ID of units included, because such a
+// consumer runs no attestation check and would replace verified output
+// with output it has not checked.
+//
+// Spec: §6.6.2 (A consumer with no policy)
+func TouchesRecord(id string, units, record []Unit) (Conflict, bool) {
+	keys := map[string]Unit{}
+	dirs := map[string]Unit{}
+	for _, r := range record {
+		keys[r.key()] = r
+		if r.Kind == UnitDirectory {
+			dirs[FoldPath(r.Path)] = r
+		}
+	}
+	for _, u := range units {
+		if r, ok := keys[u.key()]; ok {
+			return Conflict{ID: id, Other: r.ID, Constraint: constraintOf(u.Kind), Unit: u}, true
+		}
+		if u.Kind == UnitEntry {
+			continue
+		}
+		segs := strings.Split(FoldPath(u.Path), "/")
+		for i := len(segs) - 1; i >= 1; i-- {
+			if r, ok := dirs[strings.Join(segs[:i], "/")]; ok {
+				return Conflict{ID: id, Other: r.ID, Constraint: attest.ConstraintDirectory, Unit: u}, true
+			}
+		}
+	}
+	return Conflict{}, false
+}
