@@ -12,21 +12,39 @@ export interface AttestationPublicKey {
   id: string;
 }
 
-const BEGIN = "-----BEGIN PUBLIC KEY-----";
-const END = "-----END PUBLIC KEY-----";
-
 function count(s: string, sub: string): number {
   return s.split(sub).length - 1;
 }
 
-// decodePemBody decodes the base64 lines of a PEM block. Each line holds
-// base64 characters alone, so a header line is refused.
-function decodePemBody(lines: string[]): Uint8Array {
-  const text = lines.map((l) => l.trim()).join("");
-  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 !== 0 || text.length === 0) {
+// trimLine removes a line's carriage return and trailing spaces and tabs, as
+// Go's encoding/pem reads a line.
+function trimLine(line: string): string {
+  return line.replace(/\r$/, "").replace(/[ \t]+$/, "");
+}
+
+// pemBody reads the one PEM block of trimmed text by the rules of Go's
+// pem.Decode: the BEGIN line opens the text and may carry trailing spaces
+// and tabs, a body line that holds a colon is a header, spaces, tabs, and
+// line breaks inside the base64 are skipped, the base64 is padded standard
+// base64, and the END line names the same type and ends the text.
+function pemBody(trimmed: string): { type: string; der: Uint8Array } {
+  const nl = trimmed.indexOf("\n");
+  if (nl < 0) throw new Error("the PEM block does not decode");
+  const typeLine = trimLine(trimmed.slice(0, nl));
+  if (!typeLine.startsWith("-----BEGIN ") || !typeLine.endsWith("-----") || typeLine.length < 16) {
     throw new Error("the PEM block does not decode");
   }
-  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  const type = typeLine.slice("-----BEGIN ".length, -"-----".length);
+  const endAt = trimmed.indexOf("\n-----END ", nl - 1);
+  if (endAt < 0) throw new Error("the PEM block does not decode");
+  const endLine = trimLine(trimmed.slice(endAt + 1));
+  if (endLine !== `-----END ${type}-----`) throw new Error("the value holds text after the PEM block, or the block does not end");
+  const body = endAt > nl ? trimmed.slice(nl + 1, endAt) : "";
+  const lines = body.split("\n");
+  if (lines.some((l) => l.includes(":"))) throw new Error("the PEM block holds a header line");
+  const b64 = body.replace(/[ \t\r\n]/g, "");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 !== 0) throw new Error("the PEM block does not decode");
+  return { type, der: Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)) };
 }
 
 // parsePublicKey reads a public_key value: one PEM block of type PUBLIC KEY,
@@ -42,10 +60,8 @@ export async function parsePublicKey(text: string): Promise<AttestationPublicKey
   if (count(trimmed, "-----BEGIN") !== 1 || count(trimmed, "-----END") !== 1) {
     throw new Error("the value holds text or a second block beside the PEM block");
   }
-  const lines = trimmed.split(/\r?\n/);
-  if (lines[0] !== BEGIN) throw new Error("the PEM block is not of type PUBLIC KEY");
-  if (lines[lines.length - 1] !== END) throw new Error("the value holds text after the PEM block, or the block does not end");
-  const der = decodePemBody(lines.slice(1, -1));
+  const { type, der } = pemBody(trimmed);
+  if (type !== "PUBLIC KEY") throw new Error(`the PEM block has the type ${JSON.stringify(type)}, not PUBLIC KEY`);
   const { createPublicKey } = await import("node:crypto");
   let key;
   try {

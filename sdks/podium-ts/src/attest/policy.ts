@@ -80,6 +80,16 @@ export interface Instance {
   root: TrustedRoot;
   transparencyLog: boolean;
   certificateTransparency: boolean;
+  // stale reports whether the root is past its maximum age. Only the
+  // embedded public-good root has one; a root read from a file has none.
+  stale?: () => boolean;
+}
+
+// PublicGoodRoot is the public-good root a file's rules verify under, with
+// its staleness when it has a maximum age.
+export interface PublicGoodRoot {
+  root: TrustedRoot;
+  stale?: () => boolean;
 }
 
 function unavailable(detail: string): AttestationFailure {
@@ -371,17 +381,18 @@ export async function newPolicyFile(
   path: string,
   doc: PolicyDocument,
   loadRoot: (file: string) => Promise<TrustedRoot>,
-  publicGood: () => Promise<TrustedRoot>,
+  publicGood: () => Promise<TrustedRoot | PublicGoodRoot>,
 ): Promise<PolicyFile> {
   const instances = new Map<string, Instance>();
   if (namesPublicGood(doc)) {
-    let root: TrustedRoot;
+    let pg: TrustedRoot | PublicGoodRoot;
     try {
-      root = await publicGood();
+      pg = await publicGood();
     } catch (e) {
       throw unavailable(`the public-good root: ${(e as Error).message}`);
     }
-    instances.set(PUBLIC_GOOD, { name: PUBLIC_GOOD, root, transparencyLog: true, certificateTransparency: true });
+    const { root, stale } = "root" in pg ? pg : { root: pg, stale: undefined };
+    instances.set(PUBLIC_GOOD, { name: PUBLIC_GOOD, root, transparencyLog: true, certificateTransparency: true, stale });
   }
   for (const def of doc.instances) {
     let root: TrustedRoot;

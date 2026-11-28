@@ -5,11 +5,23 @@
 // sync.yaml and sync.local.yaml, which are repository sources. Every source
 // contributes, and none replaces another.
 
-import { discoverWorkspace, scalarValue } from "../config.js";
+import { discoverWorkspace } from "../config.js";
+import { EMBEDDED_ROOT_DATE } from "./root_date.js";
+import { readAttestationBlock, type AttestationKeys } from "./syncyaml.js";
 import { CODE_CONFIG_INVALID, CODE_POLICY_UNAVAILABLE, emitAttestationWarning, fail } from "./failure.js";
 import { DEFAULT_MAX_BUNDLE_BYTES } from "./check.js";
 import { parseGoDuration } from "./record_lock.js";
-import { newPolicyFile, parseMode, parsePolicyDocument, Policy, type Mode, type PolicyFile, type Source, type SourceClass } from "./policy.js";
+import {
+  newPolicyFile,
+  parseMode,
+  parsePolicyDocument,
+  Policy,
+  type Mode,
+  type PolicyFile,
+  type PublicGoodRoot,
+  type Source,
+  type SourceClass,
+} from "./policy.js";
 import { embeddedPublicGoodRoot, loadTrustedRootFile, type TrustedRoot } from "./roots.js";
 
 type Env = Record<string, string | undefined>;
@@ -65,6 +77,39 @@ export function readFetchTimeout(env: Env): number {
   return ms;
 }
 
+// DEFAULT_ROOT_MAX_AGE_MS is the default of PODIUM_SIGSTORE_ROOT_MAX_AGE,
+// 2160h (90 days).
+export const DEFAULT_ROOT_MAX_AGE_MS = 2160 * 3_600_000;
+
+// readRootMaxAge reads PODIUM_SIGSTORE_ROOT_MAX_AGE: a Go duration of zero
+// or more, where 0 removes the limit; empty is unset. Another value is
+// config.attestation_policy_unavailable.
+//
+// Spec: §4.7.11 (Maximum age), §7.6.3, §13.12
+export function readRootMaxAge(raw: string | undefined, where: string): number | undefined {
+  const v = (raw ?? "").trim();
+  if (v === "") return undefined;
+  const ms = parseGoDuration(v);
+  if (ms === undefined || ms < 0) {
+    throw fail(CODE_POLICY_UNAVAILABLE, "", `${where} must be a duration of zero or more, got ${JSON.stringify(v)}`);
+  }
+  return ms;
+}
+
+// embeddedRootStaleness returns the staleness of the embedded root under a
+// maximum age: its age counts from the release date, and a root of unknown
+// age exceeds every limit but 0.
+export function embeddedRootStaleness(maxAgeMs: number, releasedAt: string, now: () => number): () => boolean {
+  const at = releasedAt ? Date.parse(releasedAt) : NaN;
+  return () => maxAgeMs > 0 && (Number.isNaN(at) || now() - at > maxAgeMs);
+}
+
+// RootClock lets a test set the release date and the time.
+export interface RootClock {
+  releasedAt?: string;
+  now?: () => number;
+}
+
 // checkModeOption validates the attestationPolicy argument at construction.
 export function checkModeOption(mode: string | undefined): void {
   if (mode !== undefined && parseMode(mode) === undefined) {
@@ -72,45 +117,13 @@ export function checkModeOption(mode: string | undefined): void {
   }
 }
 
-// parseAttestationBlock reads the scalar keys of the defaults.attestation
-// mapping of a sync.yaml. The SDK carries no YAML parser, so it reads the one
-// nested mapping it needs, as the client reads the defaults mapping.
-export function parseAttestationBlock(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  let inDefaults = false;
-  let defaultsIndent = -1;
-  let blockIndent = -1;
-  let childIndent = -1;
-  for (const raw of text.split(/\r?\n/)) {
-    if (!raw.trim() || raw.trimStart().startsWith("#")) continue;
-    const indent = raw.length - raw.trimStart().length;
-    const line = raw.trim();
-    if (indent === 0) {
-      inDefaults = /^defaults:\s*(#.*)?$/.test(line);
-      defaultsIndent = -1;
-      blockIndent = -1;
-      continue;
-    }
-    if (!inDefaults) continue;
-    if (defaultsIndent < 0) defaultsIndent = indent;
-    if (blockIndent >= 0 && indent > blockIndent) {
-      if (childIndent < 0) childIndent = indent;
-      if (indent !== childIndent) continue;
-      const sep = line.indexOf(":");
-      if (sep > 0) out[line.slice(0, sep).trim()] = scalarValue(line.slice(sep + 1));
-      continue;
-    }
-    blockIndent = -1;
-    childIndent = -1;
-    if (indent === defaultsIndent && /^attestation:\s*(#.*)?$/.test(line)) blockIndent = indent;
-  }
-  return out;
-}
-
 interface SyncFile {
   path: string;
   class: SourceClass;
-  keys: Record<string, string>;
+  // workspace is the workspace directory of a repository-source file.
+  workspace?: string;
+  // text is the file's content, read once.
+  text: string;
 }
 
 type Fs = typeof import("node:fs/promises");
@@ -118,14 +131,14 @@ type Path = typeof import("node:path");
 
 async function readSyncFiles(fs: Fs, path: Path, cwd: string, home: string | undefined): Promise<SyncFile[]> {
   const out: SyncFile[] = [];
-  const read = async (file: string, cls: SourceClass) => {
+  const read = async (file: string, cls: SourceClass, workspace?: string) => {
     let text: string;
     try {
       text = await fs.readFile(file, "utf-8");
     } catch {
       return;
     }
-    out.push({ path: file, class: cls, keys: parseAttestationBlock(text) });
+    out.push({ path: file, class: cls, workspace, text });
   };
   const workspace = await discoverWorkspace(cwd);
   const user = home ? path.join(home, ".podium", "sync.yaml") : "";
@@ -133,11 +146,34 @@ async function readSyncFiles(fs: Fs, path: Path, cwd: string, home: string | und
     for (const name of ["sync.local.yaml", "sync.yaml"]) {
       const file = path.join(workspace, ".podium", name);
       // A workspace that is the home directory is read once, as the user file.
-      if (file !== user) await read(file, "repository");
+      if (file !== user) await read(file, "repository", workspace);
     }
   }
   if (user) await read(user, "user");
   return out;
+}
+
+// ownWorkspaceFile reports whether a workspace sync.yaml is this user's own
+// file: neither it nor its .podium directory is a symbolic link, and lstat
+// gives it the user ID of the process where the platform has one.
+async function ownWorkspaceFile(fs: Fs, path: Path, file: string): Promise<boolean> {
+  try {
+    if ((await fs.lstat(path.dirname(file))).isSymbolicLink()) return false;
+    const st = await fs.lstat(file);
+    if (st.isSymbolicLink()) return false;
+    const uid = globalThis.process?.getuid?.();
+    return uid === undefined || st.uid === uid;
+  } catch {
+    return true;
+  }
+}
+
+async function sameDir(fs: Fs, a: string, b: string): Promise<boolean> {
+  try {
+    return (await fs.realpath(a)) === (await fs.realpath(b));
+  } catch {
+    return false;
+  }
 }
 
 function modeOf(value: string, where: string): Mode {
@@ -175,6 +211,7 @@ export async function resolveAttestation(
   env: Env,
   cwd: string,
   home: string | undefined,
+  clock: RootClock = {},
 ): Promise<AttestationSettings> {
   let fs: Fs;
   let path: Path;
@@ -187,18 +224,34 @@ export async function resolveAttestation(
     return resolveWithoutFilesystem(opts, env);
   }
   const envRoot = (env.PODIUM_ATTESTATION_TRUSTED_ROOT_FILE ?? "").trim();
+  const envMaxAge = readRootMaxAge(env.PODIUM_SIGSTORE_ROOT_MAX_AGE, "PODIUM_SIGSTORE_ROOT_MAX_AGE");
   let envRootLoaded: Promise<TrustedRoot> | undefined;
-  const rootFor = (userRootFile: string) => (): Promise<TrustedRoot> => {
+  // rootFor returns the public-good root of a file's rules: the file that
+  // the environment names, then the user's trusted_root_file, then the
+  // embedded root under the maximum age of the environment, then of the
+  // user's root_max_age, then the default. A root read from a file has no
+  // age (§4.7.11 Static root file).
+  const rootFor = (userRootFile: string, userMaxAge?: number) => async (): Promise<TrustedRoot | PublicGoodRoot> => {
     if (envRoot) {
       envRootLoaded ??= loadTrustedRootFile(path.resolve(cwd, envRoot));
       return envRootLoaded;
     }
-    return userRootFile ? loadTrustedRootFile(userRootFile) : embeddedPublicGoodRoot();
+    if (userRootFile) return loadTrustedRootFile(userRootFile);
+    const maxAge = envMaxAge ?? userMaxAge ?? DEFAULT_ROOT_MAX_AGE_MS;
+    return {
+      root: await embeddedPublicGoodRoot(),
+      stale: embeddedRootStaleness(maxAge, clock.releasedAt ?? EMBEDDED_ROOT_DATE, clock.now ?? Date.now),
+    };
   };
-  const loadFile = async (file: string, userRootFile = ""): Promise<PolicyFile> => {
+  const loadFile = async (file: string, userRootFile = "", userMaxAge?: number): Promise<PolicyFile> => {
     try {
       const doc = await parsePolicyDocument(await fs.readFile(file));
-      return await newPolicyFile(file, doc, (f) => loadTrustedRootFile(path.resolve(path.dirname(file), f)), rootFor(userRootFile));
+      return await newPolicyFile(
+        file,
+        doc,
+        (f) => loadTrustedRootFile(path.resolve(path.dirname(file), f)),
+        rootFor(userRootFile, userMaxAge),
+      );
     } catch (err) {
       const detail = err instanceof Error ? err.message.replace(`${CODE_POLICY_UNAVAILABLE}: `, "") : String(err);
       throw fail(CODE_POLICY_UNAVAILABLE, "", `policy file ${file}: ${detail}`);
@@ -217,22 +270,20 @@ export async function resolveAttestation(
   if (envFile) envSource.files.push(await loadFile(path.resolve(cwd, envFile)));
   sources.push(envSource);
   let overlay: AttestationSettings["overlay"] = "";
-  for (const sync of await readSyncFiles(fs, path, cwd, home)) {
+  const sourceOf = async (sync: SyncFile): Promise<{ src: Source; overlay: AttestationSettings["overlay"] }> => {
+    const k = readAttestationBlock(sync.text, sync.path, sync.class === "user") ?? {};
     const dir = path.dirname(sync.path);
-    const k = sync.keys;
     const src: Source = { class: sync.class, name: sync.path, defaultMode: "", files: [] };
     if (k.policy) src.defaultMode = modeOf(k.policy, `defaults.attestation.policy in ${sync.path}`);
     let userRoot = "";
+    let userMaxAge: number | undefined;
+    let fileOverlay: AttestationSettings["overlay"] = "";
     if (sync.class === "user") {
       if (k.trusted_root_file) userRoot = path.resolve(dir, k.trusted_root_file);
-      if (k.overlay) {
-        if (k.overlay !== "allow" && k.overlay !== "deny") {
-          throw fail(CODE_POLICY_UNAVAILABLE, "", `defaults.attestation.overlay in ${sync.path} is ${JSON.stringify(k.overlay)}, not allow or deny`);
-        }
-        overlay = k.overlay;
-      }
+      userMaxAge = readRootMaxAge(k.root_max_age, `defaults.attestation.root_max_age in ${sync.path}`);
+      if (k.overlay === "allow" || k.overlay === "deny") fileOverlay = k.overlay;
     } else {
-      for (const key of ["trusted_root_file", "root_max_age", "overlay", "layer_roots"]) {
+      for (const key of ["trusted_root_file", "root_max_age", "overlay", "layer_roots"] as const) {
         if (k[key] !== undefined) {
           emitAttestationWarning(
             `defaults.attestation.${key} in ${sync.path} takes effect from ~/.podium/sync.yaml alone and is ignored`,
@@ -241,7 +292,33 @@ export async function resolveAttestation(
         }
       }
     }
-    if (k.policy_file) src.files.push(await loadFile(path.resolve(dir, k.policy_file), userRoot));
+    if (k.policy_file) src.files.push(await loadFile(path.resolve(dir, k.policy_file), userRoot, userMaxAge));
+    return { src, overlay: fileOverlay };
+  };
+  for (const sync of await readSyncFiles(fs, path, cwd, home)) {
+    let src: Source;
+    let syncOverlay: AttestationSettings["overlay"] = "";
+    try {
+      ({ src, overlay: syncOverlay } = await sourceOf(sync));
+    } catch (err) {
+      // A workspace file that does not load refuses the client only when it
+      // is this user's own file in the working directory; another local user
+      // can place a file in an ancestor directory, and a workspace file holds
+      // repository-source rules alone, so such a file is ignored with a
+      // warning, as the MCP server ignores it.
+      if (
+        sync.class === "repository" &&
+        !((await sameDir(fs, sync.workspace as string, cwd)) && (await ownWorkspaceFile(fs, path, sync.path)))
+      ) {
+        emitAttestationWarning(
+          `ignoring the workspace file ${sync.path}, which is not this user's own file in the working directory: ${(err as Error).message}`,
+          CODE_POLICY_UNAVAILABLE,
+        );
+        continue;
+      }
+      throw err;
+    }
+    if (syncOverlay) overlay = syncOverlay;
     sources.push(src);
   }
   return { policy: new Policy(sources), overlay };

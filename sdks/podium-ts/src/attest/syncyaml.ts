@@ -1,0 +1,505 @@
+// The defaults.attestation block of a sync.yaml, read as podium sync and the
+// MCP server read it (spec §7.5.2, §4.7.11 Known keys), with no YAML
+// dependency: the SDK carries no YAML parser (§7.6.3), so this module parses
+// the subset of YAML that a sync.yaml is written in and refuses, with
+// config.attestation_policy_unavailable, every construct outside it rather
+// than skipping it.
+//
+// The subset holds block mappings and sequences, flow mappings and
+// sequences, plain, single-quoted, and double-quoted scalars, quoted keys,
+// comments, and merge keys (<<). Anchors, aliases, tags, block scalars,
+// complex keys, multi-line scalars, directives, and a second document are
+// refused. Within the subset the reader follows the Go reader
+// (pkg/sync.ReadAttestationBlock, CheckRepeatedKeys, CheckKnownKeys): a key
+// given twice in any mapping, a merge key included, refuses the file; a merge
+// key supplies defaults and defaults.attestation when the mapping does not
+// give them, the earlier source first; a plain scalar takes the tag that
+// gopkg.in/yaml.v3 resolves; and the user's own file holds only the known
+// keys at its top level and under defaults. A file that Go reads with an
+// anchor or a tag is refused here, which fails closed.
+
+import { CODE_POLICY_UNAVAILABLE, fail, type AttestationFailure } from "./failure.js";
+import { excludedSubjectCodePoint } from "./record.js";
+import { parseGoDuration } from "./record_lock.js";
+
+export type Node =
+  | { kind: "map"; entries: Array<{ key: Scalar; value: Node }> }
+  | { kind: "seq"; items: Node[] }
+  | Scalar;
+
+export interface Scalar {
+  kind: "scalar";
+  value: string;
+  quoted: boolean;
+}
+
+class Unsupported extends Error {}
+
+const scalar = (value: string, quoted: boolean): Scalar => ({ kind: "scalar", value, quoted });
+const NULL = scalar("", false);
+
+// unquote reads a quoted scalar at the start of s and returns its value and
+// the rest of s.
+function unquote(s: string): { value: string; rest: string } {
+  const q = s[0];
+  let i = 1;
+  let out = "";
+  for (;;) {
+    if (i >= s.length) throw new Unsupported("a quoted scalar that spans lines");
+    const c = s[i];
+    if (q === "'" && c === "'") {
+      if (s[i + 1] === "'") {
+        out += "'";
+        i += 2;
+        continue;
+      }
+      return { value: out, rest: s.slice(i + 1) };
+    }
+    if (q === '"' && c === '"') {
+      const raw = s.slice(0, i + 1);
+      try {
+        return { value: JSON.parse(raw) as string, rest: s.slice(i + 1) };
+      } catch {
+        throw new Unsupported("a double-quoted scalar with an escape outside JSON's");
+      }
+    }
+    if (q === '"' && c === "\\") {
+      i += 2;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+}
+
+// stripComment removes a trailing comment and white space from plain text,
+// where a comment begins at a # after white space.
+function stripComment(s: string): string {
+  const m = /(^|[ \t])#/.exec(s);
+  return (m ? s.slice(0, m.index) : s).replace(/[ \t]+$/, "");
+}
+
+function refuseIndicator(s: string): void {
+  if (/^[&*!|>%@`?]/.test(s)) throw new Unsupported(`the construct ${JSON.stringify(s[0])}`);
+}
+
+// Flow collections.
+class Flow {
+  i = 0;
+  constructor(private readonly s: string) {}
+
+  ws(): void {
+    while (this.i < this.s.length && /[ \t]/.test(this.s[this.i])) this.i++;
+    if (this.s[this.i] === "#" && (this.i === 0 || /[ \t]/.test(this.s[this.i - 1]))) {
+      throw new Unsupported("a comment inside a flow collection");
+    }
+  }
+
+  node(): Node {
+    this.ws();
+    const c = this.s[this.i];
+    if (c === "{") return this.map();
+    if (c === "[") return this.seq();
+    return this.scalar(true);
+  }
+
+  scalar(inFlow: boolean): Scalar {
+    this.ws();
+    const rest = this.s.slice(this.i);
+    refuseIndicator(rest);
+    if (rest[0] === '"' || rest[0] === "'") {
+      const { value, rest: after } = unquote(rest);
+      this.i = this.s.length - after.length;
+      return scalar(value, true);
+    }
+    const m = (inFlow ? /^[^,\[\]{}]*?(?=\s*(?:[,\]}]|:(?:\s|[,\]}]|$)|$))/ : /^.*$/).exec(rest);
+    const text = (m ? m[0] : "").trim();
+    if (text === "" && inFlow) return NULL;
+    this.i += m ? m[0].length : 0;
+    return scalar(text, false);
+  }
+
+  map(): Node {
+    this.i++;
+    const entries: Array<{ key: Scalar; value: Node }> = [];
+    for (;;) {
+      this.ws();
+      if (this.s[this.i] === "}") {
+        this.i++;
+        return { kind: "map", entries };
+      }
+      if (this.s[this.i] === "{" || this.s[this.i] === "[") throw new Unsupported("a complex key");
+      const key = this.scalar(true);
+      this.ws();
+      if (this.s[this.i] !== ":") throw new Unsupported("a flow mapping entry with no value");
+      this.i++;
+      this.ws();
+      const value = this.s[this.i] === "," || this.s[this.i] === "}" ? NULL : this.node();
+      entries.push({ key, value });
+      this.ws();
+      if (this.s[this.i] === ",") this.i++;
+      else if (this.s[this.i] !== "}") throw new Unsupported("a malformed flow mapping");
+    }
+  }
+
+  seq(): Node {
+    this.i++;
+    const items: Node[] = [];
+    for (;;) {
+      this.ws();
+      if (this.s[this.i] === "]") {
+        this.i++;
+        return { kind: "seq", items };
+      }
+      const item = this.node();
+      this.ws();
+      if (this.s[this.i] === ":") throw new Unsupported("a single-pair mapping in a flow sequence");
+      items.push(item);
+      if (this.s[this.i] === ",") this.i++;
+      else if (this.s[this.i] !== "]") throw new Unsupported("a malformed flow sequence");
+    }
+  }
+}
+
+// flowNode parses one flow collection that occupies the whole of text.
+function flowNode(text: string): Node {
+  const f = new Flow(text);
+  const n = f.node();
+  f.ws();
+  if (f.i !== text.length) throw new Unsupported("text after a flow collection");
+  return n;
+}
+
+interface Line {
+  indent: number;
+  text: string;
+}
+
+// Block structure.
+class Block {
+  pos = 0;
+  constructor(private readonly lines: Line[]) {}
+
+  peek(): Line | undefined {
+    return this.lines[this.pos];
+  }
+
+  // node parses the block node whose lines begin at indent.
+  node(indent: number): Node {
+    const line = this.peek() as Line;
+    if (line.text.startsWith("- ") || line.text === "-") return this.seq(line.indent);
+    return this.map(indent);
+  }
+
+  // value parses what follows "key:" or "- " on a line: rest of the line, or
+  // the more indented lines below it.
+  value(rest: string, parentIndent: number, seqAllowedAtParent: boolean): Node {
+    const text = rest.trim();
+    if (text !== "") {
+      this.pos++;
+      const next = this.peek();
+      if (text[0] === "{" || text[0] === "[") {
+        const joined = this.flowText(text);
+        return flowNode(joined);
+      }
+      if (next && next.indent > parentIndent) throw new Unsupported("a scalar that spans lines");
+      refuseIndicator(text);
+      if (text[0] === '"' || text[0] === "'") {
+        const { value, rest: after } = unquote(text);
+        if (stripComment(after) !== "") throw new Unsupported("text after a quoted scalar");
+        return scalar(value, true);
+      }
+      const plain = stripComment(text);
+      if (/:(\s|$)/.test(plain)) throw new Unsupported("a mapping inside a plain scalar");
+      return scalar(plain, false);
+    }
+    this.pos++;
+    const next = this.peek();
+    if (!next) return NULL;
+    if (next.indent > parentIndent) return this.node(next.indent);
+    if (seqAllowedAtParent && next.indent === parentIndent && (next.text.startsWith("- ") || next.text === "-")) {
+      return this.seq(parentIndent);
+    }
+    return NULL;
+  }
+
+  // flowText joins the lines of a flow collection that spans lines.
+  flowText(first: string): string {
+    let text = first;
+    const balanced = (s: string) => {
+      let depth = 0;
+      let q = "";
+      for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (q) {
+          if (c === "\\" && q === '"') i++;
+          else if (c === q) q = "";
+        } else if (c === '"' || c === "'") q = c;
+        else if (c === "{" || c === "[") depth++;
+        else if (c === "}" || c === "]") depth--;
+        else if (c === "#" && (i === 0 || /\s/.test(s[i - 1]))) return { depth, end: i };
+      }
+      return { depth, end: s.length };
+    };
+    let b = balanced(text);
+    while (b.depth > 0) {
+      const next = this.peek();
+      if (!next) throw new Unsupported("an unterminated flow collection");
+      text = text.slice(0, b.end) + " " + next.text;
+      this.pos++;
+      b = balanced(text);
+    }
+    return text.slice(0, b.end).trimEnd();
+  }
+
+  key(text: string): { key: Scalar; rest: string } {
+    refuseIndicator(text);
+    if (text[0] === "{" || text[0] === "[") throw new Unsupported("a complex key");
+    if (text[0] === '"' || text[0] === "'") {
+      const { value, rest } = unquote(text);
+      if (!/^\s*:(\s|$)/.test(rest)) throw new Unsupported("a quoted key with no value");
+      return { key: scalar(value, true), rest: rest.replace(/^\s*:/, "") };
+    }
+    const m = /^(.*?)[ \t]*:(?:[ \t]|$)/.exec(text);
+    if (!m || m[1].trim() === "") throw new Unsupported("a line that is no mapping entry");
+    return { key: scalar(m[1], false), rest: text.slice(m[0].length) };
+  }
+
+  map(indent: number): Node {
+    const entries: Array<{ key: Scalar; value: Node }> = [];
+    for (;;) {
+      const line = this.peek();
+      if (!line || line.indent < indent) break;
+      if (line.indent > indent) throw new Unsupported("an indentation that starts no block");
+      if (line.text.startsWith("- ") || line.text === "-") break;
+      const { key, rest } = this.key(line.text);
+      entries.push({ key, value: this.value(rest, indent, true) });
+    }
+    return { kind: "map", entries };
+  }
+
+  seq(indent: number): Node {
+    const items: Node[] = [];
+    for (;;) {
+      const line = this.peek();
+      if (!line || line.indent !== indent || !(line.text.startsWith("- ") || line.text === "-")) break;
+      const body = line.text === "-" ? "" : line.text.slice(2);
+      const inner = body.replace(/^ +/, "");
+      const col = indent + 2 + (body.length - inner.length);
+      if (inner === "" || inner.startsWith("{") || inner.startsWith("[") || /^["']/.test(inner) || !/^[^#]*?:(\s|$)/.test(inner)) {
+        items.push(this.value(inner, indent, false));
+        continue;
+      }
+      // An item that opens a mapping: the mapping continues at the column
+      // of its first key.
+      this.lines[this.pos] = { indent: col, text: inner };
+      items.push(this.map(col));
+    }
+    return { kind: "seq", items };
+  }
+}
+
+// parseSyncYAML parses a sync.yaml in the subset, or throws Unsupported.
+export function parseSyncYAML(text: string): Node | undefined {
+  const lines: Line[] = [];
+  let started = false;
+  for (const raw of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    if (/^[ ]*\t/.test(raw) && raw.trim() !== "") throw new Unsupported("a tab in indentation");
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    if (raw.startsWith("%")) throw new Unsupported("a directive");
+    if (/^(---|\.\.\.)(\s|$)/.test(raw)) {
+      if (raw.startsWith("...") || started || stripComment(raw.slice(3)).trim() !== "") {
+        throw new Unsupported("a document marker after content");
+      }
+      continue;
+    }
+    started = true;
+    lines.push({ indent: raw.length - raw.trimStart().length, text: raw.trim() });
+  }
+  if (lines.length === 0) return undefined;
+  const b = new Block(lines);
+  const first = lines[0];
+  let root: Node;
+  if (first.text[0] === "{" || first.text[0] === "[") {
+    root = flowNode(b.flowText(first.text));
+    b.pos++;
+  } else if (!/:(\s|$)/.test(first.text) && !first.text.startsWith("-") && !/^["']/.test(first.text)) {
+    root = b.value(first.text, -1, false);
+  } else {
+    root = b.node(first.indent);
+  }
+  if (b.pos < lines.length) throw new Unsupported("content after the document");
+  return root;
+}
+
+// tagOf resolves the tag of a scalar as gopkg.in/yaml.v3 does for a plain
+// scalar; a quoted scalar is a string.
+export function tagOf(s: Scalar): "null" | "bool" | "int" | "float" | "timestamp" | "str" {
+  if (s.quoted) return "str";
+  const v = s.value;
+  if (["", "~", "null", "Null", "NULL"].includes(v)) return "null";
+  if (["true", "True", "TRUE", "false", "False", "FALSE"].includes(v)) return "bool";
+  if (/^[-+]?(0b[01_]+|0o[0-7_]+|0x[0-9a-fA-F_]+|[0-9][0-9_]*)$/.test(v)) return "int";
+  if (/^[-+]?(\.[0-9]+|[0-9][0-9_]*(\.[0-9_]*)?)([eE][-+]?[0-9]+)?$/.test(v) || /^[-+]?\.(inf|Inf|INF)$|^\.(nan|NaN|NAN)$/.test(v)) {
+    return "float";
+  }
+  if (/^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt ]|$)/.test(v)) return "timestamp";
+  return "str";
+}
+
+const isMergeKey = (k: Scalar) => !k.quoted && k.value === "<<";
+
+// repeatedKey returns a key that one mapping of the document gives twice,
+// a merge key included.
+function repeatedKey(n: Node): string | undefined {
+  if (n.kind === "map") {
+    const seen = new Set<string>();
+    for (const { key } of n.entries) {
+      if (seen.has(key.value)) return key.value;
+      seen.add(key.value);
+    }
+    for (const { value } of n.entries) {
+      const k = repeatedKey(value);
+      if (k !== undefined) return k;
+    }
+  }
+  if (n.kind === "seq") {
+    for (const item of n.items) {
+      const k = repeatedKey(item);
+      if (k !== undefined) return k;
+    }
+  }
+  return undefined;
+}
+
+// lookupMerged returns the value of key in m as YAML reads it: a key of m
+// itself, or else a merge key supplies it, the earlier source first.
+function lookupMerged(m: Node, key: string): Node | undefined {
+  if (m.kind !== "map") return undefined;
+  const own = m.entries.find((e) => !isMergeKey(e.key) && e.key.value === key);
+  if (own) return own.value;
+  for (const e of m.entries) {
+    if (!isMergeKey(e.key)) continue;
+    const sources = e.value.kind === "seq" ? e.value.items : [e.value];
+    for (const src of sources) {
+      const n = lookupMerged(src, key);
+      if (n) return n;
+    }
+  }
+  return undefined;
+}
+
+const TOP_KEYS = ["defaults", "listing_budgets", "profiles", "targets"];
+const DEFAULTS_KEYS = [
+  "registry", "harness", "target", "profile", "identity", "verify_signatures", "on_unparseable", "min_server_version",
+  "attestation",
+];
+const BLOCK_KEYS = ["policy", "policy_file", "trusted_root_file", "root_max_age", "overlay", "layer_roots", "pin_signers"];
+
+// checkKnownKeys applies the Known keys rule of §4.7.11 to the user's own
+// sync.yaml: a top-level key other than defaults, listing_budgets, profiles,
+// and targets, and a key under defaults that §7.5.2 does not name, refuse it.
+function checkKnownKeys(root: Node): string | undefined {
+  if (root.kind !== "map") return undefined;
+  for (const { key } of root.entries) if (!TOP_KEYS.includes(key.value) || isMergeKey(key)) return key.value;
+  for (const { key, value } of root.entries) {
+    if (key.value !== "defaults" || value.kind !== "map") continue;
+    for (const e of value.entries) if (!DEFAULTS_KEYS.includes(e.key.value) || isMergeKey(e.key)) return `defaults.${e.key.value}`;
+  }
+  return undefined;
+}
+
+// AttestationKeys are the decoded keys of a defaults.attestation block; a
+// key the block leaves unset or null is absent.
+export interface AttestationKeys {
+  policy?: string;
+  policy_file?: string;
+  trusted_root_file?: string;
+  root_max_age?: string;
+  overlay?: string;
+  layer_roots?: Record<string, string>;
+  pin_signers?: boolean;
+}
+
+function checkLayerRoot(root: string): boolean {
+  const trimmed = root.replace(/^\/+|\/+$/g, "");
+  if (trimmed === "") return true;
+  if (trimmed.split("/").some((s) => s === "" || s === "." || s === "..")) return false;
+  return !Array.from(trimmed, (c) => c.codePointAt(0) as number).some(excludedSubjectCodePoint);
+}
+
+function decodeBlock(node: Node, where: string): AttestationKeys {
+  const refuse = (detail: string): never => {
+    throw fail(CODE_POLICY_UNAVAILABLE, "", `${where}: ${detail}`);
+  };
+  if (node.kind !== "map") refuse("defaults.attestation is not a mapping");
+  const out: AttestationKeys = {};
+  const seen = new Set<string>();
+  for (const { key, value } of (node as Extract<Node, { kind: "map" }>).entries) {
+    if (!BLOCK_KEYS.includes(key.value) || seen.has(key.value) || isMergeKey(key)) {
+      refuse(`defaults.attestation: key ${JSON.stringify(key.value)} is unknown or given twice`);
+    }
+    seen.add(key.value);
+    if (value.kind === "scalar" && tagOf(value) === "null") continue;
+    if (key.value === "layer_roots") {
+      if (value.kind !== "map") refuse("defaults.attestation.layer_roots: want a mapping of layer IDs to roots");
+      const roots: Record<string, string> = {};
+      for (const e of (value as Extract<Node, { kind: "map" }>).entries) {
+        if (e.value.kind !== "scalar" || tagOf(e.value) !== "str") refuse("defaults.attestation.layer_roots: want root strings");
+        if (Object.hasOwn(roots, e.key.value)) refuse(`defaults.attestation.layer_roots: layer ${JSON.stringify(e.key.value)} is given twice`);
+        if (!checkLayerRoot((e.value as Scalar).value)) refuse(`defaults.attestation.layer_roots: layer ${JSON.stringify(e.key.value)} has an invalid root`);
+        roots[e.key.value] = (e.value as Scalar).value;
+      }
+      out.layer_roots = roots;
+      continue;
+    }
+    if (key.value === "pin_signers") {
+      if (value.kind !== "scalar" || tagOf(value) !== "bool") refuse("defaults.attestation.pin_signers: want a boolean");
+      out.pin_signers = /^(true|True|TRUE)$/.test((value as Scalar).value);
+      continue;
+    }
+    if (value.kind !== "scalar" || tagOf(value) !== "str") refuse(`defaults.attestation.${key.value}: want a string`);
+    const v = (value as Scalar).value;
+    if (key.value === "policy" && !["none", "warn", "require"].includes(v)) {
+      refuse(`defaults.attestation.policy: want none, warn, or require, got ${JSON.stringify(v)}`);
+    }
+    if (key.value === "overlay" && v !== "allow" && v !== "deny") {
+      refuse(`defaults.attestation.overlay: want allow or deny, got ${JSON.stringify(v)}`);
+    }
+    if (key.value === "root_max_age" && !((parseGoDuration(v) ?? -1) >= 0)) {
+      refuse(`defaults.attestation.root_max_age: want a duration of zero or more, got ${JSON.stringify(v)}`);
+    }
+    (out as Record<string, unknown>)[key.value] = v;
+  }
+  return out;
+}
+
+// readAttestationBlock reads the defaults.attestation block of a sync.yaml
+// text. user marks the user's own file, which the Known keys rule governs.
+// Every refusal is config.attestation_policy_unavailable naming the file.
+//
+// Spec: §7.5.2 (defaults.attestation), §4.7.11 (Known keys)
+export function readAttestationBlock(text: string, file: string, user: boolean): AttestationKeys | undefined {
+  const refuse = (detail: string): AttestationFailure => fail(CODE_POLICY_UNAVAILABLE, "", `${file}: ${detail}`);
+  let root: Node | undefined;
+  try {
+    root = parseSyncYAML(text);
+  } catch (e) {
+    if (!(e instanceof Unsupported)) throw e;
+    throw refuse(`the SDK reads sync.yaml without a YAML library and does not read ${e.message}; write the file in block form`);
+  }
+  if (!root) return undefined;
+  const dup = repeatedKey(root);
+  if (dup !== undefined) throw refuse(`key ${JSON.stringify(dup)} is given twice in one mapping`);
+  if (user) {
+    const unknown = checkKnownKeys(root);
+    if (unknown !== undefined) throw refuse(`unknown key ${JSON.stringify(unknown)}`);
+  }
+  if (root.kind !== "map") return undefined;
+  const defaults = lookupMerged(root, "defaults");
+  if (!defaults || defaults.kind !== "map") return undefined;
+  const block = lookupMerged(defaults, "attestation");
+  if (!block || (block.kind === "scalar" && tagOf(block) === "null")) return undefined;
+  return decodeBlock(block, file);
+}

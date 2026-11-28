@@ -9,6 +9,7 @@ import {
   CODE_ATTESTATION_INVALID,
   CODE_ATTESTATION_MISMATCH,
   CODE_ATTESTATION_MISSING,
+  CODE_ATTESTATION_ROOT_STALE,
   CODE_ATTESTATION_UNTRUSTED,
   CODE_REGISTRY_UNREACHABLE,
   fail,
@@ -24,7 +25,7 @@ import {
   type CheckedRecord,
 } from "./record.js";
 import { bindRequest, checkRecordPaths, checkRequestedID, type Request } from "./request.js";
-import { plan, ruleOf, type Policy, type PolicyFile, type Requirement, type Resolution, type RuleMatch, type Signer } from "./policy.js";
+import { plan, PUBLIC_GOOD, ruleOf, type Policy, type PolicyFile, type Requirement, type Resolution, type RuleMatch, type Signer } from "./policy.js";
 import {
   acceptsSigner,
   AttestationRefusal,
@@ -190,6 +191,13 @@ export class Checker {
   }
 
   private async applyRule(m: RuleMatch, bundles: Fetched[], res: CheckResult): Promise<void> {
+    // Step 9: a rule whose signer names public-good fails while that root is
+    // past its maximum age.
+    const pg = m.file.instance(PUBLIC_GOOD);
+    const namesPublicGood = ruleOf(m).requirements.some((r) => r.signers.some((s) => !s.publicKey && s.instance === PUBLIC_GOOD));
+    if (namesPublicGood && pg?.stale?.()) {
+      throw fail(CODE_ATTESTATION_ROOT_STALE, "", "the public-good root is past its maximum age");
+    }
     for (const req of ruleOf(m).requirements) {
       const a = await this.meetRequirement(m.file, req, bundles, res.subjectName, res.candidates);
       if (res.packageDigest === "") res.packageDigest = a.candidate;

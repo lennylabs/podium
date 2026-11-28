@@ -14,7 +14,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parsePublicKey } from "./keys.js";
 import { newPolicyFile, parsePolicyDocument } from "./policy.js";
 import { embeddedPublicGoodRoot, loadTrustedRootFile, parseTrustedRoot } from "./roots.js";
-import { parseAttestationBlock, readFetchTimeout, readMaxBundleBytes, resolveAttestation } from "./sources.js";
+import { readFetchTimeout, readMaxBundleBytes, readRootMaxAge, resolveAttestation } from "./sources.js";
+import { readAttestationBlock } from "./syncyaml.js";
 import { newTestKey } from "./test_bundles.js";
 // @ts-expect-error -- the generator is a plain ES module with no declarations.
 import { generate as generateRoot } from "../../scripts/gen-public-good-root.mjs";
@@ -168,9 +169,10 @@ describe("policy sources of the SDK", () => {
     await rm(work, { recursive: true, force: true });
   });
 
-  it("reads the scalar keys of defaults.attestation alone", () => {
+  it("reads the defaults.attestation block of the block form and skips the rest of the file", () => {
     const text = [
       "# comment",
+      "---",
       "defaults:",
       "  registry: http://r",
       "  attestation:",
@@ -180,12 +182,19 @@ describe("policy sources of the SDK", () => {
       "      team: sub",
       "  harness: none",
       "profiles:",
-      "  attestation:",
-      "    policy: none",
+      "  p:",
+      "    include: [\"finance/**\", a]",
+      "    exclude:",
+      "      - b",
+      "targets:",
+      "  - id: t",
+      "    harness: none",
     ].join("\n");
-    expect(parseAttestationBlock(text)).toEqual({ policy: "require", policy_file: "p.json", layer_roots: "" });
+    expect(readAttestationBlock(text, "u", true)).toEqual({ policy: "require", policy_file: "p.json", layer_roots: { team: "sub" } });
+    expect(readAttestationBlock("", "u", true)).toBeUndefined();
+    expect(readAttestationBlock("defaults:\n  registry: x\n", "u", true)).toBeUndefined();
+    expect(readAttestationBlock("defaults:\n  attestation:\n", "u", true)).toBeUndefined();
   });
-
   it("combines the user file, the workspace files, the environment, and the arguments", async () => {
     const key = newTestKey();
     const policy = JSON.stringify({ version: 1, rules: [{ ids: ["team/**"], mode: "warn", requirements: [{ signers: [{ public_key: key.pem }] }] }] });

@@ -71,13 +71,14 @@ import {
   type Unit,
 } from "./attest/outputs.js";
 import type { Policy } from "./attest/policy.js";
-import type { CheckedRecord } from "./attest/record.js";
+import { fileDigest, type CheckedRecord } from "./attest/record.js";
 import { RecordLock, readLockStaleAfter } from "./attest/record_lock.js";
 import { bindBatch, checkRequestedID, checkResourcePath } from "./attest/request.js";
 import {
   checkModeOption,
   readFetchTimeout,
   readMaxBundleBytes,
+  readRootMaxAge,
   resolveAttestation,
   type AttestationSettings,
 } from "./attest/sources.js";
@@ -586,25 +587,86 @@ async function materializeCanonical(args: {
     files.push([target, body]);
   }
 
-  // Spec: §6.6, §7.6.3 — the canonical layout owns <id>/, and each written
-  // file is a file unit. The units are checked against the reserved paths
-  // and compared with the output record before the first file is written.
+  // Spec: §6.6, §6.7, §7.6.3 — every path is resolved through the links of
+  // the destination before anything is written: the deepest existing
+  // ancestor of each target resolves inside the destination, and no target
+  // is a link itself. The canonical layout owns <id>/, and each written file
+  // is a file unit, named by its resolved path, so a link inside the
+  // destination cannot carry one ID's output into another ID's directory
+  // unseen. The units are checked against the reserved paths and compared
+  // with the output record before the first file is written.
+  await fs.mkdir(rootAbs, { recursive: true });
+  const rootReal = await fs.realpath(rootAbs);
+  const resolved = new Map<string, string>();
+  for (const [target] of files) resolved.set(target, await confinedTarget(rootReal, path.join(rootReal, ...(rels.get(target) as string).split("/")), true));
+  const dirReal = await confinedTarget(rootReal, path.join(rootReal, ...args.id.split("/")), false);
+  const relOf = (p: string) => path.relative(rootReal, p).split(path.sep).join("/");
   const units: Unit[] = [
-    ...files.map(([target]): Unit => ({ kind: "file", path: rels.get(target) as string, id: args.id, reserved: false })),
-    { kind: "directory", path: args.id, id: args.id, reserved: false },
+    ...files.map(([target]): Unit => ({ kind: "file", path: relOf(resolved.get(target) as string), id: args.id, reserved: false })),
+    { kind: "directory", path: relOf(dirReal), id: args.id, reserved: false },
   ];
   for (const u of units) {
     const why = checkReservedUnit(u);
     if (why) throw fail(CODE_OUTPUT_CONFLICT, C.reservedPath, `${args.id} would write ${JSON.stringify(u.path)}: ${why}`);
   }
-  await writeOwned(rootAbs, args.id, units, args.ownership, async (check) => {
+  await writeOwned(rootReal, args.id, units, args.ownership, async (check) => {
     for (const [target, bytes] of files) {
       await check();
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, bytes);
+      // The path is resolved again at the write, and the file is replaced by
+      // a rename, which replaces a link placed at the path since rather than
+      // writing through it.
+      const real = await confinedTarget(rootReal, resolved.get(target) as string, true);
+      await fs.mkdir(path.dirname(real), { recursive: true });
+      const tmp = `${real}.podium-tmp-${Math.random().toString(16).slice(2)}`;
+      try {
+        await fs.writeFile(tmp, bytes, { flag: "wx" });
+        await fs.rename(tmp, real);
+      } catch (err) {
+        await fs.rm(tmp, { force: true });
+        throw err;
+      }
     }
   });
   return files.map(([target]) => target);
+}
+
+// confinedTarget resolves target, a path below rootReal, through the links
+// of the destination: the deepest existing ancestor is resolved with
+// realpath and must lie inside rootReal, and the rest of the path is joined
+// to it. With file set, a link at the target itself is refused, because the
+// writer replaces a file rather than writing through a link.
+//
+// Spec: §6.6 step 5, §6.7, §7.5.3
+async function confinedTarget(rootReal: string, target: string, file: boolean): Promise<string> {
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  if (file) {
+    try {
+      if ((await fs.lstat(target)).isSymbolicLink()) {
+        throw new MaterializeError(`${target} is a symbolic link`);
+      }
+    } catch (err) {
+      if (err instanceof MaterializeError) throw err;
+    }
+  }
+  let existing = target;
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      existing = await fs.realpath(existing);
+      break;
+    } catch {
+      const parent = path.dirname(existing);
+      if (parent === existing) throw new MaterializeError(`${target} has no existing ancestor`);
+      rest.unshift(path.basename(existing));
+      existing = parent;
+    }
+  }
+  const real = path.join(existing, ...rest);
+  if (real !== rootReal && !real.startsWith(rootReal + path.sep)) {
+    throw new MaterializeError(`${target} resolves outside the destination`);
+  }
+  return real;
 }
 
 // Ownership is what a materialize call needs of its client for the §6.6
@@ -1148,6 +1210,10 @@ async function readBody(resp: Response, limit: number): Promise<{ body: Uint8Arr
   return { body, over: false };
 }
 
+// The bounds of a client's bundle cache: 256 bundles and 64 MiB.
+const BUNDLE_CACHE_MAX_ENTRIES = 256;
+const BUNDLE_CACHE_MAX_BYTES = 64 << 20;
+
 // checkedRecordOf is the record the §4.7.11 checks read from a verified
 // delivery record.
 function checkedRecordOf(rec: ParsedLoad["served"]["record"]): CheckedRecord {
@@ -1189,6 +1255,7 @@ export class Client {
   // bundleCache keeps fetched bundles by attestation digest, so the client
   // fetches a bundle at most once per digest (§4.7.11 step 8).
   private readonly bundleCache = new Map<string, Uint8Array>();
+  private bundleCacheBytes = 0;
 
   constructor(opts: ClientOptions) {
     this.registry = opts.registry.replace(/\/$/, "");
@@ -1229,6 +1296,7 @@ export class Client {
     this.lockStaleAfterMs = readLockStaleAfter(env);
     this.maxBundleBytes = readMaxBundleBytes(env);
     this.fetchTimeoutMs = readFetchTimeout(env);
+    readRootMaxAge(env.PODIUM_SIGSTORE_ROOT_MAX_AGE, "PODIUM_SIGSTORE_ROOT_MAX_AGE");
     checkModeOption(opts.attestationPolicy);
     this.attestationOptions = { attestationPolicy: opts.attestationPolicy, attestationPolicyFile: opts.attestationPolicyFile };
   }
@@ -1256,7 +1324,7 @@ export class Client {
             throw new AttestationFailure(
               CODE_POLICY_UNAVAILABLE,
               "",
-              `the attestation policy is above none, and @sigstore/verify, @sigstore/bundle, and @sigstore/protobuf-specs cannot be loaded (${(e as Error).message}); install them beside @lennylabs/podium-sdk`,
+              `the attestation policy is above none, and the Sigstore libraries cannot be loaded (${(e as Error).message}); install @sigstore/verify, @sigstore/bundle, @sigstore/protobuf-specs, and @sigstore/core at the versions @lennylabs/podium-sdk names as peer dependencies`,
             );
           }
         }
@@ -1280,36 +1348,77 @@ export class Client {
       bundle: async (digest: string): Promise<Uint8Array> => {
         const cached = this.bundleCache.get(digest);
         if (cached) return cached;
-        let resp: Response;
+        // PODIUM_ATTESTATION_FETCH_TIMEOUT is one wall-clock deadline over the
+        // request and the read of its body together.
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch reached its deadline"));
+          }, this.fetchTimeoutMs);
+        });
         try {
-          resp = await this.fetcher(`${this.registry}/v1/attestations/${encodeURIComponent(digest)}`, {
-            headers: await this.apiHeaders(),
-            signal: AbortSignal.timeout(this.fetchTimeoutMs),
-          });
-        } catch {
-          throw fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch did not reach the registry");
+          const bundle = await Promise.race([this.fetchBundle(digest, controller.signal), deadline]);
+          await this.keepBundle(digest, bundle);
+          return bundle;
+        } finally {
+          clearTimeout(timer);
         }
-        if (resp.status === 404) throw new BundleNotFound(digest);
-        if (resp.status >= 500) throw new BundleUnavailable(digest);
-        if (resp.status !== 200) throw fail(CODE_ATTESTATION_INVALID, C.fetch, `the registry answered the bundle fetch with ${resp.status}`);
-        const limit = Math.ceil(this.maxBundleBytes / 3) * 4 + 1024;
-        const { body, over } = await readBody(resp, limit);
-        if (over) throw fail(CODE_ATTESTATION_INVALID, C.limits, "the bundle response exceeds the size limit");
-        let bundle: Uint8Array;
-        try {
-          const m = decodeJsonText(body);
-          const b64 = m instanceof Map ? m.get("bundle") : undefined;
-          if (typeof b64 !== "string") throw new Error("no bundle string");
-          bundle = decodeBase64(b64);
-        } catch {
-          throw fail(CODE_ATTESTATION_INVALID, C.fetch, "the bundle response is not a JSON object with a canonical base64 bundle");
-        }
-        if (this.bundleCache.size >= 256) this.bundleCache.clear();
-        this.bundleCache.set(digest, bundle);
-        return bundle;
       },
     };
   }
+
+  // fetchBundle sends GET /v1/attestations/{digest} and reads the bundle of
+  // its answer, at most the base64 length of a bundle at the size limit
+  // and 1 KiB more.
+  //
+  // Spec: §4.7.11 (Attestation check, step 8), §7.3.5
+  private async fetchBundle(digest: string, signal: AbortSignal): Promise<Uint8Array> {
+    let resp: Response;
+    try {
+      resp = await this.fetcher(`${this.registry}/v1/attestations/${encodeURIComponent(digest)}`, {
+        headers: await this.apiHeaders(),
+        signal,
+      });
+    } catch {
+      throw fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch did not reach the registry");
+    }
+    if (resp.status === 404) throw new BundleNotFound(digest);
+    if (resp.status >= 500) throw new BundleUnavailable(digest);
+    if (resp.status !== 200) throw fail(CODE_ATTESTATION_INVALID, C.fetch, `the registry answered the bundle fetch with ${resp.status}`);
+    const limit = Math.ceil(this.maxBundleBytes / 3) * 4 + 1024;
+    let read: { body: Uint8Array; over: boolean };
+    try {
+      read = await readBody(resp, limit);
+    } catch {
+      throw fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle response could not be read");
+    }
+    if (read.over) throw fail(CODE_ATTESTATION_INVALID, C.limits, "the bundle response exceeds the size limit");
+    try {
+      const m = decodeJsonText(read.body);
+      const b64 = m instanceof Map ? m.get("bundle") : undefined;
+      if (typeof b64 !== "string") throw new Error("no bundle string");
+      return decodeBase64(b64);
+    } catch {
+      throw fail(CODE_ATTESTATION_INVALID, C.fetch, "the bundle response is not a JSON object with a canonical base64 bundle");
+    }
+  }
+
+  // keepBundle keeps a bundle once it passed the step 8 checks of size and
+  // digest, so one bad answer is not replayed to later loads. The cache is
+  // bounded by its count and its total bytes, and reaching a bound empties
+  // it.
+  private async keepBundle(digest: string, bundle: Uint8Array): Promise<void> {
+    if (bundle.length > this.maxBundleBytes || (await fileDigest(bundle)) !== digest) return;
+    if (this.bundleCache.size >= BUNDLE_CACHE_MAX_ENTRIES || this.bundleCacheBytes + bundle.length > BUNDLE_CACHE_MAX_BYTES) {
+      this.bundleCache.clear();
+      this.bundleCacheBytes = 0;
+    }
+    this.bundleCache.set(digest, bundle);
+    this.bundleCacheBytes += bundle.length;
+  }
+
 
   // verifySignatures is the resolved §4.7.9 policy, or undefined before the
   // client has resolved it.

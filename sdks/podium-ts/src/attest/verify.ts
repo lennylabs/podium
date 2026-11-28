@@ -67,6 +67,51 @@ function exported<T>(mod: Record<string, unknown>, name: string): T {
   return v;
 }
 
+// LIBRARY_VERSIONS are the exact releases of the Sigstore libraries whose
+// behaviour §4.7.11 and the design measured: the identity matching, the
+// timestamp handling, and the authority limits. @sigstore/core is the one
+// that @sigstore/verify resolves.
+export const LIBRARY_VERSIONS: Record<string, string> = {
+  "@sigstore/verify": "4.1.3",
+  "@sigstore/bundle": "5.0.1",
+  "@sigstore/protobuf-specs": "0.5.2",
+  "@sigstore/core": "4.0.1",
+};
+
+// installedVersion returns the version of the package name as resolve finds
+// it, read from the package.json above its entry point, because a package
+// can withhold its package.json from its exports.
+async function installedVersion(resolve: (id: string) => string, name: string): Promise<string> {
+  const fs = await import("node:fs/promises");
+  const path = await import("node:path");
+  let dir = path.dirname(resolve(name));
+  for (;;) {
+    try {
+      const pkg = JSON.parse(await fs.readFile(path.join(dir, "package.json"), "utf-8")) as { name?: string; version?: string };
+      if (pkg.name === name) return pkg.version ?? "";
+    } catch {
+      // keep walking up
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return "";
+    dir = parent;
+  }
+}
+
+// checkLibraryVersions refuses Sigstore libraries of other releases than
+// LIBRARY_VERSIONS names, @sigstore/core included, which the package cannot
+// pin for its consumers through @sigstore/verify's own range.
+export async function checkLibraryVersions(base: string = import.meta.url): Promise<void> {
+  const { createRequire } = await import("node:module");
+  const req = createRequire(base);
+  const verifyReq = createRequire(req.resolve("@sigstore/verify"));
+  for (const [name, want] of Object.entries(LIBRARY_VERSIONS)) {
+    const resolve = name === "@sigstore/core" ? verifyReq.resolve : req.resolve;
+    const got = await installedVersion(resolve, name);
+    if (got !== want) throw new Error(`${name} is ${got || "not installed"}, and the SDK verifies with ${want}`);
+  }
+}
+
 // loadSigstore loads the optional Sigstore libraries once. A failure is
 // returned to every later call, so a client that cannot load them refuses
 // each check alike.
@@ -74,6 +119,7 @@ function exported<T>(mod: Record<string, unknown>, name: string): T {
 // Spec: §7.6.3
 export function loadSigstore(): Promise<SigstoreLibrary> {
   library ??= (async () => {
+    await checkLibraryVersions();
     const specs = ["@sigstore/verify", "@sigstore/bundle", "@sigstore/protobuf-specs"];
     const [verify, bundle, protobuf] = (await Promise.all(specs.map((s) => import(s)))) as Record<string, unknown>[];
     return {
@@ -175,6 +221,7 @@ function parseBundle(lib: SigstoreLibrary, raw: Uint8Array): ParsedBundle {
   if (typeof mt !== "string" || !MEDIA_TYPES.includes(mt)) {
     throw refuse("media_type", "the mediaType member names no accepted bundle version");
   }
+  checkBundleMembers(top as JsonValue);
   // The envelope is read by exact member name before the library parses the
   // bundle, so its refusal names the envelope whatever the library checks.
   const env = (top as Map<string, JsonValue>).get("dsseEnvelope");
@@ -193,6 +240,69 @@ function parseBundle(lib: SigstoreLibrary, raw: Uint8Array): ParsedBundle {
     throw refuse("payload", "the bundle carries no DSSE envelope with one signature");
   }
   return { bundle, envelope };
+}
+
+// BUNDLE_SCHEMA lists the members of each message of a version 0.3 bundle
+// by their JSON names, and the message each member holds. Go's protojson
+// refuses an unknown member, a member given twice, and two members of one
+// oneof, and the JavaScript decoder ignores them, so Podium code refuses
+// them before the library reads the bundle (§4.7.11 Bundle format).
+type Shape = { [member: string]: Shape | "scalar" | [Shape | "scalar"] };
+const CHECKPOINT: Shape = { envelope: "scalar" };
+const INCLUSION_PROOF: Shape = { logIndex: "scalar", rootHash: "scalar", treeSize: "scalar", hashes: ["scalar"], checkpoint: CHECKPOINT };
+const TLOG_ENTRY: Shape = {
+  logIndex: "scalar",
+  logId: { keyId: "scalar" },
+  kindVersion: { kind: "scalar", version: "scalar" },
+  integratedTime: "scalar",
+  inclusionPromise: { signedEntryTimestamp: "scalar" },
+  inclusionProof: INCLUSION_PROOF,
+  canonicalizedBody: "scalar",
+};
+const CERTIFICATE: Shape = { rawBytes: "scalar" };
+const BUNDLE_SCHEMA: Shape = {
+  mediaType: "scalar",
+  verificationMaterial: {
+    publicKey: { hint: "scalar" },
+    x509CertificateChain: { certificates: [CERTIFICATE] },
+    certificate: CERTIFICATE,
+    tlogEntries: [TLOG_ENTRY],
+    timestampVerificationData: { rfc3161Timestamps: [{ signedTimestamp: "scalar" }] },
+  },
+  dsseEnvelope: { payload: "scalar", payloadType: "scalar", signatures: [{ sig: "scalar", keyid: "scalar" }] },
+  messageSignature: { messageDigest: { algorithm: "scalar", digest: "scalar" }, signature: "scalar" },
+};
+const ONEOFS: Array<[Shape, string[]]> = [
+  [BUNDLE_SCHEMA, ["dsseEnvelope", "messageSignature"]],
+  [BUNDLE_SCHEMA.verificationMaterial as Shape, ["publicKey", "x509CertificateChain", "certificate"]],
+];
+
+function checkShape(v: JsonValue, shape: Shape | "scalar" | [Shape | "scalar"], where: string): void {
+  if (v === null) return;
+  if (shape === "scalar") {
+    if (isObject(v) || Array.isArray(v)) throw refuse("parse", `${where} is not a scalar`);
+    return;
+  }
+  if (Array.isArray(shape)) {
+    if (!Array.isArray(v)) throw refuse("parse", `${where} is not an array`);
+    v.forEach((x, i) => checkShape(x, shape[0], `${where}[${i}]`));
+    return;
+  }
+  if (!isObject(v)) throw refuse("parse", `${where} is not an object`);
+  for (const [k, x] of v) {
+    if (!Object.hasOwn(shape, k)) throw refuse("parse", `${where} holds the member ${JSON.stringify(k)}, which a bundle does not hold`);
+    checkShape(x, shape[k], `${where}.${k}`);
+  }
+  for (const [s, members] of ONEOFS) {
+    if (s === shape && members.filter((m) => v.has(m) && v.get(m) !== null).length > 1) {
+      throw refuse("parse", `${where} holds more than one of ${members.join(", ")}`);
+    }
+  }
+}
+
+// checkBundleMembers applies BUNDLE_SCHEMA to a parsed bundle.
+function checkBundleMembers(top: JsonValue): void {
+  checkShape(top, BUNDLE_SCHEMA, "the bundle");
 }
 
 // libraryReason maps a VerificationError of @sigstore/verify to the reason
@@ -464,6 +574,22 @@ function verifiedTimes(entity: any, transparencyLog: boolean): Date[] {
 // Spec: §4.7.11 (Acceptance conditions)
 export async function verifyCertificateBundle(raw: Uint8Array, inst: Instance): Promise<Verified> {
   const lib = await loadSigstore();
+  return refusingMalformed(() => verifyCertificateWith(lib, raw, inst));
+}
+
+// refusingMalformed turns an error that a malformed member of a bundle
+// raises inside the library, which is no VerificationError, into a refusal
+// of that bundle, so it never escapes the check of one bundle.
+async function refusingMalformed(fn: () => Promise<Verified>): Promise<Verified> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof AttestationRefusal) throw err;
+    throw refuse("parse", "a member of the bundle is malformed");
+  }
+}
+
+async function verifyCertificateWith(lib: SigstoreLibrary, raw: Uint8Array, inst: Instance): Promise<Verified> {
   const { bundle, envelope } = parseBundle(lib, raw);
   const statement = parseStatement(new Uint8Array(envelope.payload));
   if (statement.subjects.some((s) => s.name?.startsWith(SIGNED_AT))) {
@@ -527,6 +653,10 @@ function keySignedTime(st: Statement): Date | undefined {
 // Spec: §4.7.11 (Key-based signers)
 export async function verifyKeySignedBundle(raw: Uint8Array, key: AttestationPublicKey): Promise<Verified> {
   const lib = await loadSigstore();
+  return refusingMalformed(() => verifyKeyWith(lib, raw, key));
+}
+
+async function verifyKeyWith(lib: SigstoreLibrary, raw: Uint8Array, key: AttestationPublicKey): Promise<Verified> {
   const { bundle, envelope } = parseBundle(lib, raw);
   const vm = bundle.verificationMaterial;
   if (vm?.content?.$case !== "publicKey") {
