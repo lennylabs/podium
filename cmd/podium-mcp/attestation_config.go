@@ -264,6 +264,11 @@ func (b *policyBuilder) addWorkspaceFile(path string) error {
 	if err != nil {
 		return policyRefusal("%v", err)
 	}
+	if raw, rerr := os.ReadFile(path); rerr == nil {
+		if err := synccfg.CheckRepeatedKeys(raw); err != nil {
+			return policyRefusal("%s: %v", path, err)
+		}
+	}
 	if cfg == nil {
 		return nil
 	}
@@ -314,6 +319,9 @@ func readUserSync(path string) (*synccfg.SyncConfig, error) {
 		return nil, nil
 	}
 	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = synccfg.CheckRepeatedKeys(raw)
+	}
 	if err == nil {
 		err = synccfg.CheckKnownKeys(raw)
 	}
