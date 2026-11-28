@@ -72,7 +72,7 @@ func TestRecordLock_SymlinkReadsNoProcessInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	msg := strings.Repeat(`{"jsonrpc":"2.0","id":1,"method":"tools/call"}`+"\n", 4)
 	if _, err := w.WriteString(msg); err != nil {
 		t.Fatal(err)
