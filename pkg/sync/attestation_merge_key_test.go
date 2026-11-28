@@ -66,3 +66,24 @@ func TestReadAttestationBlock_RepeatedKeys(t *testing.T) {
 		t.Errorf("an alias used once = %+v, %v", b, err)
 	}
 }
+
+// Spec: §7.5.2 (defaults.attestation) — review round 3 of #271: the one
+// repeated-key check that every consumer runs counts a repeated merge key
+// and a repeat in a mapping no reader decodes, and passes a file that
+// repeats nothing or does not parse (the parser reports that).
+func TestCheckRepeatedKeys(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		"defaults:\n  <<: {attestation: {policy: none}}\n  <<: {attestation: {policy: require}}\n",
+		"profiles:\n  p:\n    x: {k: 1, k: 2}\n",
+	} {
+		if err := CheckRepeatedKeys([]byte(body)); err == nil {
+			t.Errorf("%q passed", body)
+		}
+	}
+	for _, body := range []string{"defaults: {attestation: {policy: warn}}\n", "defaults: [\n", ""} {
+		if err := CheckRepeatedKeys([]byte(body)); err != nil {
+			t.Errorf("%q = %v", body, err)
+		}
+	}
+}
