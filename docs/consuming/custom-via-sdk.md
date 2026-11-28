@@ -476,6 +476,29 @@ When the policy is `always` and no usable key resolves, the client fails with `c
 | `load_artifacts` item | The item is returned with `status: "error"` and the code. The other items load. |
 | `materialize()` | Fetches every large resource and checks each against its link's `content_hash`. When any check fails with `materialize.content_hash_mismatch`, it writes no file of the artifact. |
 
+### Author attestation in the TypeScript SDK
+
+The TypeScript client checks author attestations under the same consumer trust policy that `podium sync` reads, which [Author attestation in `podium sync`](verifying-deliveries#author-attestation-in-podium-sync) describes. The client runs these checks on every registry-served record, after the delivery check:
+
+- It refuses a requested ID that is not well formed before it sends the request, and it refuses a record whose ID, version, content hash, or resource paths do not answer the request. These checks run under every mode, with no policy file, and fail with `materialize.request_mismatch`.
+- `loadArtifacts` matches each `ok` entry to the request by its `id`. An entry that answers no requested ID, or that repeats one, becomes an error result with the constraint `batch_entry`.
+- For an ID whose mode is `warn` or `require`, it computes the package digest from the record, fetches each referenced bundle from `GET /v1/attestations/{digest}` once, and verifies it. Under `require` a failure rejects the call with its `materialize.attestation_*` code. Under `warn` the client returns the record and emits the failure through `process.emitWarning` with the type `PodiumAttestationWarning`.
+
+The policy comes from every source that sets one:
+
+| Source | Kind | Settings |
+|:--|:--|:--|
+| Constructor arguments | User | `attestationPolicy` (`none`, `warn`, or `require`) and `attestationPolicyFile` (one path or a list) |
+| Environment | User | `PODIUM_ATTESTATION_POLICY` and `PODIUM_ATTESTATION_POLICY_FILE` |
+| `~/.podium/sync.yaml` | User | `defaults.attestation.policy`, `policy_file`, `trusted_root_file`, and `overlay` |
+| Workspace `sync.yaml` and `sync.local.yaml` | Repository | `defaults.attestation.policy` and `policy_file` |
+
+The client loads every policy file before its first registry request. A file that cannot be loaded fails the request with `config.attestation_policy_unavailable`. A policy that holds a rule or a default above `none` needs the optional peer dependencies of the package, `@sigstore/verify` 4.1.3, `@sigstore/bundle` 5.0.1, and `@sigstore/protobuf-specs` 0.5.2, installed beside it. A client that leaves every mode at `none` does not load them.
+
+The client verifies the `public-good` instance under the root that `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` names, or under the root that the release embeds. It makes no TUF request, so an attestation that a newer log shard holds fails with `materialize.attestation_invalid` until the SDK is upgraded or the variable names a current root. A key-based signer, which names a `public_key`, needs no trusted root.
+
+`materialize()` applies output ownership to its destination. Under a policy that holds a rule or a default above `none`, it keeps `.podium/outputs.json` under the destination with the lock `.podium/outputs.json.lock`, and a call whose output another ID under a rule of the same or a stricter mode holds rejects with `materialize.output_conflict` and writes no file. `PODIUM_LOCK_STALE_AFTER` raises the staleness limit of the lock, and the constructor refuses a value that is not a duration of at least `10s` with `config.invalid`.
+
 ---
 
 ## Edge cases and troubleshooting
