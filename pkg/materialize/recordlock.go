@@ -45,6 +45,11 @@ const lockRefreshEvery = 2 * time.Second
 // its reads, or whose refresh failed. It writes nothing further.
 var ErrLockLost = errors.New("the lock of the output record was taken by another consumer")
 
+// ErrLockNotRegular reports a lock path that holds something other than a
+// regular file: a symbolic link, which a repository can commit, a FIFO, or
+// a device. The consumer reads nothing through it and fails its call.
+var ErrLockNotRegular = errors.New("the lock of the output record is not a regular file")
+
 // ErrLockTimeout reports a lock that outlasted the deadline of the call.
 var ErrLockTimeout = errors.New("the lock of the output record outlasted the deadline")
 
@@ -110,6 +115,11 @@ func LockOutputRecord(ctx context.Context, destination string, staleAfter time.D
 			go l.refreshLoop()
 			return l, nil
 		}
+		// Spec: §6.6.2 (Locking) — a lock that is not a regular file is
+		// never read through, and fails the call.
+		if _, _, err := readLock(l.path); errors.Is(err, ErrLockNotRegular) {
+			return nil, err
+		}
 		l.takeIfStale()
 		select {
 		case <-ctx.Done():
@@ -155,14 +165,20 @@ func newToken() string {
 // through an open descriptor, which revalidates the attributes on NFS and
 // queries the server on SMB, and closes it before returning.
 func readLock(p string) (string, time.Time, error) {
-	f, err := os.Open(p)
+	f, err := openLockFile(p)
 	if err != nil {
+		if errors.Is(err, syscallELOOP) {
+			return "", time.Time{}, fmt.Errorf("%w: %s", ErrLockNotRegular, p)
+		}
 		return "", time.Time{}, err
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", time.Time{}, fmt.Errorf("%w: %s", ErrLockNotRegular, p)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 64))
 	if err != nil {
