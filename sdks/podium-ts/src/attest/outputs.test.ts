@@ -235,6 +235,61 @@ describe("lock of the output record (§6.6.2 Locking)", () => {
     expect(await readFile(lockFile(), "utf8")).toBe("f".repeat(32));
   });
 
+  // fsWith returns the real file system with some functions replaced.
+  async function fsWith(over: Record<string, unknown>) {
+    const real = await import("node:fs/promises");
+    return { ...real, ...over } as typeof real;
+  }
+
+  it("retries a delete that an open handle refuses, refreshing the lock until it succeeds", async () => {
+    const real = await import("node:fs/promises");
+    let refusals = 0;
+    const fs = await fsWith({
+      unlink: async (p: string) => {
+        if (refusals++ < 2) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        return real.unlink(p);
+      },
+    });
+    const l = await RecordLock.acquire(dest, 10_000, 1_000, fs);
+    await l.release();
+    expect(refusals).toBe(3);
+    await expect(stat(lockFile())).rejects.toBeDefined();
+  });
+
+  it("leaves the lock to become stale when its delete fails for another reason", async () => {
+    const fs = await fsWith({ unlink: async () => Promise.reject(Object.assign(new Error("io"), { code: "EIO" })) });
+    const l = await RecordLock.acquire(dest, 10_000, 1_000, fs);
+    await l.release();
+    expect((await readFile(lockFile(), "utf8")).length).toBe(32);
+  });
+
+  it("puts back a lock that a refresh made fresh after it was judged stale", async () => {
+    const real = await import("node:fs/promises");
+    await mkdir(join(dest, ".podium"), { recursive: true });
+    await writeFile(lockFile(), "a".repeat(32));
+    const past = new Date(Date.now() - 60_000);
+    await utimes(lockFile(), past, past);
+    let renamed = 0;
+    const fs = await fsWith({
+      rename: async (from: string, to: string) => {
+        await real.rename(from, to);
+        // The holder refreshes the moved file between the judgment and the
+        // second read, so its time is fresh again.
+        if (renamed++ === 0) await real.utimes(to, new Date(), new Date());
+      },
+    });
+    await expect(RecordLock.acquire(dest, 10_000, 300, fs)).rejects.toMatchObject({ details: { constraint: "record" } });
+    expect(await readFile(lockFile(), "utf8")).toBe("a".repeat(32));
+  });
+
+  it("fails a holder whose refresh fails, which writes nothing further", async () => {
+    const l = await RecordLock.acquire(dest, 10_000, 1_000);
+    await rm(lockFile());
+    await l.refresh();
+    await expect(l.check()).rejects.toMatchObject({ details: { constraint: "record" } });
+    await l.release();
+  });
+
   it("raises the staleness limit with a larger value", async () => {
     await mkdir(join(dest, ".podium"), { recursive: true });
     await writeFile(lockFile(), "e".repeat(32));

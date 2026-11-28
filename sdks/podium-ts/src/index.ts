@@ -74,7 +74,13 @@ import type { Policy } from "./attest/policy.js";
 import type { CheckedRecord } from "./attest/record.js";
 import { RecordLock, readLockStaleAfter } from "./attest/record_lock.js";
 import { bindBatch, checkRequestedID, checkResourcePath } from "./attest/request.js";
-import { checkModeOption, readMaxBundleBytes, resolveAttestation, type AttestationSettings } from "./attest/sources.js";
+import {
+  checkModeOption,
+  readFetchTimeout,
+  readMaxBundleBytes,
+  resolveAttestation,
+  type AttestationSettings,
+} from "./attest/sources.js";
 import { loadSigstore } from "./attest/verify.js";
 
 export { DeviceCodeError, PendingLogin, type DeviceCodeErrorReason, type Tokens };
@@ -1137,9 +1143,6 @@ async function readBody(resp: Response, limit: number): Promise<{ body: Uint8Arr
   return { body, over: false };
 }
 
-// The deadline of one bundle fetch; the SDK's registry requests carry none.
-const BUNDLE_FETCH_TIMEOUT_MS = 30_000;
-
 // checkedRecordOf is the record the §4.7.11 checks read from a verified
 // delivery record.
 function checkedRecordOf(rec: ParsedLoad["served"]["record"]): CheckedRecord {
@@ -1177,6 +1180,7 @@ export class Client {
   private attestationPromise?: Promise<Attestation>;
   private readonly lockStaleAfterMs: number;
   private readonly maxBundleBytes: number;
+  private readonly fetchTimeoutMs: number;
   // bundleCache keeps fetched bundles by attestation digest, so the client
   // fetches a bundle at most once per digest (§4.7.11 step 8).
   private readonly bundleCache = new Map<string, Uint8Array>();
@@ -1214,10 +1218,12 @@ export class Client {
     this.explicitVerification = { verifySignatures: opts.verifySignatures, verifyKeys: opts.verifyKeys };
     // spec: §6.6.2, §13.12 — PODIUM_LOCK_STALE_AFTER and
     // PODIUM_ATTESTATION_MAX_BYTES are validated at construction with
-    // config.invalid, also for a client whose policy takes no lock.
+    // config.invalid, also for a client whose policy takes no lock, and
+    // PODIUM_ATTESTATION_FETCH_TIMEOUT with config.attestation_policy_unavailable.
     const env = globalThis.process?.env ?? {};
     this.lockStaleAfterMs = readLockStaleAfter(env);
     this.maxBundleBytes = readMaxBundleBytes(env);
+    this.fetchTimeoutMs = readFetchTimeout(env);
     checkModeOption(opts.attestationPolicy);
     this.attestationOptions = { attestationPolicy: opts.attestationPolicy, attestationPolicyFile: opts.attestationPolicyFile };
   }
@@ -1273,7 +1279,7 @@ export class Client {
         try {
           resp = await this.fetcher(`${this.registry}/v1/attestations/${encodeURIComponent(digest)}`, {
             headers: await this.apiHeaders(),
-            signal: AbortSignal.timeout(BUNDLE_FETCH_TIMEOUT_MS),
+            signal: AbortSignal.timeout(this.fetchTimeoutMs),
           });
         } catch {
           throw fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch did not reach the registry");

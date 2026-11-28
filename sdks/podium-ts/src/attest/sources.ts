@@ -8,6 +8,7 @@
 import { discoverWorkspace, scalarValue } from "../config.js";
 import { CODE_CONFIG_INVALID, CODE_POLICY_UNAVAILABLE, emitAttestationWarning, fail } from "./failure.js";
 import { DEFAULT_MAX_BUNDLE_BYTES } from "./check.js";
+import { parseGoDuration } from "./record_lock.js";
 import { newPolicyFile, parseMode, parsePolicyDocument, Policy, type Mode, type PolicyFile, type Source, type SourceClass } from "./policy.js";
 import { embeddedPublicGoodRoot, loadTrustedRootFile, type TrustedRoot } from "./roots.js";
 
@@ -42,6 +43,26 @@ export function readMaxBundleBytes(env: Env): number {
     throw fail(CODE_CONFIG_INVALID, "", `PODIUM_ATTESTATION_MAX_BYTES must be a number of bytes from 1 to ${MAX_BUNDLE_BYTES_LIMIT}, got ${JSON.stringify(raw)}`);
   }
   return n;
+}
+
+// DEFAULT_FETCH_TIMEOUT_MS is the default deadline of one bundle fetch.
+export const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
+
+// readFetchTimeout reads PODIUM_ATTESTATION_FETCH_TIMEOUT, the deadline of
+// one bundle fetch of step 8, as a Go duration above zero; the client's other
+// registry requests carry no deadline of their own. An empty value is the
+// default of 30 seconds, and any other value is
+// config.attestation_policy_unavailable.
+//
+// Spec: §4.7.11 (Attestation check, step 8), §6.2, §7.6.3
+export function readFetchTimeout(env: Env): number {
+  const raw = (env.PODIUM_ATTESTATION_FETCH_TIMEOUT ?? "").trim();
+  if (raw === "") return DEFAULT_FETCH_TIMEOUT_MS;
+  const ms = parseGoDuration(raw);
+  if (ms === undefined || ms <= 0) {
+    throw fail(CODE_POLICY_UNAVAILABLE, "", `PODIUM_ATTESTATION_FETCH_TIMEOUT must be a duration above zero, got ${JSON.stringify(raw)}`);
+  }
+  return ms;
 }
 
 // checkModeOption validates the attestationPolicy argument at construction.

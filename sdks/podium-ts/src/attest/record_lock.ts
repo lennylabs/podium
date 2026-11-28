@@ -112,8 +112,10 @@ export class RecordLock {
   // record when the lock outlasts waitMs.
   //
   // Spec: §6.6.2 (Locking)
-  static async acquire(destination: string, staleAfterMs: number, waitMs: number): Promise<RecordLock> {
-    const fs = await import("node:fs/promises");
+  static async acquire(destination: string, staleAfterMs: number, waitMs: number, fsImpl?: Fs): Promise<RecordLock> {
+    // fsImpl lets a test stand in for the file system, such as a Windows
+    // delete that another process's open handle refuses.
+    const fs = fsImpl ?? (await import("node:fs/promises"));
     const path: Path = await import("node:path");
     staleAfterMs = Math.max(staleAfterMs, DEFAULT_LOCK_STALE_AFTER_MS);
     const dir = path.join(destination, ".podium");
