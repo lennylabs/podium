@@ -817,6 +817,18 @@ class LocalOverlay:
         frontmatter = _skill_document.synthesized_skill_document(version)
         return _overlay_artifact(artifact_id, fields, frontmatter, body, skill_raw, resources)
 
+    def drop(self, ids: set[str]) -> None:
+        """Remove the artifacts of ids from the index and rank the rest again.
+
+        Spec: §4.7.11 (Workspace overlay) — a package that the overlay gate
+        skips is absent from every read of the overlay.
+        """
+        for artifact_id in ids:
+            self.artifacts.pop(artifact_id, None)
+        self._avg_len = 0.0
+        self._doc_freq = {}
+        self._index()
+
     def _index(self) -> None:
         if not self.artifacts:
             return

@@ -1,0 +1,367 @@
+"""The §4.7.11 consumer procedure of the Python SDK.
+
+Spec: §4.7.11 (Well-formed requests and records, Request binding,
+Attestation check)
+
+``Checker.verify`` runs, on a record the §4.7.10 procedure verified, the
+well-formed rule and the request binding under every mode, and the
+attestation check when the requested ID resolves to a mode above ``none``.
+Under ``require`` a failure raises; under ``warn`` it is returned as a
+warning. It ports ``attest.Checker`` of the Go consumers, and
+``test/vectors/attestation-consumer.json`` pins the fetch outcomes and the
+code of a failed requirement.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import _attest_bundle as bundles
+from . import _attest_policy as policy
+from . import _attest_record as record
+from . import _delivery, _wellformed
+from ._attest_failure import (
+    C_FETCH,
+    C_LIMITS,
+    C_PREDICATE_TYPE,
+    C_SIGNER,
+    C_SUBJECT,
+    CODE_ATTESTATION_INVALID,
+    CODE_ATTESTATION_MISMATCH,
+    CODE_ATTESTATION_MISSING,
+    CODE_ATTESTATION_UNTRUSTED,
+    CODE_REGISTRY_UNREACHABLE,
+    AttestationFailure,
+    fail,
+    policy_unavailable,
+)
+from ._errors import RegistryError
+
+DEFAULT_MAX_BYTES = 1 << 20
+MAX_BYTES_LIMIT = 1 << 30
+DEFAULT_FETCH_TIMEOUT = 30.0
+_RESPONSE_SLACK = 1024
+
+
+class BundleNotFound(Exception):
+    """The registry holds no bundle under the digest (a 404 answer)."""
+
+
+class BundleUnavailable(Exception):
+    """The registry could not serve the bundle (a 5xx answer)."""
+
+
+@dataclass
+class Accepted:
+    """A bundle that met a requirement, with the signer the client verified."""
+
+    digest: str
+    predicate_type: str
+    instance: str
+    issuer: str
+    identity: str
+
+
+@dataclass
+class Result:
+    """The outcome of a record that the procedure did not refuse."""
+
+    resolution: policy.Resolution
+    checked: bool = False
+    candidates: list[str] = field(default_factory=list)
+    subject_name: str = ""
+    package_digest: str = ""
+    accepted: list[Accepted] = field(default_factory=list)
+    warnings: list[AttestationFailure] = field(default_factory=list)
+
+
+@dataclass
+class Observation:
+    """What one bundle showed for one signer of a requirement in step 10."""
+
+    verified: bool = False
+    reason: str = ""
+    accepted: bool = False
+    predicate_type: bool = False
+    subject: bool = False
+
+
+def requirement_failure(observations: list[Observation]) -> AttestationFailure | None:
+    """Choose the outcome of a requirement from its step 10 observations.
+
+    The failure follows the observation that came closest: no subject, then
+    another predicate type, then a signer the requirement does not list, and
+    otherwise an invalid bundle with the latest refusal reason.
+
+    Spec: §4.7.11 (Attestation check step 10)
+    """
+    best = 0
+    reason = ""
+    for o in observations:
+        if o.subject:
+            return None
+        if o.predicate_type:
+            best = max(best, 3)
+        elif o.accepted:
+            best = max(best, 2)
+        elif o.verified:
+            best = max(best, 1)
+        else:
+            reason = bundles.later_reason(reason, o.reason)
+    if best == 3:
+        return fail(CODE_ATTESTATION_MISMATCH, C_SUBJECT, "no accepted bundle lists the expected subject with a candidate package digest")
+    if best == 2:
+        return fail(CODE_ATTESTATION_MISMATCH, C_PREDICATE_TYPE, "an accepted bundle carries another predicate type")
+    if best == 1:
+        return fail(CODE_ATTESTATION_UNTRUSTED, C_SIGNER, "no bundle is accepted for a signer of the requirement")
+    return fail(CODE_ATTESTATION_INVALID, reason or "signature", "no bundle verifies for a signer of the requirement")
+
+
+def attestation_digest(raw: bytes) -> str:
+    """Return the §4.7.11 attestation digest of a bundle's bytes."""
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def decode_bundle_response(body: bytes) -> bytes:
+    """Decode a ``GET /v1/attestations/{digest}`` body to the bundle bytes.
+
+    Spec: §4.7.11 (Serving bundles), §7.3.5
+    """
+    try:
+        m = _delivery.decode_json_text(body)
+    except RegistryError as exc:
+        raise fail(CODE_ATTESTATION_INVALID, C_FETCH, "the bundle response is not a JSON object") from exc
+    if not isinstance(m, dict) or not isinstance(m.get("bundle"), str):
+        raise fail(CODE_ATTESTATION_INVALID, C_FETCH, "the bundle response has no bundle string")
+    try:
+        return _delivery.decode_base64(m["bundle"])
+    except RegistryError as exc:
+        raise fail(CODE_ATTESTATION_INVALID, C_FETCH, "the bundle is not in canonical base64") from exc
+
+
+def http_bundle_fetcher(
+    base_url: str, headers: Callable[[], dict[str, str]], max_bytes: int, timeout: float
+) -> Callable[[str], bytes]:
+    """Return a fetcher of bundles from the registry's attestation endpoint.
+
+    A 404 is ``BundleNotFound`` and a 5xx ``BundleUnavailable``; another
+    status and a malformed body are ``materialize.attestation_invalid``
+    (``fetch``), a body beyond the base64 length of a bundle at the size
+    limit by more than 1 KiB is ``limits``, and a transport failure is
+    ``network.registry_unreachable``. Each fetch runs under ``timeout``.
+
+    Spec: §4.7.11 (Attestation check step 8)
+    """
+    limit = (max_bytes + 2) // 3 * 4 + _RESPONSE_SLACK
+
+    def fetch(digest: str) -> bytes:
+        url = base_url.rstrip("/") + "/v1/attestations/" + urllib.parse.quote(digest, safe=":")
+        req = urllib.request.Request(url, headers=headers())
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - the configured registry
+                body = resp.read(limit + 1)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise BundleNotFound(digest) from exc
+            if exc.code >= 500:
+                raise BundleUnavailable(digest) from exc
+            raise fail(CODE_ATTESTATION_INVALID, C_FETCH, f"the registry answered the bundle fetch with {exc.code}") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch did not reach the registry") from exc
+        if len(body) > limit:
+            raise fail(CODE_ATTESTATION_INVALID, C_LIMITS, "the bundle response exceeds the size limit")
+        return decode_bundle_response(body)
+
+    return fetch
+
+
+class Checker:
+    """Runs the §4.7.11 consumer procedure on registry-served records.
+
+    ``fetch`` returns a bundle's bytes by digest. Verification results are
+    memoized by the bundle's digest and the root digest or key identifier,
+    and bundles by digest, for the life of the client. It is safe for
+    concurrent use.
+    """
+
+    _MAX_MEMO = 1024
+
+    def __init__(self, pol: policy.Policy, fetch: Callable[[str], bytes] | None, max_bytes: int = DEFAULT_MAX_BYTES) -> None:
+        self.policy = pol
+        self.fetch_bundle = fetch
+        self.max_bytes = max_bytes
+        # _lock guards _memo and _bundles.
+        self._lock = threading.Lock()
+        self._memo: dict[str, tuple[bundles.Verified | None, bundles.BundleRefusal | None]] = {}
+        self._bundles: dict[str, bytes] = {}
+
+    def verify(self, requested_id: str, pin: str, rec: Mapping[str, Any], members: Mapping[str, Any]) -> Result:
+        """Run the procedure on one record and return its result.
+
+        ``rec`` is the delivery record with ``resources`` mapping each path to
+        its content hash, and ``members`` the response's members by exact
+        name. Every refusal raises ``AttestationFailure``.
+
+        Spec: §4.7.11 (Well-formed requests and records, Request binding,
+        Attestation check)
+        """
+        _wellformed.check_requested_id(requested_id)
+        _wellformed.check_record_paths((rec.get("resources") or {}).keys())
+        _wellformed.bind_request(requested_id, pin, rec)
+        res = Result(self.policy.resolve(requested_id))
+        if not policy.above_none(res.resolution.mode):
+            return res
+        res.checked = True
+        try:
+            self._check(requested_id, rec, members, res)
+        except AttestationFailure as exc:
+            if res.resolution.mode == policy.REQUIRE:
+                raise
+            res.warnings.append(exc)
+        return res
+
+    def _check(self, requested_id: str, rec: Mapping[str, Any], members: Mapping[str, Any], res: Result) -> None:
+        try:
+            enforced, reported, warnings = res.resolution.plan()
+        except policy._PlanFailure as pf:
+            res.warnings.extend(pf.warnings)
+            raise pf.failure from None
+        res.warnings.extend(warnings)
+        record.check_document_slots(rec)
+        record.check_manifest_body(rec)
+        deprecated, replaced_by = record.read_lifecycle(members)
+        res.candidates = record.package_digest_candidates(rec, deprecated, replaced_by)
+        res.subject_name = record.expected_subject_name(requested_id, rec)
+        fetched = self._fetch(members)
+        for m in enforced:
+            self._apply_rule(m, fetched, res)
+        for m in reported:
+            try:
+                self._apply_rule(m, fetched, res)
+            except AttestationFailure as exc:
+                res.warnings.append(exc)
+
+    def _fetch(self, members: Mapping[str, Any]) -> list[tuple[str, bytes]]:
+        """Apply steps 7 and 8: read the usable references and fetch each bundle."""
+        refs = record.read_references(members)
+        if not refs:
+            raise fail(CODE_ATTESTATION_MISSING, "", "the record carries no usable attestation reference")
+        if self.fetch_bundle is None:
+            raise fail(CODE_ATTESTATION_MISSING, "", "the client has no bundle source")
+        out: list[tuple[str, bytes]] = []
+        unreachable = False
+        for digest in refs:
+            try:
+                raw = self._bundle(digest)
+            except (BundleNotFound, BundleUnavailable):
+                continue
+            except OSError:
+                unreachable = True
+                continue
+            except AttestationFailure as exc:
+                if exc.code == CODE_REGISTRY_UNREACHABLE:
+                    unreachable = True
+                    continue
+                if exc.code == CODE_ATTESTATION_MISSING:
+                    continue
+                raise
+            if len(raw) > self.max_bytes:
+                raise fail(CODE_ATTESTATION_INVALID, C_LIMITS, "a bundle exceeds the size limit")
+            if attestation_digest(raw) != digest:
+                raise fail(CODE_ATTESTATION_INVALID, C_FETCH, "a fetched bundle's digest differs from its reference")
+            out.append((digest, raw))
+        if out:
+            return out
+        if unreachable:
+            raise fail(CODE_REGISTRY_UNREACHABLE, "", "no referenced bundle could be fetched, and the registry could not be reached")
+        raise fail(CODE_ATTESTATION_MISSING, "", "no referenced bundle can be read")
+
+    def _bundle(self, digest: str) -> bytes:
+        with self._lock:
+            cached = self._bundles.get(digest)
+        if cached is not None:
+            return cached
+        raw = self.fetch_bundle(digest)  # type: ignore[misc]
+        if attestation_digest(raw) == digest and len(raw) <= self.max_bytes:
+            with self._lock:
+                if len(self._bundles) >= 256:
+                    self._bundles.clear()
+                self._bundles[digest] = raw
+        return raw
+
+    def _apply_rule(self, m: policy.RuleMatch, fetched: list[tuple[str, bytes]], res: Result) -> None:
+        """Apply step 10 to each requirement of one rule."""
+        for req in m.rule.requirements:
+            digest, acc = self._meet_requirement(m.file, req, fetched, res.subject_name, res.candidates)
+            if not res.package_digest:
+                res.package_digest = digest
+            res.accepted.append(acc)
+
+    def _meet_requirement(
+        self, f: policy.PolicyFile, req: policy.Requirement, fetched: list[tuple[str, bytes]], name: str, candidates: list[str]
+    ) -> tuple[str, Accepted]:
+        observations: list[Observation] = []
+        for digest, raw in fetched:
+            for ps in req.signers:
+                try:
+                    v = self._verify_for(f, ps, digest, raw)
+                except bundles.BundleRefusal as exc:
+                    observations.append(Observation(reason=exc.reason))
+                    continue
+                o = Observation(verified=True)
+                try:
+                    v.accepts(ps.signer)
+                    o.accepted = True
+                except bundles.BundleRefusal:
+                    pass
+                o.predicate_type = o.accepted and (not req.predicate_type or v.statement.predicate_type == req.predicate_type)
+                listed = next((c for c in candidates if v.statement.lists(name, c[len("sha256:") :])), "")
+                o.subject = o.predicate_type and bool(listed)
+                if o.subject:
+                    return listed, Accepted(digest, v.statement.predicate_type, v.instance, v.signer_issuer, v.signer_identity)
+                observations.append(o)
+        failure = requirement_failure(observations)
+        assert failure is not None  # no observation met the requirement
+        raise failure
+
+    def _verify_for(self, f: policy.PolicyFile, ps: policy.PolicySigner, digest: str, raw: bytes) -> bundles.Verified:
+        """Verify a bundle for one signer, under its key or its instance's root."""
+        if ps.signer.public_key:
+            key = bundles.parse_public_key(ps.signer.public_key)
+            return self._memoized(f"{digest}|key|{key.key_id}", lambda: bundles.verify_key_signed(raw, key))
+        try:
+            root = f.root(ps.instance)
+        except AttestationFailure as exc:
+            raise fail(CODE_ATTESTATION_INVALID, "", f"the trusted root of instance {ps.instance} is not available: {exc.message}") from exc
+        try:
+            return self._memoized(
+                f"{digest}|{ps.instance}|{root.digest}",
+                lambda: bundles.verify_certificate_bundle(raw, ps.instance, root),
+            )
+        except ImportError as exc:
+            raise policy_unavailable(str(exc)) from exc
+
+    def _memoized(self, key: str, run: Callable[[], bundles.Verified]) -> bundles.Verified:
+        with self._lock:
+            hit = self._memo.get(key)
+        if hit is None:
+            try:
+                hit = (run(), None)
+            except bundles.BundleRefusal as exc:
+                hit = (None, exc)
+            with self._lock:
+                if len(self._memo) >= self._MAX_MEMO:
+                    self._memo.clear()
+                self._memo[key] = hit
+        if hit[1] is not None:
+            raise hit[1]
+        assert hit[0] is not None
+        return hit[0]
+
