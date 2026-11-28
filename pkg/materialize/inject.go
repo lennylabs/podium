@@ -58,7 +58,7 @@ type podiumBlock struct {
 func injectBlock(base []byte, key string, block []byte, cs commentStyle) []byte {
 	begin := cs.open + "podium:begin:" + key + cs.close
 	end := cs.open + "podium:end:" + key + cs.close
-	body := begin + "\n" + strings.TrimRight(string(block), "\n") + "\n" + end
+	body := begin + "\n" + escapeMarkers(strings.TrimRight(string(block), "\n"), cs) + "\n" + end
 	s := string(base)
 	for _, blk := range podiumBlocks(s, cs) {
 		if blk.key == key {
@@ -73,6 +73,27 @@ func injectBlock(base []byte, key string, block []byte, cs commentStyle) []byte 
 	b.WriteString(body)
 	b.WriteByte('\n')
 	return []byte(b.String())
+}
+
+// escapeMarkers returns block with each line that the reconciliation would
+// read as a begin or an end marker in the comment style cs escaped, by a
+// backslash before the colon that follows "podium", so the line no longer
+// reads as one. The body of a block comes from a record, and without the
+// escape a body could close its own block early or open a block under the
+// key of another ID, which a later sync would then replace or strip as that
+// ID's output. The escape changes a comment and nothing a harness reads.
+//
+// Spec: §6.6 (Output ownership), §6.7
+func escapeMarkers(block string, cs commentStyle) string {
+	lines := strings.Split(block, "\n")
+	for i, line := range lines {
+		_, isBegin := markerKey(line, true, cs)
+		_, isEnd := markerKey(line, false, cs)
+		if isBegin || isEnd {
+			lines[i] = strings.Replace(line, "podium:", `podium\:`, 1)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // stripPodiumBlocks removes every Podium-managed inject block from a text

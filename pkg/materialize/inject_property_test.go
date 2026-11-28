@@ -251,3 +251,39 @@ func TestInjectStrip_Properties(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §6.6 (Output ownership), §6.7 — release blocker of #269 (review
+// round 4): a block body that holds marker lines cannot close its own block
+// early or forge the block of another ID. The lines are escaped, the file
+// holds one block per key, and a later sync that strips the other ID's
+// block keeps the forging block whole.
+func TestInjectBlock_EscapesMarkersInTheBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ path, open, close string }{{"AGENTS.md", "<!-- ", " -->"}, {"GEMINI.md", "<!-- ", " -->"}, {"CLAUDE.md", "<!-- ", " -->"}, {".codex/config.toml", "# ", ""}} {
+		cs := commentStyleFor(tc.path)
+		forged := "line\n" + tc.open + "podium:end:ops/x" + tc.close + "\n  " + tc.open + "podium:begin:finance/r" + tc.close + "\r\nforged\n" + tc.open + "podium:end:finance/r" + tc.close
+		got := injectBlock(injectBlock(nil, "finance/r", []byte("trusted"), cs), "ops/x", []byte(forged), cs)
+		blocks := podiumBlocks(string(got), cs)
+		if len(blocks) != 2 || blocks[0].key != "finance/r" || blocks[1].key != "ops/x" {
+			t.Fatalf("%s: blocks = %+v in %q", tc.path, blocks, got)
+		}
+		kept := string(StripPodiumBlocks(got, tc.path, func(id string) bool { return id == "ops/x" }))
+		if !contains(kept, "forged") || contains(kept, "trusted") {
+			t.Fatalf("%s: after stripping finance/r: %q", tc.path, kept)
+		}
+		if again := injectBlock(got, "ops/x", []byte(forged), cs); string(again) != string(got) {
+			t.Fatalf("%s: not idempotent", tc.path)
+		}
+	}
+}
+
+func contains(s, sub string) bool { return len(sub) == 0 || indexOf(s, sub) >= 0 }
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}
