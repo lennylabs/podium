@@ -4,9 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lennylabs/podium/pkg/attest"
 )
 
 // Spec: §7.5.2 (defaults.attestation) — review round 1 of #271 (F2): the
@@ -84,6 +87,46 @@ func TestCheckRepeatedKeys(t *testing.T) {
 	for _, body := range []string{"defaults: {attestation: {policy: warn}}\n", "defaults: [\n", ""} {
 		if err := CheckRepeatedKeys([]byte(body)); err != nil {
 			t.Errorf("%q = %v", body, err)
+		}
+	}
+}
+
+// Spec: §7.5.2 (defaults.attestation) — Python SDK review of #271: a
+// sync.yaml whose aliases or merge keys form a cycle is refused with
+// config.attestation_policy_unavailable by every reader, rather than
+// recursing until the stack overflows. yaml.v3 parses each of the
+// self-referencing forms below into a yaml.Node without an error; a cycle
+// written with an alias to an anchor defined later ("a: &a {<<: *b}" before
+// "b: &b {<<: *a}") is refused by yaml.v3 at parse time as an unknown
+// anchor, so the two-node cycle is written with the inner node nested.
+func TestAttestationReaders_RefuseAliasCycles(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "sync.yaml")
+	for _, body := range []string{
+		"defaults: &d\n  <<: *d\n",
+		"a: &a {x: &b {<<: *a}}\ndefaults: *b\n",
+		"a: &a [*a]\ndefaults: {attestation: {policy: warn}}\n",
+		"defaults: &d {attestation: *d}\n",
+		"a: &a {<<: *b}\nb: &b {<<: *a}\ndefaults: *a\n",
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadAttestationBlock(p); err == nil || !strings.Contains(err.Error(), attest.CodePolicyUnavailable) {
+			t.Errorf("%q: ReadAttestationBlock = %v", body, err)
+		}
+		var doc yaml.Node
+		if yaml.Unmarshal([]byte(body), &doc) != nil {
+			continue
+		}
+		if err := CheckRepeatedKeys([]byte(body)); err == nil {
+			t.Errorf("%q: CheckRepeatedKeys passed", body)
+		}
+		if err := CheckKnownKeys([]byte(body)); err == nil {
+			t.Errorf("%q: CheckKnownKeys passed", body)
+		}
+		if n := lookupMerged(doc.Content[0], "absent"); n != nil {
+			t.Errorf("%q: lookupMerged = %v", body, n)
 		}
 	}
 }
