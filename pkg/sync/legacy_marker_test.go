@@ -77,3 +77,14 @@ func TestRenderEmitter_RefusesIDControlCharacter(t *testing.T) {
 		t.Fatalf("render err = %v, want id_control_character", err)
 	}
 }
+
+// Spec: §6.7 (Encoding), §7.5.3 — the legacy cleanup skips a path the
+// stale-file cleanup refuses and leaves an absent file absent.
+func TestStripLegacySplitMarkers_SkipsRefusedPaths(t *testing.T) {
+	t.Parallel()
+	target := t.TempDir()
+	stripLegacySplitMarkers(target, map[string][]string{".git/config": {"a\nb"}, "absent.toml": {"a\nb"}})
+	if _, err := os.Stat(filepath.Join(target, "absent.toml")); !os.IsNotExist(err) {
+		t.Errorf("absent.toml was created: %v", err)
+	}
+}

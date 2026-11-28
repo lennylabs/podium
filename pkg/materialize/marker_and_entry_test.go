@@ -177,3 +177,26 @@ func TestApplyOp_RefusesAnOperatorTOMLEntry(t *testing.T) {
 		t.Errorf("undecodable block: %v", err)
 	}
 }
+
+// Spec: §6.7 (Config-merge) — the helpers of the operator-entry check read an
+// index value only as a list of strings and a path only through objects, and
+// a legacy marker is matched only where it fills a line.
+func TestOperatorEntryHelpers(t *testing.T) {
+	t.Parallel()
+	if _, ok := stringPath([]any{"mcpServers", 1}); ok {
+		t.Error("a path with a number was read")
+	}
+	if _, ok := stringPath("mcpServers"); ok {
+		t.Error("a string index value was read as a path")
+	}
+	root := map[string]any{"mcpServers": "not an object"}
+	if hasPath(root, []string{"mcpServers", "github"}) || hasPath(root, []string{"absent"}) {
+		t.Error("hasPath crossed a non-object or found an absent member")
+	}
+	if got := lineStartIndex("xab\nab\n", 0, "ab"); got != 4 {
+		t.Errorf("lineStartIndex = %d, want 4", got)
+	}
+	if got := lineStartIndex("abc\n", 0, "ab"); got != -1 {
+		t.Errorf("lineStartIndex = %d, want -1 for a match that does not end the line", got)
+	}
+}
