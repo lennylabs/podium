@@ -105,3 +105,53 @@ func TestRecordLock_SymlinkReadsNoProcessInput(t *testing.T) {
 		t.Errorf("the lock read consumed %d of %d bytes of the process input", len(msg)-len(rest), len(msg))
 	}
 }
+
+// Spec: §6.6.2 (Locking) — review round 2 of #272: the lock path holds a symlink to
+// a regular file, a FIFO, a directory, or a hardlink to a file outside the
+// target. Each call returns within its deadline, and the file outside keeps
+// its bytes.
+func TestRecordLock_SpecialFilesReturnWithinTheDeadline(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "secret")
+	secret := []byte("0123456789abcdef0123456789abcdef-secret")
+	old := time.Now().Add(-time.Hour)
+	setup := map[string]func(lock string) error{
+		"symlink": func(l string) error { _ = os.WriteFile(outside, secret, 0o600); return os.Symlink(outside, l) },
+		"fifo":    func(l string) error { return syscall.Mkfifo(l, 0o644) },
+		"dir":     func(l string) error { return os.Mkdir(l, 0o755) },
+		"hardlink-stale": func(l string) error {
+			_ = os.WriteFile(outside, secret, 0o600)
+			_ = os.Chtimes(outside, old, old)
+			return os.Link(outside, l)
+		},
+	}
+	for name, mk := range setup {
+		dest := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(dest, ".podium"), 0o755)
+		lock := filepath.Join(dest, ".podium", "outputs.json.lock")
+		if err := mk(lock); err != nil {
+			t.Fatal(name, err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			l, err := LockOutputRecord(ctx, dest, 0)
+			if l != nil {
+				l.Release()
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if (name == "symlink" || name == "fifo") && !errors.Is(err, ErrLockNotRegular) || name == "dir" && err == nil {
+				t.Errorf("%s: %v, want ErrLockNotRegular", name, err)
+			}
+		case <-time.After(6 * time.Second):
+			t.Errorf("%s: no return within 6s", name)
+		}
+		if b, err := os.ReadFile(outside); err == nil && string(b) != string(secret) {
+			t.Errorf("%s: the file outside the target changed: %q", name, b)
+		}
+		_ = os.Remove(outside)
+	}
+}

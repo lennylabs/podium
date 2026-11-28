@@ -5,10 +5,9 @@ package materialize
 // FoldUnicodeVersion is the Unicode version of the tables below.
 const FoldUnicodeVersion = "17.0.0"
 
-// foldPre maps U+0130 and U+0131 to i before the decomposition, as the
-// NTFS upcase table resolves them.
+// foldPre maps U+0131 to i before the decomposition, as the NTFS upcase
+// table resolves it.
 var foldPre = map[rune]string{
-	0x0130: "i",
 	0x0131: "i",
 }
 
