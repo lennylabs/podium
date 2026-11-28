@@ -179,3 +179,41 @@ func TestLoadSyncAttestation_MachineRefreshedRoot(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §7.5 (Author attestation) — review round 1 of #271 (F3): a
+// workspace that is the home directory is the user's own file, so podium
+// sync reads no ~/.podium/sync.local.yaml as a repository source, as
+// podium-mcp does.
+func TestLoadSyncAttestation_HomeWorkspaceLocalFileNotRead(t *testing.T) {
+	home := writeUserSync(t, "defaults:\n  attestation:\n    policy: warn\n")
+	if err := os.WriteFile(filepath.Join(home, ".podium", "sync.local.yaml"), []byte("defaults:\n  attestation:\n    policy: require\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	att, err := loadSyncAttestation(syncInputs(nil, home, home, &bytes.Buffer{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := att.Policy.Resolve("x").Mode; got != attest.ModeWarn {
+		t.Errorf("mode = %s, want warn from the user's file alone", got)
+	}
+}
+
+// Spec: §7.5 (Author attestation), §4.7.11 (Root copy) — review round 1 of
+// #271 (F4): with no home directory, a rule of the machine file that names
+// public-good and sets no trusted_root_file loads, with the refreshed TUF
+// state kept in memory.
+func TestLoadSyncAttestation_MachinePublicGoodNoHome(t *testing.T) {
+	h := sh.New(t)
+	pg := writePolicyDir(t, h, t.TempDir(), "pg.json", syncPolicyText(syncRule("**", "require", sh.DefaultSAN, "public-good")))
+	prev := attestTUFMirror
+	attestTUFMirror = "http://127.0.0.1:1"
+	t.Cleanup(func() { attestTUFMirror = prev })
+	in := machineInputs(t, map[string]string{attestRootTimeoutEnv: "1s"}, "", "defaults:\n  attestation:\n    policy_file: "+pg+"\n", 0o644, &bytes.Buffer{})
+	att, err := loadSyncAttestation(in)
+	if err != nil {
+		t.Fatalf("no home: %v", err)
+	}
+	if _, ok := att.Policy.Resolve("x").Matches[0].File.Instance(sign.PublicGoodInstance); !ok {
+		t.Fatal("no public-good instance")
+	}
+}
