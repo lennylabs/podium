@@ -1,7 +1,7 @@
 // Generates src/attest/fold_tables.ts for the folded form of spec §6.6
 // Output ownership at the pinned Unicode version. The case table comes from
 // the CaseFolding.txt of that version, entries of status C and F, which
-// scripts/unicode/ holds. The decomposition, combining class, and
+// tools/foldgen holds beside the Go generator. The decomposition, combining class, and
 // composition tables come from pkg/materialize/fold_tables.go, which
 // tools/foldgen generates from the data of the same version. The result
 // follows neither the Unicode data of the Node runtime nor its toLowerCase.
@@ -14,7 +14,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const GO_TABLES = new URL("../../../pkg/materialize/fold_tables.go", import.meta.url);
-const CASE_FOLDING = new URL("./unicode/CaseFolding-17.0.0.txt", import.meta.url);
+const CASE_FOLDING = new URL("../../../tools/foldgen/CaseFolding-17.0.0.txt", import.meta.url);
 const TS_TABLES = new URL("../src/attest/fold_tables.ts", import.meta.url);
 
 // goString decodes a Go interpreted string literal that holds only the

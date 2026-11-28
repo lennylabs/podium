@@ -25,16 +25,8 @@ describe("folded form (§6.6)", () => {
     expect(vectors.cases.length).toBeGreaterThan(6000);
   });
 
-  // The vector file of this branch was built from the case folding of
-  // golang.org/x/text, which swaps the Cherokee capital and small letters
-  // instead of folding both to the CaseFolding.txt value, and the Go change
-  // that regenerates it from CaseFolding.txt also folds U+0130 and U+0131.
-  // Those cases are compared once that change lands; every other case is
-  // compared now.
-  const pending = (s: string) => /[\u13a0-\u13ff\uab70-\uabbf\u0130\u0131]/.test(s);
-
-  it("matches every vector case outside the pending case folding change", () => {
-    const failed = vectors.cases.filter(([input, want]) => !pending(input) && foldPath(input) !== want);
+  it("matches every vector case", () => {
+    const failed = vectors.cases.filter(([input, want]) => foldPath(input) !== want);
     expect(failed.slice(0, 20)).toEqual([]);
   });
 
@@ -49,6 +41,11 @@ describe("folded form (§6.6)", () => {
     expect(foldName("\u13f8")).toBe("\u13f0");
   });
 
+  it("folds U+0130, U+0131, and the decomposed dotted i to i", () => {
+    for (const s of ["\u0130", "\u0131", "I\u0307", "i\u0307", "I", "i"]) expect(foldName(s)).toBe("i");
+    expect(foldName("\u0130\u0323")).toBe(foldName("i\u0323"));
+  });
+
   it("folds the design's named pairs to one value", () => {
     expect(foldName("\u1f80")).toBe(foldName("\u03b1\u0345\u0313"));
     expect(foldName("close-books.")).toBe(foldName("close-books"));
@@ -61,7 +58,7 @@ describe("folded form (§6.6)", () => {
 
   it("keeps the committed table equal to the one generated from CaseFolding.txt and the Go tables", () => {
     const goTable = readFileSync(repo("pkg/materialize/fold_tables.go"), "utf-8");
-    const caseFolding = readFileSync(new URL("../../scripts/unicode/CaseFolding-17.0.0.txt", import.meta.url), "utf-8");
+    const caseFolding = readFileSync(repo("tools/foldgen/CaseFolding-17.0.0.txt"), "utf-8");
     const committed = readFileSync(new URL("./fold_tables.ts", import.meta.url), "utf-8");
     expect(generate(goTable, caseFolding)).toBe(committed);
   });

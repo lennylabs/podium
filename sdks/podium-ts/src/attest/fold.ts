@@ -115,11 +115,37 @@ export function foldName(s: string): string {
   if (/^[\x00-\x40\x5b-\x7f]*$/.test(trimmed)) return trimmed;
   const folded: number[] = [];
   for (const cp of decompose(toCodePoints(trimmed))) {
-    const f = CASE.get(cp);
+    const f = cp === DOTLESS_I ? [LATIN_I] : CASE.get(cp);
     if (f) folded.push(...f);
     else folded.push(cp);
   }
-  return compose(decompose(folded));
+  return compose(decompose(withoutDotAboveI(folded)));
+}
+
+// The NTFS upcase table resolves U+0130 (capital I with dot above) and
+// U+0131 (dotless i) to the name of I, so names that differ by them name one
+// file there. The fold maps U+0131 to i, and, after the decomposition and
+// the case folding, an i followed by U+0307 to i, which covers U+0130 and its
+// decomposed spellings I U+0307 and i U+0307. The mapping only joins names,
+// which fails closed.
+const DOTLESS_I = 0x131;
+const LATIN_I = 0x69;
+const COMBINING_DOT_ABOVE = 0x307;
+
+// withoutDotAboveI removes each U+0307 that follows an i with no character
+// of combining class 0 or 230 between them, the After_I condition of
+// SpecialCasing.txt, so the canonical reordering of other marks between the
+// i and the dot does not keep the dot.
+function withoutDotAboveI(cps: number[]): number[] {
+  const out: number[] = [];
+  let afterI = false;
+  for (const cp of cps) {
+    const c = ccc(cp);
+    if (cp === COMBINING_DOT_ABOVE && afterI) continue;
+    if (c === 0 || c === 230) afterI = cp === LATIN_I;
+    out.push(cp);
+  }
+  return out;
 }
 
 // foldPath returns the folded form of a slash-separated path, each segment
