@@ -349,3 +349,23 @@ func MCPServerNameError(harnessID string, art *manifest.Artifact) error {
 		Details: map[string]any{"harness": harnessID, "constraint": layer.MCPServerNameConstraint},
 	}
 }
+
+// ArtifactIDError refuses to materialize, for harnessID, a record whose
+// canonical ID breaks the §4.2 control-character rule, for every harness,
+// none included. Ingest refuses such an ID, but a stored row ingested before
+// the rule and a workspace overlay artifact reach a consumer unchecked, and
+// the consumer writes the ID into marker comments and paths. The error is the
+// §6.9 materialize.untranslatable failure; its message holds no part of the
+// ID. It returns nil for any other ID.
+//
+// Spec: §4.2 (Control characters in canonical IDs), §6.9
+func ArtifactIDError(harnessID, id string) error {
+	if !manifest.HasIDControlCharacter(id) {
+		return nil
+	}
+	return &spi.Error{
+		Code:    "materialize.untranslatable",
+		Message: fmt.Sprintf("materialize.untranslatable: adapter %q cannot write an artifact whose canonical ID holds a control character", harnessID),
+		Details: map[string]any{"harness": harnessID, "constraint": layer.IDControlCharacterConstraint},
+	}
+}

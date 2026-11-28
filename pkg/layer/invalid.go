@@ -98,6 +98,19 @@ const MCPServerNameConstraint = "mcp_server_name"
 // Spec: §4.1 (MCP server names), §13.11.3
 const MCPServerNameReason = "an mcp-server name is 1 to 64 ASCII letters, digits, '_', or '-'"
 
+// IDControlCharacterConstraint is the details.constraint value of a §4.2
+// control-character rejection.
+//
+// Spec: §4.2 (Control characters in canonical IDs), §13.11.3
+const IDControlCharacterConstraint = "id_control_character"
+
+// IDControlCharacterReason is the reason both modes give an artifact whose
+// canonical ID holds a control character. It holds no part of the ID, which
+// can hold a line break, and names no layer.
+//
+// Spec: §4.2 (Control characters in canonical IDs), §13.11.3
+const IDControlCharacterReason = "a canonical ID holds no control character (U+0000 to U+001F, U+007F to U+009F, U+2028, or U+2029)"
+
 // RemovedFeatureDrop returns the drop a filesystem-source composition
 // reports for an artifact a pre-lint rule refuses: the §4.1
 // unparseable-manifest rule or a rule RemovedFeature applies. Its details

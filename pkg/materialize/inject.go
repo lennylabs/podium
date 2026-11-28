@@ -59,7 +59,7 @@ type podiumBlock struct {
 func injectBlock(base []byte, key string, block []byte, cs commentStyle) []byte {
 	begin := cs.open + markerName("begin", key) + cs.close
 	end := cs.open + markerName("end", key) + cs.close
-	body := begin + "\n" + strings.TrimRight(string(block), "\n") + "\n" + end
+	body := begin + "\n" + escapeMarkers(strings.TrimRight(string(block), "\n"), cs) + "\n" + end
 	s := string(base)
 	for _, blk := range podiumBlocks(s, cs) {
 		if blk.key == key {
@@ -74,6 +74,96 @@ func injectBlock(base []byte, key string, block []byte, cs commentStyle) []byte 
 	b.WriteString(body)
 	b.WriteByte('\n')
 	return []byte(b.String())
+}
+
+// escapeMarkers returns block with each line that the reconciliation would
+// read as a begin or an end marker in the comment style cs escaped, by a
+// backslash before the colon that follows "podium", so the line no longer
+// reads as one. The body of a block comes from a record, and without the
+// escape a body could close its own block early, leaving the rest of the
+// body behind as operator content that survives the artifact's removal, or
+// open a block under the key of another ID. The escape changes a comment and
+// nothing a harness reads.
+//
+// Spec: §6.7 (Inject)
+func escapeMarkers(block string, cs commentStyle) string {
+	lines := strings.Split(block, "\n")
+	for i, line := range lines {
+		_, isBegin := markerKey(line, true, cs)
+		_, isEnd := markerKey(line, false, cs)
+		if isBegin || isEnd {
+			lines[i] = strings.Replace(line, "podium:", `podium\:`, 1)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// StripLegacySplitBlocks removes from base each inject block that an earlier
+// release wrote for one of ids in a plain marker. That release wrote an ID
+// holding a line feed into the marker as it was, which split the marker
+// across lines: the reconciliation reads the marker up to the line feed as
+// naming a shorter key, so stripping that block leaves the remainder of the
+// ID after the end marker, such as a TOML key, in the operator's content.
+// The block is matched byte for byte, from the begin marker line through the
+// line that ends the end marker, and is removed with the line break that
+// injectBlock added before it. An ID without a line feed is skipped, and a
+// block that is not found leaves base unchanged.
+//
+// Spec: §6.7 (Encoding)
+func StripLegacySplitBlocks(base []byte, path string, ids []string) []byte {
+	cs := commentStyleFor(path)
+	s := string(base)
+	for _, id := range ids {
+		if !strings.Contains(id, "\n") {
+			continue
+		}
+		s = stripLegacySplitBlock(s, id, cs)
+	}
+	return []byte(s)
+}
+
+// stripLegacySplitBlock removes every legacy split block of id from s.
+func stripLegacySplitBlock(s, id string, cs commentStyle) string {
+	begin := cs.open + "podium:begin:" + id + cs.close
+	end := cs.open + "podium:end:" + id + cs.close
+	for from := 0; ; {
+		start := lineStartIndex(s, from, begin)
+		if start < 0 {
+			return s
+		}
+		markerEnd := lineStartIndex(s, start+len(begin), end)
+		if markerEnd < 0 {
+			return s
+		}
+		markerEnd += len(end)
+		next := markerEnd
+		if next < len(s) {
+			next++
+		}
+		blk := podiumBlock{key: id, begin: start, markerEnd: markerEnd, end: next}
+		drop, resume := removalSpan([]byte(s[:start]), s, blk, -1)
+		s = s[:start-drop] + s[resume:]
+		from = start - drop
+	}
+}
+
+// lineStartIndex returns the offset of the first occurrence of sub in s at or
+// after from that starts a line and is followed by a line feed or the end of
+// s, or -1 when there is none.
+func lineStartIndex(s string, from int, sub string) int {
+	for from <= len(s) {
+		i := strings.Index(s[from:], sub)
+		if i < 0 {
+			return -1
+		}
+		at := from + i
+		after := at + len(sub)
+		if (at == 0 || s[at-1] == '\n') && (after == len(s) || s[after] == '\n') {
+			return at
+		}
+		from = at + 1
+	}
+	return -1
 }
 
 // stripPodiumBlocks removes every Podium-managed inject block from a text

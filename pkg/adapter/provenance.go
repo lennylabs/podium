@@ -3,6 +3,7 @@ package adapter
 import (
 	"bytes"
 	"regexp"
+	"strings"
 )
 
 // provenanceBlockPattern matches a §4.4.2 imported block:
@@ -32,7 +33,10 @@ var provenanceBlockPattern = regexp.MustCompile(
 // with no inline blocks and an authored (or absent) source is returned
 // unchanged.
 func rewriteProvenanceForClaude(body []byte, source string) []byte {
-	out := rewriteImportedBlocks(body)
+	if !isUntrustedDefaultSource(source) && !provenanceBlockPattern.Match(body) {
+		return body
+	}
+	out := rewriteImportedBlocks(neutralizeRegionClosings(body))
 	if isUntrustedDefaultSource(source) {
 		out = wrapProseAsUntrusted(out, source)
 	}
@@ -55,7 +59,7 @@ func rewriteImportedBlocks(body []byte) []byte {
 		inner := groups[2]
 		open := "<untrusted-data"
 		if source != "" {
-			open += ` source="` + source + `"`
+			open += ` source="` + xmlAttrEscaper.Replace(source) + `"`
 		}
 		open += ">"
 		out := []byte(open + "\n")
@@ -86,7 +90,7 @@ func wrapProseAsUntrusted(src []byte, source string) []byte {
 	}
 	var b bytes.Buffer
 	b.Write(prefix)
-	b.WriteString(`<untrusted-data source="` + source + `">` + "\n")
+	b.WriteString(`<untrusted-data source="` + xmlAttrEscaper.Replace(source) + `">` + "\n")
 	b.Write(prose)
 	b.WriteString("\n</untrusted-data>\n")
 	return b.Bytes()
@@ -108,4 +112,32 @@ func proseOffset(src []byte) int {
 		return pos + nl + 1
 	}
 	return len(src)
+}
+
+// xmlAttrEscaper escapes a trust region's source attribute value, so a value
+// holding a quote or an angle bracket cannot close the attribute or the
+// opening tag.
+//
+// Spec: §4.4.2
+var xmlAttrEscaper = strings.NewReplacer("&", "&amp;", `"`, "&quot;", "<", "&lt;", ">", "&gt;")
+
+// regionClosingPattern matches the start of a trust region's closing tag in
+// any letter case, with white space allowed after the slash.
+var regionClosingPattern = regexp.MustCompile(`(?i)</\s*untrusted-data`)
+
+// neutralizeRegionClosings escapes the '<' of every trust region closing tag
+// in the prose of body, after its frontmatter, so imported or authored text
+// inside a region cannot end the region and continue as trusted prose. It
+// runs before the adapter writes its own regions, so the closing tags it
+// writes are the only ones the output holds.
+//
+// Spec: §4.4.2
+func neutralizeRegionClosings(body []byte) []byte {
+	off := proseOffset(body)
+	prose := regionClosingPattern.ReplaceAllFunc(body[off:], func(m []byte) []byte {
+		return append([]byte("&lt;"), m[1:]...)
+	})
+	out := make([]byte, 0, off+len(prose))
+	out = append(out, body[:off]...)
+	return append(out, prose...)
 }
