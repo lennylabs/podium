@@ -47,23 +47,11 @@ def _constraint(fn) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _pending_go_fix(case) -> bool:
-    # The Go table and fold.json were built from x/text cases.Fold(), which
-    # swaps the capital and small Cherokee letters rather than folding both
-    # to the CaseFolding.txt value, and keep U+0130 and U+0131 apart from i.
-    # PR #272 regenerates both from CaseFolding.txt; until it lands these
-    # cases are skipped rather than encoded.
-    return any(
-        0x13A0 <= ord(ch) <= 0x13FF or 0xAB70 <= ord(ch) <= 0xABBF or ord(ch) in (0x0130, 0x0131) for ch in case[0]
-    )
-
-
 # Spec: §6.6.1 (Folded form)
 def test_fold_vectors_match_at_the_pinned_version():
     assert FOLD["unicode_version"] == _fold.UNICODE_VERSION == "17.0.0"
-    cases = [c for c in FOLD["cases"] if not _pending_go_fix(c)]
-    assert len(cases) > 6000
-    bad = [c for c in cases if _fold.fold_path(c[0]) != c[1]]
+    assert len(FOLD["cases"]) > 6000
+    bad = [c for c in FOLD["cases"] if _fold.fold_path(c[0]) != c[1]]
     assert bad == []
 
 
@@ -90,7 +78,10 @@ def test_fold_spec_examples():
     assert _fold.fold_path("Finance/Close-Books") == "finance/close-books"
     for dotted in ("\u0130", "I\u0307", "i\u0307", "\u0131", "I"):
         assert _fold.fold_name(dotted) == "i", dotted
-    assert _fold.fold_name("i\u0323\u0307") == "\u1ecb\u0307"
+    # The dot above commutes with the dot below, so both spellings fold alike.
+    assert _fold.fold_name("i\u0323\u0307") == _fold.fold_name("i\u0307\u0323") == "\u1ecb"
+    assert _fold.fold_name("\u0130\u0301") == "\u00ed"
+    assert _fold.fold_name("i\u0301\u0307") == "\u00ed\u0307"
 
 
 # ---------------------------------------------------------------------------

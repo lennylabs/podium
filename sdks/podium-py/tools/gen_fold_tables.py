@@ -84,7 +84,7 @@ def read_case_folding(path: str) -> dict[int, str]:
 # to ``i`` and a combining dot under status F, so a name that a file system
 # compares without that dot would otherwise escape the comparison. The fold
 # decomposes U+0130 before it reads this table, and podium/_fold.py drops the
-# combining dot after ``i``; the entries keep the table total for both.
+# combining dot above of an ``i``; the entries keep the table total for both.
 EXTRA_FOLDS = {0x0130: "i", 0x0131: "i"}
 
 

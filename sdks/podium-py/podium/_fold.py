@@ -6,7 +6,7 @@ Paths and entry names of output units are compared in a folded form. Each
 path segment loses the code points that HFS+ ignores and its trailing ``.``
 and space characters, and is then folded to NFC(casefold(NFD(x))) with the
 full case folding of ``CaseFolding.txt`` (status C and F), U+0131 folded to
-``i``, and a U+0307 that follows ``i`` after the folding dropped. The fold reads
+``i``, and the combining dot above of an ``i`` dropped after the folding. The fold reads
 the table that ``tools/gen_fold_tables.py`` generates from the pinned Unicode
 version, so the result follows neither the ``unicodedata`` module of the
 interpreter nor any other library: an interpreter of another Unicode version
@@ -65,18 +65,27 @@ def fold_name(seg: str) -> str:
 
 
 def _drop_dot_after_i(cps: list[int]) -> list[int]:
-    """Drop a U+0307 combining dot above that directly follows ``i``.
+    """Drop the combining dot above (U+0307) that an ``i`` carries.
 
-    U+0130 decomposes to ``I`` and a combining dot, which case folding turns
-    into ``i`` and the dot, and a file system that compares names without
-    the Turkic dot resolves it, ``i`` with the dot, and ``i`` to one name. The
-    rule runs after the decomposition and the case folding, so every spelling
-    folds to ``i``, as U+0131 does through the table.
+    U+0130 decomposes to ``I`` and U+0307, which case folding turns into
+    ``i`` and the dot, and the NTFS upcase table resolves U+0130, ``I`` with
+    the dot, and ``i`` with the dot to one name with ``i``. The rule runs on
+    the decomposed, case-folded, canonically ordered sequence: in the
+    combining sequence of an ``i``, the first mark of combining class 230 is
+    dropped when it is U+0307. Marks of other classes commute with it, so
+    the result is the same for every canonically equivalent spelling, and
+    U+0130 folds to ``i`` as U+0131 does through the table.
     """
     out: list[int] = []
+    starter_i = False
     for cp in cps:
-        if cp == 0x0307 and out and out[-1] == 0x69:
-            continue
+        ccc = CCC.get(cp, 0)
+        if ccc == 0:
+            starter_i = cp == 0x69
+        elif starter_i and ccc == 230:
+            starter_i = False
+            if cp == 0x0307:
+                continue
         out.append(cp)
     return out
 
