@@ -68,6 +68,15 @@ func TestFoldName_DottedCapitalIDecomposed(t *testing.T) {
 	if got := FoldName("İ̧"); got != "i̧" {
 		t.Errorf("I U+0327 U+0307 = %+q", got)
 	}
+	// A dropped dot does not block the next one; a U+0301 does.
+	for _, n := range []string{"i̇̇", "i̇̇̇", "İ̇", "İ̇"} {
+		if got := FoldName(n); got != "i" {
+			t.Errorf("FoldName(%+q) = %+q, want \"i\"", n, got)
+		}
+	}
+	if got := FoldName("i̇́̇"); got != "í̇" {
+		t.Errorf("a U+0301 between two dots = %+q", got)
+	}
 	if got := FoldName("ȧ"); got != "ȧ" {
 		t.Errorf("a U+0307 = %+q", got)
 	}
