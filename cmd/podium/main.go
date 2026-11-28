@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/lennylabs/podium/internal/buildinfo"
 	"github.com/lennylabs/podium/pkg/adapter"
@@ -30,6 +31,7 @@ import (
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/lint"
 	"github.com/lennylabs/podium/pkg/manifest"
+	"github.com/lennylabs/podium/pkg/materialize"
 	overlaypkg "github.com/lennylabs/podium/pkg/overlay"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/sync"
@@ -83,6 +85,8 @@ func main() {
 		os.Exit(attestCmd(os.Args[2:]))
 	case "sign":
 		os.Exit(signCmd(os.Args[2:]))
+	case "output":
+		os.Exit(outputCmd(os.Args[2:]))
 	case "verify":
 		os.Exit(verifyCmd(os.Args[2:]))
 	case "quota":
@@ -232,13 +236,26 @@ Commands:
   logout              Remove the cached token for the configured registry.
   status              Print a diagnostic summary of the current Podium client setup.
   sign                Sign a content hash via the configured signature provider.
+  output              Manage the output record of a destination (release).
   verify              Verify a signature envelope against a content hash.
   quota               Print the tenant's quotas and current usage.
   version             Print the podium version.
   help                Print this message.
 `
 
+// syncLockStaleAfter is the PODIUM_LOCK_STALE_AFTER that syncCmd read at
+// the start of the process.
+var syncLockStaleAfter time.Duration
+
 func syncCmd(args []string) int {
+	// Spec: §6.6.2 (Locking), §13.12 — PODIUM_LOCK_STALE_AFTER is checked
+	// at the start of the process, whatever the policy.
+	d, err := materialize.ReadLockStaleAfter(os.Getenv)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
+	syncLockStaleAfter = d
 	if len(args) > 0 {
 		switch args[0] {
 		case "override":
@@ -413,16 +430,17 @@ func syncCmd(args []string) int {
 		token = readCLIToken(registryPath)
 	}
 	syncOpts := sync.Options{
-		RegistryPath: registryPath,
-		Target:       abs,
-		AdapterID:    resolved.Harness,
-		DryRun:       *dryRun,
-		OverlayPath:  overlayPath,
-		Profile:      resolved.Profile,
-		Scope:        resolved.Scope,
-		CacheMode:    cacheMode,
-		Token:        token,
-		Delivery:     newSyncDeliveryCheck(ws),
+		LockStaleAfter: syncLockStaleAfter,
+		RegistryPath:   registryPath,
+		Target:         abs,
+		AdapterID:      resolved.Harness,
+		DryRun:         *dryRun,
+		OverlayPath:    overlayPath,
+		Profile:        resolved.Profile,
+		Scope:          resolved.Scope,
+		CacheMode:      cacheMode,
+		Token:          token,
+		Delivery:       newSyncDeliveryCheck(ws),
 		// The setting has no effect on a server source, which reports no
 		// drop (§13.11.3).
 		OnUnparseable: onUnparseablePolicy,
@@ -688,16 +706,17 @@ func runWorkspaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targ
 		}
 	}
 	res, err := sync.Run(sync.Options{
-		RegistryPath:  p.Registry,
-		Target:        abs,
-		AdapterID:     p.Harness,
-		DryRun:        dryRun || check,
-		Profile:       p.Profile,
-		Scope:         p.Scope,
-		CacheMode:     cacheMode,
-		Delivery:      checks.delivery,
-		OnUnparseable: onUnparseable,
-		Attestation:   checks.attestation,
+		LockStaleAfter: syncLockStaleAfter,
+		RegistryPath:   p.Registry,
+		Target:         abs,
+		AdapterID:      p.Harness,
+		DryRun:         dryRun || check,
+		Profile:        p.Profile,
+		Scope:          p.Scope,
+		CacheMode:      cacheMode,
+		Delivery:       checks.delivery,
+		OnUnparseable:  onUnparseable,
+		Attestation:    checks.attestation,
 	})
 	if err != nil {
 		return err
@@ -977,8 +996,9 @@ func syncOverrideCmd(args []string) int {
 		}
 	}
 	res, err := sync.Override(sync.OverrideOptions{
-		Target: abs,
-		Add:    []string(add), Remove: []string(remove),
+		LockStaleAfter: syncLockStaleAfter,
+		Target:         abs,
+		Add:            []string(add), Remove: []string(remove),
 		Reset: *reset, DryRun: *dryRun,
 		RegistryPath:  registryPath,
 		AdapterID:     harnessID,
@@ -1692,6 +1712,9 @@ func initCmd(args []string) int {
 		err := sync.EnsureGitignoreEntries(workspace, []string{
 			".podium/sync.local.yaml",
 			".podium/overlay/",
+			// Spec: §6.6.2 (Committed records) — a committed lock of the
+			// output record would block each fresh checkout until stale.
+			".podium/outputs.json.lock",
 		})
 		if errors.Is(err, sync.ErrGitignoreLinkSkipped) {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
