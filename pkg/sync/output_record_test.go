@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,5 +184,57 @@ func TestRun_UnreadableRecordAndNoPolicy(t *testing.T) {
 		if evilWritten(target) {
 			t.Fatalf("%s overwrote the recorded output", id)
 		}
+	}
+}
+
+// Spec: §6.6.2 (Unreadable record) — review round 1 of #272 (M2): under a
+// policy without require, a record that cannot be read is a warning and is
+// left as it is, so the reservations it holds survive the run.
+func TestRun_WarnPolicyLeavesAnUnreadableRecord(t *testing.T) {
+	t.Parallel()
+	h := sh.New(t)
+	target := t.TempDir()
+	recPath := filepath.Join(target, filepath.FromSlash(materialize.OutputRecordPath))
+	if err := os.MkdirAll(filepath.Dir(recPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	planted := []byte(`{"version":2,"units":[{"kind":"directory","path":".claude/skills/pay","id":"finance/pay","reserved":true}]}` + "\n")
+	if err := os.WriteFile(recPath, planted, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bundles := map[string][]byte{}
+	resp := genResponse(t, h, "team/other", "skill", reviewSkillFM, reviewSkillMD, nil, bundles)
+	srv := attestedStub(t, []string{"team/other"}, func(string, int) map[string]any { return resp }, bundles)
+	_, f := testAttestation(t, h, "", signerRule("warn", sh.DefaultSAN, "team/**"))
+	if _, err := Run(Options{RegistryPath: srv.URL, Delivery: neverDelivery, Target: target, AdapterID: "claude-code", HTTPClient: srv.Client(), Attestation: f}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(recPath); string(got) != string(planted) {
+		t.Errorf("the unreadable record was replaced:\n%s", got)
+	}
+}
+
+// Spec: §6.6.2 (Locking) — review round 1 of #272 (L1): the stale-file
+// cleanup of a sync reads the token before each removal, so a holder that
+// lost the lock removes nothing.
+func TestWriteTarget_StaleCleanupReadsTheToken(t *testing.T) {
+	t.Parallel()
+	target := t.TempDir()
+	rel := ".claude/skills/old/SKILL.md"
+	p := filepath.Join(target, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("old\n")
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prior := map[string]LockArtifact{rel: {ID: "team/old", MaterializedPath: rel, FileHash: materialize.FileHash(data)}}
+	lost := errors.New("lock lost")
+	if _, _, err := writeTarget(target, nil, map[string]bool{}, prior, keptOutput{}, func() error { return lost }); !errors.Is(err, lost) {
+		t.Fatalf("writeTarget = %v", err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("a holder that lost the lock removed %s", rel)
 	}
 }

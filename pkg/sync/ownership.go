@@ -117,6 +117,9 @@ type targetRecord struct {
 	keep bool
 	lock *materialize.RecordLock
 	rec  *materialize.OutputRecord
+	// unreadable reports a record that could not be read, which no
+	// consumer replaces (§6.6.2 Unreadable record).
+	unreadable bool
 }
 
 // recordWait bounds the wait for the lock of the output record. podium sync
@@ -161,6 +164,7 @@ func openTargetRecord(target string, att *Attestation, staleAfter time.Duration,
 			return nil, recordFailure(err)
 		}
 		res.Warnings = append(res.Warnings, recordFailure(err).(*attest.Failure).WarningText(materialize.OutputRecordPath))
+		tr.unreadable = true
 	}
 	for _, u := range invalid {
 		res.Warnings = append(res.Warnings, attest.NewFailure(attest.CodeOutputConflict, attest.ConstraintRecordedPath,
@@ -223,7 +227,7 @@ func (tr *targetRecord) removeDisplaced(target string, displaced map[string]mate
 //
 // Spec: §6.6.2 (Reservation)
 func (tr *targetRecord) update(target string, adapted []adaptedRecord, written map[string]bool, displaced map[string]materialize.Conflict, prior *LockFile, refused map[string]bool, att *Attestation) error {
-	if !tr.keep || tr.lock == nil {
+	if !tr.keep || tr.lock == nil || tr.unreadable {
 		return nil
 	}
 	rec := tr.rec

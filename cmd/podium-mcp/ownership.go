@@ -72,6 +72,9 @@ func (s *mcpServer) writeOwned(ctx context.Context, root, id string, a adapter.U
 		warnings = append(warnings, attest.NewFailure(attest.CodeOutputConflict, attest.ConstraintRecord, err.Error()).WarningText(id))
 		rec = nil
 	}
+	// Spec: §6.6.2 (Unreadable record) — a record that could not be read is
+	// left as it is, so its reservations survive.
+	unreadable := err != nil
 	mode, rule := resolve(id)
 	var held []materialize.Unit
 	if rec != nil {
@@ -105,6 +108,9 @@ func (s *mcpServer) writeOwned(ctx context.Context, root, id string, a adapter.U
 	}
 	if err := materialize.WriteChecked(root, out, func(owner string) bool { return owner != id }, check); err != nil {
 		return warnings, err
+	}
+	if unreadable {
+		return warnings, nil
 	}
 	if rec == nil {
 		rec = &materialize.OutputRecord{}
