@@ -179,8 +179,8 @@ func TestCheckReservedUnit(t *testing.T) {
 	t.Parallel()
 	for _, u := range []Unit{
 		fileUnit("a", ".podium/outputs.json"), fileUnit("a", ".podium/sync.yaml"), fileUnit("a", ".podium/overlay/x/ARTIFACT.md"),
-		fileUnit("a", ".PODIUM/sync.lock"), fileUnit("a", ".pod‌ium/sync.lock"), fileUnit("a", "x/.Git/HEAD"),
-		fileUnit("a", "x/‌.git/HEAD"), fileUnit("a", "GIT~1/index"), fileUnit("a", ".podium/resources/b/x.sh"),
+		fileUnit("a", ".PODIUM/sync.lock"), fileUnit("a", ".pod\u200cium/sync.lock"), fileUnit("a", "x/.Git/HEAD"),
+		fileUnit("a", "x/\u200c.git/HEAD"), fileUnit("a", "GIT~1/index"), fileUnit("a", ".podium/resources/b/x.sh"),
 		fileUnit("a", "x/.podium"), fileUnit("a", "../x"),
 	} {
 		if err := CheckReservedUnit(u); !errors.Is(err, ErrUnsafeRecordedPath) {
@@ -193,4 +193,3 @@ func TestCheckReservedUnit(t *testing.T) {
 		}
 	}
 }
-

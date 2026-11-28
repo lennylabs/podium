@@ -37,7 +37,7 @@ func TestReadOutputRecord(t *testing.T) {
 			t.Errorf("%q = %v", body, err)
 		}
 	}
-	bad := []string{"../x", "/abs", "a/../../x", `a\b`, ".git/HEAD", ".podium/sync.lock", "GIT~1/index", "‌.git/HEAD", ".POD‌IUM/sync.lock", "con/x"}
+	bad := []string{"../x", "/abs", "a/../../x", `a\b`, ".git/HEAD", ".podium/sync.lock", "GIT~1/index", "\u200c.git/HEAD", ".POD\u200cIUM/sync.lock", "con/x"}
 	var units []string
 	for _, p := range bad {
 		units = append(units, `{"kind":"file","path":"`+strings.ReplaceAll(p, `\`, `\\`)+`","id":"a","reserved":false}`)
