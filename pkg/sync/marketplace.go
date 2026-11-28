@@ -12,6 +12,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/materialize"
 )
 
 // This file holds the reusable marketplace-output component types a
@@ -208,13 +209,10 @@ func ValidateOutput(out ResolvedOutput) error {
 // marketplace target id. Each name is a path segment of the published tree,
 // so a name that is empty, holds a slash, a backslash, or a control
 // character, is . or .., begins with a dot, or is not a §4.2 portable name is
-// refused with config.invalid, and so is a name that two plugins share. A
-// portable name holds no code point that HFS+ ignores and no trailing dot or
-// space, so two names are compared without regard to letter case alone.
-// Two names that differ only in Unicode composition (NFC against NFD) pass
-// this comparison; the D11 folded form, NFC(casefold(NFD(x))) over the
-// pinned Unicode table that the output ownership step (2a-4) adds, replaces
-// strings.EqualFold here.
+// refused with config.invalid, and so is a name that two plugins share,
+// with names compared in the folded form of §6.6, so two names that differ
+// in letter case or in Unicode composition, which APFS and NTFS resolve to
+// one directory, are one name.
 //
 // Spec: §7.8 (Plugin names)
 func ValidatePluginNames(id string, plugins []PluginFilter) error {
@@ -223,7 +221,7 @@ func ValidatePluginNames(id string, plugins []PluginFilter) error {
 			return fmt.Errorf("%w: marketplace %q plugin name %q %s", ErrConfigInvalid, id, p.Name, why)
 		}
 		for _, q := range plugins[:i] {
-			if strings.EqualFold(p.Name, q.Name) {
+			if materialize.FoldName(p.Name) == materialize.FoldName(q.Name) {
 				return fmt.Errorf("%w: marketplace %q plugin names %q and %q name one directory", ErrConfigInvalid, id, q.Name, p.Name)
 			}
 		}

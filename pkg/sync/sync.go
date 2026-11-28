@@ -374,21 +374,28 @@ func Run(opts Options) (*Result, error) {
 
 	adapted := make([]adaptedRecord, 0, len(records))
 	for _, rec := range records {
-		out, skip, err := adaptRecord(a, opts.Target, rec)
+		ar, skip, err := adaptRecord(a, opts.Target, rec)
 		if err != nil {
+			var f *attest.Failure
+			if errors.As(err, &f) && f.Constraint == attest.ConstraintReservedPath {
+				// Spec: §6.6 (Reserved paths) — a record whose output
+				// would write a reserved path is skipped whole.
+				refused[rec.ID] = true
+				res.Dropped = append(res.Dropped, refusalDrop(rec.ID, err))
+				continue
+			}
 			return nil, err
 		}
 		if skip {
 			res.Skipped = append(res.Skipped, rec.ID)
 			continue
 		}
-		adapted = append(adapted, adaptedRecord{rec: rec, files: out})
+		adapted = append(adapted, ar)
 	}
-	// Spec: §7.5 (Output paths of distinct IDs) — two IDs that write one
-	// output path refuse each other before anything is written, and a
-	// record the attestation check refused still blocks the paths its
-	// output would write.
-	contestRun(a, opts.Target, adapted, blocked, refused, res)
+	// Spec: §6.6 (Output ownership) — the output units of the run are
+	// compared before anything is written, and a record the attestation
+	// check refused still blocks the units its output would write.
+	ownershipRun(a, opts.Target, adapted, blocked, view.att, refused, res)
 	all := withoutIDs(view.records, refused)
 
 	allFiles := []adapter.File{}
@@ -533,22 +540,26 @@ func Run(opts Options) (*Result, error) {
 	return res, nil
 }
 
-// adaptedRecord is a selected record with the output its adapter computed.
+// adaptedRecord is a selected record with the output its adapter computed
+// and the output units of that output (§6.6).
 type adaptedRecord struct {
 	rec   materialRecord
 	files []adapter.File
+	units []materialize.Unit
 }
 
 // adaptRecord computes the output of rec under the adapter a, with the
-// paths the run would record. skip reports a record whose
-// target_harnesses opts out of the adapter.
-func adaptRecord(a adapter.HarnessAdapter, target string, rec materialRecord) (out []adapter.File, skip bool, err error) {
+// paths the run would record, and its output units. skip reports a record
+// whose target_harnesses opts out of the adapter. A unit at a reserved path
+// returns a materialize.output_conflict failure with the constraint
+// reserved_path (§6.6 Reserved paths).
+func adaptRecord(a adapter.HarnessAdapter, target string, rec materialRecord) (ar adaptedRecord, skip bool, err error) {
 	// §4.3 target_harnesses: an artifact that opts out of this adapter is
 	// not materialized for it. It is skipped before adapting so its files
 	// are neither written nor counted as current (stale-file cleanup then
 	// removes any prior output for it).
 	if rec.Artifact != nil && !manifest.TargetsHarness(rec.Artifact.TargetHarnesses, a.ID()) {
-		return nil, true, nil
+		return ar, true, nil
 	}
 	// §6.9 "Adapter cannot translate an artifact": refuse to materialize a
 	// field the selected harness has no §6.7.1 equivalent for (a ✗ cell).
@@ -557,47 +568,27 @@ func adaptRecord(a adapter.HarnessAdapter, target string, rec materialRecord) (o
 	// untranslatable artifact identically (§2.2) instead of one writing a
 	// verbatim copy and the other silently producing no output.
 	if terr := adapter.TranslationError(a.ID(), rec.Artifact); terr != nil {
-		return nil, false, fmt.Errorf("adapter %q cannot translate %s: %w", a.ID(), rec.ID, terr)
+		return ar, false, fmt.Errorf("adapter %q cannot translate %s: %w", a.ID(), rec.ID, terr)
 	}
-	out, err = a.Adapt(context.Background(), adapter.Source{
+	src := adapter.Source{
 		ArtifactID:    rec.ID,
 		ArtifactBytes: rec.ArtifactBytes,
 		SkillBytes:    rec.SkillBytes,
 		Resources:     rec.Resources,
-	})
+	}
+	out, err := a.Adapt(context.Background(), src)
 	if err != nil {
-		return nil, false, fmt.Errorf("adapter %q failed for %s: %w", a.ID(), rec.ID, err)
+		return ar, false, fmt.Errorf("adapter %q failed for %s: %w", a.ID(), rec.ID, err)
 	}
+	stated := stripUnitPrefix(target, a.Units(src, out))
 	stripHarnessConfigPrefix(target, out)
-	return dropUnrecordablePaths(rec.ID, out), false, nil
-}
-
-// contestRun refuses each ID whose output path another ID of the run
-// writes, under every mode: the records the run adapted, and the records
-// the attestation check refused, whose output stays blocked. A refused ID
-// is added to refused and reported once, so its previous output and lock
-// entries are kept. The output of a blocked record that cannot be adapted
-// claims nothing.
-//
-// Spec: §7.5 (Output paths of distinct IDs)
-func contestRun(a adapter.HarnessAdapter, target string, adapted []adaptedRecord, blocked []materialRecord, refused map[string]bool, res *Result) {
-	claims := map[string][]string{}
-	for _, ar := range adapted {
-		claims[ar.rec.ID] = append(claims[ar.rec.ID], outputClaims(ar.files)...)
-	}
-	for _, rec := range blocked {
-		if out, skip, err := adaptRecord(a, target, rec); err == nil && !skip {
-			claims[rec.ID] = append(claims[rec.ID], outputClaims(out)...)
+	units := materialize.OutputUnits(rec.ID, out, stated)
+	for _, u := range units {
+		if rerr := materialize.CheckReservedUnit(u); rerr != nil {
+			return ar, false, reservedRefusal(rec.ID, u, rerr)
 		}
 	}
-	contests := contestedOutputs(claims)
-	for _, id := range slices.Sorted(maps.Keys(contests)) {
-		if refused[id] {
-			continue
-		}
-		refused[id] = true
-		res.Dropped = append(res.Dropped, refusalDrop(id, conflictFailure(id, contests[id])))
-	}
+	return adaptedRecord{rec: rec, files: dropUnrecordablePaths(rec.ID, out), units: units}, false, nil
 }
 
 // stripHarnessConfigPrefix removes the leading path segment from each
