@@ -26,6 +26,16 @@ From 0.8.0, `podium-mcp` checks that every record it loads answers the request, 
 - Cached records from 0.7.0 carry no `attestations` member. Under a policy above `none` the first load of each is a cache miss and is fetched again; under `offline-only` it is refused until it is loaded online.
 - A rollback to 0.7.0 needs no step. 0.7.0 ignores `defaults.attestation`, the bundle cache under `${PODIUM_CACHE_DIR}/attestations/`, and the root copy under `~/.podium/sigstore/public-good/`.
 
+### Attestation check in podium-py
+
+From 0.8.0, the Python SDK checks that every record it loads answers the request, and, under an attestation policy, that a trusted author signed it ([Author attestation in the Python SDK](../../consuming/custom-via-sdk#author-attestation-in-the-python-sdk)).
+
+- The request binding and the well-formed rule run with no policy. A record whose `id` differs from the requested ID, including a record with no `id`, which 0.7.0 returned with an empty `id`, now raises `materialize.request_mismatch`, and so does a requested ID such as `GIT~1` or `a/../b`, before any request.
+- The client skips a workspace overlay package whose ID or resource path holds a segment that is not a portable name, such as `CON` or `GIT~2`, with a `RuntimeWarning`, and the registry serves that ID.
+- A `~/.podium/sync.yaml` or workspace `sync.yaml` whose `defaults.attestation` block the client cannot read, and an invalid `PODIUM_ATTESTATION_MAX_BYTES`, `PODIUM_ATTESTATION_FETCH_TIMEOUT`, or `PODIUM_LOCK_STALE_AFTER`, now make the `Client` constructor raise. Repair the value before the upgrade.
+- `materialize()` reads the output record `.podium/outputs.json` that `podium sync` or `podium-mcp` keeps in its `to` directory, and refuses output that would touch a recorded unit. Install `podium-sdk[attest]` for a policy with certificate signers.
+- A rollback to 0.7.0 needs no step. 0.7.0 ignores the policy settings and the output record.
+
 ### Git snapshot deadline
 
 From 0.8.0, every ingest of a `git` layer clones under the deadline that `PODIUM_GIT_FETCH_TIMEOUT` or the `registry.yaml` key `git_fetch_timeout` sets, 10 minutes by default. 0.7.0 set no deadline.

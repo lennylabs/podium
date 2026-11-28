@@ -12,7 +12,10 @@ must carry before the server returns or writes it. It is for developers and
 platform engineers who configure the MCP server. The registry side of author
 attestation, which verifies signatures when a layer is ingested, is covered in
 [Layers](../deployment/content/layers). [Verifying deliveries](verifying-deliveries)
-covers the delivery signature, which the server checks first.
+covers the delivery signature, which the server checks first. The Python SDK
+reads policy files of the same format from its own sources, which
+[Author attestation in the Python SDK](custom-via-sdk#author-attestation-in-the-python-sdk)
+lists.
 
 ---
 

@@ -21,8 +21,19 @@ classifiers = [
 # primitive the standard library lacks. A client that resolves the always
 # policy imports it and refuses construction without it; a client under
 # never needs only hashlib.
+#
+# The author attestation check (§4.7.11, §7.6.3) verifies certificate bundles
+# with the Sigstore project's Python library, which verifies the chain, the
+# time, the signed certificate timestamp, the log entry, and the signature, so
+# the SDK carries no hand-written certificate path validation or RFC 3161
+# parsing. 4.5.1 is the floor because the suite runs the shared bundle vectors
+# on it and on 4.6.0, the release the design's library behaviour was read
+# from, and 5 may change the verifier API. A client whose policy is none, or
+# whose signers are all key-based, does not need it; a key-based signer needs
+# cryptography alone, which the library also brings.
 [project.optional-dependencies]
 verify = ["cryptography>=42"]
+attest = ["sigstore>=4.5.1,<5"]
 
 [tool.setuptools.packages.find]
 where = ["."]

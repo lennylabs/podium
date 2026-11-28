@@ -30,10 +30,10 @@ The SDKs differ from the MCP server in these ways:
 
 | SDK | Install | Import | Use for |
 |:--|:--|:--|:--|
-| `podium-py` | `pip install 'podium-sdk[verify]'` | `from podium import …` | Python orchestrators, LangChain consumers, OpenAI Assistants integrations, build and eval pipelines, and notebooks. |
+| `podium-py` | `pip install 'podium-sdk[verify,attest]'` | `from podium import …` | Python orchestrators, LangChain consumers, OpenAI Assistants integrations, build and eval pipelines, and notebooks. |
 | `podium-ts` | `npm install @lennylabs/podium-sdk` | `import { Client } from "@lennylabs/podium-sdk"` | TypeScript and Node orchestrators, Bedrock Agents, custom Node-based agent runtimes, and Edge runtime integrations. |
 
-The `verify` extra of the Python package installs the library that checks signatures. [Verification dependencies](#verification-dependencies) explains when a client needs it.
+The `verify` extra of the Python package installs the library that checks signatures, and the `attest` extra installs the Sigstore library that checks author attestations. [Verification dependencies](#verification-dependencies) and [Author attestation in the Python SDK](#author-attestation-in-the-python-sdk) explain when a client needs each.
 
 ---
 
@@ -475,6 +475,32 @@ When the policy is `always` and no usable key resolves, the client fails with `c
 | `load_artifact` | Raises a `RegistryError` that carries the error code. |
 | `load_artifacts` item | The item is returned with `status: "error"` and the code. The other items load. |
 | `materialize()` | Fetches every large resource and checks each against its link's `content_hash`. When any check fails with `materialize.content_hash_mismatch`, it writes no file of the artifact. |
+
+### Author attestation in the Python SDK
+
+The Python client checks author attestations under the consumer trust policy (spec §4.7.11, §7.6.3). Two checks run on every registry-served record, under every mode and with no policy at all:
+
+- **Well-formed rule.** A requested ID with a `..`, `.`, or empty segment, a segment that begins with `.`, a backslash, a control character, an `@`, or a segment that is not a portable name, such as `CON` or `GIT~1`, raises `materialize.request_mismatch` with the constraint `id_form` before any request is sent. A served resource path that breaks the same rule raises the constraint `resource_path`.
+- **Request binding.** A record whose `id` differs from the requested ID, or whose version or content hash does not meet the `version` pin as the registry reads it, raises `materialize.request_mismatch`. In `load_artifacts`, an entry that answers no requested ID, or that repeats one, becomes an error item with the constraint `batch_entry`.
+
+When the requested ID resolves to `warn` or `require`, the client also runs the attestation check: it computes the package digest from the record, fetches each referenced bundle from `GET /v1/attestations/{digest}` with its registry credential, and looks for a bundle from a signer of the policy that lists the artifact under that digest. Under `require` a failure raises the `materialize.attestation_*` code, or becomes an error item in `load_artifacts`. Under `warn` the client returns the record and raises an `AttestationWarning` whose text names the requested ID, the code, and the constraint. A checked record carries the matched digest in `package_digest`.
+
+The client reads its policy from these sources, once, in its constructor:
+
+| Source | Kind | Settings |
+|:--|:--|:--|
+| Constructor arguments | User | `attestation_policy_file`, a path or a list of paths, and `attestation_policy`, a default mode |
+| Environment | User | `PODIUM_ATTESTATION_POLICY_FILE`, `PODIUM_ATTESTATION_POLICY`, and `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` |
+| `~/.podium/sync.yaml` | User | The `defaults.attestation` keys `policy`, `policy_file`, `trusted_root_file`, and `overlay` |
+| Workspace `.podium/sync.yaml` and `.podium/sync.local.yaml` | Repository | The `defaults.attestation` keys `policy` and `policy_file` |
+
+A policy file that does not load, a malformed `defaults.attestation` block, and an invalid `PODIUM_ATTESTATION_MAX_BYTES` or `PODIUM_ATTESTATION_FETCH_TIMEOUT` make the constructor raise `config.attestation_policy_unavailable`. An invalid `PODIUM_LOCK_STALE_AFTER` makes it raise `config.invalid`. The client reads no machine file.
+
+Certificate signers need the `podium-sdk[attest]` extra, which installs the Sigstore project's `sigstore` library. The constructor raises `config.attestation_policy_unavailable` when a policy above `none` names a certificate signer and the extra is missing, and when such a signer names an instance without a transparency log, such as `github`, because the library verifies only bundles that carry a log entry. A key-based signer needs only `cryptography`. The library keeps its own copy of the `public-good` trusted root unless `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` or `trusted_root_file` names one, so `PODIUM_SIGSTORE_ROOT_MAX_AGE` does not apply to the client.
+
+The workspace overlay skips a package whose ID or resource path breaks the well-formed rule, and a package whose ID the user sources resolve to `require`, with a warning, so the registry serves that ID under the check. `overlay: allow` in `~/.podium/sync.yaml` applies every overlay package, and `overlay: deny` applies none.
+
+`materialize()` applies output ownership to its `to` directory (spec §6.6.1). A client whose policy holds a rule above `none` keeps the output record `.podium/outputs.json` under its lock `.podium/outputs.json.lock`, and a client with no policy reads a record that the directory holds. An artifact whose output would replace or join the output that an artifact under another rule of the same or a stricter mode holds raises `materialize.output_conflict` and writes nothing. Add `.podium/outputs.json.lock` to the `.gitignore` of a directory that a repository tracks.
 
 ---
 
