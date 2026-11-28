@@ -70,6 +70,16 @@ func Scenarios() []Scenario {
 		{Name: "user-bad-layer-root", cwd: "ws", files: map[string]string{
 			"home/.podium/sync.yaml": "defaults:\n  attestation:\n    layer_roots: {team: '../x'}\n",
 		}},
+		{Name: "user-dup-defaults", cwd: "ws", files: map[string]string{
+			"home/.podium/sync.yaml": "defaults:\n  attestation:\n    policy: none\ndefaults:\n  attestation:\n    policy: require\n",
+		}},
+		{Name: "user-dup-attestation", cwd: "ws", files: map[string]string{
+			"home/.podium/sync.yaml": "defaults:\n  attestation:\n    policy: none\n  attestation:\n    policy: require\n",
+		}},
+		{Name: "ancestor-ws-missing-policy-file", cwd: "ws/sub", files: map[string]string{
+			"ws/.podium/sync.yaml": "defaults:\n  attestation:\n    policy_file: missing.json\n",
+			"ws/sub/keep":          "",
+		}},
 		{Name: "ancestor-ws-broken", cwd: "ws/sub", files: map[string]string{
 			"ws/.podium/sync.yaml": "defaults:\n  attestation:\n    policy: strict\n",
 			"ws/sub/keep":          "",
@@ -129,17 +139,23 @@ func Root(t *testing.T) string {
 }
 
 // Want returns the outcome line that consumer ("sync" or "mcp") gives a
-// scenario. The consumers agree on every scenario but ancestor-ws-broken:
-// the MCP server ignores, with the workspace_file notice, a workspace
-// sync.yaml that is not this user's own file in its working directory
-// (§4.7.11 Keys), and podium sync, whose environment is a user source and
-// which discovers the workspace from where it runs, refuses it.
+// scenario. The consumers agree on every scenario but those of the
+// workspace_file rule of the MCP server (§4.7.11 Keys): the MCP server
+// ignores, with the workspace_file notice, a workspace sync.yaml that is not
+// this user's own file in its working directory and that does not load,
+// whether it does not parse or names a policy file that does not load, and
+// podium sync, whose environment is a user source and which discovers the
+// workspace from where it runs, refuses it.
 func Want(consumer, name string) string {
-	if name == "ancestor-ws-broken" && consumer == "mcp" {
-		return `ancestor-ws-broken: overlay="" machine_notice=false finance/x=none/none/0 ops/x=none/none/0`
+	if workspaceFileRule[name] && consumer == "mcp" {
+		return name + `: overlay="" machine_notice=false finance/x=none/none/0 ops/x=none/none/0`
 	}
 	return want[name]
 }
+
+// workspaceFileRule names the scenarios that the workspace_file rule of the
+// MCP server decides differently from podium sync.
+var workspaceFileRule = map[string]bool{"ancestor-ws-broken": true, "ancestor-ws-missing-policy-file": true}
 
 var want = map[string]string{
 	"user-require-ws-none":            `user-require-ws-none: overlay="" machine_notice=false finance/x=require/require/1 ops/x=require/require/0`,
@@ -153,4 +169,7 @@ var want = map[string]string{
 	"user-pin-signers-only":           `user-pin-signers-only: overlay="" machine_notice=false finance/x=none/none/0 ops/x=none/none/0`,
 	"user-bad-layer-root":             `user-bad-layer-root: refused`,
 	"ancestor-ws-broken":              `ancestor-ws-broken: refused`,
+	"ancestor-ws-missing-policy-file": `ancestor-ws-missing-policy-file: refused`,
+	"user-dup-defaults":               `user-dup-defaults: refused`,
+	"user-dup-attestation":            `user-dup-attestation: refused`,
 }
