@@ -137,7 +137,7 @@ func neutralizeRegionClosings(body []byte) []byte {
 	prose := regionClosingPattern.ReplaceAllFunc(body[off:], func(m []byte) []byte {
 		return append([]byte("&lt;"), m[1:]...)
 	})
-	out := make([]byte, 0, off+len(prose))
-	out = append(out, body[:off]...)
-	return append(out, prose...)
+	// The full slice expression caps the frontmatter prefix at its length,
+	// so append copies it into a new array rather than writing into body.
+	return append(body[:off:off], prose...)
 }
