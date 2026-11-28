@@ -85,7 +85,7 @@ def test_fold_spec_examples():
     # The After_I condition: a class-0 or class-230 character between them keeps the dot.
     assert _fold.fold_name("I\u0327\u0307") == "i\u0327"
     assert _fold.fold_name("a\u0307") == "\u0227"
-    assert _fold.fold_name("ix\u0307") == "ix\u0307"
+    assert _fold.fold_name("ix\u0307") == "i\u1e8b"
 
 
 # ---------------------------------------------------------------------------
