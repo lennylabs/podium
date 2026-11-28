@@ -57,8 +57,8 @@ func TestReadMachineConfig_ReadsACheckedFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := mf.Config.Defaults.AttestationDefaults()
-	if err != nil || a.Policy != "require" || mf.Path != p {
+	a, err := mf.Config.Defaults.AttestationBlock(mf.Path)
+	if err != nil || a == nil || a.Policy != "require" || mf.Path != p {
 		t.Fatalf("read %+v, %v", mf, err)
 	}
 	if err := os.WriteFile(p, []byte("defaults: [\n"), 0o644); err != nil {

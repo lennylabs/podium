@@ -63,7 +63,27 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, blockError(path, "%v", err)
 	}
-	node := attestationNode(&doc)
+	return decodeAttestationBlock(path, attestationNode(&doc))
+}
+
+// AttestationBlock decodes the defaults.attestation block that d holds,
+// read from the sync.yaml at path, by the rules of ReadAttestationBlock.
+// It serves a consumer that has already parsed the file, such as the reader
+// of the checked machine file, so the bytes that the check covered are the
+// bytes it decodes. A file that sets no block returns nil and no error.
+//
+// Spec: §7.5 (Author attestation), §4.7.11 (Machine file)
+func (d Defaults) AttestationBlock(path string) (*AttestationBlock, error) {
+	n := resolveAlias(&d.Attestation)
+	if n.Kind == 0 || isNull(n) {
+		return nil, nil
+	}
+	return decodeAttestationBlock(path, n)
+}
+
+// decodeAttestationBlock decodes the value node of a defaults.attestation
+// block. A nil node is a file that sets no block.
+func decodeAttestationBlock(path string, node *yaml.Node) (*AttestationBlock, error) {
 	if node == nil {
 		return nil, nil
 	}
@@ -86,6 +106,27 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 		}
 	}
 	return b, nil
+}
+
+// UserOnlyKeys returns the keys of the block that take effect from a user
+// source alone (the user's own sync.yaml and the machine file) and that the
+// block sets. A consumer names them on standard error when a workspace
+// sync.yaml sets them and ignores them. layer_roots is one of them: a
+// repository that maps a layer to another root would make the signed
+// content of that root meet a user's require.
+//
+// Spec: §4.7.11 (Policy sources), §7.5 (Author attestation)
+func (b *AttestationBlock) UserOnlyKeys() []string {
+	var out []string
+	for _, k := range []struct {
+		name string
+		set  bool
+	}{{"trusted_root_file", b.TrustedRootFile != ""}, {"root_max_age", b.RootMaxAgeSet}, {"overlay", b.Overlay != ""}, {"layer_roots", len(b.LayerRoots) > 0}} {
+		if k.set {
+			out = append(out, k.name)
+		}
+	}
+	return out
 }
 
 // attestationNode returns the value node of defaults.attestation in a

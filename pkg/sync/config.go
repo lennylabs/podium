@@ -72,7 +72,7 @@ type Defaults struct {
 	// Attestation is the `defaults.attestation` block of the §4.7.11
 	// consumer trust policy, held undecoded for the reason ListingBudgets
 	// is: a reader that needs only defaults.registry keeps working when the
-	// block holds a value of the wrong YAML type. AttestationDefaults
+	// block holds a value of the wrong YAML type. AttestationBlock
 	// decodes it. A Kind of 0 means the file has no such key.
 	Attestation yaml.Node `yaml:"attestation,omitempty"`
 }

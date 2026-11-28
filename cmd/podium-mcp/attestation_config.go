@@ -267,16 +267,14 @@ func (b *policyBuilder) addWorkspaceFile(path string) error {
 	if cfg == nil {
 		return nil
 	}
-	a, err := cfg.Defaults.AttestationDefaults()
-	if err != nil {
-		return policyRefusal("%s: %v", path, err)
+	a, err := cfg.Defaults.AttestationBlock(path)
+	if err != nil || a == nil {
+		return err
 	}
-	for _, k := range a.Set() {
-		if slices.Contains(synccfg.UserOnlyAttestationKeys, k) {
-			b.in.stderr("WARN: %s sets defaults.attestation.%s, which takes effect only from ~/.podium/sync.yaml and the machine file; ignored\n", path, k)
-		}
+	for _, k := range a.UserOnlyKeys() {
+		b.in.stderr("WARN: %s sets defaults.attestation.%s, which takes effect only from ~/.podium/sync.yaml and the machine file; ignored\n", path, k)
 	}
-	return b.addSource(attest.RepositorySource, path, a.Policy, synccfg.ResolvePath(path, a.PolicyFile), "")
+	return b.addSource(attest.RepositorySource, path, string(a.Policy), a.PolicyFile, "")
 }
 
 // workspaceFileFailed handles a workspace sync.yaml that addWorkspaceFile
@@ -369,20 +367,16 @@ func (b *policyBuilder) userSources() error {
 // Its trusted_root_file and root_max_age apply to the rules of the policy
 // file it names.
 func (b *policyBuilder) addUserFile(path string, cfg *synccfg.SyncConfig) (string, error) {
-	a, err := cfg.Defaults.AttestationDefaults()
-	if err != nil {
-		return "", policyRefusal("%s: %v", path, err)
+	a, err := cfg.Defaults.AttestationBlock(path)
+	if err != nil || a == nil {
+		return "", err
 	}
 	maxAge := sign.DefaultRootMaxAge
-	if a.RootMaxAge != "" {
-		d, err := time.ParseDuration(strings.TrimSpace(a.RootMaxAge))
-		if err != nil || d < 0 {
-			return "", policyRefusal("%s: defaults.attestation.root_max_age must be a duration of zero or more, got %q", path, a.RootMaxAge)
-		}
-		maxAge = d
+	if a.RootMaxAgeSet {
+		maxAge = a.RootMaxAge
 	}
-	b.userRoot = userRootOf{rootFile: synccfg.ResolvePath(path, a.TrustedRootFile), maxAge: maxAge}
-	return a.Overlay, b.addSource(attest.UserSource, path, a.Policy, synccfg.ResolvePath(path, a.PolicyFile), path)
+	b.userRoot = userRootOf{rootFile: a.TrustedRootFile, maxAge: maxAge}
+	return a.Overlay, b.addSource(attest.UserSource, path, string(a.Policy), a.PolicyFile, path)
 }
 
 // addSource adds one source with its default mode and its policy file. A
