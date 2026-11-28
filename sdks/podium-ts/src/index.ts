@@ -10,6 +10,7 @@ import {
   checkDelivery,
   checkLinked,
   decodeBase64,
+  decodeJsonText,
   manifestBodyOf,
   parseBatchResponse,
   parseLoadResponse,
@@ -45,9 +46,40 @@ import {
 } from "./oauth.js";
 import { namesDotGit } from "./reserved_names.js";
 import { isSynthesizedSkillDocument } from "./skill_document.js";
+import { BundleNotFound, BundleUnavailable, Checker, type BundleSource } from "./attest/check.js";
+import {
+  AttestationFailure,
+  C,
+  CODE_ATTESTATION_INVALID,
+  CODE_ATTESTATION_UNTRUSTED,
+  CODE_OUTPUT_CONFLICT,
+  CODE_POLICY_UNAVAILABLE,
+  CODE_REGISTRY_UNREACHABLE,
+  emitAttestationWarning,
+  fail,
+} from "./attest/failure.js";
+import {
+  applyWrite,
+  checkReservedUnit,
+  compare,
+  conflictFailure,
+  readOutputRecord,
+  RecordUnreadable,
+  removeUnits,
+  touchesRecord,
+  writeOutputRecord,
+  type Unit,
+} from "./attest/outputs.js";
+import type { Policy } from "./attest/policy.js";
+import type { CheckedRecord } from "./attest/record.js";
+import { RecordLock, readLockStaleAfter } from "./attest/record_lock.js";
+import { bindBatch, checkRequestedID, checkResourcePath } from "./attest/request.js";
+import { checkModeOption, readMaxBundleBytes, resolveAttestation, type AttestationSettings } from "./attest/sources.js";
+import { loadSigstore } from "./attest/verify.js";
 
 export { DeviceCodeError, PendingLogin, type DeviceCodeErrorReason, type Tokens };
 export { RegistryError, RegistryReadOnly, registryErrorFromEnvelope };
+export { AttestationFailure };
 
 // LoginOptions configures the device-authorization request that startLogin()
 // and login() issue. Unset fields fall back to the PODIUM_OAUTH_* environment
@@ -490,6 +522,7 @@ async function materializeCanonical(args: {
   inline: Record<string, string | Uint8Array>;
   large: Record<string, LargeResourceLink>;
   fetcher: typeof fetch;
+  ownership?: Ownership;
 }): Promise<string[]> {
   if (!args.to) throw new MaterializeError("destination path is empty");
   const fs = await import("node:fs/promises");
@@ -497,6 +530,9 @@ async function materializeCanonical(args: {
 
   refuseDotGit(args.id);
   const rootAbs = path.resolve(args.to);
+  // rels maps each target to its path below the destination, which the
+  // §6.6 output units name.
+  const rels = new Map<string, string>();
   const safeJoin = (rel: string): string => {
     const parts = rel
       .replace(/\\/g, "/")
@@ -508,6 +544,7 @@ async function materializeCanonical(args: {
     if (target !== base && !target.startsWith(base + path.sep)) {
       throw new MaterializeError(`resource path escapes destination root: ${rel}`);
     }
+    rels.set(target, [args.id, ...parts].join("/"));
     return target;
   };
 
@@ -543,11 +580,123 @@ async function materializeCanonical(args: {
     files.push([target, body]);
   }
 
-  for (const [target, bytes] of files) {
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, bytes);
+  // Spec: §6.6, §7.6.3 — the canonical layout owns <id>/, and each written
+  // file is a file unit. The units are checked against the reserved paths
+  // and compared with the output record before the first file is written.
+  const units: Unit[] = [
+    ...files.map(([target]): Unit => ({ kind: "file", path: rels.get(target) as string, id: args.id, reserved: false })),
+    { kind: "directory", path: args.id, id: args.id, reserved: false },
+  ];
+  for (const u of units) {
+    const why = checkReservedUnit(u);
+    if (why) throw fail(CODE_OUTPUT_CONFLICT, C.reservedPath, `${args.id} would write ${JSON.stringify(u.path)}: ${why}`);
   }
+  await writeOwned(rootAbs, args.id, units, args.ownership, async (check) => {
+    for (const [target, bytes] of files) {
+      await check();
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, bytes);
+    }
+  });
   return files.map(([target]) => target);
+}
+
+// Ownership is what a materialize call needs of its client for the §6.6
+// output ownership rule: the client's trust policy, absent for a client
+// whose every rule and default is none, and the staleness limit of the lock
+// of the output record.
+interface Ownership {
+  policy?: Policy;
+  staleAfterMs: number;
+}
+
+// ownershipOf holds the ownership context of each LoadedArtifact and
+// BatchResult a client returns, so the public classes keep their members. A
+// result built by its constructor alone has none and writes as a client with
+// no policy.
+const ownershipOf = new WeakMap<object, Ownership>();
+
+function warnEach(id: string, failures: AttestationFailure[]): void {
+  for (const f of failures) emitAttestationWarning(f.warningText(id), f.code);
+}
+
+function recordedPathWarnings(invalid: Unit[]): AttestationFailure[] {
+  return invalid.map((u) =>
+    fail(CODE_OUTPUT_CONFLICT, C.recordedPath, `the output record lists ${JSON.stringify(u.path)}, which breaks the rule for recorded paths`),
+  );
+}
+
+// writeOwned applies the §6.6 output ownership rule to the output of one
+// record and writes it at root. The run is the one record. Under a policy
+// that holds a rule or a default above none, the client takes the lock of
+// the output record, compares the units with the record, removes the
+// recorded output of an ID under warn or none whose unit the record's ID
+// under require takes, writes with a read of the token before each file, and
+// records the units. A client whose every rule and default is none reads a
+// record without the lock and refuses output that touches a recorded unit. A
+// skipped ID raises materialize.output_conflict and writes nothing.
+//
+// Spec: §6.6 (Output ownership), §6.6.2, §7.6.3
+async function writeOwned(
+  root: string,
+  id: string,
+  units: Unit[],
+  ownership: Ownership | undefined,
+  write: (check: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+  const policy = ownership?.policy;
+  if (!policy || !policy.aboveNone()) {
+    let held: Unit[] = [];
+    try {
+      const { record, invalid } = await readOutputRecord(root);
+      warnEach(id, recordedPathWarnings(invalid));
+      held = record?.units ?? [];
+    } catch (err) {
+      if (!(err instanceof RecordUnreadable)) throw err;
+      warnEach(id, [fail(CODE_OUTPUT_CONFLICT, C.record, err.message)]);
+    }
+    const c = touchesRecord(id, units, held);
+    if (c) throw conflictFailure(c);
+    await write(async () => undefined);
+    return;
+  }
+  const staleAfterMs = ownership.staleAfterMs;
+  const lock = await RecordLock.acquire(root, staleAfterMs, 3 * staleAfterMs);
+  try {
+    let record;
+    try {
+      const read = await readOutputRecord(root);
+      warnEach(id, recordedPathWarnings(read.invalid));
+      record = read.record;
+    } catch (err) {
+      if (!(err instanceof RecordUnreadable)) throw err;
+      const f = fail(CODE_OUTPUT_CONFLICT, C.record, err.message);
+      if (policy.holdsRequire()) throw f;
+      warnEach(id, [f]);
+    }
+    const resolve = (x: string) => {
+      const r = policy.resolve(x);
+      return { mode: r.mode, rule: r.ruleKey };
+    };
+    const own = resolve(id);
+    const outcome = compare({ id, mode: own.mode, rule: own.rule, units }, record?.units ?? [], resolve);
+    if (outcome.skipped) throw conflictFailure(outcome.skipped);
+    warnEach(id, outcome.warnings.map(conflictFailure));
+    const check = () => lock.check();
+    const dropped: string[] = [];
+    for (const other of outcome.displaced.keys()) {
+      const failed = await removeUnits(root, (record?.units ?? []).filter((u) => u.id === other), check);
+      warnEach(other, failed.map((m) => fail(CODE_OUTPUT_CONFLICT, C.recordedPath, m)));
+      dropped.push(other);
+    }
+    await write(check);
+    const next = record ?? { units: [] };
+    applyWrite(next, id, units, dropped);
+    await check();
+    await writeOutputRecord(root, next);
+  } finally {
+    await lock.release();
+  }
 }
 
 // decodeInlineForMaterialize decodes a base64-flagged inline resource set
@@ -626,6 +775,7 @@ export class LoadedArtifact {
       inline: decodeInlineForMaterialize(this.resources ?? {}, this.resources_base64),
       large: this.large_resources ?? {},
       fetcher: opts.fetcher ?? fetch,
+      ownership: ownershipOf.get(this),
     });
   }
 }
@@ -738,6 +888,7 @@ export class BatchResult {
       inline,
       large,
       fetcher: opts.fetcher ?? fetch,
+      ownership: ownershipOf.get(this),
     });
   }
 }
@@ -780,7 +931,13 @@ function loadedArtifactFrom(parsed: ParsedLoad): LoadedArtifact {
 // entries load.
 //
 // Spec: §4.7.10, §7.6.2, §7.6.3
-async function batchResultFrom(entry: BatchEntry, verification: Verification): Promise<BatchResult> {
+async function batchResultFrom(
+  entry: BatchEntry,
+  verification: Verification,
+  checker?: Checker,
+  pin = "",
+  binding?: Error,
+): Promise<BatchResult> {
   if (!entry.served && !entry.error) {
     const envelope = plainJson(entry.members.get("error"));
     return new BatchResult({
@@ -798,6 +955,19 @@ async function batchResultFrom(entry: BatchEntry, verification: Verification): P
     } catch (e) {
       // checkDelivery refuses only with RegistryError; anything else is a
       // defect that must surface rather than become an error entry.
+      if (!(e instanceof RegistryError)) throw e;
+      err = e;
+    }
+  }
+  // spec: §4.7.11 — the batch binding, the request binding of the entry's ID
+  // and pin, and the attestation check; a refusal becomes an error result.
+  if (!err && entry.served && checker) {
+    try {
+      if (binding) throw binding;
+      const rec = checkedRecordOf(entry.served.record);
+      const result = await checker.verify({ request: { id: rec.id, pin }, record: rec, members: entry.members });
+      warnEach(rec.id, result.warnings);
+    } catch (e) {
       if (!(e instanceof RegistryError)) throw e;
       err = e;
     }
@@ -921,6 +1091,69 @@ export interface ClientOptions {
   // Unset, the SDK reports the name "sdk" and no harness.
   clientName?: string;
   harness?: string;
+  // spec: §4.7.11, §7.6.3 — the default mode of the consumer trust policy
+  // (none, warn, or require) and the policy files the application names.
+  // Both are user sources, beside PODIUM_ATTESTATION_POLICY,
+  // PODIUM_ATTESTATION_POLICY_FILE, and the defaults.attestation keys of the
+  // sync.yaml scopes. A mode above none needs the optional peer dependencies
+  // @sigstore/verify, @sigstore/bundle, and @sigstore/protobuf-specs.
+  attestationPolicy?: "none" | "warn" | "require";
+  attestationPolicyFile?: string | string[];
+}
+
+// Attestation is a client's resolved §4.7.11 consumer procedure.
+interface Attestation {
+  settings: AttestationSettings;
+  checker: Checker;
+}
+
+// readBody reads at most limit bytes of a response body and reports whether
+// the body was longer, so a bundle response over the size limit is not read
+// whole.
+async function readBody(resp: Response, limit: number): Promise<{ body: Uint8Array; over: boolean }> {
+  if (!resp.body) {
+    const body = new Uint8Array(await resp.arrayBuffer());
+    return { body, over: body.length > limit };
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    n += value.length;
+    if (n > limit) {
+      await reader.cancel().catch(() => undefined);
+      return { body: new Uint8Array(0), over: true };
+    }
+  }
+  const body = new Uint8Array(n);
+  let off = 0;
+  for (const c of chunks) {
+    body.set(c, off);
+    off += c.length;
+  }
+  return { body, over: false };
+}
+
+// The deadline of one bundle fetch; the SDK's registry requests carry none.
+const BUNDLE_FETCH_TIMEOUT_MS = 30_000;
+
+// checkedRecordOf is the record the §4.7.11 checks read from a verified
+// delivery record.
+function checkedRecordOf(rec: ParsedLoad["served"]["record"]): CheckedRecord {
+  return {
+    id: recordText(rec.id),
+    version: recordText(rec.version),
+    type: recordText(rec.type),
+    content_hash: recordText(rec.content_hash),
+    sensitivity: rec.sensitivity,
+    frontmatter: rec.frontmatter,
+    manifest_body: rec.manifest_body,
+    skill_raw: rec.skill_raw,
+    resources: rec.resources,
+  };
 }
 
 export class Client {
@@ -940,6 +1173,13 @@ export class Client {
   // session_id ("cached for the duration of a session_id"). The empty-string
   // key holds the most recent no-session read, which is refreshed each call.
   private readonly overlayCache = new Map<string, LocalOverlay | null>();
+  private readonly attestationOptions: { attestationPolicy?: string; attestationPolicyFile?: string | string[] };
+  private attestationPromise?: Promise<Attestation>;
+  private readonly lockStaleAfterMs: number;
+  private readonly maxBundleBytes: number;
+  // bundleCache keeps fetched bundles by attestation digest, so the client
+  // fetches a bundle at most once per digest (§4.7.11 step 8).
+  private readonly bundleCache = new Map<string, Uint8Array>();
 
   constructor(opts: ClientOptions) {
     this.registry = opts.registry.replace(/\/$/, "");
@@ -972,6 +1212,92 @@ export class Client {
       );
     }
     this.explicitVerification = { verifySignatures: opts.verifySignatures, verifyKeys: opts.verifyKeys };
+    // spec: §6.6.2, §13.12 — PODIUM_LOCK_STALE_AFTER and
+    // PODIUM_ATTESTATION_MAX_BYTES are validated at construction with
+    // config.invalid, also for a client whose policy takes no lock.
+    const env = globalThis.process?.env ?? {};
+    this.lockStaleAfterMs = readLockStaleAfter(env);
+    this.maxBundleBytes = readMaxBundleBytes(env);
+    checkModeOption(opts.attestationPolicy);
+    this.attestationOptions = { attestationPolicy: opts.attestationPolicy, attestationPolicyFile: opts.attestationPolicyFile };
+  }
+
+  // attestation resolves the §4.7.11 policy sources and loads every policy
+  // file once, before the client's first registry request. A policy above
+  // none also loads the optional Sigstore libraries, and a client that
+  // cannot load them refuses with config.attestation_policy_unavailable.
+  //
+  // Spec: §4.7.11 (Policy load), §7.6.3
+  private attestation(): Promise<Attestation> {
+    if (!this.attestationPromise) {
+      const proc = globalThis.process;
+      this.attestationPromise = (async () => {
+        const settings = await resolveAttestation(
+          this.attestationOptions,
+          proc?.env ?? {},
+          proc ? proc.cwd() : "",
+          proc ? (proc.env.HOME ?? proc.env.USERPROFILE) : undefined,
+        );
+        if (settings.policy.aboveNone()) {
+          try {
+            await loadSigstore();
+          } catch (e) {
+            throw new AttestationFailure(
+              CODE_POLICY_UNAVAILABLE,
+              "",
+              `the attestation policy is above none, and @sigstore/verify, @sigstore/bundle, and @sigstore/protobuf-specs cannot be loaded (${(e as Error).message}); install them beside @lennylabs/podium-sdk`,
+            );
+          }
+        }
+        return { settings, checker: new Checker(settings.policy, this.bundleSource(), this.maxBundleBytes) };
+      })();
+    }
+    return this.attestationPromise;
+  }
+
+  // ownership is the §6.6 context the client's materialize calls write under.
+  private async ownership(): Promise<Ownership> {
+    return { policy: (await this.attestation()).settings.policy, staleAfterMs: this.lockStaleAfterMs };
+  }
+
+  // bundleSource fetches bundles from GET /v1/attestations/{digest} with the
+  // client's credential and keeps each one it fetched.
+  //
+  // Spec: §4.7.11 (Attestation check, step 8), §7.3.5
+  private bundleSource(): BundleSource {
+    return {
+      bundle: async (digest: string): Promise<Uint8Array> => {
+        const cached = this.bundleCache.get(digest);
+        if (cached) return cached;
+        let resp: Response;
+        try {
+          resp = await this.fetcher(`${this.registry}/v1/attestations/${encodeURIComponent(digest)}`, {
+            headers: await this.apiHeaders(),
+            signal: AbortSignal.timeout(BUNDLE_FETCH_TIMEOUT_MS),
+          });
+        } catch {
+          throw fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch did not reach the registry");
+        }
+        if (resp.status === 404) throw new BundleNotFound(digest);
+        if (resp.status >= 500) throw new BundleUnavailable(digest);
+        if (resp.status !== 200) throw fail(CODE_ATTESTATION_INVALID, C.fetch, `the registry answered the bundle fetch with ${resp.status}`);
+        const limit = Math.ceil(this.maxBundleBytes / 3) * 4 + 1024;
+        const { body, over } = await readBody(resp, limit);
+        if (over) throw fail(CODE_ATTESTATION_INVALID, C.limits, "the bundle response exceeds the size limit");
+        let bundle: Uint8Array;
+        try {
+          const m = decodeJsonText(body);
+          const b64 = m instanceof Map ? m.get("bundle") : undefined;
+          if (typeof b64 !== "string") throw new Error("no bundle string");
+          bundle = decodeBase64(b64);
+        } catch {
+          throw fail(CODE_ATTESTATION_INVALID, C.fetch, "the bundle response is not a JSON object with a canonical base64 bundle");
+        }
+        if (this.bundleCache.size >= 256) this.bundleCache.clear();
+        this.bundleCache.set(digest, bundle);
+        return bundle;
+      },
+    };
   }
 
   // verifySignatures is the resolved §4.7.9 policy, or undefined before the
@@ -987,7 +1313,10 @@ export class Client {
   // await it. The process global is read only when the runtime has one.
   //
   // Spec: §4.7.9, §7.6.3
-  private verification(): Promise<Verification> {
+  private async verification(): Promise<Verification> {
+    // spec: §7.6.3 — the attestation policy loads before the first registry
+    // request as well.
+    await this.attestation();
     if (!this.verificationPromise) {
       const proc = globalThis.process;
       this.verificationPromise = resolveVerification(
@@ -1106,9 +1435,41 @@ export class Client {
       process.cwd(),
     );
     let index: LocalOverlay | null = path ? await loadOverlayOrWarn(path) : null;
+    if (index) await this.filterOverlay(index);
     if (index && index.artifacts.size === 0) index = null;
     if (sessionID) this.overlayCache.set(sessionID, index);
     return index;
+  }
+
+  // filterOverlay applies the §4.7.11 rules to the workspace overlay, a
+  // repository source of artifacts: a package whose ID or resource path
+  // breaks the well-formed rule is skipped under every mode, and a package
+  // whose ID the user sources resolve to require is not applied unless
+  // defaults.attestation.overlay in ~/.podium/sync.yaml is allow; deny skips
+  // every package. Each skip is a warning, and the ID is served from the
+  // registry.
+  //
+  // Spec: §4.7.11 (Well-formed requests and records, Workspace overlay)
+  private async filterOverlay(index: LocalOverlay): Promise<void> {
+    const { settings } = await this.attestation();
+    for (const [id, art] of [...index.artifacts]) {
+      try {
+        checkRequestedID(id);
+        for (const rel of Object.keys(art.resources)) checkResourcePath(rel);
+      } catch (e) {
+        index.artifacts.delete(id);
+        globalThis.process?.emitWarning(`workspace overlay package ${JSON.stringify(id)} skipped: ${(e as Error).message}`);
+        continue;
+      }
+      const skip =
+        settings.overlay === "deny" ||
+        (settings.overlay !== "allow" && settings.policy.resolve(id).userMode === "require");
+      if (skip) {
+        index.artifacts.delete(id);
+        const f = fail(CODE_ATTESTATION_UNTRUSTED, C.overlay, "the overlay artifact is not applied");
+        emitAttestationWarning(f.warningText(id), f.code);
+      }
+    }
   }
 
   // resolveDeviceFlow resolves the device-flow configuration for startLogin()
@@ -1486,6 +1847,9 @@ export class Client {
     version?: string,
     opts: { sessionID?: string; fetcher?: typeof fetch } = {},
   ): Promise<LoadedArtifact> {
+    // spec: §4.7.11 — the requested ID meets the well-formed rule before any
+    // request, under every attestation mode.
+    checkRequestedID(id);
     // spec §6.4 — the overlay is the highest-precedence layer, so an
     // in-progress overlay artifact resolves ahead of the registry. A pinned
     // version still goes to the registry: the overlay carries a single
@@ -1494,7 +1858,7 @@ export class Client {
       const index = await this.overlayIndex(opts.sessionID ?? "");
       const art = index?.get(id);
       if (art) {
-        return new LoadedArtifact({
+        return this.owned(new LoadedArtifact({
           id: art.id,
           type: art.type,
           version: art.version,
@@ -1503,7 +1867,7 @@ export class Client {
           skill_raw: art.skillRaw,
           resources: art.resources,
           large_resources: {},
-        });
+        }));
       }
     }
     const params: Record<string, unknown> = { id };
@@ -1517,7 +1881,22 @@ export class Client {
       await this.placeManifestBody(parsed, opts.fetcher ?? fetch);
     }
     await checkDelivery(parsed.served, await this.verification());
-    return loadedArtifactFrom(parsed);
+    // spec: §4.7.11 — the request binding and, under a mode above none, the
+    // attestation check run on the verified record before it is returned.
+    const { checker } = await this.attestation();
+    const result = await checker.verify({
+      request: { id, pin: version ?? "" },
+      record: checkedRecordOf(parsed.served.record),
+      members: parsed.members,
+    });
+    warnEach(id, result.warnings);
+    return this.owned(loadedArtifactFrom(parsed));
+  }
+
+  // owned attaches the client's §6.6 ownership context to a result.
+  private async owned<T extends object>(result: T): Promise<T> {
+    ownershipOf.set(result, await this.ownership());
+    return result;
   }
 
   // placeManifestBody resolves a presigned manifest_body_url (spec §6.6) into
@@ -1558,6 +1937,9 @@ export class Client {
     } = {},
   ): Promise<BatchResult[]> {
     if (ids.length === 0) return [];
+    // spec: §4.7.11 — every requested ID meets the well-formed rule before
+    // the request is sent.
+    for (const id of ids) checkRequestedID(id);
     // spec: §7.6.3 — resolve the §4.7.9 policy before the registry request.
     const verification = await this.verification();
     // §7.4 offline-only short-circuit before any network request.
@@ -1608,8 +1990,28 @@ export class Client {
       }
       entries.push(...(await parseBatchResponse(new Uint8Array(await resp.arrayBuffer()))));
     }
+    // spec: §4.7.11 Batch entries — each decoded ok entry is matched to the
+    // request by its id; an entry that answers no requested ID, or repeats
+    // one, becomes an error result.
+    const pins = opts.versionPins ?? {};
+    const decoded = entries.filter((e) => e.served && !e.error);
+    const bound = bindBatch(
+      ids,
+      pins,
+      decoded.map((e) => {
+        const rec = (e.served as NonNullable<BatchEntry["served"]>).record;
+        return { id: recordText(rec.id), version: recordText(rec.version), contentHash: recordText(rec.content_hash) };
+      }),
+    );
+    const binding = new Map(decoded.map((e, i) => [e, bound[i]]));
+    const { checker } = await this.attestation();
+    const ownership = await this.ownership();
     const out: BatchResult[] = [];
-    for (const entry of entries) out.push(await batchResultFrom(entry, verification));
+    for (const entry of entries) {
+      const result = await batchResultFrom(entry, verification, checker, Object.hasOwn(pins, entry.id) ? pins[entry.id] : "", binding.get(entry));
+      ownershipOf.set(result, ownership);
+      out.push(result);
+    }
     return out;
   }
 

@@ -197,7 +197,18 @@ export function objectStore(objects: Record<string, Uint8Array | string>): Stub 
 }
 
 // The variables that select the §4.7.9 policy and key set.
-export const VERIFY_VARIABLES = ["PODIUM_SIGNATURE_VERIFY_KEY", "PODIUM_SIGN_KEY_PATH", "PODIUM_VERIFY_SIGNATURES"];
+// The §4.7.11 attestation variables a client reads are unset with them, so a
+// developer's policy never applies in a test.
+export const VERIFY_VARIABLES = [
+  "PODIUM_SIGNATURE_VERIFY_KEY",
+  "PODIUM_SIGN_KEY_PATH",
+  "PODIUM_VERIFY_SIGNATURES",
+  "PODIUM_ATTESTATION_POLICY",
+  "PODIUM_ATTESTATION_POLICY_FILE",
+  "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE",
+  "PODIUM_ATTESTATION_MAX_BYTES",
+  "PODIUM_LOCK_STALE_AFTER",
+];
 
 // Isolation holds the current test's HOME and working directory.
 export interface Isolation {

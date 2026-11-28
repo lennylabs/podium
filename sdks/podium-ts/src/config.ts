@@ -44,7 +44,7 @@ export async function discoverWorkspace(start: string): Promise<string | null> {
 }
 
 // scalarValue decodes a YAML scalar: strips quotes and any inline comment.
-function scalarValue(value: string): string {
+export function scalarValue(value: string): string {
   const v = value.trim();
   if (v && (v[0] === '"' || v[0] === "'")) {
     const quote = v[0];
@@ -102,7 +102,7 @@ async function readDefaults(fs: FsModule, file: string): Promise<Record<string, 
 // scopePaths lists the §7.5.2 sync.yaml files, highest precedence first: the
 // workspace .podium/sync.local.yaml, the workspace .podium/sync.yaml, and the
 // user-global ~/.podium/sync.yaml.
-async function scopePaths(path: PathModule, cwd: string, home: string | undefined): Promise<string[]> {
+export async function scopePaths(path: PathModule, cwd: string, home: string | undefined): Promise<string[]> {
   const candidates: string[] = [];
   const workspace = await discoverWorkspace(cwd);
   if (workspace) {
