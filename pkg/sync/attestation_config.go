@@ -47,8 +47,9 @@ var attestationKeys = map[string]bool{
 // no error. A file that is not YAML, a block that is not a mapping, a key of
 // another name or given twice, and a value of another type or outside its
 // values are errors that lead with config.attestation_policy_unavailable and
-// name the file. The block is decoded apart from the rest of the file, so a
-// reader of the other keys is unaffected by it.
+// name the file, and so is a file that the schema decode of podium-mcp
+// (ReadConfigFile) refuses. The block itself is decoded apart from the rest
+// of the file, so a reader of the other keys is unaffected by it.
 //
 // Spec: §7.5 (Author attestation)
 func ReadAttestationBlock(path string) (*AttestationBlock, error) {
@@ -58,6 +59,12 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 	}
 	if err != nil {
 		return nil, blockError(path, "cannot read the file: %v", err)
+	}
+	// Spec: §7.5.2 — the schema decode that podium-mcp runs (ReadConfigFile)
+	// runs here first, so a file it refuses, such as one whose aliases
+	// expand beyond yaml.v3's limit, loads for no consumer.
+	if err := yaml.Unmarshal(raw, &SyncConfig{}); err != nil {
+		return nil, blockError(path, "%v", err)
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
