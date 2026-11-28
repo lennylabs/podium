@@ -436,6 +436,65 @@ function lookupMerged(m: Node, key: string): Node | undefined {
   return undefined;
 }
 
+// The kinds that Go's decode of the sync.yaml schema (yaml.Unmarshal into
+// pkg/sync.SyncConfig) admits for each field it types: a string field takes
+// any scalar, a list of strings a sequence of scalars, a struct or a map a
+// mapping, and null leaves any field unset. Every consumer runs that decode
+// first, so a file it refuses, such as "defaults: 3" or a top-level
+// sequence, loads for no consumer.
+type Kind = "scalar" | "strings" | "map" | "seq" | "any";
+const DEFAULTS_SCHEMA: Record<string, Kind> = {
+  registry: "scalar", harness: "scalar", target: "scalar", profile: "scalar", identity: "scalar",
+  verify_signatures: "scalar", on_unparseable: "scalar", min_server_version: "scalar", attestation: "any",
+};
+const PROFILE_SCHEMA: Record<string, Kind> = {
+  include: "strings", exclude: "strings", type: "strings", target: "scalar", harness: "scalar", min_server_version: "scalar",
+};
+const TARGET_SCHEMA: Record<string, Kind> = {
+  id: "scalar", kind: "scalar", harness: "scalar", target: "scalar", profile: "scalar", include: "strings", exclude: "strings",
+  type: "strings", harnesses: "strings", git: "map", commit_message: "scalar", identity: "scalar", plugins: "seq", workflow: "map",
+};
+
+function isNullNode(n: Node): boolean {
+  return n.kind === "scalar" && tagOf(n) === "null";
+}
+
+function kindOk(n: Node, k: Kind): boolean {
+  if (k === "any" || isNullNode(n)) return true;
+  if (k === "scalar") return n.kind === "scalar";
+  if (k === "map") return n.kind === "map";
+  if (k === "seq") return n.kind === "seq";
+  return n.kind === "seq" && n.items.every((i) => i.kind === "scalar");
+}
+
+// fieldsOk checks the typed fields of a mapping; a key outside the schema is
+// ignored, as the decode ignores it.
+function fieldsOk(m: Node, schema: Record<string, Kind>): boolean {
+  if (isNullNode(m)) return true;
+  if (m.kind !== "map") return false;
+  return m.entries.every((e) => !Object.hasOwn(schema, e.key.value) || isMergeKey(e.key) || kindOk(e.value, schema[e.key.value]));
+}
+
+// schemaViolation returns the field of the document that the schema decode
+// refuses, or undefined.
+function schemaViolation(root: Node): string | undefined {
+  if (isNullNode(root)) return undefined;
+  if (root.kind !== "map") return "the document is not a mapping";
+  for (const { key, value } of root.entries) {
+    if (isMergeKey(key)) continue;
+    if (key.value === "defaults" && !fieldsOk(value, DEFAULTS_SCHEMA)) return "defaults";
+    if (key.value === "profiles") {
+      if (isNullNode(value)) continue;
+      if (value.kind !== "map" || !value.entries.every((e) => fieldsOk(e.value, PROFILE_SCHEMA))) return "profiles";
+    }
+    if (key.value === "targets") {
+      if (isNullNode(value)) continue;
+      if (value.kind !== "seq" || !value.items.every((t) => fieldsOk(t, TARGET_SCHEMA))) return "targets";
+    }
+  }
+  return undefined;
+}
+
 const TOP_KEYS = ["defaults", "listing_budgets", "profiles", "targets"];
 const DEFAULTS_KEYS = [
   "registry", "harness", "target", "profile", "identity", "verify_signatures", "on_unparseable", "min_server_version",
@@ -539,6 +598,8 @@ export function readAttestationBlock(text: string, file: string, user: boolean):
     throw refuse(`the SDK reads sync.yaml without a YAML library and does not read ${what}; write the file in block form`);
   }
   if (!root) return undefined;
+  const wrong = schemaViolation(root);
+  if (wrong !== undefined) throw refuse(`the sync.yaml schema refuses ${wrong}`);
   const dup = repeatedKey(root);
   if (dup !== undefined) throw refuse(`key ${JSON.stringify(dup)} is given twice in one mapping`);
   if (user) {

@@ -46,7 +46,36 @@ const SCENARIOS: Array<[string, string, boolean, string]> = [
   ["ws-quoted-dup", 'defaults:\n  attestation: {policy: warn}\n  "attestation": {policy: none}\n', false, "refused"],
   ["user-merge-dup-via-anchor", "defaults:\n  <<: [{attestation: {policy: none}}, {attestation: {policy: require}}]\n", true, "refused"],
   ["ancestor-ws-broken", "defaults:\n  attestation:\n    policy: strict\n", false, "refused"],
+  ["ws-self-merge", "defaults: &d\n  <<: *d\n", false, "refused"],
+  ["ws-nested-merge-cycle", "a: &a {x: &b {<<: *a}}\ndefaults: *b\n", false, "refused"],
+  ["user-alias-cycle", "defaults: &d {attestation: *d}\n", true, "refused"],
+  // The SDK reads no machine file; the same text as a workspace file.
+  ["machine-alias-cycle", "a: &a [*a]\ndefaults: {attestation: {policy: warn}}\n", false, "refused"],
+  ["ws-billion-laughs", billionLaughs(), false, "refused"],
+  ["ws-merge-chain-2000", mergeChain(2000), false, "refused"],
+  ["user-defaults-scalar", "defaults: 3\n", true, "refused"],
+  ["ws-defaults-scalar", "defaults: 3\n", false, "refused"],
+  ["ws-top-level-sequence", "- defaults:\n    attestation: {policy: none}\n", false, "refused"],
+  ["ws-top-level-scalar", "policy\n", false, "refused"],
+  ["ws-profiles-scalar-include", "profiles:\n  p:\n    include: a\ndefaults:\n  attestation: {policy: warn}\n", false, "refused"],
+  ["ws-targets-mapping", "targets: {a: 1}\n", false, "refused"],
+  ["ws-registry-sequence", "defaults:\n  registry: [a]\n", false, "refused"],
+  ["ws-null-sections", "defaults:\nprofiles:\ntargets:\n", false, "unset"],
 ];
+
+// billionLaughs and mergeChain write the documents of the policyscenarios
+// rows of those names.
+function billionLaughs(): string {
+  let b = "profiles:\n  l0: &l0 [lol]\n";
+  for (let i = 1; i <= 9; i++) b += `  l${i}: &l${i} [${Array.from({ length: 10 }, () => `*l${i - 1}`).join(",")}]\n`;
+  return b + "defaults:\n  attestation: {policy: warn}\n";
+}
+
+function mergeChain(n: number): string {
+  let b = "profiles:\n  m0: &m0 {attestation: {policy: require}}\n";
+  for (let i = 1; i < n; i++) b += `  m${i}: &m${i} {<<: *m${i - 1}}\n`;
+  return b + `defaults:\n  <<: *m${n - 1}\n`;
+}
 
 describe("the policyscenarios cases of one sync.yaml", () => {
   for (const [name, text, user, want] of SCENARIOS) {
