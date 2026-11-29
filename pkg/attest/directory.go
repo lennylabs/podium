@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -38,6 +40,58 @@ const (
 	// MaxBundlesLimit is the largest PODIUM_ATTESTATION_MAX_BUNDLES.
 	MaxBundlesLimit = 4096
 )
+
+// The §13.12 settings of the attestation directory limits.
+const (
+	MaxBytesSetting   = "PODIUM_ATTESTATION_MAX_BYTES"
+	MaxBundlesSetting = "PODIUM_ATTESTATION_MAX_BUNDLES"
+)
+
+// Limits are the bounds of one attestation directory: the size of one bundle
+// file and the number of bundle files.
+type Limits struct {
+	MaxBytes   int64
+	MaxBundles int
+}
+
+// ReadLimits reads PODIUM_ATTESTATION_MAX_BYTES and
+// PODIUM_ATTESTATION_MAX_BUNDLES through getenv. An unset or blank value
+// takes the default, and a value that is not plain decimal digits in the
+// setting's range is an error that names the setting.
+//
+// Spec: §13.12
+func ReadLimits(getenv func(string) string) (Limits, error) {
+	maxBytes, err := boundedSetting(getenv, MaxBytesSetting, DefaultMaxBundleBytes, MaxBundleBytesLimit)
+	if err != nil {
+		return Limits{}, err
+	}
+	maxBundles, err := boundedSetting(getenv, MaxBundlesSetting, DefaultMaxBundles, MaxBundlesLimit)
+	if err != nil {
+		return Limits{}, err
+	}
+	return Limits{MaxBytes: int64(maxBytes), MaxBundles: maxBundles}, nil
+}
+
+// plainDecimal is a decimal integer of at least 1 written in digits alone,
+// with no sign and no leading zero.
+var plainDecimal = regexp.MustCompile(`\A[1-9][0-9]*\z`)
+
+// boundedSetting parses the setting name as a decimal integer from 1 to
+// most, or returns def when it is unset or blank. It parses with strconv.Atoi
+// so the result is an int without a narrowing conversion. Both limits are at
+// most 1 GiB, which fits an int on every platform Go supports, so a value
+// Atoi rejects as out of range is also above most and takes the same error.
+func boundedSetting(getenv func(string) string, name string, def, most int) (int, error) {
+	raw := strings.TrimSpace(getenv(name))
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if !plainDecimal.MatchString(raw) || err != nil || n > most {
+		return 0, fmt.Errorf("%s must be a decimal integer from 1 to %d, written in digits with no sign or leading zero, got %q", name, most, raw)
+	}
+	return n, nil
+}
 
 // ErrNoBundle reports a bundle file that holds no JSON value.
 var ErrNoBundle = errors.New("attest: the file holds no bundle")
