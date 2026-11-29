@@ -364,10 +364,14 @@ def test_bundle_vectors(case):
 
 # The sync_yaml_block cases that Go reads and the PyYAML scanner refuses,
 # which fails closed (§7.6.3): PyYAML takes no tab after a plain scalar or
-# after the ":" of a block mapping, where yaml.v3 skips it.
+# after the ":" of a block mapping, where yaml.v3 skips it, and the reader
+# refuses a second byte order mark at the start of the stream, which PyYAML
+# would read as text.
 SYNC_YAML_STRICTER = {
     "space-tab-after-colon": "PyYAML refuses a tab after the colon of a block mapping",
     "space-trailing-tab": "PyYAML refuses a tab after a plain scalar",
+    "bom-two-at-start": "a second byte order mark at the start, after which yaml.v3 misreads columns",
+    "bom-three-at-start": "a second byte order mark at the start, after which yaml.v3 misreads columns",
 }
 
 

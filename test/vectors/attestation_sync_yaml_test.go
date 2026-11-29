@@ -84,8 +84,10 @@ var syncYAMLBlockTexts = map[string]string{
 // syncYAMLFileTexts are cases of the sync_yaml_block section given as the
 // whole file, for the characters that yaml.v3 reads as a line break (line
 // feed, carriage return, U+0085, U+2028, and U+2029) or as white space
-// (space and tab alone), beside Unicode spaces that it reads as text and a
-// byte order mark, which it skips at the start of the stream and of a line.
+// (space and tab alone), beside Unicode spaces that it reads as text, byte
+// order marks, of which it skips the first two of the stream and reads every
+// other as text, and lines that hold nothing but blanks and a tab, which it
+// refuses.
 //
 // Spec: §7.5.2 (defaults.attestation), §7.6.3
 var syncYAMLFileTexts = map[string]string{
@@ -112,6 +114,24 @@ var syncYAMLFileTexts = map[string]string{
 	"bom-at-line-start":             "defaults:\n\ufeff  attestation:\n    policy: require\n",
 	"bom-before-key":                "defaults:\n  attestation:\n    \ufeffpolicy: require\n",
 	"bom-after-value":               "defaults:\n  attestation:\n    policy: require\ufeff\n",
+	"bom-two-at-start":              "\ufeff\ufeffdefaults:\n  attestation:\n    policy: require\n",
+	"bom-three-at-start":            "\ufeff\ufeff\ufeffdefaults:\n  attestation:\n    policy: require\n",
+	"bom-after-space-at-start":      " \ufeffdefaults:\n  attestation:\n    policy: require\n",
+	"bom-after-blank-line":          "\n\ufeffdefaults:\n  attestation:\n    policy: require\n",
+	"bom-after-comment":             "# c\n\ufeffdefaults:\n  attestation:\n    policy: require\n",
+	"bom-then-space-line":           "\ufeff \ndefaults:\n  attestation:\n    policy: require\n",
+	"bom-then-comment-line":         "\ufeff# c\ndefaults:\n  attestation:\n    policy: require\n",
+	"bom-then-tab-line":             "\ufeff\t\ndefaults:\n  attestation:\n    policy: require\n",
+	"tabline-tab":                   "defaults:\n\t\n  attestation:\n    policy: require\n",
+	"tabline-space-tab":             "defaults:\n \t\n  attestation:\n    policy: require\n",
+	"tabline-tab-space":             "defaults:\n\t \n  attestation:\n    policy: require\n",
+	"tabline-tab-comment":           "defaults:\n\t# c\n  attestation:\n    policy: require\n",
+	"tabline-spaces-tab-comment":    "defaults:\n  \t# c\n  attestation:\n    policy: require\n",
+	"tabline-first":                 "\t\ndefaults:\n  attestation:\n    policy: require\n",
+	"tabline-last":                  "defaults:\n  attestation:\n    policy: require\n\t\n",
+	"tabline-at-end-of-file":        "defaults:\n  attestation:\n    policy: require\n\t",
+	"tabline-in-comment":            "defaults:\n  # a\tb\n  attestation:\n    policy: require\n",
+	"comment-after-keys":            "defaults: # shared\n  attestation: # x\n    policy: require # y\n",
 }
 
 // syncYAMLBlockVectors reads each case with pkg/sync.ReadAttestationBlock.
