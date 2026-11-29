@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lennylabs/podium/pkg/attest"
 )
 
 // AttestationDefaults is the decoded `defaults.attestation` block of a
@@ -142,12 +145,24 @@ func (a *AttestationDefaults) set(name string, n *yaml.Node) error {
 	}
 	switch name {
 	case "policy":
+		// Spec: §4.7.11 (User sources of the MCP server), §7.5 — an empty
+		// policy is no mode. Only an environment variable reads an empty
+		// value as unset.
+		if m, err := attest.ParseMode(*s); err != nil || m == "" {
+			return fmt.Errorf("want none, warn, or require, got %q", *s)
+		}
 		a.Policy = *s
 	case "policy_file":
 		a.PolicyFile = *s
 	case "trusted_root_file":
 		a.TrustedRootFile = *s
 	case "root_max_age":
+		// Spec: §4.7.11 (User sources of the MCP server), §7.5 — a Go
+		// duration of zero or more, read as written: no surrounding
+		// whitespace is removed, and an empty value is refused.
+		if d, err := time.ParseDuration(*s); err != nil || d < 0 {
+			return fmt.Errorf("want a duration of zero or more, got %q", *s)
+		}
 		a.RootMaxAge = *s
 	case "overlay":
 		if *s != "allow" && *s != "deny" {
@@ -156,6 +171,16 @@ func (a *AttestationDefaults) set(name string, n *yaml.Node) error {
 		a.Overlay = *s
 	}
 	return nil
+}
+
+// MaxAge returns the root_max_age duration and whether the block sets it.
+func (a AttestationDefaults) MaxAge() (time.Duration, bool) {
+	if a.RootMaxAge == "" {
+		return 0, false
+	}
+	// The decoder admits only a duration that parses, so the error is nil.
+	d, _ := time.ParseDuration(a.RootMaxAge)
+	return d, true
 }
 
 // Set reports which keys of the block hold a value.

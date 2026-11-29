@@ -99,32 +99,22 @@ func attestationNode(doc *yaml.Node) *yaml.Node {
 	return resolveAlias(n)
 }
 
-// blockOf checks the values of a decoded block that podium sync reads as
-// typed settings: the mode, the maximum age as a Go duration, and each
-// layer root. A relative path resolves against the directory of the file.
+// blockOf returns a decoded block as the typed settings podium sync reads,
+// and checks each layer root. The decoder has checked the mode and the
+// maximum age. A relative path resolves against the directory of the file.
 //
 // Spec: §7.5 (Author attestation), §13.11.3
 func blockOf(path string, d AttestationDefaults) (*AttestationBlock, error) {
-	m, err := attest.ParseMode(d.Policy)
-	if err != nil {
-		return nil, fmt.Errorf("defaults.attestation.policy: want none, warn, or require, got %q", d.Policy)
-	}
 	b := &AttestationBlock{
 		Path:            path,
-		Policy:          m,
+		Policy:          attest.Mode(d.Policy),
 		PolicyFile:      ResolvePath(path, d.PolicyFile),
 		TrustedRootFile: ResolvePath(path, d.TrustedRootFile),
 		Overlay:         d.Overlay,
 		LayerRoots:      d.LayerRoots,
 		PinSigners:      d.PinSigners,
 	}
-	if d.RootMaxAge != "" {
-		age, err := time.ParseDuration(d.RootMaxAge)
-		if err != nil || age < 0 {
-			return nil, fmt.Errorf("defaults.attestation.root_max_age: want a duration of zero or more, got %q", d.RootMaxAge)
-		}
-		b.RootMaxAge, b.RootMaxAgeSet = age, true
-	}
+	b.RootMaxAge, b.RootMaxAgeSet = d.MaxAge()
 	for layer, root := range d.LayerRoots {
 		if _, err := attest.CheckLayerRoot(root); err != nil {
 			return nil, fmt.Errorf("defaults.attestation.layer_roots: layer %q: %w", layer, err)

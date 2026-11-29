@@ -91,7 +91,9 @@ func TestConsumerAttestation_WorkspaceFile(t *testing.T) {
 }
 
 // Spec: §4.7.11 (Policy load, User sources of the MCP server) — the start
-// is refused for a source that cannot be loaded.
+// is refused for a source that cannot be loaded, an empty policy, an empty
+// root_max_age or one with surrounding spaces, and a layer_roots key that is
+// no string included.
 // Matrix: §6.10 (config.attestation_policy_unavailable)
 func TestConsumerAttestation_StartRefusals(t *testing.T) {
 	t.Parallel()
@@ -109,6 +111,18 @@ func TestConsumerAttestation_StartRefusals(t *testing.T) {
 		"bad root_max_age": {func(t *testing.T, e *consumerEnv) {
 			e.writeUserSync(t, "defaults:\n  attestation:\n    root_max_age: soon\n")
 		}, "root_max_age"},
+		"empty policy": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    policy: \"\"\n")
+		}, "policy"},
+		"empty root_max_age": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    root_max_age: \"\"\n")
+		}, "root_max_age"},
+		"root_max_age with surrounding spaces": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    root_max_age: \" 24h\"\n")
+		}, "root_max_age"},
+		"integer layer_roots key": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    layer_roots: {123: skills}\n")
+		}, "layer_roots"},
 		"bad refresh": {func(_ *testing.T, e *consumerEnv) { e.env[envRootRefresh] = "0s" }, envRootRefresh},
 		"bad max bytes": {func(_ *testing.T, e *consumerEnv) {
 			e.env[attest.MaxBytesSetting] = "0"

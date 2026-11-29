@@ -374,11 +374,7 @@ func (b *policyBuilder) addUserFile(path string, cfg *synccfg.SyncConfig) (strin
 		return "", policyRefusal("%s: %v", path, err)
 	}
 	maxAge := sign.DefaultRootMaxAge
-	if a.RootMaxAge != "" {
-		d, err := time.ParseDuration(strings.TrimSpace(a.RootMaxAge))
-		if err != nil || d < 0 {
-			return "", policyRefusal("%s: defaults.attestation.root_max_age must be a duration of zero or more, got %q", path, a.RootMaxAge)
-		}
+	if d, ok := a.MaxAge(); ok {
 		maxAge = d
 	}
 	b.userRoot = userRootOf{rootFile: synccfg.ResolvePath(path, a.TrustedRootFile), maxAge: maxAge}

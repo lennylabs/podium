@@ -40,6 +40,12 @@ func TestAttestationDefaults_Decode(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("decode = %+v, %v", got, err)
 	}
+	if age, ok := got.MaxAge(); !ok || age.Hours() != 24 {
+		t.Errorf("MaxAge = %v, %v", age, ok)
+	}
+	if _, ok := (AttestationDefaults{}).MaxAge(); ok {
+		t.Error("an unset root_max_age reports a value")
+	}
 	if set := strings.Join(got.Set(), ","); set != "layer_roots,overlay,pin_signers,policy,policy_file,root_max_age,trusted_root_file" {
 		t.Errorf("Set = %s", set)
 	}
@@ -52,7 +58,8 @@ func TestAttestationDefaults_Decode(t *testing.T) {
 
 // Spec: §7.5.2, §4.7.11 (User sources of the MCP server) — a block that is
 // not a mapping, an unknown key, a key twice, and a value of another type
-// are refused.
+// are refused: an empty or unknown policy, an empty or negative root_max_age
+// or one with surrounding spaces, and a layer_roots key that is no string.
 func TestAttestationDefaults_Refusals(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{
@@ -63,6 +70,12 @@ func TestAttestationDefaults_Refusals(t *testing.T) {
 		"defaults:\n  attestation:\n    layer_roots: [a]\n",
 		"defaults:\n  attestation:\n    layer_roots: {a: 1}\n",
 		"defaults:\n  attestation:\n    layer_roots: {a: x, a: y}\n",
+		"defaults:\n  attestation:\n    layer_roots: {123: skills}\n",
+		"defaults:\n  attestation:\n    policy: \"\"\n",
+		"defaults:\n  attestation:\n    policy: strict\n",
+		"defaults:\n  attestation:\n    root_max_age: \"\"\n",
+		"defaults:\n  attestation:\n    root_max_age: \" 24h\"\n",
+		"defaults:\n  attestation:\n    root_max_age: -1h\n",
 		"defaults:\n  attestation:\n    pin_signers: \"true\"\n",
 		"defaults:\n  attestation:\n    ? [a]\n    : b\n",
 	} {
@@ -70,7 +83,7 @@ func TestAttestationDefaults_Refusals(t *testing.T) {
 			t.Errorf("%q: err = %v", body, err)
 		}
 	}
-	if _, err := decodeDefaults(t, "defaults:\n  attestation:\n    policy: a\n    policy: b\n"); err == nil || !strings.Contains(err.Error(), "twice") {
+	if _, err := decodeDefaults(t, "defaults:\n  attestation:\n    policy: warn\n    policy: none\n"); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Errorf("a key given twice: %v", err)
 	}
 }
