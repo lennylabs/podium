@@ -131,7 +131,7 @@ func TestNamedEntries(t *testing.T) {
 	t.Parallel()
 	got := NamedEntries([]File{
 		{Path: ".mcp.json", Op: OpMergeJSON, Content: []byte(`{"mcpServers":{"db":{}},"x-podium":{"a":["mcpServers","db"],"b":["x",1],"c":"y"}}`)},
-		{Path: ".codex/config.toml", Op: OpInject, Content: []byte("[mcp_servers.\"db\"]\ncommand = \"x\"\n[[hooks.Stop]]\ntop = 1\n")},
+		{Path: ".codex/config.toml", Op: OpInject, Content: []byte("top = 1\n[mcp_servers.\"db\"]\ncommand = \"x\"\n[[hooks.Stop]]\n")},
 		{Path: "bad.toml", Op: OpInject, Content: []byte("[mcp_servers.db\n")},
 		{Path: "bad.json", Op: OpMergeJSON, Content: []byte("{")},
 		{Path: "AGENTS.md", Op: OpInject, Content: []byte("[not a table]\n")},

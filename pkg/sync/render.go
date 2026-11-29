@@ -187,6 +187,9 @@ func contestRendered(rendered []renderedFile, units map[string][]materialize.Uni
 	parties := make([]materialize.Party, 0, len(units))
 	for _, id := range slices.Sorted(maps.Keys(units)) {
 		for _, u := range units[id] {
+			// A component can reach a reserved path: a well-formed resource
+			// such as .git/config lands at skills/<n>/.git/config. Such a
+			// record fails the render before anything is written.
 			err := materialize.CheckReservedUnit(u)
 			if err == nil && u.Kind == materialize.UnitFile && manifests[materialize.FoldPath(u.Path)] {
 				err = fmt.Errorf("%q is a manifest path of the output", u.Path)
@@ -313,6 +316,8 @@ func renderAll(ctx context.Context, emitters map[string]adapter.MarketplaceEmitt
 	for _, id := range ids {
 		emitter := emitters[id]
 		files, err := renderEmitter(ctx, emitter, assignments, marketplaceName, units)
+		// No built-in emitter returns an error; the guard keeps one that
+		// would from rendering a partial tree.
 		if err != nil {
 			return nil, nil, err
 		}
@@ -332,6 +337,16 @@ func renderEmitter(ctx context.Context, emitter adapter.MarketplaceEmitter, assi
 	seenPlugin := map[string]bool{}
 	// Components, one render per assigned artifact.
 	for _, a := range assignments {
+		// Spec: §4.1 (MCP server names), §4.2 (Control characters in
+		// canonical IDs): a render fails its target on an ID or an
+		// mcp-server name the rules refuse, as sync and load_artifact refuse
+		// to materialize it.
+		if err := adapter.ArtifactIDError(emitter.ID(), a.record.ID); err != nil {
+			return nil, fmt.Errorf("publish: emitter %q: %w", emitter.ID(), err)
+		}
+		if err := adapter.MCPServerNameError(emitter.ID(), a.record.Artifact); err != nil {
+			return nil, fmt.Errorf("publish: emitter %q component for %s: %w", emitter.ID(), a.record.ID, err)
+		}
 		desc := adapter.PluginDescriptor{Name: a.plugin.Name, Description: a.plugin.Description, Prefix: emitter.ID()}
 		src := adapter.Source{
 			ArtifactID:    a.record.ID,

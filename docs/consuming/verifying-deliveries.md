@@ -348,7 +348,9 @@ defaults:
   `sync.local.yaml` is not read.
 - A block that is not a mapping, a key of another name, and a value of another
   type refuse the run with `config.attestation_policy_unavailable` and exit
-  status 2. So does a policy file that does not load, and
+  status 2. An empty value is a value of another type: `policy: ""`,
+  `policy_file: ""`, `trusted_root_file: ""`, and `root_max_age: ""` each
+  refuse the run, and no surrounding whitespace is removed from a value. So does a policy file that does not load, and
   `podium sync --check` loads the policy as well.
 - The `public-good` root settings of the environment
   (`PODIUM_ATTESTATION_TRUSTED_ROOT_FILE`, `PODIUM_SIGSTORE_ROOT_MAX_AGE`, and

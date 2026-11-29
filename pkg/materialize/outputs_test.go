@@ -1,6 +1,7 @@
 package materialize
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -153,5 +154,62 @@ func TestRemoveUnits(t *testing.T) {
 	stop := errors.New("lost")
 	if _, err := RemoveUnits(dest, units, func() error { return stop }); !errors.Is(err, stop) {
 		t.Errorf("check = %v", err)
+	}
+}
+
+// Spec: §6.6.2 (Release, Recorded paths and removal) — a release whose lock
+// cannot be taken fails and removes nothing; a removal of a unit that is a
+// symbolic link, or of a file in a directory the consumer cannot write, is
+// reported and leaves the output in place; and WriteChecked writes nothing
+// further once its check fails.
+func TestReleaseAndRemoval_Failures(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links and directory modes")
+	}
+	dest := t.TempDir()
+	writeRecordFile(t, dest, `{"version":1,"units":[{"kind":"file","path":"a/link","id":"a","reserved":false}]}`)
+	if err := os.Symlink(filepath.Join(dest, "target"), filepath.Join(dest, ".podium", "outputs.json.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := ReleaseOutput(context.Background(), dest, "a", 0); !errors.Is(err, ErrLockNotRegular) {
+		t.Fatalf("release under a linked lock = %v", err)
+	}
+	if err := os.Remove(filepath.Join(dest, ".podium", "outputs.json.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dest, "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "a", "real"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(dest, "a", "link")); err != nil {
+		t.Fatal(err)
+	}
+	failed, _, found, err := ReleaseOutput(context.Background(), dest, "a", 0)
+	if err != nil || !found || len(failed) != 1 {
+		t.Fatalf("release of a linked unit = %v, %v, %v", failed, found, err)
+	}
+	if os.Getuid() != 0 {
+		ro := filepath.Join(dest, "ro")
+		if err := os.MkdirAll(ro, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ro, "f"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(ro, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
+		if failed, err := RemoveUnits(dest, []Unit{fileUnit("b", "ro/f")}, nil); err != nil || len(failed) != 1 {
+			t.Fatalf("a file in a read-only directory = %v, %v", failed, err)
+		}
+	}
+	stop := errors.New("lost")
+	err = WriteChecked(t.TempDir(), []adapter.File{{Path: "x", Content: []byte("x")}}, nil, func() error { return stop })
+	if !errors.Is(err, stop) {
+		t.Fatalf("WriteChecked = %v", err)
 	}
 }

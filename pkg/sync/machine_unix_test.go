@@ -82,13 +82,12 @@ func TestReadMachineConfig_ProductionTrustsRootAlone(t *testing.T) {
 	}
 	dir, _ := machineDir(t)
 	writeMachine(t, dir, 0o644)
-	// The production walk refuses at the first untrusted directory, which
-	// on Linux is the world-writable /tmp above the test's directory and on
-	// macOS the user's own temporary directory; either reason fails closed.
-	_, err := ReadMachineConfig(MachineFileOptions{Dir: dir})
-	if !errors.Is(err, ErrMachineFileUnsafe) || !strings.Contains(err.Error(), "not by root") && !strings.Contains(err.Error(), "can write the directory") {
-		t.Fatalf("err = %v, want ErrMachineFileUnsafe for an owner or a writable directory", err)
-	}
+	// AllowSticky lets the root-owned sticky /tmp of a Linux runner pass,
+	// so on every platform the walk reaches a directory the test's user
+	// owns and refuses it for its owner: with no TrustedUIDs, only root is
+	// trusted.
+	_, err := ReadMachineConfig(MachineFileOptions{Dir: dir, AllowSticky: true})
+	wantUnsafe(t, err, "not by root")
 	if d, err := MachineConfigDir(); err != nil || d != "/etc/podium" {
 		t.Errorf("MachineConfigDir = %q, %v", d, err)
 	}

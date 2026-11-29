@@ -208,7 +208,7 @@ Each bundle fetch has a deadline of 30 seconds, which
 when a policy file that a source names cannot be read or is invalid, when
 `~/.podium/sync.yaml` does not parse or holds an unknown key, when a
 `sync.yaml` holds a `defaults.attestation` block with an unknown key or a
-value of the wrong type (for a workspace file, only the user's own file in
+value of the wrong type, an empty string included (for a workspace file, only the user's own file in
 the working directory), when the machine file passes
 its check and does not parse, and, under a policy above `none`, when
 `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` cannot be loaded or a root setting is

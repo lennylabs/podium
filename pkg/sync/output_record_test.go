@@ -231,7 +231,7 @@ func TestWriteTarget_StaleCleanupReadsTheToken(t *testing.T) {
 	}
 	prior := map[string]LockArtifact{rel: {ID: "team/old", MaterializedPath: rel, FileHash: materialize.FileHash(data)}}
 	lost := errors.New("lock lost")
-	if _, _, err := writeTarget(target, nil, map[string]bool{}, prior, keptOutput{}, func() error { return lost }); !errors.Is(err, lost) {
+	if _, _, err := writeTarget(target, nil, map[string]bool{}, prior, nil, keptOutput{}, func() error { return lost }); !errors.Is(err, lost) {
 		t.Fatalf("writeTarget = %v", err)
 	}
 	if _, err := os.Stat(p); err != nil {

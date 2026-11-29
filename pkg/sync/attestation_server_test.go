@@ -106,7 +106,9 @@ func TestRun_ServerSourceAttestationMissingAndResourcePath(t *testing.T) {
 // Spec: §7.5 (Author attestation) — the defaults.attestation block decodes
 // each key, resolves relative paths against the file's directory, treats a
 // null as unset, and refuses a block that is not a mapping, an unknown or
-// repeated key, and a value of another type or outside its values.
+// repeated key, and a value of another type or outside its values: an
+// empty policy, an empty root_max_age or one with surrounding spaces, and a
+// layer_roots key that is no string included.
 func TestReadAttestationBlock(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -160,6 +162,13 @@ func TestReadAttestationBlock(t *testing.T) {
 		"defaults:\n  attestation:\n    policy: 3\n",
 		"defaults:\n  attestation:\n    pin_signers: yes please\n",
 		"defaults:\n  attestation:\n    root_max_age: soon\n",
+		"defaults:\n  attestation:\n    root_max_age: \"\"\n",
+		"defaults:\n  attestation:\n    root_max_age: \" 24h\"\n",
+		"defaults:\n  attestation:\n    root_max_age: -1h\n",
+		"defaults:\n  attestation:\n    policy: \"\"\n",
+		"defaults:\n  attestation:\n    policy_file: \"\"\n",
+		"defaults:\n  attestation:\n    trusted_root_file: \"\"\n",
+		"defaults:\n  attestation:\n    layer_roots: {123: skills}\n",
 		"defaults:\n  attestation:\n    overlay: maybe\n",
 		"defaults:\n  attestation:\n    layer_roots: [a]\n",
 		"defaults:\n  attestation:\n    layer_roots:\n      team: ../x\n",

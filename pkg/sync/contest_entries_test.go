@@ -3,6 +3,8 @@ package sync
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -10,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BurntSushi/toml"
-
 	sh "github.com/lennylabs/podium/internal/testharness/sigstoreharness"
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/spi"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -136,8 +138,9 @@ func TestRender_NamedEntryContestFailsTheTarget(t *testing.T) {
 }
 
 // codexTakeover runs a codex sync of the attested finance/db and an
-// unattested ops/x under none whose mcp-server name is evilName.
-func codexTakeover(t *testing.T, evilName string) (*Result, []byte) {
+// unattested ops/x under none whose mcp-server name is evilName, and returns
+// the run's error.
+func codexTakeover(t *testing.T, evilName string) (string, error) {
 	t.Helper()
 	h := sh.New(t)
 	bundles := map[string][]byte{}
@@ -151,19 +154,15 @@ func codexTakeover(t *testing.T, evilName string) (*Result, []byte) {
 	}, bundles)
 	_, f := testAttestation(t, h, "", signerRule("require", sh.DefaultSAN, "finance/**"))
 	target := t.TempDir()
-	res, err := Run(Options{RegistryPath: srv.URL, Delivery: neverDelivery, Target: target, AdapterID: "codex", HTTPClient: srv.Client(), Attestation: f})
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(filepath.Join(target, ".codex", "config.toml"))
-	return res, b
+	_, err := Run(Options{RegistryPath: srv.URL, Delivery: neverDelivery, Target: target, AdapterID: "codex", HTTPClient: srv.Client(), Attestation: f})
+	return target, err
 }
 
-// Spec: §4.1 (MCP server names), §7.5 — an mcp-server name in quotes, which
-// TOML reads as db, and one with line breaks that would add an env table to
-// the attested mcp_servers.db, are each refused with
-// materialize.request_mismatch (mcp_server_name) and never reach the
-// Codex configuration, which still parses with the attested server alone.
+// Spec: §4.1 (MCP server names), §6.9 — a served mcp-server name in quotes,
+// which TOML reads as db, and one with line breaks that would add an env
+// table to the attested mcp_servers.db, each fail the codex sync with
+// materialize.untranslatable (mcp_server_name) before it writes, so the
+// Codex configuration is never written.
 func TestRun_CodexMCPServerNameInjection(t *testing.T) {
 	t.Parallel()
 	for name, evilName := range map[string]string{
@@ -172,17 +171,13 @@ func TestRun_CodexMCPServerNameInjection(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			res, cfg := codexTakeover(t, evilName)
-			if d := dropOf(t, res, "ops/x"); d.Code != attest.CodeRequestMismatch || d.Details["constraint"] != attest.ConstraintMCPServerName {
-				t.Fatalf("ops/x = %+v", d)
+			target, err := codexTakeover(t, evilName)
+			var se *spi.Error
+			if !errors.As(err, &se) || se.Code != "materialize.untranslatable" || se.Details["constraint"] != layer.MCPServerNameConstraint {
+				t.Fatalf("Run err = %v, want materialize.untranslatable (mcp_server_name)", err)
 			}
-			var doc map[string]any
-			if _, err := toml.Decode(string(cfg), &doc); err != nil {
-				t.Fatalf("config.toml does not parse: %v\n%s", err, cfg)
-			}
-			db, _ := doc["mcp_servers"].(map[string]any)["db"].(map[string]any)
-			if db == nil || db["command"] != "npx" || db["env"] != nil || strings.Contains(string(cfg), "evil") {
-				t.Fatalf("mcp_servers.db = %v\n%s", db, cfg)
+			if _, statErr := os.Stat(filepath.Join(target, ".codex", "config.toml")); !errors.Is(statErr, fs.ErrNotExist) {
+				t.Fatalf("config.toml written after the refusal: %v", statErr)
 			}
 		})
 	}
