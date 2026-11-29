@@ -102,8 +102,9 @@ func resolveChecked(p string, opts MachineFileOptions, hops int) (string, error)
 		switch {
 		case fi.Mode()&fs.ModeSymlink != 0:
 			// The directory that holds the link was checked as cur. A link
-			// owned by another user fails here; a test that is not root
-			// cannot create one.
+			// whose owner is not trusted fails here; with no TrustedUIDs, a
+			// link the process user owns does too, so the tests avoid
+			// creating one in the shared /tmp.
 			if err := checkOwner(next, fi, opts); err != nil {
 				return "", err
 			}
@@ -167,8 +168,9 @@ func checkOwner(path string, fi fs.FileInfo, opts MachineFileOptions) error {
 // checkOpenFile checks the descriptor of the machine file: a regular file
 // that root or a trusted user owns and that no other user can write.
 func checkOpenFile(fi fs.FileInfo, opts MachineFileOptions) error {
-	// A missing owner is unreachable on Unix, and a file another user owns
-	// cannot be created by a test that is not root; both fail closed.
+	// A missing owner is unreachable on Unix and fails closed. A file the
+	// process user owns reaches the owner branch whenever that user is not
+	// trusted; the tests avoid writing such a file into the shared /tmp.
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	switch {
 	case !fi.Mode().IsRegular():

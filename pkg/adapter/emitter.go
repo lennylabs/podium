@@ -202,11 +202,12 @@ func ruleSkillBody(src Source) []byte {
 	if desc == "" {
 		desc = "Project rule shipped as a skill."
 	}
-	var b []byte
-	// The description is author text, so it is quoted: unquoted, a line
-	// break in it would add frontmatter keys such as allowed-tools to the
+	// Spec: §6.7 (Encoding): the description is author text and the name
+	// is an ID segment, so both are encoded. Unquoted, a line break in the
+	// description would add frontmatter keys such as allowed-tools to the
 	// published SKILL.md.
-	b = append(b, "---\nname: "+lastSeg(src.ArtifactID)+"\ndescription: "+yamlDoubleQuote(desc)+"\n---\n\n"...)
+	var b []byte
+	b = append(b, "---\nname: "+yamlDoubleQuote(lastSeg(src.ArtifactID))+"\ndescription: "+yamlDoubleQuote(desc)+"\n---\n\n"...)
 	b = append(b, art.Body...)
 	if len(art.Body) == 0 || art.Body[len(art.Body)-1] != '\n' {
 		b = append(b, '\n')

@@ -415,6 +415,36 @@ func TestBootstrapVisibility_SupersededCycleDoesNotWiden(t *testing.T) {
 	}
 }
 
+// failingSignedVisibility fails the second visibility write of a cycle.
+type failingSignedVisibility struct{ store.Store }
+
+var errVisibilityStore = errors.New("store down")
+
+func (failingSignedVisibility) WriteLayerVisibility(context.Context, string, string, string, time.Time, string, store.VisibilityWrite) error {
+	return errVisibilityStore
+}
+
+// TestBootstrapVisibility_FailedSignedVisibilityWriteFailsTheCycle covers a
+// cycle that passed the layer step whose second visibility write the store
+// fails: the cycle fails with the store's error rather than report a
+// superseded cycle, and the row keeps the visibility of the record write.
+//
+// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Passed layer step)
+func TestBootstrapVisibility_FailedSignedVisibilityWriteFailsTheCycle(t *testing.T) {
+	t.Parallel()
+	f := newAttestFixture(t, layer.TrustModeRequire)
+	f.bootstrapRow(layer.TrustModeRequire, store.LayerVisibility{Groups: []string{"acme-finance"}}, store.VisibilitySourceDeclared)
+	f.layerConfig("visibility:\n  public: true\n")
+	f.signLayer(time.Minute)
+	f.st = failingSignedVisibility{f.st}
+	if _, err := f.cycle(); !errors.Is(err, errVisibilityStore) {
+		t.Fatalf("cycle: %v, want the store's error", err)
+	}
+	if got := f.row(); got != "false/false/[acme-finance]/[] declared true/false/[]/[]" {
+		t.Fatalf("row = %s", got)
+	}
+}
+
 // TestBootstrapVisibility_ChangeReachesTheEventStream covers the §7.6 event
 // of a cycle's visibility change: the scope names the layer and carries the
 // visibility it held before the change.

@@ -349,7 +349,10 @@ func (b *AttestationBlock) setLayerRoots(val *yaml.Node) error {
 	b.LayerRoots = map[string]string{}
 	for i := 0; i+1 < len(val.Content); i += 2 {
 		k, v := resolveAlias(val.Content[i]), resolveAlias(val.Content[i+1])
-		if k.Kind != yaml.ScalarNode || v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
+		// Spec: §7.5 (Author attestation) — a layer ID is a string, so a key
+		// that YAML reads as another type, such as 123, is a value of
+		// another type.
+		if k.Kind != yaml.ScalarNode || k.Tag != "!!str" || v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
 			return errors.New("want a mapping of layer IDs to root strings")
 		}
 		if _, dup := b.LayerRoots[k.Value]; dup {
