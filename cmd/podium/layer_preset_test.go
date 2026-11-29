@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,8 +138,9 @@ func TestTrustPreset_UsageErrors(t *testing.T) {
 }
 
 // Spec: §7.3.1 (Trust preset) — every refusal registers nothing, exits 1,
-// and names the explicit flags; a --repo outside github.com sends no
-// request even with a token set.
+// names the explicit flags, and shell-quotes each value its message
+// interpolates; a --repo outside github.com sends no request even with a
+// token set.
 func TestTrustPreset_Refusals(t *testing.T) {
 	api := newFakeGitHub(t, map[string]string{
 		"/repos/acme/old":     ghRecord("acme/new", "main", "public"),
@@ -146,11 +148,18 @@ func TestTrustPreset_Refusals(t *testing.T) {
 		"/repos/acme/inside":  ghRecord("acme/inside", "main", "internal"),
 		"/repos/acme/broken":  "500",
 		"/repos/acme/slowpoe": "slow",
+		"/repos/acme/odd":     ghRecord("acme/odd", "main", "it's;$(id)"),
+		"/repos/acme/branchy": ghRecord("acme/branchy", "x$(id)", "public"),
 	})
 	token := map[string]string{"GH_TOKEN": "tok"}
 	_, code, stderr := presetCall(t, api.URL, "https://gitlab.com/acme/finance", token)
 	if code != 1 || !strings.Contains(stderr, "so no request was sent") || !strings.Contains(stderr, "--trust-signer '<issuer>=<identity>'") {
 		t.Errorf("other host: %d %q", code, stderr)
+	}
+	// A value the message interpolates is shell-quoted as the flags are.
+	_, code, stderr = presetCall(t, api.URL, "https://gitlab.com/a b/$(id)", token)
+	if code != 1 || !strings.Contains(stderr, "and 'https://gitlab.com/a b/$(id)' is not one") {
+		t.Errorf("hostile --repo: %d %q", code, stderr)
 	}
 	if n := api.requests.Load(); n != 0 {
 		t.Fatalf("the other host's registration sent %d requests", n)
@@ -164,6 +173,8 @@ func TestTrustPreset_Refusals(t *testing.T) {
 		{"https://github.com/acme/old", nil, []string{"with the record of acme/new", "Register with --repo https://github.com/acme/new"}},
 		{"https://github.com/acme/secret", nil, []string{"as private", "--trust-instance github", "--trust-source-repository-id 123456"}},
 		{"https://github.com/acme/inside", nil, []string{"as internal", "--trust-instance github"}},
+		{"https://github.com/acme/odd", nil, []string{`reports acme/odd as 'it'\''s;$(id)', and`}},
+		{"https://github.com/acme/branchy", nil, []string{"default_branch 'x$(id)' is not a branch name"}},
 		{"https://github.com/acme/gone", nil, []string{"HTTP 404", "GH_TOKEN or GITHUB_TOKEN", "--trust-source-repository-id '<repository-id>'"}},
 		{"https://github.com/acme/broken", nil, []string{"HTTP 500", "--trust-signer"}},
 		{"https://github.com/acme/slowpoe", map[string]string{"PODIUM_GITHUB_API_TIMEOUT": "100ms"}, []string{"no answer within 100ms (PODIUM_GITHUB_API_TIMEOUT)"}},
@@ -181,5 +192,51 @@ func TestTrustPreset_Refusals(t *testing.T) {
 	}
 	if got := visibilityName(ghactions.Record{}); got != "not public" {
 		t.Errorf("visibilityName = %q", got)
+	}
+}
+
+// Spec: §7.3.1 (Trust preset) — --trust-require-type beside the preset sets
+// trust_require_types as it does without the preset, the resolved policy on
+// standard error names the types, and the refusals that write explicit
+// flags end them with the types, so a registration with those flags sends
+// the same types. The rename refusal names the current name and writes no
+// flags. --trust-requirements-file beside the preset is a usage error.
+func TestTrustPreset_RequireTypes(t *testing.T) {
+	api := newFakeGitHub(t, map[string]string{
+		"/repos/acme/finance": ghRecord("acme/finance", "main", "public"),
+		"/repos/acme/secret":  ghRecord("acme/secret", "main", "private"),
+		"/repos/acme/old":     ghRecord("acme/new", "main", "public"),
+	})
+	types := []string{"--trust-require-type", "hook", "--trust-require-type", "mcp-server"}
+	members, code, stderr := presetCall(t, api.URL, "https://github.com/acme/finance", nil, append([]string{"--trust", "warn"}, types...)...)
+	if code != -1 || members["trust_mode"] != "warn" || fmt.Sprint(members["trust_require_types"]) != "[hook mcp-server]" {
+		t.Fatalf("code %d members %+v\n%s", code, members, stderr)
+	}
+	if !strings.Contains(stderr, "\"trust_require_types\": [\n    \"hook\",\n    \"mcp-server\"\n  ]") {
+		t.Errorf("the resolved policy lacks the types:\n%s", stderr)
+	}
+	if members, _, stderr = presetCall(t, api.URL, "https://github.com/acme/finance", nil); members["trust_require_types"] != nil || strings.Contains(stderr, "trust_require_types") {
+		t.Errorf("no --trust-require-type: members %+v\n%s", members, stderr)
+	}
+
+	for _, repo := range []string{"https://github.com/acme/secret", "https://github.com/acme/gone", "https://gitlab.com/acme/finance"} {
+		_, code, stderr := presetCall(t, api.URL, repo, nil, types...)
+		if code != 1 || !strings.HasSuffix(stderr, " \\\n    --trust-require-type hook \\\n    --trust-require-type mcp-server\n") {
+			t.Errorf("%s: code %d, the explicit flags lack the types:\n%s", repo, code, stderr)
+		}
+	}
+
+	// The rename refusal writes no explicit flags: it names the current name,
+	// and a registration with that --repo and the preset applies the types.
+	members, code, stderr = presetCall(t, api.URL, "https://github.com/acme/old", nil, types...)
+	if code != 1 || members != nil || !strings.HasSuffix(stderr, "nothing was registered. Register with --repo https://github.com/acme/new.\n") ||
+		strings.Contains(stderr, "--trust-require-type") {
+		t.Errorf("rename: code %d members %v\n%s", code, members, stderr)
+	}
+
+	before := api.requests.Load()
+	_, code, stderr = presetCall(t, api.URL, "https://github.com/acme/finance", nil, "--trust-requirements-file", "requirements.json")
+	if code != 2 || !strings.Contains(stderr, "sets --trust-requirements-file") || api.requests.Load() != before {
+		t.Errorf("requirements file: code %d, %d requests\n%s", code, api.requests.Load()-before, stderr)
 	}
 }

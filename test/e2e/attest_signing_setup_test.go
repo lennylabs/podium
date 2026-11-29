@@ -109,6 +109,56 @@ func TestTrustPreset_RegistersTheResolvedPolicy(t *testing.T) {
 	}
 }
 
+// Spec: §7.3.1 (Trust preset), §4.7.11 — --trust-require-type beside the
+// preset registers trust_require_types as it does without the preset, the
+// registry's 400 for a type that the §4.7.11 rules refuse exits 1, the
+// rename refusal with --trust-require-type registers nothing and names the
+// current name, and --trust-requirements-file beside the preset exits 2.
+func TestTrustPreset_RequireTypes(t *testing.T) {
+	t.Parallel()
+	api := newE2EGitHub(t, map[string]string{
+		"/repos/acme/finance-skills": e2eRecord("acme/finance-skills", "main", "public"),
+		"/repos/acme/old":            e2eRecord("acme/new", "main", "public"),
+	})
+	srv := startServer(t, "")
+	env := brEnv(srv.BaseURL)
+	registerRepo := func(id, repo string, extra ...string) cliResult {
+		return runPodium(t, "", env, append([]string{"layer", "register", "--id", id, "--repo", repo,
+			"--trust-preset", "github-actions", "--test-github-api", api.URL}, extra...)...)
+	}
+	register := func(id string, extra ...string) cliResult {
+		return registerRepo(id, "https://github.com/acme/finance-skills", extra...)
+	}
+	res := register("finance", "--trust", "warn", "--trust-require-type", "hook")
+	cliWantExit(t, res, 0, "register with a required type")
+	cliContains(t, res.Stderr, `"trust_require_types": [`, "resolved policy")
+	obj := shownLayer(t, srv.BaseURL, "finance")
+	if obj["trust_mode"] != "warn" || mustJSON(obj["trust_require_types"]) != `["hook"]` || len(obj["trust_requirements"].([]any)) != 1 {
+		t.Errorf("layer = %v", obj)
+	}
+
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--trust-require-type", "hooks"}, "is not an artifact type this registry knows"},
+		{[]string{"--trust", "none", "--trust-require-type", "hook"}, "trust_mode is none"},
+	} {
+		res := register("refused", c.args...)
+		cliWantExit(t, res, 1, strings.Join(c.args, " "))
+		cliContains(t, res.Stderr, c.want, strings.Join(c.args, " "))
+	}
+	res = registerRepo("refused", "https://github.com/acme/old", "--trust", "warn", "--trust-require-type", "hook")
+	cliWantExit(t, res, 1, "renamed repository")
+	cliContains(t, res.Stderr, "nothing was registered. Register with --repo https://github.com/acme/new.", "renamed repository")
+	res = register("refused", "--trust-requirements-file", filepath.Join(t.TempDir(), "requirements.json"))
+	cliWantExit(t, res, 2, "requirements file")
+	cliContains(t, res.Stderr, "sets --trust-requirements-file", "requirements file")
+	list := runPodium(t, "", env, "layer", "list")
+	cliWantExit(t, list, 0, "layer list")
+	cliNotContains(t, list.Stdout, `"refused"`, "layer list")
+}
+
 // Spec: §7.3.1 (Trust preset), §13.12 (PODIUM_GITHUB_API_TIMEOUT) — a
 // --repo outside github.com sends no request even with GH_TOKEN set, and a
 // failed request, a deadline, a renamed repository, a private one, and a
