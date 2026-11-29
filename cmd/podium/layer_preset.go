@@ -40,7 +40,7 @@ type presetEnv struct {
 //
 // Spec: §7.3.1 (Trust preset)
 var presetExclusiveFlags = []string{
-	"trust-layer-root", "trust-requirements-file", "trust-source-repository", "trust-source-owner", "trust-source-repository-id",
+	"trust-layer-root", "trust-requirements-file", "trust-public-key", "trust-source-repository", "trust-source-owner", "trust-source-repository-id",
 	"trust-source-owner-id", "trust-source-repository-ref", "trust-instance", "trust-any-source", "trust-any-ref",
 }
 
