@@ -315,23 +315,36 @@ jobs:
             -X github.com/lennylabs/podium/internal/buildinfo.Commit=${COMMIT:0:7} \
             -X github.com/lennylabs/podium/internal/buildinfo.Date=${DATE} \
             -X github.com/lennylabs/podium/internal/buildinfo.ReleaseDate=${DATE}"
+          # The static Linux binaries look users up with the pure-Go reader
+          # of /etc/passwd (osusergo). A static glibc getpwuid_r loads NSS
+          # modules of the build's glibc at run time, which fails or behaves
+          # differently on musl and other glibc versions; podium-mcp locates
+          # the account home by that lookup (spec §4.7.11 User home).
+          TAGS=''
+          if [ "${GOOS}" = 'linux' ]; then
+            TAGS='osusergo'
+          fi
           mkdir -p dist
           for cmd in podium podium-server podium-mcp; do
             out="dist/${cmd}-${GOOS}-${GOARCH}${{ matrix.suffix }}"
             echo "building ${out}"
-            go build -trimpath -ldflags "${LDFLAGS}" -o "${out}" ./cmd/${cmd}
+            go build -trimpath -tags "${TAGS}" -ldflags "${LDFLAGS}" -o "${out}" ./cmd/${cmd}
           done
           ls -la dist/
       - name: Refuse a test build
         # The end-to-end harness builds binaries with the podiumtest tag,
-        # which compiles hidden test flags. One of them sends the GitHub API
-        # request of `podium layer register --trust-preset` and `podium
-        # attest init`, with the token in GH_TOKEN, to another host, so a
-        # shipped binary must not carry it (spec §7.3.1, §7.3.5). The build
+        # which compiles hidden test flags, so a shipped binary must carry
+        # none of them. podium's --test-github-api sends the GitHub API request
+        # of `podium layer register --trust-preset` and `podium attest init`,
+        # with the token in GH_TOKEN, to another host (spec §7.3.1, §7.3.5).
+        # podium-mcp's --test-account-home and --test-machine-config-dir
+        # replace the account home and the machine sync.yaml that hold a
+        # user's protective attestation policy, and a project .mcp.json can
+        # pass a flag to the server (spec §4.7.11 Test seam). The build
         # settings that `go version -m` reads survive -s -w. The linux/arm64
         # binary is cross-compiled on an amd64 runner and gets the settings
-        # check alone; every other target also runs the binary and requires
-        # it to refuse the flag as undefined.
+        # check alone; every other target also runs the binaries and requires
+        # them to refuse each flag as undefined.
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -341,7 +354,13 @@ jobs:
           set -eu
           for cmd in podium podium-server podium-mcp; do
             bin="dist/${cmd}-${GOOS}-${GOARCH}${SUFFIX}"
-            if go version -m "${bin}" | grep -Eq '^[[:space:]]+build[[:space:]]+-tags=.*podiumtest'; then
+            # A binary the check cannot read fails the gate rather than
+            # passing it: inside the if, go version -m's error would be lost.
+            if ! info=$(go version -m "${bin}" 2>&1); then
+              echo "::error::${bin} is missing or is not a Go binary: ${info}" >&2
+              exit 1
+            fi
+            if printf '%s\n' "${info}" | grep -Eq '^[[:space:]]+build[[:space:]]+-tags=.*podiumtest'; then
               echo "::error::${bin} was built with the podiumtest tag" >&2
               exit 1
             fi
@@ -354,6 +373,15 @@ jobs:
               out=$("${bin}" ${sub} --test-github-api http://127.0.0.1:1 2>&1) || rc=$?
               if [ "${rc}" != 2 ] || ! printf '%s' "${out}" | grep -q 'flag provided but not defined: -test-github-api'; then
                 echo "::error::${bin} ${sub} did not refuse --test-github-api (exit ${rc}): ${out}" >&2
+                exit 1
+              fi
+            done
+            bin="dist/podium-mcp-${GOOS}-${GOARCH}${SUFFIX}"
+            for flag in test-account-home test-machine-config-dir; do
+              rc=0
+              out=$("${bin}" "--${flag}" /tmp </dev/null 2>&1) || rc=$?
+              if [ "${rc}" != 2 ] || ! printf '%s' "${out}" | grep -q "flag provided but not defined: -${flag}"; then
+                echo "::error::${bin} did not refuse --${flag} (exit ${rc}): ${out}" >&2
                 exit 1
               fi
             done
