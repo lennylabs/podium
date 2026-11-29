@@ -36,7 +36,10 @@ const consumerDescription = "Cross-language vectors for the §4.7.11 consumer pr
 	"and the step 1 warnings. references cases give an attestations member and the usable digests or the failure. " +
 	"fetch_outcome cases give what the fetch of each reference yields and the outcome of steps 8 to 10 under " +
 	"a key-based require rule. requirement_codes cases give the step 10 observation of each bundle and signer " +
-	"and the outcome of the requirement."
+	"and the outcome of the requirement. sync_yaml_block cases give the text of a sync.yaml and how its " +
+	"defaults.attestation block decodes: code is config.attestation_policy_unavailable for a file that does not load, " +
+	"and otherwise the members give the decoded block, with policy_file and trusted_root_file as the file names them " +
+	"and root_max_age_ns in nanoseconds when root_max_age_set."
 
 // consumerFile is the layout of attestation-consumer.json. Every section is
 // sorted by case name.
@@ -51,6 +54,7 @@ type consumerFile struct {
 	References       []referencesVector      `json:"references"`
 	FetchOutcome     []fetchOutcomeVector    `json:"fetch_outcome"`
 	RequirementCodes []requirementCodeVector `json:"requirement_codes"`
+	SyncYAMLBlock    []syncYAMLBlockVector   `json:"sync_yaml_block"`
 }
 
 type wellFormedVector struct {
@@ -567,7 +571,8 @@ func ruleIndexes(sources []attest.Source, r attest.Resolution) []int {
 }
 
 // Spec: §4.7.11 (Well-formed requests and records, Request binding, Batch
-// entries, Consumer trust policy, Policy sources, Attestation check) —
+// entries, Consumer trust policy, Policy sources, Attestation check, Keys),
+// §7.5.2 (defaults.attestation) —
 // regenerates the consumer vectors from the Go implementation and compares
 // them with test/vectors/attestation-consumer.json, which the Python and
 // TypeScript SDK suites read.
@@ -584,6 +589,7 @@ func TestAttestationConsumerVectors_MatchGo(t *testing.T) {
 		References:       sortByName(referencesVectors(t), func(v referencesVector) string { return v.Name }),
 		FetchOutcome:     sortByName(fetchOutcomeVectors(t), func(v fetchOutcomeVector) string { return v.Name }),
 		RequirementCodes: sortByName(requirementCodeVectors(t), func(v requirementCodeVector) string { return v.Name }),
+		SyncYAMLBlock:    sortByName(syncYAMLBlockVectors(t), func(v syncYAMLBlockVector) string { return v.Name }),
 	}
 	testharness.AssertGoldenFile(t, filepath.Join(".", consumerFileName), encodeVectors(t, file))
 }

@@ -15,7 +15,20 @@ import webbrowser
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from . import _config, _delivery, _oauth, _overlay, _reserved_names, _skill_document
+from . import (
+    _attest_check,
+    _attest_config,
+    _attest_policy,
+    _config,
+    _delivery,
+    _oauth,
+    _outputs,
+    _overlay,
+    _reserved_names,
+    _skill_document,
+    _wellformed,
+)
+from ._attest_failure import C_OVERLAY, CODE_ATTESTATION_UNTRUSTED, AttestationFailure, AttestationWarning
 from ._errors import RegistryError
 
 try:
@@ -166,6 +179,27 @@ def _safe_join(root: str, rel: str) -> str:
     return target
 
 
+def _resolved_under(root: str, path: str) -> str:
+    """Resolve path through its directory links and keep it inside root.
+
+    Spec: §6.6, §7.6.3
+
+    ``_safe_join`` refuses a path that escapes ``root`` by its text, and this
+    refuses one that a symbolic link under ``root`` carries out of it: the
+    path's directories resolve with ``realpath`` and must stay under the
+    resolved root, and the path itself is no symbolic link, as the Go writer
+    refuses a link at a written file. Returns the resolved path, which the
+    write and the ownership comparison use.
+    """
+    if os.path.islink(path):
+        raise MaterializeError(f"{path!r} is a symbolic link")
+    real_root = os.path.realpath(root)
+    real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    if real != real_root and not real.startswith(real_root.rstrip(os.sep) + os.sep):
+        raise MaterializeError(f"{path!r} resolves outside the destination root")
+    return real
+
+
 def _write_file(path: str, content: bytes) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as fh:
@@ -234,6 +268,17 @@ def _apply_manifest_body_url(served: _delivery.Served, fetch: Callable[[str], by
     _delivery.place_manifest_document(served, doc, _delivery.manifest_body_of(doc))
 
 
+@dataclass(frozen=True)
+class _Owner:
+    """The policy and lock settings a materialize call applies (§6.6.1, §6.6.2)."""
+
+    policy: _attest_policy.Policy
+    stale_after: float = _attest_config.DEFAULT_STALE_AFTER
+
+
+_NO_OWNER = _Owner(_attest_policy.no_policy())
+
+
 @dataclass
 class LoadedArtifact:
     """Manifest body and bundled resources returned by load_artifact.
@@ -272,6 +317,10 @@ class LoadedArtifact:
     deprecated: bool = False
     replaced_by: str = ""
     deprecation_warning: str = ""
+    # spec: §4.7.11 — the package digest that the bundle meeting the first
+    # requirement lists, set when the attestation check ran and met one.
+    package_digest: str = ""
+    _owner: _Owner = field(default=_NO_OWNER, repr=False, compare=False)
 
     def materialize(
         self,
@@ -306,6 +355,7 @@ class LoadedArtifact:
             inline_resources=self.resources,
             large_resources=self.large_resources,
             fetch=fetch or _fetch_bytes,
+            owner=self._owner,
         )
 
 
@@ -346,6 +396,9 @@ class BatchResult:
     replaced_by: str = ""
     deprecation_warning: str = ""
     error: "RegistryError | None" = None
+    # spec: §4.7.11 — as on LoadedArtifact.
+    package_digest: str = ""
+    _owner: _Owner = field(default=_NO_OWNER, repr=False, compare=False)
 
     def materialize(
         self,
@@ -391,6 +444,7 @@ class BatchResult:
             inline_resources=inline,
             large_resources=large,
             fetch=fetch or _fetch_bytes,
+            owner=self._owner,
         )
 
 
@@ -464,16 +518,19 @@ def _materialize_canonical(
     inline_resources: dict[str, str | bytes],
     large_resources: dict[str, dict[str, Any]],
     fetch: Callable[[str], bytes],
+    owner: _Owner = _NO_OWNER,
 ) -> list[str]:
     """Write the canonical (``none``-adapter) layout for one artifact.
 
-    Spec: §4.7.10, §7.6.3
+    Spec: §4.7.10, §6.6.1, §6.6.2, §7.6.3
 
     Every large resource is fetched and checked against its link's
     ``content_hash`` before the first file is written, so a mismatch raises
     ``materialize.content_hash_mismatch`` and leaves no file of the artifact
     on disk. Destination paths are resolved first too, so a path that escapes
-    the root raises before any fetch.
+    the root raises before any fetch. The write then follows the output
+    ownership rule against the output record of ``to``: a skipped ID raises
+    ``materialize.output_conflict`` and writes nothing.
     """
     if not to:
         raise MaterializeError("destination path is empty")
@@ -494,8 +551,12 @@ def _materialize_canonical(
         body = fetch(link["presigned_url"])
         _delivery.check_linked(body, link.get("content_hash") or "", f"large resource {rel!r}")
         files.append((path, body))
+    base = os.path.realpath(to)
+    owned = []
     for path, data in files:
-        _write_file(path, data)
+        real = _resolved_under(to, path)
+        owned.append((os.path.relpath(real, base).replace(os.sep, "/"), real, data))
+    _outputs.guarded_write(base, artifact_id, owned, owner.policy, owner.stale_after, _write_file)
     return [path for path, _ in files]
 
 
@@ -774,6 +835,8 @@ class Client:
         verify_keys: str | None = None,
         client_name: str = "",
         harness: str = "",
+        attestation_policy_file: str | list[str] | None = None,
+        attestation_policy: str | None = None,
     ) -> None:
         self.registry = registry.rstrip("/")
         # spec: §7.2.2, §8.7 — the client name and harness the program reports
@@ -818,6 +881,24 @@ class Client:
             os.path.expanduser("~"),
         )
         self.verify_signatures = self._verification.policy
+        # spec: §4.7.11, §7.6.3 — the consumer trust policy of every source,
+        # the bundle limits, and PODIUM_LOCK_STALE_AFTER resolve once, here,
+        # and a policy that does not load refuses construction.
+        self._attestation = _attest_config.resolve(
+            attestation_policy_file,
+            attestation_policy,
+            os.environ,
+            os.getcwd(),
+            os.path.expanduser("~"),
+        )
+        self._owner = _Owner(self._attestation.policy, self._attestation.stale_after)
+        self._checker = _attest_check.Checker(
+            self._attestation.policy,
+            _attest_check.http_bundle_fetcher(
+                self.registry, self._api_headers, self._attestation.max_bytes, self._attestation.fetch_timeout
+            ),
+            self._attestation.max_bytes,
+        )
 
     @classmethod
     def from_env(cls) -> "Client":
@@ -926,6 +1007,8 @@ class Client:
                 stacklevel=2,
             )
             index = None
+        if index is not None:
+            self._gate_overlay(index)
         # spec §6.4 — an overlay with neither artifacts nor DOMAIN.md files
         # contributes nothing, so it is treated as absent. load_domain reads
         # the DOMAIN.md set, so a domains-only overlay is retained here.
@@ -934,6 +1017,51 @@ class Client:
         if session_id:
             self._overlay_cache[session_id] = index
         return index
+
+    def _gate_overlay(self, index: "_overlay.LocalOverlay") -> None:
+        """Skip the overlay packages the §4.7.11 overlay rules refuse.
+
+        Spec: §4.7.11 (Workspace overlay, Well-formed requests and records)
+
+        A package whose ID or resource path breaks the well-formed rule is
+        skipped with a warning naming it. A package whose ID the user sources
+        resolve to a user mode of ``require`` is not applied, unless
+        ``defaults.attestation.overlay: allow`` opts in, and ``deny`` applies
+        no package. The registry then serves the ID under the attestation
+        check, and the skip is reported as a warning with
+        ``materialize.attestation_untrusted`` and the constraint ``overlay``.
+        """
+        pol = self._attestation.policy
+        skipped: set[str] = set()
+        for art in list(index.artifacts.values()):
+            try:
+                _wellformed.check_requested_id(art.id)
+                _wellformed.check_record_paths(art.resources.keys())
+            except AttestationFailure as exc:
+                warnings.warn(
+                    f"workspace overlay package {art.id!r} is skipped: {exc.code} (constraint {exc.constraint})",
+                    RuntimeWarning,
+                    stacklevel=4,
+                )
+                skipped.add(art.id)
+                continue
+            overlay = self._attestation.overlay
+            if overlay == "deny" or (overlay != "allow" and pol.resolve(art.id).user_mode == _attest_policy.REQUIRE):
+                text = AttestationFailure(CODE_ATTESTATION_UNTRUSTED, C_OVERLAY).warning_text(art.id)
+                warnings.warn(text, AttestationWarning, stacklevel=4)
+                skipped.add(art.id)
+        if skipped:
+            index.drop(skipped)
+
+    def _attest(self, requested_id: str, pin: str, served: _delivery.Served) -> _attest_check.Result:
+        """Run the §4.7.11 procedure on a verified record and raise its warnings.
+
+        Spec: §4.7.11 (Request binding, Attestation check)
+        """
+        res = self._checker.verify(requested_id, pin, served.record, served.members)
+        for w in res.warnings:
+            warnings.warn(w.warning_text(requested_id), AttestationWarning, stacklevel=3)
+        return res
 
     def _resolve_device_flow(
         self,
@@ -1497,6 +1625,9 @@ class Client:
         session_id: str = "",
         fetch: Callable[[str], bytes] | None = None,
     ) -> LoadedArtifact:
+        # spec: §4.7.11 — a requested ID that breaks the well-formed rule is
+        # refused before any request, under every attestation mode.
+        _wellformed.check_requested_id(artifact_id)
         # spec §6.4 — the overlay is the highest-precedence layer, so an
         # in-progress overlay artifact resolves ahead of the registry. A
         # pinned --version still goes to the registry: the overlay carries a
@@ -1515,6 +1646,7 @@ class Client:
                         skill_raw=art.skill_raw,
                         resources=dict(art.resources),
                         large_resources={},
+                        _owner=self._owner,
                     )
         params = {"id": artifact_id}
         if version:
@@ -1535,6 +1667,10 @@ class Client:
                 fetch or (lambda u: _fetch_bytes(u, {} if _presigned_sigv4(u) else self._headers())),
             )
         _delivery.check_delivery(served, self._verification)
+        # spec: §4.7.11 — the well-formed rule, the request binding, and the
+        # attestation check run after §4.7.10 step 7 and before anything of
+        # the record is returned.
+        checked = self._attest(artifact_id, version, served)
         rec = served.record
         return LoadedArtifact(
             id=rec["id"],
@@ -1554,6 +1690,8 @@ class Client:
             deprecated=served.deprecated,
             replaced_by=served.replaced_by,
             deprecation_warning=served.deprecation_warning,
+            package_digest=checked.package_digest,
+            _owner=self._owner,
         )
 
     def load_artifacts(
@@ -1581,9 +1719,13 @@ class Client:
         """
         if not ids:
             return []
+        # spec: §4.7.11 — every requested ID meets the well-formed rule
+        # before any request is sent.
+        for requested_id in ids:
+            _wellformed.check_requested_id(requested_id)
         # §7.4 offline-only short-circuit before any network request.
         self._guard_offline()
-        entries: list[_delivery.BatchEntry] = []
+        chunks: list[tuple[list[str], list[_delivery.BatchEntry]]] = []
         chunk_size = 50
         for chunk_start in range(0, len(ids), chunk_size):
             chunk = ids[chunk_start : chunk_start + chunk_size]
@@ -1593,8 +1735,44 @@ class Client:
             if version_pins:
                 body["version_pins"] = {k: v for k, v in version_pins.items() if k in chunk}
             raw = self._post_raw("/v1/artifacts:batchLoad", body)
-            entries.extend(_delivery.parse_batch_response(raw))
-        return [_batch_result_from(e, self._verification) for e in entries]
+            chunks.append((chunk, _delivery.parse_batch_response(raw)))
+        results: list[BatchResult] = []
+        for chunk, entries in chunks:
+            results.extend(self._bind_batch(chunk, version_pins or {}, entries))
+        return results
+
+    def _bind_batch(
+        self, chunk: list[str], pins: dict[str, str], entries: list[_delivery.BatchEntry]
+    ) -> list[BatchResult]:
+        """Verify, bind, and check the entries of one batch response.
+
+        Spec: §4.7.10, §4.7.11 (Batch entries, Attestation check), §7.6.2
+
+        Each ok entry passes the delivery check, then the batch rule binds it
+        to a requested ID and its pin, and the attestation check runs under
+        that ID's policy. An entry that fails any of them becomes an error
+        result, and the other entries load.
+        """
+        results = [_batch_result_from(e, self._verification) for e in entries]
+        ok = [r.status == "ok" and e.served is not None for r, e in zip(results, entries)]
+        bound = _wellformed.bind_batch(
+            chunk, pins, [(k, e.served.record if k else None) for k, e in zip(ok, entries)]
+        )
+        for i, (entry, failure) in enumerate(zip(entries, bound)):
+            if not ok[i]:
+                continue
+            if failure is None:
+                try:
+                    checked = self._attest(results[i].id, pins.get(results[i].id, ""), entry.served)
+                except RegistryError as exc:
+                    failure = exc
+                else:
+                    results[i].package_digest = checked.package_digest
+                    results[i]._owner = self._owner
+                    continue
+            raw_id = entry.members.get("id")
+            results[i] = BatchResult(id=raw_id if isinstance(raw_id, str) else "", status="error", error=failure)
+        return results
 
     def _post_raw(self, path: str, payload: dict[str, Any]) -> bytes:
         """POST ``payload`` as JSON and return the raw response body."""
