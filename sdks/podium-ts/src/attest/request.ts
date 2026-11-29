@@ -37,6 +37,16 @@ export function isWellFormedText(s: string): boolean {
   return !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
 }
 
+// trimTrailing returns s without the run of trailing characters that keep
+// matches. It scans once from the end; an anchored-at-end regular
+// expression such as / +$/ retries from every start and takes quadratic
+// time on a long run that does not reach the end of s.
+function trimTrailing(s: string, keep: (c: string) => boolean): string {
+  let end = s.length;
+  while (end > 0 && keep(s[end - 1])) end--;
+  return s.slice(0, end);
+}
+
 // isWindowsDevice reports whether seg is a Windows device name in any letter
 // case, alone or followed by zero or more spaces and then "." or ":" and any
 // further text, which Windows opens as the device.
@@ -44,7 +54,7 @@ function isWindowsDevice(seg: string): boolean {
   let base = seg;
   const cut = seg.search(/[.:]/);
   if (cut >= 0) base = seg.slice(0, cut);
-  base = base.replace(/ +$/, "");
+  base = trimTrailing(base, (c) => c === " ");
   const upper = base.toUpperCase();
   if (WINDOWS_DEVICES.has(upper)) return true;
   for (const prefix of ["COM", "LPT"]) {
@@ -64,7 +74,7 @@ function isShortName(seg: string): boolean {
     if (ext.includes(".") || codePoints(ext).length > 3) return false;
   }
   if (codePoints(base).length > 8) return false;
-  const digits = base.replace(/[0-9]+$/, "");
+  const digits = trimTrailing(base, (c) => c >= "0" && c <= "9");
   return digits.length < base.length && digits.endsWith("~");
 }
 
