@@ -187,11 +187,9 @@ func contestRendered(rendered []renderedFile, units map[string][]materialize.Uni
 	parties := make([]materialize.Party, 0, len(units))
 	for _, id := range slices.Sorted(maps.Keys(units)) {
 		for _, u := range units[id] {
-			// The built-in emitters place components under the plugin
-			// subtree or skills/<n>/ and hooks under .podium/resources/<id>/,
-			// and resource paths are well-formed, so no built-in component
-			// reaches a manifest or reserved path; the check guards an
-			// emitter that would.
+			// A component can reach a reserved path: a well-formed resource
+			// such as .git/config lands at skills/<n>/.git/config. Such a
+			// record fails the render before anything is written.
 			err := materialize.CheckReservedUnit(u)
 			if err == nil && u.Kind == materialize.UnitFile && manifests[materialize.FoldPath(u.Path)] {
 				err = fmt.Errorf("%q is a manifest path of the output", u.Path)
