@@ -109,6 +109,9 @@ func TestFetch_Redirects(t *testing.T) {
 			http.Redirect(w, r, other.URL+"/steal", http.StatusFound)
 		case "/repos/acme/loop":
 			http.Redirect(w, r, "/repos/acme/loop", http.StatusFound)
+		case "/repos/acme/hostloop", "/loop$(id)';x":
+			w.Header().Set("Location", "/loop$(id)';x")
+			w.WriteHeader(http.StatusFound)
 		case "/repos/acme/hostile":
 			w.Header().Set("Location", "https://evil$(id);x'y/p")
 			w.WriteHeader(http.StatusFound)
@@ -132,6 +135,10 @@ func TestFetch_Redirects(t *testing.T) {
 	}
 	if want := ShellQuote("https://evil$(id);x'y"); !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), `"https://`) {
 		t.Errorf("hostile redirect message = %q, want the target as %s and no Go-quoted URL", err.Error(), want)
+	}
+	// A same-host redirect loop names no server-chosen path.
+	if _, err := f.Fetch(context.Background(), Repo{"acme", "hostloop"}); err == nil || !strings.Contains(err.Error(), "more than 5 redirects") || strings.Contains(err.Error(), "$(id)") {
+		t.Errorf("hostile redirect loop: %v, want the redirect limit and no Location path", err)
 	}
 	if n := foreign.Load(); n != 0 {
 		t.Errorf("the other host received %d requests", n)

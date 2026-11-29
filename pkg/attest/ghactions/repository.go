@@ -203,12 +203,14 @@ func (f Fetcher) Fetch(ctx context.Context, repo Repo) (Record, error) {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return Record{}, fmt.Errorf("ghactions: request %s: no answer within %s (%s): %w", repo.FullName(), f.Timeout, TimeoutEnv, err)
 		}
-		// The client wraps a refused redirect in a *url.Error, whose text
-		// repeats the redirect URL in Go quoting; the refusal alone carries
-		// it, shell-quoted.
-		var refused *RedirectRefusedError
-		if errors.As(err, &refused) {
-			return Record{}, fmt.Errorf("ghactions: request %s: %w", repo.FullName(), refused)
+		// The client wraps every error in a *url.Error whose text repeats the
+		// request URL in Go quoting, and after a redirect that URL is the
+		// server's Location. Dropping the wrapper keeps a server-chosen value
+		// out of the message; a refused redirect names its target itself,
+		// shell-quoted.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
 		}
 		return Record{}, fmt.Errorf("ghactions: request %s: %w", repo.FullName(), err)
 	}
