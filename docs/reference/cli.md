@@ -1041,7 +1041,7 @@ podium layer register --id <id> --local <path>
                       [--group <oidc-group>]... [--user <oidc-sub-or-email>]...
                       [<trust flags>]
 podium layer register --id <id> --repo <git-url> [--ref <ref>] [--root <subpath>] --trust-preset github-actions
-                      [--trust <mode>] [--trust-signer <issuer>=<identity>]...
+                      [--trust <mode>] [--trust-signer <issuer>=<identity>]... [--trust-require-type <type>]...
 ```
 
 | Flag | Effect |
@@ -1118,18 +1118,19 @@ A policy that breaks a rule is refused with `400 registry.invalid_argument` and 
 | `source_repository` | `https://github.com/<owner>/<repo>` |
 | `source_repository_id`, `source_repository_owner_id` | The numeric identifiers from the record |
 | `source_repository_ref` | `refs/heads/<default branch>` |
+| `trust_require_types` | The types of `--trust-require-type`, as without the preset. A type beside `--trust none` is refused. |
 
 The command writes the resolved members on standard error before it registers.
 
 | Case | Exit |
 |:--|:--|
-| A preset other than `github-actions`, the preset without `--repo`, the preset with `--trust-layer-root`, a binding flag, or `--trust-instance`, or an invalid `PODIUM_GITHUB_API_TIMEOUT` | `2`, with no request |
+| A preset other than `github-actions`, the preset without `--repo`, the preset with `--trust-layer-root`, `--trust-requirements-file`, a binding flag, or `--trust-instance`, or an invalid `PODIUM_GITHUB_API_TIMEOUT` | `2`, with no request |
 | A `--repo` that is not `https://github.com/<owner>/<repo>`, `git@github.com:<owner>/<repo>`, or `ssh://git@github.com/<owner>/<repo>`, each optionally ending in `.git` | `1`, with no request |
 | A request that fails, reaches its deadline, or receives a status other than 200 | `1` |
 | A record whose name differs from the name in `--repo`, as for a renamed repository | `1`, naming the current name |
 | A private or internal repository | `1`, with the explicit flags and `--trust-instance github` |
 
-In each exit-1 case the command registers nothing and writes the explicit trust flags that register the layer without the preset. [Signing with GitHub Actions](../authoring/signing-with-github-actions#the-registration-preset) describes the setup.
+In each exit-1 case the command registers nothing and writes the explicit trust flags that register the layer without the preset, ending with each `--trust-require-type` given. [Signing with GitHub Actions](../authoring/signing-with-github-actions#the-registration-preset) describes the setup.
 
 #### Webhooks
 

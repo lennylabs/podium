@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -181,5 +182,56 @@ func TestTrustPreset_Refusals(t *testing.T) {
 	}
 	if got := visibilityName(ghactions.Record{}); got != "not public" {
 		t.Errorf("visibilityName = %q", got)
+	}
+}
+
+// Spec: §7.3.1 (Trust preset) — --trust-require-type beside the preset sets
+// trust_require_types as it does without the preset, the resolved policy on
+// standard error names the types, and the explicit flags of every refusal
+// end with them, so a registration with those flags sends the same types.
+// --trust-requirements-file beside the preset is a usage error.
+func TestTrustPreset_RequireTypes(t *testing.T) {
+	api := newFakeGitHub(t, map[string]string{
+		"/repos/acme/finance": ghRecord("acme/finance", "main", "public"),
+		"/repos/acme/secret":  ghRecord("acme/secret", "main", "private"),
+	})
+	types := []string{"--trust-require-type", "hook", "--trust-require-type", "mcp-server"}
+	members, code, stderr := presetCall(t, api.URL, "https://github.com/acme/finance", nil, append([]string{"--trust", "warn"}, types...)...)
+	if code != -1 || members["trust_mode"] != "warn" || fmt.Sprint(members["trust_require_types"]) != "[hook mcp-server]" {
+		t.Fatalf("code %d members %+v\n%s", code, members, stderr)
+	}
+	if !strings.Contains(stderr, "\"trust_require_types\": [\n    \"hook\",\n    \"mcp-server\"\n  ]") {
+		t.Errorf("the resolved policy lacks the types:\n%s", stderr)
+	}
+	if members, _, stderr = presetCall(t, api.URL, "https://github.com/acme/finance", nil); members["trust_require_types"] != nil || strings.Contains(stderr, "trust_require_types") {
+		t.Errorf("no --trust-require-type: members %+v\n%s", members, stderr)
+	}
+
+	for _, repo := range []string{"https://github.com/acme/secret", "https://github.com/acme/gone", "https://gitlab.com/acme/finance"} {
+		_, code, stderr := presetCall(t, api.URL, repo, nil, types...)
+		if code != 1 || !strings.HasSuffix(stderr, " \\\n    --trust-require-type hook \\\n    --trust-require-type mcp-server\n") {
+			t.Errorf("%s: code %d, the explicit flags lack the types:\n%s", repo, code, stderr)
+		}
+	}
+
+	before := api.requests.Load()
+	_, code, stderr = presetCall(t, api.URL, "https://github.com/acme/finance", nil, "--trust-requirements-file", "requirements.json")
+	if code != 2 || !strings.Contains(stderr, "sets --trust-requirements-file") || api.requests.Load() != before {
+		t.Errorf("requirements file: code %d, %d requests\n%s", code, api.requests.Load()-before, stderr)
+	}
+
+	// The types are refused as without the preset, before any request. Only
+	// the update flags define --clear-trust-require-types.
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	trust := addTrustFlags(fs, true)
+	if err := fs.Parse([]string{"--trust-require-type", "hook", "--clear-trust-require-types"}); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	members, code = resolveTrustPreset(context.Background(),
+		presetRequest{name: ghactions.PresetName, repo: "https://github.com/acme/finance", trust: trust, set: setFlags(fs)},
+		presetEnv{getenv: func(string) string { return "" }, apiBase: api.URL, stderr: &buf})
+	if code != 2 || members != nil || !strings.Contains(buf.String(), "cannot be combined with --trust-require-type") || api.requests.Load() != before {
+		t.Errorf("conflicting type flags: code %d members %v\n%s", code, members, buf.String())
 	}
 }

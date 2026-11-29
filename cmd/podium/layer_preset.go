@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/attest/ghactions"
 	"github.com/lennylabs/podium/pkg/store"
@@ -31,66 +32,91 @@ type presetEnv struct {
 	stderr    io.Writer
 }
 
-// presetExclusiveFlags are the trust flags the preset sets itself. Beside
-// the preset each is a usage error, because the preset would otherwise
-// either drop the value or combine it with bindings it was not written for.
+// presetExclusiveFlags are the trust flags the preset sets itself or that
+// state another policy. Beside the preset each is a usage error, because the
+// preset would otherwise either drop the value or combine it with bindings
+// it was not written for. --trust-requirements-file sends trust_requirements,
+// which the preset resolves.
+//
+// Spec: §7.3.1 (Trust preset)
 var presetExclusiveFlags = []string{
-	"trust-layer-root", "trust-source-repository", "trust-source-owner", "trust-source-repository-id",
+	"trust-layer-root", "trust-requirements-file", "trust-source-repository", "trust-source-owner", "trust-source-repository-id",
 	"trust-source-owner-id", "trust-source-repository-ref", "trust-instance", "trust-any-source", "trust-any-ref",
 }
 
 // resolveTrustPreset resolves --trust-preset github-actions into the ref,
-// trust_mode, and trust_requirements members of the registration. It
-// returns code -1 with the members when the registration proceeds, and the
-// exit code otherwise, having written the reason: 2 for a usage error, and 1
-// for a refusal, which registers nothing and names the explicit flags. A
-// --repo outside github.com sends no request.
+// trust_mode, and trust_requirements members of the registration, with the
+// trust_require_types of --trust-require-type. It returns code -1 with the
+// members when the registration proceeds, and the exit code otherwise,
+// having written the reason: 2 for a usage error, and 1 for a refusal,
+// which registers nothing and names the explicit flags. A --repo outside
+// github.com sends no request.
 //
 // Spec: §7.3.1 (Trust preset)
 func resolveTrustPreset(ctx context.Context, req presetRequest, env presetEnv) (map[string]any, int) {
 	if code := checkPresetUsage(req, env.stderr); code >= 0 {
 		return nil, code
 	}
+	// Spec: §7.3.1 (Trust preset) — --trust-require-type sets
+	// trust_require_types as it does without the preset; the registry applies
+	// the §4.7.11 rules to the types.
+	members := map[string]any{}
+	if err := req.trust.typesMember(req.set, members); err != nil {
+		_, _ = fmt.Fprintf(env.stderr, "error: %v\n", err)
+		return nil, 2
+	}
 	timeout, err := ghactions.TimeoutFromEnv(env.getenv)
 	if err != nil {
 		_, _ = fmt.Fprintf(env.stderr, "error: %v\n", err)
 		return nil, 2
 	}
-	repo, err := ghactions.ParseRepoURL(req.repo)
-	if err != nil {
-		presetRefusal(env.stderr, fmt.Sprintf("--trust-preset %s covers a --repo on github.com, and %q is not one, so no request was sent", ghactions.PresetName, req.repo),
-			ghactions.GenericFlags)
-		return nil, 1
-	}
-	f := ghactions.Fetcher{Base: env.apiBase, Token: ghactions.TokenFromEnv(env.getenv), Timeout: timeout, Transport: env.transport}
-	rec, err := f.Fetch(ctx, repo)
-	if err != nil {
-		presetRefusal(env.stderr, presetFetchReason(repo, err), ghactions.ExplicitFlags(repo, ghactions.Record{}, "", ""))
-		return nil, 1
-	}
-	if rec.FullName != repo.FullName() {
-		_, _ = fmt.Fprintf(env.stderr, "error: the GitHub API answers for %s with the record of %s: the repository was renamed, or the letter case of its name differs. An identity built from %s matches no certificate; nothing was registered. Register with --repo %s.\n",
-			repo.FullName(), rec.FullName, repo.FullName(), ghactions.ShellQuote(rec.Repo().URL()))
-		return nil, 1
-	}
-	if !rec.Public() {
-		presetRefusal(env.stderr, fmt.Sprintf("the GitHub API reports %s as %s, and --trust-preset %s covers public repositories. GitHub signs for a private or internal repository with its own Sigstore instance, which needs GitHub Enterprise Cloud and the github instance on the registry",
-			rec.FullName, visibilityName(rec), ghactions.PresetName),
-			ghactions.ExplicitFlags(repo, rec, "", ghactions.PrivateInstance))
-		return nil, 1
+	rec, code := presetRecord(ctx, req, env, timeout)
+	if code >= 0 {
+		return nil, code
 	}
 	p, err := ghactions.Resolve(rec, ghactions.Overrides{Mode: *req.trust.mode, Ref: req.ref, Signers: req.trust.signers})
 	if err != nil {
 		_, _ = fmt.Fprintf(env.stderr, "error: %v\n", err)
 		return nil, 2
 	}
-	members := map[string]any{
-		"ref":                p.Ref,
-		"trust_mode":         p.Mode,
-		"trust_requirements": []store.TrustRequirement{p.Requirement},
-	}
+	members["ref"] = p.Ref
+	members["trust_mode"] = p.Mode
+	members["trust_requirements"] = []store.TrustRequirement{p.Requirement}
 	writeResolvedPreset(env.stderr, rec.FullName, members)
 	return members, -1
+}
+
+// presetRecord reads the record of the public repository --repo names. It
+// returns code -1 with the record, and 1 otherwise, having written the
+// refusal with the explicit flags.
+//
+// Spec: §7.3.1 (Trust preset)
+func presetRecord(ctx context.Context, req presetRequest, env presetEnv, timeout time.Duration) (ghactions.Record, int) {
+	types := req.trust.types
+	repo, err := ghactions.ParseRepoURL(req.repo)
+	if err != nil {
+		presetRefusal(env.stderr, fmt.Sprintf("--trust-preset %s covers a --repo on github.com, and %q is not one, so no request was sent", ghactions.PresetName, req.repo),
+			ghactions.GenericFlags, types)
+		return ghactions.Record{}, 1
+	}
+	f := ghactions.Fetcher{Base: env.apiBase, Token: ghactions.TokenFromEnv(env.getenv), Timeout: timeout, Transport: env.transport}
+	rec, err := f.Fetch(ctx, repo)
+	if err != nil {
+		presetRefusal(env.stderr, presetFetchReason(repo, err), ghactions.ExplicitFlags(repo, ghactions.Record{}, "", ""), types)
+		return ghactions.Record{}, 1
+	}
+	if rec.FullName != repo.FullName() {
+		_, _ = fmt.Fprintf(env.stderr, "error: the GitHub API answers for %s with the record of %s: the repository was renamed, or the letter case of its name differs. An identity built from %s matches no certificate; nothing was registered. Register with --repo %s.\n",
+			repo.FullName(), rec.FullName, repo.FullName(), ghactions.ShellQuote(rec.Repo().URL()))
+		return ghactions.Record{}, 1
+	}
+	if !rec.Public() {
+		presetRefusal(env.stderr, fmt.Sprintf("the GitHub API reports %s as %s, and --trust-preset %s covers public repositories. GitHub signs for a private or internal repository with its own Sigstore instance, which needs GitHub Enterprise Cloud and the github instance on the registry",
+			rec.FullName, visibilityName(rec), ghactions.PresetName),
+			ghactions.ExplicitFlags(repo, rec, "", ghactions.PrivateInstance), types)
+		return ghactions.Record{}, 1
+	}
+	return rec, -1
 }
 
 // checkPresetUsage returns 2, having written the reason, for a preset
@@ -128,8 +154,15 @@ func presetFetchReason(repo ghactions.Repo, err error) string {
 }
 
 // presetRefusal writes a refusal of the preset with the explicit flags that
-// register the layer without it.
-func presetRefusal(w io.Writer, reason, flags string) {
+// register the layer without it. The flags end with a --trust-require-type
+// for each of types, so a registration with them sends the
+// trust_require_types the preset would have sent.
+//
+// Spec: §7.3.1 (Trust preset)
+func presetRefusal(w io.Writer, reason, flags string, types []string) {
+	for _, t := range types {
+		flags += " \\\n    --trust-require-type " + ghactions.ShellQuote(t)
+	}
 	_, _ = fmt.Fprintf(w, "error: %s. Nothing was registered. Register the layer with the explicit trust flags:\n    %s\n", reason, flags)
 }
 

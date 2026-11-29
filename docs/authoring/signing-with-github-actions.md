@@ -56,7 +56,7 @@ podium layer register --id finance --repo https://github.com/acme/finance-skills
 
 The command prints the resolved policy on standard error before it registers. A repository or owner name can be registered again by another party after a rename or a deletion, and an identifier is not assigned twice, so the identifier members refuse a certificate from such a party.
 
-`--trust` and `--ref` replace the mode and the ref. Each `--trust-signer` replaces the issuer and the identity and keeps the binding members. The other trust flags are refused beside the preset. The preset registers nothing, and prints the explicit trust flags in its place, in these cases:
+`--trust` and `--ref` replace the mode and the ref. Each `--trust-signer` replaces the issuer and the identity and keeps the binding members. `--trust-require-type` sets `trust_require_types` as it does without the preset, so `--trust warn --trust-require-type hook` keeps dropping a hook whose attestation fails. The other trust flags are refused beside the preset. The preset registers nothing, and prints the explicit trust flags in its place, with each `--trust-require-type` given, in these cases:
 
 - The `--repo` is not on `github.com`. The command then sends no request, so the token reaches no other host.
 - The request fails, reaches its deadline, or receives a status other than 200. A private repository answers 404 without a token that reads it.
