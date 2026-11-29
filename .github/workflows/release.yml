@@ -354,7 +354,13 @@ jobs:
           set -eu
           for cmd in podium podium-server podium-mcp; do
             bin="dist/${cmd}-${GOOS}-${GOARCH}${SUFFIX}"
-            if go version -m "${bin}" | grep -Eq '^[[:space:]]+build[[:space:]]+-tags=.*podiumtest'; then
+            # A binary the check cannot read fails the gate rather than
+            # passing it: inside the if, go version -m's error would be lost.
+            if ! info=$(go version -m "${bin}" 2>&1); then
+              echo "::error::${bin} is missing or is not a Go binary: ${info}" >&2
+              exit 1
+            fi
+            if printf '%s\n' "${info}" | grep -Eq '^[[:space:]]+build[[:space:]]+-tags=.*podiumtest'; then
               echo "::error::${bin} was built with the podiumtest tag" >&2
               exit 1
             fi
