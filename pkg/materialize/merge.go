@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/lennylabs/podium/pkg/adapter"
 )
@@ -201,9 +202,14 @@ func applyOp(base []byte, f adapter.File) ([]byte, error) {
 		if f.Key == "" {
 			return nil, fmt.Errorf("materialize: OpInject on %q requires a Key", f.Path)
 		}
+		if strings.HasSuffix(f.Path, ".toml") {
+			if err := checkTOMLOperatorEntries(base, f); err != nil {
+				return nil, err
+			}
+		}
 		return injectBlock(base, f.Key, f.Content, commentStyleFor(f.Path)), nil
 	case adapter.OpMergeJSON:
-		return mergeJSON(base, f.Content)
+		return mergeJSONInto(base, f.Content, f.Path)
 	default:
 		return nil, fmt.Errorf("materialize: unknown op %d on %q", f.Op, f.Path)
 	}
@@ -221,8 +227,15 @@ func StripPodiumOwnedBytes(base []byte, keep func(id string) bool) []byte {
 // mergeJSON deep-merges the fragment object into the existing JSON document,
 // preserving keys the operator set that the fragment does not touch. The
 // fragment's leaf values win on conflict. Output is indented with a trailing
-// newline so a re-merge is stable.
+// newline so a re-merge is stable. A fragment whose indexed entry the
+// operator already holds is refused (checkJSONOperatorEntries).
 func mergeJSON(base, fragment []byte) ([]byte, error) {
+	return mergeJSONInto(base, fragment, "the JSON configuration")
+}
+
+// mergeJSONInto is mergeJSON for the file named file, which the refusal of an
+// operator's entry names.
+func mergeJSONInto(base, fragment []byte, file string) ([]byte, error) {
 	dst := map[string]any{}
 	if len(bytes.TrimSpace(base)) > 0 {
 		if err := json.Unmarshal(base, &dst); err != nil {
@@ -232,6 +245,9 @@ func mergeJSON(base, fragment []byte) ([]byte, error) {
 	src := map[string]any{}
 	if err := json.Unmarshal(fragment, &src); err != nil {
 		return nil, fmt.Errorf("materialize: JSON merge fragment is invalid: %w", err)
+	}
+	if err := checkJSONOperatorEntries(dst, src, file); err != nil {
+		return nil, err
 	}
 	deepMerge(dst, src)
 	out, err := json.MarshalIndent(dst, "", "  ")

@@ -45,6 +45,11 @@ func readAttestLimits(getenv func(string) string) (attestLimits, error) {
 	if err != nil {
 		return attestLimits{}, err
 	}
+	// boundedSetting caps the value at MaxBundlesLimit, so it always fits an
+	// int; the check states the bound where the conversion happens.
+	if maxBundles > math.MaxInt32 {
+		return attestLimits{}, fmt.Errorf("%s must be at most %d", attestMaxBundlesEnv, attest.MaxBundlesLimit)
+	}
 	return attestLimits{maxBytes: maxBytes, maxBundles: int(maxBundles)}, nil
 }
 
