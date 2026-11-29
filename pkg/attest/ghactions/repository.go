@@ -200,19 +200,7 @@ func (f Fetcher) Fetch(ctx context.Context, repo Repo) (Record, error) {
 	client := &http.Client{Transport: f.Transport, CheckRedirect: sameOrigin(base)}
 	resp, err := client.Do(req)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return Record{}, fmt.Errorf("ghactions: request %s: no answer within %s (%s): %w", repo.FullName(), f.Timeout, TimeoutEnv, err)
-		}
-		// The client wraps every error in a *url.Error whose text repeats the
-		// request URL in Go quoting, and after a redirect that URL is the
-		// server's Location. Dropping the wrapper keeps a server-chosen value
-		// out of the message; a refused redirect names its target itself,
-		// shell-quoted.
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return Record{}, fmt.Errorf("ghactions: request %s: %w", repo.FullName(), err)
+		return Record{}, requestError(repo, f.Timeout, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -227,6 +215,47 @@ func (f Fetcher) Fetch(ctx context.Context, repo Repo) (Record, error) {
 	}
 	return decodeRecord(body)
 }
+
+// requestError reports a failed request. The client wraps every error in a
+// *url.Error whose text repeats the request URL in Go quoting, and after a
+// redirect that URL is the server's Location, so the wrapper is dropped. A
+// refused redirect names its target itself, shell-quoted. Any other
+// transport error can carry server-chosen text, such as the names of a TLS
+// certificate, so its text is written as one shell-quoted value.
+//
+// Spec: §7.3.1 (Trust preset)
+func requestError(repo Repo, timeout time.Duration, err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	var refused *RedirectRefusedError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("ghactions: request %s: no answer within %s (%s): %w", repo.FullName(), timeout, TimeoutEnv, context.DeadlineExceeded)
+	case errors.As(err, &refused), errors.Is(err, errTooManyRedirects):
+		return fmt.Errorf("ghactions: request %s: %w", repo.FullName(), err)
+	default:
+		return fmt.Errorf("ghactions: request %s: %w", repo.FullName(), &TransportError{Err: err})
+	}
+}
+
+// TransportError is a request that failed below HTTP: the dial, TLS, or the
+// connection.
+type TransportError struct {
+	// Err is the error the transport returned.
+	Err error
+}
+
+// Error writes the transport's text as one shell-quoted value, because it
+// can carry server-chosen text such as the names of a TLS certificate.
+func (e *TransportError) Error() string { return "the request failed: " + ShellQuote(e.Err.Error()) }
+
+// Unwrap returns the transport's error.
+func (e *TransportError) Unwrap() error { return e.Err }
+
+// errTooManyRedirects ends a redirect chain longer than the request follows.
+var errTooManyRedirects = errors.New("ghactions: more than 5 redirects")
 
 // RedirectRefusedError is a redirect to another scheme or host than the
 // API's, which the request does not follow.
@@ -251,7 +280,7 @@ func sameOrigin(base *url.URL) func(*http.Request, []*http.Request) error {
 			return &RedirectRefusedError{Scheme: next.URL.Scheme, Host: next.URL.Host}
 		}
 		if len(via) >= 5 {
-			return errors.New("ghactions: more than 5 redirects")
+			return errTooManyRedirects
 		}
 		return nil
 	}

@@ -158,7 +158,10 @@ func TestFetch_Failures(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/acme/missing":
 			w.WriteHeader(http.StatusNotFound)
-		case "/repos/acme/slow":
+		case "/repos/acme/slowhop":
+			w.Header().Set("Location", "/slow$(id)';x")
+			w.WriteHeader(http.StatusFound)
+		case "/repos/acme/slow", "/slow$(id)';x":
 			select {
 			case <-release:
 			case <-r.Context().Done():
@@ -187,6 +190,11 @@ func TestFetch_Failures(t *testing.T) {
 	quick := Fetcher{Base: srv.URL, Timeout: 50 * time.Millisecond}
 	if _, err := quick.Fetch(context.Background(), Repo{"acme", "slow"}); err == nil || !strings.Contains(err.Error(), TimeoutEnv) {
 		t.Errorf("deadline: %v", err)
+	}
+	// Spec: §7.3.1 (Trust preset) — a deadline after a redirect names no
+	// server-chosen path.
+	if _, err := quick.Fetch(context.Background(), Repo{"acme", "slowhop"}); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), TimeoutEnv) || strings.Contains(err.Error(), "$(id)") {
+		t.Errorf("deadline after a redirect: %v, want the deadline and no Location path", err)
 	}
 	for name, want := range map[string]string{
 		"huge":      "exceeds",
@@ -301,5 +309,28 @@ func TestShellQuote(t *testing.T) {
 				t.Errorf("%s: ShellQuote(%q) = %s printed %q, %v", shell, v, ShellQuote(v), out, err)
 			}
 		}
+	}
+}
+
+// roundTripFunc is an http.RoundTripper from a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Spec: §7.3.1 (Trust preset) — a transport error can carry server-chosen
+// text, such as the names of a TLS certificate, so its text is one
+// shell-quoted value, and the error stays inspectable.
+func TestFetch_TransportErrorIsShellQuoted(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("x509: certificate is valid for evil$(id)';x, not api.github.com")
+	f := Fetcher{Base: "https://api.github.com", Timeout: time.Second,
+		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, cause })}
+	_, err := f.Fetch(context.Background(), Repo{"acme", "widgets"})
+	var te *TransportError
+	if !errors.As(err, &te) || !errors.Is(err, cause) {
+		t.Fatalf("Fetch = %v, want a TransportError wrapping the cause", err)
+	}
+	if want := ShellQuote(cause.Error()); !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), `"https://`) {
+		t.Errorf("message = %q, want the cause as %s and no Go-quoted URL", err.Error(), want)
 	}
 }
