@@ -211,6 +211,38 @@ describe("policy sources of the SDK", () => {
     expect([r.mode, r.userMode, r.matches.map((m) => m.class)]).toEqual(["warn", "warn", ["repository", "user"]]);
   });
 
+  // Spec: §4.7.11 (Keys), §7.5 (Author attestation), §13.12 — an empty value
+  // of the block is never unset, in the user's file and in a workspace file of
+  // the working directory alike, while an empty or blank
+  // PODIUM_ATTESTATION_POLICY and PODIUM_ATTESTATION_POLICY_FILE count as unset.
+  it("refuses an empty block value and reads an empty or blank environment value as unset", async () => {
+    for (const key of ["policy", "policy_file", "trusted_root_file", "root_max_age", "overlay"]) {
+      const text = `defaults:\n  attestation:\n    ${key}: ""\n`;
+      for (const file of [join(home, ".podium", "sync.yaml"), join(work, ".podium", "sync.yaml")]) {
+        await writeFile(file, text);
+        await expect(resolveAttestation({}, {}, work, home), `${key} in ${file}`).rejects.toMatchObject({
+          code: "config.attestation_policy_unavailable",
+        });
+        await rm(file);
+      }
+    }
+    for (const blank of ["", "  "]) {
+      const s = await resolveAttestation({}, { PODIUM_ATTESTATION_POLICY: blank, PODIUM_ATTESTATION_POLICY_FILE: blank }, work, home);
+      expect(s.policy.resolve("x").mode).toBe("none");
+    }
+  });
+
+  // Spec: §4.7.11 (Keys), §13.12 — a root_max_age, or PODIUM_SIGSTORE_ROOT_MAX_AGE,
+  // outside the range of a Go duration is no Go duration.
+  it("refuses a root maximum age beyond the range of a Go duration", async () => {
+    await writeFile(join(home, ".podium", "sync.yaml"), "defaults:\n  attestation:\n    root_max_age: 3000000h\n");
+    await expect(resolveAttestation({}, {}, work, home)).rejects.toMatchObject({ code: "config.attestation_policy_unavailable" });
+    await rm(join(home, ".podium", "sync.yaml"));
+    await expect(resolveAttestation({}, { PODIUM_SIGSTORE_ROOT_MAX_AGE: "3000000h" }, work, home)).rejects.toMatchObject({
+      code: "config.attestation_policy_unavailable",
+    });
+  });
+
   it("refuses a bad mode or overlay value, and a named file in a runtime with no filesystem", async () => {
     await expect(resolveAttestation({}, { PODIUM_ATTESTATION_POLICY: "strict" }, work, home)).rejects.toMatchObject({
       code: "config.attestation_policy_unavailable",

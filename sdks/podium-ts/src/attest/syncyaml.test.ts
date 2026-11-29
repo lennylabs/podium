@@ -6,8 +6,10 @@
 //
 // Spec: §7.5.2 (defaults.attestation), §4.7.11 (Known keys), §7.6.3
 
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { parseGoDuration, parseGoDurationNs } from "./record_lock.js";
 import { readAttestationBlock, tagOf } from "./syncyaml.js";
 
 // outcome is the policy value a file gives, "unset" for none, or "refused".
@@ -190,4 +192,91 @@ describe("deep nesting", () => {
     const lines = Array.from({ length: 2_000 }, (_, i) => `${" ".repeat(i)}k${i}:`);
     expect(outcome(lines.join("\n") + "\n", false)).toBe("refused");
   });
+});
+
+// The sync_yaml_block vectors, which Go generates from
+// pkg/sync.ReadAttestationBlock: an empty value is never unset, no
+// surrounding whitespace is removed, a layer ID is a string, and a key or a
+// layer given twice refuses the file.
+//
+// Spec: §4.7.11 (Keys), §7.5 (Author attestation), §7.5.2 (defaults.attestation)
+describe("sync_yaml_block vectors", () => {
+  const consumer = JSON.parse(readFileSync(new URL("../../../../test/vectors/attestation-consumer.json", import.meta.url), "utf-8"));
+  // A case Go accepts through a construct the SDK reader refuses because it
+  // carries no YAML library (§7.6.3), which fails closed.
+  const subsetRefused: Record<string, string> = { "accepted-layer-root-tagged-str-key": "a tag" };
+  for (const c of consumer.sync_yaml_block) {
+    it(c.name, () => {
+      let keys;
+      try {
+        keys = readAttestationBlock(c.text, "sync.yaml", false);
+      } catch (e) {
+        expect((e as { code?: string }).code).toBe("config.attestation_policy_unavailable");
+        expect(c.code === "config.attestation_policy_unavailable" || Object.hasOwn(subsetRefused, c.name)).toBe(true);
+        return;
+      }
+      expect(c.code).toBe("");
+      expect(Object.hasOwn(subsetRefused, c.name)).toBe(false);
+      const age = keys?.root_max_age;
+      expect({
+        policy: keys?.policy ?? "",
+        policy_file: keys?.policy_file ?? "",
+        trusted_root_file: keys?.trusted_root_file ?? "",
+        root_max_age_set: age !== undefined,
+        root_max_age_ns: age === undefined ? 0 : Number(parseGoDurationNs(age)),
+        overlay: keys?.overlay ?? "",
+        layer_roots: keys?.layer_roots ?? {},
+        pin_signers: keys?.pin_signers ?? false,
+      }).toEqual({
+        policy: c.policy,
+        policy_file: c.policy_file,
+        trusted_root_file: c.trusted_root_file,
+        root_max_age_set: c.root_max_age_set,
+        root_max_age_ns: c.root_max_age_ns,
+        overlay: c.overlay,
+        layer_roots: c.layer_roots,
+        pin_signers: c.pin_signers,
+      });
+    });
+  }
+});
+
+// The SDK reads a Go duration as Go's time.ParseDuration does, its overflow
+// included; each outcome below is Go's.
+//
+// Spec: §13.12
+describe("Go durations", () => {
+  const accepted: Array<[string, bigint]> = [
+    ["0", 0n],
+    ["-0", 0n],
+    ["+5s", 5_000_000_000n],
+    ["1h30m", 5_400_000_000_000n],
+    [".5h1.5m", 1_890_000_000_000n],
+    ["1.s", 1_000_000_000n],
+    ["1µs2μs3us", 6_000n],
+    ["9223372036854775807ns", (1n << 63n) - 1n],
+    ["-9223372036854775808ns", -(1n << 63n)],
+    ["2562047h47m16.854775807s", (1n << 63n) - 1n],
+    ["0.000000000000000000001s", 0n],
+    ["1.00000000000000000000000000001s", 1_000_000_000n],
+    ["1.99999999999999999999999s", 2_000_000_000n],
+    ["0.12345678901234567890123h", 444_444_440_444n],
+  ];
+  for (const [text, ns] of accepted) {
+    it(`accepts ${JSON.stringify(text)}`, () => {
+      expect(parseGoDurationNs(text)).toBe(ns);
+      expect(parseGoDuration(text)).toBe(Number(ns) / 1e6);
+    });
+  }
+  const refused = [
+    "", "+", "1", ".", ".s", "1x", "1hx", " 1s", "1s ", "1s\n", "1m5", "9223372036854775808ns",
+    "2562047h47m16.854775808s", "3000000h", "9223372036.854775809s", "2562047h2562047h", "99999999999999999999ns",
+    "-9223372036854775809ns", "\u0661s", "1toString",
+  ];
+  for (const text of refused) {
+    it(`refuses ${JSON.stringify(text)}`, () => {
+      expect(parseGoDurationNs(text)).toBeUndefined();
+      expect(parseGoDuration(text)).toBeUndefined();
+    });
+  }
 });

@@ -551,6 +551,9 @@ function decodeBlock(node: Node, where: string): AttestationKeys {
       if (value.kind !== "map") refuse("defaults.attestation.layer_roots: want a mapping of layer IDs to roots");
       const roots: Record<string, string> = {};
       for (const e of (value as Extract<Node, { kind: "map" }>).entries) {
+        // A layer ID is a string, so a key that YAML reads as another type,
+        // such as 123, true, or ~, is a value of another type (§7.5).
+        if (tagOf(e.key) !== "str") refuse("defaults.attestation.layer_roots: want layer ID strings");
         if (e.value.kind !== "scalar" || tagOf(e.value) !== "str") refuse("defaults.attestation.layer_roots: want root strings");
         if (Object.hasOwn(roots, e.key.value)) refuse(`defaults.attestation.layer_roots: layer ${JSON.stringify(e.key.value)} is given twice`);
         if (!checkLayerRoot((e.value as Scalar).value)) refuse(`defaults.attestation.layer_roots: layer ${JSON.stringify(e.key.value)} has an invalid root`);
@@ -568,6 +571,11 @@ function decodeBlock(node: Node, where: string): AttestationKeys {
     const v = (value as Scalar).value;
     if (key.value === "policy" && !["none", "warn", "require"].includes(v)) {
       refuse(`defaults.attestation.policy: want none, warn, or require, got ${JSON.stringify(v)}`);
+    }
+    // An empty defaults.attestation value is never unset, so an empty path
+    // refuses rather than reading as no file (§4.7.11 Keys).
+    if ((key.value === "policy_file" || key.value === "trusted_root_file") && v === "") {
+      refuse(`defaults.attestation.${key.value}: want a path, got an empty string`);
     }
     if (key.value === "overlay" && v !== "allow" && v !== "deny") {
       refuse(`defaults.attestation.overlay: want allow or deny, got ${JSON.stringify(v)}`);

@@ -21,23 +21,98 @@ export const LOCK_STALE_AFTER_SETTING = "PODIUM_LOCK_STALE_AFTER";
 export const DEFAULT_LOCK_STALE_AFTER_MS = 10_000;
 const REFRESH_EVERY_MS = 2_000;
 
-const UNITS_MS: Record<string, number> = { ns: 1e-6, us: 1e-3, "µs": 1e-3, "μs": 1e-3, ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
+// Go's time.ParseDuration units in nanoseconds.
+const UNITS_NS: Record<string, bigint> = {
+  ns: 1n, us: 1_000n, "µs": 1_000n, "μs": 1_000n, ms: 1_000_000n, s: 1_000_000_000n, m: 60_000_000_000n, h: 3_600_000_000_000n,
+};
+const LIMIT = 1n << 63n;
+const isDigit = (c: string | undefined) => c !== undefined && c >= "0" && c <= "9";
+
+// leadingInt consumes the leading digits of s, refusing a value above 1<<63.
+function leadingInt(s: string): { x: bigint; rest: string } | undefined {
+  let i = 0;
+  let x = 0n;
+  for (; isDigit(s[i]); i++) {
+    if (x > LIMIT / 10n) return undefined;
+    x = x * 10n + BigInt(s[i]);
+    if (x > LIMIT) return undefined;
+  }
+  return { x, rest: s.slice(i) };
+}
+
+// leadingFraction consumes the leading digits of a fraction; the digits
+// past the precision that Go keeps are consumed and dropped.
+function leadingFraction(s: string): { x: bigint; scale: number; rest: string } {
+  let i = 0;
+  let x = 0n;
+  let scale = 1;
+  let overflow = false;
+  for (; isDigit(s[i]); i++) {
+    if (overflow) continue;
+    const y = x * 10n + BigInt(s[i]);
+    if (x > (LIMIT - 1n) / 10n || y > LIMIT) {
+      overflow = true;
+      continue;
+    }
+    x = y;
+    scale *= 10;
+  }
+  return { x, scale, rest: s.slice(i) };
+}
+
+// parseGoDurationNs reads a duration as Go's time.ParseDuration does, its
+// overflow included, and returns nanoseconds: a value outside the range of a
+// Go time.Duration, such as "3000000h", is undefined, as Go refuses it.
+export function parseGoDurationNs(text: string): bigint | undefined {
+  let s = text;
+  let neg = false;
+  if (s[0] === "-" || s[0] === "+") {
+    neg = s[0] === "-";
+    s = s.slice(1);
+  }
+  if (s === "0") return 0n;
+  if (s === "") return undefined;
+  let total = 0n;
+  while (s !== "") {
+    if (s[0] !== "." && !isDigit(s[0])) return undefined;
+    const int = leadingInt(s);
+    if (!int) return undefined;
+    const pre = int.rest.length !== s.length;
+    let v = int.x;
+    s = int.rest;
+    let f = 0n;
+    let scale = 1;
+    let post = false;
+    if (s[0] === ".") {
+      const frac = leadingFraction(s.slice(1));
+      post = frac.rest.length !== s.length - 1;
+      ({ x: f, scale } = frac);
+      s = frac.rest;
+    }
+    if (!pre && !post) return undefined;
+    let i = 0;
+    while (i < s.length && s[i] !== "." && !isDigit(s[i])) i++;
+    const unit = i > 0 && Object.hasOwn(UNITS_NS, s.slice(0, i)) ? UNITS_NS[s.slice(0, i)] : undefined;
+    if (unit === undefined) return undefined;
+    s = s.slice(i);
+    if (v > LIMIT / unit) return undefined;
+    v *= unit;
+    if (f > 0n) {
+      v += BigInt(Math.trunc(Number(f) * (Number(unit) / scale)));
+      if (v > LIMIT) return undefined;
+    }
+    total += v;
+    if (total > LIMIT) return undefined;
+  }
+  if (neg) return -total;
+  return total > LIMIT - 1n ? undefined : total;
+}
 
 // parseGoDuration reads a duration in the form of Go's time.ParseDuration,
 // such as "10s", "1m30s", or "1.5h", and returns milliseconds.
 export function parseGoDuration(s: string): number | undefined {
-  const m = /^([-+]?)(.*)$/.exec(s) as RegExpExecArray;
-  let rest = m[2];
-  if (rest === "0") return 0;
-  if (rest === "") return undefined;
-  let total = 0;
-  while (rest !== "") {
-    const part = /^([0-9]*(?:\.[0-9]*)?)([a-zµμ]+)/.exec(rest);
-    if (!part || part[1] === "" || part[1] === "." || !(part[2] in UNITS_MS)) return undefined;
-    total += Number(part[1]) * UNITS_MS[part[2]];
-    rest = rest.slice(part[0].length);
-  }
-  return m[1] === "-" ? -total : total;
+  const ns = parseGoDurationNs(s);
+  return ns === undefined ? undefined : Number(ns) / 1e6;
 }
 
 // readLockStaleAfter reads PODIUM_LOCK_STALE_AFTER: surrounding white space is
