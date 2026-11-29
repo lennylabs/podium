@@ -30,6 +30,32 @@ resolves the policy and keys in `Client.fromEnv()`, or before the first registry
 request of a directly constructed client, and verifies through the Web Crypto
 API with no added dependency.
 
+The client also runs the author attestation procedure of §4.7.11 and the
+output ownership rule of §6.6 (§7.6.3). It refuses a requested ID that is not
+well formed before any request, and a served record that does not answer its
+request, under every mode. The `attestationPolicy` option sets a default mode
+(`"none"`, `"warn"`, or `"require"`) and `attestationPolicyFile` names one or
+more policy files, beside `PODIUM_ATTESTATION_POLICY`,
+`PODIUM_ATTESTATION_POLICY_FILE`, and the `defaults.attestation` keys of the
+`sync.yaml` scopes. A policy above `none` verifies Sigstore bundles with the
+optional peer dependencies `@sigstore/verify`, `@sigstore/bundle`,
+`@sigstore/protobuf-specs`, and `@sigstore/core`, at the exact versions
+`package.json` names, which the client checks and loads on first use. The
+embedded public-good root expires `PODIUM_SIGSTORE_ROOT_MAX_AGE` after the
+release date that the publish job writes into `src/attest/root_date.ts`; a
+checkout carries none, so its root counts as expired. These versions are the ones whose behaviour the
+design measured: `@sigstore/verify` 4.1.3 matches a policy identity as an
+unanchored regular expression, so the client passes it no identity policy and
+compares the issuer, the identity, and the source and ref bindings on the raw
+extensions of the leaf certificate itself. `materialize()` keeps the output
+record `.podium/outputs.json` under its destination when the policy holds a
+rule or a default above `none`.
+
+`src/attest/fold_tables.ts` and `src/attest/public_good_root.ts` are
+generated. Regenerate them with `node scripts/gen-fold-tables.mjs` and
+`node scripts/gen-public-good-root.mjs` after the Go tables or the embedded
+root change; the tests fail while a committed copy differs.
+
 Run the tests with:
 
 ```sh

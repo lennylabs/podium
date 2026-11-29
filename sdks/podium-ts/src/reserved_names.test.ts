@@ -182,6 +182,10 @@ describe("overlay and the aliasing rule", () => {
       "GIT~2/notes.txt",
       "scripts/run.sh",
     ]);
+    // Spec: §4.7.11 — GIT~2 has the 8.3 short-name form and is no portable
+    // name, so the client skips a package that holds it; the rest of the
+    // test materializes the package without that directory.
+    await rm(join(dir, "overlay", "team", "pdf", "GIT~2"), { recursive: true });
     const c = new Client({ registry: "http://reg", overlayPath: join(dir, "overlay"), fetcher: async () => new Response("{}") });
     const out = join(dir, "out");
     await (await c.loadArtifact("team/pdf")).materialize(out);

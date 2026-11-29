@@ -48,6 +48,9 @@ _TAG = "tag:yaml.org,2002:"
 _STR, _BOOL, _NULL, _MERGE = _TAG + "str", _TAG + "bool", _TAG + "null", _TAG + "merge"
 
 
+_BOM = "\ufeff".encode("utf-8")
+
+
 class BlockError(ValueError):
     """A sync.yaml whose ``defaults.attestation`` block does not load."""
 
@@ -479,6 +482,11 @@ def _read(path: str, user: bool) -> Block | None:
         return None
     except OSError as exc:
         raise BlockError(f"cannot read the file: {exc}") from exc
+    # yaml.v3 skips a second byte order mark at the start of the stream, and
+    # then misreads the columns after it, where PyYAML reads the mark as text
+    # and so reads no block where Go reads one; a second mark refuses.
+    if raw.startswith(_BOM * 2):
+        raise BlockError("the file begins with a second byte order mark")
     doc = _compose(raw)
     _check_acyclic(doc)
     _schema.decode(doc)

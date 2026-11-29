@@ -26,6 +26,19 @@ From 0.8.0, `podium-mcp` checks that every record it loads answers the request, 
 - Cached records from 0.7.0 carry no `attestations` member. Under a policy above `none` the first load of each is a cache miss and is fetched again; under `offline-only` it is refused until it is loaded online.
 - A rollback to 0.7.0 needs no step. 0.7.0 ignores `defaults.attestation`, the bundle cache under `${PODIUM_CACHE_DIR}/attestations/`, and the root copy under `~/.podium/sigstore/public-good/`.
 
+### Attestation check in the TypeScript SDK
+
+From 0.8.0, the TypeScript client checks that every registry-served record answers its request, and, under an attestation policy, that a trusted author signed it.
+
+- The request binding and the well-formed rule run with no policy. `loadArtifact` rejects a requested ID such as `GIT~1` before it sends the request, and a record whose ID, pinned version, or content hash does not answer the request, with `materialize.request_mismatch`. `loadArtifacts` turns an entry that answers no requested ID, or repeats one, into an error result.
+- A workspace overlay package whose ID or resource path holds a name that is not portable, such as `CON.txt` or `GIT~2`, is skipped with a warning, and the ID is served from the registry.
+- A policy above `none` needs `@sigstore/verify`, `@sigstore/bundle`, and `@sigstore/protobuf-specs` at the versions the package names as optional peer dependencies. Without them the first registry request fails with `config.attestation_policy_unavailable`.
+- The client verifies the `public-good` instance under the root the release embeds unless `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` or the `trusted_root_file` of `~/.podium/sync.yaml` names one, and makes no TUF request. The embedded root expires after `PODIUM_SIGSTORE_ROOT_MAX_AGE` (default `2160h`) from the package's release date, after which checks under it fail with `materialize.attestation_root_stale` until the SDK is upgraded; a package installed from a checkout has no release date and needs a root file or `PODIUM_SIGSTORE_ROOT_MAX_AGE=0`.
+- The client reads `sync.yaml` without a YAML library and refuses, with `config.attestation_policy_unavailable`, a file that holds an anchor, an alias, a tag, a block scalar, a multi-line value, or a key given twice, and, in `~/.podium/sync.yaml`, an unknown top-level or `defaults` key. Rewrite such a file in plain block or flow form before the upgrade.
+- The Sigstore peer dependencies must be installed at exactly the releases the package names, `@sigstore/core` 4.0.1 included.
+- The constructor fails with `config.invalid` on a `PODIUM_LOCK_STALE_AFTER` that is not a duration of at least `10s` or a `PODIUM_ATTESTATION_MAX_BYTES` that is not a number of bytes, also under no policy.
+- A rollback needs no step. An earlier client ignores `.podium/outputs.json` and the attestation settings.
+
 ### Attestation check in podium-py
 
 From 0.8.0, the Python SDK checks that every record it loads answers the request, and, under an attestation policy, that a trusted author signed it ([Author attestation in the Python SDK](../../consuming/custom-via-sdk#author-attestation-in-the-python-sdk)).

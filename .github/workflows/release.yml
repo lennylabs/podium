@@ -522,6 +522,17 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           npm version --no-git-tag-version "${VERSION}"
+      - name: Stamp the release date of the embedded Sigstore root
+        # §4.7.11, §7.6.3: the SDK counts the age of its embedded
+        # public-good root from this date, as a Go release binary counts it
+        # from its build date. The go job has checked that the embedded root
+        # is the current TUF target, and the SDK's tests pin its copy to the
+        # Go one. A checkout carries no date, which reads as unknown age.
+        working-directory: sdks/podium-ts
+        run: |
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          sed -i "s/^export const EMBEDDED_ROOT_DATE = \"\";/export const EMBEDDED_ROOT_DATE = \"${DATE}\";/" src/attest/root_date.ts
+          grep -q "EMBEDDED_ROOT_DATE = \"${DATE}\"" src/attest/root_date.ts
       - name: Publish
         working-directory: sdks/podium-ts
         run: |
