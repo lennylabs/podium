@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -246,6 +247,88 @@ func TestLayerUpdate_ContendedUpdatePersistsNothing(t *testing.T) {
 		lc, _ := mem.GetLayerConfig(ctx, "t", "boot")
 		if resp.StatusCode != tc.status || lc.LocalPath != tc.path || len(rec.typesFor()) != tc.events {
 			t.Fatalf("status %d local_path %s events %d; want %d %s %d", resp.StatusCode, lc.LocalPath, len(rec.typesFor()), tc.status, tc.path, tc.events)
+		}
+	}
+}
+
+// failingUpdateWrites fails the writes of an update, or its layer reads once
+// the update has written.
+type failingUpdateWrites struct {
+	store.Store
+	keepErr, ifErr error
+	failReads      bool
+	wrote          bool
+}
+
+var errUpdateStore = errors.New("store down")
+
+func (s *failingUpdateWrites) GetLayerConfig(ctx context.Context, tenantID, id string) (store.LayerConfig, error) {
+	if s.failReads && s.wrote {
+		return store.LayerConfig{}, errUpdateStore
+	}
+	return s.Store.GetLayerConfig(ctx, tenantID, id)
+}
+
+func (s *failingUpdateWrites) PutLayerConfigKeepingVisibility(ctx context.Context, cfg store.LayerConfig) error {
+	s.wrote = true
+	if s.keepErr != nil {
+		return s.keepErr
+	}
+	return s.Store.PutLayerConfigKeepingVisibility(ctx, cfg)
+}
+
+func (s *failingUpdateWrites) PutLayerConfigIf(ctx context.Context, cfg store.LayerConfig, expect store.VisibilityState) error {
+	s.wrote = true
+	if s.ifErr != nil {
+		return s.ifErr
+	}
+	return s.Store.PutLayerConfigIf(ctx, cfg, expect)
+}
+
+// Spec: §7.3.1, §4.7.11 (Visibility of a path-bootstrapped layer: Writes
+// that keep the visibility) — an update whose write the store fails is
+// answered 500 registry.unavailable, whether the write keeps the visibility
+// or is conditional on it, and so is a contended update whose reread fails.
+// An update whose write succeeded but whose read-back fails is answered 200
+// with the layer it wrote.
+func TestLayerUpdate_StoreFailures(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		st     *failingUpdateWrites
+		body   string
+		status int
+	}{
+		{"keeping write fails", &failingUpdateWrites{keepErr: errUpdateStore}, `{"local_path":"/elsewhere"}`, http.StatusInternalServerError},
+		{"read-back fails", &failingUpdateWrites{failReads: true}, `{"local_path":"/elsewhere"}`, http.StatusOK},
+		{"conditional write fails", &failingUpdateWrites{ifErr: errUpdateStore}, `{"organization":true}`, http.StatusInternalServerError},
+		{"reread fails", &failingUpdateWrites{ifErr: store.ErrVisibilityChanged, failReads: true}, `{"organization":true}`, http.StatusInternalServerError},
+	} {
+		mem := store.NewMemory()
+		if err := mem.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := mem.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "boot", SourceType: "local", LocalPath: "/x", Order: 10,
+			Public: true, VisibilitySource: store.VisibilitySourceDeclared}); err != nil {
+			t.Fatal(err)
+		}
+		tc.st.Store = mem
+		ts := httptest.NewServer(server.NewLayerEndpoint(tc.st, "t", server.NewModeTracker()).Handler())
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/v1/layers/update?id=boot", bytes.NewReader([]byte(tc.body)))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out server.LayerRegisterResponse
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		_ = resp.Body.Close()
+		ts.Close()
+		if resp.StatusCode != tc.status {
+			t.Errorf("%s: status %d, want %d", tc.name, resp.StatusCode, tc.status)
+		}
+		if tc.status == http.StatusOK && out.Layer.LocalPath != "/elsewhere" {
+			t.Errorf("%s: response layer %+v", tc.name, out.Layer.LayerConfig)
 		}
 	}
 }

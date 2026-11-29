@@ -142,6 +142,18 @@ func TestAttestation_LayerStepFailures(t *testing.T) {
 				t.Errorf("details %v", d)
 			}
 		}},
+		{"layer root", func(f *attestFixture) {
+			f.signLayer(time.Minute)
+			lc := f.config()
+			lc.SourceType, lc.Repo, lc.Root = "git", "https://github.com/acme/layer", "a b"
+			if err := f.st.PutLayerConfig(context.Background(), lc); err != nil {
+				f.t.Fatal(err)
+			}
+		}, ingest.CodeAttestationInvalid, "subject_name", func(t *testing.T, d map[string]any) {
+			if d["root"] == nil {
+				t.Errorf("details %v", d)
+			}
+		}},
 		{"too many bundles", func(f *attestFixture) {
 			f.cfg.MaxBundles = 1
 			f.place(f.sign(f.subjects(), time.Minute), f.sign(f.subjects(), 2*time.Minute))
@@ -378,6 +390,14 @@ func TestAttestation_MarkResetWithTheClaim(t *testing.T) {
 	if !rec.Mark.Equal(f.h.Clock().Add(time.Minute)) || rec.Commit != commit {
 		t.Fatalf("record %+v", rec)
 	}
+	// A reset of a layer the store no longer holds fails at the claim.
+	gone := lc
+	gone.ID = "gone"
+	if _, err := ingest.SourceIngestWithOptions(context.Background(), f.st, source.Local{}, gone, ingest.SourceIngestOptions{
+		Attestation: f.cfg, MarkReset: &ingest.MarkReset{ToCommit: commit},
+	}); err == nil || !strings.Contains(err.Error(), "claim layer gone") {
+		t.Fatalf("reset of an unknown layer: %v", err)
+	}
 	i := slices.IndexFunc(events, func(e auditRecord) bool { return e.typ == "layer.attestation_mark_reset" })
 	if i < 0 || events[i].fields["to_commit"] != commit || events[i].fields["previous_mark"] == "" || events[i].fields["caller"] != "alice@acme.com" ||
 		events[i].fields["previous_commit"] != "bad\ufffdcommit" {
@@ -533,5 +553,82 @@ func TestAttestation_UnreadableBundleEntry(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Spec: §4.7.11 (Layer step, Refusal reasons), §8.1 — beside two accepted
+// bundles with the same attested time, a bundle that fails verification and a
+// bundle of another identity are listed in layer.attestation_verified as
+// refused with their reasons, and a second signer on the same instance reuses
+// each bundle's verification and refusal.
+func TestAttestation_RefusedBundlesBesideAnAcceptedOne(t *testing.T) {
+	f := newAttestFixture(t, "require")
+	other := emailSigner()
+	other.Identity = "bob@acme.com"
+	f.setPolicy("require", emailSigner(), other)
+	s := f.subjects()
+	f.place(f.sign(s, time.Minute), f.sign(s, time.Minute), []byte(`{"mediaType":"x"}`),
+		f.sign(s, 2*time.Minute, sh.WithLeaf(sh.LeafEmail("mallory@acme.com"))))
+	if _, err := f.cycle(); err != nil {
+		t.Fatalf("cycle: %v", err)
+	}
+	if rec := f.record(); rec.Status != "ok" || !rec.Mark.Equal(f.h.Clock().Add(time.Minute)) {
+		t.Fatalf("record %+v", rec)
+	}
+	ev, ok := f.lastEvent("layer.attestation_verified")
+	var refused []map[string]string
+	if !ok || json.Unmarshal([]byte(ev.fields["refused"]), &refused) != nil || len(refused) != 2 {
+		t.Fatalf("verified event = %+v", ev)
+	}
+	reasons := []string{refused[0]["reason"], refused[1]["reason"]}
+	if !slices.Contains(reasons, "identity") || slices.Contains(reasons, "") {
+		t.Errorf("refused reasons %v", reasons)
+	}
+}
+
+// Spec: §4.7.11 (Layer step, Reported strings) — the refusal of a layer step
+// whose bundles all fail reports at most 5 of them, and a bundle of another
+// predicate type is refused with the reason predicate_type.
+func TestAttestation_RefusedBundleDetails(t *testing.T) {
+	f := newAttestFixture(t, "require")
+	bundles := [][]byte{f.h.DSSEBundle(sh.Statement(t, "https://example.com/other", f.subjects()...),
+		sh.WithTimestamp(sh.TSAPrimary, sh.WithGenTime(f.h.Clock().Add(time.Minute))))}
+	for i := range 6 {
+		bundles = append(bundles, []byte(fmt.Sprintf(`{"mediaType":"x%d"}`, i)))
+	}
+	f.place(bundles...)
+	_, err := f.cycle()
+	code, d := refusal(t, err)
+	listed, _ := d["bundles"].([]map[string]any)
+	if code != ingest.CodeAttestationMissing || d["constraint"] != "no_accepted_bundle" || len(listed) != 5 {
+		t.Fatalf("refusal %s %v", code, d)
+	}
+	f.place(bundles[0])
+	_, err = f.cycle()
+	if _, d := refusal(t, err); d["bundles"].([]map[string]any)[0]["reason"] != "predicate_type" {
+		t.Fatalf("details %v", d)
+	}
+}
+
+// Spec: §4.7.11 (Layer step) — a layer digest mismatch lists a subject the
+// accepted bundle names and the snapshot lacks under only_in_bundles, and
+// reports a changed artifact the registry cannot parse with the state
+// unresolved.
+func TestAttestation_LayerDigestDetails(t *testing.T) {
+	f := newAttestFixture(t, "require")
+	f.write(map[string]string{"finance/pay/ARTIFACT.md": "no frontmatter\n"})
+	f.signLayer(time.Minute)
+	if err := os.RemoveAll(filepath.Join(f.dir, "finance", "close")); err != nil {
+		t.Fatal(err)
+	}
+	f.write(map[string]string{"finance/pay/ARTIFACT.md": "still no frontmatter\n"})
+	_, err := f.cycle()
+	code, d := refusal(t, err)
+	if code != ingest.CodeAttestationMismatch || d["constraint"] != "layer_digest" || fmt.Sprint(d["only_in_bundles"]) != "[finance/close@1.0.0]" {
+		t.Fatalf("refusal %s %v", code, d)
+	}
+	diff, _ := d["different"].([]map[string]any)
+	if len(diff) != 1 || diff[0]["state"] != "unresolved" {
+		t.Errorf("different %v", d["different"])
 	}
 }

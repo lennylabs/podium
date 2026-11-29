@@ -1590,6 +1590,8 @@ func pgUpsertLayer(ctx context.Context, ex execContexter, cfg LayerConfig, assig
 	}
 	pending, err := pendingColumn(cfg.VisibilityPending)
 	if err != nil {
+		// pendingColumn fails only on a visibility that does not encode,
+		// which booleans and strings cannot produce.
 		return err
 	}
 	createdAt := cfg.CreatedAt
