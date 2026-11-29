@@ -39,6 +39,18 @@ From 0.8.0, the TypeScript client checks that every registry-served record answe
 - The constructor fails with `config.invalid` on a `PODIUM_LOCK_STALE_AFTER` that is not a duration of at least `10s` or a `PODIUM_ATTESTATION_MAX_BYTES` that is not a number of bytes, also under no policy.
 - A rollback needs no step. An earlier client ignores `.podium/outputs.json` and the attestation settings.
 
+### Attestation check in podium-py
+
+From 0.8.0, the Python SDK checks that every record it loads answers the request, and, under an attestation policy, that a trusted author signed it ([Author attestation in the Python SDK](../../consuming/custom-via-sdk#author-attestation-in-the-python-sdk)).
+
+- The request binding and the well-formed rule run with no policy. A record whose `id` differs from the requested ID, including a record with no `id`, which 0.7.0 returned with an empty `id`, now raises `materialize.request_mismatch`, and so does a requested ID such as `GIT~1` or `a/../b`, before any request.
+- The client skips a workspace overlay package whose ID or resource path holds a segment that is not a portable name, such as `CON` or `GIT~2`, with a `RuntimeWarning`, and the registry serves that ID.
+- The package now depends on PyYAML (6.0.1 or later 6.x). A workspace `sync.yaml` that does not load and lies in an ancestor of the working directory, is linked, or belongs to another user is ignored with a `RuntimeWarning`.
+- `materialize()` refuses a path that a symbolic link under `to` carries outside it, and a written file that is a symbolic link, where 0.7.0 wrote through the link.
+- A `~/.podium/sync.yaml` or workspace `sync.yaml` whose `defaults.attestation` block does not load, and an invalid `PODIUM_ATTESTATION_MAX_BYTES`, `PODIUM_ATTESTATION_FETCH_TIMEOUT`, or `PODIUM_LOCK_STALE_AFTER`, now make the `Client` constructor raise. Repair the value before the upgrade.
+- `materialize()` reads the output record `.podium/outputs.json` that `podium sync` or `podium-mcp` keeps in its `to` directory, and refuses output that would touch a recorded unit. Install `podium-sdk[attest]` for a policy with certificate signers.
+- A rollback to 0.7.0 needs no step. 0.7.0 ignores the policy settings and the output record.
+
 ### Git snapshot deadline
 
 From 0.8.0, every ingest of a `git` layer clones under the deadline that `PODIUM_GIT_FETCH_TIMEOUT` or the `registry.yaml` key `git_fetch_timeout` sets, 10 minutes by default. 0.7.0 set no deadline.

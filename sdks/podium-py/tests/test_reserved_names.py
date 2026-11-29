@@ -144,6 +144,10 @@ def test_overlay_leaves_dot_git_out_of_the_bundled_set(tmp_path):
     art = _overlay.LocalOverlay(str(overlay)).get("team/pdf")
     assert art is not None
     assert sorted(art.resources) == ["GIT~2/notes.txt", "scripts/run.sh"]
+    # GIT~2 is no portable name (§4.7.11), so the client's overlay gate would
+    # skip the package; the materialize part reads a package without it.
+    (pkg / "GIT~2" / "notes.txt").unlink()
+    (pkg / "GIT~2").rmdir()
     client = Client(registry="http://127.0.0.1:1", overlay_path=str(overlay))
     out = tmp_path / "out"
     client.load_artifact("team/pdf").materialize(str(out))

@@ -5,7 +5,7 @@ Thin HTTP client for the Podium registry.
 Distributed on PyPI as `podium-sdk`; the import name is `podium`:
 
 ```sh
-pip install 'podium-sdk[verify]'
+pip install 'podium-sdk[verify,attest]'
 ```
 
 ```python
@@ -44,10 +44,34 @@ verification needs the `podium-sdk[verify]` extra, and a client that resolves
 `always` without it raises `config.signature_provider_unavailable` at
 construction.
 
+The client checks author attestations under the consumer trust policy of
+§4.7.11 (§7.6.3). On every registry-served record it applies the well-formed
+rule and the request binding, under every mode: a requested ID such as
+`GIT~1` raises `materialize.request_mismatch` before any request, and a
+record that does not answer its request raises the same code. When the
+requested ID resolves to `warn` or `require`, the client verifies the
+record's Sigstore bundles, fetched from `GET /v1/attestations/{digest}`,
+against the policy's signers and the package digest it computes from the
+record. Under `require` a failure raises the §6.10 code, and under `warn` it
+is raised as an `AttestationWarning`. The `attestation_policy_file` argument
+names policy files and the `attestation_policy` argument sets a default mode,
+beside `PODIUM_ATTESTATION_POLICY_FILE`, `PODIUM_ATTESTATION_POLICY`, and the
+`defaults.attestation` block of `~/.podium/sync.yaml` and the workspace
+`sync.yaml`, which the client parses with PyYAML by the rules `podium sync`
+applies. Certificate signers need the `podium-sdk[attest]` extra, which
+installs the Sigstore project's `sigstore` library, and an instance without a
+transparency log, such as `github`, is refused at construction because that
+library requires a log entry. Key-based signers need only `cryptography`.
+
+`materialize()` keeps the output record `.podium/outputs.json` of its `to`
+directory when the policy holds a rule above `none`, and refuses with
+`materialize.output_conflict` an artifact whose output would replace or join
+the output of an artifact under a stricter rule (§6.6.1, §6.6.2).
+
 ## Test
 
 ```sh
 cd sdks/podium-py
-pip install -e '.[verify]'
+pip install -e '.[verify,attest]'
 pytest
 ```

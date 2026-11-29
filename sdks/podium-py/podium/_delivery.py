@@ -355,6 +355,10 @@ class Served:
     deprecated: bool = False
     replaced_by: str = ""
     deprecation_warning: str = ""
+    # spec: §4.7.11 — every top-level member by exact name, numbers converted,
+    # from which the attestation check reads deprecated, replaced_by, and
+    # attestations.
+    members: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -376,6 +380,7 @@ def _read_record_members(m: Mapping[str, Any]) -> Served:
     record: dict[str, Any] = {name: _opt_str(m, name) for name in _RECORD_FIELDS}
     return Served(
         record=record,
+        members=plain_json(dict(m)),
         hash=_opt_str(m, "delivery_hash"),
         signature=_opt_str(m, "delivery_signature"),
         deprecated=_opt_bool(m, "deprecated"),

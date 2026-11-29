@@ -286,14 +286,18 @@ def test_missing_or_mismatched_hash_refused_under_never(stub_server):
 
 
 # Spec: §4.7.10
-def test_id_less_load_returns_the_framed_empty_id(stub_server):
-    # The record frames an absent id as the empty string, so the client returns
-    # that attested value rather than the id the caller requested.
+# Spec: §4.7.11 (Request binding)
+def test_id_less_load_is_refused_by_the_request_binding(stub_server):
+    # The record frames an absent id as the empty string, which passes the
+    # delivery check and differs from the requested ID, so the request
+    # binding refuses it under every attestation mode.
     body = _rule()
     del body["id"]
     stub_server.next_response = served(body)
-    art = _client(stub_server, verify_signatures="never").load_artifact("acme/rule")
-    assert art.id == ""
+    with pytest.raises(RegistryError) as exc:
+        _client(stub_server, verify_signatures="never").load_artifact("acme/rule")
+    assert exc.value.code == "materialize.request_mismatch"
+    assert exc.value.details == {"constraint": "id"}
 
 
 def _manifest_url_response(object_server, doc: bytes, **link) -> dict:
@@ -351,7 +355,7 @@ def test_non_utf8_manifest_document_verifies_and_returns_replaced_text(stub_serv
     case = next(c for c in VECTORS["responses"] if c["name"] == "manifest_body_url document that is not UTF-8")
     fetched = {url: base64.b64decode(v) for url, v in case["fetched"].items()}
     stub_server.next_response = base64.b64decode(case["body_base64"])
-    art = _client(stub_server).load_artifact("acme/x", fetch=lambda url: fetched[url])
+    art = _client(stub_server).load_artifact("acme/big-rule", fetch=lambda url: fetched[url])
     (doc,) = fetched.values()
     assert art.frontmatter == doc.decode("utf-8", errors="replace")
     assert art.delivery_hash == case["served_hash"]
