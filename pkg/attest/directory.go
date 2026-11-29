@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -68,6 +69,11 @@ func ReadLimits(getenv func(string) string) (Limits, error) {
 	maxBundles, err := boundedSetting(getenv, MaxBundlesSetting, DefaultMaxBundles, MaxBundlesLimit)
 	if err != nil {
 		return Limits{}, err
+	}
+	// boundedSetting caps the value at MaxBundlesLimit, so it always fits an
+	// int; the check states the bound where the conversion happens.
+	if maxBundles > math.MaxInt32 {
+		return Limits{}, fmt.Errorf("%s must be at most %d", MaxBundlesSetting, MaxBundlesLimit)
 	}
 	return Limits{MaxBytes: maxBytes, MaxBundles: int(maxBundles)}, nil
 }
