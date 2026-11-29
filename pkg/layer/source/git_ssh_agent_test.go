@@ -109,13 +109,17 @@ func (a *testAgent) wantAllClosed(t *testing.T, acceptedBefore int) {
 		a.mu.Lock()
 		accepted, open := a.accepted, a.open
 		a.mu.Unlock()
-		if accepted <= acceptedBefore {
-			t.Fatalf("the snapshot opened no agent connection (accepted %d)", accepted)
-		}
-		if open == 0 {
+		// A Unix socket dial returns once the kernel queues the connection,
+		// before the agent's Accept returns, so a snapshot that fails fast
+		// (an unknown host key) can return before the count moves. Wait for
+		// the accept within the deadline rather than failing on the first read.
+		if accepted > acceptedBefore && open == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
+			if accepted <= acceptedBefore {
+				t.Fatalf("the snapshot opened no agent connection (accepted %d)", accepted)
+			}
 			t.Fatalf("%d of %d agent connections are still open after the snapshot returned", open, accepted)
 		}
 		time.Sleep(10 * time.Millisecond)
