@@ -2138,6 +2138,10 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 			// copy. Spec: §6.9, §4.3.4 — a skill resolves from both
 			// manifests, so a metadata-only invocation: user reaches the
 			// guard as the adapter reads it.
+			// Spec: §4.2 (Control characters in canonical IDs).
+			if terr := adapter.ArtifactIDError(harnessID, resp.ID); terr != nil {
+				return errorResult(terr.Error())
+			}
 			if art, perr := manifest.ResolveArtifact(src.ArtifactBytes, src.SkillBytes); perr == nil {
 				if terr := adapter.TranslationError(harnessID, art); terr != nil {
 					return errorResult(terr.Error())
@@ -2383,7 +2387,11 @@ func (s *mcpServer) loadArtifactFromOverlay(rec *filesystem.ArtifactRecord, args
 		targets := rec.Artifact == nil || manifest.TargetsHarness(rec.Artifact.TargetHarnesses, harnessID)
 		if targets {
 			// §6.9 guard: refuse to materialize a field the selected
-			// harness cannot translate (a §6.7.1 ✗ cell).
+			// harness cannot translate (a §6.7.1 ✗ cell), or an ID that
+			// holds a control character (§4.2).
+			if terr := adapter.ArtifactIDError(harnessID, rec.ID); terr != nil {
+				return errorResult(terr.Error())
+			}
 			if rec.Artifact != nil {
 				if terr := adapter.TranslationError(harnessID, rec.Artifact); terr != nil {
 					return errorResult(terr.Error())
