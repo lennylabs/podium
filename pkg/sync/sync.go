@@ -491,7 +491,7 @@ func Run(opts Options) (*Result, error) {
 	if err := tr.removeDisplaced(opts.Target, displaced, res); err != nil {
 		return nil, err
 	}
-	changed, fileHashes, err := writeTarget(opts.Target, allFiles, currentPaths, priorPaths, kept, tr.check)
+	changed, fileHashes, err := writeTarget(opts.Target, allFiles, currentPaths, priorPaths, legacySplitIDs(priorLock), kept, tr.check)
 	if err != nil {
 		return nil, err
 	}
@@ -590,6 +590,9 @@ func adaptRecord(a adapter.HarnessAdapter, target string, rec materialRecord) (a
 	// (cmd/podium-mcp/main.go), so both canonical-Adapt consumers fail an
 	// untranslatable artifact identically (§2.2) instead of one writing a
 	// verbatim copy and the other silently producing no output.
+	if terr := adapter.ArtifactIDError(a.ID(), rec.ID); terr != nil {
+		return ar, false, fmt.Errorf("adapter %q: %w", a.ID(), terr)
+	}
 	if terr := adapter.TranslationError(a.ID(), rec.Artifact); terr != nil {
 		return ar, false, fmt.Errorf("adapter %q cannot translate %s: %w", a.ID(), rec.ID, terr)
 	}
@@ -790,10 +793,6 @@ func applyOverlay(base []materialRecord, overlayPath string, att *Attestation) (
 			warnings = append(warnings, fmt.Sprintf("overlay package %s skipped: %v", attest.ReportString(rec.ID), err))
 			continue
 		}
-		if err := checkMCPServerName(rec.Artifact); err != nil {
-			warnings = append(warnings, fmt.Sprintf("overlay package %s skipped: %v", attest.ReportString(rec.ID), err))
-			continue
-		}
 		if ok, warning := att.overlayApplies(rec.ID); !ok {
 			if warning != "" {
 				warnings = append(warnings, warning)
@@ -890,6 +889,52 @@ func lockPriorPaths(lock *LockFile) map[string]LockArtifact {
 		}
 	}
 	return out
+}
+
+// legacySplitIDs maps each inject path the prior lock records to the IDs
+// holding a line feed that the lock records for it.
+//
+// Spec: §6.7 (Encoding)
+func legacySplitIDs(lock *LockFile) map[string][]string {
+	if lock == nil {
+		return nil
+	}
+	ids := map[string][]string{}
+	for _, a := range lock.Artifacts {
+		if a.Merge == "inject" && strings.Contains(a.ID, "\n") {
+			ids[a.MaterializedPath] = append(ids[a.MaterializedPath], a.ID)
+		}
+	}
+	return ids
+}
+
+// stripLegacySplitMarkers removes from each inject path in legacy the blocks
+// that an earlier release wrote for its IDs, which hold a line feed. That
+// release split the marker of such an ID across lines, so the reconciliation
+// strip would remove the block up to the shortened end marker and leave the
+// rest of the ID, such as a TOML key, in the operator's content. The lock is
+// the one record of the full ID, so this runs before the write, whose strip
+// would otherwise reach the block first. A path the stale-file cleanup
+// refuses is skipped (materialize.RewriteStale). check, when set, is the
+// token read of the output record's lock, and its error stops the cleanup.
+//
+// Spec: §6.7 (Encoding), §6.6.2 (Locking)
+func stripLegacySplitMarkers(target string, legacy map[string][]string, check func() error) error {
+	for rel, ids := range legacy {
+		// Spec: §6.6.2 (Locking) — a holder of the lock of the output
+		// record reads its token before each rewrite and rewrites nothing
+		// once it lost the lock.
+		if check != nil {
+			if err := check(); err != nil {
+				return err
+			}
+		}
+		strip := func(data []byte) []byte { return materialize.StripLegacySplitBlocks(data, rel, ids) }
+		if err := materialize.RewriteStale(target, rel, strip); err != nil {
+			fmt.Fprintf(os.Stderr, "sync: legacy marker cleanup: skipping %q: %v\n", rel, err)
+		}
+	}
+	return nil
 }
 
 // wholeFileHash returns the file_hash a lock entry records for a path written
@@ -998,13 +1043,20 @@ func selectRecords(scope ScopeFilter, all []materialRecord, toggles LockToggles)
 // path is read under the same rule, so a link at a materialized path is
 // followed only to a file inside the target.
 //
+// legacy maps an inject path to the IDs holding a line feed that the prior
+// lock records for it, whose split legacy blocks are removed after the
+// snapshot and before the write (stripLegacySplitMarkers).
+//
 // The second result maps each current path to the digest of its bytes on disk
 // after the write, which is the §7.5.3 file hash (materialize.FileHash) the
 // lock records for a standalone path.
-func writeTarget(target string, files []adapter.File, current map[string]bool, prior map[string]LockArtifact, kept keptOutput, check func() error) (bool, map[string]string, error) {
+func writeTarget(target string, files []adapter.File, current map[string]bool, prior map[string]LockArtifact, legacy map[string][]string, kept keptOutput, check func() error) (bool, map[string]string, error) {
 	priorOnly := priorOnlyPaths(current, prior)
 	beforeCurrent, unobservedCurrent := tolerantDigests(current, readRecorded(target))
 	beforePrior, unobservedPrior := tolerantDigests(priorOnly, readRecorded(target))
+	if err := stripLegacySplitMarkers(target, legacy, check); err != nil {
+		return false, nil, err
+	}
 
 	if err := materialize.WriteChecked(target, files, kept.keepFunc(), check); err != nil {
 		return false, nil, err

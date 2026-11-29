@@ -433,6 +433,9 @@ func layerScope(cfg store.LayerConfig) core.EventScope {
 func newClaim() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
+		// Unreachable since Go 1.24: crypto/rand.Read crashes the program
+		// rather than return an error, so no test can reach this branch.
+		// The check stays because the signature still returns one.
 		return "", fmt.Errorf("ingest: generate an ingest claim: %w", err)
 	}
 	return hex.EncodeToString(b[:]), nil

@@ -87,6 +87,8 @@ func pendingColumn(v *LayerVisibility) (string, error) {
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
+		// A visibility holds booleans and strings alone, which always
+		// encode; the guard keeps an impossible failure visible.
 		return "", fmt.Errorf("store: encode visibility_pending: %w", err)
 	}
 	return string(b), nil
@@ -112,6 +114,9 @@ func visibilityColumns(layerID string, w VisibilityWrite) (groups, users, pendin
 	}
 	cfg := LayerConfig{ID: layerID, Groups: w.Visibility.Groups, Users: w.Visibility.Users}
 	if groups, users, err = layerListColumns(cfg); err != nil {
+		// w.check applied the same list rule to these lists above, so this
+		// branch cannot run; it keeps the column encoding's error path
+		// visible should the two rules diverge.
 		return "", "", "", err
 	}
 	pending, err = pendingColumn(w.Pending)
@@ -219,6 +224,9 @@ func visibilityStateColumns(layerID string, s VisibilityState) (groups, users, p
 func sameStoredVisibility(cfg LayerConfig, s VisibilityState) (bool, error) {
 	g1, u1, p1, err := visibilityStateColumns(cfg.ID, cfg.VisibilityState())
 	if err != nil {
+		// The memory store applies the list rule to every row it writes, so
+		// a row it holds cannot fail it here; the guard keeps an impossible
+		// failure visible.
 		return false, err
 	}
 	g2, u2, p2, err := visibilityStateColumns(cfg.ID, s)

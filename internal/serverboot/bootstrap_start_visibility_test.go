@@ -243,3 +243,109 @@ func TestStartVisibility_ConditionalOnTheMembersItRead(t *testing.T) {
 		t.Fatalf("a row that keeps changing: %v", err)
 	}
 }
+
+// failingStartWrites fails one of the writes and reads the start write and
+// the bootstrap make. getAfter fails the layer reads after that many have
+// succeeded, and failAfterClaim fails each read once the startup ingest has
+// claimed the layer.
+type failingStartWrites struct {
+	store.Store
+	putErr, keepErr, setErr error
+	getAfter                int
+	failAfterClaim          bool
+	gets                    int
+	claimed                 bool
+}
+
+var errStartStore = errors.New("store down")
+
+func (s *failingStartWrites) PutLayerConfig(ctx context.Context, cfg store.LayerConfig) error {
+	if s.putErr != nil {
+		return s.putErr
+	}
+	return s.Store.PutLayerConfig(ctx, cfg)
+}
+
+func (s *failingStartWrites) PutLayerConfigKeepingVisibility(ctx context.Context, cfg store.LayerConfig) error {
+	if s.keepErr != nil {
+		return s.keepErr
+	}
+	return s.Store.PutLayerConfigKeepingVisibility(ctx, cfg)
+}
+
+func (s *failingStartWrites) SetLayerVisibilityIf(ctx context.Context, tenantID, layerID string, expect, next store.VisibilityState) error {
+	if s.setErr != nil {
+		return s.setErr
+	}
+	return s.Store.SetLayerVisibilityIf(ctx, tenantID, layerID, expect, next)
+}
+
+func (s *failingStartWrites) GetLayerConfig(ctx context.Context, tenantID, id string) (store.LayerConfig, error) {
+	s.gets++
+	if (s.getAfter > 0 && s.gets > s.getAfter) || (s.failAfterClaim && s.claimed) {
+		return store.LayerConfig{}, errStartStore
+	}
+	return s.Store.GetLayerConfig(ctx, tenantID, id)
+}
+
+func (s *failingStartWrites) ClaimLayerIngest(ctx context.Context, tenantID, layerID, claim string) (store.LayerConfig, string, error) {
+	s.claimed = true
+	return s.Store.ClaimLayerIngest(ctx, tenantID, layerID, claim)
+}
+
+// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start write) — a
+// start write that the store refuses, at the creation of the row, at the
+// write that keeps the visibility, at the reread of the members, or at the
+// conditional visibility write, fails the start with the store's error
+// rather than serve a row whose visibility it did not set.
+func TestStartVisibility_StoreFailures(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	held := func() store.Store {
+		mem := newMemoryStoreWithTenant(t)
+		if err := mem.PutLayerConfig(ctx, store.LayerConfig{TenantID: "default", ID: "team", SourceType: "local", Public: true, VisibilitySource: "declared"}); err != nil {
+			t.Fatal(err)
+		}
+		return mem
+	}
+	cfg := store.LayerConfig{TenantID: "default", ID: "team", SourceType: "local", LocalPath: "/x"}
+	dir := directoryVisibility{layer.Visibility{Organization: true}, true}
+	for name, st := range map[string]store.Store{
+		"create":      &failingStartWrites{Store: newMemoryStoreWithTenant(t), putErr: errStartStore},
+		"keeping put": &failingStartWrites{Store: held(), keepErr: errStartStore},
+		"reread":      &failingStartWrites{Store: held(), getAfter: 1},
+		"conditional": &failingStartWrites{Store: held(), setErr: errStartStore},
+	} {
+		if _, _, err := startVisibility(ctx, st, cfg, layer.TrustModeWarn, dir, layer.Visibility{}, nil); !errors.Is(err, errStartStore) {
+			t.Errorf("%s: %v, want the store's error", name, err)
+		}
+	}
+	if emit := startupAuditEmitter(ctx, nil, nil, "default"); emit != nil {
+		t.Error("a start with no audit stream has an emitter")
+	}
+}
+
+// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start write),
+// §13.10 — a --layer-path start fails when its start write fails, and when
+// it cannot read back the row the startup ingest left, because the served
+// layer carries that row's visibility.
+func TestBootstrapLayerPath_StoreFailuresAroundTheStartupIngest(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	testharness.WriteTree(t, root,
+		testharness.WriteTreeOption{Path: ".layer-config", Content: "visibility:\n  organization: true\n"},
+		testharness.WriteTreeOption{Path: "a/ARTIFACT.md", Content: artifactBody},
+	)
+	for name, st := range map[string]*failingStartWrites{
+		"start write": {Store: newMemoryStoreWithTenant(t), putErr: errStartStore},
+		"read back":   {Store: newMemoryStoreWithTenant(t), failAfterClaim: true},
+	} {
+		_, err := bootstrapLayerPath(st, "default", root, layer.Visibility{Public: true}, 0, true, nil, "", nil, false, collocatedVectorIngest{}, false, nil, bootstrapTrust{})
+		if !errors.Is(err, errStartStore) {
+			t.Errorf("%s: %v, want the store's error", name, err)
+		}
+		if name == "read back" && !st.claimed {
+			t.Error("the read-back failure ran before the startup ingest")
+		}
+	}
+}

@@ -69,7 +69,7 @@ func ReadLimits(getenv func(string) string) (Limits, error) {
 	if err != nil {
 		return Limits{}, err
 	}
-	return Limits{MaxBytes: maxBytes, MaxBundles: int(maxBundles)}, nil
+	return Limits{MaxBytes: int64(maxBytes), MaxBundles: maxBundles}, nil
 }
 
 // plainDecimal is a decimal integer of at least 1 written in digits alone,
@@ -77,13 +77,16 @@ func ReadLimits(getenv func(string) string) (Limits, error) {
 var plainDecimal = regexp.MustCompile(`\A[1-9][0-9]*\z`)
 
 // boundedSetting parses the setting name as a decimal integer from 1 to
-// most, or returns def when it is unset or blank.
-func boundedSetting(getenv func(string) string, name string, def, most int64) (int64, error) {
+// most, or returns def when it is unset or blank. It parses with strconv.Atoi
+// so the result is an int without a narrowing conversion. Both limits are at
+// most 1 GiB, which fits an int on every platform Go supports, so a value
+// Atoi rejects as out of range is also above most and takes the same error.
+func boundedSetting(getenv func(string) string, name string, def, most int) (int, error) {
 	raw := strings.TrimSpace(getenv(name))
 	if raw == "" {
 		return def, nil
 	}
-	n, err := strconv.ParseInt(raw, 10, 64)
+	n, err := strconv.Atoi(raw)
 	if !plainDecimal.MatchString(raw) || err != nil || n > most {
 		return 0, fmt.Errorf("%s must be a decimal integer from 1 to %d, written in digits with no sign or leading zero, got %q", name, most, raw)
 	}

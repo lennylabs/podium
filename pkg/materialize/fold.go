@@ -213,6 +213,8 @@ func reorder(rs []rune) {
 // compose applies the canonical composition algorithm to a decomposed,
 // canonically ordered sequence and returns it as a string.
 func compose(rs []rune) string {
+	// FoldName returns the empty name before it decomposes, so compose
+	// receives at least one code point; the guard keeps the function total.
 	if len(rs) == 0 {
 		return ""
 	}

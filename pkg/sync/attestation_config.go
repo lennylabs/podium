@@ -323,9 +323,17 @@ func (b *AttestationBlock) set(key string, val *yaml.Node) error {
 		}
 		b.Policy = m
 	case "policy_file":
-		b.PolicyFile = absUnder(dir, val.Value)
+		p, err := blockPath(dir, val.Value)
+		if err != nil {
+			return err
+		}
+		b.PolicyFile = p
 	case "trusted_root_file":
-		b.TrustedRootFile = absUnder(dir, val.Value)
+		p, err := blockPath(dir, val.Value)
+		if err != nil {
+			return err
+		}
+		b.TrustedRootFile = p
 	case "root_max_age":
 		d, err := time.ParseDuration(val.Value)
 		if err != nil || d < 0 {
@@ -349,7 +357,10 @@ func (b *AttestationBlock) setLayerRoots(val *yaml.Node) error {
 	b.LayerRoots = map[string]string{}
 	for i := 0; i+1 < len(val.Content); i += 2 {
 		k, v := resolveAlias(val.Content[i]), resolveAlias(val.Content[i+1])
-		if k.Kind != yaml.ScalarNode || v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
+		// Spec: §7.5 (Author attestation) — a layer ID is a string, so a key
+		// that YAML reads as another type, such as 123, is a value of
+		// another type.
+		if k.Kind != yaml.ScalarNode || k.Tag != "!!str" || v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
 			return errors.New("want a mapping of layer IDs to root strings")
 		}
 		if _, dup := b.LayerRoots[k.Value]; dup {
@@ -376,12 +387,19 @@ func isNull(n *yaml.Node) bool {
 	return n == nil || n.Kind == yaml.ScalarNode && n.Tag == "!!null"
 }
 
-// absUnder resolves p against dir when it is relative.
-func absUnder(dir, p string) string {
-	if p == "" || filepath.IsAbs(p) {
-		return p
+// blockPath returns a path the block names, resolved against dir when it is
+// relative. An empty defaults.attestation value is never unset, so an empty
+// path is refused rather than read as no file.
+//
+// Spec: §4.7.11 (User sources of the MCP server)
+func blockPath(dir, p string) (string, error) {
+	if p == "" {
+		return "", errors.New("want a path, got an empty string")
 	}
-	return filepath.Join(dir, p)
+	if filepath.IsAbs(p) {
+		return p, nil
+	}
+	return filepath.Join(dir, p), nil
 }
 
 // blockError is a config.attestation_policy_unavailable error that names

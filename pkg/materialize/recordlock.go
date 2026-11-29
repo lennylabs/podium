@@ -140,6 +140,8 @@ func (l *RecordLock) tryCreate() (bool, error) {
 		return false, err
 	}
 	token := newToken()
+	// A write and a flush to a regular file this call just created fail
+	// only on an I/O error of the destination, which no test arranges.
 	if _, err := f.WriteAt([]byte(token), 0); err != nil {
 		_ = f.Close()
 		_ = os.Remove(l.path)
@@ -173,6 +175,8 @@ func readLock(p string) (string, time.Time, error) {
 		return "", time.Time{}, err
 	}
 	defer func() { _ = f.Close() }()
+	// Stat and a bounded read of an open descriptor fail only on an I/O
+	// error, which no test arranges.
 	fi, err := f.Stat()
 	if err != nil {
 		return "", time.Time{}, err
@@ -196,6 +200,8 @@ func (l *RecordLock) probeTime() (time.Time, error) {
 		return time.Time{}, err
 	}
 	defer func() { _ = os.Remove(p) }()
+	// The write, flush, and Stat of the probe this call created fail only
+	// on an I/O error, which no test arranges.
 	_, werr := f.Write([]byte{'p'})
 	serr := f.Sync()
 	fi, err := f.Stat()
@@ -227,7 +233,17 @@ func (l *RecordLock) takeIfStale() {
 	if err != nil || !l.stale(mtime) {
 		return
 	}
+	l.takeOver(token)
+}
+
+// takeOver renames the lock that takeIfStale judged stale with token, and
+// deletes it where the renamed file still holds token and is still stale;
+// otherwise it puts the lock back with a hard link, which replaces no file.
+func (l *RecordLock) takeOver(token string) {
 	moved := filepath.Join(l.dir, "outputs.json.lock.take-"+newToken())
+	// A rename fails when another consumer took or removed the lock since
+	// it was read, or on Windows while a holder or a reader has it open;
+	// either way the lock is in use, and the caller waits.
 	if err := os.Rename(l.path, moved); err != nil {
 		return
 	}
@@ -273,6 +289,8 @@ func (l *RecordLock) refresh() error {
 		l.lost = fmt.Errorf("%w: refresh: %v", ErrLockLost, err)
 		return l.lost
 	}
+	// A flush after a successful write fails only on an I/O error, which
+	// no test arranges.
 	if err := l.f.Sync(); err != nil {
 		l.lost = fmt.Errorf("%w: refresh: %v", ErrLockLost, err)
 		return l.lost
@@ -333,6 +351,8 @@ func (l *RecordLock) Release() {
 		}
 		time.Sleep(time.Duration(50+mrand.IntN(151)) * time.Millisecond)
 		if time.Since(lastRefresh) >= lockRefreshEvery {
+			// The lock read just above held the token; a refresh of it
+			// fails only when another process removes it in between.
 			if refreshByOpen(l.path, l.token) != nil {
 				return
 			}
@@ -353,6 +373,8 @@ func refreshByOpen(p, token string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
+	// A write to a regular file opened for writing fails only on an I/O
+	// error, which no test arranges.
 	if _, err := f.WriteAt([]byte(token), 0); err != nil {
 		return err
 	}

@@ -91,6 +91,10 @@ func (s *mcpServer) writeOwned(ctx context.Context, root, id string, a adapter.U
 	for _, c := range outcome.Warnings {
 		warnings = append(warnings, c.Failure().WarningText(id))
 	}
+	// The check fails, and the removal, the write, and the record
+	// replacement below return its error, only when another consumer takes
+	// the lock during the load, a race that no test arranges
+	// deterministically; the lock tests cover Check itself.
 	check := func() error {
 		if err := lock.Check(); err != nil {
 			return attest.NewFailure(attest.CodeOutputConflict, attest.ConstraintRecord, err.Error())
@@ -119,6 +123,7 @@ func (s *mcpServer) writeOwned(ctx context.Context, root, id string, a adapter.U
 	if err := check(); err != nil {
 		return warnings, err
 	}
+	// The record write fails only on an I/O error of the destination.
 	if err := materialize.WriteOutputRecord(root, rec); err != nil {
 		return warnings, attest.NewFailure(attest.CodeOutputConflict, attest.ConstraintRecord, err.Error())
 	}
