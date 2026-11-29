@@ -65,6 +65,9 @@ func ownershipRun(a adapter.HarnessAdapter, target string, adapted []adaptedReco
 	}
 	out := materialize.Compare(cmp)
 	for _, id := range slices.Sorted(maps.Keys(out.Skipped)) {
+		// Compare skips only parties of the run, and refused records are
+		// not parties, so an ID is never both; the guard keeps each ID
+		// reported once should that change.
 		if refused[id] {
 			continue
 		}
@@ -260,6 +263,8 @@ func (tr *targetRecord) update(target string, adapted []adaptedRecord, written m
 	if err := tr.check(); err != nil {
 		return err
 	}
+	// The write goes through the state-file writer under a held lock, and
+	// fails only on an I/O error of the destination, which no test arranges.
 	if err := materialize.WriteOutputRecord(target, rec); err != nil {
 		return recordFailure(err)
 	}

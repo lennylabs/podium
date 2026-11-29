@@ -213,3 +213,34 @@ func TestCompare_NoDisplacementWithoutAWriterAndReservedIDForm(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §6.6.1 (Contested units, Reserved paths), §6.6.2 (A consumer with no
+// policy) — further branches of the comparison: a .git segment that only the
+// fold reveals, an ID whose cleaned tree would widen the exemption, a
+// blocked record that a require holder skips (it is refused already and is
+// not listed), a require holder whose ID sorts after the newcomer's, and a
+// file inside a recorded owned directory under a consumer with no policy.
+func TestCompare_MoreBranches(t *testing.T) {
+	t.Parallel()
+	if err := CheckReservedUnit(fileUnit("a", "x/.GİT/HEAD")); !errors.Is(err, ErrUnsafeRecordedPath) {
+		t.Errorf("a folded .git segment = %v", err)
+	}
+	if err := CheckReservedUnit(fileUnit("a/..", ".podium/resources/b/x")); !errors.Is(err, ErrUnsafeRecordedPath) {
+		t.Errorf("an ID that cleans to resources/ = %v", err)
+	}
+	resolve := func(id string) (attest.Mode, string) { return req, id }
+	held := []Unit{dirUnit("z", "skills/pay")}
+	blocked := Party{ID: "b", Mode: req, Rule: "b", Units: []Unit{dirUnit("b", "skills/pay")}, Blocked: true}
+	if out := Compare(Comparison{Run: []Party{blocked}, Record: held, Resolve: resolve}); len(out.Skipped) != 0 {
+		t.Errorf("a blocked record is listed: %+v", out.Skipped)
+	}
+	if out := Compare(Comparison{Run: []Party{party("a", req, dirUnit("a", "skills/pay"))}, Record: held, Resolve: resolve}); out.Skipped["a"].Other != "z" {
+		t.Errorf("a require holder that sorts later = %+v", out.Skipped)
+	}
+	if c, ok := TouchesRecord("n", []Unit{fileUnit("n", "Skills/pay/x.sh")}, held); !ok || c.Constraint != attest.ConstraintDirectory {
+		t.Errorf("a file inside a recorded directory = %+v, %v", c, ok)
+	}
+	if _, ok := TouchesRecord("n", []Unit{{Kind: UnitEntry, Path: ".mcp.json", Entry: "mcpServers.x", ID: "n"}}, held); ok {
+		t.Error("an entry of another file touches nothing")
+	}
+}

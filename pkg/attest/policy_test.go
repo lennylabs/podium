@@ -410,3 +410,20 @@ func TestPlanAndRequirementFailure(t *testing.T) {
 	wantFailure(t, attest.RequirementFailure(nil), attest.CodeAttestationInvalid, string(sign.ReasonSignature))
 	wantFailure(t, attest.RequirementFailure([]attest.SignerObservation{{Reason: sign.ReasonChain}, {Reason: sign.ReasonTime}}), attest.CodeAttestationInvalid, string(sign.ReasonChain))
 }
+
+// Spec: §6.6.2 (Unreadable record) — a nil policy holds no require rule,
+// and a default of require holds one.
+func TestPolicy_HoldsRequire(t *testing.T) {
+	t.Parallel()
+	if (*attest.Policy)(nil).HoldsRequire() {
+		t.Error("a nil policy holds require")
+	}
+	p, err := attest.NewPolicy(attest.Source{Class: attest.UserSource, Name: "x", DefaultMode: attest.ModeRequire})
+	if err != nil || !p.HoldsRequire() {
+		t.Errorf("a require default = %v, %v", p, err)
+	}
+	p, err = attest.NewPolicy(attest.Source{Class: attest.UserSource, Name: "x", DefaultMode: attest.ModeWarn})
+	if err != nil || p.HoldsRequire() {
+		t.Errorf("a warn default = %v, %v", p, err)
+	}
+}

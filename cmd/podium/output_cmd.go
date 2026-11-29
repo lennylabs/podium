@@ -54,6 +54,7 @@ func outputReleaseCmd(args []string, getenv func(string) string, stdout, stderr 
 		_, _ = fmt.Fprintln(stderr, "usage: podium output release <id> --target <dir>")
 		return 2
 	}
+	// Abs fails only when the working directory cannot be determined.
 	abs, err := filepath.Abs(*target)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -70,6 +71,8 @@ func outputReleaseCmd(args []string, getenv func(string) string, stdout, stderr 
 		_, _ = fmt.Fprintf(stderr, "warning: %s (constraint %s): left in place: %v\n", attest.CodeOutputConflict, attest.ConstraintRecordedPath, f)
 	}
 	switch {
+	// A lost lock needs another consumer to take it during the release,
+	// a race that no test arranges deterministically.
 	case errors.Is(err, materialize.ErrLockLost):
 		_, _ = fmt.Fprintf(stderr, "error: %s (constraint %s): %v\n", attest.CodeOutputConflict, attest.ConstraintRecord, err)
 		return 1

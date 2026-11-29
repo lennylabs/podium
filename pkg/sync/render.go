@@ -187,6 +187,11 @@ func contestRendered(rendered []renderedFile, units map[string][]materialize.Uni
 	parties := make([]materialize.Party, 0, len(units))
 	for _, id := range slices.Sorted(maps.Keys(units)) {
 		for _, u := range units[id] {
+			// The built-in emitters place components under the plugin
+			// subtree or skills/<n>/ and hooks under .podium/resources/<id>/,
+			// and resource paths are well-formed, so no built-in component
+			// reaches a manifest or reserved path; the check guards an
+			// emitter that would.
 			err := materialize.CheckReservedUnit(u)
 			if err == nil && u.Kind == materialize.UnitFile && manifests[materialize.FoldPath(u.Path)] {
 				err = fmt.Errorf("%q is a manifest path of the output", u.Path)
@@ -313,6 +318,8 @@ func renderAll(ctx context.Context, emitters map[string]adapter.MarketplaceEmitt
 	for _, id := range ids {
 		emitter := emitters[id]
 		files, err := renderEmitter(ctx, emitter, assignments, marketplaceName, units)
+		// No built-in emitter returns an error; the guard keeps one that
+		// would from rendering a partial tree.
 		if err != nil {
 			return nil, nil, err
 		}

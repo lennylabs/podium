@@ -104,6 +104,8 @@ func WriteOutputRecord(destination string, rec *OutputRecord) error {
 	slices.SortStableFunc(out.Units, func(a, b Unit) int {
 		return strings.Compare(a.ID+"\x00"+a.key(), b.ID+"\x00"+b.key())
 	})
+	// A record of strings and booleans always marshals; the guard keeps
+	// the error of a future member type.
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return err
@@ -275,6 +277,9 @@ func ReleaseOutput(ctx context.Context, destination, id string, staleAfter time.
 	if len(units) == 0 {
 		return nil, invalid, false, nil
 	}
+	// RemoveUnits and the check below fail only when another consumer took
+	// the lock during the release, a race that no test arranges
+	// deterministically; TestRecordLock_LostLock covers the check itself.
 	failed, err = RemoveUnits(destination, units, l.Check)
 	if err != nil {
 		return failed, invalid, true, err
