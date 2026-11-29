@@ -148,7 +148,7 @@ func TestInit_AddsGitignoreEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read .gitignore: %v", err)
 	}
-	for _, want := range []string{".podium/sync.local.yaml", ".podium/overlay/"} {
+	for _, want := range []string{".podium/sync.local.yaml", ".podium/overlay/", ".podium/outputs.json.lock"} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf(".gitignore missing %q:\n%s", want, body)
 		}

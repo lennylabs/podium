@@ -367,6 +367,10 @@ type podiumLinkingAdapter struct {
 
 func (podiumLinkingAdapter) ID() string { return "podium-linking" }
 
+func (podiumLinkingAdapter) Units(context.Context, adapter.Source, []adapter.File) adapter.Units {
+	return adapter.Units{}
+}
+
 func (a podiumLinkingAdapter) Adapt(_ context.Context, src adapter.Source) ([]adapter.File, error) {
 	link := filepath.Join(a.target, ".podium")
 	if _, err := os.Lstat(link); errors.Is(err, fs.ErrNotExist) {

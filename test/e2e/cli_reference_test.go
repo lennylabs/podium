@@ -320,6 +320,9 @@ func TestCLI_InitWritesSyncYAML(t *testing.T) {
 	gi := readFile(t, filepath.Join(ws, ".gitignore"))
 	cliContains(t, gi, ".podium/sync.local.yaml", "gitignore")
 	cliContains(t, gi, ".podium/overlay/", "gitignore")
+	// Spec: §6.6.2 (Committed records) — a committed lock of the output
+	// record would block each fresh checkout until it is stale.
+	cliContains(t, gi, ".podium/outputs.json.lock", "gitignore")
 }
 
 // spec: doc "podium init", scope table row `--global`.

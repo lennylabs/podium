@@ -720,6 +720,20 @@ When a registry is configured, override re-materializes the target through the s
 
 The re-materialization also reports the [listing budget](#listing-budget) of the harness. Under `check: error`, an excess or an oversized entry exits 1 and keeps the recorded toggles. Before it records a toggle, an override that re-materializes validates the `listing_budgets` entry for its harness, and an invalid entry exits 2 with no toggle recorded. An override that does not re-materialize validates no entry and computes no listing. `--dry-run`, an override with no registry, and an interactive checklist that is cancelled, saves no change, or runs with neither a terminal nor piped commands are such overrides. A `sync.yaml` that does not load, including on a `listing_budgets` value of the wrong YAML type, is ignored as before: the registry and the harness come from the flags, the environment, or the lock, and the listing uses the default budget.
 
+### `podium output release`
+
+Ends the hold of an ID on the output of a destination: removes every unit of the ID from the output record `.podium/outputs.json` of that destination, reserved or present, and deletes the output of that ID that is still there.
+
+```
+podium output release <id> --target <dir>
+```
+
+| Flag | Effect |
+|:--|:--|
+| `--target <dir>` | Destination whose output record holds the ID. Required. |
+
+The command takes the lock of the record and deletes only recorded regular files inside the destination, never a directory recursively, so a file that the record does not list stays with its directory. A unit whose path breaks the rule for recorded paths is named on standard error and left in place. It exits 0 when it released the ID, 1 when the record lists no unit of the ID or an output could not be removed, and 2 on a usage error, a record that cannot be read, a lock that outlasts its wait, or a `PODIUM_LOCK_STALE_AFTER` that is not a duration of at least `10s`. An operator who releases a holder in favour of another ID also excludes the released ID from the scope of the target, because a destination that holds neither ID skips both. Spec §6.6.2 *Output Record* states the rule.
+
 ### `podium sync save-as`
 
 Captures the current materialized set as a YAML profile in `sync.yaml`.

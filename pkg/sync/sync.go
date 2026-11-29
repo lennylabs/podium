@@ -63,6 +63,10 @@ var (
 // directory where adapter output lands. AdapterID selects the HarnessAdapter
 // from the registry; the default is "none" (canonical layout pass-through).
 type Options struct {
+	// LockStaleAfter is the staleness limit of the lock of the output
+	// record, PODIUM_LOCK_STALE_AFTER, which the caller validates at its
+	// start; zero is the default of 10 seconds (§6.6.2 Locking).
+	LockStaleAfter  time.Duration
 	RegistryPath    string
 	Target          string
 	AdapterID       string
@@ -371,24 +375,38 @@ func Run(opts Options) (*Result, error) {
 	// attestation check decide each selected record before anything is
 	// written. A refused record is skipped and its previous output kept.
 	records, refused, blocked := checkSelected(context.Background(), selectRecords(opts.Scope, view.records, toggles), priorLock, view.att, res)
+	// Spec: §6.6.2 — the output record of the target, under its lock when
+	// the policy keeps one, is read before the comparison.
+	tr, err := openTargetRecord(opts.Target, view.att, opts.LockStaleAfter, opts.DryRun, res)
+	if err != nil {
+		return nil, err
+	}
+	defer tr.release()
 
 	adapted := make([]adaptedRecord, 0, len(records))
 	for _, rec := range records {
-		out, skip, err := adaptRecord(a, opts.Target, rec)
+		ar, skip, err := adaptRecord(a, opts.Target, rec)
 		if err != nil {
+			var f *attest.Failure
+			if errors.As(err, &f) && f.Constraint == attest.ConstraintReservedPath {
+				// Spec: §6.6 (Reserved paths) — a record whose output
+				// would write a reserved path is skipped whole.
+				refused[rec.ID] = true
+				res.Dropped = append(res.Dropped, refusalDrop(rec.ID, err))
+				continue
+			}
 			return nil, err
 		}
 		if skip {
 			res.Skipped = append(res.Skipped, rec.ID)
 			continue
 		}
-		adapted = append(adapted, adaptedRecord{rec: rec, files: out})
+		adapted = append(adapted, ar)
 	}
-	// Spec: §7.5 (Output paths of distinct IDs) — two IDs that write one
-	// output path refuse each other before anything is written, and a
-	// record the attestation check refused still blocks the paths its
-	// output would write.
-	contestRun(a, opts.Target, adapted, blocked, refused, res)
+	// Spec: §6.6 (Output ownership) — the output units of the run are
+	// compared before anything is written, and a record the attestation
+	// check refused still blocks the units its output would write.
+	displaced := ownershipRun(a, opts.Target, adapted, blocked, view.att, tr, refused, res)
 	all := withoutIDs(view.records, refused)
 
 	allFiles := []adapter.File{}
@@ -468,8 +486,20 @@ func Run(opts Options) (*Result, error) {
 		currentPaths[f.Path] = true
 		fileMerge[f.Path] = mergeKind(f.Op)
 	}
-	changed, fileHashes, err := writeTarget(opts.Target, allFiles, currentPaths, priorPaths, legacySplitIDs(priorLock), kept)
+	// Spec: §6.6.1 — an ID under require that takes a unit from an ID
+	// under a less strict mode removes every recorded output of that ID.
+	if err := tr.removeDisplaced(opts.Target, displaced, res); err != nil {
+		return nil, err
+	}
+	changed, fileHashes, err := writeTarget(opts.Target, allFiles, currentPaths, priorPaths, legacySplitIDs(priorLock), kept, tr.check)
 	if err != nil {
+		return nil, err
+	}
+	written := map[string]bool{}
+	for _, art := range res.Artifacts {
+		written[art.ID] = true
+	}
+	if err := tr.update(opts.Target, adapted, written, displaced, priorLock, refused, view.att); err != nil {
 		return nil, err
 	}
 
@@ -533,22 +563,26 @@ func Run(opts Options) (*Result, error) {
 	return res, nil
 }
 
-// adaptedRecord is a selected record with the output its adapter computed.
+// adaptedRecord is a selected record with the output its adapter computed
+// and the output units of that output (§6.6).
 type adaptedRecord struct {
 	rec   materialRecord
 	files []adapter.File
+	units []materialize.Unit
 }
 
 // adaptRecord computes the output of rec under the adapter a, with the
-// paths the run would record. skip reports a record whose
-// target_harnesses opts out of the adapter.
-func adaptRecord(a adapter.HarnessAdapter, target string, rec materialRecord) (out []adapter.File, skip bool, err error) {
+// paths the run would record, and its output units. skip reports a record
+// whose target_harnesses opts out of the adapter. A unit at a reserved path
+// returns a materialize.output_conflict failure with the constraint
+// reserved_path (§6.6 Reserved paths).
+func adaptRecord(a adapter.HarnessAdapter, target string, rec materialRecord) (ar adaptedRecord, skip bool, err error) {
 	// §4.3 target_harnesses: an artifact that opts out of this adapter is
 	// not materialized for it. It is skipped before adapting so its files
 	// are neither written nor counted as current (stale-file cleanup then
 	// removes any prior output for it).
 	if rec.Artifact != nil && !manifest.TargetsHarness(rec.Artifact.TargetHarnesses, a.ID()) {
-		return nil, true, nil
+		return ar, true, nil
 	}
 	// §6.9 "Adapter cannot translate an artifact": refuse to materialize a
 	// field the selected harness has no §6.7.1 equivalent for (a ✗ cell).
@@ -557,50 +591,30 @@ func adaptRecord(a adapter.HarnessAdapter, target string, rec materialRecord) (o
 	// untranslatable artifact identically (§2.2) instead of one writing a
 	// verbatim copy and the other silently producing no output.
 	if terr := adapter.ArtifactIDError(a.ID(), rec.ID); terr != nil {
-		return nil, false, fmt.Errorf("adapter %q: %w", a.ID(), terr)
+		return ar, false, fmt.Errorf("adapter %q: %w", a.ID(), terr)
 	}
 	if terr := adapter.TranslationError(a.ID(), rec.Artifact); terr != nil {
-		return nil, false, fmt.Errorf("adapter %q cannot translate %s: %w", a.ID(), rec.ID, terr)
+		return ar, false, fmt.Errorf("adapter %q cannot translate %s: %w", a.ID(), rec.ID, terr)
 	}
-	out, err = a.Adapt(context.Background(), adapter.Source{
+	src := adapter.Source{
 		ArtifactID:    rec.ID,
 		ArtifactBytes: rec.ArtifactBytes,
 		SkillBytes:    rec.SkillBytes,
 		Resources:     rec.Resources,
-	})
+	}
+	out, err := a.Adapt(context.Background(), src)
 	if err != nil {
-		return nil, false, fmt.Errorf("adapter %q failed for %s: %w", a.ID(), rec.ID, err)
+		return ar, false, fmt.Errorf("adapter %q failed for %s: %w", a.ID(), rec.ID, err)
 	}
+	stated := stripUnitPrefix(target, a.Units(context.Background(), src, out))
 	stripHarnessConfigPrefix(target, out)
-	return dropUnrecordablePaths(rec.ID, out), false, nil
-}
-
-// contestRun refuses each ID whose output path another ID of the run
-// writes, under every mode: the records the run adapted, and the records
-// the attestation check refused, whose output stays blocked. A refused ID
-// is added to refused and reported once, so its previous output and lock
-// entries are kept. The output of a blocked record that cannot be adapted
-// claims nothing.
-//
-// Spec: §7.5 (Output paths of distinct IDs)
-func contestRun(a adapter.HarnessAdapter, target string, adapted []adaptedRecord, blocked []materialRecord, refused map[string]bool, res *Result) {
-	claims := map[string][]string{}
-	for _, ar := range adapted {
-		claims[ar.rec.ID] = append(claims[ar.rec.ID], outputClaims(ar.files)...)
-	}
-	for _, rec := range blocked {
-		if out, skip, err := adaptRecord(a, target, rec); err == nil && !skip {
-			claims[rec.ID] = append(claims[rec.ID], outputClaims(out)...)
+	units := materialize.OutputUnits(rec.ID, out, stated)
+	for _, u := range units {
+		if rerr := materialize.CheckReservedUnit(u); rerr != nil {
+			return ar, false, reservedRefusal(rec.ID, u, rerr)
 		}
 	}
-	contests := contestedOutputs(claims)
-	for _, id := range slices.Sorted(maps.Keys(contests)) {
-		if refused[id] {
-			continue
-		}
-		refused[id] = true
-		res.Dropped = append(res.Dropped, refusalDrop(id, conflictFailure(id, contests[id])))
-	}
+	return adaptedRecord{rec: rec, files: dropUnrecordablePaths(rec.ID, out), units: units}, false, nil
 }
 
 // stripHarnessConfigPrefix removes the leading path segment from each
@@ -901,16 +915,26 @@ func legacySplitIDs(lock *LockFile) map[string][]string {
 // rest of the ID, such as a TOML key, in the operator's content. The lock is
 // the one record of the full ID, so this runs before the write, whose strip
 // would otherwise reach the block first. A path the stale-file cleanup
-// refuses is skipped (materialize.RewriteStale).
+// refuses is skipped (materialize.RewriteStale). check, when set, is the
+// token read of the output record's lock, and its error stops the cleanup.
 //
-// Spec: §6.7 (Encoding)
-func stripLegacySplitMarkers(target string, legacy map[string][]string) {
+// Spec: §6.7 (Encoding), §6.6.2 (Locking)
+func stripLegacySplitMarkers(target string, legacy map[string][]string, check func() error) error {
 	for rel, ids := range legacy {
+		// Spec: §6.6.2 (Locking) — a holder of the lock of the output
+		// record reads its token before each rewrite and rewrites nothing
+		// once it lost the lock.
+		if check != nil {
+			if err := check(); err != nil {
+				return err
+			}
+		}
 		strip := func(data []byte) []byte { return materialize.StripLegacySplitBlocks(data, rel, ids) }
 		if err := materialize.RewriteStale(target, rel, strip); err != nil {
 			fmt.Fprintf(os.Stderr, "sync: legacy marker cleanup: skipping %q: %v\n", rel, err)
 		}
 	}
+	return nil
 }
 
 // wholeFileHash returns the file_hash a lock entry records for a path written
@@ -1026,18 +1050,24 @@ func selectRecords(scope ScopeFilter, all []materialRecord, toggles LockToggles)
 // The second result maps each current path to the digest of its bytes on disk
 // after the write, which is the §7.5.3 file hash (materialize.FileHash) the
 // lock records for a standalone path.
-func writeTarget(target string, files []adapter.File, current map[string]bool, prior map[string]LockArtifact, legacy map[string][]string, kept keptOutput) (bool, map[string]string, error) {
+func writeTarget(target string, files []adapter.File, current map[string]bool, prior map[string]LockArtifact, legacy map[string][]string, kept keptOutput, check func() error) (bool, map[string]string, error) {
 	priorOnly := priorOnlyPaths(current, prior)
 	beforeCurrent, unobservedCurrent := tolerantDigests(current, readRecorded(target))
 	beforePrior, unobservedPrior := tolerantDigests(priorOnly, readRecorded(target))
-	stripLegacySplitMarkers(target, legacy)
+	if err := stripLegacySplitMarkers(target, legacy, check); err != nil {
+		return false, nil, err
+	}
 
-	if err := materialize.WriteKeeping(target, files, kept.keepFunc()); err != nil {
+	if err := materialize.WriteChecked(target, files, kept.keepFunc(), check); err != nil {
 		return false, nil, err
 	}
 	// A workspace sync keeps a stale file the hash check refuses and only
-	// reports it (§7.5.3); removeStalePaths has already named each one.
-	_ = removeStalePaths(target, prior, current, kept)
+	// reports it (§7.5.3); removeStalePaths has already named each one. A
+	// holder of the lock of the output record reads its token before each
+	// removal and removes nothing once it lost the lock (§6.6.2 Locking).
+	if _, err := removeStalePaths(target, prior, current, kept, check); err != nil {
+		return false, nil, err
+	}
 
 	afterCurrent, err := onDiskDigests(target, current)
 	if err != nil {
@@ -1139,7 +1169,7 @@ func mergeDigests(a, b map[string]string) map[string]string {
 // its only file is removed.
 //
 // Spec: §7.5.3
-func removeStalePaths(target string, prior map[string]LockArtifact, current map[string]bool, kept keptOutput) []StaleFileKept {
+func removeStalePaths(target string, prior map[string]LockArtifact, current map[string]bool, kept keptOutput, check func() error) ([]StaleFileKept, error) {
 	var live []os.FileInfo
 	var left []StaleFileKept
 	for _, p := range slices.Sorted(maps.Keys(prior)) {
@@ -1157,6 +1187,11 @@ func removeStalePaths(target string, prior map[string]LockArtifact, current map[
 		if aliasesLive(target, p, live) {
 			continue
 		}
+		if check != nil {
+			if err := check(); err != nil {
+				return left, err
+			}
+		}
 		if entry.Merge != "" {
 			reconcileOrphanConfig(target, p, entry.Merge, kept.keepFunc())
 			continue
@@ -1168,7 +1203,7 @@ func removeStalePaths(target string, prior map[string]LockArtifact, current map[
 			}
 		}
 	}
-	return left
+	return left, nil
 }
 
 // liveFiles returns the file information of every path the run wrote and

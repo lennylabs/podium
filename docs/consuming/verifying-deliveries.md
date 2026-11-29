@@ -403,18 +403,21 @@ trust policy* states the format.
   ID the sync requested. A failure is `materialize.request_mismatch` under every
   mode. A sync manifest that lists one ID more than once has every record of
   that ID refused with the constraint `duplicate_id`.
-- **Output paths.** Before it writes, the sync computes the output paths of
-  every selected record. Two distinct IDs that write one file, compared byte
-  for byte and with ASCII letters folded to lower case, are both refused with
-  `materialize.output_conflict` under every mode, so `Finance/pay` cannot
-  write over the output of an attested `finance/pay` on a file system that
-  ignores case. A record that the attestation check refused still blocks its
-  paths. Files that a config merge shares, such as `.mcp.json`, are not
-  compared as files, but the named entries a record adds to them are: two IDs
-  that add `mcpServers.db` to `.mcp.json`, or `[mcp_servers.db]` to
-  `.codex/config.toml`, are both refused with the constraint `entry`. Paths
-  that differ only in Unicode normalization, and a file one ID writes inside a
-  directory another ID owns, are not compared yet. A record that the run's scope does not select is not written, and the
+- **Output ownership.** Before it writes, the sync compares the output units
+  of every selected record: the files it writes whole, the directories it
+  owns, such as the skill directory `.claude/skills/<name>/`, and the named
+  entries it adds to shared files, such as `mcpServers.db` in `.mcp.json` or
+  `[mcp_servers.db]` in `.codex/config.toml`. Paths and names are compared in
+  a folded form that ignores letter case, Unicode composition, the code points
+  HFS+ ignores, and trailing dots and spaces. When two IDs under different
+  policy rules contest a unit, the ID under `require` keeps it and the other
+  is skipped with `materialize.output_conflict`. Between two `require` rules
+  the ID that holds the unit keeps it, and both are skipped when neither
+  does. A contest whose stricter mode is `warn` is a warning, and two IDs
+  under `none` or under one rule are written as before. A record that the
+  attestation check refused still blocks its units, and a record whose output
+  would lie under `.podium/` or `.git` is skipped with the constraint
+  `reserved_path`. Spec §6.6.1 *Output Ownership* states the rule. A record that the run's scope does not select is not written, and the
   sync reports no refusal for it.
 - **Selected records under `warn` or `require`.** The attestation check runs on
   each record that the run's scope selects. Against a server registry it

@@ -301,6 +301,9 @@ type config struct {
 	// attestation is the resolved §4.7.11 consumer trust policy of every
 	// source, built by loadConfig.
 	attestation *consumerAttestation
+	// lockStaleAfter is PODIUM_LOCK_STALE_AFTER, the staleness limit of
+	// the lock of the output record (§6.6.2 Locking).
+	lockStaleAfter time.Duration
 }
 
 // loadConfig reads the configuration of the bridge. paths locates the user
@@ -457,6 +460,13 @@ func loadConfig(paths systemPaths) (*config, error) {
 	if err := checkServerVersionFromSyncYAML(buildinfo.Version, cwd, home); err != nil {
 		return nil, err
 	}
+	// Spec: §6.6.2 (Locking) — PODIUM_LOCK_STALE_AFTER is checked at the
+	// start, whatever the policy.
+	staleAfter, serr := materialize.ReadLockStaleAfter(os.Getenv)
+	if serr != nil {
+		return nil, serr
+	}
+	c.lockStaleAfter = staleAfter
 	// §4.7.11: the consumer trust policy of every source, loaded once at
 	// the start. A source that cannot be loaded refuses the start.
 	att, err := loadConsumerAttestation(attestationInputs{
@@ -2268,10 +2278,11 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 			out = hookedOut
 			// §13.8: child span for the §6.6 materialization write stage.
 			_, matSpan := tracing.Tracer().Start(s.reqCtx(), "materialize")
-			werr := writeLoadedArtifact(root, resp.ID, out)
+			ownWarnings, werr := s.writeOwned(s.reqCtx(), root, resp.ID, a, src, out)
 			matSpan.End()
+			warnings = append(warnings, ownWarnings...)
 			if werr != nil {
-				return materializeFailure(werr)
+				return ownershipResult(werr, resp.ID)
 			}
 			for _, f := range out {
 				materialized = append(materialized, filepath.Join(root, filepath.FromSlash(f.Path)))
@@ -2528,8 +2539,10 @@ func (s *mcpServer) loadArtifactFromOverlay(rec *filesystem.ArtifactRecord, args
 			}
 			warnings = append(warnings, hookWarnings...)
 			out = hookedOut
-			if err := writeLoadedArtifact(root, rec.ID, out); err != nil {
-				return materializeFailure(err)
+			ownWarnings, werr := s.writeOwned(context.Background(), root, rec.ID, a, src, out)
+			warnings = append(warnings, ownWarnings...)
+			if werr != nil {
+				return ownershipResult(werr, rec.ID)
 			}
 			for _, f := range out {
 				materialized = append(materialized, filepath.Join(root, filepath.FromSlash(f.Path)))

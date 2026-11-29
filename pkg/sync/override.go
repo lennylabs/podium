@@ -23,7 +23,10 @@ var (
 
 // OverrideOptions captures the §7.5.5 invocation parameters.
 type OverrideOptions struct {
-	Target string
+	// LockStaleAfter is passed to the run that materializes the change
+	// (Options.LockStaleAfter).
+	LockStaleAfter time.Duration
+	Target         string
 	// Add IDs to materialize on top of the resolved profile.
 	Add []string
 	// Remove IDs to drop from the resolved profile.
@@ -172,6 +175,7 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 	var remat *Result
 	if !opts.DryRun && opts.RegistryPath != "" {
 		res, err := Run(Options{
+			LockStaleAfter:  opts.LockStaleAfter,
 			RegistryPath:    opts.RegistryPath,
 			Target:          opts.Target,
 			AdapterID:       opts.AdapterID,

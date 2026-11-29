@@ -7,6 +7,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/manifest"
+	"github.com/lennylabs/podium/pkg/materialize"
 	"github.com/lennylabs/podium/pkg/spi"
 )
 
@@ -26,12 +27,12 @@ func TestRenderEmitter_RefusesMCPServerName(t *testing.T) {
 		}
 		return []assigned{{record: Record{ID: "ops/db", Artifact: art, ArtifactBytes: doc(name)}, plugin: PluginFilter{Name: "ops"}}}
 	}
-	_, err := renderEmitter(context.Background(), adapter.CodexMarketplace{}, record(`db\n[x]`), "acme")
+	_, err := renderEmitter(context.Background(), adapter.CodexMarketplace{}, record(`db\n[x]`), "acme", map[string][]materialize.Unit{})
 	var se *spi.Error
 	if !errors.As(err, &se) || se.Code != "materialize.untranslatable" {
 		t.Fatalf("render err = %v, want materialize.untranslatable", err)
 	}
-	files, err := renderEmitter(context.Background(), adapter.CodexMarketplace{}, record("db"), "acme")
+	files, err := renderEmitter(context.Background(), adapter.CodexMarketplace{}, record("db"), "acme", map[string][]materialize.Unit{})
 	if err != nil || len(files) == 0 {
 		t.Fatalf("render of a valid name = %v, %v", files, err)
 	}

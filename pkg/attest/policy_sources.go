@@ -94,6 +94,28 @@ func (p *Policy) AboveNone() bool {
 	return false
 }
 
+// HoldsRequire reports whether the default mode or any rule of the policy
+// is require. A consumer whose policy holds one writes nothing to a
+// destination whose output record cannot be read (§6.6.2 Unreadable record).
+//
+// Spec: §6.6.2 (Unreadable record)
+func (p *Policy) HoldsRequire() bool {
+	if p == nil {
+		return false
+	}
+	if p.defaultMode == ModeRequire {
+		return true
+	}
+	for _, ref := range p.files {
+		for _, r := range ref.file.Document.Rules {
+			if r.Mode == ModeRequire {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // RuleMatch is the rule that one applying file resolves an ID to.
 type RuleMatch struct {
 	// File is the policy file, and Index the rule's position in it.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/manifest"
+	"github.com/lennylabs/podium/pkg/materialize"
 	"github.com/lennylabs/podium/pkg/spi"
 )
 
@@ -44,7 +45,7 @@ func TestWriteTarget_RemovesLegacySplitMarkers(t *testing.T) {
 	hook := adapter.File{Path: rel, Op: adapter.OpInject, Key: "ops/hook",
 		Content: []byte("[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"x\"\n")}
 	changed, _, err := writeTarget(target, []adapter.File{hook}, map[string]bool{rel: true},
-		map[string]LockArtifact{rel: lock.Artifacts[0]}, ids, keptOutput{})
+		map[string]LockArtifact{rel: lock.Artifacts[0]}, ids, keptOutput{}, nil)
 	if err != nil || !changed {
 		t.Fatalf("writeTarget = (%v, %v), want (true, nil)", changed, err)
 	}
@@ -61,6 +62,25 @@ func TestWriteTarget_RemovesLegacySplitMarkers(t *testing.T) {
 	}
 }
 
+// Spec: §6.7 (Encoding), §6.6.2 (Locking) — a holder that lost the lock of
+// the output record rewrites no file in the legacy marker cleanup.
+func TestWriteTarget_LegacyCleanupReadsTheToken(t *testing.T) {
+	t.Parallel()
+	const id = "ops/x\nz"
+	const rel = ".codex/config.toml"
+	legacy := "# podium:begin:" + id + "\n[mcp_servers.x]\n# podium:end:" + id + "\n"
+	target := t.TempDir()
+	writeFile(t, filepath.Join(target, filepath.FromSlash(rel)), legacy)
+	lost := errors.New("lock lost")
+	_, _, err := writeTarget(target, nil, map[string]bool{}, nil, map[string][]string{rel: {id}}, keptOutput{}, func() error { return lost })
+	if !errors.Is(err, lost) {
+		t.Fatalf("writeTarget = %v, want the lost lock", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(target, filepath.FromSlash(rel))); string(data) != legacy {
+		t.Errorf("a holder that lost the lock rewrote %s:\n%s", rel, data)
+	}
+}
+
 // Spec: §4.2 (Control characters in canonical IDs), §7.8 — a render fails
 // its target on a record whose ID holds a control character.
 func TestRenderEmitter_RefusesIDControlCharacter(t *testing.T) {
@@ -71,7 +91,7 @@ func TestRenderEmitter_RefusesIDControlCharacter(t *testing.T) {
 		t.Fatal(err)
 	}
 	recs := []assigned{{record: Record{ID: "ops/x\ny", Artifact: art, ArtifactBytes: doc}, plugin: PluginFilter{Name: "ops"}}}
-	_, err = renderEmitter(t.Context(), adapter.ClaudeMarketplace{}, recs, "acme")
+	_, err = renderEmitter(t.Context(), adapter.ClaudeMarketplace{}, recs, "acme", map[string][]materialize.Unit{})
 	var se *spi.Error
 	if !errors.As(err, &se) || se.Details["constraint"] != "id_control_character" {
 		t.Fatalf("render err = %v, want id_control_character", err)
@@ -83,7 +103,9 @@ func TestRenderEmitter_RefusesIDControlCharacter(t *testing.T) {
 func TestStripLegacySplitMarkers_SkipsRefusedPaths(t *testing.T) {
 	t.Parallel()
 	target := t.TempDir()
-	stripLegacySplitMarkers(target, map[string][]string{".git/config": {"a\nb"}, "absent.toml": {"a\nb"}})
+	if err := stripLegacySplitMarkers(target, map[string][]string{".git/config": {"a\nb"}, "absent.toml": {"a\nb"}}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(filepath.Join(target, "absent.toml")); !os.IsNotExist(err) {
 		t.Errorf("absent.toml was created: %v", err)
 	}

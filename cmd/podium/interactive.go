@@ -342,15 +342,16 @@ func runSyncOverrideInteractive(target, registryFlag, harnessFlag string, dryRun
 		}
 	}
 	ovr, err := sync.Override(sync.OverrideOptions{
-		Target:        target,
-		Add:           res.Add,
-		Remove:        res.Remove,
-		DryRun:        dryRun,
-		RegistryPath:  registryPath,
-		AdapterID:     harness,
-		Delivery:      delivery,
-		OnUnparseable: onUnparseable,
-		Attestation:   attestation,
+		LockStaleAfter: syncLockStaleAfter,
+		Target:         target,
+		Add:            res.Add,
+		Remove:         res.Remove,
+		DryRun:         dryRun,
+		RegistryPath:   registryPath,
+		AdapterID:      harness,
+		Delivery:       delivery,
+		OnUnparseable:  onUnparseable,
+		Attestation:    attestation,
 	})
 	if err != nil {
 		if reportDeliveryConfigError(err, "") || reportAttestationConfigError(err, "") {

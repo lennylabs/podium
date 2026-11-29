@@ -133,6 +133,13 @@ type HarnessAdapter interface {
 	// must not perform IO; the returned files are written by
 	// pkg/materialize under the sandbox contract.
 	Adapt(ctx context.Context, src Source) ([]File, error)
+
+	// UnitStater states the owned directories and the named entries of
+	// the output, which a consumer compares before it writes (§6.6 Output
+	// ownership). An adapter that states none protects each file it
+	// writes and nothing beside them, so an adapter whose harness reads a
+	// directory as one artifact states that directory.
+	UnitStater
 }
 
 // Registry holds the set of HarnessAdapter implementations registered by

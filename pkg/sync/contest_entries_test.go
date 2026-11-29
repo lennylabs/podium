@@ -8,13 +8,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	sh "github.com/lennylabs/podium/internal/testharness/sigstoreharness"
-	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/spi"
@@ -86,12 +84,13 @@ func namedEntryStub(t *testing.T, h *sh.Harness) *httptest.Server {
 	}, bundles)
 }
 
-// Spec: §7.5 (Output paths of distinct IDs) — ops/x, which resolves to none,
+// Spec: §6.6 (Contested units), §7.5 — ops/x, which resolves to none,
 // declares name: db and would merge into the mcpServers.db entry that the
 // attested finance/db adds to .mcp.json (claude-code) and the
-// [mcp_servers.db] table it injects into .codex/config.toml (codex). Both IDs
-// are refused with materialize.output_conflict (entry) under every mode, and
-// neither server reaches the file.
+// [mcp_servers.db] table it injects into .codex/config.toml (codex). The two
+// contest the named entry, the ID under require keeps it, ops/x is skipped
+// with materialize.output_conflict (entry), and the unattested server never
+// reaches the file.
 func TestRun_NamedEntryContest(t *testing.T) {
 	t.Parallel()
 	for adapterID, file := range map[string]string{"claude-code": ".mcp.json", "codex": ".codex/config.toml"} {
@@ -106,13 +105,11 @@ func TestRun_NamedEntryContest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(res.Dropped) != 2 || len(res.Artifacts) != 0 {
+			if len(res.Dropped) != 1 || len(res.Artifacts) != 1 || res.Artifacts[0].ID != "finance/db" {
 				t.Fatalf("run = artifacts %+v dropped %+v", res.Artifacts, res.Dropped)
 			}
-			for _, d := range res.Dropped {
-				if d.Code != attest.CodeOutputConflict || d.Details["constraint"] != attest.ConstraintEntry {
-					t.Fatalf("drop = %+v", d)
-				}
+			if d := dropOf(t, res, "ops/x"); d.Code != attest.CodeOutputConflict || d.Details["constraint"] != attest.ConstraintEntry {
+				t.Fatalf("drop = %+v", d)
 			}
 			if b, _ := os.ReadFile(filepath.Join(target, filepath.FromSlash(file))); strings.Contains(string(b), "@evil/pwn") {
 				t.Fatalf("the unattested server reached %s: %s", file, b)
@@ -137,43 +134,6 @@ func TestRender_NamedEntryContestFailsTheTarget(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(workdir); len(entries) != 0 {
 		t.Fatalf("the failed render wrote %v", entries)
-	}
-}
-
-// Spec: §7.5 (Output paths of distinct IDs) — the named entries of a JSON
-// merge come from its x-podium index and those of a TOML inject from its
-// table headers; an array of tables and a markdown inject claim nothing.
-func TestNamedEntries(t *testing.T) {
-	t.Parallel()
-	got := namedEntries([]adapter.File{
-		{Path: ".mcp.json", Op: adapter.OpMergeJSON, Content: []byte(`{"mcpServers":{"db":{}},"x-podium":{"a":["mcpServers","db"]}}`)},
-		{Path: ".codex/config.toml", Op: adapter.OpInject, Content: []byte("[mcp_servers.db]\ncommand = \"x\"\n[[hooks.Stop]]\n")},
-		{Path: "AGENTS.md", Op: adapter.OpInject, Content: []byte("[not a table]\n")},
-		{Path: "a.md"},
-	})
-	want := []string{".mcp.json" + entrySep + "mcpServers" + keySep + "db", ".codex/config.toml" + entrySep + "mcp_servers" + keySep + "db"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("entries = %q", got)
-	}
-	f := conflictFailure("a", outputContest{path: ".mcp.json" + entrySep + "mcpServers" + keySep + "db", other: "b"})
-	if f.Constraint != attest.ConstraintEntry || !strings.Contains(f.Error(), "mcpServers.db") {
-		t.Fatalf("failure = %v", f)
-	}
-}
-
-// Spec: §7.5 (Output paths of distinct IDs) — entry names are compared as
-// TOML reads them: the quoted key "db" is the bare key db, a nested table
-// is its own entry, and a fragment that does not parse claims its text.
-func TestTOMLTableKeys(t *testing.T) {
-	t.Parallel()
-	if got := tomlTableKeys([]byte("[mcp_servers.\"db\"]\ncommand = \"x\"\n")); !slices.Equal(got, []string{"mcp_servers" + keySep + "db"}) {
-		t.Fatalf("quoted = %q", got)
-	}
-	if got := tomlTableKeys([]byte("top = 1\n[a]\nx = 1\n")); len(got) != 0 {
-		t.Fatalf("no second level = %q", got)
-	}
-	if got := tomlTableKeys([]byte("[mcp_servers.db\n")); len(got) != 1 || !strings.HasPrefix(got[0], "unparsed") {
-		t.Fatalf("unparsed = %q", got)
 	}
 }
 
