@@ -1127,7 +1127,7 @@ The command writes the resolved members on standard error before it registers.
 
 | Case | Exit |
 |:--|:--|
-| A preset other than `github-actions`, the preset without `--repo`, the preset with `--trust-layer-root`, `--trust-requirements-file`, a binding flag, or `--trust-instance`, or an invalid `PODIUM_GITHUB_API_TIMEOUT` | `2`, with no request |
+| A preset other than `github-actions`, the preset without `--repo`, the preset with `--trust-layer-root`, `--trust-requirements-file`, `--trust-public-key`, a binding flag, or `--trust-instance`, or an invalid `PODIUM_GITHUB_API_TIMEOUT` | `2`, with no request |
 | A `--repo` that is not `https://github.com/<owner>/<repo>`, `git@github.com:<owner>/<repo>`, or `ssh://git@github.com/<owner>/<repo>`, each optionally ending in `.git` | `1`, with no request |
 | A request that fails, reaches its deadline, or receives a status other than 200 | `1` |
 | A record whose name differs from the name in `--repo`, as for a renamed repository | `1`, naming the current name |

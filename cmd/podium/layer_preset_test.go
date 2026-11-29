@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -111,6 +113,10 @@ func TestTrustPreset_Resolves(t *testing.T) {
 // Spec: §7.3.1 (Trust preset) — a usage error exits 2 before any request.
 func TestTrustPreset_UsageErrors(t *testing.T) {
 	api := newFakeGitHub(t, nil)
+	keyFile := filepath.Join(t.TempDir(), "cosign.pub")
+	if err := os.WriteFile(keyFile, []byte("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name, repo string
 		env        map[string]string
@@ -120,12 +126,16 @@ func TestTrustPreset_UsageErrors(t *testing.T) {
 		{"unknown preset", "https://github.com/acme/x", nil, []string{"--trust-preset", "gitlab"}, "is no preset"},
 		{"no repo", "", nil, nil, "applies to a --repo registration"},
 		{"binding flag", "https://github.com/acme/x", nil, []string{"--trust-signer", "a=b", "--trust-source-owner-id", "1", "--trust-instance", "github"}, "sets --trust-source-owner-id, --trust-instance"},
+		// The preset resolves a keyless signer, so a key-based signer beside
+		// it would be dropped rather than registered.
+		{"public key", "https://github.com/acme/x", nil, []string{"--trust-public-key", keyFile}, "sets --trust-public-key"},
 		{"timeout", "https://github.com/acme/x", map[string]string{"PODIUM_GITHUB_API_TIMEOUT": "0s"}, nil, "PODIUM_GITHUB_API_TIMEOUT"},
 	}
 	for _, c := range cases {
+		before := api.requests.Load()
 		_, code, stderr := presetCall(t, api.URL, c.repo, c.env, c.args...)
-		if code != 2 || !strings.Contains(stderr, c.want) {
-			t.Errorf("%s: code %d, stderr %q, want %q", c.name, code, stderr, c.want)
+		if code != 2 || !strings.Contains(stderr, c.want) || api.requests.Load() != before {
+			t.Errorf("%s: code %d, stderr %q, %d requests, want %q and no request", c.name, code, stderr, api.requests.Load()-before, c.want)
 		}
 	}
 	if n := api.requests.Load(); n != 0 {
