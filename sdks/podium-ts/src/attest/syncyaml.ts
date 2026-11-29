@@ -285,7 +285,11 @@ class Block {
   // value parses what follows "key:" or "- " on a line: rest of the line, or
   // the more indented lines below it.
   value(rest: string, parentIndent: number, seqAllowedAtParent: boolean): Node {
-    const text = trimBlank(rest);
+    // A comment after "key:" or "- " leaves the value to the lines below,
+    // as in "defaults: # shared" above an indented block. The # follows a
+    // blank here, because a key ends at a ":" followed by a blank.
+    const blank = trimBlank(rest);
+    const text = blank.startsWith("#") ? "" : blank;
     if (text !== "") {
       this.pos++;
       const next = this.peek();
@@ -399,11 +403,19 @@ export function parseSyncYAML(text: string): Node | undefined {
   if (NOT_PRINTABLE.test(text)) throw new Unsupported("a character that YAML does not allow in a stream");
   const lines: Line[] = [];
   let started = false;
-  // A byte order mark is skipped at the start of the stream alone; elsewhere
-  // yaml.v3 reads it as text, as this reader does.
-  for (const raw of text.replace(/^\uFEFF/, "").split(LINE_BREAK)) {
+  // A byte order mark is skipped at the start of the stream; elsewhere
+  // yaml.v3 reads it as text, as this reader does. yaml.v3 also skips a
+  // second mark at the start, and then misreads the columns of what follows
+  // it ("\uFEFF\uFEFFa: 1\nb: 2" does not parse, and a later top-level key
+  // loses its first character), so a second mark is refused.
+  const body = text.replace(/^\uFEFF/, "");
+  if (body.startsWith("\uFEFF")) throw new Unsupported("a second byte order mark at the start of the stream");
+  for (const raw of body.split(LINE_BREAK)) {
     const trimmed = trimBlank(raw);
-    if (/^[ ]*\t/.test(raw) && trimmed !== "") throw new Unsupported("a tab in indentation");
+    // yaml.v3 refuses a tab in the blanks that begin a line, also on a line
+    // that holds nothing else or only a comment ("found character that
+    // cannot start any token"), so a blank line with a tab is refused too.
+    if (/^[ ]*\t/.test(raw)) throw new Unsupported("a tab in indentation");
     if (trimmed === "" || trimmed.startsWith("#")) continue;
     if (raw.startsWith("%")) throw new Unsupported("a directive");
     if (/^(---|\.\.\.)([ \t]|$)/.test(raw)) {

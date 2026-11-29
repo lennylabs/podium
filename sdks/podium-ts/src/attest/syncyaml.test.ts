@@ -203,8 +203,14 @@ describe("deep nesting", () => {
 describe("sync_yaml_block vectors", () => {
   const consumer = JSON.parse(readFileSync(new URL("../../../../test/vectors/attestation-consumer.json", import.meta.url), "utf-8"));
   // The cases Go reads through a construct this reader refuses because it
-  // carries no YAML library (§7.6.3), which fails closed.
-  const subsetRefused: Record<string, string> = { "accepted-layer-root-tagged-str-key": "a tag" };
+  // carries no YAML library (§7.6.3), which fails closed. yaml.v3 skips a
+  // second byte order mark at the start of the stream and then misreads the
+  // columns after it, so the reader refuses a second mark.
+  const subsetRefused: Record<string, string> = {
+    "accepted-layer-root-tagged-str-key": "a tag",
+    "bom-two-at-start": "a second byte order mark at the start",
+    "bom-three-at-start": "a second byte order mark at the start",
+  };
   for (const c of consumer.sync_yaml_block) {
     it(c.name, () => {
       let keys;
@@ -310,6 +316,20 @@ describe("white space and line breaks", () => {
     ]) {
       expect(outcome(text, true), JSON.stringify(text)).toBe("refused");
     }
+  });
+  it("refuses a second byte order mark at the start of the stream, never reading it as no block", () => {
+    expect(readAttestationBlock("\ufeffdefaults:\n  attestation:\n    policy: require\n", "sync.yaml", false)?.policy).toBe("require");
+    for (const n of [2, 3]) {
+      expect(outcome(`${"\ufeff".repeat(n)}defaults:\n  attestation:\n    policy: require\n`, false)).toBe("refused");
+    }
+  });
+  it("refuses a line whose leading blanks hold a tab, also a blank or comment line, in either file", () => {
+    for (const line of ["\t", " \t", "\t ", "\t# c", "  \t# c"]) {
+      for (const user of [true, false]) {
+        expect(outcome(`defaults:\n${line}\n  attestation:\n    policy: require\n`, user), JSON.stringify(line)).toBe("refused");
+      }
+    }
+    expect(outcome("defaults:\n  # a\tb\n  attestation:\n    policy: require\n", false)).toBe("require");
   });
   it("reads a long run of blanks or slashes in linear time", () => {
     const start = Date.now();
