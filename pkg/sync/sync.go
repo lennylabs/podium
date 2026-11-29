@@ -349,6 +349,9 @@ func Run(opts Options) (*Result, error) {
 		// so both canonical-Adapt consumers fail an untranslatable
 		// artifact identically (§2.2) instead of one writing a verbatim
 		// copy and the other silently producing no output.
+		if terr := adapter.ArtifactIDError(a.ID(), rec.ID); terr != nil {
+			return nil, fmt.Errorf("adapter %q: %w", a.ID(), terr)
+		}
 		if terr := adapter.TranslationError(a.ID(), rec.Artifact); terr != nil {
 			return nil, fmt.Errorf("adapter %q cannot translate %s: %w", a.ID(), rec.ID, terr)
 		}
@@ -431,7 +434,7 @@ func Run(opts Options) (*Result, error) {
 		currentPaths[f.Path] = true
 		fileMerge[f.Path] = mergeKind(f.Op)
 	}
-	changed, fileHashes, err := writeTarget(opts.Target, allFiles, currentPaths, priorPaths, kept)
+	changed, fileHashes, err := writeTarget(opts.Target, allFiles, currentPaths, priorPaths, legacySplitIDs(priorLock), kept)
 	if err != nil {
 		return nil, err
 	}
@@ -712,6 +715,42 @@ func lockPriorPaths(lock *LockFile) map[string]LockArtifact {
 	return out
 }
 
+// legacySplitIDs maps each inject path the prior lock records to the IDs
+// holding a line feed that the lock records for it.
+//
+// Spec: §6.7 (Encoding)
+func legacySplitIDs(lock *LockFile) map[string][]string {
+	if lock == nil {
+		return nil
+	}
+	ids := map[string][]string{}
+	for _, a := range lock.Artifacts {
+		if a.Merge == "inject" && strings.Contains(a.ID, "\n") {
+			ids[a.MaterializedPath] = append(ids[a.MaterializedPath], a.ID)
+		}
+	}
+	return ids
+}
+
+// stripLegacySplitMarkers removes from each inject path in legacy the blocks
+// that an earlier release wrote for its IDs, which hold a line feed. That
+// release split the marker of such an ID across lines, so the reconciliation
+// strip would remove the block up to the shortened end marker and leave the
+// rest of the ID, such as a TOML key, in the operator's content. The lock is
+// the one record of the full ID, so this runs before the write, whose strip
+// would otherwise reach the block first. A path the stale-file cleanup
+// refuses is skipped (materialize.RewriteStale).
+//
+// Spec: §6.7 (Encoding)
+func stripLegacySplitMarkers(target string, legacy map[string][]string) {
+	for rel, ids := range legacy {
+		strip := func(data []byte) []byte { return materialize.StripLegacySplitBlocks(data, rel, ids) }
+		if err := materialize.RewriteStale(target, rel, strip); err != nil {
+			fmt.Fprintf(os.Stderr, "sync: legacy marker cleanup: skipping %q: %v\n", rel, err)
+		}
+	}
+}
+
 // wholeFileHash returns the file_hash a lock entry records for a path written
 // with the config-merge kind merge, whose bytes on disk after the write hash
 // to hash. Only a standalone path, which sync writes whole, records one: the
@@ -818,13 +857,18 @@ func selectRecords(scope ScopeFilter, all []materialRecord, toggles LockToggles)
 // path is read under the same rule, so a link at a materialized path is
 // followed only to a file inside the target.
 //
+// legacy maps an inject path to the IDs holding a line feed that the prior
+// lock records for it, whose split legacy blocks are removed after the
+// snapshot and before the write (stripLegacySplitMarkers).
+//
 // The second result maps each current path to the digest of its bytes on disk
 // after the write, which is the §7.5.3 file hash (materialize.FileHash) the
 // lock records for a standalone path.
-func writeTarget(target string, files []adapter.File, current map[string]bool, prior map[string]LockArtifact, kept keptOutput) (bool, map[string]string, error) {
+func writeTarget(target string, files []adapter.File, current map[string]bool, prior map[string]LockArtifact, legacy map[string][]string, kept keptOutput) (bool, map[string]string, error) {
 	priorOnly := priorOnlyPaths(current, prior)
 	beforeCurrent, unobservedCurrent := tolerantDigests(current, readRecorded(target))
 	beforePrior, unobservedPrior := tolerantDigests(priorOnly, readRecorded(target))
+	stripLegacySplitMarkers(target, legacy)
 
 	if err := materialize.WriteKeeping(target, files, kept.keepFunc()); err != nil {
 		return false, nil, err
