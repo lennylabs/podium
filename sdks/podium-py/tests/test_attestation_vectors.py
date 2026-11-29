@@ -362,24 +362,36 @@ def test_bundle_vectors(case):
 # ---------------------------------------------------------------------------
 
 
-# Spec: §4.7.11 (Keys), §7.5 (Author attestation), §7.5.2 (defaults.attestation)
+# The sync_yaml_block cases that Go reads and the PyYAML scanner refuses,
+# which fails closed (§7.6.3): PyYAML takes no tab after a plain scalar or
+# after the ":" of a block mapping, where yaml.v3 skips it.
+SYNC_YAML_STRICTER = {
+    "space-tab-after-colon": "PyYAML refuses a tab after the colon of a block mapping",
+    "space-trailing-tab": "PyYAML refuses a tab after a plain scalar",
+}
+
+
+# Spec: §4.7.11 (Keys), §7.5 (Author attestation), §7.5.2 (defaults.attestation), §7.6.3
 @_cases(CONSUMER, "sync_yaml_block")
 def test_sync_yaml_block(case, tmp_path):
     path = tmp_path / "sync.yaml"
-    path.write_text(case["text"], encoding="utf-8")
+    path.write_bytes(case["text"].encode("utf-8"))
     try:
         block = _sync_yaml.read_attestation_block(str(path))
     except _sync_yaml.BlockError:
-        assert case["code"] == "config.attestation_policy_unavailable"
+        assert case["code"] == "config.attestation_policy_unavailable" or case["name"] in SYNC_YAML_STRICTER
         return
-    assert case["code"] == "" and block is not None
+    assert case["code"] == "" and case["name"] not in SYNC_YAML_STRICTER
+    assert (block is not None) is case["block"]
+    if block is None:
+        return
     age = block.get("root_max_age")
     got = {
         "policy": block.get("policy", ""),
         "policy_file": block.get("policy_file", ""),
         "trusted_root_file": block.get("trusted_root_file", ""),
         "root_max_age_set": age is not None,
-        "root_max_age_ns": parse_duration_ns(str(age)) if age is not None else 0,
+        "root_max_age_ns": str(parse_duration_ns(str(age)) if age is not None else 0),
         "overlay": block.get("overlay", ""),
         "layer_roots": block.get("layer_roots") or {},
         "pin_signers": block.get("pin_signers", False),

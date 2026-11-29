@@ -202,7 +202,7 @@ describe("deep nesting", () => {
 // Spec: §4.7.11 (Keys), §7.5 (Author attestation), §7.5.2 (defaults.attestation)
 describe("sync_yaml_block vectors", () => {
   const consumer = JSON.parse(readFileSync(new URL("../../../../test/vectors/attestation-consumer.json", import.meta.url), "utf-8"));
-  // A case Go accepts through a construct the SDK reader refuses because it
+  // The cases Go reads through a construct this reader refuses because it
   // carries no YAML library (§7.6.3), which fails closed.
   const subsetRefused: Record<string, string> = { "accepted-layer-root-tagged-str-key": "a tag" };
   for (const c of consumer.sync_yaml_block) {
@@ -217,16 +217,20 @@ describe("sync_yaml_block vectors", () => {
       }
       expect(c.code).toBe("");
       expect(Object.hasOwn(subsetRefused, c.name)).toBe(false);
-      const age = keys?.root_max_age;
+      expect(keys !== undefined).toBe(c.block);
+      if (keys === undefined) return;
+      const age = keys.root_max_age;
+      // root_max_age_ns is a string in the table, compared exactly; a JS
+      // number cannot tell 2^63-1 from 2^63.
       expect({
-        policy: keys?.policy ?? "",
-        policy_file: keys?.policy_file ?? "",
-        trusted_root_file: keys?.trusted_root_file ?? "",
+        policy: keys.policy ?? "",
+        policy_file: keys.policy_file ?? "",
+        trusted_root_file: keys.trusted_root_file ?? "",
         root_max_age_set: age !== undefined,
-        root_max_age_ns: age === undefined ? 0 : Number(parseGoDurationNs(age)),
-        overlay: keys?.overlay ?? "",
-        layer_roots: keys?.layer_roots ?? {},
-        pin_signers: keys?.pin_signers ?? false,
+        root_max_age_ns: age === undefined ? "0" : String(parseGoDurationNs(age)),
+        overlay: keys.overlay ?? "",
+        layer_roots: keys.layer_roots ?? {},
+        pin_signers: keys.pin_signers ?? false,
       }).toEqual({
         policy: c.policy,
         policy_file: c.policy_file,
@@ -239,6 +243,10 @@ describe("sync_yaml_block vectors", () => {
       });
     });
   }
+  it("holds root_max_age_ns as a string, so 2^63-1 is compared exactly", () => {
+    const largest = consumer.sync_yaml_block.find((c: { name: string }) => c.name === "accepted-root-max-age-largest");
+    expect(largest.root_max_age_ns).toBe("9223372036854775807");
+  });
 });
 
 // The SDK reads a Go duration as Go's time.ParseDuration does, its overflow
@@ -279,4 +287,36 @@ describe("Go durations", () => {
       expect(parseGoDuration(text)).toBeUndefined();
     });
   }
+});
+
+// White space and line breaks as gopkg.in/yaml.v3 reads them: a space and a
+// tab are white space, every other space character is text, and CR, U+0085,
+// U+2028, and U+2029 end a line, so a project's stricter policy is never
+// dropped and a user's value is never read through a space Go keeps.
+//
+// Spec: §7.5.2 (defaults.attestation), §4.7.11 (Known keys), §7.6.3
+describe("white space and line breaks", () => {
+  it("reads the block after a U+0085 line break, as Go does", () => {
+    expect(readAttestationBlock("\u0085defaults:\n  attestation:\n    policy: require\n", "sync.yaml", false)?.policy).toBe("require");
+  });
+  it("refuses a Unicode space around a value or before a key of the user's own file", () => {
+    for (const text of [
+      "defaults:\n  attestation:\n    overlay: allow \n",
+      "defaults:\n  attestation:\n    policy:  require\n",
+      "defaults:\n  attestation:\n     policy: require\n",
+      " defaults:\n  attestation:\n    policy: require\n",
+      "　defaults:\n  attestation:\n    policy: require\n",
+      "defaults:\n  ﻿attestation:\n    policy: require\n",
+    ]) {
+      expect(outcome(text, true), JSON.stringify(text)).toBe("refused");
+    }
+  });
+  it("reads a long run of blanks or slashes in linear time", () => {
+    const start = Date.now();
+    expect(outcome(`defaults:\n  attestation:\n    policy_file: a${" \t".repeat(100_000)}b\n`, false)).toBe("unset");
+    expect(outcome(`defaults:\n  attestation: {policy_file: a${" ".repeat(200_000)}b}\n`, false)).toBe("unset");
+    expect(outcome(`defaults:\n  attestation:\n    policy_file${" ".repeat(200_000)}x\n`, false)).toBe("refused");
+    expect(outcome(`defaults:\n  attestation:\n    layer_roots: {team: a${"/".repeat(200_000)}b}\n`, false)).toBe("refused");
+    expect(Date.now() - start).toBeLessThan(2_000);
+  });
 });
