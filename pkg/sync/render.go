@@ -234,6 +234,16 @@ func renderEmitter(ctx context.Context, emitter adapter.MarketplaceEmitter, assi
 	seenPlugin := map[string]bool{}
 	// Components, one render per assigned artifact.
 	for _, a := range assignments {
+		// Spec: §4.1 (MCP server names), §4.2 (Control characters in
+		// canonical IDs): a render fails its target on an ID or an
+		// mcp-server name the rules refuse, as sync and load_artifact refuse
+		// to materialize it.
+		if err := adapter.ArtifactIDError(emitter.ID(), a.record.ID); err != nil {
+			return nil, fmt.Errorf("publish: emitter %q: %w", emitter.ID(), err)
+		}
+		if err := adapter.MCPServerNameError(emitter.ID(), a.record.Artifact); err != nil {
+			return nil, fmt.Errorf("publish: emitter %q component for %s: %w", emitter.ID(), a.record.ID, err)
+		}
 		desc := adapter.PluginDescriptor{Name: a.plugin.Name, Description: a.plugin.Description, Prefix: emitter.ID()}
 		out, err := emitter.Component(ctx, adapter.Source{
 			ArtifactID:    a.record.ID,
