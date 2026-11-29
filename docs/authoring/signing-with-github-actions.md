@@ -56,11 +56,11 @@ podium layer register --id finance --repo https://github.com/acme/finance-skills
 
 The command prints the resolved policy on standard error before it registers. A repository or owner name can be registered again by another party after a rename or a deletion, and an identifier is not assigned twice, so the identifier members refuse a certificate from such a party.
 
-`--trust` and `--ref` replace the mode and the ref. Each `--trust-signer` replaces the issuer and the identity and keeps the binding members. `--trust-require-type` sets `trust_require_types` as it does without the preset, so `--trust warn --trust-require-type hook` keeps dropping a hook whose attestation fails. The other trust flags are refused beside the preset. The preset registers nothing, and prints the explicit trust flags in its place, with each `--trust-require-type` given, in these cases:
+`--trust` and `--ref` replace the mode and the ref. Each `--trust-signer` replaces the issuer and the identity and keeps the binding members. `--trust-require-type` sets `trust_require_types` as it does without the preset, so `--trust warn --trust-require-type hook` drops a hook whose attestation fails. The other trust flags are refused beside the preset. The preset registers nothing in the following cases. Except after a rename, it prints the explicit trust flags in its place, ending with each `--trust-require-type` given.
 
 - The `--repo` is not on `github.com`. The command then sends no request, so the token reaches no other host.
 - The request fails, reaches its deadline, or receives a status other than 200. A private repository answers 404 without a token that reads it.
-- The repository was renamed, or the letter case of `--repo` differs from its name. The message names the current name.
+- The repository was renamed, or the letter case of `--repo` differs from its name. The message names the current name. A registration with `--repo` naming it and the preset applies the `--trust-require-type` values of that registration.
 - The repository is private or internal. See [Private repositories](#private-repositories).
 
 After a rename, register the layer again under its ID with the new URL and the preset. The identifier members stay the same, and the preset rebuilds the identity and the name member. The re-registration replaces the stored layer, so restore its order with `podium layer reorder` and register its new webhook secret on the repository.

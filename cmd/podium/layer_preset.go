@@ -62,6 +62,9 @@ func resolveTrustPreset(ctx context.Context, req presetRequest, env presetEnv) (
 	// the §4.7.11 rules to the types.
 	members := map[string]any{}
 	if err := req.trust.typesMember(req.set, members); err != nil {
+		// Unreachable from `podium layer register`: typesMember fails only
+		// beside --clear-trust-require-types, which only the update flags
+		// define. The guard keeps a future caller with those flags honest.
 		_, _ = fmt.Fprintf(env.stderr, "error: %v\n", err)
 		return nil, 2
 	}

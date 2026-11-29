@@ -111,16 +111,23 @@ func TestTrustPreset_RegistersTheResolvedPolicy(t *testing.T) {
 
 // Spec: §7.3.1 (Trust preset), §4.7.11 — --trust-require-type beside the
 // preset registers trust_require_types as it does without the preset, the
-// registry refuses a type that the §4.7.11 rules refuse, and
-// --trust-requirements-file beside the preset exits 2.
+// registry's 400 for a type that the §4.7.11 rules refuse exits 1, the
+// rename refusal with --trust-require-type registers nothing and names the
+// current name, and --trust-requirements-file beside the preset exits 2.
 func TestTrustPreset_RequireTypes(t *testing.T) {
 	t.Parallel()
-	api := newE2EGitHub(t, map[string]string{"/repos/acme/finance-skills": e2eRecord("acme/finance-skills", "main", "public")})
+	api := newE2EGitHub(t, map[string]string{
+		"/repos/acme/finance-skills": e2eRecord("acme/finance-skills", "main", "public"),
+		"/repos/acme/old":            e2eRecord("acme/new", "main", "public"),
+	})
 	srv := startServer(t, "")
 	env := brEnv(srv.BaseURL)
-	register := func(id string, extra ...string) cliResult {
-		return runPodium(t, "", env, append([]string{"layer", "register", "--id", id, "--repo", "https://github.com/acme/finance-skills",
+	registerRepo := func(id, repo string, extra ...string) cliResult {
+		return runPodium(t, "", env, append([]string{"layer", "register", "--id", id, "--repo", repo,
 			"--trust-preset", "github-actions", "--test-github-api", api.URL}, extra...)...)
+	}
+	register := func(id string, extra ...string) cliResult {
+		return registerRepo(id, "https://github.com/acme/finance-skills", extra...)
 	}
 	res := register("finance", "--trust", "warn", "--trust-require-type", "hook")
 	cliWantExit(t, res, 0, "register with a required type")
@@ -141,6 +148,9 @@ func TestTrustPreset_RequireTypes(t *testing.T) {
 		cliWantExit(t, res, 1, strings.Join(c.args, " "))
 		cliContains(t, res.Stderr, c.want, strings.Join(c.args, " "))
 	}
+	res = registerRepo("refused", "https://github.com/acme/old", "--trust", "warn", "--trust-require-type", "hook")
+	cliWantExit(t, res, 1, "renamed repository")
+	cliContains(t, res.Stderr, "nothing was registered. Register with --repo https://github.com/acme/new.", "renamed repository")
 	res = register("refused", "--trust-requirements-file", filepath.Join(t.TempDir(), "requirements.json"))
 	cliWantExit(t, res, 2, "requirements file")
 	cliContains(t, res.Stderr, "sets --trust-requirements-file", "requirements file")

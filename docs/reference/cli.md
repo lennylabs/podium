@@ -1130,7 +1130,7 @@ The command writes the resolved members on standard error before it registers.
 | A record whose name differs from the name in `--repo`, as for a renamed repository | `1`, naming the current name |
 | A private or internal repository | `1`, with the explicit flags and `--trust-instance github` |
 
-In each exit-1 case the command registers nothing and writes the explicit trust flags that register the layer without the preset, ending with each `--trust-require-type` given. [Signing with GitHub Actions](../authoring/signing-with-github-actions#the-registration-preset) describes the setup.
+In each exit-1 case the command registers nothing. Except for a renamed repository, it writes the explicit trust flags that register the layer without the preset, ending with each `--trust-require-type` given. [Signing with GitHub Actions](../authoring/signing-with-github-actions#the-registration-preset) describes the setup.
 
 #### Webhooks
 
