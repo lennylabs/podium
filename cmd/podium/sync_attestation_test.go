@@ -104,8 +104,10 @@ func TestLoadSyncAttestation_Sources(t *testing.T) {
 	}
 }
 
-// Spec: §7.5 (Author attestation), §13.12 — every setting that does not load
-// refuses the invocation with config.attestation_policy_unavailable.
+// Spec: §7.5 (Author attestation), §13.12, §4.7.11 (User sources of the MCP
+// server) — every setting that does not load refuses the invocation with
+// config.attestation_policy_unavailable, an empty policy_file or
+// trusted_root_file in a sync.yaml included.
 func TestLoadSyncAttestation_Refusals(t *testing.T) {
 	h := sh.New(t)
 	ws := t.TempDir()
@@ -124,19 +126,32 @@ func TestLoadSyncAttestation_Refusals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(badWS, ".podium", "sync.yaml"), []byte("defaults:\n  attestation:\n    policy_file: missing.json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	homeWith := func(block string) string {
+		t.Helper()
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, ".podium"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".podium", "sync.yaml"), []byte("defaults:\n  attestation:\n"+block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return home
+	}
 	for name, tc := range map[string]struct {
 		env      map[string]string
 		home, ws string
 	}{
-		"mode":             {env: map[string]string{attestPolicyEnv: "strict"}},
-		"limits":           {env: map[string]string{attest.MaxBundlesSetting: "0"}},
-		"root timeout":     {env: map[string]string{attestRootTimeoutEnv: "soon"}},
-		"env file":         {env: map[string]string{attestPolicyFileEnv: filepath.Join(ws, "missing.json")}},
-		"env file parse":   {env: map[string]string{attestPolicyFileEnv: writePolicyDir(t, h, t.TempDir(), "p.json", "{}")}},
-		"user block":       {home: badHome},
-		"workspace file":   {ws: badWS},
-		"root file":        {env: map[string]string{attestPolicyEnv: "require", attestRootFileEnv: filepath.Join(ws, "none.json")}},
-		"public-good file": {env: map[string]string{attestPolicyFileEnv: pg, attestRootFileEnv: writePolicyDir(t, h, t.TempDir(), "noct.json", string(h.TrustedRootJSON()))}},
+		"empty policy_file":       {home: homeWith("    policy_file: \"\"\n")},
+		"empty trusted_root_file": {home: homeWith("    trusted_root_file: \"\"\n")},
+		"mode":                    {env: map[string]string{attestPolicyEnv: "strict"}},
+		"limits":                  {env: map[string]string{attest.MaxBundlesSetting: "0"}},
+		"root timeout":            {env: map[string]string{attestRootTimeoutEnv: "soon"}},
+		"env file":                {env: map[string]string{attestPolicyFileEnv: filepath.Join(ws, "missing.json")}},
+		"env file parse":          {env: map[string]string{attestPolicyFileEnv: writePolicyDir(t, h, t.TempDir(), "p.json", "{}")}},
+		"user block":              {home: badHome},
+		"workspace file":          {ws: badWS},
+		"root file":               {env: map[string]string{attestPolicyEnv: "require", attestRootFileEnv: filepath.Join(ws, "none.json")}},
+		"public-good file":        {env: map[string]string{attestPolicyFileEnv: pg, attestRootFileEnv: writePolicyDir(t, h, t.TempDir(), "noct.json", string(h.TrustedRootJSON()))}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadSyncAttestation(syncInputs(tc.env, tc.home, tc.ws, &bytes.Buffer{}))

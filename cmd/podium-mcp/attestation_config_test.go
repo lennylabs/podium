@@ -63,13 +63,14 @@ func TestConsumerAttestation_UserDefaultIsAFloor(t *testing.T) {
 // Spec: §4.7.11 (User sources of the MCP server) — a workspace sync.yaml is a
 // repository source: its policy_file contributes, resolved against its own
 // directory, and its trusted_root_file, root_max_age, and overlay are
-// ignored and named on standard error.
+// ignored and named on standard error. pin_signers, which podium sync reads
+// (§7.5.2), is a known key and does not refuse the start.
 func TestConsumerAttestation_WorkspaceFile(t *testing.T) {
 	t.Parallel()
 	root := githubRoot(t)
 	e := newConsumerEnv(t)
 	writeFiles(t, e.cwd, map[string]string{
-		".podium/sync.yaml": "defaults:\n  attestation:\n    policy_file: ws.json\n    trusted_root_file: x.json\n    root_max_age: 1h\n    overlay: allow\n",
+		".podium/sync.yaml": "defaults:\n  attestation:\n    policy_file: ws.json\n    trusted_root_file: x.json\n    root_max_age: 1h\n    overlay: allow\n    pin_signers: true\n",
 		".podium/ws.json":   policyJSON(root, "warn", sh.DefaultSAN),
 	})
 	a := e.mustLoad(t)
@@ -84,10 +85,15 @@ func TestConsumerAttestation_WorkspaceFile(t *testing.T) {
 			t.Errorf("stderr does not name %s: %q", k, e.stderr.String())
 		}
 	}
+	if strings.Contains(e.stderr.String(), "pin_signers") {
+		t.Errorf("stderr names pin_signers: %q", e.stderr.String())
+	}
 }
 
 // Spec: §4.7.11 (Policy load, User sources of the MCP server) — the start
-// is refused for a source that cannot be loaded.
+// is refused for a source that cannot be loaded, an empty policy,
+// policy_file, or trusted_root_file, an empty root_max_age or one with
+// surrounding spaces, and a layer_roots key that is no string included.
 // Matrix: §6.10 (config.attestation_policy_unavailable)
 func TestConsumerAttestation_StartRefusals(t *testing.T) {
 	t.Parallel()
@@ -105,6 +111,24 @@ func TestConsumerAttestation_StartRefusals(t *testing.T) {
 		"bad root_max_age": {func(t *testing.T, e *consumerEnv) {
 			e.writeUserSync(t, "defaults:\n  attestation:\n    root_max_age: soon\n")
 		}, "root_max_age"},
+		"empty policy": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    policy: \"\"\n")
+		}, "policy"},
+		"empty policy_file": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    policy_file: \"\"\n")
+		}, "policy_file"},
+		"empty trusted_root_file": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    trusted_root_file: \"\"\n")
+		}, "trusted_root_file"},
+		"empty root_max_age": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    root_max_age: \"\"\n")
+		}, "root_max_age"},
+		"root_max_age with surrounding spaces": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    root_max_age: \" 24h\"\n")
+		}, "root_max_age"},
+		"integer layer_roots key": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    layer_roots: {123: skills}\n")
+		}, "layer_roots"},
 		"bad refresh": {func(_ *testing.T, e *consumerEnv) { e.env[envRootRefresh] = "0s" }, envRootRefresh},
 		"bad max bytes": {func(_ *testing.T, e *consumerEnv) {
 			e.env[attest.MaxBytesSetting] = "0"

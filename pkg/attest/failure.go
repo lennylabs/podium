@@ -51,7 +51,6 @@ const (
 	ConstraintRecord          = "record"
 	ConstraintReservedPath    = "reserved_path"
 	ConstraintRecordedPath    = "recorded_path"
-	ConstraintMCPServerName   = "mcp_server_name"
 	ConstraintLayerRootUnlist = "layer_root_unlisted"
 )
 
