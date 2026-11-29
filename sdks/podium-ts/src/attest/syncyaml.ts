@@ -106,15 +106,61 @@ function yamlEscape(s: string, i: number): { text: string; length: number } {
 // U+10000 and above.
 const NOT_PRINTABLE = /[^\t\n\r\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
 
+// isBlank reports whether c is white space as gopkg.in/yaml.v3 reads it: a
+// space or a tab. Every other space character, such as U+00A0, U+2003,
+// U+3000, or U+FEFF, is text there, so the reader never uses String.trim or
+// \s, which remove or match them.
+const isBlank = (c: string | undefined) => c === " " || c === "\t";
+
+// trimBlankStart, trimBlankEnd, and trimBlank remove leading and trailing
+// spaces and tabs. Each scans once, where an end-anchored run such as
+// /[ \t]+$/ retries from every start and takes quadratic time.
+function trimBlankStart(s: string): string {
+  let i = 0;
+  while (i < s.length && isBlank(s[i])) i++;
+  return s.slice(i);
+}
+function trimBlankEnd(s: string): string {
+  let end = s.length;
+  while (end > 0 && isBlank(s[end - 1])) end--;
+  return s.slice(0, end);
+}
+const trimBlank = (s: string) => trimBlankEnd(trimBlankStart(s));
+
+// LINE_BREAK matches a line break as gopkg.in/yaml.v3 reads one: CR LF, a
+// lone CR or LF, U+0085, U+2028, or U+2029. A file split on line feeds
+// alone would read "\u0085defaults:" or a file of CR line ends as no block,
+// where Go reads the block.
+const LINE_BREAK = /\r\n|[\r\n\u0085\u2028\u2029]/;
+
 // stripComment removes a trailing comment and white space from plain text,
 // where a comment begins at a # after white space.
 function stripComment(s: string): string {
   const m = /(^|[ \t])#/.exec(s);
-  return (m ? s.slice(0, m.index) : s).replace(/[ \t]+$/, "");
+  return trimBlankEnd(m ? s.slice(0, m.index) : s);
 }
 
 function refuseIndicator(s: string): void {
   if (/^[&*!|>%@`?]/.test(s)) throw new Unsupported(`the construct ${JSON.stringify(s[0])}`);
+}
+
+// flowPlainEnd returns the length of the plain scalar at the start of s in a
+// flow collection: it ends before the blanks that precede a ",", "]", or "}",
+// a ":" followed by a blank, one of those, or the end, or the end of s. A
+// "[" or "{" before that point leaves no scalar. It scans once, where a lazy
+// regular expression with a look-ahead over the blanks takes quadratic time
+// on a long run of them.
+function flowPlainEnd(s: string): number {
+  for (let i = 0; ; ) {
+    let j = i;
+    while (j < s.length && isBlank(s[j])) j++;
+    const c = s[j];
+    const after = s[j + 1];
+    if (j === s.length || c === "," || c === "]" || c === "}") return i;
+    if (c === ":" && (after === undefined || isBlank(after) || after === "," || after === "]" || after === "}")) return i;
+    if (c === "[" || c === "{") return 0;
+    i = j + 1;
+  }
 }
 
 // Flow collections.
@@ -151,10 +197,10 @@ class Flow {
       this.i = this.s.length - after.length;
       return scalar(value, true);
     }
-    const m = (inFlow ? /^[^,\[\]{}]*?(?=\s*(?:[,\]}]|:(?:\s|[,\]}]|$)|$))/ : /^.*$/).exec(rest);
-    const text = (m ? m[0] : "").trim();
+    const end = inFlow ? flowPlainEnd(rest) : rest.length;
+    const text = trimBlank(rest.slice(0, end));
     if (text === "" && inFlow) return NULL;
-    this.i += m ? m[0].length : 0;
+    this.i += end;
     return scalar(text, false);
   }
 
@@ -239,7 +285,7 @@ class Block {
   // value parses what follows "key:" or "- " on a line: rest of the line, or
   // the more indented lines below it.
   value(rest: string, parentIndent: number, seqAllowedAtParent: boolean): Node {
-    const text = rest.trim();
+    const text = trimBlank(rest);
     if (text !== "") {
       this.pos++;
       const next = this.peek();
@@ -255,7 +301,7 @@ class Block {
         return scalar(value, true);
       }
       const plain = stripComment(text);
-      if (/:(\s|$)/.test(plain)) throw new Unsupported("a mapping inside a plain scalar");
+      if (/:([ \t]|$)/.test(plain)) throw new Unsupported("a mapping inside a plain scalar");
       return scalar(plain, false);
     }
     this.pos++;
@@ -282,7 +328,7 @@ class Block {
         } else if (c === '"' || c === "'") q = c;
         else if (c === "{" || c === "[") depth++;
         else if (c === "}" || c === "]") depth--;
-        else if (c === "#" && (i === 0 || /\s/.test(s[i - 1]))) return { depth, end: i };
+        else if (c === "#" && (i === 0 || isBlank(s[i - 1]))) return { depth, end: i };
       }
       return { depth, end: s.length };
     };
@@ -294,7 +340,7 @@ class Block {
       this.pos++;
       b = balanced(text);
     }
-    return text.slice(0, b.end).trimEnd();
+    return trimBlankEnd(text.slice(0, b.end));
   }
 
   key(text: string): { key: Scalar; rest: string } {
@@ -302,12 +348,16 @@ class Block {
     if (text[0] === "{" || text[0] === "[") throw new Unsupported("a complex key");
     if (text[0] === '"' || text[0] === "'") {
       const { value, rest } = unquote(text);
-      if (!/^\s*:(\s|$)/.test(rest)) throw new Unsupported("a quoted key with no value");
-      return { key: scalar(value, true), rest: rest.replace(/^\s*:/, "") };
+      if (!/^[ \t]*:([ \t]|$)/.test(rest)) throw new Unsupported("a quoted key with no value");
+      return { key: scalar(value, true), rest: rest.replace(/^[ \t]*:/, "") };
     }
-    const m = /^(.*?)[ \t]*:(?:[ \t]|$)/.exec(text);
-    if (!m || m[1].trim() === "") throw new Unsupported("a line that is no mapping entry");
-    return { key: scalar(m[1], false), rest: text.slice(m[0].length) };
+    // The key ends at the first ":" followed by a blank or the end of the
+    // line, without the blanks before it.
+    let k = 0;
+    while (k < text.length && !(text[k] === ":" && (k + 1 === text.length || isBlank(text[k + 1])))) k++;
+    const name = trimBlankEnd(text.slice(0, k));
+    if (k === text.length || name === "") throw new Unsupported("a line that is no mapping entry");
+    return { key: scalar(name, false), rest: text.slice(k + 2) };
   }
 
   map(indent: number): Node {
@@ -331,7 +381,7 @@ class Block {
       const body = line.text === "-" ? "" : line.text.slice(2);
       const inner = body.replace(/^ +/, "");
       const col = indent + 2 + (body.length - inner.length);
-      if (inner === "" || inner.startsWith("{") || inner.startsWith("[") || /^["']/.test(inner) || !/^[^#]*?:(\s|$)/.test(inner)) {
+      if (inner === "" || inner.startsWith("{") || inner.startsWith("[") || /^["']/.test(inner) || !/^[^#]*?:([ \t]|$)/.test(inner)) {
         items.push(this.value(inner, indent, false));
         continue;
       }
@@ -349,19 +399,21 @@ export function parseSyncYAML(text: string): Node | undefined {
   if (NOT_PRINTABLE.test(text)) throw new Unsupported("a character that YAML does not allow in a stream");
   const lines: Line[] = [];
   let started = false;
-  for (const raw of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
-    if (/^[ ]*\t/.test(raw) && raw.trim() !== "") throw new Unsupported("a tab in indentation");
-    const trimmed = raw.trim();
+  // A byte order mark is skipped at the start of the stream alone; elsewhere
+  // yaml.v3 reads it as text, as this reader does.
+  for (const raw of text.replace(/^\uFEFF/, "").split(LINE_BREAK)) {
+    const trimmed = trimBlank(raw);
+    if (/^[ ]*\t/.test(raw) && trimmed !== "") throw new Unsupported("a tab in indentation");
     if (trimmed === "" || trimmed.startsWith("#")) continue;
     if (raw.startsWith("%")) throw new Unsupported("a directive");
-    if (/^(---|\.\.\.)(\s|$)/.test(raw)) {
-      if (raw.startsWith("...") || started || stripComment(raw.slice(3)).trim() !== "") {
+    if (/^(---|\.\.\.)([ \t]|$)/.test(raw)) {
+      if (raw.startsWith("...") || started || trimBlank(stripComment(raw.slice(3))) !== "") {
         throw new Unsupported("a document marker after content");
       }
       continue;
     }
     started = true;
-    lines.push({ indent: raw.length - raw.trimStart().length, text: raw.trim() });
+    lines.push({ indent: raw.length - trimBlankStart(raw).length, text: trimmed });
   }
   if (lines.length === 0) return undefined;
   const b = new Block(lines);
@@ -370,7 +422,7 @@ export function parseSyncYAML(text: string): Node | undefined {
   if (first.text[0] === "{" || first.text[0] === "[") {
     root = flowNode(b.flowText(first.text));
     b.pos++;
-  } else if (!/:(\s|$)/.test(first.text) && !first.text.startsWith("-") && !/^["']/.test(first.text)) {
+  } else if (!/:([ \t]|$)/.test(first.text) && !first.text.startsWith("-") && !/^["']/.test(first.text)) {
     root = b.value(first.text, -1, false);
   } else {
     root = b.node(first.indent);
@@ -528,7 +580,13 @@ export interface AttestationKeys {
 }
 
 function checkLayerRoot(root: string): boolean {
-  const trimmed = root.replace(/^\/+|\/+$/g, "");
+  // Leading and trailing slashes are removed by a scan, where /\/+$/ takes
+  // quadratic time on a long run of slashes inside the root.
+  let start = 0;
+  let end = root.length;
+  while (start < end && root[start] === "/") start++;
+  while (end > start && root[end - 1] === "/") end--;
+  const trimmed = root.slice(start, end);
   if (trimmed === "") return true;
   if (trimmed.split("/").some((s) => s === "" || s === "." || s === "..")) return false;
   return !Array.from(trimmed, (c) => c.codePointAt(0) as number).some(excludedSubjectCodePoint);
