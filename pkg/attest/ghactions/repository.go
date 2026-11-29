@@ -260,9 +260,9 @@ func decodeRecord(body []byte) (Record, error) {
 	case rec.ID <= 0 || rec.OwnerID <= 0:
 		return Record{}, errors.New("ghactions: the repository record carries no repository or owner identifier")
 	case !found || !validSegment(owner) || !validSegment(name):
-		return Record{}, fmt.Errorf("ghactions: the repository record's full_name %q is not <owner>/<repo>", rec.FullName)
+		return Record{}, fmt.Errorf("ghactions: the repository record's full_name %s is not <owner>/<repo>", ShellQuote(rec.FullName))
 	case !validBranch(rec.DefaultBranch):
-		return Record{}, fmt.Errorf("ghactions: the repository record's default_branch %q is not a branch name of ASCII letters, digits, \".\", \"_\", \"-\", and \"/\"", rec.DefaultBranch)
+		return Record{}, fmt.Errorf("ghactions: the repository record's default_branch %s is not a branch name of ASCII letters, digits, \".\", \"_\", \"-\", and \"/\"", ShellQuote(rec.DefaultBranch))
 	}
 	return rec, nil
 }

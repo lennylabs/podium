@@ -98,7 +98,7 @@ func presetRecord(ctx context.Context, req presetRequest, env presetEnv, timeout
 	types := req.trust.types
 	repo, err := ghactions.ParseRepoURL(req.repo)
 	if err != nil {
-		presetRefusal(env.stderr, fmt.Sprintf("--trust-preset %s covers a --repo on github.com, and %q is not one, so no request was sent", ghactions.PresetName, req.repo),
+		presetRefusal(env.stderr, fmt.Sprintf("--trust-preset %s covers a --repo on github.com, and %s is not one, so no request was sent", ghactions.PresetName, ghactions.ShellQuote(req.repo)),
 			ghactions.GenericFlags, types)
 		return ghactions.Record{}, 1
 	}
@@ -169,12 +169,16 @@ func presetRefusal(w io.Writer, reason, flags string, types []string) {
 	_, _ = fmt.Fprintf(w, "error: %s. Nothing was registered. Register the layer with the explicit trust flags:\n    %s\n", reason, flags)
 }
 
-// visibilityName names the record's visibility for a message.
+// visibilityName names the record's visibility for a message. The API
+// supplies the value, so it is shell-quoted as every value a refusal
+// interpolates.
+//
+// Spec: §7.3.1 (Trust preset)
 func visibilityName(rec ghactions.Record) string {
 	if rec.Visibility == "" {
 		return "not public"
 	}
-	return rec.Visibility
+	return ghactions.ShellQuote(rec.Visibility)
 }
 
 // writeResolvedPreset writes the policy the preset resolved, so the operator

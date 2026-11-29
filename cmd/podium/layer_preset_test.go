@@ -138,8 +138,9 @@ func TestTrustPreset_UsageErrors(t *testing.T) {
 }
 
 // Spec: §7.3.1 (Trust preset) — every refusal registers nothing, exits 1,
-// and names the explicit flags; a --repo outside github.com sends no
-// request even with a token set.
+// names the explicit flags, and shell-quotes each value its message
+// interpolates; a --repo outside github.com sends no request even with a
+// token set.
 func TestTrustPreset_Refusals(t *testing.T) {
 	api := newFakeGitHub(t, map[string]string{
 		"/repos/acme/old":     ghRecord("acme/new", "main", "public"),
@@ -147,11 +148,18 @@ func TestTrustPreset_Refusals(t *testing.T) {
 		"/repos/acme/inside":  ghRecord("acme/inside", "main", "internal"),
 		"/repos/acme/broken":  "500",
 		"/repos/acme/slowpoe": "slow",
+		"/repos/acme/odd":     ghRecord("acme/odd", "main", "it's;$(id)"),
+		"/repos/acme/branchy": ghRecord("acme/branchy", "x$(id)", "public"),
 	})
 	token := map[string]string{"GH_TOKEN": "tok"}
 	_, code, stderr := presetCall(t, api.URL, "https://gitlab.com/acme/finance", token)
 	if code != 1 || !strings.Contains(stderr, "so no request was sent") || !strings.Contains(stderr, "--trust-signer '<issuer>=<identity>'") {
 		t.Errorf("other host: %d %q", code, stderr)
+	}
+	// A value the message interpolates is shell-quoted as the flags are.
+	_, code, stderr = presetCall(t, api.URL, "https://gitlab.com/a b/$(id)", token)
+	if code != 1 || !strings.Contains(stderr, "and 'https://gitlab.com/a b/$(id)' is not one") {
+		t.Errorf("hostile --repo: %d %q", code, stderr)
 	}
 	if n := api.requests.Load(); n != 0 {
 		t.Fatalf("the other host's registration sent %d requests", n)
@@ -165,6 +173,8 @@ func TestTrustPreset_Refusals(t *testing.T) {
 		{"https://github.com/acme/old", nil, []string{"with the record of acme/new", "Register with --repo https://github.com/acme/new"}},
 		{"https://github.com/acme/secret", nil, []string{"as private", "--trust-instance github", "--trust-source-repository-id 123456"}},
 		{"https://github.com/acme/inside", nil, []string{"as internal", "--trust-instance github"}},
+		{"https://github.com/acme/odd", nil, []string{`reports acme/odd as 'it'\''s;$(id)', and`}},
+		{"https://github.com/acme/branchy", nil, []string{"default_branch 'x$(id)' is not a branch name"}},
 		{"https://github.com/acme/gone", nil, []string{"HTTP 404", "GH_TOKEN or GITHUB_TOKEN", "--trust-source-repository-id '<repository-id>'"}},
 		{"https://github.com/acme/broken", nil, []string{"HTTP 500", "--trust-signer"}},
 		{"https://github.com/acme/slowpoe", map[string]string{"PODIUM_GITHUB_API_TIMEOUT": "100ms"}, []string{"no answer within 100ms (PODIUM_GITHUB_API_TIMEOUT)"}},
