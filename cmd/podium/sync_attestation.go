@@ -32,9 +32,12 @@ type syncAttestationInputs struct {
 	// is where the workspace sync.yaml files are discovered.
 	cwd, startDir string
 	// home locates ~/.podium/sync.yaml and the root copy; empty skips both.
-	home   string
-	stderr io.Writer
-	now    time.Time
+	home string
+	// machine selects the machine file and the owners its check trusts.
+	// The zero value is the platform file under the production check.
+	machine sync.MachineFileOptions
+	stderr  io.Writer
+	now     time.Time
 }
 
 // newSyncAttestation builds the memoized §4.7.11 consumer trust policy
@@ -156,41 +159,46 @@ func (b *syncPolicyBuilder) environment() error {
 	return nil
 }
 
-// files adds the defaults.attestation blocks of the user's sync.yaml and of
-// the workspace files, and returns the blocks in precedence order, low to
-// high. The user's file supplies the overlay setting.
+// files adds the defaults.attestation blocks of the user's sync.yaml, of the
+// machine file, and of the workspace files, and returns the blocks in
+// precedence order, low to high. The two user files supply the overlay
+// setting and the layer roots.
 func (b *syncPolicyBuilder) files(att *sync.Attestation) ([]*sync.AttestationBlock, error) {
 	var blocks []*sync.AttestationBlock
 	if b.in.home != "" {
-		blk, err := sync.ReadAttestationBlock(filepath.Join(b.in.home, ".podium", "sync.yaml"))
+		blk, err := readUserBlock(filepath.Join(b.in.home, ".podium", "sync.yaml"))
 		if err != nil {
 			return nil, err
 		}
 		if blk != nil {
-			if err := b.addBlock(blk, attest.UserSource, b.userRoot(blk)); err != nil {
+			if err := b.addUserBlock(att, blk, b.userRoot(blk)); err != nil {
 				return nil, err
 			}
-			// Spec: §7.5 (Author attestation) — overlay and layer_roots
-			// take effect from the user's file alone.
-			att.Overlay = blk.Overlay
-			for id, root := range blk.LayerRoots {
-				att.LayerRoots[id] = root
-			}
-			att.UserLayerRoots = len(blk.LayerRoots) > 0
 			blocks = append(blocks, blk)
 		}
+	}
+	blk, err := b.machineBlock()
+	if err != nil {
+		return nil, err
+	}
+	if blk != nil {
+		if err := b.addUserBlock(att, blk, b.machineRoot(blk)); err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, blk)
 	}
 	ws, ok := sync.DiscoverWorkspace(b.in.startDir)
 	if !ok || b.in.startDir == "" {
 		return blocks, nil
 	}
+	// Spec: §7.5 (Author attestation) — a workspace that is the home
+	// directory is the user's own file, read once above as a user source,
+	// and its sync.local.yaml is not read, as the MCP server does.
+	if b.in.home != "" && sameFile(filepath.Join(ws, ".podium"), filepath.Join(b.in.home, ".podium")) {
+		return blocks, nil
+	}
 	for _, name := range []string{"sync.yaml", "sync.local.yaml"} {
 		path := filepath.Join(ws, ".podium", name)
-		if b.in.home != "" && sameFile(path, filepath.Join(b.in.home, ".podium", "sync.yaml")) {
-			// A workspace at the home directory reads the user's file once,
-			// as a user source.
-			continue
-		}
 		blk, err := sync.ReadAttestationBlock(path)
 		if err != nil {
 			return nil, err
@@ -207,18 +215,73 @@ func (b *syncPolicyBuilder) files(att *sync.Attestation) ([]*sync.AttestationBlo
 	return blocks, nil
 }
 
-// ignoreUserOnlyKeys names on standard error the keys that take effect from
-// the user's sync.yaml alone, which a workspace file sets. layer_roots is
-// one of them: a repository that maps a layer to another root would make
-// the signed content of that root meet a user's require.
-func (b *syncPolicyBuilder) ignoreUserOnlyKeys(blk *sync.AttestationBlock) {
-	for _, k := range []struct {
-		name string
-		set  bool
-	}{{"trusted_root_file", blk.TrustedRootFile != ""}, {"root_max_age", blk.RootMaxAgeSet}, {"overlay", blk.Overlay != ""}, {"layer_roots", len(blk.LayerRoots) > 0}} {
-		if k.set {
-			_, _ = fmt.Fprintf(b.in.stderr, "warning: %s: defaults.attestation.%s takes effect from ~/.podium/sync.yaml alone and is ignored here\n", blk.Path, k.name)
+// readUserBlock reads the defaults.attestation block of the user's own
+// sync.yaml after the Known keys check of §4.7.11, so a protective block
+// written as a top-level attestation:, as defaults.attestations:, or under
+// a merge key that the check refuses is refused rather than dropped, as the
+// MCP server refuses it.
+//
+// Spec: §7.5 (Author attestation), §7.5.2, §4.7.11 (Known keys)
+func readUserBlock(path string) (*sync.AttestationBlock, error) {
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		if kerr := sync.CheckKnownKeys(raw); kerr != nil {
+			return nil, policyUnavailable("%s: %v", path, kerr)
 		}
+	}
+	return sync.ReadAttestationBlock(path)
+}
+
+// machineBlock reads the defaults.attestation block of the machine file
+// through its ownership check. A file that exists and fails the check is
+// ignored and reported on standard error with the machine_file warning
+// text, because the standard error is where podium sync reports; a file
+// that passes and does not parse refuses the invocation.
+//
+// Spec: §7.5 (Author attestation), §4.7.11 (Machine file)
+func (b *syncPolicyBuilder) machineBlock() (*sync.AttestationBlock, error) {
+	mf, err := sync.ReadMachineConfig(b.in.machine)
+	switch {
+	case errors.Is(err, sync.ErrMachineFileUnsafe):
+		_, _ = fmt.Fprintf(b.in.stderr, "warning: %s (constraint machine_file): ignoring the machine sync.yaml: %v\n", attest.CodePolicyUnavailable, err)
+		return nil, nil
+	case err != nil:
+		return nil, policyUnavailable("the machine sync.yaml: %v", err)
+	case mf == nil:
+		return nil, nil
+	}
+	return mf.Config.Defaults.AttestationBlock(mf.Path)
+}
+
+// addUserBlock adds the block of a user file, ~/.podium/sync.yaml or the
+// machine file, and folds its user-only keys into att: the stricter
+// overlay of the two files, and the layer roots of both, where a layer
+// that the two files map to different roots refuses the invocation
+// because neither root can be chosen over the other.
+//
+// Spec: §7.5 (Author attestation)
+func (b *syncPolicyBuilder) addUserBlock(att *sync.Attestation, blk *sync.AttestationBlock, root func() (sign.AttestationInstance, error)) error {
+	if err := b.addBlock(blk, attest.UserSource, root); err != nil {
+		return err
+	}
+	if blk.Overlay == sync.OverlayDeny || att.Overlay == "" {
+		att.Overlay = blk.Overlay
+	}
+	for id, r := range blk.LayerRoots {
+		if prev, ok := att.LayerRoots[id]; ok && prev != r {
+			return policyUnavailable("%s: defaults.attestation.layer_roots maps layer %q to %q, and another user file maps it to %q", blk.Path, id, r, prev)
+		}
+		att.LayerRoots[id] = r
+	}
+	att.UserLayerRoots = att.UserLayerRoots || len(blk.LayerRoots) > 0
+	return nil
+}
+
+// ignoreUserOnlyKeys names on standard error the keys that take effect from
+// a user source alone, which a workspace file sets (UserOnlyKeys).
+func (b *syncPolicyBuilder) ignoreUserOnlyKeys(blk *sync.AttestationBlock) {
+	for _, k := range blk.UserOnlyKeys() {
+		_, _ = fmt.Fprintf(b.in.stderr, "warning: %s: defaults.attestation.%s takes effect from ~/.podium/sync.yaml alone and is ignored here\n", blk.Path, k)
 	}
 }
 
@@ -320,15 +383,34 @@ func (b *syncPolicyBuilder) userRoot(blk *sync.AttestationBlock) func() (sign.At
 	}
 }
 
+// machineRoot returns the public-good root of the rules of the policy file
+// of the machine file: its trusted_root_file, or the refreshed root under
+// its root_max_age and the default age when it sets none. The root
+// settings of the environment do not apply, so neither a user nor a CI job
+// changes the root under which a rule of the machine file is checked.
+//
+// Spec: §7.5 (Author attestation), §4.7.11 (Machine file)
+func (b *syncPolicyBuilder) machineRoot(blk *sync.AttestationBlock) func() (sign.AttestationInstance, error) {
+	return func() (sign.AttestationInstance, error) {
+		if blk.TrustedRootFile != "" {
+			return publicGoodFromFile(blk.TrustedRootFile, b.in.now)
+		}
+		maxAge := sign.DefaultRootMaxAge
+		if blk.RootMaxAgeSet {
+			maxAge = blk.RootMaxAge
+		}
+		return b.refreshedRoot(maxAge)
+	}
+}
+
 // refreshedRoot returns the refreshed public-good root under maxAge. The
 // invocation refreshes once through TUF into .podium/sigstore/public-good/
 // under the platform home and falls back to the copy there or the embedded
 // copy when the refresh fails; each maximum age is a view of that one root.
 func (b *syncPolicyBuilder) refreshedRoot(maxAge time.Duration) (sign.AttestationInstance, error) {
 	if b.refreshed == nil {
-		if b.in.home == "" {
-			return sign.AttestationInstance{}, errors.New("no home directory holds the public-good root copy")
-		}
+		// With no home directory, refreshedPublicGoodIn keeps the TUF state
+		// in memory (§7.5 Author attestation).
 		ci := &checkInstances{ctx: b.in.ctx, settings: rootSettings{timeout: b.settings.timeout, maxAge: 0}, stderr: b.in.stderr}
 		inst, err := ci.refreshedPublicGoodIn(b.in.home)
 		if err != nil {

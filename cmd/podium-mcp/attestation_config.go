@@ -264,19 +264,22 @@ func (b *policyBuilder) addWorkspaceFile(path string) error {
 	if err != nil {
 		return policyRefusal("%v", err)
 	}
+	if raw, rerr := os.ReadFile(path); rerr == nil {
+		if err := synccfg.CheckRepeatedKeys(raw); err != nil {
+			return policyRefusal("%s: %v", path, err)
+		}
+	}
 	if cfg == nil {
 		return nil
 	}
-	a, err := cfg.Defaults.AttestationDefaults()
-	if err != nil {
-		return policyRefusal("%s: %v", path, err)
+	a, err := cfg.Defaults.AttestationBlock(path)
+	if err != nil || a == nil {
+		return err
 	}
-	for _, k := range a.Set() {
-		if slices.Contains(synccfg.UserOnlyAttestationKeys, k) {
-			b.in.stderr("WARN: %s sets defaults.attestation.%s, which takes effect only from ~/.podium/sync.yaml and the machine file; ignored\n", path, k)
-		}
+	for _, k := range a.UserOnlyKeys() {
+		b.in.stderr("WARN: %s sets defaults.attestation.%s, which takes effect only from ~/.podium/sync.yaml and the machine file; ignored\n", path, k)
 	}
-	return b.addSource(attest.RepositorySource, path, a.Policy, synccfg.ResolvePath(path, a.PolicyFile), "")
+	return b.addSource(attest.RepositorySource, path, string(a.Policy), a.PolicyFile, "")
 }
 
 // workspaceFileFailed handles a workspace sync.yaml that addWorkspaceFile
@@ -316,6 +319,9 @@ func readUserSync(path string) (*synccfg.SyncConfig, error) {
 		return nil, nil
 	}
 	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = synccfg.CheckRepeatedKeys(raw)
+	}
 	if err == nil {
 		err = synccfg.CheckKnownKeys(raw)
 	}
@@ -369,16 +375,16 @@ func (b *policyBuilder) userSources() error {
 // Its trusted_root_file and root_max_age apply to the rules of the policy
 // file it names.
 func (b *policyBuilder) addUserFile(path string, cfg *synccfg.SyncConfig) (string, error) {
-	a, err := cfg.Defaults.AttestationDefaults()
-	if err != nil {
-		return "", policyRefusal("%s: %v", path, err)
+	a, err := cfg.Defaults.AttestationBlock(path)
+	if err != nil || a == nil {
+		return "", err
 	}
 	maxAge := sign.DefaultRootMaxAge
-	if d, ok := a.MaxAge(); ok {
-		maxAge = d
+	if a.RootMaxAgeSet {
+		maxAge = a.RootMaxAge
 	}
-	b.userRoot = userRootOf{rootFile: synccfg.ResolvePath(path, a.TrustedRootFile), maxAge: maxAge}
-	return a.Overlay, b.addSource(attest.UserSource, path, a.Policy, synccfg.ResolvePath(path, a.PolicyFile), path)
+	b.userRoot = userRootOf{rootFile: a.TrustedRootFile, maxAge: maxAge}
+	return a.Overlay, b.addSource(attest.UserSource, path, string(a.Policy), a.PolicyFile, path)
 }
 
 // addSource adds one source with its default mode and its policy file. A

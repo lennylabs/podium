@@ -306,6 +306,7 @@ The policy combines every source that sets one. No source replaces another.
 |:--|:--|:--|
 | The environment of the process | User source | `PODIUM_ATTESTATION_POLICY` (a default mode) and `PODIUM_ATTESTATION_POLICY_FILE` (a policy file, relative to the working directory) |
 | `~/.podium/sync.yaml` | User source | The `defaults.attestation` block |
+| The machine file, `/etc/podium/sync.yaml` on Linux and macOS and `podium\sync.yaml` under `ProgramData` on Windows | User source | The `defaults.attestation` block, read only when the file passes its [ownership check](attestation-policy#the-machine-file) |
 | The workspace `.podium/sync.yaml` and `.podium/sync.local.yaml` | Repository source | The `defaults.attestation` block |
 
 A default mode that a user source sets is a floor on every rule of a file that
@@ -328,14 +329,28 @@ defaults:
 ```
 
 - `trusted_root_file`, `root_max_age`, `overlay`, and `layer_roots` take
-  effect from `~/.podium/sync.yaml` alone. A workspace file that sets one of
-  them is named on standard error, and the key is ignored. A repository that
-  could map a layer to another root would make the signed content of that root
-  meet a user's `require`.
+  effect from `~/.podium/sync.yaml` and the machine file alone. A workspace
+  file that sets one of them is named on standard error, and the key is
+  ignored. A repository that could map a layer to another root would make the
+  signed content of that root meet a user's `require`.
+- Where both user files set `overlay`, `deny` applies. The `layer_roots` of
+  both files apply together, and a layer that the two files map to different
+  roots refuses the run with `config.attestation_policy_unavailable`.
+- A machine file that exists and fails its ownership check is ignored, and
+  `podium sync` writes `config.attestation_policy_unavailable (constraint
+  machine_file)` on standard error. A machine file that passes the check and
+  does not parse refuses the run.
 - `pin_signers` takes effect when any file sets it to `true`.
+- The user's own `sync.yaml` and the machine file accept only the keys of the
+  `sync.yaml` schema, so a block written as a top-level `attestation:` or as
+  `defaults.attestations:` refuses the run rather than being dropped. A
+  workspace at the home directory is read once, as the user's file, and its
+  `sync.local.yaml` is not read.
 - A block that is not a mapping, a key of another name, and a value of another
   type refuse the run with `config.attestation_policy_unavailable` and exit
-  status 2. So does a policy file that does not load, and
+  status 2. An empty value is a value of another type: `policy: ""`,
+  `policy_file: ""`, `trusted_root_file: ""`, and `root_max_age: ""` each
+  refuse the run, and no surrounding whitespace is removed from a value. So does a policy file that does not load, and
   `podium sync --check` loads the policy as well.
 - The `public-good` root settings of the environment
   (`PODIUM_ATTESTATION_TRUSTED_ROOT_FILE`, `PODIUM_SIGSTORE_ROOT_MAX_AGE`, and
@@ -343,7 +358,9 @@ defaults:
   rule that names `public-good` verifies under the root the run refreshes
   through TUF into `~/.podium/sigstore/public-good/`, and the rules of the
   policy file of `~/.podium/sync.yaml` use its `trusted_root_file` and
-  `root_max_age` when it sets them.
+  `root_max_age` when it sets them. The rules of the policy file of the machine
+  file verify under the `trusted_root_file` and `root_max_age` of the machine
+  file alone, and the environment does not change them.
 
 A policy file is JSON: a `version` of `1`, optional `instances` with their
 trusted root files, and `rules`, each with `ids` patterns, a `mode`, and
@@ -409,9 +426,9 @@ trust policy* states the format.
   layer subject with the layer digest. A layer signed under a root, as
   `podium attest --root` signs it, needs a `layer_roots` entry, and otherwise
   each artifact is refused with `materialize.attestation_mismatch` and the
-  constraint `layer_digest`. Once `~/.podium/sync.yaml` sets `layer_roots`,
-  every layer that holds an artifact that the user sources resolve to `require`
-  must be listed, because the repository chooses the layer's directory name;
+  constraint `layer_digest`. Once `~/.podium/sync.yaml` or the machine file
+  sets `layer_roots`, every layer that holds an artifact that the user sources
+  resolve to `require` must be listed, because the repository chooses the layer's directory name;
   an unlisted layer refuses such an artifact with the constraint
   `layer_root_unlisted`.
 
