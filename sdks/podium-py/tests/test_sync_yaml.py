@@ -18,6 +18,7 @@ from attest_helpers import SigningKey, key_policy_text
 from podium import RegistryError
 from podium import _attest_config as acfg
 from podium import _sync_yaml as sy
+from podium._duration import parse_duration, parse_duration_ns
 
 
 def _read(tmp_path, text: str | bytes, user: bool = False):
@@ -481,3 +482,95 @@ def test_reader_failures_are_coded(tmp_path, monkeypatch):
     with pytest.raises(RegistryError) as exc:
         acfg.resolve(None, None, {}, str(tmp_path), str(tmp_path / "home"))
     assert exc.value.code == "config.attestation_policy_unavailable"
+
+
+# Spec: §4.7.11 (Keys), §7.5 (Author attestation), §13.12 — an empty value of
+# the block is never unset, in the user's file and in a workspace file of the
+# working directory alike, while an empty or blank PODIUM_ATTESTATION_POLICY
+# and PODIUM_ATTESTATION_POLICY_FILE count as unset.
+@pytest.mark.parametrize("key", ["policy", "policy_file", "trusted_root_file", "root_max_age", "overlay"])
+def test_empty_block_values_refuse_and_empty_environment_is_unset(tmp_path, key):
+    home, ws = tmp_path / "home", tmp_path / "ws"
+    for d in (home / ".podium", ws / ".podium"):
+        d.mkdir(parents=True)
+    text = f'defaults:\n  attestation:\n    {key}: ""\n'
+    (home / ".podium" / "sync.yaml").write_text(text)
+    with pytest.raises(RegistryError) as exc:
+        acfg.resolve(None, None, {}, str(ws), str(home))
+    assert exc.value.code == "config.attestation_policy_unavailable"
+    (home / ".podium" / "sync.yaml").unlink()
+    (ws / ".podium" / "sync.yaml").write_text(text)
+    with pytest.raises(RegistryError) as exc:
+        acfg.resolve(None, None, {}, str(ws), str(home))
+    assert exc.value.code == "config.attestation_policy_unavailable"
+    (ws / ".podium" / "sync.yaml").unlink()
+    for blank in ("", "  "):
+        env = {"PODIUM_ATTESTATION_POLICY": blank, "PODIUM_ATTESTATION_POLICY_FILE": blank}
+        assert acfg.resolve(None, None, env, str(ws), str(home)).policy.resolve("x").mode == "none"
+
+
+# Spec: §4.7.11 (Keys), §13.12 — a root_max_age, or PODIUM_SIGSTORE_ROOT_MAX_AGE,
+# outside the range of a Go duration is no Go duration.
+def test_root_max_age_beyond_a_go_duration_refuses(tmp_path):
+    home = tmp_path / "home"
+    (home / ".podium").mkdir(parents=True)
+    (home / ".podium" / "sync.yaml").write_text("defaults:\n  attestation:\n    root_max_age: 3000000h\n")
+    with pytest.raises(RegistryError) as exc:
+        acfg.resolve(None, None, {}, str(tmp_path), str(home))
+    assert exc.value.code == "config.attestation_policy_unavailable"
+    with pytest.raises(RegistryError) as exc:
+        acfg.resolve(None, None, {"PODIUM_SIGSTORE_ROOT_MAX_AGE": "3000000h"}, str(tmp_path), str(tmp_path / "none"))
+    assert exc.value.code == "config.attestation_policy_unavailable"
+
+
+# Spec: §13.12 — the SDK reads a Go duration as Go's time.ParseDuration does.
+@pytest.mark.parametrize(
+    "text, ns",
+    [
+        ("0", 0),
+        ("-0", 0),
+        ("+5s", 5 * 10**9),
+        ("1h30m", 5400 * 10**9),
+        (".5h1.5m", 1890 * 10**9),
+        ("1.s", 10**9),
+        ("1µs2μs3us", 6000),
+        ("9223372036854775807ns", 2**63 - 1),
+        ("-9223372036854775808ns", -(2**63)),
+        ("2562047h47m16.854775807s", 2**63 - 1),
+        ("0.000000000000000000001s", 0),
+        ("1.00000000000000000000000000001s", 10**9),
+        ("1.99999999999999999999999s", 2 * 10**9),
+        ("0.12345678901234567890123h", 444444440444),
+    ],
+)
+def test_parse_duration_accepts_what_go_accepts(text, ns):
+    assert parse_duration_ns(text) == ns
+    assert parse_duration(text) == ns / 1e9
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "+",
+        "1",
+        ".",
+        ".s",
+        "1x",
+        "1hx",
+        " 1s",
+        "1s ",
+        "1m5",
+        "9223372036854775808ns",
+        "2562047h47m16.854775808s",
+        "3000000h",
+        "9223372036.854775809s",
+        "2562047h2562047h",
+        "99999999999999999999ns",
+        "-9223372036854775809ns",
+        "١s",
+    ],
+)
+def test_parse_duration_refuses_what_go_refuses(text):
+    with pytest.raises(ValueError):
+        parse_duration_ns(text)

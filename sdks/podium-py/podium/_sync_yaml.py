@@ -436,6 +436,10 @@ def _decode(path: str, node) -> Block:
             value = _string(v, where)
             if key == "policy" and value not in ("none", "warn", "require"):
                 raise BlockError(f"{where}: want none, warn, or require, got {value!r}")
+            # An empty defaults.attestation value is never unset, so an empty
+            # path refuses rather than reading as no file (§4.7.11 Keys).
+            if key in ("policy_file", "trusted_root_file") and value == "":
+                raise BlockError(f"{where}: want a path, got an empty string")
             if key == "overlay" and value not in ("allow", "deny"):
                 raise BlockError(f"{where}: want allow or deny, got {value!r}")
             if key == "root_max_age":
@@ -454,7 +458,9 @@ def _layer_roots(v, where: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for k, r in v.value:
         k, r = deref(k), deref(r)
-        if not _is_scalar(k) or not _is_scalar(r) or r.tag != _STR:
+        # A layer ID is a string, so a key that YAML reads as another type,
+        # such as 123, true, or ~, is a value of another type (§7.5).
+        if not _is_scalar(k) or k.tag != _STR or not _is_scalar(r) or r.tag != _STR:
             raise BlockError(f"{where}: want a mapping of layer IDs to root strings")
         if k.value in out:
             raise BlockError(f"{where}: layer {k.value!r} is given twice")

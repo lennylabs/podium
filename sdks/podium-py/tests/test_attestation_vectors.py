@@ -20,7 +20,8 @@ from podium import _attest_bundle as ab
 from podium import _attest_check as ac
 from podium import _attest_policy as ap
 from podium import _attest_record as ar
-from podium import _fold, _wellformed
+from podium import _fold, _sync_yaml, _wellformed
+from podium._duration import parse_duration_ns
 from podium._attest_failure import AttestationFailure
 
 VECTORS = pathlib.Path(__file__).parents[3] / "test" / "vectors"
@@ -354,3 +355,33 @@ def test_bundle_vectors(case):
     st = ab.parse_statement(ab.parse_bundle(raw).payload) if case.get("subjects") else None
     for sub in case.get("subjects") or []:
         assert st.lists(sub["name"], sub["sha256"]) is sub["listed"]
+
+
+# ---------------------------------------------------------------------------
+# The defaults.attestation block of a sync.yaml.
+# ---------------------------------------------------------------------------
+
+
+# Spec: §4.7.11 (Keys), §7.5 (Author attestation), §7.5.2 (defaults.attestation)
+@_cases(CONSUMER, "sync_yaml_block")
+def test_sync_yaml_block(case, tmp_path):
+    path = tmp_path / "sync.yaml"
+    path.write_text(case["text"], encoding="utf-8")
+    try:
+        block = _sync_yaml.read_attestation_block(str(path))
+    except _sync_yaml.BlockError:
+        assert case["code"] == "config.attestation_policy_unavailable"
+        return
+    assert case["code"] == "" and block is not None
+    age = block.get("root_max_age")
+    got = {
+        "policy": block.get("policy", ""),
+        "policy_file": block.get("policy_file", ""),
+        "trusted_root_file": block.get("trusted_root_file", ""),
+        "root_max_age_set": age is not None,
+        "root_max_age_ns": parse_duration_ns(str(age)) if age is not None else 0,
+        "overlay": block.get("overlay", ""),
+        "layer_roots": block.get("layer_roots") or {},
+        "pin_signers": block.get("pin_signers", False),
+    }
+    assert got == {k: case[k] for k in got}
