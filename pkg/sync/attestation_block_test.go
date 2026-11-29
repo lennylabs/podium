@@ -102,7 +102,8 @@ func decodeBlock(t *testing.T, path, body string) (*AttestationBlock, error) {
 }
 
 // Spec: §7.5.2, §4.7.11 (User sources of the MCP server) — the
-// defaults.attestation block decodes its keys, follows aliases, resolves a
+// defaults.attestation block decodes its keys, follows aliases (a layer
+// root included), resolves a
 // relative path against the directory of its file and keeps an absolute
 // one, and an absent or null block or key is unset.
 func TestAttestationBlock_Decode(t *testing.T) {
@@ -111,6 +112,7 @@ func TestAttestationBlock_Decode(t *testing.T) {
 	path := filepath.Join(dir, ".podium", "sync.yaml")
 	abs := filepath.Join(dir, "abs.json")
 	got, err := decodeBlock(t, path, `x: &mode require
+root: &r skills
 defaults:
   registry: http://x
   attestation:
@@ -119,7 +121,7 @@ defaults:
     trusted_root_file: `+abs+`
     root_max_age: 24h
     overlay: deny
-    layer_roots: {team: skills, other: &a docs}
+    layer_roots: {team: *r, other: &a docs}
     pin_signers: true
 `)
 	want := &AttestationBlock{Path: path, Policy: attest.ModeRequire, PolicyFile: filepath.Join(dir, "p.json"), TrustedRootFile: abs,
@@ -143,8 +145,9 @@ defaults:
 // Spec: §7.5.2, §4.7.11 (User sources of the MCP server) — a block that is
 // not a mapping, an unknown key, a key twice, and a value of another type
 // are refused: an empty or unknown policy, an empty or negative root_max_age
-// or one with surrounding spaces, a non-boolean pin_signers, a layer given
-// twice, and a layer_roots key that is no string.
+// or one with surrounding spaces, an empty policy_file or trusted_root_file,
+// a key that is a sequence, a non-boolean pin_signers, a layer given twice,
+// and a layer_roots key that is no string.
 func TestAttestationBlock_Refusals(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "sync.yaml")
@@ -163,6 +166,9 @@ func TestAttestationBlock_Refusals(t *testing.T) {
 		"defaults:\n  attestation:\n    root_max_age: \"\"\n",
 		"defaults:\n  attestation:\n    root_max_age: \" 24h\"\n",
 		"defaults:\n  attestation:\n    root_max_age: -1h\n",
+		"defaults:\n  attestation:\n    policy_file: \"\"\n",
+		"defaults:\n  attestation:\n    trusted_root_file: \"\"\n",
+		"defaults:\n  attestation:\n    ? [a]\n    : b\n",
 		"defaults:\n  attestation:\n    policy: warn\n    policy: none\n",
 	} {
 		if _, err := decodeBlock(t, path, body); err == nil || !strings.Contains(err.Error(), "defaults.attestation") {

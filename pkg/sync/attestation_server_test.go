@@ -166,6 +166,8 @@ func TestReadAttestationBlock(t *testing.T) {
 		"defaults:\n  attestation:\n    root_max_age: \" 24h\"\n",
 		"defaults:\n  attestation:\n    root_max_age: -1h\n",
 		"defaults:\n  attestation:\n    policy: \"\"\n",
+		"defaults:\n  attestation:\n    policy_file: \"\"\n",
+		"defaults:\n  attestation:\n    trusted_root_file: \"\"\n",
 		"defaults:\n  attestation:\n    layer_roots: {123: skills}\n",
 		"defaults:\n  attestation:\n    overlay: maybe\n",
 		"defaults:\n  attestation:\n    layer_roots: [a]\n",

@@ -91,9 +91,9 @@ func TestConsumerAttestation_WorkspaceFile(t *testing.T) {
 }
 
 // Spec: §4.7.11 (Policy load, User sources of the MCP server) — the start
-// is refused for a source that cannot be loaded, an empty policy, an empty
-// root_max_age or one with surrounding spaces, and a layer_roots key that is
-// no string included.
+// is refused for a source that cannot be loaded, an empty policy,
+// policy_file, or trusted_root_file, an empty root_max_age or one with
+// surrounding spaces, and a layer_roots key that is no string included.
 // Matrix: §6.10 (config.attestation_policy_unavailable)
 func TestConsumerAttestation_StartRefusals(t *testing.T) {
 	t.Parallel()
@@ -114,6 +114,12 @@ func TestConsumerAttestation_StartRefusals(t *testing.T) {
 		"empty policy": {func(t *testing.T, e *consumerEnv) {
 			e.writeUserSync(t, "defaults:\n  attestation:\n    policy: \"\"\n")
 		}, "policy"},
+		"empty policy_file": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    policy_file: \"\"\n")
+		}, "policy_file"},
+		"empty trusted_root_file": {func(t *testing.T, e *consumerEnv) {
+			e.writeUserSync(t, "defaults:\n  attestation:\n    trusted_root_file: \"\"\n")
+		}, "trusted_root_file"},
 		"empty root_max_age": {func(t *testing.T, e *consumerEnv) {
 			e.writeUserSync(t, "defaults:\n  attestation:\n    root_max_age: \"\"\n")
 		}, "root_max_age"},
