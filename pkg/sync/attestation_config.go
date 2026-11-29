@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -36,12 +35,6 @@ type AttestationBlock struct {
 	PinSigners bool
 }
 
-// attestationKeys are the keys of the defaults.attestation block.
-var attestationKeys = map[string]bool{
-	"policy": true, "policy_file": true, "trusted_root_file": true, "root_max_age": true,
-	"overlay": true, "layer_roots": true, "pin_signers": true,
-}
-
 // ReadAttestationBlock reads the defaults.attestation block of the sync.yaml
 // at path. A file that does not exist, or that sets no block, returns nil and
 // no error. A file that is not YAML, a block that is not a mapping, a key of
@@ -70,20 +63,13 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 	if node.Kind != yaml.MappingNode {
 		return nil, blockError(path, "defaults.attestation is not a mapping")
 	}
-	b := &AttestationBlock{Path: path}
-	seen := map[string]bool{}
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		key, val := node.Content[i].Value, resolveAlias(node.Content[i+1])
-		if !attestationKeys[key] || seen[key] {
-			return nil, blockError(path, "defaults.attestation: key %q is unknown or given twice", key)
-		}
-		seen[key] = true
-		if isNull(val) {
-			continue
-		}
-		if err := b.set(key, val); err != nil {
-			return nil, blockError(path, "defaults.attestation.%s: %v", key, err)
-		}
+	d, err := decodeAttestation(node)
+	if err != nil {
+		return nil, blockError(path, "%v", err)
+	}
+	b, err := blockOf(path, d)
+	if err != nil {
+		return nil, blockError(path, "%v", err)
 	}
 	return b, nil
 }
@@ -113,67 +99,38 @@ func attestationNode(doc *yaml.Node) *yaml.Node {
 	return resolveAlias(n)
 }
 
-// set decodes one key of the block.
-func (b *AttestationBlock) set(key string, val *yaml.Node) error {
-	if key == "layer_roots" {
-		return b.setLayerRoots(val)
+// blockOf checks the values of a decoded block that podium sync reads as
+// typed settings: the mode, the maximum age as a Go duration, and each
+// layer root. A relative path resolves against the directory of the file.
+//
+// Spec: §7.5 (Author attestation), §13.11.3
+func blockOf(path string, d AttestationDefaults) (*AttestationBlock, error) {
+	m, err := attest.ParseMode(d.Policy)
+	if err != nil {
+		return nil, fmt.Errorf("defaults.attestation.policy: want none, warn, or require, got %q", d.Policy)
 	}
-	if key == "pin_signers" {
-		if val.Kind != yaml.ScalarNode || val.Tag != "!!bool" {
-			return errors.New("want a boolean")
-		}
-		return val.Decode(&b.PinSigners)
+	b := &AttestationBlock{
+		Path:            path,
+		Policy:          m,
+		PolicyFile:      ResolvePath(path, d.PolicyFile),
+		TrustedRootFile: ResolvePath(path, d.TrustedRootFile),
+		Overlay:         d.Overlay,
+		LayerRoots:      d.LayerRoots,
+		PinSigners:      d.PinSigners,
 	}
-	if val.Kind != yaml.ScalarNode || val.Tag != "!!str" {
-		return errors.New("want a string")
+	if d.RootMaxAge != "" {
+		age, err := time.ParseDuration(d.RootMaxAge)
+		if err != nil || age < 0 {
+			return nil, fmt.Errorf("defaults.attestation.root_max_age: want a duration of zero or more, got %q", d.RootMaxAge)
+		}
+		b.RootMaxAge, b.RootMaxAgeSet = age, true
 	}
-	dir := filepath.Dir(b.Path)
-	switch key {
-	case "policy":
-		m, err := attest.ParseMode(val.Value)
-		if err != nil || m == "" {
-			return fmt.Errorf("want none, warn, or require, got %q", val.Value)
+	for layer, root := range d.LayerRoots {
+		if _, err := attest.CheckLayerRoot(root); err != nil {
+			return nil, fmt.Errorf("defaults.attestation.layer_roots: layer %q: %w", layer, err)
 		}
-		b.Policy = m
-	case "policy_file":
-		b.PolicyFile = absUnder(dir, val.Value)
-	case "trusted_root_file":
-		b.TrustedRootFile = absUnder(dir, val.Value)
-	case "root_max_age":
-		d, err := time.ParseDuration(val.Value)
-		if err != nil || d < 0 {
-			return fmt.Errorf("want a duration of zero or more, got %q", val.Value)
-		}
-		b.RootMaxAge, b.RootMaxAgeSet = d, true
-	case "overlay":
-		if val.Value != OverlayAllow && val.Value != OverlayDeny {
-			return fmt.Errorf("want allow or deny, got %q", val.Value)
-		}
-		b.Overlay = val.Value
 	}
-	return nil
-}
-
-// setLayerRoots decodes the layer_roots mapping of layer IDs to roots.
-func (b *AttestationBlock) setLayerRoots(val *yaml.Node) error {
-	if val.Kind != yaml.MappingNode {
-		return errors.New("want a mapping of layer IDs to roots")
-	}
-	b.LayerRoots = map[string]string{}
-	for i := 0; i+1 < len(val.Content); i += 2 {
-		k, v := resolveAlias(val.Content[i]), resolveAlias(val.Content[i+1])
-		if k.Kind != yaml.ScalarNode || v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
-			return errors.New("want a mapping of layer IDs to root strings")
-		}
-		if _, dup := b.LayerRoots[k.Value]; dup {
-			return fmt.Errorf("layer %q is given twice", k.Value)
-		}
-		if _, err := attest.CheckLayerRoot(v.Value); err != nil {
-			return fmt.Errorf("layer %q: %w", k.Value, err)
-		}
-		b.LayerRoots[k.Value] = v.Value
-	}
-	return nil
+	return b, nil
 }
 
 // resolveAlias follows a YAML alias to the node it names.
@@ -187,14 +144,6 @@ func resolveAlias(n *yaml.Node) *yaml.Node {
 // isNull reports whether n is a YAML null, which leaves a key unset.
 func isNull(n *yaml.Node) bool {
 	return n == nil || n.Kind == yaml.ScalarNode && n.Tag == "!!null"
-}
-
-// absUnder resolves p against dir when it is relative.
-func absUnder(dir, p string) string {
-	if p == "" || filepath.IsAbs(p) {
-		return p
-	}
-	return filepath.Join(dir, p)
 }
 
 // blockError is a config.attestation_policy_unavailable error that names

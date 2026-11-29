@@ -13,6 +13,7 @@ import (
 
 	sh "github.com/lennylabs/podium/internal/testharness/sigstoreharness"
 	"github.com/lennylabs/podium/internal/testharness/tufharness"
+	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -329,8 +330,15 @@ func TestStartAttestationRoots_RefreshesPublicGood(t *testing.T) {
 	if r.Digest() != mustDigest(t, served) || r.Digest() == ghDigest {
 		t.Fatalf("public-good digest = %s, want the refreshed root and never the §4.7.9 root file", r.Digest())
 	}
-	copyPath := filepath.Join(dir, "data", "sigstore", "public-good", "trusted_root.json")
-	if raw, err := os.ReadFile(copyPath); err != nil || mustDigest(t, raw) != r.Digest() {
+	copyPath := filepath.Join(dir, "data", "sigstore", "public-good", "root_copy.json")
+	raw, err := os.ReadFile(copyPath)
+	var copied struct {
+		TrustedRoot []byte `json:"trusted_root"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &copied)
+	}
+	if err != nil || mustDigest(t, copied.TrustedRoot) != r.Digest() {
 		t.Fatalf("copy at %s: %v", copyPath, err)
 	}
 }
@@ -427,4 +435,35 @@ func mustDigest(t *testing.T, raw []byte) string {
 		t.Fatal(err)
 	}
 	return r.Digest()
+}
+
+// Spec: §13.12 — PODIUM_ATTESTATION_MAX_BYTES and
+// PODIUM_ATTESTATION_MAX_BUNDLES bound the attestation directory a cycle
+// reads, a value outside the range refuses the start with config.invalid
+// naming the setting, and `podium config show --server` lists that refusal
+// beside one of PODIUM_LAYER_TRUST_REQUIREMENTS_FILE.
+func TestLoadConfig_AttestationLimitsAndRequirementsFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("PODIUM_CONFIG_FILE", filepath.Join(dir, "registry.yaml"))
+	t.Setenv("PODIUM_SIGSTORE_TRUSTED_ROOT_FILE", filepath.Join(dir, "absent-keyless-root.json"))
+	t.Setenv(attest.MaxBytesSetting, "2048")
+	t.Setenv(attest.MaxBundlesSetting, "8")
+	if c := LoadConfig(); c.attestation.limits != (attest.Limits{MaxBytes: 2048, MaxBundles: 8}) || len(c.SettingErrors()) != 0 {
+		t.Fatalf("limits %+v, errors %v", c.attestation.limits, c.SettingErrors())
+	}
+
+	t.Setenv(attest.MaxBundlesSetting, "0")
+	t.Setenv(layerTrustRequirementsFileEnv, filepath.Join(dir, "none.json"))
+	c := LoadConfig()
+	if c.attestation.limits != (attest.Limits{MaxBytes: attest.DefaultMaxBundleBytes, MaxBundles: attest.DefaultMaxBundles}) {
+		t.Errorf("limits after a refusal %+v, want the defaults", c.attestation.limits)
+	}
+	if err := c.validate(); err == nil || !strings.HasPrefix(err.Error(), "config.invalid: "+attest.MaxBundlesSetting) {
+		t.Fatalf("validate = %v, want config.invalid naming %s", err, attest.MaxBundlesSetting)
+	}
+	errs := c.SettingErrors()
+	if len(errs) != 2 || !strings.Contains(errs[0].Error(), layerTrustRequirementsFileEnv) || !strings.Contains(errs[1].Error(), attest.MaxBundlesSetting) {
+		t.Fatalf("SettingErrors = %v, want the requirements file and the bundle limit", errs)
+	}
 }
