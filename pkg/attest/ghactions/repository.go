@@ -203,6 +203,13 @@ func (f Fetcher) Fetch(ctx context.Context, repo Repo) (Record, error) {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return Record{}, fmt.Errorf("ghactions: request %s: no answer within %s (%s): %w", repo.FullName(), f.Timeout, TimeoutEnv, err)
 		}
+		// The client wraps a refused redirect in a *url.Error, whose text
+		// repeats the redirect URL in Go quoting; the refusal alone carries
+		// it, shell-quoted.
+		var refused *RedirectRefusedError
+		if errors.As(err, &refused) {
+			return Record{}, fmt.Errorf("ghactions: request %s: %w", repo.FullName(), refused)
+		}
 		return Record{}, fmt.Errorf("ghactions: request %s: %w", repo.FullName(), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -219,12 +226,27 @@ func (f Fetcher) Fetch(ctx context.Context, repo Repo) (Record, error) {
 	return decodeRecord(body)
 }
 
+// RedirectRefusedError is a redirect to another scheme or host than the
+// API's, which the request does not follow.
+type RedirectRefusedError struct {
+	// Scheme and Host are the redirect target's, as the server sent them.
+	Scheme, Host string
+}
+
+// Error names the target shell-quoted, because the server chooses it and a
+// refusal message is written for an operator to read and copy.
+//
+// Spec: §7.3.1 (Trust preset)
+func (e *RedirectRefusedError) Error() string {
+	return "ghactions: refused a redirect to " + ShellQuote(e.Scheme+"://"+e.Host)
+}
+
 // sameOrigin refuses a redirect to another scheme or host than base's, so
 // the Authorization header goes nowhere else.
 func sameOrigin(base *url.URL) func(*http.Request, []*http.Request) error {
 	return func(next *http.Request, via []*http.Request) error {
 		if !strings.EqualFold(next.URL.Scheme, base.Scheme) || !strings.EqualFold(next.URL.Host, base.Host) {
-			return fmt.Errorf("ghactions: refused a redirect to %s://%s", next.URL.Scheme, next.URL.Host)
+			return &RedirectRefusedError{Scheme: next.URL.Scheme, Host: next.URL.Host}
 		}
 		if len(via) >= 5 {
 			return errors.New("ghactions: more than 5 redirects")

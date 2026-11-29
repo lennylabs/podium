@@ -109,6 +109,9 @@ func TestFetch_Redirects(t *testing.T) {
 			http.Redirect(w, r, other.URL+"/steal", http.StatusFound)
 		case "/repos/acme/loop":
 			http.Redirect(w, r, "/repos/acme/loop", http.StatusFound)
+		case "/repos/acme/hostile":
+			w.Header().Set("Location", "https://evil$(id);x'y/p")
+			w.WriteHeader(http.StatusFound)
 		}
 	}))
 	defer srv.Close()
@@ -119,6 +122,16 @@ func TestFetch_Redirects(t *testing.T) {
 	}
 	if _, err := f.Fetch(context.Background(), Repo{"acme", "away"}); err == nil || !strings.Contains(err.Error(), "refused a redirect") {
 		t.Errorf("cross-host redirect: %v", err)
+	}
+	// Spec: §7.3.1 (Trust preset) — the refusal names the server-chosen
+	// target shell-quoted, with no Go-quoted URL beside it.
+	_, err = f.Fetch(context.Background(), Repo{"acme", "hostile"})
+	var refused *RedirectRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("hostile redirect: %v, want a RedirectRefusedError", err)
+	}
+	if want := ShellQuote("https://evil$(id);x'y"); !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), `"https://`) {
+		t.Errorf("hostile redirect message = %q, want the target as %s and no Go-quoted URL", err.Error(), want)
 	}
 	if n := foreign.Load(); n != 0 {
 		t.Errorf("the other host received %d requests", n)
