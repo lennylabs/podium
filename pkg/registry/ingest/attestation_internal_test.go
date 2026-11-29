@@ -17,6 +17,7 @@ import (
 	"github.com/lennylabs/podium/pkg/layer/source"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/sign"
+	"github.com/lennylabs/podium/pkg/spi"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -81,6 +82,55 @@ func TestReadOnce_RepeatsTheFirstRead(t *testing.T) {
 	}
 	if all, _ := fs.ReadDir(fsys, "a"); len(all) != 2 {
 		t.Fatalf("second listing %d entries", len(all))
+	}
+}
+
+// Spec: §4.7.11 (Snapshot reads) — a path whose first stat succeeded and
+// whose first read fails opens with the read's error, and a directory opened
+// through the view reports its first stat and lists every entry at once.
+func TestReadOnce_OpenAfterTheStat(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, p := range []string{"f.md", "d/x.md"} {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fsys := readOnce(os.DirFS(dir))
+	d, err := fsys.Open("d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := d.(fs.ReadDirFile).Stat()
+	all, _ := d.(fs.ReadDirFile).ReadDir(-1)
+	if !info.IsDir() || len(all) != 1 || d.Close() != nil {
+		t.Fatalf("directory stat %v, %d entries", info, len(all))
+	}
+	view := fsys.(*readOnceFS)
+	if _, err := view.Stat("f.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "f.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsys.Open("f.md"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("open of a removed file: %v", err)
+	}
+	// d was listed once already; a fresh view stats it and then fails to
+	// list it after its removal.
+	fresh := readOnce(os.DirFS(dir)).(*readOnceFS)
+	if _, err := fresh.Stat("d"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fresh.Open("d"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("open of a removed directory: %v", err)
 	}
 }
 
@@ -230,6 +280,17 @@ func TestBoundDetails(t *testing.T) {
 	if small := boundDetails(map[string]any{"constraint": "x"}); small["truncated"] != nil {
 		t.Fatalf("small details marked truncated")
 	}
+	var entries []map[string]any
+	for range 40 {
+		entries = append(entries, map[string]any{"subject": long})
+	}
+	if d := boundDetails(map[string]any{"bundles": entries}); len(d["bundles"].([]map[string]any)) >= 40 || d["truncated"] != true {
+		t.Fatalf("bundle list kept %d entries", len(d["bundles"].([]map[string]any)))
+	}
+	// A details object with no list to shorten is returned as it is.
+	if d := boundDetails(map[string]any{"message": strings.Repeat("x", maxDetailsBytes)}); d["truncated"] != nil {
+		t.Fatalf("listless details marked truncated")
+	}
 	if n := listLen(1); n != 0 || dropLast(1) != 1 || listLen([]map[string]string{{}}) != 1 || len(dropLast([]map[string]string{{}}).([]map[string]string)) != 0 {
 		t.Fatal("list helpers")
 	}
@@ -243,6 +304,23 @@ func TestRecordSourceFailure_OnlyTheDeadline(t *testing.T) {
 	if recorded, err := a.RecordSourceFailure(context.Background(), nil, source.ErrSourceUnreachable, nil); recorded || err != nil {
 		t.Fatalf("recorded %v, err %v", recorded, err)
 	}
+	deadline := &spi.Error{Code: source.ErrSourceUnreachable.Code, Details: map[string]any{"constraint": source.FetchDeadlineConstraint}}
+	a = &AttestationCycle{cfg: &AttestationConfig{}, clock: fixedClock{}, layer: store.LayerConfig{ID: "L"}}
+	if recorded, err := a.RecordSourceFailure(context.Background(), failingRecordStore{Store: store.NewMemory()}, deadline, nil); !recorded || err == nil {
+		t.Fatalf("store error: recorded %v, err %v", recorded, err)
+	}
+}
+
+// Spec: §4.7.11 (Layer step) — a digest without the sha256: prefix is
+// compared as it is, and the cycle reports its resolved trust mode.
+func TestTrimDigestAndMode(t *testing.T) {
+	t.Parallel()
+	if trimDigest("sha256:ab") != "ab" || trimDigest("ab") != "ab" || trimDigest("sha256:") != "sha256:" {
+		t.Fatal("trimDigest")
+	}
+	if m := (&AttestationCycle{mode: "warn"}).Mode(); m != "warn" {
+		t.Fatalf("Mode() = %q", m)
+	}
 }
 
 // Spec: §8.1 — the audit event reads the log index of a bundle's entry, and
@@ -252,6 +330,7 @@ func TestLogIndex(t *testing.T) {
 	for raw, want := range map[string]int64{
 		`{"verificationMaterial":{"tlogEntries":[{"logIndex":"42"}]}}`: 42,
 		`{"verificationMaterial":{"tlogEntries":[{"logIndex":"x"}]}}`:  -1,
+		`{"verificationMaterial":{"tlogEntries":[{"logIndex":1.5}]}}`:  -1,
 		`{"verificationMaterial":{}}`:                                  -1,
 		`not json`:                                                     -1,
 	} {
@@ -284,3 +363,29 @@ func (failingRecordStore) WriteLayerAttestation(context.Context, string, string,
 type fixedClock struct{}
 
 func (fixedClock) Now() time.Time { return time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC) }
+
+// answeringLocal is a local source that answers lineage queries.
+type answeringLocal struct{ source.Local }
+
+func (answeringLocal) AnswersLineage() bool { return true }
+
+func (answeringLocal) Lineage(_ context.Context, _ source.LayerConfig, _, _ string, commits []string) ([]source.LineageAnswer, error) {
+	return make([]source.LineageAnswer, len(commits)), nil
+}
+
+// Spec: §9.1 (Lineage query) — the cycle's lineage query refuses a request
+// outside the §9.1 bounds before the provider sees it, and a provider that
+// answers none gets no query.
+func TestLineageFor_ValidatesTheRequest(t *testing.T) {
+	t.Parallel()
+	if lineageFor(source.Local{}, source.LayerConfig{}, "ref") != nil {
+		t.Fatal("a provider that answers no lineage got a query")
+	}
+	fn := lineageFor(answeringLocal{}, source.LayerConfig{}, "ref")
+	if _, err := fn(context.Background(), "", nil); !errors.Is(err, source.ErrInvalidConfig) {
+		t.Fatalf("no commits: %v", err)
+	}
+	if answers, err := fn(context.Background(), "", []string{"c"}); err != nil || len(answers) != 1 {
+		t.Fatalf("one commit: %v %v", answers, err)
+	}
+}
