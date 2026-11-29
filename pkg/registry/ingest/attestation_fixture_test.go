@@ -173,11 +173,17 @@ func (f *attestFixture) cycleWith(lineage ingest.LineageFunc) (*ingest.Result, e
 // record returns the stored attestation record of the layer.
 func (f *attestFixture) record() store.AttestationRecord {
 	f.t.Helper()
+	return f.config().AttestationRecord
+}
+
+// config returns the stored configuration of the layer.
+func (f *attestFixture) config() store.LayerConfig {
+	f.t.Helper()
 	lc, err := f.st.GetLayerConfig(context.Background(), "tenant-1", "team")
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return lc.AttestationRecord
+	return lc
 }
 
 // stored returns the IDs of the live manifests the store holds.
