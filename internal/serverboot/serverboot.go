@@ -320,25 +320,15 @@ func envScopeSet(key string, def []string) []string {
 	return scopes
 }
 
-// envNonNegIntPtr reads an env var whose 0 is meaningful: unset, unparsable,
-// or negative yields nil (leave the default), and a non-negative integer
-// yields a pointer to it.
-func envNonNegIntPtr(key string) *int {
-	n, err := strconv.Atoi(os.Getenv(key))
-	if err != nil || n < 0 {
-		return nil
-	}
-	return &n
-}
-
 // oauthJWKSStaleGrace returns the §6.3.3 stale-JWKS grace the oidc-jwt
-// verifier runs with: the configured seconds, or the §13.12 default when
-// neither the environment nor registry.yaml sets a usable value.
+// verifier runs with: the resolved value, or the §13.12 default on a Config
+// that LoadConfig did not build. validate refuses an invalid value before the
+// verifier is built, so the verifier never runs with one.
 func (c *Config) oauthJWKSStaleGrace() time.Duration {
-	if c.oauthJWKSStaleGraceSeconds == nil {
+	if c.jwksStaleGrace.source == "" {
 		return identity.DefaultJWKSStaleGrace
 	}
-	return time.Duration(*c.oauthJWKSStaleGraceSeconds) * time.Second
+	return c.jwksStaleGrace.grace
 }
 
 func envInt64(key string, def int64) int64 {
@@ -2393,12 +2383,12 @@ type Config struct {
 	// identity_provider.jwks_cache_ttl_seconds). Non-positive means the §13.12
 	// default of 300.
 	oauthJWKSCacheTTLSeconds int
-	// oauthJWKSStaleGraceSeconds is the §6.3.3 / §13.12 grace, in seconds past
-	// the cache TTL, during which oidc-jwt keeps verifying against the cached
-	// JWKS while every refresh fails (PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS or
-	// identity_provider.jwks_stale_grace_seconds). It is a pointer because 0
-	// is a meaningful value (no grace); nil applies the §13.12 default.
-	oauthJWKSStaleGraceSeconds *int
+	// jwksStaleGrace is the §6.3.3 / §13.12 grace past the cache TTL during
+	// which oidc-jwt keeps verifying against the cached JWKS while every
+	// refresh fails (PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS or
+	// identity_provider.jwks_stale_grace_seconds), with the refusal validate
+	// returns for a value outside 0 to 86400.
+	jwksStaleGrace jwksStaleGraceConfig
 	// trustedProxySecret is the §6.3.3 / §13.12 shared secret the trusted-headers
 	// provider matches against the X-Podium-Proxy-Secret request header
 	// (PODIUM_TRUSTED_PROXY_SECRET, environment only). Empty honors the identity
@@ -2691,7 +2681,7 @@ func (c *Config) Settings() []Setting {
 		{"identity_provider.subject_claim", c.oauthSubjectClaim, envOrSrc("PODIUM_OAUTH_SUBJECT_CLAIM", yamlSrc)},
 		{"identity_provider.groups_claim", c.oauthGroupsClaim, envOrSrc("PODIUM_OAUTH_GROUPS_CLAIM", yamlSrc)},
 		{"identity_provider.jwks_cache_ttl_seconds", intStr(c.oauthJWKSCacheTTLSeconds), envOrSrc("PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", yamlSrc)},
-		{"identity_provider.jwks_stale_grace_seconds", intStr(int(c.oauthJWKSStaleGrace() / time.Second)), envOrSrc("PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS", yamlSrc)},
+		{jwksStaleGraceKey, c.jwksStaleGrace.display(), c.jwksStaleGrace.source},
 		{"trusted_proxy_secret", redact(c.trustedProxySecret), envOrSrc("PODIUM_TRUSTED_PROXY_SECRET", "")},
 		{"operator_token", redact(c.operatorToken), envOrSrc("PODIUM_OPERATOR_TOKEN", "")},
 		{"multi_tenant", boolStr(c.multiTenant), envOrSrc("PODIUM_MULTI_TENANT", defaultSrc)},
@@ -2783,7 +2773,7 @@ func LoadConfig() *Config {
 		oauthSubjectClaim:               os.Getenv("PODIUM_OAUTH_SUBJECT_CLAIM"),
 		oauthGroupsClaim:                os.Getenv("PODIUM_OAUTH_GROUPS_CLAIM"),
 		oauthJWKSCacheTTLSeconds:        envInt("PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", 0),
-		oauthJWKSStaleGraceSeconds:      envNonNegIntPtr("PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS"),
+		jwksStaleGrace:                  resolveJWKSStaleGrace(os.Getenv(jwksStaleGraceEnv), ""), // applyYAML re-resolves a registry.yaml value
 		trustedProxySecret:              os.Getenv("PODIUM_TRUSTED_PROXY_SECRET"),
 		operatorToken:                   os.Getenv("PODIUM_OPERATOR_TOKEN"),
 		multiTenant:                     isTrue(os.Getenv("PODIUM_MULTI_TENANT")),
@@ -3052,7 +3042,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3148,6 +3138,12 @@ func (c *Config) validate() error {
 	}
 	if c.gitFetchDepth.err != nil {
 		return c.gitFetchDepth.err
+	}
+	// §13.12: a stale-JWKS grace outside 0 to 86400 refuses the start under
+	// every provider rather than falling back to the default, which would
+	// widen how long a withdrawn signing key keeps verifying.
+	if c.jwksStaleGrace.err != nil {
+		return c.jwksStaleGrace.err
 	}
 	// §4.7.11: an unreadable root file, an invalid sigstore.instances entry,
 	// and a refresh setting §13.12 does not admit refuse the start.
