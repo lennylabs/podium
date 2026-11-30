@@ -190,6 +190,8 @@ From 0.8.0, an ingest of an `(artifact_id, version)` that a row of another layer
 
 - A reingest whose only problem is such a version now answers `200` with an `ingest.collision` entry in `rejected`, where 0.7.0 answered `409 ingest.immutable_violation`. A client or script that waits for the `409` to detect a version moved between layers reads the `rejected` list instead.
 - A conflict on a version the reingested layer itself holds or removed is unchanged and still carries `old_hash` and `removed`.
+- The collision is decided before the quota checks, the signing, and the resource upload, so such an artifact is no longer signed, uploaded, or reported with a quota code, and an admin-defined layer's ingest no longer answers a row of a user-defined layer with `ingest.collision`.
+- A skill with no declared version whose bytes another layer stored is no longer rejected with `auto_version_duplicate_content`. It is stored under a new registry-assigned version. The duplicate-content check reads only the ingesting layer's rows.
 - A rollback to 0.7.0 needs no step.
 
 ### Skills whose `SKILL.md` is missing or does not parse

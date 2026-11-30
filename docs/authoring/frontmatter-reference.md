@@ -429,7 +429,7 @@ The registry derives `<N>` in `0.0.0-auto.<N>` at ingest from the rows it stores
 | Match the layer's most recently ingested non-deleted row of the artifact, other than a row the [no-inheritance rule](../deployment/content/layers#inheritance) or the [removed-type rule](../deployment/content/layers#removed-types) retires | The ingest reuses that row's version and is a no-op. |
 | Match a soft-deleted row the layer contributed, other than a retired row, while the layer serves no version of the artifact | The ingest reuses that row's version and restores the row as served, as [Remove an artifact](../managing/lifecycle#remove-an-artifact) describes. |
 | Match no stored or soft-deleted row of the artifact | `<N>` is one more than the highest `<N>` any such row carries, or `0` when none carries one. |
-| Match another stored or soft-deleted row of the artifact under a different version | Rejected with `ingest.invalid_artifact` and `details.constraint: "auto_version_duplicate_content"`. |
+| Match another stored or soft-deleted row of the artifact in the same layer under a different version | Rejected with `ingest.invalid_artifact` and `details.constraint: "auto_version_duplicate_content"`. A row of another layer is no match, and the skill receives a new version. |
 
 The last case rejects a revert to earlier bytes, including a revert across an interval in which the skill declared a version. `latest` keeps serving the newer row. To publish such a skill, set `metadata.version` in `SKILL.md` or change the content.
 
