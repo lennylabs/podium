@@ -124,17 +124,18 @@ var (
 	docTime   = regexp.MustCompile(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z`)
 )
 
-// tutorialLines returns one pattern per line of a tutorial output block.
-// An elided digest matches any full digest, and a time matches any RFC 3339
-// time, because those values differ from run to run; every other byte of
-// the line must appear as the tutorial shows it.
+// tutorialLines returns one pattern per line of a tutorial output block,
+// anchored to a whole line of the output, so a tutorial line cut short does
+// not match. An elided digest matches any full digest, and a time matches
+// any RFC 3339 time, because those values differ from run to run; every
+// other byte of the line must appear as the tutorial shows it.
 func tutorialLines(block string) []*regexp.Regexp {
 	var out []*regexp.Regexp
 	for _, line := range strings.Split(strings.TrimRight(block, "\n"), "\n") {
 		p := regexp.QuoteMeta(strings.TrimSpace(line))
 		p = docDigest.ReplaceAllString(p, `sha256:[0-9a-f]{64}`)
 		p = docTime.ReplaceAllString(p, `[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z`)
-		out = append(out, regexp.MustCompile(p))
+		out = append(out, regexp.MustCompile(`(?m)^\s*`+p+`\s*$`))
 	}
 	return out
 }
