@@ -161,13 +161,15 @@ func (m *Memory) RekeySCIMUsers(_ context.Context, tenantID string, keys map[str
 }
 
 // importTenantLock takes the tenant's import lock inside the transaction:
-// a transaction-scoped advisory lock on Postgres. A SQLite import runs in a
-// BEGIN IMMEDIATE transaction, which already holds the database write lock.
+// a transaction-scoped advisory lock on Postgres, keyed like the overlap lock
+// by a 64-bit hash of a namespaced string whose parts the unit separator
+// joins. A SQLite import runs in a BEGIN IMMEDIATE transaction, which already
+// holds the database write lock.
 func (d scimSQL) importTenantLock(ctx context.Context, tx sqlExec, tenantID string) error {
 	if !d.pg {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "podium-scim-import:"+tenantID)
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "podium.scim_import\x1f"+tenantID)
 	return err
 }
 
