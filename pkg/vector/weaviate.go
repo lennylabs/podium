@@ -258,26 +258,10 @@ func (w *Weaviate) graphQLGet(ctx context.Context, nearClause, tenantID string, 
 		}
 	}`, w.Collection, nearClause, topK, weaviateWhere(tenantID, filter))
 
-	respBody, err := w.doJSON(ctx, http.MethodPost, "/v1/graphql", map[string]any{"query": query})
+	rows, err := w.graphQLRows(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	var parsed struct {
-		Data struct {
-			Get map[string][]struct {
-				ArtifactID string `json:"artifactId"`
-				Version    string `json:"version"`
-				Layer      string `json:"layer"`
-				Additional struct {
-					Distance float64 `json:"distance"`
-				} `json:"_additional"`
-			} `json:"Get"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return nil, fmt.Errorf("weaviate: decode: %w", err)
-	}
-	rows := parsed.Data.Get[w.Collection]
 	out := make([]Match, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, Match{
@@ -288,6 +272,42 @@ func (w *Weaviate) graphQLGet(ctx context.Context, nearClause, tenantID string, 
 		})
 	}
 	return out, nil
+}
+
+// weaviateRow is one object of a GraphQL Get over the collection.
+type weaviateRow struct {
+	ArtifactID string `json:"artifactId"`
+	Version    string `json:"version"`
+	Layer      string `json:"layer"`
+	Additional struct {
+		Distance float64 `json:"distance"`
+	} `json:"_additional"`
+}
+
+// graphQLRows runs a GraphQL Get and returns the collection's rows. Weaviate
+// answers a query it cannot run, such as a filter on a property the
+// collection lacks, with HTTP 200 and an errors member; that is returned as
+// an error so search reports degraded rather than an empty result.
+func (w *Weaviate) graphQLRows(ctx context.Context, query string) ([]weaviateRow, error) {
+	respBody, err := w.doJSON(ctx, http.MethodPost, "/v1/graphql", map[string]any{"query": query})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Data struct {
+			Get map[string][]weaviateRow `json:"Get"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return nil, fmt.Errorf("weaviate: decode: %w", err)
+	}
+	if len(parsed.Errors) > 0 {
+		return nil, fmt.Errorf("weaviate: graphql: %s", parsed.Errors[0].Message)
+	}
+	return parsed.Data.Get[w.Collection], nil
 }
 
 // PutText upserts an object carrying the text in the vectorized `content`

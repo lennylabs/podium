@@ -27,12 +27,14 @@ Every vector the registry writes records the layer of the artifact or `DOMAIN.md
 | pgvector | The `layer` column of `vec_artifacts`, indexed with `tenant_id`. |
 | sqlite-vec | The `layer` column of `vec_index`. |
 | Pinecone | The `layer` metadata field, which the query filters with `$in`. |
-| Weaviate Cloud | The `layer` text property of each object. A collection created with a fixed schema needs this property. |
-| Qdrant Cloud | The `layer` payload field. The registry creates a keyword payload index on it beside the one on `tenant_id`. |
+| Weaviate Cloud | The `layer` text property of each object, with `field` tokenization. |
+| Qdrant Cloud | The `layer` payload field. The registry creates keyword payload indexes on `tenant_id` and `layer` at startup. |
 
 When the store retention sweep purges an unregistered layer at the end of its recovery window, it deletes that layer's vectors from the backend first: a `DELETE` by layer on pgvector and sqlite-vec, a delete by metadata filter on Pinecone, a delete by payload filter on Qdrant Cloud, and a batch delete on Weaviate Cloud. A sweep whose deletion fails purges no layer and retries on its next run.
 
-A vector written before the registry recorded layers matches no search. Run `podium admin reembed` with no flags in each tenant after upgrading to a release that records layers.
+A search reads at most `PODIUM_VECTOR_SEARCH_MAX_ROWS` vectors, 1000 by default, across the requests it makes when the first request returns too few usable matches. The [configuration reference](../../reference/configuration) lists the variable.
+
+A vector written before the registry recorded layers matches no search. At startup pgvector and sqlite-vec give such a vector the layer of the manifest it embeds, delete it when its manifest or layer is gone, and delete every domain embedding written without a layer, after which the registry re-embeds that tenant's `DOMAIN.md` files. Pinecone, Weaviate Cloud, and Qdrant Cloud report such vectors with a startup warning, and search in the tenant reports degraded until `podium admin reembed` with no flags completes there. The [upgrade notes](../operations/upgrade-notes) give the steps.
 
 ---
 
@@ -202,6 +204,8 @@ Set these variables in the registry's environment:
 | `PODIUM_WEAVIATE_COLLECTION` | Collection name. | required |
 | `PODIUM_WEAVIATE_GRPC_URL` | gRPC endpoint. Reserved and not currently read; the Weaviate backend uses the REST data plane. | derived from the REST URL |
 | `PODIUM_WEAVIATE_VECTORIZER` | Vectorizer module (`text2vec-openai`, `text2vec-weaviate`, and similar) to enable self-embedding. | unset (storage-only mode) |
+
+At startup the registry creates the collection when it does not exist, with the `tenantId`, `artifactId`, `version`, and `layer` properties as `text` with `field` tokenization, a `content` property for the vectorizer, and null-state indexing. It adds a missing `tenantId` or `layer` property to an existing collection with `field` tokenization. A filter on a property with `word` tokenization matches any value that shares a word, so the registry logs a startup warning that names such a property. Weaviate cannot change the tokenization of an existing property: delete the collection and let the registry create it at the next start, or create it with the properties above, and then run `podium admin reembed` with no flags in every tenant.
 
 ### Single node with Weaviate Cloud
 

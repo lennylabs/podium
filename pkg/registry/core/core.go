@@ -95,6 +95,14 @@ type Registry struct {
 	// the reduced fidelity.
 	vector   vector.Provider
 	embedder embedding.Provider
+	// vectorSearchMaxRows bounds the vector rows one search reads (§13.12
+	// PODIUM_VECTOR_SEARCH_MAX_ROWS); below 1 selects the default.
+	vectorSearchMaxRows int
+	// legacyVectors names the tenants whose managed vector backend holds
+	// vectors without a layer (§4.7). Their searches report Degraded until a
+	// full re-embed completes. Guarded by legacyMu.
+	legacyMu      sync.Mutex
+	legacyVectors map[string]bool
 	// resolveGroup expands a layer's `groups:` filter via the §6.3.1
 	// SCIM membership store. Nil disables expansion: visibility falls
 	// back to JWT-claim group matching only.
@@ -1302,8 +1310,11 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 	// embedding, fetch top-K nearest by cosine, and RRF-fuse with the
 	// BM25 ranks. Failures degrade to BM25-only without erroring. The
 	// embedder may be nil when the backend self-embeds (§13.12).
-	degraded := !r.vectorSearchActive()
-	if !degraded && opts.Query != "" {
+	// Spec: §4.7 — a tenant whose backend holds vectors without a layer
+	// reports degraded until a full re-embed completes.
+	active := r.vectorSearchActive()
+	degraded := !active || r.hasLegacyVectors(r.TenantFor(ctx))
+	if active && opts.Query != "" {
 		vecRanks, vecErr := r.vectorRanks(ctx, opts.Query, filtered, visible, opts.TopK)
 		if vecErr != nil {
 			degraded = true
@@ -1441,7 +1452,7 @@ func (r *Registry) vectorRanks(ctx context.Context, query string, candidates, se
 	for _, m := range servable {
 		servableKeys[rowKey{m.ArtifactID, m.Version}] = true
 	}
-	return r.nearestKeys(ctx, query, vector.Layers(layers...), topK, func(m vector.Match) (string, bool) {
+	return r.nearestKeys(ctx, query, vector.Layers(layers...), min(topK, len(candidateIDs)), func(m vector.Match) (string, bool) {
 		// §3.2: domain projection vectors share this index under a
 		// reserved version (DomainVectorVersion). Skip them so an
 		// artifact search never returns a domain.

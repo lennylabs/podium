@@ -40,16 +40,42 @@ func (r *Registry) vectorQuery(ctx context.Context, query string, filter vector.
 // rows of the other index partition, and rows outside a read scope.
 const vectorWindowFactor = 4
 
+// DefaultVectorSearchMaxRows is the default of PODIUM_VECTOR_SEARCH_MAX_ROWS
+// (§13.12): the most vector rows one search reads while it widens its window.
+const DefaultVectorSearchMaxRows = 1000
+
+// WithVectorSearchMaxRows sets the most vector rows one search_artifacts or
+// search_domains call reads from the backend across the requests of its
+// widening window (§13.12 PODIUM_VECTOR_SEARCH_MAX_ROWS). A value below 1
+// selects DefaultVectorSearchMaxRows.
+func (r *Registry) WithVectorSearchMaxRows(n int) *Registry {
+	r.vectorSearchMaxRows = n
+	return r
+}
+
+// vectorRowBudget returns the configured per-search row budget.
+func (r *Registry) vectorRowBudget() int {
+	if r.vectorSearchMaxRows < 1 {
+		return DefaultVectorSearchMaxRows
+	}
+	return r.vectorSearchMaxRows
+}
+
 // nearestKeys returns, in rank order and without repeats, the keys of the
-// nearest rows that filter admits and key accepts. It asks the backend for
-// vectorWindowFactor times want rows and widens the window by the same factor
-// until want keys are found, the backend returns fewer rows than asked (it has
-// no further rows), or the window reaches the backend's per-query row limit. A
-// filter that matches no row returns no keys without a query.
+// nearest rows that filter admits and key accepts. want is the number of keys
+// the search needs, which callers cap at their candidate count. It asks the
+// backend for vectorWindowFactor times want rows and widens the window by the
+// same factor until want keys are found, the backend returns fewer rows than
+// asked (it has no further rows), the window reaches the backend's per-query
+// row limit, or the rows read across the requests reach the search's row
+// budget (§13.12 PODIUM_VECTOR_SEARCH_MAX_ROWS). Every request re-reads the
+// rows of the one before it, so the budget bounds the backend work of one
+// search whatever its scope. A filter that matches no row, and a search that
+// needs no key, return no keys without a query.
 //
 // Spec: §4.6, §4.7
 func (r *Registry) nearestKeys(ctx context.Context, query string, filter vector.Filter, want int, key func(vector.Match) (string, bool)) ([]string, error) {
-	if filter.MatchesNone() {
+	if filter.MatchesNone() || want < 1 {
 		return nil, nil
 	}
 	ask, err := r.vectorQuery(ctx, query, filter)
@@ -57,24 +83,40 @@ func (r *Registry) nearestKeys(ctx context.Context, query string, filter vector.
 		return nil, fmt.Errorf("vector: %w", err)
 	}
 	limit := vector.MaxQueryRowsOf(r.vector)
+	budget := r.vectorRowBudget()
+	var out []string
+	read, prev := 0, 0
 	for k := want * vectorWindowFactor; ; k *= vectorWindowFactor {
-		if limit > 0 && k > limit {
-			k = limit
+		k = min(k, budget-read)
+		if limit > 0 {
+			k = min(k, limit)
+		}
+		if k <= prev {
+			return out, nil
 		}
 		matches, err := ask(k)
 		if err != nil {
 			return nil, fmt.Errorf("vector: %w", err)
 		}
-		out := make([]string, 0, len(matches))
-		seen := map[string]bool{}
-		for _, m := range matches {
-			if kk, ok := key(m); ok && !seen[kk] {
-				seen[kk] = true
-				out = append(out, kk)
-			}
-		}
-		if len(out) >= want || len(matches) < k || (limit > 0 && k >= limit) {
+		read += len(matches)
+		out = distinctKeys(matches, key)
+		if len(out) >= want || len(matches) < k || k == limit {
 			return out, nil
 		}
+		prev = k
 	}
+}
+
+// distinctKeys returns the keys key accepts from matches, in order and
+// without repeats.
+func distinctKeys(matches []vector.Match, key func(vector.Match) (string, bool)) []string {
+	out := make([]string, 0, len(matches))
+	seen := map[string]bool{}
+	for _, m := range matches {
+		if kk, ok := key(m); ok && !seen[kk] {
+			seen[kk] = true
+			out = append(out, kk)
+		}
+	}
+	return out
 }

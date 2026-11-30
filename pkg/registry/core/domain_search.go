@@ -162,8 +162,11 @@ func (r *Registry) SearchDomains(ctx context.Context, id layer.Identity, opts Se
 	// vector ranks with the lexical ranks via RRF. RRFFuse unions both
 	// lists, so a vector-only domain (semantically related, no lexical
 	// overlap) surfaces — every fused path maps back through byPath.
-	degraded := !r.vectorSearchActive()
-	if !degraded && opts.Query != "" {
+	// Spec: §4.7 — a tenant whose backend holds vectors without a layer
+	// reports degraded until a full re-embed completes.
+	active := r.vectorSearchActive()
+	degraded := !active || r.hasLegacyVectors(r.TenantFor(ctx))
+	if active && opts.Query != "" {
 		vecRanks, vecErr := r.domainVectorRanks(ctx, opts.Query, byPath, sources, opts.TopK)
 		if vecErr != nil {
 			degraded = true
@@ -215,7 +218,7 @@ func (r *Registry) domainVectorRanks(ctx context.Context, query string, byPath m
 		}
 	}
 	sort.Strings(layers)
-	return r.nearestKeys(ctx, query, vector.Layers(layers...), topK, func(m vector.Match) (string, bool) {
+	return r.nearestKeys(ctx, query, vector.Layers(layers...), min(topK, len(byPath)), func(m vector.Match) (string, bool) {
 		layerID, ok := domainVectorLayer(m.Version)
 		if !ok {
 			return "", false

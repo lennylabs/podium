@@ -69,6 +69,10 @@ func buildCollocatedVectorIngest(vec vector.Provider, emb embedding.Provider, us
 			return vec.Put(ctx, tenantID, layerID, artifactID, version, v)
 		},
 		DomainVectorPut: func(ctx context.Context, tenantID, layerID, path string, v []float32) error {
+			// A nil vector deletes the layer's row for the path (§4.7).
+			if v == nil {
+				return vec.Delete(ctx, tenantID, path, core.DomainVectorVersion(layerID))
+			}
 			if modelVersioned {
 				return mv.PutModel(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID), v, model)
 			}

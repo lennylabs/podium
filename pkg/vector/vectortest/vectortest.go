@@ -7,6 +7,8 @@ package vectortest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/vector"
@@ -72,27 +74,16 @@ func filterSelectsTopKAmongItsLayers(t *testing.T, p vector.Provider, dim int) {
 	near := unit(dim, 0)
 	partial := make([]float32, dim)
 	partial[0], partial[1] = 1, 1
+	var err error
 	for i := 0; i < 5; i++ {
-		if err := p.Put(ctx, "t1", "hidden", artifactID(i), "1.0.0", near); err != nil {
-			t.Fatalf("Put hidden: %v", err)
-		}
+		err = errors.Join(err, p.Put(ctx, "t1", "hidden", artifactID(i), "1.0.0", near))
 	}
-	if err := p.Put(ctx, "t1", "visible", "v", "1.0.0", partial); err != nil {
-		t.Fatalf("Put visible: %v", err)
-	}
-	got, err := p.Query(ctx, "t1", near, 1, vector.Layers("visible"))
-	if err != nil {
-		t.Fatalf("Query: %v", err)
-	}
-	if len(got) != 1 || got[0].ArtifactID != "v" || got[0].Layer != "visible" {
-		t.Fatalf("Query(Layers(visible), topK 1) = %+v, want the visible row v", got)
-	}
-	got, err = p.Query(ctx, "t1", near, 1, vector.Layers("visible", "hidden"))
-	if err != nil {
-		t.Fatalf("Query: %v", err)
-	}
-	if len(got) != 1 || got[0].Layer != "hidden" {
-		t.Fatalf("Query(Layers(visible, hidden), topK 1) = %+v, want a hidden row", got)
+	err = errors.Join(err, p.Put(ctx, "t1", "visible", "v", "1.0.0", partial))
+	visible, qerr := p.Query(ctx, "t1", near, 1, vector.Layers("visible"))
+	both, qerr2 := p.Query(ctx, "t1", near, 1, vector.Layers("visible", "hidden"))
+	got := fmt.Sprintf("%v|%s|%d:%s", errors.Join(err, qerr, qerr2), describe(visible), len(both), layersOf(both))
+	if want := "<nil>|v@visible|1:hidden"; got != want {
+		t.Errorf("errors|Layers(visible) top 1|Layers(visible, hidden) top 1 = %q, want %q", got, want)
 	}
 }
 
@@ -101,14 +92,12 @@ func zeroFilterMatchesNoRow(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	ctx := context.Background()
 	v := unit(dim, 0)
-	if err := p.Put(ctx, "t1", "L", "a", "1.0.0", v); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	for name, f := range map[string]vector.Filter{"zero": {}, "Layers()": vector.Layers()} {
-		got, err := p.Query(ctx, "t1", v, 5, f)
-		if err != nil || len(got) != 0 {
-			t.Errorf("Query(%s) = %+v, %v; want no rows and no error", name, got, err)
-		}
+	err := p.Put(ctx, "t1", "L", "a", "1.0.0", v)
+	zero, zerr := p.Query(ctx, "t1", v, 5, vector.Filter{})
+	none, nerr := p.Query(ctx, "t1", v, 5, vector.Layers())
+	got := fmt.Sprintf("%v|%d|%d", errors.Join(err, zerr, nerr), len(zero), len(none))
+	if want := "<nil>|0|0"; got != want {
+		t.Errorf("errors|rows of the zero Filter|rows of Layers() = %q, want %q", got, want)
 	}
 }
 
@@ -118,19 +107,31 @@ func upsertReplacesLayer(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	ctx := context.Background()
 	v := unit(dim, 0)
-	if err := p.Put(ctx, "t1", "old", "a", "1.0.0", v); err != nil {
-		t.Fatalf("Put old: %v", err)
+	err := errors.Join(p.Put(ctx, "t1", "old", "a", "1.0.0", v), p.Put(ctx, "t1", "new", "a", "1.0.0", v))
+	old, oerr := p.Query(ctx, "t1", v, 5, vector.Layers("old"))
+	cur, cerr := p.Query(ctx, "t1", v, 5, vector.Layers("new"))
+	got := fmt.Sprintf("%v|%s|%s", errors.Join(err, oerr, cerr), describe(old), describe(cur))
+	if want := "<nil>||a@new"; got != want {
+		t.Errorf("errors|Layers(old)|Layers(new) = %q, want %q", got, want)
 	}
-	if err := p.Put(ctx, "t1", "new", "a", "1.0.0", v); err != nil {
-		t.Fatalf("Put new: %v", err)
+}
+
+// describe renders matches as id@layer, comma-separated, in rank order.
+func describe(ms []vector.Match) string {
+	parts := make([]string, len(ms))
+	for i, m := range ms {
+		parts[i] = m.ArtifactID + "@" + m.Layer
 	}
-	if got, err := p.Query(ctx, "t1", v, 5, vector.Layers("old")); err != nil || len(got) != 0 {
-		t.Errorf("Query(Layers(old)) = %+v, %v; want no rows", got, err)
+	return strings.Join(parts, ",")
+}
+
+// layersOf renders the layers of matches, comma-separated, in rank order.
+func layersOf(ms []vector.Match) string {
+	parts := make([]string, len(ms))
+	for i, m := range ms {
+		parts[i] = m.Layer
 	}
-	got, err := p.Query(ctx, "t1", v, 5, vector.Layers("new"))
-	if err != nil || len(got) != 1 || got[0].Layer != "new" {
-		t.Errorf("Query(Layers(new)) = %+v, %v; want row a in layer new", got, err)
-	}
+	return strings.Join(parts, ",")
 }
 
 func putQueryRoundTrip(t *testing.T, p vector.Provider, dim int) {

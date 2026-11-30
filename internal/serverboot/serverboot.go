@@ -1431,6 +1431,7 @@ func run(ctx context.Context, stop func()) error {
 	registry = registry.WithOverlapChecks(lint.ThresholdsFromEnv(os.Getenv, log.Printf), cfg.semanticOverlap)
 	if vecProvider != nil {
 		registry = registry.WithVectorSearch(vecProvider, embedProvider)
+		registry = registry.WithVectorSearchMaxRows(cfg.vectorSearchMaxRows)
 		if embedProvider != nil {
 			log.Printf("hybrid search: vector=%s embedder=%s dim=%d", vecProvider.ID(), embedProvider.ID(), embedProvider.Dimensions())
 		} else {
@@ -1438,6 +1439,8 @@ func run(ctx context.Context, stop func()) error {
 			// separate embedding provider is wired.
 			log.Printf("hybrid search: vector=%s self-embedding=%s", vecProvider.ID(), cfg.vectorInferenceModel)
 		}
+		// Spec: §4.7 — repair or report the vectors that record no layer.
+		repairLegacyVectors(ctx, st, vecProvider, registry, layerIDs(bootLayers))
 	} else {
 		// §13.10 / §13.12: no vector backend is wired, so the registry serves
 		// BM25-only keyword search. This is the --no-embeddings / empty
@@ -2559,6 +2562,9 @@ type Config struct {
 	vectorOutboxBatch    int // rows drained per pass (default 50)
 	vectorOutboxLagDepth int // depth that trips vector.outbox_lagging (default 100)
 	vectorOutboxLagAge   int // oldest-row age seconds that trips it (default 300)
+	// §4.7 / §13.12 PODIUM_VECTOR_SEARCH_MAX_ROWS: the most vector rows one
+	// search reads while it widens its window (default 1000).
+	vectorSearchMaxRows int
 	// §13.10 standalone bootstrap layer path. When non-empty,
 	// Run() opens the filesystem registry at the path, ingests
 	// every resolved layer, and persists a store.LayerConfig per
@@ -2855,6 +2861,7 @@ func LoadConfig() *Config {
 		vectorOutboxBatch:    envInt("PODIUM_VECTOR_OUTBOX_BATCH", 50),
 		vectorOutboxLagDepth: envInt("PODIUM_VECTOR_OUTBOX_LAG_DEPTH", 100),
 		vectorOutboxLagAge:   envInt("PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS", 300),
+		vectorSearchMaxRows:  envInt("PODIUM_VECTOR_SEARCH_MAX_ROWS", core.DefaultVectorSearchMaxRows),
 		// §13.10 standalone bootstrap layer path.
 		layerPath: os.Getenv("PODIUM_LAYER_PATH"),
 		// §13.1.1 evaluation-stack bootstrap admins.

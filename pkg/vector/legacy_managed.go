@@ -1,0 +1,191 @@
+package vector
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+)
+
+// pineconeNoLayer is the metadata filter that matches a vector written with
+// no layer field.
+var pineconeNoLayer = map[string]any{"layer": map[string]any{"$exists": false}}
+
+// HasRowsWithoutLayer asks the tenant's namespace for one vector with no
+// layer metadata: a query with a $exists filter, through the records search
+// when the index embeds text itself.
+//
+// Spec: §4.7
+func (p *Pinecone) HasRowsWithoutLayer(ctx context.Context, tenantID string) (bool, error) {
+	if p.SelfEmbeds() {
+		body := map[string]any{
+			"query":  map[string]any{"top_k": 1, "inputs": map[string]any{"text": "podium"}, "filter": pineconeNoLayer},
+			"fields": []string{"artifact_id"},
+		}
+		path := "/records/namespaces/" + url.PathEscape(p.namespaceFor(tenantID)) + "/search"
+		raw, err := p.doJSON(ctx, http.MethodPost, path, body)
+		if err != nil {
+			return false, err
+		}
+		var parsed struct {
+			Result struct {
+				Hits []json.RawMessage `json:"hits"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return false, fmt.Errorf("pinecone: decode: %w", err)
+		}
+		return len(parsed.Result.Hits) > 0, nil
+	}
+	probe := make([]float32, p.Dim)
+	probe[0] = 1
+	raw, err := p.doJSON(ctx, http.MethodPost, "/query", map[string]any{
+		"namespace": p.namespaceFor(tenantID), "vector": probe, "topK": 1, "filter": pineconeNoLayer,
+	})
+	if err != nil {
+		return false, err
+	}
+	var parsed struct {
+		Matches []json.RawMessage `json:"matches"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return false, fmt.Errorf("pinecone: decode: %w", err)
+	}
+	return len(parsed.Matches) > 0, nil
+}
+
+// HasRowsWithoutLayer counts the tenant's points whose layer payload is
+// empty or absent.
+//
+// Spec: §4.7
+func (q *Qdrant) HasRowsWithoutLayer(ctx context.Context, tenantID string) (bool, error) {
+	_ = q.ensureTenantIndex(ctx)
+	body := map[string]any{
+		"filter": map[string]any{"must": []map[string]any{
+			{"key": "tenant_id", "match": map[string]any{"value": tenantID}},
+			{"is_empty": map[string]any{"key": "layer"}},
+		}},
+		"exact": false,
+	}
+	raw, err := q.doJSON(ctx, http.MethodPost, fmt.Sprintf("/collections/%s/points/count", q.Collection), body)
+	if err != nil {
+		return false, err
+	}
+	var parsed struct {
+		Result struct {
+			Count int `json:"count"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return false, fmt.Errorf("qdrant: decode count: %w", err)
+	}
+	return parsed.Result.Count > 0, nil
+}
+
+// HasRowsWithoutLayer asks for one object of the tenant whose layer property
+// is null. Weaviate answers an IsNull filter only when the collection indexes
+// null state, which a collection the registry created does; on another
+// collection it returns the GraphQL error.
+//
+// Spec: §4.7
+func (w *Weaviate) HasRowsWithoutLayer(ctx context.Context, tenantID string) (bool, error) {
+	query := fmt.Sprintf(`{ Get { %s(limit: 1, where: { operator: And, operands: [%s, { path: ["layer"], operator: IsNull, valueBoolean: true }] }) { artifactId } } }`,
+		w.Collection, weaviateWhere(tenantID, AnyLayer()))
+	rows, err := w.graphQLRows(ctx, query)
+	if err != nil {
+		return false, err
+	}
+	return len(rows) > 0, nil
+}
+
+// weaviateProperty is one property of a Weaviate class schema.
+type weaviateProperty struct {
+	Name         string         `json:"name"`
+	DataType     []string       `json:"dataType"`
+	Tokenization string         `json:"tokenization,omitempty"`
+	ModuleConfig map[string]any `json:"moduleConfig,omitempty"`
+}
+
+// weaviateFieldProperties are the properties the registry filters on, which
+// must match a whole value: field tokenization.
+var weaviateFieldProperties = []string{"tenantId", "layer"}
+
+// property returns the schema of a registry-written text property: field
+// tokenization for a filtered one, and no vectorization of any but content
+// when a vectorizer module is configured.
+func (w *Weaviate) property(name string) weaviateProperty {
+	p := weaviateProperty{Name: name, DataType: []string{"text"}}
+	if name != "content" {
+		p.Tokenization = "field"
+		if w.Vectorizer != "" {
+			p.ModuleConfig = map[string]any{w.Vectorizer: map[string]any{"skip": true}}
+		}
+	}
+	return p
+}
+
+// Prepare creates the collection when it is absent, with field-tokenized
+// tenantId and layer properties and null-state indexing, and adds either
+// property to an existing collection that lacks it. An existing property with
+// another tokenization matches a filter by word token, which the operator
+// fixes by re-creating the collection; Prepare reports it as an error for the
+// startup log.
+//
+// Spec: §13.12
+func (w *Weaviate) Prepare(ctx context.Context) error {
+	status, raw, err := w.doStatus(ctx, http.MethodGet, "/v1/schema/"+w.Collection, nil)
+	if status == http.StatusNotFound {
+		return w.createClass(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	var class struct {
+		Properties []weaviateProperty `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &class); err != nil {
+		return fmt.Errorf("weaviate: decode schema: %w", err)
+	}
+	have := map[string]weaviateProperty{}
+	for _, p := range class.Properties {
+		have[p.Name] = p
+	}
+	var errs []error
+	for _, name := range weaviateFieldProperties {
+		p, ok := have[name]
+		if !ok {
+			if _, err := w.doJSON(ctx, http.MethodPost, "/v1/schema/"+w.Collection+"/properties", w.property(name)); err != nil {
+				errs = append(errs, fmt.Errorf("weaviate: add property %s: %w", name, err))
+			}
+			continue
+		}
+		if p.Tokenization != "field" {
+			errs = append(errs, fmt.Errorf("weaviate: collection %s property %s uses %q tokenization, so a filter on it matches by word token; re-create the collection and run a full re-embed", w.Collection, name, p.Tokenization))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// createClass creates the collection with the registry's properties.
+func (w *Weaviate) createClass(ctx context.Context) error {
+	vectorizer := w.Vectorizer
+	if vectorizer == "" {
+		vectorizer = "none"
+	}
+	props := []weaviateProperty{}
+	for _, name := range []string{"tenantId", "artifactId", "version", "layer", "content"} {
+		props = append(props, w.property(name))
+	}
+	_, err := w.doJSON(ctx, http.MethodPost, "/v1/schema", map[string]any{
+		"class":               w.Collection,
+		"vectorizer":          vectorizer,
+		"invertedIndexConfig": map[string]any{"indexNullState": true},
+		"properties":          props,
+	})
+	if err != nil {
+		return fmt.Errorf("weaviate: create collection %s: %w", w.Collection, err)
+	}
+	return nil
+}
