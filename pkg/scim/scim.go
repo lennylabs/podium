@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -113,7 +114,7 @@ func (f Filter) Match(attr, value string) bool {
 	}
 	want := f.Value
 	if attr == "userName" {
-		value, want = strings.ToLower(value), strings.ToLower(want)
+		value, want = NameFold(value), NameFold(want)
 	}
 	switch f.Operator {
 	case "eq":
@@ -126,6 +127,30 @@ func (f Filter) Match(attr, value string) bool {
 		return value != ""
 	}
 	return false
+}
+
+// NameFold returns the key that userName uniqueness and the userName list
+// filter compare: each rune replaced by the smallest rune of its Unicode
+// simple case folding orbit. Two names have one key exactly when
+// strings.EqualFold reports them equal, so "ſam" and "sam" share a key while
+// "İx", whose dotted capital I folds only to itself, and "ix" do not. One
+// function serves both comparisons, so a lookup before a create finds the
+// user the create would collide with.
+//
+// Spec: §6.3.1
+func NameFold(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		low := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < low {
+				low = f
+			}
+		}
+		b.WriteRune(low)
+	}
+	return b.String()
 }
 
 func contains(haystack, needle string) bool {
@@ -193,7 +218,7 @@ func (m *Memory) CreateUser(_ context.Context, u User) (User, error) {
 // Spec: §6.3.1
 func (m *Memory) userNameTaken(userName, except string) bool {
 	for id, existing := range m.users {
-		if id != except && strings.EqualFold(existing.UserName, userName) {
+		if id != except && NameFold(existing.UserName) == NameFold(userName) {
 			return true
 		}
 	}
