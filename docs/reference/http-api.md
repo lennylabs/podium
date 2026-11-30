@@ -184,7 +184,7 @@ An absent or ignored value never causes a request to fail. The value is never an
 
 The first-party clients send the header on every control-plane request. They omit it on presigned links, on `/objects` links, and on `/healthz` and `/readyz`.
 
-The value appears in audit records as `caller.client`, as described in [Client software](audit-events#client-software) on the audit events page. The MCP server sends `name=mcp`, every `podium` CLI command sends `name=cli`, and `podium sync` sends `name=cli` with `purpose=sync`. The SDKs send `name=sdk`, or the client name and harness the program configures. The values each first-party client sends are listed in [§7.2.2 of the specification](https://github.com/lennylabs/podium/blob/main/spec/07-external-integration.md#722-client-identification).
+The value appears in audit records as `caller.client`, as described in [Client software](audit-events#client-software) on the audit events page. The MCP server sends `name=mcp`, every `podium` CLI command sends `name=cli`, and `podium sync` sends `name=cli` with `purpose=sync`. The SDKs send `name=sdk`, or the client name and harness the program configures.
 
 ## Trace ID header
 

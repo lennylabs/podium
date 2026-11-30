@@ -9,12 +9,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 	"github.com/lennylabs/podium/pkg/attest/ghactions"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -130,6 +133,13 @@ func TestTrustPreset_UsageErrors(t *testing.T) {
 		// it would be dropped rather than registered.
 		{"public key", "https://github.com/acme/x", nil, []string{"--trust-public-key", keyFile}, "sets --trust-public-key"},
 		{"timeout", "https://github.com/acme/x", map[string]string{"PODIUM_GITHUB_API_TIMEOUT": "0s"}, nil, "PODIUM_GITHUB_API_TIMEOUT"},
+		// A malformed signer is refused before the request, so neither a
+		// public repository's resolution nor a private one's refusal reads
+		// it: the refusal would print it among flags a rerun refuses.
+		{"signer without =", "https://github.com/acme/x", nil, []string{"--trust-signer", "nonsense"}, `--trust-signer "nonsense" is not <issuer>=<identity>`},
+		{"empty signer", "https://github.com/acme/x", nil, []string{"--trust-signer", ""}, "is not <issuer>=<identity>"},
+		{"empty issuer", "https://github.com/acme/x", nil, []string{"--trust-signer", "a=b", "--trust-signer", "=x"}, `"=x" is not`},
+		{"empty identity", "https://github.com/acme/x", nil, []string{"--trust-signer", "i="}, `"i=" is not`},
 	}
 	for _, c := range cases {
 		before := api.requests.Load()
@@ -140,10 +150,6 @@ func TestTrustPreset_UsageErrors(t *testing.T) {
 	}
 	if n := api.requests.Load(); n != 0 {
 		t.Errorf("usage errors sent %d requests", n)
-	}
-	api2 := newFakeGitHub(t, map[string]string{"/repos/acme/x": ghRecord("acme/x", "main", "public")})
-	if _, code, stderr := presetCall(t, api2.URL, "https://github.com/acme/x", nil, "--trust-signer", "no-equals"); code != 2 || !strings.Contains(stderr, "is not <issuer>=<identity>") {
-		t.Errorf("bad signer: %d %q", code, stderr)
 	}
 }
 
@@ -248,5 +254,227 @@ func TestTrustPreset_RequireTypes(t *testing.T) {
 	_, code, stderr = presetCall(t, api.URL, "https://github.com/acme/finance", nil, "--trust-requirements-file", "requirements.json")
 	if code != 2 || !strings.Contains(stderr, "sets --trust-requirements-file") || api.requests.Load() != before {
 		t.Errorf("requirements file: code %d, %d requests\n%s", code, api.requests.Load()-before, stderr)
+	}
+}
+
+// refusalFlags returns the explicit trust flags a preset refusal wrote, as
+// the words a shell reads from them, with each placeholder in fill replaced.
+func refusalFlags(t *testing.T, stderr string, fill map[string]string) []string {
+	t.Helper()
+	_, printed, ok := strings.Cut(stderr, "Register the layer with the explicit trust flags:\n")
+	if !ok {
+		t.Fatalf("no explicit flags in:\n%s", stderr)
+	}
+	words, err := cmdharness.ShellWords(printed)
+	if err != nil {
+		t.Fatalf("%v in the printed flags:\n%s", err, printed)
+	}
+	for i, w := range words {
+		for placeholder, v := range fill {
+			w = strings.ReplaceAll(w, placeholder, v)
+		}
+		words[i] = w
+	}
+	return words
+}
+
+// explicitPolicy parses register-style trust flags from words and returns
+// the ref and the trust members a registration with them sends, as
+// policyJSON encodes them.
+func explicitPolicy(t *testing.T, words []string) string {
+	t.Helper()
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	trust := addTrustFlags(fs, false)
+	ref := fs.String("ref", "", "")
+	if err := fs.Parse(words); err != nil {
+		t.Fatalf("parse %q: %v", words, err)
+	}
+	body, err := trust.body(setFlags(fs))
+	if err != nil {
+		t.Fatalf("body of %q: %v", words, err)
+	}
+	body["ref"] = *ref
+	return policyJSON(t, body)
+}
+
+// policyJSON encodes the ref and trust members of a registration body with
+// the requirements decoded as store.TrustRequirement, so a body the trust
+// flags build and one the preset resolves compare member by member.
+func policyJSON(t *testing.T, body map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(body["trust_requirements"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reqs []store.TrustRequirement
+	if err := json.Unmarshal(raw, &reqs); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(map[string]any{"ref": body["ref"], "trust_mode": body["trust_mode"],
+		"trust_requirements": reqs, "trust_require_types": body["trust_require_types"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// Spec: §7.3.1 (Trust preset) — the explicit flags of a refusal carry the
+// --trust, --ref, and --trust-signer the registration was given, and a
+// registration with them, once each placeholder is replaced, sends the
+// policy the preset resolves for the public repository of that name, with
+// the github instance on every signer for a private one.
+func TestTrustPreset_RefusalFlagsStateTheRequestedPolicy(t *testing.T) {
+	public := newFakeGitHub(t, map[string]string{
+		"/repos/acme/secret": ghRecord("acme/secret", "main", "public"),
+		"/repos/acme/gone":   ghRecord("acme/gone", "main", "public"),
+	})
+	refusing := newFakeGitHub(t, map[string]string{"/repos/acme/secret": ghRecord("acme/secret", "main", "private")})
+	overrides := []string{"--trust", "warn", "--ref", "release/signed",
+		"--trust-signer", ghactions.Issuer + "=https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main",
+		"--trust-signer", ghactions.Issuer + "=it's $(id)",
+		"--trust-require-type", "hook"}
+	unread := map[string]string{"<default-branch>": "main", "<repository-id>": "123456", "<owner-id>": "7890"}
+	for _, args := range [][]string{nil, overrides} {
+		for _, c := range []struct {
+			repo, instance string
+			fill           map[string]string
+		}{
+			{"https://github.com/acme/secret", ghactions.PrivateInstance, nil},
+			{"https://github.com/acme/gone", "", unread},
+		} {
+			resolved, code, stderr := presetCall(t, public.URL, c.repo, nil, args...)
+			if code != -1 {
+				t.Fatalf("%s %q: code %d\n%s", c.repo, args, code, stderr)
+			}
+			for _, r := range resolved["trust_requirements"].([]store.TrustRequirement) {
+				for i := range r.Signers {
+					r.Signers[i].Instance = c.instance
+				}
+			}
+			members, code, stderr := presetCall(t, refusing.URL, c.repo, nil, args...)
+			if code != 1 || members != nil {
+				t.Fatalf("%s %q: code %d members %v\n%s", c.repo, args, code, members, stderr)
+			}
+			want, got := policyJSON(t, resolved), explicitPolicy(t, refusalFlags(t, stderr, c.fill))
+			if got != want {
+				t.Errorf("%s %q: the explicit flags send\n%s\nwant\n%s\n%s", c.repo, args, got, want, stderr)
+			}
+		}
+	}
+
+	// Without a record the flags keep a placeholder for each value a record
+	// would supply and carry the replacements, with --ref only when given.
+	_, code, stderr := presetCall(t, refusing.URL, "https://gitlab.com/acme/finance", nil, overrides...)
+	for _, want := range []string{
+		"--ref release/signed \\\n    --trust warn \\\n    --trust-signer " + ghactions.Issuer + "=https://github.com/acme/",
+		`--trust-signer 'https://token.actions.githubusercontent.com=it'\''s $(id)'`,
+		"--trust-source-repository '<repository-url>'",
+	} {
+		if code != 1 || !strings.Contains(stderr, want) {
+			t.Errorf("other host: code %d, stderr lacks %q:\n%s", code, want, stderr)
+		}
+	}
+	if _, _, stderr := presetCall(t, refusing.URL, "https://gitlab.com/acme/finance", nil); strings.Contains(stderr, "--ref") {
+		t.Errorf("other host without --ref names a ref:\n%s", stderr)
+	}
+	// Every placeholder is quoted, so a paste that keeps one passes it as
+	// text rather than as a shell redirection.
+	if _, _, stderr := presetCall(t, refusing.URL, "https://gitlab.com/acme/finance", nil); !strings.Contains(stderr, "--trust-source-repository '<repository-url>'") ||
+		!strings.Contains(stderr, "--trust-source-repository-ref 'refs/heads/<branch>'") {
+		t.Errorf("other host: an unquoted placeholder:\n%s", stderr)
+	}
+}
+
+// shellArgs runs printed flags through shell, as an operator's paste does,
+// and returns the arguments the shell passes, so cmdharness.ShellWords is
+// checked against each shell rather than against itself.
+func shellArgs(t *testing.T, shell, printed string) []string {
+	t.Helper()
+	cmd := exec.Command(shell, "-c", "f() { for a in \"$@\"; do printf '%s\\0' \"$a\"; done; }; f "+printed)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("%s: %v %s\n%s", shell, err, errb.String(), printed)
+	}
+	if out.Len() == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(out.String(), "\x00"), "\x00")
+}
+
+// Spec: §7.3.1 (Trust preset) — for overrides whose values begin with "-"
+// or "=", hold white space, quotes, line feeds, or characters outside
+// ASCII, or are empty, the explicit flags of a refusal read as the same
+// arguments in sh, bash, and zsh, and a registration with them sends the
+// policy the preset resolves for the public repository of that name.
+func TestTrustPreset_RefusalFlagsReadTheSameInEveryShell(t *testing.T) {
+	var shells []string
+	for _, s := range []string{"sh", "bash", "zsh"} {
+		if _, err := exec.LookPath(s); err == nil {
+			shells = append(shells, s)
+		}
+	}
+	public := newFakeGitHub(t, map[string]string{
+		"/repos/acme/secret": ghRecord("acme/secret", "main", "public"),
+		"/repos/acme/gone":   ghRecord("acme/gone", "main", "public"),
+	})
+	refusing := newFakeGitHub(t, map[string]string{"/repos/acme/secret": ghRecord("acme/secret", "main", "private")})
+	iss := ghactions.Issuer + "="
+	combos := [][]string{
+		{"--trust", "none"},
+		{"--trust", ""},
+		{"--ref", ""},
+		{"--ref", "-x"},
+		{"--ref", "--trust-any-source"},
+		{"--ref", "--"},
+		{"--ref", "=ls"},
+		{"--ref", "a\nb"},
+		{"--ref", "réf/ü"},
+		{"--ref", "a\\b\"c`d`$HOME!x"},
+		{"--trust-signer", iss + "-x", "--trust-signer", iss + "--trust-any-ref"},
+		{"--trust-signer", "-i=--trust-any-source"},
+		{"--trust-signer", iss + "a b\tc\nd"},
+		{"--trust-require-type", ""},
+		{"--trust-require-type", "-x", "--trust-require-type", "hook"},
+		{"--trust", "warn", "--ref", "r", "--trust-signer", iss + "x", "--trust-signer", iss + "x", "--trust-require-type", "rule"},
+	}
+	unread := map[string]string{"<default-branch>": "main", "<repository-id>": "123456", "<owner-id>": "7890"}
+	for _, args := range combos {
+		for _, c := range []struct {
+			repo, instance string
+			fill           map[string]string
+		}{
+			{"https://github.com/acme/secret", ghactions.PrivateInstance, nil},
+			{"https://github.com/acme/gone", "", unread},
+		} {
+			resolved, code, stderr := presetCall(t, public.URL, c.repo, nil, args...)
+			if code != -1 {
+				t.Errorf("%q %s: preset code %d\n%s", args, c.repo, code, stderr)
+				continue
+			}
+			for _, r := range resolved["trust_requirements"].([]store.TrustRequirement) {
+				for i := range r.Signers {
+					r.Signers[i].Instance = c.instance
+				}
+			}
+			if _, code, stderr = presetCall(t, refusing.URL, c.repo, nil, args...); code != 1 {
+				t.Errorf("%q %s: refusal code %d\n%s", args, c.repo, code, stderr)
+				continue
+			}
+			_, printed, _ := strings.Cut(stderr, "Register the layer with the explicit trust flags:\n")
+			words, err := cmdharness.ShellWords(printed)
+			if err != nil {
+				t.Errorf("%q %s: %v\n%s", args, c.repo, err, printed)
+				continue
+			}
+			for _, sh := range shells {
+				if got := shellArgs(t, sh, printed); !reflect.DeepEqual(got, words) {
+					t.Errorf("%q %s: %s reads %q, ShellWords %q", args, c.repo, sh, got, words)
+				}
+			}
+			if want, got := policyJSON(t, resolved), explicitPolicy(t, refusalFlags(t, stderr, c.fill)); got != want {
+				t.Errorf("%q %s: the explicit flags send\n%s\nwant\n%s\n%s", args, c.repo, got, want, stderr)
+			}
+		}
 	}
 }

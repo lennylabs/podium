@@ -266,7 +266,11 @@ func writeRegistration(w io.Writer, repo ghactions.Repo, rec ghactions.Record, r
 	case !rec.Public():
 		_, _ = fmt.Fprintf(w, "The GitHub API reports %s as %s. Signing a private or internal repository needs GitHub Enterprise Cloud, which signs with GitHub's own Sigstore instance. The registry operator configures that instance as github in registry.yaml, with a trusted root file that keeps the line of GitHub's instance:\n  gh attestation trusted-root | grep fulcio.githubapp.com > github-trusted-root.json\n",
 			rec.FullName, visibilityName(rec))
-		trust = ghactions.ExplicitFlags(name, rec, signer, ghactions.PrivateInstance)
+		var o ghactions.Overrides
+		if signer != "" {
+			o.Signers = []string{signer}
+		}
+		trust = ghactions.ExplicitFlags(name, rec, o, ghactions.PrivateInstance)
 	}
 	roots := opts.roots
 	if len(roots) == 0 {

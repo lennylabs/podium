@@ -142,7 +142,7 @@ From 0.8.0, `mcp-server` artifacts are left out of the MCP server's results, as 
 
 ### MCP server names and encoded harness configuration
 
-From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII letters, digits, `_`, or `-` (spec §4.1). The name is the key of the server's entry in `.mcp.json`, `.codex/config.toml`, and the other harness configuration files. 0.7.0 accepted any string and wrote it into the `[mcp_servers.<name>]` header of `.codex/config.toml` unescaped.
+From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII letters, digits, `_`, or `-`. The name is the key of the server's entry in `.mcp.json`, `.codex/config.toml`, and the other harness configuration files. 0.7.0 accepted any string and wrote it into the `[mcp_servers.<name>]` header of `.codex/config.toml` unescaped.
 
 - Before the upgrade, search each layer for `mcp-server` artifacts whose `name` holds another character, such as a dot or a space, and rename them. An `mcp-server` that declares no `name` takes the last segment of its ID and is unaffected.
 - Ingest refuses such an artifact with `ingest.invalid_artifact` and `details.constraint: "mcp_server_name"`, and `podium layer reingest` names it. A filesystem-source `podium sync` drops it and exits 1, and `podium lint` lists it in `rejected`.
