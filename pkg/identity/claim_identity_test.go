@@ -135,11 +135,12 @@ func TestClaimIdentity_ClaimNames(t *testing.T) {
 func TestClaimIdentity_DerivesEmailOrgAndScopes(t *testing.T) {
 	t.Parallel()
 	id, err := claimIdentity(jwt.MapClaims{
-		"idsub":  "alice-pairwise",
-		"email":  "alice@acme.com",
-		"org_id": "acme",
-		"scope":  "podium:read:finance/*",
-		"scp":    []any{"podium:load:finance/ap/pay-invoice@1.x"},
+		"idsub":          "alice-pairwise",
+		"email":          "alice@acme.com",
+		"email_verified": true,
+		"org_id":         "acme",
+		"scope":          "podium:read:finance/*",
+		"scp":            []any{"podium:load:finance/ap/pay-invoice@1.x"},
 	}, claimNames{Subject: "idsub", Groups: "roles"})
 	if err != nil {
 		t.Fatalf("claimIdentity: %v", err)
@@ -150,5 +151,41 @@ func TestClaimIdentity_DerivesEmailOrgAndScopes(t *testing.T) {
 	want := []string{"podium:read:finance/*", "podium:load:finance/ap/pay-invoice@1.x"}
 	if !slices.Equal(id.Scopes, want) {
 		t.Errorf("Scopes = %v, want %v", id.Scopes, want)
+	}
+}
+
+// Spec: §6.3.1 — the scope and scp claims are split on white space in both
+// encodings: a string claim, and each element of an array claim, so a
+// podium: scope that shares an element with another scope or carries leading
+// white space reaches the narrowing as its own value. A non-string element is
+// skipped.
+func TestClaimIdentity_SplitsArrayScopeElements(t *testing.T) {
+	t.Parallel()
+	id, err := claimIdentity(jwt.MapClaims{
+		"sub":   "alice",
+		"scope": " openid  podium:read:finance/* ",
+		"scp":   []any{"openid podium:load:pub/*", " podium:read:hr/*", "\tpodium:Load:x/*", 7, ""},
+	}, claimNames{})
+	if err != nil {
+		t.Fatalf("claimIdentity: %v", err)
+	}
+	want := []string{"openid", "podium:read:finance/*", "openid", "podium:load:pub/*", "podium:read:hr/*", "podium:Load:x/*"}
+	if !slices.Equal(id.Scopes, want) {
+		t.Errorf("Scopes = %q, want %q", id.Scopes, want)
+	}
+}
+
+// Spec: §6.3.3 — a group claim value that holds a control character is
+// dropped, in the array form and in the single-string form, so no caller
+// holds a group name that a visibility entry cannot name.
+func TestClaimIdentity_DropsControlCharacterGroups(t *testing.T) {
+	t.Parallel()
+	id, err := claimIdentity(jwt.MapClaims{"sub": "bob", "groups": []any{"eng", "\x00podium-placeholder", "a\nb", "ops"}}, claimNames{})
+	if err != nil || !slices.Equal(id.Groups, []string{"eng", "ops"}) {
+		t.Errorf("array form: groups %q, err %v; want [eng ops]", id.Groups, err)
+	}
+	id, err = claimIdentity(jwt.MapClaims{"sub": "bob", "groups": "\x00podium-placeholder"}, claimNames{})
+	if err != nil || len(id.Groups) != 0 {
+		t.Errorf("string form: groups %q, err %v; want none", id.Groups, err)
 	}
 }

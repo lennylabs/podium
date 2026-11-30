@@ -75,6 +75,8 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("LayerLiveWritesKeepUnregistered", func(t *testing.T) { layerLiveWritesKeepUnregistered(t, factory(t)) })
 	t.Run("LayerOrderScaleRunsOnce", func(t *testing.T) { layerOrderScaleRunsOnce(t, factory(t)) })
 	t.Run("AttestationStorage", func(t *testing.T) { attestationStorage(t, factory(t)) })
+	t.Run("TakeArtifact", func(t *testing.T) { takeArtifact(t, factory(t)) })
+	t.Run("AttestationLinksBoundToLayerRows", func(t *testing.T) { attestationLinksBoundToLayerRows(t, factory(t)) })
 	t.Run("LayerConfigDelete", func(t *testing.T) { layerConfigDelete(t, factory(t)) })
 	t.Run("LayerVisibilityEntries", func(t *testing.T) { layerVisibilityEntries(t, factory(t)) })
 	t.Run("DeprecatedAtStampedAndPurged", func(t *testing.T) { deprecatedAtStampedAndPurged(t, factory(t)) })

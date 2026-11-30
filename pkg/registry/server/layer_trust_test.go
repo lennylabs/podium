@@ -332,7 +332,9 @@ func TestLayerTrust_Authorization(t *testing.T) {
 	t.Parallel()
 	alice := layer.Identity{Sub: "alice", IsAuthenticated: true}
 	h := newTrustHarness(t, alice, false, nil)
-	admin := store.LayerConfig{TenantID: "t", ID: "org", SourceType: "git", Repo: trustRepo, Owner: "alice"}
+	// The layer is public, so alice sees it and the write rule, rather than
+	// the withheld-layer refusal, answers her update (§7.3.1).
+	admin := store.LayerConfig{TenantID: "t", ID: "org", SourceType: "git", Repo: trustRepo, Owner: "alice", Public: true}
 	if err := h.st.PutLayerConfig(context.Background(), admin); err != nil {
 		t.Fatalf("seed: %v", err)
 	}

@@ -533,6 +533,43 @@ func TestDomainModel_UnlistedRemovedFromEnumeration(t *testing.T) {
 	}
 }
 
+// Spec: §4.5.1 (A DOMAIN.md that does not parse), §4.5.3 — a DOMAIN.md that
+// does not parse, such as one whose unlisted holds the quoted string "true",
+// one with a YAML error in another field, or one whose unlisted is empty,
+// hides its folder from load_domain exactly as unlisted: true does, and
+// `podium lint` warns about it with lint.domain_unparseable and exits 0.
+func TestDomainModel_UnparseableDomainIsUnlisted(t *testing.T) {
+	t.Parallel()
+	for name, domain := range map[string]string{
+		"quoted true":     "---\nunlisted: \"true\"\n---\n",
+		"error elsewhere": "---\nunlisted: true\ndescription: [unterminated\n---\n",
+		"empty unlisted":  "---\nunlisted:\n---\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reg := writeRegistry(t, map[string]string{
+				"finance/x/ARTIFACT.md": agentArtifact("x"),
+				"_shared/DOMAIN.md":     domain,
+				"_shared/payment-helpers/routing-validator/ARTIFACT.md": dmSkillArtifact,
+				"_shared/payment-helpers/routing-validator/SKILL.md":    skillBody("routing-validator"),
+			})
+			srv := startServer(t, reg)
+			var root map[string]any
+			getJSON(t, srv.BaseURL+"/v1/load_domain", &root)
+			if !hasSubdomain(root, "finance") || hasSubdomain(root, "_shared") {
+				t.Errorf("root subdomains = %v, want finance and no _shared", root["subdomains"])
+			}
+			if st, body := getRaw(t, srv.BaseURL+"/v1/load_domain?path=_shared"); st != 404 || !strings.Contains(string(body), "domain.not_found") {
+				t.Errorf("load_domain(_shared) = HTTP %d (%s), want 404 domain.not_found", st, body)
+			}
+			res := runPodium(t, "", nil, "lint", "--registry", reg)
+			if res.Exit != 0 || !strings.Contains(res.Stdout, "lint.domain_unparseable") || !strings.Contains(res.Stdout, "_shared") {
+				t.Errorf("lint exit=%d stdout=%s, want exit 0 and a lint.domain_unparseable warning naming _shared", res.Exit, res.Stdout)
+			}
+		})
+	}
+}
+
 // dmUnlistedSharedRegistry stages an unlisted _shared/DOMAIN.md (ignored over
 // HTTP) alongside the routing-validator skill.
 func dmUnlistedSharedRegistry(t *testing.T) string {

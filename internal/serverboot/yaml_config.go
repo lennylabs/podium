@@ -103,6 +103,10 @@ type yamlTenant struct {
 // an object keyed by `type` plus the provider-specific keys below, so a scalar
 // does not unmarshal here.
 type yamlIdentityCfg struct {
+	// AcceptUnverifiedEmail is the §4.6 / §13.12 unverified-email opt-out.
+	// It is tri-state so an explicit false in the file is distinguishable
+	// from an absent key, although both leave the default.
+	AcceptUnverifiedEmail *bool        `yaml:"accept_unverified_email,omitempty"`
 	Type                  string       `yaml:"type,omitempty"`
 	Audience              audienceList `yaml:"audience,omitempty"`
 	AuthorizationEndpoint string       `yaml:"authorization_endpoint,omitempty"`
@@ -570,6 +574,9 @@ func applyYAML(c *Config, y *yamlConfig) {
 	}
 	if c.oauthGroupsClaim == "" && y.Identity.GroupsClaim != "" {
 		c.oauthGroupsClaim = y.Identity.GroupsClaim
+	}
+	if y.Identity.AcceptUnverifiedEmail != nil && os.Getenv("PODIUM_ACCEPT_UNVERIFIED_EMAIL") == "" {
+		c.acceptUnverifiedEmail = *y.Identity.AcceptUnverifiedEmail
 	}
 	if c.oauthJWKSCacheTTLSeconds == 0 && y.Identity.JWKSCacheTTLSeconds != 0 {
 		c.oauthJWKSCacheTTLSeconds = y.Identity.JWKSCacheTTLSeconds

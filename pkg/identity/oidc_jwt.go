@@ -111,6 +111,9 @@ type OIDCVerifier struct {
 	// them after the verifier serves its first request.
 	subjectClaim string
 	groupsClaim  string
+	// claimOpts are the claim-recording rules, such as AcceptUnverifiedEmail.
+	// Written at construction and read without v.mu, like the claim names.
+	claimOpts []ClaimOption
 
 	// httpc and clock are overridable by tests in-package.
 	httpc *http.Client
@@ -137,6 +140,12 @@ type OIDCOption func(*OIDCVerifier)
 // leaves the default in place.
 func WithSubjectClaim(name string) OIDCOption {
 	return func(v *OIDCVerifier) { v.subjectClaim = name }
+}
+
+// WithClaimOptions sets the claim-recording rules the verifier applies to a
+// verified token, such as AcceptUnverifiedEmail (§4.6).
+func WithClaimOptions(opts ...ClaimOption) OIDCOption {
+	return func(v *OIDCVerifier) { v.claimOpts = append(v.claimOpts, opts...) }
 }
 
 // WithGroupsClaim names the claim the verifier reads for group membership in
@@ -294,7 +303,11 @@ func (v *OIDCVerifier) Verify(raw string) (Identity, error) {
 		return Identity{}, untrustedToken(issuer, err.Error())
 	}
 
-	id, err := claimIdentity(claims, claimNames{Subject: v.subjectClaim, Groups: v.groupsClaim})
+	names := claimNames{Subject: v.subjectClaim, Groups: v.groupsClaim}
+	for _, opt := range v.claimOpts {
+		opt(&names)
+	}
+	id, err := claimIdentity(claims, names)
 	if err != nil {
 		return Identity{}, untrustedToken(issuer, err.Error())
 	}

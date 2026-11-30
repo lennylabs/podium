@@ -22,7 +22,7 @@ A registry with no identity provider, or in public mode, admits every caller to 
 
 ## OIDC group claims with IdpGroupMapping
 
-Under `oidc-jwt`, the registry reads group membership from the token's `groups` claim, or from the claim that `PODIUM_OAUTH_GROUPS_CLAIM` (`identity_provider.groups_claim`) names. Under `injected-session-token` it reads the `groups` claim.
+Under `oidc-jwt`, the registry reads group membership from the token's `groups` claim, or from the claim that `PODIUM_OAUTH_GROUPS_CLAIM` (`identity_provider.groups_claim`) names. Under `injected-session-token` it reads the `groups` claim. Under every provider, the registry drops a group value that holds a control character, because no `groups:` visibility entry can name one.
 
 - The claim value is a JSON array of strings, or a single string when the IdP emits one group. A single string yields one group whose name is the whole value, and the registry does not split it on any separator.
 - Membership reflects the token as the IdP issued it. A membership change applies once the caller presents a newly issued token, after the next login or token refresh.
@@ -33,10 +33,25 @@ The `IdpGroupMapping` adapter rewrites claim values to the group names that laye
 PODIUM_IDP_GROUP_MAPPING=7c52a1d4-1111-2222-3333-444455556666=engineering,9ab3f0c2-7777-8888-9999-aaaabbbbcccc=platform
 ```
 
-- A claim value with no entry passes through unchanged, so an IdP that already emits the layer group names needs no mapping.
+- A claim value with no entry passes through unchanged, so an IdP that already emits the layer group names needs no mapping. Set `PODIUM_IDP_GROUP_MAPPING_STRICT=true` to drop such a value instead, as described below.
 - Whitespace around each name is trimmed, and a blank entry is dropped.
 - A non-empty value that carries an entry without `=`, or with an empty name on either side, or that resolves to no entry at all, fails startup with `config.invalid_idp_group_mapping`. The registry refuses the whole setting instead of starting with a partial table, so one malformed entry discards the well-formed entries beside it.
 - The mapping is environment-only and has no `registry.yaml` key.
+
+A claim value that passes through is matched against layer `groups:` filters as written. When the IdP lets a user or an application choose a value that the group claim carries, such as a group display name, an application role, or a self-service group, that value can equal a mapped group name and admit the caller to that group's layers. Set `PODIUM_IDP_GROUP_MAPPING_STRICT=true` on such a deployment so that only a table entry yields a group name, and map from identifiers the IdP controls and a user cannot set, such as group object IDs, to the group names layer visibility uses:
+
+```text
+PODIUM_IDP_GROUP_MAPPING=7c52a1d4-1111-2222-3333-444455556666=engineering
+PODIUM_IDP_GROUP_MAPPING_STRICT=true
+```
+
+- Under strict mode, a claim value with no table entry is dropped, so every group that layer visibility names needs an entry that maps an IdP-controlled identifier to it.
+- Strict mode protects a group name only through the values its entries map. An entry that maps a name to itself, such as `engineering=engineering`, admits every token whose group claim carries `engineering`, including a value a user or an application set, so it keeps whatever risk that raw name carries. Configure the IdP to emit the group object ID, or another identifier a user cannot choose, and map that identifier instead of self-mapping a name.
+- `PODIUM_IDP_GROUP_MAPPING_STRICT` accepts `true`, `1`, `yes`, or `on` and `false`, `0`, `no`, or `off`, in any letter case. Any other value fails startup with `config.invalid_idp_group_mapping`.
+- `PODIUM_IDP_GROUP_MAPPING_STRICT=true` with no `PODIUM_IDP_GROUP_MAPPING` table fails startup with `config.invalid_idp_group_mapping`.
+- `podium config show --server` prints a refusal of either setting as a warning.
+- Strict mode changes only the group claim of a token. Memberships the SCIM directory holds are unaffected.
+- The setting is environment-only and has no `registry.yaml` key.
 
 ## SCIM 2.0 push
 
@@ -54,8 +69,8 @@ Neither variable has a `registry.yaml` key. A set `PODIUM_SCIM_STORE_PATH` that 
 ### Matching users and groups
 
 - A layer's `groups:` entry names a SCIM group by its `displayName`. The `IdpGroupMapping` table does not apply to SCIM group names.
-- The registry grants visibility when that group holds a member whose SCIM `userName` equals the caller's subject or `email`.
-- Provision each user under a `userName` that the caller's token also carries. A `userName` that matches neither the subject nor the email resolves to no group visibility and reports no error. The SCIM user's `emails` value is stored but never compared.
+- The registry grants visibility when that group holds a member whose SCIM `userName` equals the caller's subject or [verified email](../content/access-control#verified-email). A token's `email` claim is the verified email only when its `email_verified` claim is `true`.
+- Provision each user under a `userName` that the caller's token also carries. A `userName` that matches neither the subject nor the verified email resolves to no group visibility and reports no error. The SCIM user's `emails` value is stored but never compared.
 - The receiver refuses a user with an empty `userName`, and a group with an empty `displayName`, with HTTP 400 and the SCIM error type `invalidValue`. The refusal applies on creation (`POST`) and on replacement (`PUT`), and a refused request changes no stored resource.
 
 ### Endpoints
