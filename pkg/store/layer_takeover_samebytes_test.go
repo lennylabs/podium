@@ -167,3 +167,54 @@ func TestTakeArtifact_RacingUserLinkWrite(t *testing.T) {
 		})
 	}
 }
+
+// Spec: §4.6 (Collisions), §4.7.11 (Link ownership) — a user-defined layer's
+// link write that covers two versions of an ID, in either order, runs against
+// the takeover of that ID without a deadlock: the two serialize on the ID.
+func TestTakeArtifact_MultiVersionLinkWriteNoDeadlock(t *testing.T) {
+	ctx := context.Background()
+	for name, s := range takeoverRaceStores(t) {
+		t.Run(name, func(t *testing.T) {
+			failures := 0
+			var sample error
+			for i := range 300 {
+				order := []string{"1.0.0", "0.9.0"}
+				if i%2 == 1 {
+					order = []string{"0.9.0", "1.0.0"}
+				}
+				id := fmt.Sprintf("ops/d%d", i)
+				for _, v := range []string{"0.9.0", "1.0.0"} {
+					if err := s.st.PutManifest(ctx, store.ManifestRecord{TenantID: s.tenant, ArtifactID: id, Version: v,
+						ContentHash: "sha256:u" + v, Type: "agent", Layer: "u"}); err != nil {
+						t.Fatalf("PutManifest: %v", err)
+					}
+				}
+				now := time.Now().UTC()
+				var vs []store.VersionAttestations
+				for _, v := range order {
+					vs = append(vs, store.VersionAttestations{ArtifactID: id, Version: v, ReplaceLinks: true, Links: []store.AttestationLink{},
+						Outcome: &store.VersionOutcome{Outcome: store.OutcomeVerified, EvaluatedAt: &now}})
+				}
+				org := store.ManifestRecord{TenantID: s.tenant, ArtifactID: id, Version: "2.0.0", ContentHash: "sha256:org", Type: "agent", Layer: "org"}
+				var wg sync.WaitGroup
+				var werr, terr error
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					_, werr = s.st.WriteAttestations(ctx, s.tenant, "u", "", store.AttestationWrites{Versions: vs})
+				}()
+				go func() { defer wg.Done(); _, terr = s.st.TakeArtifact(ctx, s.tenant, id, &org, nil) }()
+				wg.Wait()
+				for _, e := range []error{werr, terr} {
+					if e != nil {
+						failures++
+						sample = e
+					}
+				}
+			}
+			if failures != 0 {
+				t.Errorf("300 races: %d failed writes (last %v), want none", failures, sample)
+			}
+		})
+	}
+}

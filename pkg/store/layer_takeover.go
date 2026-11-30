@@ -123,6 +123,11 @@ func (p *Postgres) TakeArtifact(ctx context.Context, tenantID, artifactID string
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Spec: §4.6, §4.7.11 (Link ownership) — the takeover and a link write of
+	// the same ID take the ID's lock first and so run one after the other.
+	if err := lockArtifactIDs(ctx, tx, tenantID, artifactID); err != nil {
+		return nil, err
+	}
 	taken, err := takeAndPlace(ctx, tx, postgresTakeSQL, tenantID, artifactID, put, func() error {
 		return postgresPlaceManifest(ctx, tx, *put, pending)
 	})
@@ -276,4 +281,18 @@ func scanTakenRows(rows *sql.Rows) ([]TakenRow, error) {
 		taken = append(taken, r)
 	}
 	return taken, rows.Err()
+}
+
+// lockArtifactIDs takes, in tx, the Postgres transaction-scoped advisory lock
+// of each (tenant, artifact ID), in the order given, which callers keep
+// sorted. The §4.6 takeover and the §4.7.11 link write take it first, so they
+// serialize on the ID whatever rows each then touches. Two IDs whose keys
+// hash alike only wait for each other.
+func lockArtifactIDs(ctx context.Context, tx sqlExec, tenantID string, ids ...string) error {
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, tenantID+"|"+id); err != nil {
+			return fmt.Errorf("store: lock %s: %w", id, err)
+		}
+	}
+	return nil
 }
