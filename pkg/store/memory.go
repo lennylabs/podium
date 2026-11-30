@@ -187,26 +187,41 @@ func (s *Memory) PutManifest(_ context.Context, rec ManifestRecord) error {
 // holds the key. With pending set, it writes the outbox row when it stored or
 // restored the manifest, and not on an idempotent put.
 func (s *Memory) placeManifestLocked(rec ManifestRecord, pending *VectorPending) error {
+	write, err := s.putDecisionLocked(rec)
+	if err != nil || !write {
+		return err
+	}
+	s.writeManifestLocked(rec, pending)
+	return nil
+}
+
+// putDecisionLocked classifies a put of rec against the row that holds its
+// key: write is true for a free key and for a tombstoned row of rec's layer
+// with rec's hash, which the put restores, and false for the same bytes put
+// again on a live row, an idempotent no-op whose outbox row stands. A
+// refused put returns the classification's error.
+func (s *Memory) putDecisionLocked(rec ManifestRecord) (write bool, err error) {
+	existing, ok := s.manifests[mkey(rec.TenantID, rec.ArtifactID, rec.Version)]
+	if !ok {
+		return true, nil
+	}
+	if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer, existing.DeletedAt != nil); err != nil {
+		return false, err
+	}
+	// Spec: §7.3.1 (Removed artifacts) — the same bytes put again by the
+	// layer that contributed a tombstoned row restore it as this put states
+	// it, and a restored row is queued again, as a new one is.
+	return existing.DeletedAt != nil, nil
+}
+
+// writeManifestLocked stores rec, and pending when it is set, under rec's key.
+func (s *Memory) writeManifestLocked(rec ManifestRecord, pending *VectorPending) {
 	stampDeprecation(&rec)
 	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
-	if existing, ok := s.manifests[key]; ok {
-		if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer, existing.DeletedAt != nil); err != nil {
-			return err
-		}
-		// Same content hash on a live row is a no-op (idempotent ingest), and
-		// an existing outbox row stands.
-		if existing.DeletedAt == nil {
-			return nil
-		}
-		// Spec: §7.3.1 (Removed artifacts) — the same bytes put again by the
-		// layer that contributed a tombstoned row restore it as this put
-		// states it, and a restored row is queued again, as a new one is.
-	}
 	s.manifests[key] = rec
 	if pending != nil {
 		s.vectorPending[key] = *pending
 	}
-	return nil
 }
 
 // PutManifestWithVectorPending commits the manifest and the §4.7.2 outbox row
