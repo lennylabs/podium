@@ -609,6 +609,15 @@ type Store interface {
 	// check even when artifactIDs is empty, which is how a cycle checks its
 	// claim before it stores. An empty claim tombstones unconditionally.
 	SoftDeleteArtifacts(ctx context.Context, tenantID, layerID string, artifactIDs []string, at time.Time, claim string) error
+	// DeleteArtifactRowsOfLayers hard-deletes every manifest row of
+	// artifactID that one of layerIDs contributed, served or soft-deleted, in
+	// one transaction with the §4.7.11 attestation links of every version the
+	// store no longer holds and every bundle no version links. Rows of other
+	// layers and of other artifacts are unchanged, and an empty layerIDs
+	// deletes nothing. It is the §4.6 deletion an admin-defined layer's ingest
+	// cycle makes when it takes an ID from user-defined layers, so the §8.4
+	// recovery window does not apply to the deleted rows.
+	DeleteArtifactRowsOfLayers(ctx context.Context, tenantID, artifactID string, layerIDs []string) error
 	// ClaimLayerIngest makes claim the live layer's ingest claim, superseding
 	// the claim of every earlier §7.3.1 ingest cycle of the layer, and returns
 	// the layer as stored and the claim it replaced, empty when the layer held

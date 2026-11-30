@@ -39,6 +39,10 @@ type Layer struct {
 	ID         string
 	Visibility Visibility
 	Precedence int
+	// UserDefined marks a user-defined layer (§7.3.1). A row of an ID that a
+	// visible admin-defined layer also contributes is not served from it
+	// (§4.6 Collisions, Read-time precedence).
+	UserDefined bool
 }
 
 // GroupResolver expands a layer's `groups:` filter into the set of

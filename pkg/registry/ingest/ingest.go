@@ -654,7 +654,14 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	crossLayerByID := crossLayerRows(rowsByID, req.LayerID)
+	// Spec: §4.6 (Collisions) — the collision check and the takeover depend
+	// on the classes of the layers that hold each ID.
+	userDefined, err := userDefinedLayers(ctx, st, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	exempt := collisionExempt(req.LayerID, userDefined)
+	crossLayerByID := crossLayerRows(rowsByID, req.LayerID, exempt)
 
 	// Spec: §4.7.11 (Verified links, Unverified links) — the cycle links the
 	// versions it stores or classifies as unchanged, in one write after its
@@ -763,10 +770,15 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 
 		// spec: §4.6 — reject every cross-layer same-ID collision. Anything
 		// else is a silent shadow, which the spec forbids. A soft-deleted or
-		// retired row is not in crossLayerByID (crossLayerRows).
+		// retired row is not in crossLayerByID (crossLayerRows), and neither
+		// is a user-defined layer's row in an admin-defined layer's cycle,
+		// which takes the ID from that layer before it places the version.
 		if crossLayer := crossLayerByID[mr.ArtifactID]; len(crossLayer) > 0 {
 			res.Rejected = append(res.Rejected, collisionRejection(req.TenantID, req.LayerID, mr.ArtifactID, crossLayer[0].Layer))
 			continue
+		}
+		if err := takeFromUserLayers(ctx, st, req, mr.ArtifactID, rowsByID, exempt); err != nil {
+			return nil, err
 		}
 
 		// Distinguish accepted vs idempotent vs immutable-violation, and
