@@ -4,23 +4,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/lint"
+	"github.com/lennylabs/podium/pkg/registry/core"
+	"github.com/lennylabs/podium/pkg/registry/ingest"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
-// TestTombstoneUnservedRows_RunsOnce pins the start pass over rows an
-// earlier release left served: the first start tombstones them, logs the
-// counts, and records its marker, and a later start reads the marker and runs
-// nothing.
+// TestTombstoneUnservedRows_EveryRun pins the pass over rows an earlier
+// release left served: a run tombstones them and logs the counts of each kind
+// it changed, and a second run over the same rows changes and logs nothing.
 //
 // Spec: §8.4
-func TestTombstoneUnservedRows_RunsOnce(t *testing.T) {
+func TestTombstoneUnservedRows_EveryRun(t *testing.T) {
 	ctx := context.Background()
 	st := newMemoryStoreWithTenant(t)
 	if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "default", ArtifactID: "gone/a", Version: "1.0.0", ContentHash: "h", Layer: "gone"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDependency(ctx, "default", store.DependencyEdge{From: "gone/a", To: "x/y", Kind: "delegates_to"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	var lines []string
@@ -29,11 +37,8 @@ func TestTombstoneUnservedRows_RunsOnce(t *testing.T) {
 	if err := tombstoneUnservedRows(ctx, st, now, logf); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := st.DataMigrationApplied(ctx, store.DataMigrationUnservedManifests)
-	if err != nil {
-		t.Fatal(err)
-	}
 	rows, _ := st.ListManifests(ctx, "default")
+	edges, _ := st.DependentsOf(ctx, "default", "x/y")
 	if err := tombstoneUnservedRows(ctx, st, now, logf); err != nil {
 		t.Fatal(err)
 	}
@@ -41,31 +46,54 @@ func TestTombstoneUnservedRows_RunsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := fmt.Sprintf("applied=%v/%v served=%d lines=%d", applied, domainsApplied, len(rows), len(lines))
-	if got != "applied=true/true served=0 lines=2" || !strings.Contains(lines[0], "0 row(s) of an unregistered layer") ||
-		!strings.Contains(lines[0], "1 row(s) of a layer the store does not hold") {
+	got := fmt.Sprintf("domains-applied=%v served=%d edges=%d lines=%d", domainsApplied, len(rows), len(edges), len(lines))
+	if got != "domains-applied=true served=0 edges=0 lines=3" ||
+		!strings.Contains(lines[0], "unserved manifests: soft-deleted 0 row(s) of an unregistered layer") ||
+		!strings.Contains(lines[0], "1 row(s) of a layer the store does not hold") ||
+		!strings.Contains(lines[1], "unserved dependencies:") ||
+		!strings.Contains(lines[1], "gave 1 edge(s) that named no layer") ||
+		!strings.Contains(lines[2], "unserved domains:") {
 		t.Errorf("unserved-row pass: %s %q", got, lines)
 	}
 }
 
-// markerFault fails the marker read or the marker write.
-type markerFault struct {
-	store.Store
-	readErr, writeErr error
-}
-
-func (s markerFault) DataMigrationApplied(ctx context.Context, name string) (bool, error) {
-	if s.readErr != nil {
-		return false, s.readErr
+// TestUnservedRows_SweepHandlesRowsAfterTheFirstPass is the reviewer's
+// rolling-upgrade case: after a start ran the pass, a replica of an earlier
+// release stores a live version on a layer whose row its own purge removed.
+// The next store retention sweep soft-deletes it, so a public caller is not
+// served it.
+//
+// Spec: §8.4
+func TestUnservedRows_SweepHandlesRowsAfterTheFirstPass(t *testing.T) {
+	ctx := context.Background()
+	st := newMemoryStoreWithTenant(t)
+	logf := func(string, ...any) {}
+	if err := tombstoneUnservedRows(ctx, st, time.Now(), logf); err != nil {
+		t.Fatal(err)
 	}
-	return s.Store.DataMigrationApplied(ctx, name)
-}
-
-func (s markerFault) SetDataMigrationApplied(ctx context.Context, name string, applied bool) error {
-	if s.writeErr != nil {
-		return s.writeErr
+	// A live layer, so the registry is not in unfiltered mode.
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "default", ID: "kept", SourceType: "local", Organization: true}); err != nil {
+		t.Fatal(err)
 	}
-	return s.Store.SetDataMigrationApplied(ctx, name, applied)
+	// What a 0.7.0 replica leaves: a live row whose layer row its purge removed.
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "gone", "a"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gone", "a", "SKILL.md"), []byte("---\nname: a\nversion: 1.0.0\ndescription: Alice's plan for the quarter.\n---\n\nALICE-SECRET\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ingest.Ingest(ctx, st, ingest.Request{TenantID: "default", LayerID: "gone", Files: os.DirFS(dir), Linter: &lint.Linter{}}); err != nil {
+		t.Fatal(err)
+	}
+	runStoreRetentionOnce(ctx, st, 0, 30*24*time.Hour)
+	reg, err := core.New(st, "default", nil).WithLayerRows(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, lerr := reg.LoadArtifact(ctx, layer.Identity{IsPublic: true}, "gone/a", core.LoadArtifactOptions{}); lerr == nil {
+		t.Errorf("public caller loads gone/a after a sweep that followed the first pass")
+	}
 }
 
 // passFault fails the unserved-row pass.
@@ -79,29 +107,11 @@ func (s passFault) TombstoneUnservedRows(context.Context, store.UnservedRows, ti
 }
 
 // TestTombstoneUnservedRows_PassFailure pins that a pass the store fails
-// fails the start and records no completion, so the next start runs it.
+// fails the start.
 func TestTombstoneUnservedRows_PassFailure(t *testing.T) {
-	ctx := context.Background()
 	boom := errors.New("store down")
-	inner := newMemoryStoreWithTenant(t)
-	err := tombstoneUnservedRows(ctx, passFault{Store: inner, err: boom}, time.Now(), func(string, ...any) {})
-	applied, aerr := inner.DataMigrationApplied(ctx, store.DataMigrationUnservedManifests)
-	if !errors.Is(err, boom) || applied || aerr != nil {
-		t.Errorf("failed pass: err=%v applied=%v (%v), want the store failure and no marker", err, applied, aerr)
-	}
-}
-
-// TestTombstoneUnservedRows_MarkerFailures pins that a marker the start
-// cannot read or write fails the start rather than run the pass blind or
-// leave it unrecorded.
-func TestTombstoneUnservedRows_MarkerFailures(t *testing.T) {
-	boom := errors.New("marker store down")
-	for name, st := range map[string]store.Store{
-		"read":  markerFault{Store: newMemoryStoreWithTenant(t), readErr: boom},
-		"write": markerFault{Store: newMemoryStoreWithTenant(t), writeErr: boom},
-	} {
-		if err := tombstoneUnservedRows(context.Background(), st, time.Now(), func(string, ...any) {}); !errors.Is(err, boom) {
-			t.Errorf("%s: %v, want the marker failure", name, err)
-		}
+	err := tombstoneUnservedRows(context.Background(), passFault{Store: newMemoryStoreWithTenant(t), err: boom}, time.Now(), func(string, ...any) {})
+	if !errors.Is(err, boom) {
+		t.Errorf("failed pass: err=%v, want the store failure", err)
 	}
 }

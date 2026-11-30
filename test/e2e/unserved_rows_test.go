@@ -33,8 +33,8 @@ func loadLegacyStore(t *testing.T, dir string) string {
 
 // Spec: §8.4 — a registry started over a store an earlier release wrote, in
 // which a racing cycle left a version live on an unregistered layer and on a
-// layer the purge then removed, serves neither: the first start tombstones
-// them once and logs the counts, and a registration under the unregistered
+// layer the purge then removed, serves neither: the start tombstones
+// them and logs the counts, and a registration under the unregistered
 // layer's ID serves none of the earlier registration's versions. The live
 // layer's version is served throughout.
 func TestUnservedRows_EarlierReleaseStoreAtStart(t *testing.T) {

@@ -680,11 +680,15 @@ func softDeleteBatches(ctx context.Context, tx *sql.Tx, stamp, tenantID, layerID
 			marks[i] = "?"
 			args = append(args, id)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE manifests SET deleted_at = ?
-			WHERE tenant_id = ? AND layer = ? AND deleted_at IS NULL
-				AND artifact_id IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
-			return err
+		// Spec: §7.3.1 (Removed artifacts) — the versions and the edges they
+		// recorded take one time in one transaction.
+		for _, rows := range removedArtifactRows {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE `+rows.table+` SET deleted_at = ?
+				WHERE tenant_id = ? AND layer = ? AND deleted_at IS NULL
+					AND `+rows.artifactColumn+` IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1498,6 +1502,9 @@ func (s *SQLite) DeleteLayerConfig(ctx context.Context, tenantID, id string) err
 //
 // Spec: §8.4
 func sqliteTombstoneLayerRows(ctx context.Context, tx *sql.Tx, tenantID, layerID, stamp string) error {
+	if _, err := tx.ExecContext(ctx, claimLegacyEdgesSQL("?1", "?2"), tenantID, layerID); err != nil {
+		return err
+	}
 	for _, table := range layerRowTables {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE `+table+` SET deleted_at = ?

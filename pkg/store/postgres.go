@@ -934,11 +934,15 @@ func (p *Postgres) SoftDeleteArtifacts(ctx context.Context, tenantID, layerID st
 			args = append(args, id)
 			marks[i] = fmt.Sprintf("$%d", len(args))
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE manifests SET deleted_at = $1
-			WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL
-				AND artifact_id IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
-			return err
+		// Spec: §7.3.1 (Removed artifacts) — the versions and the edges they
+		// recorded take one time in one transaction.
+		for _, rows := range removedArtifactRows {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE `+rows.table+` SET deleted_at = $1
+				WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL
+					AND `+rows.artifactColumn+` IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -1909,6 +1913,9 @@ func (p *Postgres) DeleteLayerConfig(ctx context.Context, tenantID, id string) e
 //
 // Spec: §8.4
 func pgTombstoneLayerRows(ctx context.Context, tx *sql.Tx, tenantID, layerID string, stamp time.Time) error {
+	if _, err := tx.ExecContext(ctx, claimLegacyEdgesSQL("$1", "$2"), tenantID, layerID); err != nil {
+		return err
+	}
 	for _, table := range layerRowTables {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE `+table+` SET deleted_at = $1

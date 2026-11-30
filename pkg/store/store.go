@@ -645,12 +645,15 @@ type Store interface {
 	// ListDeletedLayerConfigs returns the tenant's soft-deleted layers so
 	// an admin can see what is recoverable within the window.
 	ListDeletedLayerConfigs(ctx context.Context, tenantID string) ([]LayerConfig, error)
-	// TombstoneUnservedRows is the one-time start pass over the rows an
-	// earlier release left served (§8.4): across every tenant, it tombstones
-	// each live row of rows that a layer the store holds soft-deleted
-	// contributed, with that layer's unregister time, and each live row of a
-	// layer the store does not hold, with at, and returns the counts. The
-	// start records its completion under the matching DataMigration marker.
+	// TombstoneUnservedRows is the pass that each start and each retention
+	// sweep run over the rows an earlier release left served (§8.4): across
+	// every tenant, it tombstones each live row of rows that a layer the
+	// store holds soft-deleted contributed, with that layer's unregister
+	// time, and each live row of a layer the store does not hold, with at,
+	// and returns the counts. For the dependency edges it first gives each
+	// edge that names no layer the layer of a stored version of its from
+	// artifact, and deletes such an edge whose from artifact has none. It is
+	// idempotent.
 	TombstoneUnservedRows(ctx context.Context, rows UnservedRows, at time.Time) (UnservedCount, error)
 	// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers whose
 	// DeletedAt predates `before` with every manifest row of those layers,
