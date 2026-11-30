@@ -329,7 +329,7 @@ The meta-tool endpoints carry these latency targets at p99:
 Read the metrics as follows:
 
 - **Error rate.** The per-endpoint error rate is `rate(podium_request_errors_total) / rate(podium_request_total)`.
-- **Visibility denials.** The counter is informational. It moves alike for an ID that does not exist and for one the caller cannot see, so it carries no sign of hidden content. A sudden spike usually means a layer configuration error or a client requesting stale IDs. The `visibility.denied` audit event is recorded for both cases alike as well. To tell them apart, load the ID as a tenant admin with `as_admin=1`.
+- **Visibility denials.** The counter is informational. It moves alike for an ID that does not exist and for one the caller cannot see, so it carries no sign of hidden content. A sudden spike usually means a layer configuration error or a client requesting stale IDs. The `visibility.denied` audit event is recorded for both cases alike as well. To tell them apart, load the ID as a tenant admin with `as_admin=1`. That load tells whether the ID resolves now, not whether it resolved when the event was written.
 - **Cache hit ratio.** The cache key combines the include and exclude patterns with a fingerprint of the caller's visible artifact-ID set. The ratio falls when ingest changes that set frequently, when callers see different subsets of the catalog, or when a domain's globs vary from request to request.
 - **Ingest failures.** Flag a recent rise in `podium_ingest_failure_total`.
 - **Vector outbox.** A rising depth means the drain worker is falling behind. The gauge reads 0 on a collocated backend, which uses no outbox.
