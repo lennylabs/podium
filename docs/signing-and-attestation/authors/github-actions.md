@@ -12,7 +12,7 @@ This page is for the author of a layer whose repository is on GitHub. It sets up
 
 ## Set up signing
 
-### Before you begin
+### Prerequisites
 
 - The repository is public and on `github.com`. A private or internal repository takes the steps of [A private repository](#a-private-repository).
 - `podium` 0.8.0 or later is installed on the workstation.

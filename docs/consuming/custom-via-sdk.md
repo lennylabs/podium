@@ -414,7 +414,7 @@ for descriptor in suite.results:
 
 ## Verify deliveries and attestations
 
-Both SDKs check the registry's delivery signature on every response, and check author attestations under a consumer attestation policy, as [Verification in the SDKs](../signing-and-attestation/consumers/sdks) describes.
+Both SDKs recompute the delivery hash of every response, check the registry's delivery signature when a verification key is configured, and check author attestations under a consumer attestation policy, as [Verification in the SDKs](../signing-and-attestation/consumers/sdks) describes.
 
 ---
 

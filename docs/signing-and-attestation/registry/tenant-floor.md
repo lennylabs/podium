@@ -12,7 +12,7 @@ This page is for the operator who sets the minimum that every layer of a tenant 
 
 ## What a floor sets
 
-A floor has three parts:
+A floor has these parts:
 
 | Part | Meaning |
 |:--|:--|

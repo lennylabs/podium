@@ -6,17 +6,17 @@ description: "A walkthrough from an unsigned layer to a consumer that checks its
 
 # Sign a layer and require it
 
-This tutorial is for a team adopting author attestation for the first time. It takes one layer from unsigned content to a registry that refuses unsigned changes and a workstation that checks the authors itself. Each step names its command and what a passing result prints. When it is finished, the layer `finance` from the public repository `acme/finance-skills` is signed on every push, the registry ingests it under `require`, and `podium verify` checks its signatures under a policy of your own. Read [Basic concepts](concepts) and [How Podium uses them](in-podium) first.
+This tutorial is for a team adopting author attestation for the first time. It takes one layer from unsigned content to a registry that refuses unsigned changes and a workstation that checks the authors itself. Each step names its command and what a passing result prints. When it is finished, the layer `finance` from the public repository `acme/finance-skills` is signed on every push, the registry refuses unsigned changes to it, and the workstation verifies its signatures under the team's own policy. Read [Basic concepts](concepts) and [How Podium uses them](in-podium) first.
 
 The tutorial uses `warn` before `require`, so no step refuses content while signing is being set up.
 
 ---
 
-## Before you begin
+## Prerequisites
 
-- The repository is public and on `github.com`, and its artifacts sit under `skills/`.
+- The repository is public and on `github.com`, and its artifacts sit under `skills/`. An artifact's ID is its path below that root, so the artifact `finance/close-books` lives in `skills/finance/close-books/`.
 - `podium` 0.8.0 or later is installed, and `PODIUM_REGISTRY` names the registry.
-- You can register layers on the registry, or work with the registry operator for steps 3 and 5.
+- The person who follows the tutorial can register layers on the registry, or works with the registry operator for steps 3 and 5.
 - The workstation verifies the registry's delivery signatures, as [Verify deliveries](consumers/deliveries#set-up-the-key-set) describes.
 
 ---
@@ -80,16 +80,16 @@ trust preset github-actions resolved for acme/finance-skills:
 }
 ```
 
-Configure the webhook the registration prints on the repository, as [Keeping layers current](../deployment/content/layer-sources#keeping-layers-current) describes, so each push to `podium/signed` starts an ingest. A layer that is already registered without a policy gets the same members with `podium layer update` and the [trust policy flags](../reference/cli#trust-policy-flags).
+Configure the webhook the registration prints on the repository, as [Keeping layers current](../deployment/content/layer-sources#keeping-layers-current) describes, so each push to `podium/signed` starts an ingest. A layer that is already registered gets the same policy from `podium layer update`, which takes no `--trust-preset`: pass `--ref podium/signed`, `--trust warn`, a `--trust-signer` with the issuer and the identity above, and `--trust-source-repository-id`, `--trust-source-owner-id`, and `--trust-source-repository-ref` with the values above, as [Trust policy flags](../reference/cli#trust-policy-flags) describes.
 
-## 4. Check the attestation record
+## 4. Check the result of the ingest
 
 ```bash
 podium layer reingest finance
 podium layer show finance
 ```
 
-The layer object that `podium layer show` prints carries the policy and the result of the last ingest:
+The layer object that `podium layer show` prints carries the policy and the attestation record, which holds the result of the last ingest:
 
 ```text
   "trust_mode": "warn",
@@ -116,7 +116,7 @@ The command prints the registry's verdict and the bundles linked to the version 
 
 ```text
 attestation_outcome: "verified" evaluated_at="2026-11-20T10:05:00Z"
-attestation: "sha256:5a6b..." "verified" predicate_type="https://slsa.dev/provenance/v1" instance="public-good" issuer="https://token.actions.githubusercontent.com" identity="https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main" attested_at="2026-11-20T10:00:00Z"
+attestation: "sha256:5a6b…" "verified" predicate_type="https://slsa.dev/provenance/v1" instance="public-good" issuer="https://token.actions.githubusercontent.com" identity="https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main" attested_at="2026-11-20T10:00:00Z"
 ```
 
 This is the registry's own check. The next steps add a check on the workstation that does not depend on it.
@@ -149,7 +149,7 @@ Write `~/.podium/acme-policy.json`, with the signer the registry printed in step
 }
 ```
 
-Name it in `~/.podium/sync.yaml`, which a repository you clone cannot override:
+Name it in `~/.podium/sync.yaml`, which a cloned repository cannot override:
 
 ```yaml
 defaults:

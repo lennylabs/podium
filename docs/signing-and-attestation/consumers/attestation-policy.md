@@ -42,7 +42,7 @@ A policy file is JSON. Each rule names the artifact IDs it covers, a mode, and t
 
 The signer has the form of a [layer trust policy](../registry/trust-policy#the-policy) signer, and `podium layer show finance` prints the signer the registry uses. A consumer derives no source binding, so a signer whose identity is a URI names its binding explicitly. Save the file as `~/.podium/acme-policy.json`.
 
-### 2. Name it in your own `sync.yaml`
+### 2. Name it in the user's own `sync.yaml`
 
 ```yaml
 # ~/.podium/sync.yaml
@@ -55,8 +55,10 @@ A relative `policy_file` resolves against the directory of the `sync.yaml` that 
 
 ### 3. Check that it worked
 
+`podium verify` reads the registry from `--registry` or `PODIUM_REGISTRY`:
+
 ```bash
-podium verify finance/close-books
+podium verify --registry https://podium.acme.com finance/close-books
 ```
 
 `podium verify` loads the policy that `podium sync` loads and reports the attestation check on standard output:
@@ -186,7 +188,7 @@ defaults:
 
 ### The SDKs
 
-The Python and TypeScript SDKs read policy files of the same format from constructor arguments, the environment, `~/.podium/sync.yaml`, and the workspace `sync.yaml` files. [Verification in the SDKs](sdks) lists their sources.
+The Python and TypeScript SDKs read policy files of the same format from constructor arguments, the environment, `~/.podium/sync.yaml`, and the workspace `sync.yaml` files. [Verification in the SDKs](sdks) lists their sources and how they take the `public-good` trusted root.
 
 ---
 
@@ -197,8 +199,8 @@ The Python and TypeScript SDKs read policy files of the same format from constru
 The machine file is `/etc/podium/sync.yaml` on Linux and macOS, and
 `podium\sync.yaml` under the `ProgramData` folder on Windows. It holds the same
 `defaults.attestation` keys and lets a container image or a managed machine
-carry a policy for every user. A consumer reads it only when no other user
-can change it:
+carry a policy for every user. `podium-mcp` and `podium sync` read it, and the SDKs
+do not. A consumer reads it only when no other user can change it:
 
 - On Linux and macOS, root owns the file, each directory of its resolved path,
   and each symbolic link on the way, and no other user can write any of them.
@@ -250,7 +252,7 @@ resource path is not well formed, under every policy.
 
 ## Trusted roots
 
-A signer of the `public-good` instance verifies under the root that the consumer refreshes through the Sigstore TUF repository into `~/.podium/sigstore/public-good/` under the account home, with the maximum age that `root_max_age` sets (90 days by default), or under a root file that a user source names. A repository source cannot name a certificate authority it holds for a rule the user wrote.
+A signer of the `public-good` instance verifies, in `podium-mcp` and `podium sync`, under the root that the consumer refreshes through the Sigstore TUF repository into `~/.podium/sigstore/public-good/` under the account home, with the maximum age that `root_max_age` sets (90 days by default), or under a root file that a user source names. A repository source cannot name a certificate authority it holds for a rule the user wrote.
 
 For `podium-mcp`:
 

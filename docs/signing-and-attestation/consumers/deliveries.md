@@ -6,7 +6,7 @@ description: "Configure a consumer to check the registry's delivery signature: t
 
 # Verify deliveries
 
-This page is for the developers and platform engineers who configure a consumer of a registry: the MCP server `podium-mcp`, `podium sync`, or an SDK. It covers the check of the registry's delivery signature, which every consumer runs by default, and the key set the check needs. When it is finished, each consumer refuses a record that the registry did not sign or that changed on the way. Most of the page covers `podium-mcp`, and [Checks in `podium sync` and the SDKs](#checks-in-podium-sync-and-the-sdks) covers the others. The page assumes the terms of [How Podium uses them](../in-podium). [Configure your harness](../../consuming/configure-your-harness#set-up-the-mcp-server) covers the rest of the MCP server setup.
+This page is for the developers and platform engineers who configure a consumer of a registry: the MCP server `podium-mcp`, `podium sync`, or an SDK. It covers the check of the registry's delivery signature, which `podium-mcp` and `podium sync` run by default and an SDK runs when it holds a verification key, and the key set the check needs. When it is finished, each consumer refuses a record that the registry did not sign or that changed on the way. Most of the page covers `podium-mcp`, and [Checks in `podium sync` and the SDKs](#checks-in-podium-sync-and-the-sdks) covers the others. The page assumes the terms of [How Podium uses them](../in-podium). [Configure your harness](../../consuming/configure-your-harness#set-up-the-mcp-server) covers the rest of the MCP server setup.
 
 After the delivery check, a consumer checks that the record answers the request and, under an attestation policy, that a trusted author signed it. [Consumer attestation policy](attestation-policy) covers those checks.
 
@@ -38,8 +38,10 @@ gives the full sequence.
 
 ### Check that it worked
 
+`podium verify` reads the registry from `--registry` or `PODIUM_REGISTRY`:
+
 ```bash
-podium verify finance/close-books
+podium verify --registry https://podium.acme.com finance/close-books
 ```
 
 `podium verify` resolves the key set as `podium sync` does and writes `verify ok` on standard error when the delivery signature verifies. For `podium-mcp`, a load that passes returns the artifact, and a start that resolves no usable key refuses with `config.signature_provider_unavailable`.
@@ -108,7 +110,7 @@ not read `PODIUM_SIGNATURE_PROVIDER`.
 [Delivery verification](../../reference/cli#delivery-verification) in the CLI
 reference gives the exit status for each run mode and the routes that resolve
 the key set. The language SDKs run the same checks and resolve their policy as
-[Verify deliveries](sdks#verify-deliveries) describes. Neither keeps
+[Signature policy](sdks#signature-policy) in the SDK page describes. Neither keeps
 the records behind stale `latest` protection, which only the MCP server runs.
 
 ---

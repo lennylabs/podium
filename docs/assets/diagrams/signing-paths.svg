@@ -1,11 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 600" class="dg">
   <!--
-    Two signing paths. On the author path, the layer repository's signing
-    workflow runs podium attest, signs the statements, imports the bundles,
-    and pushes the content with its bundles to podium/signed. The registry
+    Signing paths. On the author path, the layer repository's signing
+    workflow runs podium attest, a signing tool signs the statements,
+    podium attest import imports the bundles, and the workflow pushes
+    the content with its bundles to podium/signed. The registry
     ingests that branch and verifies the bundles against the layer trust
     policy. On the delivery path, the registry signs every served record with
-    its key. The consumer checks the delivery signature and then verifies the
+    its key. podium-mcp and podium sync check the delivery signature, and so
+    does an SDK that holds a key. The consumer then verifies the
     bundles against its own attestation policy.
   -->
   <defs>
@@ -103,7 +105,7 @@
 
   <rect class="dg-bg" width="1080" height="600"/>
 
-  <text class="dg-title" x="30" y="40">Two signing paths</text>
+  <text class="dg-title" x="30" y="40">Signing paths</text>
   <text class="dg-lead" x="30" y="64">The author path runs once per signed state. The delivery path runs on every load.</text>
 
   <text class="dg-label" x="30" y="104">AUTHOR PATH</text>
@@ -112,7 +114,7 @@
   <text class="dg-label-quiet" x="48" y="144">LAYER REPOSITORY</text>
   <text class="dg-name dg-t-l" x="48" y="170">Signing workflow</text>
   <text class="dg-mono" x="48" y="196">podium attest</text>
-  <text class="dg-sub" x="48" y="216">signs the statements</text>
+  <text class="dg-sub" x="48" y="216">a signing tool signs them</text>
   <text class="dg-mono" x="48" y="236">podium attest import</text>
 
   <path class="dg-line" d="M 280 184 L 344 184" marker-end="url(#dg-arrow-signing-paths)"/>
@@ -140,8 +142,9 @@
   <text class="dg-sub" x="708" y="326">with the registry key</text>
 
   <text class="dg-label" x="30" y="404">DELIVERY PATH</text>
-  <text class="dg-sub" x="30" y="428">The registry key signs every record,</text>
-  <text class="dg-sub" x="30" y="448">and every consumer checks it.</text>
+  <text class="dg-sub" x="30" y="428">The registry key signs every record.</text>
+  <text class="dg-sub" x="30" y="448">podium-mcp and podium sync check it,</text>
+  <text class="dg-sub" x="30" y="468">and so does an SDK that holds a key.</text>
 
   <path class="dg-line-accent" d="M 870 340 L 870 394" marker-end="url(#dg-arrow-accent-signing-paths)"/>
   <text class="dg-note" x="856" y="372" text-anchor="end">record, delivery signature, links</text>

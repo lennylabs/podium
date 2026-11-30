@@ -66,10 +66,10 @@ Back up the key file together with the store it signs, and back up the rotated f
 
 ### Check that it worked
 
-Run `podium verify` for any artifact from a consumer machine with the consumer's settings:
+Run `podium verify` for any artifact from a consumer machine with the consumer's settings. The command reads the registry from `--registry` or `PODIUM_REGISTRY`:
 
 ```bash
-podium verify finance/close-books
+podium verify --registry https://podium.acme.com finance/close-books
 ```
 
 The command writes `verify ok` on standard error when the delivery signature verifies under the consumer's key set. A consumer that lacks the key the registry signs under fails with `materialize.signature_invalid`, and one with no key at all fails with `config.signature_provider_unavailable`. [Signing failures](#signing-failures) gives the fix for each.

@@ -6,7 +6,7 @@ description: Pages for the developers and platform engineers who configure podiu
 
 # For consumers
 
-These pages are for the developers and platform engineers who configure the consumers of a registry: the MCP server `podium-mcp`, `podium sync`, and the language SDKs. Each consumer checks the registry's delivery signature by default, and checks author attestations under a policy of its own. Read [Basic concepts](../concepts) and [How Podium uses them](../in-podium) first.
+These pages are for the developers and platform engineers who configure the consumers of a registry: the MCP server `podium-mcp`, `podium sync`, and the language SDKs. `podium-mcp` and `podium sync` check the registry's delivery signature by default, and an SDK checks it when it holds a verification key. Each consumer checks author attestations under a policy of its own. Read [Basic concepts](../concepts) and [How Podium uses them](../in-podium) first.
 
 | Page | What it covers |
 |:--|:--|

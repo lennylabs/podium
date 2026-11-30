@@ -27,7 +27,7 @@ lock entries that an earlier run wrote for its ID, writes every other record,
 and exits with status 1. The record is reported on standard error:
 
 ```text
-rejected: finance/close/books (materialize.attestation_untrusted): materialize.attestation_untrusted (signer): no bundle is accepted for a signer of the requirement; the previous sync output was kept
+rejected: finance/close-books (materialize.attestation_untrusted): materialize.attestation_untrusted (signer): no bundle is accepted for a signer of the requirement; the previous sync output was kept
 ```
 
 Under `warn` the record is written, and the failure is a warning on standard
@@ -41,7 +41,7 @@ check on standard output, apart from the delivery signature result on
 standard error:
 
 ```bash
-podium verify finance/ap/pay-invoice
+podium verify --registry https://podium.acme.com finance/close-books
 ```
 
 ```text
@@ -49,7 +49,7 @@ request binding: ok
 attestation: mode require
 attestation: ok
 package_digest: sha256:9f8e…
-requirement 1: bundle sha256:5a6b… signer instance="github" issuer="https://token.actions.githubusercontent.com" identity="…" attested_time=2026-11-20T10:00:00Z
+requirement 1: bundle sha256:5a6b… signer instance="public-good" issuer="https://token.actions.githubusercontent.com" identity="https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main" attested_time=2026-11-20T10:00:00Z
 ```
 
 It loads the policy that `podium sync` loads before anything
@@ -63,8 +63,8 @@ that the attestation check did not run, after a binding that passed.
 ## What a run checks
 
 - **Every record.** The ID of each sync-manifest entry and each resource path
-  of a record meet the well-formed rule, and a server-source record answers the
-  ID the sync requested. A failure is `materialize.request_mismatch` under every
+  of a record meet the [well-formed rule](attestation-policy#what-podium-mcp-checks), and a server-source record answers the
+  ID the sync requested, which is the [request binding](attestation-policy#what-podium-mcp-checks). A failure is `materialize.request_mismatch` under every
   mode. A sync manifest that lists one ID more than once has every record of
   that ID refused with the constraint `duplicate_id`.
 - **Output ownership.** Before it writes, the sync compares the output units
@@ -92,16 +92,16 @@ Nothing is copied from the attestation members of a registry response.
 
 ```yaml
 artifacts:
-  - id: finance/ap/pay-invoice
-    materialized_path: finance/ap/pay-invoice/ARTIFACT.md
+  - id: finance/close-books
+    materialized_path: finance/close-books/ARTIFACT.md
     package_digest: sha256:9f8e…
     attestations:
       - digest: sha256:5a6b…
         predicate_type: https://slsa.dev/provenance/v1
         signer:
-          instance: github
+          instance: public-good
           issuer: https://token.actions.githubusercontent.com
-          identity: https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main
+          identity: https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main
 ```
 
 ### Pin the signers

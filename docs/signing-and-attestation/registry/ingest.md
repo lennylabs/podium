@@ -12,7 +12,7 @@ This page is for the registry operator of a layer that has a [trust policy](trus
 
 ## What each ingest checks
 
-Every ingest cycle of a layer whose mode resolves to `warn` or `require` reads the bundles in the layer's attestation directory and verifies them against the policy before it writes anything. The cycle passes when all of the following hold:
+Every ingest cycle of a layer whose mode resolves to `warn` or `require` reads the bundles in the layer's attestation directory and verifies them against the policy before it writes anything. The cycle passes the layer step when the first three of the following hold, and each artifact passes the artifact step when the fourth holds:
 
 1. A signer of the covering requirement signed the layer subject with the layer digest of the content being ingested.
 2. That signed state is not older than the layer's attestation mark, and for a `git` layer its signed commit lies in the history of the tracked ref and descends from the last accepted one.
@@ -54,7 +54,7 @@ podium layer reingest finance
 
 ## Recover from a refusal
 
-Most refusals clear when the signing workflow runs again on the current tip of the main branch, because the cause is a state that no run signed. The refusal that needs an operator step is a stale state.
+A refusal whose cause is a state that no signing run produced, such as `no_bundle`, `incomplete`, or `layer_digest`, clears when the signing workflow runs again on the current tip of the main branch. Other refusals need an operator or a policy change: a bundle that no signer accepts (`no_accepted_bundle`), an invalid policy (`ingest.attestation_policy_invalid`), a stale trusted root (`ingest.attestation_root_stale`), a package name that no subject can hold (`subject_name`), a Git fetch that reached its deadline (`fetch_deadline`), and a stale state. [Troubleshooting](../troubleshooting#podium-layer-show-and-podium-layer-reingest) gives the fix for each code. A stale state needs the mark reset that follows.
 
 The mark only moves forward, so a replay of an older signed state is refused as `ingest.attestation_stale`. A legitimate rollback is a new commit that the signing workflow attests. To accept an older signed state, or after a rewrite of the signed branch, reset the mark with the reingest that applies it:
 
@@ -79,7 +79,7 @@ The default output writes one `attestation_outcome:` line and one `attestation:`
 
 ```text
 attestation_outcome: "verified" evaluated_at="2026-11-20T10:05:00Z"
-attestation: "sha256:5a6b..." "verified" predicate_type="https://slsa.dev/provenance/v1" instance="public-good" issuer="https://token.actions.githubusercontent.com" identity="https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main" attested_at="2026-11-20T10:00:00Z"
+attestation: "sha256:5a6b…" "verified" predicate_type="https://slsa.dev/provenance/v1" instance="public-good" issuer="https://token.actions.githubusercontent.com" identity="https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main" attested_at="2026-11-20T10:00:00Z"
 ```
 
 The [HTTP API](../../reference/http-api#load_artifact) describes the members, and `GET /v1/attestations/{digest}` serves a linked bundle to a caller who can see a version that links it. A consumer with its own policy fetches the bundles from there, as [Consumer attestation policy](../consumers/attestation-policy) describes.

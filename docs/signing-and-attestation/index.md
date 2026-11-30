@@ -11,7 +11,7 @@ actions:
 
 # Signing and attestation
 
-This section covers the two kinds of signature that protect what an agent receives from a Podium registry. The registry's **delivery signature** shows that a record came from the registry unchanged. An **author attestation** shows that a signer the deployment trusts, such as a layer repository's CI workflow, signed the exact content. The section is for layer authors, registry operators, and the developers and platform engineers who configure the MCP server, `podium sync`, and the SDKs. It explains what each signature protects, how to set each one up, and what each refusal means.
+This section covers the kinds of signature that protect what an agent receives from a Podium registry. The registry's **delivery signature** shows that a record came from the registry unchanged. An **author attestation** shows that a signer the deployment trusts, such as a layer repository's CI workflow, signed the exact content. The section is for layer authors, registry operators, and the developers and platform engineers who configure the MCP server, `podium sync`, and the SDKs. It explains what each signature protects, how to set each one up, and what each refusal means.
 
 ---
 
@@ -23,9 +23,9 @@ An author attestation closes that gap for the layers that use one. The layer rep
 
 | Threat | Delivery signature | Author attestation |
 |:--|:--|:--|
-| A proxy, cache, or other party between the registry and the consumer changes a record | Refused by the consumer | Refused by a consumer that checks attestations |
+| A proxy, cache, or other party between the registry and the consumer changes a record | Refused by a consumer that verifies the signature | Refused by a consumer that checks attestations |
 | A party who can push to the branch the registry tracks, or write a local layer's directory, changes content without the signing workflow | Signed and served | Refused at ingest under `require` |
-| A party replays an older signed state of the layer | Signed and served | Refused at ingest |
+| A party replays an older signed state of the layer | Signed and served | Refused at ingest under `require` |
 | A party who controls the registry serves content of its own | Signed and served | Refused by a consumer that checks attestations |
 
 Neither signature judges the content. A signature states who signed the digests, and a trusted signer can sign content that is wrong or unsafe. A deployment that wants a review or a scan before content counts adds a second signer, such as a scanner that signs only a passing result, as [Several requirements](registry/trust-policy#several-requirements) describes.
@@ -34,7 +34,7 @@ Neither signature judges the content. A signature states who signed the digests,
 
 ## Where to start
 
-Read [Basic concepts](concepts) and [How Podium uses them](in-podium) first. They define the terms that every other page of the section uses. Then read the pages for your role.
+Read [Basic concepts](concepts) and [How Podium uses them](in-podium) first. They define the terms that every other page of the section uses. Then read the pages for the reader's role.
 
 | Role | Pages |
 |:--|:--|

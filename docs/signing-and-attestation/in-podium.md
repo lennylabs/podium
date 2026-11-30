@@ -6,41 +6,46 @@ description: "Who signs what, who checks it, and when: the delivery path from th
 
 # How Podium uses them
 
-This page maps the ideas of [Basic concepts](concepts) onto Podium. It follows the two paths a signature takes, the delivery path and the author path, and states who signs, who checks, and at which step. It closes with the Podium terms that the other pages use, each defined once. The page is for every reader of the section and assumes the terms of *Basic concepts*.
+This page maps the ideas of [Basic concepts](concepts) onto Podium. It follows the paths a signature takes, the delivery path and the author path, and states who signs, who checks, and at which step. It closes with the Podium terms that the other pages use, each defined once. The page is for every reader of the section and assumes the terms of *Basic concepts*.
 
 ---
 
-## Two paths
+## The signing paths
 
-![The delivery path and the author path. On the delivery path the registry signs each record it serves with its key, and the consumer checks the signature with the registry's public key. On the author path the layer's CI signs the digests of the layer, pushes the bundles to the signed branch, the registry verifies them at ingest against the layer trust policy, and the consumer verifies them again against its own policy.](../assets/diagrams/signing-paths.svg)
+![The delivery path and the author path. On the delivery path the registry signs each record it serves with its key, and podium-mcp, podium sync, and an SDK that holds a key check the signature with the registry's public key. On the author path the layer's CI signs the digests of the layer with a signing tool, pushes the bundles to the signed branch, the registry verifies them at ingest against the layer trust policy, and the consumer verifies them again against its own policy.](../assets/diagrams/signing-paths.svg)
 
 <!--
 ASCII fallback for the diagram above (signing-paths):
 
-  AUTHOR PATH
-  +----------------------+        +------------------------+        +---------------------------+
-  | layer repository CI  |  push  | podium/signed branch   | ingest | registry                  |
-  | podium attest, sign, | =====> | content + bundles in   | =====> | verifies bundles against  |
-  | podium attest import |        | .podium/attestations/  |        | the layer trust policy;   |
-  +----------------------+        +------------------------+        | stores links and outcomes |
-                                                                    +---------------------------+
-                                                                                 |
-  DELIVERY PATH                                                                  |
-                                                                    +---------------------------+
-                                                                    | registry signs each       |
-                                                                    | served record with its    |
-                                                                    | key (delivery signature)  |
-                                                                    +---------------------------+
-                                                                                 |
-                                                                                 v
-                                                                    +---------------------------+
-                                                                    | consumer: podium-mcp,     |
-                                                                    | podium sync, an SDK       |
-                                                                    | 1. checks the delivery    |
-                                                                    |    signature              |
-                                                                    | 2. verifies the bundles   |
-                                                                    |    against its own policy |
-                                                                    +---------------------------+
+Signing paths
+The author path runs once per signed state. The delivery path runs on every load.
+
+AUTHOR PATH
+  LAYER REPOSITORY             SIGNED BRANCH                 REGISTRY
+  +----------------------+     +------------------------+    +-------------------------------+
+  | Signing workflow     |push | podium/signed          |    | At ingest                     |
+  | podium attest        | ==> | the content and its    | => | verifies the bundles against  |
+  | a signing tool signs |     | bundles in             |    | the layer trust policy        |
+  |   them               |     | .podium/attestations/  |ingest stores links and outcomes   |
+  | podium attest import |     |                        |    |...............................|
+  +----------------------+     +------------------------+    | On each load                  |
+                                                             | signs the served record       |
+                                                             | with the registry key         |
+                                                             +-------------------------------+
+DELIVERY PATH                                                                |
+The registry key signs every record.        record, delivery signature, links|
+podium-mcp and podium sync check it,                                         v
+and so does an SDK that holds a key.                         CONSUMER
+                                                             +-------------------------------+
+                                                             | podium-mcp, podium sync, SDK  |
+                                                             | 1. checks the delivery        |
+                                                             |    signature                  |
+                                                             | 2. verifies the bundles       |
+                                                             |    against its own            |
+                                                             |    attestation policy         |
+                                                             +-------------------------------+
+
+The consumer's attestation check runs on its own machine with its own trusted signers and roots.
 -->
 
 ### The delivery path
@@ -49,7 +54,7 @@ The delivery path is on by default and needs no work from authors.
 
 1. **The registry signs.** At ingest, the registry signs the content hash of each artifact version it stores with its registry-managed Ed25519 key. Before it serves a stored version, it checks that stored signature, so a row changed in the store is refused.
 2. **The registry signs each response.** For each record it serves, the registry computes a digest of the served record, the delivery hash, and signs it with the same key. The response carries both.
-3. **The consumer checks.** The MCP server, `podium sync` against a server, and the SDKs recompute the delivery hash from the bytes they received and verify the signature with the registry's public key, before they write or return anything.
+3. **The consumer checks.** The MCP server, `podium sync` against a server, and the SDKs recompute the delivery hash from the bytes they received, before they write or return anything. The MCP server and `podium sync` also verify the signature with the registry's public key by default, and an SDK verifies it when it holds a verification key.
 
 The registry's operator generates the key, gives its public half to every consumer, and rotates it. [Delivery signing keys](registry/delivery-keys) covers those tasks, and [Verify deliveries](consumers/deliveries) covers the consumer side.
 
@@ -83,6 +88,10 @@ The other pages of the section use these terms as defined here.
 **Requirement and covering requirement.** A requirement lists signers and, optionally, the predicate type their statements carry. An artifact meets a requirement when a bundle from one of its signers lists the artifact's package digest. A layer trust policy can hold several requirements, such as a build signer and a scanner. The covering requirement is the one whose signers sign the layer subject. A policy with one requirement uses it as the covering requirement. A requirement can be optional: the registry verifies and links its bundles, and an artifact it does not cover fails nothing.
 
 **Attestation mark.** The time of the newest signed layer state the registry has accepted for a layer. The mark only moves forward, so a replay of an older signed state is refused.
+
+**Layer step and artifact step.** The parts of the check the registry runs at each ingest. The layer step checks the layer as a whole: a signer of the covering requirement signed the layer subject with the current layer digest, the signed state is not older than the attestation mark, and every artifact is listed. The artifact step then checks each artifact against the other requirements. A cycle passes the layer step when every check of the layer step holds.
+
+**Attestation record.** The members of a layer that report the last ingest check: `attestation_status`, `attestation_details`, `attestation_mark`, `attested_commit`, `attestation_dropped`, and `attestation_checked_at`. `podium layer show` prints them.
 
 **Link.** The registry's record that a stored bundle covers a version, kept per predicate type and signer. A link is `verified` when the bundle met the layer trust policy, and `unverified` when it is stored for consumers without meeting it.
 

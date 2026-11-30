@@ -15,7 +15,7 @@ This page defines the general ideas that the rest of the section builds on, in t
 A digest is a short fixed-length value computed from some bytes by a hash function. Podium uses SHA-256 and writes a digest as `sha256:` followed by 64 hexadecimal digits:
 
 ```text
-sha256:9f2c4b0e...e1
+sha256:9f2c4b0e…e1
 ```
 
 - **Proves:** two byte sequences with the same digest are, for any practical purpose, the same bytes. A digest of a list of file names and file digests stands for every one of those files.
@@ -39,7 +39,7 @@ With **keyless signing**, the signer holds no long-lived key. For each signing r
 
 ## Identity
 
-The identity in a keyless certificate comes from an OpenID Connect (OIDC) token. It has two parts: the **issuer**, the URL of the identity provider that issued the token, and the **subject**, the name that provider gives the signer. A CI system that issues tokens to its jobs names the job's workflow as the subject. For a GitHub Actions workflow, the issuer and the subject read as follows:
+The identity in a keyless certificate comes from an OpenID Connect (OIDC) token that the signer presents to the certificate authority. A certificate records it as the **issuer**, the URL of the identity provider that issued the token, and the **identity**, which the certificate authority derives from the token's claims. For a CI job, the identity names the workflow that ran and the ref it ran from. For a GitHub Actions workflow, the issuer and the identity read as follows:
 
 ```text
 issuer:   https://token.actions.githubusercontent.com
@@ -60,9 +60,9 @@ Sigstore is a public service and a set of tools for keyless signing. A Sigstore 
 
 ## Trusted root
 
-A trusted root is the document that tells a verifier which certificate authorities, transparency logs, and timestamp authorities of an instance to accept, with their public keys and validity periods. The Sigstore project publishes the root of its public instance through a TUF repository, which lets a verifier fetch updates and detect tampering. A verifier that cannot reach the network uses a root file it was given.
+A trusted root is the document that tells a verifier which certificate authorities, transparency logs, and timestamp authorities of an instance to accept, with their public keys and validity periods. The Sigstore project publishes the root of its public instance through a TUF repository, a signed distribution channel built on The Update Framework, which lets a verifier fetch updates and detect tampering. A verifier that cannot reach the network uses a root file it was given.
 
-- **Proves:** the verifier checks certificates and log entries against the instance's real keys, as long as the root itself is current and authentic.
+- **Proves:** the verifier checks certificates and log entries against the keys the instance publishes, as long as the root itself is current and authentic.
 - **Does not prove:** anything after the root is stale. A root that is too old may miss a key rotation of the instance, so a verifier sets a maximum age for the root it uses.
 
 ## Attestation
@@ -73,7 +73,7 @@ An attestation is a signed statement about some digests. The statement format Po
 {
   "_type": "https://in-toto.io/Statement/v1",
   "subject": [
-    {"name": "finance/close-books@1.4.0", "digest": {"sha256": "9f2c...e1"}}
+    {"name": "finance/close-books@1.4.0", "digest": {"sha256": "9f2c…e1"}}
   ],
   "predicateType": "https://slsa.dev/provenance/v1",
   "predicate": {}
@@ -85,24 +85,31 @@ An attestation is a signed statement about some digests. The statement format Po
 
 ## Bundle
 
-A bundle is one file that carries an attestation together with everything a verifier needs to check it offline: the signed statement in a DSSE envelope, the signer's certificate or a hint naming its key, and the transparency log entry or the timestamps. Sigstore tools write bundles as JSON, and the files usually end in `.sigstore.json`.
+A bundle is one file that carries an attestation together with everything a verifier needs to check it offline: the signed statement in a DSSE envelope (a small JSON wrapper that carries the statement's bytes, their type, and the signature over them), the signer's certificate or a hint naming its key, and the transparency log entry or the timestamps. Sigstore tools write bundles as JSON, and the files usually end in `.sigstore.json`.
 
 ![What an attestation signs: the files of each artifact are hashed into digests, the digests become the subjects of a statement with a predicate type, the statement is signed inside a DSSE envelope, and a bundle carries the envelope with the certificate and the log entry or timestamp that a verifier checks against a trusted root.](../assets/diagrams/attestation-bundle.svg)
 
 <!--
 ASCII fallback for the diagram above (attestation-bundle):
 
-  files of each artifact          statement                         bundle (.sigstore.json)
-  +-------------------+          +---------------------------+     +-------------------------------+
-  | SKILL.md          |  hash    | subjects:                 |     | DSSE envelope                 |
-  | ARTIFACT.md       | =======> |   name + sha256 digest    | ==> |   statement + signature       |
-  | resources         |          |   name + sha256 digest    |sign | certificate (signer identity) |
-  +-------------------+          | predicateType: <uri>      |     | log entry or timestamp        |
-                                 +---------------------------+     +-------------------------------+
+What an attestation signs
+Digests of the files become the subjects of a signed statement, and a bundle carries it.
+
+  FILES                          STATEMENT                          BUNDLE
+  +-------------------------+    +------------------------------+   +------------------------------+
+  | One artifact package    |    | Subjects and a predicate type|   | *.sigstore.json              |
+  | ARTIFACT.md             |    | name + sha256 digest         |   | DSSE envelope: statement     |
+  | SKILL.md                | => | name + sha256 digest         | =>|   and its signature          |
+  | resources               |hash| ...                          |sign| certificate: signer identity|
+  | and every other package |    | predicateType: <uri>         |   | log entry or timestamp       |
+  +-------------------------+    +------------------------------+   +------------------------------+
                                                                                   |
                                                                                   v
-                                                                    verifier checks the bundle
-                                                                    against a trusted root
+  A signature covers the listed digests alone.                      VERIFIER
+  Content the statement does not list is not covered.               +------------------------------+
+                                                                    | checks the bundle offline    |
+                                                                    | against a trusted root       |
+                                                                    +------------------------------+
 -->
 
 - **Proves:** together with a trusted root, everything the signature, the identity, and the timestamp prove, without a call to any service at verification time.

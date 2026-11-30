@@ -6,15 +6,35 @@ description: Sign a layer outside the GitHub Actions workflow of podium attest i
 
 # Sign in other environments
 
-This page is for a layer author whose repository is not on GitHub, whose repository is private outside GitHub Enterprise Cloud, or whose deployment has no access to a public Sigstore instance. It shows how to sign the statements that `podium attest` writes with a signing tool of your choice, import the bundles into the layer, and check them before the registry ingests them. When it is finished, the layer's tracked ref carries bundles that the layer's trust policy accepts. The page assumes the terms of [Basic concepts](../concepts) and [How Podium uses them](../in-podium), and the example layer `finance` with its artifacts under `skills/`. On GitHub, [Sign on GitHub Actions](github-actions) sets all of this up with one command.
+This page is for a layer author whose repository is not on GitHub, whose repository is private outside GitHub Enterprise Cloud, or whose deployment has no access to a public Sigstore instance. It shows how to sign the statements that `podium attest` writes with another signing tool, import the bundles into the layer, and check them before the registry ingests them. When it is finished, the layer's tracked ref carries bundles that the layer's trust policy accepts. The page assumes the terms of [Basic concepts](../concepts) and [How Podium uses them](../in-podium), and the example layer `finance` with its artifacts under `skills/`. On GitHub, [Sign on GitHub Actions](github-actions) sets all of this up with one command.
 
 ---
 
 ## Sign with keyless signing in another CI system
 
-A CI system whose jobs receive OIDC tokens that a Sigstore instance accepts signs keyless, as GitHub Actions does. Run these steps in the job, on the commit the job checked out.
+A CI system whose jobs receive OIDC tokens that a Sigstore instance accepts signs keyless, as GitHub Actions does.
 
-### 1. Write the statements
+### 1. Register the layer with the signer
+
+The registry operator registers the layer with the issuer and the identity that the CI system's tokens put into the certificate, and the source repository and branch the certificate records:
+
+```bash
+podium layer register --id finance --repo https://git.acme.com/acme/finance-skills --ref podium/signed --root skills \
+  --trust require \
+  --trust-signer '<issuer>=<identity>' \
+  --trust-source-repository https://git.acme.com/acme/finance-skills \
+  --trust-source-repository-ref refs/heads/main
+```
+
+A signer whose identity is a URI names a source binding and a ref binding, because a CI identity can be issued to more than one repository or branch. [Layer trust policy](../registry/trust-policy) describes each member. After the registration, the operator writes the layer's requirements file and hands it to the signing job, for example by committing it to the repository:
+
+```bash
+podium layer show finance --requirements > requirements.json
+```
+
+Run the steps below in the signing job, on the commit the job checked out.
+
+### 2. Write the statements
 
 ```bash
 podium attest --root skills --commit HEAD --format statement --out out
@@ -22,7 +42,7 @@ podium attest --root skills --commit HEAD --format statement --out out
 
 The command writes one in-toto statement per file into `out/`, with the layer subject first and one subject per artifact, and prints each path. `--commit HEAD` reads the layer from the commit, so the digests match the ones the registry computes from the same commit whatever a checkout changes.
 
-### 2. Sign each statement
+### 3. Sign each statement
 
 Sign each file with a keyless signing tool, such as cosign:
 
@@ -32,7 +52,7 @@ for f in out/podium-statement-*.json; do
 done
 ```
 
-### 3. Import the bundles
+### 4. Import the bundles
 
 ```bash
 podium attest import out/*.sigstore.json --root skills --commit HEAD
@@ -40,34 +60,17 @@ podium attest import out/*.sigstore.json --root skills --commit HEAD
 
 The command writes each bundle into `skills/.podium/attestations/` under the name of its digest, and removes the bundles there that the new ones replace. It prints one `wrote`, `unchanged`, or `removed` line per file.
 
-### 4. Publish the signed state
-
-Commit the attestation directory with the signed content to the ref the layer tracks. A recipe that publishes to a separate branch, as the GitHub workflow publishes to `podium/signed`, gives each published commit the signed commit as a parent.
-
-### 5. Register the layer with the signer
-
-The registry operator registers the layer with the issuer and the identity that the CI system's tokens put into the certificate, and the source repository and branch the certificate records:
+### 5. Check the bundles against the policy
 
 ```bash
-podium layer register --id finance --repo https://git.acme.com/acme/finance-skills --root skills \
-  --trust require \
-  --trust-signer '<issuer>=<identity>' \
-  --trust-source-repository https://git.acme.com/acme/finance-skills \
-  --trust-source-repository-ref refs/heads/main
-```
-
-A signer whose identity is a URI names a source binding and a ref binding, because a CI identity can be issued to more than one repository or branch. [Layer trust policy](../registry/trust-policy) describes each member.
-
-### 6. Check that it worked
-
-Before the commit leaves the job, check the bundles against the registered policy:
-
-```bash
-podium layer show finance --requirements > requirements.json
 podium attest check --root skills --requirements requirements.json
 ```
 
-The check passes when a bundle from a signer of the policy lists the layer subject with the current layer digest and every artifact with its package digest. It prints a `missing:` line for each artifact that no accepted bundle lists, and a `refused:` line with the reason for each bundle that no signer accepts, such as `identity` or `ref_binding`.
+The check passes when a bundle from a signer of the policy lists the layer subject with the current layer digest and every artifact with its package digest. It prints a `missing:` line for each artifact that no accepted bundle lists, and a `refused:` line with the reason for each bundle that no signer accepts, such as `identity` or `ref_binding`. A job that fails here publishes nothing.
+
+### 6. Publish the signed state
+
+Commit the attestation directory with the signed content to the ref the layer tracks, here `podium/signed`. A recipe that publishes to a separate branch, as the GitHub workflow does, gives each published commit the signed commit as a parent. The registry's next ingest verifies the bundles, and `podium layer show finance` reports `"attestation_status": "ok"` once they meet the policy.
 
 ---
 
@@ -75,7 +78,7 @@ The check passes when a bundle from a signer of the policy lists the layer subje
 
 A key-based signer names a public key in place of an issuer and an identity. Use one for a private repository whose host offers no private Sigstore instance, such as a private GitHub repository outside GitHub Enterprise Cloud, and for an air-gapped deployment. Signing with a key contacts no outside service: the bundle carries a hint naming the key in place of a certificate, and no log entry and no timestamp. The registry operator distributes the key and rotates it.
 
-The recipe signs with [cosign](https://github.com/sigstore/cosign). It was tested with cosign 3.0.6. Pin the release your CI installs, and verify the download against the checksum the release publishes, because the signing tool handles the key.
+The recipe signs with [cosign](https://github.com/sigstore/cosign). It was tested with cosign 3.0.6. Pin the release that the CI job installs, and verify the download against the checksum the release publishes, because the signing tool handles the key.
 
 ### 1. Create the key pair and register it
 
@@ -83,7 +86,7 @@ Create the key pair once, keep `cosign.key` and its password in the CI secret st
 
 ```bash
 cosign generate-key-pair
-podium layer register --id finance --repo https://github.com/acme/finance --ref podium/signed \
+podium layer register --id finance --repo https://github.com/acme/finance-skills --ref podium/signed --root skills \
   --trust require --trust-public-key cosign.pub
 ```
 
@@ -101,7 +104,7 @@ podium attest import out/*.sigstore.json --root skills --commit HEAD --public-ke
 podium attest check --root skills --requirements requirements.json
 ```
 
-`requirements.json` is the file `podium layer show finance --requirements` writes. The workflow then commits the attestation directory with the signed content to the ref the layer tracks.
+`requirements.json` is the file that the registry operator writes with `podium layer show finance --requirements` after the registration. The workflow then commits the attestation directory with the signed content to the ref the layer tracks.
 
 ### Details of key signing
 
@@ -129,7 +132,7 @@ A layer can require a second signer, such as a scanner that signs only a passing
 
 ### Conditions on a recipe written by hand
 
-A signing recipe written by hand meets two conditions, or the registry refuses the signed state:
+A signing recipe written by hand meets these conditions, or the registry refuses the signed state:
 
 - The signed commit is the commit the registry tracks or an ancestor of it. A recipe that publishes to a separate branch gives each published commit the signed commit as a parent.
 - The statements of the covering signer together list every artifact of the layer. A recipe that signs every file `podium attest` writes meets it.
