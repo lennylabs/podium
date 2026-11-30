@@ -264,7 +264,8 @@ var syncYAMLParity2Texts = map[string]string{
 // a comment or a quoted scalar, or within a plain scalar, is text, and the
 // file loads. An anchor in a later document refuses the file, and a later
 // document that does not parse, an alias of no anchor included, ends the
-// check, so an anchor after it does not.
+// check, so an anchor after it does not. Every line break yaml.v3 reads
+// (CR, CRLF, NEL, LS, and PS as well as LF) separates the documents.
 //
 // Spec: §7.5.2 (YAML anchors and aliases), §7.6.3
 var syncYAMLAnchorTexts = map[string]string{
@@ -291,6 +292,12 @@ var syncYAMLAnchorTexts = map[string]string{
 	"anchor-in-third-document":  syncYAMLRequire + "---\nx: 1\n---\ny: &a 1\n",
 	"anchor-after-bad-document": syncYAMLRequire + "---\nx: [\n---\ny: &a 1\n",
 	"alias-of-no-anchor-later":  syncYAMLRequire + "---\nx: *nope\n---\ny: &a 1\n",
+	"anchor-later-after-cr":     "defaults:\r  attestation:\r    policy: require\r---\rx: &a 1\r",
+	"anchor-later-after-lf-cr":  syncYAMLRequire + "x2: 1\r---\rx: &a 1\r",
+	"anchor-later-after-crlf":   "defaults:\r\n  attestation:\r\n    policy: require\r\n---\r\nx: &a 1\r\n",
+	"anchor-later-after-nel":    "defaults:\u0085  attestation:\u0085    policy: require\u0085---\u0085x: &a 1\u0085",
+	"anchor-later-after-ls":     "defaults:\u2028  attestation:\u2028    policy: require\u2028---\u2028x: &a 1\u2028",
+	"anchor-later-after-ps":     "defaults:\u2029  attestation:\u2029    policy: require\u2029---\u2029x: &a 1\u2029",
 }
 
 // syncYAMLRequire is a file whose block sets policy: require.
