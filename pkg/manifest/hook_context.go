@@ -289,11 +289,14 @@ func mergedStringKeys(v *yaml.Node, out map[string]bool, seen map[*yaml.Node]boo
 	}
 }
 
-// isMergeKey reports whether the key node k is a merge key as yaml.v3 reads
-// it: a scalar << that is not an alias. An alias to a << scalar decodes as
-// the plain key "<<".
+// isMergeKey reports whether the key node k is a merge key as yaml.v3's
+// isMerge reads it: a scalar << that is not an alias and carries the merge
+// tag, which the parser gives a plain << and a << tagged ! or !!merge. An
+// alias to a << scalar decodes as the plain key "<<", a quoted "<<" is a
+// string, and another scalar tagged !!merge, such as !!merge x, is the plain
+// key it spells.
 func isMergeKey(k *yaml.Node) bool {
-	return k.Kind == yaml.ScalarNode && k.ShortTag() == "!!merge"
+	return k.Kind == yaml.ScalarNode && k.Value == "<<" && k.ShortTag() == "!!merge"
 }
 
 // merge checks the merge sources in v, a mapping or a sequence of mappings,

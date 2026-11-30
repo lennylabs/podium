@@ -317,3 +317,31 @@ func TestHookContext_NestedMergeSourcesStayLinear(t *testing.T) {
 		t.Errorf("allocations grow from %.0f at 500 sources to %.0f at 1000, want about double", small, large)
 	}
 }
+
+// Spec: §4.1 (Unparseable manifests), §6.6 — a scalar tagged !!merge other
+// than << is the plain key it spells, as the decoder reads it: it merges
+// nothing, its mapping value is checked as a value, and it collides with
+// another key that decodes to the same string.
+func TestHookContext_MergeTagOnAnotherScalarIsAPlainKey(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		doc  string
+		want string
+	}{
+		"own key beside it":     {"1: own\n!!merge x: {1: m}\n", "own"},
+		"null key in its value": {"!!merge x: {~: 1}\n", ""},
+	} {
+		m, err := HookContext([]byte("---\n" + tc.doc + "---\n"))
+		if err != nil {
+			t.Errorf("%s: HookContext = %v, want it accepted", name, err)
+			continue
+		}
+		if _, ok := m["x"]; !ok || (tc.want != "" && m["1"] != tc.want) {
+			t.Errorf("%s: HookContext = %v, want x kept as a plain key", name, m)
+		}
+	}
+	_, err := HookContext([]byte("---\n!!merge foo: x\n!!binary Zm9v: y\n---\n"))
+	if !errors.Is(err, ErrInvalidYAML) || !strings.Contains(err.Error(), "decode to the key foo") {
+		t.Errorf("HookContext = %v, want ErrInvalidYAML for two keys that decode to foo", err)
+	}
+}
