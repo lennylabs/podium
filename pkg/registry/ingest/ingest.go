@@ -222,6 +222,10 @@ type Request struct {
 	// means search continues to return the prior vector until the
 	// new one lands.
 	VectorPut VectorPutFunc
+	// VectorDelete removes the vector of one (tenant, id, version) from the
+	// search index. The §4.6 takeover calls it for each version it deleted.
+	// Nil deletes no vector, which a registry with no vector backend passes.
+	VectorDelete VectorDeleteFunc
 	// DomainVectorPut persists a DOMAIN.md projection embedding (§4.7
 	// "Domain embeddings") into the domain index that search_domains
 	// queries. Set alongside Embedder to embed domains at ingest; nil
@@ -368,6 +372,10 @@ type EmbedderFunc func(ctx context.Context, text string) ([]float32, error)
 // version) tuple. Atomic per row.
 type VectorPutFunc func(ctx context.Context, tenantID, artifactID, version string, vec []float32) error
 
+// VectorDeleteFunc removes the vector of one (tenant, id, version) from the
+// search index.
+type VectorDeleteFunc func(ctx context.Context, tenantID, artifactID, version string) error
+
 // DomainVectorPutFunc persists the embedding for one domain projection,
 // keyed by (tenant, domain path). The §4.7 domain index reuses the same
 // vector backend as artifacts under a reserved version sentinel; the
@@ -471,6 +479,14 @@ type ConflictReport struct {
 	// soft-deleted row this cycle cannot restore, which holds the version
 	// whatever the new content hash is.
 	Removed bool
+	// Concurrent reports a conflict that another layer's concurrent ingest
+	// caused: a registry-assigned version it took, or a user-defined layer's
+	// row that outlasted an admin-defined layer's takeover rounds. The
+	// layer's next ingest stores the artifact, so the report carries no hash
+	// and does not direct the author to change the version.
+	//
+	// Spec: §7.3.1 (A version another layer holds)
+	Concurrent bool
 }
 
 // RejectedArtifact names an artifact rejected at ingest with a reason.
@@ -622,6 +638,17 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	// artifact, so the check runs in the domain loop above rather than as
 	// an artifact lint rule.
 	res.Advisories = append(res.Advisories, domainAdvisories...)
+	// Spec: §4.5.1 (A DOMAIN.md that does not parse) — the registry reads such
+	// a file as unlisted: true, and a key the section does not define sets
+	// nothing, so the cycle warns its author of either.
+	for _, dr := range domainRecs {
+		if diag, bad := lint.DomainUnparseable(dr.Path, dr.Raw); bad {
+			res.Advisories = append(res.Advisories, diag)
+		}
+		if diag, bad := lint.DomainUnknownFields(dr.Path, dr.Raw); bad {
+			res.Advisories = append(res.Advisories, diag)
+		}
+	}
 
 	// §4.7 "Domain embeddings": embed each DOMAIN.md projection
 	// (description + keywords + truncated body) into the domain index so
@@ -654,7 +681,14 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	crossLayerByID := crossLayerRows(rowsByID, req.LayerID)
+	// Spec: §4.6 (Collisions) — the collision check and the takeover depend
+	// on the classes of the layers that hold each ID.
+	userDefined, stored, err := layerClasses(ctx, st, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	exempt := collisionExempt(req.LayerID, userDefined)
+	crossLayerByID := crossLayerRows(rowsByID, req.LayerID, exempt)
 
 	// Spec: §4.7.11 (Verified links, Unverified links) — the cycle links the
 	// versions it stores or classifies as unchanged, in one write after its
@@ -727,6 +761,22 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 			continue
 		}
 
+		// spec: §4.6 — reject every cross-layer same-ID collision. Anything
+		// else is a silent shadow, which the spec forbids. A soft-deleted or
+		// retired row is not in crossLayerByID (crossLayerRows), and neither
+		// is a user-defined layer's row in an admin-defined layer's cycle,
+		// which takes the ID in the transaction that stores the version.
+		//
+		// Spec: §7.3.1 (A version another layer holds) — an authored version
+		// that another layer's row holds, served, soft-deleted, or retired,
+		// is the same collision. Both are decided here, before the quota
+		// checks, the signing, and the upload, so the answer and its side
+		// effects do not depend on the holding row's state.
+		if holder, held := otherLayerHold(crossLayerByID[mr.ArtifactID], rowsByID[mr.ArtifactID], rec.VersionAssigned, mr.Version, req.LayerID, exempt); held {
+			res.Rejected = append(res.Rejected, collisionRejection(req.TenantID, req.LayerID, mr.ArtifactID, holder))
+			continue
+		}
+
 		// §4.7.8 quota enforcement: refuse the artifact if accepting
 		// it would push current storage past the configured budget.
 		if req.StorageQuotaBytes > 0 {
@@ -761,17 +811,12 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 			req.CurrentArtifactCount = projected
 		}
 
-		// spec: §4.6 — reject every cross-layer same-ID collision. Anything
-		// else is a silent shadow, which the spec forbids. A soft-deleted or
-		// retired row is not in crossLayerByID (crossLayerRows).
-		if crossLayer := crossLayerByID[mr.ArtifactID]; len(crossLayer) > 0 {
-			res.Rejected = append(res.Rejected, collisionRejection(req.TenantID, req.LayerID, mr.ArtifactID, crossLayer[0].Layer))
-			continue
-		}
-
 		// Distinguish accepted vs idempotent vs immutable-violation, and
-		// assign the version of a skill that declares none.
-		placer := &manifestPlacer{st: st, req: req, rec: rec, mr: &mr}
+		// assign the version of a skill that declares none. An admin-defined
+		// layer's cycle takes the ID from the user-defined layers in the
+		// transaction that stores the version (§4.6).
+		placer := &manifestPlacer{st: st, req: req, rec: rec, mr: &mr, exempt: exempt,
+			take: exempt != nil && (len(exempt) > 0 || stored[req.LayerID])}
 		placed, err := placer.place(ctx, rowsByID)
 		if errors.Is(err, store.ErrIngestSuperseded) {
 			// Spec: §7.3.1 (Removed artifacts) — a later claim or an
@@ -783,6 +828,12 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
+		if placed.idempotent {
+			if err := placer.takeUnchanged(ctx, rowsByID); err != nil {
+				return nil, err
+			}
+		}
+		recordTakeover(ctx, req, mr.ArtifactID, placer.taken)
 		switch {
 		case placed.rejected != nil:
 			res.Rejected = append(res.Rejected, *placed.rejected)
@@ -794,6 +845,18 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 			res.Idempotent++
 			res.Ingested = append(res.Ingested, IngestedArtifact{ArtifactID: mr.ArtifactID, Version: mr.Version})
 			plan.version(&rec, mr.ArtifactID, mr.Version, att.versionOutcome(verdict, rec.ID, true, now), storedRow(rowsByID, mr.ArtifactID, mr.Version))
+			// Spec: §4.6 (Collisions), §4.7.3 — the takeover deleted the edges
+			// recorded for the ID, so the unchanged version writes its own.
+			if len(placer.taken) > 0 {
+				err := putEdges(ctx, st, req, edgesFor(rec.Artifact, rec.ID, serverIDs))
+				if errors.Is(err, store.ErrIngestSuperseded) {
+					res.Removed, res.Superseded = []string{}, true
+					return res, nil
+				}
+				if err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		// Spec: §4.7.11 (Attestation outcome) — a version the cycle stores
@@ -871,16 +934,13 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 		// its layer through unregister, restore, and purge.
 		//
 		// Spec: §7.3.1 (Removed artifacts), §8.4
-		for _, edge := range edgesFor(rec.Artifact, rec.ID, serverIDs) {
-			edge.Layer = req.LayerID
-			err := st.PutDependency(ctx, req.TenantID, edge, req.IngestClaim)
-			if errors.Is(err, store.ErrIngestSuperseded) {
-				res.Removed, res.Superseded = []string{}, true
-				return res, nil
-			}
-			if err != nil {
-				return nil, err
-			}
+		err = putEdges(ctx, st, req, edgesFor(rec.Artifact, rec.ID, serverIDs))
+		if errors.Is(err, store.ErrIngestSuperseded) {
+			res.Removed, res.Superseded = []string{}, true
+			return res, nil
+		}
+		if err != nil {
+			return nil, err
 		}
 
 		// §4.7 embedding generation. Atomic per row in the vector
@@ -1013,6 +1073,80 @@ type manifestPlacer struct {
 	rec      filesystem.ArtifactRecord
 	mr       *store.ManifestRecord
 	prepared bool
+	// exempt holds the user-defined layers of the tenant when the cycle is an
+	// admin-defined layer's, and nil otherwise. Their rows are left out of
+	// the placement, which commits through the §4.6 takeover, and taken
+	// records the rows the takeover deleted.
+	exempt map[string]bool
+	taken  []store.TakenRow
+	// take is set for the placement of an admin-defined layer whose layer
+	// record is stored, or of any layer while the tenant holds a
+	// user-defined layer, and the placement then commits through the §4.6
+	// takeover. A layer with no stored record in a tenant with no
+	// user-defined layer, which only a test ingests, puts as before.
+	take bool
+}
+
+// placementRows returns the rows of the placed artifact that the placement
+// reads: every row in rows, less the rows of exempt layers, which the
+// takeover deletes in the transaction that stores the version.
+func (p *manifestPlacer) placementRows(rows []store.ManifestRecord) []store.ManifestRecord {
+	if len(p.exempt) == 0 {
+		return rows
+	}
+	out := make([]store.ManifestRecord, 0, len(rows))
+	for _, r := range rows {
+		if !p.exempt[r.Layer] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// takes reports whether the placement commits through the §4.6 takeover,
+// which every placement of a stored admin-defined layer does, so a row of a
+// user-defined layer stored after the cycle read the layer classes, even in a
+// tenant that had none, is taken in the commit's transaction.
+func (p *manifestPlacer) takes() bool { return p.take }
+
+// userDefinedHolder reports whether holder, a layer whose row holds the
+// placed version, is user-defined, reading the layer classes again when the
+// cycle's read predates holder's registration. A placement that does not take
+// has no such holder.
+//
+// Spec: §4.6 (Collisions), §7.3.1 (A version another layer holds)
+func (p *manifestPlacer) userDefinedHolder(ctx context.Context, holder string) (bool, error) {
+	if !p.takes() || holder == p.req.LayerID {
+		return false, nil
+	}
+	if p.exempt[holder] {
+		return true, nil
+	}
+	classes, _, err := layerClasses(ctx, p.st, p.req.TenantID)
+	if err != nil {
+		return false, err
+	}
+	for l := range classes {
+		p.exempt[l] = true
+	}
+	return classes[holder], nil
+}
+
+// takeUnchanged takes the ID for a version the cycle found unchanged, when
+// the listing shows rows of exempt layers: no version is stored, so the
+// takeover transaction only deletes.
+//
+// Spec: §4.6 (Collisions)
+func (p *manifestPlacer) takeUnchanged(ctx context.Context, rowsByID map[string][]store.ManifestRecord) error {
+	if !p.takes() || len(p.placementRows(rowsByID[p.mr.ArtifactID])) == len(rowsByID[p.mr.ArtifactID]) {
+		return nil
+	}
+	taken, err := p.st.TakeArtifact(ctx, p.req.TenantID, p.mr.ArtifactID, nil, nil)
+	if err != nil {
+		return fmt.Errorf("ingest: take %s from user-defined layers: %w", p.mr.ArtifactID, err)
+	}
+	p.taken = taken
+	return nil
 }
 
 // place runs the pre-check and the commit for the record. A record with an
@@ -1032,13 +1166,13 @@ func (p *manifestPlacer) place(ctx context.Context, rowsByID map[string][]store.
 	}
 	for attempt := 1; ; attempt++ {
 		if p.rec.VersionAssigned {
-			v, duplicate := assignVersion(rowsByID[p.mr.ArtifactID], p.req.LayerID, p.mr.ContentHash)
+			v, duplicate := assignVersion(p.placementRows(rowsByID[p.mr.ArtifactID]), p.req.LayerID, p.mr.ContentHash)
 			if duplicate {
 				return placement{rejected: autoVersionDuplicateRejection(p.req.TenantID, p.req.LayerID, p.mr.ArtifactID)}, nil
 			}
 			p.mr.Version = v
 		}
-		out, taken, err := p.attempt(ctx, rowsByID[p.mr.ArtifactID])
+		out, taken, err := p.attempt(ctx, p.placementRows(rowsByID[p.mr.ArtifactID]))
 		if err != nil || !taken || attempt == attempts {
 			return out, err
 		}
@@ -1051,15 +1185,34 @@ func (p *manifestPlacer) place(ctx context.Context, rowsByID map[string][]store.
 }
 
 // attempt places the record at its current version. taken reports that a
-// row with a different content hash holds that version, found by the
-// pre-check or by the commit, in which case out carries the conflict. rows
-// are the stored rows of the artifact, soft-deleted ones included, which
-// name the holder of a version the commit refuses.
+// row holds that version which the record cannot be placed over, found by
+// the pre-check or by the commit, in which case out carries the conflict or,
+// for a row of another layer, the collision. rows are the stored rows of the
+// artifact, soft-deleted ones included, which name the holder of a version
+// the commit refuses.
 func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecord) (out placement, taken bool, err error) {
 	mr := p.mr
 	existing, err := p.st.GetManifest(ctx, p.req.TenantID, mr.ArtifactID, mr.Version)
+	if err == nil {
+		// Spec: §4.6 (Collisions) — a user-defined layer's row at the version
+		// is taken by the commit below, so the version counts as free.
+		user, uerr := p.userDefinedHolder(ctx, existing.Layer)
+		switch {
+		case uerr != nil:
+			return placement{}, false, uerr
+		case user:
+			err = store.ErrNotFound
+		}
+	}
 	switch {
 	case err == nil:
+		// Spec: §7.3.1 (A version another layer holds), §4.7.11 (Link
+		// ownership) — a row another layer contributes, with the same bytes or
+		// others, is not this layer's version: counting it unchanged would report
+		// that layer's row as ingested here and give it this layer's links.
+		if existing.Layer != p.req.LayerID {
+			return p.heldByOtherLayer(existing.Layer), true, nil
+		}
 		if existing.ContentHash == mr.ContentHash {
 			p.fillPackageDigest(ctx, existing)
 			return placement{idempotent: true}, false, nil
@@ -1082,13 +1235,65 @@ func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecor
 		}
 		p.prepared = true
 	}
-	if err := commitManifest(ctx, p.st, p.req, *mr); err != nil {
-		if errors.Is(err, store.ErrImmutableViolation) {
-			return placement{conflict: p.commitConflict(ctx, rows)}, true, nil
+	for round := 1; ; round++ {
+		err := p.commit(ctx)
+		if err == nil {
+			return placement{}, false, nil
 		}
-		return placement{}, false, err
+		if !errors.Is(err, store.ErrImmutableViolation) {
+			return placement{}, false, err
+		}
+		// Spec: §7.3.1 (A version another layer holds), §4.6 — a user-defined
+		// layer's row that committed after the takeover's last round is taken
+		// in another round rather than answered as a collision.
+		raced, rerr := p.racedByUserRow(ctx)
+		if rerr != nil {
+			return placement{}, false, rerr
+		}
+		if !raced || round == commitRounds {
+			return p.commitConflict(ctx, rows), true, nil
+		}
 	}
-	return placement{}, false, nil
+}
+
+// commitRounds bounds the commits of one attempt that a racing user-defined
+// row refuses. Each further round runs the takeover again, which takes the
+// row; the bound guards against a livelock and is not a deployment setting.
+const commitRounds = 3
+
+// racedByUserRow reports whether the row that refused the commit belongs to
+// a user-defined layer, reading the layer classes again for a holder the
+// cycle does not know.
+func (p *manifestPlacer) racedByUserRow(ctx context.Context) (bool, error) {
+	if !p.takes() {
+		return false, nil
+	}
+	existing, err := p.st.GetManifest(ctx, p.req.TenantID, p.mr.ArtifactID, p.mr.Version)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return p.userDefinedHolder(ctx, existing.Layer)
+}
+
+// commit stores the placed record. A placement that takes commits through
+// the §4.6 takeover, which deletes the user-defined layers' rows of the ID
+// and stores the record in one transaction, so a refused record leaves those
+// rows and a row a racing user-defined cycle committed is taken as well.
+//
+// Spec: §4.6 (Collisions)
+func (p *manifestPlacer) commit(ctx context.Context) error {
+	if !p.takes() {
+		return commitManifest(ctx, p.st, p.req, *p.mr)
+	}
+	taken, err := p.st.TakeArtifact(ctx, p.req.TenantID, p.mr.ArtifactID, p.mr, outboxEntry(p.st, p.req, *p.mr))
+	if err != nil {
+		return err
+	}
+	p.taken = taken
+	return nil
 }
 
 // fillPackageDigest stores the record's package digest on an unchanged
@@ -1116,23 +1321,56 @@ func (p *manifestPlacer) fillPackageDigest(ctx context.Context, existing store.M
 // pre-check found no served row at it. Either a concurrent cycle stored a
 // row there in between, which a second read finds, or a soft-deleted row
 // holds it: a removed version, which another layer's cycle and a different
-// content hash cannot restore.
+// content hash cannot restore. A row of another layer is answered as a
+// collision (heldByOtherLayer), so its hash and its removal state reach only
+// the layer that holds it.
 //
-// Spec: §7.3.1 (Removed artifacts)
-func (p *manifestPlacer) commitConflict(ctx context.Context, rows []store.ManifestRecord) *ConflictReport {
+// Spec: §7.3.1 (Removed artifacts, A version another layer holds)
+func (p *manifestPlacer) commitConflict(ctx context.Context, rows []store.ManifestRecord) placement {
 	mr := p.mr
 	out := &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash}
 	if existing, err := p.st.GetManifest(ctx, p.req.TenantID, mr.ArtifactID, mr.Version); err == nil {
+		if existing.Layer != p.req.LayerID {
+			return p.heldByOtherLayer(existing.Layer)
+		}
 		out.OldHash = existing.ContentHash
-		return out
+		return placement{conflict: out}
 	}
+	// The collision step already refused an authored version that a row of
+	// another layer in rows holds, and a registry-assigned version lies above
+	// every row in rows, so only the layer's own removed row can hold the
+	// version here. Matching only that layer's rows keeps another layer's
+	// hash out of the report in any case.
 	for _, row := range rows {
-		if row.Version == mr.Version && row.DeletedAt != nil {
+		if row.Version == mr.Version && row.DeletedAt != nil && row.Layer == p.req.LayerID {
 			out.OldHash, out.Removed = row.ContentHash, true
 			break
 		}
 	}
-	return out
+	return placement{conflict: out}
+}
+
+// heldByOtherLayer answers a record whose version a row of holder, another
+// layer, holds. An authored version is rejected with the §4.6 collision
+// rejection, which reads the same whether the holding row is served,
+// soft-deleted, or retired, and whether or not the ingesting layer's owner
+// can see holder. A registry-assigned version is a version another ingest
+// took between this cycle's read and its write, so it stays a conflict that
+// the caller retries, and the report carries no hash and no removal state of
+// the holding row.
+//
+// Spec: §4.6 (Collisions), §7.3.1 (A version another layer holds)
+func (p *manifestPlacer) heldByOtherLayer(holder string) placement {
+	mr := p.mr
+	// Spec: §7.3.1 (A version another layer holds) — an admin-defined layer's
+	// cycle never answers a user-defined row with a collision; a row that
+	// outlasted the takeover rounds is a hash-free conflict, and the next
+	// cycle takes it.
+	if p.rec.VersionAssigned || (p.takes() && p.exempt[holder]) {
+		return placement{conflict: &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash, Concurrent: true}}
+	}
+	rej := collisionRejection(p.req.TenantID, p.req.LayerID, mr.ArtifactID, holder)
+	return placement{rejected: &rej}
 }
 
 // prepare runs the insert-path steps that precede the commit: §4.7.9 signing
@@ -1185,22 +1423,50 @@ func (p *manifestPlacer) prepare(ctx context.Context) (*RejectedArtifact, error)
 //
 // Spec: §7.3.1 (Removed artifacts)
 func commitManifest(ctx context.Context, st store.Store, req Request, mr store.ManifestRecord) error {
-	if req.UseVectorOutbox {
-		if ob, ok := st.(store.VectorOutbox); ok {
-			if text := projection.Artifact(mr); text != "" {
-				now := time.Now().UTC()
-				return ob.PutManifestWithVectorPending(ctx, mr, store.VectorPending{
-					TenantID:    mr.TenantID,
-					ArtifactID:  mr.ArtifactID,
-					Version:     mr.Version,
-					Text:        text,
-					EnqueuedAt:  now,
-					NextRetryAt: now,
-				}, req.IngestClaim)
-			}
-		}
+	if pending := outboxEntry(st, req, mr); pending != nil {
+		return st.(store.VectorOutbox).PutManifestWithVectorPending(ctx, mr, *pending, req.IngestClaim)
 	}
 	return st.PutManifestClaimed(ctx, mr, req.IngestClaim)
+}
+
+// outboxEntry returns the §4.7 outbox row the commit of mr writes beside the
+// manifest, and nil when the cycle embeds inline, the store keeps no outbox,
+// or mr has no embedding text.
+func outboxEntry(st store.Store, req Request, mr store.ManifestRecord) *store.VectorPending {
+	if !req.UseVectorOutbox {
+		return nil
+	}
+	if _, ok := st.(store.VectorOutbox); !ok {
+		return nil
+	}
+	text := projection.Artifact(mr)
+	if text == "" {
+		return nil
+	}
+	now := time.Now().UTC()
+	return &store.VectorPending{
+		TenantID:    mr.TenantID,
+		ArtifactID:  mr.ArtifactID,
+		Version:     mr.Version,
+		Text:        text,
+		EnqueuedAt:  now,
+		NextRetryAt: now,
+	}
+}
+
+// putEdges records the §4.7.3 dependency edges of one artifact under the
+// cycle's layer and claim; a cycle a later claim or an unregister superseded
+// records none and gets store.ErrIngestSuperseded.
+//
+// Spec: §7.3.1 (Removed artifacts), §8.4
+func putEdges(ctx context.Context, st store.Store, req Request, edges []store.DependencyEdge) error {
+	for _, edge := range edges {
+		edge.Layer = req.LayerID
+		if err := st.PutDependency(ctx, req.TenantID, edge, req.IngestClaim); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // embedAndStore takes the §4.7 embedding text projection from the
@@ -1286,8 +1552,9 @@ func walkLayer(fsys fs.FS, layerID string) ([]filesystem.ArtifactRecord, error) 
 // store.DomainRecord per file, keyed by the canonical domain path
 // (directory relative to the layer root). A root-level DOMAIN.md is
 // skipped: §4.5.5 gives the registry root no DOMAIN.md. Parse failures
-// are not surfaced here; the record stores the raw bytes and the
-// registry re-parses (and lint reports malformed frontmatter).
+// are not surfaced here; the record stores the raw bytes, the registry
+// re-parses them and reads a file that does not parse as unlisted (§4.5.1),
+// and the cycle reports it with lint.domain_unparseable.
 func walkDomains(fsys fs.FS, tenantID, layerID string) []store.DomainRecord {
 	var out []store.DomainRecord
 	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
@@ -1328,8 +1595,8 @@ func walkDomains(fsys fs.FS, tenantID, layerID string) []store.DomainRecord {
 // either the DOMAIN.md is new to this layer (no prior record), or the prior
 // record did not set unlisted. A domain that was already unlisted before
 // this ingest draws no advisory so a steady-state reingest stays quiet. A
-// DOMAIN.md that fails to parse draws nothing here (manifest-parse lint
-// covers it). prevRaw/seen come from the prior stored DOMAIN.md for the
+// DOMAIN.md that fails to parse draws nothing here; the cycle reports it
+// with lint.domain_unparseable (§4.5.1). prevRaw/seen come from the prior stored DOMAIN.md for the
 // same (tenant, layer, path).
 func newlyUnlistedAdvisory(dr store.DomainRecord, prevRaw string, seen bool) *lint.Diagnostic {
 	cur, err := manifest.ParseDomain(dr.Raw)

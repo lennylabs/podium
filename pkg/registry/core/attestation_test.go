@@ -136,12 +136,12 @@ func TestAttestationServing_ReadFailures(t *testing.T) {
 	if _, err := reg.LoadAttestation(ctx, id, "sha256:ZZ0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"); !errors.Is(err, core.ErrNotFound) {
 		t.Errorf("a digest that is not hexadecimal: %v", err)
 	}
-	q, err := reg.Quota(ctx)
+	q, err := reg.Quota(ctx, layer.Identity{}, true)
 	if err != nil || q.StorageBytes < int64(len("bundle")) {
 		t.Errorf("quota %+v %v", q, err)
 	}
 	st.fail = map[string]bool{"bundles": true}
-	if _, err := reg.Quota(ctx); err == nil {
+	if _, err := reg.Quota(ctx, layer.Identity{}, true); err == nil {
 		t.Error("a quota read that cannot list the bundles passed")
 	}
 }

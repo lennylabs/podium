@@ -335,9 +335,11 @@ func TestLayerRepoCredential_Refusals(t *testing.T) {
 		{name: "update visibility with a bad member", seed: aliceRow, update: true,
 			body:   map[string]any{"public": true, "repo_username": "acme:bot", "repo_token": "n3wpw"},
 			status: bad, code: invalid, constraint: "immutable_visibility"},
-		{name: "update by a caller the write rule refuses", seed: aliceRow, update: true, caller: guardBob,
+		// bob cannot see alice's user-defined layer, so the withheld-layer
+		// refusal answers ahead of the credential rule (§7.3.1).
+		{name: "update by a caller who cannot see the layer", seed: aliceRow, update: true, caller: guardBob,
 			body:   map[string]any{"repo_username": "acme:bot", "repo_token": "n3wpw"},
-			status: http.StatusForbidden, code: "auth.forbidden"},
+			status: http.StatusNotFound, code: "registry.not_found"},
 	}
 	for _, tc := range cases {
 		tc := tc

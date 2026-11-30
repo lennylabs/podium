@@ -70,15 +70,15 @@ func hasSuffix(s, suffix string) bool {
 // Operators override via PODIUM_PRESIGN_TTL_SECONDS.
 const DefaultPresignTTL = 3600 * time.Second
 
-// ImmutableCacheControl is the Cache-Control header value emitted for
-// content-addressed object reads. Because the canonical key is the content
-// hash, the bytes for a given key can never change, so the response is
-// cacheable for a year and marked immutable. The registry's filesystem
-// /objects/{key} route sets it on the response, and the S3 backend stores it
-// as object metadata so presigned GET responses inherit it. This realizes the
-// §13.7 "Cache headers safe because content_hash keys are immutable" property
-// at the origin so a CDN (CloudFront, Fastly, or Cloudflare) caches without
-// CDN-side configuration.
+// ImmutableCacheControl is the Cache-Control header value the S3 backend
+// stores as object metadata, so presigned GET responses inherit it. Because the
+// canonical key is the content hash, the bytes for a given key can never
+// change, so the response is cacheable for a year and marked immutable, and a
+// CDN (CloudFront, Fastly, or Cloudflare) in front of the bucket caches it
+// without CDN-side configuration. It is public because a presigned URL is
+// self-validating: any holder of the URL can fetch the bytes. The registry's
+// filesystem /objects/{key} route checks the caller's visibility on every
+// fetch, so it sends a private policy instead (§7.2 Response caching).
 //
 // spec: §13.7 (CDN)
 const ImmutableCacheControl = "public, max-age=31536000, immutable"

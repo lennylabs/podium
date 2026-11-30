@@ -13,6 +13,7 @@ Every significant event, each carrying a trace ID (W3C Trace Context):
 | `artifact.published`           | A new `(artifact_id, version)` was ingested                        | Registry |
 | `artifact.deprecated`          | An ingested manifest set `deprecated: true`, or, for a skill, the `deprecated` value §4.3.4 resolves is `true` | Registry |
 | `artifact.signed`              | Artifact version signed                                            | Registry |
+| `artifact.taken`               | An admin-defined layer's ingest cycle took an artifact ID from a user-defined layer and deleted that layer's rows of the ID (§4.6): the artifact, both layers, and the deleted versions | Registry |
 | `domain.published`             | A `DOMAIN.md` was added or changed                                 | Registry |
 | `layer.ingested`               | A layer completed an ingest cycle                                  | Registry |
 | `layer.history_rewritten`      | Force-push or history rewrite detected on a `git`-source layer     | Registry |
@@ -23,7 +24,7 @@ Every significant event, each carrying a trace ID (W3C Trace Context):
 | `layer.attestation_mark_reset` | A §4.7.11 mark reset was applied: the previous mark, the previous attested commit, the commit the reset named, and the caller | Registry |
 | `layer.attestation_links_downgraded` | A §4.7.11 re-evaluation changed links of the layer to `unverified`: the cause, which is `cycle`, `policy_change`, or `start`, and the attestation digests of the links whose change applied | Registry |
 | `admin.granted`                | An admin grant was added or revoked                                | Registry |
-| `visibility.denied`            | A call was rejected because the requested resource was not visible | Registry |
+| `visibility.denied`            | A `load_artifact` request, or an item of a bulk load, was answered as not found, whether the ID does not exist or the resource is not visible to the caller. The event carries no field that tells the two apart (§13.8); an admin tells them apart with the diagnostic visibility override (§4.7.2) | Registry |
 | `freeze.break_glass`           | An admin used break-glass during a freeze window                   | Registry |
 | `user.erased`                  | Admin invoked the GDPR erasure command                             | Registry |
 | `registry.read_only_entered`   | Registry entered read-only mode (Postgres primary unreachable)     | Registry |

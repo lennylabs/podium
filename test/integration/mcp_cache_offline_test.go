@@ -81,9 +81,10 @@ func TestPodiumMCP_OfflineFirstServesFromPersistedIndex(t *testing.T) {
 
 	// Take the registry down. A second load in offline-first mode must serve
 	// from the persisted index + content cache. TTL is disabled so the test
-	// never depends on wall-clock timing.
+	// never depends on wall-clock timing. The bridge names the same registry
+	// URL, because a resolution is scoped to the registry that resolved it.
 	h.Close()
-	second := loadArtifactOver(t, "http://127.0.0.1:1", cache,
+	second := loadArtifactOver(t, h.URL, cache,
 		"PODIUM_CACHE_MODE=offline-first",
 		"PODIUM_CACHE_RESOLUTION_TTL_SECONDS=0",
 	)

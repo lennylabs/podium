@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lennylabs/podium/pkg/layer"
 )
 
 // Spec: §7.3.1 (Removed artifacts) — through the binary: deleting an
@@ -91,9 +93,10 @@ func TestRemovedArtifact_AutoVersionedSkillRestoresThroughTheCLI(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.1 (Removed artifacts) — through the binary: moving a removed
-// artifact's folder into another layer is refused as an immutability
-// violation until the purge, and the artifact is not served.
+// Spec: §7.3.1 (Removed artifacts, A version another layer holds), §4.6 —
+// through the binary: moving a removed artifact's folder into another layer
+// is refused with the collision rejection until the purge, the CLI prints no
+// hash of the removed version, and the artifact is not served.
 func TestRemovedArtifact_MoveToAnotherLayerIsRefusedThroughTheCLI(t *testing.T) {
 	t.Parallel()
 	srv := startServer(t, "")
@@ -112,8 +115,9 @@ func TestRemovedArtifact_MoveToAnotherLayerIsRefusedThroughTheCLI(t *testing.T) 
 		t.Fatalf("reingest of the source layer: exit=%d stdout=%q stderr=%q", ri.Exit, ri.Stdout, ri.Stderr)
 	}
 	ri := runPodium(t, "", srv.cliEnv(), "layer", "reingest", "--registry", srv.BaseURL, "to")
-	if ri.Exit == 0 || !strings.Contains(ri.Stderr, "ingest.immutable_violation") {
-		t.Fatalf("reingest of the destination layer: exit=%d stdout=%q stderr=%q, want a non-zero exit naming ingest.immutable_violation", ri.Exit, ri.Stdout, ri.Stderr)
+	want := "rejected: ops/move (ingest.collision): " + layer.Collision{ArtifactID: "ops/move"}.Reason() + "\n"
+	if ri.Exit == 0 || ri.Stderr != want || strings.Contains(ri.Stdout+ri.Stderr, "sha256:") {
+		t.Fatalf("reingest of the destination layer: exit=%d stdout=%q stderr=%q, want a non-zero exit and stderr %q", ri.Exit, ri.Stdout, ri.Stderr, want)
 	}
 	if show := runPodium(t, "", srv.cliEnv(), "artifact", "show", "ops/move", "--registry", srv.BaseURL); show.Exit == 0 || !strings.Contains(show.Stderr, "registry.not_found") {
 		t.Errorf("artifact show of the moved artifact: exit=%d stderr=%q, want registry.not_found", show.Exit, show.Stderr)

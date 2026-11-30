@@ -58,16 +58,18 @@ func listManifestRows(ctx context.Context, st store.Store, tenantID string) (map
 func retired(m store.ManifestRecord) bool { return manifest.RetiredRow(m.Frontmatter, m.Type) }
 
 // crossLayerRows returns the non-deleted, non-retired rows of rowsByID that a
-// layer other than layerID contributed, grouped by artifact ID. A soft-deleted
-// row and a row the §4.6 no-inheritance rule retires are served by no read
-// path, so neither is a §4.6 collision.
+// layer other than layerID and outside exempt contributed, grouped by artifact
+// ID. A soft-deleted row and a row the §4.6 no-inheritance rule retires are
+// served by no read path, so neither is a §4.6 collision. A row of an exempt
+// layer is no collision either: exempt holds the user-defined layers when
+// layerID is admin-defined (collisionExempt).
 //
 // Spec: §4.6
-func crossLayerRows(rowsByID map[string][]store.ManifestRecord, layerID string) map[string][]store.ManifestRecord {
+func crossLayerRows(rowsByID map[string][]store.ManifestRecord, layerID string, exempt map[string]bool) map[string][]store.ManifestRecord {
 	out := map[string][]store.ManifestRecord{}
 	for id, rows := range rowsByID {
 		for _, m := range rows {
-			if m.Layer != layerID && m.DeletedAt == nil && !retired(m) {
+			if m.Layer != layerID && !exempt[m.Layer] && m.DeletedAt == nil && !retired(m) {
 				out[id] = append(out[id], m)
 			}
 		}
@@ -88,8 +90,10 @@ func crossLayerRows(rowsByID map[string][]store.ManifestRecord, layerID string) 
 //     row's version is reused, and the put restores it. This is the §7.3.1
 //     Removed artifacts restore for a skill whose version the registry
 //     assigned: its package returned to the source unchanged.
-//  3. Otherwise, when any row carries hash, duplicate is true, so no two rows
-//     of one artifact ID hold one content hash under different versions.
+//  3. Otherwise, when a row the layer contributed carries hash, duplicate is
+//     true, so no two rows of one artifact ID in one layer hold one content
+//     hash under different versions. A row of another layer is no match, so
+//     the answer confirms nothing about another layer's bytes (§7.3.1).
 //  4. Otherwise the version is 0.0.0-auto.<N> with N one more than the highest
 //     N any row carries, or 0 when no row carries the form.
 //
@@ -123,7 +127,7 @@ func assignVersion(rows []store.ManifestRecord, layerID, hash string) (v string,
 		if r.Layer == layerID && r.DeletedAt != nil && !retired(r) && r.ContentHash == hash {
 			removed = append(removed, version.Candidate{Version: r.Version, IngestedAt: r.IngestedAt})
 		}
-		if r.ContentHash == hash {
+		if r.Layer == layerID && r.ContentHash == hash {
 			duplicate = true
 		}
 		if n, ok := manifest.IsAutoVersion(r.Version); ok && n > maxN {
