@@ -5,16 +5,33 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
 
-// fullFlowValue is flowValue without the bounded copy: it renders the whole
-// tree and then applies the cap. The bounded copy must give the same string.
+// legacyFlowCopy is flowCopy as it was before the copy was bounded: it copies
+// the whole tree with every collection in flow style and no comments. It is
+// kept apart from flowCopy so the equivalence test compares against the old
+// code rather than against a mode of the new one.
+func legacyFlowCopy(n *yaml.Node) *yaml.Node {
+	c := *n
+	c.HeadComment, c.LineComment, c.FootComment = "", "", ""
+	if c.Kind == yaml.SequenceNode || c.Kind == yaml.MappingNode {
+		c.Style |= yaml.FlowStyle
+	}
+	c.Content = make([]*yaml.Node, len(n.Content))
+	for i, child := range n.Content {
+		c.Content[i] = legacyFlowCopy(child)
+	}
+	return &c
+}
+
+// fullFlowValue is flowValue as it was before the copy was bounded: it
+// renders the whole tree and then applies the cap. The bounded copy must give
+// the same string.
 func fullFlowValue(n *yaml.Node) string {
-	out, err := yaml.Marshal(flowCopy(n, nil))
+	out, err := yaml.Marshal(legacyFlowCopy(n))
 	if err != nil {
 		return nodeKindName(n)
 	}
@@ -82,28 +99,58 @@ func TestFlowValue_BoundedCopyMatchesTheFullRendering(t *testing.T) {
 	}
 }
 
-// Spec: §4.3.4 — a SKILL.md whose metadata keys alias one large shared node
-// parses in time linear in the document: the shared node renders once, and
-// each rendering stops at the cap. 8,000 keys aliasing an 8,000-item
-// sequence (119 KB) took about 40 s before; the bound leaves a wide margin
-// for a slow CI runner.
-func TestParseSkill_SharedAliasedMetadataIsLinear(t *testing.T) {
-	t.Parallel()
-	const n = 8000
+// sharedAliasSkill returns a SKILL.md whose n metadata keys alias one shared
+// sequence of n items.
+func sharedAliasSkill(n int) []byte {
 	var b strings.Builder
 	b.WriteString("---\nname: big\ndescription: d\nmetadata:\n  big: &B [" + strings.TrimSuffix(strings.Repeat("x, ", n), ", ") + "]\n")
 	for i := 0; i < n; i++ {
 		fmt.Fprintf(&b, "  m%d: *B\n", i)
 	}
 	b.WriteString("---\n\nbody\n")
-	start := time.Now()
-	s, err := ParseSkill([]byte(b.String()))
-	elapsed := time.Since(start)
+	return []byte(b.String())
+}
+
+// Spec: §4.3.4 — the copy behind a flow rendering stops at the cap: an
+// 8,000-item sequence is copied with at most nonStringValueMaxRunes + 2
+// items, because each copied item spends at least one rune of the budget.
+func TestFlowCopy_StopsAtTheCap(t *testing.T) {
+	t.Parallel()
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte("v: ["+strings.TrimSuffix(strings.Repeat("x, ", 8000), ", ")+"]\n"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	budget := nonStringValueMaxRunes + 1
+	cp := flowCopy(doc.Content[0].Content[1], &budget)
+	if n := len(cp.Content); n == 0 || n > nonStringValueMaxRunes+2 {
+		t.Errorf("the bounded copy holds %d items, want 1 to %d", n, nonStringValueMaxRunes+2)
+	}
+}
+
+// Spec: §4.3.4 — a SKILL.md whose metadata keys alias one large shared node
+// parses with allocations linear in the document: doubling the keys and the
+// shared sequence together less than triples the allocations of ParseSkill,
+// where a rendering of the whole shared value per key quadruples them. The
+// rendered values are the capped flow form. AllocsPerRun counts the
+// process's allocations, so the test does not run in parallel.
+func TestParseSkill_SharedAliasedMetadataAllocationsAreLinear(t *testing.T) {
+	allocs := func(n int) float64 {
+		src := sharedAliasSkill(n)
+		return testing.AllocsPerRun(2, func() {
+			if _, err := ParseSkill(src); err != nil {
+				t.Fatalf("ParseSkill = %v", err)
+			}
+		})
+	}
+	small, large := allocs(2000), allocs(4000)
+	if ratio := large / small; ratio >= 3 {
+		t.Errorf("allocations at 4,000 keys = %.0f, at 2,000 keys = %.0f, a ratio of %.2f; want below 3", large, small, ratio)
+	}
+
+	const n = 300
+	s, err := ParseSkill(sharedAliasSkill(n))
 	if err != nil {
 		t.Fatalf("ParseSkill = %v", err)
-	}
-	if elapsed > 5*time.Second {
-		t.Errorf("ParseSkill took %v over %d bytes", elapsed, b.Len())
 	}
 	if len(s.NonStringMetadata) != n+1 {
 		t.Fatalf("NonStringMetadata holds %d values, want %d", len(s.NonStringMetadata), n+1)
