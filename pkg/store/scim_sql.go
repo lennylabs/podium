@@ -521,6 +521,11 @@ func isProvisioningRace(err error) bool {
 // a database without the tenant's schema reach this through the SCIM start
 // steps.
 //
+// Remove this retry, and call org directly, once Group L's #307 merges: #307
+// provisions the org schema in one transaction under a session lock, so the
+// race cannot occur, and keeping the retry would hide a regression of that
+// fix. #307 carries its own race test.
+//
 // Spec: §4.7.1, §6.3.1
 func (p *Postgres) orgTolerant(ctx context.Context, tenantID string) (*sql.Conn, func(), error) {
 	const attempts = 5

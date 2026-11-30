@@ -91,6 +91,9 @@ func TestSCIMSQL_EveryStatementFailureIsReported(t *testing.T) {
 				AddMembers: []SCIMMemberAdd{{GroupID: "g1", UserIDs: []string{"u3"}}}})
 		},
 		"rekey": func(ex sqlExec) error { return d.rekeyUsers(ctx, ex, "a", map[string]string{"u1": "alice-2"}) },
+		"resolve hold": func(ex sqlExec) error {
+			return d.resolveFoldHold(ctx, ex, SCIMFoldResolution{TenantID: "a", DeleteUserID: "u1", Release: true, Keys: map[string]string{"u1": "alice-2"}, HoldMarker: "hold:a"})
+		},
 	}
 	run := func(op func(sqlExec) error, failAt int) (int, error) {
 		tx, err := s.db.BeginTx(ctx, nil)

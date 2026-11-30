@@ -206,11 +206,26 @@ func TestRefoldSCIMUserNames_HoldRecordFailures(t *testing.T) {
 	}
 }
 
-// namedMarkerFaults is a store whose writes of markers with one prefix fail.
+// namedMarkerFaults is a store whose writes of markers with one prefix fail,
+// and whose user list or hold resolution fails on demand.
 type namedMarkerFaults struct {
 	store.Store
-	prefix    string
-	deleteErr error
+	prefix              string
+	listErr, resolveErr error
+}
+
+func (m namedMarkerFaults) ListSCIMUsers(ctx context.Context, tenant string) ([]store.SCIMUser, error) {
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
+	return m.Store.ListSCIMUsers(ctx, tenant)
+}
+
+func (m namedMarkerFaults) ResolveSCIMFoldHold(ctx context.Context, r store.SCIMFoldResolution) error {
+	if m.resolveErr != nil {
+		return m.resolveErr
+	}
+	return m.Store.ResolveSCIMFoldHold(ctx, r)
 }
 
 func (m namedMarkerFaults) SetDataMigrationApplied(ctx context.Context, name string, applied bool) error {
@@ -220,16 +235,10 @@ func (m namedMarkerFaults) SetDataMigrationApplied(ctx context.Context, name str
 	return m.Store.SetDataMigrationApplied(ctx, name, applied)
 }
 
-func (m namedMarkerFaults) DeleteSCIMUser(ctx context.Context, tenant, id string) error {
-	if m.deleteErr != nil {
-		return m.deleteErr
-	}
-	return m.Store.DeleteSCIMUser(ctx, tenant, id)
-}
-
 // Spec: §6.3.1 — the command runs against the store the registry's
-// configuration names, and reports a failed delete, a failed hold release,
-// and a failed record of the Unicode version.
+// configuration names; a failed read of the directory and a failed
+// transaction are reported and delete nothing; a failed record of the
+// Unicode version refuses the start.
 func TestSCIMUsersCommand_ConfiguredStoreAndFailures(t *testing.T) {
 	ctx := t.Context()
 	captureLog(t)
@@ -253,11 +262,14 @@ func TestSCIMUsersCommand_ConfiguredStoreAndFailures(t *testing.T) {
 		}
 	}
 	var out bytes.Buffer
-	if err := deleteSCIMUser(ctx, namedMarkerFaults{Store: st, deleteErr: errors.New("delete failed")}, "acme", "u-1", &out); err == nil {
-		t.Error("a failed delete was not reported")
+	if err := deleteSCIMUser(ctx, namedMarkerFaults{Store: st, resolveErr: errors.New("transaction failed")}, "acme", "u-1", &out); err == nil {
+		t.Error("a failed transaction was not reported")
 	}
-	if err := deleteSCIMUser(ctx, namedMarkerFaults{Store: st, prefix: "scim-name-fold-held:"}, "acme", "u-1", &out); err == nil {
-		t.Error("a failed hold release was not reported")
+	if err := deleteSCIMUser(ctx, namedMarkerFaults{Store: st, listErr: errors.New("list failed")}, "acme", "u-1", &out); err == nil {
+		t.Error("a failed read of the directory was not reported")
+	}
+	if _, err := st.GetSCIMUser(ctx, acme, "u-1"); err != nil {
+		t.Fatalf("a failed run deleted u-1: %v", err)
 	}
 	if err := refoldSCIMUserNames(ctx, namedMarkerFaults{Store: openTestSQLite(t), prefix: dataMigrationSCIMNameFold}, "sole"); err == nil {
 		t.Error("a failed record of the Unicode version was not reported")
@@ -266,5 +278,66 @@ func TestSCIMUsersCommand_ConfiguredStoreAndFailures(t *testing.T) {
 	out.Reset()
 	if err := RunSCIMUsers(ctx, []string{"--org", "acme", "--delete", "u-2"}, &out); err != nil || !strings.Contains(out.String(), "deleted user u-2") {
 		t.Fatalf("RunSCIMUsers: %v, output %q", err, out.String())
+	}
+}
+
+// heldAcme stores acme with the U+A7CB and U+0264 users under the keys an
+// earlier Unicode version gave them, and holds the tenant.
+func heldAcme(t *testing.T, st store.Store) string {
+	t.Helper()
+	ctx := t.Context()
+	acme := orgIDForName("acme")
+	if err := st.CreateTenant(ctx, store.Tenant{ID: acme, Name: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []store.SCIMUser{
+		{TenantID: acme, ID: "u-1", UserName: "\uA7CBx", UserNameKey: "k-1"},
+		{TenantID: acme, ID: "u-2", UserName: "\u0264x", UserNameKey: "k-2"},
+	} {
+		if _, err := st.CreateSCIMUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := refoldSCIMUserNames(ctx, st, ""); err != nil {
+		t.Fatal(err)
+	}
+	return acme
+}
+
+// Spec: §6.3.1 — the command deletes the user, rekeys the tenant, and
+// releases the hold in one transaction, so a store failure on the way never
+// leaves the user deleted with the hold in place. Before the fix the delete
+// was committed and a failed release stranded the hold.
+func TestSCIMUsersCommand_DeleteAndReleaseTogether(t *testing.T) {
+	ctx := t.Context()
+	captureLog(t)
+	st := openTestSQLite(t)
+	acme := heldAcme(t, st)
+	var out bytes.Buffer
+	err := deleteSCIMUser(ctx, namedMarkerFaults{Store: st, prefix: "scim-name-fold-held:"}, "acme", "u-2", &out)
+	_, getErr := st.GetSCIMUser(ctx, acme, "u-2")
+	held, _ := st.DataMigrationApplied(ctx, scim.FoldHoldMarker(acme))
+	if errors.Is(getErr, store.ErrNotFound) && held {
+		t.Fatalf("the user was deleted and the hold stranded (err %v)", err)
+	}
+}
+
+// Spec: §6.3.1 — a run whose id names no user, such as a repeat after a
+// deletion succeeded, still rekeys the tenant and releases its hold. Before
+// the fix it answered that the user was not found and left the hold.
+func TestSCIMUsersCommand_RepeatAfterTheDeletion(t *testing.T) {
+	ctx := t.Context()
+	captureLog(t)
+	st := openTestSQLite(t)
+	acme := heldAcme(t, st)
+	if err := st.DeleteSCIMUser(ctx, acme, "u-2"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err := deleteSCIMUser(ctx, st, "acme", "u-2", &out)
+	held, _ := st.DataMigrationApplied(ctx, scim.FoldHoldMarker(acme))
+	u1, _ := st.GetSCIMUser(ctx, acme, "u-1")
+	if err != nil || held || u1.UserNameKey != scim.NameFold("\uA7CBx") {
+		t.Fatalf("repeat run: %v, hold %t, u-1 key %q, output %q", err, held, u1.UserNameKey, out.String())
 	}
 }

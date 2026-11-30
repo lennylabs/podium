@@ -141,20 +141,8 @@ func (m *Memory) RekeySCIMUsers(_ context.Context, tenantID string, keys map[str
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	next := maps.Clone(d.users)
-	for id, key := range keys {
-		u, ok := next[id]
-		if !ok {
-			continue
-		}
-		u.UserNameKey = key
-		next[id] = u
-	}
-	seen := map[string]bool{}
-	for _, u := range next {
-		if seen[u.UserNameKey] {
-			return ErrSCIMConflict
-		}
-		seen[u.UserNameKey] = true
+	if err := rekeyMemory(next, keys); err != nil {
+		return err
 	}
 	d.users = next
 	return nil
@@ -290,5 +278,97 @@ func (p *Postgres) ImportSCIMDirectory(ctx context.Context, imp SCIMImport) erro
 // RekeySCIMUsers implements SCIMDirectoryStore on Postgres.
 func (p *Postgres) RekeySCIMUsers(ctx context.Context, tenantID string, keys map[string]string) error {
 	_, err := pgSCIMValue(ctx, p, tenantID, true, noValue(func(ex sqlExec) error { return pgSCIM.rekeyUsers(ctx, ex, tenantID, keys) }))
+	return err
+}
+
+// SCIMFoldResolution is one resolution of a fold collision hold (§6.3.1):
+// the deletion of a user and, when no collision remains, the tenant's
+// recomputed keys and the release of its hold, applied in one transaction.
+type SCIMFoldResolution struct {
+	TenantID string
+	// DeleteUserID is the user to delete. A user already gone is no error.
+	DeleteUserID string
+	// Release writes Keys and removes HoldMarker in the same transaction.
+	Release    bool
+	Keys       map[string]string
+	HoldMarker string
+}
+
+// ResolveSCIMFoldHold implements SCIMDirectoryStore on the memory store.
+func (m *Memory) ResolveSCIMFoldHold(_ context.Context, r SCIMFoldResolution) error {
+	d := m.scim.dir(r.TenantID, true)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	users, groups := maps.Clone(d.users), maps.Clone(d.groups)
+	delete(users, r.DeleteUserID)
+	for gid, g := range groups {
+		if slices.Contains(g.MemberIDs, r.DeleteUserID) {
+			g.MemberIDs = slices.DeleteFunc(slices.Clone(g.MemberIDs), func(id string) bool { return id == r.DeleteUserID })
+			g.Version++
+			groups[gid] = g
+		}
+	}
+	if r.Release {
+		if err := rekeyMemory(users, r.Keys); err != nil {
+			return err
+		}
+	}
+	d.users, d.groups = users, groups
+	if r.Release {
+		m.mu.Lock()
+		delete(m.migrations, r.HoldMarker)
+		m.mu.Unlock()
+	}
+	return nil
+}
+
+// rekeyMemory writes keys into users, which the caller owns, and refuses
+// keys that give two users one key.
+func rekeyMemory(users map[string]SCIMUser, keys map[string]string) error {
+	for id, key := range keys {
+		if u, ok := users[id]; ok {
+			u.UserNameKey = key
+			users[id] = u
+		}
+	}
+	seen := map[string]bool{}
+	for _, u := range users {
+		if seen[u.UserNameKey] {
+			return ErrSCIMConflict
+		}
+		seen[u.UserNameKey] = true
+	}
+	return nil
+}
+
+// resolveFoldHold applies r inside the caller's transaction.
+//
+// Spec: §6.3.1
+func (d scimSQL) resolveFoldHold(ctx context.Context, tx sqlExec, r SCIMFoldResolution) error {
+	if err := d.deleteUser(ctx, tx, r.TenantID, r.DeleteUserID); err != nil {
+		return err
+	}
+	if !r.Release {
+		return nil
+	}
+	if err := d.rekeyUsers(ctx, tx, r.TenantID, r.Keys); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, d.q(`DELETE FROM `+d.migrationsTable()+` WHERE name = ?`), r.HoldMarker)
+	return err
+}
+
+// ResolveSCIMFoldHold implements SCIMDirectoryStore on SQLite.
+//
+// Spec: §6.3.1
+func (s *SQLite) ResolveSCIMFoldHold(ctx context.Context, r SCIMFoldResolution) error {
+	return s.immediateTx(ctx, func(ex sqlExec) error { return sqliteSCIM.resolveFoldHold(ctx, ex, r) })
+}
+
+// ResolveSCIMFoldHold implements SCIMDirectoryStore on Postgres.
+//
+// Spec: §6.3.1
+func (p *Postgres) ResolveSCIMFoldHold(ctx context.Context, r SCIMFoldResolution) error {
+	_, err := pgSCIMValue(ctx, p, r.TenantID, true, noValue(func(ex sqlExec) error { return pgSCIM.resolveFoldHold(ctx, ex, r) }))
 	return err
 }

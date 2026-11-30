@@ -151,30 +151,27 @@ func RunSCIMUsers(ctx context.Context, args []string, stdout io.Writer) error {
 }
 
 // deleteSCIMUser deletes user id from the directory of the tenant org
-// resolves to and recomputes the tenant's keys, releasing its hold when no
-// collision remains.
+// resolves to and recomputes the tenant's keys, and releases its hold when
+// no collision remains, in one store transaction. A user already gone is
+// not an error, so a repeated run finishes the release.
+//
+// Spec: §6.3.1
 func deleteSCIMUser(ctx context.Context, st store.Store, org, id string, stdout io.Writer) error {
 	tenant, ok := tenantResolver(st)(ctx, org)
 	if !ok {
 		return fmt.Errorf("organization %q names no active tenant", org)
 	}
-	if _, err := st.GetSCIMUser(ctx, tenant.ID, id); err != nil {
-		return fmt.Errorf("user %s of tenant %s: %w", id, tenant.ID, err)
-	}
-	if err := st.DeleteSCIMUser(ctx, tenant.ID, id); err != nil {
-		return fmt.Errorf("delete user %s: %w", id, err)
-	}
-	n, err := scim.RefoldUserNames(ctx, st, tenant.ID)
-	var coll *scim.FoldCollisionError
-	if errors.As(err, &coll) {
-		return fmt.Errorf("deleted user %s, but a collision remains, so the hold stays: %v", id, coll)
-	}
+	res, err := scim.ResolveFoldHold(ctx, st, tenant.ID, id)
 	if err != nil {
-		return err
+		return fmt.Errorf("delete user %s of tenant %s: %w", id, tenant.ID, err)
 	}
-	if err := st.SetDataMigrationApplied(ctx, scim.FoldHoldMarker(tenant.ID), false); err != nil {
-		return err
+	what := fmt.Sprintf("deleted user %s from tenant %s (%s)", id, tenant.Name, tenant.ID)
+	if !res.Deleted {
+		what = fmt.Sprintf("tenant %s (%s) holds no user %s, so nothing was deleted", tenant.Name, tenant.ID, id)
 	}
-	_, err = fmt.Fprintf(stdout, "deleted user %s from tenant %s (%s); recomputed %d folded userName keys; the tenant has no fold collision, so any hold is released and SCIM writes are accepted\n", id, tenant.Name, tenant.ID, n)
+	if res.Collision != nil {
+		return fmt.Errorf("%s, but a collision remains, so the hold stays: %v", what, res.Collision)
+	}
+	_, err = fmt.Fprintf(stdout, "%s; recomputed %d folded userName keys; the tenant has no fold collision, so any hold is released and every SCIM write is accepted\n", what, res.Rekeyed)
 	return err
 }

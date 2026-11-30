@@ -94,6 +94,11 @@ type SCIMDirectoryStore interface {
 	// user id, in one transaction. Keys that give two users one key are
 	// ErrSCIMConflict and write nothing.
 	RekeySCIMUsers(ctx context.Context, tenantID string, keys map[string]string) error
+	// ResolveSCIMFoldHold deletes r.DeleteUserID, when it names a user, and,
+	// with r.Release, writes r.Keys and removes the data-migration marker
+	// r.HoldMarker, all in one transaction. Keys that give two users one key
+	// are ErrSCIMConflict and write nothing.
+	ResolveSCIMFoldHold(ctx context.Context, r SCIMFoldResolution) error
 }
 
 // Errors of SCIMDirectoryStore. They describe a write the store refused and

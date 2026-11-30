@@ -26,6 +26,52 @@ func SCIMSuite(t *testing.T, factory Factory) {
 	t.Run("SCIMImportPreconditions", func(t *testing.T) { scimImportPreconditions(t, factory(t)) })
 	t.Run("SCIMConcurrentImportsOfOneFile", func(t *testing.T) { scimConcurrentImports(t, factory(t)) })
 	t.Run("SCIMRekeyUsers", func(t *testing.T) { scimRekeyUsers(t, factory(t)) })
+	t.Run("SCIMResolveFoldHold", func(t *testing.T) { scimResolveFoldHold(t, factory(t)) })
+}
+
+// Spec: §6.3.1 — a fold-hold resolution deletes the user, and with Release
+// writes the keys and removes the hold, in one transaction: keys that
+// collide leave the user, the keys, and the hold as they were; a resolution
+// without Release deletes the user and keeps the hold; a user already gone
+// is no error.
+func scimResolveFoldHold(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "a")
+	for _, u := range []store.SCIMUser{
+		{TenantID: "a", ID: "u-1", UserName: "alice", UserNameKey: "k-1"},
+		{TenantID: "a", ID: "u-2", UserName: "bob", UserNameKey: "k-2"},
+		{TenantID: "a", ID: "u-3", UserName: "carol", UserNameKey: "k-3"},
+	} {
+		scimMust(s.CreateSCIMUser(ctx, u))(t, "create "+u.ID)
+	}
+	scimMust(s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g-1", DisplayName: "eng", MemberIDs: []string{"u-1", "u-3"}}))(t, "create eng")
+	if err := s.SetDataMigrationApplied(ctx, "hold:a", true); err != nil {
+		t.Fatal(err)
+	}
+	collide := s.ResolveSCIMFoldHold(ctx, store.SCIMFoldResolution{TenantID: "a", DeleteUserID: "u-3", Release: true, Keys: map[string]string{"u-1": "same", "u-2": "same"}, HoldMarker: "hold:a"})
+	_, kept := s.GetSCIMUser(ctx, "a", "u-3")
+	held := scimMust(s.DataMigrationApplied(ctx, "hold:a"))(t, "hold")
+	if !errors.Is(collide, store.ErrSCIMConflict) || kept != nil || !held {
+		t.Fatalf("colliding keys: %v, u-3 %v, hold %t; want a conflict and nothing changed", collide, kept, held)
+	}
+	if err := s.ResolveSCIMFoldHold(ctx, store.SCIMFoldResolution{TenantID: "a", DeleteUserID: "u-3", HoldMarker: "hold:a"}); err != nil {
+		t.Fatal(err)
+	}
+	_, gone := s.GetSCIMUser(ctx, "a", "u-3")
+	g := scimMust(s.GetSCIMGroup(ctx, "a", "g-1"))(t, "get eng")
+	held = scimMust(s.DataMigrationApplied(ctx, "hold:a"))(t, "hold")
+	if !errors.Is(gone, store.ErrNotFound) || len(g.MemberIDs) != 1 || !held {
+		t.Fatalf("delete without release: u-3 %v, eng %v, hold %t", gone, g.MemberIDs, held)
+	}
+	if err := s.ResolveSCIMFoldHold(ctx, store.SCIMFoldResolution{TenantID: "a", DeleteUserID: "u-3", Release: true, Keys: map[string]string{"u-1": "alice"}, HoldMarker: "hold:a"}); err != nil {
+		t.Fatalf("release with the user already gone: %v", err)
+	}
+	u1 := scimMust(s.GetSCIMUser(ctx, "a", "u-1"))(t, "get alice")
+	held = scimMust(s.DataMigrationApplied(ctx, "hold:a"))(t, "hold")
+	if u1.UserNameKey != "alice" || held {
+		t.Fatalf("release: alice key %q, hold %t", u1.UserNameKey, held)
+	}
 }
 
 // Spec: §6.3.1 — an import applies whole or not at all: a record that
