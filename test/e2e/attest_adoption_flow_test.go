@@ -6,18 +6,21 @@ package e2e
 // attestation record that `podium layer show` prints, the switch to
 // require, the outcome that `podium artifact show` prints, and a consumer
 // policy named in ~/.podium/sync.yaml that `podium verify` applies. The
-// GitHub API requests go to the podiumtest stub, and the signed layer is a
-// local layer signed by the Sigstore harness, because a hermetic test cannot
-// run the GitHub workflow or reach github.com.
+// GitHub API requests go to the podiumtest stub. The signed layer is a
+// local layer that the Sigstore harness signs under the tutorial's signer,
+// with the harness standing in for the public-good instance, because a
+// hermetic test cannot run the GitHub workflow or reach github.com.
 
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	sh "github.com/lennylabs/podium/internal/testharness/sigstoreharness"
+	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 )
 
 // tutorialBlock returns the body of the first fenced block of the given
@@ -76,31 +79,105 @@ func TestAttestTutorial_InitRegisterAndRequire(t *testing.T) {
 	}
 }
 
+// The signer of the tutorial: the workflow of acme/finance-skills on main,
+// with the repository and owner identifiers the GitHub API stub serves.
+const (
+	tutorialIdentity = "https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main"
+	tutorialRepoID   = "123456"
+	tutorialOwnerID  = "7890"
+	tutorialRef      = "refs/heads/main"
+)
+
+// signTutorialLayer writes into dir's attestation directory one bundle that
+// lists the layer subject and every package of dir, signed under a
+// certificate that Fulcio would issue to the tutorial's workflow on the
+// public-good instance: a Rekor entry and an SCT the harness root lists.
+func signTutorialLayer(t *testing.T, h *sh.Harness, dir string) {
+	t.Helper()
+	content, err := filesystem.LayerContent(filesystem.Layer{ID: "finance", Path: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjects := []sh.Subject{{Name: ".podium/layer", SHA256: strings.TrimPrefix(attest.LayerDigest(content), "sha256:")}}
+	for _, s := range content.Subjects {
+		subjects = append(subjects, sh.Subject{Name: s.Name, SHA256: strings.TrimPrefix(s.Digest, "sha256:")})
+	}
+	leaf := sh.GitHubActionsLeaf(tutorialIdentity, sh.Source{
+		Repository: "https://github.com/acme/finance-skills",
+		Ref:        tutorialRef,
+		ID:         tutorialRepoID,
+		Owner:      "https://github.com/acme",
+		OwnerID:    tutorialOwnerID,
+	})
+	bundle := h.DSSEBundle(sh.Statement(t, "https://slsa.dev/provenance/v1", subjects...), sh.WithSCT(), sh.WithRekorV1Entry(), sh.WithLeaf(leaf))
+	attDir := filepath.Join(dir, ".podium", "attestations")
+	if err := os.MkdirAll(attDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(attDir, attest.BundleFileName(bundle)), bundle, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var (
+	docDigest = regexp.MustCompile(`sha256:[0-9a-f]*…[0-9a-f]*`)
+	docTime   = regexp.MustCompile(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z`)
+)
+
+// tutorialLines returns one pattern per line of a tutorial output block.
+// An elided digest matches any full digest, and a time matches any RFC 3339
+// time, because those values differ from run to run; every other byte of
+// the line must appear as the tutorial shows it.
+func tutorialLines(block string) []*regexp.Regexp {
+	var out []*regexp.Regexp
+	for _, line := range strings.Split(strings.TrimRight(block, "\n"), "\n") {
+		p := regexp.QuoteMeta(strings.TrimSpace(line))
+		p = docDigest.ReplaceAllString(p, `sha256:[0-9a-f]{64}`)
+		p = docTime.ReplaceAllString(p, `[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z`)
+		out = append(out, regexp.MustCompile(p))
+	}
+	return out
+}
+
+// matchTutorialBlock fails t unless every line of the tutorial's output
+// block under heading appears in out.
+func matchTutorialBlock(t *testing.T, heading, out string) {
+	t.Helper()
+	for _, re := range tutorialLines(tutorialBlock(t, heading, "text")) {
+		if !re.MatchString(out) {
+			t.Errorf("%s: no line matches %s in:\n%s", heading, re, out)
+		}
+	}
+}
+
 // Spec: §4.7.11 (Attestation record, Attestation outcome, Consumer trust
-// policy), §7.6.1, §4.7.9 — the tutorial's steps 4, 6, 7, and 8 on a signed
-// layer: a reingest under warn records the status ok that `podium layer
-// show` prints, the switch to require keeps it, `podium artifact show`
-// prints the verified outcome and link, and `podium verify` under a policy
-// file named in ~/.podium/sync.yaml checks the bundle on the workstation.
-// A policy that names another signer refuses the record.
+// policy), §7.6.1, §4.7.9 — the tutorial's steps 4 to 8 on a layer signed
+// under the tutorial's signer on the public-good instance: a reingest under
+// warn writes the record that step 4 shows, the switch to require keeps
+// it, `podium artifact show` prints the outcome and link that step 6
+// shows, and `podium verify` under the step 7 policy file, named in
+// ~/.podium/sync.yaml by the step 7 block, prints what step 8 shows. A
+// policy that names another signer refuses the record.
 func TestAttestTutorial_RecordOutcomeAndConsumerPolicy(t *testing.T) {
 	t.Parallel()
 	h := sh.New(t)
 	home := t.TempDir()
 	root := writeRegistry(t, map[string]string{"finance/close-books/ARTIFACT.md": agentArtifact("books")})
-	signE2ELayer(t, h, root, time.Minute)
-	rootFile := writeE2EFile(t, home, "github.json", h.TrustedRootJSON(sh.GitHubStyleRoot()...))
-	cfgPath := writeE2EFile(t, home, "registry.yaml", []byte("registry:\n  sigstore:\n    instances:\n      - name: github\n        trusted_root: "+rootFile+"\n"))
-	srv := startServerArgs(t, []string{"HOME=" + home, "PODIUM_CONFIG_FILE=" + cfgPath, "PODIUM_INGEST_OFFLINE=true"}, "serve", "--standalone")
+	signTutorialLayer(t, h, root)
+	// The harness stands in for the public-good instance: its root lists
+	// a transparency log and a certificate transparency log, as the
+	// public-good root does, and both processes read it from the file.
+	pgRoot := writeE2EFile(t, home, "public-good.json", h.TrustedRootJSON(sh.WithCTLogKey()))
+	srv := startServerArgs(t, []string{"HOME=" + home, "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE=" + pgRoot, "PODIUM_INGEST_OFFLINE=true"}, "serve", "--standalone")
 	env := brEnv(srv.BaseURL)
 	cliWantExit(t, runPodium(t, "", env, "layer", "register", "--id", "finance", "--local", root, "--trust", "warn",
-		"--trust-signer", sh.DefaultIssuer+"="+sh.DefaultSAN, "--trust-instance", "github"), 0, "register under warn")
+		"--trust-signer", sh.GitHubActionsIssuer+"="+tutorialIdentity, "--trust-source-repository-id", tutorialRepoID,
+		"--trust-source-owner-id", tutorialOwnerID, "--trust-source-repository-ref", tutorialRef), 0, "register under warn")
 
 	cliWantExit(t, runPodium(t, "", env, "layer", "reingest", "finance"), 0, "step 4: reingest")
 	res := runPodium(t, "", env, "layer", "show", "finance")
 	cliWantExit(t, res, 0, "step 4: layer show")
-	cliContains(t, res.Stdout, `"trust_mode": "warn",`, "step 4: mode")
-	cliContains(t, res.Stdout, `"attestation_status": "ok",`, "step 4: status")
+	matchTutorialBlock(t, "## 4. Check the result of the ingest", res.Stdout)
 	cliNotContains(t, res.Stderr, "next step:", "step 4: no next step under ok")
 
 	cliWantExit(t, runPodium(t, "", env, "layer", "update", "--id", "finance", "--trust", "require"), 0, "step 5: require")
@@ -111,39 +188,33 @@ func TestAttestTutorial_RecordOutcomeAndConsumerPolicy(t *testing.T) {
 
 	res = runPodium(t, "", env, "artifact", "show", "finance/close-books")
 	cliWantExit(t, res, 0, "step 6: artifact show")
-	cliContains(t, res.Stderr, `attestation_outcome: "verified" evaluated_at=`, "step 6: outcome")
-	cliContains(t, res.Stderr, `"verified" predicate_type="https://slsa.dev/provenance/v1" instance="github" issuer="`+sh.DefaultIssuer+`" identity="`+sh.DefaultSAN+`" attested_at=`, "step 6: link")
+	matchTutorialBlock(t, "## 6. Check a served artifact", res.Stderr)
 
-	// Step 7: the policy file in ~/.podium, named by a relative policy_file
-	// in ~/.podium/sync.yaml. The harness signs on its own github-style
-	// instance, so the file lists that instance with the harness's root.
+	// Step 7: the tutorial's policy file and sync.yaml, as written.
+	policy := tutorialBlock(t, "## 7. Set a consumer policy", "json")
+	if _, err := attest.ParsePolicyDocument([]byte(policy)); err != nil {
+		t.Fatalf("step 7: the tutorial's policy file does not load: %v", err)
+	}
 	clientHome := t.TempDir()
 	podiumDir := filepath.Join(clientHome, ".podium")
 	if err := os.MkdirAll(podiumDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeE2EFile(t, podiumDir, "github.json", h.TrustedRootJSON(sh.GitHubStyleRoot()...))
-	policy := func(identity string) {
-		writeE2EFile(t, podiumDir, "acme-policy.json", []byte(`{"version":1,"instances":[{"name":"github","trusted_root_file":"github.json","transparency_log":"none"}],`+
-			`"rules":[{"ids":["finance/**"],"mode":"require","requirements":[{"signers":[{"issuer":"`+sh.DefaultIssuer+`","identity":"`+identity+`","instance":"github"}]}]}]}`))
-	}
-	policy(sh.DefaultSAN)
+	writeE2EFile(t, podiumDir, "acme-policy.json", []byte(policy))
 	writeE2EFile(t, podiumDir, "sync.yaml", []byte(tutorialBlock(t, "## 7. Set a consumer policy", "yaml")))
 
 	verify := func() cliResult {
 		t.Helper()
 		return runPodium(t, "", []string{"HOME=" + clientHome, "USERPROFILE=" + clientHome, "PODIUM_REGISTRY=" + srv.BaseURL,
+			"PODIUM_ATTESTATION_TRUSTED_ROOT_FILE=" + pgRoot,
 			"PODIUM_SIGN_KEY_PATH=" + filepath.Join(home, ".podium", "standalone", "registry-signing.key")}, "verify", "finance/close-books")
 	}
 	res = verify()
 	cliWantExit(t, res, 0, "step 8: podium verify")
-	for _, line := range []string{"request binding: ok\n", "attestation: mode require\n", "attestation: ok\n", "package_digest: sha256:",
-		`requirement 1: bundle sha256:`, `signer instance="github" issuer="` + sh.DefaultIssuer + `" identity="` + sh.DefaultSAN + `" attested_time=`} {
-		cliContains(t, res.Stdout, line, "step 8: "+strings.TrimSpace(line))
-	}
+	matchTutorialBlock(t, "## 8. Check with `podium verify`", res.Stdout)
 	cliContains(t, res.Stderr, "verify ok", "step 8: delivery signature")
 
-	policy("bob@acme.com")
+	writeE2EFile(t, podiumDir, "acme-policy.json", []byte(strings.Replace(policy, tutorialIdentity, "https://github.com/acme/other/.github/workflows/podium-attest.yml@refs/heads/main", 1)))
 	res = verify()
 	cliWantExit(t, res, 1, "step 8 under another signer")
 	cliContains(t, res.Stdout, "attestation: refused: materialize.attestation_untrusted", "step 8 refusal")
