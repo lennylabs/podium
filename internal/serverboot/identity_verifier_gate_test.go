@@ -86,3 +86,85 @@ func TestIdentityVerifierInstalledThroughOneGate(t *testing.T) {
 		}
 	}
 }
+
+// selectorText renders a selector expression such as gate.caller, and ""
+// for any other expression.
+func selectorText(e ast.Expr) string {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	x, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	return x.Name + "." + sel.Sel.Name
+}
+
+// runBody returns the body of the package's run function.
+func runBody(t *testing.T) *ast.BlockStmt {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), "serverboot.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, decl := range f.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "run" && fn.Recv == nil {
+			return fn.Body
+		}
+	}
+	t.Fatal("serverboot.go declares no run function")
+	return nil
+}
+
+// Spec: §6.3.3, §7.3.1, §4.7.2 — run wires the layer endpoint and the admin
+// gate from the gate's own readings: the layer endpoint's WithIdentityResolver
+// receives gate.caller, the admin gate's resolver is gate.identity, and gate is
+// the result of gateIdentityVerifier. The test reads run's source, so passing
+// any other function, such as a resolver built from the ungated verifier,
+// fails it.
+func TestRunWiresLayerEndpointFromGate(t *testing.T) {
+	body := runBody(t)
+	var resolverArgs, adminResolvers, gateSources []string
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "WithIdentityResolver" {
+				arg := "<not a selector>"
+				if len(n.Args) == 1 && selectorText(n.Args[0]) != "" {
+					arg = selectorText(n.Args[0])
+				}
+				resolverArgs = append(resolverArgs, arg)
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range n.Lhs {
+				id, ok := lhs.(*ast.Ident)
+				if !ok || i >= len(n.Rhs) {
+					continue
+				}
+				switch id.Name {
+				case "layerIdentity":
+					adminResolvers = append(adminResolvers, selectorText(n.Rhs[i]))
+				case "gate":
+					src := "<other>"
+					if call, ok := n.Rhs[i].(*ast.CallExpr); ok {
+						if fn, ok := call.Fun.(*ast.Ident); ok {
+							src = fn.Name
+						}
+					}
+					gateSources = append(gateSources, src)
+				}
+			}
+		}
+		return true
+	})
+	if !slices.Equal(resolverArgs, []string{"gate.caller"}) {
+		t.Errorf("run passes %v to WithIdentityResolver, want exactly [gate.caller]", resolverArgs)
+	}
+	if !slices.Equal(adminResolvers, []string{"gate.identity"}) {
+		t.Errorf("run assigns layerIdentity from %v, want exactly [gate.identity]", adminResolvers)
+	}
+	if !slices.Equal(gateSources, []string{"gateIdentityVerifier"}) {
+		t.Errorf("run assigns gate from %v, want exactly [gateIdentityVerifier]", gateSources)
+	}
+}
