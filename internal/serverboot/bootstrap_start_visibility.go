@@ -63,19 +63,12 @@ const startVisibilityRetries = 5
 //
 // Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start write, Mode none)
 func startVisibility(ctx context.Context, st store.Store, cfg store.LayerConfig, mode string, dir directoryVisibility, def layer.Visibility, emit ingest.AuditEmitterFunc) (store.LayerConfig, bool, error) {
-	held, found, err := storedBootstrapRow(ctx, st, cfg.TenantID, cfg.ID)
-	if err != nil {
-		return cfg, false, err
-	}
-	if !found {
-		cfg = withVisibilityState(cfg, startMembers(nil, mode, dir, def))
-		if err := st.PutLayerConfig(ctx, cfg); err != nil {
-			return cfg, false, fmt.Errorf("persist layer config %s: %w", cfg.ID, err)
+	created, err := writeStartRow(ctx, st, cfg, mode, dir, def)
+	if err != nil || created {
+		if created {
+			cfg = withVisibilityState(cfg, startMembers(nil, mode, dir, def))
 		}
-		return cfg, true, nil
-	}
-	if err := putHeldBootstrapRow(ctx, st, cfg, held); err != nil {
-		return cfg, false, fmt.Errorf("persist layer config %s: %w", cfg.ID, err)
+		return cfg, created, err
 	}
 	for range startVisibilityRetries {
 		cur, err := st.GetLayerConfig(ctx, cfg.TenantID, cfg.ID)
@@ -95,16 +88,51 @@ func startVisibility(ctx context.Context, st store.Store, cfg store.LayerConfig,
 	return cfg, false, fmt.Errorf("write the visibility of layer %s: the stored visibility changed during each of %d attempts", cfg.ID, startVisibilityRetries)
 }
 
-// putHeldBootstrapRow writes cfg over the row the store holds for a layer
-// that --layer-path bootstraps and keeps the row's visibility members. A
-// live row takes the keeping write. A soft-deleted row takes the registration
-// write with the visibility members it holds, because the start registers
-// the layer again; the keeping write acts on a live row alone, and no cycle
-// can change the members of a soft-deleted row, which holds no ingest claim.
+// writeStartRow writes the row of a layer that --layer-path bootstraps
+// without its visibility members and reports whether the start created it.
+// It reads the row the store holds and writes over it with putHeldBootstrapRow.
+// That write acts only on the registration the start read, so when an
+// unregister or a registration under the ID lands in between, it reads the row
+// again and writes over what it finds, at most startVisibilityRetries times:
+// a row unregistered in between is registered again.
+//
+// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start write), §7.3.1 (Writes on an unregistered layer)
+func writeStartRow(ctx context.Context, st store.Store, cfg store.LayerConfig, mode string, dir directoryVisibility, def layer.Visibility) (bool, error) {
+	for range startVisibilityRetries {
+		held, found, err := storedBootstrapRow(ctx, st, cfg.TenantID, cfg.ID)
+		if err != nil {
+			return false, err
+		}
+		if !found {
+			if err := st.PutLayerConfig(ctx, withVisibilityState(cfg, startMembers(nil, mode, dir, def))); err != nil {
+				return false, fmt.Errorf("persist layer config %s: %w", cfg.ID, err)
+			}
+			return true, nil
+		}
+		switch err := putHeldBootstrapRow(ctx, st, cfg, held); {
+		case errors.Is(err, store.ErrNotFound):
+			continue
+		case err != nil:
+			return false, fmt.Errorf("persist layer config %s: %w", cfg.ID, err)
+		}
+		return false, nil
+	}
+	return false, fmt.Errorf("persist layer config %s: the stored layer changed during each of %d attempts", cfg.ID, startVisibilityRetries)
+}
+
+// putHeldBootstrapRow writes cfg over held, the row the store holds for a
+// layer that --layer-path bootstraps, and keeps the row's visibility members.
+// A live row takes the keeping write, which carries the row's created_at so it
+// applies to that registration alone and keeps the registration time. A
+// soft-deleted row takes the registration write with the visibility members
+// it holds, because the start registers the layer again; the keeping write
+// acts on a live row alone, and no cycle can change the members of a
+// soft-deleted row, which holds no ingest claim.
 //
 // Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start write), §7.3.1 (Writes on an unregistered layer)
 func putHeldBootstrapRow(ctx context.Context, st store.Store, cfg, held store.LayerConfig) error {
 	if held.DeletedAt == nil {
+		cfg.CreatedAt = held.CreatedAt
 		return st.PutLayerConfigKeepingVisibility(ctx, cfg)
 	}
 	cfg = withVisibilityState(cfg, held.VisibilityState())

@@ -616,6 +616,12 @@ func (s *Memory) PutLayerConfig(_ context.Context, cfg LayerConfig) error {
 	if err != nil {
 		return err
 	}
+	// Spec: §7.3.1 (Writes on an unregistered layer) — a registration stamps
+	// created_at, as the SQL stores do, so a write built from a row of an
+	// earlier registration of the ID never matches it.
+	if cfg.CreatedAt.IsZero() {
+		cfg.CreatedAt = time.Now().UTC()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.putLayerLocked(cfg)
@@ -650,11 +656,24 @@ func (s *Memory) putLayerLocked(cfg LayerConfig) {
 	s.layers[key] = cfg
 }
 
-// liveLayerLocked returns the live row of a layer and whether one exists. The
+// liveLayerLocked returns the live row of cfg's layer and whether one exists
+// for the registration cfg was read from, which created_at tells apart. The
 // caller holds s.mu.
-func (s *Memory) liveLayerLocked(tenantID, id string) (LayerConfig, bool) {
-	cfg, ok := s.layers[layerKey(tenantID, id)]
-	return cfg, ok && cfg.DeletedAt == nil
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (s *Memory) liveLayerLocked(cfg LayerConfig) (LayerConfig, bool) {
+	held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]
+	return held, ok && held.DeletedAt == nil && sameRegistration(held.CreatedAt, cfg.CreatedAt)
+}
+
+// sameRegistration reports whether a held row and a row a writer read belong
+// to one registration of the layer ID. A registration stamps created_at, and
+// every other layer write carries the value it read, so an unregister followed
+// by a registration under the same ID changes it.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func sameRegistration(held, read time.Time) bool {
+	return held.Equal(read)
 }
 
 // putLiveLayerLocked stores cfg over a live row and keeps that row live,
