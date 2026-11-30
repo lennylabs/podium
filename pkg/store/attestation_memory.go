@@ -55,6 +55,9 @@ func (s *Memory) WriteAttestations(_ context.Context, tenantID, layerID, claim s
 	}
 	var res AttestationWriteResult
 	for _, v := range w.Versions {
+		if !s.contributesLocked(tenantID, layerID, v) {
+			continue
+		}
 		res.Updated = append(res.Updated, s.writeVersionLocked(tenantID, v)...)
 	}
 	return res, nil
@@ -73,6 +76,20 @@ func (s *Memory) storesPolicyLocked(tenantID, layerID string, p TrustPolicy) (bo
 		return false, err
 	}
 	return wm == sm && wr == sr && wt == st && wl == sl, nil
+}
+
+// contributesLocked reports whether the write of v may apply under layerID:
+// a write that names no layer (the migration copy) applies to every version,
+// and a cycle's write applies only to a version whose stored row its layer
+// contributes.
+//
+// Spec: §4.7.11 (Link ownership)
+func (s *Memory) contributesLocked(tenantID, layerID string, v VersionAttestations) bool {
+	if layerID == "" {
+		return true
+	}
+	rec, ok := s.manifests[mkey(tenantID, v.ArtifactID, v.Version)]
+	return ok && rec.Layer == layerID
 }
 
 // writeVersionLocked applies the write of one version and returns the link

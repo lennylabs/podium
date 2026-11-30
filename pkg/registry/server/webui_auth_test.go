@@ -444,7 +444,9 @@ func TestBrowserAuth_AnyReplicaServesTheCallback(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.4 — sign-out clears both cookies on every request it serves.
+// Spec: §7.3.4 — sign-out clears both cookies on every request it serves,
+// and its response tells the browser to discard what it cached for the
+// registry's origin (§7.2 Response caching).
 func TestBrowserAuth_SignOutClearsBothCookies(t *testing.T) {
 	t.Parallel()
 	ep := authEndpoint(t, "", time.Minute)
@@ -455,6 +457,9 @@ func TestBrowserAuth_SignOutClearsBothCookies(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("status = %d, want 204", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Clear-Site-Data"); got != `"cache"` {
+		t.Errorf("Clear-Site-Data = %q, want \"cache\"", got)
 	}
 	for _, name := range []string{server.CookieSession, server.CookieAuthTransaction} {
 		c := cookieNamed(resp, name)

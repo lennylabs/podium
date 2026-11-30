@@ -73,11 +73,14 @@ func listedLayerIDs(t *testing.T, base string, headers map[string]string) []stri
 	return ids
 }
 
-// subjectEmailToken signs an oidc-jwt access token carrying sub and email.
+// subjectEmailToken signs an oidc-jwt access token carrying sub and a verified
+// email. The email is marked verified because the registry records only a
+// verified email (§4.6), and the admin-defined case below matches on it.
 func subjectEmailToken(t *testing.T, idp *jwksIdP, sub, email string) map[string]string {
 	t.Helper()
 	c := gwClaims(idp.issuer(), sub, nil)
 	c["email"] = email
+	c["email_verified"] = true
 	return bearer(idp.sign(t, c))
 }
 

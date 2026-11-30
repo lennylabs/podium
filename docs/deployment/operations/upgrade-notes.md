@@ -1,7 +1,7 @@
 ---
 title: Upgrade notes
 nav_order: 5
-description: "Release-specific upgrade steps, newest release first: the 0.8.0 protected metrics endpoint, the Git snapshot deadline and bounded Git fetch, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
+description: "Release-specific upgrade steps, newest release first: the 0.8.0 protected metrics endpoint, the storage usage in the quota read, the private cache headers on registry responses, the attestation bundles that name another layer's versions, the resolution cache of podium-mcp per identity, the Git snapshot deadline and bounded Git fetch, the email_verified requirement for email matching, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
 ---
 
 # Upgrade notes
@@ -25,6 +25,33 @@ From 0.8.0, the registry serves `/metrics` without a credential only on a loopba
 - `podium_visibility_denied_total` now counts every `load_artifact` request and bulk-load item answered as not found, including IDs that do not exist. Alert thresholds on this counter rise accordingly. The reference Grafana dashboard titles the panel "Not-found load rate".
 - A token shorter than 32 characters, a token with whitespace, and a `PODIUM_METRICS_ADDR` that is not `host:port` refuse the start with `config.invalid`.
 - A rollback to 0.7.0 ignores both variables and serves `/metrics` to every caller again.
+
+### Storage usage in the quota read
+
+From 0.8.0, `GET /v1/quota` and `podium quota` report the tenant's storage usage only to a tenant admin whose token carries no read scope. Every other caller, an anonymous caller and a read-scoped token included, receives the bytes of the artifacts it can see. In 0.7.0 every caller received the tenant-wide figure, which moved whenever content was stored in a layer the caller cannot see.
+
+- The response carries a new `usage.scope` member, `tenant` or `visible`, that names which figure `usage.storage_bytes` holds.
+- A dashboard or script that reads `usage.storage_bytes` to track tenant storage runs as a tenant admin with an unscoped token after the upgrade, or reads `scope` and treats `visible` as a partial figure.
+- A quota read that cannot read the stored usage answers `503 registry.unavailable` with a fixed message. 0.7.0 answered `404 registry.not_found` and returned the store's error text.
+- A rollback to 0.7.0 needs no step.
+
+### Attestation bundles that name another layer's versions
+
+From 0.8.0, `GET /v1/attestations/{digest}` withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see. 0.7.0 served such a bundle to every caller who could see one version that links it, which disclosed the hidden version's ID and digest.
+
+- A bundle that covers artifacts of two layers with different visibility, such as one statement signed over two repositories, is withheld from a caller who sees only one of them, and that caller's attestation check reports the bundle as missing. Sign each layer's artifacts in a bundle of their own.
+- An ingest cycle that finds the same bytes at the same `(id, version)` stored by another layer, which another layer's cycle stored after this cycle's collision check, now rejects that artifact as a collision (`ingest.collision`) and links nothing to it. 0.7.0 counted the other layer's row as its own unchanged version.
+- A rollback to 0.7.0 needs no step.
+
+### Resolution cache of podium-mcp per identity
+
+From 0.8.0, `podium-mcp` records each resolution under the registry URL, the `PODIUM_TENANT_ID` value, and the identity of the credential the registry call sent: a digest of a JWT's claims other than those that change on refresh, or of any other token. In 0.7.0 a resolution was keyed by artifact ID and version alone. A `podium-mcp` that ran as another identity, or against another registry, over the same `PODIUM_CACHE_DIR` served the cached artifact without asking the registry in `offline-first` and `offline-only`, and through the fallback when the registry was unreachable, including an artifact the registry withholds from that identity.
+
+- Resolutions that 0.7.0 recorded are not found after the upgrade, so the first load of each artifact goes to the registry. A `podium-mcp` in `offline-only` answers those loads with the cache-miss error until a run in another mode loads them again. After the upgrade, run such a consumer once in `always-revalidate` or `offline-first` over the artifacts it needs, then return it to `offline-only`.
+- The content cache is unchanged and is not re-downloaded when the registry confirms the content hash.
+- An identity provider that adds a claim which changes on every refresh, other than the ones `podium-mcp` leaves out, makes each refreshed token a new identity, so each refresh starts with empty resolutions.
+- In `offline-first` and `offline-only`, and when the registry is unreachable, an identity keeps receiving its own earlier resolutions after it loses access to an artifact, until the cache entry is removed.
+- A rollback to 0.7.0 reads none of the resolutions 0.8.0 recorded, and the first load of each artifact goes to the registry.
 
 ### Attestation check in podium-mcp
 
@@ -151,6 +178,17 @@ From 0.8.0, Podium refuses a `.git` path segment, and a segment that a filesyste
 - The Python and TypeScript SDKs skip a workspace overlay that holds such a package, with a warning, and `materialize()` raises `MaterializeError` for a canonical ID or a resource path with a segment that names `.git`.
 - A rollback to 0.7.0 needs no step.
 
+### Private cache headers on registry responses
+
+From 0.8.0, every registry response under `/v1/`, under `/scim/v2/`, and on the filesystem backend's `/objects/` route carries the `private` cache directive. The `/objects/` route sent `Cache-Control: public, max-age=31536000, immutable` in 0.7.0, so a CDN or a caching proxy in front of the registry could serve resource bytes to a caller the registry refuses, and the JSON responses carried no `Cache-Control` header.
+
+- Every such response sends `private, no-cache`, an error response included. The event stream sends `private, no-cache` where 0.7.0 sent `no-cache`.
+- The `/objects/` route and the attestation bundle read also send an `ETag` and answer a matching `If-None-Match` with `304` after the visibility check, where 0.7.0 let a cache keep the bytes for a year. A client that fetches the same object again pays one round trip and no body.
+- Web UI sign-out sends `Clear-Site-Data: "cache"`, so the browser discards what it cached for the registry.
+- A CDN or a caching proxy in front of the registry stops storing these responses. A cache rule that overrides the origin's `Cache-Control` for `/objects/` or `/v1/` serves one caller's response to another; remove such a rule before the upgrade.
+- Objects fetched through presigned S3 URLs keep `public, max-age=31536000, immutable`, so a CDN in front of the bucket is unaffected.
+- A rollback to 0.7.0 needs no step.
+
 ### `mcp-server` artifacts through the MCP server
 
 From 0.8.0, `mcp-server` artifacts are left out of the MCP server's results, as the specification states. The registry applies the filter to every request whose `X-Podium-Client` name is `mcp`, and the MCP server applies it again to workspace-overlay artifacts, to records its content cache serves, and to a registry that does not filter. `search_artifacts` and the `load_domain` notable list leave them out, and `load_artifact` refuses one with `registry.not_found` and writes nothing. 0.7.0 listed them and wrote each loaded server's entry into the harness configuration, such as `.mcp.json` or `.codex/config.toml`.
@@ -271,6 +309,17 @@ From 0.8.0, a filesystem-source `podium sync`, `podium lint`, and the podium-mcp
 
 - A workspace whose overlay path is a symbolic link starts serving the overlay's artifacts and domains after the upgrade. Remove the link to keep the overlay empty.
 - A rollback to 0.7.0 needs no step.
+
+### Email matching requires `email_verified`
+
+From 0.8.0, under `oidc-jwt` and `injected-session-token`, the registry records a token's `email` claim only when the token's `email_verified` claim is `true` (the JSON boolean or the string `"true"`). A `users:` entry and a SCIM `userName` that hold an email address match only that verified email. 0.7.0 matched the `email` claim whatever `email_verified` held, so a caller whose identity provider let them set an unverified address could claim another user's layer. `trusted-headers` is unchanged: the registry treats `X-Podium-User-Email` as verified.
+
+- Before the upgrade, check whether the tokens your identity provider issues carry `email_verified: true`. A caller whose layer access depends on an email-address `users:` entry or SCIM `userName`, and whose token carries no `email_verified: true`, loses that access after the upgrade.
+- Microsoft Entra ID access tokens carry no `email_verified` claim. Change such `users:` entries and SCIM `userName` values to subjects.
+- A runtime that mints injected session tokens adds `email_verified: true` to a token whose `email` it has verified.
+- `PODIUM_ACCEPT_UNVERIFIED_EMAIL=true`, or `identity_provider.accept_unverified_email: true`, restores the 0.7.0 matching. Set it only when the identity provider issues no unverified address.
+- The audit record and the `GET /v1/ui/session` response carry the verified email only, so they carry no email for a token without `email_verified: true`.
+- A rollback to 0.7.0 needs no step. 0.7.0 ignores the setting.
 
 ### Identity provider values the registry does not recognize
 
