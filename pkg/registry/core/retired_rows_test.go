@@ -358,7 +358,7 @@ func rtAssertCoreReadPaths(t *testing.T, cause string) {
 	}
 
 	// The §4.7.8 quota read counts every stored row, retired ones included.
-	q, err := reg.Quota(ctx)
+	q, err := reg.Quota(ctx, layer.Identity{}, true)
 	if err != nil {
 		t.Fatalf("Quota: %v", err)
 	}
