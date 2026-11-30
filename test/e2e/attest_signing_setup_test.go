@@ -24,6 +24,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 
 	"github.com/lennylabs/podium/internal/testharness/cmdharness"
+	sh "github.com/lennylabs/podium/internal/testharness/sigstoreharness"
 )
 
 // e2eGitHub is an in-process GitHub API that answers repository records by
@@ -220,6 +221,61 @@ func TestTrustPreset_RefusalsRegisterNothing(t *testing.T) {
 	cliWantExit(t, list, 0, "layer list")
 	cliNotContains(t, list.Stdout, `"id":"x"`, "layer list")
 	cliNotContains(t, list.Stdout, `"id": "x"`, "layer list")
+}
+
+// Spec: §7.3.1 (Trust preset) — the explicit flags that the refusal of a
+// private repository writes carry the --trust, --ref, and --trust-signer
+// the registration was given, and a registration with them, read as a
+// shell reads the pasted flags, stores the policy that the preset with the
+// same flags stores for a public repository, with the github instance on
+// every signer.
+func TestTrustPreset_RefusalFlagsRegisterTheRequestedPolicy(t *testing.T) {
+	t.Parallel()
+	h := sh.New(t)
+	home := t.TempDir()
+	rootFile := writeE2EFile(t, home, "github.json", h.TrustedRootJSON(sh.GitHubStyleRoot()...))
+	cfgPath := writeE2EFile(t, home, "registry.yaml", []byte("registry:\n  sigstore:\n    instances:\n      - name: github\n        trusted_root: "+rootFile+"\n"))
+	srv := startServerArgs(t, []string{"HOME=" + home, "PODIUM_CONFIG_FILE=" + cfgPath}, "serve", "--standalone")
+	env := brEnv(srv.BaseURL)
+	public := newE2EGitHub(t, map[string]string{"/repos/acme/finance-skills": e2eRecord("acme/finance-skills", "main", "public")})
+	private := newE2EGitHub(t, map[string]string{"/repos/acme/finance-skills": e2eRecord("acme/finance-skills", "main", "private")})
+	repo := "https://github.com/acme/finance-skills"
+	overrides := []string{"--trust", "warn", "--ref", "release/signed",
+		"--trust-signer", "https://token.actions.githubusercontent.com=https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main",
+		"--trust-signer", "https://token.actions.githubusercontent.com=https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main",
+		"--trust-require-type", "hook"}
+	preset := func(id, api string) cliResult {
+		return runPodium(t, "", env, append([]string{"layer", "register", "--id", id, "--repo", repo,
+			"--trust-preset", "github-actions", "--test-github-api", api}, overrides...)...)
+	}
+	cliWantExit(t, preset("resolved", public.URL), 0, "register a public repository with the preset")
+	res := preset("refused", private.URL)
+	cliWantExit(t, res, 1, "register a private repository with the preset")
+	_, printed, ok := strings.Cut(res.Stderr, "Register the layer with the explicit trust flags:\n")
+	if !ok {
+		t.Fatalf("the refusal names no explicit flags:\n%s", res.Stderr)
+	}
+	words, err := cmdharness.ShellWords(printed)
+	if err != nil {
+		t.Fatalf("%v in the printed flags:\n%s", err, printed)
+	}
+	cliWantExit(t, runPodium(t, "", env, append([]string{"layer", "register", "--id", "explicit", "--repo", repo}, words...)...), 0,
+		"register with the explicit flags")
+
+	want, got := shownLayer(t, srv.BaseURL, "resolved"), shownLayer(t, srv.BaseURL, "explicit")
+	for _, r := range want["trust_requirements"].([]any) {
+		for _, s := range r.(map[string]any)["signers"].([]any) {
+			s.(map[string]any)["instance"] = "github"
+		}
+	}
+	for _, k := range []string{"ref", "trust_mode", "trust_require_types", "trust_requirements"} {
+		if mustJSON(got[k]) != mustJSON(want[k]) {
+			t.Errorf("%s = %s, want %s\nflags:\n%s", k, mustJSON(got[k]), mustJSON(want[k]), printed)
+		}
+	}
+	if got["ref"] != "release/signed" || got["trust_mode"] != "warn" || len(got["trust_requirements"].([]any)[0].(map[string]any)["signers"].([]any)) != 2 {
+		t.Errorf("the explicit flags dropped an override: %v", got)
+	}
 }
 
 // Spec: §7.3.1 (Trust preset), §7.3.5 (Writing the signing workflow) — a

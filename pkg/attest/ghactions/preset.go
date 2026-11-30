@@ -63,18 +63,8 @@ type Overrides struct {
 //
 // Spec: §7.3.1 (Trust preset)
 func Resolve(rec Record, o Overrides) (Preset, error) {
-	p := Preset{Ref: SignedRef, Mode: "require"}
-	if o.Mode != "" {
-		p.Mode = o.Mode
-	}
-	if o.Ref != "" {
-		p.Ref = o.Ref
-	}
-	pairs := o.Signers
-	if len(pairs) == 0 {
-		pairs = []string{Issuer + "=" + WorkflowIdentity(rec.FullName, rec.DefaultBranch)}
-	}
-	for _, pair := range pairs {
+	p := Preset{Ref: o.ref(), Mode: o.mode()}
+	for _, pair := range o.signers(Issuer + "=" + WorkflowIdentity(rec.FullName, rec.DefaultBranch)) {
 		issuer, identity, ok := strings.Cut(pair, "=")
 		if !ok || issuer == "" || identity == "" {
 			return Preset{}, fmt.Errorf("--trust-signer %q is not <issuer>=<identity>", pair)
@@ -96,38 +86,85 @@ func bindings(rec Record) store.TrustSigner {
 	}
 }
 
-// GenericFlags names the explicit trust flags of `podium layer register`
+// GenericFlags returns the explicit trust flags of `podium layer register`
 // for a repository the preset does not cover, with a placeholder for each
-// value.
-const GenericFlags = "--trust require \\\n    --trust-signer '<issuer>=<identity>' \\\n    --trust-source-repository <repository-url> \\\n    --trust-source-repository-ref refs/heads/<branch>"
-
-// ExplicitFlags returns the trust flags of `podium layer register` that
-// state the preset's policy without the preset, for a registration the
-// preset refuses. A zero record writes placeholders for the values the
-// command could not read. instance names the Sigstore instance, and an empty
-// one leaves --trust-instance out. signer, when not empty, is the
-// <issuer>=<identity> of a shared workflow. Each value is shell-quoted.
+// value a record would supply. The flags carry the mode and the signers that
+// o requests, and --ref only when o names one, because without a record no
+// podium/signed branch of the preset's workflow is known to exist.
 //
 // Spec: §7.3.1 (Trust preset)
-func ExplicitFlags(repo Repo, rec Record, signer, instance string) string {
+func GenericFlags(o Overrides) string {
+	var flags []string
+	if o.Ref != "" {
+		flags = append(flags, "--ref "+ShellQuote(o.Ref))
+	}
+	flags = append(flags, policyFlags(o, "<issuer>=<identity>")...)
+	flags = append(flags, "--trust-source-repository <repository-url>", "--trust-source-repository-ref refs/heads/<branch>")
+	return strings.Join(flags, " \\\n    ")
+}
+
+// ExplicitFlags returns the trust flags of `podium layer register` that
+// state without the preset the policy that a registration the preset
+// refuses requested: the preset's policy with the ref, the mode, and the
+// signers of o in place of the preset's, so running the flags registers the
+// policy that was asked for rather than the preset's defaults. Each signer
+// keeps the preset's binding, as in Resolve. A zero record writes
+// placeholders for the values the command could not read. instance names
+// the Sigstore instance, and an empty one leaves --trust-instance out. Each
+// value is shell-quoted.
+//
+// Spec: §7.3.1 (Trust preset)
+func ExplicitFlags(repo Repo, rec Record, o Overrides, instance string) string {
 	branch, repoID, ownerID, name := "<default-branch>", "<repository-id>", "<owner-id>", repo.FullName()
 	if rec.ID > 0 {
 		branch, repoID, ownerID, name = rec.DefaultBranch, formatID(rec.ID), formatID(rec.OwnerID), rec.FullName
 	}
-	if signer == "" {
-		signer = Issuer + "=" + WorkflowIdentity(name, branch)
-	}
-	flags := []string{
-		"--ref " + ShellQuote(SignedRef),
-		"--trust require",
-		"--trust-signer " + ShellQuote(signer),
-		"--trust-source-repository " + ShellQuote(repoNamed(name).URL()),
-		"--trust-source-repository-id " + ShellQuote(repoID),
-		"--trust-source-owner-id " + ShellQuote(ownerID),
-		"--trust-source-repository-ref " + ShellQuote("refs/heads/"+branch),
-	}
+	flags := []string{"--ref " + ShellQuote(o.ref())}
+	flags = append(flags, policyFlags(o, Issuer+"="+WorkflowIdentity(name, branch))...)
+	flags = append(flags,
+		"--trust-source-repository "+ShellQuote(repoNamed(name).URL()),
+		"--trust-source-repository-id "+ShellQuote(repoID),
+		"--trust-source-owner-id "+ShellQuote(ownerID),
+		"--trust-source-repository-ref "+ShellQuote("refs/heads/"+branch),
+	)
 	if instance != "" {
 		flags = append(flags, "--trust-instance "+ShellQuote(instance))
 	}
 	return strings.Join(flags, " \\\n    ")
+}
+
+// policyFlags returns the --trust flag of the mode o requests and a
+// --trust-signer for each signer it requests, in the order given, with
+// preset as the one signer when o names none.
+func policyFlags(o Overrides, preset string) []string {
+	flags := []string{"--trust " + ShellQuote(o.mode())}
+	for _, s := range o.signers(preset) {
+		flags = append(flags, "--trust-signer "+ShellQuote(s))
+	}
+	return flags
+}
+
+// mode returns the mode o requests: its Mode, or require.
+func (o Overrides) mode() string {
+	if o.Mode != "" {
+		return o.Mode
+	}
+	return "require"
+}
+
+// ref returns the ref o requests: its Ref, or SignedRef.
+func (o Overrides) ref() string {
+	if o.Ref != "" {
+		return o.Ref
+	}
+	return SignedRef
+}
+
+// signers returns the <issuer>=<identity> pairs o requests: its Signers,
+// or preset, the preset's own signer, when it names none.
+func (o Overrides) signers(preset string) []string {
+	if len(o.Signers) > 0 {
+		return o.Signers
+	}
+	return []string{preset}
 }
