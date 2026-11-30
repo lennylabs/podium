@@ -212,7 +212,7 @@ func (a *AttestationCycle) noteVisibility(ctx context.Context, w *store.Visibili
 	// withdraws the layer from learns of it.
 	if a.publish != nil {
 		prior := before.vis
-		a.publish(ctx, core.EventScope{TenantID: a.layer.TenantID, Layers: []string{a.layer.ID}, Prior: &prior},
+		a.publish(ctx, core.EventScope{TenantID: a.layer.TenantID, Layers: []string{a.layer.ID}, Prior: &prior, PriorUserDefined: a.layer.UserDefined},
 			string(audit.EventLayerConfigChanged), map[string]any{
 				"layer": a.layer.ID, "action": "visibility", "cause": VisibilityCauseCycle,
 			})

@@ -23,9 +23,11 @@ A layer's `visibility:` block takes one or more of these fields.
 | `public: true` | Anyone, including unauthenticated callers. |
 | `organization: true` | Any authenticated user in the tenant org. |
 | `groups: [<oidc-group>, ...]` | Members of the listed OIDC groups. |
-| `users: [<user-id>, ...]` | The listed identifiers, matched by OIDC subject or email. |
+| `users: [<user-id>, ...]` | The listed identifiers, matched by OIDC subject or email. A user-defined layer matches its owner's subject only. |
 
 Multiple fields combine as a union. A layer with `groups: [acme-finance]` and `users: [security-lead@acme.com]` is visible to every member of `acme-finance` and to that one additional identity.
+
+A `users` entry of an admin-defined layer matches a caller whose subject or whose email equals it. The identity provider issues subjects and emails from separate namespaces, so an entry admits two accounts when one account's subject equals the other's email. Declare `users` entries only on an identity provider whose subjects cannot take the value of another account's email, such as one that issues opaque subject identifiers.
 
 Each `groups` and `users` entry is a non-empty string with no control character, such as a line feed or a tab. The registry matches an entry exactly as written, including any surrounding white space. A layer registration or update that carries any other entry is refused with `registry.invalid_argument`, and so is a registration whose owner or implicit `users` entry, taken from the caller's identity, contains a control character. A `registry.yaml` declaration or a `.layer-config` file that carries any other entry stops the registry at startup with `config.invalid`.
 
@@ -36,6 +38,14 @@ The registry enforces visibility on every call. A call that visibility rejects r
 > [!IMPORTANT]
 > A registry with no identity provider, a registry with `PODIUM_IDENTITY_PROVIDER=external`, a catalog read from a filesystem source, and a registry in public mode do not enforce visibility, so every caller sees every layer whatever its declaration. [When visibility is not enforced](#when-visibility-is-not-enforced) lists each case.
 
+### OAuth scope narrowing
+
+A token can carry scopes in the `podium:` namespace that narrow the caller's view below its layer visibility. The registry reads them from the token's `scope` and `scp` claims, and splits a string claim, and each element of an array claim, on white space. A grant has the form `podium:<action>:<resource>[@<version>]`, where the action is `read`, `load`, or `write`. The resource is an artifact ID or domain path, a path followed by `/*` that covers the path and everything beneath it, or `*` for the whole catalog, as in `podium:read:finance/*` or `podium:load:finance/ap/pay-invoice@1.x`. A version pin after `@` limits a `load` grant to the versions it matches.
+
+The caller discovers an artifact, in search results and domain listings, when its layer visibility admits the artifact and a `read` or `load` grant names it. The caller loads an artifact when its layer visibility admits the artifact and a `load` grant names it, with a pin that matches the version when the grant carries one. A `read` grant alone does not let the caller load the artifact.
+
+Any scope that begins with `podium:`, in any letter case, turns narrowing on. A scope in that namespace that does not have the grant form grants nothing. Such scopes include `podium:read` with no resource, `podium:Load:finance/*` with a capitalized action, `podium:read:/*` with an empty path before `/*`, and `podium:load:finance/*@` with an empty version pin. A token whose only `podium:` scopes are malformed therefore reaches no artifact. Scopes outside the namespace, such as `openid` and `groups`, leave the view unchanged.
+
 ### Where group membership comes from
 
 Layer visibility references group names. Group membership reaches the registry through the OIDC `groups` claim of the caller's token, or through a SCIM 2.0 push from the IdP. An IdP that emits group identifiers instead of names needs `PODIUM_IDP_GROUP_MAPPING` to translate them. Under `trusted-headers`, the registry does not expand `groups:` filters against a SCIM directory, as [Gateway (trusted headers)](../identity/trusted-headers) describes. [Groups and SCIM](../identity/groups) covers both paths and their settings.
@@ -44,7 +54,7 @@ SCIM is recommended once group-based visibility gates artifacts that matter, bec
 
 ### Deployment defaults
 
-`PODIUM_DEFAULT_LAYER_VISIBILITY` sets the visibility an admin-defined layer takes when it registers without a `visibility:` block. It accepts `public`, `organization`, or `private`. Without an explicit setting, the value follows whether identity is configured:
+`PODIUM_DEFAULT_LAYER_VISIBILITY` sets the visibility an admin-defined layer takes when it registers without a `visibility:` block. It accepts `public`, `organization`, or `private`, and any other value stops the registry at startup with `config.invalid`. Without an explicit setting, the value follows whether identity is configured:
 
 | Registry state | Default for an admin-defined layer with no declaration |
 |:--|:--|
@@ -53,7 +63,7 @@ SCIM is recommended once group-based visibility gates artifacts that matter, bec
 
 The default changes when identity is turned on so that admin-defined layers do not stay open by accident.
 
-A user-defined layer is a separate case. Its visibility is implicitly `users: [<registrant>]`, derived from the authenticated caller at registration, and it cannot be widened. The deployment default does not apply to it.
+A user-defined layer is a separate case. Its visibility is implicitly `users: [<registrant>]`, where the entry is the registrant's verified subject, and it cannot be widened. The registry matches that entry against a caller's subject only, so a caller whose email equals the registrant's subject does not see the layer. A registry with no identity provider verifies no caller and stores the `owner` the registration request names instead; once an identity provider is configured, such an owner admits the user only when it equals the subject the provider issues. The deployment default does not apply to it.
 
 ---
 
