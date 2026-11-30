@@ -88,7 +88,7 @@ podium.your-team.example {
 }
 ```
 
-Any reverse proxy that forwards requests to the bind address and terminates TLS for the `endpoint:` host serves the same purpose.
+Any reverse proxy that forwards requests to the bind address and terminates TLS for the `endpoint:` host serves the same purpose. Such a proxy also forwards `/metrics`, which the registry serves without a credential on a loopback bind. Set `PODIUM_METRICS_TOKEN`, or have the proxy refuse the path, as [Protect the metrics endpoint](../operations/observability#protect-the-metrics-endpoint) describes.
 
 ### Run as a service
 
@@ -215,7 +215,7 @@ For everyday team use, enable the `oidc-jwt` provider instead. Each developer au
 ## Operations
 
 - **Performance.** A single-node deployment is sized for tens of developers rather than thousands of QPS. For higher scale, see [Clustered](clustered).
-- **Observability.** A Prometheus endpoint is served on `/metrics` unless `PODIUM_METRICS=false` turns it off. The reference Grafana dashboard is in the repository at `deploy/grafana-dashboard.json`. [Audit and observability](../operations/observability) covers metrics, tracing, and the audit stream.
+- **Observability.** A Prometheus endpoint is served on `/metrics` unless `PODIUM_METRICS=false` turns it off. On a non-loopback bind it needs `PODIUM_METRICS_TOKEN` or `PODIUM_METRICS_ADDR`, as [Protect the metrics endpoint](../operations/observability#protect-the-metrics-endpoint) describes. The reference Grafana dashboard is in the repository at `deploy/grafana-dashboard.json`. [Audit and observability](../operations/observability) covers metrics, tracing, and the audit stream.
 - **Backup.** Snapshot `~/.podium/standalone/` and the audit log together, as [Backup and restore](../operations/backup-restore) describes. The snapshot holds the signing key, which the registry needs to serve the rows it signed.
 - **Upgrades.** Replace the binary and restart it, after taking a backup. [Upgrading](../operations/upgrading) covers releases that migrate stored values, and [Upgrade notes](../operations/upgrade-notes) gives the release-specific steps.
 - **Signing key.** [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers rotating the key and recovering from a lost one.

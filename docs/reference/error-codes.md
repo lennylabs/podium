@@ -88,6 +88,7 @@ The envelope reaches each consumer as follows:
 | Layer write | A layer write that the [layer write authorization rule](http-api#layer-write-authorization) authorizes on neither arm. That is an admin-defined layer written by a caller without the per-tenant admin role, or a user-defined layer written by a caller who is neither its stored owner nor a tenant admin. A caller who resolves no subject is included. | none |
 | Local source | A registration, a filesystem-path patch, a restore, or a reingest of a layer that names a filesystem path on the registry host, by a caller without the per-tenant admin role. The [local-source authorization rule](http-api#local-source-authorization) governs it. | `"local_source"` |
 | Admin-only fields | A registration that asserts `owner`, `public`, `organization`, `groups`, or `users`, by a caller without the per-tenant admin role. These fields are read on a tenant admin's registration alone. | `"admin_only_fields"` |
+| Metrics token | A `/metrics` request that does not carry `PODIUM_METRICS_TOKEN` as an `Authorization: Bearer` credential, on a registry that sets the token. [Protect the metrics endpoint](../deployment/operations/observability#protect-the-metrics-endpoint) gives the rule. | none |
 
 Notes on the layer arms:
 
@@ -388,7 +389,7 @@ For `quota.search_qps_exceeded`, `quota.materialize_rate_exceeded`, and `quota.a
 | `registry.method_not_allowed` | `load_artifact` was called with a method other than `GET` or `HEAD`. |
 | `registry.not_found` | The named artifact, layer, webhook receiver, object, or tenant quota record does not exist, or the caller cannot see it. Returned as `404`. |
 | `registry.tenant_not_found` | A tenant lookup or write named an ID that is not provisioned. Returned as `404` by `PATCH` and `DELETE /v1/admin/tenants/{id}`. |
-| `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. Returned as `500`. |
+| `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. Returned as `500`, and as `503` by the quota read and by a layer update whose conditional write kept losing to another writer. |
 | `registry.unknown` | A batch-load item failed for a reason that maps to no more specific code. Carried in that item's error envelope. The batch itself stays `200`. |
 
 ### visibility.*

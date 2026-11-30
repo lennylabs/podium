@@ -135,11 +135,12 @@ func TestClaimIdentity_ClaimNames(t *testing.T) {
 func TestClaimIdentity_DerivesEmailOrgAndScopes(t *testing.T) {
 	t.Parallel()
 	id, err := claimIdentity(jwt.MapClaims{
-		"idsub":  "alice-pairwise",
-		"email":  "alice@acme.com",
-		"org_id": "acme",
-		"scope":  "podium:read:finance/*",
-		"scp":    []any{"podium:load:finance/ap/pay-invoice@1.x"},
+		"idsub":          "alice-pairwise",
+		"email":          "alice@acme.com",
+		"email_verified": true,
+		"org_id":         "acme",
+		"scope":          "podium:read:finance/*",
+		"scp":            []any{"podium:load:finance/ap/pay-invoice@1.x"},
 	}, claimNames{Subject: "idsub", Groups: "roles"})
 	if err != nil {
 		t.Fatalf("claimIdentity: %v", err)

@@ -14,7 +14,7 @@ Each endpoint entry gives the method and path, the authorization it requires, it
 
 ## Authentication
 
-Every call carries an OAuth-attested identity. The registry validates the JWT signature, reads claims (`sub`, `email`, `groups`), and composes the caller's effective view.
+Every call carries an OAuth-attested identity. The registry validates the JWT signature, reads claims (`sub`, `groups`, and `email` when the token's `email_verified` claim is `true`, or whenever `PODIUM_ACCEPT_UNVERIFIED_EMAIL` is set), and composes the caller's effective view. [Verified email](../deployment/content/access-control#verified-email) describes the email rule.
 
 | Header | Value |
 |:--|:--|
@@ -80,7 +80,7 @@ Every response the callback emits clears `__Host-podium_auth`, which makes the t
 
 #### `POST /v1/ui/auth/sign-out`
 
-Clears both cookies on every request it serves.
+Clears both cookies on every request it serves. The response carries `Clear-Site-Data: "cache"`, so the browser discards the responses it cached for the registry and the next person to use the browser reads none of them.
 
 #### Browser-origin gate
 
@@ -136,7 +136,7 @@ GET /v1/ui/session
 | `browser_auth.enabled` | Whether the browser flow is enabled on this deployment. |
 | `browser_auth.sign_in_path`, `browser_auth.sign_out_path` | Present only when the browser flow is enabled, because the flow's routes are registered only then. |
 | `subject` | The verified subject of the request that asked. Present only when one resolves. |
-| `email` | The requesting caller's own email as the configured identity provider recorded it. Present only where one resolves and is non-empty. It belongs to the caller that asked and to no other caller. |
+| `email` | The requesting caller's own email as the configured identity provider recorded it, which under `oidc-jwt` and `injected-session-token` is the token's email only when its `email_verified` claim is `true`, unless `PODIUM_ACCEPT_UNVERIFIED_EMAIL` is set. Present only where one resolves and is non-empty. It belongs to the caller that asked and to no other caller. |
 | `layer_capabilities.manage_any_layer` | Whether this deployment's layer endpoints admit this caller on the `admin` arm. See the notes below. |
 
 The response carries no other field. In particular, it carries no issuer, client identifier, endpoint, filesystem path, or other configuration value. It carries no subject, email, or authorization belonging to any caller other than the one that asked.
@@ -196,6 +196,23 @@ X-Podium-Trace-Id: 4bf92f3577b34da6a3ce929d0e0e4736
 ```
 
 The header names an audit trace ID and carries no trace context. It neither starts nor parents a span, and it has no effect on the registry's sampling decision. `podium-mcp` sends it on the registry requests of a meta-tool call when its trace export is off, so its local audit records and the registry's share the ID.
+
+## Response caching
+
+Every response under `/v1/`, under `/scim/v2/`, and on the [`/objects/{key}` route](#object-bytes) depends on the caller's identity, because the registry filters it by the caller's visibility. Each such response, an error response included, carries the `private` cache directive, so a CDN or a proxy in front of the registry does not store it and serve it to another caller.
+
+| Response | `Cache-Control` |
+|:--|:--|
+| Every response under `/v1/`, under `/scim/v2/`, and on `/objects/` | `private, no-cache` |
+| `/healthz`, `/readyz`, `/metrics`, and the web UI assets under `/app/` | None from this rule |
+
+Under `no-cache`, a cache that belongs to the caller keeps a response only to revalidate it, and the registry evaluates the caller's visibility again before it answers `304`. A browser that kept a response therefore receives it again only while the caller is still entitled to it.
+
+`GET` and `HEAD` on `/objects/{key}` and a served [attestation bundle](#get-an-attestation) also carry an `ETag` that names their content: `"sha256:<key>"` for an object, and `"<digest>"` for a bundle. A request whose `If-None-Match` matches the tag is answered with `304` and no body after the visibility check, and with the route's not-found response when the caller fails it.
+
+[Sign-out](#post-v1uiauthsign-out) answers with `Clear-Site-Data: "cache"`, so the browser discards the responses it cached for the registry.
+
+An object fetched through a presigned S3 URL comes from the bucket and carries `public, max-age=31536000, immutable`, because any holder of the URL can fetch it until it expires.
 
 ---
 
@@ -617,7 +634,7 @@ GET /v1/attestations/{digest}
 
 `{digest}` is the attestation digest that the `attestations` member of a `load_artifact` response names, in the form `sha256:` followed by 64 lowercase hexadecimal digits.
 
-**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. The registry reads the layer from each linked version. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists.
+**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. The registry reads the layer from each linked version. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists. The registry also withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see. A subject that matches no served version, such as an artifact removed after the bundle was signed, withholds nothing. A withheld bundle is answered as a digest the registry does not store.
 
 **Response.** `200` with the bundle bytes in canonical base64 (standard alphabet with padding):
 
@@ -625,7 +642,7 @@ GET /v1/attestations/{digest}
 {"bundle": "eyJtZWRpYVR5cGUiOiJhcHBsaWNhdGlvbi92bmQuZGV2LnNpZ3N0b3JlLmJ1bmRsZS52MC4zK2pzb24iLC4uLn0="}
 ```
 
-The response carries `Cache-Control: private, max-age=31536000, immutable`, because the bytes of a digest never change. Apply your own size limit to the response.
+The response carries `Cache-Control: private, no-cache` and the `ETag` `"<digest>"`. A request whose `If-None-Match` matches the tag is answered with `304` only for a caller the authorization above admits, so a caller whose request would be answered `404` never receives `304`. Apply your own size limit to the response.
 
 **Errors.** `404 registry.not_found` for a caller who sees no linked version, for a digest the registry does not store, and for a `{digest}` that is not in the form above, so a caller who sees no linked version cannot tell whether the bundle exists.
 
@@ -1608,13 +1625,13 @@ GET /v1/scope/preview
 
 ## Quota
 
-Returns the limits the registry enforces against the calling tenant and the tenant's current usage.
+Returns the limits the registry enforces against the calling tenant and the current storage usage, counted over the tenant for a tenant admin and over the caller's own view for every other caller.
 
 ```
 GET /v1/quota
 ```
 
-**Authorization.** Any caller. The endpoint is read-only and not admin-gated, because quota visibility is informational.
+**Authorization.** Any caller. The endpoint is read-only and not admin-gated, because quota visibility is informational. The storage usage depends on the caller: a tenant admin reads the tenant's usage, and every other caller, an anonymous caller included, reads the usage of the artifacts it can see. A tenant-wide figure would move whenever content is stored in a layer the caller cannot see.
 
 **Response.**
 
@@ -1628,17 +1645,29 @@ GET /v1/quota
     "audit_volume_per_day": 1073741824,
     "max_user_layers": 3
   },
-  "usage": { "storage_bytes": 1234567 }
+  "usage": { "storage_bytes": 1234567, "scope": "tenant" }
 }
 ```
 
 `limits` uses the field names `GET /v1/admin/tenants` uses.
 
+| `usage` field | Value |
+|:--|:--|
+| `storage_bytes` | With the scope `tenant`, the bytes of every stored manifest and every stored author attestation bundle in the tenant. With the scope `visible`, the bytes of the stored manifests the caller can read under layer visibility and its read scope, with no attestation bundle. |
+| `scope` | `tenant` for a tenant admin whose token carries no read scope, and `visible` for every other caller, a tenant admin with a read-scoped token included. An admin check the registry cannot evaluate reports `visible`. |
+
 | Field | Reported value |
 |:--|:--|
 | `search_qps`, `materialize_rate`, `audit_volume_per_day` | The limit the registry enforces against the calling tenant. A zero tenant value is replaced by the deployment default (`PODIUM_QUOTA_SEARCH_QPS`, `PODIUM_QUOTA_MATERIALIZE_RATE`, or `PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY`). A negative tenant value disables the budget for that tenant. A `0` in these fields means the budget is not enforced, so they can differ from the stored values that `GET /v1/admin/tenants` reports. |
-| `storage_bytes` | The stored value. `usage.storage_bytes` counts the stored manifests and the stored author attestation bundles. |
+| `storage_bytes` | The stored value. |
 | `max_user_layers` | The stored value. A positive value is the enforced cap. A zero value selects the deployment default, which is `PODIUM_MAX_USER_LAYERS` when the deployment sets it and 3 otherwise. A negative value disables the cap. |
+
+**Errors.**
+
+| Code | When |
+|:--|:--|
+| `404 registry.not_found` | The request's tenant does not exist. |
+| `503 registry.unavailable` | The registry could not read the tenant record or the stored usage. The message carries no detail of the failing store. |
 
 **Notes.**
 
@@ -1699,7 +1728,7 @@ HEAD /objects/{key}
 |:--|:--|
 | `key` | A content hash. |
 
-**Response.** `GET` streams the bytes. `HEAD` reports the size without streaming the body.
+**Response.** `GET` streams the bytes. `HEAD` reports the size without streaming the body. Both carry `Cache-Control: private, no-cache` and `ETag: "sha256:<key>"`. A request whose `If-None-Match` matches the tag is answered with `304` and no body after the visibility check, so a cached copy is reused only while the caller can still read it (see [Response caching](#response-caching)).
 
 **Notes.**
 
@@ -2118,7 +2147,11 @@ A Prometheus scrape endpoint.
 GET /metrics
 ```
 
-**Availability.** Mounted by default. `PODIUM_METRICS=false` removes the endpoint and the per-request recording. See [Metrics](../deployment/operations/observability#metrics) for what the registry records.
+**Availability.** Mounted by default on a loopback bind with no declared fronting proxy (`trusted-headers`, `external`, or `PODIUM_TRUSTED_PROXY_SECRET`). `PODIUM_METRICS=false` removes the endpoint and the per-request recording. On a non-loopback bind the main listener serves it only when `PODIUM_METRICS_TOKEN` is set, and `PODIUM_METRICS_ADDR` moves it to a separate listener. See [Protect the metrics endpoint](../deployment/operations/observability#protect-the-metrics-endpoint) and [Metrics](../deployment/operations/observability#metrics) for what the registry records.
+
+**Authorization.** When `PODIUM_METRICS_TOKEN` is set, `Authorization: Bearer <token>`.
+
+**Errors.** `403 auth.forbidden` when a token is set and the request does not carry it.
 
 ---
 

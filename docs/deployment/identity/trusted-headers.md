@@ -15,7 +15,7 @@ The registry does not verify the headers, so `trusted-headers` depends on every 
 | Header | Carries |
 | --- | --- |
 | `X-Podium-User-Sub` | The caller's subject. A request without it is anonymous. |
-| `X-Podium-User-Email` | The caller's email. |
+| `X-Podium-User-Email` | The caller's email. The registry treats it as the caller's verified email, so the gateway sets it only to an address its identity provider verified. |
 | `X-Podium-User-Groups` | The caller's groups, comma-separated. |
 | `X-Podium-User-Org` | The caller's organization, which a multi-tenant registry routes by. A single-tenant registry ignores it. |
 | `X-Podium-Proxy-Secret` | The shared secret matched against `PODIUM_TRUSTED_PROXY_SECRET`. |
@@ -60,6 +60,8 @@ The registry does not consult a SCIM directory under this provider. A `groups:` 
 | Multi-tenant | `X-Podium-User-Org` selects among tenants, and a co-resident process can reach a loopback bind. The proxy secret is therefore required on every bind address, and an unset secret fails to start with `config.trusted_headers_multitenant_no_secret`. |
 
 The proxy secret is the registry's only request-level control over header trust, because the registry serves HTTP and TLS terminates upstream. The `--allow-public-bind` flag, or `PODIUM_ALLOW_PUBLIC_BIND`, records the operator's assumption that an upstream control the registry cannot verify, such as mutual TLS, a firewall, or a network policy, keeps the registry reachable only through the gateway.
+
+The gateway forwards `/metrics` as it forwards every other path, so under `trusted-headers` the registry serves no `/metrics` without `PODIUM_METRICS_TOKEN` or `PODIUM_METRICS_ADDR`, even on a loopback bind. [Protect the metrics endpoint](../operations/observability#protect-the-metrics-endpoint) gives the settings.
 
 ## A gateway that rewrites Host
 
