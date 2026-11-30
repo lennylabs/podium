@@ -30,7 +30,7 @@ Every vector the registry writes records the layer of the artifact or `DOMAIN.md
 | Weaviate Cloud | The `layer` text property of each object, with `field` tokenization. |
 | Qdrant Cloud | The `layer` payload field. The registry creates keyword payload indexes on `tenant_id` and `layer` at startup. |
 
-When the store retention sweep purges an unregistered layer at the end of its recovery window, it deletes that layer's vectors from the backend first: a `DELETE` by layer on pgvector and sqlite-vec, a delete by metadata filter on Pinecone, a delete by payload filter on Qdrant Cloud, and a batch delete on Weaviate Cloud. A sweep whose deletion fails purges no layer and retries on its next run.
+When the store retention sweep purges an unregistered layer at the end of its recovery window, it deletes that layer's vectors from the backend first, and purges the layer's records only after the deletion succeeds: a `DELETE` by layer on pgvector and sqlite-vec, a list of the vector IDs under the layer's prefix and a delete by ID on Pinecone (an index that does not list by prefix gets a delete by metadata filter), a delete by payload filter on Qdrant Cloud, and a batch delete on Weaviate Cloud. Weaviate Cloud deletes by layer only from a collection whose `layer` property has `field` tokenization. A layer whose deletion fails is deferred alone and retried on the next run; the other layers purge.
 
 A search reads at most `PODIUM_VECTOR_SEARCH_MAX_ROWS` vectors, 1000 by default, across the requests it makes when the first request returns too few usable matches. The [configuration reference](../../reference/configuration) lists the variable.
 

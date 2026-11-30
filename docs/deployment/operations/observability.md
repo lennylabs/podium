@@ -285,6 +285,7 @@ The repository holds a reference Grafana dashboard at `deploy/grafana-dashboard.
 | `podium_visibility_denied_total` | Counter | Reads rejected by visibility filtering. |
 | `podium_cache_hits_total`, `podium_cache_misses_total` | Counter | Hits and misses on the cache of `DOMAIN.md` import-glob expansions. |
 | `podium_ingest_success_total`, `podium_ingest_failure_total` | Counter | Ingest attempts that succeeded or failed. |
+| `podium_layer_purge_deferred_total` | Counter | Expired unregistered layers whose purge the retention sweep deferred because their vectors could not be deleted. It carries no labels; the `layer.purge_deferred` audit event names the layer. |
 | `podium_vector_outbox_depth` | Gauge | Pending rows in the external-vector-backend outbox. |
 | `podium_audit_queue_depth{destination}` | Gauge | Audit records queued for the `http` or `otlp` destination. |
 | `podium_audit_dropped_total{destination,reason}` | Counter | Audit records dropped for the `file`, `stdout`, `http`, or `otlp` destination. |

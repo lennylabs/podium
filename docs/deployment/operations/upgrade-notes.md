@@ -285,12 +285,16 @@ From 0.8.0, every vector records the layer of the artifact or `DOMAIN.md` it emb
 
 ### Layer purge deletes the layer's vectors
 
-From 0.8.0, the store retention sweep deletes an unregistered layer's search vectors, those of its artifacts and of its `DOMAIN.md` files, when it purges the layer at the end of the recovery window. 0.7.0 purged the layer's records and left its vectors in the vector backend.
+From 0.8.0, the store retention sweep deletes an unregistered layer's search vectors, those of its artifacts and of its `DOMAIN.md` files, and the layer's rows of the vector outbox, when it purges the layer at the end of the recovery window. 0.7.0 purged the layer's records and left its vectors in the vector backend.
 
-- The sweep deletes the vectors before it purges any layer. When the vector backend does not confirm a deletion, the sweep logs `store retention: purge expired layer deletions deferred` and purges no layer until a later run deletes the vectors. An unreachable managed backend therefore delays the purge of expired layers.
-- On Pinecone the deletion is a delete by metadata filter, on Qdrant Cloud a delete by payload filter, and on Weaviate Cloud a batch delete.
-- Vectors that record no layer, such as those 0.7.0 wrote, are not deleted by the sweep. A full `podium admin reembed` rewrites the vectors of the layers that are registered.
-- A rollback to 0.7.0 needs no step.
+- The sweep purges each expired layer on its own: it deletes the layer's vectors, and purges the layer only after the vector backend confirms the deletion. A layer whose deletion fails stays unregistered and is retried at the next run, and the other layers purge in the same run. Each deferral writes a log line that starts with `store retention: purge of layer`, increments `podium_layer_purge_deferred_total`, and records a `layer.purge_deferred` audit event that names the tenant, the layer, and the reason. Alert on the counter: a layer that `podium admin erase` unregistered is not erased while its purge is deferred.
+- When the configured vector backend did not open at startup, the sweep defers every expired layer until a start that opens it.
+- On Pinecone the registry writes vector IDs that carry the tenant and the layer as a prefix, so the sweep lists a layer's IDs and deletes them by ID, which a serverless index accepts. A pod-based index that does not list by prefix is purged with a delete by metadata filter. A vector that 0.7.0 wrote keeps its `<artifact>@<version>` ID until a re-embed rewrites it under the new ID; run `podium admin reembed` with no flags in each tenant after the upgrade, as the previous section describes, and then re-create the index if you need the old IDs gone.
+- On Weaviate Cloud the sweep deletes by layer only from a collection whose `layer` property has `field` tokenization. On a collection that 0.7.0 created, every layer purge is deferred until you re-create the collection as [Vector search restricted to visible layers](#vector-search-restricted-to-visible-layers) describes.
+- On a vector backend that reports vectors without a layer, the sweep also deletes the layer's vectors that 0.7.0 wrote, by the key of each of its versions and `DOMAIN.md` paths. A vector without a layer whose artifact the registry no longer holds stays in the index; re-create the index or collection and run `podium admin reembed` with no flags in every tenant to remove it. On pgvector and sqlite-vec the startup repair already deletes such vectors.
+- The outbox drain writes a row with the layer of its artifact, and drops, without writing, a row whose layer is not registered, such as a row queued before its layer was unregistered.
+- `podium layer restore` and `podium layer list --deleted` stop at the recovery window. A restore of a layer unregistered more than `PODIUM_LAYER_RECOVERY_DAYS` days ago fails with `registry.not_found`, because the sweep can already have deleted its vectors.
+- A rollback to 0.7.0 needs no step. 0.7.0 does not read the prefixed Pinecone IDs that 0.8.0 writes, so run a full re-embed under 0.7.0 on Pinecone.
 
 ## 0.7.0
 
