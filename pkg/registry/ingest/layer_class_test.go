@@ -34,11 +34,11 @@ func (s *classFailStore) ListDeletedLayerConfigs(ctx context.Context, tenantID s
 	return s.Store.ListDeletedLayerConfigs(ctx, tenantID)
 }
 
-func (s *classFailStore) DeleteArtifactRowsOfLayers(ctx context.Context, tenantID, artifactID string, layerIDs []string) error {
+func (s *classFailStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending) ([]store.TakenRow, error) {
 	if s.failDelete {
-		return errClassStore
+		return nil, errClassStore
 	}
-	return s.Store.DeleteArtifactRowsOfLayers(ctx, tenantID, artifactID, layerIDs)
+	return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending)
 }
 
 // Spec: §4.6 (Collisions) — the collision check and the takeover need the

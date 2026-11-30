@@ -11,14 +11,15 @@ import (
 
 // takeoverStore is the part of a store this test drives.
 type takeoverStore interface {
-	DeleteArtifactRowsOfLayers(ctx context.Context, tenantID, artifactID string, layerIDs []string) error
+	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending) ([]store.TakenRow, error)
+	CreateTenant(ctx context.Context, t store.Tenant) error
 	Close() error
 }
 
-// Spec: §4.6 (Collisions) — the takeover deletion of the SQL backends deletes
-// nothing for an empty layer list, and returns the error of a store it cannot
-// reach rather than reporting the rows deleted.
-func TestDeleteArtifactRowsOfLayers_EmptyListAndClosedStore(t *testing.T) {
+// Spec: §4.6 (Collisions) — the takeover of the SQL backends returns the
+// error of a store it cannot reach rather than reporting rows taken or a
+// version stored.
+func TestTakeArtifact_ClosedStore(t *testing.T) {
 	ctx := context.Background()
 	stores := map[string]func(t *testing.T) takeoverStore{
 		"sqlite": func(t *testing.T) takeoverStore {
@@ -43,13 +44,14 @@ func TestDeleteArtifactRowsOfLayers_EmptyListAndClosedStore(t *testing.T) {
 	for name, open := range stores {
 		t.Run(name, func(t *testing.T) {
 			s := open(t)
-			if err := s.DeleteArtifactRowsOfLayers(ctx, "t", "x", nil); err != nil {
-				t.Errorf("empty layer list: %v", err)
+			if err := s.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+				t.Fatalf("CreateTenant: %v", err)
 			}
 			if err := s.Close(); err != nil {
 				t.Fatalf("Close: %v", err)
 			}
-			if err := s.DeleteArtifactRowsOfLayers(ctx, "t", "x", []string{"bob"}); err == nil {
+			put := store.ManifestRecord{TenantID: "t", ArtifactID: "x", Version: "1.0.0", Layer: "org", ContentHash: "sha256:x"}
+			if _, err := s.TakeArtifact(ctx, "t", "x", &put, nil); err == nil {
 				t.Errorf("closed store: got nil, want an error")
 			}
 		})

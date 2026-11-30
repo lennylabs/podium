@@ -178,22 +178,34 @@ func (s *Memory) DeactivateTenant(_ context.Context, id string) error {
 func (s *Memory) PutManifest(_ context.Context, rec ManifestRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.placeManifestLocked(rec, nil)
+}
+
+// placeManifestLocked is the put PutManifest, PutManifestWithVectorPending,
+// and TakeArtifact share, under the store lock. It stores rec, restores a
+// tombstoned row of rec's layer with rec's hash, or classifies the row that
+// holds the key. With pending set, it writes the outbox row when it stored or
+// restored the manifest, and not on an idempotent put.
+func (s *Memory) placeManifestLocked(rec ManifestRecord, pending *VectorPending) error {
 	stampDeprecation(&rec)
 	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
 	if existing, ok := s.manifests[key]; ok {
 		if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer, existing.DeletedAt != nil); err != nil {
 			return err
 		}
+		// Same content hash on a live row is a no-op (idempotent ingest), and
+		// an existing outbox row stands.
+		if existing.DeletedAt == nil {
+			return nil
+		}
 		// Spec: §7.3.1 (Removed artifacts) — the same bytes put again by the
 		// layer that contributed a tombstoned row restore it as this put
-		// states it.
-		if existing.DeletedAt != nil {
-			s.manifests[key] = rec
-		}
-		// Same content hash on a live row is a no-op (idempotent ingest).
-		return nil
+		// states it, and a restored row is queued again, as a new one is.
 	}
 	s.manifests[key] = rec
+	if pending != nil {
+		s.vectorPending[key] = *pending
+	}
 	return nil
 }
 
@@ -204,20 +216,7 @@ func (s *Memory) PutManifest(_ context.Context, rec ManifestRecord) error {
 func (s *Memory) PutManifestWithVectorPending(_ context.Context, rec ManifestRecord, pending VectorPending) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	stampDeprecation(&rec)
-	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
-	if existing, ok := s.manifests[key]; ok {
-		if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer, existing.DeletedAt != nil); err != nil {
-			return err
-		}
-		if existing.DeletedAt == nil {
-			return nil // idempotent; an existing pending row stands
-		}
-		// A restored row is queued again, as a new one is.
-	}
-	s.manifests[key] = rec
-	s.vectorPending[key] = pending
-	return nil
+	return s.placeManifestLocked(rec, &pending)
 }
 
 // ListVectorPending returns up to limit eligible outbox rows, oldest first.
