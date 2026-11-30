@@ -174,6 +174,16 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 - White space around an entry is kept and matched as written, as in 0.7.0.
 - A rollback to 0.7.0 needs no step.
 
+### Admin-defined layers take an ID from user-defined layers
+
+From 0.8.0, an artifact ID that a user-defined layer holds no longer keeps an admin-defined layer from publishing it. 0.7.0 rejected the admin-defined layer's artifact with `ingest.collision` when a user-defined layer had ingested the ID first.
+
+- An ingest of an admin-defined layer stores its artifact and permanently deletes every version of that ID that user-defined layers hold, including versions of an unregistered user-defined layer that a restore would otherwise serve again. The registry logs each deletion with the tenant, the artifact, and both layers.
+- The first ingest of each admin-defined layer after the upgrade applies this to the IDs that 0.7.0 rejected. Each such artifact is reported as accepted, and the user-defined copy is gone.
+- A user-defined layer's next ingest reports a taken artifact with `ingest.collision` and does not count it as removed. Its owner renames the artifact to keep a personal copy.
+- Collisions between two admin-defined layers, or between two user-defined layers, are rejected as in 0.7.0.
+- A rollback to 0.7.0 needs no step. The deleted user-defined versions do not return, and the user-defined layer's next ingest under 0.7.0 is rejected with `ingest.collision` while the admin-defined layer holds the ID.
+
 ### Skills whose `SKILL.md` is missing or does not parse
 
 From 0.8.0, an artifact whose `ARTIFACT.md` declares `type: skill` and whose directory holds no `SKILL.md` is refused on its own under the unparseable-manifest rule, as an artifact whose `SKILL.md` does not parse already was. 0.7.0 failed the whole layer instead.
