@@ -34,9 +34,10 @@ func wideAliases(key, item string) string {
 // Spec: §7.5.2 (YAML anchors and aliases), §7.5.6 — a workspace sync.yaml
 // that holds an anchor or an alias, in listing_budgets, a profile, a
 // target, or a key the schema does not name, does not load. podium sync
-// save-as and a one-shot podium sync exit 1 at once with the file and the
+// save-as and a one-shot podium sync refuse it at once with the file and the
 // line, podium status takes no value from the file, and none of them
-// writes sync.yaml or the lock.
+// writes sync.yaml or the lock. save-as exits 1, and sync, a reader of the
+// defaults.attestation block, exits 2 with config.attestation_policy_unavailable.
 func TestCLI_SyncYAMLAnchorsAreRefused(t *testing.T) {
 	t.Parallel()
 	reg := cliReg(t)
@@ -71,9 +72,17 @@ func TestCLI_SyncYAMLAnchorsAreRefused(t *testing.T) {
 			cliContains(t, res.Stderr, anchorRefusal, "save-as states the refusal")
 
 			res = runPodium(t, ws, nil, "sync", "--registry", reg, "--target", ws, "--harness", "none")
-			cliWantExit(t, res, 1, "a one-shot sync")
+			cliWantExit(t, res, 2, "a one-shot sync")
+			cliContains(t, res.Stderr, "error: config.attestation_policy_unavailable: ", "sync names the code")
 			cliContains(t, res.Stderr, cfgPath+where, "sync names the file and the line")
 			cliContains(t, res.Stderr, anchorRefusal, "sync states the refusal")
+
+			for _, args := range [][]string{{"sync", "--check"}, {"sync", "--config", cfgPath}} {
+				res = runPodium(t, ws, nil, args...)
+				cliWantExit(t, res, 2, strings.Join(args, " "))
+				cliContains(t, res.Stderr, "error: config.attestation_policy_unavailable: ", strings.Join(args, " ")+" names the code")
+				cliContains(t, res.Stderr, cfgPath+where, strings.Join(args, " ")+" names the file and the line")
+			}
 
 			res = runPodium(t, ws, nil, "status")
 			cliWantExit(t, res, 0, "status")

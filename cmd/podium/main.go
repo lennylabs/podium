@@ -336,8 +336,7 @@ func syncCmd(args []string) int {
 	home, _ := os.UserHomeDir()
 	merged, workspace, merrr := sync.LoadMergedConfig(ws, home)
 	if merrr != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", merrr)
-		return 1
+		return syncConfigLoadExit(merrr)
 	}
 	if workspace == "" {
 		workspace = ws
@@ -600,8 +599,7 @@ func runWatchLoop(opts sync.Options, overlay string, budget sync.EffectiveListin
 func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, dryRun, check, watch, asJSON bool) int {
 	cfg, err := sync.ReadConfigFile(configPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 1
+		return syncConfigLoadExit(err)
 	}
 	if cfg == nil {
 		fmt.Fprintf(os.Stderr, "error: config not found: %s\n", configPath)
@@ -629,8 +627,7 @@ func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, 
 	home, _ := os.UserHomeDir()
 	merged, _, err := sync.LoadMergedConfig(workspace, home)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 1
+		return syncConfigLoadExit(err)
 	}
 	budgets, code := resolveTargetBudgets(merged, plans)
 	if code != 0 {
@@ -939,8 +936,7 @@ func runSyncCheck() int {
 	home, _ := os.UserHomeDir()
 	merged, _, err := sync.LoadMergedConfig(ws, home)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 1
+		return syncConfigLoadExit(err)
 	}
 	// Spec: §7.5 (Author attestation) — --check loads the consumer trust
 	// policy and refuses as a sync start does.

@@ -963,9 +963,12 @@ func TestPublishing_MissingConfigExits2(t *testing.T) {
 	}
 }
 
-// A malformed sync.yaml is a config-load failure and exits 1, matching the
-// sync.ReadConfigFile parse-error path.
-func TestPublishing_MalformedConfigExits1(t *testing.T) {
+// A --config file that the schema decode refuses does not load for any
+// consumer of its defaults.attestation block, so podium sync refuses it with
+// config.attestation_policy_unavailable and exits 2.
+//
+// Spec: §7.5.2 (defaults.attestation)
+func TestPublishing_MalformedConfigExits2(t *testing.T) {
 	t.Parallel()
 	ws := t.TempDir()
 	dir := filepath.Join(ws, ".podium")
@@ -977,8 +980,8 @@ func TestPublishing_MalformedConfigExits1(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	res := runPodium(t, "", nil, "sync", "--config", path)
-	if res.Exit != 1 {
-		t.Fatalf("sync --config (malformed) exit=%d, want 1\nstderr=%s", res.Exit, res.Stderr)
+	if res.Exit != 2 || !strings.Contains(res.Stderr, "error: config.attestation_policy_unavailable: "+path+": ") {
+		t.Fatalf("sync --config (malformed) exit=%d, want 2 with the code and the file\nstderr=%s", res.Exit, res.Stderr)
 	}
 }
 
