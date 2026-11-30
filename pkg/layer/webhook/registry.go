@@ -80,6 +80,18 @@ func (r *Registry) Verify(id string, body []byte, signature, secret string) erro
 	return p.Verify(body, signature, secret)
 }
 
+// ConstantWork reports whether the provider registered under id declares
+// that its check hashes the body exactly once (ConstantWork). An id that
+// names no provider reports false.
+func (r *Registry) ConstantWork(id string) bool {
+	p, ok := r.Get(id)
+	if !ok {
+		return false
+	}
+	_, ok = p.(ConstantWork)
+	return ok
+}
+
 // IDs returns every registered provider id, sorted.
 func (r *Registry) IDs() []string {
 	r.mu.RLock()

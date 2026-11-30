@@ -135,8 +135,12 @@ func TestLayerWriteAuthorization_OverAdminGrantTable(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutLayerConfig(alice-local): %v", err)
 	}
+	// org is public, so a verified non-admin sees it and the layer-write rule
+	// refuses the reingest with 403. alice-personal is visible to alice alone,
+	// so bob and the anonymous caller are answered as for an ID that names no
+	// layer (§7.3.1 Write refusals for a layer the caller cannot see).
 	if err := st.PutLayerConfig(ctx, store.LayerConfig{
-		TenantID: "t", ID: "org", SourceType: "local", LocalPath: orgDir, Owner: "alice@acme.com",
+		TenantID: "t", ID: "org", SourceType: "local", LocalPath: orgDir, Owner: "alice@acme.com", Public: true,
 	}); err != nil {
 		t.Fatalf("PutLayerConfig(org): %v", err)
 	}
@@ -155,8 +159,8 @@ func TestLayerWriteAuthorization_OverAdminGrantTable(t *testing.T) {
 		// the layer-write rule's.
 		constraint string
 	}{
-		{caller: bob, layerID: "alice-personal", want: http.StatusForbidden},
-		{caller: anon, layerID: "alice-personal", want: http.StatusForbidden},
+		{caller: bob, layerID: "alice-personal", want: http.StatusNotFound},
+		{caller: anon, layerID: "alice-personal", want: http.StatusNotFound},
 		{caller: alice, layerID: "alice-personal", want: http.StatusOK},
 		// alice owns alice-local, so the layer-write rule admits her and the
 		// local-source rule is what refuses her re-read of a host path.
@@ -182,14 +186,15 @@ func TestLayerWriteAuthorization_OverAdminGrantTable(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetLayerConfig after: %v", err)
 			}
-			if c.want != http.StatusForbidden {
+			if c.want == http.StatusOK {
 				if after.LastIngestedAt == nil {
 					t.Errorf("authorized reingest did not stamp last_ingested_at")
 				}
 				return
 			}
-			if code := layerWriteErrCode(t, body); code != "auth.forbidden" {
-				t.Errorf("code = %q, want auth.forbidden", code)
+			wantCode := map[int]string{http.StatusForbidden: "auth.forbidden", http.StatusNotFound: "registry.not_found"}[c.want]
+			if code := layerWriteErrCode(t, body); code != wantCode {
+				t.Errorf("code = %q, want %s", code, wantCode)
 			}
 			if got := layerWriteConstraint(t, body); got != c.constraint {
 				t.Errorf("details.constraint = %q, want %q", got, c.constraint)

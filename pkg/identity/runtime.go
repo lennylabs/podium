@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -310,18 +311,29 @@ func claimIdentity(claims jwt.MapClaims, names claimNames) (Identity, error) {
 	}
 	switch groups := claims[groupsKey].(type) {
 	case string:
-		if groups != "" {
+		if usableGroup(groups) {
 			id.Groups = append(id.Groups, groups)
 		}
 	case []any:
 		for _, g := range groups {
-			if s, ok := g.(string); ok && s != "" {
+			if s, ok := g.(string); ok && usableGroup(s) {
 				id.Groups = append(id.Groups, s)
 			}
 		}
 	}
 	id.Scopes = scopesFromClaims(claims)
 	return id, nil
+}
+
+// usableGroup reports whether a group value may enter an Identity: it is not
+// empty and holds no control character. A visibility entry cannot name a
+// group with a control character, so such a value grants nothing a stored
+// layer could grant, and dropping it keeps a caller from holding a name the
+// registry reserves for internal use.
+//
+// Spec: §6.3.3
+func usableGroup(g string) bool {
+	return g != "" && strings.IndexFunc(g, unicode.IsControl) < 0
 }
 
 // validateActor checks that the act claim identifies the runtime named by
