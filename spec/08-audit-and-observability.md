@@ -122,12 +122,12 @@ Defaults, configurable per deployment:
 | Audit events (metadata)             | 1 year                                                  |
 | Query text                          | 30 days (redacted to placeholders after 7 days)         |
 | Deprecated artifact versions        | 90 days after the deprecation flag is set               |
-| Layers unregistered by their owners | 30 days (artifacts soft-deleted, recoverable via admin) |
-| Artifacts removed from a layer's source | 30 days (soft-deleted, recoverable by restoring the package and reingesting, §7.3.1) |
+| Layers unregistered by their owners | 30 days (artifacts and `DOMAIN.md` records soft-deleted, recoverable via admin) |
+| Artifacts and `DOMAIN.md` files removed from a layer's source | 30 days (soft-deleted, recoverable by restoring the file and reingesting, §7.3.1) |
 
 A purge of a version deletes its §4.7.11 attestation links, and the purge then deletes each stored bundle that no version links.
 
-The purge of an unregistered layer deletes every version stored under the layer's ID in its tenant, whether or not the version is soft-deleted, so a layer later registered under that ID is served none of them. No read path serves a version whose layer is unregistered, whatever the state of the version's own record, and that holds on a registry in public mode and on one with no identity provider.
+The purge of an unregistered layer deletes every version and every `DOMAIN.md` record stored under the layer's ID in its tenant, whether or not it is soft-deleted, so a layer later registered under that ID is served none of them. No read path serves a version or a `DOMAIN.md` record whose layer is unregistered, whatever the state of its own record, and that holds on a registry in public mode and on one with no identity provider.
 
 Retention rewrites only the file destination (§8.3). The receiving system of a stdout, HTTP, or OTLP destination owns the retention of the records it received.
 
