@@ -192,8 +192,10 @@ func (p *importPlan) load(ctx context.Context, db store.SCIMDirectoryStore, read
 		}
 	}
 	p.storedUsers, p.storedKeys, p.names = map[string]store.SCIMUser{}, map[string]store.SCIMUser{}, map[string]string{}
+	// Spec: §6.3.1 — stored users are matched by the running fold of their
+	// userName; the stored key may come from an earlier Unicode version.
 	for _, u := range users {
-		p.storedUsers[u.ID], p.storedKeys[u.UserNameKey], p.names[u.ID] = u, u, u.UserName
+		p.storedUsers[u.ID], p.storedKeys[NameFold(u.UserName)], p.names[u.ID] = u, u, u.UserName
 	}
 	p.storedGroups, p.storedNames = map[string]store.SCIMGroup{}, map[string]store.SCIMGroup{}
 	for _, g := range groups {
@@ -269,7 +271,7 @@ func (p *importPlan) planUsers(users []LegacyUser) {
 		ids[u.ID] = true
 		stored, idTaken := p.storedUsers[u.ID]
 		switch {
-		case idTaken && stored.UserNameKey != key:
+		case idTaken && NameFold(stored.UserName) != key:
 			p.rep.conflict("user %s (%q): the tenant holds this id for userName %q", u.ID, u.UserName, stored.UserName)
 		case !idTaken && p.storedKeys[key].ID == "":
 			p.target[u.ID], p.names[u.ID] = u.ID, u.UserName
@@ -353,7 +355,8 @@ func (p *importPlan) members(g LegacyGroup) []string {
 
 // apply makes the planned writes in one store transaction and counts them.
 func (p *importPlan) apply(ctx context.Context, db store.SCIMDirectoryStore, opts ImportOptions) error {
-	imp := store.SCIMImport{TenantID: p.tenant, Marker: opts.Marker, OnlyIntoEmpty: opts.OnlyIntoEmpty, Users: p.users, Groups: p.groups}
+	imp := store.SCIMImport{TenantID: p.tenant, Marker: opts.Marker, OnlyIntoEmpty: opts.OnlyIntoEmpty,
+		HoldMarker: FoldHoldMarker(p.tenant), Users: p.users, Groups: p.groups}
 	for _, id := range slices.Sorted(maps.Keys(p.extend)) {
 		if add := p.extend[id]; len(add) > 0 {
 			imp.AddMembers = append(imp.AddMembers, store.SCIMMemberAdd{GroupID: id, UserIDs: add})
@@ -364,6 +367,8 @@ func (p *importPlan) apply(ctx context.Context, db store.SCIMDirectoryStore, opt
 		return ErrImportDone
 	case errors.Is(err, store.ErrSCIMNotEmpty):
 		return ErrDirectoryNotEmpty
+	case errors.Is(err, store.ErrSCIMHeld):
+		return fmt.Errorf("scim: the import was refused and wrote nothing: %w", ErrFoldHeld)
 	case errors.Is(err, store.ErrSCIMConflict), errors.Is(err, store.ErrNotFound):
 		return fmt.Errorf("%w: another writer changed the directory after the import read it, and nothing was imported; run the import again", ErrImportConflict)
 	case err != nil:

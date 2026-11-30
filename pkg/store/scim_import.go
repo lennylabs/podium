@@ -24,6 +24,10 @@ type SCIMImport struct {
 	// OnlyIntoEmpty refuses, with ErrSCIMNotEmpty, an import into a
 	// directory that holds any user or group when the transaction begins.
 	OnlyIntoEmpty bool
+	// HoldMarker, when set, names the data-migration marker of the tenant's
+	// fold collision hold (§6.3.1); an import while it is recorded is
+	// ErrSCIMHeld and writes nothing.
+	HoldMarker string
 	// Users and Groups are created with their ids and times. One that
 	// conflicts with a stored record refuses the import with
 	// ErrSCIMConflict.
@@ -49,6 +53,8 @@ var (
 	// ErrSCIMNotEmpty reports an import that requires an empty directory
 	// into a directory that holds records.
 	ErrSCIMNotEmpty = errors.New("store: scim: directory is not empty")
+	// ErrSCIMHeld reports an import into a tenant held for a fold collision.
+	ErrSCIMHeld = errors.New("store: scim: the tenant is held for a fold collision")
 )
 
 // ImportSCIMDirectory implements SCIMDirectoryStore on the memory store. The
@@ -59,13 +65,14 @@ func (m *Memory) ImportSCIMDirectory(_ context.Context, imp SCIMImport) error {
 	d := m.scim.dir(imp.TenantID, true)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if imp.Marker != "" {
-		m.mu.Lock()
-		done := m.migrations[imp.Marker]
-		m.mu.Unlock()
-		if done {
-			return ErrSCIMImportDone
-		}
+	m.mu.Lock()
+	done, held := imp.Marker != "" && m.migrations[imp.Marker], imp.HoldMarker != "" && m.migrations[imp.HoldMarker]
+	m.mu.Unlock()
+	if done {
+		return ErrSCIMImportDone
+	}
+	if held {
+		return ErrSCIMHeld
 	}
 	if imp.OnlyIntoEmpty && len(d.users)+len(d.groups) > 0 {
 		return ErrSCIMNotEmpty
@@ -209,11 +216,17 @@ func (d scimSQL) importDirectory(ctx context.Context, tx sqlExec, imp SCIMImport
 // importPreconditions refuses an import whose marker is recorded, or that
 // requires an empty directory that holds records.
 func (d scimSQL) importPreconditions(ctx context.Context, tx sqlExec, imp SCIMImport) error {
-	if imp.Marker != "" {
+	for _, mark := range []struct {
+		name string
+		err  error
+	}{{imp.Marker, ErrSCIMImportDone}, {imp.HoldMarker, ErrSCIMHeld}} {
+		if mark.name == "" {
+			continue
+		}
 		var one int
-		err := tx.QueryRowContext(ctx, d.q(`SELECT 1 FROM `+d.migrationsTable()+` WHERE name = ?`), imp.Marker).Scan(&one)
+		err := tx.QueryRowContext(ctx, d.q(`SELECT 1 FROM `+d.migrationsTable()+` WHERE name = ?`), mark.name).Scan(&one)
 		if err == nil {
-			return ErrSCIMImportDone
+			return mark.err
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -235,9 +248,10 @@ func (d scimSQL) importPreconditions(ctx context.Context, tx sqlExec, imp SCIMIm
 }
 
 // rekeyUsers writes the userName keys of keys, by user id, inside the
-// caller's transaction. It first moves every changed key to a value no
-// folded name takes, so a permutation of keys among users never trips the
-// unique index halfway.
+// caller's transaction, and advances each user's version so a versioned
+// write that read the earlier key fails as stale. It first moves every
+// changed key to a value no folded name takes, so a permutation of keys
+// among users never trips the unique index halfway.
 func (d scimSQL) rekeyUsers(ctx context.Context, tx sqlExec, tenantID string, keys map[string]string) error {
 	ids := slices.Sorted(maps.Keys(keys))
 	for _, id := range ids {
@@ -246,7 +260,7 @@ func (d scimSQL) rekeyUsers(ctx context.Context, tx sqlExec, tenantID string, ke
 		}
 	}
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, d.q(`UPDATE scim_users SET user_name_fold = ? WHERE tenant_id = ? AND id = ?`), keys[id], tenantID, id); err != nil {
+		if _, err := tx.ExecContext(ctx, d.q(`UPDATE scim_users SET user_name_fold = ?, version = version + 1 WHERE tenant_id = ? AND id = ?`), keys[id], tenantID, id); err != nil {
 			return conflictOr(err)
 		}
 	}
@@ -322,12 +336,14 @@ func (m *Memory) ResolveSCIMFoldHold(_ context.Context, r SCIMFoldResolution) er
 	return nil
 }
 
-// rekeyMemory writes keys into users, which the caller owns, and refuses
-// keys that give two users one key.
+// rekeyMemory writes keys into users, which the caller owns, advancing the
+// version of each user whose key changes, and refuses keys that give two
+// users one key.
 func rekeyMemory(users map[string]SCIMUser, keys map[string]string) error {
 	for id, key := range keys {
-		if u, ok := users[id]; ok {
+		if u, ok := users[id]; ok && u.UserNameKey != key {
 			u.UserNameKey = key
+			u.Version++
 			users[id] = u
 		}
 	}
