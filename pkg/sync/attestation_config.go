@@ -111,19 +111,16 @@ func checkRepeatedKeys(doc *yaml.Node) error {
 	if err := refuseAnchors(doc); err != nil {
 		return err
 	}
-	if key, ok := repeatedKey(doc, map[*yaml.Node]bool{}); ok {
+	if key, ok := repeatedKey(doc); ok {
 		return fmt.Errorf("key %q is given twice in one mapping", key)
 	}
-	return keyForm(doc, map[*yaml.Node]bool{})
+	return keyForm(doc)
 }
 
 // repeatedKey returns a scalar key that a mapping of the document gives
-// twice. seen guards against alias cycles.
-func repeatedKey(n *yaml.Node, seen map[*yaml.Node]bool) (string, bool) {
-	if n == nil || seen[n] {
-		return "", false
-	}
-	seen[n] = true
+// twice. The document holds no alias (refuseAnchors), so the walk over
+// Content visits each node once.
+func repeatedKey(n *yaml.Node) (string, bool) {
 	if n.Kind == yaml.MappingNode {
 		keys := map[string]bool{}
 		for i := 0; i+1 < len(n.Content); i += 2 {
@@ -137,11 +134,11 @@ func repeatedKey(n *yaml.Node, seen map[*yaml.Node]bool) (string, bool) {
 		}
 	}
 	for _, c := range n.Content {
-		if key, ok := repeatedKey(c, seen); ok {
+		if key, ok := repeatedKey(c); ok {
 			return key, true
 		}
 	}
-	return repeatedKey(n.Alias, seen)
+	return "", false
 }
 
 // AttestationBlock decodes the defaults.attestation block that d holds,
@@ -152,7 +149,7 @@ func repeatedKey(n *yaml.Node, seen map[*yaml.Node]bool) (string, bool) {
 //
 // Spec: §7.5 (Author attestation), §4.7.11 (Machine file)
 func (d Defaults) AttestationBlock(path string) (*AttestationBlock, error) {
-	n := resolveAlias(&d.Attestation)
+	n := &d.Attestation
 	if n.Kind == 0 || isNull(n) {
 		return nil, nil
 	}
@@ -171,7 +168,7 @@ func decodeAttestationBlock(path string, node *yaml.Node) (*AttestationBlock, er
 	b := &AttestationBlock{Path: path}
 	seen := map[string]bool{}
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		key, val := node.Content[i].Value, resolveAlias(node.Content[i+1])
+		key, val := node.Content[i].Value, node.Content[i+1]
 		if !attestationKeys[key] || seen[key] {
 			return nil, blockError(path, "defaults.attestation: key %q is unknown or given twice", key)
 		}
@@ -213,7 +210,7 @@ func attestationNode(doc *yaml.Node) *yaml.Node {
 	if len(doc.Content) == 0 {
 		return nil
 	}
-	root := resolveAlias(doc.Content[0])
+	root := doc.Content[0]
 	if root.Kind != yaml.MappingNode {
 		return nil
 	}
@@ -221,15 +218,14 @@ func attestationNode(doc *yaml.Node) *yaml.Node {
 	if defaults == nil {
 		return nil
 	}
-	defaults = resolveAlias(defaults)
 	if defaults.Kind != yaml.MappingNode {
 		return nil
 	}
 	n := lookupMerged(defaults, "attestation")
-	if n == nil || isNull(resolveAlias(n)) {
+	if n == nil || isNull(n) {
 		return nil
 	}
-	return resolveAlias(n)
+	return n
 }
 
 // lookupMerged returns the value of key in the mapping m as YAML reads it: a
@@ -240,18 +236,10 @@ func attestationNode(doc *yaml.Node) *yaml.Node {
 // the two entry points read one block from one file.
 //
 // Spec: §7.5.2 (defaults.attestation)
+//
+// A merge source is an inline mapping, because the readers refuse an alias
+// (refuseAnchors), so the sources form a tree and the search ends.
 func lookupMerged(m *yaml.Node, key string) *yaml.Node {
-	return lookupMergedSeen(m, key, map[*yaml.Node]bool{})
-}
-
-// lookupMergedSeen is lookupMerged with the mappings already searched, so a
-// merge cycle ends rather than recursing. A merge cycle needs an alias, which
-// the readers refuse (refuseAnchors), so the guard is defensive.
-func lookupMergedSeen(m *yaml.Node, key string, seen map[*yaml.Node]bool) *yaml.Node {
-	if seen[m] {
-		return nil
-	}
-	seen[m] = true
 	if n := findConfigKey(m, key); n != nil {
 		return n
 	}
@@ -260,14 +248,14 @@ func lookupMergedSeen(m *yaml.Node, key string, seen map[*yaml.Node]bool) *yaml.
 		if k.Kind != yaml.ScalarNode || k.Value != "<<" || k.Tag != "!!merge" {
 			continue
 		}
-		v := resolveAlias(m.Content[i+1])
+		v := m.Content[i+1]
 		sources := []*yaml.Node{v}
 		if v.Kind == yaml.SequenceNode {
 			sources = v.Content
 		}
 		for _, src := range sources {
-			if src = resolveAlias(src); src.Kind == yaml.MappingNode {
-				if n := lookupMergedSeen(src, key, seen); n != nil {
+			if src.Kind == yaml.MappingNode {
+				if n := lookupMerged(src, key); n != nil {
 					return n
 				}
 			}
@@ -332,7 +320,7 @@ func (b *AttestationBlock) setLayerRoots(val *yaml.Node) error {
 	}
 	b.LayerRoots = map[string]string{}
 	for i := 0; i+1 < len(val.Content); i += 2 {
-		k, v := resolveAlias(val.Content[i]), resolveAlias(val.Content[i+1])
+		k, v := val.Content[i], val.Content[i+1]
 		// Spec: §7.5 (Author attestation) — a layer ID is a string, so a key
 		// that YAML reads as another type, such as 123, is a value of
 		// another type.
@@ -348,14 +336,6 @@ func (b *AttestationBlock) setLayerRoots(val *yaml.Node) error {
 		b.LayerRoots[k.Value] = v.Value
 	}
 	return nil
-}
-
-// resolveAlias follows a YAML alias to the node it names.
-func resolveAlias(n *yaml.Node) *yaml.Node {
-	for n != nil && n.Kind == yaml.AliasNode {
-		n = n.Alias
-	}
-	return n
 }
 
 // isNull reports whether n is a YAML null, which leaves a key unset.

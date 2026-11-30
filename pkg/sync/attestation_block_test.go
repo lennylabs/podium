@@ -101,26 +101,23 @@ func decodeBlock(t *testing.T, path, body string) (*AttestationBlock, error) {
 }
 
 // Spec: §7.5.2, §4.7.11 (User sources of the MCP server) — the
-// defaults.attestation block decodes its keys, follows aliases (a layer
-// root included), resolves a
-// relative path against the directory of its file and keeps an absolute
-// one, and an absent or null block or key is unset.
+// defaults.attestation block decodes its keys, resolves a relative path
+// against the directory of its file and keeps an absolute one, and an absent
+// or null block or key is unset.
 func TestAttestationBlock_Decode(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".podium", "sync.yaml")
 	abs := filepath.Join(dir, "abs.json")
-	got, err := decodeBlock(t, path, `x: &mode require
-root: &r skills
-defaults:
+	got, err := decodeBlock(t, path, `defaults:
   registry: http://x
   attestation:
-    policy: *mode
+    policy: require
     policy_file: ../p.json
     trusted_root_file: `+abs+`
     root_max_age: 24h
     overlay: deny
-    layer_roots: {team: *r, other: &a docs}
+    layer_roots: {team: skills, other: docs}
     pin_signers: true
 `)
 	want := &AttestationBlock{Path: path, Policy: attest.ModeRequire, PolicyFile: filepath.Join(dir, "p.json"), TrustedRootFile: abs,

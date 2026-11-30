@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -87,7 +88,8 @@ func TestCheckRepeatedKeys(t *testing.T) {
 // Spec: §7.5.2 (defaults.attestation) — Python SDK review of #271: a
 // sync.yaml whose aliases or merge keys form a cycle is refused with
 // config.attestation_policy_unavailable by every reader, rather than
-// recursing until the stack overflows. yaml.v3 parses each of the
+// recursing until the stack overflows; the anchor refusal (§7.5.2 YAML
+// anchors and aliases) refuses each before any walk. yaml.v3 parses each of the
 // self-referencing forms below into a yaml.Node without an error; a cycle
 // written with an alias to an anchor defined later ("a: &a {<<: *b}" before
 // "b: &b {<<: *a}") is refused by yaml.v3 at parse time as an unknown
@@ -115,11 +117,8 @@ func TestAttestationReaders_RefuseAliasCycles(t *testing.T) {
 		if err := CheckRepeatedKeys([]byte(body)); err == nil {
 			t.Errorf("%q: CheckRepeatedKeys passed", body)
 		}
-		if err := CheckKnownKeys([]byte(body)); err == nil {
-			t.Errorf("%q: CheckKnownKeys passed", body)
-		}
-		if n := lookupMerged(doc.Content[0], "absent"); n != nil {
-			t.Errorf("%q: lookupMerged = %v", body, n)
+		if err := CheckKnownKeys([]byte(body)); !errors.Is(err, ErrYAMLAnchor) {
+			t.Errorf("%q: CheckKnownKeys = %v, want the anchor refused", body, err)
 		}
 	}
 }

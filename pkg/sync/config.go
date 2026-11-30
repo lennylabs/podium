@@ -297,13 +297,9 @@ func yamlStrings(n *yaml.Node) ([]string, error) {
 		return nil, fmt.Errorf("want a list of strings, got %s", yamlTypeName(n))
 	}
 	// The items are walked rather than decoded, because a decode into a
-	// slice drops a null item and would read `[~]` as an empty list. An
-	// anchor cannot sit on an alias, so one step resolves an aliased item.
+	// slice drops a null item and would read `[~]` as an empty list.
 	out := make([]string, 0, len(n.Content))
 	for _, item := range n.Content {
-		if item.Kind == yaml.AliasNode {
-			item = item.Alias
-		}
 		if item.ShortTag() != "!!str" {
 			return nil, fmt.Errorf("want a list of strings, got an item that is %s", yamlTypeName(item))
 		}
