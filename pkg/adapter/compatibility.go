@@ -5,6 +5,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/manifest"
 )
 
@@ -51,7 +52,7 @@ func frontmatterIndent(src []byte) string {
 		return ""
 	}
 	var doc yaml.Node
-	if yaml.Unmarshal(fm, &doc) != nil || len(doc.Content) == 0 {
+	if yamlsafe.Unmarshal(fm, &doc) != nil || len(doc.Content) == 0 {
 		return ""
 	}
 	indent, _ := blockKeyIndent(strings.SplitAfter(string(src), "\n"), doc.Content[0])

@@ -5,8 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/sign"
 	synccfg "github.com/lennylabs/podium/pkg/sync"
 )
@@ -86,7 +85,7 @@ func readConfigFile(path string) (map[string]string, error) {
 		return nil, fmt.Errorf("config file: %w", err)
 	}
 	kv := map[string]string{}
-	if err := yaml.Unmarshal(data, &kv); err != nil {
+	if err := yamlsafe.Unmarshal(data, &kv); err != nil {
 		return nil, fmt.Errorf("config file %s: %w", path, err)
 	}
 	return kv, nil

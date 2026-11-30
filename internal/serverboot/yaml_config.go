@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -139,14 +140,14 @@ func (a *audienceList) UnmarshalYAML(node *yaml.Node) error {
 	switch node.Kind {
 	case yaml.ScalarNode:
 		var s string
-		if err := node.Decode(&s); err != nil {
+		if err := yamlsafe.Decode(node, &s); err != nil {
 			return fmt.Errorf("identity_provider.audience: %w", err)
 		}
 		*a = identity.NormalizeAudiences([]string{s})
 		return nil
 	case yaml.SequenceNode:
 		var many []string
-		if err := node.Decode(&many); err != nil {
+		if err := yamlsafe.Decode(node, &many); err != nil {
 			return fmt.Errorf("identity_provider.audience: %w", err)
 		}
 		*a = identity.NormalizeAudiences(many)
@@ -260,7 +261,7 @@ type yamlLayerEntry struct {
 // Spec: §7.3.1 (Layer trust policy)
 func (e *yamlLayerEntry) UnmarshalYAML(value *yaml.Node) error {
 	type plain yamlLayerEntry
-	if err := value.Decode((*plain)(e)); err != nil {
+	if err := yamlsafe.Decode(value, (*plain)(e)); err != nil {
 		return err
 	}
 	keys, err := entryKeys(resolveAlias(value), 0)
@@ -461,7 +462,7 @@ func readYAMLConfig() (*yamlConfig, error) {
 		return nil, configFileReadError(path, err)
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := yamlsafe.Unmarshal(data, &doc); err != nil {
 		return nil, configFileParseError(path, err)
 	}
 	var out fileConfig
@@ -470,7 +471,7 @@ func readYAMLConfig() (*yamlConfig, error) {
 		return &out.Registry, nil
 	}
 	interpolateScalars(&doc)
-	if err := doc.Decode(&out); err != nil {
+	if err := yamlsafe.Decode(&doc, &out); err != nil {
 		return nil, configFileParseError(path, err)
 	}
 	return &out.Registry, nil

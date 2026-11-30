@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/lennylabs/podium/internal/clock"
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
@@ -139,7 +140,7 @@ func decodeFloorNode(node *yaml.Node) (store.TrustFloor, error) {
 		}
 	}
 	var y yamlTrustFloor
-	if err := n.Decode(&y); err != nil {
+	if err := yamlsafe.Decode(n, &y); err != nil {
 		return store.TrustFloor{}, err
 	}
 	f := store.TrustFloor{Mode: y.Mode, RequireTypes: y.RequireTypes}
