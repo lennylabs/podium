@@ -2268,7 +2268,7 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 			// rewrite or drop files and emit warnings; the chain is a no-op
 			// when none are configured and runs whether or not an adapter
 			// translated (harness: none still produces the canonical layout).
-			hookCtx, merr := hookManifest(s.hooks, []byte(resp.Frontmatter), []byte(resp.SkillRaw))
+			hookCtx, merr := hookManifest(s.hooks, src.ArtifactBytes, src.SkillBytes, resp.Version)
 			if merr != nil {
 				return errorResult("materialize.hook_failed: " + merr.Error())
 			}
@@ -2410,15 +2410,24 @@ func deliveryRecordOf(resp loadArtifactResponse) version.DeliveryRecord {
 // stored before ingest refused such frontmatter can carry one.
 //
 // Spec: §6.6
-func hookManifest(hooks []hook.Hook, artifactMD, skillMD []byte) (map[string]any, error) {
+func hookManifest(hooks []hook.Hook, artifactMD, skillMD []byte, served string) (map[string]any, error) {
 	if len(hooks) == 0 {
 		return nil, nil
 	}
-	m, err := manifest.HookManifest(artifactMD, skillMD)
+	m, err := manifest.HookManifest(artifactMD, skillMD, served)
 	if err != nil {
 		return nil, fmt.Errorf("the manifest does not decode for the hooks: %w", err)
 	}
 	return m, nil
+}
+
+// overlayVersion is the version the workspace overlay serves for rec, which
+// is empty for a record with no parsed artifact.
+func overlayVersion(rec *filesystem.ArtifactRecord) string {
+	if rec.Artifact == nil {
+		return ""
+	}
+	return rec.Artifact.Version
 }
 
 // materializeTargetsHarness reports whether the artifact whose full
@@ -2541,7 +2550,7 @@ func (s *mcpServer) loadArtifactFromOverlay(rec *filesystem.ArtifactRecord, args
 			// §6.6 step 4 — the hook chain runs on the overlay path too, so
 			// the workspace-overlay layer is subject to the same per-file
 			// rewrite/drop contract as a registry-served artifact.
-			hookCtx, merr := hookManifest(s.hooks, rec.ArtifactBytes, rec.SkillBytes)
+			hookCtx, merr := hookManifest(s.hooks, rec.ArtifactBytes, rec.SkillBytes, overlayVersion(rec))
 			if merr != nil {
 				return errorResult("materialize.hook_failed: " + merr.Error())
 			}

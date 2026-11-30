@@ -141,3 +141,53 @@ func TestDeliver_HookReceivesTheResolvedSkillFields(t *testing.T) {
 		}
 	})
 }
+
+// skillResp seals a registry-served skill response.
+func skillResp(id, ver, fm, skillRaw, body string) loadArtifactResponse {
+	skill := skillRaw
+	if skill == "" {
+		skill = fm + body
+	}
+	return sealDelivery(loadArtifactResponse{
+		ID: id, Type: "skill", Version: ver, Frontmatter: fm, SkillRaw: skillRaw, ManifestBody: body,
+		ContentHash: "sha256:" + version.CanonicalContentHash([]byte(fm), []byte(skill), nil),
+	})
+}
+
+// Spec: §6.6, §4.3.4 — the hook resolves the bytes the adapter resolves: with
+// no skill_raw, the adapter's SKILL.md is the frontmatter and the manifest
+// body, so a metadata value in that document reaches the hook. A skill whose
+// version the registry assigned, which its files do not declare, hands the
+// hook the served version.
+func TestDeliver_HookManifestMatchesTheAdapterSource(t *testing.T) {
+	t.Parallel()
+	t.Run("no skill_raw", func(t *testing.T) {
+		t.Parallel()
+		dest := t.TempDir()
+		s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
+		var seen map[string]any
+		s.hooks = []hook.Hook{ctxHook{seen: &seen}}
+		fm := "---\nname: s\ndescription: d\ntype: skill\nversion: 1.0.0\nmetadata:\n  tags: a, b\n---\n"
+		resp := skillResp("team/s", "1.0.0", fm, "", "\nbody\n")
+		if m, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest}).(map[string]any); m["code"] != nil {
+			t.Fatalf("result = %v", m)
+		}
+		if tags, _ := seen["tags"].([]any); len(tags) != 2 || tags[0] != "a" {
+			t.Errorf("hook manifest = %v, want the metadata tags", seen)
+		}
+	})
+	t.Run("registry-assigned version", func(t *testing.T) {
+		t.Parallel()
+		dest := t.TempDir()
+		s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
+		var seen map[string]any
+		s.hooks = []hook.Hook{ctxHook{seen: &seen}}
+		resp := skillResp("team/s", "0.0.0-auto.2", "---\ntype: skill\n---\n", skillWithMetadataSensitivity, "")
+		if m, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest}).(map[string]any); m["code"] != nil {
+			t.Fatalf("result = %v", m)
+		}
+		if seen["version"] != "0.0.0-auto.2" {
+			t.Errorf("hook manifest = %v, want the served version", seen)
+		}
+	})
+}

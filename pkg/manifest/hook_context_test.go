@@ -21,21 +21,24 @@ func TestHookContext_RefusesWhatTheTypedDecodeSkips(t *testing.T) {
 		"x2: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]\nx3: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]\n" +
 		"x4: [*d, *d, *d, *d, *d, *d, *d, *d, *d]\n"
 	cases := map[string]string{
-		"sequence key":             "x: {? [k]: v}\n",
-		"mapping key":              "x: {? {a: b}: v}\n",
-		"key in a sequence":        "x: [{? [k]: v}]\n",
-		"alias key":                "x: &k [a]\ny: {*k : v}\n",
-		"key beside a merge":       "x: {1: a, <<: {? [k] : v}}\n",
-		"key given twice":          "x: {a: 1, a: 2}\n",
-		"merge of a scalar":        "x: {<<: 1}\n",
-		"aliases past the limit":   laughs,
-		"tag that cannot apply":    "x: !!int abc\n",
-		"anchor containing itself": "x: &a [*a]\n",
-		"null key at the top":      "~: hidden\n",
-		"null key nested":          "x: {~: a}\n",
-		"null and empty keys":      "x: {~: a, \"\": b}\n",
-		"keys that decode alike":   "x: {1: a, 0x1: b}\n",
-		"key whose tag fails":      "x: {!!int abc: v}\n",
+		"sequence key":               "x: {? [k]: v}\n",
+		"mapping key":                "x: {? {a: b}: v}\n",
+		"key in a sequence":          "x: [{? [k]: v}]\n",
+		"alias key":                  "x: &k [a]\ny: {*k : v}\n",
+		"key beside a merge":         "x: {1: a, <<: {? [k] : v}}\n",
+		"key given twice":            "x: {a: 1, a: 2}\n",
+		"merge of a scalar":          "x: {<<: 1}\n",
+		"aliases past the limit":     laughs,
+		"tag that cannot apply":      "x: !!int abc\n",
+		"anchor containing itself":   "x: &a [*a]\n",
+		"null key at the top":        "~: hidden\n",
+		"null key merged at the top": "<<: {~: hidden}\n",
+		"top keys that decode alike": "hi: a\n!!binary aGk=: b\n",
+		"keys that decode alike":     "x: {1: a, 0x1: b}\n",
+		"zero and negative zero":     "x: {0.0: a, -0.0: b}\n",
+		"binary key beside its text": "x: {a: 1, !!binary YQ==: 2}\n",
+		"two nested null keys":       "x: {~: a, null: b}\n",
+		"key whose tag fails":        "x: {!!int abc: v}\n",
 	}
 	for name, extra := range cases {
 		src := []byte("---\n" + hookContextBase + extra + "---\n\nbody\n")
@@ -45,6 +48,34 @@ func TestHookContext_RefusesWhatTheTypedDecodeSkips(t *testing.T) {
 		if _, err := HookContext(src); !errors.Is(err, ErrInvalidYAML) {
 			t.Errorf("%s: HookContext = %v, want ErrInvalidYAML", name, err)
 		}
+	}
+}
+
+// Spec: §4.1 (Unparseable manifests), §6.6 — keys that the decode keeps
+// apart are accepted: top-level keys compare by their text, so true and
+// True, and 1 and 0x1, are two keys, and nested keys compare as Go values,
+// so 1 and 1.0 are two keys and a null key below the top level is a key of
+// its own.
+func TestHookContext_KeepsKeysTheDecodeKeepsApart(t *testing.T) {
+	t.Parallel()
+	src := []byte("---\n" + hookContextBase + "\"true\": a\nTrue: b\n0x1: c\n1: d\nn: {1: e, 1.0: f}\nz: {~: g, \"\": h}\n---\n\nbody\n")
+	if _, err := ParseArtifact(src); err != nil {
+		t.Fatalf("ParseArtifact = %v", err)
+	}
+	m, err := HookContext(src)
+	if err != nil {
+		t.Fatalf("HookContext = %v, want the keys kept", err)
+	}
+	for k, want := range map[string]any{"true": "a", "True": "b", "0x1": "c", "1": "d"} {
+		if m[k] != want {
+			t.Errorf("m[%q] = %v, want %v", k, m[k], want)
+		}
+	}
+	if n, _ := m["n"].(map[any]any); len(n) != 2 {
+		t.Errorf("n = %#v, want two keys", m["n"])
+	}
+	if z, _ := m["z"].(map[any]any); len(z) != 2 || z[nil] != "g" {
+		t.Errorf("z = %#v, want the null key and the empty key", m["z"])
 	}
 }
 
@@ -85,7 +116,7 @@ func TestHookManifest_CarriesTheResolvedSkillFields(t *testing.T) {
 	if err != nil || a.Sensitivity != SensitivityHigh {
 		t.Fatalf("ResolveArtifact = %+v, %v, want sensitivity high", a, err)
 	}
-	m, err := HookManifest(merged, skill)
+	m, err := HookManifest(merged, skill, "")
 	if err != nil {
 		t.Fatalf("HookManifest = %v", err)
 	}
@@ -106,15 +137,31 @@ func TestHookManifest_CarriesTheResolvedSkillFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m, err := HookManifest(synth, skill); err != nil || m["sensitivity"] != "high" || m["type"] != "skill" {
+	if m, err := HookManifest(synth, skill, ""); err != nil || m["sensitivity"] != "high" || m["type"] != "skill" {
 		t.Errorf("HookManifest of a plain skill = %v, %v, want sensitivity high", m, err)
 	}
 
 	agent := []byte("---\ntype: agent\nversion: 1.0.0\n<<: {sensitivity: low}\n---\n\nbody\n")
-	if m, err := HookManifest(agent, nil); err != nil || m["sensitivity"] != "low" {
+	if m, err := HookManifest(agent, nil, ""); err != nil || m["sensitivity"] != "low" {
 		t.Errorf("HookManifest of an agent = %v, %v, want sensitivity low", m, err)
 	}
-	if _, err := HookManifest([]byte("---\ntype: agent\nx: {~: a}\n---\n"), nil); !errors.Is(err, ErrInvalidYAML) {
+	if _, err := HookManifest([]byte("---\ntype: agent\nx: {? [k]: v}\n---\n"), nil, ""); !errors.Is(err, ErrInvalidYAML) {
 		t.Errorf("HookManifest of undecodable frontmatter = %v, want ErrInvalidYAML", err)
+	}
+}
+
+// Spec: §6.6 — the served version sets version when the files declare none,
+// as for a skill whose version the registry assigned, and never replaces a
+// declared one.
+func TestHookManifest_TakesTheServedVersion(t *testing.T) {
+	t.Parallel()
+	plain := []byte("---\nname: s\ndescription: d\n---\n\nbody\n")
+	noVersion := []byte("---\ntype: skill\n---\n")
+	if m, err := HookManifest(noVersion, plain, "0.0.0-auto.3"); err != nil || m["version"] != "0.0.0-auto.3" {
+		t.Errorf("HookManifest = %v, %v, want the served version", m, err)
+	}
+	declared := []byte("---\ntype: agent\nversion: 1.2.0\n---\n\nbody\n")
+	if m, err := HookManifest(declared, nil, "9.9.9"); err != nil || m["version"] != "1.2.0" {
+		t.Errorf("HookManifest = %v, %v, want the declared version", m, err)
 	}
 }
