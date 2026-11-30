@@ -140,7 +140,7 @@ func applyGroupValueObject(g Group, op patchOperation) (Group, error) {
 	if op.Op == "remove" {
 		return Group{}, errPatch("noTarget", "remove requires a path")
 	}
-	attrs, err := valueObjectAttrs(op.Value, groupSchema)
+	attrs, err := valueObjectAttrs(op.Value, groupSchema, heldGroupAttrs)
 	if err != nil {
 		return Group{}, err
 	}
@@ -255,7 +255,7 @@ func applyUserValueObject(u User, op patchOperation) (User, error) {
 	if op.Op == "remove" {
 		return User{}, errPatch("noTarget", "remove requires a path")
 	}
-	attrs, err := valueObjectAttrs(op.Value, userSchema)
+	attrs, err := valueObjectAttrs(op.Value, userSchema, heldUserAttrs)
 	if err != nil {
 		return User{}, err
 	}

@@ -27,6 +27,10 @@ type EventScope struct {
 	// snapshotted at publish time because an unregister tombstones the record
 	// before delivery. It is nil on every other event.
 	Prior *layer.Visibility
+	// PriorUserDefined reports whether Layers[0] was a user-defined layer
+	// when Prior was snapshotted, so Prior's users entries are matched on
+	// the terms §4.6 sets for that class.
+	PriorUserDefined bool
 }
 
 // EventAudience evaluates one published event for each subscriber that
@@ -130,7 +134,8 @@ func (a *EventAudience) layerVisible(ctx context.Context, resolved map[string]la
 	if i != 0 || a.scope.Prior == nil {
 		return false
 	}
-	return layer.VisibleWith(layer.Layer{ID: name, Visibility: *a.scope.Prior}, id, groups)
+	prior := layer.Layer{ID: name, Visibility: *a.scope.Prior, UserDefined: a.scope.PriorUserDefined}
+	return layer.VisibleWith(prior, id, groups)
 }
 
 // resolve returns the event tenant's layer list, read once per event by the
