@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 
+	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -51,42 +53,48 @@ func collisionExempt(layerID string, userDefined map[string]bool) map[string]boo
 	return userDefined
 }
 
-// takeFromUserLayers deletes every row of id that a layer in exempt holds,
-// served or soft-deleted, before an admin-defined layer's cycle stores its
-// version of id, and drops those rows from rowsByID so the version placement
-// and the registry-assigned version see only the rows that remain. A cycle of
-// a user-defined layer has no exempt layer and deletes nothing. The deletion
-// is logged with both layers so an operator can trace it; the owner of the
-// user-defined layer learns of it from the collision its next cycle reports.
+// recordTakeover reports the §4.6 takeover of id: per user-defined layer it
+// took the ID from, one artifact.taken audit event and one log line naming
+// the tenant, the artifact, both layers, and the deleted versions. It then
+// deletes the vectors of the deleted versions from the search index, before
+// the cycle embeds the version it stored, so a failed embedding leaves no
+// vector of the user-defined layer's text under a key the admin-defined layer
+// now holds. A failed vector delete is logged and does not fail the cycle,
+// because the store already holds the takeover.
 //
-// Spec: §4.6 (Collisions)
-func takeFromUserLayers(ctx context.Context, st store.Store, req Request, id string, rowsByID map[string][]store.ManifestRecord, exempt map[string]bool) error {
-	if len(exempt) == 0 {
-		return nil
-	}
-	var kept []store.ManifestRecord
-	taken := map[string]bool{}
-	for _, row := range rowsByID[id] {
-		if exempt[row.Layer] {
-			taken[row.Layer] = true
-			continue
-		}
-		kept = append(kept, row)
-	}
+// Spec: §4.6 (Collisions), §8.1
+func recordTakeover(ctx context.Context, req Request, id string, taken []store.TakenRow) {
 	if len(taken) == 0 {
-		return nil
+		return
 	}
-	layers := make([]string, 0, len(taken))
-	for l := range taken {
+	byLayer := map[string][]string{}
+	for _, r := range taken {
+		byLayer[r.Layer] = append(byLayer[r.Layer], r.Version)
+	}
+	layers := make([]string, 0, len(byLayer))
+	for l := range byLayer {
 		layers = append(layers, l)
 	}
 	sort.Strings(layers)
-	if err := st.DeleteArtifactRowsOfLayers(ctx, req.TenantID, id, layers); err != nil {
-		return fmt.Errorf("ingest: take %s from user-defined layers: %w", id, err)
-	}
 	for _, l := range layers {
-		log.Printf("ingest: tenant %s layer %s: admin-defined layer takes %q from user-defined layer %q", req.TenantID, req.LayerID, id, l)
+		versions := byLayer[l]
+		sort.Strings(versions)
+		log.Printf("ingest: tenant %s layer %s: admin-defined layer takes %q from user-defined layer %q (versions %s)",
+			req.TenantID, req.LayerID, id, l, strings.Join(versions, ","))
+		if req.AuditEmit != nil {
+			req.AuditEmit(string(audit.EventArtifactTaken), id, map[string]string{
+				"layer":      req.LayerID,
+				"from_layer": l,
+				"versions":   strings.Join(versions, ","),
+			})
+		}
 	}
-	rowsByID[id] = kept
-	return nil
+	if req.VectorDelete == nil {
+		return
+	}
+	for _, r := range taken {
+		if err := req.VectorDelete(ctx, req.TenantID, id, r.Version); err != nil {
+			log.Printf("ingest: tenant %s: delete the vector of %s@%s after the takeover: %v", req.TenantID, id, r.Version, err)
+		}
+	}
 }

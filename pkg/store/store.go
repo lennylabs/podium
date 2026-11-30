@@ -300,6 +300,13 @@ type AdminGrant struct {
 	Granted time.Time
 }
 
+// TakenRow is one manifest row the §4.6 takeover deleted: the user-defined
+// layer that held it and its version.
+type TakenRow struct {
+	Layer   string
+	Version string
+}
+
 // LayerConfig is one entry in a tenant's ordered layer list (§4.6).
 // Admins manage admin-defined layers via the layer-config CLI; users
 // register personal layers (which get implicit visibility:
@@ -609,15 +616,21 @@ type Store interface {
 	// check even when artifactIDs is empty, which is how a cycle checks its
 	// claim before it stores. An empty claim tombstones unconditionally.
 	SoftDeleteArtifacts(ctx context.Context, tenantID, layerID string, artifactIDs []string, at time.Time, claim string) error
-	// DeleteArtifactRowsOfLayers hard-deletes every manifest row of
-	// artifactID that one of layerIDs contributed, served or soft-deleted, in
-	// one transaction with the §4.7.11 attestation links of every version the
-	// store no longer holds and every bundle no version links. Rows of other
-	// layers and of other artifacts are unchanged, and an empty layerIDs
-	// deletes nothing. It is the §4.6 deletion an admin-defined layer's ingest
-	// cycle makes when it takes an ID from user-defined layers, so the §8.4
-	// recovery window does not apply to the deleted rows.
-	DeleteArtifactRowsOfLayers(ctx context.Context, tenantID, artifactID string, layerIDs []string) error
+	// TakeArtifact runs the §4.6 takeover of artifactID for an
+	// admin-defined layer's ingest cycle in one transaction. It deletes every
+	// manifest row of artifactID, served or soft-deleted, whose layer's
+	// stored record is user-defined when the transaction runs, with what the
+	// store keeps under those rows: their vector outbox entries, the overlap
+	// records that name them as a peer, the overlap records and computation
+	// entry of artifactID, the dependency edges from artifactID, and the
+	// attestation links and bundles no stored version holds afterwards. It
+	// deletes nothing when no such row exists. With put set, it then places
+	// put as PutManifest does, or as PutManifestWithVectorPending does when
+	// pending is set, and a put the store refuses, such as with
+	// ErrImmutableViolation, rolls the whole transaction back, so the
+	// user-defined rows stay. It returns the rows it deleted. The §8.4
+	// recovery window does not apply to them.
+	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending) ([]TakenRow, error)
 	// ClaimLayerIngest makes claim the live layer's ingest claim, superseding
 	// the claim of every earlier §7.3.1 ingest cycle of the layer, and returns
 	// the layer as stored and the claim it replaced, empty when the layer held

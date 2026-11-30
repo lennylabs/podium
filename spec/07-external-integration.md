@@ -75,7 +75,7 @@ Authoring uses Git as the source of truth (§4.6). The Podium CLI handles layer 
 
 ### 7.3.1 Authoring and Ingestion
 
-Artifacts enter the registry by being merged into a tracked Git ref (or, for `local` source layers, by being written to the configured filesystem path). The registry mirrors what's in the source layer into its content-addressed store; once `(artifact_id, version)` is ingested, it is bit-for-bit immutable in the registry's store regardless of subsequent Git mutations.
+Artifacts enter the registry by being merged into a tracked Git ref (or, for `local` source layers, by being written to the configured filesystem path). The registry mirrors what's in the source layer into its content-addressed store; once `(artifact_id, version)` is ingested, it is bit-for-bit immutable in the registry's store regardless of subsequent Git mutations, until a §8.4 purge or a §4.6 takeover deletes the row that holds it (§4.7).
 
 **Author flow:**
 

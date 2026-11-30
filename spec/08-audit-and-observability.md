@@ -13,6 +13,7 @@ Every significant event, each carrying a trace ID (W3C Trace Context):
 | `artifact.published`           | A new `(artifact_id, version)` was ingested                        | Registry |
 | `artifact.deprecated`          | An ingested manifest set `deprecated: true`, or, for a skill, the `deprecated` value §4.3.4 resolves is `true` | Registry |
 | `artifact.signed`              | Artifact version signed                                            | Registry |
+| `artifact.taken`               | An admin-defined layer's ingest cycle took an artifact ID from a user-defined layer and deleted that layer's rows of the ID (§4.6): the artifact, both layers, and the deleted versions | Registry |
 | `domain.published`             | A `DOMAIN.md` was added or changed                                 | Registry |
 | `layer.ingested`               | A layer completed an ingest cycle                                  | Registry |
 | `layer.history_rewritten`      | Force-push or history rewrite detected on a `git`-source layer     | Registry |
