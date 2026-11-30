@@ -232,7 +232,7 @@ The code applies when `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above 0 and the 
 | `ingest.lint_failed` | Manifest lint rejected the artifact at ingest. |
 | `ingest.history_rewritten` | A layer with `force_push_policy: strict` detected that the new ref no longer reaches the previously ingested ref. |
 | `ingest.webhook_invalid` | The registry does not accept an inbound webhook delivery: its signature does not verify against the layer's secret, or the delivery names no `git` layer the registry holds. Every such delivery gets the same message. |
-| `ingest.immutable_violation` | Same `version:` ingested with different content. The author bumps the version. |
+| `ingest.immutable_violation` | Same `version:` ingested with different content into the layer that holds that version. The author bumps the version. A version that another layer holds, including one another layer removed, is rejected with `ingest.collision` instead. |
 | `ingest.frozen` | A freeze window blocks ingest. Use `--break-glass` (with dual-signoff and justification) to override. |
 | `ingest.source_unreachable` | The layer's source (Git repo, S3 prefix, etc.) couldn't be reached at ingest time, a Git remote could not serve enough history to decide the force-push check, or a Git snapshot did not finish within [`PODIUM_GIT_FETCH_TIMEOUT`](configuration#ingest), in which case `details.constraint` is `fetch_deadline` and `details.depth` names the depth of the fetch that was running. Existing served artifacts are unaffected. |
 | `ingest.public_mode_rejects_sensitive` | Public-mode deployments reject ingest of `sensitivity: medium` and `sensitivity: high` artifacts. |
@@ -278,7 +278,7 @@ A `details` object stays below 32 KiB. When its lists would make it longer, the 
 | An `ARTIFACT.md` declares the removed type `command` or `context`. The registry refuses it before lint and after the `extends` check, so an `ARTIFACT.md` that declares both reports `extends_removed`. | `"type_removed"` |
 | The canonical ID holds a control character: a C0 or C1 control, DEL, U+2028, or U+2029, such as a directory name with a line feed. The registry refuses it before lint and after the `mcp-server` name check, and a filesystem-source `podium sync` drops it with the same code. | `"id_control_character"` |
 | An `mcp-server` declares a `name` that is not 1 to 64 ASCII letters, digits, `_`, or `-`. The name is the key of the server's entry in harness configuration files. The registry refuses it before lint and after the removed-type check, and a filesystem-source `podium sync` drops it with the same code. | `"mcp_server_name"` |
-| A skill with no declared version has content that a stored or soft-deleted row of the artifact already holds under another version. Set `metadata.version` in `SKILL.md`, or change the content, to publish such a skill. | `"auto_version_duplicate_content"` |
+| A skill with no declared version has content that a stored or soft-deleted row of the artifact in the same layer already holds under another version. Set `metadata.version` in `SKILL.md`, or change the content, to publish such a skill. | `"auto_version_duplicate_content"` |
 
 A filesystem-source `podium sync` reports the same code for an artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does not parse and for an `ARTIFACT.md` that declares `extends:` or a removed type. It drops that artifact before the collision rule, materializes the rest, and exits 1. `podium lint` lists such an artifact in `rejected`, lints the other artifacts, and exits 1.
 

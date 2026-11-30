@@ -1762,20 +1762,17 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
+	if pin.Kind == version.PinContentHash {
+		if c, ok := contentPinMatch(candidates, "sha256:"+pin.Hash); ok {
+			return assemble(c)
+		}
+		return nil, fmt.Errorf("%w: no version with content hash sha256:%s", ErrNotFound, pin.Hash)
+	}
 	versions := make([]string, 0, len(candidates))
 	byVersion := map[string]store.ManifestRecord{}
 	for _, c := range candidates {
-		if pin.Kind == version.PinContentHash {
-			if c.ContentHash == "sha256:"+pin.Hash {
-				return assemble(c)
-			}
-			continue
-		}
 		versions = append(versions, c.Version)
 		byVersion[c.Version] = c
-	}
-	if pin.Kind == version.PinContentHash {
-		return nil, fmt.Errorf("%w: no version with content hash sha256:%s", ErrNotFound, pin.Hash)
 	}
 	if pin.Kind == version.PinLatest {
 		newestDeprecated = newestIfDeprecated(versions, byVersion)
@@ -2505,4 +2502,40 @@ func naturalLog(x float64) float64 {
 	// Simple wrapper over math.Log; abstracted so callers can read the
 	// dependency surface without diving into stdlib.
 	return logImpl(x)
+}
+
+// contentPinMatch returns the candidate a sha256: pin selects: the most
+// recently ingested candidate that carries hash, and the higher version on a
+// tie. Rows of two layers can carry one hash under two registry-assigned
+// versions, because the duplicate-content check reads only the ingesting
+// layer's rows, so the pick does not depend on the listing's order.
+//
+// Spec: §4.7.6
+func contentPinMatch(candidates []store.ManifestRecord, hash string) (store.ManifestRecord, bool) {
+	var best store.ManifestRecord
+	found := false
+	for _, c := range candidates {
+		if c.ContentHash != hash {
+			continue
+		}
+		if !found || c.IngestedAt.After(best.IngestedAt) || (c.IngestedAt.Equal(best.IngestedAt) && higherVersion(c.Version, best.Version)) {
+			best, found = c, true
+		}
+	}
+	return best, found
+}
+
+// higherVersion reports whether a orders above b by semver precedence, with
+// a version that does not parse ordering below every one that does.
+func higherVersion(a, b string) bool {
+	_, errA := version.Compare(a, a)
+	_, errB := version.Compare(b, b)
+	switch {
+	case errA != nil:
+		return false
+	case errB != nil:
+		return true
+	}
+	cmp, _ := version.Compare(a, b)
+	return cmp > 0
 }

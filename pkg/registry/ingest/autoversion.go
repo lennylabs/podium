@@ -90,8 +90,10 @@ func crossLayerRows(rowsByID map[string][]store.ManifestRecord, layerID string, 
 //     row's version is reused, and the put restores it. This is the §7.3.1
 //     Removed artifacts restore for a skill whose version the registry
 //     assigned: its package returned to the source unchanged.
-//  3. Otherwise, when any row carries hash, duplicate is true, so no two rows
-//     of one artifact ID hold one content hash under different versions.
+//  3. Otherwise, when a row the layer contributed carries hash, duplicate is
+//     true, so no two rows of one artifact ID in one layer hold one content
+//     hash under different versions. A row of another layer is no match, so
+//     the answer confirms nothing about another layer's bytes (§7.3.1).
 //  4. Otherwise the version is 0.0.0-auto.<N> with N one more than the highest
 //     N any row carries, or 0 when no row carries the form.
 //
@@ -125,7 +127,7 @@ func assignVersion(rows []store.ManifestRecord, layerID, hash string) (v string,
 		if r.Layer == layerID && r.DeletedAt != nil && !retired(r) && r.ContentHash == hash {
 			removed = append(removed, version.Candidate{Version: r.Version, IngestedAt: r.IngestedAt})
 		}
-		if r.ContentHash == hash {
+		if r.Layer == layerID && r.ContentHash == hash {
 			duplicate = true
 		}
 		if n, ok := manifest.IsAutoVersion(r.Version); ok && n > maxN {

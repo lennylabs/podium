@@ -479,6 +479,14 @@ type ConflictReport struct {
 	// soft-deleted row this cycle cannot restore, which holds the version
 	// whatever the new content hash is.
 	Removed bool
+	// Concurrent reports a conflict that another layer's concurrent ingest
+	// caused: a registry-assigned version it took, or a user-defined layer's
+	// row that outlasted an admin-defined layer's takeover rounds. The
+	// layer's next ingest stores the artifact, so the report carries no hash
+	// and does not direct the author to change the version.
+	//
+	// Spec: §7.3.1 (A version another layer holds)
+	Concurrent bool
 }
 
 // RejectedArtifact names an artifact rejected at ingest with a reason.
@@ -675,7 +683,7 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	}
 	// Spec: §4.6 (Collisions) — the collision check and the takeover depend
 	// on the classes of the layers that hold each ID.
-	userDefined, err := userDefinedLayers(ctx, st, req.TenantID)
+	userDefined, stored, err := layerClasses(ctx, st, req.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -753,6 +761,22 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 			continue
 		}
 
+		// spec: §4.6 — reject every cross-layer same-ID collision. Anything
+		// else is a silent shadow, which the spec forbids. A soft-deleted or
+		// retired row is not in crossLayerByID (crossLayerRows), and neither
+		// is a user-defined layer's row in an admin-defined layer's cycle,
+		// which takes the ID in the transaction that stores the version.
+		//
+		// Spec: §7.3.1 (A version another layer holds) — an authored version
+		// that another layer's row holds, served, soft-deleted, or retired,
+		// is the same collision. Both are decided here, before the quota
+		// checks, the signing, and the upload, so the answer and its side
+		// effects do not depend on the holding row's state.
+		if holder, held := otherLayerHold(crossLayerByID[mr.ArtifactID], rowsByID[mr.ArtifactID], rec.VersionAssigned, mr.Version, req.LayerID, exempt); held {
+			res.Rejected = append(res.Rejected, collisionRejection(req.TenantID, req.LayerID, mr.ArtifactID, holder))
+			continue
+		}
+
 		// §4.7.8 quota enforcement: refuse the artifact if accepting
 		// it would push current storage past the configured budget.
 		if req.StorageQuotaBytes > 0 {
@@ -787,21 +811,12 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 			req.CurrentArtifactCount = projected
 		}
 
-		// spec: §4.6 — reject every cross-layer same-ID collision. Anything
-		// else is a silent shadow, which the spec forbids. A soft-deleted or
-		// retired row is not in crossLayerByID (crossLayerRows), and neither
-		// is a user-defined layer's row in an admin-defined layer's cycle,
-		// which takes the ID from that layer before it places the version.
-		if crossLayer := crossLayerByID[mr.ArtifactID]; len(crossLayer) > 0 {
-			res.Rejected = append(res.Rejected, collisionRejection(req.TenantID, req.LayerID, mr.ArtifactID, crossLayer[0].Layer))
-			continue
-		}
-
 		// Distinguish accepted vs idempotent vs immutable-violation, and
 		// assign the version of a skill that declares none. An admin-defined
 		// layer's cycle takes the ID from the user-defined layers in the
 		// transaction that stores the version (§4.6).
-		placer := &manifestPlacer{st: st, req: req, rec: rec, mr: &mr, exempt: exempt}
+		placer := &manifestPlacer{st: st, req: req, rec: rec, mr: &mr, exempt: exempt,
+			take: exempt != nil && (len(exempt) > 0 || stored[req.LayerID])}
 		placed, err := placer.place(ctx, rowsByID)
 		if err != nil {
 			return nil, err
@@ -1042,6 +1057,12 @@ type manifestPlacer struct {
 	// records the rows the takeover deleted.
 	exempt map[string]bool
 	taken  []store.TakenRow
+	// take is set for the placement of an admin-defined layer whose layer
+	// record is stored, or of any layer while the tenant holds a
+	// user-defined layer, and the placement then commits through the §4.6
+	// takeover. A layer with no stored record in a tenant with no
+	// user-defined layer, which only a test ingests, puts as before.
+	take bool
 }
 
 // placementRows returns the rows of the placed artifact that the placement
@@ -1060,8 +1081,34 @@ func (p *manifestPlacer) placementRows(rows []store.ManifestRecord) []store.Mani
 	return out
 }
 
-// takes reports whether the placement commits through the §4.6 takeover.
-func (p *manifestPlacer) takes() bool { return len(p.exempt) > 0 }
+// takes reports whether the placement commits through the §4.6 takeover,
+// which every placement of a stored admin-defined layer does, so a row of a
+// user-defined layer stored after the cycle read the layer classes, even in a
+// tenant that had none, is taken in the commit's transaction.
+func (p *manifestPlacer) takes() bool { return p.take }
+
+// userDefinedHolder reports whether holder, a layer whose row holds the
+// placed version, is user-defined, reading the layer classes again when the
+// cycle's read predates holder's registration. A placement that does not take
+// has no such holder.
+//
+// Spec: §4.6 (Collisions), §7.3.1 (A version another layer holds)
+func (p *manifestPlacer) userDefinedHolder(ctx context.Context, holder string) (bool, error) {
+	if !p.takes() || holder == p.req.LayerID {
+		return false, nil
+	}
+	if p.exempt[holder] {
+		return true, nil
+	}
+	classes, _, err := layerClasses(ctx, p.st, p.req.TenantID)
+	if err != nil {
+		return false, err
+	}
+	for l := range classes {
+		p.exempt[l] = true
+	}
+	return classes[holder], nil
+}
 
 // takeUnchanged takes the ID for a version the cycle found unchanged, when
 // the listing shows rows of exempt layers: no version is stored, so the
@@ -1116,28 +1163,33 @@ func (p *manifestPlacer) place(ctx context.Context, rowsByID map[string][]store.
 }
 
 // attempt places the record at its current version. taken reports that a
-// row with a different content hash holds that version, found by the
-// pre-check or by the commit, in which case out carries the conflict. rows
-// are the stored rows of the artifact, soft-deleted ones included, which
-// name the holder of a version the commit refuses.
+// row holds that version which the record cannot be placed over, found by
+// the pre-check or by the commit, in which case out carries the conflict or,
+// for a row of another layer, the collision. rows are the stored rows of the
+// artifact, soft-deleted ones included, which name the holder of a version
+// the commit refuses.
 func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecord) (out placement, taken bool, err error) {
 	mr := p.mr
 	existing, err := p.st.GetManifest(ctx, p.req.TenantID, mr.ArtifactID, mr.Version)
-	if err == nil && p.exempt[existing.Layer] {
+	if err == nil {
 		// Spec: §4.6 (Collisions) — a user-defined layer's row at the version
 		// is taken by the commit below, so the version counts as free.
-		err = store.ErrNotFound
+		user, uerr := p.userDefinedHolder(ctx, existing.Layer)
+		switch {
+		case uerr != nil:
+			return placement{}, false, uerr
+		case user:
+			err = store.ErrNotFound
+		}
 	}
 	switch {
 	case err == nil:
-		// Spec: §4.7.11 (Link ownership), §4.6 — a row another layer
-		// contributes is not this layer's unchanged version, even with the
-		// same bytes: another layer's cycle stored it after this cycle's
-		// collision check read the rows. Counting it unchanged would report
+		// Spec: §7.3.1 (A version another layer holds), §4.7.11 (Link
+		// ownership) — a row another layer contributes, with the same bytes or
+		// others, is not this layer's version: counting it unchanged would report
 		// that layer's row as ingested here and give it this layer's links.
-		if existing.ContentHash == mr.ContentHash && existing.Layer != p.req.LayerID {
-			rej := collisionRejection(p.req.TenantID, p.req.LayerID, mr.ArtifactID, existing.Layer)
-			return placement{rejected: &rej}, false, nil
+		if existing.Layer != p.req.LayerID {
+			return p.heldByOtherLayer(existing.Layer), true, nil
 		}
 		if existing.ContentHash == mr.ContentHash {
 			p.fillPackageDigest(ctx, existing)
@@ -1161,13 +1213,47 @@ func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecor
 		}
 		p.prepared = true
 	}
-	if err := p.commit(ctx); err != nil {
-		if errors.Is(err, store.ErrImmutableViolation) {
-			return placement{conflict: p.commitConflict(ctx, rows)}, true, nil
+	for round := 1; ; round++ {
+		err := p.commit(ctx)
+		if err == nil {
+			return placement{}, false, nil
 		}
-		return placement{}, false, err
+		if !errors.Is(err, store.ErrImmutableViolation) {
+			return placement{}, false, err
+		}
+		// Spec: §7.3.1 (A version another layer holds), §4.6 — a user-defined
+		// layer's row that committed after the takeover's last round is taken
+		// in another round rather than answered as a collision.
+		raced, rerr := p.racedByUserRow(ctx)
+		if rerr != nil {
+			return placement{}, false, rerr
+		}
+		if !raced || round == commitRounds {
+			return p.commitConflict(ctx, rows), true, nil
+		}
 	}
-	return placement{}, false, nil
+}
+
+// commitRounds bounds the commits of one attempt that a racing user-defined
+// row refuses. Each further round runs the takeover again, which takes the
+// row; the bound guards against a livelock and is not a deployment setting.
+const commitRounds = 3
+
+// racedByUserRow reports whether the row that refused the commit belongs to
+// a user-defined layer, reading the layer classes again for a holder the
+// cycle does not know.
+func (p *manifestPlacer) racedByUserRow(ctx context.Context) (bool, error) {
+	if !p.takes() {
+		return false, nil
+	}
+	existing, err := p.st.GetManifest(ctx, p.req.TenantID, p.mr.ArtifactID, p.mr.Version)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return p.userDefinedHolder(ctx, existing.Layer)
 }
 
 // commit stores the placed record. A placement that takes commits through
@@ -1213,23 +1299,56 @@ func (p *manifestPlacer) fillPackageDigest(ctx context.Context, existing store.M
 // pre-check found no served row at it. Either a concurrent cycle stored a
 // row there in between, which a second read finds, or a soft-deleted row
 // holds it: a removed version, which another layer's cycle and a different
-// content hash cannot restore.
+// content hash cannot restore. A row of another layer is answered as a
+// collision (heldByOtherLayer), so its hash and its removal state reach only
+// the layer that holds it.
 //
-// Spec: §7.3.1 (Removed artifacts)
-func (p *manifestPlacer) commitConflict(ctx context.Context, rows []store.ManifestRecord) *ConflictReport {
+// Spec: §7.3.1 (Removed artifacts, A version another layer holds)
+func (p *manifestPlacer) commitConflict(ctx context.Context, rows []store.ManifestRecord) placement {
 	mr := p.mr
 	out := &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash}
 	if existing, err := p.st.GetManifest(ctx, p.req.TenantID, mr.ArtifactID, mr.Version); err == nil {
+		if existing.Layer != p.req.LayerID {
+			return p.heldByOtherLayer(existing.Layer)
+		}
 		out.OldHash = existing.ContentHash
-		return out
+		return placement{conflict: out}
 	}
+	// The collision step already refused an authored version that a row of
+	// another layer in rows holds, and a registry-assigned version lies above
+	// every row in rows, so only the layer's own removed row can hold the
+	// version here. Matching only that layer's rows keeps another layer's
+	// hash out of the report in any case.
 	for _, row := range rows {
-		if row.Version == mr.Version && row.DeletedAt != nil {
+		if row.Version == mr.Version && row.DeletedAt != nil && row.Layer == p.req.LayerID {
 			out.OldHash, out.Removed = row.ContentHash, true
 			break
 		}
 	}
-	return out
+	return placement{conflict: out}
+}
+
+// heldByOtherLayer answers a record whose version a row of holder, another
+// layer, holds. An authored version is rejected with the §4.6 collision
+// rejection, which reads the same whether the holding row is served,
+// soft-deleted, or retired, and whether or not the ingesting layer's owner
+// can see holder. A registry-assigned version is a version another ingest
+// took between this cycle's read and its write, so it stays a conflict that
+// the caller retries, and the report carries no hash and no removal state of
+// the holding row.
+//
+// Spec: §4.6 (Collisions), §7.3.1 (A version another layer holds)
+func (p *manifestPlacer) heldByOtherLayer(holder string) placement {
+	mr := p.mr
+	// Spec: §7.3.1 (A version another layer holds) — an admin-defined layer's
+	// cycle never answers a user-defined row with a collision; a row that
+	// outlasted the takeover rounds is a hash-free conflict, and the next
+	// cycle takes it.
+	if p.rec.VersionAssigned || (p.takes() && p.exempt[holder]) {
+		return placement{conflict: &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash, Concurrent: true}}
+	}
+	rej := collisionRejection(p.req.TenantID, p.req.LayerID, mr.ArtifactID, holder)
+	return placement{rejected: &rej}
 }
 
 // prepare runs the insert-path steps that precede the commit: §4.7.9 signing

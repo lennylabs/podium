@@ -120,3 +120,44 @@ func TestReadTimePrecedence_AdminLayerWins(t *testing.T) {
 		})
 	}
 }
+
+// Spec: §4.7.6 — rows of two layers can carry one content hash under two
+// registry-assigned versions, and a sha256: pin then selects the most recently
+// ingested of them, whatever order the store lists them in.
+func TestContentPin_SelectsTheMostRecentMatch(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMemory()
+	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	for i, id := range []string{"a", "b"} {
+		if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: id, SourceType: "local", Order: i + 1, Organization: true}); err != nil {
+			t.Fatalf("PutLayerConfig: %v", err)
+		}
+	}
+	skill := []byte("---\nname: plan\ndescription: The quarterly plan.\n---\n\nbody\n")
+	hash := "sha256:" + version.CanonicalContentHash(nil, skill, nil)
+	at := time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC)
+	for _, r := range []struct {
+		layer, version string
+		at             time.Time
+	}{{"b", "0.0.0-auto.1", at.Add(time.Hour)}, {"a", "0.0.0-auto.0", at}} {
+		if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "t", ArtifactID: "ops/plan", Version: r.version,
+			Layer: r.layer, Type: "skill", SkillRaw: skill, ContentHash: hash, IngestedAt: r.at}); err != nil {
+			t.Fatalf("PutManifest: %v", err)
+		}
+	}
+	reg, err := core.New(st, "t", nil).WithLayerRows(ctx, "t")
+	if err != nil {
+		t.Fatalf("WithLayerRows: %v", err)
+	}
+	for range 20 {
+		res, err := reg.LoadArtifact(ctx, layer.Identity{Sub: "carol", IsAuthenticated: true}, "ops/plan", core.LoadArtifactOptions{Version: hash})
+		if err != nil {
+			t.Fatalf("LoadArtifact: %v", err)
+		}
+		if res.Layer != "b" || res.Version != "0.0.0-auto.1" {
+			t.Fatalf("pin selected %s@%s, want b@0.0.0-auto.1", res.Layer, res.Version)
+		}
+	}
+}
