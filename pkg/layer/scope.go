@@ -60,8 +60,10 @@ func inScopeNamespace(s string) bool {
 }
 
 // parseScope parses a single "podium:<action>:<resource>[@version]" string.
-// It returns ok=false for any scope outside the "podium:" namespace or
-// with an unknown action.
+// It returns ok=false for any scope outside the "podium:" namespace, with an
+// unknown action, or whose resource or version pin does not parse.
+//
+// Spec: §6.3.1
 func parseScope(s string) (Scope, bool) {
 	if !strings.HasPrefix(s, scopePrefix) {
 		return Scope{}, false
@@ -76,20 +78,29 @@ func parseScope(s string) (Scope, bool) {
 	default:
 		return Scope{}, false
 	}
-	sc := Scope{Action: action}
-	if path, ver, ok := strings.Cut(resource, "@"); ok {
-		sc.Path = path
-		sc.Version = ver
-	} else {
-		sc.Path = resource
+	path, ver, pinned := strings.Cut(resource, "@")
+	if pinned && ver == "" {
+		// An empty pin would match every version, which widens the grant
+		// its issuer meant to pin.
+		return Scope{}, false
 	}
-	if strings.HasSuffix(sc.Path, "/*") {
+	sc := Scope{Action: action, Version: ver}
+	switch {
+	case path == "*":
+		// "podium:read:*" names the whole catalog.
 		sc.Subtree = true
-		sc.Path = strings.TrimSuffix(sc.Path, "/*")
-	} else if sc.Path == "*" {
-		// "podium:read:*" — the whole catalog.
+	case strings.HasSuffix(path, "/*"):
+		// An empty prefix ("/*") would also name the whole catalog, under
+		// a spelling the grammar does not give that meaning.
+		sc.Path = strings.TrimSuffix(path, "/*")
 		sc.Subtree = true
-		sc.Path = ""
+		if sc.Path == "" {
+			return Scope{}, false
+		}
+	case path == "":
+		return Scope{}, false
+	default:
+		sc.Path = path
 	}
 	return sc, true
 }
