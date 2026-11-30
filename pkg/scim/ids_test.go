@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -93,45 +94,43 @@ func TestHandler_CreateIgnoresClientSuppliedID(t *testing.T) {
 // Spec: §6.3.1 — the receiver assigns ids from a random source. Before the
 // fix the id was a nanosecond-formatted clock reading, so two creations in one
 // clock tick shared an id and the second replaced the first; on a clock with
-// microsecond resolution, concurrent pushes lost users on every run.
-func TestHandler_GeneratedIDsAreRandomAndDistinct(t *testing.T) {
+// microsecond resolution, back-to-back pushes lost users on every run.
+func TestStore_GeneratedIDsAreRandomAndDistinct(t *testing.T) {
 	t.Parallel()
-	st := scim.NewMemory()
-	ts := idServer(t, st)
-	const n = 200
-	var wg sync.WaitGroup
-	ids := make([]string, n)
-	codes := make([]int, n)
-	for i := range n {
-		wg.Go(func() {
-			code, body := scimDo(t, http.MethodPost, ts.URL+"/scim/v2/Users",
-				map[string]any{"userName": fmt.Sprintf("user%d@acme.com", i), "active": true})
-			codes[i] = code
-			if id, ok := body["id"].(string); ok {
-				ids[i] = id
+	for name, open := range idStores() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := open(t)
+			const workers, perWorker = 4, 100
+			errs := make(chan error, workers*perWorker)
+			var wg sync.WaitGroup
+			for w := range workers {
+				wg.Go(func() {
+					for i := range perWorker {
+						u, err := st.CreateUser(context.Background(),
+							scim.User{UserName: fmt.Sprintf("user%d-%d@acme.com", w, i), Active: true})
+						if err == nil {
+							_, err = uuid.Parse(strings.TrimPrefix(u.ID, "u-"))
+						}
+						if err != nil {
+							errs <- fmt.Errorf("user%d-%d (id %q): %w", w, i, u.ID, err)
+						}
+					}
+				})
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				t.Error(err)
+			}
+			users, err := st.ListUsers(context.Background(), scim.Filter{})
+			if err != nil {
+				t.Fatalf("ListUsers: %v", err)
+			}
+			if len(users) != workers*perWorker {
+				t.Fatalf("directory holds %d users after %d creations", len(users), workers*perWorker)
 			}
 		})
-	}
-	wg.Wait()
-	seen := map[string]bool{}
-	for i, id := range ids {
-		if codes[i] != http.StatusCreated {
-			t.Fatalf("create user%d: %d", i, codes[i])
-		}
-		if seen[id] {
-			t.Fatalf("id %q assigned twice", id)
-		}
-		seen[id] = true
-		if _, err := uuid.Parse(id[len("u-"):]); err != nil {
-			t.Fatalf("id %q is not u-<uuid>: %v", id, err)
-		}
-	}
-	users, err := st.ListUsers(context.Background(), scim.Filter{})
-	if err != nil {
-		t.Fatalf("ListUsers: %v", err)
-	}
-	if len(users) != n {
-		t.Fatalf("directory holds %d users after %d creations", len(users), n)
 	}
 }
 
