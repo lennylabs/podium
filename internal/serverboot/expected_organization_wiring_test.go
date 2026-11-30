@@ -1,18 +1,22 @@
 package serverboot
 
 // Coverage for the request-time verifiers run installs under each provider:
-// each carries the §6.3.3 expected-organization wrapper, so removing the
-// wrapper from any one of them fails its test here. These tests stand in for
+// the provider's verifier, passed through gateIdentityVerifier as run passes
+// it, applies the §6.3.3 expected-organization check. These tests stand in for
 // a boot under oidc-jwt where an e2e test skips (darwin cannot trust the test
-// IdP's certificate); the e2e tests cover the boot itself on Linux.
+// IdP's certificate); the e2e tests cover the boot itself on Linux, and
+// TestIdentityVerifierInstalledThroughOneGate pins that run installs every
+// provider through the gate.
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/lennylabs/podium/pkg/identity"
+	"github.com/lennylabs/podium/pkg/layer"
 )
 
 // Spec: §4.6, §6.3.3 — the oidc-jwt verifier run installs resolves a token
@@ -22,7 +26,7 @@ func TestOIDCLayerVerifier_ExpectedOrganization(t *testing.T) {
 	t.Parallel()
 	idp := newJWKSIdP(t)
 	cfg := &Config{oauthIssuer: idp.issuer(), oauthAudiences: gwAudiences, expectedOrganization: "acme"}
-	ts := orgServer(t, oidcLayerVerifier(cfg, oidcVerifierFromConfig(cfg)))
+	ts := orgServer(t, gated(cfg, oidcLayerVerifier(cfg, oidcVerifierFromConfig(cfg))))
 	tok := func(org string) map[string]string {
 		c := gwClaims(idp.issuer(), "mallory", []string{"engineering"})
 		if org != "" {
@@ -42,7 +46,7 @@ func TestInjectedLayerVerifier_ExpectedOrganization(t *testing.T) {
 	priv, keys := registeredRuntimeKey(t)
 	const aud = "https://podium.acme.com"
 	cfg := &Config{oauthAudiences: []string{aud}, expectedOrganization: "acme"}
-	ts := orgServer(t, injectedLayerVerifier(cfg, keys))
+	ts := orgServer(t, gated(cfg, injectedLayerVerifier(cfg, keys)))
 	tok := func(org string) map[string]string {
 		c := jwt.MapClaims{
 			"iss": "rt", "aud": aud, "sub": "mallory", "act": "rt",
@@ -63,7 +67,8 @@ func TestInjectedLayerVerifier_ExpectedOrganization(t *testing.T) {
 // comparison to X-Podium-User-Org.
 func TestTrustedHeadersLayerVerifier_ExpectedOrganization(t *testing.T) {
 	t.Parallel()
-	ts := orgServer(t, trustedHeadersLayerVerifier(&Config{expectedOrganization: "acme"}))
+	cfg := &Config{expectedOrganization: "acme"}
+	ts := orgServer(t, gated(cfg, trustedHeadersLayerVerifier(cfg)))
 	hdr := func(org string) map[string]string {
 		h := map[string]string{identity.HeaderUserSub: "mallory", identity.HeaderUserGroups: "engineering"}
 		if org != "" {
@@ -80,8 +85,15 @@ func TestTrustedHeadersLayerVerifier_ExpectedOrganization(t *testing.T) {
 // setting existed.
 func TestLayerVerifiers_UnsetExpectedOrganizationAdmitsAnyOrganization(t *testing.T) {
 	t.Parallel()
-	ts := orgServer(t, trustedHeadersLayerVerifier(&Config{}))
+	ts := orgServer(t, gated(&Config{}, trustedHeadersLayerVerifier(&Config{})))
 	assertLoads(t, "header org globex, unset", ts.URL, map[string]string{
 		identity.HeaderUserSub: "mallory", identity.HeaderUserGroups: "engineering", identity.HeaderUserOrg: "globex",
 	}, memberView)
+}
+
+// gated returns the verifier run installs for verify: the result of
+// gateIdentityVerifier.
+func gated(cfg *Config, verify func(*http.Request) (layer.Identity, error)) func(*http.Request) (layer.Identity, error) {
+	v, _ := gateIdentityVerifier(cfg, verify)
+	return v
 }

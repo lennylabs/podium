@@ -1683,7 +1683,6 @@ func run(ctx context.Context, stop func()) error {
 			sort.Strings(issuers)
 			log.Printf("identity provider: injected-session-token trusts runtime issuers %s (from %s)", strings.Join(issuers, ", "), runtimeKeysPath)
 			layerVerify = injectedLayerVerifier(cfg, runtimeKeys)
-			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
 			verifierInstalled = true
 			log.Printf("identity provider: injected-session-token (verifying runtime-signed JWTs)")
 		}
@@ -1701,7 +1700,6 @@ func run(ctx context.Context, stop func()) error {
 				return fmt.Errorf("oidc-jwt: issuer %q is unreachable at startup, refusing to start: %w", cfg.oauthIssuer, err)
 			}
 			layerVerify = oidcLayerVerifier(cfg, verifier)
-			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
 			verifierInstalled = true
 			// Spec: §6.3.3 — the accepted issuer set is the configured issuer
 			// plus the access_token_issuer the discovery document published,
@@ -1725,7 +1723,6 @@ func run(ctx context.Context, stop func()) error {
 			// constraint (config.trusted_headers_public_bind) is enforced in
 			// StartupConfig.Validate before the store opens.
 			layerVerify = trustedHeadersLayerVerifier(cfg)
-			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
 			verifierInstalled = true
 			if cfg.trustedProxySecret != "" {
 				log.Printf("identity provider: trusted-headers (proxy secret required on every request)")
@@ -1735,6 +1732,15 @@ func run(ctx context.Context, stop func()) error {
 		}
 	}
 
+	if layerVerify != nil {
+		// Spec: §6.3.3 — one gate wraps whichever provider built layerVerify
+		// with the expected-organization check and installs it, so the layer
+		// endpoint, the admin gate, and the meta-tool server all read the
+		// same wrapped verifier.
+		var installVerifier server.Option
+		layerVerify, installVerifier = gateIdentityVerifier(cfg, layerVerify)
+		bootOpts = append(bootOpts, installVerifier)
+	}
 	if verifierInstalled && cfg.expectedOrganization != "" {
 		log.Printf("identity provider: single-tenant registry admits only callers of organization %q; other callers are anonymous", cfg.expectedOrganization)
 	}

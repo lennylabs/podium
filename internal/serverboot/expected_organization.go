@@ -6,6 +6,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/registry/server"
 )
 
 // requireOrganization wraps a request-time verifier for a single-tenant
@@ -35,28 +36,41 @@ func requireOrganization(verify func(*http.Request) (layer.Identity, error), exp
 	}
 }
 
+// gateIdentityVerifier wraps the request-time verifier a provider built with
+// the §6.3.3 expected-organization check and returns the wrapped verifier and
+// the server option that installs it. run calls it once, after the provider
+// switch, so every provider, including one added later, is wrapped; no
+// provider case installs a verifier itself. A guard test in this package fails
+// when WithIdentityVerifier or requireOrganization is called anywhere else.
+//
+// Spec: §6.3.3
+func gateIdentityVerifier(cfg *Config, verify func(*http.Request) (layer.Identity, error)) (func(*http.Request) (layer.Identity, error), server.Option) {
+	gated := requireOrganization(verify, cfg.expectedOrganization)
+	return gated, server.WithIdentityVerifier(gated)
+}
+
 // injectedLayerVerifier, oidcLayerVerifier, and trustedHeadersLayerVerifier
-// build the request-time verifier run installs for each provider: the
-// provider's verifier, wrapped by requireOrganization for the §6.3.3 expected
-// organization. They are functions of their own so a test pins the wrapper for
-// each provider without booting a registry, which under oidc-jwt needs an https
-// issuer the test process cannot reach on every platform.
+// build the request-time verifier of each provider from the configuration, as
+// run does before it passes the result to gateIdentityVerifier. They are
+// functions of their own so a test drives the verifier run installs without
+// booting a registry, which under oidc-jwt needs an https issuer the test
+// process cannot reach on every platform.
 //
 // Spec: §6.3.2, §6.3.3
 func injectedLayerVerifier(cfg *Config, keys identity.RuntimeKeyVerifierStore) func(*http.Request) (layer.Identity, error) {
-	return requireOrganization(injectedTokenVerifier(keys, cfg.oauthAudiences, cfg.idpGroupMapping,
-		identity.AcceptUnverifiedEmail(cfg.acceptUnverifiedEmail)), cfg.expectedOrganization)
+	return injectedTokenVerifier(keys, cfg.oauthAudiences, cfg.idpGroupMapping,
+		identity.AcceptUnverifiedEmail(cfg.acceptUnverifiedEmail))
 }
 
 // oidcLayerVerifier is the oidc-jwt form; see injectedLayerVerifier.
 func oidcLayerVerifier(cfg *Config, verifier *identity.OIDCVerifier) func(*http.Request) (layer.Identity, error) {
-	return requireOrganization(oidcJWTVerifier(verifier, cfg.oauthTokenHeader, cfg.idpGroupMapping, cfg.webUIAuth), cfg.expectedOrganization)
+	return oidcJWTVerifier(verifier, cfg.oauthTokenHeader, cfg.idpGroupMapping, cfg.webUIAuth)
 }
 
 // trustedHeadersLayerVerifier is the trusted-headers form; see
 // injectedLayerVerifier.
 func trustedHeadersLayerVerifier(cfg *Config) func(*http.Request) (layer.Identity, error) {
-	return requireOrganization(trustedHeadersVerifier(cfg.trustedProxySecret), cfg.expectedOrganization)
+	return trustedHeadersVerifier(cfg.trustedProxySecret)
 }
 
 // errExpectedOrganizationMultiTenant refuses PODIUM_EXPECTED_ORGANIZATION on a
