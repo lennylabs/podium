@@ -12,7 +12,8 @@ import (
 // DomainRecord is one DOMAIN.md discovered under a layer's tree, with its
 // canonical domain path (the directory relative to the layer root,
 // slash-separated; "" for a root-level DOMAIN.md), the containing layer, the
-// parsed Domain, and the raw bytes.
+// parsed Domain, and the raw bytes. ParseErr is the reason a DOMAIN.md does
+// not parse; Domain then sets unlisted: true and nothing else (§4.5.1).
 //
 // spec: §4.5.1 / §6.4 — the workspace overlay carries DOMAIN.md files that
 // merge as the highest-precedence layer in the caller's effective view. The
@@ -24,13 +25,17 @@ type DomainRecord struct {
 	Layer  Layer
 	Domain *manifest.Domain
 	Raw    []byte
+	// ParseErr is non-nil for a DOMAIN.md that does not parse, so a consumer
+	// can warn about the file it reads as unlisted.
+	ParseErr error
 }
 
 // WalkDomains walks every layer in r and returns the discovered DOMAIN.md
 // records in a stable order: layer order first, alphabetical domain path
-// within each layer. A DOMAIN.md whose frontmatter fails to parse is skipped
-// (the linter reports it at ingest), mirroring mergedDomains and the lint
-// walker. Unlike Walk, the root-level DOMAIN.md (path "") is retained: a
+// within each layer. A DOMAIN.md whose frontmatter fails to parse is read as
+// one that sets unlisted: true and nothing else, with ParseErr set, as the
+// registry reads a stored one (§4.5.1), so a folder its author meant to hide
+// stays hidden. Unlike Walk, the root-level DOMAIN.md (path "") is retained: a
 // domain path may be empty, even though an artifact ID may not.
 func (r *Registry) WalkDomains() ([]DomainRecord, error) {
 	var all []DomainRecord
@@ -70,10 +75,11 @@ func walkLayerDomains(layer Layer) ([]DomainRecord, error) {
 		if err != nil {
 			return err
 		}
+		// Spec: §4.5.1 (A DOMAIN.md that does not parse) — fail closed: the
+		// folder is hidden rather than listed, and the record says why.
 		dom, perr := manifest.ParseDomain(data)
 		if perr != nil {
-			// Malformed DOMAIN.md is skipped here; ingest-time lint reports it.
-			return nil
+			dom = &manifest.Domain{Unlisted: true}
 		}
 		rel, err := filepath.Rel(root, filepath.Dir(path))
 		if err != nil {
@@ -84,10 +90,11 @@ func walkLayerDomains(layer Layer) ([]DomainRecord, error) {
 			key = ""
 		}
 		records = append(records, DomainRecord{
-			Path:   key,
-			Layer:  layer,
-			Domain: dom,
-			Raw:    data,
+			Path:     key,
+			Layer:    layer,
+			Domain:   dom,
+			Raw:      data,
+			ParseErr: perr,
 		})
 		return nil
 	})

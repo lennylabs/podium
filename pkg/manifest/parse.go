@@ -172,7 +172,11 @@ func (s *SchemaRef) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // ParseDomain decodes a DOMAIN.md source per §4.5.1. Glob validation,
-// import resolution, and per-domain discovery overrides happen later.
+// import resolution, and per-domain discovery overrides happen later. An
+// error means the file does not parse under the §4.5.1 rule, which includes
+// an unlisted key that holds anything other than a YAML boolean.
+//
+// Spec: §4.5.1 (A DOMAIN.md that does not parse)
 func ParseDomain(src []byte) (*Domain, error) {
 	fm, body, err := SplitFrontmatter(src)
 	if err != nil {
@@ -181,6 +185,9 @@ func ParseDomain(src []byte) (*Domain, error) {
 	d := &Domain{}
 	if err := yamlsafe.Unmarshal(fm, d); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidYAML, err)
+	}
+	if err := checkDomainUnlisted(fm); err != nil {
+		return nil, err
 	}
 	d.Body = string(body)
 	return d, nil
