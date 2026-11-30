@@ -802,6 +802,12 @@ type VectorPending struct {
 	TenantID   string
 	ArtifactID string
 	Version    string
+	// Layer is the layer of the manifest the row was queued with. The drain
+	// worker records it on the vector row, which the §4.7 vector query
+	// filters on. The store writes the manifest's layer whatever the value
+	// the caller passes. A row queued by a release that kept no layer reads
+	// back empty.
+	Layer string
 	// Text is the composed embedding text the drain worker embeds and puts to
 	// the external backend.
 	Text string

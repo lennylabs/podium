@@ -63,7 +63,7 @@ func TestSearchArtifacts_HybridFusionEngages(t *testing.T) {
 		{"alpha", "alpha skill"}, {"beta", "beta skill"}, {"gamma", "gamma skill"},
 	} {
 		vecs, _ := e.Embed(context.Background(), []string{m.body})
-		_ = v.Put(context.Background(), "t", m.id, "1.0.0", vecs[0])
+		_ = v.Put(context.Background(), "t", "L", m.id, "1.0.0", vecs[0])
 	}
 	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(v, e)
@@ -109,7 +109,7 @@ func TestSearchArtifacts_TotalMatchedCountsVectorOnlyHits(t *testing.T) {
 	e := fakeEmbedder{dim: dim}
 	for _, d := range docs {
 		vecs, _ := e.Embed(context.Background(), []string{d.desc})
-		_ = v.Put(context.Background(), "t", d.id, "1.0.0", vecs[0])
+		_ = v.Put(context.Background(), "t", "L", d.id, "1.0.0", vecs[0])
 	}
 	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(v, e)

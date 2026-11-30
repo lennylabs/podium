@@ -63,12 +63,12 @@ type countingIndex struct {
 	fail    atomic.Bool
 }
 
-func (c *countingIndex) QueryModel(ctx context.Context, tenant string, vec []float32, k int, model string) ([]vector.Match, error) {
+func (c *countingIndex) QueryModel(ctx context.Context, tenant string, vec []float32, k int, model string, filter vector.Filter) ([]vector.Match, error) {
 	c.queries.Add(1)
 	if c.fail.Load() {
 		return nil, errors.New("index unreachable")
 	}
-	return c.Memory.QueryModel(ctx, tenant, vec, k, model)
+	return c.Memory.QueryModel(ctx, tenant, vec, k, model, filter)
 }
 
 // overlapHarness wires a SQLite store, a collocated memory index, the reingest
@@ -127,8 +127,8 @@ func newOverlapHarnessOn(t *testing.T, st store.Store, tenant string, opts ...se
 				v, err := emb.Embed(ctx, []string{text})
 				return v[0], err
 			},
-			VectorPut: func(ctx context.Context, tenant, id, ver string, v []float32) error {
-				return h.idx.PutModel(ctx, tenant, id, ver, v, emb.Model())
+			VectorPut: func(ctx context.Context, tenant, layerID, id, ver string, v []float32) error {
+				return h.idx.PutModel(ctx, tenant, layerID, id, ver, v, emb.Model())
 			},
 			SemanticOverlap: func(ctx context.Context, tenant, layerID string, stored []ingest.IngestedArtifact) []lint.Diagnostic {
 				keys := make([]vector.RowKey, len(stored))

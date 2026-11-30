@@ -23,13 +23,14 @@ func TestSQLiteVec_KNNRunsBeforeTheTenantJoin(t *testing.T) {
 	ctx := context.Background()
 	for i := range 64 {
 		vec := []float32{float32(i), 1, float32(i % 3), 2}
-		if err := v.Put(ctx, "acme", fmt.Sprintf("a/%d", i), "1.0.0", vec); err != nil {
+		if err := v.Put(ctx, "acme", "L", fmt.Sprintf("a/%d", i), "1.0.0", vec); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
 	}
 
-	rows, err := v.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+knnJoin(10)+` ORDER BY va.distance ASC LIMIT ?`,
-		serialize([]float32{1, 1, 1, 1}), "acme", 5)
+	where, args := layerCondition(Layers("L"))
+	rows, err := v.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+knnQuery(10, where),
+		append([]any{serialize([]float32{1, 1, 1, 1}), "acme"}, args...)...)
 	if err != nil {
 		t.Fatalf("explain: %v", err)
 	}
@@ -56,7 +57,7 @@ func TestSQLiteVec_KNNRunsBeforeTheTenantJoin(t *testing.T) {
 		t.Fatalf("plan does not materialize the KNN before the vec_index join:\n%s", strings.Join(steps, "\n"))
 	}
 
-	got, err := v.QueryModel(ctx, "acme", []float32{5, 1, 2, 2}, 3, "")
+	got, err := v.QueryModel(ctx, "acme", []float32{5, 1, 2, 2}, 3, "", AnyLayer())
 	if err != nil || len(got) != 3 || got[0].ArtifactID != "a/5" {
 		t.Fatalf("QueryModel = %+v, %v; want 3 matches led by a/5", got, err)
 	}

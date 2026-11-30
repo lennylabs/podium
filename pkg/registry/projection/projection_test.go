@@ -230,7 +230,7 @@ func TestProjection_IngestCallSitesAgree(t *testing.T) {
 			inlineTexts = append(inlineTexts, text)
 			return make([]float32, 8), nil
 		},
-		VectorPut: func(context.Context, string, string, string, []float32) error { return nil },
+		VectorPut: func(context.Context, string, string, string, string, []float32) error { return nil },
 	})
 	if err != nil {
 		t.Fatalf("Ingest (inline): %v", err)

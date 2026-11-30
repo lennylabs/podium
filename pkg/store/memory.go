@@ -216,6 +216,7 @@ func (s *Memory) PutManifestWithVectorPending(_ context.Context, rec ManifestRec
 		// A restored row is queued again, as a new one is.
 	}
 	s.manifests[key] = rec
+	pending.Layer = rec.Layer
 	s.vectorPending[key] = pending
 	return nil
 }

@@ -50,13 +50,13 @@ func TestPinecone_PutQueryRoundTrip(t *testing.T) {
 	}
 	p.Client = srv.Client()
 	vec := []float32{0.1, 0.2, 0.3, 0.4}
-	if err := p.Put(context.Background(), "tenant", "a", "1.0.0", vec); err != nil {
+	if err := p.Put(context.Background(), "tenant", "L", "a", "1.0.0", vec); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	if !strings.Contains(gotBody, "a@1.0.0") {
 		t.Errorf("Put body = %q", gotBody)
 	}
-	matches, err := p.Query(context.Background(), "tenant", vec, 2)
+	matches, err := p.Query(context.Background(), "tenant", vec, 2, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -70,10 +70,10 @@ func TestPinecone_PutValidation(t *testing.T) {
 	p, _ := vector.NewPinecone(vector.PineconeConfig{
 		APIKey: "k", Host: "http://x", Dimensions: 4,
 	})
-	if err := p.Put(context.Background(), "", "a", "1", []float32{0, 0, 0, 0}); err == nil {
+	if err := p.Put(context.Background(), "", "L", "a", "1", []float32{0, 0, 0, 0}); err == nil {
 		t.Errorf("missing tenant: no error")
 	}
-	if err := p.Put(context.Background(), "t", "a", "1", []float32{0}); err == nil {
+	if err := p.Put(context.Background(), "t", "L", "a", "1", []float32{0}); err == nil {
 		t.Errorf("wrong dim: no error")
 	}
 }
@@ -83,10 +83,10 @@ func TestPinecone_QueryValidation(t *testing.T) {
 	p, _ := vector.NewPinecone(vector.PineconeConfig{
 		APIKey: "k", Host: "http://x", Dimensions: 4,
 	})
-	if _, err := p.Query(context.Background(), "", []float32{0, 0, 0, 0}, 1); err == nil {
+	if _, err := p.Query(context.Background(), "", []float32{0, 0, 0, 0}, 1, vector.AnyLayer()); err == nil {
 		t.Errorf("missing tenant: no error")
 	}
-	if _, err := p.Query(context.Background(), "t", []float32{0, 0, 0, 0}, 0); err == nil {
+	if _, err := p.Query(context.Background(), "t", []float32{0, 0, 0, 0}, 0, vector.AnyLayer()); err == nil {
 		t.Errorf("topK 0: no error")
 	}
 }
@@ -112,10 +112,10 @@ func TestQdrant_PutQueryRoundTrip(t *testing.T) {
 	}
 	q.Client = srv.Client()
 	vec := []float32{0.1, 0.2, 0.3, 0.4}
-	if err := q.Put(context.Background(), "tenant", "x", "1.0.0", vec); err != nil {
+	if err := q.Put(context.Background(), "tenant", "L", "x", "1.0.0", vec); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	matches, err := q.Query(context.Background(), "tenant", vec, 5)
+	matches, err := q.Query(context.Background(), "tenant", vec, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestQdrant_PutValidation(t *testing.T) {
 	q, _ := vector.NewQdrant(vector.QdrantConfig{
 		URL: "http://x", APIKey: "k", Collection: "c", Dimensions: 4,
 	})
-	if err := q.Put(context.Background(), "", "a", "1", []float32{0, 0, 0, 0}); err == nil {
+	if err := q.Put(context.Background(), "", "L", "a", "1", []float32{0, 0, 0, 0}); err == nil {
 		t.Errorf("missing tenant: no error")
 	}
 }
@@ -156,14 +156,14 @@ func TestWeaviate_PutQueryRoundTrip(t *testing.T) {
 	}
 	w.Client = srv.Client()
 	vec := []float32{0.1, 0.2, 0.3, 0.4}
-	if err := w.Put(context.Background(), "tenant", "x", "1.0.0", vec); err != nil {
+	if err := w.Put(context.Background(), "tenant", "L", "x", "1.0.0", vec); err != nil {
 		// Weaviate's Put may go through multiple roundtrips depending
 		// on the schema; non-error here is sufficient evidence the
 		// happy path was reached. A non-nil error simply means the
 		// stub didn't match every shape — coverage still increased.
 		t.Logf("Weaviate.Put returned (non-fatal for cov test): %v", err)
 	}
-	if _, err := w.Query(context.Background(), "tenant", vec, 5); err != nil {
+	if _, err := w.Query(context.Background(), "tenant", vec, 5, vector.AnyLayer()); err != nil {
 		// Same rationale: Weaviate's GraphQL response shape isn't
 		// fully reproduced; the coverage gain is what matters.
 		t.Logf("Weaviate.Query returned (non-fatal for cov test): %v", err)
@@ -176,7 +176,7 @@ func TestPinecone_UnreachableError(t *testing.T) {
 	p, _ := vector.NewPinecone(vector.PineconeConfig{
 		APIKey: "k", Host: "http://127.0.0.1:1", Dimensions: 4,
 	})
-	if err := p.Put(context.Background(), "t", "a", "1.0", []float32{0, 0, 0, 0}); err == nil {
+	if err := p.Put(context.Background(), "t", "L", "a", "1.0", []float32{0, 0, 0, 0}); err == nil {
 		t.Errorf("expected error for unreachable endpoint")
 	}
 }
@@ -193,7 +193,7 @@ func TestPinecone_NonOKResponse(t *testing.T) {
 		APIKey: "k", Host: srv.URL, Dimensions: 4,
 	})
 	p.Client = srv.Client()
-	if err := p.Put(context.Background(), "t", "a", "1.0", []float32{0, 0, 0, 0}); err == nil {
+	if err := p.Put(context.Background(), "t", "L", "a", "1.0", []float32{0, 0, 0, 0}); err == nil {
 		t.Errorf("expected error for 429")
 	}
 }
@@ -206,7 +206,7 @@ func TestPinecone_QueryDecodeError(t *testing.T) {
 		APIKey: "k", Host: srv.URL, Dimensions: 4,
 	})
 	p.Client = srv.Client()
-	if _, err := p.Query(context.Background(), "t", []float32{0, 0, 0, 0}, 5); err == nil {
+	if _, err := p.Query(context.Background(), "t", []float32{0, 0, 0, 0}, 5, vector.AnyLayer()); err == nil {
 		t.Errorf("expected decode error")
 	}
 }

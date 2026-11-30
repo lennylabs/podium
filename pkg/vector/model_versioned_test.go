@@ -38,14 +38,14 @@ func TestModelVersioned_RestrictAndPurge(t *testing.T) {
 	for name, mv := range mvBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			if err := mv.PutModel(ctx, "default", "a/1", "1.0.0", vec4(1, 0, 0, 0), "model-A"); err != nil {
+			if err := mv.PutModel(ctx, "default", "L", "a/1", "1.0.0", vec4(1, 0, 0, 0), "model-A"); err != nil {
 				t.Fatalf("put A: %v", err)
 			}
-			if err := mv.PutModel(ctx, "default", "a/2", "1.0.0", vec4(0, 1, 0, 0), "model-A"); err != nil {
+			if err := mv.PutModel(ctx, "default", "L", "a/2", "1.0.0", vec4(0, 1, 0, 0), "model-A"); err != nil {
 				t.Fatalf("put A2: %v", err)
 			}
 			// A query restricted to model-A sees both.
-			got, err := mv.QueryModel(ctx, "default", vec4(1, 0, 0, 0), 10, "model-A")
+			got, err := mv.QueryModel(ctx, "default", vec4(1, 0, 0, 0), 10, "model-A", vector.AnyLayer())
 			if err != nil {
 				t.Fatalf("query A: %v", err)
 			}
@@ -55,10 +55,10 @@ func TestModelVersioned_RestrictAndPurge(t *testing.T) {
 
 			// Re-tag a/1 under a new model. A query restricted to model-B must
 			// not return the still-model-A a/2.
-			if err := mv.PutModel(ctx, "default", "a/1", "1.0.0", vec4(1, 0, 0, 0), "model-B"); err != nil {
+			if err := mv.PutModel(ctx, "default", "L", "a/1", "1.0.0", vec4(1, 0, 0, 0), "model-B"); err != nil {
 				t.Fatalf("put B: %v", err)
 			}
-			got, _ = mv.QueryModel(ctx, "default", vec4(1, 0, 0, 0), 10, "model-B")
+			got, _ = mv.QueryModel(ctx, "default", vec4(1, 0, 0, 0), 10, "model-B", vector.AnyLayer())
 			if g := ids(got); !g["a/1"] || g["a/2"] {
 				t.Fatalf("model-B query = %v, want a/1 only (a/2 is stale model-A)", g)
 			}
@@ -71,7 +71,7 @@ func TestModelVersioned_RestrictAndPurge(t *testing.T) {
 			if n != 1 {
 				t.Errorf("purged %d rows, want 1", n)
 			}
-			got, _ = mv.QueryModel(ctx, "default", vec4(0, 1, 0, 0), 10, "model-B")
+			got, _ = mv.QueryModel(ctx, "default", vec4(0, 1, 0, 0), 10, "model-B", vector.AnyLayer())
 			if ids(got)["a/2"] {
 				t.Error("a/2 survived the purge")
 			}
@@ -87,10 +87,10 @@ func TestModelVersioned_LegacyUntaggedRowsServed(t *testing.T) {
 			ctx := context.Background()
 			// Plain Put (via the Provider) leaves model_id empty.
 			p := mv.(vector.Provider)
-			if err := p.Put(ctx, "default", "legacy/1", "1.0.0", vec4(1, 0, 0, 0)); err != nil {
+			if err := p.Put(ctx, "default", "L", "legacy/1", "1.0.0", vec4(1, 0, 0, 0)); err != nil {
 				t.Fatalf("plain put: %v", err)
 			}
-			got, err := mv.QueryModel(ctx, "default", vec4(1, 0, 0, 0), 10, "model-A")
+			got, err := mv.QueryModel(ctx, "default", vec4(1, 0, 0, 0), 10, "model-A", vector.AnyLayer())
 			if err != nil {
 				t.Fatalf("query: %v", err)
 			}

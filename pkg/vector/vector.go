@@ -46,7 +46,60 @@ var (
 type Match struct {
 	ArtifactID string
 	Version    string
-	Distance   float32
+	// Layer is the layer the row was written for. It is empty for a row
+	// written without one.
+	Layer    string
+	Distance float32
+}
+
+// Filter restricts a query to the rows of a set of layers. The backend
+// applies it before it selects the top-K rows, so a row outside the set
+// never takes the place of a row inside it (§4.7). The zero Filter matches no
+// row, so a query that names no layers returns nothing; a maintenance path
+// that reads every row of the tenant passes AnyLayer.
+//
+// Spec: §4.6, §4.7
+type Filter struct {
+	layers []string
+	any    bool
+}
+
+// Layers returns the Filter that matches the rows of the named layers. With
+// no names it matches no row.
+func Layers(ids ...string) Filter {
+	return Filter{layers: append([]string(nil), ids...)}
+}
+
+// AnyLayer returns the Filter that matches every row of the tenant, whatever
+// its layer, including a row written without one. Only maintenance paths that
+// act for the operator use it: re-embedding, the overlap computation, and a
+// single-user local index.
+func AnyLayer() Filter { return Filter{any: true} }
+
+// Matches reports whether a row written for layerID passes the filter.
+func (f Filter) Matches(layerID string) bool {
+	if f.any {
+		return true
+	}
+	for _, l := range f.layers {
+		if l == layerID {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesNone reports whether the filter matches no row, so a backend can
+// answer without a round trip.
+func (f Filter) MatchesNone() bool { return !f.any && len(f.layers) == 0 }
+
+// LayerIDs returns the layers the filter matches and true, or nil and false
+// for AnyLayer.
+func (f Filter) LayerIDs() ([]string, bool) {
+	if f.any {
+		return nil, false
+	}
+	return append([]string(nil), f.layers...), true
 }
 
 // Provider is the SPI implementations satisfy. All methods take a
@@ -59,13 +112,16 @@ type Provider interface {
 	// Query reject vectors that don't match.
 	Dimensions() int
 	// Put inserts or updates the embedding for the (tenant, id,
-	// version) tuple. Re-Putting the same tuple with a new vector
-	// is atomic per row (search continues to return the prior
-	// vector until the upsert lands).
-	Put(ctx context.Context, tenantID, artifactID, version string, embedding []float32) error
-	// Query returns the top-K nearest neighbours for vec, scoped to
-	// the tenant. Results are ordered by ascending Distance.
-	Query(ctx context.Context, tenantID string, vec []float32, topK int) ([]Match, error)
+	// version) tuple and records the layer the row belongs to. Re-Putting
+	// the same tuple with a new vector is atomic per row (search continues
+	// to return the prior vector until the upsert lands), and it replaces
+	// the recorded layer.
+	Put(ctx context.Context, tenantID, layerID, artifactID, version string, embedding []float32) error
+	// Query returns the top-K nearest neighbours for vec among the
+	// tenant's rows that filter matches. The backend applies the filter
+	// before it selects the top K. Results are ordered by ascending
+	// Distance.
+	Query(ctx context.Context, tenantID string, vec []float32, topK int, filter Filter) ([]Match, error)
 	// Delete removes the vector for the (tenant, id, version)
 	// tuple. Missing rows are a no-op.
 	Delete(ctx context.Context, tenantID, artifactID, version string) error
@@ -87,12 +143,12 @@ type TextVectorizer interface {
 	// implements this interface but is configured storage-only returns
 	// false, and the registry uses the precomputed-vector path instead.
 	SelfEmbeds() bool
-	// PutText upserts the (tenant, id, version) row from raw text; the
-	// backend embeds it with the configured hosted model.
-	PutText(ctx context.Context, tenantID, artifactID, version, text string) error
+	// PutText upserts the (tenant, id, version) row of layerID from raw
+	// text; the backend embeds it with the configured hosted model.
+	PutText(ctx context.Context, tenantID, layerID, artifactID, version, text string) error
 	// QueryText embeds text server-side and returns the top-K nearest rows
-	// scoped to the tenant, ordered by ascending Distance.
-	QueryText(ctx context.Context, tenantID, text string, topK int) ([]Match, error)
+	// of the tenant that filter matches, ordered by ascending Distance.
+	QueryText(ctx context.Context, tenantID, text string, topK int, filter Filter) ([]Match, error)
 }
 
 // SelfEmbeds reports whether v is a TextVectorizer with server-side
@@ -114,13 +170,14 @@ func SelfEmbeds(v Provider) bool {
 // re-indexes per model need not implement it; the registry falls back to the
 // plain Put / Query.
 type ModelVersioned interface {
-	// PutModel upserts the (tenant, id, version) row and tags it with modelID.
-	PutModel(ctx context.Context, tenantID, artifactID, version string, embedding []float32, modelID string) error
-	// QueryModel returns the top-K nearest rows whose model_id is modelID or is
-	// empty (a legacy row ingested before model versioning), so a query during
-	// re-embed never scores a stale model's vectors. An empty modelID matches
-	// every row (no restriction).
-	QueryModel(ctx context.Context, tenantID string, vec []float32, topK int, modelID string) ([]Match, error)
+	// PutModel upserts the (tenant, id, version) row of layerID and tags it
+	// with modelID.
+	PutModel(ctx context.Context, tenantID, layerID, artifactID, version string, embedding []float32, modelID string) error
+	// QueryModel returns the top-K nearest rows that filter matches and whose
+	// model_id is modelID or is empty (a legacy row ingested before model
+	// versioning), so a query during re-embed never scores a stale model's
+	// vectors. An empty modelID matches every row (no restriction).
+	QueryModel(ctx context.Context, tenantID string, vec []float32, topK int, modelID string, filter Filter) ([]Match, error)
 	// PurgeModelExcept removes rows whose model_id differs from modelID,
 	// returning the count purged. Called after a full re-embed completes to
 	// drop the stale model's vectors. An empty modelID purges nothing.

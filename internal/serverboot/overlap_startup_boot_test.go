@@ -58,25 +58,25 @@ func waitGate(ctx context.Context, gate *atomic.Pointer[chan struct{}]) error {
 	}
 }
 
-func (g gatedVector) Put(ctx context.Context, tenant, id, version string, vec []float32) error {
+func (g gatedVector) Put(ctx context.Context, tenant, layerID, id, version string, vec []float32) error {
 	if err := waitGate(ctx, &putGate); err != nil {
 		return err
 	}
-	return g.Memory.Put(ctx, tenant, id, version, vec)
+	return g.Memory.Put(ctx, tenant, layerID, id, version, vec)
 }
 
-func (g gatedVector) Query(ctx context.Context, tenant string, vec []float32, k int) ([]vector.Match, error) {
+func (g gatedVector) Query(ctx context.Context, tenant string, vec []float32, k int, f vector.Filter) ([]vector.Match, error) {
 	if err := waitGate(ctx, &queryGate); err != nil {
 		return nil, err
 	}
-	return g.Memory.Query(ctx, tenant, vec, k)
+	return g.Memory.Query(ctx, tenant, vec, k, f)
 }
 
-func (g gatedVector) QueryModel(ctx context.Context, tenant string, vec []float32, k int, model string) ([]vector.Match, error) {
+func (g gatedVector) QueryModel(ctx context.Context, tenant string, vec []float32, k int, model string, f vector.Filter) ([]vector.Match, error) {
 	if err := waitGate(ctx, &queryGate); err != nil {
 		return nil, err
 	}
-	return g.Memory.QueryModel(ctx, tenant, vec, k, model)
+	return g.Memory.QueryModel(ctx, tenant, vec, k, model, f)
 }
 
 // registerOverlapProviders registers the word embedder and the gated vector

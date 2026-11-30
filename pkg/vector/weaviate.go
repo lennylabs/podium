@@ -132,8 +132,9 @@ func (w *Weaviate) objectID(tenantID, artifactID, version string) string {
 	return weaviateUUID(tenantID + "/" + artifactID + "@" + version)
 }
 
-// Put upserts the (tenant, id, version) object with a precomputed vector.
-func (w *Weaviate) Put(ctx context.Context, tenantID, artifactID, version string, vec []float32) error {
+// Put upserts the (tenant, id, version) object with a precomputed vector and
+// the row's layer in the `layer` property.
+func (w *Weaviate) Put(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
@@ -149,6 +150,7 @@ func (w *Weaviate) Put(ctx context.Context, tenantID, artifactID, version string
 			"tenantId":   tenantID,
 			"artifactId": artifactID,
 			"version":    version,
+			"layer":      layerID,
 		},
 	}
 	return w.upsertObject(ctx, id, body)
@@ -190,40 +192,71 @@ func weaviateObjectMissing(status int, body []byte) bool {
 
 // Query uses the GraphQL nearVector path. Weaviate's REST /v1/objects
 // doesn't expose vector search; GraphQL is the canonical entry point.
-func (w *Weaviate) Query(ctx context.Context, tenantID string, vec []float32, topK int) ([]Match, error) {
+func (w *Weaviate) Query(ctx context.Context, tenantID string, vec []float32, topK int, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
 	if err := validateQueryDim(vec, w.Dim); err != nil {
 		return nil, err
 	}
+	if filter.MatchesNone() {
+		return nil, nil
+	}
 	vecJSON, _ := json.Marshal(vec)
 	near := fmt.Sprintf("nearVector: { vector: %s }", string(vecJSON))
-	return w.graphQLGet(ctx, near, tenantID, topK)
+	return w.graphQLGet(ctx, near, tenantID, topK, filter)
+}
+
+// gqlString renders s as a GraphQL string literal. JSON string escaping is a
+// subset of GraphQL string escaping, so the literal holds s exactly whatever
+// characters it contains.
+func gqlString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// weaviateWhere returns the where filter of a query: the tenant, and the
+// layers filter names unless it is AnyLayer. Weaviate applies a where filter
+// before the vector search selects its limit, so the top K come from the rows
+// the filter admits.
+//
+// Spec: §4.7.1, §4.7
+func weaviateWhere(tenantID string, filter Filter) string {
+	tenant := fmt.Sprintf(`{ path: ["tenantId"], operator: Equal, valueText: %s }`, gqlString(tenantID))
+	ids, restricted := filter.LayerIDs()
+	if !restricted {
+		return tenant
+	}
+	layers := make([]string, len(ids))
+	for i, id := range ids {
+		layers[i] = fmt.Sprintf(`{ path: ["layer"], operator: Equal, valueText: %s }`, gqlString(id))
+	}
+	layer := layers[0]
+	if len(layers) > 1 {
+		layer = `{ operator: Or, operands: [` + strings.Join(layers, ", ") + `] }`
+	}
+	return `{ operator: And, operands: [` + tenant + `, ` + layer + `] }`
 }
 
 // graphQLGet builds and runs a GraphQL Get over the collection with the
 // supplied near-operator clause (nearVector for the precomputed-vector path,
-// nearText for the self-embedding path), scoped to the tenant, and unpacks
-// the rows into Match records.
-func (w *Weaviate) graphQLGet(ctx context.Context, nearClause, tenantID string, topK int) ([]Match, error) {
+// nearText for the self-embedding path), scoped to the tenant and the layers
+// filter names, and unpacks the rows into Match records.
+func (w *Weaviate) graphQLGet(ctx context.Context, nearClause, tenantID string, topK int, filter Filter) ([]Match, error) {
 	query := fmt.Sprintf(`{
 		Get {
 			%s(
 				%s
 				limit: %d
-				where: {
-					path: ["tenantId"]
-					operator: Equal
-					valueText: %q
-				}
+				where: %s
 			) {
 				artifactId
 				version
+				layer
 				_additional { distance }
 			}
 		}
-	}`, w.Collection, nearClause, topK, tenantID)
+	}`, w.Collection, nearClause, topK, weaviateWhere(tenantID, filter))
 
 	respBody, err := w.doJSON(ctx, http.MethodPost, "/v1/graphql", map[string]any{"query": query})
 	if err != nil {
@@ -234,6 +267,7 @@ func (w *Weaviate) graphQLGet(ctx context.Context, nearClause, tenantID string, 
 			Get map[string][]struct {
 				ArtifactID string `json:"artifactId"`
 				Version    string `json:"version"`
+				Layer      string `json:"layer"`
 				Additional struct {
 					Distance float64 `json:"distance"`
 				} `json:"_additional"`
@@ -249,6 +283,7 @@ func (w *Weaviate) graphQLGet(ctx context.Context, nearClause, tenantID string, 
 		out = append(out, Match{
 			ArtifactID: r.ArtifactID,
 			Version:    r.Version,
+			Layer:      r.Layer,
 			Distance:   float32(r.Additional.Distance),
 		})
 	}
@@ -258,7 +293,7 @@ func (w *Weaviate) graphQLGet(ctx context.Context, nearClause, tenantID string, 
 // PutText upserts an object carrying the text in the vectorized `content`
 // property and no explicit vector, so the configured vectorizer module
 // embeds it server-side. spec: §13.12 PODIUM_WEAVIATE_VECTORIZER.
-func (w *Weaviate) PutText(ctx context.Context, tenantID, artifactID, version, text string) error {
+func (w *Weaviate) PutText(ctx context.Context, tenantID, layerID, artifactID, version, text string) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
@@ -271,6 +306,7 @@ func (w *Weaviate) PutText(ctx context.Context, tenantID, artifactID, version, t
 			"tenantId":   tenantID,
 			"artifactId": artifactID,
 			"version":    version,
+			"layer":      layerID,
 		},
 	}
 	return w.upsertObject(ctx, id, body)
@@ -278,13 +314,16 @@ func (w *Weaviate) PutText(ctx context.Context, tenantID, artifactID, version, t
 
 // QueryText runs a nearText GraphQL search so the vectorizer module embeds
 // the query server-side. spec: §13.12.
-func (w *Weaviate) QueryText(ctx context.Context, tenantID, text string, topK int) ([]Match, error) {
+func (w *Weaviate) QueryText(ctx context.Context, tenantID, text string, topK int, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
+	if filter.MatchesNone() {
+		return nil, nil
+	}
 	conceptJSON, _ := json.Marshal([]string{text})
 	near := fmt.Sprintf("nearText: { concepts: %s }", string(conceptJSON))
-	return w.graphQLGet(ctx, near, tenantID, topK)
+	return w.graphQLGet(ctx, near, tenantID, topK, filter)
 }
 
 // Delete removes the (tenant, id, version) object via DELETE

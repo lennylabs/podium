@@ -601,7 +601,11 @@ func TestSearchArtifacts_RetiredRowVectorsDoNotSurface(t *testing.T) {
 	query := basis(dim, 0)
 	vec := vector.NewMemory(dim)
 	for _, row := range [][2]string{{rtC, "2.0.0"}, {rtX, "2.0.0"}, {rtG, "1.0.0"}} {
-		if err := vec.Put(ctx, rtTenant, row[0], row[1], query); err != nil {
+		rec, err := st.GetManifest(ctx, rtTenant, row[0], row[1])
+		if err != nil {
+			t.Fatalf("GetManifest %s@%s: %v", row[0], row[1], err)
+		}
+		if err := vec.Put(ctx, rtTenant, rec.Layer, row[0], row[1], query); err != nil {
 			t.Fatalf("vector Put %s@%s: %v", row[0], row[1], err)
 		}
 	}

@@ -234,6 +234,7 @@ var sharedTableStmts = append([]string{
 		attempts BIGINT NOT NULL DEFAULT 0,
 		next_retry_at TIMESTAMPTZ NOT NULL,
 		last_error TEXT NOT NULL DEFAULT '',
+		layer TEXT NOT NULL DEFAULT '',
 		PRIMARY KEY (tenant_id, artifact_id, version)
 	)`,
 	`CREATE TABLE IF NOT EXISTS public.operator_grants (
@@ -1065,12 +1066,12 @@ func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec Manifes
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO public.vector_pending
-			(tenant_id, artifact_id, version, text, enqueued_at, attempts, next_retry_at, last_error)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, '')
+			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '')
 		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
-			text = EXCLUDED.text, enqueued_at = EXCLUDED.enqueued_at,
+			layer = EXCLUDED.layer, text = EXCLUDED.text, enqueued_at = EXCLUDED.enqueued_at,
 			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = ''`,
-		rec.TenantID, rec.ArtifactID, rec.Version, []byte(pending.Text),
+		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
 		pending.EnqueuedAt.UTC(), pending.Attempts, pending.NextRetryAt.UTC()); err != nil {
 		return err
 	}
@@ -1085,7 +1086,7 @@ func (p *Postgres) ListVectorPending(ctx context.Context, limit int, now time.Ti
 		limit = 100
 	}
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT tenant_id, artifact_id, version, text, enqueued_at, attempts, next_retry_at, last_error
+		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error
 		FROM public.vector_pending
 		WHERE next_retry_at <= $1
 		ORDER BY enqueued_at ASC
@@ -1098,7 +1099,7 @@ func (p *Postgres) ListVectorPending(ctx context.Context, limit int, now time.Ti
 	for rows.Next() {
 		var pend VectorPending
 		var text []byte
-		if err := rows.Scan(&pend.TenantID, &pend.ArtifactID, &pend.Version, &text,
+		if err := rows.Scan(&pend.TenantID, &pend.ArtifactID, &pend.Version, &pend.Layer, &text,
 			&pend.EnqueuedAt, &pend.Attempts, &pend.NextRetryAt, &pend.LastError); err != nil {
 			return nil, err
 		}

@@ -23,12 +23,12 @@ type limitedIndex struct {
 
 func (l *limitedIndex) MaxQueryRows() int { return l.maxRows }
 
-func (l *limitedIndex) Query(ctx context.Context, tenant string, vec []float32, k int) ([]vector.Match, error) {
+func (l *limitedIndex) Query(ctx context.Context, tenant string, vec []float32, k int, f vector.Filter) ([]vector.Match, error) {
 	l.ks = append(l.ks, k)
 	if k > l.failAbove {
 		return nil, fmt.Errorf("topK %d exceeds the backend limit of %d", k, l.failAbove)
 	}
-	return l.managedIndex.Query(ctx, tenant, vec, k)
+	return l.managedIndex.Query(ctx, tenant, vec, k, f)
 }
 
 // selfRowsThen returns n rows of earlier versions of a, nearest first,

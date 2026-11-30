@@ -75,7 +75,7 @@ func domainRowsAt(t *testing.T, v vector.Provider, path string) int {
 	t.Helper()
 	probe := make([]float32, 8)
 	probe[0] = 1
-	matches, err := v.Query(context.Background(), "t", probe, 100)
+	matches, err := v.Query(context.Background(), "t", probe, 100, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("vector Query: %v", err)
 	}

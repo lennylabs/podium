@@ -55,22 +55,22 @@ func (*passageIndex) Dimensions() int     { return 0 }
 func (*passageIndex) Close() error        { return nil }
 func (*passageIndex) SelfEmbeds() bool    { return true }
 func (*passageIndex) HostedModel() string { return "multilingual-e5-large" }
-func (p *passageIndex) Put(ctx context.Context, t, id, ver string, v []float32) error {
-	return p.mem.Put(ctx, t, id, ver, v)
+func (p *passageIndex) Put(ctx context.Context, t, layerID, id, ver string, v []float32) error {
+	return p.mem.Put(ctx, t, layerID, id, ver, v)
 }
 func (p *passageIndex) Delete(ctx context.Context, t, id, ver string) error {
 	return p.mem.Delete(ctx, t, id, ver)
 }
-func (p *passageIndex) PutText(ctx context.Context, t, id, ver, text string) error {
-	return p.mem.Put(ctx, t, id, ver, p.passage(text))
+func (p *passageIndex) PutText(ctx context.Context, t, layerID, id, ver, text string) error {
+	return p.mem.Put(ctx, t, layerID, id, ver, p.passage(text))
 }
-func (p *passageIndex) Query(ctx context.Context, t string, v []float32, k int) ([]vector.Match, error) {
+func (p *passageIndex) Query(ctx context.Context, t string, v []float32, k int, f vector.Filter) ([]vector.Match, error) {
 	p.vecCalls++
-	return p.mem.Query(ctx, t, v, k)
+	return p.mem.Query(ctx, t, v, k, f)
 }
-func (p *passageIndex) QueryText(ctx context.Context, t, text string, k int) ([]vector.Match, error) {
+func (p *passageIndex) QueryText(ctx context.Context, t, text string, k int, f vector.Filter) ([]vector.Match, error) {
 	p.textCalls++
-	return p.mem.Query(ctx, t, p.queryEmbedding(text), k)
+	return p.mem.Query(ctx, t, p.queryEmbedding(text), k, f)
 }
 
 // readablePassageIndex is passageIndex with the stored-vector read, which

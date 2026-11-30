@@ -116,7 +116,7 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	if opts.OnlyIfMissing && len(manifests) > 0 && r.embedder != nil {
 		probe := make([]float32, r.embedder.Dimensions())
 		probe[0] = 1
-		matches, _ := r.vector.Query(ctx, r.TenantFor(ctx), probe, len(manifests)+len(domainRecs))
+		matches, _ := r.vector.Query(ctx, r.TenantFor(ctx), probe, len(manifests)+len(domainRecs), vector.AnyLayer())
 		for _, m := range matches {
 			if IsDomainVectorVersion(m.Version) {
 				continue
@@ -242,7 +242,7 @@ func (r *Registry) ReembedOne(ctx context.Context, artifactID, version string) e
 // receives raw text. Mirrors ingest's embedAndStore but operates on a
 // manifest fetched from the store rather than one mid-ingest.
 func (r *Registry) embedAndUpsert(ctx context.Context, mr store.ManifestRecord) error {
-	return r.upsertVector(ctx, mr.TenantID, mr.ArtifactID, mr.Version, projection.Artifact(r.withProjectionFields(mr)))
+	return r.upsertVector(ctx, mr.TenantID, mr.Layer, mr.ArtifactID, mr.Version, projection.Artifact(r.withProjectionFields(mr)))
 }
 
 // embedAndUpsertDomain composes the §4.7 domain projection from a
@@ -258,5 +258,5 @@ func (r *Registry) embedAndUpsertDomain(ctx context.Context, dr store.DomainReco
 	if err != nil {
 		return nil
 	}
-	return r.upsertVector(ctx, dr.TenantID, dr.Path, DomainVectorVersion(dr.Layer), domainpkg.EmbeddingProjection(d))
+	return r.upsertVector(ctx, dr.TenantID, dr.Layer, dr.Path, DomainVectorVersion(dr.Layer), domainpkg.EmbeddingProjection(d))
 }

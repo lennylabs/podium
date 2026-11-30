@@ -149,14 +149,14 @@ func TestPgVector_Depth_CosineCorrectness(t *testing.T) {
 		"alice/c": ramp(dim, 0.3, -0.7),
 	}
 	for id, v := range corpus {
-		if err := p.Put(ctx, tenant, id, "1.0.0", v); err != nil {
+		if err := p.Put(ctx, tenant, "L", id, "1.0.0", v); err != nil {
 			t.Fatalf("Put %s: %v", id, err)
 		}
 	}
 
 	// Query close to alice/a but not identical.
 	query := ramp(dim, 1.0, 0.45)
-	matches, err := p.Query(ctx, tenant, query, len(corpus))
+	matches, err := p.Query(ctx, tenant, query, len(corpus), vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestPgVector_Depth_ANNIndexRecall(t *testing.T) {
 	// Plant a clearly-nearest target and a few hundred decoys so the index path
 	// is a realistic choice.
 	target := ramp(dim, 1.0, 0.1)
-	if err := p.Put(ctx, tenant, "alice/target", "1.0.0", target); err != nil {
+	if err := p.Put(ctx, tenant, "L", "alice/target", "1.0.0", target); err != nil {
 		t.Fatalf("Put target: %v", err)
 	}
 	for i := 0; i < 300; i++ {
@@ -222,7 +222,7 @@ func TestPgVector_Depth_ANNIndexRecall(t *testing.T) {
 		v := make([]float32, dim)
 		v[i%dim] = 1
 		v[(i*7+3)%dim] += 0.5
-		if err := p.Put(ctx, tenant, fmt.Sprintf("alice/decoy-%d", i), "1.0.0", v); err != nil {
+		if err := p.Put(ctx, tenant, "L", fmt.Sprintf("alice/decoy-%d", i), "1.0.0", v); err != nil {
 			t.Fatalf("Put decoy %d: %v", i, err)
 		}
 	}
@@ -273,7 +273,7 @@ func TestPgVector_Depth_ANNIndexRecall(t *testing.T) {
 	}
 
 	// The public Query path agrees on recall@1 (index present, planner's choice).
-	matches, err := p.Query(ctx, tenant, query, 5)
+	matches, err := p.Query(ctx, tenant, query, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -363,10 +363,10 @@ func TestPgVector_Depth_ProductionDimensionRoundTrip(t *testing.T) {
 	for i := range v {
 		v[i] = float32(math.Sin(float64(i) * 0.01))
 	}
-	if err := p.Put(ctx, tenant, "alice/prod", "1.0.0", v); err != nil {
+	if err := p.Put(ctx, tenant, "L", "alice/prod", "1.0.0", v); err != nil {
 		t.Fatalf("Put 1536-dim: %v", err)
 	}
-	matches, err := p.Query(ctx, tenant, v, 1)
+	matches, err := p.Query(ctx, tenant, v, 1, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query 1536-dim: %v", err)
 	}
@@ -377,7 +377,7 @@ func TestPgVector_Depth_ProductionDimensionRoundTrip(t *testing.T) {
 		t.Errorf("1536-dim self-distance = %v, want ~0", matches[0].Distance)
 	}
 	// A mismatched dimension is still rejected at this size.
-	if err := p.Put(ctx, tenant, "alice/bad", "1.0.0", make([]float32, dim-1)); err == nil {
+	if err := p.Put(ctx, tenant, "L", "alice/bad", "1.0.0", make([]float32, dim-1)); err == nil {
 		t.Error("Put accepted a dimension-mismatched vector at 1536")
 	}
 }
@@ -401,14 +401,14 @@ func TestPgVector_Depth_ModelVersioning(t *testing.T) {
 	ctx := context.Background()
 	tenant := "acme"
 
-	if err := mv.PutModel(ctx, tenant, "a/1", "1.0.0", vec4(1, 0, 0, 0), "model-A"); err != nil {
+	if err := mv.PutModel(ctx, tenant, "L", "a/1", "1.0.0", vec4(1, 0, 0, 0), "model-A"); err != nil {
 		t.Fatalf("PutModel a/1 A: %v", err)
 	}
-	if err := mv.PutModel(ctx, tenant, "a/2", "1.0.0", vec4(0, 1, 0, 0), "model-A"); err != nil {
+	if err := mv.PutModel(ctx, tenant, "L", "a/2", "1.0.0", vec4(0, 1, 0, 0), "model-A"); err != nil {
 		t.Fatalf("PutModel a/2 A: %v", err)
 	}
 	// model-A restriction sees both A rows.
-	got, err := mv.QueryModel(ctx, tenant, vec4(1, 0, 0, 0), 10, "model-A")
+	got, err := mv.QueryModel(ctx, tenant, vec4(1, 0, 0, 0), 10, "model-A", vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryModel A: %v", err)
 	}
@@ -418,10 +418,10 @@ func TestPgVector_Depth_ModelVersioning(t *testing.T) {
 
 	// Re-embed a/1 under model-B. A model-B restriction must exclude the still-A
 	// a/2 so a model switch never scores a stale vector.
-	if err := mv.PutModel(ctx, tenant, "a/1", "1.0.0", vec4(1, 0, 0, 0), "model-B"); err != nil {
+	if err := mv.PutModel(ctx, tenant, "L", "a/1", "1.0.0", vec4(1, 0, 0, 0), "model-B"); err != nil {
 		t.Fatalf("PutModel a/1 B: %v", err)
 	}
-	got, err = mv.QueryModel(ctx, tenant, vec4(1, 0, 0, 0), 10, "model-B")
+	got, err = mv.QueryModel(ctx, tenant, vec4(1, 0, 0, 0), 10, "model-B", vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryModel B: %v", err)
 	}
@@ -437,17 +437,17 @@ func TestPgVector_Depth_ModelVersioning(t *testing.T) {
 	if n != 1 {
 		t.Errorf("purged %d rows, want 1", n)
 	}
-	got, _ = mv.QueryModel(ctx, tenant, vec4(0, 1, 0, 0), 10, "model-B")
+	got, _ = mv.QueryModel(ctx, tenant, vec4(0, 1, 0, 0), 10, "model-B", vector.AnyLayer())
 	if ids(got)["a/2"] {
 		t.Error("a/2 survived the purge")
 	}
 
 	// A legacy untagged row (plain Put) still surfaces under a model-restricted
 	// query so an upgrade with no model change keeps serving.
-	if err := scope.pg.Put(ctx, tenant, "legacy/1", "1.0.0", vec4(0, 0, 1, 0)); err != nil {
+	if err := scope.pg.Put(ctx, tenant, "L", "legacy/1", "1.0.0", vec4(0, 0, 1, 0)); err != nil {
 		t.Fatalf("plain Put legacy/1: %v", err)
 	}
-	got, err = mv.QueryModel(ctx, tenant, vec4(0, 0, 1, 0), 10, "model-B")
+	got, err = mv.QueryModel(ctx, tenant, vec4(0, 0, 1, 0), 10, "model-B", vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryModel legacy: %v", err)
 	}
@@ -474,10 +474,10 @@ func TestPgVector_Depth_PurgeModelExceptTenantScoped(t *testing.T) {
 	ctx := context.Background()
 
 	// acme holds a stale model-A row; globex holds only model-A rows.
-	if err := mv.PutModel(ctx, "acme", "a/stale", "1.0.0", vec4(1, 0, 0, 0), "model-A"); err != nil {
+	if err := mv.PutModel(ctx, "acme", "L", "a/stale", "1.0.0", vec4(1, 0, 0, 0), "model-A"); err != nil {
 		t.Fatalf("PutModel acme: %v", err)
 	}
-	if err := mv.PutModel(ctx, "globex", "g/1", "1.0.0", vec4(1, 0, 0, 0), "model-A"); err != nil {
+	if err := mv.PutModel(ctx, "globex", "L", "g/1", "1.0.0", vec4(1, 0, 0, 0), "model-A"); err != nil {
 		t.Fatalf("PutModel globex: %v", err)
 	}
 	// Purge acme's non-model-B rows; this removes acme/a/stale.
@@ -485,7 +485,7 @@ func TestPgVector_Depth_PurgeModelExceptTenantScoped(t *testing.T) {
 		t.Fatalf("PurgeModelExcept acme: %v", err)
 	}
 	// globex's model-A row must survive: the purge was scoped to acme.
-	got, err := mv.QueryModel(ctx, "globex", vec4(1, 0, 0, 0), 10, "model-A")
+	got, err := mv.QueryModel(ctx, "globex", vec4(1, 0, 0, 0), 10, "model-A", vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryModel globex: %v", err)
 	}
@@ -512,16 +512,16 @@ func TestPgVector_Depth_TenantIsolation(t *testing.T) {
 	// Same key, different vector per tenant.
 	vA := axis(dim, 0)
 	vB := axis(dim, 1)
-	if err := p.Put(ctx, "acme", "shared/x", "1.0.0", vA); err != nil {
+	if err := p.Put(ctx, "acme", "L", "shared/x", "1.0.0", vA); err != nil {
 		t.Fatalf("Put acme: %v", err)
 	}
-	if err := p.Put(ctx, "globex", "shared/x", "1.0.0", vB); err != nil {
+	if err := p.Put(ctx, "globex", "L", "shared/x", "1.0.0", vB); err != nil {
 		t.Fatalf("Put globex: %v", err)
 	}
 
 	// A query in acme returns acme's row at near-zero distance; globex's
 	// identical key never crosses the boundary.
-	gotA, err := p.Query(ctx, "acme", vA, 10)
+	gotA, err := p.Query(ctx, "acme", vA, 10, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query acme: %v", err)
 	}
@@ -531,7 +531,7 @@ func TestPgVector_Depth_TenantIsolation(t *testing.T) {
 	if gotA[0].Distance > 1e-3 {
 		t.Errorf("acme self-distance = %v, want ~0 (globex's row must not be the match)", gotA[0].Distance)
 	}
-	gotB, err := p.Query(ctx, "globex", vB, 10)
+	gotB, err := p.Query(ctx, "globex", vB, 10, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query globex: %v", err)
 	}
@@ -543,11 +543,11 @@ func TestPgVector_Depth_TenantIsolation(t *testing.T) {
 	if err := p.Delete(ctx, "acme", "shared/x", "1.0.0"); err != nil {
 		t.Fatalf("Delete acme: %v", err)
 	}
-	gotA, _ = p.Query(ctx, "acme", vA, 10)
+	gotA, _ = p.Query(ctx, "acme", vA, 10, vector.AnyLayer())
 	if len(gotA) != 0 {
 		t.Errorf("acme row survived delete: %+v", gotA)
 	}
-	gotB, _ = p.Query(ctx, "globex", vB, 10)
+	gotB, _ = p.Query(ctx, "globex", vB, 10, vector.AnyLayer())
 	if len(gotB) != 1 || gotB[0].ArtifactID != "shared/x" {
 		t.Errorf("globex row removed by an acme delete: tenant isolation breached: %+v", gotB)
 	}

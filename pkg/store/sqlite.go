@@ -176,6 +176,7 @@ func (s *SQLite) applySchema() error {
 			attempts INTEGER NOT NULL DEFAULT 0,
 			next_retry_at TEXT NOT NULL,
 			last_error TEXT NOT NULL DEFAULT '',
+			layer TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (tenant_id, artifact_id, version)
 		)`,
 		`CREATE TABLE IF NOT EXISTS data_migrations (
@@ -693,12 +694,12 @@ func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestR
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO vector_pending
-			(tenant_id, artifact_id, version, text, enqueued_at, attempts, next_retry_at, last_error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '')
+			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '')
 		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
-			text = excluded.text, enqueued_at = excluded.enqueued_at,
+			layer = excluded.layer, text = excluded.text, enqueued_at = excluded.enqueued_at,
 			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = ''`,
-		rec.TenantID, rec.ArtifactID, rec.Version, []byte(pending.Text),
+		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
 		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano), pending.Attempts,
 		pending.NextRetryAt.UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
@@ -712,7 +713,7 @@ func (s *SQLite) ListVectorPending(ctx context.Context, limit int, now time.Time
 		limit = 100
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT tenant_id, artifact_id, version, text, enqueued_at, attempts, next_retry_at, last_error
+		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error
 		FROM vector_pending
 		WHERE next_retry_at <= ?
 		ORDER BY enqueued_at ASC
@@ -726,7 +727,7 @@ func (s *SQLite) ListVectorPending(ctx context.Context, limit int, now time.Time
 		var p VectorPending
 		var text []byte
 		var enqueued, nextRetry string
-		if err := rows.Scan(&p.TenantID, &p.ArtifactID, &p.Version, &text,
+		if err := rows.Scan(&p.TenantID, &p.ArtifactID, &p.Version, &p.Layer, &text,
 			&enqueued, &p.Attempts, &nextRetry, &p.LastError); err != nil {
 			return nil, err
 		}

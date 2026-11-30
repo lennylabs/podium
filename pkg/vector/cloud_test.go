@@ -63,10 +63,10 @@ func TestPinecone_PutAndQuery(t *testing.T) {
 		t.Fatalf("NewPinecone: %v", err)
 	}
 	p.Client = srv.Client()
-	if err := p.Put(context.Background(), "t1", "a", "1.0.0", []float32{0.1, 0.2, 0.3, 0.4}); err != nil {
+	if err := p.Put(context.Background(), "t1", "L", "a", "1.0.0", []float32{0.1, 0.2, 0.3, 0.4}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	matches, err := p.Query(context.Background(), "t1", []float32{0.1, 0.2, 0.3, 0.4}, 5)
+	matches, err := p.Query(context.Background(), "t1", []float32{0.1, 0.2, 0.3, 0.4}, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -121,10 +121,10 @@ func TestWeaviate_PutAndQuery(t *testing.T) {
 		t.Fatalf("NewWeaviate: %v", err)
 	}
 	wv.Client = srv.Client()
-	if err := wv.Put(context.Background(), "t1", "a", "1.0.0", []float32{0.1, 0.2, 0.3, 0.4}); err != nil {
+	if err := wv.Put(context.Background(), "t1", "L", "a", "1.0.0", []float32{0.1, 0.2, 0.3, 0.4}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	matches, err := wv.Query(context.Background(), "t1", []float32{0.1, 0.2, 0.3, 0.4}, 5)
+	matches, err := wv.Query(context.Background(), "t1", []float32{0.1, 0.2, 0.3, 0.4}, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -167,10 +167,10 @@ func TestQdrant_PutAndQuery(t *testing.T) {
 		t.Fatalf("NewQdrant: %v", err)
 	}
 	qd.Client = srv.Client()
-	if err := qd.Put(context.Background(), "t1", "a", "1.0.0", []float32{0.1, 0.2, 0.3, 0.4}); err != nil {
+	if err := qd.Put(context.Background(), "t1", "L", "a", "1.0.0", []float32{0.1, 0.2, 0.3, 0.4}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	matches, err := qd.Query(context.Background(), "t1", []float32{0.1, 0.2, 0.3, 0.4}, 5)
+	matches, err := qd.Query(context.Background(), "t1", []float32{0.1, 0.2, 0.3, 0.4}, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}

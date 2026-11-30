@@ -29,7 +29,7 @@ const (
 // backend that echoes its request can.
 type leakyVector struct{ *vector.Memory }
 
-func (leakyVector) Put(context.Context, string, string, string, []float32) error {
+func (leakyVector) Put(context.Context, string, string, string, string, []float32) error {
 	return errors.New("vector: backend unreachable: open " + redactTestDSN + " (" + redactTestKVDSN + "): " +
 		`Put "https://` + redactTestURLUser + ":" + redactTestURLToken + "@weaviate.example/v1/objects?api_key=" + redactTestQuery +
 		`": dial tcp: connection refused; upstream said: invalid key ` + redactTestAPIKey)

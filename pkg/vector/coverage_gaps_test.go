@@ -29,10 +29,10 @@ func TestSQLiteVec_OpenAppliesSchema(t *testing.T) {
 	t.Parallel()
 	v := openVec(t, 4)
 	ctx := context.Background()
-	if err := v.Put(ctx, "default", "a/1", "1.0.0", []float32{1, 0, 0, 0}); err != nil {
+	if err := v.Put(ctx, "default", "L", "a/1", "1.0.0", []float32{1, 0, 0, 0}); err != nil {
 		t.Fatalf("Put after open: %v", err)
 	}
-	got, err := v.Query(ctx, "default", []float32{1, 0, 0, 0}, 5)
+	got, err := v.Query(ctx, "default", []float32{1, 0, 0, 0}, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestSQLiteVec_ReopenIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first open: %v", err)
 	}
-	if err := first.Put(ctx, "default", "a/1", "1.0.0", []float32{0, 1, 0, 0}); err != nil {
+	if err := first.Put(ctx, "default", "L", "a/1", "1.0.0", []float32{0, 1, 0, 0}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	if err := first.Close(); err != nil {
@@ -81,7 +81,7 @@ func TestSQLiteVec_ReopenIsIdempotent(t *testing.T) {
 		t.Fatalf("second open (schema re-applied): %v", err)
 	}
 	t.Cleanup(func() { _ = second.Close() })
-	got, err := second.Query(ctx, "default", []float32{0, 1, 0, 0}, 5)
+	got, err := second.Query(ctx, "default", []float32{0, 1, 0, 0}, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query after re-open: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestSQLiteVec_PutModelEmptyArgsRejected(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := v.PutModel(ctx, tc.tenant, tc.artifact, tc.ver, []float32{1, 0, 0, 0}, tc.modelID)
+			err := v.PutModel(ctx, tc.tenant, "L", tc.artifact, tc.ver, []float32{1, 0, 0, 0}, tc.modelID)
 			if !errors.Is(err, vector.ErrInvalidArgument) {
 				t.Errorf("PutModel(%q,%q,%q) = %v, want ErrInvalidArgument",
 					tc.tenant, tc.artifact, tc.ver, err)
@@ -121,7 +121,7 @@ func TestSQLiteVec_PutModelDimensionMismatch(t *testing.T) {
 	t.Parallel()
 	v := openVec(t, 4)
 	ctx := context.Background()
-	err := v.PutModel(ctx, "default", "a/1", "1.0.0", []float32{1, 0, 0}, "model-A")
+	err := v.PutModel(ctx, "default", "L", "a/1", "1.0.0", []float32{1, 0, 0}, "model-A")
 	if !errors.Is(err, vector.ErrDimensionMismatch) {
 		t.Errorf("PutModel with a 3-d vector into a 4-d store = %v, want ErrDimensionMismatch", err)
 	}
@@ -136,12 +136,12 @@ func TestSQLiteVec_PutModelInsertThenUpdate(t *testing.T) {
 	ctx := context.Background()
 
 	// First write takes the INSERT branch and records a fresh rowid.
-	if err := v.PutModel(ctx, "default", "a/1", "1.0.0", []float32{1, 0, 0, 0}, "model-A"); err != nil {
+	if err := v.PutModel(ctx, "default", "L", "a/1", "1.0.0", []float32{1, 0, 0, 0}, "model-A"); err != nil {
 		t.Fatalf("PutModel insert: %v", err)
 	}
 	// Re-Put the same tuple under a new model: the UPDATE branch rewrites the
 	// vector and re-tags the row rather than inserting a second one.
-	if err := v.PutModel(ctx, "default", "a/1", "1.0.0", []float32{0, 0, 1, 0}, "model-B"); err != nil {
+	if err := v.PutModel(ctx, "default", "L", "a/1", "1.0.0", []float32{0, 0, 1, 0}, "model-B"); err != nil {
 		t.Fatalf("PutModel update: %v", err)
 	}
 
@@ -158,7 +158,7 @@ func TestSQLiteVec_PutModelInsertThenUpdate(t *testing.T) {
 // error. Local helper to keep the assertions above readable.
 func mustQueryModel(t *testing.T, v *vector.SQLiteVec, tenant string, vec []float32, modelID string) map[string]bool {
 	t.Helper()
-	got, err := v.QueryModel(context.Background(), tenant, vec, 10, modelID)
+	got, err := v.QueryModel(context.Background(), tenant, vec, 10, modelID, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryModel: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestSQLiteVec_PurgeEmptyModelIsNoOp(t *testing.T) {
 	t.Parallel()
 	v := openVec(t, 4)
 	ctx := context.Background()
-	if err := v.PutModel(ctx, "default", "a/1", "1.0.0", []float32{1, 0, 0, 0}, "model-A"); err != nil {
+	if err := v.PutModel(ctx, "default", "L", "a/1", "1.0.0", []float32{1, 0, 0, 0}, "model-A"); err != nil {
 		t.Fatalf("PutModel: %v", err)
 	}
 	n, err := v.PurgeModelExcept(ctx, "default", "")
@@ -196,13 +196,13 @@ func TestSQLiteVec_PurgeRemovesOtherModels(t *testing.T) {
 	t.Parallel()
 	v := openVec(t, 4)
 	ctx := context.Background()
-	if err := v.PutModel(ctx, "default", "keep/1", "1.0.0", []float32{1, 0, 0, 0}, "model-B"); err != nil {
+	if err := v.PutModel(ctx, "default", "L", "keep/1", "1.0.0", []float32{1, 0, 0, 0}, "model-B"); err != nil {
 		t.Fatalf("PutModel keep: %v", err)
 	}
-	if err := v.PutModel(ctx, "default", "stale/1", "1.0.0", []float32{0, 1, 0, 0}, "model-A"); err != nil {
+	if err := v.PutModel(ctx, "default", "L", "stale/1", "1.0.0", []float32{0, 1, 0, 0}, "model-A"); err != nil {
 		t.Fatalf("PutModel stale: %v", err)
 	}
-	if err := v.PutModel(ctx, "default", "stale/2", "1.0.0", []float32{0, 0, 1, 0}, "model-A"); err != nil {
+	if err := v.PutModel(ctx, "default", "L", "stale/2", "1.0.0", []float32{0, 0, 1, 0}, "model-A"); err != nil {
 		t.Fatalf("PutModel stale2: %v", err)
 	}
 	n, err := v.PurgeModelExcept(ctx, "default", "model-B")
@@ -239,13 +239,13 @@ func TestSQLiteVec_DeleteExistingThenAgain(t *testing.T) {
 	t.Parallel()
 	v := openVec(t, 4)
 	ctx := context.Background()
-	if err := v.Put(ctx, "default", "a/1", "1.0.0", []float32{1, 0, 0, 0}); err != nil {
+	if err := v.Put(ctx, "default", "L", "a/1", "1.0.0", []float32{1, 0, 0, 0}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	if err := v.Delete(ctx, "default", "a/1", "1.0.0"); err != nil {
 		t.Fatalf("Delete existing: %v", err)
 	}
-	got, err := v.Query(ctx, "default", []float32{1, 0, 0, 0}, 5)
+	got, err := v.Query(ctx, "default", []float32{1, 0, 0, 0}, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query after delete: %v", err)
 	}

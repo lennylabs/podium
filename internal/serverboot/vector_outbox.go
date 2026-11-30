@@ -89,7 +89,7 @@ func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
 // reading it back.
 func (w *vectorDrainWorker) drainRow(ctx context.Context, p store.VectorPending) (outboxWrite, error) {
 	if w.embedder == nil && vector.SelfEmbeds(w.vec) {
-		return outboxWrite{row: p}, w.vec.(vector.TextVectorizer).PutText(ctx, p.TenantID, p.ArtifactID, p.Version, p.Text)
+		return outboxWrite{row: p}, w.vec.(vector.TextVectorizer).PutText(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version, p.Text)
 	}
 	if w.embedder == nil {
 		return outboxWrite{}, fmt.Errorf("no embedder configured for external vector backend")
@@ -101,7 +101,7 @@ func (w *vectorDrainWorker) drainRow(ctx context.Context, p store.VectorPending)
 	if len(vecs) != 1 {
 		return outboxWrite{}, fmt.Errorf("embed: expected 1 vector, got %d", len(vecs))
 	}
-	if err := w.vec.Put(ctx, p.TenantID, p.ArtifactID, p.Version, vecs[0]); err != nil {
+	if err := w.vec.Put(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version, vecs[0]); err != nil {
 		return outboxWrite{}, err
 	}
 	return outboxWrite{row: p, vec: vecs[0], model: w.embedder.Model()}, nil
