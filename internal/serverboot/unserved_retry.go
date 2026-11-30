@@ -89,7 +89,9 @@ func (r unservedRetry) run(ctx context.Context, st store.Store, logf func(string
 		}
 		err = tombstoneUnservedRows(ctx, st, r.clock.Now(), logf)
 	}
-	if err == nil {
+	// A pass the stopping process cancelled says nothing about the rows, so
+	// it logs no error and schedules no retry.
+	if err == nil || ctx.Err() != nil {
 		return
 	}
 	logf("error: %v; rows an earlier release left may stay served until an unserved-row pass succeeds; retrying every %s", err, r.every)
@@ -107,6 +109,9 @@ func (r unservedRetry) retryEvery(ctx context.Context, st store.Store, logf func
 		err := tombstoneUnservedRows(ctx, st, r.clock.Now(), logf)
 		if err == nil {
 			logf("unserved-row pass succeeded after the start")
+			return
+		}
+		if ctx.Err() != nil {
 			return
 		}
 		logf("error: %v; rows an earlier release left may stay served until an unserved-row pass succeeds; retrying every %s", err, r.every)
