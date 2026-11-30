@@ -2035,11 +2035,39 @@
       "pin_signers": false
     },
     {
+      "name": "alias-of-no-anchor-later",
+      "text": "defaults:\n  attestation:\n    policy: require\n---\nx: *nope\n---\ny: &a 1\n",
+      "code": "",
+      "block": true,
+      "policy": "require",
+      "policy_file": "",
+      "trusted_root_file": "",
+      "root_max_age_set": false,
+      "root_max_age_ns": "0",
+      "overlay": "",
+      "layer_roots": {},
+      "pin_signers": false
+    },
+    {
       "name": "alias-of-scalar",
       "text": "x: &p require\ndefaults:\n  attestation:\n    policy: *p\n",
       "code": "config.attestation_policy_unavailable",
       "block": false,
       "policy": "",
+      "policy_file": "",
+      "trusted_root_file": "",
+      "root_max_age_set": false,
+      "root_max_age_ns": "0",
+      "overlay": "",
+      "layer_roots": {},
+      "pin_signers": false
+    },
+    {
+      "name": "anchor-after-bad-document",
+      "text": "defaults:\n  attestation:\n    policy: require\n---\nx: [\n---\ny: &a 1\n",
+      "code": "",
+      "block": true,
+      "policy": "require",
       "policy_file": "",
       "trusted_root_file": "",
       "root_max_age_set": false,
@@ -2105,6 +2133,20 @@
       "pin_signers": false
     },
     {
+      "name": "anchor-in-second-document",
+      "text": "defaults:\n  attestation:\n    policy: require\n---\nx: &a [1]\ny: *a\n",
+      "code": "config.attestation_policy_unavailable",
+      "block": false,
+      "policy": "",
+      "policy_file": "",
+      "trusted_root_file": "",
+      "root_max_age_set": false,
+      "root_max_age_ns": "0",
+      "overlay": "",
+      "layer_roots": {},
+      "pin_signers": false
+    },
+    {
       "name": "anchor-in-single-quoted",
       "text": "defaults:\n  registry: '*s &r'\n  attestation:\n    policy: require\n",
       "code": "",
@@ -2121,6 +2163,20 @@
     {
       "name": "anchor-in-target",
       "text": "targets:\n  - id: t\n    profile: &t dev\ndefaults:\n  attestation:\n    policy: require\n",
+      "code": "config.attestation_policy_unavailable",
+      "block": false,
+      "policy": "",
+      "policy_file": "",
+      "trusted_root_file": "",
+      "root_max_age_set": false,
+      "root_max_age_ns": "0",
+      "overlay": "",
+      "layer_roots": {},
+      "pin_signers": false
+    },
+    {
+      "name": "anchor-in-third-document",
+      "text": "defaults:\n  attestation:\n    policy: require\n---\nx: 1\n---\ny: &a 1\n",
       "code": "config.attestation_policy_unavailable",
       "block": false,
       "policy": "",

@@ -262,7 +262,9 @@ var syncYAMLParity2Texts = map[string]string{
 // alias of no anchor, and an anchor in a profile, a target, and a key the
 // schema does not name refuse the file. An anchor or alias character inside
 // a comment or a quoted scalar, or within a plain scalar, is text, and the
-// file loads.
+// file loads. An anchor in a later document refuses the file, and a later
+// document that does not parse, an alias of no anchor included, ends the
+// check, so an anchor after it does not.
 //
 // Spec: §7.5.2 (YAML anchors and aliases), §7.6.3
 var syncYAMLAnchorTexts = map[string]string{
@@ -285,6 +287,10 @@ var syncYAMLAnchorTexts = map[string]string{
 	"anchor-in-single-quoted":   "defaults:\n  registry: '*s &r'\n  attestation:\n    policy: require\n",
 	"anchor-within-plain":       "defaults:\n  registry: a&b*c\n  attestation:\n    policy: require\n",
 	"inline-merge-key":          "defaults:\n  <<: {attestation: {policy: require}}\n",
+	"anchor-in-second-document": syncYAMLRequire + "---\nx: &a [1]\ny: *a\n",
+	"anchor-in-third-document":  syncYAMLRequire + "---\nx: 1\n---\ny: &a 1\n",
+	"anchor-after-bad-document": syncYAMLRequire + "---\nx: [\n---\ny: &a 1\n",
+	"alias-of-no-anchor-later":  syncYAMLRequire + "---\nx: *nope\n---\ny: &a 1\n",
 }
 
 // syncYAMLRequire is a file whose block sets policy: require.
