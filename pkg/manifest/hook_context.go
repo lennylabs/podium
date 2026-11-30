@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // HookContext decodes the frontmatter of an ARTIFACT.md source as a whole
@@ -26,7 +28,7 @@ func HookContext(src []byte) (map[string]any, error) {
 		return nil, err
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(fm, &doc); err != nil {
+	if err := yamlsafe.Unmarshal(fm, &doc); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidYAML, err)
 	}
 	// The keys are checked before the map decode. yaml.v3 panics on a
@@ -39,7 +41,7 @@ func HookContext(src []byte) (map[string]any, error) {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidYAML, err)
 	}
 	m := map[string]any{}
-	if err := yaml.Unmarshal(fm, &m); err != nil {
+	if err := yamlsafe.Unmarshal(fm, &m); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidYAML, err)
 	}
 	return m, nil
@@ -256,7 +258,7 @@ func stringKey(k *yaml.Node) (any, error) {
 		return nil, fmt.Errorf("a mapping key that decodes as a string is null")
 	}
 	var s string
-	if err := k.Decode(&s); err != nil {
+	if err := yamlsafe.Decode(k, &s); err != nil {
 		return nil, fmt.Errorf("a mapping key does not decode: %v", err)
 	}
 	return s, nil
@@ -266,7 +268,7 @@ func stringKey(k *yaml.Node) (any, error) {
 // because a Go map holds the two as one key.
 func nestedKey(k *yaml.Node) (any, error) {
 	var v any
-	if err := k.Decode(&v); err != nil {
+	if err := yamlsafe.Decode(k, &v); err != nil {
 		return nil, fmt.Errorf("a mapping key does not decode: %v", err)
 	}
 	if f, ok := v.(float64); ok && f == 0 {
