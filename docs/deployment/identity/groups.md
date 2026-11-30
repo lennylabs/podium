@@ -54,7 +54,7 @@ Neither variable has a `registry.yaml` key. A set `PODIUM_SCIM_STORE_PATH` that 
 ### Matching users and groups
 
 - A layer's `groups:` entry names a SCIM group by its `displayName`. The `IdpGroupMapping` table does not apply to SCIM group names.
-- The registry grants visibility when that group holds an active member whose SCIM `userName` equals the caller's subject or `email`. A user whose `active` is `false` grants nothing through any group and keeps its memberships, so reactivating the user restores them. A `POST` or `PUT` that omits `active` stores it as `true`.
+- The registry grants visibility when that group holds an active member whose SCIM `userName` equals the caller's subject or `email`. A user whose `active` is `false` grants nothing through any group and keeps its memberships, so reactivating the user restores them. A `POST` that omits `active` stores it as `true`, and a `PUT` that omits `active` keeps the stored value, so it never reactivates a deactivated user.
 - Provision each user under a `userName` that the caller's token also carries. A `userName` that matches neither the subject nor the email resolves to no group visibility and reports no error. The SCIM user's `emails` value is stored but never compared.
 - The receiver refuses a user with an empty `userName`, and a group with an empty `displayName`, with HTTP 400 and the SCIM error type `invalidValue`. The refusal applies on creation (`POST`) and on replacement (`PUT`), and a refused request changes no stored resource.
 - The receiver assigns each user's and group's `id` as a random UUID with a `u-` or `g-` prefix, and it ignores an `id` in a `POST` body. A group's `members` names users by this `id`.
@@ -89,10 +89,20 @@ The receiver applies the SCIM `PatchOp` requests that Okta and Entra ID send for
 | User | `userName`, `externalId`, and `emails` | `add` and `replace` set the attribute. `remove` clears `externalId` and `emails`. An `emails` path with a filter or a `.value` suffix, such as `emails[type eq "work"].value`, sets the stored email. |
 | Either | none | The operation applies the attributes in the table above that its value object carries, such as `{"op":"replace","value":{"active":false}}`. |
 
-- A path that names an attribute the directory does not hold, such as `name.givenName`, changes nothing and does not fail the request. A path may carry the core schema prefix, as in `urn:ietf:params:scim:schemas:core:2.0:User:userName`.
+- A path whose attribute the directory does not hold changes nothing and does not fail the request, with or without a filter. Examples are `name.givenName`, `title`, `phoneNumbers[type eq "work"].value`, and `addresses[type eq "work"].formatted`, which Entra ID's default attribute mappings send in the same request as a deactivation. A key of a value object that names such an attribute is ignored the same way.
+- A path may carry the core schema prefix, as in `urn:ietf:params:scim:schemas:core:2.0:User:userName`. A path qualified by an extension schema, such as the enterprise user's `department`, names an attribute the directory does not hold.
 - Removing a member that the group does not hold changes nothing.
-- A request that does not parse, carries no operation, or names an unknown `op` returns HTTP 400 with the SCIM error type `invalidSyntax`. A `remove` without a path returns `noTarget`. Another filter path, or an `add` or `replace` on the member filter, returns `invalidPath`. A `remove` of `userName` or `displayName`, and a value of the wrong type, return `invalidValue`. A result with an empty or duplicate name is refused as a `PUT` is.
+- A request that does not parse, carries no operation, or names an unknown `op` returns HTTP 400 with the SCIM error type `invalidSyntax`. So does a value object two of whose keys name one attribute, such as `active` and `ACTIVE`.
+- A `remove` without a path returns `noTarget`.
+- A malformed path, such as one whose brackets do not pair, returns `invalidPath`. So does a filter or a sub-attribute on `members` other than the member filter with `remove`, an `add` or `replace` on the member filter, and a filter or a sub-attribute on `active`, `userName`, `externalId`, or `displayName`.
+- A `remove` of `userName` or `displayName`, and a value of the wrong type, return `invalidValue`. A result with an empty or duplicate name is refused as a `PUT` is.
 - The operations of one request apply together. A refused request changes nothing, and a successful one returns HTTP 200 with the resource.
+
+### Request limits and storage failures
+
+- The receiver reads at most `PODIUM_SCIM_MAX_BODY_BYTES` of a request body, 1 MiB by default. A `POST`, `PUT`, or `PATCH` with a larger body returns HTTP 413 and changes nothing. A value that is not a positive integer keeps the default, and the registry logs a warning.
+- When `PODIUM_SCIM_STORE_PATH` is set and the registry cannot write the store file, the receiver undoes the change and returns HTTP 500 with no SCIM error type, so the identity provider retries the request. The registry log names the file and the cause.
+
 The [HTTP API reference](../../reference/http-api#scim-provisioning) lists the route with the other registry endpoints.
 
 ### Where the directory is held
