@@ -226,4 +226,4 @@ When `target_harnesses:` is absent, ingest stays permissive, and materialization
 
 A harness graded ✓ or ⚠ that has no native mapping for a specific canonical event writes no hook and reports no error. Confirm the event against the harness's own hook documentation before relying on a less common one. Each vendor's hook surface evolves independently, so the harness's documentation is the source of truth for the events it emits. [Configure your harness](../consuming/configure-your-harness#supported-harnesses) lists every supported harness with its adapter value and documentation link.
 
-The `sandbox_profile` row of the harness capability matrix is ✗ for `codex`. A hook that sets `sandbox_profile:` therefore fails materialization onto Codex with `materialize.untranslatable`, even though Codex translates the `hook_event` itself.
+The `sandbox_profile` field is graded ✗ for `codex`, separately from the hook grades in the table above. A hook that sets `sandbox_profile:` therefore fails materialization onto Codex with `materialize.untranslatable`, even though Codex translates the `hook_event` itself.

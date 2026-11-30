@@ -160,7 +160,7 @@ For example tenants and organizations, use `acme` (`acme.com`, `Acme Corp`) unle
 
 Pages under `docs/` and the README do not cite the specification by section number. Do not write `§4.7.11`, `spec §6.6.1`, or a link labelled with a section number. State the behavior on the page, and when the reader needs more detail, link the documentation page that covers it, usually a reference page such as `reference/error-codes` or `reference/configuration`. Section numbers change as the spec grows, and the documentation serves a reader who does not open the spec.
 
-The rule covers prose and the command output a page quotes. When a quoted help text cites a section, change the help text in the code and the page together. Code comments keep their `// Spec: §X.Y` and `// Matrix: §X.Y (<cell>)` citations, and a page that documents that annotation syntax, such as `about/contributing`, keeps its examples.
+The rule covers prose and the command output a page quotes. When quoted help text cites a section, change the help text in the code and the page together. Code comments keep their `// Spec: §X.Y` and `// Matrix: §X.Y (<cell>)` citations, and a page that documents that annotation syntax, such as `about/contributing`, keeps its examples.
 
 ## Authoring syntax
 

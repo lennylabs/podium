@@ -86,7 +86,7 @@ The harness adapter translates the mode at materialization time. Each adapter wr
 | ⚠ | Fallback | Warning. | Writes the degraded fallback. |
 | ✗ | Unavailable | Error. | Fails with `materialize.untranslatable`. |
 
-This table mirrors the `rule_mode` rows of the harness capability matrix. The `claude-cowork` cells are ✗ for every mode, because Cowork has no project-scope rule surface. A Cowork user obtains a rule through the published Claude marketplace ([Publishing](../deployment/content/publishing)).
+The `claude-cowork` cells are ✗ for every mode, because Cowork has no project-scope rule surface. A Cowork user obtains a rule through the published Claude marketplace ([Publishing](../deployment/content/publishing)).
 
 ---
 

@@ -53,7 +53,7 @@ Subcommands:
   runtime              Manage trusted runtime signing keys.
   tenant               Manage tenants (operator role).
   migrate-to-standard  Pump standalone state into a standard deployment.
-  sign-stored-rows     Rewrite stored rows under the store migration rules, signing under the registry signing key when signing is on.
+  sign-stored-rows     Rewrite stored content hashes under the current release's rules, signing under the registry signing key when signing is on.
   signing-key          Generate or rotate the registry signing key file.
 ```
 
@@ -488,7 +488,7 @@ missing: no bundle lists finance/close-books@1.4.0 with the package digest sha25
   listed with: sha256:9f2c...e1
 ```
 
-Without `--requirements`, every bundle that parses counts, and the command verifies no signature. With `--requirements`, the command verifies each bundle under the acceptance conditions, the identity comparison, and the source and ref bindings that the registry applies, and counts only a bundle that a signer of the covering requirement accepts and whose predicate type matches the requirement's. A file of several requirements also fails the check for each package that no accepted bundle of an additional requirement lists, unless that requirement is optional, and prints `missing: no bundle of requirement <n> lists <subject> with the package digest <digest>`. It prints `refused: <file>: <reason>` for each bundle that no requirement accepts, with a refusal reason such as `identity` or `ref_binding`. A file that does not parse is a warning and counts as no bundle. A file over `PODIUM_ATTESTATION_MAX_BYTES` and a directory with more than `PODIUM_ATTESTATION_MAX_BUNDLES` bundle files fail the check.
+Without `--requirements`, every bundle that parses counts, and the command verifies no signature. With `--requirements`, the command verifies each bundle under the acceptance conditions, the identity comparison, and the source and ref bindings that the registry applies, and counts only a bundle that a signer of the covering requirement accepts and whose predicate type matches the requirement's. A file of several requirements also fails the check for each package that no accepted bundle of an additional requirement lists, unless that requirement is optional, and prints `missing: no bundle of requirement <n> lists <subject> with the package digest <digest>`. It prints `refused: <file>: <reason>` for each bundle that no requirement accepts, with one of the refusal reasons `parse`, `media_type`, `payload`, `reserved_subject`, `timestamp_condition`, `time`, `chain`, `certificate_timestamp`, `log_entry`, `signature`, `issuer`, `identity`, `source_binding`, `ref_binding`, or `predicate_type`. When the requirements refuse a bundle for different reasons, the command prints the reason that comes last in that list. A file that does not parse is a warning and counts as no bundle. A file over `PODIUM_ATTESTATION_MAX_BYTES` and a directory with more than `PODIUM_ATTESTATION_MAX_BUNDLES` bundle files fail the check.
 
 The trusted root of each instance comes from these sources:
 
@@ -732,7 +732,7 @@ podium output release <id> --target <dir>
 |:--|:--|
 | `--target <dir>` | Destination whose output record holds the ID. Required. |
 
-The command takes the lock of the record and deletes only recorded regular files inside the destination, never a directory recursively, so a file that the record does not list stays with its directory. A unit whose path breaks the rule for recorded paths is named on standard error and left in place. It exits 0 when it released the ID, 1 when the record lists no unit of the ID or an output could not be removed, and 2 on a usage error, a record that cannot be read, a lock that outlasts its wait, or a `PODIUM_LOCK_STALE_AFTER` that is not a duration of at least `10s`. An operator who releases a holder in favour of another ID also excludes the released ID from the scope of the target, because a destination that holds neither ID skips both.
+The command takes the lock of the record and deletes only recorded regular files inside the destination, never a directory recursively, so a file that the record does not list stays with its directory. A unit whose path breaks the [rule for recorded paths](../consuming/selective-materialization#removal-of-out-of-scope-files) is named on standard error and left in place. It exits 0 when it released the ID, 1 when the record lists no unit of the ID or an output could not be removed, and 2 on a usage error, a record that cannot be read, a lock that outlasts its wait, or a `PODIUM_LOCK_STALE_AFTER` that is not a duration of at least `10s`. An operator who releases a holder in favour of another ID also excludes the released ID from the scope of the target, because a destination that holds neither ID skips both.
 
 ### `podium sync save-as`
 
@@ -1582,7 +1582,7 @@ The registry loads the key file once, at start, so a running registry picks a ro
 
 ### `podium admin sign-stored-rows`
 
-Rewrites stored rows under the store migration rules, signing under the registry signing key when signing is on. The same command runs as `podium-server sign-stored-rows`, which is the form the container image carries, and both forms share one implementation. It reads the configuration a registry start reads, opens the same store and object storage, binds no listen address, and exits.
+Rewrites stored content hashes under the current release's rules, signing under the registry signing key when signing is on. [The `sign-stored-rows` command](../deployment/operations/signing-keys#the-sign-stored-rows-command) describes when to run it. The same command runs as `podium-server sign-stored-rows`, which is the form the container image carries, and both forms share one implementation. It reads the configuration a registry start reads, opens the same store and object storage, binds no listen address, and exits.
 
 ```
 podium admin sign-stored-rows [--include-unsigned] [--dry-run | --plan-digest=<digest>]
