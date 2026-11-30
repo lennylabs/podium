@@ -235,7 +235,17 @@ func TestLearnFromUsage_RankingReadsStoredLoadsAcrossRestart(t *testing.T) {
 	if got := searchOrder(t, srv.BaseURL, "helper"); len(got) != 2 || got[0] != "tools/bbb" {
 		t.Errorf("order after loads = %v, want tools/bbb first", got)
 	}
-	stopProc(srv.cmd)
+	// The loads are still buffered, so the restart sees them only when the
+	// graceful shutdown's final flush runs (§8.7). stopProc sends SIGKILL 5
+	// seconds after SIGINT, and the HTTP drain alone can take that long: the
+	// client transport can keep a connection it dialed and never used, and
+	// http.Server.Shutdown waits about 5 seconds before it treats such a
+	// connection as idle. A kill then lands before the flush, and §8.7 loses
+	// the buffered counts of a replica that stops without a graceful
+	// shutdown. The wait covers the 15-second drain and the 10-second flush.
+	if code, took := interruptAndWait(t, srv, 30*time.Second); code != 0 {
+		t.Fatalf("graceful stop exited %d after %s, want 0\n%s", code, took, srv.log())
+	}
 	again := startServerArgs(t, env, "serve", "--standalone", "--layer-path", reg)
 	if got := searchOrder(t, again.BaseURL, "helper"); len(got) != 2 || got[0] != "tools/bbb" {
 		t.Errorf("order after a restart = %v, want tools/bbb first on its stored loads\n%s", got, again.log())
