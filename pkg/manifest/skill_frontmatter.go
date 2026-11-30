@@ -86,6 +86,9 @@ func decodeSkillMetadataNode(n *yaml.Node) (map[string]string, []NonStringMetada
 	}
 	md := make(map[string]string, len(values))
 	var nested []NonStringMetadata
+	// rendered holds the flow form of each value node already rendered, so
+	// keys that alias one shared node render it once.
+	rendered := map[*yaml.Node]string{}
 	w := metadataWalker{seen: map[string]bool{}, visited: map[*yaml.Node]bool{}}
 	for _, key := range w.keys(m) {
 		v, ok := values[key]
@@ -104,7 +107,12 @@ func decodeSkillMetadataNode(n *yaml.Node) (map[string]string, []NonStringMetada
 			md[key] = str
 			continue
 		}
-		nested = append(nested, NonStringMetadata{Key: key, Kind: nodeKindName(vn), Value: flowValue(vn)})
+		flow, ok := rendered[vn]
+		if !ok {
+			flow = flowValue(vn)
+			rendered[vn] = flow
+		}
+		nested = append(nested, NonStringMetadata{Key: key, Kind: nodeKindName(vn), Value: flow})
 	}
 	return md, nested, nil
 }
@@ -164,9 +172,12 @@ func nodeKindName(n *yaml.Node) string {
 // flowValue re-encodes n as single-line YAML flow, capped at
 // nonStringValueMaxRunes. It copies the tree, because the decoded node
 // belongs to the caller, and leaves alias nodes as aliases, so a value that
-// refers to itself renders without recursing.
+// refers to itself renders without recursing. The copy stops once it holds
+// more than nonStringValueMaxRunes runes that are not white space, so the
+// work per value is bounded by the cap rather than by the size of the tree.
 func flowValue(n *yaml.Node) string {
-	out, err := yaml.Marshal(flowCopy(n))
+	budget := nonStringValueMaxRunes + 1
+	out, err := yaml.Marshal(flowCopy(n, &budget))
 	if err != nil {
 		// Unreachable for a node yaml.v3 just decoded; the kind still names
 		// the value in a diagnostic.
@@ -180,15 +191,51 @@ func flowValue(n *yaml.Node) string {
 }
 
 // flowCopy copies n with every collection in flow style and no comments.
-func flowCopy(n *yaml.Node) *yaml.Node {
+// budget is the number of runes that are not white space that the copy still
+// needs: each copied node spends the runes of its Value and one more, which
+// stands for the bracket, comma, or colon the flow form writes for it, and a
+// collection stops copying children once the budget is spent. The copy then renders
+// past the cap, and the rendering of a flow collection up to a child does not
+// depend on the children after it, so the kept prefix equals the prefix of
+// the full rendering. A mapping copies whole pairs, and a key is copied in
+// full, because the encoder chooses the form of a key from the whole key.
+// A nil budget copies the whole tree.
+func flowCopy(n *yaml.Node, budget *int) *yaml.Node {
 	c := *n
 	c.HeadComment, c.LineComment, c.FootComment = "", "", ""
 	if c.Kind == yaml.SequenceNode || c.Kind == yaml.MappingNode {
 		c.Style |= yaml.FlowStyle
 	}
-	c.Content = make([]*yaml.Node, len(n.Content))
-	for i, child := range n.Content {
-		c.Content[i] = flowCopy(child)
+	if budget != nil {
+		*budget -= 1 + nonSpaceRunes(n.Value)
+	}
+	c.Content = make([]*yaml.Node, 0, len(n.Content))
+	step := 1
+	if n.Kind == yaml.MappingNode {
+		step = 2
+	}
+	for i := 0; i+step <= len(n.Content); i += step {
+		if budget != nil && *budget <= 0 {
+			break
+		}
+		if step == 2 {
+			key := flowCopy(n.Content[i], nil)
+			if budget != nil {
+				*budget -= nonSpaceRunes(key.Value)
+			}
+			c.Content = append(c.Content, key)
+		}
+		c.Content = append(c.Content, flowCopy(n.Content[i+step-1], budget))
 	}
 	return &c
+}
+
+// nonSpaceRunes counts the runes of s that are not white space, the runes
+// that strings.Fields keeps.
+func nonSpaceRunes(s string) int {
+	n := 0
+	for _, f := range strings.Fields(s) {
+		n += utf8.RuneCountInString(f)
+	}
+	return n
 }
