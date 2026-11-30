@@ -21,10 +21,11 @@ import (
 // an embedded BoltDB file, satisfying the §6.5 "Index DB: BoltDB or SQLite"
 // requirement; the content cache remains a content-addressed directory tree.
 //
-// Two key kinds live in the bucket:
+// Two key kinds live in the bucket, each under the scope of the registry and
+// identity that resolved it (scope below):
 //
-//   - id@latest    → {ResolvedVersion: semver, FetchedAt}   (§6.5 "(id, "latest") → semver")
-//   - id@<semver>  → {ContentHash, FetchedAt}               (immutable content pin)
+//   - <scope>|id@latest    → {ResolvedVersion: semver, FetchedAt}   (§6.5 "(id, "latest") → semver")
+//   - <scope>|id@<semver>  → {ContentHash, FetchedAt}               (immutable content pin)
 //
 // A `latest` lookup chains id@latest → semver → id@semver → content_hash. The
 // latest entry carries the fetch timestamp so the §6.5 30-second TTL can treat
@@ -57,6 +58,21 @@ type resolutionCache struct {
 	// against a disabled cache (no backing db) are not reported. nil disables
 	// the callback.
 	observe func(hit bool)
+	// scope returns the §6.5 scope of the current call: a digest of the
+	// registry and the identity the call presents. Every resolution key
+	// carries it, so a cache directory several identities or registries use
+	// never answers one of them from another's resolution. It is read once
+	// per operation, outside mu. nil scopes nothing, which only tests that
+	// build the cache directly rely on.
+	scope func() string
+}
+
+// currentScope returns the scope of the current call, or "" when none is set.
+func (r *resolutionCache) currentScope() string {
+	if r == nil || r.scope == nil {
+		return ""
+	}
+	return r.scope()
 }
 
 // resolutionBucket is the BoltDB bucket holding every resolution entry.
@@ -133,13 +149,21 @@ func (r *resolutionCache) Close() error {
 	return err
 }
 
-// resolutionKey is the lookup key. version="" stands for "latest" per the §6.5
-// resolution cache.
-func resolutionKey(id, version string) string {
+// resolutionKey is the lookup key of (id, version) under scope. version=""
+// stands for "latest" per the §6.5 resolution cache. The scope is a fixed-width
+// hexadecimal digest or a fixed word, so the "|" after it cannot occur inside
+// it and two scopes never share a key.
+//
+// Spec: §6.5 (Resolution cache)
+func resolutionKey(scope, id, version string) string {
 	if version == "" {
 		version = "latest"
 	}
-	return id + "@" + version
+	k := id + "@" + version
+	if scope != "" {
+		k = scope + "|" + k
+	}
+	return k
 }
 
 func (r *resolutionCache) putEntry(key string, e resolutionEntry) {
@@ -288,6 +312,9 @@ func (r *resolutionCache) PutLatestAdvancing(k revmark.Key, session, id, version
 	if r == nil {
 		return
 	}
+	// The scope is read before mu: it reads the credential, which can mean
+	// a keychain read, and it touches no state mu guards.
+	scope := r.currentScope()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.noteSessionLocked(k, session, revision)
@@ -301,7 +328,7 @@ func (r *resolutionCache) PutLatestAdvancing(k revmark.Key, session, id, version
 		}
 		return
 	}
-	entries, err := latestEntries(id, version, contentHash, now)
+	entries, err := latestEntries(scope, id, version, contentHash, now)
 	if err != nil {
 		return
 	}
@@ -328,13 +355,13 @@ func (r *resolutionCache) PutLatestAdvancing(k revmark.Key, session, id, version
 
 // latestEntries returns the encoded resolution entries a `latest` resolution
 // writes, keyed by resolution key.
-func latestEntries(id, version, contentHash string, now time.Time) (map[string][]byte, error) {
+func latestEntries(scope, id, version, contentHash string, now time.Time) (map[string][]byte, error) {
 	want := map[string]resolutionEntry{}
 	if version == "" {
-		want[resolutionKey(id, "")] = resolutionEntry{ContentHash: contentHash, FetchedAt: now}
+		want[resolutionKey(scope, id, "")] = resolutionEntry{ContentHash: contentHash, FetchedAt: now}
 	} else {
-		want[resolutionKey(id, "")] = resolutionEntry{ResolvedVersion: version, FetchedAt: now}
-		want[resolutionKey(id, version)] = resolutionEntry{ContentHash: contentHash, FetchedAt: now}
+		want[resolutionKey(scope, id, "")] = resolutionEntry{ResolvedVersion: version, FetchedAt: now}
+		want[resolutionKey(scope, id, version)] = resolutionEntry{ContentHash: contentHash, FetchedAt: now}
 	}
 	out := make(map[string][]byte, len(want))
 	for k, e := range want {
@@ -350,7 +377,7 @@ func latestEntries(id, version, contentHash string, now time.Time) (map[string][
 // PutVersion records a pinned (id, version) → content_hash resolution. Pinned
 // versions are immutable, so the entry never expires.
 func (r *resolutionCache) PutVersion(id, version, contentHash string, now time.Time) {
-	r.putEntry(resolutionKey(id, version), resolutionEntry{ContentHash: contentHash, FetchedAt: now})
+	r.putEntry(resolutionKey(r.currentScope(), id, version), resolutionEntry{ContentHash: contentHash, FetchedAt: now})
 }
 
 // RefreshLatest bumps the (id, "latest") entry's fetch timestamp after a
@@ -358,12 +385,13 @@ func (r *resolutionCache) PutVersion(id, version, contentHash string, now time.T
 // window without rewriting the resolved-version chain. A no-op when no latest
 // entry exists.
 func (r *resolutionCache) RefreshLatest(id string, now time.Time) {
-	e, ok := r.getEntry(resolutionKey(id, ""))
+	key := resolutionKey(r.currentScope(), id, "")
+	e, ok := r.getEntry(key)
 	if !ok {
 		return
 	}
 	e.FetchedAt = now
-	r.putEntry(resolutionKey(id, ""), e)
+	r.putEntry(key, e)
 }
 
 // Resolve returns the cached content hash for (id, version). For a `latest`
@@ -377,7 +405,8 @@ func (r *resolutionCache) Resolve(id, version string, now time.Time, ttl time.Du
 	if r != nil && r.db != nil && r.observe != nil {
 		defer func() { r.observe(hit) }()
 	}
-	e, ok := r.getEntry(resolutionKey(id, version))
+	scope := r.currentScope()
+	e, ok := r.getEntry(resolutionKey(scope, id, version))
 	if !ok {
 		return "", false
 	}
@@ -389,7 +418,7 @@ func (r *resolutionCache) Resolve(id, version string, now time.Time, ttl time.Du
 			return e.ContentHash, true
 		}
 		if e.ResolvedVersion != "" {
-			if ve, ok := r.getEntry(resolutionKey(id, e.ResolvedVersion)); ok && ve.ContentHash != "" {
+			if ve, ok := r.getEntry(resolutionKey(scope, id, e.ResolvedVersion)); ok && ve.ContentHash != "" {
 				return ve.ContentHash, true
 			}
 		}

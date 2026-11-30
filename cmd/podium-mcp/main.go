@@ -710,6 +710,10 @@ func newServer(cfg *config) (*mcpServer, error) {
 		tokens: identity.KeychainStore{Service: cfg.tokenKeychainName},
 	}
 	srv.checker = srv.newAttestationChecker()
+	// §6.5: every resolution is recorded and looked up under the registry and
+	// identity of the call, so a cache directory shared across identities or
+	// registries never answers one from another's resolution.
+	srv.resolutions.scope = srv.resolutionScope
 	// §13.8 opt-in metrics: build the bridge metric set and wire the
 	// resolution-cache hit/miss observer only when a listener address is
 	// configured, so the default stdio bridge takes no recording overhead.
