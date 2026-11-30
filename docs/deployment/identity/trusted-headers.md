@@ -46,7 +46,7 @@ The registry then resolves each caller from the injected headers. On a multi-ten
 
 ## Group membership under trusted-headers
 
-Groups come from `X-Podium-User-Groups` directly. The registry applies no `IdpGroupMapping`, because there is no token to read and the gateway is the source of truth. Provision groups at the gateway.
+Groups come from `X-Podium-User-Groups` directly. The registry drops a value that holds a control character, because no `groups:` visibility entry can name one. The registry applies no `IdpGroupMapping`, because there is no token to read and the gateway is the source of truth. Provision groups at the gateway.
 
 The registry does not consult a SCIM directory under this provider. A `groups:` filter matches the `X-Podium-User-Groups` value alone, even when `PODIUM_SCIM_TOKENS` mounts the receiver. [SCIM under trusted-headers](groups#scim-under-trusted-headers) describes the receiver's behavior and the startup log line that reports it.
 

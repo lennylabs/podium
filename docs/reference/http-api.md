@@ -1565,7 +1565,7 @@ The response summarizes the cycle. Its `lint.semantic_overlap` advisories name o
 
 | Code | When |
 |:--|:--|
-| `401 ingest.webhook_invalid` | The registry does not accept the delivery: the signature does not verify under the layer's provider and secret, the ID names no layer, the layer is not a `git` source, or, on a multi-tenant registry, the tenant is not provisioned and active. Every such delivery gets the same message, which names no layer, tenant, source type, or provider, and the registry hashes the body of each one, so the time a refusal takes does not depend on its cause. The delivery never reaches the content store. |
+| `401 ingest.webhook_invalid` | The registry does not accept the delivery: the signature does not verify under the layer's provider and secret, the ID names no layer, the layer is not a `git` source, or, on a multi-tenant registry, the tenant is not provisioned and active. Every such delivery gets the same message, which names no layer, tenant, source type, or provider, and the registry computes the same number of body hashes for each one: two, counting the check of a built-in provider (`github`, `gitlab`, or `bitbucket`), which hashes the body once. A provider registered as a plugin that does not declare that its check hashes the body exactly once adds work of its own, so a refusal for such a layer can take longer than one for a missing ID. The delivery never reaches the content store. |
 
 ---
 
