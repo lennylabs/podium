@@ -1481,7 +1481,7 @@ func run(ctx context.Context, stop func()) error {
 	// single-tenant registry binds every token to its sole tenant; a
 	// multi-tenant registry reads the tenant from each entry and resolves it
 	// per request.
-	scimHandler, err := buildSCIMHandler(scimStore, os.Getenv("PODIUM_SCIM_TOKENS"), cfg.multiTenant, tenantID, tenantResolver(st),
+	scimHandler, err := buildSCIMHandler(ctx, scimStore, os.Getenv("PODIUM_SCIM_TOKENS"), cfg.multiTenant, tenantID, tenantResolver(st),
 		scimMaxBodyBytes(os.Getenv("PODIUM_SCIM_MAX_BODY_BYTES")))
 	if err != nil {
 		return err

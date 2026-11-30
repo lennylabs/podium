@@ -76,7 +76,9 @@ func scimMultiTenantEnv(extra ...string) []string {
 func TestSCIMTokens_UnboundEntryRefusesMultiTenantStart(t *testing.T) {
 	t.Parallel()
 	for name, tokens := range map[string]string{
-		"bare token":                 "acme=tok-acme,unbound-secret-token",
+		"bare token":                 "acme=acme-scim-token-0001,unbound-secret-token",
+		"base64 bare token":          "dG9rZW4tc2VjcmV0LXg==",
+		"short token":                "acme=secret-token",
 		"token for two orgs":         "acme=shared-secret-token,globex=shared-secret-token",
 		"organization without token": "acme=",
 	} {
@@ -84,7 +86,7 @@ func TestSCIMTokens_UnboundEntryRefusesMultiTenantStart(t *testing.T) {
 			t.Parallel()
 			out := gwExpectStartupFailure(t, "config.invalid_scim_tokens",
 				scimMultiTenantEnv("PODIUM_SCIM_TOKENS="+tokens)...)
-			if strings.Contains(out, "secret-token") {
+			if strings.Contains(out, "secret-token") || strings.Contains(out, "dG9rZW4") {
 				t.Errorf("refusal output repeats a token:\n%s", out)
 			}
 		})
@@ -103,16 +105,21 @@ func TestSCIMTokens_MultiTenantTokenActsOnItsTenant(t *testing.T) {
 	srv := startServerArgs(t, scimMultiTenantEnv(
 		"HOME="+t.TempDir(),
 		"PODIUM_SCIM_STORE_PATH="+storePath,
-		"PODIUM_SCIM_TOKENS=default=tok-default,acme=tok-acme",
+		"PODIUM_SCIM_TOKENS=default=default-scim-token-0001,acme=acme-scim-token-0001",
 	), "serve", "--standalone", "--layer-path", reg)
 
 	user := []byte(`{"userName":"alice@acme.com","active":true}`)
-	st, body := oidcSCIMDo(t, http.MethodPost, srv.BaseURL+"/scim/v2/Users", "tok-default", "application/scim+json", user)
+	st, body := oidcSCIMDo(t, http.MethodPost, srv.BaseURL+"/scim/v2/Users", "default-scim-token-0001", "application/scim+json", user)
 	if st != http.StatusCreated {
 		t.Fatalf("default-org token create = %d %s\nlog:\n%s", st, body, srv.log())
 	}
-	if st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users", "tok-acme", "", nil); st != http.StatusUnauthorized {
+	if st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users", "acme-scim-token-0001", "", nil); st != http.StatusUnauthorized {
 		t.Errorf("token of an unprovisioned org = %d %s, want 401", st, body)
+	}
+	// The start warns about the organization that names no tenant, and the
+	// log never carries a token.
+	if log := srv.log(); !strings.Contains(log, `"acme"`) || !strings.Contains(log, "names no active tenant") || strings.Contains(log, "scim-token-0001") {
+		t.Errorf("startup log does not warn about acme, or names a token:\n%s", log)
 	}
 	raw, err := os.ReadFile(storePath)
 	if err != nil {
@@ -140,7 +147,7 @@ func TestSCIMStore_RecordWithoutTenantRefusesMultiTenantStart(t *testing.T) {
 		t.Fatalf("write store: %v", err)
 	}
 	out := gwExpectStartupFailure(t, "config.scim_store_unavailable",
-		scimMultiTenantEnv("PODIUM_SCIM_STORE_PATH="+path, "PODIUM_SCIM_TOKENS=acme=tok-acme")...)
+		scimMultiTenantEnv("PODIUM_SCIM_STORE_PATH="+path, "PODIUM_SCIM_TOKENS=acme=acme-scim-token-0001")...)
 	if !strings.Contains(out, path) || !strings.Contains(out, "names no tenant") {
 		t.Errorf("refusal output does not name %s and the missing tenant:\n%s", path, out)
 	}

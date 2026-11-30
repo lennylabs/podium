@@ -33,7 +33,7 @@ func TestSCIMMaxBodyBytes(t *testing.T) {
 // variable sets.
 func TestBuildSCIMHandler_BodyLimit(t *testing.T) {
 	t.Parallel()
-	h, err := buildSCIMHandler(scim.NewMemory(), "tok", false, "sole", nil, scimMaxBodyBytes("2048"))
+	h, err := buildSCIMHandler(t.Context(), scim.NewMemory(), "tok", false, "sole", nil, scimMaxBodyBytes("2048"))
 	if err != nil || h == nil || h.MaxBodyBytes != 2048 {
 		t.Fatalf("handler = %+v, %v; want MaxBodyBytes 2048", h, err)
 	}

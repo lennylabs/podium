@@ -75,7 +75,7 @@ func scimTenantServer(t *testing.T, idp *jwksIdP, tokens string) (*httptest.Serv
 		t.Fatal(err)
 	}
 	dir := scim.NewMemory()
-	h, err := buildSCIMHandler(dir, tokens, true, orgIDForName(defaultOrgName), tenantResolver(st), 0)
+	h, err := buildSCIMHandler(t.Context(), dir, tokens, true, orgIDForName(defaultOrgName), tenantResolver(st), 0)
 	if err != nil || h == nil {
 		t.Fatalf("buildSCIMHandler = %v, %v", h, err)
 	}
@@ -104,9 +104,9 @@ func scimTenantServer(t *testing.T, idp *jwksIdP, tokens string) (*httptest.Serv
 func TestSCIMDirectory_TenantBoundOnMultiTenantRegistry(t *testing.T) {
 	t.Parallel()
 	idp := newJWKSIdP(t)
-	ts, dir := scimTenantServer(t, idp, "acme=acme-idp-token, globex=globex-idp-token, initech=initech-idp-token")
+	ts, dir := scimTenantServer(t, idp, "acme=acme-idp-scim-token, globex=globex-idp-scim-token, initech=initech-idp-scim-token")
 
-	code, carol := scimTenantDo(t, ts.URL, http.MethodPost, "/scim/v2/Users", "globex-idp-token",
+	code, carol := scimTenantDo(t, ts.URL, http.MethodPost, "/scim/v2/Users", "globex-idp-scim-token",
 		map[string]any{"userName": "carol@globex.com", "active": true})
 	if code != http.StatusCreated {
 		t.Fatalf("globex create carol: %d", code)
@@ -114,7 +114,7 @@ func TestSCIMDirectory_TenantBoundOnMultiTenantRegistry(t *testing.T) {
 	carolID := carol["id"].(string)
 
 	// acme's token sees none of globex's directory.
-	if code, body := scimTenantDo(t, ts.URL, http.MethodGet, "/scim/v2/Users", "acme-idp-token", nil); code != http.StatusOK || body["totalResults"] != float64(0) {
+	if code, body := scimTenantDo(t, ts.URL, http.MethodGet, "/scim/v2/Users", "acme-idp-scim-token", nil); code != http.StatusOK || body["totalResults"] != float64(0) {
 		t.Errorf("acme list users = %d %v, want 200 with no users", code, body)
 	}
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodPatch} {
@@ -122,11 +122,11 @@ func TestSCIMDirectory_TenantBoundOnMultiTenantRegistry(t *testing.T) {
 		if method == http.MethodPatch {
 			body = map[string]any{"Operations": []map[string]any{{"op": "replace", "path": "active", "value": false}}}
 		}
-		if code, _ := scimTenantDo(t, ts.URL, method, "/scim/v2/Users/"+carolID, "acme-idp-token", body); code != http.StatusNotFound {
+		if code, _ := scimTenantDo(t, ts.URL, method, "/scim/v2/Users/"+carolID, "acme-idp-scim-token", body); code != http.StatusNotFound {
 			t.Errorf("acme %s on globex's user = %d, want 404", method, code)
 		}
 	}
-	if code, _ := scimTenantDo(t, ts.URL, http.MethodDelete, "/scim/v2/Users/"+carolID, "acme-idp-token", nil); code != http.StatusNoContent {
+	if code, _ := scimTenantDo(t, ts.URL, http.MethodDelete, "/scim/v2/Users/"+carolID, "acme-idp-scim-token", nil); code != http.StatusNoContent {
 		t.Errorf("acme DELETE of globex's user = %d, want 204 (no-op)", code)
 	}
 	if u, err := dir.GetUser(t.Context(), orgIDForName("globex"), carolID); err != nil || !u.Active {
@@ -134,9 +134,9 @@ func TestSCIMDirectory_TenantBoundOnMultiTenantRegistry(t *testing.T) {
 	}
 
 	// acme's token pushes mallory into a finance group of acme's directory.
-	_, mallory := scimTenantDo(t, ts.URL, http.MethodPost, "/scim/v2/Users", "acme-idp-token",
+	_, mallory := scimTenantDo(t, ts.URL, http.MethodPost, "/scim/v2/Users", "acme-idp-scim-token",
 		map[string]any{"userName": "mallory@globex.com", "active": true})
-	code, _ = scimTenantDo(t, ts.URL, http.MethodPost, "/scim/v2/Groups", "acme-idp-token",
+	code, _ = scimTenantDo(t, ts.URL, http.MethodPost, "/scim/v2/Groups", "acme-idp-scim-token",
 		map[string]any{"displayName": "finance", "members": []map[string]string{{"value": mallory["id"].(string)}}})
 	if code != http.StatusCreated {
 		t.Fatalf("acme create finance: %d", code)
@@ -147,9 +147,9 @@ func TestSCIMDirectory_TenantBoundOnMultiTenantRegistry(t *testing.T) {
 	}
 
 	// globex's own finance group is a separate name space, and it grants.
-	_, gm := scimTenantDo(t, ts.URL, http.MethodPost, "/scim/v2/Users", "globex-idp-token",
+	_, gm := scimTenantDo(t, ts.URL, http.MethodPost, "/scim/v2/Users", "globex-idp-scim-token",
 		map[string]any{"userName": "mallory@globex.com", "active": true})
-	code, _ = scimTenantDo(t, ts.URL, http.MethodPost, "/scim/v2/Groups", "globex-idp-token",
+	code, _ = scimTenantDo(t, ts.URL, http.MethodPost, "/scim/v2/Groups", "globex-idp-scim-token",
 		map[string]any{"displayName": "finance", "members": []map[string]string{{"value": gm["id"].(string)}}})
 	if code != http.StatusCreated {
 		t.Fatalf("globex create finance after acme's: %d, want 201", code)
@@ -163,7 +163,7 @@ func TestSCIMDirectory_TenantBoundOnMultiTenantRegistry(t *testing.T) {
 	}
 
 	// A token bound to an organization that names no tenant acts on none.
-	if code, _ := scimTenantDo(t, ts.URL, http.MethodGet, "/scim/v2/Users", "initech-idp-token", nil); code != http.StatusUnauthorized {
+	if code, _ := scimTenantDo(t, ts.URL, http.MethodGet, "/scim/v2/Users", "initech-idp-scim-token", nil); code != http.StatusUnauthorized {
 		t.Errorf("token of an unprovisioned org = %d, want 401", code)
 	}
 	if code, _ := scimTenantDo(t, ts.URL, http.MethodGet, "/scim/v2/Users", "unlisted", nil); code != http.StatusUnauthorized {
@@ -185,35 +185,41 @@ func TestParseSCIMTokens(t *testing.T) {
 	if len(got) != 2 || got["tok1"] != "sole" || got["tok=2"] != "sole" {
 		t.Errorf("single-tenant tokens = %v, want tok1 and tok=2 bound to sole", got)
 	}
-	got, err = parseSCIMTokens("acme = tok-a==, globex=tok-g, acme=tok-a==", true, "sole")
+	got, err = parseSCIMTokens("acme = acme-scim-token-a==, globex=globex-scim-token-g, acme=acme-scim-token-a==", true, "sole")
 	if err != nil {
 		t.Fatalf("multi-tenant: %v", err)
 	}
-	if len(got) != 2 || got["tok-a=="] != "acme" || got["tok-g"] != "globex" {
+	if len(got) != 2 || got["acme-scim-token-a=="] != "acme" || got["globex-scim-token-g"] != "globex" {
 		t.Errorf("multi-tenant tokens = %v", got)
 	}
+	// Spec: §6.3.1 — a token shorter than 16 characters refuses the start,
+	// which catches a single-tenant base64 token whose padding the
+	// <org>=<token> split would read as the token "=".
 	for _, raw := range []string{
-		"acme=tok-a,secret-unbound",
-		"=secret-unbound",
+		"acme=acme-scim-token-a,secret-unbound-token",
+		"=secret-unbound-token",
 		"acme=",
-		"acme=secret-shared,globex=secret-shared",
+		"acme=secret-shared-token,globex=secret-shared-token",
+		"acme=secret-short",
+		"c2VjcmV0dG9rZW4xMg==",
+		"acme=secret-15-chars",
 	} {
 		_, err := parseSCIMTokens(raw, true, "sole")
 		if err == nil || !strings.HasPrefix(err.Error(), "config.invalid_scim_tokens:") {
 			t.Errorf("%q: err = %v, want config.invalid_scim_tokens", raw, err)
 			continue
 		}
-		if strings.Contains(err.Error(), "secret") {
+		if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "c2Vj") {
 			t.Errorf("%q: error repeats the token: %v", raw, err)
 		}
 	}
-	if h, err := buildSCIMHandler(scim.NewMemory(), " , ", true, "sole", nil, 0); h != nil || err != nil {
+	if h, err := buildSCIMHandler(t.Context(), scim.NewMemory(), " , ", true, "sole", nil, 0); h != nil || err != nil {
 		t.Errorf("blank tokens = %v, %v; want no handler", h, err)
 	}
-	if _, err := buildSCIMHandler(scim.NewMemory(), "unbound", true, "sole", nil, 0); err == nil {
+	if _, err := buildSCIMHandler(t.Context(), scim.NewMemory(), "unbound-scim-token", true, "sole", nil, 0); err == nil {
 		t.Error("buildSCIMHandler accepted an unbound multi-tenant token")
 	}
-	h, err := buildSCIMHandler(scim.NewMemory(), "tok", false, "sole", nil, 0)
+	h, err := buildSCIMHandler(t.Context(), scim.NewMemory(), "tok", false, "sole", nil, 0)
 	if err != nil || h == nil || h.Tokens["tok"] != "sole" || h.ResolveTenant != nil {
 		t.Errorf("single-tenant handler = %+v, %v", h, err)
 	}
