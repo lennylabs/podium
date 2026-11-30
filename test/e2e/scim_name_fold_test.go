@@ -1,17 +1,13 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -56,53 +52,44 @@ func TestSCIMNameFold_StartRecomputesStaleKeys(t *testing.T) {
 }
 
 // Spec: §6.3.1, §6.10 — when the recomputed keys give two users of one tenant
-// one key, the start fails with config.scim_name_fold_collision naming the
-// tenant and each user, and changes no key. Before the fix the registry
-// started with the two users.
+// one key, the start holds that tenant and serves: it logs
+// config.scim_name_fold_collision naming each user, answers the tenant's SCIM
+// writes with 503 and that detail, keeps serving reads, and changes no key.
+// podium admin scim users --delete removes one of the users, which releases
+// the hold, and the running registry accepts writes again. U+A7CB folds to
+// U+0264 under this Unicode version. Before the fix the start was refused.
 //
 // Matrix: §6.10 (config.scim_name_fold_collision)
-func TestSCIMNameFold_CollisionRefusesStart(t *testing.T) {
+func TestSCIMNameFold_CollisionHoldsTheTenant(t *testing.T) {
 	t.Parallel()
-	db := filepath.Join(t.TempDir(), "data", "podium.db")
+	_, pemPath := injKeyPair(t)
+	dir := t.TempDir()
+	db := filepath.Join(dir, "data", "podium.db")
 	if err := os.MkdirAll(filepath.Dir(db), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	seedStaleKeys(t, db,
-		store.SCIMUser{ID: "u-1", UserName: "Bob@acme.com", UserNameKey: "stale-1", Active: true},
-		store.SCIMUser{ID: "u-2", UserName: "bob@acme.com", UserNameKey: "stale-2", Active: true})
-	out := expectStartRefused(t, "config.scim_name_fold_collision", "PODIUM_SQLITE_PATH="+db, "PODIUM_SIGN=none")
-	for _, want := range []string{core.OrgIDForName("default"), `u-1 ("Bob@acme.com")`, `u-2 ("bob@acme.com")`} {
-		if !strings.Contains(out, want) {
-			t.Errorf("refusal does not name %s:\n%s", want, out)
+		store.SCIMUser{ID: "u-1", UserName: "\uA7CBx@acme.com", UserNameKey: "stale-1", Active: true},
+		store.SCIMUser{ID: "u-2", UserName: "\u0264x@acme.com", UserNameKey: "stale-2", Active: true})
+	srv, _ := scimvisStartServer(t, t.TempDir(), "engineering", pemPath, "PODIUM_SQLITE_PATH="+db, "PODIUM_SIGN=none")
+	for _, want := range []string{"config.scim_name_fold_collision", core.OrgIDForName("default"), "u-1", "u-2"} {
+		if !strings.Contains(srv.log(), want) {
+			t.Errorf("start log does not name %s:\n%s", want, srv.log())
 		}
 	}
-	st, err := store.OpenSQLite(db)
-	if err != nil {
-		t.Fatal(err)
+	st, body := oidcSCIMDo(t, http.MethodPost, srv.BaseURL+"/scim/v2/Users", scimvisToken, "application/scim+json", oidcSCIMUserBody("carol@acme.com"))
+	if st != http.StatusServiceUnavailable || !strings.Contains(string(body), "config.scim_name_fold_collision") {
+		t.Fatalf("write to the held tenant = %d %s, want 503 naming config.scim_name_fold_collision", st, body)
 	}
-	defer func() { _ = st.Close() }()
-	if u, err := st.GetSCIMUser(context.Background(), core.OrgIDForName("default"), "u-1"); err != nil || u.UserNameKey != "stale-1" {
-		t.Fatalf("u-1 after the refused start = %+v, %v; want its key unchanged", u, err)
+	if st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users/u-1", scimvisToken, "", nil); st != http.StatusOK {
+		t.Fatalf("read of the held tenant = %d %s, want 200", st, body)
 	}
-}
-
-// expectStartRefused starts a standalone registry on a free port and returns
-// its output after checking that it exits non-zero naming wantCode.
-func expectStartRefused(t *testing.T, wantCode string, extraEnv ...string) string {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
-	cmd := exec.CommandContext(ctx, cmdharness.Bin(t, "podium"), "serve", "--standalone", "--layer-path", reg, "--bind", "127.0.0.1:0")
-	cmd.Env = mergeEnv(append([]string{"HOME=" + t.TempDir()}, extraEnv...)...)
-	cmd.Stdin = bytes.NewReader(nil)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Run(); err == nil {
-		t.Fatalf("the start exited 0, want a refusal with %s\n%s", wantCode, out.String())
+	res := runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
+		"admin", "scim", "users", "--org", "default", "--delete", "u-2")
+	if res.Exit != 0 || !strings.Contains(res.Stdout, "released") {
+		t.Fatalf("delete: exit %d\nstdout: %s\nstderr: %s", res.Exit, res.Stdout, res.Stderr)
 	}
-	if !strings.Contains(out.String(), wantCode) {
-		t.Errorf("output missing %q:\n%s", wantCode, out.String())
+	if st, body := oidcSCIMDo(t, http.MethodPost, srv.BaseURL+"/scim/v2/Users", scimvisToken, "application/scim+json", oidcSCIMUserBody("carol@acme.com")); st != http.StatusCreated {
+		t.Fatalf("write after the hold was released = %d %s, want 201", st, body)
 	}
-	return out.String()
 }

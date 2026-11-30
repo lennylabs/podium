@@ -14,7 +14,7 @@ import (
 // prints its subcommand list for a help request or a bare group, and
 // refuses an unknown subcommand.
 func TestAdminSCIMCmd_Dispatch(t *testing.T) {
-	for args, want := range map[string]int{"": 2, "--help": 0, "configure": 2, "import": 2, "import --help": 0} {
+	for args, want := range map[string]int{"": 2, "--help": 0, "configure": 2, "import": 2, "import --help": 0, "users": 2, "users --help": 0, "users --org": 2} {
 		if got := adminCmd(append([]string{"scim"}, strings.Fields(args)...)); got != want {
 			t.Errorf("podium admin scim %s = %d, want %d", args, got, want)
 		}

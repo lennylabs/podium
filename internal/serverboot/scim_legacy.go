@@ -270,18 +270,30 @@ func importSCIMFile(ctx context.Context, st store.Store, org, path string, merge
 	return err
 }
 
-// SCIMImportExitCode writes err to stderr and returns the command's exit
-// status: 0 on success or a help request, 2 on a usage error, 1 otherwise.
+// SCIMImportExitCode writes err to stderr and returns the exit status of
+// `podium admin scim import`.
 func SCIMImportExitCode(stderr io.Writer, err error) int {
+	return scimExitCode(stderr, err, SCIMImportUsage)
+}
+
+// SCIMUsersExitCode writes err to stderr and returns the exit status of
+// `podium admin scim users`.
+func SCIMUsersExitCode(stderr io.Writer, err error) int {
+	return scimExitCode(stderr, err, SCIMUsersUsage)
+}
+
+// scimExitCode writes err to stderr and returns a SCIM admin command's exit
+// status: 0 on success or a help request, 2 on a usage error, 1 otherwise.
+func scimExitCode(stderr io.Writer, err error, usage string) int {
 	switch {
 	case err == nil:
 		return 0
 	case errors.Is(err, flag.ErrHelp):
-		_, _ = fmt.Fprint(stderr, SCIMImportUsage)
+		_, _ = fmt.Fprint(stderr, usage)
 		return 0
 	case errors.Is(err, errSCIMImportUsage):
 		_, _ = fmt.Fprintln(stderr, err)
-		_, _ = fmt.Fprint(stderr, SCIMImportUsage)
+		_, _ = fmt.Fprint(stderr, usage)
 		return 2
 	}
 	_, _ = fmt.Fprintln(stderr, err)

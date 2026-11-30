@@ -1,8 +1,10 @@
 package serverboot
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode"
@@ -56,7 +58,7 @@ func TestRefoldSCIMUserNames(t *testing.T) {
 	a, _ := st.GetSCIMUser(ctx, "listed", "u-1")
 	b, _ := st.GetSCIMUser(ctx, "sole", "u-2")
 	done, _ := st.DataMigrationApplied(ctx, dataMigrationSCIMNameFold+unicode.Version)
-	if a.UserNameKey != scim.NameFold("alice") || b.UserNameKey != scim.NameFold("bob") || !done || !strings.Contains(buf.String(), "recomputed 2 folded userName keys") {
+	if a.UserNameKey != scim.NameFold("alice") || b.UserNameKey != scim.NameFold("bob") || !done || !strings.Contains(buf.String(), "rekeyed tenants: listed, sole (2 keys); held tenants: none") {
 		t.Fatalf("keys %q and %q, marker %t, log %q", a.UserNameKey, b.UserNameKey, done, buf.String())
 	}
 	if err := refoldSCIMUserNames(ctx, refoldFaults{Store: st, listErr: errors.New("boom")}, "sole"); err != nil {
@@ -71,6 +73,135 @@ func TestRefoldSCIMUserNames(t *testing.T) {
 	} {
 		if err := refoldSCIMUserNames(ctx, s, "sole"); err == nil {
 			t.Errorf("%s failure: the refold succeeded", name)
+		}
+	}
+}
+
+// Spec: §6.3.1 — a fold collision holds only its tenant. U+A7CB, which
+// Unicode 16 assigned, folds to U+0264, so two users stored apart under an
+// earlier version collide under this one: the start rekeys every other
+// tenant, keeps the colliding tenant's keys, records its hold, logs
+// config.scim_name_fold_collision with each user, and names the tenants it
+// rekeyed and held. Deleting one of the users with the command resolves the
+// collision, rekeys the tenant, and releases the hold. Before the fix the
+// collision refused the start and rekeyed no tenant.
+func TestRefoldSCIMUserNames_ConfinesACollisionToItsTenant(t *testing.T) {
+	ctx := t.Context()
+	buf := captureLog(t)
+	st := openTestSQLite(t)
+	acme, globex := orgIDForName("acme"), orgIDForName("globex")
+	for _, tenant := range []store.Tenant{{ID: acme, Name: "acme"}, {ID: globex, Name: "globex"}} {
+		if err := st.CreateTenant(ctx, tenant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, u := range []store.SCIMUser{
+		{TenantID: acme, ID: "u-1", UserName: "\uA7CBx@acme.com", UserNameKey: "stale-1"},
+		{TenantID: acme, ID: "u-2", UserName: "\u0264x@acme.com", UserNameKey: "stale-2"},
+		{TenantID: globex, ID: "u-3", UserName: "BOB@globex.com", UserNameKey: "stale-3"},
+	} {
+		if _, err := st.CreateSCIMUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := refoldSCIMUserNames(ctx, st, ""); err != nil {
+		t.Fatalf("a collision in one tenant refused the start: %v", err)
+	}
+	held, _ := st.DataMigrationApplied(ctx, "scim-name-fold-held:"+acme)
+	u1, _ := st.GetSCIMUser(ctx, acme, "u-1")
+	bob, _ := st.GetSCIMUser(ctx, globex, "u-3")
+	out := buf.String()
+	if !held || u1.UserNameKey != "stale-1" || bob.UserNameKey != scim.NameFold("BOB@globex.com") {
+		t.Fatalf("hold %t, acme key %q, globex key %q; want acme held unchanged and globex rekeyed\n%s", held, u1.UserNameKey, bob.UserNameKey, out)
+	}
+	for _, want := range []string{"config.scim_name_fold_collision", acme, "u-1", "u-2", "rekeyed tenants: " + globex, "held tenants: " + acme} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log does not name %q:\n%s", want, out)
+		}
+	}
+	var stdout bytes.Buffer
+	if err := deleteSCIMUser(ctx, st, "acme", "u-2", &stdout); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	held, _ = st.DataMigrationApplied(ctx, "scim-name-fold-held:"+acme)
+	u1, _ = st.GetSCIMUser(ctx, acme, "u-1")
+	if held || u1.UserNameKey != scim.NameFold("\uA7CBx@acme.com") || !strings.Contains(stdout.String(), "released") {
+		t.Fatalf("after the delete: hold %t, u-1 key %q, output %q", held, u1.UserNameKey, stdout.String())
+	}
+}
+
+// Spec: §6.3.1 — podium admin scim users refuses an org that names no
+// tenant and an id that names no user, keeps the hold and names the users
+// when a collision remains, exits 2 on a usage error, and fails when the
+// configuration does not load.
+func TestSCIMUsersCommand_Refusals(t *testing.T) {
+	ctx := t.Context()
+	captureLog(t)
+	st := openTestSQLite(t)
+	acme := orgIDForName("acme")
+	if err := st.CreateTenant(ctx, store.Tenant{ID: acme, Name: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []store.SCIMUser{
+		{TenantID: acme, ID: "u-1", UserName: "\uA7CBx", UserNameKey: "k-1"},
+		{TenantID: acme, ID: "u-2", UserName: "\u0264x", UserNameKey: "k-2"},
+		{TenantID: acme, ID: "u-3", UserName: "\u0264X", UserNameKey: "k-3"},
+	} {
+		if _, err := st.CreateSCIMUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := refoldSCIMUserNames(ctx, st, ""); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := deleteSCIMUser(ctx, st, "initech", "u-1", &out); err == nil || !strings.Contains(err.Error(), `"initech"`) {
+		t.Errorf("unknown org: %v", err)
+	}
+	if err := deleteSCIMUser(ctx, st, "acme", "u-9", &out); err == nil || !strings.Contains(err.Error(), "u-9") {
+		t.Errorf("unknown user: %v", err)
+	}
+	err := deleteSCIMUser(ctx, st, "acme", "u-3", &out)
+	held, _ := st.DataMigrationApplied(ctx, scim.FoldHoldMarker(acme))
+	if err == nil || !strings.Contains(err.Error(), "collision remains") || !strings.Contains(err.Error(), "u-1") || !held {
+		t.Errorf("remaining collision: %v, hold %t", err, held)
+	}
+	var stderr bytes.Buffer
+	for args, want := range map[string]int{"": 2, "--org acme": 2, "--delete u-1": 2, "--bogus": 2, "-h": 0, "--org acme --delete u-1 extra": 2} {
+		stderr.Reset()
+		if got := SCIMUsersExitCode(&stderr, RunSCIMUsers(ctx, strings.Fields(args), &out)); got != want {
+			t.Errorf("args %q: exit %d, want %d; stderr %q", args, got, want, stderr.String())
+		}
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PODIUM_CONFIG_FILE", filepath.Join(t.TempDir(), "missing.yaml"))
+	if err := RunSCIMUsers(ctx, []string{"--org", "acme", "--delete", "u-1"}, &out); err == nil {
+		t.Error("a command whose configuration does not load succeeded")
+	}
+}
+
+// Spec: §6.3.1 — a store that cannot record a tenant's hold, or release one,
+// refuses the start rather than serving writes the hold would refuse.
+func TestRefoldSCIMUserNames_HoldRecordFailures(t *testing.T) {
+	ctx := t.Context()
+	captureLog(t)
+	broken := errors.New("store unavailable")
+	colliding := openTestSQLite(t)
+	clean := openTestSQLite(t)
+	for _, u := range []store.SCIMUser{
+		{TenantID: "sole", ID: "u-1", UserName: "\uA7CBx", UserNameKey: "k-1"},
+		{TenantID: "sole", ID: "u-2", UserName: "\u0264x", UserNameKey: "k-2"},
+	} {
+		if _, err := colliding.CreateSCIMUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := clean.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "sole", ID: "u-1", UserName: "alice", UserNameKey: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, st := range map[string]store.Store{"hold": colliding, "release": clean} {
+		if err := refoldSCIMUserNames(ctx, markerFaults{Store: st, writeErr: broken}, "sole"); err == nil {
+			t.Errorf("%s: a failed marker write was not reported", name)
 		}
 	}
 }
