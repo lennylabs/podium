@@ -25,7 +25,7 @@ Keep the anchor keypair distinct from the registry signing key at `PODIUM_SIGN_K
 
 - **Postgres.** A managed Postgres service handles backups. Enable point-in-time recovery (PITR) with at least 7 days of retention. For self-run Postgres, run a logical backup (`pg_dump`) daily, and run physical backups (base backups plus WAL archiving) for PITR.
 - **Object storage.** Enable cross-region replication or daily snapshots. Resources are content-addressed and immutable, so a restore replaces the bucket contents from the snapshot.
-- **Registry signing key.** Back up the file at `PODIUM_SIGN_KEY_PATH`, or the key file in the Secret the Helm chart mounts there, together with the store it signs. Back up the rotated file after each [rotation](signing-keys#rotating-the-signing-key). The registry verifies each stored signature before it serves the row, so once the key is lost, it refuses every row the key signed, to every reader and under any consumer policy. A surviving copy of the key's public half repairs those rows, as [Losing the signing key](signing-keys#losing-the-signing-key) states.
+- **Registry signing key.** Back up the file at `PODIUM_SIGN_KEY_PATH`, or the key file in the Secret the Helm chart mounts there, together with the store it signs. Back up the rotated file after each [rotation](../../signing-and-attestation/registry/delivery-keys#rotating-the-signing-key). The registry verifies each stored signature before it serves the row, so once the key is lost, it refuses every row the key signed, to every reader and under any consumer policy. A surviving copy of the key's public half repairs those rows, as [Losing the signing key](../../signing-and-attestation/registry/delivery-keys#losing-the-signing-key) states.
 
 ### Recovery objectives
 
@@ -62,7 +62,7 @@ The following notes apply to the procedure:
 - **Step 1.** The drill restores the signing key because a registry with signing on, a Postgres store, and no key path is refused at start. The drill then also exercises the key backup.
 - **Step 4.** When the registry's audit destinations include a file, the audit-integrity pass runs inside the registry on the `PODIUM_AUDIT_VERIFY_INTERVAL_SECONDS` schedule, which defaults to 3600 seconds. Lower it on the restored deployment to get the first pass sooner. [Hash chain](observability#hash-chain) describes both checks.
 - **Step 5.** `podium verify <artifact>` verifies the registry's delivery signature over its delivery hash. It uses the verification key set that the default `registry-managed` provider resolves: `PODIUM_SIGNATURE_VERIFY_KEY`, one base64 key or a comma-separated list, or, when that variable is unset, the `public:` line and every `verify:` line of the key file at `PODIUM_SIGN_KEY_PATH`. Run step 5 with the production registry's public key in `PODIUM_SIGNATURE_VERIFY_KEY`, extracted as [Deploy the registry](../modes/clustered#2-deploy-the-registry) shows.
-- **Step 7.** [Stale `latest` protection](../../consuming/verifying-deliveries#stale-latest-protection) describes the revision marks that `podium cache reset-revisions` clears.
+- **Step 7.** [Stale `latest` protection](../../signing-and-attestation/consumers/deliveries#stale-latest-protection) describes the revision marks that `podium cache reset-revisions` clears.
 
 Step 5 with other providers behaves as follows:
 

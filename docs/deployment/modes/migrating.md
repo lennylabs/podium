@@ -77,7 +77,7 @@ A source started with `PODIUM_SIGN_KEY_PATH` copies the file that variable names
 `migrate-to-standard` clears the target store's record of the rewrite of stored content hashes:
 
 - Where the target is the SQLite store in the key file's directory, the target's next start runs the rewrite over the copied rows.
-- A target store elsewhere, such as the Postgres store of a clustered deployment, holds the copied rows and no completion record. Its registry is refused at start in either signing mode until `sign-stored-rows` records the rewrite, as [The registry refuses to start and names `sign-stored-rows`](../operations/signing-keys#the-registry-refuses-to-start-and-names-sign-stored-rows) describes.
+- A target store elsewhere, such as the Postgres store of a clustered deployment, holds the copied rows and no completion record. Its registry is refused at start in either signing mode until `sign-stored-rows` records the rewrite, as [The registry refuses to start and names `sign-stored-rows`](../../signing-and-attestation/registry/delivery-keys#the-registry-refuses-to-start-and-names-sign-stored-rows) describes.
 
 Before such a target's first start, and after the key is in place, run `podium-server sign-stored-rows --dry-run` against the target's configuration and review its report. Then run `podium-server sign-stored-rows` with the report's `--plan-digest`. With signing on, repeat the dry run's `--include-unsigned` setting. With signing off, put `PODIUM_SIGN=none` in the commands' environment.
 

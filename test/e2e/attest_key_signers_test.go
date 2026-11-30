@@ -1,7 +1,8 @@
 package e2e
 
-// End-to-end coverage for §4.7.11 key-based signers through the compiled
-// binary: `podium attest --signed-time`, `podium attest import
+// End-to-end tests for docs/signing-and-attestation/authors/other-environments.md
+// (D-attest-other-environments): §4.7.11 key-based signers through the
+// compiled binary: `podium attest --signed-time`, `podium attest import
 // --public-key`, `podium attest check` with a key-based requirement,
 // `podium layer register --trust-public-key`, a reingest that verifies the
 // key-signed layer subject and serves its signer, the signed_time_ahead
