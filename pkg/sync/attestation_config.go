@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -62,7 +61,7 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 	if err != nil {
 		return nil, blockError(path, "cannot read the file: %v", err)
 	}
-	if err := checkLeadingMarks(raw); err != nil {
+	if err := checkStream(raw); err != nil {
 		return nil, blockError(path, "%v", err)
 	}
 	// Spec: §7.5.2 — the schema decode that podium-mcp runs (ReadConfigFile)
@@ -89,12 +88,12 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 // check on every sync.yaml they read, so a file loads for all of them or
 // for none (§7.5.2).
 //
-// It also refuses a file that begins with a second byte order mark, as
-// checkLeadingMarks states.
+// It also refuses the streams and the keys that the Go readers would read
+// apart, as checkStream and keyForm state.
 //
 // Spec: §7.5.2 (defaults.attestation)
 func CheckRepeatedKeys(data []byte) error {
-	if err := checkLeadingMarks(data); err != nil {
+	if err := checkStream(data); err != nil {
 		return err
 	}
 	var doc yaml.Node
@@ -102,28 +101,6 @@ func CheckRepeatedKeys(data []byte) error {
 		return nil
 	}
 	return checkRepeatedKeys(&doc)
-}
-
-// byteOrderMarks are the marks of the encodings yaml.v3 reads, each of
-// which it strips once at the start of a stream.
-var byteOrderMarks = []string{"\xef\xbb\xbf", "\xff\xfe", "\xfe\xff"}
-
-// checkLeadingMarks refuses a sync.yaml that begins with a second byte
-// order mark. yaml.v3 strips the first mark of the stream, skips a second
-// one as though it began a line, and then misreads the columns after it:
-// a later top-level key loses its first character, so
-// "\uFEFF\uFEFFx: 1\ndefaults: ..." reads no defaults and drops the block
-// that the file holds rather than refusing it. The SDKs refuse such a file
-// as well, so the three readers agree (§7.6.3).
-//
-// Spec: §7.5.2 (defaults.attestation), §7.6.3
-func checkLeadingMarks(data []byte) error {
-	for _, m := range byteOrderMarks {
-		if strings.HasPrefix(string(data), m+m) {
-			return errors.New("the file begins with a second byte order mark")
-		}
-	}
-	return nil
 }
 
 // checkRepeatedKeys is CheckRepeatedKeys over a decoded document. It
@@ -136,7 +113,7 @@ func checkRepeatedKeys(doc *yaml.Node) error {
 	if key, ok := repeatedKey(doc, map[*yaml.Node]bool{}); ok {
 		return fmt.Errorf("key %q is given twice in one mapping", key)
 	}
-	return nil
+	return keyForm(doc, map[*yaml.Node]bool{})
 }
 
 // checkAliasCycles refuses a document in which an alias names a node that

@@ -1,6 +1,10 @@
 package duration
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -62,7 +66,9 @@ func TestParse_RefusesWhatTimeParseDurationWraps(t *testing.T) {
 }
 
 // Spec: §13.12 — every production reader of a Go duration parses it through
-// Parse, so no setting reads a wrapped sum.
+// Parse, so no setting reads a wrapped sum. The check reads the syntax of
+// each file, so an aliased or dot import of time and a method value such as
+// f := time.ParseDuration are found as a call is.
 func TestParse_IsTheOnlyDurationParser(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..")
@@ -81,8 +87,12 @@ func TestParse_IsTheOnlyDurationParser(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if strings.Contains(string(src), "time.ParseDuration(") {
-				t.Errorf("%s calls time.ParseDuration; parse a Go duration with duration.Parse", path)
+			lines, err := parseDurationUses(src)
+			if err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			for _, line := range lines {
+				t.Errorf("%s:%d uses time.ParseDuration; parse a Go duration with duration.Parse", path, line)
 			}
 			return nil
 		})
@@ -90,4 +100,63 @@ func TestParse_IsTheOnlyDurationParser(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// Spec: §13.12 — the check above finds each form of a use.
+func TestParseDurationUses(t *testing.T) {
+	t.Parallel()
+	for src, want := range map[string]int{
+		"package p\nimport \"time\"\nvar d, _ = time.ParseDuration(\"1s\")\n":      1,
+		"package p\nimport tm \"time\"\nvar d, _ = tm.ParseDuration(\"1s\")\n":     1,
+		"package p\nimport \"time\"\nvar f = time.ParseDuration\n":                 1,
+		"package p\nimport . \"time\"\nvar d, _ = ParseDuration(\"1s\")\n":         1,
+		"package p\nimport \"time\"\nvar d = time.Second\n":                        0,
+		"package p\nimport other \"example.com/x\"\nvar f = other.ParseDuration\n": 0,
+	} {
+		lines, err := parseDurationUses([]byte(src))
+		if err != nil || len(lines) != want {
+			t.Errorf("%q: %v, %v; want %d uses", src, lines, err, want)
+		}
+	}
+}
+
+// parseDurationUses returns the lines of src that name time.ParseDuration,
+// through any name the file imports time under.
+func parseDurationUses(src []byte) ([]int, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	names, dot := map[string]bool{}, false
+	for _, imp := range f.Imports {
+		if imp.Path.Value != `"time"` {
+			continue
+		}
+		switch {
+		case imp.Name == nil:
+			names["time"] = true
+		case imp.Name.Name == ".":
+			dot = true
+		default:
+			names[imp.Name.Name] = true
+		}
+	}
+	var lines []int
+	selected := map[*ast.Ident]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			selected[x.Sel] = true
+			if id, ok := x.X.(*ast.Ident); ok && names[id.Name] && x.Sel.Name == "ParseDuration" {
+				lines = append(lines, fset.Position(x.Pos()).Line)
+			}
+		case *ast.Ident:
+			if dot && x.Name == "ParseDuration" && !selected[x] {
+				lines = append(lines, fset.Position(x.Pos()).Line)
+			}
+		}
+		return true
+	})
+	return lines, nil
 }
