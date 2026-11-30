@@ -429,8 +429,9 @@ func (v *OIDCVerifier) keyForKID(kid string) (any, error) {
 	if everFetched && state != keySetFresh {
 		// Spec: §6.3.3 — refresh in the background and answer from the
 		// cached set; the started fetch, if any, is joined below only on a
-		// kid miss.
-		v.startRefreshLocked()
+		// kid miss. The error reports the backoff, which this request
+		// ignores because it does not wait for a fetch.
+		_, _ = v.startRefreshLocked()
 	}
 	var key any
 	if state != keySetExpired {
