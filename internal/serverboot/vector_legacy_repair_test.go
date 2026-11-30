@@ -175,7 +175,10 @@ var publicIdentity = layer.Identity{IsPublic: true}
 // Spec: §4.7 — the repair reports a store that cannot list its tenants or
 // layers, and leaves the rows unchanged.
 func TestRepairLegacyVectors_StoreErrors(t *testing.T) {
-	ctx := context.Background()
+	// The failed repair keeps retrying until ctx ends; cancel it so the
+	// retry goroutine does not outlive the test.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	mem := vector.NewMemory(8)
 	v := make([]float32, 8)
 	v[0] = 1
