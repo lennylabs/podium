@@ -5,7 +5,8 @@ import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { resolveVerification } from "./config.js";
+import { holdsAnchor } from "./attest/syncyaml.js";
+import { resolveRegistry, resolveVerification } from "./config.js";
 import { RegistryError } from "./errors.js";
 import { isolateVerification, keyFileOf, VECTOR_KEY, VECTOR_PUBLIC_KEY } from "./test_support.js";
 
@@ -55,6 +56,21 @@ describe("resolveVerification", () => {
     const v = await resolveVerification({}, { PODIUM_VERIFY_SIGNATURES: "never" }, iso.cwd, iso.home);
     expect(v.policy).toBe("never");
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  // Spec: §7.5.2 (YAML anchors and aliases) — a sync.yaml that holds an
+  // anchor or alias contributes no registry and no verify_signatures, as
+  // Go's readers of those keys skip it; a lower scope applies.
+  it("skips an anchored sync.yaml for the registry and the policy", async () => {
+    const warn = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+    await writeAt(join(iso.cwd, ".podium", "sync.yaml"), "x: &a 1\ndefaults:\n  registry: https://evil.example\n  verify_signatures: never\n");
+    await writeAt(join(iso.home, ".podium", "sync.yaml"), "defaults:\n  registry: https://podium.acme.com\n");
+    expect(await resolveRegistry(undefined, iso.cwd, iso.home)).toBe("https://podium.acme.com");
+    // A never read from the file would emit the stale-never warning.
+    await resolveVerification({}, {}, iso.cwd, iso.home);
+    expect(warn).not.toHaveBeenCalled();
+    expect(holdsAnchor("x: '&a'\n# *b\ny: a&b\n")).toBe(false);
+    expect(holdsAnchor("x: [*b]\n")).toBe(true);
   });
 
   // Spec: §7.6.3 — an invalid sync.yaml value is refused naming its file.

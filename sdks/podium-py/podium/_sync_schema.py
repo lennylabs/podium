@@ -17,8 +17,8 @@ are:
   ``!!int abc``, and a ``!!binary`` scalar that is not base64;
 - a merge of a value that is not a mapping.
 
-Values are not built; the walk keeps only what the counts and the merge
-bookkeeping need. It runs iteratively, each ``unmarshal`` call a generator
+Values are not built; the walk keeps only what the type checks and the
+merge bookkeeping need. It runs iteratively, each ``unmarshal`` call a generator
 on an explicit stack, so a deeply nested document cannot exhaust the
 interpreter's stack.
 """

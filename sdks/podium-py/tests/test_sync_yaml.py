@@ -371,6 +371,56 @@ def test_anchor_characters_as_text_load(tmp_path, text):
     assert _read(tmp_path, text).get("policy") == "warn"
 
 
+# Spec: §7.5.2 (YAML anchors and aliases) — an anchor or alias in a later
+# document refuses the file, and a later document that does not parse ends
+# the check, as yaml.v3 stops reading the stream there.
+@pytest.mark.parametrize(
+    "later, refused",
+    [
+        ("---\nx: &a [1]\ny: *a\n", True),
+        ("---\nx: 1\n---\ny: &a 1\n", True),
+        ("---\nx: [\n---\ny: &a 1\n", False),
+        ("---\nx: *nope\n---\ny: &a 1\n", False),
+        ("---\nx: [a, '&b']\n", False),
+        ("---\nx: " + "[" * 300 + "]" * 300 + "\n", True),
+    ],
+)
+def test_later_documents(tmp_path, later, refused):
+    text = "defaults:\n  attestation: {policy: warn}\n" + later
+    if refused:
+        with pytest.raises(sy.BlockError):
+            _read(tmp_path, text)
+    else:
+        assert _read(tmp_path, text).get("policy") == "warn"
+    assert sy.config_loads(text.encode()) is not refused
+
+
+# Spec: §7.5.2 (YAML anchors and aliases) — the registry and the
+# verify_signatures lookups skip a file that Go's config reader does not
+# load, an anchored file or one that does not parse, and a lower scope
+# applies, as registryFromSyncYAML and VerifySignaturesSetting skip it.
+def test_registry_and_policy_lookups_skip_a_file_go_does_not_load(tmp_path):
+    from podium import _config
+
+    anc = tmp_path / "anc"
+    (anc / ".podium").mkdir(parents=True)
+    (anc / "sub").mkdir()
+    home = tmp_path / "home"
+    (home / ".podium").mkdir(parents=True)
+    (home / ".podium" / "sync.yaml").write_text("defaults:\n  registry: https://podium.acme.com\n")
+    for body in (
+        "x: &a 1\ndefaults:\n  registry: https://evil.example\n  verify_signatures: never\n",
+        "defaults:\n  registry: https://evil.example\n  verify_signatures: never\n---\nx: &a 1\n",
+        "defaults:\n  registry: https://evil.example\n  verify_signatures: never\nx: [\n",
+    ):
+        (anc / ".podium" / "sync.yaml").write_text(body)
+        assert _config.resolve_registry(None, str(anc / "sub"), str(home)) == "https://podium.acme.com"
+        assert _config.read_verify_signatures(str(anc / "sub"), str(home)) == (None, None)
+    (anc / ".podium" / "sync.yaml").write_text("defaults:\n  registry: https://ws.acme.com\n  verify_signatures: never\n")
+    assert _config.resolve_registry(None, str(anc / "sub"), str(home)) == "https://ws.acme.com"
+    assert _config.read_verify_signatures(str(anc / "sub"), str(home))[0] == "never"
+
+
 # Spec: §7.5.2 (defaults.attestation) — review round 2 of #273: yaml.v3 resolution.
 @pytest.mark.parametrize(
     "value",

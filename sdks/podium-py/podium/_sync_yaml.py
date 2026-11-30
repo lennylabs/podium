@@ -287,14 +287,22 @@ def _loader():
     return yaml, Loader
 
 
-def _compose(raw: bytes):
-    """Return the root node of the first document, as yaml.v3 Unmarshal reads it."""
+def _compose(raw: bytes, stream_check: bool = True):
+    """Return the root node of the first document, as yaml.v3 Unmarshal reads it.
+
+    An anchor or alias in a later document refuses the file as well
+    (``_check_later_documents``). ``stream_check`` adds the refusal of content
+    that follows the first document with no ``---`` (checkStream), which the
+    block reader runs and the plain config reader does not.
+    """
     yaml, loader = _loader()
     try:
         reader = loader(raw)
         try:
             root = reader.get_node() if reader.check_node() else None
-            _check_next_document(yaml, reader)
+            if stream_check:
+                _check_next_document(yaml, reader)
+            _check_later_documents(yaml, reader)
             return root
         finally:
             reader.dispose()
@@ -321,6 +329,76 @@ def _check_next_document(yaml, reader) -> None:
             raise BlockError("content follows the first document with no document start marker (---)") from exc
     except yaml.YAMLError:
         pass
+
+
+def _check_later_documents(yaml, reader) -> None:
+    """Refuse an anchor or alias in a document after the first (refuseLaterAnchors).
+
+    yaml.v3 reads the documents in turn and stops at the first that does not
+    parse, so a document is checked when it parses to its end, and a
+    document that does not parse, an alias of an unknown anchor included,
+    ends the check without refusing the file. The events are read rather
+    than composed, so the check builds no node; a document nested deeper
+    than ``MAX_DEPTH`` refuses as the first document does.
+
+    Spec: §7.5.2 (YAML anchors and aliases)
+    """
+    from yaml.events import (
+        AliasEvent,
+        CollectionEndEvent,
+        CollectionStartEvent,
+        DocumentEndEvent,
+        NodeEvent,
+        StreamEndEvent,
+    )
+
+    anchors: set[str] = set()
+    found = None
+    depth = 0
+    try:
+        while not reader.check_event(StreamEndEvent):
+            ev = reader.get_event()
+            if isinstance(ev, DocumentEndEvent):
+                if found is not None:
+                    raise BlockError(found)
+                depth = 0
+                continue
+            if not isinstance(ev, NodeEvent):
+                if isinstance(ev, CollectionEndEvent):
+                    depth -= 1
+                continue
+            line = ev.start_mark.line + 1
+            if isinstance(ev, AliasEvent):
+                if ev.anchor not in anchors:
+                    return
+                found = found or f"line {line}: alias *{ev.anchor}: {ANCHOR_REFUSAL}"
+            elif ev.anchor is not None:
+                anchors.add(ev.anchor)
+                found = found or f"line {line}: anchor &{ev.anchor}: {ANCHOR_REFUSAL}"
+            node_depth = depth + 1
+            if isinstance(ev, CollectionStartEvent):
+                depth += 1
+            if node_depth > MAX_DEPTH:
+                raise BlockError(f"the document nests deeper than {MAX_DEPTH} levels")
+    except yaml.YAMLError:
+        return
+
+
+def config_loads(raw: bytes) -> bool:
+    """Report whether Go's config reader (``ReadConfigFile``) loads the file.
+
+    The reader parses the first document, refuses an anchor or alias in any
+    document, and runs yaml.v3's schema decode. A consumer that reads a
+    single key of the file, such as ``defaults.registry``, skips a file for
+    which this is false, as Go's readers of those keys skip it.
+
+    Spec: §7.5.2 (YAML anchors and aliases)
+    """
+    try:
+        _schema.decode(_compose(raw, stream_check=False))
+    except Exception:  # noqa: BLE001 - every failure of the reader is a file that does not load
+        return False
+    return True
 
 
 def _is_mapping(n) -> bool:

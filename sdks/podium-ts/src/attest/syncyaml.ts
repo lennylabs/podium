@@ -36,6 +36,11 @@ export interface Scalar {
 
 class Unsupported extends Error {}
 
+// AnchorConstruct is the Unsupported refusal of an anchor or an alias, which
+// Go refuses too (§7.5.2 YAML anchors and aliases), so a reader of a single
+// key can skip the file as Go's readers skip it (holdsAnchor).
+class AnchorConstruct extends Unsupported {}
+
 // MAX_NESTING bounds the depth of collections the reader descends into, so
 // a deeply nested file is refused with a code rather than overflowing the
 // stack. A sync.yaml nests a few levels; yaml.v3 allows 10,000, and a file
@@ -142,7 +147,8 @@ function stripComment(s: string): string {
 }
 
 function refuseIndicator(s: string): void {
-  if (/^[&*!|>%@`?]/.test(s)) throw new Unsupported(`the construct ${JSON.stringify(s[0])}`);
+  if (/^[&*]/.test(s)) throw new AnchorConstruct(`the construct ${JSON.stringify(s[0])}`);
+  if (/^[!|>%@`?]/.test(s)) throw new Unsupported(`the construct ${JSON.stringify(s[0])}`);
 }
 
 // MAX_SIMPLE_KEY is the most characters that gopkg.in/yaml.v3 (and PyYAML)
@@ -478,6 +484,19 @@ function refuseEntryTab(raw: string): void {
     if (after.slice(0, after.length - item.length).includes("\t")) throw new Unsupported("a tab after a sequence entry");
     rest = item;
   }
+}
+
+// holdsAnchor reports whether the reader stops at a YAML anchor or alias in
+// text, a file that Go refuses (§7.5.2 YAML anchors and aliases). The reader
+// stops at the first construct outside its subset, so an anchor after
+// another such construct, or in a second document, is not reported.
+export function holdsAnchor(text: string): boolean {
+  try {
+    parseSyncYAML(text);
+  } catch (e) {
+    return e instanceof AnchorConstruct;
+  }
+  return false;
 }
 
 // parseSyncYAML parses a sync.yaml in the subset, or throws Unsupported.

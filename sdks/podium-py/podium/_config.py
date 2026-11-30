@@ -1,11 +1,12 @@
 """Client-side ``sync.yaml`` registry resolution (spec §7.5.2, §13.10).
 
-The SDK keeps no YAML dependency (the client imports only ``json`` and
-``urllib``), so this module reads the single ``defaults:`` mapping the
-client needs rather than parsing arbitrary YAML. It mirrors the Go
-client's merged-config lookup: the registry resolves from
-``PODIUM_REGISTRY`` first, then the project-local, project-shared, and
-user-global ``sync.yaml`` scopes in descending precedence.
+This module reads the single ``defaults:`` mapping the client needs from
+each file that Go's config reader loads (``_sync_yaml.config_loads``); a
+file that it refuses, such as one that does not parse or holds a YAML
+anchor, contributes nothing, as in Go. It mirrors the Go client's
+merged-config lookup: the registry resolves from ``PODIUM_REGISTRY``
+first, then the project-local, project-shared, and user-global
+``sync.yaml`` scopes in descending precedence.
 """
 
 from __future__ import annotations
@@ -98,11 +99,21 @@ def resolve_registry(env_registry: str | None, cwd: str, home: str | None) -> st
 
 
 def _read_defaults(path: str) -> dict[str, str]:
-    """Return the ``defaults:`` mapping of one sync.yaml file, or ``{}``."""
+    """Return the ``defaults:`` mapping of one sync.yaml file, or ``{}``.
+
+    A file that cannot be read, and a file that Go's config reader does not
+    load, return ``{}``, as ``registryFromSyncYAML`` and
+    ``VerifySignaturesSetting`` skip such a file (§7.5.2).
+    """
+    from . import _sync_yaml
+
     try:
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        text = raw.decode("utf-8")
     except (OSError, UnicodeDecodeError):
+        return {}
+    if not _sync_yaml.config_loads(raw):
         return {}
     return _parse_defaults(text)
 
