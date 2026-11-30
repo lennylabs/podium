@@ -365,9 +365,9 @@ func (m *Directory) PatchUser(ctx context.Context, tenant, id string, apply func
 
 // updateUser reads the user, applies step, and writes the result at the
 // version it read: inside one transaction under a row lock on a store that
-// offers store.SCIMRowLocker, and as a versioned read and update otherwise.
+// offers rowLocker, and as a versioned read and update otherwise.
 func (m *Directory) updateUser(ctx context.Context, tenant, id string, step func(store.SCIMUser) (store.SCIMUser, error)) (store.SCIMUser, error) {
-	if l, ok := m.db.(store.SCIMRowLocker); ok {
+	if l, ok := m.db.(rowLocker); ok {
 		return l.UpdateSCIMUserLocked(ctx, tenant, id, step)
 	}
 	row, err := m.db.GetSCIMUser(ctx, tenant, id)
@@ -482,7 +482,7 @@ func (m *Directory) PatchGroup(ctx context.Context, tenant, id string, apply fun
 
 // updateGroup is updateUser for a group and its members.
 func (m *Directory) updateGroup(ctx context.Context, tenant, id string, step func(store.SCIMGroup) (store.SCIMGroup, error)) (store.SCIMGroup, error) {
-	if l, ok := m.db.(store.SCIMRowLocker); ok {
+	if l, ok := m.db.(rowLocker); ok {
 		return l.UpdateSCIMGroupLocked(ctx, tenant, id, step)
 	}
 	row, err := m.db.GetSCIMGroup(ctx, tenant, id)
@@ -494,6 +494,20 @@ func (m *Directory) updateGroup(ctx context.Context, tenant, id string, step fun
 		return store.SCIMGroup{}, err
 	}
 	return m.db.UpdateSCIMGroup(ctx, next)
+}
+
+// rowLocker is the in-process capability of a metadata store that reads a
+// SCIM resource under a lock inside the write transaction, applies a change
+// there, and writes it at the version it read, so writers on different
+// replicas wait for each other instead of retrying. The SQLite and Postgres
+// stores offer it. It takes a function, so it is not part of the
+// wire-serializable SCIMDirectoryStore SPI (§9.3), and the directory falls
+// back to the versioned read and update on a store without it.
+//
+// Spec: §6.3.1
+type rowLocker interface {
+	UpdateSCIMUserLocked(ctx context.Context, tenantID, id string, apply func(store.SCIMUser) (store.SCIMUser, error)) (store.SCIMUser, error)
+	UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string, apply func(store.SCIMGroup) (store.SCIMGroup, error)) (store.SCIMGroup, error)
 }
 
 // resourceLocks serializes, inside one process, the replaces and patches of

@@ -84,21 +84,6 @@ type SCIMDirectoryStore interface {
 	SCIMGroupMembers(ctx context.Context, tenantID, displayName string) ([]string, error)
 }
 
-// SCIMRowLocker is the in-process capability of a store that can read a SCIM
-// row with a row lock inside the write transaction and apply a change there,
-// so writers on different replicas wait for each other instead of retrying.
-// It takes a function and is therefore not part of the wire-serializable
-// SPI (§9.3); the SCIM receiver uses it when the store offers it and falls
-// back to the versioned read and update of SCIMDirectoryStore otherwise. The
-// write keeps the version rule: apply's result is written only at the
-// version the locked read returned.
-//
-// Spec: §6.3.1
-type SCIMRowLocker interface {
-	UpdateSCIMUserLocked(ctx context.Context, tenantID, id string, apply func(SCIMUser) (SCIMUser, error)) (SCIMUser, error)
-	UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string, apply func(SCIMGroup) (SCIMGroup, error)) (SCIMGroup, error)
-}
-
 // Errors of SCIMDirectoryStore. They describe a write the store refused and
 // reach a client only through the SCIM receiver, which maps them.
 var (

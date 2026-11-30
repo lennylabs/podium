@@ -635,7 +635,11 @@ func (s *SQLite) immediateTx(ctx context.Context, fn func(ex sqlExec) error) (er
 	return nil
 }
 
-// UpdateSCIMUserLocked implements SCIMRowLocker on SQLite.
+// UpdateSCIMUserLocked reads the user under the database write lock in a
+// BEGIN IMMEDIATE transaction, applies apply, and writes the result at the
+// version it read. It takes a function, so it is an in-process capability
+// the SCIM receiver uses by type assertion rather than part of the
+// wire-serializable SCIMDirectoryStore SPI (§9.3).
 //
 // Spec: §6.3.1
 func (s *SQLite) UpdateSCIMUserLocked(ctx context.Context, tenantID, id string, apply func(SCIMUser) (SCIMUser, error)) (out SCIMUser, err error) {
@@ -646,7 +650,7 @@ func (s *SQLite) UpdateSCIMUserLocked(ctx context.Context, tenantID, id string, 
 	return out, err
 }
 
-// UpdateSCIMGroupLocked implements SCIMRowLocker on SQLite.
+// UpdateSCIMGroupLocked is UpdateSCIMUserLocked for a group and its members.
 //
 // Spec: §6.3.1
 func (s *SQLite) UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string, apply func(SCIMGroup) (SCIMGroup, error)) (out SCIMGroup, err error) {
@@ -657,9 +661,10 @@ func (s *SQLite) UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string,
 	return out, err
 }
 
-// UpdateSCIMUserLocked implements SCIMRowLocker on Postgres: the read takes
-// a row lock (SELECT ... FOR UPDATE) in the write transaction, so concurrent
-// writers on any replica queue on the row.
+// UpdateSCIMUserLocked reads the user with a row lock (SELECT ... FOR UPDATE)
+// in the write transaction, applies apply, and writes the result at the
+// version it read, so concurrent writers on any replica queue on the row. Like
+// the SQLite method, it is an in-process capability outside the SPI (§9.3).
 //
 // Spec: §6.3.1
 func (p *Postgres) UpdateSCIMUserLocked(ctx context.Context, tenantID, id string, apply func(SCIMUser) (SCIMUser, error)) (SCIMUser, error) {
@@ -668,7 +673,7 @@ func (p *Postgres) UpdateSCIMUserLocked(ctx context.Context, tenantID, id string
 	})
 }
 
-// UpdateSCIMGroupLocked implements SCIMRowLocker on Postgres.
+// UpdateSCIMGroupLocked is UpdateSCIMUserLocked for a group and its members.
 //
 // Spec: §6.3.1
 func (p *Postgres) UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string, apply func(SCIMGroup) (SCIMGroup, error)) (SCIMGroup, error) {

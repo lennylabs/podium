@@ -24,13 +24,19 @@ func SCIMSuite(t *testing.T, factory Factory) {
 	t.Run("SCIMLockedUpdates", func(t *testing.T) { scimLockedUpdates(t, factory(t)) })
 }
 
+// scimRowLocker is the locked update a SQL store offers to the SCIM receiver.
+type scimRowLocker interface {
+	UpdateSCIMUserLocked(ctx context.Context, tenantID, id string, apply func(store.SCIMUser) (store.SCIMUser, error)) (store.SCIMUser, error)
+	UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string, apply func(store.SCIMGroup) (store.SCIMGroup, error)) (store.SCIMGroup, error)
+}
+
 // Spec: §6.3.1 — a store that reads a SCIM resource under a lock in the
 // write transaction applies the change to the row it read: a missing row is
 // ErrNotFound, an error from apply writes nothing, and a success writes the
 // result at the next version with the group's members carried through.
 func scimLockedUpdates(t *testing.T, s store.Store) {
 	t.Helper()
-	l, ok := s.(store.SCIMRowLocker)
+	l, ok := s.(scimRowLocker)
 	if !ok {
 		t.Skip("store does not read SCIM rows under a lock")
 	}
