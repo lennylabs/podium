@@ -112,6 +112,9 @@ type yamlIdentityCfg struct {
 	SubjectClaim        string `yaml:"subject_claim,omitempty"`
 	GroupsClaim         string `yaml:"groups_claim,omitempty"`
 	JWKSCacheTTLSeconds int    `yaml:"jwks_cache_ttl_seconds,omitempty"`
+	// JWKSStaleGraceSeconds is tri-state (nil = default) so an explicit 0,
+	// which allows no grace, survives the overlay.
+	JWKSStaleGraceSeconds *int `yaml:"jwks_stale_grace_seconds,omitempty"`
 }
 
 // audienceList is the §13.12 identity_provider.audience value, resolved into
@@ -573,6 +576,11 @@ func applyYAML(c *Config, y *yamlConfig) {
 	}
 	if c.oauthJWKSCacheTTLSeconds == 0 && y.Identity.JWKSCacheTTLSeconds != 0 {
 		c.oauthJWKSCacheTTLSeconds = y.Identity.JWKSCacheTTLSeconds
+	}
+	// §13.12: a negative grace is ignored and the default applies, matching
+	// the environment form.
+	if g := y.Identity.JWKSStaleGraceSeconds; c.oauthJWKSStaleGraceSeconds == nil && g != nil && *g >= 0 {
+		c.oauthJWKSStaleGraceSeconds = g
 	}
 	if c.storeType == "sqlite" && y.Store.Type != "" && os.Getenv("PODIUM_REGISTRY_STORE") == "" {
 		c.storeType = y.Store.Type
