@@ -162,3 +162,38 @@ func TestAuthIdpGroupMapping_StrictWithoutTableRefused(t *testing.T) {
 		t.Errorf("refusal does not name PODIUM_IDP_GROUP_MAPPING_STRICT:\n%s", out)
 	}
 }
+
+// Spec: §13.12 — a PODIUM_IDP_GROUP_MAPPING_STRICT value that is neither a
+// true nor a false spelling fails startup with config.invalid_idp_group_mapping
+// naming the value, rather than starting with strict mode off.
+// Matrix: §6.10 (config.invalid_idp_group_mapping)
+func TestAuthIdpGroupMapping_StrictUnrecognizedValueRefused(t *testing.T) {
+	out := gwExpectStartupFailure(t, "config.invalid_idp_group_mapping",
+		"PODIUM_IDP_GROUP_MAPPING="+idpmapRawGroup+"="+idpmapLayerName,
+		"PODIUM_IDP_GROUP_MAPPING_STRICT=enabled",
+	)
+	if !strings.Contains(out, `"enabled"`) {
+		t.Errorf("refusal does not name the value:\n%s", out)
+	}
+}
+
+// Spec: §13.12 — `podium config show --server` prints a refusal of the
+// group-mapping settings as a warning on standard error and exits 0, for a
+// strict setting with no table and for a malformed table.
+func TestAuthIdpGroupMapping_ConfigShowWarnsOnRefusal(t *testing.T) {
+	t.Parallel()
+	for _, env := range [][]string{
+		{"PODIUM_IDP_GROUP_MAPPING=", "PODIUM_IDP_GROUP_MAPPING_STRICT=true"},
+		{"PODIUM_IDP_GROUP_MAPPING=finance", "PODIUM_IDP_GROUP_MAPPING_STRICT="},
+	} {
+		res := runPodium(t, "", append([]string{
+			"PODIUM_CONFIG_FILE=" + filepath.Join(t.TempDir(), "absent.yaml"),
+		}, env...), "config", "show", "--server")
+		if res.Exit != 0 {
+			t.Fatalf("%v: config show --server exit=%d stderr=%s", env, res.Exit, res.Stderr)
+		}
+		if !strings.Contains(res.Stderr, "warning: config.invalid_idp_group_mapping") {
+			t.Errorf("%v: config show --server printed no group-mapping warning:\n%s", env, res.Stderr)
+		}
+	}
+}

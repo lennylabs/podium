@@ -66,7 +66,9 @@ func ParseIdpGroupMapping(spec string) (*IdpGroupMapping, error) {
 }
 
 // WithStrict returns a copy of m whose Map drops every claim value that has
-// no table entry. A pass-through value is matched against `groups:` filters
+// no table entry. A strict copy of a nil or empty mapping maps every value to
+// nothing, and Empty reports false for it so a verifier applies it rather
+// than passing the raw values through. A pass-through value is matched against `groups:` filters
 // as written, so an IdP that lets a user or an application name its own
 // group value can emit a value equal to a mapped group name; strict mode
 // makes the table the only source of group names.
@@ -83,9 +85,10 @@ func (m *IdpGroupMapping) WithStrict(strict bool) *IdpGroupMapping {
 // Strict reports whether Map drops claim values that have no table entry.
 func (m *IdpGroupMapping) Strict() bool { return m != nil && m.strict }
 
-// Empty reports whether the mapping has no entries, in which case Map is
-// the identity transform.
-func (m *IdpGroupMapping) Empty() bool { return m == nil || len(m.table) == 0 }
+// Empty reports whether the mapping has no entries and is not strict, in
+// which case Map is the identity transform. A strict mapping with no entries
+// is not empty: its Map drops every value, which fails closed.
+func (m *IdpGroupMapping) Empty() bool { return m == nil || (len(m.table) == 0 && !m.strict) }
 
 // Len returns the number of configured (claim → group) entries.
 func (m *IdpGroupMapping) Len() int {

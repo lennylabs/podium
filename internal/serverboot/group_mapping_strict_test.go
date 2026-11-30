@@ -35,3 +35,18 @@ func TestGroupMappingStrict_UnmappedClaimDoesNotAdmit(t *testing.T) {
 		t.Errorf("strict table: mapped claim load = %d, want 200", code)
 	}
 }
+
+// Spec: §6.3.1, §13.12 — a strict mapping with no entries fails closed at the
+// verifier: the verifier applies it and every claim value is dropped, so a
+// raw claim naming the layer's group does not admit.
+func TestGroupMappingStrict_NoEntriesFailsClosedAtTheVerifier(t *testing.T) {
+	t.Parallel()
+	idp := newJWKSIdP(t)
+	verifier := identity.NewOIDCVerifier(idp.issuer(), gwAudiences, 0)
+	var none *identity.IdpGroupMapping
+	ts := gatewayServer(t, oidcJWTVerifier(verifier, "", none.WithStrict(true), false))
+	token := bearer(idp.sign(t, gwClaims(idp.issuer(), "eve", []string{"engineering"})))
+	if code, _ := loadArtifact(t, ts.URL, "eng/secret", token); code != http.StatusNotFound {
+		t.Errorf("strict mapping with no entries: raw engineering claim load = %d, want 404", code)
+	}
+}

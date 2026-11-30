@@ -2988,8 +2988,16 @@ func LoadConfig() *Config {
 	// map. With no table, strict mode would drop every group, so validate
 	// refuses that combination instead of starting with groups: filters
 	// that admit no token-carried membership.
-	c.idpGroupMappingStrict = isTrue(os.Getenv("PODIUM_IDP_GROUP_MAPPING_STRICT"))
+	strict, strictErr := strictBool("PODIUM_IDP_GROUP_MAPPING_STRICT")
+	c.idpGroupMappingStrict = strict
 	switch {
+	case strictErr != nil:
+		// A misspelled value of this security setting is refused rather
+		// than read as off, which would start the registry permissive. The
+		// table's own refusal, when it has one, is reported first.
+		if c.idpGroupMappingErr == nil {
+			c.idpGroupMappingErr = strictErr
+		}
 	case !c.idpGroupMappingStrict:
 	case c.idpGroupMapping != nil:
 		c.idpGroupMapping = c.idpGroupMapping.WithStrict(true)
@@ -3054,7 +3062,38 @@ func (c *Config) SettingErrors() []error {
 	if c.trustFloor.err != nil {
 		errs = append(errs, c.trustFloor.err)
 	}
+	if err := c.idpGroupMappingError(); err != nil {
+		errs = append(errs, err)
+	}
 	return append(errs, c.attestation.errs...)
+}
+
+// idpGroupMappingError is the config.invalid_idp_group_mapping refusal of the
+// group-mapping settings, or nil when they resolve. validate returns it and
+// SettingErrors reports it, so `podium config show --server` warns about the
+// setting the registry refuses to start with.
+//
+// Spec: §6.3.1, §13.12
+func (c *Config) idpGroupMappingError() error {
+	if c.idpGroupMappingErr == nil {
+		return nil
+	}
+	return fmt.Errorf("config.invalid_idp_group_mapping: %w", c.idpGroupMappingErr)
+}
+
+// strictBool reads the boolean environment variable key, accepting the
+// spellings isTrue accepts as on and false, 0, no, off, or an unset or empty
+// value as off, without regard to letter case or surrounding white space. Any
+// other value is an error naming the variable and the value.
+func strictBool(key string) (bool, error) {
+	v := os.Getenv(key)
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "yes", "on":
+		return true, nil
+	case "", "false", "0", "no", "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("%s=%q is not a boolean; use true or false", key, v)
 }
 
 func (c *Config) validate() error {
@@ -3110,9 +3149,11 @@ func (c *Config) validate() error {
 		return fmt.Errorf("config.invalid_sign_mode: PODIUM_SIGN must be registry-key or none, got %q", c.signMode)
 	}
 	// §6.3.1 / §13.12: a non-empty PODIUM_IDP_GROUP_MAPPING that does not
-	// resolve to a table fails startup under every identity provider.
-	if c.idpGroupMappingErr != nil {
-		return fmt.Errorf("config.invalid_idp_group_mapping: %w", c.idpGroupMappingErr)
+	// resolve to a table, and a PODIUM_IDP_GROUP_MAPPING_STRICT that is
+	// unrecognized or has no table, fail startup under every identity
+	// provider.
+	if err := c.idpGroupMappingError(); err != nil {
+		return err
 	}
 	if c.storeType == "postgres" && c.postgresDSN == "" {
 		return fmt.Errorf("PODIUM_POSTGRES_DSN is required when PODIUM_REGISTRY_STORE=postgres")

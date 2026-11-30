@@ -52,6 +52,28 @@ func TestIdpGroupMapping_StrictDropsUnmapped(t *testing.T) {
 	}
 }
 
+// Spec: §6.3.1, §13.12 — a strict copy of a nil or empty mapping fails
+// closed: it is not Empty, so a verifier applies it, and its Map drops every
+// claim value rather than passing the raw values through.
+func TestIdpGroupMapping_StrictWithoutEntriesFailsClosed(t *testing.T) {
+	t.Parallel()
+	var none *identity.IdpGroupMapping
+	for name, m := range map[string]*identity.IdpGroupMapping{
+		"nil":   none.WithStrict(true),
+		"empty": identity.NewIdpGroupMapping(nil).WithStrict(true),
+	} {
+		if m.Empty() {
+			t.Errorf("%s: strict mapping reports Empty, so a verifier would skip it", name)
+		}
+		if got := m.Map([]string{"finance", "00g1financeOID"}); got != nil {
+			t.Errorf("%s: strict Map = %v, want nil", name, got)
+		}
+	}
+	if !identity.NewIdpGroupMapping(nil).Empty() || !none.Empty() {
+		t.Errorf("a non-strict mapping with no entries must stay Empty")
+	}
+}
+
 // Spec: §6.3.1 — duplicate inputs collapse to a single mapped group.
 func TestIdpGroupMapping_Dedup(t *testing.T) {
 	t.Parallel()

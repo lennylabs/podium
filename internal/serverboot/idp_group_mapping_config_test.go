@@ -87,6 +87,84 @@ func TestConfig_IdpGroupMappingStrict(t *testing.T) {
 	})
 }
 
+// Spec: §13.12 — PODIUM_IDP_GROUP_MAPPING_STRICT accepts the true spellings
+// true, 1, yes, and on and the false spellings false, 0, no, and off, in any
+// letter case and with surrounding white space. Any other value fails startup
+// with config.invalid_idp_group_mapping naming the value, rather than leaving
+// strict mode off.
+// Matrix: §6.10 (config.invalid_idp_group_mapping)
+func TestConfig_IdpGroupMappingStrictValues(t *testing.T) {
+	for _, tc := range []struct {
+		value  string
+		strict bool
+	}{
+		{"true", true}, {" ON ", true}, {"Yes", true}, {"1", true},
+		{"false", false}, {"OFF", false}, {"no", false}, {"0", false}, {"", false},
+	} {
+		t.Run("accepted "+tc.value, func(t *testing.T) {
+			t.Setenv("PODIUM_IDP_GROUP_MAPPING_STRICT", tc.value)
+			c := gmConfig(t, "00g1financeOID=finance", true)
+			if err := c.validate(); err != nil {
+				t.Fatalf("validate() = %v, want nil", err)
+			}
+			if got := c.idpGroupMapping.Strict(); got != tc.strict {
+				t.Errorf("Strict() = %v, want %v", got, tc.strict)
+			}
+		})
+	}
+	for _, v := range []string{"enabled", "strict", "ture", "2"} {
+		t.Run("refused "+v, func(t *testing.T) {
+			t.Setenv("PODIUM_IDP_GROUP_MAPPING_STRICT", v)
+			c := gmConfig(t, "00g1financeOID=finance", true)
+			err := c.validate()
+			if err == nil || !strings.Contains(err.Error(), "config.invalid_idp_group_mapping") || !strings.Contains(err.Error(), `"`+v+`"`) {
+				t.Fatalf("validate() = %v, want config.invalid_idp_group_mapping naming %q", err, v)
+			}
+		})
+	}
+}
+
+// Spec: §13.12 — `podium config show --server` prints a refusal of the
+// group-mapping settings as a warning: SettingErrors reports the same
+// config.invalid_idp_group_mapping refusal validate returns, for a strict
+// setting with no table, for an unrecognized strict value, and for a
+// malformed table, and nothing for settings that resolve.
+func TestConfig_IdpGroupMappingSettingErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, strict, table string
+		setTable            bool
+		want                string
+	}{
+		{"strict without a table", "true", "", false, "PODIUM_IDP_GROUP_MAPPING_STRICT is set"},
+		{"unrecognized strict value", "enabled", "a=b", true, `"enabled"`},
+		{"malformed table", "", "finance", true, `"finance"`},
+		{"resolved", "true", "a=b", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PODIUM_IDP_GROUP_MAPPING_STRICT", tc.strict)
+			c := gmConfig(t, tc.table, tc.setTable)
+			var found []string
+			for _, err := range c.SettingErrors() {
+				if strings.Contains(err.Error(), "config.invalid_idp_group_mapping") {
+					found = append(found, err.Error())
+				}
+			}
+			if tc.want == "" {
+				if len(found) != 0 {
+					t.Fatalf("SettingErrors() = %q, want no group-mapping refusal", found)
+				}
+				return
+			}
+			if len(found) != 1 || !strings.Contains(found[0], tc.want) {
+				t.Fatalf("SettingErrors() group-mapping refusals = %q, want one naming %s", found, tc.want)
+			}
+			if err := c.validate(); err == nil || err.Error() != found[0] {
+				t.Errorf("validate() = %v, want the refusal SettingErrors reports", err)
+			}
+		})
+	}
+}
+
 // Spec: §6.3.1 / §13.12 — a non-empty PODIUM_IDP_GROUP_MAPPING that carries a
 // malformed entry, or that resolves to no claim=group entry at all, fails
 // startup with config.invalid_idp_group_mapping, and the message names the
