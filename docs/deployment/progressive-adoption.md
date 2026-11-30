@@ -31,9 +31,9 @@ The guide starts from a permissive [single-node](modes/single-node) deployment, 
 The registry signs every artifact at ingest by default, and a deployment that means to sign keeps signing on from Day 0.
 
 - A start against Postgres also sets `PODIUM_SIGN_KEY_PATH` to a key file on persistent storage, or sets `PODIUM_SIGN=none`. A registry with signing on, a Postgres store, and no key path is refused at start.
-- Choosing `PODIUM_SIGN=none` now and turning signing on later leaves every artifact ingested before the switch unloadable, for every reader, until a reviewed `sign-stored-rows` run signs the stored rows or a new version of each artifact is ingested. [Signing keys → Signing unsigned rows](operations/signing-keys#signing-unsigned-rows) gives the run's steps.
+- Choosing `PODIUM_SIGN=none` now and turning signing on later leaves every artifact ingested before the switch unloadable, for every reader, until a reviewed `sign-stored-rows` run signs the stored rows or a new version of each artifact is ingested. [Signing keys → Signing unsigned rows](../signing-and-attestation/registry/delivery-keys#signing-unsigned-rows) gives the run's steps.
 
-Each consumer verifies the signature on every artifact it loads, under `PODIUM_VERIFY_SIGNATURES`, which defaults to `always`. A consumer on the registry's machine reads the verification keys from the registry's key file. A consumer on another machine sets `PODIUM_SIGNATURE_PROVIDER=registry-managed` and `PODIUM_SIGNATURE_VERIFY_KEY`. [Verifying deliveries](../consuming/verifying-deliveries#signature-verification) covers the policy and the key set resolution. The `sensitivity` label plays no part in signature verification.
+Each consumer verifies the signature on every artifact it loads, under `PODIUM_VERIFY_SIGNATURES`, which defaults to `always`. A consumer on the registry's machine reads the verification keys from the registry's key file. A consumer on another machine sets `PODIUM_SIGNATURE_PROVIDER=registry-managed` and `PODIUM_SIGNATURE_VERIFY_KEY`. [Verify deliveries](../signing-and-attestation/consumers/deliveries#signature-policy) covers the policy and the key set resolution. The `sensitivity` label plays no part in signature verification.
 
 ---
 
@@ -105,7 +105,7 @@ The registry signs at ingest with its registry-managed key. That key is one Ed25
 
 ### Rows stored unsigned
 
-`never` fits only a registry running with `PODIUM_SIGN=none`. A signing registry refuses every row stored unsigned, to every reader, whatever the consumer's policy. Turning signing on over a store that holds unsigned rows makes each of them unloadable until a reviewed `sign-stored-rows --include-unsigned` run signs it or a new version of it is ingested. [Signing keys → Signing unsigned rows](operations/signing-keys#signing-unsigned-rows) gives the dry run, the review, and the bound run, and [The `sign-stored-rows` command](operations/signing-keys#the-sign-stored-rows-command) states when the command may run beside a serving registry.
+`never` fits only a registry running with `PODIUM_SIGN=none`. A signing registry refuses every row stored unsigned, to every reader, whatever the consumer's policy. Turning signing on over a store that holds unsigned rows makes each of them unloadable until a reviewed `sign-stored-rows --include-unsigned` run signs it or a new version of it is ingested. [Signing keys → Signing unsigned rows](../signing-and-attestation/registry/delivery-keys#signing-unsigned-rows) gives the dry run, the review, and the bound run, and [The `sign-stored-rows` command](../signing-and-attestation/registry/delivery-keys#the-sign-stored-rows-command) states when the command may run beside a serving registry.
 
 **Exit criteria:** an unsigned artifact cannot be loaded through `podium-mcp`, and the registry's signing key is in the backup set.
 

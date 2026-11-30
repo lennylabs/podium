@@ -210,6 +210,29 @@ func TestAttestInit_RecordStates(t *testing.T) {
 	}
 }
 
+// Spec: §7.3.5 (Writing the signing workflow) — with --shared-workflow, the
+// explicit flags printed for a private repository name the shared
+// workflow's identity as the --trust-signer, with the layer repository's
+// binding and the github instance.
+func TestAttestInit_PrivateSharedWorkflow(t *testing.T) {
+	api := newFakeGitHub(t, map[string]string{"/repos/acme/secret": ghRecord("acme/secret", "main", "private")})
+	dir := initRepo(t, "https://github.com/acme/secret.git", "main")
+	code, stdout, stderr := runInit(t, api.URL, nil, dir, "--shared-workflow", "acme/.github")
+	want := strings.Join([]string{
+		"--ref podium/signed",
+		"--trust require",
+		"--trust-signer https://token.actions.githubusercontent.com=https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main",
+		"--trust-source-repository https://github.com/acme/secret",
+		"--trust-source-repository-id 123456",
+		"--trust-source-owner-id 7890",
+		"--trust-source-repository-ref refs/heads/main",
+		"--trust-instance github",
+	}, " \\\n      ")
+	if code != 0 || !strings.Contains(stdout, want) || strings.Contains(stdout, "--trust-preset") {
+		t.Errorf("code %d, stdout lacks\n%s\nstdout:\n%s\nstderr:\n%s", code, want, stdout, stderr)
+	}
+}
+
 // Spec: §7.3.5 (Writing the signing workflow) — a remote outside GitHub, a
 // repository with no origin, and a link at the workflow paths are refused
 // with no file and no request; usage errors exit 2.

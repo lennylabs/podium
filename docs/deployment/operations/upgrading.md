@@ -40,7 +40,7 @@ Replicas on the previous and the new version run together during a rolling upgra
 
 A release that migrates stored values has no canary phase. The new version computes different values over the stored bytes than a process on the previous version, which still reads and writes them, so every process on the previous version stops before the first process on the new version starts.
 
-The registry rewrites the stored values at the first start of the new version only for the SQLite store in the directory of the signing key file, which is the default single-node layout, and for a store that holds no manifest row. Every other store needs `sign-stored-rows` before that start, in either signing mode, and the registry refuses to start over it until the command has recorded the rewrite. [Stores that need `sign-stored-rows` before a start](signing-keys#stores-that-need-sign-stored-rows-before-a-start) states the rule and what a refused start leaves behind. A multi-replica deployment always falls in this group, and so does a single node whose store sits at a custom `PODIUM_SQLITE_PATH` outside the key file's directory, with signing on or off.
+The registry rewrites the stored values at the first start of the new version only for the SQLite store in the directory of the signing key file, which is the default single-node layout, and for a store that holds no manifest row. Every other store needs `sign-stored-rows` before that start, in either signing mode, and the registry refuses to start over it until the command has recorded the rewrite. [Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#stores-that-need-sign-stored-rows-before-a-start) states the rule and what a refused start leaves behind. A multi-replica deployment always falls in this group, and so does a single node whose store sits at a custom `PODIUM_SQLITE_PATH` outside the key file's directory, with signing on or off.
 
 Follow the procedure the release's changelog entry gives, in a maintenance window:
 
@@ -50,7 +50,7 @@ Follow the procedure the release's changelog entry gives, in a maintenance windo
 4. Unless the registry rewrites the store at its first start, run `sign-stored-rows --dry-run` and review its report. Then run `sign-stored-rows --plan-digest=<digest>` with the `sha256:` value from the report's last line. With signing on, the run repeats the dry run's `--include-unsigned` setting. With signing off, both commands run with `PODIUM_SIGN=none` in their environment, because `podium serve --sign none` sets the mode only for its own process.
 5. Start the registry, with every replica on the new version together.
 
-`sign-stored-rows` runs as `podium admin sign-stored-rows` or, where only the server binary is installed, as `podium-server sign-stored-rows`. [The `sign-stored-rows` command](signing-keys#the-sign-stored-rows-command) describes the command.
+`sign-stored-rows` runs as `podium admin sign-stored-rows` or, where only the server binary is installed, as `podium-server sign-stored-rows`. [The `sign-stored-rows` command](../../signing-and-attestation/registry/delivery-keys#the-sign-stored-rows-command) describes the command.
 
 A Helm chart deployment runs this procedure through the chart's migrate Job, in either signing mode. The Job holds the Deployment at zero replicas while `sign-stored-rows` rewrites the store. [Upgrading the chart from v0.4.0](upgrade-notes#upgrading-the-chart-from-v040) gives the chart procedure.
 

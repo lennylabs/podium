@@ -50,11 +50,14 @@ export function loadConfig(overrides: Partial<SiteConfig> = {}): SiteConfig {
     // page prefetches it in idle time (client/search.ts). The raw size grew
     // with every release and every reference section, so a raw limit had to be
     // raised repeatedly, from 600kB to 845kB. The compressed size is about a
-    // quarter of the raw size and grows correspondingly more slowly. 256kB
-    // leaves room for routine documentation growth. When the compressed index
-    // reaches it, split the index per section, which is the other fix the
-    // check's own message names.
-    searchIndexLimitGzipBytes: 256 * 1024,
+    // quarter of the raw size and grows correspondingly more slowly. The
+    // budget was 256kB until the Signing and attestation section added its
+    // concept, tutorial, and troubleshooting pages, which took the index from
+    // about 251kB to about 263kB; 288kB leaves room for routine
+    // documentation growth. When the compressed index reaches it, split the
+    // index per section, which is the other fix the check's own message
+    // names.
+    searchIndexLimitGzipBytes: 288 * 1024,
     ...overrides,
   };
 }

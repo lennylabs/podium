@@ -153,7 +153,7 @@ registry:
 
 Environment variables and CLI flags override file values. Use `${ENV_VAR}` interpolation for secrets.
 
-`PODIUM_SIGN_KEY_PATH` has no config-file key. Set it in the registry's environment to name the deployment's one signing key file, or set `PODIUM_SIGN=none`. The registry refuses to start with signing on, a Postgres store, and no key path. [Clustered → Deploy the registry](../modes/clustered#2-deploy-the-registry) shows how to generate the key file, and [Signing keys](../operations/signing-keys) covers backing it up and rotating it.
+`PODIUM_SIGN_KEY_PATH` has no config-file key. Set it in the registry's environment to name the deployment's one signing key file, or set `PODIUM_SIGN=none`. The registry refuses to start with signing on, a Postgres store, and no key path. [Clustered → Deploy the registry](../modes/clustered#2-deploy-the-registry) shows how to generate the key file, and [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers backing it up and rotating it.
 
 #### Pinecone on the Helm chart
 

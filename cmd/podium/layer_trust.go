@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/lennylabs/podium/pkg/attest/ghactions"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -144,9 +145,9 @@ func (f *trustFlags) body(set map[string]bool) (map[string]any, error) {
 	}
 	signers := make([]map[string]any, 0, len(f.signers)+len(f.keys))
 	for _, raw := range f.signers {
-		issuer, identity, ok := strings.Cut(raw, "=")
-		if !ok || issuer == "" || identity == "" {
-			return nil, fmt.Errorf("--trust-signer %q is not <issuer>=<identity>", raw)
+		issuer, identity, err := ghactions.SplitSigner(raw)
+		if err != nil {
+			return nil, err
 		}
 		s := map[string]any{"issuer": issuer, "identity": identity}
 		for _, d := range trustSignerStringFlags {

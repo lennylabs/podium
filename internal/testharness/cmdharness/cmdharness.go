@@ -98,19 +98,29 @@ const TestBuildTag = "podiumtest"
 var (
 	buildOnce sync.Map // map[string]*sync.Once
 	buildPath sync.Map // map[string]string
-	testHome  sync.Map // map[string]string: test name -> per-test temp HOME
+	testHome  sync.Map // map[testing.TB]string: running test -> its temp HOME
 )
 
 // IsolatedHome returns a temporary HOME for the calling test, stable across the
 // test's Run calls and isolated from the developer's real ~/.podium and from
 // other tests. This keeps the §7.5.2 user-global config scope empty for the
 // subprocess unless the test itself populates it under this HOME.
+//
+// The cache keeps the directory stable because Run calls IsolatedHome on every
+// invocation, and a test reads in one Run call the global config it wrote in an
+// earlier one. The key is the test value rather than its name: under
+// `go test -count=N` every run of a test has the same name, and a name key
+// handed the second run the directory t.TempDir removed after the first. The
+// entry is dropped when the test ends for the same reason.
 func IsolatedHome(t testing.TB) string {
-	if v, ok := testHome.Load(t.Name()); ok {
+	if v, ok := testHome.Load(t); ok {
 		return v.(string)
 	}
 	h := t.TempDir()
-	actual, _ := testHome.LoadOrStore(t.Name(), h)
+	actual, loaded := testHome.LoadOrStore(t, h)
+	if !loaded {
+		t.Cleanup(func() { testHome.Delete(t) })
+	}
 	return actual.(string)
 }
 

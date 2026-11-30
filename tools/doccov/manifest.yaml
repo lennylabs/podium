@@ -60,8 +60,24 @@ pages:
     slug: D-vector-backends
   - path: docs/managing/usage.md
     slug: D-usage
-  - path: docs/authoring/signing-with-github-actions.md
+  - path: docs/signing-and-attestation/authors/github-actions.md
     slug: D-attest-signing
+  - path: docs/signing-and-attestation/authors/other-environments.md
+    slug: D-attest-other-environments
+  - path: docs/signing-and-attestation/tutorial.md
+    slug: D-attest-tutorial
+  - path: docs/signing-and-attestation/registry/trust-policy.md
+    slug: D-attest-trust-policy
+  - path: docs/signing-and-attestation/registry/ingest.md
+    slug: D-attest-ingest
+  - path: docs/signing-and-attestation/registry/delivery-keys.md
+    slug: D-attest-sync
+  - path: docs/signing-and-attestation/consumers/deliveries.md
+    slug: D-attest-sync
+  - path: docs/signing-and-attestation/consumers/attestation-policy.md
+    slug: D-attest-tutorial
+  - path: docs/signing-and-attestation/consumers/podium-sync.md
+    slug: D-attest-sync
 
   # The OIDC provider cookbook pages share one e2e file via a directory glob
   # (D-oidc covers docs/deployment/identity/oidc/*.md). Each runnable provider page maps
