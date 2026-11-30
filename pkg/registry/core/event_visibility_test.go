@@ -439,6 +439,40 @@ func TestEventAudience_EvaluatesAtDelivery(t *testing.T) {
 }
 
 // Spec: §7.6
+// Spec: §4.6 — a user-defined layer's users entry matches a subscriber's
+// subject alone, under the current record and under the prior one an
+// unregister snapshots, so a subscriber whose email equals the registrant's
+// subject learns of neither.
+func TestEventAudience_UserDefinedLayerMatchesSubjectOnly(t *testing.T) {
+	r, cs := newEventRegistry(t, nil)
+	ctx := context.Background()
+	if err := cs.PutLayerConfig(ctx, store.LayerConfig{
+		TenantID: "t", ID: "bob-personal", SourceType: "local", Order: 3,
+		UserDefined: true, Owner: "bob", Users: []string{"bob"},
+	}); err != nil {
+		t.Fatalf("PutLayerConfig: %v", err)
+	}
+	impostor := layer.Identity{Sub: "u-999", Email: "bob", IsAuthenticated: true}
+	current := r.NewEventAudience(core.EventScope{TenantID: "t", Layers: []string{"bob-personal"}})
+	if _, _, ok := current.Visible(ctx, impostor, "t"); ok {
+		t.Fatalf("a subscriber whose email equals the owner's subject received the owner's layer event")
+	}
+	if _, _, ok := current.Visible(ctx, bob, "t"); !ok {
+		t.Fatalf("the owner did not receive its own layer's event")
+	}
+	prior := r.NewEventAudience(core.EventScope{
+		TenantID: "t", Layers: []string{"gone"},
+		Prior: &layer.Visibility{Users: []string{"bob"}}, PriorUserDefined: true,
+	})
+	if _, _, ok := prior.Visible(ctx, impostor, "t"); ok {
+		t.Fatalf("the prior arm of a user-defined layer matched a subscriber's email")
+	}
+	if _, _, ok := prior.Visible(ctx, bob, "t"); !ok {
+		t.Fatalf("the prior arm withheld the owner")
+	}
+}
+
+// Spec: §7.6
 // Spec: §6.3.1
 func TestEventAudience_GroupMemoBound(t *testing.T) {
 	r, cs := newEventRegistry(t, nil)
