@@ -59,6 +59,7 @@ Neither variable has a `registry.yaml` key. A set `PODIUM_SCIM_STORE_PATH` that 
 - The receiver refuses a user with an empty `userName`, and a group with an empty `displayName`, with HTTP 400 and the SCIM error type `invalidValue`. The refusal applies on creation (`POST`) and on replacement (`PUT`), and a refused request changes no stored resource.
 - The receiver assigns each user's and group's `id` as a random UUID with a `u-` or `g-` prefix, and it ignores an `id` in a `POST` body. A group's `members` names users by this `id`.
 - A `userName` is unique among users and a `displayName` is unique among groups. A `POST`, or a `PUT` of another resource, that would repeat one returns HTTP 409 with the SCIM error type `uniqueness` and changes no stored resource.
+- The `userName` comparison ignores letter case, so `Alice@acme.com` and `alice@acme.com` name one user, and a list filter on `userName` matches in any case. A `displayName` comparison is exact. The match against the caller's subject or email uses the stored `userName` as written.
 
 ### Endpoints
 

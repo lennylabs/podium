@@ -24,6 +24,7 @@ package scim
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,7 +99,11 @@ type Filter struct {
 	Value     string
 }
 
-// Match reports whether s passes the filter.
+// Match reports whether s passes the filter. A userName comparison ignores
+// letter case, as the uniqueness check does (RFC 7643 §4.1.1 caseExact
+// false), so a lookup finds the user a creation would collide with.
+//
+// Spec: §6.3.1
 func (f Filter) Match(attr, value string) bool {
 	if f.Attribute == "" {
 		return true
@@ -106,13 +111,17 @@ func (f Filter) Match(attr, value string) bool {
 	if f.Attribute != attr {
 		return true // not our attribute
 	}
+	want := f.Value
+	if attr == "userName" {
+		value, want = strings.ToLower(value), strings.ToLower(want)
+	}
 	switch f.Operator {
 	case "eq":
-		return value == f.Value
+		return value == want
 	case "sw":
-		return len(value) >= len(f.Value) && value[:len(f.Value)] == f.Value
+		return strings.HasPrefix(value, want)
 	case "co":
-		return contains(value, f.Value)
+		return contains(value, want)
 	case "pr":
 		return value != ""
 	}
@@ -177,10 +186,14 @@ func (m *Memory) CreateUser(_ context.Context, u User) (User, error) {
 }
 
 // userNameTaken reports whether a stored user other than the one whose id is
-// except carries userName. The caller holds m.mu.
+// except carries userName, compared without regard to letter case: RFC 7643
+// §4.1.1 declares userName with caseExact false, so Alice@acme.com and
+// alice@acme.com name one user. The caller holds m.mu.
+//
+// Spec: §6.3.1
 func (m *Memory) userNameTaken(userName, except string) bool {
 	for id, existing := range m.users {
-		if id != except && existing.UserName == userName {
+		if id != except && strings.EqualFold(existing.UserName, userName) {
 			return true
 		}
 	}
