@@ -81,11 +81,11 @@ func refuseIdentityProviderRemoval(ctx context.Context, st identityRecordStore, 
 	}
 	recorded, err := st.DataMigrationApplied(ctx, store.DeploymentMarkerVerifiedIdentity)
 	if err != nil {
-		return identityRemovalCheck{}, fmt.Errorf("identity provider: read the verified-identity record from the metadata store, refusing to start without a request-time verifier (§13.10): %w", err)
+		return identityRemovalCheck{}, fmt.Errorf("identity provider: read the verified-identity record from the metadata store, refusing to start without a request-time verifier: %w", err)
 	}
 	if recorded && !cfg.allowIdentityProviderRemoval {
 		posture := identityRemovalPosture(cfg)
-		return identityRemovalCheck{}, fmt.Errorf("config.identity_provider_removed: this registry previously ran with verified identity, and this start installs no request-time identity verifier because %s; starting without it would %s (§4.6, §13.10). Restore the identity provider, or acknowledge the removal with --allow-identity-provider-removal or PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL=true and remove that setting after this start", posture.cause, posture.effect)
+		return identityRemovalCheck{}, fmt.Errorf("config.identity_provider_removed: this registry previously ran with verified identity, and this start installs no request-time identity verifier because %s; starting without it would %s. Restore the identity provider, or acknowledge the removal with --allow-identity-provider-removal or PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL=true and remove that setting after this start", posture.cause, posture.effect)
 	}
 	return identityRemovalCheck{recorded: recorded}, nil
 }
@@ -104,11 +104,11 @@ func recordVerifiedIdentity(ctx context.Context, st identityRecordStore, cfg *Co
 		// Unreachable while verifiedProviders matches the boot arms; the
 		// removal check above ran on the prediction, so a mismatch means it
 		// may have checked the wrong start.
-		return fmt.Errorf("identity provider: PODIUM_IDENTITY_PROVIDER=%q installed a request-time verifier = %v, but verifiedProviders predicts %v; update verifiedProviders (§13.10)", cfg.identityProvider, verifierInstalled, !verifierInstalled)
+		return fmt.Errorf("identity provider: PODIUM_IDENTITY_PROVIDER=%q installed a request-time verifier = %v, but verifiedProviders predicts %v; update verifiedProviders", cfg.identityProvider, verifierInstalled, !verifierInstalled)
 	}
 	if verifierInstalled {
 		if err := st.SetDataMigrationApplied(ctx, store.DeploymentMarkerVerifiedIdentity, true); err != nil {
-			return fmt.Errorf("identity provider: record verified identity in the metadata store (§13.10): %w", err)
+			return fmt.Errorf("identity provider: record verified identity in the metadata store: %w", err)
 		}
 		warnUnusedRemovalAcknowledgement(cfg, "this start installs a request-time identity verifier")
 		return nil
@@ -118,10 +118,10 @@ func recordVerifiedIdentity(ctx context.Context, st identityRecordStore, cfg *Co
 		return nil
 	}
 	if err := st.SetDataMigrationApplied(ctx, store.DeploymentMarkerVerifiedIdentity, false); err != nil {
-		return fmt.Errorf("identity provider: clear the verified-identity record in the metadata store (§13.10): %w", err)
+		return fmt.Errorf("identity provider: clear the verified-identity record in the metadata store: %w", err)
 	}
 	posture := identityRemovalPosture(cfg)
-	log.Printf("warning: identity provider removed: this registry previously ran with verified identity and now starts without a request-time identity verifier because %s, as PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL acknowledges; this start will %s. The verified-identity record is cleared, so later starts need no acknowledgement: remove PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL / --allow-identity-provider-removal (§13.10)", posture.cause, posture.effect)
+	log.Printf("warning: identity provider removed: this registry previously ran with verified identity and now starts without a request-time identity verifier because %s, as PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL acknowledges; this start will %s. The verified-identity record is cleared, so later starts need no acknowledgement: remove PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL / --allow-identity-provider-removal", posture.cause, posture.effect)
 	return nil
 }
 
@@ -131,7 +131,7 @@ func warnUnusedRemovalAcknowledgement(cfg *Config, reason string) {
 	if !cfg.allowIdentityProviderRemoval {
 		return
 	}
-	log.Printf("warning: PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL / --allow-identity-provider-removal has no effect on this start because %s; remove it, because while it stays set a later start that drops the identity provider is admitted without the config.identity_provider_removed refusal (§13.10)", reason)
+	log.Printf("warning: PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL / --allow-identity-provider-removal has no effect on this start because %s; remove it, because while it stays set a later start that drops the identity provider is admitted without the config.identity_provider_removed refusal", reason)
 }
 
 // removalPosture names, for the refusal and the acknowledgement warning, why a

@@ -188,7 +188,7 @@ function parseInstance(v: JsonValue, where: string): InstanceDef {
   const m = object(v, where, ["name", "trusted_root_file", "transparency_log", "certificate_transparency"]);
   const name = requiredString(m, "name", where);
   if (name === PUBLIC_GOOD) throw unavailable(`${where}: the public-good instance is built in, and no file defines it`);
-  if (!INSTANCE_NAME.test(name)) throw unavailable(`${where}: instance name ${JSON.stringify(name)} breaks the §13.12 instance name rule`);
+  if (!INSTANCE_NAME.test(name)) throw unavailable(`${where}: instance name ${JSON.stringify(name)} must be 1 to 64 characters from a-z, 0-9, '.', '_', and '-', beginning with a letter or a digit`);
   const trustedRootFile = requiredString(m, "trusted_root_file", where);
   const tlog = logValue(m, "transparency_log", where);
   const ct = logValue(m, "certificate_transparency", where);

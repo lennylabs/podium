@@ -203,7 +203,7 @@ func parseInstance(raw json.RawMessage, where string) (PolicyInstance, error) {
 	case inst.Name == sign.PublicGoodInstance:
 		return PolicyInstance{}, policyUnavailable("%s: the public-good instance is built in, and no file defines it", where)
 	case !sign.ValidInstanceName(inst.Name):
-		return PolicyInstance{}, policyUnavailable("%s: instance name %q breaks the §13.12 instance name rule", where, inst.Name)
+		return PolicyInstance{}, policyUnavailable("%s: instance name %q must be 1 to 64 characters from a-z, 0-9, '.', '_', and '-', beginning with a letter or a digit", where, inst.Name)
 	}
 	if inst.TrustedRootFile, err = requiredString(m, "trusted_root_file", where); err != nil {
 		return PolicyInstance{}, err

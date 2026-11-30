@@ -293,7 +293,7 @@ func syncCmd(args []string) int {
 	// empty so an omitted flag does not pin "none" over the configured value.
 	harness := fs.String("harness", "", "harness adapter (default: PODIUM_HARNESS, sync.yaml, then none)")
 	dryRun := fs.Bool("dry-run", false, "resolve and report; write nothing")
-	preview := fs.Bool("preview", false, "print the §3.5 scope-preview aggregate counts and exit; write nothing")
+	preview := fs.Bool("preview", false, "print the scope-preview aggregate counts and exit; write nothing")
 	asJSON := fs.Bool("json", false, "emit a structured JSON envelope on stdout")
 	watch := fs.Bool("watch", false, "rerun sync whenever the registry changes")
 	check := fs.Bool("check", false, "validate the merged sync.yaml and report warnings")
@@ -403,7 +403,7 @@ func syncCmd(args []string) int {
 	// server-source registry; a filesystem source has no such endpoint.
 	if *preview {
 		if !sync.IsServerSource(registryPath) {
-			fmt.Fprintln(os.Stderr, "error: --preview requires a server registry URL (the §3.5 scope preview is served by GET /v1/scope/preview)")
+			fmt.Fprintln(os.Stderr, "error: --preview requires a server registry URL (the scope preview is served by GET /v1/scope/preview)")
 			return 2
 		}
 		// Spec: §7.2.2 — the preview is the one podium sync request

@@ -50,7 +50,6 @@ import (
 
 	"github.com/lennylabs/podium/internal/buildinfo"
 	"github.com/lennylabs/podium/internal/revmark"
-	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
@@ -408,7 +407,7 @@ func loadConfig(paths systemPaths) (*config, error) {
 	// start with a clear message rather than passing startup and failing
 	// opaquely on the first tool call with an HTTP-client scheme error.
 	if !synccfg.IsServerSource(c.registry) {
-		return nil, fmt.Errorf("config.filesystem_registry_unsupported: PODIUM_REGISTRY %q is a filesystem-source registry; the MCP server speaks HTTP and requires a server source (http:// or https://). Use `podium sync` to consume a filesystem registry (§6.1, §7.5.2)", c.registry)
+		return nil, fmt.Errorf("config.filesystem_registry_unsupported: PODIUM_REGISTRY %q is a filesystem-source registry; the MCP server speaks HTTP and requires a server source (http:// or https://). Use `podium sync` to consume a filesystem registry", c.registry)
 	}
 	// §4.7.9 / §6.2 / §7.5.2: resolve the consumer-side signature policy.
 	// An explicit env/flag/config value (already applied above) wins and is
@@ -2269,7 +2268,11 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 			// rewrite or drop files and emit warnings; the chain is a no-op
 			// when none are configured and runs whether or not an adapter
 			// translated (harness: none still produces the canonical layout).
-			hookedOut, hookWarnings, herr := hook.Run(s.reqCtx(), s.hooks, manifestContext(resp.Frontmatter), out)
+			hookCtx, merr := hookManifest(s.hooks, src.ArtifactBytes, src.SkillBytes, resp.Version)
+			if merr != nil {
+				return errorResult("materialize.hook_failed: " + merr.Error())
+			}
+			hookedOut, hookWarnings, herr := hook.Run(s.reqCtx(), s.hooks, hookCtx, out)
 			if herr != nil {
 				return errorResult("materialize.hook_failed: " + herr.Error())
 			}
@@ -2397,19 +2400,34 @@ func deliveryRecordOf(resp loadArtifactResponse) version.DeliveryRecord {
 	}
 }
 
-// manifestContext parses the served frontmatter into the map[string]any the
-// MaterializationHook chain receives for context (§6.6 step 4). A parse
-// failure yields a nil map; the hooks still run over the file bytes.
-func manifestContext(frontmatter string) map[string]any {
-	fm, _, err := manifest.SplitFrontmatter([]byte(frontmatter))
+// hookManifest returns the manifest the configured hooks receive (§6.6): the
+// ARTIFACT.md frontmatter decoded as YAML data, with the fields §4.3.4
+// resolves for a skill replaced by their resolved values. With no hook
+// configured nothing reads it, so it decodes nothing. A manifest that does
+// not decode is an error rather than a nil map, because a hook that decides
+// policy from the frontmatter would otherwise run without it; a workspace
+// overlay artifact, to which no ingest rule applies (§6.4), and a version
+// stored before ingest refused such frontmatter can carry one.
+//
+// Spec: §6.6
+func hookManifest(hooks []hook.Hook, artifactMD, skillMD []byte, served string) (map[string]any, error) {
+	if len(hooks) == 0 {
+		return nil, nil
+	}
+	m, err := manifest.HookManifest(artifactMD, skillMD, served)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("the manifest does not decode for the hooks: %w", err)
 	}
-	var m map[string]any
-	if err := yamlsafe.Unmarshal(fm, &m); err != nil {
-		return nil
+	return m, nil
+}
+
+// overlayVersion is the version the workspace overlay serves for rec, which
+// is empty for a record with no parsed artifact.
+func overlayVersion(rec *filesystem.ArtifactRecord) string {
+	if rec.Artifact == nil {
+		return ""
 	}
-	return m
+	return rec.Artifact.Version
 }
 
 // materializeTargetsHarness reports whether the artifact whose full
@@ -2532,7 +2550,11 @@ func (s *mcpServer) loadArtifactFromOverlay(rec *filesystem.ArtifactRecord, args
 			// §6.6 step 4 — the hook chain runs on the overlay path too, so
 			// the workspace-overlay layer is subject to the same per-file
 			// rewrite/drop contract as a registry-served artifact.
-			hookedOut, hookWarnings, herr := hook.Run(context.Background(), s.hooks, manifestContext(string(rec.ArtifactBytes)), out)
+			hookCtx, merr := hookManifest(s.hooks, rec.ArtifactBytes, rec.SkillBytes, overlayVersion(rec))
+			if merr != nil {
+				return errorResult("materialize.hook_failed: " + merr.Error())
+			}
+			hookedOut, hookWarnings, herr := hook.Run(context.Background(), s.hooks, hookCtx, out)
 			if herr != nil {
 				return errorResult("materialize.hook_failed: " + herr.Error())
 			}

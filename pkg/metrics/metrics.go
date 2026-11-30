@@ -86,7 +86,7 @@ func New() *Registry {
 
 	m.visibilityDenied = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "podium_visibility_denied_total",
-		Help: "Total reads rejected because the caller could not see the target (§4.6).",
+		Help: "Total reads rejected because the caller could not see the target.",
 	})
 	m.cacheHits = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "podium_cache_hits_total",
@@ -107,7 +107,7 @@ func New() *Registry {
 
 	vectorOutbox := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "podium_vector_outbox_depth",
-		Help: "Pending rows in the §4.7.2 external-vector-backend outbox.",
+		Help: "Pending rows in the external-vector-backend outbox.",
 	}, func() float64 { return float64(m.vectorOutbox.Load()) })
 
 	m.reg.MustRegister(

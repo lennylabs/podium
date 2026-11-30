@@ -43,7 +43,7 @@ your context.`
 // and required fields mirror the arguments the per-tool handlers parse in
 // callTool and §5/§5.1.
 func metaToolDescriptors() []map[string]any {
-	sessionID := map[string]any{"type": "string", "description": "Correlates this call with the agent session (§3.3/§4.7.6). The bridge supplies one per process; an explicit value overrides it for this call."}
+	sessionID := map[string]any{"type": "string", "description": "Correlates this call with the agent session. The bridge supplies one per process; an explicit value overrides it for this call."}
 	return []map[string]any{
 		{
 			"name":        "load_domain",

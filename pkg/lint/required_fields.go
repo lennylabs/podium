@@ -118,7 +118,7 @@ func (r ruleRuleModeCanonical) Check(_ context.Context, _ *filesystem.Registry, 
 			continue
 		}
 		out = append(out, errMsg(rec.ID, r,
-			fmt.Sprintf("rule_mode %q is not a canonical §4.3 value; valid modes: %s",
+			fmt.Sprintf("rule_mode %q is not a canonical rule mode; valid modes: %s",
 				a.RuleMode, strings.Join(manifest.CanonicalRuleModes(), ", "))))
 	}
 	return out

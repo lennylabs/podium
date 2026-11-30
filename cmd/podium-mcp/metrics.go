@@ -32,7 +32,7 @@ func (s *mcpServer) startMetricsListener(addr string) func() {
 			fmt.Fprintf(os.Stderr, "WARN: metrics listener stopped: %v\n", serr)
 		}
 	}()
-	fmt.Fprintf(os.Stderr, "metrics: Prometheus endpoint mounted at http://%s/metrics (§13.8)\n", ln.Addr())
+	fmt.Fprintf(os.Stderr, "metrics: Prometheus endpoint mounted at http://%s/metrics\n", ln.Addr())
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()

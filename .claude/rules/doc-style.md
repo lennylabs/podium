@@ -158,9 +158,13 @@ For example tenants and organizations, use `acme` (`acme.com`, `Acme Corp`) unle
 
 ## Specification references
 
-Pages under `docs/` and the README do not cite the specification by section number. Do not write `§4.7.11`, `spec §6.6.1`, or a link labelled with a section number. State the behavior on the page, and when the reader needs more detail, link the documentation page that covers it, usually a reference page such as `reference/error-codes` or `reference/configuration`. Section numbers change as the spec grows, and the documentation serves a reader who does not open the spec.
+Pages under `docs/`, the README, `CHANGELOG.md` entries, and the user-facing output of the binaries and the SDKs do not cite the specification by section number. Do not write `§4.7.11`, `spec §6.6.1`, or a link labelled with a section number. State the behavior on the page, and when the reader needs more detail, link the documentation page that covers it, usually a reference page such as `reference/error-codes` or `reference/configuration`. Section numbers change as the spec grows, and the documentation serves a reader who does not open the spec.
 
-The rule covers prose and the command output a page quotes. When quoted help text cites a section, change the help text in the code and the page together. Code comments keep their `// Spec: §X.Y` and `// Matrix: §X.Y (<cell>)` citations, and a page that documents that annotation syntax, such as `about/contributing`, keeps its examples.
+The rule covers prose and the command output a page quotes. When quoted help text cites a section, change the help text in the code and the page together.
+
+User-facing output is any text a binary or an SDK shows its reader: flag help and command synopses, error and refusal messages on stdout or stderr or in an HTTP or MCP error envelope, warnings, startup log lines, Prometheus metric help, MCP tool, parameter, and resource descriptions, and next-step hints. State the rule or the remedy in the message itself rather than pointing at a section. Each released `CHANGELOG.md` section is reproduced on the documentation site, so an entry links the documentation page or the upgrade notes section that carries the detail; [`release-process.md`](release-process.md) applies this to the release summary.
+
+Code comments and SDK docstrings keep their `// Spec: §X.Y` and `// Matrix: §X.Y (<cell>)` citations, and a page that documents that annotation syntax, such as `about/contributing`, keeps its examples.
 
 ## Authoring syntax
 
@@ -213,6 +217,7 @@ fenced blocks and the end-to-end suite executes them.
 
 - Documentation site (`docs/`).
 - The repo README (`README.md`).
+- `CHANGELOG.md` entries and the user-facing output of the binaries and the SDKs, for the specification references rule.
 - The technical specification (`spec/`).
 - Inline code comments that constitute prose (more than a one-line tag).
 - Chat responses about doc content.

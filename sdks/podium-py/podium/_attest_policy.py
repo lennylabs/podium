@@ -250,7 +250,10 @@ def _parse_instance(raw: Any, where: str) -> Instance:
     if name == PUBLIC_GOOD:
         raise policy_unavailable(f"{where}: the public-good instance is built in, and no file defines it")
     if not _INSTANCE_NAME.fullmatch(name):
-        raise policy_unavailable(f"{where}: instance name {name!r} breaks the §13.12 instance name rule")
+        raise policy_unavailable(
+            f"{where}: instance name {name!r} must be 1 to 64 characters from a-z, 0-9, '.', '_', "
+            "and '-', beginning with a letter or a digit"
+        )
     root_file = _required(m, "trusted_root_file", where)
     tlog, tlog_set = _log_value(m, "transparency_log", where)
     ct, _ = _log_value(m, "certificate_transparency", where)

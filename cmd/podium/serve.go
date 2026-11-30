@@ -30,7 +30,7 @@ func serveCmd(args []string) int {
 	// of auto-entering standalone mode (the same effect as PODIUM_NO_AUTOSTANDALONE).
 	strict := fs.Bool("strict", false, "refuse to start without explicit configuration (overrides the zero-flag standalone auto-bootstrap)")
 	configFile := fs.String("config", "", "path to registry.yaml (overrides PODIUM_CONFIG_FILE)")
-	layerPath := fs.String("layer-path", "", "filesystem registry root to ingest at startup (§13.10; overrides PODIUM_LAYER_PATH)")
+	layerPath := fs.String("layer-path", "", "filesystem registry root to ingest at startup (overrides PODIUM_LAYER_PATH)")
 	// §6.2: the presigned-URL TTL has env, flag, and config-file forms. The flag
 	// overrides PODIUM_PRESIGN_TTL_SECONDS and the registry.yaml
 	// object_store.presign_ttl_seconds key (env-or-flag wins over the file).
