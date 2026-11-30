@@ -171,6 +171,20 @@ func (f *FileStore) ReplaceUser(ctx context.Context, id string, u User) (User, e
 	return out, nil
 }
 
+// PatchUser delegates and persists.
+func (f *FileStore) PatchUser(ctx context.Context, id string, apply func(User) (User, error)) (User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out, err := f.memory.PatchUser(ctx, id, apply)
+	if err != nil {
+		return User{}, err
+	}
+	if err := f.save(); err != nil {
+		return User{}, err
+	}
+	return out, nil
+}
+
 // DeleteUser delegates and persists.
 func (f *FileStore) DeleteUser(ctx context.Context, id string) error {
 	f.mu.Lock()
@@ -210,6 +224,20 @@ func (f *FileStore) ReplaceGroup(ctx context.Context, id string, g Group) (Group
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out, err := f.memory.ReplaceGroup(ctx, id, g)
+	if err != nil {
+		return Group{}, err
+	}
+	if err := f.save(); err != nil {
+		return Group{}, err
+	}
+	return out, nil
+}
+
+// PatchGroup delegates and persists.
+func (f *FileStore) PatchGroup(ctx context.Context, id string, apply func(Group) (Group, error)) (Group, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out, err := f.memory.PatchGroup(ctx, id, apply)
 	if err != nil {
 		return Group{}, err
 	}

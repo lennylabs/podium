@@ -239,3 +239,83 @@ func TestAuthSCIMVisibility_UserDeletionRevokesVisibility(t *testing.T) {
 		t.Errorf("post-deletion alice load = %d, want 404 (deprovisioned)\nbody: %s", status, b)
 	}
 }
+
+// scimvisPatch sends an RFC 7644 PatchOp body with the given operations and
+// fails the test unless the receiver answers 200.
+func scimvisPatch(t *testing.T, srv *serverProc, path, ops string) {
+	t.Helper()
+	body := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[` + ops + `]}`
+	st, b := oidcSCIMDo(t, http.MethodPatch, srv.BaseURL+path, scimvisToken, "application/scim+json", []byte(body))
+	if st != http.StatusOK {
+		t.Fatalf("SCIM PATCH %s: HTTP %d body=%s", path, st, b)
+	}
+}
+
+// Spec: §6.3.1 — the receiver applies the PATCH requests Okta and Entra ID
+// send for membership changes and deactivations, and a deactivated member
+// grants nothing through a group. Before the fix the receiver answered every
+// PATCH with 405, so a member the IdP removed or deactivated kept the
+// groups-restricted layer, and a user deactivated by PUT kept it too.
+func TestAuthSCIMVisibility_PatchAndDeactivationRevokeVisibility(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	priv, pemPath := injKeyPair(t)
+
+	const groupName = "engineering"
+	srv, _ := scimvisStartServer(t, home, groupName, pemPath)
+	aliceID := scimvisPushUser(t, srv, "alice@acme.com")
+	bobID := scimvisPushUser(t, srv, "bob@acme.com")
+	carolID := scimvisPushUser(t, srv, "carol@acme.com")
+	st, body := oidcSCIMDo(t, http.MethodPost, srv.BaseURL+"/scim/v2/Groups",
+		scimvisToken, "application/scim+json", oidcSCIMGroupBody(groupName, []string{aliceID, bobID}))
+	if st != http.StatusCreated {
+		t.Fatalf("SCIM create group: HTTP %d body=%s", st, body)
+	}
+	var group struct{ ID string }
+	if err := json.Unmarshal(body, &group); err != nil || group.ID == "" {
+		t.Fatalf("decode SCIM group: %v (body=%s)", err, body)
+	}
+
+	const artifactURL = "/v1/load_artifact?id=engineering/runbook"
+	token := map[string]string{}
+	for _, name := range []string{"alice", "bob", "carol"} {
+		token[name] = injSignJWT(t, priv, injClaims(name+"@acme.com"))
+	}
+	expect := func(step string, want map[string]int) {
+		t.Helper()
+		for name, code := range want {
+			if status, b := injGet(t, srv.BaseURL+artifactURL, token[name]); status != code {
+				t.Errorf("%s: %s load = %d, want %d\nbody: %s", step, name, status, code, b)
+			}
+		}
+	}
+	expect("baseline", map[string]int{"alice": 200, "bob": 200, "carol": 404})
+
+	// Okta removes a member with a path filter.
+	scimvisPatch(t, srv, "/scim/v2/Groups/"+group.ID,
+		`{"op":"remove","path":"members[value eq \"`+aliceID+`\"]"}`)
+	// Entra ID adds a member with a value list.
+	scimvisPatch(t, srv, "/scim/v2/Groups/"+group.ID,
+		`{"op":"Add","path":"members","value":[{"value":"`+carolID+`"}]}`)
+	expect("after member PATCHes", map[string]int{"alice": 404, "bob": 200, "carol": 200})
+
+	// Entra ID deactivates with a string value; Okta with a value object.
+	scimvisPatch(t, srv, "/scim/v2/Users/"+bobID, `{"op":"Replace","path":"active","value":"False"}`)
+	scimvisPatch(t, srv, "/scim/v2/Users/"+carolID, `{"op":"replace","value":{"active":false}}`)
+	expect("after deactivation", map[string]int{"bob": 404, "carol": 404})
+
+	// Reactivating restores the grant the membership still carries.
+	scimvisPatch(t, srv, "/scim/v2/Users/"+carolID, `{"op":"replace","value":{"active":true}}`)
+	expect("after reactivation", map[string]int{"carol": 200})
+
+	// A PUT that sets active to false revokes the grant as well.
+	st, body = oidcSCIMDo(t, http.MethodPut, srv.BaseURL+"/scim/v2/Users/"+carolID, scimvisToken,
+		"application/scim+json", []byte(`{"userName":"carol@acme.com","active":false}`))
+	if st != http.StatusOK {
+		t.Fatalf("SCIM PUT carol inactive: HTTP %d body=%s", st, body)
+	}
+	expect("after PUT deactivation", map[string]int{"carol": 404})
+	if ids := scimvisLayerIDs(t, srv, token["carol"]); scimvisListsLayer(ids, "eng") {
+		t.Errorf("deactivated carol layer read = %v, want the groups-restricted layer withheld", ids)
+	}
+}

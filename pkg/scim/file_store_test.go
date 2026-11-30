@@ -65,8 +65,8 @@ func TestFileStore_MembersOfAcrossReopen(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "scim.json")
 	s1, _ := scim.LoadFileStore(path)
-	_, _ = s1.CreateUser(context.Background(), scim.User{ID: "u-1", UserName: "alice"})
-	_, _ = s1.CreateUser(context.Background(), scim.User{ID: "u-2", UserName: "bob"})
+	_, _ = s1.CreateUser(context.Background(), scim.User{ID: "u-1", UserName: "alice", Active: true})
+	_, _ = s1.CreateUser(context.Background(), scim.User{ID: "u-2", UserName: "bob", Active: true})
 	_, _ = s1.CreateGroup(context.Background(), scim.Group{
 		ID: "g-1", DisplayName: "engineering",
 		MemberIDs: []string{"u-1", "u-2"},

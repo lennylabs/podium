@@ -15,10 +15,12 @@ import (
 //	GET    /Users[/{id}]
 //	POST   /Users
 //	PUT    /Users/{id}
+//	PATCH  /Users/{id}
 //	DELETE /Users/{id}
 //	GET    /Groups[/{id}]
 //	POST   /Groups
 //	PUT    /Groups/{id}
+//	PATCH  /Groups/{id}
 //	DELETE /Groups/{id}
 //
 // Auth: bearer token validated against the configured Tokens set.
@@ -26,6 +28,12 @@ type Handler struct {
 	Store  Store
 	Tokens map[string]bool // valid bearer tokens
 }
+
+// Core schema URNs of the resources the receiver serves (RFC 7643 §8.7.1).
+const (
+	userSchema  = "urn:ietf:params:scim:schemas:core:2.0:User"
+	groupSchema = "urn:ietf:params:scim:schemas:core:2.0:Group"
+)
 
 // scimError serializes the SCIM-conformant error envelope IdPs
 // expect (RFC 7644 §3.12).
@@ -81,6 +89,8 @@ func (h *Handler) routeUsers(w http.ResponseWriter, r *http.Request, suffix stri
 		h.getUser(w, r, suffix)
 	case suffix != "" && r.Method == http.MethodPut:
 		h.replaceUser(w, r, suffix)
+	case suffix != "" && r.Method == http.MethodPatch:
+		h.patchUser(w, r, suffix)
 	case suffix != "" && r.Method == http.MethodDelete:
 		h.deleteUser(w, r, suffix)
 	default:
@@ -99,6 +109,8 @@ func (h *Handler) routeGroups(w http.ResponseWriter, r *http.Request, suffix str
 		h.getGroup(w, r, suffix)
 	case suffix != "" && r.Method == http.MethodPut:
 		h.replaceGroup(w, r, suffix)
+	case suffix != "" && r.Method == http.MethodPatch:
+		h.patchGroup(w, r, suffix)
 	case suffix != "" && r.Method == http.MethodDelete:
 		h.deleteGroup(w, r, suffix)
 	default:
@@ -108,12 +120,14 @@ func (h *Handler) routeGroups(w http.ResponseWriter, r *http.Request, suffix str
 
 // ----- Users -------------------------------------------------------------
 
+// scimUser is the wire form of a user. Active is a pointer so a body that
+// omits it is told apart from one that sends false.
 type scimUser struct {
 	Schemas    []string        `json:"schemas"`
 	ID         string          `json:"id,omitempty"`
 	ExternalID string          `json:"externalId,omitempty"`
 	UserName   string          `json:"userName"`
-	Active     bool            `json:"active"`
+	Active     *bool           `json:"active,omitempty"`
 	Emails     []scimUserEmail `json:"emails,omitempty"`
 }
 
@@ -123,12 +137,13 @@ type scimUserEmail struct {
 }
 
 func userToSCIM(u User) scimUser {
+	active := u.Active
 	out := scimUser{
-		Schemas:    []string{"urn:ietf:params:scim:schemas:core:2.0:User"},
+		Schemas:    []string{userSchema},
 		ID:         u.ID,
 		ExternalID: u.ExternalID,
 		UserName:   u.UserName,
-		Active:     u.Active,
+		Active:     &active,
 	}
 	if u.Email != "" {
 		out.Emails = []scimUserEmail{{Value: u.Email, Primary: true}}
@@ -136,13 +151,26 @@ func userToSCIM(u User) scimUser {
 	return out
 }
 
+// scimToUser converts a create or replace body. A body that omits `active`
+// stores it as true, because the group expansion skips an inactive user and
+// RFC 7643 leaves the default to the service provider.
+//
+// Spec: §6.3.1
 func scimToUser(s scimUser) User {
-	out := User{
-		ID: s.ID, ExternalID: s.ExternalID, UserName: s.UserName, Active: s.Active,
+	return User{
+		ID: s.ID, ExternalID: s.ExternalID, UserName: s.UserName,
+		Active: s.Active == nil || *s.Active,
+		Email:  primaryEmail(s.Emails),
 	}
-	for _, e := range s.Emails {
-		if e.Primary || out.Email == "" {
-			out.Email = e.Value
+}
+
+// primaryEmail returns the email marked primary, or the first one when none
+// is marked.
+func primaryEmail(emails []scimUserEmail) string {
+	out := ""
+	for _, e := range emails {
+		if e.Primary || out == "" {
+			out = e.Value
 		}
 	}
 	return out
@@ -207,6 +235,27 @@ func (h *Handler) replaceUser(w http.ResponseWriter, r *http.Request, id string)
 	writeSCIMResponse(w, http.StatusOK, userToSCIM(updated))
 }
 
+// patchUser applies an RFC 7644 §3.5.2 PatchOp body to one user. Every
+// operation applies to one copy inside the store's write, so a refused
+// request changes nothing.
+//
+// Spec: §6.3.1
+func (h *Handler) patchUser(w http.ResponseWriter, r *http.Request, id string) {
+	ops, err := decodePatch(r)
+	if err != nil {
+		writePatchError(w, err)
+		return
+	}
+	updated, err := h.Store.PatchUser(r.Context(), id, func(u User) (User, error) {
+		return applyUserPatch(u, ops)
+	})
+	if err != nil {
+		writePatchError(w, err)
+		return
+	}
+	writeSCIMResponse(w, http.StatusOK, userToSCIM(updated))
+}
+
 func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 	if err := h.Store.DeleteUser(r.Context(), id); err != nil {
 		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
@@ -235,7 +284,7 @@ func groupToSCIM(g Group) scimGroup {
 		members = append(members, scimGroupMember{Value: m, Type: "User"})
 	}
 	return scimGroup{
-		Schemas:     []string{"urn:ietf:params:scim:schemas:core:2.0:Group"},
+		Schemas:     []string{groupSchema},
 		ID:          g.ID,
 		DisplayName: g.DisplayName,
 		Members:     members,
@@ -303,6 +352,26 @@ func (h *Handler) replaceGroup(w http.ResponseWriter, r *http.Request, id string
 	updated, err := h.Store.ReplaceGroup(r.Context(), id, scimToGroup(s))
 	if err != nil {
 		writeStoreError(w, err)
+		return
+	}
+	writeSCIMResponse(w, http.StatusOK, groupToSCIM(updated))
+}
+
+// patchGroup applies an RFC 7644 §3.5.2 PatchOp body to one group, which is
+// how Okta and Entra ID send membership changes.
+//
+// Spec: §6.3.1
+func (h *Handler) patchGroup(w http.ResponseWriter, r *http.Request, id string) {
+	ops, err := decodePatch(r)
+	if err != nil {
+		writePatchError(w, err)
+		return
+	}
+	updated, err := h.Store.PatchGroup(r.Context(), id, func(g Group) (Group, error) {
+		return applyGroupPatch(g, ops)
+	})
+	if err != nil {
+		writePatchError(w, err)
 		return
 	}
 	writeSCIMResponse(w, http.StatusOK, groupToSCIM(updated))
