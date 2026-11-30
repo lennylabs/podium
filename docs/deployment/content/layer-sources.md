@@ -253,17 +253,17 @@ The webhook URL has one of these forms:
 | Single-tenant | `/v1/ingest/webhook/<layer-id>` |
 | Multi-tenant | `/v1/ingest/webhook/<tenant-id>/<layer-id>` |
 
-On a multi-tenant registry, the URL carries the tenant ID because a delivery carries no caller organization from which the registry could select the tenant. A delivery that names a tenant that is not provisioned and active is answered `404 registry.not_found`, as is a delivery that names no layer.
+On a multi-tenant registry, the URL carries the tenant ID because a delivery carries no caller organization from which the registry could select the tenant. A delivery that names a tenant that is not provisioned and active is refused as a delivery that names no layer, with `401 ingest.webhook_invalid`.
 
 Each Git host sends the secret in its own way. The layer's `git_provider` selects which header the registry reads:
 
 | Git host | `git_provider` | Secret field at the host | What the registry checks |
 |:--|:--|:--|:--|
-| GitHub | `github` (default) | Secret | The HMAC signature in `X-Hub-Signature-256` (`sha256=`), or in `X-Hub-Signature` (`sha1=`) |
+| GitHub | `github` (default) | Secret | The HMAC-SHA256 signature in `X-Hub-Signature-256` (`sha256=`). The legacy `X-Hub-Signature` (`sha1=`) header is not read. |
 | GitLab | `gitlab` | Secret token | That `X-Gitlab-Token` equals the secret |
 | Bitbucket | `bitbucket` | Secret | The HMAC-SHA256 hex digest in `X-Hub-Signature` |
 
-A delivery whose signature does not verify is answered `401 ingest.webhook_invalid` and never reaches the content store. The registry does not read the event type or the payload. Each verified delivery runs one ingest of the tracked ref, so a webhook limited to push events avoids ingests that find no change.
+A delivery whose signature does not verify is answered `401 ingest.webhook_invalid` and never reaches the content store. Every refused delivery receives that same answer, whatever the cause. The registry does not read the event type or the payload. Each verified delivery runs one ingest of the tracked ref, so a webhook limited to push events avoids ingests that find no change.
 
 `podium layer update --id <id> --rotate-webhook-secret` issues a new secret and prints it. Register the new value at the Git host in place of the old one. Re-registering a layer's ID also issues a new secret.
 
