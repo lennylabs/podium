@@ -272,6 +272,9 @@ func (m *Directory) CreateUser(ctx context.Context, tenant string, u User) (User
 	if err := validUser(u); err != nil {
 		return User{}, err
 	}
+	if err := m.writable(ctx, tenant); err != nil {
+		return User{}, err
+	}
 	if tenant == "" {
 		return User{}, errTenantRequired
 	}
@@ -329,6 +332,9 @@ func (m *Directory) ReplaceUser(ctx context.Context, tenant, id string, u User) 
 //
 // Spec: §6.3.1
 func (m *Directory) PatchUser(ctx context.Context, tenant, id string, apply func(User) (User, error)) (User, error) {
+	if err := m.writable(ctx, tenant); err != nil {
+		return User{}, err
+	}
 	defer m.locks.lock("u\x00" + tenant + "\x00" + id)()
 	var applyErr error
 	step := func(row store.SCIMUser) (store.SCIMUser, error) {
@@ -384,6 +390,9 @@ func (m *Directory) updateUser(ctx context.Context, tenant, id string, step func
 // DeleteUser removes the user from tenant's directory and from that
 // directory's groups; a missing id is a no-op.
 func (m *Directory) DeleteUser(ctx context.Context, tenant, id string) error {
+	if err := m.writable(ctx, tenant); err != nil {
+		return err
+	}
 	return storeErr(m.db.DeleteSCIMUser(ctx, tenant, id))
 }
 
@@ -393,6 +402,9 @@ func (m *Directory) DeleteUser(ctx context.Context, tenant, id string) error {
 // Spec: §6.3.1
 func (m *Directory) CreateGroup(ctx context.Context, tenant string, g Group) (Group, error) {
 	if err := validGroup(g); err != nil {
+		return Group{}, err
+	}
+	if err := m.writable(ctx, tenant); err != nil {
 		return Group{}, err
 	}
 	if tenant == "" {
@@ -447,6 +459,9 @@ func (m *Directory) ReplaceGroup(ctx context.Context, tenant, id string, g Group
 //
 // Spec: §6.3.1
 func (m *Directory) PatchGroup(ctx context.Context, tenant, id string, apply func(Group) (Group, error)) (Group, error) {
+	if err := m.writable(ctx, tenant); err != nil {
+		return Group{}, err
+	}
 	defer m.locks.lock("g\x00" + tenant + "\x00" + id)()
 	var applyErr error
 	step := func(row store.SCIMGroup) (store.SCIMGroup, error) {
@@ -552,6 +567,9 @@ func (r *resourceLocks) lock(key string) func() {
 // DeleteGroup removes the group from tenant's directory; a missing id is a
 // no-op.
 func (m *Directory) DeleteGroup(ctx context.Context, tenant, id string) error {
+	if err := m.writable(ctx, tenant); err != nil {
+		return err
+	}
 	return storeErr(m.db.DeleteSCIMGroup(ctx, tenant, id))
 }
 
@@ -571,6 +589,56 @@ func (m *Directory) MembersOf(ctx context.Context, tenant, groupName string) ([]
 // character. It answers 400 invalidValue like the other content refusals.
 var errControlCharacter = errors.New("scim: a control character is not allowed")
 
+// errUnassignedCodePoint refuses a userName that holds a code point the
+// running Unicode version does not assign: a later version can give it a
+// case folding that makes two stored names fold alike.
+var errUnassignedCodePoint = fmt.Errorf("scim: a code point that Unicode %s does not assign is not allowed", unicode.Version)
+
+// assigned holds every general category of an assigned code point. Go's
+// unicode.C also covers the unassigned category Cn, so the C subcategories
+// are listed one by one.
+var assigned = []*unicode.RangeTable{unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Z, unicode.Cc, unicode.Cf, unicode.Co, unicode.Cs}
+
+// hasUnassigned reports whether s holds a code point the running Unicode
+// version does not assign.
+func hasUnassigned(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return !unicode.In(r, assigned...) }) >= 0
+}
+
+// ErrFoldHeld refuses a write to a tenant whose directory a start held
+// because its users' recomputed folded userName keys collide. The receiver
+// answers it with HTTP 503.
+var ErrFoldHeld = errors.New("config.scim_name_fold_collision: this tenant's SCIM directory holds users whose userName values fold to one key under the running Unicode version, so writes are refused until an operator deletes one of them with `podium admin scim users --org <org> --delete <id>`; the registry log names the users")
+
+// FoldHoldMarker is the data-migration marker (§13.4) that records a fold
+// collision hold on tenant's directory.
+func FoldHoldMarker(tenant string) string { return "scim-name-fold-held:" + tenant }
+
+// migrationMarkers is the part of the metadata store that reads a
+// data-migration marker; every store offers it.
+type migrationMarkers interface {
+	DataMigrationApplied(ctx context.Context, name string) (bool, error)
+}
+
+// writable refuses a write to a tenant whose directory is held for a fold
+// collision. Reads and the groups: expansion do not consult the hold.
+//
+// Spec: §6.3.1
+func (m *Directory) writable(ctx context.Context, tenant string) error {
+	mm, ok := m.db.(migrationMarkers)
+	if !ok {
+		return nil
+	}
+	held, err := mm.DataMigrationApplied(ctx, FoldHoldMarker(tenant))
+	if err != nil {
+		return storeErr(err)
+	}
+	if held {
+		return ErrFoldHeld
+	}
+	return nil
+}
+
 // validUser refuses a user without a userName, and one whose userName,
 // externalId, or email holds a control character (Unicode category Cc,
 // U+0000 included). Postgres cannot store U+0000 in text, so without the
@@ -586,6 +654,9 @@ func validUser(u User) error {
 		if hasControl(f[1]) {
 			return fmt.Errorf("%w: %s", errControlCharacter, f[0])
 		}
+	}
+	if hasUnassigned(u.UserName) {
+		return fmt.Errorf("%w: userName", errUnassignedCodePoint)
 	}
 	return nil
 }

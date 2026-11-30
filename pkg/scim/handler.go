@@ -538,6 +538,9 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrPersist):
 		writeSCIMError(w, http.StatusInternalServerError, "", ErrPersist.Error())
+	case errors.Is(err, ErrFoldHeld):
+		// Spec: §6.3.1 — a held tenant's writes wait for the operator.
+		writeSCIMError(w, http.StatusServiceUnavailable, "", ErrFoldHeld.Error())
 	case errors.Is(err, ErrBusy):
 		// Spec: §6.3.1 — the identity provider retries after a second.
 		w.Header().Set("Retry-After", "1")
