@@ -345,7 +345,7 @@ func decodeIdentity(idToken string) string {
 		// §4.6: the registry matches only an email the identity provider
 		// marked verified, so an unverified one is shown as such rather
 		// than as part of the identity the registry will use.
-		if v := claims.EmailVerified; v == true || v == "true" {
+		if identity.EmailVerified(claims.EmailVerified) {
 			add("email=" + claims.Email)
 		} else {
 			add("email=" + claims.Email + " (unverified)")

@@ -2334,6 +2334,11 @@ type Config struct {
 	// for IdPs without SCIM. Nil or empty passes groups through unchanged.
 	// Sourced from PODIUM_IDP_GROUP_MAPPING.
 	idpGroupMapping *identity.IdpGroupMapping
+	// idpGroupMappingStrict is PODIUM_IDP_GROUP_MAPPING_STRICT: the table
+	// drops a claim value with no entry instead of passing it through.
+	// LoadConfig applies it to idpGroupMapping; the field keeps the setting
+	// for `config show` and for the refusal of a strict setting with no table.
+	idpGroupMappingStrict bool
 	// idpGroupMappingErr records why PODIUM_IDP_GROUP_MAPPING did not
 	// resolve to a table, for (*Config).validate to report as
 	// config.invalid_idp_group_mapping. The failure is deferred rather
@@ -2683,6 +2688,7 @@ func (c *Config) Settings() []Setting {
 		{"idp_group_mapping", idpGroupMappingStr(c.idpGroupMapping), envOrSrc("PODIUM_IDP_GROUP_MAPPING", defaultSrc)},
 		{"identity_provider.accept_unverified_email", boolStr(c.acceptUnverifiedEmail), envOrSrc("PODIUM_ACCEPT_UNVERIFIED_EMAIL", yamlSrc)},
 		{"identity_provider.expected_organization", c.expectedOrganization, envOrSrc("PODIUM_EXPECTED_ORGANIZATION", yamlSrc)},
+		{"idp_group_mapping_strict", boolStr(c.idpGroupMappingStrict), envOrSrc("PODIUM_IDP_GROUP_MAPPING_STRICT", defaultSrc)},
 		{"store.type", c.storeType, envOrSrc("PODIUM_REGISTRY_STORE", defaultSrc)},
 		{"store.sqlite_path", c.sqlitePath, envOrSrc("PODIUM_SQLITE_PATH", defaultSrc)},
 		{"store.postgres_dsn", redact(c.postgresDSN), envOrSrc("PODIUM_POSTGRES_DSN", yamlSrc)},
@@ -2995,6 +3001,26 @@ func LoadConfig() *Config {
 			c.idpGroupMapping = m
 		}
 	}
+	// §6.3.1 / §13.12: strict mode drops a claim value the table does not
+	// map. With no table, strict mode would drop every group, so validate
+	// refuses that combination instead of starting with groups: filters
+	// that admit no token-carried membership.
+	strict, strictErr := strictBool("PODIUM_IDP_GROUP_MAPPING_STRICT")
+	c.idpGroupMappingStrict = strict
+	switch {
+	case strictErr != nil:
+		// A misspelled value of this security setting is refused rather
+		// than read as off, which would start the registry permissive. The
+		// table's own refusal, when it has one, is reported first.
+		if c.idpGroupMappingErr == nil {
+			c.idpGroupMappingErr = strictErr
+		}
+	case !c.idpGroupMappingStrict:
+	case c.idpGroupMapping != nil:
+		c.idpGroupMapping = c.idpGroupMapping.WithStrict(true)
+	case c.idpGroupMappingErr == nil:
+		c.idpGroupMappingErr = errors.New("PODIUM_IDP_GROUP_MAPPING_STRICT is set but PODIUM_IDP_GROUP_MAPPING configures no claim=group table")
+	}
 	if c.sqlitePath == "" {
 		home, err := os.UserHomeDir()
 		if err == nil {
@@ -3053,7 +3079,60 @@ func (c *Config) SettingErrors() []error {
 	if c.trustFloor.err != nil {
 		errs = append(errs, c.trustFloor.err)
 	}
+	if err := c.idpGroupMappingError(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.defaultLayerVisibilityError(); err != nil {
+		errs = append(errs, err)
+	}
 	return append(errs, c.attestation.errs...)
+}
+
+// defaultLayerVisibilityError is the config.invalid refusal of a default
+// layer visibility off the list, or nil. validate returns it and
+// SettingErrors reports it.
+//
+// §13.12: the default layer visibility is public, organization, or private.
+// An earlier release also accepted users on the register path and stamped
+// the registrant's subject on an admin-defined layer, where §4.6 matches it
+// by email as well; any value off the list is refused so a stale setting is
+// named rather than read as private.
+//
+// Spec: §13.12
+func (c *Config) defaultLayerVisibilityError() error {
+	switch c.defaultLayerVisibility {
+	case "", "public", "organization", "private":
+		return nil
+	}
+	return fmt.Errorf("config.invalid: PODIUM_DEFAULT_LAYER_VISIBILITY (default_layer_visibility) must be public, organization, or private, got %q", c.defaultLayerVisibility)
+}
+
+// idpGroupMappingError is the config.invalid_idp_group_mapping refusal of the
+// group-mapping settings, or nil when they resolve. validate returns it and
+// SettingErrors reports it, so `podium config show --server` warns about the
+// setting the registry refuses to start with.
+//
+// Spec: §6.3.1, §13.12
+func (c *Config) idpGroupMappingError() error {
+	if c.idpGroupMappingErr == nil {
+		return nil
+	}
+	return fmt.Errorf("config.invalid_idp_group_mapping: %w", c.idpGroupMappingErr)
+}
+
+// strictBool reads the boolean environment variable key, accepting the
+// spellings isTrue accepts as on and false, 0, no, off, or an unset or empty
+// value as off, without regard to letter case or surrounding white space. Any
+// other value is an error naming the variable and the value.
+func strictBool(key string) (bool, error) {
+	v := os.Getenv(key)
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "yes", "on":
+		return true, nil
+	case "", "false", "0", "no", "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("%s=%q is not a boolean; use true or false", key, v)
 }
 
 func (c *Config) validate() error {
@@ -3111,10 +3190,15 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("config.invalid_sign_mode: PODIUM_SIGN must be registry-key or none, got %q", c.signMode)
 	}
+	if err := c.defaultLayerVisibilityError(); err != nil {
+		return err
+	}
 	// §6.3.1 / §13.12: a non-empty PODIUM_IDP_GROUP_MAPPING that does not
-	// resolve to a table fails startup under every identity provider.
-	if c.idpGroupMappingErr != nil {
-		return fmt.Errorf("config.invalid_idp_group_mapping: %w", c.idpGroupMappingErr)
+	// resolve to a table, and a PODIUM_IDP_GROUP_MAPPING_STRICT that is
+	// unrecognized or has no table, fail startup under every identity
+	// provider.
+	if err := c.idpGroupMappingError(); err != nil {
+		return err
 	}
 	if c.storeType == "postgres" && c.postgresDSN == "" {
 		return fmt.Errorf("PODIUM_POSTGRES_DSN is required when PODIUM_REGISTRY_STORE=postgres")
