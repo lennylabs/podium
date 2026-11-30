@@ -56,7 +56,7 @@ func TestFetchJSON_AttachesAuthAndTenant(t *testing.T) {
 			t.Fatalf("fetchJSON %s: %v", path, err)
 		}
 	}
-	if _, err := s.headContentHash("/v1/load_artifact", cursorArgs); err != nil {
+	if _, _, err := s.headContentHash("/v1/load_artifact", cursorArgs); err != nil {
 		t.Fatalf("headContentHash: %v", err)
 	}
 

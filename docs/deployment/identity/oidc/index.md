@@ -12,7 +12,7 @@ Under the `oidc-jwt` identity provider, the registry verifies an IdP-signed JWT 
 
 - **Token acquisition.** A CLI, an SDK, or another API client acquires a token from the IdP through the `oauth-device-code` flow and caches it in the OS keychain. On a registry that enables the browser flow, the registry obtains a token for the browser through its own authorization-code exchange and returns it in the `__Host-podium_session` cookie. A gateway in front of the registry can also authenticate the caller and forward the caller's token.
 - **Token verification.** The registry verifies each presented token against the issuer's JWKS, which it resolves from the discovery document at `<issuer>/.well-known/openid-configuration`. It selects the signing key by `kid`, accepts only asymmetric signing algorithms (RSA, ECDSA, and EdDSA), and validates `iss`, `aud`, `exp`, and `nbf`.
-- **Claims.** The registry records the caller's subject (`sub` unless [`subject_claim`](#subject-claim) names another claim) and `email`, and reads group membership from the `groups` claim unless `groups_claim` names another. On a multi-tenant registry it reads the tenant from the `org_id` claim, as [Tenants and admins](../tenants) describes.
+- **Claims.** The registry records the caller's subject (`sub` unless [`subject_claim`](#subject-claim) names another claim) and, when the token's `email_verified` claim is `true`, its `email` (see [Verified email](../../content/access-control#verified-email)), and reads group membership from the `groups` claim unless `groups_claim` names another. On a multi-tenant registry it reads the tenant from the `org_id` claim, as [Tenants and admins](../tenants) describes.
 - **Group resolution.** The registry resolves group membership from the token's group claim through the `IdpGroupMapping` adapter, and from a directory the IdP pushes over SCIM 2.0. [Groups and SCIM](../groups) describes both.
 
 The registry checks the token rather than the network path, so the same verification serves a registry that clients reach directly and one behind a gateway.
@@ -51,6 +51,7 @@ The registry then accepts each request that carries a valid token from the confi
 | `identity_provider.audience` | `PODIUM_OAUTH_AUDIENCE` | required | Audience values this registry answers to. A token is accepted when its `aud` claim carries at least one configured value. The config-file key takes a string or a list of strings, and the environment variable takes a comma-separated list. |
 | `identity_provider.token_header` | `PODIUM_OAUTH_TOKEN_HEADER` | `Authorization` | Header carrying the token, parsed as `Bearer <token>` for any header name. |
 | `identity_provider.jwks_cache_ttl_seconds` | `PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS` | `300` | A `kid` absent from the cached set forces an earlier refresh. |
+| `identity_provider.accept_unverified_email` | `PODIUM_ACCEPT_UNVERIFIED_EMAIL` | `false` | Record the `email` claim whatever `email_verified` holds. Without it, an email the token does not mark verified matches no `users:` entry and no SCIM member. [Verified email](../../content/access-control#verified-email) describes the risk. |
 | `identity_provider.subject_claim` | `PODIUM_OAUTH_SUBJECT_CLAIM` | `(unset; sub)` | Claim read as the caller's subject. When it is set the registry reads that claim alone and rejects a token that does not carry it with `auth.untrusted_token`. AD FS access tokens carry `idsub` and no `sub`. |
 | `identity_provider.groups_claim` | `PODIUM_OAUTH_GROUPS_CLAIM` | `(unset; groups)` | Claim read for group membership. AD FS issuance rules emit the full claim-type URI (`http://schemas.microsoft.com/ws/2008/06/identity/claims/groups`) unless authored with a short name. Single-value and multi-value forms are both accepted. |
 
@@ -115,7 +116,7 @@ registry:
     audience: https://podium.acme.com          # or api://podium, per IdP convention
 ```
 
-Each cookbook includes a `podium login` run from a developer machine. Where the flow completes, the command prints the identity it decodes from the ID token: the `sub`, the `email`, and the groups the token carries.
+Each cookbook includes a `podium login` run from a developer machine. Where the flow completes, the command prints the identity it decodes from the ID token: the `sub`, the `email`, and the groups the token carries. An email the ID token does not mark verified is printed with `(unverified)`, because the registry does not match it against `users:` entries or SCIM members.
 
 Every cookbook except Google Workspace ends with a credential the registry accepts. For Google, `podium login` caches an opaque access token that the verifier cannot parse, so that cookbook routes callers through a gateway instead.
 

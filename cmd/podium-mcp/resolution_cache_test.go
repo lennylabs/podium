@@ -58,7 +58,7 @@ func TestResolutionCache_LatestMapsToSemver(t *testing.T) {
 	putLatest(r, "team/x", "2.0.0", "sha256:abc", now)
 
 	// The latest key stores the semver, not the hash, directly.
-	e, ok := r.getEntry(resolutionKey("team/x", ""))
+	e, ok := r.getEntry(resolutionKey("", "team/x", ""))
 	if !ok {
 		t.Fatal("missing latest entry")
 	}

@@ -710,6 +710,10 @@ func newServer(cfg *config) (*mcpServer, error) {
 		tokens: identity.KeychainStore{Service: cfg.tokenKeychainName},
 	}
 	srv.checker = srv.newAttestationChecker()
+	// §6.5: every resolution is recorded and looked up under the registry and
+	// identity of the call, so a cache directory shared across identities or
+	// registries never answers one from another's resolution.
+	srv.resolutions.scope, srv.resolutions.scopeOf = srv.lookupScope, srv.scopeForCredential
 	// §13.8 opt-in metrics: build the bridge metric set and wire the
 	// resolution-cache hit/miss observer only when a listener address is
 	// configured, so the default stdio bridge takes no recording overhead.
@@ -1572,13 +1576,13 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	// changed hash or a HEAD failure falls through to a full fetch.
 	if s.cfg.cacheMode == "always-revalidate" && id != "" {
 		if hash, ok := s.resolutions.Resolve(id, version, now, ttl, true); ok && s.cache.has(hash) && !s.cache.hasDeprecationWarning(hash, id) {
-			if freshHash, herr := s.headContentHash("/v1/load_artifact", args); herr == nil && freshHash == hash {
+			if freshHash, scope, herr := s.headContentHash("/v1/load_artifact", args); herr == nil && freshHash == hash {
 				// Revalidated: restart the `latest` TTL window once the
 				// cached record passes verification.
 				if out, served := s.cachedOrRefetch(hash, id, args, deliverOpts{
 					harness:     harnessFromArgs(s.cfg.harness, args),
 					destination: destFromArgs(args),
-					resolution:  &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true},
+					resolution:  &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope, Scoped: true},
 					request:     request,
 				}); served {
 					return out
@@ -1599,12 +1603,12 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 			condHash = h
 		}
 	}
-	body, etag, notModified, err := s.fetchJSONConditional("/v1/load_artifact", args, s.cache.validator(condHash, id))
+	body, etag, notModified, scope, err := s.fetchJSONConditional("/v1/load_artifact", args, s.cache.validator(condHash, id))
 	// Spec: §7.2 — a 304 whose entity tag names another content hash does not
 	// confirm the cached record, so it is a miss answered with a full load.
 	if err == nil && notModified && etag != "" && !tagNamesHash(etag, condHash) {
 		notModified = false
-		body, etag, _, err = s.fetchJSONConditional("/v1/load_artifact", args, "")
+		body, etag, _, scope, err = s.fetchJSONConditional("/v1/load_artifact", args, "")
 	}
 	if err == nil && notModified {
 		// Revalidated: restart the `latest` TTL window once the cached
@@ -1612,14 +1616,14 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 		if out, served := s.cachedOrRefetch(condHash, id, args, deliverOpts{
 			harness:     harnessFromArgs(s.cfg.harness, args),
 			destination: destFromArgs(args),
-			resolution:  &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true},
+			resolution:  &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope, Scoped: true},
 			request:     request,
 		}); served {
 			return out
 		}
 		// The cache entry disappeared between the conditional request and the
 		// read; refetch unconditionally so the host still gets the artifact.
-		body, etag, _, err = s.fetchJSONConditional("/v1/load_artifact", args, "")
+		body, etag, _, scope, err = s.fetchJSONConditional("/v1/load_artifact", args, "")
 	}
 	if err != nil {
 		// spec: §6.9 — distinguish a registry that could not be reached (a
@@ -1638,7 +1642,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 		}
 		return errorResultFrom(err)
 	}
-	return s.deliverFreshLoad(body, etag, args, now)
+	return s.deliverFreshLoad(body, etag, scope, args, now)
 }
 
 // deliverFreshLoad decodes a registry /v1/load_artifact response and delivers
@@ -1648,7 +1652,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 // passed through.
 //
 // Spec: §4.7.10, §6.6 step 2
-func (s *mcpServer) deliverFreshLoad(body []byte, etag string, args map[string]any, now time.Time) any {
+func (s *mcpServer) deliverFreshLoad(body []byte, etag, scope string, args map[string]any, now time.Time) any {
 	resp, err := parseLoadArtifact(body)
 	if err != nil {
 		return errorResult(err.Error())
@@ -1663,7 +1667,7 @@ func (s *mcpServer) deliverFreshLoad(body []byte, etag string, args map[string]a
 		destination:     destFromArgs(args),
 		refresh:         s.largeResourceRefresher(args),
 		manifestRefresh: s.manifestBodyRefresher(args),
-		resolution:      &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now},
+		resolution:      &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, Scope: scope, Scoped: true},
 		request:         &attest.Request{ID: id, Pin: version},
 	})
 }
@@ -1798,14 +1802,14 @@ func (s *mcpServer) cachedOrRefetch(hash, id string, args map[string]any, opts d
 	if !cacheMiss(verr) {
 		return verifyFailureResult(verr, id), true
 	}
-	body, etag, _, ferr := s.fetchJSONConditional("/v1/load_artifact", args, "")
+	body, etag, _, scope, ferr := s.fetchJSONConditional("/v1/load_artifact", args, "")
 	if ferr != nil {
 		if isRegistryUnreachable(ferr) {
 			return s.unreachableCacheMiss(ferr), true
 		}
 		return errorResultFrom(ferr), true
 	}
-	return s.deliverFreshLoad(body, etag, args, time.Now()), true
+	return s.deliverFreshLoad(body, etag, scope, args, time.Now()), true
 }
 
 // verifyCachedRecord runs the §6.6 step-2 checks on a copy of a cached record,
@@ -1958,6 +1962,11 @@ type resolutionWrite struct {
 	Now         time.Time
 	RefreshOnly bool
 	Revision    uint64
+	// Scope is the §6.5 scope of the credential the registry call that
+	// produced this answer sent, applied when Scoped is set. A write without
+	// it reads the lookup scope, which only tests rely on.
+	Scope  string
+	Scoped bool
 }
 
 // writeResolution applies w against resp, the verified record. A `latest`
@@ -1971,11 +1980,19 @@ func (s *mcpServer) writeResolution(w *resolutionWrite, resp loadArtifactRespons
 	case w == nil:
 	case w.RefreshOnly:
 		if w.Version == "" {
-			s.resolutions.RefreshLatest(w.ID, w.Now)
+			if w.Scoped {
+				s.resolutions.refreshLatestIn(w.Scope, w.ID, w.Now)
+			} else {
+				s.resolutions.RefreshLatest(w.ID, w.Now)
+			}
 			s.noteCachedSession(w, resp)
 		}
+	case w.Version == "" && w.Scoped:
+		s.resolutions.PutLatestAdvancingIn(w.Scope, s.markKey(resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
 	case w.Version == "":
 		s.resolutions.PutLatestAdvancing(s.markKey(resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
+	case w.Scoped:
+		s.resolutions.putVersionIn(w.Scope, w.ID, w.Version, resp.ContentHash, w.Now)
 	default:
 		s.resolutions.PutVersion(w.ID, w.Version, resp.ContentHash, w.Now)
 	}
@@ -2966,11 +2983,15 @@ func contentHashETag(contentHash string) string {
 // the bridge serves from its content-addressed cache. notModified is true on a
 // 304 (body is nil); otherwise the decoded body and any error are returned as
 // for fetchJSON, with the entity tag of a 2xx response.
-func (s *mcpServer) fetchJSONConditional(path string, args map[string]any, ifNoneMatch string) (body []byte, etag string, notModified bool, err error) {
+//
+// scope is the §6.5 resolution-cache scope of the credential the request
+// sent, which the caller records the answer under.
+func (s *mcpServer) fetchJSONConditional(path string, args map[string]any, ifNoneMatch string) (body []byte, etag string, notModified bool, scope string, err error) {
 	req, err := s.newRegistryRequest("GET", path, args)
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", false, "", err
 	}
+	scope = s.resolutions.writeScope(sentCredential(req))
 	if ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
@@ -2980,24 +3001,24 @@ func (s *mcpServer) fetchJSONConditional(path string, args map[string]any, ifNon
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", false, "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotModified {
 		// §12: the registry confirmed the cached content hash is current.
 		_, _ = io.Copy(io.Discard, resp.Body)
 		s.recordSuccess(time.Now())
-		return nil, resp.Header.Get("ETag"), true, nil
+		return nil, resp.Header.Get("ETag"), true, scope, nil
 	}
 	body, err = io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", false, "", err
 	}
 	if resp.StatusCode >= 400 {
-		return body, "", false, parseRegistryError(resp.StatusCode, body)
+		return body, "", false, "", parseRegistryError(resp.StatusCode, body)
 	}
 	s.recordSuccess(time.Now())
-	return body, resp.Header.Get("ETag"), false, nil
+	return body, resp.Header.Get("ETag"), false, scope, nil
 }
 
 // fetchJSON makes an authenticated GET against the registry and returns
@@ -3041,32 +3062,33 @@ func (s *mcpServer) fetchJSON(path string, args map[string]any) ([]byte, error) 
 // carries when the load returns a §4.7.4 deprecation warning.
 const deprecationWarningHeader = "X-Podium-Deprecation-Warning"
 
-func (s *mcpServer) headContentHash(path string, args map[string]any) (string, error) {
+func (s *mcpServer) headContentHash(path string, args map[string]any) (hash, scope string, err error) {
 	req, err := s.newRegistryRequest(http.MethodHead, path, args)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	scope = s.resolutions.writeScope(sentCredential(req))
 	client := s.http
 	if client == nil {
 		client = http.DefaultClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("HEAD %s: status %d", path, resp.StatusCode)
+		return "", "", fmt.Errorf("HEAD %s: status %d", path, resp.StatusCode)
 	}
 	s.recordSuccess(time.Now())
 	// Spec: §6.5, §7.2 — a HEAD that reports a deprecation warning does not
 	// confirm the cached record, which may not carry it, so no hash is
 	// returned and the caller fetches the artifact.
 	if resp.Header.Get(deprecationWarningHeader) != "" {
-		return "", nil
+		return "", scope, nil
 	}
-	return resp.Header.Get("X-Podium-Content-Hash"), nil
+	return resp.Header.Get("X-Podium-Content-Hash"), scope, nil
 }
 
 // proxyGet forwards a GET meta-tool call to the registry. spec: §12 — the

@@ -14,7 +14,7 @@ Each endpoint entry gives the method and path, the authorization it requires, it
 
 ## Authentication
 
-Every call carries an OAuth-attested identity. The registry validates the JWT signature, reads claims (`sub`, `email`, `groups`), and composes the caller's effective view.
+Every call carries an OAuth-attested identity. The registry validates the JWT signature, reads claims (`sub`, `groups`, and `email` when the token's `email_verified` claim is `true`, or whenever `PODIUM_ACCEPT_UNVERIFIED_EMAIL` is set), and composes the caller's effective view. [Verified email](../deployment/content/access-control#verified-email) describes the email rule.
 
 | Header | Value |
 |:--|:--|
@@ -136,7 +136,7 @@ GET /v1/ui/session
 | `browser_auth.enabled` | Whether the browser flow is enabled on this deployment. |
 | `browser_auth.sign_in_path`, `browser_auth.sign_out_path` | Present only when the browser flow is enabled, because the flow's routes are registered only then. |
 | `subject` | The verified subject of the request that asked. Present only when one resolves. |
-| `email` | The requesting caller's own email as the configured identity provider recorded it. Present only where one resolves and is non-empty. It belongs to the caller that asked and to no other caller. |
+| `email` | The requesting caller's own email as the configured identity provider recorded it, which under `oidc-jwt` and `injected-session-token` is the token's email only when its `email_verified` claim is `true`, unless `PODIUM_ACCEPT_UNVERIFIED_EMAIL` is set. Present only where one resolves and is non-empty. It belongs to the caller that asked and to no other caller. |
 | `layer_capabilities.manage_any_layer` | Whether this deployment's layer endpoints admit this caller on the `admin` arm. See the notes below. |
 
 The response carries no other field. In particular, it carries no issuer, client identifier, endpoint, filesystem path, or other configuration value. It carries no subject, email, or authorization belonging to any caller other than the one that asked.
@@ -634,7 +634,7 @@ GET /v1/attestations/{digest}
 
 `{digest}` is the attestation digest that the `attestations` member of a `load_artifact` response names, in the form `sha256:` followed by 64 lowercase hexadecimal digits.
 
-**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. The registry reads the layer from each linked version. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists.
+**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. The registry reads the layer from each linked version. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists. The registry also withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see. A subject that matches no served version, such as an artifact removed after the bundle was signed, withholds nothing. A withheld bundle is answered as a digest the registry does not store.
 
 **Response.** `200` with the bundle bytes in canonical base64 (standard alphabet with padding):
 
