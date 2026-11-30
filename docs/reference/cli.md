@@ -1045,6 +1045,7 @@ Several layer commands refer to these authorization terms:
 
 An unauthenticated registry applies no layer visibility, so every caller sees every layer. When `podium layer register`, `podium layer update`, or `podium layer restore` stores a layer with no `public` grant on such a registry, the command succeeds and writes the response's [unapplied-visibility warning](http-api#unapplied-visibility-warning) to standard error on a line that starts with `warning: `. Standard output keeps the response body.
 
+`podium layer register`, `podium layer update`, and `podium layer list` take no positional argument. Each exits `2` and sends no request when an argument that is neither a flag nor a flag's value remains, such as the second half of an unquoted value that the shell split in two, because flag parsing stops at that argument and would otherwise drop every flag after it.
 ### `podium layer register`
 
 Registers a new layer from a Git repository or a local path.
@@ -1141,13 +1142,13 @@ The command writes the resolved members on standard error before it registers.
 
 | Case | Exit |
 |:--|:--|
-| A preset other than `github-actions`, the preset without `--repo`, the preset with `--trust-layer-root`, `--trust-requirements-file`, `--trust-public-key`, a binding flag, or `--trust-instance`, or an invalid `PODIUM_GITHUB_API_TIMEOUT` | `2`, with no request |
+| A preset other than `github-actions`, the preset without `--repo`, the preset with `--trust-layer-root`, `--trust-requirements-file`, `--trust-public-key`, a binding flag, or `--trust-instance`, a `--trust-signer` whose issuer or identity is empty, or an invalid `PODIUM_GITHUB_API_TIMEOUT` | `2`, with no request |
 | A `--repo` that is not `https://github.com/<owner>/<repo>`, `git@github.com:<owner>/<repo>`, or `ssh://git@github.com/<owner>/<repo>`, each optionally ending in `.git` | `1`, with no request |
 | A request that fails, reaches its deadline, or receives a status other than 200 | `1` |
 | A record whose name differs from the name in `--repo`, as for a renamed repository | `1`, naming the current name |
 | A private or internal repository | `1`, with the explicit flags and `--trust-instance github` |
 
-In each exit-1 case the command registers nothing. Except for a renamed repository, it writes the explicit trust flags that register the layer without the preset, ending with each `--trust-require-type` given. [Signing with GitHub Actions](../authoring/signing-with-github-actions#the-registration-preset) describes the setup.
+In each exit-1 case the command registers nothing. Except for a renamed repository, it writes the explicit trust flags that register the layer without the preset. The flags carry the `--trust` and each `--trust-signer` given in place of the preset's mode and signer, and end with each `--trust-require-type` given. For a repository on `github.com`, they also carry the `--ref` given in place of `podium/signed` and the preset's binding flags, so a registration with them, once each placeholder is replaced, requests the policy the preset would have resolved. For a `--repo` outside `github.com`, they name `--ref` only when one was given and hold a placeholder for each binding value. [Signing with GitHub Actions](../authoring/signing-with-github-actions#the-registration-preset) describes the setup.
 
 #### Webhooks
 
