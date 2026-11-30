@@ -17,6 +17,8 @@ package yamlsafe
 import (
 	"errors"
 	"fmt"
+	"log"
+	"runtime/debug"
 
 	"gopkg.in/yaml.v3"
 )
@@ -30,7 +32,7 @@ var ErrUnprocessable = errors.New("yaml: the decoder cannot process the document
 // decoder, or inside an UnmarshalYAML method it calls, returns an error that
 // wraps ErrUnprocessable.
 func Unmarshal(data []byte, out any) (err error) {
-	defer recoverDecode(&err)
+	defer recoverDecode(&err, func() string { return fmt.Sprintf("unmarshal of %d bytes into %T", len(data), out) })
 	return yaml.Unmarshal(data, out)
 }
 
@@ -38,14 +40,22 @@ func Unmarshal(data []byte, out any) (err error) {
 // inside an UnmarshalYAML method it calls, returns an error that wraps
 // ErrUnprocessable.
 func Decode(n *yaml.Node, out any) (err error) {
-	defer recoverDecode(&err)
+	defer recoverDecode(&err, func() string { return fmt.Sprintf("decode of the node at line %d into %T", n.Line, out) })
 	return n.Decode(out)
 }
 
 // recoverDecode turns a panic of the decode it is deferred in into an error.
 // yaml.v3 leaves no state behind a decode, so the caller can go on after it.
-func recoverDecode(err *error) {
+//
+// The panic can also come from a defect in one of this module's UnmarshalYAML
+// methods, such as a nil dereference, whose error alone reads as "invalid
+// memory address" in a layer author's rejection reason. The stack is logged
+// on the process that decoded, with what the decode was, so an operator or a
+// developer can tell the two apart; the returned error carries no stack text,
+// because it reaches clients. context is called only on a panic.
+func recoverDecode(err *error, context func() string) {
 	if r := recover(); r != nil {
+		log.Printf("yamlsafe: the YAML decoder panicked in the %s: %v\n%s", context(), r, debug.Stack())
 		*err = fmt.Errorf("%w: %v", ErrUnprocessable, r)
 	}
 }

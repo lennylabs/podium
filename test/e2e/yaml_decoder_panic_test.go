@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -20,11 +21,21 @@ const decoderPanicSkill = "---\nname: bad\ndescription: d\n<<: {license: x}\n? [
 // decoderPanicSyncYAML is the same construct in a sync.yaml.
 const decoderPanicSyncYAML = "x: &s {a: 1}\ndefaults:\n  <<: *s\n  ? {a: b}\n"
 
-// wantNoPanic fails when output carries a Go panic or its goroutine dump.
+// goPanic matches the first line of the report the Go runtime writes when a
+// panic ends the process. The stack that yamlsafe logs for a recovered panic
+// is introduced by its own log line, so it does not match.
+var goPanic = regexp.MustCompile(`(?m)^panic: `)
+
+// wantNoPanic fails when output carries a panic that ended the process, and
+// when it lacks the log line of the recovered decoder panic, which names the
+// decode and carries the stack for an operator.
 func wantNoPanic(t *testing.T, output, what string) {
 	t.Helper()
-	if strings.Contains(output, "panic:") || strings.Contains(output, "goroutine ") {
+	if goPanic.MatchString(output) {
 		t.Fatalf("%s crashed:\n%s", what, output)
+	}
+	if !strings.Contains(output, "yamlsafe: the YAML decoder panicked in the ") || !strings.Contains(output, "goroutine ") {
+		t.Errorf("%s did not log the recovered panic with its stack:\n%s", what, output)
 	}
 }
 

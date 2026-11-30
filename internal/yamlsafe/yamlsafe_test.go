@@ -1,11 +1,14 @@
 package yamlsafe
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -73,6 +76,64 @@ func TestUnmarshal_PanicInsideAnUnmarshaler(t *testing.T) {
 	doc := "field:\n  x: &s {a: 1}\n  defaults:\n    <<: *s\n    ? {a: b}\n"
 	if err := Unmarshal([]byte(doc), &out); !errors.Is(err, ErrUnprocessable) {
 		t.Fatalf("Unmarshal = %v, want ErrUnprocessable", err)
+	}
+}
+
+// nilDeref is a type whose UnmarshalYAML dereferences a nil pointer, as a
+// defect in one of this module's methods would.
+type nilDeref struct{}
+
+func (*nilDeref) UnmarshalYAML(*yaml.Node) error {
+	var p *target
+	p.Defaults.A = 1
+	return nil
+}
+
+// holder holds a nilDeref field, so the log names a type of this package.
+type holder struct {
+	Field nilDeref `yaml:"field"`
+}
+
+// Spec: §4.1 (Unparseable manifests) — a recovered panic is logged with the
+// decode it happened in and its stack, so a defect in an UnmarshalYAML method
+// can be told apart from a document the decoder cannot process, and the
+// returned error, which reaches clients, carries neither. The test captures
+// the standard logger, so it does not run in parallel.
+func TestRecoveredPanicIsLoggedWithItsStack(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	doc := "field: {a: 1}\n"
+	err := Unmarshal([]byte(doc), &holder{})
+	if !errors.Is(err, ErrUnprocessable) || !strings.Contains(err.Error(), "invalid memory address") {
+		t.Fatalf("Unmarshal = %v, want ErrUnprocessable naming the nil dereference", err)
+	}
+	if strings.Contains(err.Error(), "goroutine") || strings.Contains(err.Error(), ".go:") {
+		t.Errorf("the returned error carries stack text: %v", err)
+	}
+	logged := buf.String()
+	for _, want := range []string{
+		fmt.Sprintf("yamlsafe: the YAML decoder panicked in the unmarshal of %d bytes into *yamlsafe.holder", len(doc)),
+		"invalid memory address",
+		"goroutine ",
+		"yamlsafe_test.go:",
+	} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("log does not contain %q:\n%s", want, logged)
+		}
+	}
+	if n := strings.Count(logged, "yamlsafe: the YAML decoder panicked"); n != 1 {
+		t.Errorf("the panic was logged %d times, want once", n)
+	}
+
+	buf.Reset()
+	if err := Unmarshal([]byte(mergeWithMappingKey), &target{}); !errors.Is(err, ErrUnprocessable) {
+		t.Fatalf("Unmarshal = %v, want ErrUnprocessable", err)
+	}
+	want := fmt.Sprintf("yamlsafe: the YAML decoder panicked in the unmarshal of %d bytes into *yamlsafe.target: runtime error: hash of unhashable type", len(mergeWithMappingKey))
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("log does not contain %q:\n%s", want, buf.String())
 	}
 }
 
