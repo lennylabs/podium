@@ -1,6 +1,6 @@
 # Documentation updates
 
-Project-wide rule for keeping the documentation current with the code. It applies to every pull request that changes Go code under `pkg/`, `cmd/`, and `internal/`, the SDKs under `sdks/`, the web UI under `web/`, the Helm chart under `deploy/`, or the specification under `spec/`. [`doc-style.md`](doc-style.md) governs how the documentation is written, and this rule governs when it changes.
+Project-wide rule for keeping the documentation current with the code. It applies to every pull request whose change a user, an author, or an operator can observe, whatever files it touches. That includes Go code under `pkg/`, `cmd/`, and `internal/`, the SDKs under `sdks/`, the web UI under `web/`, the Helm chart under `deploy/`, the root `Dockerfile` and `docker-compose.yml`, and the release workflow `.github/workflows/release.yml`. [`doc-style.md`](doc-style.md) governs how the documentation is written, and this rule governs when it changes.
 
 ## Top-level principle
 
@@ -17,9 +17,14 @@ A change updates every page that describes the behavior it changes, and it adds 
 | A new, changed, or removed HTTP route, status code, header, or response member | `docs/reference/http-api.md` |
 | A new or changed error code, or a new cause of an existing one | `docs/reference/error-codes.md` |
 | A new or changed audit event or audit field | `docs/reference/audit-events.md` |
+| A new, changed, or removed Helm chart value | `docs/deployment/modes/helm-chart.md` |
+| A new, changed, or removed manifest frontmatter field | `docs/authoring/frontmatter-reference.md` |
+| A new or changed lint code | `docs/managing/quality.md` |
 | A new or changed metric, or a change to who may read `/metrics` | `docs/deployment/operations/observability.md` |
 | A change an operator acts on at upgrade or at rollback: a new startup refusal, a changed default, a data migration, a removed setting, or a behavior change an existing deployment notices | the unreleased section of `docs/deployment/operations/upgrade-notes.md` |
-| Any change a user or an operator observes | an entry in the `[Unreleased]` section of `CHANGELOG.md` |
+| Any change a user, an author, or an operator observes | an entry in the `[Unreleased]` section of `CHANGELOG.md`, grouped as [`release-process.md`](release-process.md) describes |
+
+When `upgrade-notes.md` has no unreleased section, which happens after a release until the next note, add `## X.Y.Z (unreleased)` for the next release above the most recent release.
 
 The concept, how-to, authoring, consuming, and deployment pages that describe the behavior are updated as well. Find them by searching `docs/` for the setting, the command, the error code, and the terms the change touches, and update each match that the change makes inaccurate. A page that describes removed behavior loses that description. A new runnable example needs its `tools/doccov/manifest.yaml` entry and the end-to-end test that executes it, as [`spec-driven-development.md`](spec-driven-development.md) requires. A diagram whose content the change makes wrong is updated under [`doc-diagram-style.md`](doc-diagram-style.md).
 
@@ -27,7 +32,11 @@ The documentation cites no specification section numbers, as [`doc-style.md`](do
 
 ## Changes that need no documentation
 
-A change needs no documentation update when nothing a user, an author, or an operator observes changes: a refactor that preserves behavior, a test-only change, a CI-only change, or a fix that restores the documented behavior. The pull request description says so in one sentence that names the reason, for example "No docs change: the fix restores the behavior `configuration.md` already describes."
+A change needs no documentation update when nothing a user, an author, or an operator observes changes: a refactor that preserves behavior, a test-only change, or a CI change that alters no published artifact. A spec change that lands before the code that implements it changes no page either, because the documentation describes the behavior the branch implements, and the pages change in the pull request that lands the code.
+
+A fix that restores the documented behavior changes no page, and its `CHANGELOG.md` entry follows [`release-process.md`](release-process.md): a fix to behavior a release shipped adds a `Fixed` entry, or a `Security` entry, and a fix to work no release shipped adds none.
+
+The pull request description states the reason a page did not change in one sentence, for example "No docs change: the fix restores the behavior `configuration.md` already describes."
 
 ## Review
 
@@ -44,7 +53,7 @@ The adversarial reviewer under [`merging-pull-requests.md`](merging-pull-request
 
 ## Where this rule applies
 
-- Every pull request into `main` or a `release/*` branch that changes product code, the SDKs, the web UI, the Helm chart, or the specification.
+- Every pull request into `main` or a `release/*` branch whose change a user, an author, or an operator can observe, including changes to the published container image, the Compose file, and the release workflow.
 - Agents and workflows that write such changes, and the reviewers they start before a merge.
 
 ## Maintenance
