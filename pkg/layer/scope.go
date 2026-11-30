@@ -19,31 +19,54 @@ type Scope struct {
 // one with ParseScopes. The zero value narrows nothing.
 type ScopeSet struct {
 	scopes []Scope
+	// active is set when any raw scope is in the "podium:" namespace,
+	// whether or not it parsed into a grant in scopes.
+	active bool
 }
+
+// scopePrefix opens every scope in the Podium namespace.
+const scopePrefix = "podium:"
 
 // ParseScopes parses the "podium:*" entries from raw scope strings (other
 // scopes such as "openid" or "profile" are ignored). The returned set is
 // used to intersect a caller's grants with layer visibility.
+//
+// A "podium:" scope that does not parse still activates narrowing and grants
+// nothing, so a token whose only Podium scopes are malformed reaches no
+// artifact. Dropping such a scope silently would leave the set inactive and
+// hand the token the caller's whole visible surface, which is the widest
+// reading of a credential its issuer meant to narrow. The namespace prefix is
+// compared ignoring letter case for the same reason.
+//
+// Spec: §6.3.1
 func ParseScopes(raw []string) ScopeSet {
 	var set ScopeSet
 	for _, s := range raw {
-		sc, ok := parseScope(s)
-		if ok {
+		if !inScopeNamespace(s) {
+			continue
+		}
+		set.active = true
+		if sc, ok := parseScope(s); ok {
 			set.scopes = append(set.scopes, sc)
 		}
 	}
 	return set
 }
 
+// inScopeNamespace reports whether s begins with the "podium:" prefix in any
+// letter case.
+func inScopeNamespace(s string) bool {
+	return len(s) >= len(scopePrefix) && strings.EqualFold(s[:len(scopePrefix)], scopePrefix)
+}
+
 // parseScope parses a single "podium:<action>:<resource>[@version]" string.
 // It returns ok=false for any scope outside the "podium:" namespace or
 // with an unknown action.
 func parseScope(s string) (Scope, bool) {
-	const prefix = "podium:"
-	if !strings.HasPrefix(s, prefix) {
+	if !strings.HasPrefix(s, scopePrefix) {
 		return Scope{}, false
 	}
-	rest := s[len(prefix):]
+	rest := s[len(scopePrefix):]
 	action, resource, ok := strings.Cut(rest, ":")
 	if !ok {
 		return Scope{}, false
@@ -71,9 +94,10 @@ func parseScope(s string) (Scope, bool) {
 	return sc, true
 }
 
-// Active reports whether the caller presented any "podium:*" scope. When
-// false, no narrowing applies and the caller keeps full layer visibility.
-func (set ScopeSet) Active() bool { return len(set.scopes) > 0 }
+// Active reports whether the caller presented any "podium:*" scope, parsed
+// or not. When false, no narrowing applies and the caller keeps full layer
+// visibility.
+func (set ScopeSet) Active() bool { return set.active }
 
 // AllowsRead reports whether the caller's scopes permit discovering
 // artifactID. A read or a load grant both make a resource discoverable

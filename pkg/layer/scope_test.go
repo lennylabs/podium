@@ -161,3 +161,43 @@ func TestScopeSet_MultipleGrantsUnion(t *testing.T) {
 		t.Errorf("finance read denied (load implies read)")
 	}
 }
+
+// Spec: §6.3.1 — a scope in the "podium:" namespace that does not parse, such
+// as one with an unknown action, an action in another letter case, no
+// resource, or a namespace prefix in another letter case, activates narrowing
+// and grants nothing. A token whose only Podium scopes are malformed reaches
+// no artifact, and a malformed scope beside a valid one leaves the valid
+// grant as the whole surface.
+func TestScopeSet_UnparseablePodiumScopeNarrows(t *testing.T) {
+	t.Parallel()
+	for _, raw := range [][]string{
+		{"podium:Load:fin/*"},
+		{"podium:delete:fin/*"},
+		{"podium:read"},
+		{"podium:load", "fin/*"},
+		{"podium:"},
+		{"Podium:read:fin/*"},
+		{"PODIUM:load:fin/*", "openid"},
+	} {
+		set := layer.ParseScopes(raw)
+		if !set.Active() {
+			t.Errorf("%q: Active() = false, want narrowing", raw)
+		}
+		if set.AllowsRead("fin/pay") || set.AllowsRead("hr/doc") {
+			t.Errorf("%q: AllowsRead admitted an artifact", raw)
+		}
+		if set.AllowsLoad("fin/pay", "1.0.0") {
+			t.Errorf("%q: AllowsLoad admitted an artifact", raw)
+		}
+		if got := set.ReadGrants(); got != nil {
+			t.Errorf("%q: ReadGrants = %+v, want none", raw, got)
+		}
+	}
+	mixed := layer.ParseScopes([]string{"podium:load:fin/*", "podium:Load:hr/*"})
+	if !mixed.AllowsLoad("fin/pay", "1.0.0") {
+		t.Errorf("the valid grant beside a malformed one was dropped")
+	}
+	if mixed.AllowsRead("hr/doc") {
+		t.Errorf("the malformed grant admitted its resource")
+	}
+}
