@@ -14,10 +14,12 @@ The current release is 0.7.0. The notes in this section describe behavior on `ma
 
 ### Resolution cache of podium-mcp per identity
 
-From 0.8.0, `podium-mcp` records each resolution under the registry URL, the `PODIUM_TENANT_ID` value, and the identity of its credential. In 0.7.0 a resolution was keyed by artifact ID and version alone. A `podium-mcp` that ran as another identity, or against another registry, over the same `PODIUM_CACHE_DIR` served the cached artifact without asking the registry in `offline-first` and `offline-only`, and through the fallback when the registry was unreachable, including an artifact the registry withholds from that identity.
+From 0.8.0, `podium-mcp` records each resolution under the registry URL, the `PODIUM_TENANT_ID` value, and the identity of the credential the registry call sent: a digest of a JWT's claims other than those that change on refresh, or of any other token. In 0.7.0 a resolution was keyed by artifact ID and version alone. A `podium-mcp` that ran as another identity, or against another registry, over the same `PODIUM_CACHE_DIR` served the cached artifact without asking the registry in `offline-first` and `offline-only`, and through the fallback when the registry was unreachable, including an artifact the registry withholds from that identity.
 
 - Resolutions that 0.7.0 recorded are not found after the upgrade, so the first load of each artifact goes to the registry. A `podium-mcp` in `offline-only` answers those loads with the cache-miss error until a run in another mode loads them again. After the upgrade, run such a consumer once in `always-revalidate` or `offline-first` over the artifacts it needs, then return it to `offline-only`.
 - The content cache is unchanged and is not re-downloaded when the registry confirms the content hash.
+- An identity provider that adds a claim which changes on every refresh, other than the ones `podium-mcp` leaves out, makes each refreshed token a new identity, so each refresh starts with empty resolutions.
+- In `offline-first` and `offline-only`, and when the registry is unreachable, an identity keeps receiving its own earlier resolutions after it loses access to an artifact, until the cache entry is removed.
 - A rollback to 0.7.0 reads none of the resolutions 0.8.0 recorded, and the first load of each artifact goes to the registry.
 
 ### Attestation check in podium-mcp
