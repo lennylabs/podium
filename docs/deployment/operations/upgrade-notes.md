@@ -183,6 +183,15 @@ From 0.8.0, the SCIM receiver assigns each new user and group a random id, such 
 - If the directory ever held two users under one id, a group that named the first user resolved to the second. Re-push the groups from the identity provider after the upgrade so their `members` name the intended users.
 - A rollback to 0.7.0 needs no step.
 
+### SCIM directories per tenant
+
+From 0.8.0, the registry keeps one SCIM directory for each tenant, and each SCIM token acts on one tenant's directory. 0.7.0 kept one directory for the whole registry, so on a multi-tenant registry any listed token read and changed every tenant's users and groups, and a group that one tenant's identity provider pushed decided another tenant's `groups:` filters.
+
+- A single-tenant registry needs no step. Its tokens and its store file keep working, and records that 0.7.0 stored load into the `default` org.
+- On a multi-tenant registry, rewrite `PODIUM_SCIM_TOKENS` so that each entry binds a token to one organization, as in `acme=<token>,globex=<token>`. Give each tenant's identity provider its own token. A start with an entry that binds no tenant fails with `config.invalid_scim_tokens`.
+- On a multi-tenant registry with `PODIUM_SCIM_STORE_PATH` set, a store file that 0.7.0 wrote fails the start with `config.scim_store_unavailable`, because its records name no tenant. Move the file aside before the upgrade, start the registry, and run a full provisioning cycle from each tenant's identity provider so each directory is pushed again.
+- A rollback to 0.7.0 needs the 0.7.0 form of `PODIUM_SCIM_TOKENS`, with bare tokens. 0.7.0 reads a 0.8.0 store file and ignores the tenant of each record, so every tenant's records merge into one directory again; move the 0.8.0 file aside to avoid that.
+
 ### SCIM deactivation and PATCH
 
 From 0.8.0, a SCIM user whose `active` is `false` grants nothing through a group, and the SCIM receiver applies `PATCH` requests to `/scim/v2/Users/{id}` and `/scim/v2/Groups/{id}`. 0.7.0 granted a deactivated user every group it belonged to and answered `PATCH` with HTTP 405, so the membership removals and deactivations that Okta and Entra ID send as `PATCH` never reached the directory.
