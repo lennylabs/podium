@@ -310,8 +310,8 @@ These variables tune the outbox through which a managed backend receives vectors
 |:--|:--|:--|:--|
 | `PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS` | integer | `5` | Interval between drain passes. |
 | `PODIUM_VECTOR_OUTBOX_BATCH` | integer | `50` | Rows drained per pass. |
-| `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the registry records `vector.outbox_lagging`. |
-| `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the registry records `vector.outbox_lagging`. |
+| `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
+| `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
 
 This variable bounds the vector backend reads of one search, on every vector backend. It is an environment variable only.
 
