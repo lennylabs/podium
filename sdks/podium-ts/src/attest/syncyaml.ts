@@ -144,6 +144,20 @@ function refuseIndicator(s: string): void {
   if (/^[&*!|>%@`?]/.test(s)) throw new Unsupported(`the construct ${JSON.stringify(s[0])}`);
 }
 
+// MAX_SIMPLE_KEY is the most characters that gopkg.in/yaml.v3 (and PyYAML)
+// let lie between the start of a key that has no "?" and its ":"
+// (yaml_simple_key_is_valid); a longer key is no key there, and the file
+// does not parse.
+const MAX_SIMPLE_KEY = 1024;
+
+// refuseLongKey refuses a key whose text from its first character to its
+// ":" is longer than MAX_SIMPLE_KEY characters, counted as code points, as
+// yaml.v3 counts them.
+function refuseLongKey(text: string): void {
+  let n = 0;
+  for (const _ of text) if (++n > MAX_SIMPLE_KEY) throw new Unsupported("a key longer than 1024 characters");
+}
+
 // refuseBlockIndicator refuses a block key or value that begins with a token
 // gopkg.in/yaml.v3 reads as structure rather than as a plain scalar: a ",",
 // "]", or "}", and a "-" or ":" followed by a blank or the end, which is a
@@ -184,13 +198,13 @@ class Flow {
   private depth = 0;
   constructor(private readonly s: string) {}
 
-  // ws skips white space and reports whether it crossed a line break.
+  // ws skips white space and reports whether it crossed a line break. A
+  // "#" where a token begins starts a comment in yaml.v3, also with no blank
+  // before it, as in "{a: b,#: c}", so the reader refuses it.
   ws(): boolean {
     const start = this.i;
     while (this.i < this.s.length && isFlowSpace(this.s[this.i])) this.i++;
-    if (this.s[this.i] === "#" && (this.i === 0 || isFlowSpace(this.s[this.i - 1]))) {
-      throw new Unsupported("a comment inside a flow collection");
-    }
+    if (this.s[this.i] === "#") throw new Unsupported("a comment inside a flow collection");
     return this.s.slice(start, this.i).includes("\n");
   }
 
@@ -249,11 +263,13 @@ class Flow {
       }
       if (this.s[this.i] === "{" || this.s[this.i] === "[") throw new Unsupported("a complex key");
       if (this.s[this.i] === ":") throw new Unsupported("a flow mapping entry with no key");
+      const keyStart = this.i;
       const key = this.scalar(true);
       // A flow key is a simple key, which yaml.v3 refuses across a line
       // break, every kind of break included (Block.flowText joins them).
       if (this.ws()) throw new Unsupported("a flow key followed by a line break");
       if (this.s[this.i] !== ":") throw new Unsupported("a flow mapping entry with no value");
+      refuseLongKey(this.s.slice(keyStart, this.i));
       this.i++;
       this.ws();
       const value = this.s[this.i] === "," || this.s[this.i] === "}" ? NULL : this.node();
@@ -273,6 +289,9 @@ class Flow {
         this.i++;
         return { kind: "seq", items };
       }
+      // yaml.v3 refuses an entry with no node, as in "[,a]" or "[a,,b]"
+      // ("did not find expected node content").
+      if (this.s[this.i] === ",") throw new Unsupported("an empty flow sequence entry");
       const item = this.node();
       this.ws();
       if (this.s[this.i] === ":") throw new Unsupported("a single-pair mapping in a flow sequence");
@@ -395,6 +414,7 @@ class Block {
     if (text[0] === '"' || text[0] === "'") {
       const { value, rest } = unquote(text);
       if (!/^[ \t]*:([ \t]|$)/.test(rest)) throw new Unsupported("a quoted key with no value");
+      refuseLongKey(text.slice(0, text.length - trimBlankStart(rest).length));
       return { key: scalar(value, true), rest: rest.replace(/^[ \t]*:/, "") };
     }
     // The key ends at the first ":" followed by a blank or the end of the
@@ -403,6 +423,7 @@ class Block {
     while (k < text.length && !(text[k] === ":" && (k + 1 === text.length || isBlank(text[k + 1])))) k++;
     const name = trimBlankEnd(text.slice(0, k));
     if (k === text.length || name === "") throw new Unsupported("a line that is no mapping entry");
+    refuseLongKey(text.slice(0, k));
     // yaml.v3 ends the key at a comment, and the scalar then runs on to the
     // next line, so "defaults #x:" is no key there.
     if (/[ \t]#/.test(name)) throw new Unsupported("a comment inside a key");
@@ -428,9 +449,6 @@ class Block {
       const line = this.peek();
       if (!line || line.indent !== indent || !(line.text.startsWith("- ") || line.text === "-")) break;
       const body = line.text === "-" ? "" : line.text.slice(2);
-      // yaml.v3 reads no tab between a "-" and its item ("found character
-      // that cannot start any token"), because a simple key may follow.
-      if (/^ *\t/.test(body)) throw new Unsupported("a tab after a sequence entry");
       const inner = body.replace(/^ +/, "");
       const col = indent + 2 + (body.length - inner.length);
       if (inner === "" || inner.startsWith("{") || inner.startsWith("[") || /^["']/.test(inner) || !/^[^#]*?:([ \t]|$)/.test(inner)) {
@@ -443,6 +461,21 @@ class Block {
       items.push(this.map(col));
     }
     return { kind: "seq", items };
+  }
+}
+
+// refuseEntryTab refuses a tab in the blanks after a "-" that begins an
+// entry of a block sequence, on the raw line, before the blanks at its end
+// are trimmed: yaml.v3 reads no tab there ("found character that cannot
+// start any token"), because a simple key may follow, so "- \tx", "-\t",
+// and "- \t" with nothing after it do not parse.
+function refuseEntryTab(raw: string): void {
+  let rest = trimBlankStart(raw);
+  while (rest[0] === "-" && (rest.length === 1 || isBlank(rest[1]))) {
+    const after = rest.slice(1);
+    const item = trimBlankStart(after);
+    if (after.slice(0, after.length - item.length).includes("\t")) throw new Unsupported("a tab after a sequence entry");
+    rest = item;
   }
 }
 
@@ -466,6 +499,7 @@ export function parseSyncYAML(text: string): Node | undefined {
     // that holds nothing else or only a comment ("found character that
     // cannot start any token"), so a blank line with a tab is refused too.
     if (/^[ ]*\t/.test(raw)) throw new Unsupported("a tab in indentation");
+    refuseEntryTab(raw);
     if (trimmed === "" || trimmed.startsWith("#")) continue;
     if (raw.startsWith("%")) throw new Unsupported("a directive");
     if (/^(---|\.\.\.)([ \t]|$)/.test(raw)) {
@@ -497,19 +531,123 @@ export function parseSyncYAML(text: string): Node | undefined {
   return root;
 }
 
+type Tag = "null" | "bool" | "int" | "float" | "timestamp" | "merge" | "str";
+
+// RESOLVED are the plain scalars that yaml.v3 resolves by name (resolve.go).
+const RESOLVED: Record<string, Tag> = {
+  "": "null", "~": "null", null: "null", Null: "null", NULL: "null",
+  true: "bool", True: "bool", TRUE: "bool", false: "bool", False: "bool", FALSE: "bool",
+  ".nan": "float", ".NaN": "float", ".NAN": "float", ".inf": "float", ".Inf": "float", ".INF": "float",
+  "+.inf": "float", "+.Inf": "float", "+.INF": "float", "-.inf": "float", "-.Inf": "float", "-.INF": "float",
+  "<<": "merge",
+};
+const DECIMAL = /^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$/;
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
+const UINT64_MAX = 2n ** 64n - 1n;
+const PREFIXES: Record<string, number> = { "0x": 16, "0b": 2, "0o": 8 };
+const LITERALS: Record<number, string> = { 2: "0b", 8: "0o", 10: "", 16: "0x" };
+
+// goInt reports whether Go's strconv.ParseInt (or ParseUint, when signed is
+// false) takes s in the base given, or in the base its prefix names when
+// base is 0.
+function goInt(s: string, base = 0, signed = true): boolean {
+  let neg = false;
+  if (s[0] === "+" || s[0] === "-") {
+    if (!signed) return false;
+    neg = s[0] === "-";
+    s = s.slice(1);
+  }
+  if (base === 0) {
+    const named = PREFIXES[s.slice(0, 2).toLowerCase()];
+    if (named !== undefined) {
+      base = named;
+      s = s.slice(2);
+    } else if (s.startsWith("0") && s.length > 1) {
+      base = 8;
+      s = s.slice(1);
+    } else {
+      base = 10;
+    }
+  }
+  const digits = "0123456789abcdefABCDEF".slice(0, base <= 10 ? base : 10 + 2 * (base - 10));
+  if (s === "" || [...s].some((c) => !digits.includes(c))) return false;
+  const n = BigInt(LITERALS[base] + s) * (neg ? -1n : 1n);
+  return n >= (signed ? INT64_MIN : 0n) && n <= (signed ? INT64_MAX : UINT64_MAX);
+}
+
+// goFloat reports whether Go's strconv.ParseFloat takes s, a decimal form,
+// within the range of a float64.
+const goFloat = (s: string) => DECIMAL.test(s) && Number.isFinite(Number(s));
+
+// underscoreOK ports strconv's underscoreOK for a scalar with no sign or
+// base prefix: each "_" lies between two digits.
+function underscoreOK(s: string): boolean {
+  let saw = "^";
+  for (const c of s) {
+    if (c >= "0" && c <= "9") saw = "0";
+    else if (c === "_") {
+      if (saw !== "0") return false;
+      saw = "_";
+    } else if (saw === "_") return false;
+    else saw = "!";
+  }
+  return saw !== "_";
+}
+
+// goFloatDot reports whether strconv.ParseFloat takes s, a scalar that
+// begins with ".", which yaml.v3 parses as it is: ParseFloat reads an
+// underscore between two digits, so ".1_0" is a float.
+const goFloatDot = (s: string) => underscoreOK(s) && goFloat(s.replaceAll("_", ""));
+
+const TIMESTAMPS = [
+  /^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})[Tt]([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(\.[0-9]+)?(Z|[-+][0-9]{2}:[0-9]{2})$/,
+  /^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2}) ([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(\.[0-9]+)?$/,
+  /^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})$/,
+];
+
+// validDate reports whether a year, month, and day name a day of the
+// proleptic Gregorian calendar, year 0 included, as Go's time.Parse checks.
+function validDate(y: number, m: number, d: number): boolean {
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return m >= 1 && m <= 12 && d >= 1 && d <= days[m - 1];
+}
+
+// timestamp reports whether s takes one of the timestamp formats that
+// yaml.v3 tries (allowedTimestampFormats) and names a valid time.
+function timestamp(s: string): boolean {
+  return TIMESTAMPS.some((re) => {
+    const m = re.exec(s);
+    if (!m) return false;
+    const [y, mo, d, h = 0, mi = 0, se = 0] = m.slice(1, 7).map(Number);
+    return validDate(y, mo, d) && h < 24 && mi < 60 && se < 60;
+  });
+}
+
 // tagOf resolves the tag of a scalar as gopkg.in/yaml.v3 does for a plain
-// scalar; a quoted scalar is a string.
-export function tagOf(s: Scalar): "null" | "bool" | "int" | "float" | "timestamp" | "merge" | "str" {
+// scalar (resolve.go, resolve), and a quoted scalar is a string. It follows
+// go_tag of podium-py: the first character selects the forms tried, an
+// integer is what strconv.ParseInt or ParseUint takes once the underscores
+// are removed, so 0X1, 0B1, 0O7, and +_1 are integers, and a number outside
+// the range of a float64 is a string.
+export function tagOf(s: Scalar): Tag {
   if (s.quoted) return "str";
   const v = s.value;
-  if (v === "<<") return "merge";
-  if (["", "~", "null", "Null", "NULL"].includes(v)) return "null";
-  if (["true", "True", "TRUE", "false", "False", "FALSE"].includes(v)) return "bool";
-  if (/^[-+]?(0b[01_]+|0o[0-7_]+|0x[0-9a-fA-F_]+|[0-9][0-9_]*)$/.test(v)) return "int";
-  if (/^[-+]?(\.[0-9]+|[0-9][0-9_]*(\.[0-9_]*)?)([eE][-+]?[0-9]+)?$/.test(v) || /^[-+]?\.(inf|Inf|INF)$|^\.(nan|NaN|NAN)$/.test(v)) {
-    return "float";
+  if (Object.hasOwn(RESOLVED, v)) return RESOLVED[v];
+  const c = v[0];
+  if (c === ".") return goFloatDot(v) ? "float" : "str";
+  if (!"+-0123456789".includes(c)) return "str";
+  if (timestamp(v)) return "timestamp";
+  const plain = v.replaceAll("_", "");
+  if (goInt(plain) || goInt(plain, 0, false)) return "int";
+  if (goFloat(plain)) return "float";
+  for (const [prefix, base] of [["0b", 2], ["-0b", 2], ["0o", 8], ["-0o", 8]] as const) {
+    if (plain.startsWith(prefix)) {
+      const rest = (prefix[0] === "-" ? "-" : "") + plain.slice(prefix.length);
+      return goInt(rest, base) || goInt(rest, base, false) ? "int" : "str";
+    }
   }
-  if (/^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt ]|$)/.test(v)) return "timestamp";
   return "str";
 }
 
@@ -741,13 +879,28 @@ function decodeBlock(node: Node, where: string): AttestationKeys {
   return out;
 }
 
+// decodeSyncYAML decodes the bytes of a sync.yaml as UTF-8 and throws on a
+// byte sequence that is no UTF-8, an overlong form or an encoded surrogate
+// included, which yaml.v3 refuses ("invalid leading UTF-8 octet"); a
+// decoder that replaces them with U+FFFD would read the rest of the file.
+// A byte order mark is kept for parseSyncYAML, which strips one.
+export function decodeSyncYAML(bytes: Uint8Array): string {
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+
 // readAttestationBlock reads the defaults.attestation block of a sync.yaml
 // text. user marks the user's own file, which the Known keys rule governs.
 // Every refusal is config.attestation_policy_unavailable naming the file.
 //
 // Spec: §7.5.2 (defaults.attestation), §4.7.11 (Known keys)
-export function readAttestationBlock(text: string, file: string, user: boolean): AttestationKeys | undefined {
+export function readAttestationBlock(content: string | Uint8Array, file: string, user: boolean): AttestationKeys | undefined {
   const refuse = (detail: string): AttestationFailure => fail(CODE_POLICY_UNAVAILABLE, "", `${file}: ${detail}`);
+  let text: string;
+  try {
+    text = typeof content === "string" ? content : decodeSyncYAML(content);
+  } catch {
+    throw refuse("the file is not UTF-8 text");
+  }
   let root: Node | undefined;
   try {
     root = parseSyncYAML(text);
