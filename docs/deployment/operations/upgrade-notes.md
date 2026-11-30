@@ -178,7 +178,6 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 
 From 0.8.0, `PODIUM_DEFAULT_LAYER_VISIBILITY`, and the `registry.yaml` key `default_layer_visibility`, accept `public`, `organization`, or `private`, and any other non-empty value fails startup with `config.invalid`. 0.7.0 also accepted `users`, which stamped the registering admin's subject as the `users` entry of an admin-defined layer registered without a `visibility:` block, and read any other value as `private`. Before the upgrade, set the variable to one of the accepted values. A layer that 0.7.0 stamped keeps its `users` entry, and a tenant admin can change it with `podium layer update`.
 
-
 From 0.8.0, the registry matches the implicit `users` entry of a user-defined layer against a caller's subject only. The entry holds the registrant's verified subject. 0.7.0 also matched it against the caller's email, so a caller whose email claim equaled the registrant's subject saw the registrant's layer in search, in `load_artifact`, on the layer list, and on the change-event stream.
 
 - On a registry with an identity provider, the registrant keeps access to its own layers, because the registry stored its subject as the entry.
