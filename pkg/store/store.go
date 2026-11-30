@@ -615,6 +615,13 @@ type Store interface {
 	SetVectorLayerMark(ctx context.Context, tenantID string, marked bool) error
 	// VectorLayerMark reports whether the tenant is marked.
 	VectorLayerMark(ctx context.Context, tenantID string) (bool, error)
+	// SetVectorLayerRepaired records that the tenant's layerless repair
+	// completed or its check found no layerless vector, or drops the record
+	// (§4.7). A start marks only a tenant without the record before its
+	// check.
+	SetVectorLayerRepaired(ctx context.Context, tenantID string, repaired bool) error
+	// VectorLayerRepaired reports whether the tenant holds that record.
+	VectorLayerRepaired(ctx context.Context, tenantID string) (bool, error)
 	// SoftDeleteArtifacts tombstones, at the given time, every live manifest
 	// row of tenantID that layerID contributed for one of artifactIDs: the
 	// §7.3.1 removed-artifact case. Rows of other layers and rows already

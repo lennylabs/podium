@@ -67,10 +67,11 @@ type legacyRepair struct {
 }
 
 // repairLegacyVectors runs the §4.7 repair of the vectors that record no
-// layer, in every tenant. It first marks every tenant, so search reports
-// degraded from the first moment of the first start after an upgrade, and
-// each tenant's repair or check clears the mark once it finds no such
-// vector. On a backend that can enumerate such rows (LayerBackfiller) it
+// layer, in every tenant. It first marks each tenant whose repair has never
+// completed, so search reports degraded from the first moment of the first
+// start after an upgrade, while a later start leaves a repaired tenant
+// unmarked during its check. Each tenant's repair or check clears the mark
+// and records the completed repair once it finds no such vector. On a backend that can enumerate such rows (LayerBackfiller) it
 // backfills each tenant's rows from the manifests in batches and re-embeds
 // the tenant's DOMAIN.md files when it deleted a layerless domain embedding.
 // On a backend that can only detect them (LayerlessDetector) it checks every
@@ -93,7 +94,7 @@ func repairLegacyVectors(ctx context.Context, r legacyRepair) {
 		return
 	}
 	for _, t := range tenants {
-		r.setMark(ctx, t.ID, true)
+		r.premark(ctx, t.ID)
 	}
 	if canBackfill {
 		for _, t := range tenants {
@@ -128,7 +129,7 @@ func (r legacyRepair) backfillTenant(ctx context.Context, bf vector.LayerBackfil
 		return false
 	}
 	if len(rows) == 0 {
-		r.setMark(ctx, tenant, false)
+		r.repaired(ctx, tenant)
 		return true
 	}
 	stats, err := backfillVectorLayers(ctx, r.st, bf, tenant, rows, r.staticLayers)
@@ -141,7 +142,7 @@ func (r legacyRepair) backfillTenant(ctx context.Context, bf vector.LayerBackfil
 	if stats.domains > 0 {
 		reembedDomainsAfterRepair(core.ContextWithTenant(ctx, tenant), r.reg, tenant)
 	}
-	r.setMark(ctx, tenant, false)
+	r.repaired(ctx, tenant)
 	return true
 }
 
@@ -152,17 +153,45 @@ func (r legacyRepair) checkTenant(ctx context.Context, det vector.LayerlessDetec
 	has, err := det.HasRowsWithoutLayer(dctx, tenant)
 	cancel()
 	switch {
+	case err != nil && ctx.Err() != nil:
+		// The registry is shutting down: no answer, and no mark either way.
+		return false
 	case err != nil:
 		r.setMark(ctx, tenant, true)
 		log.Printf("vector: WARNING could not check %s for vectors written without a layer in tenant %s: %v; search reports degraded until the check answers or `podium admin reembed` with no flags completes in that tenant", r.vec.ID(), tenant, err)
 		return false
 	case has:
 		r.setMark(ctx, tenant, true)
+		r.setRepaired(ctx, tenant, false)
 		log.Printf("vector: WARNING %s holds vectors of tenant %s written without a layer, which no search matches; search reports degraded until `podium admin reembed` with no flags completes in that tenant", r.vec.ID(), tenant)
 	default:
-		r.setMark(ctx, tenant, false)
+		r.repaired(ctx, tenant)
 	}
 	return true
+}
+
+// premark marks the tenant before its repair or check, unless the store
+// records that its repair completed. A record that cannot be read counts as
+// absent.
+func (r legacyRepair) premark(ctx context.Context, tenant string) {
+	if done, err := r.st.VectorLayerRepaired(ctx, tenant); err == nil && done {
+		return
+	}
+	r.setMark(ctx, tenant, true)
+}
+
+// repaired clears the tenant's mark and records that its repair completed.
+func (r legacyRepair) repaired(ctx context.Context, tenant string) {
+	r.setMark(ctx, tenant, false)
+	r.setRepaired(ctx, tenant, true)
+}
+
+// setRepaired records or drops the tenant's completed repair, logging a
+// failure.
+func (r legacyRepair) setRepaired(ctx context.Context, tenant string, done bool) {
+	if err := r.st.SetVectorLayerRepaired(ctx, tenant, done); err != nil {
+		log.Printf("vector: record the layer repair of tenant %s: %v", tenant, err)
+	}
 }
 
 // retryUntil runs pass every retry interval until it reports done or ctx

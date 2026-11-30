@@ -12,6 +12,8 @@ type vectorMarkStore interface {
 	CreateTenant(ctx context.Context, t Tenant) error
 	SetVectorLayerMark(ctx context.Context, tenantID string, marked bool) error
 	VectorLayerMark(ctx context.Context, tenantID string) (bool, error)
+	SetVectorLayerRepaired(ctx context.Context, tenantID string, repaired bool) error
+	VectorLayerRepaired(ctx context.Context, tenantID string) (bool, error)
 }
 
 // checkVectorLayerMark marks tenant a, leaves tenant b alone, re-marks a
@@ -38,6 +40,28 @@ func checkVectorLayerMark(t *testing.T, s vectorMarkStore, a, b string) {
 		t.Fatal(err)
 	}
 	want(a, false)
+
+	// The completed-repair record is a flag of its own.
+	wantRepaired := func(tenant string, done bool) {
+		t.Helper()
+		got, err := s.VectorLayerRepaired(ctx, tenant)
+		if err != nil || got != done {
+			t.Fatalf("VectorLayerRepaired(%s) = %v, %v; want %v", tenant, got, err, done)
+		}
+	}
+	wantRepaired(a, false)
+	for range 2 {
+		if err := s.SetVectorLayerRepaired(ctx, a, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantRepaired(a, true)
+	wantRepaired(b, false)
+	want(a, false)
+	if err := s.SetVectorLayerRepaired(ctx, a, false); err != nil {
+		t.Fatal(err)
+	}
+	wantRepaired(a, false)
 }
 
 // Spec: §4.7 — the layerless-vector mark is per tenant and idempotent in
@@ -76,5 +100,11 @@ func TestVectorLayerMark_Postgres(t *testing.T) {
 	}
 	if _, err := p.VectorLayerMark(context.Background(), "NOT a valid org!"); err == nil {
 		t.Errorf("reading the mark of an invalid tenant returned no error")
+	}
+	if err := p.SetVectorLayerRepaired(context.Background(), "NOT a valid org!", true); err == nil {
+		t.Errorf("recording the repair of an invalid tenant returned no error")
+	}
+	if _, err := p.VectorLayerRepaired(context.Background(), "NOT a valid org!"); err == nil {
+		t.Errorf("reading the repair of an invalid tenant returned no error")
 	}
 }

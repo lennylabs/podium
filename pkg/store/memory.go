@@ -27,6 +27,9 @@ type Memory struct {
 	// vectorLayerMarks names the tenants marked as possibly holding vectors
 	// without a layer (§4.7).
 	vectorLayerMarks map[string]bool
+	// vectorLayerRepaired names the tenants whose layerless repair completed
+	// (§4.7).
+	vectorLayerRepaired map[string]bool
 	// migrations holds the §13.4 data-migration markers, keyed by name. It
 	// is store-wide rather than per tenant, and mu guards it like every
 	// other map here.

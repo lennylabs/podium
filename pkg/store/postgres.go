@@ -188,6 +188,7 @@ var orgTableStmts = append([]string{
 	)`,
 	// Spec: §4.7 — the layerless-vector mark of the tenant.
 	vectorLayerMarksTable,
+	vectorLayerRepairsTable,
 }, attestationTableStmts("BYTEA", "TIMESTAMPTZ")...) // Spec: §4.7.11 (Attestation storage)
 
 // orgIndexStmts create the per-org indexes after the org tables and the
