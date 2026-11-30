@@ -191,6 +191,13 @@ func TestParseStateYAML_LaterDocuments(t *testing.T) {
 		"...\n---\nk: &late v\n":        true,
 		"---\nx: 1\n...\n---\nk: *x\n":  false,
 		"---\n- &a x\n":                 true,
+		// yaml.v3 breaks lines on CR, NEL, LS, and PS as on LF, so a
+		// document marker after any of them starts a later document.
+		"x2: 1\r---\rx: &a 1\r":             true,
+		"x2: 1\u0085---\u0085x: &a 1\u0085": true,
+		"x2: 1\u2028---\u2028x: &a 1\u2028": true,
+		"x2: 1\u2029---\u2029x: &a 1\u2029": true,
+		"x2: 1\r\n---\r\nx: &a 1\r\n":       true,
 	} {
 		_, err := parseStateYAML([]byte(first + later))
 		if refused != errors.Is(err, ErrYAMLAnchor) || !refused && err != nil {
@@ -200,8 +207,34 @@ func TestParseStateYAML_LaterDocuments(t *testing.T) {
 			t.Errorf("%q: CheckRepeatedKeys = %v, want refused %v", later, err, refused)
 		}
 	}
-	if n := documentMarkers([]byte("---\na: 1\n--- # x\n b: ---\n---")); n != 3 {
-		t.Errorf("documentMarkers = %d, want 3", n)
+	for _, text := range []string{"defaults:\r  harness: none\r---\rx: &a 1\r", "x: 1\r---\ry: &a 1\r"} {
+		if _, err := parseStateYAML([]byte(text)); !errors.Is(err, ErrYAMLAnchor) {
+			t.Errorf("%q: err = %v, want the anchor refused", text, err)
+		}
+	}
+}
+
+// Spec: §7.5.2 (YAML anchors and aliases) — the later-document check holds
+// one document at a time, so the allocations of a stream of many documents
+// grow linearly with the number of documents read: a stream ten times
+// longer allocates about ten times as much, and an anchor in its last
+// document is still found. yamlsafe's TestEachDocument_HoldsOneDocument
+// bounds the memory held at once.
+//
+// AllocsPerRun counts the allocations of the whole process, so the test does
+// not run in parallel.
+func TestRefuseLaterAnchors_ManyDocumentsStream(t *testing.T) {
+	stream := func(n int) []byte {
+		return []byte("defaults: {}\n" + strings.Repeat("---\n", n) + "x: &a 1\n")
+	}
+	if err := refuseLaterAnchors(stream(100_000)); !errors.Is(err, ErrYAMLAnchor) {
+		t.Fatalf("an anchor after 100,000 empty documents: %v", err)
+	}
+	small, large := stream(1_000), stream(10_000)
+	a := testing.AllocsPerRun(2, func() { _ = refuseLaterAnchors(small) })
+	b := testing.AllocsPerRun(2, func() { _ = refuseLaterAnchors(large) })
+	if b > 12*a {
+		t.Errorf("allocations of 10,000 documents = %.0f, of 1,000 = %.0f; want at most 12 times as many", b, a)
 	}
 }
 

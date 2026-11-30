@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -414,5 +415,77 @@ func TestDocuments_DecodesTheStreamInOrder(t *testing.T) {
 	n, err = Documents([]byte("a: [unclosed\n"), &a)
 	if n != 0 || err == nil || errors.Is(err, ErrUnprocessable) {
 		t.Fatalf("Documents of invalid YAML = %d, %v, want 0 and the decoder's own error", n, err)
+	}
+}
+
+// Spec: §7.5.2 (YAML anchors and aliases) — EachDocument hands each document
+// of the stream to fn in order, splitting documents on every line break
+// yaml.v3 reads, and stops with nil at the end of the stream, with the
+// decoder's error at a document that does not parse, and with fn's error.
+func TestEachDocument_WalksTheStream(t *testing.T) {
+	t.Parallel()
+	keys := func(data string) ([]string, error) {
+		var got []string
+		err := EachDocument([]byte(data), func(i int, doc *yaml.Node) error {
+			key := ""
+			if len(doc.Content) > 0 && len(doc.Content[0].Content) > 0 {
+				key = doc.Content[0].Content[0].Value
+			}
+			got = append(got, strconv.Itoa(i)+":"+key)
+			return nil
+		})
+		return got, err
+	}
+	for _, br := range []string{"\n", "\r", "\r\n", "\u0085", " ", " "} {
+		got, err := keys("a: 1" + br + "---" + br + "b: 2" + br)
+		if err != nil || strings.Join(got, ",") != "0:a,1:b" {
+			t.Errorf("break %q: %v, %v; want both documents", br, got, err)
+		}
+	}
+	if got, err := keys(""); err != nil || len(got) != 0 {
+		t.Errorf("an empty stream: %v, %v", got, err)
+	}
+	got, err := keys("a: 1\n---\nb: [\n---\nc: 3\n")
+	if err == nil || strings.Join(got, ",") != "0:a" {
+		t.Errorf("a document that does not parse: %v, %v; want the first document and the decoder's error", got, err)
+	}
+	stop := errors.New("stop")
+	calls := 0
+	err = EachDocument([]byte("a: 1\n---\nb: 2\n---\nc: 3\n"), func(i int, _ *yaml.Node) error {
+		calls++
+		if i == 1 {
+			return stop
+		}
+		return nil
+	})
+	if !errors.Is(err, stop) || calls != 2 {
+		t.Errorf("fn's error: %v after %d calls; want stop after 2", err, calls)
+	}
+}
+
+// Spec: §7.5.2 (YAML anchors and aliases) — EachDocument holds one document at
+// a time: when fn sees the last of 200,000 documents, the live heap holds no
+// table of the earlier ones. A table of one yaml.Node per document, as a
+// count of document markers sized it before, holds tens of megabytes here.
+//
+// The test reads the process heap, so it does not run in parallel.
+func TestEachDocument_HoldsOneDocument(t *testing.T) {
+	const docs = 200_000
+	data := []byte(strings.Repeat("---\nk: [a, b, c]\n", docs))
+	var base, last runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&base)
+	err := EachDocument(data, func(i int, _ *yaml.Node) error {
+		if i == docs-1 {
+			runtime.GC()
+			runtime.ReadMemStats(&last)
+		}
+		return nil
+	})
+	if err != nil || last.HeapAlloc == 0 {
+		t.Fatalf("EachDocument = %v; the last document was not reached", err)
+	}
+	if grew := int64(last.HeapAlloc) - int64(base.HeapAlloc); grew > 8<<20 {
+		t.Errorf("the live heap grew by %d bytes over %d documents; want one document held at a time", grew, docs)
 	}
 }

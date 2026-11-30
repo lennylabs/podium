@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"runtime"
 	"runtime/debug"
@@ -65,6 +66,30 @@ func Documents(data []byte, outs ...any) (int, error) {
 		}
 	}
 	return len(outs), nil
+}
+
+// EachDocument reads the documents of the stream in data in turn, each into
+// one yaml.Node that the next document replaces, and calls fn with the index
+// and the node of each. It returns nil at the end of the stream, the error of
+// the first document that does not parse or that makes the decoder panic
+// (wrapping ErrUnprocessable), and the first error of fn, and reads no
+// further. A single node is live at a time, so the memory the walk holds is
+// bounded by the largest document, whatever the number of documents.
+func EachDocument(data []byte, fn func(index int, doc *yaml.Node) error) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	for i := 0; ; i++ {
+		doc = yaml.Node{}
+		if err := decodeDocument(dec, i, &doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		if err := fn(i, &doc); err != nil {
+			return err
+		}
+	}
 }
 
 // decodeDocument decodes the next document of dec into out, the index-th of

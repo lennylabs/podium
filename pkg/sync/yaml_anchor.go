@@ -1,7 +1,6 @@
 package sync
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -49,36 +48,24 @@ func parseStateYAML(data []byte) (*yaml.Node, error) {
 // anchor anywhere a reader of the stream could reach. yaml.v3 reads the
 // documents in turn and stops at the first that does not parse, and so does
 // this check, so a later document that does not parse ends it and does not
-// refuse the file.
+// refuse the file. The documents are read one at a time by yaml.v3's own
+// scanner, so every line break it reads (LF, CR, NEL, LS, and PS) separates
+// documents here as it does there, and the memory the check holds is that of
+// one document, whatever the number of documents.
 //
 // Spec: §7.5.2 (YAML anchors and aliases)
 func refuseLaterAnchors(data []byte) error {
-	// Each later document begins with a "---" at the start of a line, so
-	// their count bounds the documents of the stream.
-	docs := make([]yaml.Node, documentMarkers(data)+1)
-	outs := make([]any, len(docs))
-	for i := range docs {
-		outs[i] = &docs[i]
-	}
-	n, _ := yamlsafe.Documents(data, outs...)
-	for i := 1; i < n; i++ {
-		if err := refuseAnchors(&docs[i]); err != nil {
-			return err
+	var refused error
+	// The walk stops at a document that does not parse, which ends the
+	// check without refusing the file, so its error is not returned.
+	_ = yamlsafe.EachDocument(data, func(index int, doc *yaml.Node) error {
+		if index == 0 {
+			return nil
 		}
-	}
-	return nil
-}
-
-// documentMarkers counts the lines of data that begin with "---", an upper
-// bound on the document start markers of the stream.
-func documentMarkers(data []byte) int {
-	n := 0
-	for line := range bytes.Lines(data) {
-		if bytes.HasPrefix(line, []byte("---")) {
-			n++
-		}
-	}
-	return n
+		refused = refuseAnchors(doc)
+		return refused
+	})
+	return refused
 }
 
 // decodeStateYAML decodes a sync.yaml or sync.lock body into out after
