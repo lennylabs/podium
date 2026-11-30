@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/internal/buildinfo"
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/sign"
 )
@@ -156,7 +157,7 @@ func resolveDuration(raw, name string, def time.Duration, allowZero bool) durati
 	if raw == "" {
 		return durationSetting{value: def, source: "default"}
 	}
-	d, err := time.ParseDuration(raw)
+	d, err := duration.Parse(raw)
 	switch {
 	case err == nil && (d > 0 || allowZero && d == 0):
 		return durationSetting{value: d, raw: raw, source: name}

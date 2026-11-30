@@ -15,6 +15,7 @@
 package yamlsafe
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log"
@@ -50,6 +51,29 @@ func Decode(n *yaml.Node, out any) (err error) {
 	return n.Decode(out)
 }
 
+// Documents decodes the successive documents of the stream in data into outs,
+// in order, as successive Decode calls of a yaml.Decoder do. It stops at the
+// first error and returns how many documents it decoded before it, with that
+// error: io.EOF when the stream holds fewer documents than outs, the
+// decoder's own error for a document that does not parse, and an error that
+// wraps ErrUnprocessable for a document that made the decoder panic.
+func Documents(data []byte, outs ...any) (int, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for i, out := range outs {
+		if err := decodeDocument(dec, i, out); err != nil {
+			return i, err
+		}
+	}
+	return len(outs), nil
+}
+
+// decodeDocument decodes the next document of dec into out, the index-th of
+// its stream, and recovers a panic of the decoder as Unmarshal does.
+func decodeDocument(dec *yaml.Decoder, index int, out any) (err error) {
+	defer recoverDecode(&err, decodeSite{what: "document", index: index, out: out})
+	return dec.Decode(out)
+}
+
 // decodeSite names a decode for the log line of a recovered panic. Its fields
 // are read before the decode runs, so formatting it after a panic reads no
 // value the panic may have left invalid, such as the line of a nil node.
@@ -57,6 +81,7 @@ type decodeSite struct {
 	what  string
 	bytes int
 	line  int
+	index int
 	out   any
 }
 
@@ -65,6 +90,9 @@ type decodeSite struct {
 func (s decodeSite) String() string {
 	if s.what == "unmarshal" {
 		return fmt.Sprintf("unmarshal of %d bytes into %T", s.bytes, s.out)
+	}
+	if s.what == "document" {
+		return fmt.Sprintf("decode of document %d of a stream into %T", s.index+1, s.out)
 	}
 	if s.line < 0 {
 		return fmt.Sprintf("decode of a nil node into %T", s.out)
@@ -76,7 +104,9 @@ func (s decodeSite) String() string {
 const modulePrefix = "github.com/lennylabs/podium/"
 
 // recoverDecode turns a panic of the decode it is deferred in into an error.
-// yaml.v3 leaves no state behind a decode, so the caller can go on after it.
+// An Unmarshal or a Decode leaves no state behind, so the caller can go on
+// after it. A yaml.Decoder keeps its parser state after a panic, which is why
+// Documents stops at the first error and never reads the stream further.
 //
 // Every recovered panic is logged in one line that names the decode and the
 // panic value, so an operator sees which document failed. A document that
@@ -139,8 +169,8 @@ func panicStartsInModule() bool {
 		return strings.HasPrefix(fn, modulePrefix) || strings.HasPrefix(fn, "main.")
 	}
 	// Unreachable: a panic recovered by a deferred call of this package has
-	// the frame of Unmarshal or Decode below it, which is not in the
-	// standard library.
+	// the frame of Unmarshal, Decode, or decodeDocument below it, which is
+	// not in the standard library.
 	return false
 }
 

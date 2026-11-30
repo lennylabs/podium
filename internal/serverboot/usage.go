@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/internal/clock"
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -48,7 +49,7 @@ type usageConfig struct {
 func usageConfigFromEnv(getenv func(string) string) usageConfig {
 	c := usageConfig{flushInterval: defaultUsageFlushInterval, retentionDays: defaultUsageRetentionDays, maxClientKeys: core.DefaultUsageMaxClientKeys}
 	if raw := strings.TrimSpace(getenv("PODIUM_USAGE_FLUSH_INTERVAL")); raw != "" {
-		d, err := time.ParseDuration(raw)
+		d, err := duration.Parse(raw)
 		if err != nil || d < minUsageFlushInterval {
 			c.err = fmt.Errorf("config.invalid: PODIUM_USAGE_FLUSH_INTERVAL must be a duration of at least 1s, got %q", raw)
 			return c

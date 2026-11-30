@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
@@ -297,7 +298,7 @@ func parseDebounce(w http.ResponseWriter, raw string) (time.Duration, bool) {
 	if raw == "" {
 		return 0, true
 	}
-	d, err := time.ParseDuration(raw)
+	d, err := duration.Parse(raw)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument",
 			fmt.Sprintf("debounce: %v", err))

@@ -3,6 +3,7 @@ package vectors_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -63,6 +64,8 @@ var syncYAMLBlockTexts = map[string]string{
 	"root-max-age-integer":               "root_max_age: 0\n",
 	"root-max-age-overflow":              "root_max_age: 3000000h\n",
 	"root-max-age-overflow-by-one":       "root_max_age: 9223372036854775808ns\n",
+	"root-max-age-sum-wraps":             "root_max_age: 9223372036854775808ns9223372036854775808ns\n",
+	"root-max-age-sum-wraps-then-hour":   "root_max_age: 9223372036854775808ns9223372036854775808ns1h\n",
 	"policy-file-empty":                  "policy_file: \"\"\n",
 	"trusted-root-file-empty":            "trusted_root_file: \"\"\n",
 	"overlay-empty":                      "overlay: \"\"\n",
@@ -134,21 +137,191 @@ var syncYAMLFileTexts = map[string]string{
 	"comment-after-keys":            "defaults: # shared\n  attestation: # x\n    policy: require # y\n",
 }
 
-// syncYAMLBlockVectors reads each case with pkg/sync.ReadAttestationBlock.
-func syncYAMLBlockVectors(t *testing.T) []syncYAMLBlockVector {
+// syncYAMLParityTexts are cases of the sync_yaml_block section given as the
+// whole file, each pinning one way in which a fuzz of the three readers
+// found podium-py or podium-ts reading a file otherwise than
+// pkg/sync.ReadAttestationBlock. podium-py reads the file with PyYAML's
+// scanner under yaml.v3's rules, so it agrees on every case: yaml.v3 scans
+// two tokens past the end of the first document, refuses an unknown
+// directive, ends a plain scalar at a ":" only before white space, takes a
+// tab after a tag, a directive, or a block scalar header, refuses a tab in
+// the indentation of a block scalar, and consumes the lines of blanks and
+// tabs between comment lines; a quoted "<<" is no merge key. podium-ts
+// refuses each case that Go refuses: a flow key that a line break, of any
+// kind, parts from its ":", a block value or key that begins with a token,
+// a comment inside a key, a merge key whose value is no mapping, a second
+// document marker, a plain "<<" as a string value, a tab after "- ", and a
+// file the schema decode refuses for the type of a nested field.
+//
+// Spec: §7.5.2 (defaults.attestation), §7.6.3
+var syncYAMLParityTexts = map[string]string{
+	"lookahead-error-after-document":         "defaults:\n  attestation:\n    policy: require\n---\nx\ny: 1\n",
+	"lookahead-directive-after-document-end": "defaults:\n  attestation:\n    policy: require\n...\n%FOO\n",
+	"directive-unknown":                      "%FOO bar\n---\ndefaults:\n  attestation:\n    policy: require\n",
+	"directive-tab-before-comment":           "%YAML 1.1\t# c\n---\ndefaults:\n  attestation:\n    policy: require\n",
+	"flow-colon-before-brace":                "defaults:\n  attestation: {policy: require, overlay:}\n",
+	"flow-colon-before-flow-mapping":         "defaults: {attestation:{policy: require}}\n",
+	"flow-colon-as-value":                    "defaults:\n  attestation: {policy: require, trusted_root_file: :}\n",
+	"flow-question-in-scalar":                "defaults:\n  attestation: {policy: req?uire}\n",
+	"flow-key-break-lf":                      "defaults:\n  attestation: {policy\n: require}\n",
+	"flow-key-break-crlf":                    "defaults:\n  attestation: {policy\r\n: require}\n",
+	"flow-key-break-cr":                      "defaults:\n  attestation: {policy\r: require}\n",
+	"flow-key-break-nel":                     "defaults:\n  attestation: {policy\u0085: require}\n",
+	"flow-key-break-ls":                      "defaults:\n  attestation: {policy\u2028: require}\n",
+	"flow-key-break-ps":                      "defaults:\n  attestation: {policy\u2029: require}\n",
+	"flow-quoted-key-break":                  "defaults:\n  attestation: {policy: require, \"overlay\"\n: allow}\n",
+	"flow-key-spans-lines":                   "defaults:\n  attestation: {policy: require, polic\n y_file: p.json}\n",
+	"flow-value-spans-lines-ls":              "defaults:\n  attestation: {policy: require, policy_file: p.\u2028 json}\n",
+	"merge-key-quoted":                       "defaults:\n  \"<<\": x\n  attestation:\n    policy: require\n",
+	"merge-key-scalar":                       "defaults:\n  <<: x\n  attestation:\n    policy: require\n",
+	"merge-tag-value":                        "defaults:\n  attestation:\n    policy_file: <<\n",
+	"tag-tab-after":                          "defaults:\n  attestation:\n    policy: !!str\trequire\n",
+	"tag-handle-not-closed":                  "x: !~!binary y\ndefaults:\n  attestation:\n    policy: require\n",
+	"block-scalar-tab-after-header":          "defaults:\n  attestation:\n    policy_file: |-\t# c\n      p.json\n",
+	"block-scalar-tab-in-indentation":        "defaults:\n  attestation:\n    policy_file: |-\n      \tp.json\n",
+	"comment-tab-line-between-comments":      "# a\n\t\n# b\ndefaults:\n  attestation:\n    policy: require\n",
+	"comment-tab-line-after-line-comment":    "defaults: # a\n\t\n# b\n  attestation:\n    policy: require\n",
+	"comment-tab-line-after-document-start":  "--- # a\n\t\n# b\ndefaults:\n  attestation:\n    policy: require\n",
+	"block-value-sequence-entry":             "defaults:\n  attestation:\n    policy: require\n  registry: -\n",
+	"block-value-flow-entry":                 "defaults:\n  registry: ,x\n  attestation:\n    policy: require\n",
+	"block-key-comment":                      "defaults:\n  registry #x: 1\n  attestation:\n    policy: require\n",
+	"sequence-entry-tab":                     "targets:\n  - \tid: t\ndefaults:\n  attestation:\n    policy: require\n",
+	"document-second-marker":                 "---\n---\ndefaults:\n  attestation:\n    policy: require\n",
+	"bom-two-then-later-key":                 "\ufeff\ufeffx: 1\ndefaults:\n  attestation:\n    policy: require\n",
+	"schema-command-timeout-integer": "targets:\n  - id: t\n    workflow:\n      prepare:\n        - run: [git]\n          timeout: 30\n" +
+		"defaults:\n  attestation:\n    policy: require\n",
+	"schema-command-timeout-sum-wraps": "targets:\n  - id: t\n    workflow:\n      prepare:\n        - run: [git]\n" +
+		"          timeout: 9223372036854775808ns9223372036854775808ns\ndefaults:\n  attestation:\n    policy: require\n",
+	"schema-git-remote-sequence":  "targets:\n  - id: t\n    git: {remote: [a]}\ndefaults:\n  attestation:\n    policy: require\n",
+	"schema-merged-plugin-scalar": "targets:\n  - id: t\n    <<: {plugins: [1]}\ndefaults:\n  attestation:\n    policy: require\n",
+	"schema-command-bool-word": "targets:\n  - id: t\n    workflow: {prepare: [{skip_if_no_changes: maybe}]}\n" +
+		"defaults:\n  attestation:\n    policy: require\n",
+	"schema-command-bool-yes": "targets:\n  - id: t\n    workflow: {prepare: [{skip_if_no_changes: yes}]}\n" +
+		"defaults:\n  attestation:\n    policy: require\n",
+}
+
+// syncYAMLParity2Texts are the cases of the second review of the reader
+// parity. The Go readers refuse a key that the node walk and the schema
+// decode read as two names (an alias key, a !!binary key) and content after
+// the first document with no "---", which yaml.Unmarshal would drop.
+// podium-py reads a !!binary value as its decoding, refuses an escape of a
+// surrogate, and takes the year 0000 as a date. podium-ts refuses a tab
+// after "-" at the end of a line, a "#" that begins a token in a flow
+// collection, an integer that only a base prefix in capitals or an
+// underscore after the sign makes, a key longer than 1024 characters, and
+// an empty entry of a flow sequence. podium-py ends a flow sequence entry
+// "?" as yaml.v3 does, reads a float that begins with "." and holds "_"
+// between digits as a float, and checks a stale simple key where yaml.v3
+// checks it.
+// podium-py refuses a document nested deeper than 256 levels (§7.6.3).
+//
+// Spec: §7.5.2 (defaults.attestation), §7.6.3
+var syncYAMLParity2Texts = map[string]string{
+	"key-alias":                  "x: &k defaults\n*k :\n  attestation:\n    policy: require\n",
+	"key-binary-defaults":        "!!binary ZGVmYXVsdHM=: 1\n" + syncYAMLRequire,
+	"key-binary-attestation":     "defaults:\n  !!binary YXR0ZXN0YXRpb24=: {policy: require}\n",
+	"key-binary-plain":           "!!binary defaults:\n  attestation:\n    policy: require\n",
+	"value-binary-timeout":       "targets: [{workflow: {prepare: [{run: [git], timeout: !!binary MzBz}]}}]\n" + syncYAMLRequire,
+	"document-root-then-key":     "{}defaults:\n  attestation:\n    policy: require\n",
+	"document-root-then-text":    "{}\n" + syncYAMLRequire,
+	"document-after-end-marker":  syncYAMLRequire + "...\nx: 1\n",
+	"document-second-bad":        syncYAMLRequire + "---\nx: [\n",
+	"escape-surrogate":           "defaults:\n  registry: \"\\uD800\"\n  attestation:\n    policy: require\n",
+	"timestamp-year-zero":        syncYAMLRequire + "    policy_file: 0000-01-01\n",
+	"timestamp-leap-year-zero":   syncYAMLRequire + "    layer_roots: {0000-02-29: a}\n",
+	"sequence-entry-tab-end":     "targets:\n- \t\n" + syncYAMLRequire,
+	"sequence-entry-tab-only":    "targets:\n-\t\n" + syncYAMLRequire,
+	"flow-hash-after-brace":      "listing_budgets: {#x: 1}\n" + syncYAMLRequire,
+	"flow-hash-after-comma":      "listing_budgets: [a,#b]\n" + syncYAMLRequire,
+	"flow-hash-layer-roots":      syncYAMLRequire + "    layer_roots: {team: a/b,#: c, other: d\n      }\n",
+	"int-hex-capital":            syncYAMLRequire + "    policy_file: 0X1\n",
+	"int-octal-capital":          syncYAMLRequire + "    policy_file: 0O7\n",
+	"int-binary-capital-key":     syncYAMLRequire + "    layer_roots: {0B1: a}\n",
+	"int-plus-underscore":        syncYAMLRequire + "    policy_file: +_1\n",
+	"int-minus-underscore":       syncYAMLRequire + "    policy_file: -_1\n",
+	"key-1024-characters":        strings.Repeat("k", 1024) + ": 1\n" + syncYAMLRequire,
+	"key-1025-characters":        strings.Repeat("k", 1025) + ": 1\n" + syncYAMLRequire,
+	"key-long-before-block":      "defaults:\n  " + strings.Repeat("x", 1014) + "attestation: {policy: require}\n",
+	"nesting-deeper-than-256":    "x: " + strings.Repeat("[", 256) + strings.Repeat("]", 256) + "\n" + syncYAMLRequire,
+	"float-dot-underscore":       syncYAMLRequire + "    trusted_root_file: .1_0\n",
+	"flow-sequence-empty-entry":  "x:\n  - [a,,\n]\n" + syncYAMLRequire,
+	"flow-sequence-key-empty":    "x: [? ]\n" + syncYAMLRequire,
+	"document-start-stale-key":   "---\n...\n-\n--\n" + syncYAMLRequire,
+	"key-tagged-seq-profile":     "profiles: {!!seq p: {include: [a]}}\n" + syncYAMLRequire,
+	"int-prefix-only-0b":         syncYAMLRequire + "    policy_file: 0b\n",
+	"int-prefix-only-0o":         syncYAMLRequire + "    policy_file: 0o\n",
+	"int-prefix-only-0b-under":   syncYAMLRequire + "    policy_file: 0b_\n",
+	"int-prefix-only-elsewhere":  "x: [0b, 0o, 0b_, 0o__, -0b]\n" + syncYAMLRequire,
+	"escape-above-unicode":       "defaults:\n  registry: \"\\U00110000\"\n  attestation:\n    policy: require\n",
+	"escape-above-unicode-lines": syncYAMLRequire + "    policy_file: \"a\n      \\U00110000\"\n",
+}
+
+// syncYAMLRequire is a file whose block sets policy: require.
+const syncYAMLRequire = "defaults:\n  attestation:\n    policy: require\n"
+
+// syncYAMLTexts returns the text of each case of the sync_yaml_block section
+// by its name.
+func syncYAMLTexts(t *testing.T) map[string]string {
 	t.Helper()
 	texts := map[string]string{}
 	for name, body := range syncYAMLBlockTexts {
 		texts[name] = "defaults:\n  attestation:\n" + indent(body, "    ")
 	}
-	for name, text := range syncYAMLFileTexts {
-		if _, dup := texts[name]; dup {
-			t.Fatalf("case %q is named twice", name)
+	for _, cases := range []map[string]string{syncYAMLFileTexts, syncYAMLParityTexts, syncYAMLParity2Texts} {
+		for name, text := range cases {
+			if _, dup := texts[name]; dup {
+				t.Fatalf("case %q is named twice", name)
+			}
+			texts[name] = text
 		}
-		texts[name] = text
 	}
+	return texts
+}
+
+// Spec: §7.5.2 (defaults.attestation), §4.7.11 (Keys) — the Go entry points
+// read every case alike: ReadAttestationBlock, which podium sync runs, and
+// the schema decode of ReadConfigFile with CheckRepeatedKeys and
+// Defaults.AttestationBlock, which podium-mcp runs on a workspace file.
+func TestSyncYAMLBlock_EntryPointsAgree(t *testing.T) {
+	t.Parallel()
+	for name, text := range syncYAMLTexts(t) {
+		path := filepath.Join(t.TempDir(), "sync.yaml")
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		walk, werr := sync.ReadAttestationBlock(path)
+		decoded, derr := decodedBlock(path, []byte(text))
+		if (werr == nil) != (derr == nil) {
+			t.Errorf("%s: ReadAttestationBlock: %v; the schema decode: %v", name, werr, derr)
+			continue
+		}
+		if werr == nil && !reflect.DeepEqual(walk, decoded) {
+			t.Errorf("%s: ReadAttestationBlock reads %+v, the schema decode %+v", name, walk, decoded)
+		}
+	}
+}
+
+// decodedBlock reads the block of the file at path as podium-mcp reads a
+// workspace sync.yaml.
+func decodedBlock(path string, raw []byte) (*sync.AttestationBlock, error) {
+	cfg, err := sync.ReadConfigFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := sync.CheckRepeatedKeys(raw); err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return nil, nil
+	}
+	return cfg.Defaults.AttestationBlock(path)
+}
+
+// syncYAMLBlockVectors reads each case with pkg/sync.ReadAttestationBlock.
+func syncYAMLBlockVectors(t *testing.T) []syncYAMLBlockVector {
+	t.Helper()
 	var out []syncYAMLBlockVector
-	for name, text := range texts {
+	for name, text := range syncYAMLTexts(t) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "sync.yaml")
 		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
