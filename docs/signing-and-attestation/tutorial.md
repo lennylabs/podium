@@ -80,7 +80,7 @@ trust preset github-actions resolved for acme/finance-skills:
 }
 ```
 
-Configure the webhook the registration prints on the repository, as [Keeping layers current](../deployment/content/layer-sources#keeping-layers-current) describes, so each push to `podium/signed` starts an ingest. A layer that is already registered gets the same policy from `podium layer update`, which takes no `--trust-preset`: pass `--ref podium/signed`, `--trust warn`, a `--trust-signer` with the issuer and the identity above, and `--trust-source-repository-id`, `--trust-source-owner-id`, and `--trust-source-repository-ref` with the values above, as [Trust policy flags](../reference/cli#trust-policy-flags) describes.
+Configure the webhook the registration prints on the repository, as [Keeping layers current](../deployment/content/layer-sources#keeping-layers-current) describes, so each push to `podium/signed` starts an ingest. A layer that is already registered gets the same policy from `podium layer update`, which takes no `--trust-preset`: pass `--ref podium/signed`, `--trust warn`, a `--trust-signer` with the issuer and the identity above, and `--trust-source-repository https://github.com/acme/finance-skills`, `--trust-source-repository-id`, `--trust-source-owner-id`, and `--trust-source-repository-ref` with the values above, so the stored policy equals the one the preset stores, as [Trust policy flags](../reference/cli#trust-policy-flags) describes.
 
 ## 4. Check the result of the ingest
 

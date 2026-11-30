@@ -21,29 +21,27 @@ Signing paths
 The author path runs once per signed state. The delivery path runs on every load.
 
 AUTHOR PATH
-  LAYER REPOSITORY             SIGNED BRANCH                 REGISTRY
-  +----------------------+     +------------------------+    +-------------------------------+
-  | Signing workflow     |push | podium/signed          |    | At ingest                     |
-  | podium attest        | ==> | the content and its    | => | verifies the bundles against  |
-  | a signing tool signs |     | bundles in             |    | the layer trust policy        |
-  |   them               |     | .podium/attestations/  |ingest stores links and outcomes   |
-  | podium attest import |     |                        |    |...............................|
-  +----------------------+     +------------------------+    | On each load                  |
-                                                             | signs the served record       |
-                                                             | with the registry key         |
-                                                             +-------------------------------+
-DELIVERY PATH                                                                |
-The registry key signs every record.        record, delivery signature, links|
-podium-mcp and podium sync check it,                                         v
-and so does an SDK that holds a key.                         CONSUMER
-                                                             +-------------------------------+
-                                                             | podium-mcp, podium sync, SDK  |
-                                                             | 1. checks the delivery        |
-                                                             |    signature                  |
-                                                             | 2. verifies the bundles       |
-                                                             |    against its own            |
-                                                             |    attestation policy         |
-                                                             +-------------------------------+
+  LAYER REPOSITORY                   SIGNED BRANCH                  REGISTRY
+  +---------------------------+      +-----------------------+      +-------------------------------+
+  | Signing workflow          | push | podium/signed         |ingest| At ingest                     |
+  | podium attest             | ===> | the content and its   | ===> | verifies the bundles against  |
+  | a signing tool signs them |      | bundles in            |      | the layer trust policy        |
+  | podium attest import      |      | .podium/attestations/ |      | stores links and outcomes     |
+  +---------------------------+      +-----------------------+      | . . . . . . . . . . . . . . . |
+                                                                    | On each load                  |
+                                                                    | signs the served record       |
+                                                                    | with the registry key         |
+                                                                    +-------------------------------+
+DELIVERY PATH                                                                       |
+The registry key signs every record.              record, delivery signature, links |
+podium-mcp and podium sync check it,                                                v
+and so does an SDK that holds a key.                                CONSUMER
+                                                                    +----------------------------------+
+                                                                    | podium-mcp, podium sync, SDK     |
+                                                                    | 1. checks the delivery signature |
+                                                                    | 2. verifies the bundles against  |
+                                                                    |    its own attestation policy    |
+                                                                    +----------------------------------+
 
 The consumer's attestation check runs on its own machine with its own trusted signers and roots.
 -->

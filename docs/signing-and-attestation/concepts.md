@@ -39,7 +39,7 @@ With **keyless signing**, the signer holds no long-lived key. For each signing r
 
 ## Identity
 
-The identity in a keyless certificate comes from an OpenID Connect (OIDC) token that the signer presents to the certificate authority. A certificate records it as the **issuer**, the URL of the identity provider that issued the token, and the **identity**, which the certificate authority derives from the token's claims. For a CI job, the identity names the workflow that ran and the ref it ran from. For a GitHub Actions workflow, the issuer and the identity read as follows:
+The identity in a keyless certificate comes from an OpenID Connect (OIDC) token that the signer presents to the certificate authority. A certificate records it as the **issuer**, the URL of the identity provider that issued the token, and the **identity**, which the certificate authority derives from the token's claims. For a CI job, the identity names the workflow file and its ref. For a GitHub Actions workflow, the issuer and the identity read as follows:
 
 ```text
 issuer:   https://token.actions.githubusercontent.com
@@ -95,21 +95,21 @@ ASCII fallback for the diagram above (attestation-bundle):
 What an attestation signs
 Digests of the files become the subjects of a signed statement, and a bundle carries it.
 
-  FILES                          STATEMENT                          BUNDLE
-  +-------------------------+    +------------------------------+   +------------------------------+
-  | One artifact package    |    | Subjects and a predicate type|   | *.sigstore.json              |
-  | ARTIFACT.md             |    | name + sha256 digest         |   | DSSE envelope: statement     |
-  | SKILL.md                | => | name + sha256 digest         | =>|   and its signature          |
-  | resources               |hash| ...                          |sign| certificate: signer identity|
-  | and every other package |    | predicateType: <uri>         |   | log entry or timestamp       |
-  +-------------------------+    +------------------------------+   +------------------------------+
-                                                                                  |
-                                                                                  v
-  A signature covers the listed digests alone.                      VERIFIER
-  Content the statement does not list is not covered.               +------------------------------+
-                                                                    | checks the bundle offline    |
-                                                                    | against a trusted root       |
-                                                                    +------------------------------+
+  FILES                            STATEMENT                              BUNDLE
+  +-------------------------+      +-------------------------------+      +------------------------------+
+  | One artifact package    | hash | Subjects and a predicate type | sign | *.sigstore.json              |
+  | ARTIFACT.md             | ===> | name + sha256 digest          | ===> | DSSE envelope: statement     |
+  | SKILL.md                |      | name + sha256 digest          |      |   and its signature          |
+  | resources               |      | ...                           |      | certificate: signer identity |
+  | and every other package |      | predicateType: <uri>          |      | log entry or timestamp       |
+  +-------------------------+      +-------------------------------+      +------------------------------+
+                                                                                          |
+                                                                                          v
+                                                                          VERIFIER
+  A signature covers the listed digests alone.                            +------------------------------+
+  Content the statement does not list is not covered.                     | checks the bundle offline    |
+                                                                          | against a trusted root       |
+                                                                          +------------------------------+
 -->
 
 - **Proves:** together with a trusted root, everything the signature, the identity, and the timestamp prove, without a call to any service at verification time.

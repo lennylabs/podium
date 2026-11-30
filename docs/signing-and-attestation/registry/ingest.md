@@ -54,7 +54,11 @@ podium layer reingest finance
 
 ## Recover from a refusal
 
-A refusal whose cause is a state that no signing run produced, such as `no_bundle`, `incomplete`, or `layer_digest`, clears when the signing workflow runs again on the current tip of the main branch. Other refusals need an operator or a policy change: a bundle that no signer accepts (`no_accepted_bundle`), an invalid policy (`ingest.attestation_policy_invalid`), a stale trusted root (`ingest.attestation_root_stale`), a package name that no subject can hold (`subject_name`), a Git fetch that reached its deadline (`fetch_deadline`), and a stale state. [Troubleshooting](../troubleshooting#podium-layer-show-and-podium-layer-reingest) gives the fix for each code. A stale state needs the mark reset that follows.
+Who clears a refusal depends on its cause. [Troubleshooting](../troubleshooting#podium-layer-show-and-podium-layer-reingest) gives the fix for each code, and `podium layer show` prints it as the next step.
+
+- **The author signs again.** The signing workflow runs again on the current tip of the main branch for `no_bundle`, `incomplete`, `layer_digest`, and the stale states `mark` and `not_descendant`, after the signing machine's clock is corrected for `signed_time_ahead`, and with `recover` set for `limits`.
+- **The author changes the content or the recipe.** `subject_name` needs a package directory renamed, `no_layer_subject` needs the `--root` that the workflow passes to `podium attest` to match the layer's root, `not_in_history` needs each published commit to have the signed commit as a parent, and `unreadable` needs the bundle file in place of the entry the details name.
+- **The operator acts.** `no_accepted_bundle` needs the layer's signers compared with the certificates, and a policy change when they differ. `ingest.attestation_policy_invalid` needs a policy update, `ingest.attestation_root_stale` the registry's access to the Sigstore TUF repository or a root file, and `fetch_deadline` a longer `PODIUM_GIT_FETCH_TIMEOUT`. A mark reset, which follows, is needed only after a change of the layer's source or a rewrite of the signed branch.
 
 The mark only moves forward, so a replay of an older signed state is refused as `ingest.attestation_stale`. A legitimate rollback is a new commit that the signing workflow attests. To accept an older signed state, or after a rewrite of the signed branch, reset the mark with the reingest that applies it:
 
