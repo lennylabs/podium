@@ -426,6 +426,16 @@ func (s *SQLite) DeactivateTenant(ctx context.Context, id string) error {
 // differing hash is the conflict (ErrImmutableViolation), an identical
 // hash is the idempotent retry.
 func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
+	return sqlitePlaceManifest(ctx, s.db, rec, nil)
+}
+
+// sqlitePlaceManifest is the put PutManifest, PutManifestWithVectorPending,
+// and TakeArtifact share, run on ex, which is the database or a transaction.
+// It inserts rec, restores a tombstoned row of rec's layer with rec's hash, or
+// classifies the row that holds the key. With pending set, it writes the
+// outbox row when it inserted or restored the manifest, and not on an
+// idempotent put, so an unchanged artifact is not queued again.
+func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pending *VectorPending) error {
 	ingestedAt := rec.IngestedAt
 	if ingestedAt.IsZero() {
 		ingestedAt = time.Now().UTC()
@@ -439,7 +449,7 @@ func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := ex.ExecContext(ctx, `
 		INSERT INTO manifests
 			(tenant_id, artifact_id, version, content_hash, type, description,
 			 tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body, skill_raw,
@@ -464,25 +474,39 @@ func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if err != nil {
 		return err
 	}
-	if n > 0 {
-		return nil // inserted these bytes
+	written := n > 0
+	if !written {
+		if written, err = sqliteRevive(ctx, ex, rec, ingestedAt, resources, failure); err != nil {
+			return err
+		}
 	}
-	if revived, err := sqliteRevive(ctx, s.db, rec, ingestedAt, resources, failure); err != nil || revived {
-		return err
+	if !written {
+		// The row already existed (a prior ingest, or the winner of a
+		// concurrent race). Read the stored hash back to classify.
+		var existing, layer string
+		err = ex.QueryRowContext(ctx, `
+			SELECT content_hash, layer FROM manifests
+			WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
+			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer)
+		if err != nil {
+			return err
+		}
+		return classifyExistingManifest(rec, existing, layer)
 	}
-	// The row already existed (a prior ingest, or the winner of a
-	// concurrent race). Read the stored hash back to classify; immutable
-	// rows are never deleted, so the SELECT always finds it.
-	var existing, layer string
-	var deleted bool
-	err = s.db.QueryRowContext(ctx, `
-		SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
-	if err != nil {
-		return err
+	if pending == nil {
+		return nil
 	}
-	return classifyExistingManifest(rec, existing, layer, deleted)
+	_, err = ex.ExecContext(ctx, `
+		INSERT INTO vector_pending
+			(tenant_id, artifact_id, version, text, enqueued_at, attempts, next_retry_at, last_error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, '')
+		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
+			text = excluded.text, enqueued_at = excluded.enqueued_at,
+			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = ''`,
+		rec.TenantID, rec.ArtifactID, rec.Version, []byte(pending.Text),
+		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano), pending.Attempts,
+		pending.NextRetryAt.UTC().Format(time.RFC3339Nano))
+	return err
 }
 
 // sqliteRevive restores a tombstoned row of rec's (artifact_id, version) that
@@ -626,81 +650,12 @@ func softDeleteBatches(ctx context.Context, tx *sql.Tx, stamp, tenantID, layerID
 // the manifest no-op without re-queuing, and a differing hash rolls back with
 // ErrImmutableViolation.
 func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending) error {
-	ingestedAt := rec.IngestedAt
-	if ingestedAt.IsZero() {
-		ingestedAt = time.Now().UTC()
-	}
-	stampDeprecation(&rec)
-	resources, err := MarshalResources(rec.Resources)
-	if err != nil {
-		return fmt.Errorf("marshal resources: %w", err)
-	}
-	failure, err := failureColumn(rec.AttestationFailure)
-	if err != nil {
-		return err
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO manifests
-			(tenant_id, artifact_id, version, content_hash, type, description,
-			 tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body, skill_raw,
-			 signature, search_visibility, resources, deprecated_at, deleted_at, package_digest,
-			 attestation_outcome, attestation_failure, attestation_evaluated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (tenant_id, artifact_id, version) DO NOTHING`,
-		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash,
-		rec.Type, rec.Description,
-		strings.Join(rec.Tags, "\n"),
-		rec.Sensitivity, rec.Layer,
-		boolToInt(rec.Deprecated),
-		ingestedAt.UTC().Format(time.RFC3339Nano),
-		rec.Frontmatter, rec.Body, rec.SkillRaw,
-		rec.Signature, rec.SearchVisibility, resources,
-		nullTimeText(rec.DeprecatedAt), nullTimeText(rec.DeletedAt), rec.PackageDigest,
-		rec.AttestationOutcome, failure, nullTimeText(rec.AttestationEvaluatedAt))
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	revived := false
-	if n == 0 {
-		if revived, err = sqliteRevive(ctx, tx, rec, ingestedAt, resources, failure); err != nil {
-			return err
-		}
-	}
-	if n == 0 && !revived {
-		var existing, layer string
-		var deleted bool
-		err = tx.QueryRowContext(ctx, `
-			SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
-			WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
-		if err != nil {
-			return err
-		}
-		if err := classifyExistingManifest(rec, existing, layer, deleted); err != nil {
-			return err
-		}
-		return tx.Commit() // idempotent — same hash, no re-queue
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO vector_pending
-			(tenant_id, artifact_id, version, text, enqueued_at, attempts, next_retry_at, last_error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '')
-		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
-			text = excluded.text, enqueued_at = excluded.enqueued_at,
-			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = ''`,
-		rec.TenantID, rec.ArtifactID, rec.Version, []byte(pending.Text),
-		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano), pending.Attempts,
-		pending.NextRetryAt.UTC().Format(time.RFC3339Nano)); err != nil {
+	if err := sqlitePlaceManifest(ctx, tx, rec, &pending); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1149,15 +1104,61 @@ func (s *SQLite) IsOperator(ctx context.Context, identity string) (bool, error) 
 	return true, nil
 }
 
-// PutLayerConfig inserts or replaces a layer config.
+// PutLayerConfig is the registration write: it inserts the row, or replaces
+// the held row, live or soft-deleted, with cfg, its tombstone included.
 func (s *SQLite) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 	return sqlitePutLayer(ctx, s.db, cfg)
 }
 
-// PutLayerConfigKeepingVisibility writes cfg and keeps the visibility
-// members of a row the store holds.
+// PutLayerConfigKeepingVisibility writes cfg over the live row and keeps its
+// visibility members.
 func (s *SQLite) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error {
-	return sqliteUpsertLayer(ctx, s.db, cfg, layerKeepVisibilityAssignments)
+	return s.writeLiveLayer(ctx, cfg, layerKeepVisibilityAssignments, nil)
+}
+
+// writeLiveLayer writes cfg over the live row of its layer with assignments,
+// in one transaction, after check accepts the row; a nil check accepts every
+// live row of cfg's registration. The first statement takes the database's
+// write lock on the live row, so no unregister or registration can commit
+// between the check and the write. A layer with no live row, absent or
+// soft-deleted, and a live row of another registration, whose created_at
+// differs from cfg's, return ErrNotFound and write nothing, so a write built
+// from a row read earlier never registers an unregistered layer again and
+// never writes over a later registration of the ID.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (s *SQLite) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	live, err := rowsChanged(tx.ExecContext(ctx, `
+		UPDATE layer_configs SET ingest_claim = ingest_claim
+		WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL`, cfg.TenantID, cfg.ID))
+	if err != nil {
+		return err
+	}
+	if !live {
+		return ErrNotFound
+	}
+	var created string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT created_at FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID).Scan(&created); err != nil {
+		return err
+	}
+	if !sameRegistration(parseCreatedAtText(created), cfg.CreatedAt) {
+		return ErrNotFound
+	}
+	if check != nil {
+		if err := check(tx); err != nil {
+			return err
+		}
+	}
+	if err := sqliteUpsertLayer(ctx, tx, cfg, assignments); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // sqlitePutLayer writes cfg through ex, a database or a transaction.
@@ -1384,6 +1385,14 @@ func (s *SQLite) PurgeExpiredLayerDeletions(ctx context.Context, before time.Tim
 	return int(n), nil
 }
 
+// parseCreatedAtText reads the created_at column of a SQLite layer row, the
+// way every layer read does, so a live write compares the value a read
+// returned. A value that does not parse reads as the zero time.
+func parseCreatedAtText(col string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, col)
+	return t
+}
+
 func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 	var cfg LayerConfig
 	var userDefined, public, org int
@@ -1428,7 +1437,7 @@ func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 		cfg.Users = strings.Split(users, layerListSeparator)
 	}
 	if createdAt != "" {
-		cfg.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+		cfg.CreatedAt = parseCreatedAtText(createdAt)
 	}
 	cfg.DeletedAt = parseNullTimeText(deletedAt)
 	cfg.LastIngestedAt = parseNullTimeText(lastIngestedAt)

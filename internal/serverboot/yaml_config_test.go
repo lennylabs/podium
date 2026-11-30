@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Spec: §13.10 — registry.yaml supplies deployment defaults that env
@@ -206,6 +207,11 @@ func TestReadYAMLConfig_IdentityProviderKeysRoundTrip(t *testing.T) {
 		{key: "expected_organization", value: "acme", got: func(c *Config) string { return c.expectedOrganization }},
 		{key: "jwks_cache_ttl_seconds", value: "900", got: func(c *Config) string {
 			return strconv.Itoa(c.oauthJWKSCacheTTLSeconds)
+		}},
+		// §6.3.3: 0 is a meaningful grace (none), so the guard writes it to
+		// prove an explicit zero is not dropped as an unset value.
+		{key: "jwks_stale_grace_seconds", value: "0", got: func(c *Config) string {
+			return strconv.Itoa(int(c.oauthJWKSStaleGrace() / time.Second))
 		}},
 	}
 	t.Run("scalar audience", func(t *testing.T) { roundTripIdentityGuards(t, guards) })

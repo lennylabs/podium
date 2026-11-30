@@ -647,6 +647,9 @@ type ingestConflict struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    string `json:"version"`
 	Code       string `json:"code"`
+	// Concurrent marks a conflict another layer's concurrent ingest caused,
+	// which the layer's next ingest resolves (§7.3.1).
+	Concurrent bool `json:"concurrent"`
 }
 
 // ingestRejection is one artifact the cycle rejected rather than storing.
@@ -735,7 +738,11 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 	// so the author sees which artifact must have its version bumped. A snapshot
 	// with only conflicts surfaces as a 409 through the transport arm.
 	for _, c := range report.Conflicts {
-		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); bump the version\n", c.ArtifactID, c.Version, c.Code)
+		remedy := "bump the version"
+		if c.Concurrent {
+			remedy = "another layer's ingest stored this version while the cycle ran, and the layer's next ingest stores the artifact"
+		}
+		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); %s\n", c.ArtifactID, c.Version, c.Code, remedy)
 	}
 	// §13.10 / §4.6 / §4.7.8: an artifact dropped for a non-conflict reason
 	// (sensitivity floor, cross-layer collision, a declared extends:, quota,

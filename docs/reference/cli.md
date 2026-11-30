@@ -108,7 +108,7 @@ podium config show [--explain <key>] [--server] [--json]
 | Flag | Effect |
 |:--|:--|
 | `--explain <key>` | Print one key with its full resolution chain. |
-| `--server` | Print the resolved server configuration instead of the client `sync.yaml`. Each value shows its source: an environment variable, `registry.yaml`, or the default. API keys and DSNs are redacted. |
+| `--server` | Print the resolved server configuration instead of the client `sync.yaml`. Each value shows its source: an environment variable, `registry.yaml`, or the default. API keys and DSNs are redacted. A value the registry would refuse to start with, such as a `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` of `60s`, is shown as set and marked `(invalid)`, and its `config.invalid` refusal is printed on stderr as a warning; the command still exits 0. |
 | `--json` | Emit the output as JSON. |
 
 The command displays each `defaults` key that a scope sets, in the order `registry`, `harness`, `target`, `profile`, `verify_signatures`, and `on_unparseable`. It does not display `listing_budgets`. A `listing_budgets` value of the wrong YAML type fails the `sync.yaml` load in `podium sync` (see [Listing budget](#listing-budget)), and `podium config show` still displays the file's other keys and exits 0. A `sync.yaml` scope that cannot be read, does not parse, or holds a YAML anchor or alias makes the command print the error, with the file and, for an anchor, its line, and exit 1.
@@ -141,6 +141,7 @@ Notes:
 - The registry process does not serve that document itself. Discovery succeeds only when a fronting proxy or gateway publishes it. Otherwise, pass `--issuer` or set `PODIUM_OAUTH_AUTHORIZATION_ENDPOINT`.
 - Setting `PODIUM_NO_BROWSER` to a truthy value (`1`, `true`, `yes`, or `on`) has the same effect as `--no-browser`, for headless and CI environments.
 - Tokens are cached in the OS keychain, keyed by registry URL, so several registries can be authenticated at the same time.
+- On success without `--json`, when the IdP returns an ID token, `podium login` prints the identity it decodes from that token on stderr, for example `Logged in as: sub=alice email=alice@acme.com groups=engineering,finance`. A field the token does not carry is left out. An email the token does not mark verified, meaning its `email_verified` claim is not `true`, is printed as `email=alice@acme.com (unverified)`, because by default the registry does not match such an email against `users:` entries or SCIM group members. A registry that sets `PODIUM_ACCEPT_UNVERIFIED_EMAIL` matches it. [Verified email](../deployment/content/access-control#verified-email) describes the rule.
 - `podium login` is a no-op when the resolved registry is a filesystem path or one of the loopback defaults, `http://127.0.0.1:8080` or `http://localhost:8080`. It reports that the registry needs no authentication and exits.
 - A single-node server published at any other URL runs the full device-code flow, so a deployment that configures `oidc-jwt` authenticates the CLI through this command.
 - Where the registry enables the browser flow, the registry signs a browser in through its own authorization-code exchange instead.
@@ -1918,6 +1919,10 @@ podium cache prune [--dir <path>] [--days <n>] [--dry-run]
 
 The cache lives at `~/.podium/cache/` by default; override it with `PODIUM_CACHE_DIR`. Content cache entries are immutable, so pruning by age is safe.
 
+`podium-mcp` records each `(id, version)` resolution under the registry URL, the `PODIUM_TENANT_ID` value, and the identity of the credential that the registry call sent. The identity of a JWT is a digest of all its claims except those that change when the token is refreshed (`exp`, `iat`, `nbf`, `jti`, `auth_time`, `nonce`, `at_hash`, `c_hash`, `uti`, `rh`, and `aio`), so a token with another read scope, email, or group list is another identity, and a refreshed token of the same identity keeps its resolutions. The identity of any other token is its digest. A resolution that another identity or another registry recorded is a cache miss, in every cache mode and when the registry is unreachable. When `podium-mcp` cannot read its credential, as when the keychain refuses the read, every lookup misses.
+
+The scope does not follow a change of access. In `offline-first` and `offline-only`, and when the registry is unreachable, `podium-mcp` keeps serving an identity's own earlier resolutions after the registry stops granting that identity the artifact, until the cache entry is removed. Run `always-revalidate` with the registry reachable where a lost grant must take effect at once.
+
 ### `podium cache reset-revisions`
 
 Deletes the revision marks `podium-mcp` keeps for `latest` loads.
@@ -1955,6 +1960,8 @@ podium quota [--registry <url>]
 
 The search QPS, materialization rate, and audit volume limits are the values the registry enforces against the caller's tenant, after the deployment default replaces a zero tenant value.
 
+The storage usage covers the whole tenant only for a tenant admin. For every other caller it covers the artifacts that caller can see, and the output's `usage.scope` reads `visible`. See [Quota](http-api#quota).
+
 ---
 
 ## JSON output
@@ -1988,7 +1995,7 @@ The tables below list the variables that client processes read: the CLI, `podium
 | `PODIUM_REGISTRY` | Registry source: URL or filesystem path. |
 | `PODIUM_HARNESS` | Default harness adapter. |
 | `PODIUM_OVERLAY_PATH` | Workspace local-overlay path. |
-| `PODIUM_CACHE_DIR` | Content-addressed cache directory. Default `~/.podium/cache/`. |
+| `PODIUM_CACHE_DIR` | Content-addressed cache directory. Default `~/.podium/cache/`. `podium-mcp` keeps its resolutions there per registry and credential identity. |
 | `PODIUM_CACHE_MODE` | `always-revalidate` (default), `offline-first`, or `offline-only`. |
 | `PODIUM_MATERIALIZE_ROOT` | Default destination for `load_artifact` materialization. |
 | `PODIUM_SYNC_ON_UNPARSEABLE` | `keep` (default) or `remove`: what a filesystem-source `podium sync` does with the previous output of an artifact whose manifest does not parse. `--on-unparseable` overrides it. |

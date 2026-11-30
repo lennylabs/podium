@@ -137,8 +137,15 @@ func (p *linkPlan) clearRest(rowsByID map[string][]store.ManifestRecord) {
 	if p == nil || p.cycle.verifies() {
 		return
 	}
-	for _, rows := range rowsByID {
-		for _, row := range rows {
+	// The IDs are visited in sorted order, so the write lists its versions in
+	// one order on every run.
+	ids := make([]string, 0, len(rowsByID))
+	for id := range rowsByID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		for _, row := range rowsByID[id] {
 			if row.Layer != p.cycle.layer.ID || p.written[[2]string{row.ArtifactID, row.Version}] {
 				continue
 			}

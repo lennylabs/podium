@@ -178,23 +178,50 @@ func (s *Memory) DeactivateTenant(_ context.Context, id string) error {
 func (s *Memory) PutManifest(_ context.Context, rec ManifestRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.placeManifestLocked(rec, nil)
+}
+
+// placeManifestLocked is the put PutManifest, PutManifestWithVectorPending,
+// and TakeArtifact share, under the store lock. It stores rec, restores a
+// tombstoned row of rec's layer with rec's hash, or classifies the row that
+// holds the key. With pending set, it writes the outbox row when it stored or
+// restored the manifest, and not on an idempotent put.
+func (s *Memory) placeManifestLocked(rec ManifestRecord, pending *VectorPending) error {
+	write, err := s.putDecisionLocked(rec)
+	if err != nil || !write {
+		return err
+	}
+	s.writeManifestLocked(rec, pending)
+	return nil
+}
+
+// putDecisionLocked classifies a put of rec against the row that holds its
+// key: write is true for a free key and for a tombstoned row of rec's layer
+// with rec's hash, which the put restores, and false for the same bytes put
+// again on a live row, an idempotent no-op whose outbox row stands. A
+// refused put returns the classification's error.
+func (s *Memory) putDecisionLocked(rec ManifestRecord) (write bool, err error) {
+	existing, ok := s.manifests[mkey(rec.TenantID, rec.ArtifactID, rec.Version)]
+	if !ok {
+		return true, nil
+	}
+	if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer); err != nil {
+		return false, err
+	}
+	// Spec: §7.3.1 (Removed artifacts) — the same bytes put again by the
+	// layer that contributed a tombstoned row restore it as this put states
+	// it, and a restored row is queued again, as a new one is.
+	return existing.DeletedAt != nil, nil
+}
+
+// writeManifestLocked stores rec, and pending when it is set, under rec's key.
+func (s *Memory) writeManifestLocked(rec ManifestRecord, pending *VectorPending) {
 	stampDeprecation(&rec)
 	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
-	if existing, ok := s.manifests[key]; ok {
-		if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer, existing.DeletedAt != nil); err != nil {
-			return err
-		}
-		// Spec: §7.3.1 (Removed artifacts) — the same bytes put again by the
-		// layer that contributed a tombstoned row restore it as this put
-		// states it.
-		if existing.DeletedAt != nil {
-			s.manifests[key] = rec
-		}
-		// Same content hash on a live row is a no-op (idempotent ingest).
-		return nil
-	}
 	s.manifests[key] = rec
-	return nil
+	if pending != nil {
+		s.vectorPending[key] = *pending
+	}
 }
 
 // PutManifestWithVectorPending commits the manifest and the §4.7.2 outbox row
@@ -204,20 +231,7 @@ func (s *Memory) PutManifest(_ context.Context, rec ManifestRecord) error {
 func (s *Memory) PutManifestWithVectorPending(_ context.Context, rec ManifestRecord, pending VectorPending) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	stampDeprecation(&rec)
-	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
-	if existing, ok := s.manifests[key]; ok {
-		if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer, existing.DeletedAt != nil); err != nil {
-			return err
-		}
-		if existing.DeletedAt == nil {
-			return nil // idempotent; an existing pending row stands
-		}
-		// A restored row is queued again, as a new one is.
-	}
-	s.manifests[key] = rec
-	s.vectorPending[key] = pending
-	return nil
+	return s.placeManifestLocked(rec, &pending)
 }
 
 // ListVectorPending returns up to limit eligible outbox rows, oldest first.
@@ -543,8 +557,9 @@ func (s *Memory) IsOperator(_ context.Context, identity string) (bool, error) {
 
 func layerKey(tenantID, id string) string { return tenantID + "/" + id }
 
-// PutLayerConfig inserts or replaces a layer config. The map holds the
-// registered bytes in Repo and no RegisteredRepo. The memory store has no
+// PutLayerConfig is the registration write: it inserts the row, or replaces
+// the held row, live or soft-deleted, with cfg, its tombstone included. The
+// map holds the registered bytes in Repo and no RegisteredRepo. The memory store has no
 // repo_userinfo slot and nothing reads its map but this file, so it does not
 // take the two-column form the SQL stores write.
 //
@@ -553,6 +568,12 @@ func (s *Memory) PutLayerConfig(_ context.Context, cfg LayerConfig) error {
 	cfg, err := storedLayerForm(cfg)
 	if err != nil {
 		return err
+	}
+	// Spec: §7.3.1 (Writes on an unregistered layer) — a registration stamps
+	// created_at, as the SQL stores do, so a write built from a row of an
+	// earlier registration of the ID never matches it.
+	if cfg.CreatedAt.IsZero() {
+		cfg.CreatedAt = time.Now().UTC()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -577,7 +598,8 @@ func storedLayerForm(cfg LayerConfig) (LayerConfig, error) {
 	return cfg, nil
 }
 
-// putLayerLocked stores cfg. The caller holds s.mu.
+// putLayerLocked stores cfg, its tombstone included: the registration write.
+// The caller holds s.mu.
 //
 // Spec: §4.7.11 (Attestation record) — the write keeps the stored record, of
 // a live row or a soft-deleted one, whatever the caller passes.
@@ -585,6 +607,37 @@ func (s *Memory) putLayerLocked(cfg LayerConfig) {
 	key := layerKey(cfg.TenantID, cfg.ID)
 	cfg.AttestationRecord = s.layers[key].AttestationRecord
 	s.layers[key] = cfg
+}
+
+// liveLayerLocked returns the live row of cfg's layer and whether one exists
+// for the registration cfg was read from, which created_at tells apart. The
+// caller holds s.mu.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (s *Memory) liveLayerLocked(cfg LayerConfig) (LayerConfig, bool) {
+	held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]
+	return held, ok && held.DeletedAt == nil && sameRegistration(held.CreatedAt, cfg.CreatedAt)
+}
+
+// sameRegistration reports whether a held row and a row a writer read belong
+// to one registration of the layer ID. A registration stamps created_at, and
+// every other layer write carries the value it read, so an unregister followed
+// by a registration under the same ID changes it.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func sameRegistration(held, read time.Time) bool {
+	return held.Equal(read)
+}
+
+// putLiveLayerLocked stores cfg over a live row and keeps that row live,
+// whatever tombstone cfg carries: only an unregister, a restore, and a
+// registration change it. The caller holds s.mu and has checked that the row
+// is live.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (s *Memory) putLiveLayerLocked(cfg LayerConfig) {
+	cfg.DeletedAt = nil
+	s.putLayerLocked(cfg)
 }
 
 // GetLayerConfig returns the layer or ErrNotFound.

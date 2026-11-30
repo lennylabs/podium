@@ -295,6 +295,7 @@ func oidcVerifierFromConfig(cfg *Config) *identity.OIDCVerifier {
 		cfg.oauthIssuer,
 		cfg.oauthAudiences,
 		time.Duration(cfg.oauthJWKSCacheTTLSeconds)*time.Second,
+		identity.WithJWKSStaleGrace(cfg.oauthJWKSStaleGrace()),
 		identity.WithSubjectClaim(cfg.oauthSubjectClaim),
 		identity.WithClaimOptions(identity.AcceptUnverifiedEmail(cfg.acceptUnverifiedEmail)),
 		identity.WithGroupsClaim(cfg.oauthGroupsClaim),
