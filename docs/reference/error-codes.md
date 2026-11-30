@@ -160,7 +160,7 @@ The browser flow requires every condition below:
 
 The registry refuses to start with `config.invalid` when `PODIUM_LINT_SEMANTIC_OVERLAP` is `on` and it has no embedding source: `PODIUM_EMBEDDING_PROVIDER` is the empty string or `none`, which `PODIUM_NO_EMBEDDINGS` also selects, and the vector backend does not embed text with its own hosted model. The message names `PODIUM_LINT_SEMANTIC_OVERLAP` and the configured `PODIUM_EMBEDDING_PROVIDER` value, such as `PODIUM_EMBEDDING_PROVIDER is "none"`. Set `PODIUM_EMBEDDING_PROVIDER`, select a self-embedding backend, or set `PODIUM_LINT_SEMANTIC_OVERLAP=off`.
 
-The registry also refuses to start with `config.invalid` on the author attestation settings, with a message that names the instance and the file or the variable (spec §4.7.11, [Configuration](configuration#author-attestation)):
+The registry also refuses to start with `config.invalid` on the author attestation settings, with a message that names the instance and the file or the variable ([Configuration](configuration#author-attestation)):
 
 - A trusted root file of a `sigstore.instances` entry, or the file `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` names, cannot be read or parsed, or holds more than one trusted root, as the output of `gh attestation trusted-root` does.
 - A trusted root has a timestamp authority entry that begins with a CA certificate.
@@ -238,7 +238,7 @@ The code applies when `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above 0 and the 
 | `ingest.sandbox_profile_unenforceable` | With `PODIUM_ENFORCE_SANDBOX_PROFILE=true`, the registry rejects an artifact whose `sandbox_profile` the local host cannot honor. The host advertises its enforceable set via `PODIUM_HOST_SANDBOXES`. |
 | `ingest.invalid_artifact` | The artifact is rejected and the rest of the ingest continues. See [ingest.invalid_artifact causes](#ingestinvalid_artifact-causes). |
 | `ingest.collision` | Another registry-side layer already contributes this canonical artifact ID. Ingest drops the incoming artifact. Rename the artifact, or remove the other copy first and then ingest the replacement. A filesystem-source `podium sync` drops the higher-precedence copy, materializes the rest, and exits 1. |
-| `ingest.sign_failed` | The configured signer rejected the artifact's content hash at ingest (§7.3.1). The rejection covers that one artifact, and the rest of the batch is accepted. |
+| `ingest.sign_failed` | The configured signer rejected the artifact's content hash at ingest. The rejection covers that one artifact, and the rest of the batch is accepted. |
 | `ingest.resource_store_failed` | A bundled resource could not be persisted to the object store, so the manifest was not committed. |
 | `ingest.attestation_missing` | Under a layer trust policy, no accepted bundle lists the layer subject or an artifact. See [attestation codes](#attestation-codes). |
 | `ingest.attestation_mismatch` | Under a layer trust policy, no accepted bundle carries the snapshot's layer digest, or an artifact's subject differs. See [attestation codes](#attestation-codes). |
@@ -286,7 +286,7 @@ A filesystem-source `podium sync` reports the same code for an artifact whose `A
 | Code | When |
 |:--|:--|
 | `materialize.signature_invalid` | Signature verification failed. See [materialize.signature_invalid causes](#materializesignature_invalid-causes). |
-| `materialize.signature_missing` | The artifact carries no signature and one is required. `podium-mcp` and server-source `podium sync` return it under `PODIUM_VERIFY_SIGNATURES=always`, the default, for every artifact the response carries unsigned (§4.7.9). A language SDK returns it when its resolved policy is `always`. A keyed `podium sync` against a registry that runs without a signing key fails with it. The registry also returns it from its [stored-row admission check](#stored-row-admission-refusals). |
+| `materialize.signature_missing` | The artifact carries no signature and one is required. `podium-mcp` and server-source `podium sync` return it under `PODIUM_VERIFY_SIGNATURES=always`, the default, for every artifact the response carries unsigned. A language SDK returns it when its resolved policy is `always`. A keyed `podium sync` against a registry that runs without a signing key fails with it. The registry also returns it from its [stored-row admission check](#stored-row-admission-refusals). |
 | `materialize.runtime_unavailable` | The host can't satisfy the artifact's `runtime_requirements:` (Python version, Node version, system package). |
 | `materialize.content_hash_mismatch` | The delivery check failed, or a fetched body does not match its content hash. See [materialize.content_hash_mismatch causes](#materializecontent_hash_mismatch-causes). |
 | `materialize.stale_resolution` | `podium-mcp` received a validly signed record for a `latest` load whose artifact revision is below one it already accepted, or is absent or malformed. See [materialize.stale_resolution details](#materializestale_resolution-details). |
@@ -295,11 +295,11 @@ A filesystem-source `podium sync` reports the same code for an artifact whose `A
 | `materialize.attestation_invalid` | Too many references, malformed references, or an `attestations` member that is no array (`references`), a bundle over `PODIUM_ATTESTATION_MAX_BYTES` or a filesystem-source attestation directory that holds more files than `PODIUM_ATTESTATION_MAX_BUNDLES` (`limits`), a fetch that fails or returns the wrong bytes (`fetch`), a directory or bundle file that cannot be read (`unreadable`), or a bundle that fails verification, with the refusal reason as the constraint. |
 | `materialize.attestation_untrusted` | No rule matches the ID under a default above `none` (`no_rule`), the rules of its mode hold no requirement (`no_requirements`), a user mode of `require` has no rule of the user's own policy to meet (`user_rule`), no bundle comes from a signer the requirement lists (`signer`), or, in `podium sync`, the signers differ from those that the prior lock entries record under `pin_signers` (`pinned_signer`). As a warning, an overlay package that a consumer did not apply (`overlay`), which `podium-mcp` reports in `attestation_warning`. |
 | `materialize.attestation_mismatch` | No accepted bundle lists the record's package digest (`subject`), a bundle carries another predicate type (`predicate_type`), a document is in the wrong slot (`document_slot`), the manifest body or a lifecycle member differs from the documents (`derived_field`), a registry-assigned version is on a type other than a skill (`assigned_version`), the served version has no subject name form (`version`), or, in filesystem-source `podium sync`, no bundle of a signer of the rule lists the layer subject with the layer digest (`layer_digest`), or the user's `layer_roots` lists no root for the layer of an artifact that the user sources resolve to `require` (`layer_root_unlisted`). |
-| `materialize.output_conflict` | Two IDs under different consumer trust policy rules contest an output unit at one destination: a file (`file`), a named entry of a shared file such as `mcpServers.<name>` (`entry`), or an owned directory such as a skill directory (`directory`), compared in a folded form that ignores letter case and Unicode composition. The ID under `require` keeps the unit and the other is skipped; between two `require` rules the ID that holds the unit keeps it. Under `warn` it is a warning. Also output that would lie at a reserved path under `.podium/` or `.git` (`reserved_path`), an output record `.podium/outputs.json` that cannot be read or locked or whose lock a writer lost (`record`), and, as a warning, a unit of the record whose path breaks the rule for recorded paths (`recorded_path`). A marketplace render fails its target on every contest. See spec §6.6.1. |
+| `materialize.output_conflict` | Two IDs under different consumer trust policy rules contest an output unit at one destination: a file (`file`), a named entry of a shared file such as `mcpServers.<name>` (`entry`), or an owned directory such as a skill directory (`directory`), compared in a folded form that ignores letter case and Unicode composition. The ID under `require` keeps the unit and the other is skipped; between two `require` rules the ID that holds the unit keeps it. Under `warn` it is a warning. Also output that would lie at a reserved path under `.podium/` or `.git` (`reserved_path`), an output record `.podium/outputs.json` that cannot be read or locked or whose lock a writer lost (`record`), and, as a warning, a unit of the record whose path breaks the rule for recorded paths (`recorded_path`). A marketplace render fails its target on every contest. |
 | `materialize.attestation_root_stale` | A rule the record meets names the `public-good` instance, and its trusted root is past its maximum age. Retryable: it clears once a refresh succeeds. |
 | `materialize.hook_failed` | A materialization hook returned an error, so the artifact is not written. |
 | `materialize.sandbox_violation` | A hook attempted an action its sandbox profile does not permit. |
-| `materialize.untranslatable` | The selected harness adapter cannot translate the artifact's type, mode, or one or more of its fields onto that harness (a §6.7.1 ✗ cell). Use `harness: none` for raw output, or `target_harnesses:` to opt the artifact out of that harness. For example, every type on `claude-cowork` fails on both `podium sync` and `load_artifact`. Cowork has no project-scope surface, so the artifact ships through the published Claude marketplace instead. An `mcp-server` whose declared `name` breaks the name rule, such as a version stored before the rule or a workspace-overlay artifact, fails the same way on every harness other than `none`, with `details.constraint: "mcp_server_name"`, and a marketplace render fails its target on it. A record whose canonical ID holds a control character fails on every harness, `none` included, with `details.constraint: "id_control_character"`. A write that would put an `mcp-server` entry under a name the operator's own configuration already holds, such as `mcpServers.github` in `.mcp.json` or `[mcp_servers.github]` in `.codex/config.toml`, fails with `details.constraint: "operator_entry"` and leaves the operator's entry unchanged; rename the artifact's `name` or remove the operator's entry. |
+| `materialize.untranslatable` | The selected harness adapter cannot translate the artifact's type, mode, or one or more of its fields onto that harness (a ✗ cell of the harness capability matrix). Use `harness: none` for raw output, or `target_harnesses:` to opt the artifact out of that harness. For example, every type on `claude-cowork` fails on both `podium sync` and `load_artifact`. Cowork has no project-scope surface, so the artifact ships through the published Claude marketplace instead. An `mcp-server` whose declared `name` breaks the name rule, such as a version stored before the rule or a workspace-overlay artifact, fails the same way on every harness other than `none`, with `details.constraint: "mcp_server_name"`, and a marketplace render fails its target on it. A record whose canonical ID holds a control character fails on every harness, `none` included, with `details.constraint: "id_control_character"`. A write that would put an `mcp-server` entry under a name the operator's own configuration already holds, such as `mcpServers.github` in `.mcp.json` or `[mcp_servers.github]` in `.codex/config.toml`, fails with `details.constraint: "operator_entry"` and leaves the operator's entry unchanged; rename the artifact's `name` or remove the operator's entry. |
 
 #### materialize.signature_invalid causes
 
@@ -313,12 +313,12 @@ Under `never`, a consumer does not decode the envelope and returns neither refus
 
 #### materialize.content_hash_mismatch causes
 
-The §4.7.10 delivery check runs in `podium-mcp`, server-source `podium sync`, and the language SDKs. The consumer stops before anything is cached, returned, or written (§4.7.10, §6.6). The code applies when any of these holds:
+The delivery check runs in `podium-mcp`, server-source `podium sync`, and the language SDKs. The consumer stops before anything is cached, returned, or written. The code applies when any of these holds:
 
 - The received record does not reproduce the `delivery_hash` the registry served.
 - The response carries no `delivery_hash`.
-- A `load_artifact` response or batch item fails §4.7.10 steps 1 to 4: the JSON rule, the typed members, canonical base64, or distinct resource paths.
-- A fetched manifest document, large-resource body, or inline batch body fails the §4.7.10 step 6 check against its `content_hash`.
+- A `load_artifact` response or batch item fails steps 1 to 4 of [Verifying a response](http-api#verifying-a-response): the JSON rule, the typed members, canonical base64, or distinct resource paths.
+- A fetched manifest document, large-resource body, or inline batch body fails the step 6 check against its `content_hash`.
 - `podium-mcp` received a `resources_base64` value that is not canonical base64.
 - The registry's [stored-row admission check](#stored-row-admission-refusals) refused the row.
 
@@ -326,7 +326,7 @@ A language SDK returns a batch item that fails the check with `status: "error"` 
 
 #### materialize.stale_resolution details
 
-The load stops before anything is cached or written (§4.7.10, §6.5).
+The load stops before anything is cached or written.
 
 - **Reference value.** The `reference_revision` detail is the value the answer was compared with: the first revision accepted in the same session, or the revision mark. The comparison is per registry and artifact.
 - **Scope.** A request that names a version, a range, or a content hash is never compared with the revision mark.
@@ -336,7 +336,7 @@ The load stops before anything is cached or written (§4.7.10, §6.5).
 
 #### Stored-row admission refusals
 
-The registry runs a stored-row admission check (§13.4) before it serves a row. When the check refuses a row, the registry returns one of the codes below:
+The registry runs a stored-row admission check before it serves a row. When the check refuses a row, the registry returns one of the codes below:
 
 - On `load_artifact`, with HTTP 500.
 - On each `artifacts:batchLoad` item, as the item's error envelope (`status: "error"`, `retryable: false`) inside the batch's 200 response.
