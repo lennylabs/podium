@@ -223,10 +223,14 @@ func TestParseStateYAML_LaterDocuments(t *testing.T) {
 // mapped and not released (HeapSys minus HeapReleased) after the heap was
 // returned to the system, which a peak of live memory raises and garbage
 // collected along the way does not, so it holds after an earlier test grew
-// the heap.
+// the heap. The bound needs the collector to run during the check, so the
+// test sets the GC percentage to 100 for its duration, whatever GOGC the
+// environment sets (GOGC=off would map every document's garbage).
 //
 // The test reads the process heap, so it does not run in parallel.
 func TestRefuseLaterAnchors_ManyDocumentsStream(t *testing.T) {
+	prev := debug.SetGCPercent(100)
+	t.Cleanup(func() { debug.SetGCPercent(prev) })
 	const docs = 500_000
 	data := []byte("defaults: {}\n" + strings.Repeat("---\n", docs) + "x: &a 1\n")
 	var before, after runtime.MemStats
