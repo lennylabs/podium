@@ -23,13 +23,19 @@ A layer's `visibility:` block takes one or more of these fields.
 | `public: true` | Anyone, including unauthenticated callers. |
 | `organization: true` | Any authenticated user in the tenant org. |
 | `groups: [<oidc-group>, ...]` | Members of the listed OIDC groups. |
-| `users: [<user-id>, ...]` | The listed identifiers, matched by OIDC subject or email. A user-defined layer matches its owner's subject only. |
+| `users: [<user-id>, ...]` | The listed identifiers, matched by OIDC subject or [verified email](#verified-email). A user-defined layer matches its owner's subject only. |
 
 Multiple fields combine as a union. A layer with `groups: [acme-finance]` and `users: [security-lead@acme.com]` is visible to every member of `acme-finance` and to that one additional identity.
 
 A `users` entry of an admin-defined layer matches a caller whose subject or whose email equals it. The identity provider issues subjects and emails from separate namespaces, so an entry admits two accounts when one account's subject equals the other's email. Declare `users` entries only on an identity provider whose subjects cannot take the value of another account's email, such as one that issues opaque subject identifiers.
 
 Each `groups` and `users` entry is a non-empty string with no control character, such as a line feed or a tab. The registry matches an entry exactly as written, including any surrounding white space. A layer registration or update that carries any other entry is refused with `registry.invalid_argument`, and so is a registration whose owner or implicit `users` entry, taken from the caller's identity, contains a control character. A `registry.yaml` declaration or a `.layer-config` file that carries any other entry stops the registry at startup with `config.invalid`.
+
+### Verified email
+
+A `users:` entry that holds an email address matches the caller's verified email. Under `oidc-jwt` and `injected-session-token`, the verified email is the token's `email` claim when the token's `email_verified` claim is `true` (the JSON boolean or the string `"true"`). A token whose `email_verified` claim is absent, false, or any other value carries no verified email, so its `email` claim matches no `users:` entry and no SCIM group member. Under `trusted-headers`, the verified email is the `X-Podium-User-Email` header, because the gateway is the authority for the caller's identity.
+
+An identity provider that emits no `email_verified` claim, such as Microsoft Entra ID for access tokens, produces no verified email. List such callers by subject, or set `PODIUM_ACCEPT_UNVERIFIED_EMAIL=true` (`identity_provider.accept_unverified_email: true`) when the identity provider issues only addresses it has verified. With that setting, a caller whose identity provider lets them set an arbitrary address can claim another user's `users:` entry and SCIM group membership.
 
 ### Enforcement
 
