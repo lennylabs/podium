@@ -6,6 +6,8 @@ package e2e
 // package test cannot reach either.
 
 import (
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,14 +15,18 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// Spec: §4.6, §6.3.3 — a single-tenant trusted-headers registry started with
-// PODIUM_EXPECTED_ORGANIZATION=acme resolves a caller whose X-Podium-User-Org
-// is absent or names another organization as anonymous: the engineering layer
-// is hidden from it although its groups header names engineering, and the
-// public layer still serves. A caller of acme reads both.
+// Spec: §4.6, §6.3.3, §7.3.1, §4.7.2 — a single-tenant trusted-headers
+// registry started with PODIUM_EXPECTED_ORGANIZATION=acme resolves a caller
+// whose X-Podium-User-Org is absent or names another organization as anonymous
+// on every surface that reads the caller: the meta-tools, the layer list, the
+// layer registration, and the admin gate. The caller's groups header names
+// engineering and its subject holds the bootstrap admin grant, so only the
+// organization check keeps it out. A caller of acme with the same headers
+// reads the engineering layer, registers a user-defined layer, and passes the
+// admin gate.
 func TestExpectedOrganization_TrustedHeadersSingleTenant(t *testing.T) {
 	t.Parallel()
-	srv, _ := gwTrustedHeadersRegistry(t, "PODIUM_EXPECTED_ORGANIZATION=acme")
+	srv, _ := gwTrustedHeadersRegistry(t, "PODIUM_EXPECTED_ORGANIZATION=acme", "PODIUM_BOOTSTRAP_ADMINS=mallory@globex.com")
 
 	caller := func(org string) map[string]string {
 		h := map[string]string{"X-Podium-User-Sub": "mallory@globex.com", "X-Podium-User-Groups": "engineering"}
@@ -39,6 +45,43 @@ func TestExpectedOrganization_TrustedHeadersSingleTenant(t *testing.T) {
 	}
 	if st, body := gwHeaderGet(t, srv.BaseURL+"/v1/load_artifact?id=secret", caller("acme")); st != 200 {
 		t.Errorf("org acme load engineering secret = %d, want 200\nbody: %s\nlog:\n%s", st, body, srv.log())
+	}
+
+	// The layer endpoint and the admin gate read the same gated caller.
+	asHeader := func(m map[string]string) http.Header {
+		h := http.Header{}
+		for k, v := range m {
+			h.Set(k, v)
+		}
+		return h
+	}
+	register := func(org, id string, userDefined bool) (int, []byte) {
+		body := map[string]any{"id": id, "source_type": "git", "repo": "https://git.invalid/acme/" + id + ".git", "ref": "main"}
+		if userDefined {
+			body["user_defined"] = true
+		}
+		return apiDoAs(t, http.MethodPost, srv.BaseURL+"/v1/layers", asHeader(caller(org)), body)
+	}
+	anonymousList := gwLayerIDs(t, srv, nil)
+	for _, org := range []string{"globex", ""} {
+		if ids := gwLayerIDs(t, srv, caller(org)); !slices.Equal(ids, anonymousList) {
+			t.Errorf("org %q: layer list = %v, want the anonymous caller's list %v", org, ids, anonymousList)
+		}
+		if st, body := register(org, "eo-personal-"+org, true); st == http.StatusCreated {
+			t.Errorf("org %q registered a user-defined layer: %d %s, want a refusal", org, st, body)
+		}
+		if st, body := register(org, "eo-admin-"+org, false); st == http.StatusCreated {
+			t.Errorf("org %q passed the admin gate for an admin-defined layer: %d %s, want a refusal", org, st, body)
+		}
+	}
+	if ids := gwLayerIDs(t, srv, caller("acme")); !gwListsLayer(ids, "eng-layer") {
+		t.Errorf("org acme: layer list = %v, want eng-layer", ids)
+	}
+	if st, body := register("acme", "eo-personal-acme", true); st != http.StatusCreated {
+		t.Errorf("org acme registers a user-defined layer: %d %s, want 201", st, body)
+	}
+	if st, body := register("acme", "eo-admin-acme", false); st != http.StatusCreated {
+		t.Errorf("org acme, a bootstrap admin, registers an admin-defined layer: %d %s, want 201", st, body)
 	}
 	if !strings.Contains(srv.log(), `admits only callers of organization "acme"`) {
 		t.Errorf("boot log does not name the expected organization:\n%s", srv.log())
