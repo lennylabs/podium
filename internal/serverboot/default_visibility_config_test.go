@@ -46,3 +46,34 @@ func TestConfig_DefaultLayerVisibilityRefusesOffListValue(t *testing.T) {
 		})
 	}
 }
+
+// Spec: §13.12 — SettingErrors reports the refusal of an off-list default
+// layer visibility, the one validate returns, so `podium config show
+// --server` prints it as a warning; an accepted value reports none.
+func TestConfig_DefaultLayerVisibilitySettingErrors(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"users", `"users"`},
+		{"private", ""},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			noConfigFile(t)
+			t.Setenv("PODIUM_DEFAULT_LAYER_VISIBILITY", tc.value)
+			c := LoadConfig()
+			var found []string
+			for _, err := range c.SettingErrors() {
+				if strings.Contains(err.Error(), "PODIUM_DEFAULT_LAYER_VISIBILITY") {
+					found = append(found, err.Error())
+				}
+			}
+			if tc.want == "" {
+				if len(found) != 0 {
+					t.Fatalf("SettingErrors() = %q, want none for the default visibility", found)
+				}
+				return
+			}
+			if len(found) != 1 || !strings.Contains(found[0], "config.invalid:") || !strings.Contains(found[0], tc.want) {
+				t.Fatalf("SettingErrors() default-visibility refusals = %q, want one config.invalid naming %s", found, tc.want)
+			}
+		})
+	}
+}
