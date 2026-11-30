@@ -1378,9 +1378,10 @@ func run(ctx context.Context, stop func()) error {
 		if err := migrateLayerRepoForm(ctx, st); err != nil {
 			return err
 		}
-		// Spec: §8.4 — once per store, after the seed and the --layer-path
+		// Spec: §8.4 — at each start, after the seed and the --layer-path
 		// bootstrap, the rows an earlier release left served on an
-		// unregistered or absent layer are soft-deleted.
+		// unregistered or absent layer are soft-deleted; each store retention
+		// sweep runs the same pass.
 		if err := tombstoneUnservedRows(ctx, st, time.Now().UTC(), log.Printf); err != nil {
 			return err
 		}

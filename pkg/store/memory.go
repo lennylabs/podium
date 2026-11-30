@@ -819,6 +819,14 @@ func (s *Memory) SoftDeleteArtifacts(_ context.Context, tenantID, layerID string
 			s.manifests[key] = rec
 		}
 	}
+	// Spec: §7.3.1 (Removed artifacts) — the edges the removed versions
+	// recorded take the same time.
+	for i, e := range s.deps[tenantID] {
+		if e.edge.Layer == layerID && e.deletedAt == nil && ids[e.edge.From] {
+			stamp := at
+			s.deps[tenantID][i].deletedAt = &stamp
+		}
+	}
 	return nil
 }
 
