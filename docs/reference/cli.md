@@ -751,7 +751,7 @@ podium sync save-as --profile <name> [--target <path>] [--update] [--dry-run]
 
 After `save-as` succeeds, the command clears the lock file's toggles.
 
-The command writes an existing `listing_budgets` block back with the keys and values it held, whether or not they are valid, and writes each YAML alias in the block as a copy of the value the alias names. A block that holds an alias to a node enclosing that alias makes the command print `save-as failed:` and exit 1, and it leaves `sync.yaml` and the lock file unchanged.
+The command writes an existing `listing_budgets` block back with the keys and values it held, whether or not they are valid. A `sync.yaml` that holds a YAML anchor or alias anywhere makes the command print `save-as failed:` with the line of the first one and exit 1, and it leaves `sync.yaml` and the lock file unchanged.
 
 ### `podium profile edit`
 
