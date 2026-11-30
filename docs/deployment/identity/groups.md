@@ -61,7 +61,7 @@ PODIUM_SCIM_TOKENS=acme=3d1f0c9e-acme-scim-token,globex=9b2e7a41-globex-scim-tok
 - The registry splits each entry at its first `=`, so a token may contain `=`. The organization is an org ID or an org-name alias.
 - An entry without an organization, an entry whose token is shorter than 16 characters, and one token listed for two organizations fail startup with `config.invalid_scim_tokens`. The message names the entry by its position and does not repeat the token. The length floor also refuses a bare token from a single-tenant configuration, such as a base64 value ending in `==`, which the split at the first `=` would otherwise read as an organization and the token `=`.
 - The registry resolves a token's organization when a request presents the token, so a tenant provisioned after the start is served without a restart. A request whose token's organization names no active tenant returns HTTP 401, and the registry logs the organization. At startup, the registry logs a warning for each organization that names no active tenant yet.
-- Each tenant's directory has its own lock, so a large push for one tenant does not delay another tenant's SCIM requests or the group checks of its callers.
+- Each tenant's directory has its own lock, so a large push for one tenant does not delay another tenant's SCIM reads or the group checks of its callers. With `PODIUM_SCIM_STORE_PATH` set, every tenant's directory is saved to one file, so pushes of all tenants are written one at a time.
 - A request lists, reads, and changes only its tenant's users and groups. An `id` of another tenant's resource returns HTTP 404. A `userName` or `displayName` is unique within one tenant, so two tenants can each hold a `finance` group.
 - A layer's `groups:` filter expands against the directory of the tenant the caller's request is routed to, so a group in one tenant's directory grants no layer of another tenant.
 
@@ -114,7 +114,7 @@ The receiver applies the SCIM `PatchOp` requests that Okta and Entra ID send for
 
 ### Request limits and storage failures
 
-- The receiver reads at most `PODIUM_SCIM_MAX_BODY_BYTES` of a request body, 1 MiB by default. A `POST`, `PUT`, or `PATCH` with a larger body returns HTTP 413 and changes nothing. A value that is not a positive integer keeps the default, and the registry logs a warning.
+- The receiver reads at most `PODIUM_SCIM_MAX_BODY_BYTES` of a request body, 1 MiB by default. A `POST`, `PUT`, or `PATCH` with a larger body returns HTTP 413 and changes nothing. A value that is not a positive integer refuses startup with `config.invalid`, and `podium config show --server` reports it.
 - A write that the metadata store does not commit changes nothing and returns HTTP 500 with no SCIM error type, so the identity provider retries the request. The registry log names the cause.
 - A `PUT` or `PATCH` writes a user or group only while it still holds the version the request read. When another request changed it first, on this replica or another one, the receiver reads it again and reapplies the request, up to 8 attempts in all, and then returns HTTP 503 with no SCIM error type and changes nothing.
 

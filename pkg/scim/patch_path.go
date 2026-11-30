@@ -67,7 +67,8 @@ func wellFormedRest(rest string) bool {
 
 // valueObjectAttrs decodes the value object of an operation without a path
 // and refuses one whose keys name an attribute more than once, such as
-// `active` and `ACTIVE`, or `userName` and its schema-qualified form: Go
+// `active` and `ACTIVE`, `userName` and its schema-qualified form, or
+// `emails` and `emails[type eq "work"].value`: Go
 // iterates a map in random order, so the result of such a request would be
 // undefined.
 //
@@ -79,7 +80,14 @@ func valueObjectAttrs(raw json.RawMessage, schema string) (map[string]json.RawMe
 	}
 	seen := make(map[string]string, len(attrs))
 	for key := range attrs {
-		norm := strings.ToLower(stripSchemaURN(key, schema))
+		// The attribute a key names comes from the same parsing a path
+		// gets, so `emails` and `emails[type eq "work"].value` are one
+		// attribute.
+		p, err := parsePath(strings.TrimSpace(key), schema)
+		if err != nil {
+			return nil, err
+		}
+		norm := p.Attr
 		if other, dup := seen[norm]; dup {
 			return nil, errPatch("invalidSyntax", "value object names one attribute twice: %q and %q", other, key)
 		}
