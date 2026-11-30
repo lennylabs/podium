@@ -5,11 +5,6 @@ import (
 	"net/http"
 )
 
-// attestationCacheControl is the cache policy of a served bundle: the bytes
-// of a digest never change, and the response depends on the caller's
-// visibility, so only the caller's own cache keeps it.
-const attestationCacheControl = "private, max-age=31536000, immutable"
-
 // AttestationResponse is the body of GET /v1/attestations/{digest}: the
 // stored bundle in canonical base64 (§4.7.10 step 3).
 type AttestationResponse struct {
@@ -28,6 +23,8 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		s.writeCoreError(w, err)
 		return
 	}
-	w.Header().Set("Cache-Control", attestationCacheControl)
+	// The bytes of a digest never change, and the response depends on the
+	// caller's visibility, so only the caller's own cache keeps it.
+	w.Header().Set("Cache-Control", privateImmutableCacheControl)
 	writeJSON(w, http.StatusOK, AttestationResponse{Bundle: base64.StdEncoding.EncodeToString(raw)})
 }

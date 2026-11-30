@@ -463,8 +463,9 @@ func (s *Server) Handler() http.Handler {
 	// request never reaches the audit emitter or a handler), then §8.1:
 	// attach per-request audit metadata (trace id + structured caller
 	// identity) to every request context so read events emitted by the core
-	// and the HTTP write handlers carry it.
-	return s.withLatencyObserver(s.withIdentityVerification(s.withTenantRouting(s.withAuditMetaMiddleware(s.withReadOnlyHeaders(mux)))))
+	// and the HTTP write handlers carry it. §7.2: every response, a refusal
+	// included, is marked private to the caller's cache first.
+	return PrivateCaching(s.withLatencyObserver(s.withIdentityVerification(s.withTenantRouting(s.withAuditMetaMiddleware(s.withReadOnlyHeaders(mux))))))
 }
 
 // withTenantRouting resolves a multi-tenant request's tenant from the caller's
@@ -1596,10 +1597,13 @@ func (s *Server) writeObjectHeaders(w http.ResponseWriter, key string, info obje
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
 	w.Header().Set("X-Content-Hash", "sha256:"+key)
-	// §13.7: the object key is the content hash, so these bytes are immutable
-	// and safe to cache indefinitely. Emit the immutable Cache-Control header a
-	// CDN honors at the origin.
-	w.Header().Set("Cache-Control", objectstore.ImmutableCacheControl)
+	// Spec: §7.2 (Response caching), §13.12 — the object key is the content
+	// hash, so these bytes never change and the caller's own cache keeps them.
+	// The route re-checks visibility on every fetch, so the response is private:
+	// a shared cache in front of the registry would otherwise serve the bytes to
+	// a caller this route refuses. The public header stays on the S3 backend,
+	// whose presigned URL any holder can follow anyway.
+	w.Header().Set("Cache-Control", privateImmutableCacheControl)
 }
 
 // writeObjectStoreError maps an object-store read error to the §6.10

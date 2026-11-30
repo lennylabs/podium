@@ -194,10 +194,12 @@ func TestDataPlane_ObjectsHeadReportsSizeWithoutBody(t *testing.T) {
 	}
 }
 
-// Spec: §13.7 — content-addressed object reads carry the immutable
-// Cache-Control header so a CDN caches them at the origin. The key is the
-// content hash, so the bytes can never change. Covers both the GET stream and
-// the HEAD probe the filesystem backend serves through /objects/{key}.
+// Spec: §7.2 (Response caching), §13.12 — content-addressed object reads carry
+// an immutable Cache-Control header, because the key is the content hash and
+// the bytes can never change, and the private directive, because the route
+// checks the caller's visibility on every fetch and a shared cache must not
+// serve the bytes to another caller. Covers both the GET stream and the HEAD
+// probe the filesystem backend serves through /objects/{key}.
 func TestDataPlane_ObjectsImmutableCacheControl(t *testing.T) {
 	t.Parallel()
 	ts, _, key := dataPlaneFixture(t)
@@ -209,8 +211,8 @@ func TestDataPlane_ObjectsImmutableCacheControl(t *testing.T) {
 			t.Fatalf("%s: %v", method, err)
 		}
 		_ = resp.Body.Close()
-		if got := resp.Header.Get("Cache-Control"); got != objectstore.ImmutableCacheControl {
-			t.Errorf("%s Cache-Control = %q, want %q", method, got, objectstore.ImmutableCacheControl)
+		if got, want := resp.Header.Get("Cache-Control"), "private, max-age=31536000, immutable"; got != want {
+			t.Errorf("%s Cache-Control = %q, want %q", method, got, want)
 		}
 	}
 }

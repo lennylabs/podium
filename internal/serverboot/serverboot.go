@@ -2166,7 +2166,11 @@ func run(ctx context.Context, stop func()) error {
 	// §13.10: the security headers wrap the gate, so a refusal the gate
 	// writes carries them too. Installed inside the gate they would be
 	// absent from exactly the responses a cross-site attempt produces.
-	handler := otelhttp.NewHandler(server.SecurityHeaders(server.BrowserOriginGate(mux)), "podium-registry",
+	// §7.2 Response caching: the layer, erase, webhook, and web UI routes the
+	// boot mux registers ahead of the catch-all are identity-dependent too, so
+	// the private cache policy wraps the whole mux rather than srv.Handler()
+	// alone.
+	handler := otelhttp.NewHandler(server.SecurityHeaders(server.PrivateCaching(server.BrowserOriginGate(mux))), "podium-registry",
 		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
 			if op := server.OperationName(r.URL.Path); op != "" {
 				return op
