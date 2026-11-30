@@ -164,6 +164,14 @@ From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII let
 - A trust region that the `claude-code` adapter writes escapes its `source` attribute, and a `</untrusted-data` closing tag inside the prose of a region is written as `&lt;/untrusted-data`, so the prose cannot end the region early.
 - A rollback to 0.7.0 needs no step for the quoted TOML keys and the double-quoted scalars, which 0.7.0 reads. 0.7.0 reads an escaped marker line of a body as content.
 
+### Writes on declared layers
+
+From 0.8.0, the layer endpoints refuse the writes that the next start would undo on a layer declared in `registry.yaml`. In 0.7.0 they were answered with success and reverted at the next start.
+
+- An update that would change the visibility of a declared layer, and a registration under its ID with another visibility, are refused with `400 registry.invalid_argument`. Change the `visibility:` block in `registry.yaml` and restart the registry instead. Automation that narrows a declared layer through the API stops working and moves to the file.
+- An unregister of a declared layer is refused with `400 registry.invalid_argument`. Delete the entry from `registry.yaml`, restart the registry, and then unregister the layer, which stays registered with its stored visibility until then.
+- A rollback to 0.7.0 needs no step.
+
 ### Writes on an unregistered layer
 
 From 0.8.0, a layer update and a layer reorder write a layer only while it is registered. In 0.7.0, an update or a reorder that read a layer before an unregister of it landed wrote the layer back as registered, and the next ingest of the layer served the artifacts the unregister removed.

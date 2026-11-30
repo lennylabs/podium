@@ -1433,6 +1433,7 @@ PUT  /v1/layers/update?id={id}
 | `400 registry.invalid_argument` with `details.constraint: "immutable_visibility"` | The patch asserts `owner` or a visibility field against a stored user-defined layer. |
 | `403 auth.forbidden` | Layer write authorization refuses the caller, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | The patch carries `local_path` and the caller does not hold the `admin` role. |
+| `400 registry.invalid_argument` | The patch would change the visibility of a layer declared in `registry.yaml`. The message says to change it in the declaration. |
 | `404 registry.not_found` | The layer is not registered, including a layer unregistered after the update read it. The update stores nothing, and the layer stays unregistered. |
 
 **Evaluation order.**
@@ -1515,6 +1516,8 @@ DELETE /v1/layers?id={id}
 ```
 
 **Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden`.
+
+An unregister of a layer declared in `registry.yaml` is refused with `400 registry.invalid_argument`, because the next start registers the layer again. Remove the entry from `registry.yaml` and restart the registry first.
 
 ### List soft-deleted layers and restore
 

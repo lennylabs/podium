@@ -139,6 +139,14 @@ A server-backed deployment registers each layer with its own source. Declare lay
 
 Authoring rights stay with the source. Whoever can merge to a layer's tracked Git ref, or write to a `local` layer's path, publishes there. [Registration rights](layer-sources#registration-rights) states who may register a layer and who may name a host path.
 
+### Layers declared in `registry.yaml`
+
+The registry applies the `registry.layers` list at every start, so `registry.yaml` is where a declared layer's visibility and registration change:
+
+- An update that would change the visibility of a declared layer, and a registration under its ID with another visibility, are refused with `registry.invalid_argument`. Edit the layer's `visibility:` block and restart the registry. An update that restates the stored visibility, or that changes another member such as `ref`, is accepted.
+- An unregister of a declared layer is refused with `registry.invalid_argument`.
+- To remove a declared layer, delete its entry from `registry.yaml` and restart the registry. The layer stays registered as an admin-defined layer with its stored visibility, so then unregister it with `podium layer unregister <id>`.
+
 ---
 
 ## Layer trust policy
