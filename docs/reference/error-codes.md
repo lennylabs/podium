@@ -128,7 +128,7 @@ Notes on the layer arms:
 | `config.server_version_too_old` | The merged defaults or the active profile pin a `min_server_version` above the running binary. Upgrade Podium to run that profile. |
 | `config.invalid_min_version` | A `min_server_version` pin (or the binary version) is not a comparable semver. |
 | `config.signature_provider_unavailable` | The selected signature provider has no verification or signing material. The message names each source tried. Supply the material, or set `PODIUM_VERIFY_SIGNATURES=never` against a registry that does not sign. See [config.signature_provider_unavailable causes](#configsignature_provider_unavailable-causes). |
-| `config.scim_store_unavailable` | `PODIUM_SCIM_STORE_PATH` is non-empty and names a store the registry cannot use. The message names the path and the cause. Fix the file or its directory, or unset the variable to keep the directory in memory. See [config.scim_store_unavailable causes](#configscim_store_unavailable-causes). |
+| `config.scim_store_unavailable` | `PODIUM_SCIM_STORE_PATH` names a SCIM directory file of an earlier release that the start cannot import. The message names the path and the cause. Fix the file or its permissions, or move it aside and unset the variable. See [config.scim_store_unavailable causes](#configscim_store_unavailable-causes). |
 | `config.audit_sink_unavailable` | The registry, `sign-stored-rows`, or `podium-mcp` cannot use its audit configuration, whatever the `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` setting. Fix the variable the message names. See [config.audit_sink_unavailable causes](#configaudit_sink_unavailable-causes). |
 | `config.audit_anchor_key_unavailable` | Audit anchoring is on and the anchor key file at `PODIUM_AUDIT_SIGNING_KEY_PATH` is unusable. The message names the key file. Restore the file, or move it aside so the registry generates a new keypair. See [config.audit_anchor_key_unavailable causes](#configaudit_anchor_key_unavailable-causes). |
 | `config.audit_anchor_key_shared` | Under the same anchoring conditions as `config.audit_anchor_key_unavailable`, and while registry signing is on (`PODIUM_SIGN` or `podium serve --sign` resolves to `registry-key`), the anchor public key equals the `public:` key or a `verify:` key of the `PODIUM_SIGN_KEY_PATH` file. The message names the shared `key_id` and both key paths. Generate a separate keypair for `PODIUM_AUDIT_SIGNING_KEY_PATH`. |
@@ -182,13 +182,11 @@ The registry also refuses to start with `config.invalid` on the author attestati
 
 #### config.scim_store_unavailable causes
 
-The registry raises this code under every identity provider, and whether or not `PODIUM_SCIM_TOKENS` mounts the receiver. The store at `PODIUM_SCIM_STORE_PATH` is unusable when any of these holds:
+The registry raises this code under every identity provider, and whether or not `PODIUM_SCIM_TOKENS` mounts the receiver, when `PODIUM_SCIM_STORE_PATH` names a file and any of these holds:
 
-- The file cannot be read for a reason other than its absence.
+- The file cannot be read, for example because the path is a directory.
 - The file is non-empty and does not parse as the directory document.
-- The parent directory cannot be created.
-- The registry cannot create a file in the parent directory.
-- The registry is multi-tenant and the file holds a record that names no tenant, which a release before 0.8.0 wrote.
+- The registry cannot rename the file to `<path>.imported`, or on a multi-tenant registry to `<path>.unimported`.
 
 #### config.audit_sink_unavailable causes
 

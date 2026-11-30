@@ -71,10 +71,8 @@ Startup refusals that belong to signing, the audit configuration, and the Helm c
 
 ### The registry refuses to start with `config.scim_store_unavailable`
 
-- **Cause.** The error names `PODIUM_SCIM_STORE_PATH` and the cause: a non-empty file that does not parse, a path that is a directory or has a non-directory parent, or a parent directory that cannot be created or written.
-- **Fix.** Fix the permissions, or point the variable at a valid path. For a corrupt file, move it aside and start the registry, which loads a missing file as an empty directory. Then trigger a full push from the identity provider's provisioning console to repopulate users and groups, as the SCIM entry under [Operational issues](#operational-issues) describes.
-
-Unsetting the variable keeps the directory in memory, so it is lost on every restart.
+- **Cause.** `PODIUM_SCIM_STORE_PATH` names a SCIM directory file that an earlier release wrote, and the start cannot import it. The error names the path and the cause: a file that cannot be read or does not parse, a path that is a directory, or a file the registry cannot rename after the import.
+- **Fix.** Fix the permissions so the registry can read the file and rename it in its directory. For a corrupt file, move it aside and unset `PODIUM_SCIM_STORE_PATH`, then trigger a full push from the identity provider's provisioning console to repopulate users and groups, as the SCIM entry under [Operational issues](#operational-issues) describes.
 
 When the store becomes unwritable after startup, the receiver answers a create or replace push with HTTP 400 `invalidValue`, and that record is served until restart and then lost. It answers a delete push with HTTP 500, and the deleted record returns on restart. In either case, fix the directory and trigger a full push.
 

@@ -36,7 +36,7 @@ Flags:
         filesystem registry path (required)
 ```
 
-A dispatcher group prints its subcommand list. The dispatcher groups are `admin`, `cache`, `config`, `domain`, `artifact`, `layer`, `profile`, `admin runtime`, `admin signing-key`, and `admin tenant`. `podium attest` dispatches the `init`, `import`, and `check` subcommands when one of them is the first argument, so a `<dir>` of such a name is written `./init`, `./import`, or `./check`. `podium sync` dispatches the `override` and `save-as` subcommands when one of them is the first argument, and otherwise runs materialization directly:
+A dispatcher group prints its subcommand list. The dispatcher groups are `admin`, `cache`, `config`, `domain`, `artifact`, `layer`, `profile`, `admin runtime`, `admin scim`, `admin signing-key`, and `admin tenant`. `podium attest` dispatches the `init`, `import`, and `check` subcommands when one of them is the first argument, so a `<dir>` of such a name is written `./init`, `./import`, or `./check`. `podium sync` dispatches the `override` and `save-as` subcommands when one of them is the first argument, and otherwise runs materialization directly:
 
 ```
 $ podium admin --help
@@ -1458,6 +1458,20 @@ podium admin tenant deactivate <id> --registry <url>
 | `--max-user-layers N` | Per-identity cap on user-defined layers. A positive value is enforced ahead of the deployment default. `0` selects the deployment default (`PODIUM_MAX_USER_LAYERS`, or 3 when that is unset). A negative value disables the cap. |
 | `--expose-scope-preview true\|false` | Whether the tenant exposes aggregate scope-preview counts. |
 | `--active true\|false` | `update` only. Sets the tenant's active state. |
+
+### `podium admin scim import`
+
+Imports a SCIM directory file that a release before 0.8.0 wrote into one tenant's directory.
+
+```
+podium admin scim import --org <org> <file>
+```
+
+- `<org>` is an org ID or an org name, which the command resolves to an active tenant as request routing does.
+- The command reads the registry's configuration, as a registry start does, and opens the metadata store directly, so it runs where the registry's store credentials are. It does not call the registry over HTTP, and a running registry serves the imported records at once.
+- Each record keeps its `id`, names, `active` state, and members. A record whose `id`, `userName`, or `displayName` the tenant already holds is skipped, and the summary counts the skipped records.
+- An org that names no active tenant, and a file that cannot be read or parsed, exit 1. A missing `--org` or file exits 2 with the usage text.
+- [Directory files of earlier releases](../deployment/identity/groups#directory-files-of-earlier-releases) describes when a registry imports the file at startup instead.
 
 ### `podium admin grant` / `podium admin revoke`
 

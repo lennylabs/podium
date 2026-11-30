@@ -188,10 +188,11 @@ From 0.8.0, the SCIM receiver assigns each new user and group a random id, such 
 
 From 0.8.0, the registry keeps one SCIM directory for each tenant, and each SCIM token acts on one tenant's directory. 0.7.0 kept one directory for the whole registry, so on a multi-tenant registry any listed token read and changed every tenant's users and groups, and a group that one tenant's identity provider pushed decided another tenant's `groups:` filters.
 
-- A single-tenant registry needs no step. Its tokens and its store file keep working, and records that 0.7.0 stored load into the `default` org.
+- From 0.8.0, the registry keeps the SCIM directory in its metadata store, so every replica on one store serves the same directory. 0.7.0 kept it in each process's memory or in the file `PODIUM_SCIM_STORE_PATH` named, so replicas did not share it. `PODIUM_SCIM_STORE_PATH` now names only a 0.7.0 file to import.
+- A single-tenant registry needs no step. Its tokens keep working, and the first 0.8.0 start imports the file at `PODIUM_SCIM_STORE_PATH`, if any, into the `default` org and renames it to `<path>.imported`. Remove the variable afterwards.
 - On a multi-tenant registry, rewrite `PODIUM_SCIM_TOKENS` so that each entry binds a token to one organization, as in `acme=<token>,globex=<token>`. Give each tenant's identity provider its own token of at least 16 characters. A start with an entry that binds no tenant, or whose token is shorter, fails with `config.invalid_scim_tokens`.
-- On a multi-tenant registry with `PODIUM_SCIM_STORE_PATH` set, a store file that 0.7.0 wrote fails the start with `config.scim_store_unavailable`, because its records name no tenant. Move the file aside before the upgrade, start the registry, and run a full provisioning cycle from each tenant's identity provider so each directory is pushed again.
-- A rollback to 0.7.0 needs the 0.7.0 form of `PODIUM_SCIM_TOKENS`, with bare tokens. 0.7.0 reads a 0.8.0 store file and ignores the tenant of each record, so every tenant's records merge into one directory again; move the 0.8.0 file aside to avoid that.
+- On a multi-tenant registry, the start renames a 0.7.0 file at `PODIUM_SCIM_STORE_PATH` to `<path>.unimported` and imports nothing, because its records name no tenant. Import it into the tenant it belongs to with `podium admin scim import --org <org> <path>.unimported`, or run a full provisioning cycle from each tenant's identity provider.
+- A rollback to 0.7.0 needs the 0.7.0 form of `PODIUM_SCIM_TOKENS`, with bare tokens. 0.7.0 does not read the directory from the metadata store: rename `<path>.imported` back to the path to restore the directory as of the upgrade, or push it again from the identity provider.
 
 ### SCIM deactivation and PATCH
 
@@ -201,7 +202,7 @@ From 0.8.0, a SCIM user whose `active` is `false` grants nothing through a group
 - The directory holds the memberships that 0.7.0 accepted. A membership the identity provider removed with a `PATCH` that 0.7.0 refused is still stored. After the upgrade, run a full provisioning cycle from the identity provider, such as **Restart provisioning** in Entra ID, or pushing each group again from the **Push Groups** tab in Okta, so the directory matches the identity provider.
 - A `PATCH` path for an attribute the directory does not hold, such as Entra ID's `phoneNumbers[type eq "work"].value`, is ignored, so the rest of the request applies.
 - A SCIM request body over 1 MiB returns HTTP 413. Raise `PODIUM_SCIM_MAX_BODY_BYTES` if an identity provider pushes larger groups in one request.
-- With `PODIUM_SCIM_STORE_PATH` set, a write the registry cannot save to the file returns HTTP 500 and is undone. 0.7.0 returned 400 and kept the change in memory until the next restart.
+- A SCIM write that the metadata store does not commit changes nothing and returns HTTP 500. 0.7.0 kept a write that it could not save to its file in memory until the next restart and returned 400.
 - A rollback to 0.7.0 needs no step, and 0.7.0 again grants deactivated users their groups.
 
 ### Skills whose `SKILL.md` is missing or does not parse

@@ -45,11 +45,10 @@ The IdP pushes user and group records to the registry's SCIM 2.0 receiver, and t
 ### Enable the receiver
 
 1. Set `PODIUM_SCIM_TOKENS` on the registry to a comma-separated list of the bearer tokens the receiver accepts. Each entry is trimmed, and blank entries are dropped. On a single-tenant registry each entry is a token, and every token acts on the `default` org's directory. On a multi-tenant registry each entry takes the form `<org>=<token>`, as [Tokens on a multi-tenant registry](#tokens-on-a-multi-tenant-registry) describes. The registry mounts the receiver at `/scim/v2/` only when at least one token is listed. With none, every SCIM request returns 404.
-2. Set `PODIUM_SCIM_STORE_PATH` to a writable file path so the directory survives a restart. With the variable unset, the directory is held in memory and is lost on restart. With it set, the registry creates the parent directory at startup and the file on the first push, and a missing or empty file loads as an empty directory.
-3. Restart the registry.
-4. In the IdP's provisioning settings, set the SCIM base URL to the registry's receiver, for example `https://podium.acme.com/scim/v2`, and authenticate with one of the listed tokens as an HTTP bearer token.
+2. Restart the registry.
+3. In the IdP's provisioning settings, set the SCIM base URL to the registry's receiver, for example `https://podium.acme.com/scim/v2`, and authenticate with one of the listed tokens as an HTTP bearer token.
 
-Neither variable has a `registry.yaml` key. A set `PODIUM_SCIM_STORE_PATH` that the registry cannot read, parse, or write refuses startup with `config.scim_store_unavailable`, under every identity provider and whether or not `PODIUM_SCIM_TOKENS` mounts the receiver. [config.scim_store_unavailable causes](../../reference/error-codes#configscim_store_unavailable-causes) lists the conditions, and [Troubleshooting](../operations/troubleshooting) describes the recovery. Include the store file in [backups](../operations/backup-restore).
+`PODIUM_SCIM_TOKENS` has no `registry.yaml` key. The registry keeps the directory in its metadata store, so no further setting persists it, and a backup of the metadata store includes it.
 
 ### Tokens on a multi-tenant registry
 
@@ -116,17 +115,27 @@ The receiver applies the SCIM `PatchOp` requests that Okta and Entra ID send for
 ### Request limits and storage failures
 
 - The receiver reads at most `PODIUM_SCIM_MAX_BODY_BYTES` of a request body, 1 MiB by default. A `POST`, `PUT`, or `PATCH` with a larger body returns HTTP 413 and changes nothing. A value that is not a positive integer keeps the default, and the registry logs a warning.
-- When `PODIUM_SCIM_STORE_PATH` is set and the registry cannot write the store file, the receiver undoes the change and returns HTTP 500 with no SCIM error type, so the identity provider retries the request. The registry log names the file and the cause.
+- A write that the metadata store does not commit changes nothing and returns HTTP 500 with no SCIM error type, so the identity provider retries the request. The registry log names the cause.
+- A `PUT` or `PATCH` writes a user or group only while it still holds the version the request read. When another request changed it first, on this replica or another one, the receiver reads it again and reapplies the request, up to 8 attempts in all, and then returns HTTP 503 with no SCIM error type and changes nothing.
 
 The [HTTP API reference](../../reference/http-api#scim-provisioning) lists the route with the other registry endpoints.
 
 ### Where the directory is held
 
-The directory belongs to the registry process. The process holds it in memory, reads the store file once at startup, and rewrites the whole file from its in-memory copy on every push. The directory is not stored in the metadata store, which has these consequences:
+The registry keeps every tenant's directory in its metadata store, the SQLite database of a single-node registry or the Postgres database of a clustered one, in rows that carry the tenant. This has these consequences:
 
-- Each replica of a clustered deployment holds its own directory. A push reaches only the replica that the load balancer routes it to, so group visibility that depends on the directory differs between replicas. On a deployment with more than one replica, resolve membership from the token's group claim.
-- Two processes must not share one store file, because each overwrites the file with its own copy.
-- The store file holds every tenant's directory, and each record names its tenant. A record without a tenant, which a release before 0.8.0 wrote, loads into the `default` org on a single-tenant registry and fails a multi-tenant start with `config.scim_store_unavailable`.
+- Every replica that shares the metadata store serves the same directory. A push that the load balancer routes to one replica reaches the group checks of every replica.
+- The metadata store enforces the `userName` and `displayName` uniqueness rules within each tenant, so two replicas cannot both accept one name.
+- A backup of the metadata store includes the directory, and `podium admin migrate-to-standard` carries it to the target store.
+
+### Directory files of earlier releases
+
+A release before 0.8.0 kept the directory in the JSON file that `PODIUM_SCIM_STORE_PATH` named. The registry now reads that variable only to import such a file.
+
+- On a single-tenant registry, the first start imports the file into the `default` org, keeping each record's `id`, names, `active` state, and members, and renames the file to `<path>.imported`. A later start leaves a file it finds at the path in place and logs a warning.
+- On a multi-tenant registry, the file's records name no tenant, so the start renames the file to `<path>.unimported`, imports nothing, and logs a warning. Import the file into the tenant it belongs to with `podium admin scim import --org <org> <path>.unimported`, or run a full provisioning cycle from each tenant's identity provider, which repopulates that tenant's directory.
+- An import skips a record whose `id`, `userName`, or `displayName` the tenant's directory already holds, and logs the number skipped.
+- A file the registry cannot read or parse, and a file it cannot rename, refuse the start with `config.scim_store_unavailable` and stay in place. [Troubleshooting](../operations/troubleshooting) describes the recovery.
 
 ### SCIM under trusted-headers
 
