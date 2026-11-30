@@ -23,6 +23,35 @@ func TestIdpGroupMapping_Map(t *testing.T) {
 	}
 }
 
+// Spec: §6.3.1, §13.12 — a strict mapping drops every claim value that has
+// no table entry, including a raw value equal to a mapped group name, and a
+// value mapped to itself survives. WithStrict leaves the receiver unchanged.
+func TestIdpGroupMapping_StrictDropsUnmapped(t *testing.T) {
+	t.Parallel()
+	base := identity.NewIdpGroupMapping(map[string]string{
+		"00g1financeOID": "finance",
+		"engineering":    "engineering",
+	})
+	strict := base.WithStrict(true)
+	if !strict.Strict() || base.Strict() {
+		t.Fatalf("Strict() = %v on the copy and %v on the receiver, want true and false", strict.Strict(), base.Strict())
+	}
+	got := strict.Map([]string{"finance", "00g1financeOID", "engineering", "unmapped"})
+	if want := []string{"engineering", "finance"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("strict Map = %v, want %v", got, want)
+	}
+	if got := strict.Map([]string{"finance", "unmapped"}); got != nil {
+		t.Errorf("strict Map of unmapped values = %v, want nil", got)
+	}
+	if got := base.Map([]string{"finance"}); !reflect.DeepEqual(got, []string{"finance"}) {
+		t.Errorf("non-strict Map = %v, want the pass-through [finance]", got)
+	}
+	var none *identity.IdpGroupMapping
+	if none.Strict() || none.WithStrict(true).Len() != 0 {
+		t.Errorf("a nil mapping reported strict or gained entries")
+	}
+}
+
 // Spec: §6.3.1 — duplicate inputs collapse to a single mapped group.
 func TestIdpGroupMapping_Dedup(t *testing.T) {
 	t.Parallel()

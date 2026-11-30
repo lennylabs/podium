@@ -37,6 +37,56 @@ func settingValue(t *testing.T, c *Config, name string) (string, string) {
 	return "", ""
 }
 
+// Spec: §6.3.1 / §13.12 — PODIUM_IDP_GROUP_MAPPING_STRICT makes the loaded
+// table drop unmapped claim values, and `config show` reports it. A strict
+// setting with no table fails startup with config.invalid_idp_group_mapping,
+// and a malformed table keeps its own refusal message.
+// Matrix: §6.10 (config.invalid_idp_group_mapping)
+func TestConfig_IdpGroupMappingStrict(t *testing.T) {
+	t.Run("strict with a table", func(t *testing.T) {
+		t.Setenv("PODIUM_IDP_GROUP_MAPPING_STRICT", "true")
+		c := gmConfig(t, "00g1financeOID=finance", true)
+		if err := c.validate(); err != nil {
+			t.Fatalf("validate() = %v, want nil", err)
+		}
+		if !c.idpGroupMapping.Strict() {
+			t.Fatalf("idpGroupMapping is not strict")
+		}
+		if got := c.idpGroupMapping.Map([]string{"finance"}); got != nil {
+			t.Errorf("Map([finance]) = %v, want the unmapped value dropped", got)
+		}
+		if value, source := settingValue(t, c, "idp_group_mapping_strict"); value != "true" || source != "PODIUM_IDP_GROUP_MAPPING_STRICT" {
+			t.Errorf("idp_group_mapping_strict row = (%q, %q)", value, source)
+		}
+	})
+	t.Run("strict without a table", func(t *testing.T) {
+		t.Setenv("PODIUM_IDP_GROUP_MAPPING_STRICT", "true")
+		c := gmConfig(t, "", false)
+		err := c.validate()
+		if err == nil || !strings.Contains(err.Error(), "config.invalid_idp_group_mapping") ||
+			!strings.Contains(err.Error(), "PODIUM_IDP_GROUP_MAPPING_STRICT") {
+			t.Fatalf("validate() = %v, want config.invalid_idp_group_mapping naming the strict setting", err)
+		}
+	})
+	t.Run("strict with a malformed table", func(t *testing.T) {
+		t.Setenv("PODIUM_IDP_GROUP_MAPPING_STRICT", "true")
+		c := gmConfig(t, "00g1financeOID", true)
+		err := c.validate()
+		if err == nil || !strings.Contains(err.Error(), `"00g1financeOID"`) {
+			t.Fatalf("validate() = %v, want the malformed-entry refusal", err)
+		}
+	})
+	t.Run("unset", func(t *testing.T) {
+		c := gmConfig(t, "00g1financeOID=finance", true)
+		if c.idpGroupMapping.Strict() {
+			t.Fatalf("idpGroupMapping is strict without the setting")
+		}
+		if value, source := settingValue(t, c, "idp_group_mapping_strict"); value != "false" || source != "default" {
+			t.Errorf("idp_group_mapping_strict row = (%q, %q), want (false, default)", value, source)
+		}
+	})
+}
+
 // Spec: §6.3.1 / §13.12 — a non-empty PODIUM_IDP_GROUP_MAPPING that carries a
 // malformed entry, or that resolves to no claim=group entry at all, fails
 // startup with config.invalid_idp_group_mapping, and the message names the

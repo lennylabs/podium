@@ -18,9 +18,13 @@ import (
 // identity before visibility evaluation. A group claim value that has no
 // table entry passes through unchanged, so a deployment whose IdP already
 // emits the layer group names keeps working without configuration (the
-// direct pass-through matching the registry has always done).
+// direct pass-through matching the registry has always done). A strict
+// mapping (WithStrict) drops such a value instead.
 type IdpGroupMapping struct {
 	table map[string]string
+	// strict drops a claim value with no table entry rather than passing
+	// it through.
+	strict bool
 }
 
 // NewIdpGroupMapping returns a mapping backed by table (token group value
@@ -61,6 +65,24 @@ func ParseIdpGroupMapping(spec string) (*IdpGroupMapping, error) {
 	return NewIdpGroupMapping(table), nil
 }
 
+// WithStrict returns a copy of m whose Map drops every claim value that has
+// no table entry. A pass-through value is matched against `groups:` filters
+// as written, so an IdP that lets a user or an application name its own
+// group value can emit a value equal to a mapped group name; strict mode
+// makes the table the only source of group names.
+//
+// Spec: §6.3.1, §13.12
+func (m *IdpGroupMapping) WithStrict(strict bool) *IdpGroupMapping {
+	out := &IdpGroupMapping{strict: strict}
+	if m != nil {
+		out.table = m.table
+	}
+	return out
+}
+
+// Strict reports whether Map drops claim values that have no table entry.
+func (m *IdpGroupMapping) Strict() bool { return m != nil && m.strict }
+
 // Empty reports whether the mapping has no entries, in which case Map is
 // the identity transform.
 func (m *IdpGroupMapping) Empty() bool { return m == nil || len(m.table) == 0 }
@@ -75,7 +97,8 @@ func (m *IdpGroupMapping) Len() int {
 
 // Map rewrites raw token group values through the table. Each value that
 // has a table entry becomes the mapped layer group name; a value with no
-// entry passes through unchanged. The result is deduplicated and ordered
+// entry passes through unchanged, or is dropped when the mapping is strict.
+// The result is deduplicated and ordered
 // deterministically so visibility evaluation and audit records are stable.
 func (m *IdpGroupMapping) Map(raw []string) []string {
 	if len(raw) == 0 {
@@ -85,8 +108,12 @@ func (m *IdpGroupMapping) Map(raw []string) []string {
 	for _, g := range raw {
 		name := g
 		if m != nil {
-			if mapped, ok := m.table[g]; ok {
+			mapped, ok := m.table[g]
+			switch {
+			case ok:
 				name = mapped
+			case m.strict:
+				continue
 			}
 		}
 		if name == "" {

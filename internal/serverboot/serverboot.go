@@ -2333,6 +2333,11 @@ type Config struct {
 	// for IdPs without SCIM. Nil or empty passes groups through unchanged.
 	// Sourced from PODIUM_IDP_GROUP_MAPPING.
 	idpGroupMapping *identity.IdpGroupMapping
+	// idpGroupMappingStrict is PODIUM_IDP_GROUP_MAPPING_STRICT: the table
+	// drops a claim value with no entry instead of passing it through.
+	// LoadConfig applies it to idpGroupMapping; the field keeps the setting
+	// for `config show` and for the refusal of a strict setting with no table.
+	idpGroupMappingStrict bool
 	// idpGroupMappingErr records why PODIUM_IDP_GROUP_MAPPING did not
 	// resolve to a table, for (*Config).validate to report as
 	// config.invalid_idp_group_mapping. The failure is deferred rather
@@ -2668,6 +2673,7 @@ func (c *Config) Settings() []Setting {
 		{"multi_tenant", boolStr(c.multiTenant), envOrSrc("PODIUM_MULTI_TENANT", defaultSrc)},
 		{"operator_admins", strings.Join(c.operatorAdmins, ","), envOrSrc("PODIUM_OPERATOR_ADMINS", defaultSrc)},
 		{"idp_group_mapping", idpGroupMappingStr(c.idpGroupMapping), envOrSrc("PODIUM_IDP_GROUP_MAPPING", defaultSrc)},
+		{"idp_group_mapping_strict", boolStr(c.idpGroupMappingStrict), envOrSrc("PODIUM_IDP_GROUP_MAPPING_STRICT", defaultSrc)},
 		{"store.type", c.storeType, envOrSrc("PODIUM_REGISTRY_STORE", defaultSrc)},
 		{"store.sqlite_path", c.sqlitePath, envOrSrc("PODIUM_SQLITE_PATH", defaultSrc)},
 		{"store.postgres_dsn", redact(c.postgresDSN), envOrSrc("PODIUM_POSTGRES_DSN", yamlSrc)},
@@ -2977,6 +2983,18 @@ func LoadConfig() *Config {
 		default:
 			c.idpGroupMapping = m
 		}
+	}
+	// §6.3.1 / §13.12: strict mode drops a claim value the table does not
+	// map. With no table, strict mode would drop every group, so validate
+	// refuses that combination instead of starting with groups: filters
+	// that admit no token-carried membership.
+	c.idpGroupMappingStrict = isTrue(os.Getenv("PODIUM_IDP_GROUP_MAPPING_STRICT"))
+	switch {
+	case !c.idpGroupMappingStrict:
+	case c.idpGroupMapping != nil:
+		c.idpGroupMapping = c.idpGroupMapping.WithStrict(true)
+	case c.idpGroupMappingErr == nil:
+		c.idpGroupMappingErr = errors.New("PODIUM_IDP_GROUP_MAPPING_STRICT is set but PODIUM_IDP_GROUP_MAPPING configures no claim=group table")
 	}
 	if c.sqlitePath == "" {
 		home, err := os.UserHomeDir()
