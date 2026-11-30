@@ -88,7 +88,7 @@ type LayerEndpoint struct {
 	// for the §4.6 predicate the layer read evaluates. serverboot wires the
 	// SCIM group expander here, the same one the registry reads. Nil leaves
 	// group membership to the caller's own JWT claims.
-	resolveGroup layer.GroupResolver
+	directory layer.DirectoryResolver
 	// defaultLayerVisibility is the fallback applied at register
 	// time when an admin-defined layer arrives with no explicit
 	// visibility. One of "public" | "organization" | "private".
@@ -343,12 +343,15 @@ func (e *LayerEndpoint) WithIdentityResolver(fn func(*http.Request) (layer.Ident
 }
 
 // WithGroupResolver installs the §4.6 group expander the layer read evaluates
-// its `groups:` filters through. serverboot passes the same SCIM expander it
-// gives the registry, so a group-scoped layer resolves identically on the
-// layer list and in the composed view. Without it, group membership is read
-// from the caller's own claims alone.
-func (e *LayerEndpoint) WithGroupResolver(fn layer.GroupResolver) *LayerEndpoint {
-	e.resolveGroup = fn
+// its `groups:` filters through, against the directory of the tenant the read
+// serves. serverboot passes the same SCIM expander it gives the registry, so
+// a group-scoped layer resolves identically on the layer list and in the
+// composed view. Without it, group membership is read from the caller's own
+// claims alone.
+//
+// Spec: §4.7.1, §6.3.1
+func (e *LayerEndpoint) WithGroupResolver(fn layer.DirectoryResolver) *LayerEndpoint {
+	e.directory = fn
 	return e
 }
 
@@ -389,7 +392,7 @@ func (e *LayerEndpoint) WithGroupResolver(fn layer.GroupResolver) *LayerEndpoint
 // fail-closed value and would drop the credential of an unsplit one.
 //
 // Spec: §4.6, §7.3.1
-func (e *LayerEndpoint) readableBy(r *http.Request, caller layer.Identity, configs []store.LayerConfig) []LayerObject {
+func (e *LayerEndpoint) readableBy(r *http.Request, tenantID string, caller layer.Identity, configs []store.LayerConfig) []LayerObject {
 	out := make([]LayerObject, 0, len(configs))
 	// Spec: §7.3.1 — a public-mode registry returns the whole list to every
 	// caller; its admin callback is the operator token check, which decides
@@ -403,11 +406,12 @@ func (e *LayerEndpoint) readableBy(r *http.Request, caller layer.Identity, confi
 	if !caller.IsAuthenticated || caller.Sub == "" {
 		return out
 	}
+	groups := e.directory.For(r.Context(), tenantID)
 	for _, c := range configs {
 		// VisibleWith takes a layer.Layer and reads its Visibility field.
 		// Precedence is unused on this read, so it stays at its zero value.
 		l := layer.Layer{ID: c.ID, Visibility: core.VisibilityOf(c)}
-		if layer.VisibleWith(l, caller, e.resolveGroup) {
+		if layer.VisibleWith(l, caller, groups) {
 			out = append(out, wireLayer(c))
 		}
 	}
@@ -2191,7 +2195,7 @@ func (e *LayerEndpoint) list(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, caller, layers)})
+	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, tenantID, caller, layers)})
 }
 
 // restore handles POST /v1/layers/restore?id=ID. It clears the §8.4
@@ -2396,7 +2400,7 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 		scope := core.EventScope{TenantID: tenantID, Layers: req.Order}
 		e.publishConfigChanged(r.Context(), scope, strings.Join(req.Order, ","), "reorder")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, caller, updated)})
+	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, tenantID, caller, updated)})
 }
 
 // reingestRequest is the optional POST /v1/layers/reingest body. The §7.3.1

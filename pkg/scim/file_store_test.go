@@ -18,34 +18,34 @@ func TestFileStore_RoundTrip(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "scim.json")
-	s1, err := scim.LoadFileStore(path)
+	s1, err := scim.LoadFileStore(path, testTenant)
 	if err != nil {
 		t.Fatalf("LoadFileStore: %v", err)
 	}
-	user, err := s1.CreateUser(context.Background(), scim.User{
+	user, err := s1.CreateUser(context.Background(), testTenant, scim.User{
 		ID: "u-1", UserName: "alice", Email: "alice@example",
 	})
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if _, err := s1.CreateGroup(context.Background(), scim.Group{
+	if _, err := s1.CreateGroup(context.Background(), testTenant, scim.Group{
 		ID: "g-1", DisplayName: "engineering", MemberIDs: []string{user.ID},
 	}); err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
 
-	s2, err := scim.LoadFileStore(path)
+	s2, err := scim.LoadFileStore(path, testTenant)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	gotUser, err := s2.GetUser(context.Background(), "u-1")
+	gotUser, err := s2.GetUser(context.Background(), testTenant, "u-1")
 	if err != nil {
 		t.Fatalf("GetUser: %v", err)
 	}
 	if gotUser.UserName != "alice" {
 		t.Errorf("UserName = %q, want alice", gotUser.UserName)
 	}
-	gotGroup, err := s2.GetGroup(context.Background(), "g-1")
+	gotGroup, err := s2.GetGroup(context.Background(), testTenant, "g-1")
 	if err != nil {
 		t.Fatalf("GetGroup: %v", err)
 	}
@@ -64,15 +64,15 @@ func TestFileStore_MembersOfAcrossReopen(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "scim.json")
-	s1, _ := scim.LoadFileStore(path)
-	_, _ = s1.CreateUser(context.Background(), scim.User{ID: "u-1", UserName: "alice", Active: true})
-	_, _ = s1.CreateUser(context.Background(), scim.User{ID: "u-2", UserName: "bob", Active: true})
-	_, _ = s1.CreateGroup(context.Background(), scim.Group{
+	s1, _ := scim.LoadFileStore(path, testTenant)
+	_, _ = s1.CreateUser(context.Background(), testTenant, scim.User{ID: "u-1", UserName: "alice", Active: true})
+	_, _ = s1.CreateUser(context.Background(), testTenant, scim.User{ID: "u-2", UserName: "bob", Active: true})
+	_, _ = s1.CreateGroup(context.Background(), testTenant, scim.Group{
 		ID: "g-1", DisplayName: "engineering",
 		MemberIDs: []string{"u-1", "u-2"},
 	})
-	s2, _ := scim.LoadFileStore(path)
-	got, err := s2.MembersOf(context.Background(), "engineering")
+	s2, _ := scim.LoadFileStore(path, testTenant)
+	got, err := s2.MembersOf(context.Background(), testTenant, "engineering")
 	if err != nil {
 		t.Fatalf("MembersOf: %v", err)
 	}
@@ -86,13 +86,13 @@ func TestFileStore_DeleteUserPersists(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "scim.json")
-	s1, _ := scim.LoadFileStore(path)
-	_, _ = s1.CreateUser(context.Background(), scim.User{ID: "u-1", UserName: "alice"})
-	if err := s1.DeleteUser(context.Background(), "u-1"); err != nil {
+	s1, _ := scim.LoadFileStore(path, testTenant)
+	_, _ = s1.CreateUser(context.Background(), testTenant, scim.User{ID: "u-1", UserName: "alice"})
+	if err := s1.DeleteUser(context.Background(), testTenant, "u-1"); err != nil {
 		t.Fatalf("DeleteUser: %v", err)
 	}
-	s2, _ := scim.LoadFileStore(path)
-	if _, err := s2.GetUser(context.Background(), "u-1"); err == nil {
+	s2, _ := scim.LoadFileStore(path, testTenant)
+	if _, err := s2.GetUser(context.Background(), testTenant, "u-1"); err == nil {
 		t.Errorf("Get after Delete: want not_found")
 	}
 }
@@ -196,7 +196,7 @@ func TestLoadFileStore_UsableAndUnusable(t *testing.T) {
 				t.Skip("root bypasses directory permission bits")
 			}
 			path := tc.setup(t, t.TempDir())
-			s, err := scim.LoadFileStore(path)
+			s, err := scim.LoadFileStore(path, testTenant)
 			if tc.wantErr != "" {
 				assertLoadError(t, err, tc)
 				return
@@ -214,18 +214,18 @@ func TestLoadFileStore_UsableAndUnusable(t *testing.T) {
 func TestLoadFileStore_CreatedDirPersists(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "nested", "scim.json")
-	s1, err := scim.LoadFileStore(path)
+	s1, err := scim.LoadFileStore(path, testTenant)
 	if err != nil {
 		t.Fatalf("LoadFileStore: %v", err)
 	}
-	if _, err := s1.CreateUser(context.Background(), scim.User{ID: "u-1", UserName: "alice"}); err != nil {
+	if _, err := s1.CreateUser(context.Background(), testTenant, scim.User{ID: "u-1", UserName: "alice"}); err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	s2, err := scim.LoadFileStore(path)
+	s2, err := scim.LoadFileStore(path, testTenant)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	if got, err := s2.GetUser(context.Background(), "u-1"); err != nil || got.UserName != "alice" {
+	if got, err := s2.GetUser(context.Background(), testTenant, "u-1"); err != nil || got.UserName != "alice" {
 		t.Fatalf("GetUser after reopen = %+v, %v; want alice", got, err)
 	}
 	assertNoProbeFiles(t, filepath.Dir(path))
@@ -246,7 +246,7 @@ func assertLoadError(t *testing.T, err error, tc loadCase) {
 
 func assertUsableStore(t *testing.T, s *scim.FileStore, path string) {
 	t.Helper()
-	users, err := s.ListUsers(context.Background(), scim.Filter{})
+	users, err := s.ListUsers(context.Background(), testTenant, scim.Filter{})
 	if err != nil || len(users) != 0 {
 		t.Fatalf("ListUsers = %v, %v; want an empty directory", users, err)
 	}

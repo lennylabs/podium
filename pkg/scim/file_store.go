@@ -12,9 +12,10 @@ import (
 	"sync"
 )
 
-// FileStore persists the SCIM directory to a JSON file. The
-// in-memory `Memory` store handles read paths; mutation paths
-// delegate to it and then persist the file atomically.
+// FileStore persists every tenant's SCIM directory to one JSON file, in
+// which each record names its tenant. The in-memory `Memory` store handles
+// read paths; mutation paths delegate to it and then persist the file
+// atomically.
 //
 // Suitable for §6.3.1 deployments with hundreds of users / groups
 // and infrequent IdP pushes. Heavier deployments should use a
@@ -34,13 +35,19 @@ type FileStore struct {
 // `scim: prepare`, and `scim: probe` respectively, so the caller can
 // refuse startup rather than lose every record pushed afterwards.
 //
-// Spec: §6.3.1, §13.12
-func LoadFileStore(path string) (*FileStore, error) {
+// A record that names no tenant was written by a release without per-tenant
+// directories. It loads into legacyTenant, which a single-tenant registry
+// sets to its sole tenant. A multi-tenant registry passes "", because it
+// cannot tell which tenant's identity provider pushed the record, and such a
+// record is then an error prefixed `scim: tenant`.
+//
+// Spec: §4.7.1, §6.3.1, §13.12
+func LoadFileStore(path, legacyTenant string) (*FileStore, error) {
 	if path == "" {
 		return nil, errors.New("scim: path required")
 	}
 	out := &FileStore{path: path, memory: NewMemory()}
-	if err := out.load(); err != nil {
+	if err := out.load(legacyTenant); err != nil {
 		return nil, err
 	}
 	if err := probeWritable(filepath.Dir(path)); err != nil {
@@ -84,7 +91,7 @@ type fileStoreSnapshot struct {
 	Groups []Group `json:"groups"`
 }
 
-func (f *FileStore) load() error {
+func (f *FileStore) load(legacyTenant string) error {
 	data, err := os.ReadFile(f.path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -100,25 +107,67 @@ func (f *FileStore) load() error {
 		return fmt.Errorf("scim: parse %s: %w", f.path, err)
 	}
 	for _, u := range snap.Users {
-		f.memory.users[u.ID] = u
+		d, err := f.loadDir(u.TenantID, legacyTenant, "user", u.ID)
+		if err != nil {
+			return err
+		}
+		u.TenantID = d.tenant
+		d.users[u.ID] = u
 	}
 	for _, g := range snap.Groups {
-		f.memory.groups[g.ID] = g
+		d, err := f.loadDir(g.TenantID, legacyTenant, "group", g.ID)
+		if err != nil {
+			return err
+		}
+		g.TenantID = d.tenant
+		d.groups[g.ID] = g
 	}
 	return nil
 }
 
+// loadedDir is the directory a loaded record goes into and the tenant it
+// belongs to.
+type loadedDir struct {
+	*directory
+	tenant string
+}
+
+// loadDir returns the directory a loaded record joins: the tenant the record
+// names, or legacyTenant for a record that names none.
+func (f *FileStore) loadDir(tenant, legacyTenant, kind, id string) (loadedDir, error) {
+	if tenant == "" {
+		tenant = legacyTenant
+	}
+	d, err := f.memory.write(tenant)
+	if err != nil {
+		return loadedDir{}, fmt.Errorf("scim: tenant %s: %s %q names no tenant, and a multi-tenant registry cannot assign one", f.path, kind, id)
+	}
+	return loadedDir{directory: d, tenant: tenant}, nil
+}
+
 func (f *FileStore) save() error {
-	users := make([]User, 0, len(f.memory.users))
-	for _, u := range f.memory.users {
-		users = append(users, u)
+	var users []User
+	var groups []Group
+	for _, d := range f.memory.dirs {
+		for _, u := range d.users {
+			users = append(users, u)
+		}
+		for _, g := range d.groups {
+			groups = append(groups, g)
+		}
 	}
-	sort.Slice(users, func(i, j int) bool { return users[i].ID < users[j].ID })
-	groups := make([]Group, 0, len(f.memory.groups))
-	for _, g := range f.memory.groups {
-		groups = append(groups, g)
+	sort.Slice(users, func(i, j int) bool {
+		return users[i].TenantID+"\x00"+users[i].ID < users[j].TenantID+"\x00"+users[j].ID
+	})
+	sort.Slice(groups, func(i, j int) bool {
+		return groups[i].TenantID+"\x00"+groups[i].ID < groups[j].TenantID+"\x00"+groups[j].ID
+	})
+	if users == nil {
+		users = []User{}
 	}
-	sort.Slice(groups, func(i, j int) bool { return groups[i].ID < groups[j].ID })
+	if groups == nil {
+		groups = []Group{}
+	}
 	body, err := json.MarshalIndent(fileStoreSnapshot{Users: users, Groups: groups}, "", "  ")
 	if err != nil {
 		return err
@@ -134,10 +183,10 @@ func (f *FileStore) save() error {
 }
 
 // CreateUser delegates to the embedded Memory store and persists.
-func (f *FileStore) CreateUser(ctx context.Context, u User) (User, error) {
+func (f *FileStore) CreateUser(ctx context.Context, tenant string, u User) (User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out, err := f.memory.CreateUser(ctx, u)
+	out, err := f.memory.CreateUser(ctx, tenant, u)
 	if err != nil {
 		return User{}, err
 	}
@@ -148,20 +197,20 @@ func (f *FileStore) CreateUser(ctx context.Context, u User) (User, error) {
 }
 
 // GetUser delegates to the embedded Memory store.
-func (f *FileStore) GetUser(ctx context.Context, id string) (User, error) {
-	return f.memory.GetUser(ctx, id)
+func (f *FileStore) GetUser(ctx context.Context, tenant, id string) (User, error) {
+	return f.memory.GetUser(ctx, tenant, id)
 }
 
 // ListUsers delegates to the embedded Memory store.
-func (f *FileStore) ListUsers(ctx context.Context, filter Filter) ([]User, error) {
-	return f.memory.ListUsers(ctx, filter)
+func (f *FileStore) ListUsers(ctx context.Context, tenant string, filter Filter) ([]User, error) {
+	return f.memory.ListUsers(ctx, tenant, filter)
 }
 
 // ReplaceUser delegates and persists.
-func (f *FileStore) ReplaceUser(ctx context.Context, id string, u User) (User, error) {
+func (f *FileStore) ReplaceUser(ctx context.Context, tenant, id string, u User) (User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out, err := f.memory.ReplaceUser(ctx, id, u)
+	out, err := f.memory.ReplaceUser(ctx, tenant, id, u)
 	if err != nil {
 		return User{}, err
 	}
@@ -172,10 +221,10 @@ func (f *FileStore) ReplaceUser(ctx context.Context, id string, u User) (User, e
 }
 
 // PatchUser delegates and persists.
-func (f *FileStore) PatchUser(ctx context.Context, id string, apply func(User) (User, error)) (User, error) {
+func (f *FileStore) PatchUser(ctx context.Context, tenant, id string, apply func(User) (User, error)) (User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out, err := f.memory.PatchUser(ctx, id, apply)
+	out, err := f.memory.PatchUser(ctx, tenant, id, apply)
 	if err != nil {
 		return User{}, err
 	}
@@ -186,20 +235,20 @@ func (f *FileStore) PatchUser(ctx context.Context, id string, apply func(User) (
 }
 
 // DeleteUser delegates and persists.
-func (f *FileStore) DeleteUser(ctx context.Context, id string) error {
+func (f *FileStore) DeleteUser(ctx context.Context, tenant, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.memory.DeleteUser(ctx, id); err != nil {
+	if err := f.memory.DeleteUser(ctx, tenant, id); err != nil {
 		return err
 	}
 	return f.save()
 }
 
 // CreateGroup delegates and persists.
-func (f *FileStore) CreateGroup(ctx context.Context, g Group) (Group, error) {
+func (f *FileStore) CreateGroup(ctx context.Context, tenant string, g Group) (Group, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out, err := f.memory.CreateGroup(ctx, g)
+	out, err := f.memory.CreateGroup(ctx, tenant, g)
 	if err != nil {
 		return Group{}, err
 	}
@@ -210,20 +259,20 @@ func (f *FileStore) CreateGroup(ctx context.Context, g Group) (Group, error) {
 }
 
 // GetGroup delegates to the embedded Memory store.
-func (f *FileStore) GetGroup(ctx context.Context, id string) (Group, error) {
-	return f.memory.GetGroup(ctx, id)
+func (f *FileStore) GetGroup(ctx context.Context, tenant, id string) (Group, error) {
+	return f.memory.GetGroup(ctx, tenant, id)
 }
 
 // ListGroups delegates to the embedded Memory store.
-func (f *FileStore) ListGroups(ctx context.Context, filter Filter) ([]Group, error) {
-	return f.memory.ListGroups(ctx, filter)
+func (f *FileStore) ListGroups(ctx context.Context, tenant string, filter Filter) ([]Group, error) {
+	return f.memory.ListGroups(ctx, tenant, filter)
 }
 
 // ReplaceGroup delegates and persists.
-func (f *FileStore) ReplaceGroup(ctx context.Context, id string, g Group) (Group, error) {
+func (f *FileStore) ReplaceGroup(ctx context.Context, tenant, id string, g Group) (Group, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out, err := f.memory.ReplaceGroup(ctx, id, g)
+	out, err := f.memory.ReplaceGroup(ctx, tenant, id, g)
 	if err != nil {
 		return Group{}, err
 	}
@@ -234,10 +283,10 @@ func (f *FileStore) ReplaceGroup(ctx context.Context, id string, g Group) (Group
 }
 
 // PatchGroup delegates and persists.
-func (f *FileStore) PatchGroup(ctx context.Context, id string, apply func(Group) (Group, error)) (Group, error) {
+func (f *FileStore) PatchGroup(ctx context.Context, tenant, id string, apply func(Group) (Group, error)) (Group, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out, err := f.memory.PatchGroup(ctx, id, apply)
+	out, err := f.memory.PatchGroup(ctx, tenant, id, apply)
 	if err != nil {
 		return Group{}, err
 	}
@@ -248,16 +297,16 @@ func (f *FileStore) PatchGroup(ctx context.Context, id string, apply func(Group)
 }
 
 // DeleteGroup delegates and persists.
-func (f *FileStore) DeleteGroup(ctx context.Context, id string) error {
+func (f *FileStore) DeleteGroup(ctx context.Context, tenant, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := f.memory.DeleteGroup(ctx, id); err != nil {
+	if err := f.memory.DeleteGroup(ctx, tenant, id); err != nil {
 		return err
 	}
 	return f.save()
 }
 
 // MembersOf delegates to the embedded Memory store.
-func (f *FileStore) MembersOf(ctx context.Context, groupName string) ([]string, error) {
-	return f.memory.MembersOf(ctx, groupName)
+func (f *FileStore) MembersOf(ctx context.Context, tenant, groupName string) ([]string, error) {
+	return f.memory.MembersOf(ctx, tenant, groupName)
 }

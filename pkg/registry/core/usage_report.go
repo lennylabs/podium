@@ -304,7 +304,7 @@ func (r *Registry) usageLayers(ctx context.Context, id layer.Identity, served []
 	}
 	eff := resolved
 	if !id.IsPublic {
-		eff = layer.EffectiveLayersWith(resolved, id, r.resolveGroup)
+		eff = layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx))
 	}
 	out := make([]string, len(eff))
 	for i, l := range eff {

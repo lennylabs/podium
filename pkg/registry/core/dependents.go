@@ -149,7 +149,7 @@ func (r *Registry) PreviewScope(ctx context.Context, id layer.Identity) (*ScopeP
 	// dropped.
 	resolved := r.resolveLayers(ctx)
 	if !r.unfiltered(resolved) {
-		for _, l := range layer.EffectiveLayersWith(resolved, id, r.resolveGroup) {
+		for _, l := range layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx)) {
 			preview.Layers = append(preview.Layers, l.ID)
 		}
 	} else {
