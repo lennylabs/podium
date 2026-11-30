@@ -149,15 +149,9 @@ func (s *mcpServer) deviceFlow() identity.DeviceCodeFlow {
 // registry's §6.10 auth.token_expired envelope instead.
 func accessTokenExpired(token string, now time.Time) bool {
 	const skew = 30 * time.Second
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
+	payload, ok := decodeJWTPayload(token)
+	if !ok {
 		return false
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		if payload, err = base64.StdEncoding.DecodeString(parts[1]); err != nil {
-			return false
-		}
 	}
 	var claims struct {
 		Exp int64 `json:"exp"`
@@ -166,6 +160,23 @@ func accessTokenExpired(token string, now time.Time) bool {
 		return false
 	}
 	return !now.Add(skew).Before(time.Unix(claims.Exp, 0))
+}
+
+// decodeJWTPayload returns the decoded payload segment of a three-segment JWT,
+// accepting the unpadded URL alphabet and, as some issuers emit, the standard
+// one. It verifies nothing.
+func decodeJWTPayload(token string) ([]byte, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return nil, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		if payload, err = base64.StdEncoding.DecodeString(parts[1]); err != nil {
+			return nil, false
+		}
+	}
+	return payload, true
 }
 
 // deviceTokenURL resolves the device-code token endpoint, defaulting to the
