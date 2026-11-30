@@ -156,24 +156,25 @@ func (f *weaviateFake) start(t *testing.T) *httptest.Server {
 func TestWeaviate_DeleteLayerless(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		fake        weaviateFake
+		fake        *weaviateFake
 		wantDeleted bool
 		wantErr     bool
 	}{
-		"null state, absent layer":        {weaviateFake{nullState: true, exists: true}, true, false},
-		"null state, empty layer":         {weaviateFake{nullState: true, exists: true, layer: strp("")}, true, false},
-		"null state, owned":               {weaviateFake{nullState: true, exists: true, layer: strp("team")}, false, false},
-		"null state, concurrent write":    {weaviateFake{nullState: true, exists: true, writeAfter: "GET /v1/schema", writeLayer: "other"}, false, false},
-		"no null state, empty layer":      {weaviateFake{exists: true, layer: strp("")}, true, false},
-		"no null state, absent layer":     {weaviateFake{exists: true}, true, false},
-		"no null state, owned":            {weaviateFake{exists: true, layer: strp("team")}, false, false},
-		"no null state, missing":          {weaviateFake{}, false, false},
-		"no null state, concurrent write": {weaviateFake{exists: true, layer: strp(""), writeAfter: "GET /v1/schema", writeLayer: "other"}, false, false},
-		"no collection":                   {weaviateFake{schemaStatus: http.StatusNotFound, exists: true}, false, false},
-		"schema read fails":               {weaviateFake{schemaStatus: http.StatusInternalServerError, exists: true}, false, true},
+		"null state, absent layer":        {&weaviateFake{nullState: true, exists: true}, true, false},
+		"null state, empty layer":         {&weaviateFake{nullState: true, exists: true, layer: strp("")}, true, false},
+		"null state, owned":               {&weaviateFake{nullState: true, exists: true, layer: strp("team")}, false, false},
+		"null state, concurrent write":    {&weaviateFake{nullState: true, exists: true, writeAfter: "GET /v1/schema", writeLayer: "other"}, false, false},
+		"no null state, empty layer":      {&weaviateFake{exists: true, layer: strp("")}, true, false},
+		"no null state, absent layer":     {&weaviateFake{exists: true}, true, false},
+		"no null state, owned":            {&weaviateFake{exists: true, layer: strp("team")}, false, false},
+		"no null state, missing":          {&weaviateFake{}, false, false},
+		"no null state, concurrent write": {&weaviateFake{exists: true, layer: strp(""), writeAfter: "GET /v1/schema", writeLayer: "other"}, false, false},
+		"no collection":                   {&weaviateFake{schemaStatus: http.StatusNotFound, exists: true}, false, false},
+		"schema read fails":               {&weaviateFake{schemaStatus: http.StatusInternalServerError, exists: true}, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := tc.fake
+			existed := f.exists
 			srv := f.start(t)
 			w, _ := vector.NewWeaviate(vector.WeaviateConfig{URL: srv.URL, Collection: "C", Dimensions: 2})
 			w.Client = srv.Client()
@@ -186,7 +187,7 @@ func TestWeaviate_DeleteLayerless(t *testing.T) {
 			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			if deleted := tc.fake.exists && !f.exists; deleted != tc.wantDeleted {
+			if deleted := existed && !f.exists; deleted != tc.wantDeleted {
 				t.Errorf("deleted = %v, want %v (requests %v)", deleted, tc.wantDeleted, f.requests)
 			}
 		})
@@ -197,7 +198,7 @@ func TestWeaviate_DeleteLayerless(t *testing.T) {
 // deletes skip the schema read.
 func TestWeaviate_DeleteLayerlessRemembersNullState(t *testing.T) {
 	t.Parallel()
-	f := weaviateFake{nullState: true, exists: true}
+	f := &weaviateFake{nullState: true, exists: true}
 	srv := f.start(t)
 	w, _ := vector.NewWeaviate(vector.WeaviateConfig{URL: srv.URL, Collection: "C", Dimensions: 2})
 	w.Client = srv.Client()
