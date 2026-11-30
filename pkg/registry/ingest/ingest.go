@@ -622,6 +622,17 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	// artifact, so the check runs in the domain loop above rather than as
 	// an artifact lint rule.
 	res.Advisories = append(res.Advisories, domainAdvisories...)
+	// Spec: §4.5.1 (A DOMAIN.md that does not parse) — the registry reads such
+	// a file as unlisted: true, and a key the section does not define sets
+	// nothing, so the cycle warns its author of either.
+	for _, dr := range domainRecs {
+		if diag, bad := lint.DomainUnparseable(dr.Path, dr.Raw); bad {
+			res.Advisories = append(res.Advisories, diag)
+		}
+		if diag, bad := lint.DomainUnknownFields(dr.Path, dr.Raw); bad {
+			res.Advisories = append(res.Advisories, diag)
+		}
+	}
 
 	// §4.7 "Domain embeddings": embed each DOMAIN.md projection
 	// (description + keywords + truncated body) into the domain index so
@@ -1273,8 +1284,9 @@ func walkLayer(fsys fs.FS, layerID string) ([]filesystem.ArtifactRecord, error) 
 // store.DomainRecord per file, keyed by the canonical domain path
 // (directory relative to the layer root). A root-level DOMAIN.md is
 // skipped: §4.5.5 gives the registry root no DOMAIN.md. Parse failures
-// are not surfaced here; the record stores the raw bytes and the
-// registry re-parses (and lint reports malformed frontmatter).
+// are not surfaced here; the record stores the raw bytes, the registry
+// re-parses them and reads a file that does not parse as unlisted (§4.5.1),
+// and the cycle reports it with lint.domain_unparseable.
 func walkDomains(fsys fs.FS, tenantID, layerID string) []store.DomainRecord {
 	var out []store.DomainRecord
 	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
@@ -1315,8 +1327,8 @@ func walkDomains(fsys fs.FS, tenantID, layerID string) []store.DomainRecord {
 // either the DOMAIN.md is new to this layer (no prior record), or the prior
 // record did not set unlisted. A domain that was already unlisted before
 // this ingest draws no advisory so a steady-state reingest stays quiet. A
-// DOMAIN.md that fails to parse draws nothing here (manifest-parse lint
-// covers it). prevRaw/seen come from the prior stored DOMAIN.md for the
+// DOMAIN.md that fails to parse draws nothing here; the cycle reports it
+// with lint.domain_unparseable (§4.5.1). prevRaw/seen come from the prior stored DOMAIN.md for the
 // same (tenant, layer, path).
 func newlyUnlistedAdvisory(dr store.DomainRecord, prevRaw string, seen bool) *lint.Diagnostic {
 	cur, err := manifest.ParseDomain(dr.Raw)
