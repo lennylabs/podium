@@ -263,6 +263,8 @@ Each Git host sends the secret in its own way. The layer's `git_provider` select
 | GitLab | `gitlab` | Secret token | That `X-Gitlab-Token` equals the secret |
 | Bitbucket | `bitbucket` | Secret | The HMAC-SHA256 hex digest in `X-Hub-Signature` |
 
+A layer whose `git_provider` names a custom provider plugin receives the signature from `X-Hub-Signature-256` alone. The registry does not read `X-Hub-Signature` for such a layer.
+
 A delivery whose signature does not verify is answered `401 ingest.webhook_invalid` and never reaches the content store. Every refused delivery receives that same answer, whatever the cause. The registry does not read the event type or the payload. Each verified delivery runs one ingest of the tracked ref, so a webhook limited to push events avoids ingests that find no change.
 
 `podium layer update --id <id> --rotate-webhook-secret` issues a new secret and prints it. Register the new value at the Git host in place of the old one. Re-registering a layer's ID also issues a new secret.
