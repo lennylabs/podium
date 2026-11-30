@@ -152,3 +152,24 @@ func TestClaimIdentity_DerivesEmailOrgAndScopes(t *testing.T) {
 		t.Errorf("Scopes = %v, want %v", id.Scopes, want)
 	}
 }
+
+// Spec: §6.3.1 — the scope and scp claims are split on white space in both
+// encodings: a string claim, and each element of an array claim, so a
+// podium: scope that shares an element with another scope or carries leading
+// white space reaches the narrowing as its own value. A non-string element is
+// skipped.
+func TestClaimIdentity_SplitsArrayScopeElements(t *testing.T) {
+	t.Parallel()
+	id, err := claimIdentity(jwt.MapClaims{
+		"sub":   "alice",
+		"scope": " openid  podium:read:finance/* ",
+		"scp":   []any{"openid podium:load:pub/*", " podium:read:hr/*", "\tpodium:Load:x/*", 7, ""},
+	}, claimNames{})
+	if err != nil {
+		t.Fatalf("claimIdentity: %v", err)
+	}
+	want := []string{"openid", "podium:read:finance/*", "openid", "podium:load:pub/*", "podium:read:hr/*", "podium:Load:x/*"}
+	if !slices.Equal(id.Scopes, want) {
+		t.Errorf("Scopes = %q, want %q", id.Scopes, want)
+	}
+}
