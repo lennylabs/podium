@@ -256,6 +256,37 @@ var syncYAMLParity2Texts = map[string]string{
 	"escape-above-unicode-lines": syncYAMLRequire + "    policy_file: \"a\n      \\U00110000\"\n",
 }
 
+// syncYAMLAnchorTexts are cases of the sync_yaml_block section for the
+// refusal of YAML anchors and aliases: an anchor on a scalar, a mapping, a
+// sequence, and a key, an alias, a merge key whose value is an alias, an
+// alias of no anchor, and an anchor in a profile, a target, and a key the
+// schema does not name refuse the file. An anchor or alias character inside
+// a comment or a quoted scalar, or within a plain scalar, is text, and the
+// file loads.
+//
+// Spec: §7.5.2 (YAML anchors and aliases), §7.6.3
+var syncYAMLAnchorTexts = map[string]string{
+	"anchor-on-scalar":          "defaults:\n  attestation:\n    policy: &p require\n",
+	"anchor-on-mapping":         "defaults:\n  attestation: &a\n    policy: require\n",
+	"anchor-on-sequence":        "profiles:\n  dev: {include: &i [a]}\n" + syncYAMLRequire,
+	"anchor-on-key":             "&k defaults:\n  attestation:\n    policy: require\n",
+	"anchor-on-null":            "x: &n\n" + syncYAMLRequire,
+	"alias-of-scalar":           "x: &p require\ndefaults:\n  attestation:\n    policy: *p\n",
+	"alias-of-block":            "x: &b {policy: require}\ndefaults:\n  attestation: *b\n",
+	"alias-of-no-anchor":        "x: [*missing]\n" + syncYAMLRequire,
+	"merge-key-alias":           "base: &b {attestation: {policy: require}}\ndefaults:\n  <<: *b\n",
+	"merge-key-alias-sequence":  "a: &a {registry: r}\ndefaults:\n  <<: [*a, {attestation: {policy: require}}]\n",
+	"anchor-in-profile":         "profiles:\n  dev:\n    include: [&p \"a/**\"]\n" + syncYAMLRequire,
+	"anchor-in-target":          "targets:\n  - id: t\n    profile: &t dev\n" + syncYAMLRequire,
+	"anchor-in-listing-budgets": "listing_budgets:\n  claude-code: &c {max_chars: 100}\n  codex: *c\n" + syncYAMLRequire,
+	"anchor-in-unknown-key":     "x-unknown: &u [a]\n" + syncYAMLRequire,
+	"anchor-in-comment":         "# defaults: &d {attestation: *d}\n" + syncYAMLRequire + "    # &a *b\n",
+	"anchor-in-double-quoted":   "defaults:\n  registry: \"&r *s\"\n  attestation:\n    policy: require\n",
+	"anchor-in-single-quoted":   "defaults:\n  registry: '*s &r'\n  attestation:\n    policy: require\n",
+	"anchor-within-plain":       "defaults:\n  registry: a&b*c\n  attestation:\n    policy: require\n",
+	"inline-merge-key":          "defaults:\n  <<: {attestation: {policy: require}}\n",
+}
+
 // syncYAMLRequire is a file whose block sets policy: require.
 const syncYAMLRequire = "defaults:\n  attestation:\n    policy: require\n"
 
@@ -267,7 +298,7 @@ func syncYAMLTexts(t *testing.T) map[string]string {
 	for name, body := range syncYAMLBlockTexts {
 		texts[name] = "defaults:\n  attestation:\n" + indent(body, "    ")
 	}
-	for _, cases := range []map[string]string{syncYAMLFileTexts, syncYAMLParityTexts, syncYAMLParity2Texts} {
+	for _, cases := range []map[string]string{syncYAMLFileTexts, syncYAMLParityTexts, syncYAMLParity2Texts, syncYAMLAnchorTexts} {
 		for name, text := range cases {
 			if _, dup := texts[name]; dup {
 				t.Fatalf("case %q is named twice", name)
