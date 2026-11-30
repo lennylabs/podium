@@ -520,6 +520,8 @@ The frontmatter `description:` is a single-line summary used wherever this domai
 
 Every `DOMAIN.md` of a layer is a layer file of the §4.7.6 layer digest under the tree rule that section states, whether or not its frontmatter parses. That includes a `DOMAIN.md` at the layer root, for which ingest stores no domain record (§4.5.5), and a `DOMAIN.md` inside an artifact package, which is also a bundled resource of that package. A `DOMAIN.md` under a directory whose name begins with a dot is not a layer file.
 
+**A `DOMAIN.md` that does not parse.** A `DOMAIN.md` parses when it opens with a frontmatter block, the block is valid YAML that the decoder can process, its root is a mapping or the block is empty, each field this section defines holds a value the decoder converts to that field's type, such as a list of strings for `include` and a mapping of the §4.5.5 overrides for `discovery`, and `unlisted`, when the key is present, holds a YAML boolean, which is `true` or `false` in lower, title, or upper case. A quoted `"true"`, `yes`, `no`, a number, and an empty value are not booleans, so `unlisted: "true"` and `unlisted:` with no value do not parse. The registry reads a stored `DOMAIN.md` of a registry-side layer that does not parse as one that sets `unlisted: true` and no other field. Its folder and the folder's subtree are therefore withheld from `load_domain` and `search_domains` enumeration (§4.5.3) for every caller who sees that layer, it contributes no description, prose body, import, exclusion, or discovery override, and under the §4.5.4 merge it makes the path unlisted whatever another layer's `DOMAIN.md` for that path sets. A file that an author meant to hide a subtree with thus never reveals the subtree because of a typo. Ingest stores such a file as it stores every other `DOMAIN.md`, and the cycle reports it among its non-blocking advisories (§7.3.1 *Ingest outcome*) as the warning `lint.domain_unparseable`, which names the domain path and the reason the file does not parse. The warning blocks the ingest of no artifact. `podium lint` reports the same warning (§7.3.1 *`podium lint` output*). A `DOMAIN.md` at the layer root, for which ingest stores no record (§4.5.5), and one under a directory whose name begins with a dot draw no warning. The workspace local overlay is merged by the consumer (§6.4), which this rule does not bind.
+
 ### 4.5.2 Imports and Globs
 
 Glob syntax: `*` (one segment), `**` (recursive), `{a,b,c}` (alternatives). `exclude:` is applied after `include:`.
@@ -549,7 +551,7 @@ Setting `unlisted: true` in a folder's `DOMAIN.md` removes that folder and its e
 - Appear in `search_artifacts` results normally (subject to per-artifact `search_visibility:`).
 - Can be imported into other domains via `include:`.
 
-`unlisted: true` propagates to the whole subtree.
+`unlisted: true` propagates to the whole subtree. A `DOMAIN.md` that does not parse counts as one that sets `unlisted: true` (§4.5.1).
 
 ### 4.5.4 DOMAIN.md Across Layers
 
