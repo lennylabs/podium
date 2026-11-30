@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 )
@@ -96,14 +97,11 @@ func (s *SQLite) TakeArtifact(ctx context.Context, tenantID, artifactID string, 
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	taken, err := takeRows(ctx, tx, sqliteTakeSQL, tenantID, artifactID)
+	taken, err := takeAndPlace(ctx, tx, sqliteTakeSQL, tenantID, artifactID, put, func() error {
+		return sqlitePlaceManifest(ctx, tx, *put, pending)
+	})
 	if err != nil {
 		return nil, err
-	}
-	if put != nil {
-		if err := sqlitePlaceManifest(ctx, tx, *put, pending); err != nil {
-			return nil, err
-		}
 	}
 	return taken, tx.Commit()
 }
@@ -123,31 +121,88 @@ func (p *Postgres) TakeArtifact(ctx context.Context, tenantID, artifactID string
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	taken, err := takeRows(ctx, tx, postgresTakeSQL, tenantID, artifactID)
+	taken, err := takeAndPlace(ctx, tx, postgresTakeSQL, tenantID, artifactID, put, func() error {
+		return postgresPlaceManifest(ctx, tx, *put, pending)
+	})
 	if err != nil {
 		return nil, err
 	}
-	if put != nil {
-		if err := postgresPlaceManifest(ctx, tx, *put, pending); err != nil {
+	return taken, tx.Commit()
+}
+
+// takeAttempts bounds the rounds of one takeover transaction. A round after
+// the first runs only when a user-defined layer's put of the placed version
+// committed between the round's deletion and its insert, which the deletion
+// of the next round takes; the deleted row's lock then holds back a further
+// put at that key until the transaction ends, so a second round settles it.
+// The bound guards against a livelock and is not a deployment setting.
+const takeAttempts = 3
+
+// takeAndPlace runs the §4.6 takeover rounds in tx: each round deletes the
+// rows of artifactID that a user-defined layer holds and then places put.
+// When the store refuses put because a user-defined layer's row, committed
+// after the round's deletion, holds its version, the next round takes that
+// row as well. Under SQLite the deletion is the transaction's first statement,
+// so the transaction holds the write lock from the start and no other writer
+// commits inside it; under Postgres's read committed isolation such a put can
+// commit between two statements, which the rounds cover.
+//
+// Spec: §4.6 (Collisions)
+func takeAndPlace(ctx context.Context, tx sqlExec, q takeSQL, tenantID, artifactID string, put *ManifestRecord, place func() error) ([]TakenRow, error) {
+	var taken []TakenRow
+	for round := 1; ; round++ {
+		rows, err := takeRows(ctx, tx, q, tenantID, artifactID)
+		if err != nil {
+			return nil, err
+		}
+		taken = append(taken, rows...)
+		if put == nil {
+			return taken, nil
+		}
+		err = place()
+		if err == nil {
+			return taken, nil
+		}
+		if !errors.Is(err, ErrImmutableViolation) || round == takeAttempts {
+			return nil, err
+		}
+		user, uerr := heldByUserLayer(ctx, tx, q, tenantID, *put)
+		if uerr != nil {
+			return nil, uerr
+		}
+		if !user {
 			return nil, err
 		}
 	}
-	return taken, tx.Commit()
+}
+
+// heldByUserLayer reports whether the row that holds put's version belongs to
+// a layer whose stored record is user-defined.
+func heldByUserLayer(ctx context.Context, tx sqlExec, q takeSQL, tenantID string, put ManifestRecord) (bool, error) {
+	var n int
+	if err := tx.QueryRowContext(ctx, q.countUserHolder, tenantID, put.ArtifactID, put.Version, tenantID).Scan(&n); err != nil {
+		return false, fmt.Errorf("store: read the holder of %s@%s: %w", put.ArtifactID, put.Version, err)
+	}
+	return n > 0, nil
 }
 
 // takeSQL holds the statements of the §4.6 takeover in one SQL dialect. Each
 // statement takes the tenant and the artifact ID first; the per-version
 // statements take the version third.
 type takeSQL struct {
-	selectTaken, deleteTaken, deleteEdges, deleteOwnedOverlaps, deleteComputation string
-	deleteOutbox, deletePeerOverlaps                                              string
-	sweep                                                                         func(context.Context, sqlExec) error
+	deleteTaken, deleteEdges, deleteOwnedOverlaps, deleteComputation string
+	deleteOutbox, deletePeerOverlaps, countUserHolder                string
+	sweep                                                            func(context.Context, sqlExec) error
 }
 
 var sqliteTakeSQL = takeSQL{
-	selectTaken: `SELECT layer, version FROM manifests WHERE tenant_id = ? AND artifact_id = ?
-		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = ? AND user_defined = 1)`,
+	// The deletion is the transaction's first statement, so SQLite takes the
+	// write lock under the busy timeout at once rather than upgrading a read
+	// snapshot, which fails with SQLITE_BUSY once another writer committed.
 	deleteTaken: `DELETE FROM manifests WHERE tenant_id = ? AND artifact_id = ?
+		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = ? AND user_defined = 1)
+		RETURNING layer, version`,
+	countUserHolder: `SELECT COUNT(*) FROM manifests WHERE tenant_id = ? AND artifact_id = ? AND version = ?
 		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = ? AND user_defined = 1)`,
 	deleteEdges:         `DELETE FROM dependencies WHERE tenant_id = ? AND from_artifact = ?`,
 	deleteOwnedOverlaps: `DELETE FROM semantic_overlap_records WHERE tenant_id = ? AND owner_id = ?`,
@@ -158,10 +213,11 @@ var sqliteTakeSQL = takeSQL{
 }
 
 var postgresTakeSQL = takeSQL{
-	selectTaken: `SELECT layer, version FROM manifests WHERE tenant_id = $1 AND artifact_id = $2
-		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = $3 AND user_defined)`,
 	deleteTaken: `DELETE FROM manifests WHERE tenant_id = $1 AND artifact_id = $2
-		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = $3 AND user_defined)`,
+		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = $3 AND user_defined)
+		RETURNING layer, version`,
+	countUserHolder: `SELECT COUNT(*) FROM manifests WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3
+		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = $4 AND user_defined)`,
 	deleteEdges:         `DELETE FROM dependencies WHERE tenant_id = $1 AND from_artifact = $2`,
 	deleteOwnedOverlaps: `DELETE FROM semantic_overlap_records WHERE tenant_id = $1 AND owner_id = $2`,
 	deleteComputation:   `DELETE FROM semantic_overlap_computations WHERE tenant_id = $1 AND artifact_id = $2`,
@@ -175,9 +231,9 @@ var postgresTakeSQL = takeSQL{
 // The user-defined layers are read from the stored layer records in the same
 // statement, so a row a racing cycle of such a layer committed is taken too.
 func takeRows(ctx context.Context, tx sqlExec, q takeSQL, tenantID, artifactID string) ([]TakenRow, error) {
-	rows, err := tx.QueryContext(ctx, q.selectTaken, tenantID, artifactID, tenantID)
+	rows, err := tx.QueryContext(ctx, q.deleteTaken, tenantID, artifactID, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("store: read the rows of %s to take: %w", artifactID, err)
+		return nil, fmt.Errorf("store: delete the rows of %s: %w", artifactID, err)
 	}
 	var taken []TakenRow
 	for rows.Next() {
@@ -196,9 +252,6 @@ func takeRows(ctx context.Context, tx sqlExec, q takeSQL, tenantID, artifactID s
 	}
 	if len(taken) == 0 {
 		return nil, nil
-	}
-	if _, err := tx.ExecContext(ctx, q.deleteTaken, tenantID, artifactID, tenantID); err != nil {
-		return nil, fmt.Errorf("store: delete the rows of %s: %w", artifactID, err)
 	}
 	for _, stmt := range []string{q.deleteEdges, q.deleteOwnedOverlaps, q.deleteComputation} {
 		if _, err := tx.ExecContext(ctx, stmt, tenantID, artifactID); err != nil {

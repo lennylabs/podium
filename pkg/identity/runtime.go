@@ -324,9 +324,13 @@ func scopesFromClaims(claims jwt.MapClaims) []string {
 		case string:
 			out = append(out, strings.Fields(v)...)
 		case []any:
+			// Spec: §6.3.1 — an array element is split on white space as
+			// the string form is, so a podium: scope inside an element that
+			// carries several space-delimited scopes, or leading white
+			// space, still narrows the caller.
 			for _, e := range v {
-				if s, ok := e.(string); ok && s != "" {
-					out = append(out, s)
+				if s, ok := e.(string); ok {
+					out = append(out, strings.Fields(s)...)
 				}
 			}
 		}
