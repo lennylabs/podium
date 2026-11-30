@@ -1433,7 +1433,7 @@ PUT  /v1/layers/update?id={id}
 | `400 registry.invalid_argument` with `details.constraint: "immutable_visibility"` | The patch asserts `owner` or a visibility field against a stored user-defined layer. |
 | `403 auth.forbidden` | Layer write authorization refuses the caller, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | The patch carries `local_path` and the caller does not hold the `admin` role. |
-| `404 registry.not_found` | The layer is not registered, including a layer unregistered after the update read it. The update stores nothing, and the layer stays unregistered. |
+| `404 registry.not_found` | The layer is not registered, including a layer unregistered after the update read it. The update stores nothing, and the layer stays unregistered. A layer unregistered and registered again under the same ID after the update read it is answered the same way, and the new registration is left as it is. |
 
 **Evaluation order.**
 
