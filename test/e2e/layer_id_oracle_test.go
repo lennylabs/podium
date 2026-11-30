@@ -2,9 +2,12 @@ package e2e
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+var tenantUUIDRE = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 // Spec: §7.3.1 (Write refusals for a layer the caller cannot see, Inbound
 // webhook refusals) — the layer write routes answer a layer the list read
@@ -61,7 +64,8 @@ func TestLayerWrites_WithheldLayerReadsAsMissing(t *testing.T) {
 		if st != http.StatusForbidden || !strings.Contains(b, `"auth.forbidden"`) {
 			t.Errorf("%s on the visible public-layer: %d %s, want 403 auth.forbidden", p.name, st, b)
 		}
-		if strings.Contains(b, "default") {
+		// The standalone tenant ID is a UUID.
+		if tenantUUIDRE.MatchString(b) {
 			t.Errorf("%s refusal names the tenant: %s", p.name, b)
 		}
 	}

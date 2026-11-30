@@ -230,7 +230,7 @@ The code applies when `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above 0 and the 
 |:--|:--|
 | `ingest.lint_failed` | Manifest lint rejected the artifact at ingest. |
 | `ingest.history_rewritten` | A layer with `force_push_policy: strict` detected that the new ref no longer reaches the previously ingested ref. |
-| `ingest.webhook_invalid` | Git provider webhook signature didn't validate against the layer's HMAC secret. |
+| `ingest.webhook_invalid` | The registry does not accept an inbound webhook delivery: its signature does not verify against the layer's secret, or the delivery names no `git` layer the registry holds. Every such delivery gets the same message. |
 | `ingest.immutable_violation` | Same `version:` ingested with different content. The author bumps the version. |
 | `ingest.frozen` | A freeze window blocks ingest. Use `--break-glass` (with dual-signoff and justification) to override. |
 | `ingest.source_unreachable` | The layer's source (Git repo, S3 prefix, etc.) couldn't be reached at ingest time, a Git remote could not serve enough history to decide the force-push check, or a Git snapshot did not finish within [`PODIUM_GIT_FETCH_TIMEOUT`](configuration#ingest), in which case `details.constraint` is `fetch_deadline` and `details.depth` names the depth of the fetch that was running. Existing served artifacts are unaffected. |
@@ -386,7 +386,7 @@ For `quota.search_qps_exceeded`, `quota.materialize_rate_exceeded`, and `quota.a
 | `registry.reembed_unavailable` | A `POST /v1/admin/reembed` request (or a `podium admin reembed` command) reached a registry with no vector search configured. Returned as `404` with `retryable: false`. Configure a vector backend with an embedding provider, or a self-embedding backend, and restart the registry. |
 | `registry.invalid_argument` | A request argument failed validation. Examples are `top_k > 50`, or an outbound webhook receiver URL that is non-`https` or resolves to a loopback, link-local, or private target outside `PODIUM_WEBHOOK_ALLOWED_TARGETS`. Both the SDK (client-side) and the registry (server-side) enforce validation. The layer endpoints return it for a trust policy that breaks a [policy rule](../signing-and-attestation/registry/trust-policy#policy-rules). Most endpoints also return it for an unsupported HTTP method. |
 | `registry.method_not_allowed` | `load_artifact` was called with a method other than `GET` or `HEAD`. |
-| `registry.not_found` | The named artifact, layer, webhook receiver, object, or tenant quota record does not exist. Returned as `404`. |
+| `registry.not_found` | The named artifact, layer, webhook receiver, object, or tenant quota record does not exist, or the caller cannot see it. Returned as `404`. |
 | `registry.tenant_not_found` | A tenant lookup or write named an ID that is not provisioned. Returned as `404` by `PATCH` and `DELETE /v1/admin/tenants/{id}`. |
 | `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. Returned as `500`. |
 | `registry.unknown` | A batch-load item failed for a reason that maps to no more specific code. Carried in that item's error envelope. The batch itself stays `200`. |
