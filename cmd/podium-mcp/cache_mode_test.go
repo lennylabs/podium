@@ -577,7 +577,7 @@ func TestOfflineOnly_RewrittenBodyFails(t *testing.T) {
 // latestFetchedAt returns the (id, "latest") entry's fetch time.
 func latestFetchedAt(t *testing.T, s *mcpServer, id string) time.Time {
 	t.Helper()
-	e, ok := s.resolutions.getEntry(resolutionKey(id, ""))
+	e, ok := s.resolutions.getEntry(resolutionKey("", id, ""))
 	if !ok {
 		t.Fatalf("no latest entry for %s", id)
 	}
@@ -679,7 +679,7 @@ func TestDeliverLoadArtifact_CacheWriteFailureRecordsNothing(t *testing.T) {
 			s := cacheServer(t, dir, "", "")
 			out := s.deliverLoadArtifact(rec, deliverOpts{resolution: &resolutionWrite{ID: rec.ID, Version: "1.0.0", Now: time.Now()}})
 			wantRefused(t, out, "cache: ")
-			if _, ok := s.resolutions.getEntry(resolutionKey(rec.ID, "1.0.0")); ok {
+			if _, ok := s.resolutions.getEntry(resolutionKey("", rec.ID, "1.0.0")); ok {
 				t.Error("a failed cache write recorded a resolution entry")
 			}
 		})

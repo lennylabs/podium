@@ -33,10 +33,25 @@ The `IdpGroupMapping` adapter rewrites claim values to the group names that laye
 PODIUM_IDP_GROUP_MAPPING=7c52a1d4-1111-2222-3333-444455556666=engineering,9ab3f0c2-7777-8888-9999-aaaabbbbcccc=platform
 ```
 
-- A claim value with no entry passes through unchanged, so an IdP that already emits the layer group names needs no mapping.
+- A claim value with no entry passes through unchanged, so an IdP that already emits the layer group names needs no mapping. Set `PODIUM_IDP_GROUP_MAPPING_STRICT=true` to drop such a value instead, as described below.
 - Whitespace around each name is trimmed, and a blank entry is dropped.
 - A non-empty value that carries an entry without `=`, or with an empty name on either side, or that resolves to no entry at all, fails startup with `config.invalid_idp_group_mapping`. The registry refuses the whole setting instead of starting with a partial table, so one malformed entry discards the well-formed entries beside it.
 - The mapping is environment-only and has no `registry.yaml` key.
+
+A claim value that passes through is matched against layer `groups:` filters as written. When the IdP lets a user or an application choose a value that the group claim carries, such as a group display name, an application role, or a self-service group, that value can equal a mapped group name and admit the caller to that group's layers. Set `PODIUM_IDP_GROUP_MAPPING_STRICT=true` on such a deployment so that only a table entry yields a group name, and map from identifiers the IdP controls and a user cannot set, such as group object IDs, to the group names layer visibility uses:
+
+```text
+PODIUM_IDP_GROUP_MAPPING=7c52a1d4-1111-2222-3333-444455556666=engineering
+PODIUM_IDP_GROUP_MAPPING_STRICT=true
+```
+
+- Under strict mode, a claim value with no table entry is dropped, so every group that layer visibility names needs an entry that maps an IdP-controlled identifier to it.
+- Strict mode protects a group name only through the values its entries map. An entry that maps a name to itself, such as `engineering=engineering`, admits every token whose group claim carries `engineering`, including a value a user or an application set, so it keeps whatever risk that raw name carries. Configure the IdP to emit the group object ID, or another identifier a user cannot choose, and map that identifier instead of self-mapping a name.
+- `PODIUM_IDP_GROUP_MAPPING_STRICT` accepts `true`, `1`, `yes`, or `on` and `false`, `0`, `no`, or `off`, in any letter case. Any other value fails startup with `config.invalid_idp_group_mapping`.
+- `PODIUM_IDP_GROUP_MAPPING_STRICT=true` with no `PODIUM_IDP_GROUP_MAPPING` table fails startup with `config.invalid_idp_group_mapping`.
+- `podium config show --server` prints a refusal of either setting as a warning.
+- Strict mode changes only the group claim of a token. Memberships the SCIM directory holds are unaffected.
+- The setting is environment-only and has no `registry.yaml` key.
 
 ## SCIM 2.0 push
 

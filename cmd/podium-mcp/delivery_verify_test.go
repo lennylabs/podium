@@ -98,7 +98,7 @@ func wantNothingRecorded(t *testing.T, s *mcpServer, contentHash, version string
 	if s.cache.has(contentHash) {
 		t.Errorf("a refused load wrote the content cache bucket %s", contentHash)
 	}
-	if _, ok := s.resolutions.getEntry(resolutionKey("team/x", version)); ok {
+	if _, ok := s.resolutions.getEntry(resolutionKey("", "team/x", version)); ok {
 		t.Errorf("a refused load wrote the resolution entry for (team/x, %q)", version)
 	}
 }
