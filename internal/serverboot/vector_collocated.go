@@ -68,11 +68,11 @@ func buildCollocatedVectorIngest(vec vector.Provider, emb embedding.Provider, us
 			}
 			return vec.Put(ctx, tenantID, artifactID, version, v)
 		},
-		DomainVectorPut: func(ctx context.Context, tenantID, path string, v []float32) error {
+		DomainVectorPut: func(ctx context.Context, tenantID, layerID, path string, v []float32) error {
 			if modelVersioned {
-				return mv.PutModel(ctx, tenantID, path, core.DomainVectorVersion, v, model)
+				return mv.PutModel(ctx, tenantID, path, core.DomainVectorVersion(layerID), v, model)
 			}
-			return vec.Put(ctx, tenantID, path, core.DomainVectorVersion, v)
+			return vec.Put(ctx, tenantID, path, core.DomainVectorVersion(layerID), v)
 		},
 	}
 }

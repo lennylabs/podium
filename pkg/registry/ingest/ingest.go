@@ -226,7 +226,7 @@ type Request struct {
 	// "Domain embeddings") into the domain index that search_domains
 	// queries. Set alongside Embedder to embed domains at ingest; nil
 	// leaves search_domains BM25-only. The wiring closure supplies the
-	// reserved domain version sentinel, so ingest stays unaware of it.
+	// reserved domain version, so ingest stays unaware of it.
 	DomainVectorPut DomainVectorPutFunc
 	// PublishEvent fires §7.6 change events as artifacts ingest.
 	// Optional: when nil, ingest stays silent. Per-artifact:
@@ -368,11 +368,13 @@ type EmbedderFunc func(ctx context.Context, text string) ([]float32, error)
 // version) tuple. Atomic per row.
 type VectorPutFunc func(ctx context.Context, tenantID, artifactID, version string, vec []float32) error
 
-// DomainVectorPutFunc persists the embedding for one domain projection,
-// keyed by (tenant, domain path). The §4.7 domain index reuses the same
-// vector backend as artifacts under a reserved version sentinel; the
-// wiring closure supplies that sentinel so ingest need not know it.
-type DomainVectorPutFunc func(ctx context.Context, tenantID, domainPath string, vec []float32) error
+// DomainVectorPutFunc persists the embedding for one layer's DOMAIN.md
+// projection, keyed by (tenant, layer, domain path). The §4.7 domain index
+// reuses the same vector backend as artifacts under a reserved version that
+// names the layer; the wiring closure builds that version so ingest need not
+// know it. The layer is part of the key, so a DOMAIN.md in one layer never
+// replaces the embedding of another layer's DOMAIN.md at the same path.
+type DomainVectorPutFunc func(ctx context.Context, tenantID, layerID, domainPath string, vec []float32) error
 
 // ResourcePutFunc uploads one bundled resource's bytes to the §7.2
 // data-plane object store, keyed by its content hash. Wraps
@@ -1215,7 +1217,7 @@ func embedDomain(ctx context.Context, req Request, dr store.DomainRecord) error 
 	if err != nil {
 		return fmt.Errorf("embed: %w", err)
 	}
-	if err := req.DomainVectorPut(ctx, dr.TenantID, dr.Path, vec); err != nil {
+	if err := req.DomainVectorPut(ctx, dr.TenantID, dr.Layer, dr.Path, vec); err != nil {
 		return fmt.Errorf("vector put: %w", err)
 	}
 	return nil

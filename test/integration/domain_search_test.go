@@ -80,8 +80,8 @@ func TestDomainSearch_IngestToSearchDomains(t *testing.T) {
 		VectorPut: func(ctx context.Context, tenantID, id, ver string, vec []float32) error {
 			return v.Put(ctx, tenantID, id, ver, vec)
 		},
-		DomainVectorPut: func(ctx context.Context, tenantID, path string, vec []float32) error {
-			return v.Put(ctx, tenantID, path, core.DomainVectorVersion, vec)
+		DomainVectorPut: func(ctx context.Context, tenantID, layerID, path string, vec []float32) error {
+			return v.Put(ctx, tenantID, path, core.DomainVectorVersion(layerID), vec)
 		},
 	}); err != nil {
 		t.Fatalf("Ingest: %v", err)

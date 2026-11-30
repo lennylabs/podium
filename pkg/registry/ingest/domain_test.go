@@ -29,7 +29,10 @@ func TestIngest_EmbedsDomainProjection(t *testing.T) {
 		Embedder: func(_ context.Context, text string) ([]float32, error) {
 			return []float32{1, 0}, nil
 		},
-		DomainVectorPut: func(_ context.Context, tenantID, path string, _ []float32) error {
+		DomainVectorPut: func(_ context.Context, tenantID, layerID, path string, _ []float32) error {
+			if layerID != "L" {
+				t.Errorf("DOMAIN.md %s embedded for layer %q, want L", path, layerID)
+			}
 			embedded[path] = true
 			return nil
 		},

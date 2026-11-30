@@ -188,8 +188,8 @@ func TestVectorOutbox_LagSignalUnderBurstThenDrains(t *testing.T) {
 		Files:     burstFixture(burst),
 		Embedder:  embedOne,
 		VectorPut: func(c context.Context, tid, id, ver string, v []float32) error { return vec.Put(c, tid, id, ver, v) },
-		DomainVectorPut: func(c context.Context, tid, p string, v []float32) error {
-			return vec.Put(c, tid, p, core.DomainVectorVersion, v)
+		DomainVectorPut: func(c context.Context, tid, layerID, p string, v []float32) error {
+			return vec.Put(c, tid, p, core.DomainVectorVersion(layerID), v)
 		},
 		UseVectorOutbox: true,
 	})

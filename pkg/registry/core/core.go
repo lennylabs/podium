@@ -1458,9 +1458,9 @@ func (r *Registry) vectorRanks(ctx context.Context, query string, candidates, se
 	seen := map[string]bool{}
 	for _, m := range matches {
 		// §3.2: domain projection vectors share this index under a
-		// reserved version sentinel (DomainVectorVersion). Skip them so
-		// an artifact search never returns a domain.
-		if m.Version == DomainVectorVersion {
+		// reserved version (DomainVectorVersion). Skip them so an
+		// artifact search never returns a domain.
+		if IsDomainVectorVersion(m.Version) {
 			continue
 		}
 		if !candidateIDs[m.ArtifactID] || !servableKeys[rowKey{m.ArtifactID, m.Version}] || seen[m.ArtifactID] {
