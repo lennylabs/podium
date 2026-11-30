@@ -395,6 +395,36 @@ func inTx(ctx context.Context, begin func(context.Context, *sql.TxOptions) (*sql
 	return tx.Commit()
 }
 
+// txValue runs fn in a transaction on begin's connection, commits it, and
+// returns fn's value.
+func txValue[T any](ctx context.Context, begin func(context.Context, *sql.TxOptions) (*sql.Tx, error), fn func(ex sqlExec) (T, error)) (out T, err error) {
+	err = inTx(ctx, begin, func(tx *sql.Tx) (err error) {
+		out, err = fn(tx)
+		return err
+	})
+	return out, err
+}
+
+// pgSCIMValue runs fn on a connection pinned to the tenant's org schema, in
+// a transaction when write is set, and returns fn's value.
+func pgSCIMValue[T any](ctx context.Context, p *Postgres, tenantID string, write bool, fn func(ex sqlExec) (T, error)) (out T, err error) {
+	err = p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) (err error) {
+		if write {
+			out, err = txValue(ctx, c.BeginTx, fn)
+		} else {
+			out, err = fn(c)
+		}
+		return err
+	})
+	return out, err
+}
+
+// noValue adapts a write that returns only an error to txValue and
+// pgSCIMValue.
+func noValue(fn func(ex sqlExec) error) func(ex sqlExec) (struct{}, error) {
+	return func(ex sqlExec) (struct{}, error) { return struct{}{}, fn(ex) }
+}
+
 // ----- SQLite ------------------------------------------------------------
 
 // CreateSCIMUser implements SCIMDirectoryStore.
@@ -414,27 +444,18 @@ func (s *SQLite) ListSCIMUsers(ctx context.Context, tenantID string) ([]SCIMUser
 
 // UpdateSCIMUser implements SCIMDirectoryStore.
 func (s *SQLite) UpdateSCIMUser(ctx context.Context, u SCIMUser) (SCIMUser, error) {
-	var out SCIMUser
-	err := inTx(ctx, s.db.BeginTx, func(tx *sql.Tx) (err error) {
-		out, err = sqliteSCIM.updateUser(ctx, tx, u)
-		return err
-	})
-	return out, err
+	return txValue(ctx, s.db.BeginTx, func(ex sqlExec) (SCIMUser, error) { return sqliteSCIM.updateUser(ctx, ex, u) })
 }
 
 // DeleteSCIMUser implements SCIMDirectoryStore.
 func (s *SQLite) DeleteSCIMUser(ctx context.Context, tenantID, id string) error {
-	return inTx(ctx, s.db.BeginTx, func(tx *sql.Tx) error { return sqliteSCIM.deleteUser(ctx, tx, tenantID, id) })
+	_, err := txValue(ctx, s.db.BeginTx, noValue(func(ex sqlExec) error { return sqliteSCIM.deleteUser(ctx, ex, tenantID, id) }))
+	return err
 }
 
 // CreateSCIMGroup implements SCIMDirectoryStore.
 func (s *SQLite) CreateSCIMGroup(ctx context.Context, g SCIMGroup) (SCIMGroup, error) {
-	var out SCIMGroup
-	err := inTx(ctx, s.db.BeginTx, func(tx *sql.Tx) (err error) {
-		out, err = sqliteSCIM.createGroup(ctx, tx, g)
-		return err
-	})
-	return out, err
+	return txValue(ctx, s.db.BeginTx, func(ex sqlExec) (SCIMGroup, error) { return sqliteSCIM.createGroup(ctx, ex, g) })
 }
 
 // GetSCIMGroup implements SCIMDirectoryStore.
@@ -449,17 +470,13 @@ func (s *SQLite) ListSCIMGroups(ctx context.Context, tenantID string) ([]SCIMGro
 
 // UpdateSCIMGroup implements SCIMDirectoryStore.
 func (s *SQLite) UpdateSCIMGroup(ctx context.Context, g SCIMGroup) (SCIMGroup, error) {
-	var out SCIMGroup
-	err := inTx(ctx, s.db.BeginTx, func(tx *sql.Tx) (err error) {
-		out, err = sqliteSCIM.updateGroup(ctx, tx, g)
-		return err
-	})
-	return out, err
+	return txValue(ctx, s.db.BeginTx, func(ex sqlExec) (SCIMGroup, error) { return sqliteSCIM.updateGroup(ctx, ex, g) })
 }
 
 // DeleteSCIMGroup implements SCIMDirectoryStore.
 func (s *SQLite) DeleteSCIMGroup(ctx context.Context, tenantID, id string) error {
-	return inTx(ctx, s.db.BeginTx, func(tx *sql.Tx) error { return sqliteSCIM.deleteGroup(ctx, tx, tenantID, id) })
+	_, err := txValue(ctx, s.db.BeginTx, noValue(func(ex sqlExec) error { return sqliteSCIM.deleteGroup(ctx, ex, tenantID, id) }))
+	return err
 }
 
 // SCIMGroupMembers implements SCIMDirectoryStore.
@@ -481,104 +498,60 @@ func (p *Postgres) pgSCIMDo(ctx context.Context, tenantID string, fn func(conn *
 }
 
 // CreateSCIMUser implements SCIMDirectoryStore.
-func (p *Postgres) CreateSCIMUser(ctx context.Context, u SCIMUser) (out SCIMUser, err error) {
-	err = p.pgSCIMDo(ctx, u.TenantID, func(c *sql.Conn) (err error) {
-		out, err = pgSCIM.createUser(ctx, c, u)
-		return err
-	})
-	return out, err
+func (p *Postgres) CreateSCIMUser(ctx context.Context, u SCIMUser) (SCIMUser, error) {
+	return pgSCIMValue(ctx, p, u.TenantID, false, func(ex sqlExec) (SCIMUser, error) { return pgSCIM.createUser(ctx, ex, u) })
 }
 
 // GetSCIMUser implements SCIMDirectoryStore.
-func (p *Postgres) GetSCIMUser(ctx context.Context, tenantID, id string) (out SCIMUser, err error) {
-	err = p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) (err error) {
-		out, err = pgSCIM.getUser(ctx, c, tenantID, id)
-		return err
-	})
-	return out, err
+func (p *Postgres) GetSCIMUser(ctx context.Context, tenantID, id string) (SCIMUser, error) {
+	return pgSCIMValue(ctx, p, tenantID, false, func(ex sqlExec) (SCIMUser, error) { return pgSCIM.getUser(ctx, ex, tenantID, id) })
 }
 
 // ListSCIMUsers implements SCIMDirectoryStore.
-func (p *Postgres) ListSCIMUsers(ctx context.Context, tenantID string) (out []SCIMUser, err error) {
-	err = p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) (err error) {
-		out, err = pgSCIM.listUsers(ctx, c, tenantID)
-		return err
-	})
-	return out, err
+func (p *Postgres) ListSCIMUsers(ctx context.Context, tenantID string) ([]SCIMUser, error) {
+	return pgSCIMValue(ctx, p, tenantID, false, func(ex sqlExec) ([]SCIMUser, error) { return pgSCIM.listUsers(ctx, ex, tenantID) })
 }
 
 // UpdateSCIMUser implements SCIMDirectoryStore.
-func (p *Postgres) UpdateSCIMUser(ctx context.Context, u SCIMUser) (out SCIMUser, err error) {
-	err = p.pgSCIMDo(ctx, u.TenantID, func(c *sql.Conn) error {
-		return inTx(ctx, c.BeginTx, func(tx *sql.Tx) (err error) {
-			out, err = pgSCIM.updateUser(ctx, tx, u)
-			return err
-		})
-	})
-	return out, err
+func (p *Postgres) UpdateSCIMUser(ctx context.Context, u SCIMUser) (SCIMUser, error) {
+	return pgSCIMValue(ctx, p, u.TenantID, true, func(ex sqlExec) (SCIMUser, error) { return pgSCIM.updateUser(ctx, ex, u) })
 }
 
 // DeleteSCIMUser implements SCIMDirectoryStore.
 func (p *Postgres) DeleteSCIMUser(ctx context.Context, tenantID, id string) error {
-	return p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) error {
-		return inTx(ctx, c.BeginTx, func(tx *sql.Tx) error { return pgSCIM.deleteUser(ctx, tx, tenantID, id) })
-	})
+	_, err := pgSCIMValue(ctx, p, tenantID, true, noValue(func(ex sqlExec) error { return pgSCIM.deleteUser(ctx, ex, tenantID, id) }))
+	return err
 }
 
 // CreateSCIMGroup implements SCIMDirectoryStore.
-func (p *Postgres) CreateSCIMGroup(ctx context.Context, g SCIMGroup) (out SCIMGroup, err error) {
-	err = p.pgSCIMDo(ctx, g.TenantID, func(c *sql.Conn) error {
-		return inTx(ctx, c.BeginTx, func(tx *sql.Tx) (err error) {
-			out, err = pgSCIM.createGroup(ctx, tx, g)
-			return err
-		})
-	})
-	return out, err
+func (p *Postgres) CreateSCIMGroup(ctx context.Context, g SCIMGroup) (SCIMGroup, error) {
+	return pgSCIMValue(ctx, p, g.TenantID, true, func(ex sqlExec) (SCIMGroup, error) { return pgSCIM.createGroup(ctx, ex, g) })
 }
 
 // GetSCIMGroup implements SCIMDirectoryStore.
-func (p *Postgres) GetSCIMGroup(ctx context.Context, tenantID, id string) (out SCIMGroup, err error) {
-	err = p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) (err error) {
-		out, err = pgSCIM.getGroup(ctx, c, tenantID, id)
-		return err
-	})
-	return out, err
+func (p *Postgres) GetSCIMGroup(ctx context.Context, tenantID, id string) (SCIMGroup, error) {
+	return pgSCIMValue(ctx, p, tenantID, false, func(ex sqlExec) (SCIMGroup, error) { return pgSCIM.getGroup(ctx, ex, tenantID, id) })
 }
 
 // ListSCIMGroups implements SCIMDirectoryStore.
-func (p *Postgres) ListSCIMGroups(ctx context.Context, tenantID string) (out []SCIMGroup, err error) {
-	err = p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) (err error) {
-		out, err = pgSCIM.listGroups(ctx, c, tenantID)
-		return err
-	})
-	return out, err
+func (p *Postgres) ListSCIMGroups(ctx context.Context, tenantID string) ([]SCIMGroup, error) {
+	return pgSCIMValue(ctx, p, tenantID, false, func(ex sqlExec) ([]SCIMGroup, error) { return pgSCIM.listGroups(ctx, ex, tenantID) })
 }
 
 // UpdateSCIMGroup implements SCIMDirectoryStore.
-func (p *Postgres) UpdateSCIMGroup(ctx context.Context, g SCIMGroup) (out SCIMGroup, err error) {
-	err = p.pgSCIMDo(ctx, g.TenantID, func(c *sql.Conn) error {
-		return inTx(ctx, c.BeginTx, func(tx *sql.Tx) (err error) {
-			out, err = pgSCIM.updateGroup(ctx, tx, g)
-			return err
-		})
-	})
-	return out, err
+func (p *Postgres) UpdateSCIMGroup(ctx context.Context, g SCIMGroup) (SCIMGroup, error) {
+	return pgSCIMValue(ctx, p, g.TenantID, true, func(ex sqlExec) (SCIMGroup, error) { return pgSCIM.updateGroup(ctx, ex, g) })
 }
 
 // DeleteSCIMGroup implements SCIMDirectoryStore.
 func (p *Postgres) DeleteSCIMGroup(ctx context.Context, tenantID, id string) error {
-	return p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) error {
-		return inTx(ctx, c.BeginTx, func(tx *sql.Tx) error { return pgSCIM.deleteGroup(ctx, tx, tenantID, id) })
-	})
+	_, err := pgSCIMValue(ctx, p, tenantID, true, noValue(func(ex sqlExec) error { return pgSCIM.deleteGroup(ctx, ex, tenantID, id) }))
+	return err
 }
 
 // SCIMGroupMembers implements SCIMDirectoryStore.
-func (p *Postgres) SCIMGroupMembers(ctx context.Context, tenantID, displayName string) (out []string, err error) {
-	err = p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) (err error) {
-		out, err = pgSCIM.groupMembers(ctx, c, tenantID, displayName)
-		return err
-	})
-	return out, err
+func (p *Postgres) SCIMGroupMembers(ctx context.Context, tenantID, displayName string) ([]string, error) {
+	return pgSCIMValue(ctx, p, tenantID, false, func(ex sqlExec) ([]string, error) { return pgSCIM.groupMembers(ctx, ex, tenantID, displayName) })
 }
 
 // lockClause is the row lock a locked read takes: FOR UPDATE on Postgres.
@@ -689,25 +662,17 @@ func (s *SQLite) UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string,
 // writers on any replica queue on the row.
 //
 // Spec: §6.3.1
-func (p *Postgres) UpdateSCIMUserLocked(ctx context.Context, tenantID, id string, apply func(SCIMUser) (SCIMUser, error)) (out SCIMUser, err error) {
-	err = p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) error {
-		return inTx(ctx, c.BeginTx, func(tx *sql.Tx) (err error) {
-			out, err = pgSCIM.lockedUpdateUser(ctx, tx, tenantID, id, apply)
-			return err
-		})
+func (p *Postgres) UpdateSCIMUserLocked(ctx context.Context, tenantID, id string, apply func(SCIMUser) (SCIMUser, error)) (SCIMUser, error) {
+	return pgSCIMValue(ctx, p, tenantID, true, func(ex sqlExec) (SCIMUser, error) {
+		return pgSCIM.lockedUpdateUser(ctx, ex, tenantID, id, apply)
 	})
-	return out, err
 }
 
 // UpdateSCIMGroupLocked implements SCIMRowLocker on Postgres.
 //
 // Spec: §6.3.1
-func (p *Postgres) UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string, apply func(SCIMGroup) (SCIMGroup, error)) (out SCIMGroup, err error) {
-	err = p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) error {
-		return inTx(ctx, c.BeginTx, func(tx *sql.Tx) (err error) {
-			out, err = pgSCIM.lockedUpdateGroup(ctx, tx, tenantID, id, apply)
-			return err
-		})
+func (p *Postgres) UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string, apply func(SCIMGroup) (SCIMGroup, error)) (SCIMGroup, error) {
+	return pgSCIMValue(ctx, p, tenantID, true, func(ex sqlExec) (SCIMGroup, error) {
+		return pgSCIM.lockedUpdateGroup(ctx, ex, tenantID, id, apply)
 	})
-	return out, err
 }
