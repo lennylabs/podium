@@ -179,6 +179,8 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 From 0.8.0, a token scope that begins with `podium:`, in any letter case, narrows the caller's view even when it does not have the form `podium:<action>:<resource>[@<version>]`, and such a scope grants nothing. 0.7.0 ignored a malformed scope, so a token whose only `podium:` scopes were malformed, such as `podium:Load:finance/*` or `podium:read`, reached every artifact its caller's layer visibility allowed.
 
 - A client whose token carries only malformed `podium:` scopes reaches no artifact after the upgrade. Correct the scope values the identity provider issues: the action is `read`, `load`, or `write` in lower case, and a resource follows it.
+- `podium:read:/*` no longer names the whole catalog, and a grant with an empty version pin, such as `podium:load:finance/*@`, no longer covers every version. Both are malformed and grant nothing. Write `podium:read:*` for the whole catalog, and write the pin or drop the `@`.
+- The registry splits each element of an array `scope` or `scp` claim on white space, as it splits a string claim. A `podium:` scope inside an element such as `"openid podium:load:finance/*"` now narrows the caller; 0.7.0 ignored it.
 - A rollback to 0.7.0 needs no step.
 
 ### Skills whose `SKILL.md` is missing or does not parse
