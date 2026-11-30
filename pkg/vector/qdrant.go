@@ -314,5 +314,19 @@ func (q *Qdrant) Delete(ctx context.Context, tenantID, artifactID, version strin
 	return err
 }
 
+// DeleteLayer removes every point of the tenant whose `layer` payload is
+// layerID, through a delete by filter.
+//
+// Spec: §8.4
+func (q *Qdrant) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	body := map[string]any{"filter": qdrantFilter(tenantID, Layers(layerID))}
+	_, err := q.doJSON(ctx, http.MethodPost,
+		fmt.Sprintf("/collections/%s/points/delete?wait=true", q.Collection), body)
+	return err
+}
+
 // Close is a no-op for HTTP-backed providers.
 func (*Qdrant) Close() error { return nil }

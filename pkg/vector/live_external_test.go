@@ -132,6 +132,9 @@ func (n *nsProvider) Query(ctx context.Context, tenantID string, vec []float32, 
 func (n *nsProvider) Delete(ctx context.Context, tenantID, artifactID, version string) error {
 	return n.inner.Delete(ctx, n.tenant(tenantID), artifactID, version)
 }
+func (n *nsProvider) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	return n.inner.DeleteLayer(ctx, n.tenant(tenantID), layerID)
+}
 
 // charEmbedder is a deterministic storage-only embedder for the live
 // storage-only path. It mirrors the unexported fakeEmbedder bodies

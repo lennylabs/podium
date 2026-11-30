@@ -63,6 +63,9 @@ func (f *flakyVector) Close() error    { return f.inner.Close() }
 func (f *flakyVector) Delete(ctx context.Context, tenantID, id, ver string) error {
 	return f.inner.Delete(ctx, tenantID, id, ver)
 }
+func (f *flakyVector) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	return f.inner.DeleteLayer(ctx, tenantID, layerID)
+}
 
 func (f *flakyVector) Put(ctx context.Context, tenantID, layerID, id, ver string, vec []float32) error {
 	f.mu.Lock()

@@ -380,5 +380,21 @@ func (p *Pinecone) Delete(ctx context.Context, tenantID, artifactID, version str
 	return err
 }
 
+// DeleteLayer removes every vector of the tenant's namespace whose `layer`
+// metadata is layerID, through a delete by metadata filter.
+//
+// Spec: §8.4
+func (p *Pinecone) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	body := map[string]any{
+		"namespace": p.namespaceFor(tenantID),
+		"filter":    map[string]any{"layer": map[string]any{"$eq": layerID}},
+	}
+	_, err := p.doJSON(ctx, http.MethodPost, "/vectors/delete", body)
+	return err
+}
+
 // Close is a no-op for HTTP-backed providers.
 func (*Pinecone) Close() error { return nil }

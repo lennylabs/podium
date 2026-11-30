@@ -30,6 +30,37 @@ func Suite(t *testing.T, dim int, f Factory) {
 	t.Run("FilterSelectsTopKAmongItsLayers", func(t *testing.T) { filterSelectsTopKAmongItsLayers(t, f(t), dim) })
 	t.Run("ZeroFilterMatchesNoRow", func(t *testing.T) { zeroFilterMatchesNoRow(t, f(t), dim) })
 	t.Run("UpsertReplacesLayer", func(t *testing.T) { upsertReplacesLayer(t, f(t), dim) })
+	t.Run("DeleteLayerRemovesOnlyThatLayer", func(t *testing.T) { deleteLayerRemovesOnlyThatLayer(t, f(t), dim) })
+}
+
+// Spec: §8.4 — DeleteLayer removes every row of the tenant written for the
+// layer, and no row of another layer or another tenant. An empty layer is
+// rejected, so the rows that record no layer are never removed by it.
+func deleteLayerRemovesOnlyThatLayer(t *testing.T, p vector.Provider, dim int) {
+	t.Helper()
+	ctx := context.Background()
+	v := unit(dim, 0)
+	for _, r := range []struct{ tenant, layer, id string }{
+		{"t1", "gone", "a"}, {"t1", "gone", "b"}, {"t1", "kept", "c"}, {"t2", "gone", "d"},
+	} {
+		if err := p.Put(ctx, r.tenant, r.layer, r.id, "1.0.0", v); err != nil {
+			t.Fatalf("Put %+v: %v", r, err)
+		}
+	}
+	if err := p.DeleteLayer(ctx, "t1", "gone"); err != nil {
+		t.Fatalf("DeleteLayer: %v", err)
+	}
+	got, err := p.Query(ctx, "t1", v, 10, vector.AnyLayer())
+	if err != nil || len(got) != 1 || got[0].ArtifactID != "c" {
+		t.Errorf("t1 rows after DeleteLayer(gone) = %+v, %v; want only c", got, err)
+	}
+	got, err = p.Query(ctx, "t2", v, 10, vector.AnyLayer())
+	if err != nil || len(got) != 1 || got[0].ArtifactID != "d" {
+		t.Errorf("t2 rows after DeleteLayer(t1, gone) = %+v, %v; want d", got, err)
+	}
+	if err := p.DeleteLayer(ctx, "t1", ""); !errors.Is(err, vector.ErrInvalidArgument) {
+		t.Errorf("DeleteLayer(empty layer) = %v, want ErrInvalidArgument", err)
+	}
 }
 
 // Spec: §4.7 — a layer filter is applied before the top K are selected: rows

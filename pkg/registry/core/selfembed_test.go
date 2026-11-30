@@ -63,6 +63,7 @@ func (*selfEmbedVec) Query(context.Context, string, []float32, int, vector.Filte
 	panic("Query called on a self-embedding backend; expected QueryText")
 }
 func (*selfEmbedVec) Delete(context.Context, string, string, string) error { return nil }
+func (*selfEmbedVec) DeleteLayer(context.Context, string, string) error    { return nil }
 func (*selfEmbedVec) Close() error                                         { return nil }
 
 // compile-time assertion that the fake satisfies both contracts.

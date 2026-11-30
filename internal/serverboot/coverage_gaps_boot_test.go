@@ -30,6 +30,9 @@ func (selfEmbedVector) SelfEmbeds() bool { return true }
 func (selfEmbedVector) Delete(context.Context, string, string, string) error {
 	return nil
 }
+func (selfEmbedVector) DeleteLayer(context.Context, string, string) error {
+	return nil
+}
 func (selfEmbedVector) Put(context.Context, string, string, string, string, []float32) error {
 	return nil
 }

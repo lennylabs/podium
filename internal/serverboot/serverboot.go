@@ -2114,7 +2114,7 @@ func run(ctx context.Context, stop func()) error {
 	// 90-day window and hard-deletes soft-deleted layers past the 30-day
 	// recovery window.
 	if cfg.storeRetentionInterval > 0 {
-		startStoreRetentionScheduler(ctx, cfg, st)
+		startStoreRetentionScheduler(ctx, cfg, st, vecProvider)
 	}
 
 	// §13.2.1 read-only probe: ping the metadata store on a tick

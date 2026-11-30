@@ -119,6 +119,9 @@ func (h *hostedIndex) Query(ctx context.Context, t string, v []float32, k int, f
 func (h *hostedIndex) Delete(ctx context.Context, t, id, ver string) error {
 	return h.mem.Delete(ctx, t, id, ver)
 }
+func (h *hostedIndex) DeleteLayer(ctx context.Context, t, layerID string) error {
+	return h.mem.DeleteLayer(ctx, t, layerID)
+}
 func (h *hostedIndex) PutText(ctx context.Context, t, layerID, id, ver, text string) error {
 	return h.mem.Put(ctx, t, layerID, id, ver, h.embed(text))
 }

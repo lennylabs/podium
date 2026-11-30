@@ -235,6 +235,7 @@ func (m managedRows) Query(_ context.Context, _ string, _ []float32, k int, _ ve
 	return m.firstK(k), nil
 }
 func (managedRows) Delete(context.Context, string, string, string) error { return nil }
+func (managedRows) DeleteLayer(context.Context, string, string) error    { return nil }
 func (managedRows) Close() error                                         { return nil }
 
 // managedIndex is a storage-only managed backend fake: managedRows that also

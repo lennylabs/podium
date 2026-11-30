@@ -228,6 +228,19 @@ func (p *PgVector) Delete(ctx context.Context, tenantID, artifactID, version str
 	return nil
 }
 
+// DeleteLayer removes every row of the tenant written for layerID.
+//
+// Spec: §8.4
+func (p *PgVector) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	_, err := p.db.ExecContext(ctx, `
+		DELETE FROM vec_artifacts WHERE tenant_id = $1 AND layer = $2`,
+		tenantID, layerID)
+	return err
+}
+
 // Close releases the connection pool.
 func (p *PgVector) Close() error { return p.db.Close() }
 

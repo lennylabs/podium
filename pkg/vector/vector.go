@@ -125,6 +125,12 @@ type Provider interface {
 	// Delete removes the vector for the (tenant, id, version)
 	// tuple. Missing rows are a no-op.
 	Delete(ctx context.Context, tenantID, artifactID, version string) error
+	// DeleteLayer removes every row of the tenant written for layerID,
+	// artifact and domain rows alike, when the §8.4 purge removes the
+	// layer. A layer with no rows is a no-op. An empty layerID is rejected
+	// with ErrInvalidArgument, so the call never removes the rows that
+	// record no layer.
+	DeleteLayer(ctx context.Context, tenantID, layerID string) error
 	// Close releases backend resources (DB pool, HTTP keep-alives,
 	// etc). Safe to call more than once.
 	Close() error

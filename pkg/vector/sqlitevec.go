@@ -375,6 +375,33 @@ func (v *SQLiteVec) Delete(ctx context.Context, tenantID, artifactID, version st
 	return tx.Commit()
 }
 
+// DeleteLayer removes every index row of the tenant written for layerID and
+// its vec0 row, in one transaction.
+//
+// Spec: §8.4
+func (v *SQLiteVec) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	tx, err := v.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM vec_artifacts WHERE rowid IN (
+			SELECT rowid FROM vec_index WHERE tenant_id = ? AND layer = ?)`,
+		tenantID, layerID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM vec_index WHERE tenant_id = ? AND layer = ?`,
+		tenantID, layerID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Close releases the underlying connection.
 func (v *SQLiteVec) Close() error { return v.db.Close() }
 

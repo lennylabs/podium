@@ -174,6 +174,23 @@ func (m *Memory) Delete(_ context.Context, tenantID, artifactID, version string)
 	return nil
 }
 
+// DeleteLayer removes every row of the tenant written for layerID.
+//
+// Spec: §8.4
+func (m *Memory) DeleteLayer(_ context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, row := range m.rows[tenantID] {
+		if row.layer == layerID {
+			delete(m.rows[tenantID], k)
+		}
+	}
+	return nil
+}
+
 // Close is a no-op for the in-memory backend.
 func (m *Memory) Close() error { return nil }
 

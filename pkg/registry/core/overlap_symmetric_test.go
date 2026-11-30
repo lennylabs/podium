@@ -61,6 +61,9 @@ func (p *passageIndex) Put(ctx context.Context, t, layerID, id, ver string, v []
 func (p *passageIndex) Delete(ctx context.Context, t, id, ver string) error {
 	return p.mem.Delete(ctx, t, id, ver)
 }
+func (p *passageIndex) DeleteLayer(ctx context.Context, t, layerID string) error {
+	return p.mem.DeleteLayer(ctx, t, layerID)
+}
 func (p *passageIndex) PutText(ctx context.Context, t, layerID, id, ver, text string) error {
 	return p.mem.Put(ctx, t, layerID, id, ver, p.passage(text))
 }
