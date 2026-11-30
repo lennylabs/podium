@@ -39,6 +39,10 @@ type Layer struct {
 	ID         string
 	Visibility Visibility
 	Precedence int
+	// UserDefined marks a §7.3.1 user-defined layer. Its implicit users
+	// entry is the registrant's verified subject, so the evaluator matches
+	// that entry against the caller's subject alone (§4.6).
+	UserDefined bool
 }
 
 // GroupResolver expands a layer's `groups:` filter into the set of
@@ -71,6 +75,9 @@ func Visible(layer Layer, id Identity) bool {
 // name a group resolver returns, would equal that subject and admit every
 // request that carries no credential.
 //
+// The users entries of a user-defined layer (Layer.UserDefined) match the
+// caller's subject alone; every other layer's match the subject or the email.
+//
 // Spec: §4.6, §6.3.3
 func VisibleWith(layer Layer, id Identity, resolveGroup GroupResolver) bool {
 	if id.IsPublic {
@@ -89,7 +96,13 @@ func VisibleWith(layer Layer, id Identity, resolveGroup GroupResolver) bool {
 	if v.Organization {
 		return true
 	}
-	return inGroups(v.Groups, id, resolveGroup) || namesCaller(v.Users, id)
+	if inGroups(v.Groups, id, resolveGroup) {
+		return true
+	}
+	if layer.UserDefined {
+		return namesSubject(v.Users, id)
+	}
+	return namesCaller(v.Users, id)
 }
 
 // inGroups reports whether the authenticated caller id belongs to one of the
@@ -129,6 +142,22 @@ func namesCaller(values []string, id Identity) bool {
 		}
 	}
 	return false
+}
+
+// namesSubject reports whether one of the non-empty values equals the caller's
+// non-empty subject. It is the users match of a user-defined layer.
+//
+// Spec: §4.6 — a user-defined layer stores its registrant's verified subject
+// as its one users entry. The subject and the email are
+// separate identity-provider namespaces, and a provider can let an account
+// carry an email equal to another account's subject, so matching the entry
+// against the email as well would hand the registrant's layer to that other
+// account.
+func namesSubject(values []string, id Identity) bool {
+	if id.Sub == "" {
+		return false
+	}
+	return slices.Contains(values, id.Sub)
 }
 
 // EffectiveLayers returns the subset of layers visible to identity, in
