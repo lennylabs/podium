@@ -70,25 +70,6 @@ func envFirst(keys ...string) string {
 	return ""
 }
 
-// scimMaxBodyBytes reads PODIUM_SCIM_MAX_BODY_BYTES, the largest request body
-// the SCIM receiver reads. An unset value is the default. A value that is not
-// a positive integer also leaves the default in force, with a warning, so a
-// typo never removes the bound.
-//
-// Spec: §6.3.1, §13.12
-func scimMaxBodyBytes(raw string) int64 {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return scim.DefaultMaxBodyBytes
-	}
-	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || n <= 0 {
-		log.Printf("warning: PODIUM_SCIM_MAX_BODY_BYTES=%q is not a positive integer; the SCIM receiver keeps its default limit of %d bytes", raw, scim.DefaultMaxBodyBytes)
-		return scim.DefaultMaxBodyBytes
-	}
-	return n
-}
-
 // scimResolvesGroups reports whether a layer's §4.6 `groups:` filter expands
 // against the §6.3.1 SCIM directory under the configured identity provider.
 //
@@ -1482,7 +1463,7 @@ func run(ctx context.Context, stop func()) error {
 	// multi-tenant registry reads the tenant from each entry and resolves it
 	// per request.
 	scimHandler, err := buildSCIMHandler(ctx, scimStore, os.Getenv("PODIUM_SCIM_TOKENS"), cfg.multiTenant, tenantID, tenantResolver(st),
-		scimMaxBodyBytes(os.Getenv("PODIUM_SCIM_MAX_BODY_BYTES")))
+		cfg.scimMaxBody.bytes)
 	if err != nil {
 		return err
 	}
@@ -2475,6 +2456,9 @@ type Config struct {
 	// each call of the Git source (§7.3.1 Git fetch), from the environment or
 	// the registry.yaml git_fetch_depth key.
 	gitFetchDepth gitFetchDepthConfig
+	// scimMaxBody is the §13.12 PODIUM_SCIM_MAX_BODY_BYTES body limit of the
+	// §6.3.1 SCIM receiver.
+	scimMaxBody scimBodyLimit
 	// attestation is the §4.7.11 Sigstore instance configuration: the
 	// sigstore.instances key, PODIUM_ATTESTATION_TRUSTED_ROOT_FILE, and the
 	// refresh settings of the public-good root, with the root files read.
@@ -2696,6 +2680,7 @@ func (c *Config) Settings() []Setting {
 		{"layers.trust_requirements_file", c.bootstrapReqs.path, envOrSrc(layerTrustRequirementsFileEnv, "")},
 		{"layers.trust_floor", c.trustFloor.display(), envOrSrc(layerTrustFloorFileEnv, yamlSrc)},
 		{gitFetchDepthKey, c.gitFetchDepth.display(), c.gitFetchDepth.source},
+		{"scim.max_body_bytes", c.scimMaxBody.display(), c.scimMaxBody.source},
 		{"tenant.expose_scope_preview", boolStr(c.exposeScopePreview == nil || *c.exposeScopePreview), envOrSrc("PODIUM_EXPOSE_SCOPE_PREVIEW", yamlSrc)},
 		{"read_only.probe_failures", intStr(c.readOnlyProbeFailures), envOrSrc("PODIUM_READONLY_PROBE_FAILURES", defaultSrc)},
 		{"read_only.probe_interval_seconds", intStr(c.readOnlyProbeInterval), envOrSrc("PODIUM_READONLY_PROBE_INTERVAL", defaultSrc)},
@@ -2887,6 +2872,7 @@ func LoadConfig() *Config {
 	c.gitFetch = resolveGitFetchTimeout(os.Getenv(source.FetchTimeoutSetting), fileGitFetchTimeout)
 	c.layerTrust = resolveLayerTrustDefault(os.Getenv(layerTrustDefaultEnv))
 	c.gitFetchDepth = resolveGitFetchDepth(os.Getenv(source.FetchDepthSetting), fileGitFetchDepth)
+	c.scimMaxBody = resolveSCIMMaxBody(os.Getenv(scimMaxBodyEnv))
 	// §4.7.11: the Sigstore instances and their root files, read now so a
 	// root file that cannot be read refuses the start before any ingest. A
 	// relative trusted_root resolves beside registry.yaml.
@@ -3025,7 +3011,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.scimMaxBody.err} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3121,6 +3107,9 @@ func (c *Config) validate() error {
 	}
 	if c.gitFetchDepth.err != nil {
 		return c.gitFetchDepth.err
+	}
+	if c.scimMaxBody.err != nil {
+		return c.scimMaxBody.err
 	}
 	// §4.7.11: an unreadable root file, an invalid sigstore.instances entry,
 	// and a refresh setting §13.12 does not admit refuse the start.

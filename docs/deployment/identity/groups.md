@@ -115,7 +115,7 @@ The receiver applies the SCIM `PatchOp` requests that Okta and Entra ID send for
 
 ### Request limits and storage failures
 
-- The receiver reads at most `PODIUM_SCIM_MAX_BODY_BYTES` of a request body, 1 MiB by default. A `POST`, `PUT`, or `PATCH` with a larger body returns HTTP 413 and changes nothing. A value that is not a positive integer keeps the default, and the registry logs a warning.
+- The receiver reads at most `PODIUM_SCIM_MAX_BODY_BYTES` of a request body, 1 MiB by default. A `POST`, `PUT`, or `PATCH` with a larger body returns HTTP 413 and changes nothing. A value that is not a positive integer refuses startup with `config.invalid`, and `podium config show --server` reports it.
 - When `PODIUM_SCIM_STORE_PATH` is set and the registry cannot write the store file, the receiver undoes the change and returns HTTP 500 with no SCIM error type, so the identity provider retries the request. The registry log names the file and the cause.
 
 The [HTTP API reference](../../reference/http-api#scim-provisioning) lists the route with the other registry endpoints.
