@@ -1488,8 +1488,9 @@ podium admin scim users --org <org> --delete <id>
 
 - `<org>` is an org ID or an org name, and `<id>` is the user's SCIM `id`, which the start log names.
 - The command reads the registry's configuration and opens the metadata store directly, as `podium admin scim import` does.
-- When no collision remains, it releases the tenant's hold, and a running registry accepts the tenant's SCIM writes again without a restart. When a collision remains, it prints the users still in it, keeps the hold, and exits 1.
-- An org that names no active tenant, and an `<id>` that names no user of the tenant, exit 1. A missing `--org` or `--delete` exits 2 with the usage text.
+- The deletion, the recomputation, and the release are one transaction of the metadata store. When no collision remains, the command releases the tenant's hold, and a running registry accepts the tenant's user creations and `userName` changes again without a restart. When a collision remains, it deletes the user, prints the users still in the collision, keeps the hold, and exits 1. A failed run changes nothing.
+- An `<id>` that names no user of the tenant, such as on a run repeated after a deletion, deletes nothing; the command still recomputes the keys and releases the hold when no collision remains.
+- An org that names no active tenant exits 1. A missing `--org` or `--delete` exits 2 with the usage text.
 
 ### `podium admin grant` / `podium admin revoke`
 
