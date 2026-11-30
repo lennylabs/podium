@@ -128,6 +128,9 @@ func (s *Memory) TombstoneUnservedRows(_ context.Context, rows UnservedRows, at 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if rows == UnservedDomainRows {
+		return s.tombstoneUnservedDomainsLocked(at.UTC()), nil
+	}
 	var out UnservedCount
 	at = at.UTC()
 	for key, rec := range s.manifests {
@@ -150,4 +153,32 @@ func (s *Memory) TombstoneUnservedRows(_ context.Context, rows UnservedRows, at 
 		s.manifests[key] = rec
 	}
 	return out, nil
+}
+
+// tombstoneUnservedDomainsLocked is TombstoneUnservedRows for the DOMAIN.md
+// records. The caller holds s.mu.
+//
+// Spec: §8.4
+func (s *Memory) tombstoneUnservedDomainsLocked(at time.Time) UnservedCount {
+	var out UnservedCount
+	for key, d := range s.domains {
+		if d.deletedAt != nil {
+			continue
+		}
+		cfg, ok := s.layers[layerKey(key.tenantID, key.layer)]
+		switch {
+		case !ok && key.layer != "":
+			stamp := at
+			d.deletedAt = &stamp
+			out.WithoutLayer++
+		case ok && cfg.DeletedAt != nil:
+			stamp := *cfg.DeletedAt
+			d.deletedAt = &stamp
+			out.OnUnregisteredLayer++
+		default:
+			continue
+		}
+		s.domains[key] = d
+	}
+	return out
 }

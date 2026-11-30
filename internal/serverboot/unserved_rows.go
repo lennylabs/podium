@@ -15,6 +15,7 @@ var unservedPasses = []struct {
 	rows   store.UnservedRows
 }{
 	{store.DataMigrationUnservedManifests, store.UnservedManifestRows},
+	{store.DataMigrationUnservedDomains, store.UnservedDomainRows},
 }
 
 // tombstoneUnservedRows runs, once per store, the start pass that

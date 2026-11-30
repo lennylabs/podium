@@ -38,6 +38,12 @@ func layerNotUnregistered(table string) string {
 // Spec: §8.4
 const DataMigrationUnservedManifests = "unserved-layer-manifests"
 
+// DataMigrationUnservedDomains is the DOMAIN.md records' pass of
+// DataMigrationUnservedManifests.
+//
+// Spec: §8.4
+const DataMigrationUnservedDomains = "unserved-layer-domains"
+
 // UnservedRows names the rows of one table that TombstoneUnservedRows
 // reaches.
 type UnservedRows string
@@ -46,6 +52,8 @@ type UnservedRows string
 const (
 	// UnservedManifestRows is the manifest rows.
 	UnservedManifestRows UnservedRows = "manifests"
+	// UnservedDomainRows is the DOMAIN.md records.
+	UnservedDomainRows UnservedRows = "domains"
 )
 
 // UnservedCount is what one TombstoneUnservedRows pass tombstoned.
@@ -62,7 +70,7 @@ type UnservedCount struct {
 // value so no caller-chosen string reaches a statement.
 func unservedTable(rows UnservedRows) (string, error) {
 	switch rows {
-	case UnservedManifestRows:
+	case UnservedManifestRows, UnservedDomainRows:
 		return string(rows), nil
 	}
 	return "", fmt.Errorf("store: unknown row kind %q", rows)

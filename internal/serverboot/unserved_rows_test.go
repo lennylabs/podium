@@ -37,8 +37,12 @@ func TestTombstoneUnservedRows_RunsOnce(t *testing.T) {
 	if err := tombstoneUnservedRows(ctx, st, now, logf); err != nil {
 		t.Fatal(err)
 	}
-	got := fmt.Sprintf("applied=%v served=%d lines=%d", applied, len(rows), len(lines))
-	if got != "applied=true served=0 lines=1" || !strings.Contains(lines[0], "0 row(s) of an unregistered layer") ||
+	domainsApplied, err := st.DataMigrationApplied(ctx, store.DataMigrationUnservedDomains)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fmt.Sprintf("applied=%v/%v served=%d lines=%d", applied, domainsApplied, len(rows), len(lines))
+	if got != "applied=true/true served=0 lines=2" || !strings.Contains(lines[0], "0 row(s) of an unregistered layer") ||
 		!strings.Contains(lines[0], "1 row(s) of a layer the store does not hold") {
 		t.Errorf("unserved-row pass: %s %q", got, lines)
 	}
