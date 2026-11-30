@@ -1163,11 +1163,13 @@ func (s *SQLite) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerC
 
 // writeLiveLayer writes cfg over the live row of its layer with assignments,
 // in one transaction, after check accepts the row; a nil check accepts every
-// live row. The first statement takes the database's write lock on the live
-// row, so no unregister can commit between the check and the write. A layer
-// with no live row, absent or soft-deleted, returns ErrNotFound and writes
-// nothing, so a write built from a row read earlier never registers an
-// unregistered layer again.
+// live row of cfg's registration. The first statement takes the database's
+// write lock on the live row, so no unregister or registration can commit
+// between the check and the write. A layer with no live row, absent or
+// soft-deleted, and a live row of another registration, whose created_at
+// differs from cfg's, return ErrNotFound and write nothing, so a write built
+// from a row read earlier never registers an unregistered layer again and
+// never writes over a later registration of the ID.
 //
 // Spec: §7.3.1 (Writes on an unregistered layer)
 func (s *SQLite) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
@@ -1183,6 +1185,14 @@ func (s *SQLite) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignment
 		return err
 	}
 	if !live {
+		return ErrNotFound
+	}
+	var created string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT created_at FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID).Scan(&created); err != nil {
+		return err
+	}
+	if !sameRegistration(parseCreatedAtText(created), cfg.CreatedAt) {
 		return ErrNotFound
 	}
 	if check != nil {
@@ -1420,6 +1430,14 @@ func (s *SQLite) PurgeExpiredLayerDeletions(ctx context.Context, before time.Tim
 	return int(n), nil
 }
 
+// parseCreatedAtText reads the created_at column of a SQLite layer row, the
+// way every layer read does, so a live write compares the value a read
+// returned. A value that does not parse reads as the zero time.
+func parseCreatedAtText(col string) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, col)
+	return t
+}
+
 func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 	var cfg LayerConfig
 	var userDefined, public, org int
@@ -1464,7 +1482,7 @@ func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 		cfg.Users = strings.Split(users, layerListSeparator)
 	}
 	if createdAt != "" {
-		cfg.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+		cfg.CreatedAt = parseCreatedAtText(createdAt)
 	}
 	cfg.DeletedAt = parseNullTimeText(deletedAt)
 	cfg.LastIngestedAt = parseNullTimeText(lastIngestedAt)

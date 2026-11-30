@@ -246,7 +246,7 @@ func (s *Memory) PutLayerConfigKeepingVisibility(_ context.Context, cfg LayerCon
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, ok := s.liveLayerLocked(cfg.TenantID, cfg.ID)
+	held, ok := s.liveLayerLocked(cfg)
 	if !ok {
 		return ErrNotFound
 	}
@@ -363,7 +363,7 @@ func (s *Memory) PutLayerConfigIf(_ context.Context, cfg LayerConfig, expect Vis
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, ok := s.liveLayerLocked(cfg.TenantID, cfg.ID)
+	held, ok := s.liveLayerLocked(cfg)
 	if !ok {
 		return ErrNotFound
 	}
@@ -449,7 +449,7 @@ func (s *Memory) PutLayerConfigIfTrust(_ context.Context, cfg LayerConfig, expec
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, ok := s.liveLayerLocked(cfg.TenantID, cfg.ID)
+	held, ok := s.liveLayerLocked(cfg)
 	if !ok {
 		return ErrNotFound
 	}
