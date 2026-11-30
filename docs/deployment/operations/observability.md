@@ -304,7 +304,7 @@ Read the metrics as follows:
 - **Visibility denials.** The counter is informational. A sudden spike usually means a layer configuration error rather than an authorization issue.
 - **Cache hit ratio.** The cache key combines the include and exclude patterns with a fingerprint of the caller's visible artifact-ID set. The ratio falls when ingest changes that set frequently, when callers see different subsets of the catalog, or when a domain's globs vary from request to request.
 - **Ingest failures.** Flag a recent rise in `podium_ingest_failure_total`.
-- **Vector outbox.** A rising depth means the drain worker is falling behind. The gauge reads 0 on a collocated backend, which uses no outbox.
+- **Vector outbox.** A rising depth means the drain worker is falling behind. The gauge reads 0 on a collocated backend, which uses no outbox. A row of an unregistered layer waits in the outbox for a restore or the purge; it is left out of the gauge and of `vector.outbox_lagging`, so a backlog of other rows still raises the event while it waits.
 - **Audit queue.** A depth that keeps rising means the receiver is refusing or not answering. `queue_full` drops follow once the queue reaches `PODIUM_AUDIT_QUEUE_MAX_BYTES`.
 
 Both audit series export no series until a destination first reports a queued or dropped record. A registry whose list names only a file destination never exports `podium_audit_queue_depth`, and exports `podium_audit_dropped_total` only after a file write fails.

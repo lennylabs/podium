@@ -298,6 +298,44 @@ func TestVectorOutbox_HeldRowDoesNotRaiseLag(t *testing.T) {
 	}
 }
 
+// Spec: §4.7 — while a row is held, a real backlog that starts later in the
+// recovery window still raises vector.outbox_lagging. Before the fix the held
+// row raised the event at once and kept the outbox in the lagging state, so
+// the later backlog raised nothing.
+func TestVectorOutbox_LaterBacklogRaisesLagBesideHeldRow(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Now().UTC()
+	st := drainFixture(t, t0)
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "live", SourceType: "local", LocalPath: "/x/live"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteLayerConfig(ctx, "t", "team"); err != nil {
+		t.Fatal(err)
+	}
+	var events []int
+	w := &vectorDrainWorker{outbox: st, vec: vector.NewMemory(8), embedder: fakeEmbedder{dim: 8}, interval: time.Second,
+		batch: 50, layers: st, lagAge: 300 * time.Second, lagDepth: 100,
+		onLagging: func(depth int, _ time.Duration) { events = append(events, depth) }}
+	w.runOnce(ctx, t0.Add(10*time.Minute))
+	if len(events) != 0 {
+		t.Fatalf("the held row alone raised vector.outbox_lagging: %v", events)
+	}
+	later := t0.Add(48 * time.Hour)
+	for _, id := range []string{"live/a", "live/b", "live/c"} {
+		if err := st.PutManifestWithVectorPending(ctx, store.ManifestRecord{TenantID: "t", ArtifactID: id, Version: "1.0.0",
+			ContentHash: "sha256:" + id, Type: "agent", Description: "d", Layer: "live"},
+			store.VectorPending{TenantID: "t", ArtifactID: id, Version: "1.0.0", Layer: "live", Text: "embed",
+				EnqueuedAt: later, NextRetryAt: later}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.embedder = downEmbedder{fakeEmbedder{dim: 8}}
+	w.runOnce(ctx, later.Add(time.Hour))
+	if len(events) != 1 || events[0] != 3 {
+		t.Errorf("lagging events = %v, want one for the backlog of 3 rows", events)
+	}
+}
+
 // checkFails is a managed backend whose layerless check cannot answer, as on
 // a Weaviate collection without null-state indexing, and which deletes
 // layerless rows by key.

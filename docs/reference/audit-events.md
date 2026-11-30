@@ -90,7 +90,7 @@ The registry stream records the following events. Each carries the trace ID of t
 | `user.erased` | An admin ran the erasure command. |
 | `registry.read_only_entered` | The registry entered read-only mode because the Postgres primary was unreachable. |
 | `registry.read_only_exited` | The registry left read-only mode because the Postgres primary was restored. |
-| `vector.outbox_lagging` | The external-vector-backend outbox fell behind. |
+| `vector.outbox_lagging` | The external-vector-backend outbox fell behind: its depth or the age of its oldest row reached the configured threshold. Rows held for an unregistered layer, which wait for a restore or the purge, are not counted. |
 | `audit.anchored` | The registry signed the chain head with the anchor key. |
 | `audit.anchor_failed` | A periodic anchor attempt failed. |
 | `audit.gap_detected` | The scheduled verification found a hash-chain gap in the file destination. |
