@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -87,6 +88,42 @@ func (*nilDeref) UnmarshalYAML(*yaml.Node) error {
 	var p *target
 	p.Defaults.A = 1
 	return nil
+}
+
+// stdlibPanic is a type whose UnmarshalYAML panics inside a standard-library
+// call, as a defect of ours can: f is that call.
+type stdlibPanic struct{ f func() }
+
+func (p *stdlibPanic) UnmarshalYAML(*yaml.Node) error {
+	p.f()
+	return nil
+}
+
+// Spec: §4.1 (Unparseable manifests) — a defect of ours that panics inside a
+// standard-library call, strings.Repeat with a negative count or
+// reflect.Value.SetInt on a value that cannot be set, is logged with its
+// stack, as a panic in our own frame is. The test captures the standard
+// logger, so it does not run in parallel.
+func TestRecoveredPanicInTheStandardLibraryIsOurs(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	for name, f := range map[string]func(){
+		"strings.Repeat":       func() { _ = strings.Repeat("x", -1) },
+		"reflect.Value.SetInt": func() { reflect.ValueOf(1).SetInt(2) },
+	} {
+		buf.Reset()
+		out := stdlibPanic{f: f}
+		if err := Unmarshal([]byte("a: 1\n"), &out); !errors.Is(err, ErrUnprocessable) {
+			t.Fatalf("%s: Unmarshal = %v, want ErrUnprocessable", name, err)
+		}
+		if !strings.Contains(buf.String(), "goroutine ") || !strings.Contains(buf.String(), "yamlsafe_test.go:") {
+			t.Errorf("%s: log carries no stack:\n%s", name, buf.String())
+		}
+	}
+	if standardLibrary("main.run") || !standardLibrary("encoding/json.Unmarshal") || standardLibrary("gopkg.in/yaml%2ev3.(*decoder).merge") {
+		t.Error("standardLibrary misclassifies main, encoding/json, or yaml.v3")
+	}
 }
 
 // holder holds a nilDeref field, so the log names a type of this package.

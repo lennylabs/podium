@@ -100,11 +100,16 @@ func recoverDecode(err *error, site decodeSite) {
 	*err = fmt.Errorf("%w: %v", ErrUnprocessable, r)
 }
 
-// panicStartsInModule reports whether the first frame below the deepest
-// runtime.gopanic on the stack that is not in package runtime belongs to
-// this module. The deepest gopanic is the original panic: yaml.v3 re-panics
-// a runtime error from its own deferred handler, which adds a later gopanic
-// above the frames of the first.
+// panicStartsInModule reports whether the panic being recovered started in
+// this module's code. It finds the deepest runtime.gopanic on the stack, which
+// is the original panic: yaml.v3 re-panics a runtime error from its own
+// deferred handler, which adds a later gopanic above the frames of the
+// first. Below it, it skips the frames of the standard library, so a defect
+// of ours that panics inside a standard-library call, such as strings.Repeat
+// with a negative count or reflect.Value.SetInt on a value that cannot be
+// set, is still ours, and decides on the first remaining frame: this module,
+// including a command's package main, is ours, and anything else, such as
+// yaml.v3, is not.
 func panicStartsInModule() bool {
 	pcs := make([]uintptr, 128)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
@@ -123,13 +128,35 @@ func panicStartsInModule() bool {
 		}
 	}
 	if origin < 0 {
+		// Unreachable: the only caller runs inside a deferred recover of a
+		// panic, so runtime.gopanic is on the stack.
 		return false
 	}
 	for _, fn := range stack[origin+1:] {
-		if strings.HasPrefix(fn, "runtime.") {
+		if standardLibrary(fn) {
 			continue
 		}
-		return strings.HasPrefix(fn, modulePrefix)
+		return strings.HasPrefix(fn, modulePrefix) || strings.HasPrefix(fn, "main.")
 	}
+	// Unreachable: a panic recovered by a deferred call of this package has
+	// the frame of Unmarshal or Decode below it, which is not in the
+	// standard library.
 	return false
+}
+
+// standardLibrary reports whether the function name fn belongs to a package
+// of the standard library, whose import path has no dot in its first
+// element, such as runtime, strings, reflect, or encoding/json. A command's
+// package main has no dot either and is not the standard library.
+func standardLibrary(fn string) bool {
+	if strings.HasPrefix(fn, "main.") {
+		return false
+	}
+	first := fn
+	if i := strings.IndexByte(first, '/'); i >= 0 {
+		first = first[:i]
+	} else if i := strings.IndexByte(first, '.'); i >= 0 {
+		first = first[:i]
+	}
+	return !strings.Contains(first, ".")
 }
