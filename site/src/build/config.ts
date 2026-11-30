@@ -53,7 +53,7 @@ export function loadConfig(overrides: Partial<SiteConfig> = {}): SiteConfig {
     // quarter of the raw size and grows correspondingly more slowly. The
     // budget was 256kB until the Signing and attestation section added its
     // concept, tutorial, and troubleshooting pages, which took the index from
-    // about 256kB to about 268kB; 288kB leaves room for routine
+    // about 251kB to about 263kB; 288kB leaves room for routine
     // documentation growth. When the compressed index reaches it, split the
     // index per section, which is the other fix the check's own message
     // names.
