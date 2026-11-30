@@ -151,32 +151,29 @@ func (p *Postgres) tombstoneUnservedInSchema(ctx context.Context, ident, table s
 // a release before layers stored, names no ID a registration can reuse, so
 // the pass leaves it served.
 func tombstoneUnservedIn(ctx context.Context, tx *sql.Tx, table string, at any, mark string) (UnservedCount, error) {
-	var out UnservedCount
-	n, err := tx.ExecContext(ctx, `
+	onUnregistered, err := execCount(ctx, tx, `
 		UPDATE `+table+` SET deleted_at = (
 			SELECT l.deleted_at FROM layer_configs l
 			WHERE l.tenant_id = `+table+`.tenant_id AND l.id = `+table+`.layer)
 		WHERE deleted_at IS NULL AND NOT (`+layerNotUnregistered(table)+`)`)
 	if err != nil {
-		return out, err
+		return UnservedCount{}, err
 	}
-	if out.OnUnregisteredLayer, err = affected(n); err != nil {
-		return out, err
-	}
-	n, err = tx.ExecContext(ctx, `
+	withoutLayer, err := execCount(ctx, tx, `
 		UPDATE `+table+` SET deleted_at = `+mark+`
 		WHERE deleted_at IS NULL AND layer <> '' AND NOT EXISTS (
 			SELECT 1 FROM layer_configs l
 			WHERE l.tenant_id = `+table+`.tenant_id AND l.id = `+table+`.layer)`, at)
-	if err != nil {
-		return out, err
-	}
-	out.WithoutLayer, err = affected(n)
-	return out, err
+	return UnservedCount{OnUnregisteredLayer: onUnregistered, WithoutLayer: withoutLayer}, err
 }
 
-// affected returns a statement's changed-row count.
-func affected(res sql.Result) (int, error) {
+// execCount runs one statement in tx and returns the number of rows it
+// changed.
+func execCount(ctx context.Context, tx *sql.Tx, query string, args ...any) (int, error) {
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
 	n, err := res.RowsAffected()
 	return int(n), err
 }

@@ -2,12 +2,15 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/lennylabs/podium/pkg/store"
 )
 
 // TestIngest_DependencyEdgesFollowTheLayer ingests an agent that delegates to
@@ -66,6 +69,56 @@ func TestIngest_DependencyEdgesFollowTheLayer(t *testing.T) {
 			edges("purged")
 			if s, want := fmt.Sprint(got), "[ingested=1/1 unregistered=0/0 restored=1/1 purged=0/0]"; s != want {
 				t.Errorf("dependency edges across the layer lifecycle: %s, want %s", s, want)
+			}
+		})
+	}
+}
+
+// edgeWriteFault answers PutDependency with err.
+type edgeWriteFault struct {
+	store.Store
+	err error
+}
+
+func (s edgeWriteFault) PutDependency(context.Context, string, store.DependencyEdge, string) error {
+	return s.err
+}
+
+// TestIngest_EdgeWriteSupersededOrFailed pins the two outcomes of a refused
+// edge write: an edge write a later claim or an unregister superseded ends
+// the cycle superseded, and a store failure fails it.
+//
+// Spec: §7.3.1 (Removed artifacts)
+func TestIngest_EdgeWriteSupersededOrFailed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"superseded", store.ErrIngestSuperseded, "superseded=true err=false"},
+		{"failed", errors.New("store down"), "superseded=false err=true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			inner := store.NewMemory()
+			if err := inner.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", Organization: true}); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			pkg := filepath.Join(dir, "plans", "router")
+			if err := os.MkdirAll(pkg, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			agent := "---\ntype: agent\nversion: 1.0.0\ndescription: Routes the quarterly acquisition plan requests.\ndelegates_to:\n  - finance/target\n---\n\nRoutes.\n"
+			if err := os.WriteFile(filepath.Join(pkg, "ARTIFACT.md"), []byte(agent), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			res, err := ingestClaimed(t, edgeWriteFault{Store: inner, err: tc.err}, "L", dir, nil)
+			if got := fmt.Sprintf("superseded=%v err=%v", res != nil && res.Superseded, err != nil); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
 			}
 		})
 	}

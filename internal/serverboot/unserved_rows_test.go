@@ -68,6 +68,29 @@ func (s markerFault) SetDataMigrationApplied(ctx context.Context, name string, a
 	return s.Store.SetDataMigrationApplied(ctx, name, applied)
 }
 
+// passFault fails the unserved-row pass.
+type passFault struct {
+	store.Store
+	err error
+}
+
+func (s passFault) TombstoneUnservedRows(context.Context, store.UnservedRows, time.Time) (store.UnservedCount, error) {
+	return store.UnservedCount{}, s.err
+}
+
+// TestTombstoneUnservedRows_PassFailure pins that a pass the store fails
+// fails the start and records no completion, so the next start runs it.
+func TestTombstoneUnservedRows_PassFailure(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("store down")
+	inner := newMemoryStoreWithTenant(t)
+	err := tombstoneUnservedRows(ctx, passFault{Store: inner, err: boom}, time.Now(), func(string, ...any) {})
+	applied, aerr := inner.DataMigrationApplied(ctx, store.DataMigrationUnservedManifests)
+	if !errors.Is(err, boom) || applied || aerr != nil {
+		t.Errorf("failed pass: err=%v applied=%v (%v), want the store failure and no marker", err, applied, aerr)
+	}
+}
+
 // TestTombstoneUnservedRows_MarkerFailures pins that a marker the start
 // cannot read or write fails the start rather than run the pass blind or
 // leave it unrecorded.
