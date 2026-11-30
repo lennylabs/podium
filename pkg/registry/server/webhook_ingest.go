@@ -99,20 +99,24 @@ func (e *LayerEndpoint) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "could not read body")
 		return
 	}
-	// Spec: §7.3.1 (Inbound webhook refusals) — every delivery hashes its
-	// body once under the placeholder secret, so the hashing a refusal costs
-	// is the same for a missing layer, a layer that is not a git source, a
-	// provider that hashes nothing (gitlab compares a token), a provider the
-	// registry has not registered, and a layer with no secret. A git layer's
-	// own provider then runs its check on top.
+	// Spec: §7.3.1 (Inbound webhook refusals) — every delivery costs two
+	// HMAC computations over the body: one under the placeholder secret, and
+	// either the built-in provider's own single hash or a second placeholder
+	// hash. A missing layer, a layer that is not a git source, a provider the
+	// registry has not registered, and one that declares no constant work all
+	// take the second placeholder hash, so the hashing a refusal costs does
+	// not tell an existing layer of a built-in provider from a missing ID.
 	e.webhookMAC(body)
 	verifiable := found && cfg.SourceType == "git"
+	provID := cfg.GitProvider
+	if provID == "" {
+		provID = "github"
+	}
+	if !verifiable || !webhook.Default.ConstantWork(provID) {
+		e.webhookMAC(body)
+	}
 	var verr error
 	if verifiable {
-		provID := cfg.GitProvider
-		if provID == "" {
-			provID = "github"
-		}
 		verr = webhook.Default.Verify(provID, body, webhookSignatureHeader(r, provID), cfg.WebhookSecret)
 	}
 	if !verifiable || verr != nil {

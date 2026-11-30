@@ -173,3 +173,18 @@ func TestClaimIdentity_SplitsArrayScopeElements(t *testing.T) {
 		t.Errorf("Scopes = %q, want %q", id.Scopes, want)
 	}
 }
+
+// Spec: §6.3.3 — a group claim value that holds a control character is
+// dropped, in the array form and in the single-string form, so no caller
+// holds a group name that a visibility entry cannot name.
+func TestClaimIdentity_DropsControlCharacterGroups(t *testing.T) {
+	t.Parallel()
+	id, err := claimIdentity(jwt.MapClaims{"sub": "bob", "groups": []any{"eng", "\x00podium-placeholder", "a\nb", "ops"}}, claimNames{})
+	if err != nil || !slices.Equal(id.Groups, []string{"eng", "ops"}) {
+		t.Errorf("array form: groups %q, err %v; want [eng ops]", id.Groups, err)
+	}
+	id, err = claimIdentity(jwt.MapClaims{"sub": "bob", "groups": "\x00podium-placeholder"}, claimNames{})
+	if err != nil || len(id.Groups) != 0 {
+		t.Errorf("string form: groups %q, err %v; want none", id.Groups, err)
+	}
+}

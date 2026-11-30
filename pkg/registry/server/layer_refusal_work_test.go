@@ -3,6 +3,8 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/layer/webhook"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -123,13 +126,48 @@ func TestLayerWrites_StoreFailureIsUnavailable(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.1 (Inbound webhook refusals) — every delivery hashes its whole
-// body under the placeholder secret exactly once, whatever the layer's
-// provider and secret state, so a refusal for a missing layer, a local layer,
-// a gitlab layer, an unregistered provider, a layer with no secret, and a bad
-// github signature all do the same hashing work, as does an accepted delivery.
-func TestWebhook_EveryDeliveryHashesTheBody(t *testing.T) {
-	t.Parallel()
+// countForgeHashes counts the body hashes countForge computes.
+var countForgeHashes atomic.Int32
+
+// countForge is a provider registered for the test that declares
+// webhook.ConstantWork and hashes the body exactly once per check, counting
+// each hash, so the test counts the provider's own HMAC work too.
+type countForge struct{}
+
+func (countForge) ID() string    { return "count-forge" }
+func (countForge) ConstantWork() {}
+func (countForge) Verify(body []byte, signature, secret string) error {
+	countForgeHashes.Add(1)
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write(body)
+	if signature == "" || !hmac.Equal([]byte(signature), mac.Sum(nil)) {
+		return webhook.ErrInvalidSignature
+	}
+	return nil
+}
+
+// plainForge is a registered provider that declares no constant work.
+type plainForge struct{}
+
+func (plainForge) ID() string                         { return "plain-forge" }
+func (plainForge) Verify(_ []byte, _, _ string) error { return webhook.ErrInvalidSignature }
+
+// Spec: §7.3.1 (Inbound webhook refusals) — every delivery costs two HMAC
+// computations over the whole body, counting the provider's own: two under
+// the placeholder secret for a missing layer, a local layer, an unregistered
+// provider, and a provider that declares no constant work; one under the
+// placeholder secret and the provider's single hash for a built-in provider,
+// whatever its secret state (the webhook package pins that each built-in
+// hashes exactly once), and for the counting provider, whose hash the test
+// counts directly.
+func TestWebhook_EveryDeliveryCostsTheSameHMACs(t *testing.T) {
+	for _, p := range []webhook.Provider{countForge{}, plainForge{}} {
+		if _, ok := webhook.Default.Get(p.ID()); !ok {
+			if err := webhook.Default.Register(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	st := store.NewMemory()
 	ctx := context.Background()
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
@@ -138,8 +176,12 @@ func TestWebhook_EveryDeliveryHashesTheBody(t *testing.T) {
 	for _, cfg := range []store.LayerConfig{
 		{TenantID: "t", ID: "gh", SourceType: "git", GitProvider: "github", WebhookSecret: "gh-secret"},
 		{TenantID: "t", ID: "gl", SourceType: "git", GitProvider: "gitlab", WebhookSecret: "gl-secret"},
+		{TenantID: "t", ID: "bb", SourceType: "git", GitProvider: "bitbucket", WebhookSecret: "bb-secret"},
 		{TenantID: "t", ID: "unknown", SourceType: "git", GitProvider: "no-such-forge", WebhookSecret: "s"},
 		{TenantID: "t", ID: "nosecret", SourceType: "git", GitProvider: "github"},
+		{TenantID: "t", ID: "cf", SourceType: "git", GitProvider: "count-forge", WebhookSecret: "cf-secret"},
+		{TenantID: "t", ID: "cf-nosecret", SourceType: "git", GitProvider: "count-forge"},
+		{TenantID: "t", ID: "plain", SourceType: "git", GitProvider: "plain-forge", WebhookSecret: "s"},
 		{TenantID: "t", ID: "loc", SourceType: "local", LocalPath: "/tmp/x"},
 	} {
 		if err := st.PutLayerConfig(ctx, cfg); err != nil {
@@ -147,19 +189,18 @@ func TestWebhook_EveryDeliveryHashesTheBody(t *testing.T) {
 		}
 	}
 	e := NewLayerEndpoint(st, "t", NewModeTracker())
-	var hashed atomic.Int32
-	var hashedBytes atomic.Int64
+	var placeholder atomic.Int32
 	inner := e.webhookMAC
 	e.webhookMAC = func(body []byte) {
-		hashed.Add(1)
-		hashedBytes.Add(int64(len(body)))
+		placeholder.Add(1)
 		inner(body)
 	}
 	h := e.WebhookHandler()
 	body := bytes.Repeat([]byte("a"), 4096)
-	for _, id := range []string{"no-such", "loc", "gh", "gl", "unknown", "nosecret"} {
-		hashed.Store(0)
-		hashedBytes.Store(0)
+	builtIn := map[string]bool{"gh": true, "gl": true, "bb": true, "nosecret": true}
+	for _, id := range []string{"no-such", "loc", "gh", "gl", "bb", "unknown", "nosecret", "cf", "cf-nosecret", "plain"} {
+		placeholder.Store(0)
+		countForgeHashes.Store(0)
 		req := httptest.NewRequest(http.MethodPost, "/v1/ingest/webhook/"+id, bytes.NewReader(body))
 		req.Header.Set("X-Hub-Signature-256", "sha256="+strings.Repeat("0", 64))
 		req.Header.Set("X-Gitlab-Token", "wrong")
@@ -168,8 +209,48 @@ func TestWebhook_EveryDeliveryHashesTheBody(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s: status %d, want 401", id, rec.Code)
 		}
-		if hashed.Load() != 1 || hashedBytes.Load() != int64(len(body)) {
-			t.Errorf("%s: placeholder hash ran %d times over %d bytes, want once over %d", id, hashed.Load(), hashedBytes.Load(), len(body))
+		provider := countForgeHashes.Load()
+		if builtIn[id] {
+			provider = 1
 		}
+		if total := placeholder.Load() + provider; total != 2 {
+			t.Errorf("%s: %d placeholder and %d provider hashes, want 2 in all", id, placeholder.Load(), provider)
+		}
+	}
+}
+
+// Spec: §7.3.1 (Write refusals for a layer the caller cannot see) — the
+// placeholder layer of a missing ID is evaluated without the caller's own
+// groups, so a caller whose identity names the placeholder group still costs
+// one group lookup on a missing ID, as on a withheld layer with a group entry.
+func TestLayerWrites_PlaceholderIgnoresTheCallersGroups(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	ctx := context.Background()
+	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "hidden", SourceType: "local",
+		LocalPath: "/tmp/x", Groups: []string{"m-and-a"}}); err != nil {
+		t.Fatal(err)
+	}
+	var groups atomic.Int32
+	e := NewLayerEndpoint(st, "t", NewModeTracker()).
+		WithIdentityResolver(func(*http.Request) (layer.Identity, error) {
+			return layer.Identity{Sub: "bob", IsAuthenticated: true, Groups: []string{placeholderGroup}}, nil
+		}).
+		WithAdminAuth(func(*http.Request) error { return ErrAdminRequired }).
+		WithGroupResolver(func(string) []string { groups.Add(1); return nil })
+	h := e.Handler()
+	lookups := func(id string) (int, int32) {
+		groups.Store(0)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/v1/layers?id="+id, nil))
+		return rec.Code, groups.Load()
+	}
+	hs, hg := lookups("hidden")
+	ms, mg := lookups("no-such")
+	if hs != http.StatusNotFound || ms != http.StatusNotFound || hg != 1 || mg != 1 {
+		t.Errorf("hidden layer: %d with %d group lookups; missing ID: %d with %d; want 404 with 1 for both", hs, hg, ms, mg)
 	}
 }

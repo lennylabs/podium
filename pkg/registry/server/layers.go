@@ -432,7 +432,8 @@ func (e *LayerEndpoint) callerSees(caller layer.Identity, cfg store.LayerConfig)
 
 // placeholderGroup names the one group of placeholderLayer. A visibility
 // entry with a control character is refused at registration, so no stored
-// layer names it and no caller holds it.
+// layer names it, and both identity providers drop a group value that holds
+// one, so no caller holds it; evaluateMissing also clears the caller's groups.
 const placeholderGroup = "\x00podium-placeholder"
 
 // placeholderLayer is the layer a write that names no stored layer evaluates
@@ -453,6 +454,22 @@ func placeholderLayer(id string) store.LayerConfig {
 // Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
 func (e *LayerEndpoint) hiddenFromWriter(r *http.Request, cfg store.LayerConfig) bool {
 	return !e.readsWholeList(r) && !e.callerSees(e.caller(r), cfg)
+}
+
+// evaluateMissing runs the withheld-layer rule for an ID that names no layer
+// against placeholderLayer and discards the result, so the missing ID costs
+// the admin check and one group resolution. The caller's own groups are left
+// out: a caller whose identity held the placeholder group would otherwise
+// match it without the group resolution a withheld layer costs.
+//
+// Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
+func (e *LayerEndpoint) evaluateMissing(r *http.Request, id string) {
+	if e.readsWholeList(r) {
+		return
+	}
+	caller := e.caller(r)
+	caller.Groups = nil
+	_ = e.callerSees(caller, placeholderLayer(id))
 }
 
 // reportedRepo returns the repo a response reports for cfg. It redacts the
@@ -612,12 +629,13 @@ func (e *LayerEndpoint) writableLayer(w http.ResponseWriter, r *http.Request, te
 		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 		return store.LayerConfig{}, false
 	}
-	missing := err != nil
-	if missing {
-		cfg = placeholderLayer(id)
+	if err != nil {
+		// The rule runs for a missing ID too, so both cost the same lookups.
+		e.evaluateMissing(r, id)
+		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
+		return store.LayerConfig{}, false
 	}
-	// The rule runs for a missing ID too, so both cost the same lookups.
-	if hidden := e.hiddenFromWriter(r, cfg); missing || hidden {
+	if e.hiddenFromWriter(r, cfg) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
 		return store.LayerConfig{}, false
 	}
@@ -2306,9 +2324,9 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 	// Spec: §7.3.1 (Write refusals for a layer the caller cannot see) — a
 	// tombstoned layer the soft-deleted list arm withholds reads as absent.
 	if !found {
-		cfg = placeholderLayer(id)
+		e.evaluateMissing(r, id)
 	}
-	if hidden := e.hiddenFromWriter(r, cfg); !found || hidden {
+	if !found || e.hiddenFromWriter(r, cfg) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no recoverable layer: "+id)
 		return
 	}
@@ -2423,12 +2441,12 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	// Verify the caller is authorized for each affected layer.
 	for _, id := range req.Order {
 		l, ok := byID[id]
-		if !ok {
-			l = placeholderLayer(id)
-		}
 		// Spec: §7.3.1 (Write refusals for a layer the caller cannot see) —
 		// the rule runs for a missing ID too, so both cost the same lookups.
-		if hidden := e.hiddenFromWriter(r, l); !ok || hidden {
+		if !ok {
+			e.evaluateMissing(r, id)
+		}
+		if !ok || e.hiddenFromWriter(r, l) {
 			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
 			return
 		}
