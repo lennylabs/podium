@@ -123,14 +123,14 @@ func TestRepairLegacyVectors_RetryStopsWithContext(t *testing.T) {
 	r := legacyRepair{st: st, vec: vec, reg: newReg(vec)}
 	done := make(chan struct{})
 	go func() {
-		r.retryCheck(ctx, vec, "t")
+		r.retryUntil(ctx, func() bool { return r.checkTenant(ctx, vec, "t") })
 		close(done)
 	}()
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("retryCheck did not return after its context ended")
+		t.Fatal("retryUntil did not return after its context ended")
 	}
 }
 
@@ -184,7 +184,8 @@ func TestLegacyVectorMark_UnreadableMarkIsDegraded(t *testing.T) {
 // Spec: §4.7 — on a collocated store the repair marks the tenant while it
 // runs and clears the mark when it completes; a repair that fails keeps it.
 func TestRepairLegacyVectors_CollocatedMark(t *testing.T) {
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	st, newReg := checkFixture(t)
 	mem := vector.NewMemory(8)
 	v := make([]float32, 8)
@@ -203,5 +204,98 @@ func TestRepairLegacyVectors_CollocatedMark(t *testing.T) {
 	}
 	if rows, _ := mem.RowsWithoutLayer(ctx, "t"); len(rows) != 0 {
 		t.Errorf("rows without a layer after the repair: %v", rows)
+	}
+}
+
+// slowCheck is a managed backend whose layerless check answers "none" only
+// once release is closed.
+type slowCheck struct {
+	vector.Provider
+	release chan struct{}
+}
+
+func (s slowCheck) HasRowsWithoutLayer(ctx context.Context, _ string) (bool, error) {
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+	}
+	return false, nil
+}
+
+// Spec: §4.7 — every tenant is marked before its check starts, so search
+// reports degraded while the first check after an upgrade runs. Before the
+// fix no mark existed until the check answered, up to its 30 s timeout.
+func TestRepairLegacyVectors_MarkedBeforeTheCheckAnswers(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st, newReg := checkFixture(t)
+	vec := slowCheck{Provider: vector.NewMemory(8), release: make(chan struct{})}
+	reg := newReg(vec)
+	done := make(chan struct{})
+	go func() {
+		repairLegacyVectors(ctx, legacyRepair{st: st, vec: vec, reg: reg, retry: time.Hour})
+		close(done)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !searchDegraded(t, reg) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !searchDegraded(t, reg) {
+		t.Errorf("search reports degraded=false while the first check runs")
+	}
+	close(vec.release)
+	<-done
+	if searchDegraded(t, reg) {
+		t.Errorf("the mark survived a check that found no layerless vector")
+	}
+}
+
+// scanFails is the in-memory backend whose scan for layerless rows fails the
+// first fails times.
+type scanFails struct {
+	*vector.Memory
+	mu    sync.Mutex
+	fails int
+}
+
+func (s *scanFails) RowsWithoutLayer(ctx context.Context, tenant string) ([]vector.RowKey, error) {
+	s.mu.Lock()
+	if s.fails > 0 {
+		s.fails--
+		s.mu.Unlock()
+		return nil, errors.New("db down")
+	}
+	s.mu.Unlock()
+	return s.Memory.RowsWithoutLayer(ctx, tenant)
+}
+
+// Spec: §4.7 — a collocated repair whose scan fails keeps the tenant marked
+// and runs again every retry interval until it completes. Before the fix the
+// tenant was never marked and the repair never ran again.
+func TestRepairLegacyVectors_CollocatedScanErrorRetries(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st, newReg := checkFixture(t)
+	mem := vector.NewMemory(8)
+	v := make([]float32, 8)
+	v[0] = 1
+	if err := mem.Put(ctx, "t", "", "pub/x", "1.0.0", v); err != nil {
+		t.Fatal(err)
+	}
+	vec := &scanFails{Memory: mem, fails: 2}
+	reg := newReg(vec)
+	repairLegacyVectors(ctx, legacyRepair{st: st, vec: vec, reg: reg, staticLayers: []string{"pub"}, retry: time.Millisecond})
+	if marked, _ := st.VectorLayerMark(ctx, "t"); !marked {
+		t.Fatalf("a repair whose scan failed left the tenant unmarked")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for searchDegraded(t, reg) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if searchDegraded(t, reg) {
+		t.Fatalf("the repair did not run again after its scan failed")
+	}
+	if rows, _ := mem.RowsWithoutLayer(ctx, "t"); len(rows) != 0 {
+		t.Errorf("rows without a layer after the retried repair: %v", rows)
 	}
 }

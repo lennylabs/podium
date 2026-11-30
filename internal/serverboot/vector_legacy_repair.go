@@ -67,16 +67,18 @@ type legacyRepair struct {
 }
 
 // repairLegacyVectors runs the §4.7 repair of the vectors that record no
-// layer, in every tenant. On a backend that can enumerate such rows
-// (LayerBackfiller) it marks the tenant, backfills the rows from the
-// manifests in batches, clears the mark, and re-embeds the tenant's DOMAIN.md
-// files when it deleted a layerless domain embedding. On a backend that can
-// only detect them (LayerlessDetector) it checks every tenant concurrently:
-// a tenant that holds such rows, or whose check cannot answer, is marked, and
-// a check that cannot answer runs again every retry interval until it does.
-// The mark lives in the metadata store, so every replica reports it. The
-// registry calls it in the background once it serves; it returns when the
-// first pass is done, and the retries run until ctx ends.
+// layer, in every tenant. It first marks every tenant, so search reports
+// degraded from the first moment of the first start after an upgrade, and
+// each tenant's repair or check clears the mark once it finds no such
+// vector. On a backend that can enumerate such rows (LayerBackfiller) it
+// backfills each tenant's rows from the manifests in batches and re-embeds
+// the tenant's DOMAIN.md files when it deleted a layerless domain embedding.
+// On a backend that can only detect them (LayerlessDetector) it checks every
+// tenant concurrently. A repair or a check that cannot complete keeps the
+// mark and runs again every retry interval until it does. The mark lives in
+// the metadata store, so every replica reports it. The registry calls it in
+// the background once it serves; it returns when the first pass is done, and
+// the retries run until ctx ends.
 //
 // Spec: §4.7
 func repairLegacyVectors(ctx context.Context, r legacyRepair) {
@@ -90,9 +92,15 @@ func repairLegacyVectors(ctx context.Context, r legacyRepair) {
 		log.Printf("vector: layer repair: list tenants: %v", err)
 		return
 	}
+	for _, t := range tenants {
+		r.setMark(ctx, t.ID, true)
+	}
 	if canBackfill {
 		for _, t := range tenants {
-			r.backfillTenant(ctx, bf, t.ID)
+			pass := func() bool { return r.backfillTenant(ctx, bf, t.ID) }
+			if !pass() {
+				go r.retryUntil(ctx, pass)
+			}
 		}
 		return
 	}
@@ -101,30 +109,32 @@ func repairLegacyVectors(ctx context.Context, r legacyRepair) {
 		wg.Add(1)
 		go func(tenant string) {
 			defer wg.Done()
-			if !r.checkTenant(ctx, det, tenant) {
-				go r.retryCheck(ctx, det, tenant)
+			pass := func() bool { return r.checkTenant(ctx, det, tenant) }
+			if !pass() {
+				go r.retryUntil(ctx, pass)
 			}
 		}(t.ID)
 	}
 	wg.Wait()
 }
 
-// backfillTenant repairs one tenant on a collocated backend.
-func (r legacyRepair) backfillTenant(ctx context.Context, bf vector.LayerBackfiller, tenant string) {
+// backfillTenant repairs one tenant on a collocated backend, which the
+// caller has marked. It clears the mark when the repair completes, and
+// reports whether it did; a scan or a write that fails keeps the mark.
+func (r legacyRepair) backfillTenant(ctx context.Context, bf vector.LayerBackfiller, tenant string) bool {
 	rows, err := bf.RowsWithoutLayer(ctx, tenant)
 	if err != nil {
-		log.Printf("vector: layer repair of tenant %s: %v", tenant, err)
-		return
+		log.Printf("vector: layer repair of tenant %s: %v; search reports degraded until the repair completes", tenant, err)
+		return false
 	}
 	if len(rows) == 0 {
 		r.setMark(ctx, tenant, false)
-		return
+		return true
 	}
-	r.setMark(ctx, tenant, true)
 	stats, err := backfillVectorLayers(ctx, r.st, bf, tenant, rows, r.staticLayers)
 	if err != nil {
-		log.Printf("vector: layer repair of tenant %s: %v; search reports degraded until a full re-embed", tenant, err)
-		return
+		log.Printf("vector: layer repair of tenant %s: %v; search reports degraded until the repair completes", tenant, err)
+		return false
 	}
 	log.Printf("vector: layer repair of tenant %s: %d vector(s) given their manifest's layer, %d deleted with no manifest or layer, %d layerless domain embedding(s) deleted",
 		tenant, stats.backfilled, stats.orphans, stats.domains)
@@ -132,6 +142,7 @@ func (r legacyRepair) backfillTenant(ctx context.Context, bf vector.LayerBackfil
 		reembedDomainsAfterRepair(core.ContextWithTenant(ctx, tenant), r.reg, tenant)
 	}
 	r.setMark(ctx, tenant, false)
+	return true
 }
 
 // checkTenant runs one layerless check of a managed backend and records its
@@ -154,9 +165,9 @@ func (r legacyRepair) checkTenant(ctx context.Context, det vector.LayerlessDetec
 	return true
 }
 
-// retryCheck repeats the tenant's check every retry interval until it
-// answers or ctx ends.
-func (r legacyRepair) retryCheck(ctx context.Context, det vector.LayerlessDetector, tenant string) {
+// retryUntil runs pass every retry interval until it reports done or ctx
+// ends.
+func (r legacyRepair) retryUntil(ctx context.Context, pass func() bool) {
 	every := r.retry
 	if every <= 0 {
 		every = defaultVectorLayerCheckSeconds * time.Second
@@ -168,7 +179,7 @@ func (r legacyRepair) retryCheck(ctx context.Context, det vector.LayerlessDetect
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if r.checkTenant(ctx, det, tenant) {
+			if pass() {
 				return
 			}
 		}
