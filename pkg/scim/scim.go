@@ -29,6 +29,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -241,8 +242,8 @@ func groupFromRow(r store.SCIMGroup) Group {
 //
 // Spec: §6.3.1
 func (m *Directory) CreateUser(ctx context.Context, tenant string, u User) (User, error) {
-	if u.UserName == "" {
-		return User{}, errUserNameRequired
+	if err := validUser(u); err != nil {
+		return User{}, err
 	}
 	if tenant == "" {
 		return User{}, errTenantRequired
@@ -310,8 +311,8 @@ func (m *Directory) PatchUser(ctx context.Context, tenant, id string, apply func
 		if err != nil {
 			return User{}, err
 		}
-		if next.UserName == "" {
-			return User{}, errUserNameRequired
+		if err := validUser(next); err != nil {
+			return User{}, err
 		}
 		row.ExternalID, row.UserName, row.Email, row.Active = next.ExternalID, next.UserName, next.Email, next.Active
 		out, err := m.db.UpdateSCIMUser(ctx, row)
@@ -339,8 +340,8 @@ func (m *Directory) DeleteUser(ctx context.Context, tenant, id string) error {
 //
 // Spec: §6.3.1
 func (m *Directory) CreateGroup(ctx context.Context, tenant string, g Group) (Group, error) {
-	if g.DisplayName == "" {
-		return Group{}, errDisplayNameRequired
+	if err := validGroup(g); err != nil {
+		return Group{}, err
 	}
 	if tenant == "" {
 		return Group{}, errTenantRequired
@@ -403,8 +404,8 @@ func (m *Directory) PatchGroup(ctx context.Context, tenant, id string, apply fun
 		if err != nil {
 			return Group{}, err
 		}
-		if next.DisplayName == "" {
-			return Group{}, errDisplayNameRequired
+		if err := validGroup(next); err != nil {
+			return Group{}, err
 		}
 		row.DisplayName, row.MemberIDs = next.DisplayName, next.MemberIDs
 		out, err := m.db.UpdateSCIMGroup(ctx, row)
@@ -437,6 +438,47 @@ func (m *Directory) DeleteGroup(ctx context.Context, tenant, id string) error {
 func (m *Directory) MembersOf(ctx context.Context, tenant, groupName string) ([]string, error) {
 	out, err := m.db.SCIMGroupMembers(ctx, tenant, groupName)
 	return out, storeErr(err)
+}
+
+// errControlCharacter refuses a stored string that holds a control
+// character. It answers 400 invalidValue like the other content refusals.
+var errControlCharacter = errors.New("scim: a control character is not allowed")
+
+// validUser refuses a user without a userName, and one whose userName,
+// externalId, or email holds a control character (Unicode category Cc,
+// U+0000 included). Postgres cannot store U+0000 in text, so without the
+// check a request that cannot succeed answered 500 there and was retried
+// by the identity provider forever, while the other stores accepted it.
+//
+// Spec: §6.3.1
+func validUser(u User) error {
+	if u.UserName == "" {
+		return errUserNameRequired
+	}
+	for _, f := range [][2]string{{"userName", u.UserName}, {"externalId", u.ExternalID}, {"email", u.Email}} {
+		if hasControl(f[1]) {
+			return fmt.Errorf("%w: %s", errControlCharacter, f[0])
+		}
+	}
+	return nil
+}
+
+// validGroup refuses a group without a displayName or with a control
+// character in it.
+//
+// Spec: §6.3.1
+func validGroup(g Group) error {
+	if g.DisplayName == "" {
+		return errDisplayNameRequired
+	}
+	if hasControl(g.DisplayName) {
+		return fmt.Errorf("%w: displayName", errControlCharacter)
+	}
+	return nil
+}
+
+func hasControl(s string) bool {
+	return strings.IndexFunc(s, unicode.IsControl) >= 0
 }
 
 // retryPause waits before attempt+1 of a write a concurrent writer
