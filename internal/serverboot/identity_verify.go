@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -278,6 +279,26 @@ func bearerTokenFromHeader(r *http.Request, headerName string) string {
 		return strings.TrimSpace(h[len(prefix):])
 	}
 	return ""
+}
+
+// oidcVerifierFromConfig builds the §6.3.3 oidc-jwt token verifier from the
+// resolved configuration: the issuer, the accepted audiences, the JWKS cache
+// TTL, the claim names, and the §4.6 unverified-email opt-out. run calls it
+// after oidcJWTConfigGuard and primes the result; it is a function of its own
+// so a test pins each setting's wiring without booting a registry against an
+// https issuer. An empty claim name leaves the default in place, so the
+// verifier reads "sub" and "groups" unless the deployment names other claims.
+//
+// Spec: §6.3.3
+func oidcVerifierFromConfig(cfg *Config) *identity.OIDCVerifier {
+	return identity.NewOIDCVerifier(
+		cfg.oauthIssuer,
+		cfg.oauthAudiences,
+		time.Duration(cfg.oauthJWKSCacheTTLSeconds)*time.Second,
+		identity.WithSubjectClaim(cfg.oauthSubjectClaim),
+		identity.WithClaimOptions(identity.AcceptUnverifiedEmail(cfg.acceptUnverifiedEmail)),
+		identity.WithGroupsClaim(cfg.oauthGroupsClaim),
+	)
 }
 
 // oidcJWTVerifier builds the §6.3.3 request-time verifier for the oidc-jwt

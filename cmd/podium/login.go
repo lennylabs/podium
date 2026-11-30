@@ -320,9 +320,10 @@ func decodeIdentity(idToken string) string {
 		}
 	}
 	var claims struct {
-		Sub    string   `json:"sub"`
-		Email  string   `json:"email"`
-		Groups []string `json:"groups"`
+		Sub           string   `json:"sub"`
+		Email         string   `json:"email"`
+		EmailVerified any      `json:"email_verified"`
+		Groups        []string `json:"groups"`
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return ""
@@ -341,7 +342,14 @@ func decodeIdentity(idToken string) string {
 		add("sub=" + claims.Sub)
 	}
 	if claims.Email != "" {
-		add("email=" + claims.Email)
+		// §4.6: the registry matches only an email the identity provider
+		// marked verified, so an unverified one is shown as such rather
+		// than as part of the identity the registry will use.
+		if v := claims.EmailVerified; v == true || v == "true" {
+			add("email=" + claims.Email)
+		} else {
+			add("email=" + claims.Email + " (unverified)")
+		}
 	}
 	if len(claims.Groups) > 0 {
 		add("groups=" + strings.Join(claims.Groups, ","))

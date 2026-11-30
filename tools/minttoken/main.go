@@ -16,7 +16,8 @@
 //	TOKEN=$(go run ./tools/minttoken --keys "$WORK/keys" --sub alice@acme.com --groups engineering)
 //
 // The claims mirror the §6.3.2 set the server verifies: iss, aud, sub, act,
-// exp, and the optional groups, email, org_id, and scope claims. The issuer
+// exp, and the optional groups, email (with email_verified true unless
+// --email-unverified is set), org_id, and scope claims. The issuer
 // and audience defaults match the values the manual validation doc uses; pass
 // --iss / --aud to change them, and keep --aud equal to the server's
 // PODIUM_OAUTH_AUDIENCE.
@@ -42,7 +43,8 @@ func main() {
 	sub := flag.String("sub", "", "token subject (OIDC sub); when set, a token is minted and printed to stdout")
 	groups := flag.String("groups", "", "comma-separated groups claim")
 	org := flag.String("org", "", "org_id claim")
-	email := flag.String("email", "", "email claim")
+	email := flag.String("email", "", "email claim, minted with email_verified true")
+	emailUnverified := flag.Bool("email-unverified", false, "mint --email without email_verified, so the registry records no email")
 	scope := flag.String("scope", "", "space-separated scope claim")
 	iss := flag.String("iss", "manual-runtime", "issuer (must match the registered runtime)")
 	aud := flag.String("aud", "https://podium.manual", "audience (must equal the server's PODIUM_OAUTH_AUDIENCE)")
@@ -86,7 +88,13 @@ func main() {
 		claims["org_id"] = *org
 	}
 	if *email != "" {
+		// §4.6: the registry records a token's email only when
+		// email_verified is true, so a scenario that matches users: by
+		// email needs the claim; --email-unverified leaves it out.
 		claims["email"] = *email
+		if !*emailUnverified {
+			claims["email_verified"] = true
+		}
 	}
 	if *scope != "" {
 		claims["scope"] = *scope
