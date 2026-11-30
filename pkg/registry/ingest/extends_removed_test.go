@@ -310,8 +310,11 @@ func TestIngest_RetiredRowBytesAreRefused(t *testing.T) {
 }
 
 // Spec: §4.1, §4.6, §7.3.1, §4.7 — a retired row keeps its (id, version).
-// Plain bytes at that pair conflict with the stored hash, which the reingest
-// endpoint reports as ingest.immutable_violation.
+// Plain bytes at that pair from the retired row's own layer conflict with the
+// stored hash, which the reingest endpoint reports as
+// ingest.immutable_violation. From another layer they are rejected with the
+// §4.6 collision rejection, which carries no hash of the retired row
+// (§7.3.1 A version another layer holds).
 func TestIngest_RetiredRowVersionIsImmutable(t *testing.T) {
 	t.Parallel()
 	for _, cause := range erCauses {
@@ -319,9 +322,8 @@ func TestIngest_RetiredRowVersionIsImmutable(t *testing.T) {
 			t.Parallel()
 			st := newStore(t)
 			retired := erSeed(t, st, erRetiredRow(cause, "ops/doc", "1.0.0", "team", 1))
-			res := erIngest(t, st, "base", map[string]string{
-				"ops/doc/ARTIFACT.md": erDoc("agent", "1.0.0", "", "Plain body."),
-			})
+			plain := map[string]string{"ops/doc/ARTIFACT.md": erDoc("agent", "1.0.0", "", "Plain body.")}
+			res := erIngest(t, st, "team", plain)
 			if len(res.Conflicts) != 1 {
 				t.Fatalf("Conflicts = %+v, want one: %+v", res.Conflicts, res)
 			}
@@ -331,6 +333,12 @@ func TestIngest_RetiredRowVersionIsImmutable(t *testing.T) {
 			}
 			if res.Accepted != 0 || len(res.Rejected) != 0 {
 				t.Errorf("result = %+v, want only the conflict", res)
+			}
+
+			res = erIngest(t, st, "base", plain)
+			if res.Accepted != 0 || len(res.Conflicts) != 0 || len(res.Rejected) != 1 ||
+				res.Rejected[0].Code != "ingest.collision" || res.Rejected[0].Reason != (layer.Collision{ArtifactID: "ops/doc"}).Reason() {
+				t.Errorf("another layer's result = %+v, want only the ops/doc collision", res)
 			}
 		})
 	}

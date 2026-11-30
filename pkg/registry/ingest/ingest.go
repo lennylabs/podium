@@ -1045,15 +1045,19 @@ func (p *manifestPlacer) place(ctx context.Context, rowsByID map[string][]store.
 }
 
 // attempt places the record at its current version. taken reports that a
-// row with a different content hash holds that version, found by the
-// pre-check or by the commit, in which case out carries the conflict. rows
-// are the stored rows of the artifact, soft-deleted ones included, which
-// name the holder of a version the commit refuses.
+// row holds that version which the record cannot be placed over, found by
+// the pre-check or by the commit, in which case out carries the conflict or,
+// for a row of another layer, the collision. rows are the stored rows of the
+// artifact, soft-deleted ones included, which name the holder of a version
+// the commit refuses.
 func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecord) (out placement, taken bool, err error) {
 	mr := p.mr
 	existing, err := p.st.GetManifest(ctx, p.req.TenantID, mr.ArtifactID, mr.Version)
 	switch {
 	case err == nil:
+		if existing.Layer != p.req.LayerID {
+			return p.heldByOtherLayer(existing.Layer), true, nil
+		}
 		if existing.ContentHash == mr.ContentHash {
 			p.fillPackageDigest(ctx, existing)
 			return placement{idempotent: true}, false, nil
@@ -1078,7 +1082,7 @@ func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecor
 	}
 	if err := commitManifest(ctx, p.st, p.req, *mr); err != nil {
 		if errors.Is(err, store.ErrImmutableViolation) {
-			return placement{conflict: p.commitConflict(ctx, rows)}, true, nil
+			return p.commitConflict(ctx, rows), true, nil
 		}
 		return placement{}, false, err
 	}
@@ -1110,23 +1114,50 @@ func (p *manifestPlacer) fillPackageDigest(ctx context.Context, existing store.M
 // pre-check found no served row at it. Either a concurrent cycle stored a
 // row there in between, which a second read finds, or a soft-deleted row
 // holds it: a removed version, which another layer's cycle and a different
-// content hash cannot restore.
+// content hash cannot restore. A row of another layer is answered as a
+// collision (heldByOtherLayer), so its hash and its removal state reach only
+// the layer that holds it.
 //
-// Spec: §7.3.1 (Removed artifacts)
-func (p *manifestPlacer) commitConflict(ctx context.Context, rows []store.ManifestRecord) *ConflictReport {
+// Spec: §7.3.1 (Removed artifacts, A version another layer holds)
+func (p *manifestPlacer) commitConflict(ctx context.Context, rows []store.ManifestRecord) placement {
 	mr := p.mr
 	out := &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash}
 	if existing, err := p.st.GetManifest(ctx, p.req.TenantID, mr.ArtifactID, mr.Version); err == nil {
+		if existing.Layer != p.req.LayerID {
+			return p.heldByOtherLayer(existing.Layer)
+		}
 		out.OldHash = existing.ContentHash
-		return out
+		return placement{conflict: out}
 	}
 	for _, row := range rows {
 		if row.Version == mr.Version && row.DeletedAt != nil {
+			if row.Layer != p.req.LayerID {
+				return p.heldByOtherLayer(row.Layer)
+			}
 			out.OldHash, out.Removed = row.ContentHash, true
 			break
 		}
 	}
-	return out
+	return placement{conflict: out}
+}
+
+// heldByOtherLayer answers a record whose version a row of holder, another
+// layer, holds. An authored version is rejected with the §4.6 collision
+// rejection, which reads the same whether the holding row is served,
+// soft-deleted, or retired, and whether or not the ingesting layer's owner
+// can see holder. A registry-assigned version is a version another ingest
+// took between this cycle's read and its write, so it stays a conflict that
+// the caller retries, and the report carries no hash and no removal state of
+// the holding row.
+//
+// Spec: §4.6 (Collisions), §7.3.1 (A version another layer holds)
+func (p *manifestPlacer) heldByOtherLayer(holder string) placement {
+	mr := p.mr
+	if p.rec.VersionAssigned {
+		return placement{conflict: &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash}}
+	}
+	rej := collisionRejection(p.req.TenantID, p.req.LayerID, mr.ArtifactID, holder)
+	return placement{rejected: &rej}
 }
 
 // prepare runs the insert-path steps that precede the commit: §4.7.9 signing
