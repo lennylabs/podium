@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -69,28 +70,19 @@ func (p *Postgres) ScaleLayerOrders(ctx context.Context) (int, bool, error) {
 	if err != nil || claimed == 0 {
 		return 0, false, err
 	}
-	rows, err := tx.QueryContext(ctx, `
-		SELECT n.nspname FROM pg_namespace n
+	// One row lists every org schema that holds the layer table, each name
+	// quoted by quote_ident, so no name read here reaches a statement as text
+	// the database did not quote.
+	var list string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(string_agg(quote_ident(n.nspname), ','), '') FROM pg_namespace n
 		JOIN pg_class c ON c.relnamespace = n.oid
-		WHERE n.nspname LIKE 'org\_%' ESCAPE '\' AND c.relname = 'layer_configs' AND c.relkind IN ('r', 'p')`)
-	if err != nil {
+		WHERE n.nspname LIKE 'org\_%' ESCAPE '\' AND c.relname = 'layer_configs' AND c.relkind IN ('r', 'p')`).Scan(&list); err != nil {
 		return 0, false, err
 	}
 	var schemas []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			_ = rows.Close()
-			return 0, false, err
-		}
-		schemas = append(schemas, quoteIdent(name))
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return 0, false, err
-	}
-	if err := rows.Close(); err != nil {
-		return 0, false, err
+	if list != "" {
+		schemas = strings.Split(list, ",")
 	}
 	total := 0
 	for _, schema := range schemas {
