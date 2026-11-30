@@ -413,30 +413,50 @@ func (v *OIDCVerifier) CanonicalAudience() string {
 	return v.audiences[0]
 }
 
-// keyForKID returns the verification key for kid. It refreshes the key set
-// when the cached set is past the TTL, and on a kid absent from the cached set
-// to absorb key rotation, fetching at most once per call. It returns an error
-// wrapping errJWKSFetch when no usable key set remains: none was ever fetched,
-// or the cached set's age reached the TTL plus the stale grace and the refresh
-// failed (the §6.3.3 anonymous-on-unavailable case). It returns a plain "no
-// key" error when a usable set does not publish the kid.
+// keyForKID returns the verification key for kid (§6.3.3). A cached set past
+// the TTL starts a background refresh, and the request does not wait for it:
+// inside the stale grace the cached set answers at once, and past the grace
+// the request fails closed at once with an error wrapping errJWKSFetch. A
+// request waits for a fetch, bounded by the HTTP client timeout, only when no
+// key set has ever been fetched, or when the token's kid is absent from a set
+// still inside the grace, so a key the issuer has just added verifies on its
+// first use. A usable set that does not publish the kid yields a plain "no
+// key" error.
 func (v *OIDCVerifier) keyForKID(kid string) (any, error) {
-	var refreshErr error
-	attempted := false
-	if v.cachedState() != keySetFresh {
-		attempted = true
-		refreshErr = v.refresh()
+	v.mu.Lock()
+	everFetched := v.keys != nil
+	state := v.stateLocked()
+	if everFetched && state != keySetFresh {
+		// Spec: §6.3.3 — refresh in the background and answer from the
+		// cached set; the started fetch, if any, is joined below only on a
+		// kid miss.
+		v.startRefreshLocked()
 	}
-	key, state := v.lookup(kid)
-	if key == nil && state != keySetExpired && !attempted {
-		// A kid absent from the cached set forces a refresh before rejection
-		// (§13.12 PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS).
-		refreshErr = v.refresh()
-		key, state = v.lookup(kid)
+	var key any
+	if state != keySetExpired {
+		key = v.selectKey(kid)
 	}
-	if state == keySetExpired {
+	lastErr := v.lastFetchErr
+	v.mu.Unlock()
+
+	switch {
+	case everFetched && state == keySetExpired:
 		// Spec: §6.3.3 — past TTL+grace the cached set verifies nothing, so
 		// the request fails closed as anonymous whatever kid it presents.
+		if lastErr == nil {
+			lastErr = errors.New("cached key set is past the stale grace")
+		}
+		return nil, fmt.Errorf("%w: %v", errJWKSFetch, lastErr)
+	case key != nil:
+		return key, nil
+	}
+
+	// No set was ever fetched, or the kid is absent from a usable set (§13.12
+	// PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS: a kid miss forces a refresh before
+	// rejection). Wait for one fetch.
+	refreshErr := v.refresh()
+	key, state = v.lookup(kid)
+	if state == keySetExpired {
 		if refreshErr == nil {
 			refreshErr = errors.New("cached key set is past the stale grace")
 		}
@@ -449,13 +469,6 @@ func (v *OIDCVerifier) keyForKID(kid string) (any, error) {
 		return nil, fmt.Errorf("no JWKS key for kid %q (refresh failed: %v)", kid, refreshErr)
 	}
 	return nil, fmt.Errorf("no JWKS key for kid %q", kid)
-}
-
-// cachedState reports the cached key set's state.
-func (v *OIDCVerifier) cachedState() keySetState {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.stateLocked()
 }
 
 // lookup returns the key for kid from the cached set, and the set's state. The
@@ -500,41 +513,56 @@ func (v *OIDCVerifier) selectKey(kid string) any {
 	return nil
 }
 
-// refresh re-resolves the discovery document (when the JWKS URI is unknown) and
-// re-fetches the key set, single-flight (§6.3.3). The first caller runs the
-// fetch without holding v.mu, and a caller that arrives while it runs waits
-// for that fetch's result. Every wait is bounded by the HTTP client timeout of
-// the fetch it waits on. A failed fetch leaves the cached set and its fetch
-// time unchanged, so the stale grace counts from the last successful fetch.
+// refresh waits for one key-set fetch (§6.3.3): the fetch in progress, or one
+// it starts. It returns that fetch's error, or an error wrapping
+// errFetchBackoff without waiting when the backoff after a failed fetch holds.
+// The wait is bounded by the HTTP client timeout of the fetch.
 func (v *OIDCVerifier) refresh() error {
 	v.mu.Lock()
-	if f := v.refreshing; f != nil {
-		f.waiters++
+	f, err := v.startRefreshLocked()
+	if f == nil {
 		v.mu.Unlock()
-		<-f.done
-		return f.err
+		return err
+	}
+	f.waiters++
+	v.mu.Unlock()
+	<-f.done
+	return f.err
+}
+
+// startRefreshLocked returns the key-set fetch in progress, or starts one in a
+// new goroutine and returns it. It starts none, and returns a nil fetch and an
+// error wrapping errFetchBackoff, while the backoff after a failed fetch holds.
+// At most one fetch runs at a time. The goroutine ends when the fetch returns,
+// which the HTTP client timeout bounds, so it outlives no request by more than
+// that timeout. Caller holds v.mu.
+func (v *OIDCVerifier) startRefreshLocked() (*jwksRefresh, error) {
+	if f := v.refreshing; f != nil {
+		return f, nil
 	}
 	if v.clock().Before(v.retryAt) {
 		// Spec: §6.3.3 — no fetch during the backoff, so the caller decides
 		// from the cached set at once rather than waiting on the IdP.
-		err := fmt.Errorf("%w: %v", errFetchBackoff, v.lastFetchErr)
-		v.mu.Unlock()
-		return err
+		return nil, fmt.Errorf("%w: %v", errFetchBackoff, v.lastFetchErr)
 	}
 	f := &jwksRefresh{done: make(chan struct{})}
 	v.refreshing = f
-	jwksURI, accessTokenIssuer := v.jwksURI, v.accessTokenIssuer
-	v.mu.Unlock()
+	go v.runRefresh(f, v.jwksURI, v.accessTokenIssuer)
+	return f, nil
+}
 
-	defer func() {
-		v.mu.Lock()
-		v.refreshing = nil
-		v.endRefreshLocked(f.err)
-		v.mu.Unlock()
-		close(f.done)
-	}()
-	f.err = v.fetchKeySet(jwksURI, accessTokenIssuer)
-	return f.err
+// runRefresh performs one fetch without holding v.mu, records its outcome, and
+// releases the requests waiting on it. A failed fetch leaves the cached set and
+// its fetch time unchanged, so the stale grace counts from the last successful
+// fetch.
+func (v *OIDCVerifier) runRefresh(f *jwksRefresh, jwksURI, accessTokenIssuer string) {
+	err := v.fetchKeySet(jwksURI, accessTokenIssuer)
+	v.mu.Lock()
+	f.err = err
+	v.refreshing = nil
+	v.endRefreshLocked(err)
+	v.mu.Unlock()
+	close(f.done)
 }
 
 // errFetchBackoff reports that refresh issued no fetch because the backoff

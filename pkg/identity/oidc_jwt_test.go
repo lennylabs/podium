@@ -315,8 +315,21 @@ func TestOIDCVerifier_CacheTTLRefetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Spec: §6.3.3 — the first request past the TTL starts a background
+	// refresh and is answered from the cached set, which still holds the
+	// replaced key, so it is rejected. The requests after the fetch verify.
+	if _, err := v.Verify(raw); !errors.Is(err, ErrUntrustedToken) {
+		t.Fatalf("verify answered from the cached set: err = %v, want ErrUntrustedToken", err)
+	}
+	v.mu.Lock()
+	r := v.refreshing
+	v.mu.Unlock()
+	if r == nil {
+		t.Fatal("the request past the TTL started no background refresh")
+	}
+	<-r.done
 	if _, err := v.Verify(raw); err != nil {
-		t.Fatalf("verify after TTL: %v (stale cache should have refetched)", err)
+		t.Fatalf("verify after the background refresh: %v (stale cache should have refetched)", err)
 	}
 }
 

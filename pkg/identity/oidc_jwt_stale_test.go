@@ -44,8 +44,38 @@ type staleFixture struct {
 	idp  *testIdP
 	v    *OIDCVerifier
 	link *idpLink
-	now  time.Time
 	raw  string
+
+	// mu guards now, which the verifier reads from a background refresh
+	// while the test moves it.
+	mu  sync.Mutex
+	now time.Time
+}
+
+// at is the fixture clock the verifier reads.
+func (f *staleFixture) at() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.now
+}
+
+// set moves the fixture clock to t.
+func (f *staleFixture) set(t time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = t
+}
+
+// waitIdle waits for the key-set fetch in progress, if any, to finish. A
+// request that starts a background refresh registers it before it returns, so
+// a test calls waitIdle after the request to observe the fetch's outcome.
+func (f *staleFixture) waitIdle() {
+	f.v.mu.Lock()
+	r := f.v.refreshing
+	f.v.mu.Unlock()
+	if r != nil {
+		<-r.done
+	}
 }
 
 // newStaleFixture primes a verifier with ttl and opts, then returns it with a
@@ -56,12 +86,12 @@ func newStaleFixture(t *testing.T, ttl time.Duration, opts ...OIDCOption) *stale
 	f.v = NewOIDCVerifier(f.idp.issuer(), testAudiences, ttl, opts...)
 	f.link = &idpLink{base: http.DefaultTransport}
 	f.v.httpc = &http.Client{Transport: f.link, Timeout: 10 * time.Second}
-	f.v.clock = func() time.Time { return f.now }
+	f.v.clock = f.at
 	if err := f.v.Prime(); err != nil {
 		t.Fatalf("Prime: %v", err)
 	}
 	claims := validClaims(f.idp.issuer(), testAudience)
-	claims["exp"] = f.now.Add(60 * 24 * time.Hour).Unix()
+	claims["exp"] = f.at().Add(60 * 24 * time.Hour).Unix()
 	f.raw = f.idp.sign(t, "key-1", claims)
 	return f
 }
@@ -104,14 +134,14 @@ func TestOIDCVerifier_StaleKeySetPastGraceFailsClosed(t *testing.T) {
 func TestOIDCVerifier_StaleGraceBoundary(t *testing.T) {
 	t.Parallel()
 	f := newStaleFixture(t, 300*time.Second)
-	start := f.now
+	start := f.at()
 	f.link.down.Store(true)
 
-	f.now = start.Add(300*time.Second + DefaultJWKSStaleGrace - time.Nanosecond)
+	f.set(start.Add(300*time.Second + DefaultJWKSStaleGrace - time.Nanosecond))
 	if _, err := f.v.Verify(f.raw); err != nil {
 		t.Fatalf("Verify inside the default grace: %v, want the cached key set to verify", err)
 	}
-	f.now = start.Add(300*time.Second + DefaultJWKSStaleGrace)
+	f.set(start.Add(300*time.Second + DefaultJWKSStaleGrace))
 	if _, err := f.v.Verify(f.raw); !errors.Is(err, ErrKeySetUnavailable) {
 		t.Fatalf("Verify at TTL+grace: err = %v, want ErrKeySetUnavailable", err)
 	}
@@ -123,7 +153,7 @@ func TestOIDCVerifier_ZeroStaleGraceFailsClosedAtTTL(t *testing.T) {
 	t.Parallel()
 	f := newStaleFixture(t, 300*time.Second, WithJWKSStaleGrace(0))
 	f.link.down.Store(true)
-	f.now = f.now.Add(300 * time.Second)
+	f.set(f.at().Add(300 * time.Second))
 	if _, err := f.v.Verify(f.raw); !errors.Is(err, ErrKeySetUnavailable) {
 		t.Fatalf("Verify at the TTL with no grace: err = %v, want ErrKeySetUnavailable", err)
 	}
@@ -140,18 +170,23 @@ func TestWithJWKSStaleGrace_NegativeKeepsDefault(t *testing.T) {
 
 // Spec: §6.3.3 — the fail-closed state lasts until a refresh succeeds: once
 // the IdP is reachable again and the backoff after the failed fetch has
-// passed, the next request refreshes the set and verifies. A success ends the
-// backoff, so a kid miss right after it fetches at once.
+// passed, a request past the grace is still anonymous but starts the refresh,
+// and the requests after that fetch succeeds verify.
 func TestOIDCVerifier_RecoversWhenRefreshSucceeds(t *testing.T) {
 	t.Parallel()
 	f := newStaleFixture(t, 300*time.Second, WithJWKSStaleGrace(0))
 	f.link.down.Store(true)
-	f.now = f.now.Add(time.Hour)
+	f.set(f.at().Add(time.Hour))
 	if _, err := f.v.Verify(f.raw); !errors.Is(err, ErrKeySetUnavailable) {
 		t.Fatalf("Verify while unreachable: err = %v, want ErrKeySetUnavailable", err)
 	}
+	f.waitIdle()
 	f.link.down.Store(false)
-	f.now = f.now.Add(fetchBackoffMin + fetchBackoffSpread)
+	f.set(f.at().Add(fetchBackoffMin + fetchBackoffSpread))
+	if _, err := f.v.Verify(f.raw); !errors.Is(err, ErrKeySetUnavailable) {
+		t.Fatalf("Verify that starts the refresh: err = %v, want ErrKeySetUnavailable", err)
+	}
+	f.waitIdle()
 	id, err := f.v.Verify(f.raw)
 	if err != nil || !id.IsAuthenticated {
 		t.Fatalf("Verify after the IdP returned: id = %+v, err = %v; want an authenticated caller", id, err)
@@ -166,14 +201,14 @@ func TestOIDCVerifier_UnknownKidAgainstStaleSet(t *testing.T) {
 	f := newStaleFixture(t, 300*time.Second)
 	f.idp.addKey(t, "key-new")
 	unknown := f.idp.sign(t, "key-new", validClaims(f.idp.issuer(), testAudience))
-	start := f.now
+	start := f.at()
 	f.link.down.Store(true)
 
-	f.now = start.Add(400 * time.Second)
+	f.set(start.Add(400 * time.Second))
 	if _, err := f.v.Verify(unknown); !errors.Is(err, ErrUntrustedToken) {
 		t.Errorf("unknown kid inside the grace: err = %v, want ErrUntrustedToken", err)
 	}
-	f.now = start.Add(time.Hour)
+	f.set(start.Add(time.Hour))
 	if _, err := f.v.Verify(unknown); !errors.Is(err, ErrKeySetUnavailable) {
 		t.Errorf("unknown kid past the grace: err = %v, want ErrKeySetUnavailable", err)
 	}
@@ -206,7 +241,7 @@ func TestOIDCVerifier_RefreshDoesNotHoldLock(t *testing.T) {
 	f := newStaleFixture(t, 300*time.Second)
 	f.link.gate = make(chan struct{})
 	f.link.entered = make(chan struct{}, 1)
-	f.now = f.now.Add(400 * time.Second)
+	f.set(f.at().Add(400 * time.Second))
 
 	verified := make(chan error, 1)
 	go func() {
@@ -236,12 +271,13 @@ func TestOIDCVerifier_RefreshDoesNotHoldLock(t *testing.T) {
 // grace, so every request is anonymous).
 func TestOIDCVerifier_RefreshIsSingleFlight(t *testing.T) {
 	t.Parallel()
-	f := newStaleFixture(t, 300*time.Second, WithJWKSStaleGrace(0))
+	f := newStaleFixture(t, 300*time.Second)
 	const n = 8
+	f.idp.addKey(t, "key-new")
+	unknown := f.idp.sign(t, "key-new", validClaims(f.idp.issuer(), testAudience))
 	f.link.gate = make(chan struct{})
 	f.link.entered = make(chan struct{}, n)
 	f.link.down.Store(true)
-	f.now = f.now.Add(time.Hour)
 	before := f.link.jwksHits.Load()
 
 	errs := make(chan error, n)
@@ -250,7 +286,7 @@ func TestOIDCVerifier_RefreshIsSingleFlight(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := f.v.Verify(f.raw)
+			_, err := f.v.Verify(unknown)
 			errs <- err
 		}()
 	}
@@ -268,12 +304,12 @@ func TestOIDCVerifier_RefreshIsSingleFlight(t *testing.T) {
 			}
 			f.v.mu.Unlock()
 		}
-		if joined == n-1 {
+		if joined == n {
 			break
 		}
 		if time.Now().After(deadline) {
 			close(f.link.gate)
-			t.Fatalf("only %d of %d requests joined the in-flight refresh", joined, n-1)
+			t.Fatalf("only %d of %d requests joined the in-flight refresh", joined, n)
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -285,8 +321,8 @@ func TestOIDCVerifier_RefreshIsSingleFlight(t *testing.T) {
 		t.Errorf("JWKS fetches for %d concurrent requests = %d, want 1", n, got)
 	}
 	for err := range errs {
-		if !errors.Is(err, ErrKeySetUnavailable) {
-			t.Errorf("err = %v, want ErrKeySetUnavailable", err)
+		if !errors.Is(err, ErrUntrustedToken) {
+			t.Errorf("err = %v, want ErrUntrustedToken", err)
 		}
 	}
 }
@@ -298,12 +334,13 @@ func TestOIDCVerifier_BackoffServesStaleKeysWithoutFetch(t *testing.T) {
 	t.Parallel()
 	f := newStaleFixture(t, 300*time.Second)
 	f.link.down.Store(true)
-	f.now = f.now.Add(400 * time.Second)
+	f.set(f.at().Add(400 * time.Second))
 
 	before := f.link.jwksHits.Load()
 	if _, err := f.v.Verify(f.raw); err != nil {
 		t.Fatalf("first Verify inside the grace: %v", err)
 	}
+	f.waitIdle()
 	if got := f.link.jwksHits.Load() - before; got != 1 {
 		t.Fatalf("JWKS fetches for the first stale request = %d, want 1", got)
 	}
@@ -313,10 +350,11 @@ func TestOIDCVerifier_BackoffServesStaleKeysWithoutFetch(t *testing.T) {
 	if got := f.link.jwksHits.Load() - before; got != 1 {
 		t.Errorf("JWKS fetches after a second request inside the backoff = %d, want 1", got)
 	}
-	f.now = f.now.Add(4 * time.Second)
+	f.set(f.at().Add(4 * time.Second))
 	if _, err := f.v.Verify(f.raw); err != nil {
 		t.Fatalf("Verify after the backoff: %v", err)
 	}
+	f.waitIdle()
 	if got := f.link.jwksHits.Load() - before; got != 2 {
 		t.Errorf("JWKS fetches once the backoff has passed = %d, want 2", got)
 	}
@@ -329,10 +367,11 @@ func TestOIDCVerifier_BackoffPastGraceFailsClosedWithoutWaiting(t *testing.T) {
 	t.Parallel()
 	f := newStaleFixture(t, 300*time.Second, WithJWKSStaleGrace(0))
 	f.link.down.Store(true)
-	f.now = f.now.Add(time.Hour)
+	f.set(f.at().Add(time.Hour))
 	if _, err := f.v.Verify(f.raw); !errors.Is(err, ErrKeySetUnavailable) {
 		t.Fatalf("first Verify past the grace: err = %v, want ErrKeySetUnavailable", err)
 	}
+	f.waitIdle()
 	before := f.link.jwksHits.Load()
 	f.link.gate = make(chan struct{})
 	f.link.entered = make(chan struct{}, 1)
@@ -383,5 +422,55 @@ func TestDefaultFetchBackoffRange(t *testing.T) {
 		if d := defaultFetchBackoff(); d < 2*time.Second || d >= 4*time.Second {
 			t.Fatalf("defaultFetchBackoff() = %v, want a delay in [2s, 4s)", d)
 		}
+	}
+}
+
+// verifyWithin runs Verify on raw and reports its error, failing the test when
+// Verify does not return within d. The fixture's JWKS fetch is held at a gate,
+// so a Verify that waited on the fetch would not return.
+func verifyWithin(t *testing.T, f *staleFixture, raw string, d time.Duration) (bool, error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.v.Verify(raw)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return true, err
+	case <-time.After(d):
+		return false, nil
+	}
+}
+
+// Spec: §6.3.3 — the refresh runs in the background. A request that finds the
+// cached set past its TTL starts the fetch and does not wait for it: inside the
+// grace it verifies against the cached set at once, and past the grace it
+// fails closed at once. The JWKS endpoint is held at a gate, so a request that
+// waited on the fetch would not return until the gate opens.
+func TestOIDCVerifier_StaleRequestsDoNotWaitOnFetch(t *testing.T) {
+	t.Parallel()
+	f := newStaleFixture(t, 300*time.Second)
+	f.link.gate = make(chan struct{})
+	f.link.entered = make(chan struct{}, 4)
+	defer close(f.link.gate)
+	start := f.at()
+
+	f.set(start.Add(400 * time.Second))
+	returned, err := verifyWithin(t, f, f.raw, 2*time.Second)
+	if !returned {
+		t.Fatal("a request inside the grace waited on the key-set fetch")
+	}
+	if err != nil {
+		t.Errorf("Verify inside the grace while the fetch hangs: %v, want the cached set to verify", err)
+	}
+
+	f.set(start.Add(time.Hour))
+	returned, err = verifyWithin(t, f, f.raw, 2*time.Second)
+	if !returned {
+		t.Fatal("a request past the grace waited on the key-set fetch")
+	}
+	if !errors.Is(err, ErrKeySetUnavailable) {
+		t.Errorf("Verify past the grace while the fetch hangs: err = %v, want ErrKeySetUnavailable", err)
 	}
 }
