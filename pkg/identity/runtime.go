@@ -254,11 +254,12 @@ func AcceptUnverifiedEmail(accept bool) ClaimOption {
 	return func(n *claimNames) { n.AcceptUnverifiedEmail = accept }
 }
 
-// emailVerified reports whether the email_verified claim marks the email
+// EmailVerified reports whether the email_verified claim marks the email
 // verified (§4.6): the JSON boolean true, or the string "true" that some
 // identity providers emit. Every other value, an absent claim included, is
-// unverified.
-func emailVerified(v any) bool {
+// unverified. It is exported so a client that shows a decoded token, such as
+// `podium login`, applies the rule the registry applies.
+func EmailVerified(v any) bool {
 	switch b := v.(type) {
 	case bool:
 		return b
@@ -297,7 +298,7 @@ func claimIdentity(claims jwt.MapClaims, names claimNames) (Identity, error) {
 	// Spec: §4.6 — the email counts toward users: and SCIM member matching
 	// only when the identity provider verified it, because an unverified
 	// address is one its holder has not shown they control.
-	if email, ok := claims["email"].(string); ok && (names.AcceptUnverifiedEmail || emailVerified(claims["email_verified"])) {
+	if email, ok := claims["email"].(string); ok && (names.AcceptUnverifiedEmail || EmailVerified(claims["email_verified"])) {
 		id.Email = email
 	}
 	if org, ok := claims["org_id"].(string); ok {

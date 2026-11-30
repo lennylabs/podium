@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/lennylabs/podium/pkg/identity"
 )
 
 // Spec: §4.6, §7.7 — the identity `podium login` prints marks an email that
@@ -35,5 +38,23 @@ func TestDecodeIdentity_MarksUnverifiedEmail(t *testing.T) {
 				t.Errorf("decodeIdentity = %q, want no %q", got, tc.notWant)
 			}
 		})
+	}
+}
+
+// Spec: §4.6 — `podium login` marks an email unverified exactly when
+// identity.EmailVerified, the predicate the registry's verifiers apply,
+// reports the email_verified value unverified.
+func TestDecodeIdentity_AgreesWithEmailVerified(t *testing.T) {
+	for _, raw := range []string{`true`, `false`, `"true"`, `"True"`, `"false"`, `1`, `null`, `{}`} {
+		payload := `{"sub":"alice","email":"alice@acme.com","email_verified":` + raw + `}`
+		token := "header." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".sig"
+		var v any
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatal(err)
+		}
+		marked := strings.Contains(decodeIdentity(token), "(unverified)")
+		if marked == identity.EmailVerified(v) {
+			t.Errorf("email_verified %s: marked unverified = %v, identity.EmailVerified = %v", raw, marked, identity.EmailVerified(v))
+		}
 	}
 }
