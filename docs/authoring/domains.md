@@ -261,7 +261,7 @@ A `DOMAIN.md` does not parse when any of these hold:
 
 Registry ingest stores the file and reports it as the warning `lint.domain_unparseable` among the reingest response's advisories, naming the folder and the parse error. `podium lint` reports the same warning. The warning does not block the ingest of any artifact. Fix the frontmatter and reingest to list the folder again.
 
-`podium-mcp` reads a `DOMAIN.md` of the workspace overlay that does not parse in the same way: it hides the folder and logs a warning that names the file and the parse error.
+`podium-mcp` reads a `DOMAIN.md` of the workspace overlay that does not parse in the same way: it hides the folder and logs a warning that names the file and the parse error. A `DOMAIN.md` at the overlay root hides nothing, because the root domain takes no `DOMAIN.md`, and its warning says that the file is ignored.
 
 A misspelled key is a different case. `Unlisted: true` or `unlist: true` parses, sets nothing, and leaves the folder listed. Ingest and `podium lint` report each key that `DOMAIN.md` does not define as the warning `lint.domain_unknown_field`, which names the key. The defined keys are `unlisted`, `description`, `include`, `exclude`, and `discovery`, and under `discovery` the settings in [Discovery rendering](#discovery-rendering).
 
