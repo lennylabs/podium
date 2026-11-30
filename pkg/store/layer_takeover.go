@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -32,21 +33,22 @@ func (s *Memory) TakeArtifact(_ context.Context, tenantID, artifactID string, pu
 			taken = append(taken, TakenRow{Layer: rec.Layer, Version: rec.Version})
 		}
 	}
+	// Classify the put before anything is deleted, on the rows that stay once
+	// the taken ones are gone, so a refusal changes nothing. A row of a
+	// user-defined layer at the put's key is taken, which frees the key.
+	write := put != nil
 	if put != nil {
-		// Refuse the put before anything is deleted, on the rows that stay
-		// once the taken ones are gone, so a refusal changes nothing.
 		key := mkey(put.TenantID, put.ArtifactID, put.Version)
 		if existing, ok := s.manifests[key]; ok && !s.userDefinedLocked(tenantID, existing.Layer) {
-			if err := classifyExistingManifest(*put, existing.ContentHash, existing.Layer, existing.DeletedAt != nil); err != nil {
+			var err error
+			if write, err = s.putDecisionLocked(*put); err != nil {
 				return nil, err
 			}
 		}
 	}
 	s.deleteTakenLocked(tenantID, artifactID, taken)
-	if put != nil {
-		if err := s.placeManifestLocked(*put, pending); err != nil {
-			return nil, err
-		}
+	if write {
+		s.writeManifestLocked(*put, pending)
 	}
 	return taken, nil
 }
@@ -235,20 +237,9 @@ func takeRows(ctx context.Context, tx sqlExec, q takeSQL, tenantID, artifactID s
 	if err != nil {
 		return nil, fmt.Errorf("store: delete the rows of %s: %w", artifactID, err)
 	}
-	var taken []TakenRow
-	for rows.Next() {
-		var r TakenRow
-		if err := rows.Scan(&r.Layer, &r.Version); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		taken = append(taken, r)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	taken, err := scanTakenRows(rows)
+	if err != nil {
+		return nil, fmt.Errorf("store: read the rows of %s taken: %w", artifactID, err)
 	}
 	if len(taken) == 0 {
 		return nil, nil
@@ -269,4 +260,20 @@ func takeRows(ctx context.Context, tx sqlExec, q takeSQL, tenantID, artifactID s
 		return nil, err
 	}
 	return taken, nil
+}
+
+// scanTakenRows reads the (layer, version) rows of a takeover's deletion and
+// closes rows. It reads every row before any other statement of the
+// transaction runs, because SQLite keeps the statement open until then.
+func scanTakenRows(rows *sql.Rows) ([]TakenRow, error) {
+	defer func() { _ = rows.Close() }()
+	var taken []TakenRow
+	for rows.Next() {
+		var r TakenRow
+		if err := rows.Scan(&r.Layer, &r.Version); err != nil {
+			return nil, err
+		}
+		taken = append(taken, r)
+	}
+	return taken, rows.Err()
 }

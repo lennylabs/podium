@@ -37,11 +37,7 @@ func tkStore(t *testing.T) store.Store {
 
 func tkIngest(t *testing.T, st store.Store, layerID string, files map[string]string, mut func(*ingest.Request)) *ingest.Result {
 	t.Helper()
-	fs := fstest.MapFS{}
-	for id, src := range files {
-		fs[id+"/ARTIFACT.md"] = &fstest.MapFile{Data: []byte(src)}
-	}
-	req := ingest.Request{TenantID: "tenant-1", LayerID: layerID, Files: fs}
+	req := ingest.Request{TenantID: "tenant-1", LayerID: layerID, Files: tkFiles(files)}
 	if mut != nil {
 		mut(&req)
 	}
@@ -50,6 +46,15 @@ func tkIngest(t *testing.T, st store.Store, layerID string, files map[string]str
 		t.Fatalf("Ingest %s: %v", layerID, err)
 	}
 	return res
+}
+
+// tkFiles lays files out as packages: each ID's source is its ARTIFACT.md.
+func tkFiles(files map[string]string) fstest.MapFS {
+	fs := fstest.MapFS{}
+	for id, src := range files {
+		fs[id+"/ARTIFACT.md"] = &fstest.MapFile{Data: []byte(src)}
+	}
+	return fs
 }
 
 // tkRows renders the stored rows of id as "<version> <layer>", with a

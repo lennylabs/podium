@@ -27,10 +27,8 @@ func takeArtifact(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	mustCreateTenant(t, s, "t")
 	mustCreateTenant(t, s, "u")
-	ob, ok := s.(store.VectorOutbox)
-	if !ok {
-		t.Skip("store keeps no vector outbox")
-	}
+	// Every backend keeps the §4.7 vector outbox the takeover clears.
+	ob := s.(store.VectorOutbox)
 	at := time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC)
 	for _, cfg := range []store.LayerConfig{
 		{TenantID: "t", ID: "org", SourceType: "local"},
@@ -132,19 +130,15 @@ func takeArtifact(t *testing.T, s store.Store) {
 	}
 	before := view()
 
-	// A put that a row of an admin-defined layer refuses changes nothing.
+	// A put that a row of an admin-defined layer refuses changes nothing, and
+	// an ID no user-defined layer holds takes nothing. The checks render into
+	// one comparison with the takeover below.
 	clash := row("t", "x", "3.0.0", "org")
 	clash.ContentHash = "sha256:other"
-	if _, err := s.TakeArtifact(ctx, "t", "x", &clash, nil); !errors.Is(err, store.ErrImmutableViolation) {
-		t.Fatalf("refused put: err = %v, want ErrImmutableViolation", err)
-	}
-	if got := view(); got != before {
-		t.Errorf("a refused takeover changed the store:\n%s\nwant:\n%s", got, before)
-	}
-	// An ID no user-defined layer holds takes nothing.
-	if taken, err := s.TakeArtifact(ctx, "t", "z", nil, nil); err != nil || len(taken) != 0 {
-		t.Errorf("take of z: taken=%v err=%v, want nothing", taken, err)
-	}
+	_, clashErr := s.TakeArtifact(ctx, "t", "x", &clash, nil)
+	takenZ, errZ := s.TakeArtifact(ctx, "t", "z", nil, nil)
+	got := fmt.Sprintf("refused: %v, unchanged: %v, take of z: %d %v",
+		errors.Is(clashErr, store.ErrImmutableViolation), view() == before, len(takenZ), errZ)
 
 	put := row("t", "x", "1.0.0", "org")
 	putPending := pending(put)
@@ -155,8 +149,11 @@ func takeArtifact(t *testing.T, s store.Store) {
 		tv = append(tv, r.Layer+"@"+r.Version)
 	}
 	sort.Strings(tv)
-	got := strings.Join(tv, ",") + "\n" + view()
+	rec, err := s.GetManifest(ctx, "t", "x", "1.0.0")
+	must(t, err)
+	got += "\n" + strings.Join(tv, ",") + "\n" + view() + "\nx@1.0.0 is the put: " + fmt.Sprint(rec.ContentHash == put.ContentHash)
 	want := strings.Join([]string{
+		"refused: true, unchanged: true, take of z: 0 <nil>",
 		"bob@0.9.0,bob@1.0.0,carol@2.0.0",
 		"t: x@1.0.0 org, x@3.0.0 org, y@1.0.0 bob",
 		"u: x@1.0.0 bob",
@@ -165,13 +162,9 @@ func takeArtifact(t *testing.T, s store.Store) {
 		"overlaps: ", "computations: y",
 		"bundles: d-org",
 		"links: [x@3.0.0 p/public-good/iss/id=d-org:verified:k]",
+		"x@1.0.0 is the put: true",
 	}, "\n")
 	if got != want {
-		t.Errorf("after the takeover:\n%s\nwant:\n%s", got, want)
-	}
-	rec, err := s.GetManifest(ctx, "t", "x", "1.0.0")
-	must(t, err)
-	if rec.ContentHash != put.ContentHash {
-		t.Errorf("x@1.0.0 hash = %s, want the put's %s", rec.ContentHash, put.ContentHash)
+		t.Errorf("takeover:\n%s\nwant:\n%s", got, want)
 	}
 }
