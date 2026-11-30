@@ -1,0 +1,153 @@
+---
+title: Ingest verification
+nav_order: 3
+description: "What each ingest of a layer under warn or require checks, how to read the layer's attestation record, how to recover from a refused ingest and reset the attestation mark, the links and outcomes the registry serves, and the visibility rules of a layer that --layer-path loads."
+---
+
+# Ingest verification
+
+This page is for the registry operator of a layer that has a [trust policy](trust-policy). It explains what the registry checks each time it ingests the layer, where it records the result, how to recover from a refusal, and what it serves to consumers afterwards. When it is finished, the reader can tell from `podium layer show` and `podium artifact show` whether a layer's content met its policy and why not. The page assumes the terms of [How Podium uses them](../in-podium), and the example layer `finance`.
+
+---
+
+## What each ingest checks
+
+Every ingest cycle of a layer whose mode resolves to `warn` or `require` reads the bundles in the layer's attestation directory and verifies them against the policy before it writes anything. The cycle passes when all of the following hold:
+
+1. A signer of the covering requirement signed the layer subject with the layer digest of the content being ingested.
+2. That signed state is not older than the layer's attestation mark, and for a `git` layer its signed commit lies in the history of the tracked ref and descends from the last accepted one.
+3. Every artifact of the content has a subject with its package digest in those bundles.
+4. Each artifact meets every additional requirement that is not optional.
+
+Under `require`, a cycle that fails a check stores nothing and removes nothing, and the versions the registry already holds keep serving. Under `warn`, the cycle records the failure and stores the content, apart from the artifacts of the [required types](trust-policy#required-types).
+
+---
+
+## Read the result
+
+Each such cycle writes the layer's attestation record. Read it with:
+
+```bash
+podium layer show finance
+```
+
+The layer object carries the record in these members:
+
+| Member | Meaning |
+|:--|:--|
+| `attestation_status` | `ok`, or the code of the failed check, such as `ingest.attestation_missing` |
+| `attestation_details` | The `details` of the failure, such as the constraint and the refused bundles |
+| `attestation_mark` | The attestation mark |
+| `attested_commit` | The signed commit of the last accepted state, for a `git` layer whose signing certificate records one |
+| `attestation_dropped` | The number of artifacts the last cycle dropped |
+| `attestation_checked_at` | The time of the last cycle that wrote the record |
+
+When the status is not `ok`, `podium layer show` writes the next step for the code on standard error. A reingest under `require` that the layer step refuses exits 1 and prints the code and its `details`:
+
+```bash
+podium layer reingest finance
+```
+
+[Troubleshooting](../troubleshooting#podium-layer-show-and-podium-layer-reingest) gives the cause and the fix for each code.
+
+---
+
+## Recover from a refusal
+
+Most refusals clear when the signing workflow runs again on the current tip of the main branch, because the cause is a state that no run signed. The refusal that needs an operator step is a stale state.
+
+The mark only moves forward, so a replay of an older signed state is refused as `ingest.attestation_stale`. A legitimate rollback is a new commit that the signing workflow attests. To accept an older signed state, or after a rewrite of the signed branch, reset the mark with the reingest that applies it:
+
+```bash
+podium layer reingest finance --reset-attestation-mark
+podium layer reingest finance --reset-attestation-mark --to-commit <sha>
+```
+
+`--to-commit` names the commit the next accepted layer subject must equal or descend from, and applies to a `git` layer. The reset needs the same authority as the reingest. The [error codes](../../reference/error-codes#attestation-codes) list each code and constraint.
+
+---
+
+## What the registry serves
+
+A cycle that verifies a layer stores each accepted bundle once and links it to the versions whose subject it lists. Each version also carries an attestation outcome. `load_artifact`, each `ok` item of a bulk load, and `podium artifact show` report the links and the outcome:
+
+```bash
+podium artifact show finance/close-books
+```
+
+The default output writes one `attestation_outcome:` line and one `attestation:` line per link on standard error, for example:
+
+```text
+attestation_outcome: "verified" evaluated_at="2026-11-20T10:05:00Z"
+attestation: "sha256:5a6b..." "verified" predicate_type="https://slsa.dev/provenance/v1" instance="public-good" issuer="https://token.actions.githubusercontent.com" identity="https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main" attested_at="2026-11-20T10:00:00Z"
+```
+
+The [HTTP API](../../reference/http-api#load_artifact) describes the members, and `GET /v1/attestations/{digest}` serves a linked bundle to a caller who can see a version that links it. A consumer with its own policy fetches the bundles from there, as [Consumer attestation policy](../consumers/attestation-policy) describes.
+
+---
+
+## Variants
+
+### A layer that `--layer-path` loads
+
+A layer that `--layer-path` bootstraps carries no signers of its own. Under a `PODIUM_LAYER_TRUST_DEFAULT` of `warn` or `require`, set [`PODIUM_LAYER_TRUST_REQUIREMENTS_FILE`](../../reference/configuration#layers) to a requirements file, such as the output of `podium layer show <id> --requirements`, whose `layer_roots` object maps a layer ID to its `trust_layer_root`. Such a layer also takes its visibility from a file in its directory, which [Visibility of a `--layer-path` layer](#visibility-of-a---layer-path-layer) below covers.
+
+### A start whose ingest is refused
+
+A start whose ingest of a declared `local` or `--layer-path` layer is refused keeps running, and the start log names the layer and the code. The layer's attestation record holds the refusal.
+
+### A layer under `none` with bundles
+
+A layer under `none` runs no attestation step. When its snapshot holds `.podium/attestations/`, the registry links each bundle whose signature, certificate chain, and time verify under a configured instance as `unverified`, so a consumer can verify the bundles under its own policy.
+
+---
+
+## Details
+
+### The checks
+
+A cycle of a layer whose mode resolves to `warn` or `require` reads the bundle files of `.podium/attestations/` in its snapshot and verifies each one against the signers of each requirement. It then checks that the accepted bundles of the covering requirement list the layer subject with the layer digest of the snapshot, that the layer subject is not older than the layer's attestation mark, that its attested commit lies in the history of the tracked ref and descends from the commit recorded with the mark (a `git` layer whose signing certificate records the commit), and that every artifact of the snapshot has a subject with its package digest in those bundles. These checks run before the cycle writes anything. Each artifact is then checked against the additional requirements, as [Several requirements](trust-policy#several-requirements) describes.
+
+- Under `require`, a failed check refuses the cycle: nothing is stored or removed, the versions the registry already holds keep serving, and `podium layer reingest` exits 1 with the code, such as `ingest.attestation_missing`, and its `details`.
+- Under `warn`, a failed check is recorded and the cycle stores the snapshot, apart from the artifacts of the [required types](trust-policy#required-types).
+- A layer whose policy has no requirement under a mode above `none`, names an instance the registry no longer configures, or does not meet the [tenant trust floor](tenant-floor), is refused with `ingest.attestation_policy_invalid` on every cycle until the policy is updated. The floor applies in every mode, so a layer whose explicit `trust_mode` is `none` below a floor of `warn` is refused as well.
+
+### Links and outcomes
+
+A link is kept per predicate type and signer, where the signer is the Sigstore instance under which the bundle verified and the certificate's issuer and identity. A version holds at most 16 links. An unchanged artifact keeps its link across signing runs, so a consumer fetches no new bundle for it after each merge.
+
+An outcome is `verified` when the cycle that evaluated the version found every requirement that is not optional met, `failed` with the code, the scope, the constraint, and the requirement when it did not, and `not_evaluated` for a version of a layer under `none` and for a version stored before the registry kept outcomes.
+
+Stored bundles count toward the tenant's storage quota. A purge of a version deletes its links, and a bundle that no version links is deleted with it.
+
+### Re-evaluation after a policy change
+
+A link records the policy under which the registry verified it. The registry re-evaluates the links that were verified under another policy at these points:
+
+- when the trust policy of a layer changes through `podium layer update` or a re-registration;
+- at each registry start, which covers a changed `registry.yaml` declaration, `PODIUM_LAYER_TRUST_DEFAULT`, or trusted root;
+- at the start of each ingest cycle;
+- for every layer of a tenant, when the tenant's floor changes.
+
+A re-evaluation keeps the link of each bundle that a requirement still accepts. A link whose bundle no requirement accepts becomes `unverified`, its version's outcome becomes `failed` with `ingest.attestation_missing` and the constraint `link_downgraded` when a requirement that is not optional is left with no verified link, and the registry records `layer.attestation_links_downgraded`. A change to `none` changes every verified link to `unverified` and every outcome to `not_evaluated`.
+
+- A policy change through the layer endpoints also starts an ingest cycle of the layer, and a cycle that was already running under the earlier policy stores its content but writes no link and no outcome.
+- A re-evaluation changes an outcome only when it downgrades a link, so a change that adds a requirement, or that moves the only accepting signer to another signer of the requirement, leaves a stored version `verified` until a cycle evaluates it again. A version no longer in the tree keeps its last outcome.
+- A change of policy refuses no stored version: a version with a downgraded link keeps serving, and the next cycle that passes the layer step links the versions still in the tree under the new policy.
+- While a layer's policy is invalid, such as one that names an instance the registry no longer configures or one that the tenant trust floor does not admit, its `verified` versions are served as `failed` with `ingest.attestation_policy_invalid`, and the stored outcome is served again once the policy is repaired or the floor is lowered.
+
+### Visibility of a `--layer-path` layer
+
+A layer that `podium serve --layer-path` or `PODIUM_LAYER_PATH` loads takes its visibility from the `.layer-config` file of its directory, or from `PODIUM_DEFAULT_LAYER_VISIBILITY` when the file is absent or its `visibility:` block is empty. Under the trust mode `none`, each start applies the file and an ingest cycle applies nothing. Under `warn` and `require`, the registry treats the two directions of a change differently, so a party who can write the directory cannot widen the layer's visibility without a signature:
+
+- A file that admits fewer callers applies at once: at the next start, and in every cycle, before the cycle stores an artifact. The registry applies the meet of the stored visibility and the file, which admits only callers both admit. A file that replaces one group with another therefore admits no caller until a signed state applies it.
+- A file that admits more callers waits for a cycle that passes the layer step, which applies the signed file after it has stored its artifacts and applied its removals. Until then the layer object carries the file's visibility in `visibility_pending`, and `podium layer show` prints it beside the visibility in force.
+- A file that does not parse, or that holds an empty or control-character `groups` or `users` entry, refuses a start with `config.invalid`. A later cycle reads such a file as a visibility that admits no caller.
+- A layer whose row a start creates, such as on a first start or after the directory is renamed, is visible to no caller that the deployment default does not admit. A deployment that restricts layers through `.layer-config` alone keeps `PODIUM_DEFAULT_LAYER_VISIBILITY` at `private`.
+- `visibility_source` records whether the visibility was last set from a declaration or from the deployment default. A change of the default applies at the next start, in either direction, to a layer whose source is `default`.
+- `podium layer update` with a visibility flag sets the visibility and the source `declared`, and the next start or cycle narrows the update back to the file. To widen a layer whose cycles do not pass the layer step yet, such as one under `warn` before its signing is set up, edit `.layer-config` to the wider visibility and then run the update with the same value.
+- A narrowing made through `podium layer update` lasts until the next cycle that passes the layer step, which applies the signed `.layer-config` again. That cycle can be the startup ingest of a restart over the same signed state, and the update prints a warning that says so. A lasting narrowing is made in `.layer-config`: an unsigned file that admits fewer callers applies at once and every later cycle keeps it, until a signed state replaces it.
+- A layer whose source is `default` takes the deployment default as its baseline, because the last signed state declared no visibility. An unsigned file that narrows it applies, and removing that file returns the layer to the default without a signature. No unsigned file takes the layer beyond the default.
+- `podium layer reorder`, and a `podium layer update` that sets no visibility flag, keep the stored visibility, so a narrowing a cycle writes while either runs stays in force. A start changes the visibility only while it holds the values the start read, so a narrowing that a cycle of another replica writes during the start is read again and kept.
+
+Each change records `layer.config_changed` with the cause `start` or `cycle` and the earlier and new values. A registry in public mode, or one with no identity provider, shows every layer to every caller, so these rules change nothing a caller observes there.

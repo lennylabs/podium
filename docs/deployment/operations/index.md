@@ -11,7 +11,7 @@ The pages in this section cover running a registry after it is deployed: watchin
 | Page | What it covers |
 |:--|:--|
 | [Audit and observability](observability) | Where the registry writes its audit records, the audit hash chain, Prometheus metrics, OpenTelemetry tracing, notifications, and alert rules. |
-| [Signing keys](signing-keys) | What the registry signs, generating, distributing, backing up, and rotating the signing key, recovering from a compromised or lost key, the `sign-stored-rows` command, and signing failures. |
+| [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) | In the Signing and attestation section: what the registry signs, generating, distributing, backing up, and rotating the signing key, recovering from a compromised or lost key, the `sign-stored-rows` command, and signing failures. |
 | [Backup and restore](backup-restore) | What to back up on each deployment mode, the default recovery objectives, and the restore drill. |
 | [Upgrading](upgrading) | How migrations run, the upgrade procedure for a single node and for a rolling clustered upgrade, mixed-version replicas, releases that migrate stored values, and rollback. |
 | [Upgrade notes](upgrade-notes) | The steps that belong to one release, newest first, including the Helm chart procedure for the 0.5.0 rewrite of stored content hashes. |

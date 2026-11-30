@@ -132,7 +132,7 @@ The registry signs every artifact at ingest by default, and `podium-mcp` verifie
 - A client on another machine sets `PODIUM_SIGNATURE_PROVIDER=registry-managed` and `PODIUM_SIGNATURE_VERIFY_KEY` to the registry's public key. Extract the key from the server's key file with the command [Clustered](clustered#2-deploy-the-registry) shows. The key file is `~/.podium/standalone/registry-signing.key` unless `PODIUM_SIGN_KEY_PATH` moves it.
 - A client on the server host, under the same user account, resolves the set from the `public:` line and every `verify:` line of the registry's own key file, and sets neither variable.
 
-Without the key, and without `PODIUM_VERIFY_SIGNATURES=never`, `podium-mcp` refuses to start with `config.signature_provider_unavailable`. [Signing keys](../operations/signing-keys) covers distributing the key set during a rotation.
+Without the key, and without `PODIUM_VERIFY_SIGNATURES=never`, `podium-mcp` refuses to start with `config.signature_provider_unavailable`. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers distributing the key set during a rotation.
 
 ---
 
@@ -218,4 +218,4 @@ For everyday team use, enable the `oidc-jwt` provider instead. Each developer au
 - **Observability.** A Prometheus endpoint is served on `/metrics` unless `PODIUM_METRICS=false` turns it off. The reference Grafana dashboard is in the repository at `deploy/grafana-dashboard.json`. [Audit and observability](../operations/observability) covers metrics, tracing, and the audit stream.
 - **Backup.** Snapshot `~/.podium/standalone/` and the audit log together, as [Backup and restore](../operations/backup-restore) describes. The snapshot holds the signing key, which the registry needs to serve the rows it signed.
 - **Upgrades.** Replace the binary and restart it, after taking a backup. [Upgrading](../operations/upgrading) covers releases that migrate stored values, and [Upgrade notes](../operations/upgrade-notes) gives the release-specific steps.
-- **Signing key.** [Signing keys](../operations/signing-keys) covers rotating the key and recovering from a lost one.
+- **Signing key.** [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers rotating the key and recovering from a lost one.

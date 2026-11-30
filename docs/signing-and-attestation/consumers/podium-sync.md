@@ -1,0 +1,217 @@
+---
+title: Attestation in podium sync
+nav_order: 3
+description: "What podium sync and a marketplace render check under a consumer attestation policy, what a workspace sync refuses and keeps, the output ownership rule, what the version 2 lock records and how pin_signers uses it, and how podium verify reports one artifact."
+---
+
+# Attestation in `podium sync`
+
+This page is for the developers and CI owners who run `podium sync` against a registry under a [consumer attestation policy](attestation-policy). It covers what a run checks, what it does with a refused record, what the lock file records about the signatures it accepted, and how `podium verify` reports one artifact. When it is finished, the reader can read a `rejected:` line, keep a workspace consistent after a refusal, and pin the signers of a workspace. The page assumes the terms of [How Podium uses them](../in-podium). The registry verifies a layer's attestations at ingest, and the check of `podium sync` holds the registry to the signers that the consumer itself trusts, on the consumer's machine and with its own trusted roots.
+
+---
+
+## Run a sync under a policy
+
+With a policy set as [Set a policy](attestation-policy#set-a-policy) describes, a sync checks the attestations of each record it writes:
+
+```bash
+podium sync
+```
+
+A run whose records all pass writes them and exits 0. For an artifact whose check accepted a bundle, the lock file records the package digest and the bundles that met a requirement, as [The lock file](#the-lock-file) describes.
+
+### Refused records
+
+A workspace sync writes nothing of a refused record, keeps the files and the
+lock entries that an earlier run wrote for its ID, writes every other record,
+and exits with status 1. The record is reported on standard error:
+
+```text
+rejected: finance/close/books (materialize.attestation_untrusted): materialize.attestation_untrusted (signer): no bundle is accepted for a signer of the requirement; the previous sync output was kept
+```
+
+Under `warn` the record is written, and the failure is a warning on standard
+error. A failure of the delivery check keeps its earlier outcome and fails the
+target before it writes. [Troubleshooting](../troubleshooting#a-podium-sync-rejected-line) lists the codes a `rejected:` line carries.
+
+### Check one artifact with `podium verify`
+
+`podium verify <artifact>` reports the request binding and the attestation
+check on standard output, apart from the delivery signature result on
+standard error:
+
+```bash
+podium verify finance/ap/pay-invoice
+```
+
+```text
+request binding: ok
+attestation: mode require
+attestation: ok
+package_digest: sha256:9f8e…
+requirement 1: bundle sha256:5a6b… signer instance="github" issuer="https://token.actions.githubusercontent.com" identity="…" attested_time=2026-11-20T10:00:00Z
+```
+
+It loads the policy that `podium sync` loads before anything
+else, so a policy that does not load exits with status 2. It exits with status
+1 when the response does not decode, the binding or the delivery signature
+fails, or the check refuses the record under `require`. Under `none` it reports
+that the attestation check did not run, after a binding that passed.
+
+---
+
+## What a run checks
+
+- **Every record.** The ID of each sync-manifest entry and each resource path
+  of a record meet the well-formed rule, and a server-source record answers the
+  ID the sync requested. A failure is `materialize.request_mismatch` under every
+  mode. A sync manifest that lists one ID more than once has every record of
+  that ID refused with the constraint `duplicate_id`.
+- **Output ownership.** Before it writes, the sync compares the output units
+  of every selected record, as [Output ownership](#output-ownership) below describes.
+- **Selected records under `warn` or `require`.** The attestation check runs on
+  each record that the run's scope selects. Against a server registry it
+  fetches the referenced bundles from `GET /v1/attestations/{digest}`. A record that the run's scope does not select is not written, and the
+  sync reports no refusal for it.
+- **A filesystem registry.** The sync computes each package digest from the
+  files it reads and checks the layer's own attestation directory, as [A filesystem registry](#a-filesystem-registry) below describes.
+
+The workspace overlay is not checked. An overlay artifact for an ID that the
+user sources resolve to `require` is not applied, and the sync writes the
+registry's record of that ID under the check, unless `~/.podium/sync.yaml`
+sets `overlay: allow`.
+
+---
+
+## The lock file
+
+The lock file records version 2. For an artifact whose check accepted a
+bundle, each lock entry records the package digest that the sync computed and
+the bundles that met a requirement, with the signer that the sync verified.
+Nothing is copied from the attestation members of a registry response.
+
+```yaml
+artifacts:
+  - id: finance/ap/pay-invoice
+    materialized_path: finance/ap/pay-invoice/ARTIFACT.md
+    package_digest: sha256:9f8e…
+    attestations:
+      - digest: sha256:5a6b…
+        predicate_type: https://slsa.dev/provenance/v1
+        signer:
+          instance: github
+          issuer: https://token.actions.githubusercontent.com
+          identity: https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main
+```
+
+### Pin the signers
+
+A run names each artifact whose signers differ from those of its prior lock
+entries on standard error, `--dry-run` included. With `pin_signers: true` in the
+`defaults.attestation` block, such a change refuses the record with
+`materialize.attestation_untrusted` and the constraint `pinned_signer`. To
+accept a new signer, remove the artifact's entries from the lock, or run one
+sync without `pin_signers`.
+
+The lock lies in the target, which a workspace can commit, so every party who
+can push to the repository can edit it. Pinning therefore constrains a change
+among the signers that the policy already accepts. A signer that the policy
+does not accept is refused by the attestation check whatever the lock records.
+
+---
+
+## Variants
+
+### A filesystem registry
+
+A sync against a filesystem registry has no registry to serve bundles, so it
+reads them from the layer itself:
+
+- The sync computes each package digest from the files it reads, reads the
+  layer's `.podium/attestations/` directory once under
+  `PODIUM_ATTESTATION_MAX_BYTES` and `PODIUM_ATTESTATION_MAX_BUNDLES`, and
+  requires a bundle from a signer of the artifact's own rule that lists the
+  layer subject with the layer digest.
+- A layer signed under a root, as `podium attest --root` signs it, needs a
+  `layer_roots` entry in `~/.podium/sync.yaml` or the machine file, and
+  otherwise each artifact is refused with `materialize.attestation_mismatch`
+  and the constraint `layer_digest`.
+- Once `~/.podium/sync.yaml` or the machine file sets `layer_roots`, every
+  layer that holds an artifact that the user sources resolve to `require` must
+  be listed, because the repository chooses the layer's directory name. An
+  unlisted layer refuses such an artifact with the constraint
+  `layer_root_unlisted`.
+
+```yaml
+# ~/.podium/sync.yaml
+defaults:
+  attestation:
+    policy: require
+    layer_roots:
+      team-agents: agents        # filesystem-source layer ID: signed root
+```
+
+### A marketplace render
+
+A `kind: marketplace` target, which [Publishing marketplace repositories](../../deployment/content/publishing) describes, checks author attestations under the consumer trust policy of the `podium sync` process, as a workspace sync does. A render differs in what it does with a refusal:
+
+- Every record the render loads meets the well-formed rule and the request
+  binding, and every record that a plugin selects meets the attestation check
+  of its policy rule. A record that no plugin selects is not checked.
+- A refused record fails the target before the render writes a file. The
+  `publish` commands do not run, the remote keeps the tree of the last run that
+  passed, and `podium sync` names the record and its code on standard error and
+  exits 1. A render cannot skip a record as a workspace sync does, because the
+  record would lose its published files at reconciliation.
+- Under `warn` the render writes the failure on standard error and renders the
+  record. The harnesses that import the repository do not see the warning.
+- Two distinct IDs that render one component file, or add one named entry
+  such as `mcpServers.db` to a plugin's MCP configuration, fail the target with
+  `materialize.output_conflict`, whatever their modes. An emitter names a
+  skill directory by the last segment of the ID, so `team/pay` and
+  `finance/pay` collide in `skills/pay/`; rename one artifact or exclude one ID
+  from the plugin's scope.
+- The rendered tree carries no bundle or provenance file, and the render's lock
+  records no attestation member.
+
+Name the policy in the job's environment, with `PODIUM_ATTESTATION_POLICY_FILE`
+and `PODIUM_ATTESTATION_POLICY=require`, from a CI secret or a file outside the
+repository. The environment is a user source, so a `sync.yaml` committed to the
+marketplace repository can add requirements and cannot lower the mode. Keep no
+`none` rule for the IDs that the plugins select: under a `none` rule a registry
+can place any artifact in the published tree.
+
+---
+
+## Details
+
+### Output ownership
+
+Before it writes, the sync compares the output units of every selected record:
+the files it writes whole, the directories it owns, such as the skill directory
+`.claude/skills/<name>/`, and the named entries it adds to shared files, such
+as `mcpServers.db` in `.mcp.json` or `[mcp_servers.db]` in `.codex/config.toml`.
+Paths and names are compared in a folded form that ignores letter case, Unicode
+composition, the code points HFS+ ignores, and trailing dots and spaces.
+
+- When two IDs under different policy rules contest a unit, the ID under
+  `require` keeps it and the other is skipped with `materialize.output_conflict`.
+- Between two `require` rules the ID that holds the unit keeps it, and both are
+  skipped when neither does.
+- A contest whose stricter mode is `warn` is a warning, and two IDs under
+  `none` or under one rule are written as before.
+- A record that the attestation check refused still blocks its units.
+- A record whose output would lie under `.podium/` or `.git` is skipped with the
+  constraint `reserved_path`.
+
+Under a consumer trust policy above `none`, `podium sync` and `podium-mcp` keep the output record `.podium/outputs.json` at each destination, which lists the output each ID wrote, and lock it through `.podium/outputs.json.lock`. An ID under `require` whose output a sync removes keeps its paths reserved, so another ID cannot take them in a later run, and `podium output release <id> --target <dir>` ends the hold. `podium init` adds the lock to `.gitignore`, and an existing workspace adds `.podium/outputs.json.lock` to its `.gitignore` by hand. An output record that does not parse stops a sync under a `require` policy until it is repaired or deleted. A consumer with no policy refuses to write over output that the record lists. `PODIUM_LOCK_STALE_AFTER` sets when a lock left by a killed process is taken over, as [Configuration → Author attestation](../../reference/configuration#author-attestation) describes.
+
+### Exit statuses
+
+| Status | Cause |
+|:--|:--|
+| `0` | Every selected record passed, or failed under `warn` alone. |
+| `1` | A workspace sync refused a record, or a marketplace render failed its target. |
+| `2` | The policy did not load, including a `defaults.attestation` block with an unknown key or a value of another type, before any request. |
+
+[`podium sync`](../../reference/cli#podium-sync) in the CLI reference lists the other exit statuses of a run.

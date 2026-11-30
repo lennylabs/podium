@@ -76,7 +76,7 @@ A `freeze_windows:` list under `registry:` in `registry.yaml` rejects ingest wit
 
 ### Signing
 
-The registry signs every artifact at ingest with its registry-managed Ed25519 key by default, and every replica signs under the one key the chart mounts from one Secret, as [Deploy the registry](#2-deploy-the-registry) shows. [Signing keys](../operations/signing-keys) covers rotation across replicas and recovery.
+The registry signs every artifact at ingest with its registry-managed Ed25519 key by default, and every replica signs under the one key the chart mounts from one Secret, as [Deploy the registry](#2-deploy-the-registry) shows. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers rotation across replicas and recovery.
 
 ### SCIM 2.0
 
@@ -140,7 +140,7 @@ KEY_DIR="$(mktemp -d)"
 podium admin signing-key generate --key-file "$KEY_DIR/registry-signing.key"
 ```
 
-`podium admin signing-key generate` writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the registry's verification key set. Copy the key file into the deployment's backup, and delete `$KEY_DIR` after the Secret below is created. [Signing keys](../operations/signing-keys) covers why the key is shared, rotation across replicas, and recovery from a lost key.
+`podium admin signing-key generate` writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the registry's verification key set. Copy the key file into the deployment's backup, and delete `$KEY_DIR` after the Secret below is created. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers why the key is shared, rotation across replicas, and recovery from a lost key.
 
 **Extract the public key.** Every consumer of the deployment verifies under the public half:
 

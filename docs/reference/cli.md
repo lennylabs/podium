@@ -320,7 +320,7 @@ podium attest [<dir>] [--root <subpath>] [--commit <rev>] [--out <dir>] [--max-s
 | `--max-subjects <n>` | Most subjects in one file, the layer subject included. At least 2. Default: 1024, the limit of GitHub's attestation action. |
 | `--format <format>` | `checksums` (the default) or `statement`. |
 | `--predicate-type <uri>` | The `predicateType` of the statement format. Default: `https://lennylabs.github.io/podium/attestation/subjects/v1`. Applies to `--format statement` alone. |
-| `--signed-time` | List the signed-time subject `.podium/signed-at/<seconds>`, with the layer digest, after the layer subject of each file. `<seconds>` is the time at which the command runs, read once for every file. The subject counts toward `--max-subjects`, which is then at least 3. A [key-based signer](../deployment/content/layers#key-based-signers) needs it, and a certificate signer refuses a statement that lists it. |
+| `--signed-time` | List the signed-time subject `.podium/signed-at/<seconds>`, with the layer digest, after the layer subject of each file. `<seconds>` is the time at which the command runs, read once for every file. The subject counts toward `--max-subjects`, which is then at least 3. A [key-based signer](../signing-and-attestation/registry/trust-policy#key-based-signers) needs it, and a certificate signer refuses a statement that lists it. |
 
 The layer subject is named `.podium/layer` for a layer at the root of its source and `.podium/layer/<root>` for a layer with a `root`. Each artifact subject is named `<id>@<version>`, or the bare ID for a skill with no authored version and for a package whose manifest does not parse.
 
@@ -347,7 +347,7 @@ A signature over such digests does not match the registry's digests of the commi
 
 With `--format checksums`, each file is in the format of the `sha256sum` tool: one line per subject with the 64 lowercase hexadecimal digits of the digest, two spaces, and the subject name. With `--format statement`, each file holds one in-toto Statement v1 document whose `predicate` is the empty object.
 
-The statement's `predicateType` is `https://lennylabs.github.io/podium/attestation/subjects/v1` by default. Podium defines that type on the [Attestation subjects predicate](attestation-subjects) page: the signer attests the listed subjects, and the predicate is empty. Podium reads the type and never the predicate. `--predicate-type` sets another type, for example to match the type of another signing recipe. The predicate stays empty, so a type whose schema requires members, such as SLSA provenance (`https://slsa.dev/provenance/v1`), gives a statement that tools which check the predicate refuse. A checksums file has no predicate type of its own, because the tool that signs it chooses the type, so `--predicate-type` with `--format checksums` is a usage error.
+The statement's `predicateType` is `https://lennylabs.github.io/podium/attestation/subjects/v1` by default. Podium defines that type on the [Attestation subjects predicate](../signing-and-attestation/subjects/v1) page: the signer attests the listed subjects, and the predicate is empty. Podium reads the type and never the predicate. `--predicate-type` sets another type, for example to match the type of another signing recipe. The predicate stays empty, so a type whose schema requires members, such as SLSA provenance (`https://slsa.dev/provenance/v1`), gives a statement that tools which check the predicate refuse. A checksums file has no predicate type of its own, because the tool that signs it chooses the type, so `--predicate-type` with `--format checksums` is a usage error.
 
 Each file begins with the layer subject and lists the artifacts in ascending order of ID. A layer with more artifacts than `--max-subjects` allows in one file is written over several files, each beginning with the layer subject. The files are named `podium-subjects-<n>.sha256` and `podium-statement-<n>.json`.
 
@@ -415,7 +415,7 @@ Commit the file and push it to main. Then register the layer:
 | `1` | No file was written: `<dir>` is not the top of a working tree, the repository has no `origin`, the `origin` is not on `github.com`, the default branch is unknown, the file exists without `--force`, a symbolic link or no directory sits at `.github` or `.github/workflows`, or the write failed. |
 | `2` | Usage error: more than one `<dir>`, a refused or repeated `--root`, a `--shared-workflow` that is not `<owner>/<repo>`, `--reusable` with `--root` or `--shared-workflow`, or an invalid `PODIUM_GITHUB_API_TIMEOUT`. |
 
-[Signing with GitHub Actions](../authoring/signing-with-github-actions) shows the workflow and explains each step.
+[Sign on GitHub Actions](../signing-and-attestation/authors/github-actions) shows the workflow and explains each step.
 
 ### `podium attest import`
 
@@ -432,7 +432,7 @@ podium attest import <bundle-file>... [--dir <dir>] [--root <subpath>] [--commit
 | `--root <subpath>` | The layer's registered `root` below `--dir`, under the rule of `podium attest`. |
 | `--commit <rev>` | Read the layer's packages from the tree of this commit, as `podium attest --commit` does. The bundles are written to the directory on disk in either case. |
 | `--no-prune` | Write the bundles and remove nothing. The command then does not read the layer. |
-| `--public-key <file>` | The PEM public key of a [key-based signer](../deployment/content/layers#key-based-signers), such as `cosign.pub`. A key-signed bundle is imported only with it, and only when its signature verifies under the key. |
+| `--public-key <file>` | The PEM public key of a [key-based signer](../signing-and-attestation/registry/trust-policy#key-based-signers), such as `cosign.pub`. A key-signed bundle is imported only with it, and only when its signature verifies under the key. |
 
 Each imported certificate-signed bundle has a DSSE signature that verifies under its leaf certificate's public key, and each imported key-signed bundle has one that verifies under the `--public-key` key; the command refuses any other bundle and then writes nothing. The pruning groups key-signed bundles by the key their signature verifies under, so an existing key-signed bundle of another key stays. It does not verify the certificate against a trusted root, so the check stops a corrupted or substituted signature and does not establish the signer. The command writes each bundle to `<hex>.sigstore.json`, where `<hex>` is the 64 lowercase hexadecimal digits of the SHA-256 digest of the bytes it writes. Before it writes, it removes the certificates that each RFC 3161 timestamp of the bundle embeds. Those certificates lie outside the timestamp's signature and outside the signed statement, and a verifier takes the authority's certificates from the trusted root, so the bundle verifies as before. The Python Sigstore library refuses a timestamp whose embedded certificates are not in DER order, and the removal keeps the bundle valid for every consumer. The command changes no other member, so the envelope, its signature, the certificate, and the log entry are the ones the signing tool wrote. A bundle whose timestamps embed no certificate keeps its bytes, and a bundle the command changed has another digest than the copy the signing tool stored, such as the copy in GitHub's attestation store.
 
@@ -540,13 +540,13 @@ podium sync [--registry <url-or-path>] [--target <path>] [--harness <name>]
 | `--check` | Validate the merged `sync.yaml` and report warnings: unresolved profiles, malformed globs, target/profile collisions, and invalid `listing_budgets` entries. With `--config`, validate every target in the named file and materialize none. |
 | `--json` | Structured envelope output, for piping to `jq`. |
 
-The lock file is written to `<target>/.podium/sync.lock`, at version 2. Each entry records one materialized file: the artifact's `id`, `version`, `content_hash`, `layer`, and `type`, the `materialized_path`, and, for a path shared with the operator, `merge` (`json` for a JSON config merge, `inject` for a marker-based inject). An artifact whose author attestation check accepted a bundle also records `package_digest` and `attestations`, and a version 1 lock is read as before. See [Author attestation in `podium sync`](../consuming/verifying-deliveries#author-attestation-in-podium-sync). An entry for a file sync writes whole also records `file_hash`, the `sha256:<hex>` digest of the file's bytes. The next sync deletes an out-of-scope file only when its bytes still match `file_hash`, and names a file it leaves in place on standard error. A `kind: marketplace` target fails instead of keeping such a file. See [Removal of out-of-scope files](../consuming/selective-materialization#removal-of-out-of-scope-files).
+The lock file is written to `<target>/.podium/sync.lock`, at version 2. Each entry records one materialized file: the artifact's `id`, `version`, `content_hash`, `layer`, and `type`, the `materialized_path`, and, for a path shared with the operator, `merge` (`json` for a JSON config merge, `inject` for a marker-based inject). An artifact whose author attestation check accepted a bundle also records `package_digest` and `attestations`, and a version 1 lock is read as before. See [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync). An entry for a file sync writes whole also records `file_hash`, the `sha256:<hex>` digest of the file's bytes. The next sync deletes an out-of-scope file only when its bytes still match `file_hash`, and names a file it leaves in place on standard error. A `kind: marketplace` target fails instead of keeping such a file. See [Removal of out-of-scope files](../consuming/selective-materialization#removal-of-out-of-scope-files).
 
 #### Exit status
 
 | Status | Cause |
 |:--|:--|
-| `1` | The run refused a record under the author attestation check, the request binding, or the well-formed rule (see [Author attestation in `podium sync`](../consuming/verifying-deliveries#author-attestation-in-podium-sync)), the run dropped an artifact (see [Dropped artifacts](#dropped-artifacts)), the listing estimate exceeded its budget or an entry exceeded `max_entry_chars` under `check: error` (see [Listing budget](#listing-budget)), a delivery check failed on a one-shot sync, a `--config` target failed, or a `sync.yaml` scope failed to load, including on a `listing_budgets` value of the wrong YAML type. Under `--watch`, the command exits 1 on interrupt when any cycle it reported failed, dropped an artifact, or reported a listing excess or an entry that exceeded `max_entry_chars` under `check: error`. |
+| `1` | The run refused a record under the author attestation check, the request binding, or the well-formed rule (see [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync)), the run dropped an artifact (see [Dropped artifacts](#dropped-artifacts)), the listing estimate exceeded its budget or an entry exceeded `max_entry_chars` under `check: error` (see [Listing budget](#listing-budget)), a delivery check failed on a one-shot sync, a `--config` target failed, or a `sync.yaml` scope failed to load, including on a `listing_budgets` value of the wrong YAML type. Under `--watch`, the command exits 1 on interrupt when any cycle it reported failed, dropped an artifact, or reported a listing excess or an entry that exceeded `max_entry_chars` under `check: error`. |
 | `2` | The consumer trust policy did not load (`config.attestation_policy_unavailable`), `--on-unparseable`, `PODIUM_SYNC_ON_UNPARSEABLE`, or `defaults.on_unparseable` holds a value other than `keep` or `remove`, the signature policy or the verification key set did not resolve (see [Delivery verification](#delivery-verification)), or the `listing_budgets` entry for the run's harness is invalid. The entry check covers `--preview`, and a run that sets no harness runs the `none` adapter, so a `listing_budgets.none` entry exits 2 on it. |
 
 A drop and a listing report under `check: error` each add a cause for exit status 1 and leave the command's other exit statuses unchanged.
@@ -1084,13 +1084,13 @@ No flag takes the token as an argument value. The force-push policy is also sett
 
 #### Trust policy flags
 
-The trust flags set the layer's trust policy, which ingest verification of author attestations applies. Every ingest cycle of a layer under `warn` or `require` verifies the layer's bundles against it ([Ingest verification](../deployment/content/layers#ingest-verification)). [Layer trust policy](../deployment/content/layers#layer-trust-policy) describes the policy.
+The trust flags set the layer's trust policy, which ingest verification of author attestations applies. Every ingest cycle of a layer under `warn` or `require` verifies the layer's bundles against it ([Ingest verification](../signing-and-attestation/registry/ingest)). [Layer trust policy](../signing-and-attestation/registry/trust-policy) describes the policy.
 
 | Flag | Effect |
 |:--|:--|
 | `--trust <none\|warn\|require>` | Trust mode. A layer without one takes `PODIUM_LAYER_TRUST_DEFAULT`, which defaults to `none`. |
 | `--trust-signer <issuer>=<identity>` | A signer of the layer's requirement: an OIDC issuer and a certificate identity, split at the first `=`. Repeatable. |
-| `--trust-public-key <file>` | A [key-based signer](../deployment/content/layers#key-based-signers) of the layer's requirement, whose `public_key` is the PEM text of the file, such as `cosign.pub`. Repeatable, and it can stand beside `--trust-signer`. A file the command cannot read exits 1. |
+| `--trust-public-key <file>` | A [key-based signer](../signing-and-attestation/registry/trust-policy#key-based-signers) of the layer's requirement, whose `public_key` is the PEM text of the file, such as `cosign.pub`. Repeatable, and it can stand beside `--trust-signer`. A file the command cannot read exits 1. |
 | `--trust-requirements-file <file>` | Send the `trust_requirements` of a requirements file, such as `podium layer show <id> --requirements` writes. The file sets a policy of several requirements, a `predicate_type`, `covers_layer`, or `optional`. Its `layer_roots` is not read. |
 | `--trust-require-type <type>` | An artifact type whose failure drops the artifact under `warn` as under `require`, such as `hook`. Repeatable, and the values replace the stored list. |
 | `--trust-source-repository <uri>` | `source_repository` of each signer. |
@@ -1103,7 +1103,7 @@ The trust flags set the layer's trust policy, which ingest verification of autho
 | `--trust-instance <name>` | Sigstore instance of each signer. Defaults to `public-good`. The name must be configured in `sigstore.instances` of `registry.yaml`. |
 | `--trust-layer-root <root>` | For a `local` layer, the `root` under which its content was signed. |
 
-The signer and binding flags build a policy of one requirement, and the binding flags apply to every `--trust-signer` and to no key-based signer. A binding flag given with no `--trust-signer` exits 2 with an error that names the flag. `--trust-requirements-file` beside `--trust-signer`, `--trust-public-key`, or a binding flag exits 2, and a requirements file that cannot be read or that the file rules refuse exits 1. A policy of [several requirements](../deployment/content/layers#several-requirements) is written as a requirements file:
+The signer and binding flags build a policy of one requirement, and the binding flags apply to every `--trust-signer` and to no key-based signer. A binding flag given with no `--trust-signer` exits 2 with an error that names the flag. `--trust-requirements-file` beside `--trust-signer`, `--trust-public-key`, or a binding flag exits 2, and a requirements file that cannot be read or that the file rules refuse exits 1. A policy of [several requirements](../signing-and-attestation/registry/trust-policy#several-requirements) is written as a requirements file:
 
 ```
 podium layer show finance --requirements > requirements.json
@@ -1111,7 +1111,7 @@ podium layer show finance --requirements > requirements.json
 podium layer update --id finance --trust-requirements-file requirements.json --trust-require-type hook
 ```
 
-For a signer of a `git` layer whose identity is a workflow in the layer's own repository, such as `https://github.com/acme/finance/.github/workflows/podium-attest.yml@refs/heads/main` on the layer `https://github.com/acme/finance`, the registry derives `source_repository` and `source_repository_ref` when the flags name neither. [Derived source binding](../deployment/content/layers#derived-source-binding) states the conditions. Any other signer with a URI identity needs `--trust-source-repository`, `--trust-source-owner`, `--trust-source-repository-id`, `--trust-source-owner-id`, or `--trust-any-source`, and a bound signer also needs `--trust-source-repository-ref` or `--trust-any-ref`.
+For a signer of a `git` layer whose identity is a workflow in the layer's own repository, such as `https://github.com/acme/finance/.github/workflows/podium-attest.yml@refs/heads/main` on the layer `https://github.com/acme/finance`, the registry derives `source_repository` and `source_repository_ref` when the flags name neither. [Derived source binding](../signing-and-attestation/registry/trust-policy#derived-source-binding) states the conditions. Any other signer with a URI identity needs `--trust-source-repository`, `--trust-source-owner`, `--trust-source-repository-id`, `--trust-source-owner-id`, or `--trust-any-source`, and a bound signer also needs `--trust-source-repository-ref` or `--trust-any-ref`.
 
 ```
 podium layer register --id finance --repo https://github.com/acme/finance --ref podium/signed \
@@ -1147,7 +1147,7 @@ The command writes the resolved members on standard error before it registers.
 | A record whose name differs from the name in `--repo`, as for a renamed repository | `1`, naming the current name |
 | A private or internal repository | `1`, with the explicit flags and `--trust-instance github` |
 
-In each exit-1 case the command registers nothing. Except for a renamed repository, it writes the explicit trust flags that register the layer without the preset, ending with each `--trust-require-type` given. [Signing with GitHub Actions](../authoring/signing-with-github-actions#the-registration-preset) describes the setup.
+In each exit-1 case the command registers nothing. Except for a renamed repository, it writes the explicit trust flags that register the layer without the preset, ending with each `--trust-require-type` given. [Sign on GitHub Actions](../signing-and-attestation/authors/github-actions#the-registration-preset) describes the setup.
 
 #### Webhooks
 
@@ -1313,11 +1313,11 @@ The command reports each artifact of the cycle:
 | `1` | The cycle dropped at least one artifact, a lint diagnostic rejected one, an attestation step refused the cycle, or the request failed. |
 | `2` | Usage error. |
 
-A non-blocking advisory and an artifact whose embedding call failed are reported without changing the exit status, and the artifact is stored and served. A cycle of a layer under `require` that the [layer trust policy](../deployment/content/layers#ingest-verification) refuses prints the `ingest.attestation_*` error response with its `details`. The reingest response reports lint diagnostics only as a count. To read the per-artifact diagnostics, run `podium lint --registry <path>` against the source.
+A non-blocking advisory and an artifact whose embedding call failed are reported without changing the exit status, and the artifact is stored and served. A cycle of a layer under `require` that the [layer trust policy](../signing-and-attestation/registry/ingest) refuses prints the `ingest.attestation_*` error response with its `details`. The reingest response reports lint diagnostics only as a count. To read the per-artifact diagnostics, run `podium lint --registry <path>` against the source.
 
 ### `podium layer update`
 
-Patches a registered layer's mutable fields. Only the flags supplied are applied, and every other field keeps its prior value. At least one mutable field is required. An update that sets no visibility flag keeps the stored visibility. An update that changes the visibility of a `--layer-path` layer under the trust mode `warn` or `require` writes a warning on standard error: the next ingest cycle that passes the layer step applies the signed `.layer-config` again, so a lasting narrowing is made in that file ([Visibility of a `--layer-path` layer](../deployment/content/layers#visibility-of-a---layer-path-layer)).
+Patches a registered layer's mutable fields. Only the flags supplied are applied, and every other field keeps its prior value. At least one mutable field is required. An update that sets no visibility flag keeps the stored visibility. An update that changes the visibility of a `--layer-path` layer under the trust mode `warn` or `require` writes a warning on standard error: the next ingest cycle that passes the layer step applies the signed `.layer-config` again, so a lasting narrowing is made in that file ([Visibility of a `--layer-path` layer](../signing-and-attestation/registry/ingest#visibility-of-a---layer-path-layer)).
 
 ```
 podium layer update --id <id>
@@ -1578,7 +1578,7 @@ Both subcommands print the following:
 | `1` | Any other error. |
 | `2` | Usage error, including a missing `--key-file`. |
 
-The registry loads the key file once, at start, so a running registry picks a rotated key up at its next start. [Rotating the signing key](../deployment/operations/signing-keys#rotating-the-signing-key) gives the procedure.
+The registry loads the key file once, at start, so a running registry picks a rotated key up at its next start. [Rotating the signing key](../signing-and-attestation/registry/delivery-keys#rotating-the-signing-key) gives the procedure.
 
 ### `podium admin sign-stored-rows`
 
@@ -1861,7 +1861,7 @@ podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <na
 | `1` | Mismatch or other error, an ID that breaks the well-formed rule, a failed request binding, or a refusal of the attestation check under `require`. |
 | `2` | Usage error, or a consumer trust policy that does not load (`config.attestation_policy_unavailable`). |
 
-The `<artifact>` form also reports the request binding and the author attestation check on standard output, under the consumer trust policy that `podium sync` loads. See [`podium verify`](../consuming/verifying-deliveries#podium-verify).
+The `<artifact>` form also reports the request binding and the author attestation check on standard output, under the consumer trust policy that `podium sync` loads. See [`podium verify`](../signing-and-attestation/consumers/podium-sync#check-one-artifact-with-podium-verify).
 
 #### Registry-managed verification
 

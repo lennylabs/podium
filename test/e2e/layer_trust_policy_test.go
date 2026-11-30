@@ -1,6 +1,7 @@
 package e2e
 
-// End-to-end coverage for the §4.7.11 layer trust policy through the
+// End-to-end tests for docs/signing-and-attestation/registry/trust-policy.md
+// (D-attest-trust-policy): the §4.7.11 layer trust policy through the
 // compiled binary: the trust flags of `podium layer register` and `podium
 // layer update`, `podium layer show`, the start refusal of a declared policy
 // that breaks a rule, the start refusal of an invalid

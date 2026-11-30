@@ -332,7 +332,7 @@ filesystem. For `load_artifact`, the MCP server runs these steps:
 
 1. **Fetch**: download bytes (or read from cache).
 2. **Verify**: check the served record against the registry's signature.
-   [Verifying deliveries](../consuming/verifying-deliveries) covers the check
+   [Verify deliveries](../signing-and-attestation/consumers/deliveries) covers the check
    and the settings that control it.
 3. **Adapt**: run the harness adapter to translate to native format.
 4. **Hook**: run any configured `MaterializationHook` plugins for

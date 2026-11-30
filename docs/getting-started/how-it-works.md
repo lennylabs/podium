@@ -386,9 +386,9 @@ The registry signs each artifact version at ingest with a registry-managed
 Ed25519 key, and signing is on by default. Each response carries a delivery
 signature over the served record. The MCP server and server-source
 `podium sync` verify it before they write anything, as step 2 of the
-materialization pipeline. [Verifying deliveries](../consuming/verifying-deliveries)
+materialization pipeline. [Verify deliveries](../signing-and-attestation/consumers/deliveries)
 covers the verification policy a consumer applies, and
-[Signing keys](../deployment/operations/signing-keys) covers the key itself.
+[Delivery signing keys](../signing-and-attestation/registry/delivery-keys) covers the key itself.
 
 ### Audit
 

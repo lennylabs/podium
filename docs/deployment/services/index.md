@@ -39,7 +39,7 @@ The metadata store holds manifest metadata, dependency edges, layer config, and 
 
 ### Signing key location
 
-The registry signs every artifact at ingest with a key file that defaults to `~/.podium/standalone/registry-signing.key`. Moving the SQLite file with `PODIUM_SQLITE_PATH`, or selecting Postgres, requires `PODIUM_SIGN_KEY_PATH` to name a key file on the store's persistent storage, or `PODIUM_SIGN=none`. A registry started with signing on and neither setting is refused at start. `PODIUM_SIGN_KEY_PATH` has no `registry.yaml` key. [Signing keys](../operations/signing-keys) covers generating, backing up, and rotating the key.
+The registry signs every artifact at ingest with a key file that defaults to `~/.podium/standalone/registry-signing.key`. Moving the SQLite file with `PODIUM_SQLITE_PATH`, or selecting Postgres, requires `PODIUM_SIGN_KEY_PATH` to name a key file on the store's persistent storage, or `PODIUM_SIGN=none`. A registry started with signing on and neither setting is refused at start. `PODIUM_SIGN_KEY_PATH` has no `registry.yaml` key. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers generating, backing up, and rotating the key.
 
 ## Object storage
 
