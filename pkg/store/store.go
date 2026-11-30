@@ -425,8 +425,11 @@ type LayerConfig struct {
 // LayerOrderStep is the gap between consecutive layer orders: a reorder
 // writes the layers it names (i + 1) * LayerOrderStep, a registration places
 // a new layer LayerOrderStep above the highest order, and a start seeds the
-// declared layers and the --layer-path layers on the same scale, so a reorder
-// never shifts a declared layer it does not name.
+// declared layers and the --layer-path layers on the same scale. A reorder
+// therefore writes no declared layer it does not name, so the declared
+// order values stay as seeded; a layer it writes can still take the same
+// value as a declared layer and tie with it, and a start does not undo the
+// tie.
 //
 // Spec: §7.3.1 (Declared layers)
 const LayerOrderStep = 10
@@ -734,6 +737,12 @@ type Store interface {
 	// SQLite store in the signing key file's directory, and otherwise
 	// through sign-stored-rows.
 	SetDataMigrationApplied(ctx context.Context, name string, applied bool) error
+	// ScaleLayerOrders multiplies the order of every stored layer of every
+	// tenant, live or soft-deleted, by LayerOrderStep, in one transaction
+	// that first claims the DataMigrationLayerOrderScale marker and changes
+	// nothing when the marker is already set. It returns the number of
+	// layers it scaled and whether it ran (§7.3.1 Declared layers).
+	ScaleLayerOrders(ctx context.Context) (scaled int, ran bool, err error)
 
 	// Semantic overlap records (§7.3.1). The registry derives them from the
 	// search index and keeps them in the tenant's metadata store so a read

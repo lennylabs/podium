@@ -2,6 +2,7 @@ package serverboot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -73,5 +74,25 @@ func TestScaleLayerOrders_KeepsStoredPrecedence(t *testing.T) {
 	want := "first@10 second@20 registered@120 deleted:old@50 | again first@10 second@20 registered@120 deleted:old@50 | logs=1"
 	if got != want {
 		t.Errorf("starts over an earlier release's orders:\n got %s\nwant %s", got, want)
+	}
+}
+
+// scaleFault fails the store's rescale.
+type scaleFault struct{ store.Store }
+
+func (scaleFault) ScaleLayerOrders(context.Context) (int, bool, error) {
+	return 0, false, errors.New("transient store failure")
+}
+
+// TestScaleLayerOrders_StoreFailureFailsTheStart pins that a rescale the
+// store fails, which changed no order, fails the start and logs nothing, so
+// the next start runs the pass.
+//
+// Spec: §7.3.1 (Declared layers)
+func TestScaleLayerOrders_StoreFailureFailsTheStart(t *testing.T) {
+	logs := 0
+	err := scaleLayerOrders(context.Background(), scaleFault{Store: newMemoryStoreWithTenant(t)}, func(string, ...any) { logs++ })
+	if err == nil || !strings.Contains(err.Error(), "layer order scale: transient store failure") || logs != 0 {
+		t.Errorf("failed rescale: err=%v logs=%d", err, logs)
 	}
 }

@@ -163,7 +163,7 @@ func TestBootstrapDeclaredLayers_OrdersByListPosition(t *testing.T) {
 // TestBootstrapDeclaredLayers_RewritesEarlierOrders pins the data path from
 // an earlier release, which seeded declared orders 1..N: the next start
 // rewrites them on the reorder's scale, so a reorder of other layers no
-// longer shifts a declared layer.
+// longer writes a declared layer's order value.
 //
 // Spec: §7.3.1 (Declared layers)
 func TestBootstrapDeclaredLayers_RewritesEarlierOrders(t *testing.T) {

@@ -710,7 +710,9 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 	layers := make([]layer.Layer, 0, len(cfg.declaredLayers))
 	for i, entry := range cfg.declaredLayers {
 		// Spec: §7.3.1 (Declared layers) — declared orders are on the scale
-		// a reorder writes, so a reorder of other layers never shifts one.
+		// a reorder writes, so a reorder that names no declared layer
+		// changes no declared order value; it can tie one, which the next
+		// start does not undo.
 		order := (i + 1) * store.LayerOrderStep
 		lc, vis, err := layerConfigFromEntry(tenantID, entry, order, cfg)
 		if err != nil {
