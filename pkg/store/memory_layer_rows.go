@@ -181,17 +181,7 @@ func (s *Memory) tombstoneUnservedDomainsLocked(at time.Time) UnservedCount {
 		if d.deletedAt != nil {
 			continue
 		}
-		cfg, ok := s.layers[layerKey(key.tenantID, key.layer)]
-		switch {
-		case !ok && key.layer != "":
-			stamp := at
-			d.deletedAt = &stamp
-			out.WithoutLayer++
-		case ok && cfg.DeletedAt != nil:
-			stamp := *cfg.DeletedAt
-			d.deletedAt = &stamp
-			out.OnUnregisteredLayer++
-		default:
+		if d.deletedAt = s.unservedStamp(key.tenantID, key.layer, at, &out); d.deletedAt == nil {
 			continue
 		}
 		s.domains[key] = d

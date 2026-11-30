@@ -41,12 +41,6 @@ var removedArtifactRows = []struct{ table, artifactColumn string }{
 	{"dependencies", "from_artifact"},
 }
 
-// DataMigrationUnservedDomains names the one-time start pass over the
-// DOMAIN.md records an earlier release left served.
-//
-// Spec: §8.4
-const DataMigrationUnservedDomains = "unserved-layer-domains"
-
 // UnservedRows names the rows of one table that TombstoneUnservedRows
 // reaches.
 type UnservedRows string

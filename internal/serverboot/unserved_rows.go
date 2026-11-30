@@ -13,6 +13,7 @@ import (
 // layer of a stored version of its from artifact.
 var unservedPasses = []store.UnservedRows{
 	store.UnservedManifestRows,
+	store.UnservedDomainRows,
 	store.UnservedDependencyRows,
 }
 
@@ -43,32 +44,6 @@ func tombstoneUnservedRows(ctx context.Context, st store.Store, now time.Time, l
 				n.LegacyLayered, n.LegacyDeleted)
 		}
 		logf("%s", line)
-	}
-	return tombstoneUnservedDomainsOnce(ctx, st, now, logf)
-}
-
-// tombstoneUnservedDomainsOnce runs, once per store, the pass over the
-// DOMAIN.md records, and records its completion under
-// store.DataMigrationUnservedDomains so no later start runs it again.
-//
-// Spec: §8.4
-func tombstoneUnservedDomainsOnce(ctx context.Context, st store.Store, now time.Time, logf func(string, ...any)) error {
-	rows := store.UnservedDomainRows
-	applied, err := st.DataMigrationApplied(ctx, store.DataMigrationUnservedDomains)
-	if err != nil {
-		return fmt.Errorf("unserved %s: read data-migration marker: %w", rows, err)
-	}
-	if applied {
-		return nil
-	}
-	n, err := st.TombstoneUnservedRows(ctx, rows, now)
-	if err != nil {
-		return fmt.Errorf("unserved %s: %w", rows, err)
-	}
-	logf("unserved %s: soft-deleted %d row(s) of an unregistered layer with the layer's unregister time and %d row(s) of a layer the store does not hold",
-		rows, n.OnUnregisteredLayer, n.WithoutLayer)
-	if err := st.SetDataMigrationApplied(ctx, store.DataMigrationUnservedDomains, true); err != nil {
-		return fmt.Errorf("unserved %s: record completion: %w", rows, err)
 	}
 	return nil
 }
