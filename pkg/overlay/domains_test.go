@@ -59,3 +59,25 @@ func TestResolveDomains_NoDomainFiles(t *testing.T) {
 		t.Errorf("got %d domains, want 0", len(got))
 	}
 }
+
+// Spec: §4.5.1 (A DOMAIN.md that does not parse) — the MCP server reads a
+// workspace overlay DOMAIN.md that does not parse as one that sets unlisted:
+// true, so a folder hidden with unlisted: yes or on, which the strict boolean
+// rule does not parse, stays hidden, as does one hidden with true.
+func TestResolveDomains_UnparseableOverlayDomainIsUnlisted(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"yes", "on", "\"true\"", "true"} {
+		root := t.TempDir()
+		testharness.WriteTree(t, root,
+			testharness.WriteTreeOption{Path: "private/DOMAIN.md", Content: "---\nunlisted: " + v + "\ndescription: hidden\n---\n"},
+			testharness.WriteTreeOption{Path: "private/notes/ARTIFACT.md", Content: "---\ntype: agent\nversion: 1.0.0\n---\n\nbody\n"},
+		)
+		got, err := (Filesystem{Path: root}).ResolveDomains(context.Background())
+		if err != nil {
+			t.Fatalf("unlisted: %s: ResolveDomains: %v", v, err)
+		}
+		if d := got["private"]; d == nil || !d.Unlisted {
+			t.Errorf("unlisted: %s: overlay domain private = %+v, want unlisted", v, d)
+		}
+	}
+}

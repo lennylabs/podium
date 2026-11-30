@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -40,6 +41,10 @@ func TestParseDomain_UnlistedMustBeBoolean(t *testing.T) {
 		{fm: "<<: [{description: d}, {unlisted: ~}]", err: ErrDomainUnlistedNotBool},
 		{fm: "unlisted: true\ndescription: [x", err: ErrInvalidYAML},
 		{fm: "- a", err: ErrInvalidYAML},
+		{fm: "unlisted: !!bool \"true\"", err: ErrDomainUnlistedNotBool},
+		{fm: "unlisted: !!bool 'false'", err: ErrDomainUnlistedNotBool},
+		{fm: "unlisted: !!bool |\n  true", err: ErrDomainUnlistedNotBool},
+		{fm: "unlisted: on", err: ErrDomainUnlistedNotBool},
 	} {
 		d, err := ParseDomain([]byte("---\n" + tc.fm + "\n---\nbody\n"))
 		if (tc.err == nil && err != nil) || (tc.err != nil && !errors.Is(err, tc.err)) {
@@ -79,5 +84,30 @@ func TestUnlistedIsBool_NamesTheKind(t *testing.T) {
 	}
 	if err := checkDomainUnlisted([]byte("a: [")); !errors.Is(err, ErrInvalidYAML) {
 		t.Errorf("invalid YAML: err = %v, want ErrInvalidYAML", err)
+	}
+}
+
+// Spec: §4.5.1 (A DOMAIN.md that does not parse) — a key the section does not
+// define, at the top level, under discovery, or through a merge key, is named
+// as unknown, so a misspelled Unlisted is reported rather than read as false.
+// A file that does not parse reports no unknown key.
+func TestDomainUnknownFields(t *testing.T) {
+	t.Parallel()
+	for fm, want := range map[string]string{
+		"unlisted: true\ndescription: d\ninclude: [a]\nexclude: [b]\ndiscovery:\n  max_depth: 2\n  keywords: [k]": "",
+		"Unlisted: true":                             "Unlisted",
+		"unlist: true\ntitle: x":                     "title,unlist",
+		"discovery:\n  maxdepth: 2\n  featured: [a]": "discovery.maxdepth",
+		"base: &b {Unlisted: true}\n<<: *b":          "Unlisted,base",
+		"<<: [{summary: d}]":                         "summary",
+		"unlisted: \"true\"\nUnlisted: true":         "",
+	} {
+		got := strings.Join(DomainUnknownFields([]byte("---\n"+fm+"\n---\n")), ",")
+		if got != want {
+			t.Errorf("%q: unknown fields = %q, want %q", fm, got, want)
+		}
+	}
+	if got := DomainUnknownFields([]byte("no frontmatter\n")); got != nil {
+		t.Errorf("no frontmatter: unknown fields = %v, want nil", got)
 	}
 }

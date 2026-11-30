@@ -623,9 +623,13 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	// an artifact lint rule.
 	res.Advisories = append(res.Advisories, domainAdvisories...)
 	// Spec: §4.5.1 (A DOMAIN.md that does not parse) — the registry reads such
-	// a file as unlisted: true, so the cycle warns its author.
+	// a file as unlisted: true, and a key the section does not define sets
+	// nothing, so the cycle warns its author of either.
 	for _, dr := range domainRecs {
 		if diag, bad := lint.DomainUnparseable(dr.Path, dr.Raw); bad {
+			res.Advisories = append(res.Advisories, diag)
+		}
+		if diag, bad := lint.DomainUnknownFields(dr.Path, dr.Raw); bad {
 			res.Advisories = append(res.Advisories, diag)
 		}
 	}

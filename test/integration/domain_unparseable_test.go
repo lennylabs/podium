@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/layer"
@@ -180,6 +181,35 @@ func TestDomainUnparseable_CrossLayerMerge(t *testing.T) {
 			}
 			if loads, listed, searched := duView(t, st, carol); !loads || !listed || !searched {
 				t.Errorf("carol (does not see fin): load_domain=%v root-listed=%v search=%v, want visible", loads, listed, searched)
+			}
+		})
+	}
+}
+
+// Spec: §4.5.1 (A DOMAIN.md that does not parse) — a misspelled unlisted key
+// parses and sets nothing, so the folder stays listed, and the cycle reports
+// the key with the lint.domain_unknown_field warning.
+func TestDomainUnparseable_MisspelledKeyIsReported(t *testing.T) {
+	carol := layer.Identity{Sub: "carol", IsAuthenticated: true}
+	for name, st := range duStores(t) {
+		t.Run(name, func(t *testing.T) {
+			res := duIngest(t, st, "org", map[string]string{
+				"_internal/DOMAIN.md":        "---\nUnlisted: true\n---\n",
+				"_internal/plans/DOMAIN.md":  "---\ndescription: internal plans\n---\n",
+				"_internal/plans/a/SKILL.md": duSkill("a"),
+				"_internal/plans/b/SKILL.md": duSkill("b"),
+			})
+			reported := false
+			for _, d := range res.Advisories {
+				if d.Code == "lint.domain_unknown_field" && d.ArtifactID == "_internal" && strings.Contains(d.Message, "Unlisted") {
+					reported = true
+				}
+			}
+			if !reported {
+				t.Errorf("advisories = %+v, want lint.domain_unknown_field for _internal naming Unlisted", res.Advisories)
+			}
+			if loads, _, _ := duView(t, st, carol); !loads {
+				t.Errorf("_internal is hidden, want it listed: a misspelled key sets nothing")
 			}
 		})
 	}
