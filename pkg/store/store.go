@@ -883,19 +883,18 @@ type VectorOutbox interface {
 
 // classifyExistingManifest decides a put that found rec's (tenant, artifact,
 // version) already stored and did not revive it. A different content hash is
-// an immutability violation. So is a tombstoned row another layer contributed:
-// §7.3.1 lets only the contributing layer restore a version the removed-artifact
-// rule tombstoned, and the key stays held until the purge, so a put from
-// another layer cannot take it. Reporting that put as idempotent would count
-// an artifact as stored that no read path serves. Anything else is the same
-// bytes put again, which is a no-op.
+// an immutability violation. So is any row another layer contributed, served
+// or tombstoned, whatever its hash: §7.3.1 lets only the contributing layer
+// restore a version the removed-artifact rule tombstoned, and the identical
+// bytes in another layer's served row are that layer's version, which the
+// put did not store. Reporting either put as idempotent would count an
+// artifact as stored for this layer that belongs to another, and would let a
+// §4.6 takeover round leave a user-defined row holding the version. The same
+// layer's identical bytes put again are a no-op.
 //
-// Spec: §7.3.1 (Removed artifacts)
-func classifyExistingManifest(rec ManifestRecord, hash, layer string, deleted bool) error {
-	if hash != rec.ContentHash {
-		return ErrImmutableViolation
-	}
-	if deleted && layer != rec.Layer {
+// Spec: §7.3.1 (Ingest cases, Removed artifacts), §4.6 (Collisions)
+func classifyExistingManifest(rec ManifestRecord, hash, layer string) error {
+	if hash != rec.ContentHash || layer != rec.Layer {
 		return ErrImmutableViolation
 	}
 	return nil

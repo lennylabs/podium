@@ -484,15 +484,14 @@ func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pe
 		// The row already existed (a prior ingest, or the winner of a
 		// concurrent race). Read the stored hash back to classify.
 		var existing, layer string
-		var deleted bool
 		err = ex.QueryRowContext(ctx, `
-			SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
+			SELECT content_hash, layer FROM manifests
 			WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
+			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer)
 		if err != nil {
 			return err
 		}
-		return classifyExistingManifest(rec, existing, layer, deleted)
+		return classifyExistingManifest(rec, existing, layer)
 	}
 	if pending == nil {
 		return nil
