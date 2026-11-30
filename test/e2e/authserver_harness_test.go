@@ -126,11 +126,16 @@ type authServer struct {
 // claims; Groups carries the JWT groups claim; Scopes carries §6.3.1
 // "podium:*" OAuth scope grants that narrow the caller's surface.
 type authIdentity struct {
-	Sub    string
-	Email  string
-	Org    string
-	Groups []string
-	Scopes []string
+	Sub   string
+	Email string
+	// UnverifiedEmail mints Email without email_verified, the token of an
+	// identity provider that did not verify the address. By default Email is
+	// minted with email_verified true, so it is the caller's verified email
+	// (§4.6).
+	UnverifiedEmail bool
+	Org             string
+	Groups          []string
+	Scopes          []string
 }
 
 // startAuthServer boots a standalone registry behind the injected-session-token
@@ -252,6 +257,9 @@ func (as *authServer) token(id authIdentity) string {
 	claims := injClaims(id.Sub)
 	if id.Email != "" {
 		claims["email"] = id.Email
+		if !id.UnverifiedEmail {
+			claims["email_verified"] = true
+		}
 	}
 	if id.Org != "" {
 		claims["org_id"] = id.Org

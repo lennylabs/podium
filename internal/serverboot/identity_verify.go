@@ -21,9 +21,10 @@ import (
 // narrowing). A verification failure is returned verbatim so the server
 // maps identity.ErrUntrustedRuntime / identity.ErrTokenExpired (and the
 // typed *identity.UntrustedRuntimeError carrying the issuer) to the §6.10
-// envelope.
-func injectedTokenVerifier(keys identity.RuntimeKeyVerifierStore, audiences []string, groups *identity.IdpGroupMapping) func(*http.Request) (layer.Identity, error) {
-	verify := keys.JWTVerifier(audiences, nil)
+// envelope. claimOpts set the claim-recording rules, such as the §4.6
+// unverified-email opt-out.
+func injectedTokenVerifier(keys identity.RuntimeKeyVerifierStore, audiences []string, groups *identity.IdpGroupMapping, claimOpts ...identity.ClaimOption) func(*http.Request) (layer.Identity, error) {
+	verify := keys.JWTVerifier(audiences, nil, claimOpts...)
 	return func(r *http.Request) (layer.Identity, error) {
 		id, err := verify(bearerToken(r))
 		if err != nil {

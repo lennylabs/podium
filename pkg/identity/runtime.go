@@ -71,7 +71,7 @@ func NewRuntimeKeyRegistry() *RuntimeKeyRegistry {
 // file-persisted variant satisfy it.
 type RuntimeKeyVerifierStore interface {
 	All() []RuntimeKey
-	JWTVerifier(audiences []string, clock func() jwt.NumericDate) func(string) (Identity, error)
+	JWTVerifier(audiences []string, clock func() jwt.NumericDate, opts ...ClaimOption) func(string) (Identity, error)
 }
 
 // Register adds or replaces a runtime's key.
@@ -133,8 +133,9 @@ func (r *RuntimeKeyRegistry) Lookup(issuer string) (RuntimeKey, bool) {
 // audiences is the accepted-audience set the registry answers to, formed by
 // NormalizeAudiences, and a token verifies when its aud claim carries at
 // least one member (§6.3.3). clock is optional; when nil the verifier uses
-// the system clock.
-func (r *RuntimeKeyRegistry) JWTVerifier(audiences []string, clock func() jwt.NumericDate) func(string) (Identity, error) {
+// the system clock. claimOpts set the claim-recording rules, such as
+// AcceptUnverifiedEmail.
+func (r *RuntimeKeyRegistry) JWTVerifier(audiences []string, clock func() jwt.NumericDate, claimOpts ...ClaimOption) func(string) (Identity, error) {
 	accepted := NormalizeAudiences(audiences)
 	return func(raw string) (Identity, error) {
 		if raw == "" {
@@ -214,7 +215,11 @@ func (r *RuntimeKeyRegistry) JWTVerifier(audiences []string, clock func() jwt.Nu
 		if err := validateActor(claims["act"], issuer); err != nil {
 			return Identity{}, untrusted(issuer, err.Error())
 		}
-		id, err := claimIdentity(claims, claimNames{})
+		var names claimNames
+		for _, opt := range claimOpts {
+			opt(&names)
+		}
+		id, err := claimIdentity(claims, names)
 		if err != nil {
 			return Identity{}, untrusted(issuer, err.Error())
 		}
@@ -226,10 +231,42 @@ func (r *RuntimeKeyRegistry) JWTVerifier(audiences []string, clock func() jwt.Nu
 // read from (§6.3.1). An empty field selects the default key: "sub" for the
 // subject and "groups" for group membership. The oidc-jwt verifier fills both
 // from configuration (§6.3.3); the §6.3.2 runtime verifier passes the zero
-// value, so it reads the default keys.
+// value, so it reads the default keys. AcceptUnverifiedEmail records the email
+// claim whatever email_verified holds (§13.12 PODIUM_ACCEPT_UNVERIFIED_EMAIL);
+// both verifiers set it through ClaimOption.
 type claimNames struct {
-	Subject string
-	Groups  string
+	Subject               string
+	Groups                string
+	AcceptUnverifiedEmail bool
+}
+
+// ClaimOption sets a rule a request-time JWT verifier applies when it records
+// the caller's claims. The oidc-jwt verifier takes it through
+// WithClaimOptions and the §6.3.2 runtime verifier through JWTVerifier.
+type ClaimOption func(*claimNames)
+
+// AcceptUnverifiedEmail makes the verifier record the token's email claim as
+// the caller's verified email whatever its email_verified claim holds (§4.6,
+// §13.12 PODIUM_ACCEPT_UNVERIFIED_EMAIL). Without it, an email the identity
+// provider did not mark verified is not recorded, so it matches no users:
+// entry and no SCIM member name.
+func AcceptUnverifiedEmail(accept bool) ClaimOption {
+	return func(n *claimNames) { n.AcceptUnverifiedEmail = accept }
+}
+
+// emailVerified reports whether the email_verified claim marks the email
+// verified (§4.6): the JSON boolean true, or the string "true" that some
+// identity providers emit. Every other value, an absent claim included, is
+// unverified.
+func emailVerified(v any) bool {
+	switch b := v.(type) {
+	case bool:
+		return b
+	case string:
+		return b == "true"
+	default:
+		return false
+	}
 }
 
 // claimIdentity builds the §6.3.1 caller Identity from the standard claim set
@@ -238,7 +275,8 @@ type claimNames struct {
 // plus email, org_id, the group claim named by names.Groups (default "groups"),
 // and the fine-grained "podium:*" scope claims (both the RFC 6749
 // space-delimited "scope" and the Azure-style "scp", in string or array form).
-// The subject claim is read exactly, with no fallback to another key, so a
+// The email is recorded only when email_verified marks it verified, unless
+// names.AcceptUnverifiedEmail is set (§4.6). The subject claim is read exactly, with no fallback to another key, so a
 // token that does not carry the named claim is rejected. The group claim is
 // read in the array form, where each string element is one group, and in the
 // single-string form an IdP emits for a caller in exactly one group, where the
@@ -256,7 +294,10 @@ func claimIdentity(claims jwt.MapClaims, names claimNames) (Identity, error) {
 		return Identity{}, fmt.Errorf("%s claim missing", subKey)
 	}
 	id := Identity{Sub: sub, IsAuthenticated: true}
-	if email, ok := claims["email"].(string); ok {
+	// Spec: §4.6 — the email counts toward users: and SCIM member matching
+	// only when the identity provider verified it, because an unverified
+	// address is one its holder has not shown they control.
+	if email, ok := claims["email"].(string); ok && (names.AcceptUnverifiedEmail || emailVerified(claims["email_verified"])) {
 		id.Email = email
 	}
 	if org, ok := claims["org_id"].(string); ok {
