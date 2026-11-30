@@ -21,6 +21,44 @@ func SCIMSuite(t *testing.T, factory Factory) {
 	t.Run("SCIMVersionedWrites", func(t *testing.T) { scimVersionedWrites(t, factory(t)) })
 	t.Run("SCIMConcurrentGroupUpdates", func(t *testing.T) { scimConcurrentGroupUpdates(t, factory(t)) })
 	t.Run("SCIMUserNameKeyRequired", func(t *testing.T) { scimUserNameKeyRequired(t, factory(t)) })
+	t.Run("SCIMLockedUpdates", func(t *testing.T) { scimLockedUpdates(t, factory(t)) })
+}
+
+// Spec: §6.3.1 — a store that reads a SCIM resource under a lock in the
+// write transaction applies the change to the row it read: a missing row is
+// ErrNotFound, an error from apply writes nothing, and a success writes the
+// result at the next version with the group's members carried through.
+func scimLockedUpdates(t *testing.T, s store.Store) {
+	t.Helper()
+	l, ok := s.(store.SCIMRowLocker)
+	if !ok {
+		t.Skip("store does not read SCIM rows under a lock")
+	}
+	ctx := context.Background()
+	mustCreateTenant(t, s, "a")
+	u := scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u1", UserName: "alice", Active: true})))(t, "create alice")
+	g := scimMust(s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g1", DisplayName: "eng", MemberIDs: []string{"u1"}}))(t, "create eng")
+	refuse := errors.New("refused")
+	_, missingUser := l.UpdateSCIMUserLocked(ctx, "a", "nope", func(u store.SCIMUser) (store.SCIMUser, error) { return u, nil })
+	_, missingGroup := l.UpdateSCIMGroupLocked(ctx, "a", "nope", func(g store.SCIMGroup) (store.SCIMGroup, error) { return g, nil })
+	_, refusedUser := l.UpdateSCIMUserLocked(ctx, "a", "u1", func(store.SCIMUser) (store.SCIMUser, error) { return store.SCIMUser{}, refuse })
+	_, refusedGroup := l.UpdateSCIMGroupLocked(ctx, "a", "g1", func(store.SCIMGroup) (store.SCIMGroup, error) { return store.SCIMGroup{}, refuse })
+	gotU := scimMust(l.UpdateSCIMUserLocked(ctx, "a", "u1", func(u store.SCIMUser) (store.SCIMUser, error) {
+		u.Active = false
+		return u, nil
+	}))(t, "deactivate alice")
+	gotG := scimMust(l.UpdateSCIMGroupLocked(ctx, "a", "g1", func(g store.SCIMGroup) (store.SCIMGroup, error) {
+		g.MemberIDs = append(g.MemberIDs, "u2")
+		return g, nil
+	}))(t, "add u2")
+	ok = errors.Is(missingUser, store.ErrNotFound) && errors.Is(missingGroup, store.ErrNotFound) &&
+		errors.Is(refusedUser, refuse) && errors.Is(refusedGroup, refuse) &&
+		!gotU.Active && gotU.Version == u.Version+1 &&
+		gotG.Version == g.Version+1 && len(gotG.MemberIDs) == 2 && gotG.MemberIDs[0] == "u1" && gotG.MemberIDs[1] == "u2"
+	if !ok {
+		t.Fatalf("missing %v/%v, refused %v/%v, user %+v (was v%d), group %+v (was v%d)",
+			missingUser, missingGroup, refusedUser, refusedGroup, gotU, u.Version, gotG, g.Version)
+	}
 }
 
 // Spec: §6.3.1 — the store's unique index compares the userName key the

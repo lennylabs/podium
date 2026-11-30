@@ -580,3 +580,134 @@ func (p *Postgres) SCIMGroupMembers(ctx context.Context, tenantID, displayName s
 	})
 	return out, err
 }
+
+// lockClause is the row lock a locked read takes: FOR UPDATE on Postgres.
+// SQLite has no row locks; its locked update runs in a BEGIN IMMEDIATE
+// transaction, which holds the database write lock from its first read.
+func (d scimSQL) lockClause() string {
+	if d.pg {
+		return " FOR UPDATE"
+	}
+	return ""
+}
+
+// lockedUpdateUser reads the user under the transaction's lock, applies
+// apply, and writes the result at the version it read. The caller runs it
+// inside a write transaction.
+//
+// Spec: §6.3.1
+func (d scimSQL) lockedUpdateUser(ctx context.Context, tx sqlExec, tenantID, id string, apply func(SCIMUser) (SCIMUser, error)) (SCIMUser, error) {
+	row, err := scanSCIMUser(tx.QueryRowContext(ctx, d.q(`SELECT `+scimUserCols+` FROM scim_users WHERE tenant_id = ? AND id = ?`+d.lockClause()), tenantID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return SCIMUser{}, ErrNotFound
+	}
+	if err != nil {
+		return SCIMUser{}, err
+	}
+	next, err := apply(row)
+	if err != nil {
+		return SCIMUser{}, err
+	}
+	next.TenantID, next.ID, next.Version = row.TenantID, row.ID, row.Version
+	return d.updateUser(ctx, tx, next)
+}
+
+// lockedUpdateGroup is lockedUpdateUser for a group and its members.
+//
+// Spec: §6.3.1
+func (d scimSQL) lockedUpdateGroup(ctx context.Context, tx sqlExec, tenantID, id string, apply func(SCIMGroup) (SCIMGroup, error)) (SCIMGroup, error) {
+	row, err := scanSCIMGroup(tx.QueryRowContext(ctx, d.q(`SELECT `+scimGroupCols+` FROM scim_groups WHERE tenant_id = ? AND id = ?`+d.lockClause()), tenantID, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return SCIMGroup{}, ErrNotFound
+	}
+	if err != nil {
+		return SCIMGroup{}, err
+	}
+	if row.MemberIDs, err = d.members(ctx, tx, tenantID, id); err != nil {
+		return SCIMGroup{}, err
+	}
+	next, err := apply(row)
+	if err != nil {
+		return SCIMGroup{}, err
+	}
+	next.TenantID, next.ID, next.Version = row.TenantID, row.ID, row.Version
+	return d.updateGroup(ctx, tx, next)
+}
+
+// immediateTx runs fn in a BEGIN IMMEDIATE transaction on a dedicated
+// connection. The transaction takes the SQLite write lock before its first
+// read, waiting up to the busy timeout for another writer, so a read and the
+// write that depends on it cannot be split by a writer on another
+// connection. A deferred transaction would instead fail with SQLITE_BUSY when
+// it upgrades from reading to writing after another connection wrote.
+func (s *SQLite) immediateTx(ctx context.Context, fn func(ex sqlExec) error) (err error) {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	if err := fn(conn); err != nil {
+		// The rollback runs on a fresh context so a cancelled request still
+		// releases the write lock.
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		return err
+	}
+	return nil
+}
+
+// UpdateSCIMUserLocked implements SCIMRowLocker on SQLite.
+//
+// Spec: §6.3.1
+func (s *SQLite) UpdateSCIMUserLocked(ctx context.Context, tenantID, id string, apply func(SCIMUser) (SCIMUser, error)) (out SCIMUser, err error) {
+	err = s.immediateTx(ctx, func(ex sqlExec) (err error) {
+		out, err = sqliteSCIM.lockedUpdateUser(ctx, ex, tenantID, id, apply)
+		return err
+	})
+	return out, err
+}
+
+// UpdateSCIMGroupLocked implements SCIMRowLocker on SQLite.
+//
+// Spec: §6.3.1
+func (s *SQLite) UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string, apply func(SCIMGroup) (SCIMGroup, error)) (out SCIMGroup, err error) {
+	err = s.immediateTx(ctx, func(ex sqlExec) (err error) {
+		out, err = sqliteSCIM.lockedUpdateGroup(ctx, ex, tenantID, id, apply)
+		return err
+	})
+	return out, err
+}
+
+// UpdateSCIMUserLocked implements SCIMRowLocker on Postgres: the read takes
+// a row lock (SELECT ... FOR UPDATE) in the write transaction, so concurrent
+// writers on any replica queue on the row.
+//
+// Spec: §6.3.1
+func (p *Postgres) UpdateSCIMUserLocked(ctx context.Context, tenantID, id string, apply func(SCIMUser) (SCIMUser, error)) (out SCIMUser, err error) {
+	err = p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) error {
+		return inTx(ctx, c.BeginTx, func(tx *sql.Tx) (err error) {
+			out, err = pgSCIM.lockedUpdateUser(ctx, tx, tenantID, id, apply)
+			return err
+		})
+	})
+	return out, err
+}
+
+// UpdateSCIMGroupLocked implements SCIMRowLocker on Postgres.
+//
+// Spec: §6.3.1
+func (p *Postgres) UpdateSCIMGroupLocked(ctx context.Context, tenantID, id string, apply func(SCIMGroup) (SCIMGroup, error)) (out SCIMGroup, err error) {
+	err = p.pgSCIMDo(ctx, tenantID, func(c *sql.Conn) error {
+		return inTx(ctx, c.BeginTx, func(tx *sql.Tx) (err error) {
+			out, err = pgSCIM.lockedUpdateGroup(ctx, tx, tenantID, id, apply)
+			return err
+		})
+	})
+	return out, err
+}

@@ -539,6 +539,8 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrPersist):
 		writeSCIMError(w, http.StatusInternalServerError, "", ErrPersist.Error())
 	case errors.Is(err, ErrBusy):
+		// Spec: §6.3.1 — the identity provider retries after a second.
+		w.Header().Set("Retry-After", "1")
 		writeSCIMError(w, http.StatusServiceUnavailable, "", ErrBusy.Error())
 	case errors.Is(err, errBodyTooLarge):
 		writeSCIMError(w, http.StatusRequestEntityTooLarge, "", errBodyTooLarge.Error())

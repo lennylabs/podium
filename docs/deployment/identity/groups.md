@@ -116,7 +116,7 @@ The receiver applies the SCIM `PatchOp` requests that Okta and Entra ID send for
 
 - The receiver reads at most `PODIUM_SCIM_MAX_BODY_BYTES` of a request body, 1 MiB by default. A `POST`, `PUT`, or `PATCH` with a larger body returns HTTP 413 and changes nothing. A value that is not a positive integer refuses startup with `config.invalid`, and `podium config show --server` reports it.
 - A write that the metadata store does not commit changes nothing and returns HTTP 500 with no SCIM error type, so the identity provider retries the request. The registry log names the cause.
-- A `PUT` or `PATCH` writes a user or group only while it still holds the version the request read. When another request changed it first, on this replica or another one, the receiver reads it again and reapplies the request, up to 8 attempts in all, and then returns HTTP 503 with no SCIM error type and changes nothing.
+- Concurrent `PUT` and `PATCH` requests on one user or group wait for each other. A replica queues the requests it receives for one resource, and the write reads the resource under a lock in the metadata store (a row lock on Postgres, the database write lock on SQLite), so requests on different replicas queue as well. A write still applies only to the version it read: when another writer changed the resource first, the receiver reads it again and reapplies the request, up to 8 attempts in all, and then returns HTTP 503 with a `Retry-After` header and no SCIM error type, and changes nothing.
 
 The [HTTP API reference](../../reference/http-api#scim-provisioning) lists the route with the other registry endpoints.
 

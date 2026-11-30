@@ -28,6 +28,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -208,6 +209,8 @@ func contains(haystack, needle string) bool {
 // Spec: §4.7.1, §6.3.1
 type Directory struct {
 	db store.SCIMDirectoryStore
+	// locks serializes this process's writes to one resource.
+	locks resourceLocks
 	// newID returns the opaque part of a generated resource id. Tests
 	// substitute it to force a collision; NewDirectory installs
 	// newRandomID.
@@ -326,21 +329,27 @@ func (m *Directory) ReplaceUser(ctx context.Context, tenant, id string, u User) 
 //
 // Spec: §6.3.1
 func (m *Directory) PatchUser(ctx context.Context, tenant, id string, apply func(User) (User, error)) (User, error) {
-	for attempt := range maxWriteAttempts {
-		row, err := m.db.GetSCIMUser(ctx, tenant, id)
-		if err != nil {
-			return User{}, storeErr(err)
-		}
+	defer m.locks.lock("u\x00" + tenant + "\x00" + id)()
+	var applyErr error
+	step := func(row store.SCIMUser) (store.SCIMUser, error) {
 		next, err := apply(userFromRow(row))
-		if err != nil {
-			return User{}, err
+		if err == nil {
+			err = validUser(next)
 		}
-		if err := validUser(next); err != nil {
-			return User{}, err
+		if err != nil {
+			applyErr = err
+			return store.SCIMUser{}, err
 		}
 		row.ExternalID, row.UserName, row.Email, row.Active = next.ExternalID, next.UserName, next.Email, next.Active
 		row.UserNameKey = NameFold(next.UserName)
-		out, err := m.db.UpdateSCIMUser(ctx, row)
+		return row, nil
+	}
+	for attempt := range maxWriteAttempts {
+		applyErr = nil
+		out, err := m.updateUser(ctx, tenant, id, step)
+		if applyErr != nil {
+			return User{}, applyErr
+		}
 		if !errors.Is(err, store.ErrSCIMStale) {
 			if err != nil {
 				return User{}, storeErr(err)
@@ -352,6 +361,24 @@ func (m *Directory) PatchUser(ctx context.Context, tenant, id string, apply func
 		}
 	}
 	return User{}, ErrBusy
+}
+
+// updateUser reads the user, applies step, and writes the result at the
+// version it read: inside one transaction under a row lock on a store that
+// offers store.SCIMRowLocker, and as a versioned read and update otherwise.
+func (m *Directory) updateUser(ctx context.Context, tenant, id string, step func(store.SCIMUser) (store.SCIMUser, error)) (store.SCIMUser, error) {
+	if l, ok := m.db.(store.SCIMRowLocker); ok {
+		return l.UpdateSCIMUserLocked(ctx, tenant, id, step)
+	}
+	row, err := m.db.GetSCIMUser(ctx, tenant, id)
+	if err != nil {
+		return store.SCIMUser{}, err
+	}
+	next, err := step(row)
+	if err != nil {
+		return store.SCIMUser{}, err
+	}
+	return m.db.UpdateSCIMUser(ctx, next)
 }
 
 // DeleteUser removes the user from tenant's directory and from that
@@ -420,20 +447,26 @@ func (m *Directory) ReplaceGroup(ctx context.Context, tenant, id string, g Group
 //
 // Spec: §6.3.1
 func (m *Directory) PatchGroup(ctx context.Context, tenant, id string, apply func(Group) (Group, error)) (Group, error) {
-	for attempt := range maxWriteAttempts {
-		row, err := m.db.GetSCIMGroup(ctx, tenant, id)
-		if err != nil {
-			return Group{}, storeErr(err)
-		}
+	defer m.locks.lock("g\x00" + tenant + "\x00" + id)()
+	var applyErr error
+	step := func(row store.SCIMGroup) (store.SCIMGroup, error) {
 		next, err := apply(groupFromRow(row))
-		if err != nil {
-			return Group{}, err
+		if err == nil {
+			err = validGroup(next)
 		}
-		if err := validGroup(next); err != nil {
-			return Group{}, err
+		if err != nil {
+			applyErr = err
+			return store.SCIMGroup{}, err
 		}
 		row.DisplayName, row.MemberIDs = next.DisplayName, next.MemberIDs
-		out, err := m.db.UpdateSCIMGroup(ctx, row)
+		return row, nil
+	}
+	for attempt := range maxWriteAttempts {
+		applyErr = nil
+		out, err := m.updateGroup(ctx, tenant, id, step)
+		if applyErr != nil {
+			return Group{}, applyErr
+		}
 		if !errors.Is(err, store.ErrSCIMStale) {
 			if err != nil {
 				return Group{}, storeErr(err)
@@ -445,6 +478,61 @@ func (m *Directory) PatchGroup(ctx context.Context, tenant, id string, apply fun
 		}
 	}
 	return Group{}, ErrBusy
+}
+
+// updateGroup is updateUser for a group and its members.
+func (m *Directory) updateGroup(ctx context.Context, tenant, id string, step func(store.SCIMGroup) (store.SCIMGroup, error)) (store.SCIMGroup, error) {
+	if l, ok := m.db.(store.SCIMRowLocker); ok {
+		return l.UpdateSCIMGroupLocked(ctx, tenant, id, step)
+	}
+	row, err := m.db.GetSCIMGroup(ctx, tenant, id)
+	if err != nil {
+		return store.SCIMGroup{}, err
+	}
+	next, err := step(row)
+	if err != nil {
+		return store.SCIMGroup{}, err
+	}
+	return m.db.UpdateSCIMGroup(ctx, next)
+}
+
+// resourceLocks serializes, inside one process, the replaces and patches of
+// one resource, so concurrent requests on one replica queue instead of
+// invalidating each other's versioned writes. An entry lives only while a
+// writer holds or waits for it.
+type resourceLocks struct {
+	// mu guards m.
+	mu sync.Mutex
+	m  map[string]*resourceLock
+}
+
+type resourceLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes the lock of key and returns its release.
+func (r *resourceLocks) lock(key string) func() {
+	r.mu.Lock()
+	if r.m == nil {
+		r.m = map[string]*resourceLock{}
+	}
+	l := r.m[key]
+	if l == nil {
+		l = &resourceLock{}
+		r.m[key] = l
+	}
+	l.refs++
+	r.mu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		r.mu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(r.m, key)
+		}
+		r.mu.Unlock()
+	}
 }
 
 // DeleteGroup removes the group from tenant's directory; a missing id is a

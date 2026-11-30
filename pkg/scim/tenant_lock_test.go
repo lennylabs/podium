@@ -12,8 +12,8 @@ import (
 // Spec: §4.7.1, §6.3.1 — a request on one tenant's directory does not wait
 // for a write to another tenant's directory. The test holds a PATCH on acme
 // inside its apply function, which runs while the store holds acme's
-// directory, and checks that globex's group expansion, reads, and (on the
-// memory store) writes complete meanwhile. Before the fix one lock covered
+// directory, and checks that globex's group expansion and reads complete
+// meanwhile, and on the memory store its writes as well. Before the fix one lock covered
 // every tenant, so each of them waited until acme's PATCH returned.
 func TestStore_TenantWriteDoesNotBlockOtherTenant(t *testing.T) {
 	t.Parallel()
@@ -25,7 +25,10 @@ func TestStore_TenantWriteDoesNotBlockOtherTenant(t *testing.T) {
 				t.Fatalf("OpenSQLite: %v", err)
 			}
 			t.Cleanup(func() { _ = db.Close() })
-			return scim.NewDirectory(db), true
+			// SQLite admits one writing transaction at a time, so writes of
+			// all tenants are serialized; reads and the expansion still do
+			// not wait.
+			return scim.NewDirectory(db), false
 		},
 	}
 	for name, open := range stores {
