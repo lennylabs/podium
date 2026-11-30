@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -186,6 +187,14 @@ func TestRecoveredPanicIsLoggedWithItsStack(t *testing.T) {
 	if want := "yamlsafe: the YAML decoder panicked in the decode of a nil node into *map[string]interface {}"; !strings.Contains(buf.String(), want) {
 		t.Errorf("log does not contain %q:\n%s", want, buf.String())
 	}
+
+	buf.Reset()
+	if _, err := Documents([]byte("{}\n---\n"+mergeWithMappingKey), &target{}, &target{}); !errors.Is(err, ErrUnprocessable) {
+		t.Fatalf("Documents = %v, want ErrUnprocessable", err)
+	}
+	if want := "yamlsafe: the YAML decoder panicked in the decode of document 2 of a stream into *yamlsafe.target"; !strings.Contains(buf.String(), want) {
+		t.Errorf("log does not contain %q:\n%s", want, buf.String())
+	}
 }
 
 // Spec: §4.1 (Unparseable manifests), §7.5.2 — the alias and depth limits of
@@ -327,7 +336,7 @@ func checkImports(t *testing.T, f sourceFile) bool {
 			return true
 		}
 		if id, ok := sel.X.(*ast.Ident); ok && id.Name == name && (sel.Sel.Name == "Unmarshal" || sel.Sel.Name == "NewDecoder") {
-			t.Errorf("%s uses %s.%s; decode with yamlsafe.Unmarshal", f.path, name, sel.Sel.Name)
+			t.Errorf("%s uses %s.%s; decode with yamlsafe.Unmarshal, or yamlsafe.Documents for a stream", f.path, name, sel.Sel.Name)
 		}
 		return true
 	})
@@ -378,4 +387,32 @@ func checkDecodeCalls(t *testing.T, dir string, f sourceFile) {
 		t.Errorf("%s calls Decode in package %s, which imports gopkg.in/yaml.v3; decode a yaml.Node with yamlsafe.Decode", f.path, dir)
 		return true
 	})
+}
+
+// Spec: §7.5.2 (defaults.attestation) — Documents decodes the documents of a
+// stream in order, reports how many decoded, and returns ErrUnprocessable for
+// a document that makes the decoder panic, io.EOF past the last document, and
+// the decoder's own error for a document that does not parse.
+func TestDocuments_DecodesTheStreamInOrder(t *testing.T) {
+	t.Parallel()
+	var a, b target
+	n, err := Documents([]byte("defaults: {a: 1}\n---\ndefaults: {a: 2}\n"), &a, &b)
+	if n != 2 || err != nil || a.Defaults.A != 1 || b.Defaults.A != 2 {
+		t.Fatalf("Documents = %d, %v, %+v, %+v, want both documents", n, err, a, b)
+	}
+
+	n, err = Documents([]byte("defaults: {a: 1}\n"), &a, &b)
+	if n != 1 || !errors.Is(err, io.EOF) {
+		t.Fatalf("Documents of one document = %d, %v, want 1, io.EOF", n, err)
+	}
+
+	n, err = Documents([]byte("defaults: {a: 1}\n---\n"+mergeWithMappingKey), &a, &b)
+	if n != 1 || !errors.Is(err, ErrUnprocessable) {
+		t.Fatalf("Documents with a panicking second document = %d, %v, want 1, ErrUnprocessable", n, err)
+	}
+
+	n, err = Documents([]byte("a: [unclosed\n"), &a)
+	if n != 0 || err == nil || errors.Is(err, ErrUnprocessable) {
+		t.Fatalf("Documents of invalid YAML = %d, %v, want 0 and the decoder's own error", n, err)
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/sign"
 )
@@ -303,7 +304,7 @@ func sigstoreRequestTimeout() (time.Duration, error) {
 	if v == "" {
 		return sign.DefaultRequestTimeout, nil
 	}
-	d, err := time.ParseDuration(v)
+	d, err := duration.Parse(v)
 	if err != nil || d <= 0 {
 		return 0, fmt.Errorf("config.invalid: PODIUM_SIGSTORE_REQUEST_TIMEOUT %q is not a positive duration such as 60s", raw)
 	}

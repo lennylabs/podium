@@ -15,7 +15,6 @@ is a string and not a boolean.
 
 from __future__ import annotations
 
-import datetime
 import math
 import os
 import re
@@ -48,7 +47,9 @@ _TAG = "tag:yaml.org,2002:"
 _STR, _BOOL, _NULL, _MERGE = _TAG + "str", _TAG + "bool", _TAG + "null", _TAG + "merge"
 
 
-_BOM = "\ufeff".encode("utf-8")
+# The byte order marks of the encodings yaml.v3 reads: UTF-8, UTF-16LE, and
+# UTF-16BE.
+_BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
 
 
 class BlockError(ValueError):
@@ -89,7 +90,9 @@ _TIMESTAMPS = (
 def _go_int(s: str, base: int = 0, signed: bool = True) -> bool:
     """Report whether Go's strconv.ParseInt (or ParseUint) accepts s."""
     neg = False
-    if s[:1] in "+-":
+    # "" in "+-" is true, so the test reads the first character itself: a
+    # plain "0b" or "0o" leaves nothing after its prefix.
+    if s and s[0] in "+-":
         if not signed:
             return False
         neg = s[0] == "-"
@@ -111,9 +114,45 @@ def _go_int(s: str, base: int = 0, signed: bool = True) -> bool:
 def _go_float(s: str) -> bool:
     """Report whether Go's strconv.ParseFloat accepts s within range."""
     try:
-        return math.isfinite(float(s)) and "_" not in s
+        # Python's float also reads digits of other scripts, which Go does not.
+        return s.isascii() and math.isfinite(float(s)) and "_" not in s
     except ValueError:
         return False
+
+
+def _underscore_ok(s: str) -> bool:
+    """Port of strconv's underscoreOK for a scalar with no sign or base prefix."""
+    saw = "^"
+    for ch in s:
+        if ch.isascii() and ch.isdigit():
+            saw = "0"
+        elif ch == "_":
+            if saw != "0":
+                return False
+            saw = "_"
+        elif saw == "_":
+            return False
+        else:
+            saw = "!"
+    return saw != "_"
+
+
+def _go_float_dot(s: str) -> bool:
+    """Report whether strconv.ParseFloat takes s, a scalar that begins with ".".
+
+    ParseFloat reads an underscore between two digits, so ".1_0" is a float.
+    """
+    return _underscore_ok(s) and bool(_YAML_FLOAT.match(s.replace("_", ""))) and _go_float(s.replace("_", ""))
+
+
+def _valid_date(y: int, m: int, d: int) -> bool:
+    """Report whether a date is a day of the proleptic Gregorian calendar, year 0 included.
+
+    Go's time.Parse takes the year 0000, which Python's datetime refuses.
+    """
+    leap = y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+    days = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+    return 1 <= m <= 12 and 1 <= d <= days[m - 1]
 
 
 def _timestamp(s: str) -> bool:
@@ -122,11 +161,9 @@ def _timestamp(s: str) -> bool:
         if m is None:
             continue
         nums = [int(g) for g in m.groups()[:6] if g is not None and g[0].isdigit()]
-        try:
-            datetime.datetime(*nums[:3])
-            if len(nums) > 3 and not (nums[3] < 24 and nums[4] < 60 and nums[5] < 60):
-                continue
-        except ValueError:
+        if not _valid_date(*nums[:3]):
+            continue
+        if len(nums) > 3 and not (nums[3] < 24 and nums[4] < 60 and nums[5] < 60):
             continue
         return True
     return False
@@ -144,7 +181,7 @@ def go_tag(value: str, timestamps: bool = True) -> str:
     if value in _RESOLVE_MAP:
         return _RESOLVE_MAP[value]
     if hint == ".":
-        return _TAG + "float" if _go_float(value) else _STR
+        return _TAG + "float" if _go_float_dot(value) else _STR
     if hint in "DS":
         if timestamps and _timestamp(value):
             return _TAG + "timestamp"
@@ -198,8 +235,14 @@ def _loader():
     except ImportError as exc:  # pragma: no cover - PyYAML is a dependency of the package
         raise BlockError("the PyYAML package is not installed") from exc
 
-    class Loader(yaml.SafeLoader):
+    from ._yaml_v3_scanner import Parser, Scanner
+
+    class Loader(Scanner, Parser, yaml.SafeLoader):
         """A loader that builds the node graph that gopkg.in/yaml.v3 builds.
+
+        It scans the text by yaml.v3's rules where PyYAML's differ
+        (``_yaml_v3_scanner.Scanner``), so a text that nests no deeper than
+        ``MAX_DEPTH`` loads here exactly when it loads in Go.
 
         A plain scalar takes the tag that yaml.v3 resolves it to, a quoted or
         block scalar is a string, and an explicit tag stays as written. An
@@ -266,11 +309,34 @@ def _compose(raw: bytes):
     try:
         reader = loader(raw)
         try:
-            return reader.get_node() if reader.check_node() else None
+            root = reader.get_node() if reader.check_node() else None
+            _check_next_document(yaml, reader)
+            return root
         finally:
             reader.dispose()
     except yaml.YAMLError as exc:
         raise BlockError(f"the file does not parse: {exc}") from exc
+
+
+def _check_next_document(yaml, reader) -> None:
+    """Refuse content that follows the first document with no ``---`` (checkStream).
+
+    yaml.v3 reads the first document alone, so in ``{}\ndefaults: ...`` the
+    defaults would be dropped; the Go reader refuses such a file because the
+    next document does not begin with a document start marker. Any other
+    failure of the next document is no failure of the file, as in Go.
+    """
+    try:
+        reader.check_event()
+    except yaml.parser.ParserError as exc:
+        # PyYAML exports no error type for it, so the problem text is
+        # matched; the vectors document-root-then-text,
+        # document-root-then-key, and document-after-end-marker fail if the
+        # match stops refusing them.
+        if str(exc.problem).startswith("expected '<document start>'"):
+            raise BlockError("content follows the first document with no document start marker (---)") from exc
+    except yaml.YAMLError:
+        pass
 
 
 def _is_mapping(n) -> bool:
@@ -321,6 +387,32 @@ def _check_acyclic(root) -> None:
         stack.append((node, True))
         for c in reversed(_children(node)):
             stack.append((c, False))
+
+
+def _key_form(root) -> None:
+    """Refuse an alias key and a key tagged !!binary in any mapping (keyForm).
+
+    The Go reader that walks the node graph reads such a key as written and
+    the one that decodes the schema reads it as the value it names or
+    decodes to, so the Go readers refuse it, and so does this one.
+    """
+    seen: set[int] = set()
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n is None or id(n) in seen:
+            continue
+        seen.add(id(n))
+        if isinstance(n, AliasRef):
+            stack.append(n.target)
+            continue
+        if _is_mapping(n):
+            for k, _ in n.value:
+                if isinstance(k, AliasRef):
+                    raise BlockError(f"key *{k.value} is an alias")
+                if _is_scalar(k) and k.tag == _TAG + "binary":
+                    raise BlockError(f"key {k.value!r} is tagged !!binary")
+        stack.extend(reversed(_children(n)))
 
 
 def _repeated_key(root) -> str | None:
@@ -482,10 +574,10 @@ def _read(path: str, user: bool) -> Block | None:
         return None
     except OSError as exc:
         raise BlockError(f"cannot read the file: {exc}") from exc
-    # yaml.v3 skips a second byte order mark at the start of the stream, and
-    # then misreads the columns after it, where PyYAML reads the mark as text
-    # and so reads no block where Go reads one; a second mark refuses.
-    if raw.startswith(_BOM * 2):
+    # yaml.v3 skips a second byte order mark at the start of the stream and
+    # then misreads the columns after it, so the Go reader refuses such a
+    # file (checkLeadingMarks), and so does this one.
+    if any(raw.startswith(m * 2) for m in _BOMS):
         raise BlockError("the file begins with a second byte order mark")
     doc = _compose(raw)
     _check_acyclic(doc)
@@ -493,6 +585,7 @@ def _read(path: str, user: bool) -> Block | None:
     key = _repeated_key(doc)
     if key is not None:
         raise BlockError(f"key {key!r} is given twice in one mapping")
+    _key_form(doc)
     if user:
         _check_known(doc)
     root = deref(doc)
