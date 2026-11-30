@@ -642,7 +642,7 @@ GET /v1/attestations/{digest}
 {"bundle": "eyJtZWRpYVR5cGUiOiJhcHBsaWNhdGlvbi92bmQuZGV2LnNpZ3N0b3JlLmJ1bmRsZS52MC4zK2pzb24iLC4uLn0="}
 ```
 
-The response carries `Cache-Control: private, no-cache` and the `ETag` `"<digest>"`. A request whose `If-None-Match` matches the tag is answered with `304` only for a caller who sees a version that links the bundle. Apply your own size limit to the response.
+The response carries `Cache-Control: private, no-cache` and the `ETag` `"<digest>"`. A request whose `If-None-Match` matches the tag is answered with `304` only for a caller the authorization above admits, so a caller whose request would be answered `404` never receives `304`. Apply your own size limit to the response.
 
 **Errors.** `404 registry.not_found` for a caller who sees no linked version, for a digest the registry does not store, and for a `{digest}` that is not in the form above, so a caller who sees no linked version cannot tell whether the bundle exists.
 
