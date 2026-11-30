@@ -4,7 +4,7 @@ Project-wide rules for testing new and changed code in Podium. These rules apply
 
 ## Top-level principle
 
-New and changed code carries tests. The new code reaches at least 85% line coverage, and a test exercises it at the highest level its behavior reaches, up to end-to-end.
+New and changed code carries tests. The new code reaches at least 85% line coverage, and a test exercises it at the highest level its behavior reaches, up to end-to-end. A fix carries a test that fails without it.
 
 ## Coverage threshold
 
@@ -29,6 +29,17 @@ Codecov reports the coverage of the changed lines, and it is a separate signal f
 - End-to-end tests cover behavior that appears only when the compiled binary runs: the boot sequence, configuration validation, the command-line interface, and signal handling.
 - Add a test at the highest level the change reaches. A change to request handling gets an integration test. A change to the boot path or the CLI gets an end-to-end test. A pure helper gets a unit test.
 
+## Tests for fixed behavior
+
+A pull request that fixes a defect adds a test that pins the fixed behavior. Coverage of the changed lines does not satisfy this rule, because a line can be covered by a test that never checks the result the fix restores.
+
+- The test fails on the base branch and passes with the fix. Run it in both states, and state in the pull request that it failed before the fix and how.
+- The test asserts the observable result that was wrong: the response, the exit code, the stored row, the error code, or the absence of a leaked value. A test that only runs the changed code without asserting that result does not count.
+- The test exercises the defect at the level where it was observed, following the test levels above. A defect reproduced through the HTTP API gets an integration test, and a defect reproduced through the binary gets an end-to-end test. A unit test can be added alongside it.
+- A race gets a deterministic test that forces the interleaving through a hook or an injected dependency. A stress test under `-race` can supplement it, and cannot replace it.
+- A reviewer's or a reporter's reproduction is the starting point for the test. Keep its setup and its assertion, and give it a name that describes the behavior rather than the review.
+- A change that adds or changes behavior without fixing a defect follows the same rule for the new behavior: a test asserts each behavior the change introduces, including its error and boundary cases.
+
 ## Code that runs in a spawned process
 
 - The end-to-end tests start the `podium` binary as a subprocess. A plain `go test` coverage profile records only the test process, so lines that run inside the spawned binary read as uncovered even when an end-to-end test drives them. The boot path, configuration validation, and the CLI fall in this category.
@@ -44,9 +55,10 @@ Codecov reports the coverage of the changed lines, and it is a separate signal f
 ## How to apply when editing
 
 1. Identify the level the change reaches and add or extend a test there.
-2. Run the cross-package coverage profile over the packages you changed and confirm the new lines reach 85%.
-3. For a boot-path or CLI change, add or extend an end-to-end test under `test/e2e/` and assert the observable result.
-4. For a branch that needs external infrastructure such as a live database or a real identity provider, cover it in the live or nightly suite and make the default run skip it cleanly.
+2. For a fix, write the test that reproduces the defect first, confirm it fails on the base branch, then confirm it passes with the fix.
+3. Run the cross-package coverage profile over the packages you changed and confirm the new lines reach 85%.
+4. For a boot-path or CLI change, add or extend an end-to-end test under `test/e2e/` and assert the observable result.
+5. For a branch that needs external infrastructure such as a live database or a real identity provider, cover it in the live or nightly suite and make the default run skip it cleanly.
 
 ## Escape hatches
 
