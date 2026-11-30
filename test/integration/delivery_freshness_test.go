@@ -214,7 +214,14 @@ func dfIndex(t *testing.T, cacheDir, registry string) (latest string, mark strin
 			var e struct {
 				ResolvedVersion string `json:"resolved_version"`
 			}
-			if raw := b.Get([]byte(dfArtifact + "@latest")); raw != nil {
+			// The key carries the scope of the registry and identity that
+			// resolved it (§6.5), so the test reads the one `latest` entry of
+			// the artifact under whichever scope its single identity has.
+			c := b.Cursor()
+			for k, raw := c.First(); k != nil; k, raw = c.Next() {
+				if !bytes.HasSuffix(k, []byte("|"+dfArtifact+"@latest")) {
+					continue
+				}
 				if err := json.Unmarshal(raw, &e); err != nil {
 					return err
 				}
