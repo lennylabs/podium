@@ -86,6 +86,10 @@ type Registry struct {
 	// resolve to, for the rows a SQL store returns without them.
 	projection *projectionFieldCache
 	audit      AuditEmitter
+	// notFoundObserver fires once per load_artifact answered as not found,
+	// whatever the cause. Nil observes nothing.
+	notFoundObserver func()
+
 	sessionsMu sync.Mutex
 	sessions   map[sessionKey]string
 	// vector and embedder enable §4.7 hybrid retrieval. When both are
@@ -280,6 +284,20 @@ func (r *Registry) WithCacheObserver(observe func(hit bool)) *Registry {
 	if r.importCache != nil {
 		r.importCache.observe = observe
 	}
+	return r
+}
+
+// WithNotFoundObserver attaches a callback that fires once per LoadArtifact
+// answered with ErrNotFound. It feeds the §13.8 visibility-denial counter
+// without giving the core a metrics dependency. It fires alike for an ID that
+// does not exist and for one the caller cannot see, because a counter that
+// moved only for the second would tell a reader of the metrics that the ID
+// exists in a layer hidden from them. nil disables it. Returns the registry
+// for chaining.
+//
+// Spec: §13.8 (Metric content)
+func (r *Registry) WithNotFoundObserver(observe func()) *Registry {
+	r.notFoundObserver = observe
 	return r
 }
 
@@ -510,7 +528,7 @@ func VisibilityOf(c store.LayerConfig) layer.Visibility {
 // layerFromConfig projects a stored layer config onto the visibility layer
 // the §4.6 evaluator consumes, at the given precedence.
 func layerFromConfig(c store.LayerConfig, precedence int) layer.Layer {
-	return layer.Layer{ID: c.ID, Precedence: precedence, Visibility: VisibilityOf(c)}
+	return layer.Layer{ID: c.ID, Precedence: precedence, Visibility: VisibilityOf(c), UserDefined: c.UserDefined}
 }
 
 // ----- LoadDomain ----------------------------------------------------------
@@ -1632,6 +1650,19 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 			// and not-found calls do not inflate it.
 			r.usageCounts.recordLoad(ctx, r.TenantFor(ctx), res.Layer, res.ID)
 		}
+		// Spec: §13.8 (Metric content), §8.1 — every not-found answer is
+		// observed and audited alike, whether the ID is missing, hidden,
+		// out of scope, retired, or refused to the bridge: one
+		// visibility.denied record with no field that tells the cases apart.
+		// Emitting it only for an ID that exists would add a record, and so
+		// move the audit delivery series and the audit volume, exactly when
+		// a hidden ID exists.
+		if errors.Is(err, ErrNotFound) {
+			if r.notFoundObserver != nil {
+				r.notFoundObserver()
+			}
+			r.emit(ctx, AuditEvent{Type: "visibility.denied", Caller: callerOf(id), Target: artifactID})
+		}
 		r.emit(ctx, ev)
 	}()
 	// spec: §4.7.2 — an admin diagnostic load overrides per-layer
@@ -1653,17 +1684,6 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		}
 	}
 	if len(candidates) == 0 {
-		// §8.1 visibility.denied: the artifact ID exists in the
-		// store but its layer is not in the caller's effective
-		// view. Emitting before the not-found return lets SIEM
-		// pipelines tell "missing" from "filtered."
-		if r.artifactExistsAnywhere(ctx, artifactID) {
-			r.emit(ctx, AuditEvent{
-				Type:   "visibility.denied",
-				Caller: callerOf(id),
-				Target: artifactID,
-			})
-		}
 		return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 	}
 	// §6.3.1 fine-grained scopes: a load grant (with any "@version" pin)
@@ -1692,13 +1712,6 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 		}
 		if scopes.Active() && !scopes.AllowsLoad(artifactID, rec.Version) {
-			if r.artifactExistsAnywhere(ctx, artifactID) {
-				r.emit(ctx, AuditEvent{
-					Type:   "visibility.denied",
-					Caller: callerOf(id),
-					Target: artifactID,
-				})
-			}
 			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 		}
 		// §8.2 manifest-declared redaction + §4.7.5 read-event context:
@@ -2093,23 +2106,6 @@ func withDeprecationWarning(r *LoadArtifactResult) *LoadArtifactResult {
 }
 
 // ----- Visibility ---------------------------------------------------------
-
-// artifactExistsAnywhere reports whether artifactID has at least
-// one manifest in the tenant store regardless of layer
-// visibility. Used by visibility.denied emission to distinguish
-// filtered records from genuine misses.
-func (r *Registry) artifactExistsAnywhere(ctx context.Context, artifactID string) bool {
-	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
-	if err != nil {
-		return false
-	}
-	for _, m := range r.servableRows(ctx, all) {
-		if m.ArtifactID == artifactID {
-			return true
-		}
-	}
-	return false
-}
 
 // visibleManifests returns every servable manifest from the tenant whose
 // originating layer is visible to id. In standalone / filesystem

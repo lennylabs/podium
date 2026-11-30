@@ -93,10 +93,11 @@ func deliverSigned(t *testing.T, h http.Handler, path, secret string) *httptest.
 	return rec
 }
 
-// Spec: §7.3.1 — on a multi-tenant registry a delivery names its tenant in the
-// path. The handler reads the layer in that tenant alone, and a delivery
-// naming a tenant that is not provisioned and active is refused as naming no
-// layer. The one-segment route is not served there.
+// Spec: §7.3.1 (Inbound webhook refusals) — on a multi-tenant registry a
+// delivery names its tenant in the path. The handler reads the layer in that
+// tenant alone, and a delivery naming a tenant that is not provisioned and
+// active is refused as naming no layer, with the one refusal every unaccepted
+// delivery receives. The one-segment route is not served there.
 func TestWebhook_MultiTenantTenantSegment(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -108,9 +109,9 @@ func TestWebhook_MultiTenantTenantSegment(t *testing.T) {
 	}{
 		{name: "active-tenant", path: "/v1/ingest/webhook/acme-id/vendor", secret: "acme-id-secret", want: http.StatusOK},
 		{name: "other-tenant-secret", path: "/v1/ingest/webhook/acme-id/vendor", secret: "boot-secret", want: http.StatusUnauthorized, wantCode: "ingest.webhook_invalid"},
-		{name: "unknown-tenant", path: "/v1/ingest/webhook/nope-id/vendor", secret: "acme-id-secret", want: http.StatusNotFound, wantCode: "registry.not_found"},
-		{name: "inactive-tenant", path: "/v1/ingest/webhook/gone-id/vendor", secret: "gone-id-secret", want: http.StatusNotFound, wantCode: "registry.not_found"},
-		{name: "unknown-layer", path: "/v1/ingest/webhook/acme-id/missing", secret: "acme-id-secret", want: http.StatusNotFound, wantCode: "registry.not_found"},
+		{name: "unknown-tenant", path: "/v1/ingest/webhook/nope-id/vendor", secret: "acme-id-secret", want: http.StatusUnauthorized, wantCode: "ingest.webhook_invalid"},
+		{name: "inactive-tenant", path: "/v1/ingest/webhook/gone-id/vendor", secret: "gone-id-secret", want: http.StatusUnauthorized, wantCode: "ingest.webhook_invalid"},
+		{name: "unknown-layer", path: "/v1/ingest/webhook/acme-id/missing", secret: "acme-id-secret", want: http.StatusUnauthorized, wantCode: "ingest.webhook_invalid"},
 		{name: "one-segment-route", path: "/v1/ingest/webhook/vendor", secret: "boot-secret", want: http.StatusNotFound},
 	}
 	for _, tc := range cases {

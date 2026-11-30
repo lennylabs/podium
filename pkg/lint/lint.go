@@ -149,6 +149,8 @@ func rulesWith(client *http.Client, th Thresholds) []Rule {
 		ruleDomainImportCycle{},
 		ruleDomainImportBroadGlob{},
 		ruleDomainBodySize{th: th},
+		ruleDomainUnparseable{},
+		ruleDomainUnknownFields{},
 		ruleResourcePathReserved{},
 	}
 }

@@ -21,7 +21,7 @@ Every destination carries a record as one JSON object with the following members
 | `type` | The event type, such as `artifact.loaded` or `layer.ingested`. [Event types](#event-types) lists them. |
 | `timestamp` | The event time in RFC 3339, in UTC, with up to nine fractional-second digits and trailing zeros omitted. |
 | `trace_id` | The trace ID of the request that raised the event, taken from its W3C `traceparent` or its `X-Podium-Trace-Id` header, as [Trace ID header](http-api#trace-id-header) describes. |
-| `caller` | An object with `identity`, `email`, `groups`, `network`, `public_mode`, and `client`. `network` holds `source_ip` and `forwarded_user` and appears on public-mode events. `client` holds `name`, `version`, `host`, `host_version`, `harness`, and `purpose`, as described in [Client software](#client-software). |
+| `caller` | An object with `identity`, `email`, `groups`, `network`, `public_mode`, and `client`. `email` is the caller's verified email, so it is absent for a token whose `email_verified` claim is not `true`, unless the registry sets `PODIUM_ACCEPT_UNVERIFIED_EMAIL`. `network` holds `source_ip` and `forwarded_user` and appears on public-mode events. `client` holds `name`, `version`, `host`, `host_version`, `harness`, and `purpose`, as described in [Client software](#client-software). |
 | `target` | The artifact, domain, layer, or user the event concerns. |
 | `context` | A map of event-specific string values, such as `version` on `artifact.loaded` or `superseded_head` on a closing event. |
 | `tenant` | The org ID of the tenant the event concerns. |
@@ -84,7 +84,7 @@ The registry stream records the following events. Each carries the trace ID of t
 | `admin.granted` | An admin grant was added or revoked. |
 | `admin.visibility_override` | An admin read a layer's contents with a visibility override for diagnostics. |
 | `tenant.managed` | An operator created, updated, or deactivated a tenant. |
-| `visibility.denied` | A call was rejected because the requested resource was not visible. |
+| `visibility.denied` | A `load_artifact` request or a bulk-load item was answered as not found, whether the ID does not exist or is not visible to the caller. The record does not tell the two apart. |
 | `freeze.break_glass` | An admin used break-glass during a freeze window. |
 | `user.erased` | An admin ran the erasure command. |
 | `registry.read_only_entered` | The registry entered read-only mode because the Postgres primary was unreachable. |

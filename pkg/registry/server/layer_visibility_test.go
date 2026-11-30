@@ -363,9 +363,10 @@ func TestLayerEndpoint_UpdateCannotWidenUserDefined(t *testing.T) {
 		}
 	})
 
-	// The rule runs after the layer write authorization rule, so a caller
-	// neither arm admits keeps that envelope.
-	t.Run("a non-owner non-admin keeps auth.forbidden", func(t *testing.T) {
+	// The rule runs after the layer write authorization rule and the
+	// withheld-layer refusal, so a caller who cannot see the layer keeps the
+	// not-found envelope, with no constraint.
+	t.Run("a non-owner non-admin keeps the earlier refusal", func(t *testing.T) {
 		t.Parallel()
 		base, _ := userDefinedLayerServer(t, func(e *server.LayerEndpoint) *server.LayerEndpoint {
 			return e.WithAdminAuth(func(*http.Request) error { return server.ErrAdminRequired }).
@@ -374,12 +375,12 @@ func TestLayerEndpoint_UpdateCannotWidenUserDefined(t *testing.T) {
 				})
 		})
 		resp, body := putJSON(t, base, "/v1/layers/update?id=personal", map[string]any{"public": true})
-		if resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("status = %d, want 403: %s", resp.StatusCode, body)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404: %s", resp.StatusCode, body)
 		}
 		env := refusalEnvelope(t, body)
-		if env.Code != "auth.forbidden" {
-			t.Errorf("code = %q, want auth.forbidden", env.Code)
+		if env.Code != "registry.not_found" {
+			t.Errorf("code = %q, want registry.not_found", env.Code)
 		}
 		if _, ok := env.Details["constraint"]; ok {
 			t.Errorf("details carried a constraint on the write-rule refusal: %v", env.Details)
@@ -690,6 +691,9 @@ func TestLayerEndpoint_UserDefinedOwnerFromIdentity(t *testing.T) {
 // admin-defined layer is authorized to a tenant admin alone. A user-defined
 // layer is authorized to its stored owner or to a tenant admin, so a caller
 // whom the admin arm denies and who resolves no subject is refused as well.
+// Such a caller sees no layer, so both refusals read as an ID that names no
+// layer (Write refusals for a layer the caller cannot see); the admin-defined
+// layer is public, which a caller with no subject still does not see.
 func TestLayerEndpoint_UpdateAdminGating(t *testing.T) {
 	t.Parallel()
 	st := store.NewMemory()
@@ -700,7 +704,7 @@ func TestLayerEndpoint_UpdateAdminGating(t *testing.T) {
 	// admin authorizer so setup is unobstructed.
 	seed := server.NewLayerEndpoint(st, "t", server.NewModeTracker())
 	seedTS := httptest.NewServer(seed.Handler())
-	mustPost(t, seedTS.URL, "/v1/layers", map[string]any{"id": "team", "source_type": "local", "local_path": "/x"})
+	mustPost(t, seedTS.URL, "/v1/layers", map[string]any{"id": "team", "source_type": "local", "local_path": "/x", "public": true})
 	mustPost(t, seedTS.URL, "/v1/layers", map[string]any{
 		"id": "personal", "source_type": "local", "local_path": "/p", "user_defined": true, "owner": "alice",
 	})
@@ -713,18 +717,28 @@ func TestLayerEndpoint_UpdateAdminGating(t *testing.T) {
 	defer ts.Close()
 
 	// Admin-defined layer update is rejected without admin auth.
-	resp, _ := putJSON(t, ts.URL, "/v1/layers/update?id=team", map[string]any{"ref": "release"})
-	if resp.StatusCode != http.StatusForbidden {
-		t.Errorf("admin-defined update status = %d, want 403", resp.StatusCode)
+	resp, body := putJSON(t, ts.URL, "/v1/layers/update?id=team", map[string]any{"ref": "release"})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("admin-defined update status = %d, want 404: %s", resp.StatusCode, body)
 	}
+	wantRefusalCode(t, "admin-defined update", http.StatusNotFound, body)
 	// The user-defined layer is owned by alice; this endpoint's default
-	// identity resolver resolves no subject, so the owner arm fails and the
-	// denying admin arm refuses the update.
+	// identity resolver resolves no subject, so the caller sees no layer.
 	resp2, body2 := putJSON(t, ts.URL, "/v1/layers/update?id=personal", map[string]any{"local_path": "/p2"})
-	if resp2.StatusCode != http.StatusForbidden {
-		t.Errorf("user-defined update status = %d, want 403: %s", resp2.StatusCode, body2)
+	if resp2.StatusCode != http.StatusNotFound {
+		t.Errorf("user-defined update status = %d, want 404: %s", resp2.StatusCode, body2)
 	}
-	if code := errCode(t, body2); code != "auth.forbidden" {
-		t.Errorf("user-defined update code = %q, want auth.forbidden", code)
+	wantRefusalCode(t, "user-defined update", http.StatusNotFound, body2)
+	// A verified non-admin who sees the public admin-defined layer is refused
+	// by the write rule.
+	seen := server.NewLayerEndpoint(st, "t", server.NewModeTracker()).
+		WithAdminAuth(func(*http.Request) error { return server.ErrAdminRequired }).
+		WithIdentityResolver(func(*http.Request) (layer.Identity, error) { return bobID, nil })
+	seenTS := httptest.NewServer(seen.Handler())
+	defer seenTS.Close()
+	resp3, body3 := putJSON(t, seenTS.URL, "/v1/layers/update?id=team", map[string]any{"ref": "release"})
+	if resp3.StatusCode != http.StatusForbidden {
+		t.Errorf("visible admin-defined update status = %d, want 403: %s", resp3.StatusCode, body3)
 	}
+	wantRefusalCode(t, "visible admin-defined update", http.StatusForbidden, body3)
 }

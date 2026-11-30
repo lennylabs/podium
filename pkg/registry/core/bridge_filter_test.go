@@ -122,8 +122,9 @@ func TestBridgeFilter_LoadDomain(t *testing.T) {
 
 // Spec: §5, §7.2.2, §8.1, §8.7 — the MCP bridge's load of an mcp-server
 // artifact fails as a load of an ID that does not exist: the same
-// registry.not_found error and message, a read event of result size 0, no
-// visibility.denied event, and no load count. An SDK caller loads it.
+// registry.not_found error and message, a read event of result size 0, a
+// visibility.denied event as a missing ID records, and no load count. An SDK
+// caller loads it.
 func TestBridgeFilter_LoadArtifact(t *testing.T) {
 	t.Parallel()
 	f := newBridgeFixture(t)
@@ -143,8 +144,8 @@ func TestBridgeFilter_LoadArtifact(t *testing.T) {
 	if len(loaded) != 3 || loaded[0].Target != "ops/db" || loaded[0].ResultSize != 0 || loaded[2].ResultSize != 1 {
 		t.Errorf("artifact.loaded events = %+v, want ops/db at size 0, the missing ID at 0, and the sdk load at 1", loaded)
 	}
-	if denied := f.eventsOf("visibility.denied"); len(denied) != 0 {
-		t.Errorf("visibility.denied events = %+v, want none", denied)
+	if denied := f.eventsOf("visibility.denied"); len(denied) != 2 || denied[0].Target != "ops/db" || denied[1].Target != "ops/nope" {
+		t.Errorf("visibility.denied events = %+v, want one for ops/db and one for the missing ID", denied)
 	}
 	for _, row := range f.rows(t) {
 		if row.Client == "mcp" && row.Loads != 0 {

@@ -243,9 +243,9 @@ func rtWantNotFound(t *testing.T, what string, err error) {
 // declares extends:, or whose type is a removed type, is retired: version
 // resolution falls back to the newest other row of its ID, an exact or
 // content-hash load of it is not found, and an ID whose every row is retired
-// is absent from every core read path, with no visibility.denied event,
-// because the rule reads the stored row and never a pin. The quota read still
-// counts the retired bytes.
+// is absent from every core read path, audited as a load of a missing ID: one
+// visibility.denied event per not-found load, and none for a load that served.
+// The quota read still counts the retired bytes.
 func TestRetiredRows_CoreReadPaths(t *testing.T) {
 	t.Parallel()
 	for _, cause := range rtCauses {
@@ -293,10 +293,17 @@ func rtAssertCoreReadPaths(t *testing.T, cause string) {
 		})
 		rtWantNotFound(t, "revalidating load "+id, err)
 	}
+	notFound, denied := 0, 0
 	for _, e := range rec.snapshot() {
-		if e.Type == "visibility.denied" {
-			t.Errorf("a load of a retired row emitted visibility.denied for %s", e.Target)
+		switch {
+		case e.Type == "artifact.loaded" && e.ResultSize == 0:
+			notFound++
+		case e.Type == "visibility.denied":
+			denied++
 		}
+	}
+	if denied != notFound {
+		t.Errorf("visibility.denied events = %d for %d not-found loads, want one each", denied, notFound)
 	}
 
 	// search_artifacts, its admin form, load_domain, and the catalog list no
@@ -358,7 +365,7 @@ func rtAssertCoreReadPaths(t *testing.T, cause string) {
 	}
 
 	// The §4.7.8 quota read counts every stored row, retired ones included.
-	q, err := reg.Quota(ctx)
+	q, err := reg.Quota(ctx, layer.Identity{}, true)
 	if err != nil {
 		t.Fatalf("Quota: %v", err)
 	}
