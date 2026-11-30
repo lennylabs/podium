@@ -25,8 +25,10 @@ import (
 // layer, with that subject's digest, links no version of the visible layer and
 // is not served to a caller who sees only that layer; the caller cannot tell it
 // from a digest the registry does not store. When the visible layer's own
-// snapshot holds the same bundle, its version links it and its readers are
-// served it, because the bytes are then that layer's own content.
+// snapshot holds the same bundle, its version links it, and the bundle is
+// still withheld from a caller who sees only that layer, because its statement
+// names the hidden layer's served secret/plan; a caller who sees both layers is
+// served it.
 func TestAttestationLinks_BundleOfAnotherLayerLinksNoVersion(t *testing.T) {
 	f := newAttestFixture(t, "none")
 	ctx := context.Background()
@@ -93,14 +95,17 @@ func TestAttestationLinks_BundleOfAnotherLayerLinksNoVersion(t *testing.T) {
 	}
 
 	// The team layer's own snapshot now holds the same bytes, so its versions
-	// link them and its readers are served them.
+	// link them, but the statement names the hidden secret/plan.
 	f.place(bundle)
 	f.mustCycle()
 	if got := linkedFrom(); !got["finance/pay"] || !got["secret/plan"] {
 		t.Fatalf("versions linking the bundle once both layers hold it = %v", got)
 	}
-	if _, err := reg.LoadAttestation(ctx, bob, digest); err != nil {
-		t.Errorf("bob was not served a bundle his visible layer's source holds: %v", err)
+	if _, err := reg.LoadAttestation(ctx, bob, digest); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("bob read a bundle that names the hidden secret/plan: %v", err)
+	}
+	if _, err := reg.LoadAttestation(ctx, alice, digest); err != nil {
+		t.Errorf("alice, who sees both layers, was not served the bundle: %v", err)
 	}
 }
 
