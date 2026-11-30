@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -238,5 +239,81 @@ func TestHookContext_TopLevelNonStringKeyAlsoMerged(t *testing.T) {
 	}
 	if y, _ := nested["y"].(map[any]any); y[1] != "parent" {
 		t.Errorf("y = %#v, want the mapping's own 1: parent", nested["y"])
+	}
+}
+
+// Spec: §4.1 (Unparseable manifests), §6.6 — the merged-key refusal applies
+// only to a key of the top level that decodes to a value other than a
+// string. A top-level key that decodes to a string, a key of a merge source,
+// and a key of a nested mapping keep their own value, as the decoder keeps
+// it, and are accepted.
+func TestHookContext_MergedKeyRefusalOnlyWhereTheDecodeDiffers(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		doc  string
+		path []string
+		want any
+	}{
+		"binary key decoding to a string": {"!!binary aGk=: own\n<<: {hi: merged}\n", []string{"hi"}, "own"},
+		"local tag on a field name":       {"!x sensitivity: own\n<<: {sensitivity: merged}\n", []string{"sensitivity"}, "own"},
+		"merge source's own key":          {"<<: {1: own, <<: {1: merged}}\n", []string{"1"}, "own"},
+		"nested merge source's own key":   {"y:\n  a: b\n  <<: {1: own, <<: {1: merged}}\n", []string{"y", "1"}, "own"},
+	} {
+		m, err := HookContext([]byte("---\n" + tc.doc + "---\n"))
+		if err != nil {
+			t.Errorf("%s: HookContext = %v, want it accepted", name, err)
+			continue
+		}
+		var got any = m
+		for _, p := range tc.path {
+			got, _ = got.(map[string]any)[p]
+		}
+		if got != tc.want {
+			t.Errorf("%s: %v = %#v, want %#v", name, tc.path, got, tc.want)
+		}
+	}
+}
+
+// Spec: §4.1 (Unparseable manifests), §6.6 — an alias to a << scalar is the
+// plain key "<<", as the decoder reads it, and never a merge key: it merges
+// nothing, and a second "<<" key beside it is two keys that decode to one
+// key.
+func TestHookContext_AliasToAMergeKeyIsAPlainKey(t *testing.T) {
+	t.Parallel()
+	m, err := HookContext([]byte("---\nx: {&m <<: {a: 1}}\n*m : {1: z}\n1: own\n---\n"))
+	if err != nil {
+		t.Fatalf("HookContext = %v, want the alias read as a plain key", err)
+	}
+	if m["1"] != "own" {
+		t.Errorf("1 = %#v, want own", m["1"])
+	}
+	_, err = HookContext([]byte("---\nx: {&m <<: {a: 1}}\n*m : first\n\"<<\": second\n---\n"))
+	if !errors.Is(err, ErrInvalidYAML) || !strings.Contains(err.Error(), "decode to the key") {
+		t.Errorf("HookContext = %v, want ErrInvalidYAML for two keys that decode to <<", err)
+	}
+}
+
+// Spec: §4.1 (Unparseable manifests) — the key check stays linear in the
+// size of the frontmatter when merge sources nest, each with a key of its
+// own: doubling the nesting at most about doubles the allocations.
+func TestHookContext_NestedMergeSourcesStayLinear(t *testing.T) {
+	doc := func(n int) []byte {
+		var b strings.Builder
+		b.WriteString("---\n<<: ")
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&b, "{%d: a, <<: ", i)
+		}
+		b.WriteString("{z: 1}")
+		b.WriteString(strings.Repeat("}", n))
+		b.WriteString("\n1: own\n---\n")
+		return []byte(b.String())
+	}
+	allocs := func(n int) float64 {
+		src := doc(n)
+		return testing.AllocsPerRun(1, func() { _, _ = HookContext(src) })
+	}
+	small, large := allocs(500), allocs(1000)
+	if large > 3*small {
+		t.Errorf("allocations grow from %.0f at 500 sources to %.0f at 1000, want about double", small, large)
 	}
 }
