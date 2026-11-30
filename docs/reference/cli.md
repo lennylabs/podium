@@ -111,7 +111,7 @@ podium config show [--explain <key>] [--server] [--json]
 | `--server` | Print the resolved server configuration instead of the client `sync.yaml`. Each value shows its source: an environment variable, `registry.yaml`, or the default. API keys and DSNs are redacted. |
 | `--json` | Emit the output as JSON. |
 
-The command displays each `defaults` key that a scope sets, in the order `registry`, `harness`, `target`, `profile`, `verify_signatures`, and `on_unparseable`. It does not display `listing_budgets`. A `listing_budgets` value of the wrong YAML type fails the `sync.yaml` load in `podium sync` (see [Listing budget](#listing-budget)), and `podium config show` still displays the file's other keys and exits 0.
+The command displays each `defaults` key that a scope sets, in the order `registry`, `harness`, `target`, `profile`, `verify_signatures`, and `on_unparseable`. It does not display `listing_budgets`. A `listing_budgets` value of the wrong YAML type fails the `sync.yaml` load in `podium sync` (see [Listing budget](#listing-budget)), and `podium config show` still displays the file's other keys and exits 0. A `sync.yaml` scope that cannot be read, does not parse, or holds a YAML anchor or alias makes the command print the error, with the file and, for an anchor, its line, and exit 1.
 
 ### `podium login` / `podium logout`
 
@@ -547,7 +547,7 @@ The lock file is written to `<target>/.podium/sync.lock`, at version 2. Each ent
 | Status | Cause |
 |:--|:--|
 | `1` | The run refused a record under the author attestation check, the request binding, or the well-formed rule (see [Author attestation in `podium sync`](../signing-and-attestation/consumers/podium-sync)), the run dropped an artifact (see [Dropped artifacts](#dropped-artifacts)), the listing estimate exceeded its budget or an entry exceeded `max_entry_chars` under `check: error` (see [Listing budget](#listing-budget)), a delivery check failed on a one-shot sync, a `--config` target failed, or a `sync.yaml` scope failed to load on a `listing_budgets` value of the wrong YAML type. Under `--watch`, the command exits 1 on interrupt when any cycle it reported failed, dropped an artifact, or reported a listing excess or an entry that exceeded `max_entry_chars` under `check: error`. |
-| `2` | The consumer trust policy did not load (`config.attestation_policy_unavailable`), including when a `sync.yaml` scope or the `--config` file is not valid YAML, holds a value the schema does not accept, or holds a YAML anchor or alias, `--on-unparseable`, `PODIUM_SYNC_ON_UNPARSEABLE`, or `defaults.on_unparseable` holds a value other than `keep` or `remove`, the signature policy or the verification key set did not resolve (see [Delivery verification](#delivery-verification)), or the `listing_budgets` entry for the run's harness is invalid. The entry check covers `--preview`, and a run that sets no harness runs the `none` adapter, so a `listing_budgets.none` entry exits 2 on it. |
+| `2` | The consumer trust policy did not load (`config.attestation_policy_unavailable`), including when a `sync.yaml` scope or the `--config` file exists and cannot be read, is not valid YAML, holds a value the schema does not accept, or holds a YAML anchor or alias, `--on-unparseable`, `PODIUM_SYNC_ON_UNPARSEABLE`, or `defaults.on_unparseable` holds a value other than `keep` or `remove`, the signature policy or the verification key set did not resolve (see [Delivery verification](#delivery-verification)), or the `listing_budgets` entry for the run's harness is invalid. The entry check covers `--preview`, and a run that sets no harness runs the `none` adapter, so a `listing_budgets.none` entry exits 2 on it. |
 
 A drop and a listing report under `check: error` each add a cause for exit status 1 and leave the command's other exit statuses unchanged.
 
@@ -777,7 +777,7 @@ podium profile edit <name> --target <path> --add-include <pattern>
 | `--dry-run` | Print the proposed YAML diff and write nothing. |
 | `--target <path>` | Directory holding `.podium/sync.yaml`. Default: the current directory. |
 
-Passing none of the add and remove flags opens the interactive editor. The command modifies `sync.yaml` in place and preserves formatting and comments around untouched keys.
+Passing none of the add and remove flags opens the interactive editor. The command modifies `sync.yaml` in place and preserves formatting and comments around untouched keys. A `sync.yaml` that does not parse or holds a YAML anchor or alias makes the command print `profile edit failed:` with the error and exit 1, and it leaves the file unchanged.
 
 ---
 

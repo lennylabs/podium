@@ -212,6 +212,6 @@ Under a consumer trust policy above `none`, `podium sync` and `podium-mcp` keep 
 |:--|:--|
 | `0` | Every selected record passed, or failed under `warn` alone. |
 | `1` | A workspace sync refused a record, or a marketplace render failed its target. |
-| `2` | The policy did not load, including a `defaults.attestation` block with an unknown key or a value of another type, before any request. |
+| `2` | The policy did not load, including a `defaults.attestation` block with an unknown key or a value of another type, and a `sync.yaml` that cannot be read, does not parse, or holds a YAML anchor or alias, before any request. |
 
 [`podium sync`](../../reference/cli#podium-sync) in the CLI reference lists the other exit statuses of a run.
