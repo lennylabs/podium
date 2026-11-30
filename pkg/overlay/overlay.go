@@ -98,7 +98,14 @@ func (f Filesystem) ResolveDomains(_ context.Context) (map[string]*manifest.Doma
 		// Spec: §4.5.1 (A DOMAIN.md that does not parse) — the walk reads the
 		// file as unlisted: true; the warning tells the developer why the
 		// folder is hidden.
-		if rec.ParseErr != nil {
+		// The root domain takes no DOMAIN.md (§4.5.5), so a root file that
+		// does not parse hides nothing, and its warning says so.
+		switch {
+		case rec.ParseErr == nil:
+		case rec.Path == "":
+			log.Printf("overlay: the root DOMAIN.md does not parse (%v); the root domain takes no DOMAIN.md, so the file is ignored",
+				rec.ParseErr)
+		default:
 			log.Printf("overlay: DOMAIN.md of %q does not parse (%v); the folder and its subtree are hidden as if it set unlisted: true",
 				rec.Path, rec.ParseErr)
 		}
