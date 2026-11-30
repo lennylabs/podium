@@ -14,7 +14,7 @@ Each endpoint entry gives the method and path, the authorization it requires, it
 
 ## Authentication
 
-Every call carries an OAuth-attested identity. The registry validates the JWT signature, reads claims (`sub`, `email`, `groups`), and composes the caller's effective view.
+Every call carries an OAuth-attested identity. The registry validates the JWT signature, reads claims (`sub`, `groups`, and `email` when the token's `email_verified` claim is `true`), and composes the caller's effective view. [Verified email](../deployment/content/access-control#verified-email) describes the email rule.
 
 | Header | Value |
 |:--|:--|
@@ -136,7 +136,7 @@ GET /v1/ui/session
 | `browser_auth.enabled` | Whether the browser flow is enabled on this deployment. |
 | `browser_auth.sign_in_path`, `browser_auth.sign_out_path` | Present only when the browser flow is enabled, because the flow's routes are registered only then. |
 | `subject` | The verified subject of the request that asked. Present only when one resolves. |
-| `email` | The requesting caller's own email as the configured identity provider recorded it. Present only where one resolves and is non-empty. It belongs to the caller that asked and to no other caller. |
+| `email` | The requesting caller's own email as the configured identity provider recorded it, which under `oidc-jwt` and `injected-session-token` is the token's email only when its `email_verified` claim is `true`. Present only where one resolves and is non-empty. It belongs to the caller that asked and to no other caller. |
 | `layer_capabilities.manage_any_layer` | Whether this deployment's layer endpoints admit this caller on the `admin` arm. See the notes below. |
 
 The response carries no other field. In particular, it carries no issuer, client identifier, endpoint, filesystem path, or other configuration value. It carries no subject, email, or authorization belonging to any caller other than the one that asked.
