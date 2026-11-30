@@ -234,7 +234,7 @@ Each layer declares its visibility independently:
 | `public: true` | Anyone, including unauthenticated callers. |
 | `organization: true` | Any authenticated user in the tenant org. |
 | `groups: [<oidc-group>, ...]` | Members of the listed OIDC groups. |
-| `users: [<user-id>, ...]` | Listed user identifiers, by OIDC subject or email. |
+| `users: [<user-id>, ...]` | Listed user identifiers, by OIDC subject or email. A user-defined layer matches its owner's subject only. |
 
 Multiple fields combine as a union. The registry enforces visibility on every
 call. It does not consult Git permissions or other source-side controls at
@@ -265,7 +265,7 @@ ASCII fallback for the diagram above (identity and visibility flow):
     layer            visibility rule          alice's claims     in view?
     org-defaults     organization: true       acme tenant member YES
     team-finance     groups: [finance]        not in finance     NO
-    alice-personal   users: [alice@acme.com]  subject/email match YES
+    alice-personal   users: [alice@acme.com]  subject match      YES
     marketing-public public: true             always visible     YES
 
   Visibility evaluation runs on every registry call. Layers the

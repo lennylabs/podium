@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/layer"
@@ -20,6 +21,10 @@ const legacyDomainVersion = core.LegacyDomainVectorVersion
 // that prepares its schema or looks for vectors without a layer.
 const legacyCheckTimeout = 30 * time.Second
 
+// defaultVectorLayerCheckSeconds is the default of
+// PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS (§13.12).
+const defaultVectorLayerCheckSeconds = 300
+
 // layerIDs returns the identifiers of layers.
 func layerIDs(layers []layer.Layer) []string {
 	out := make([]string, len(layers))
@@ -29,61 +34,151 @@ func layerIDs(layers []layer.Layer) []string {
 	return out
 }
 
-// repairLegacyVectors runs the §4.7 startup repair of the vectors that record
-// no layer. It prepares the backend's schema when the backend needs it. On a
-// backend that can enumerate such rows (LayerBackfiller) it backfills each
-// tenant's rows from the manifests and, when it deleted a tenant's domain
-// embeddings, re-embeds that tenant's DOMAIN.md files in the background. On
-// a backend that can only detect them (LayerlessDetector) it logs a warning
-// and marks the tenant so its searches report degraded until a full
-// re-embed. staticLayers are the layers the registry configuration declares.
-// Failures are logged; the registry keeps serving.
+// prepareVectorBackend lets a backend create or check its schema before the
+// registry serves: the Qdrant payload indexes and the field-tokenized
+// Weaviate properties, which a first write would otherwise create with the
+// wrong tokenization. A failure is logged; search keeps running.
+//
+// Spec: §13.12
+func prepareVectorBackend(ctx context.Context, vec vector.Provider) {
+	p, ok := vec.(vector.Preparer)
+	if !ok {
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, legacyCheckTimeout)
+	defer cancel()
+	if err := p.Prepare(pctx); err != nil {
+		log.Printf("vector: prepare %s: %v", vec.ID(), err)
+	}
+}
+
+// legacyRepair is the §4.7 repair or detection of the vectors that record no
+// layer, per tenant.
+type legacyRepair struct {
+	st  store.Store
+	vec vector.Provider
+	reg *core.Registry
+	// staticLayers are the layers the registry configuration declares.
+	staticLayers []string
+	// retry is the interval at which a check that could not answer runs
+	// again (PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS). Zero selects the
+	// default.
+	retry time.Duration
+}
+
+// repairLegacyVectors runs the §4.7 repair of the vectors that record no
+// layer, in every tenant. On a backend that can enumerate such rows
+// (LayerBackfiller) it marks the tenant, backfills the rows from the
+// manifests in batches, clears the mark, and re-embeds the tenant's DOMAIN.md
+// files when it deleted a layerless domain embedding. On a backend that can
+// only detect them (LayerlessDetector) it checks every tenant concurrently:
+// a tenant that holds such rows, or whose check cannot answer, is marked, and
+// a check that cannot answer runs again every retry interval until it does.
+// The mark lives in the metadata store, so every replica reports it. The
+// registry calls it in the background once it serves; it returns when the
+// first pass is done, and the retries run until ctx ends.
 //
 // Spec: §4.7
-func repairLegacyVectors(ctx context.Context, st store.Store, vec vector.Provider, reg *core.Registry, staticLayers []string) {
-	if p, ok := vec.(vector.Preparer); ok {
-		pctx, cancel := context.WithTimeout(ctx, legacyCheckTimeout)
-		if err := p.Prepare(pctx); err != nil {
-			log.Printf("vector: prepare %s: %v", vec.ID(), err)
-		}
-		cancel()
-	}
-	bf, canBackfill := vec.(vector.LayerBackfiller)
-	det, canDetect := vec.(vector.LayerlessDetector)
+func repairLegacyVectors(ctx context.Context, r legacyRepair) {
+	bf, canBackfill := r.vec.(vector.LayerBackfiller)
+	det, canDetect := r.vec.(vector.LayerlessDetector)
 	if !canBackfill && !canDetect {
 		return
 	}
-	tenants, err := st.ListTenants(ctx)
+	tenants, err := r.st.ListTenants(ctx)
 	if err != nil {
 		log.Printf("vector: layer repair: list tenants: %v", err)
 		return
 	}
+	if canBackfill {
+		for _, t := range tenants {
+			r.backfillTenant(ctx, bf, t.ID)
+		}
+		return
+	}
+	var wg sync.WaitGroup
 	for _, t := range tenants {
-		if canBackfill {
-			stats, err := backfillVectorLayers(ctx, st, bf, vec, t.ID, staticLayers)
-			if err != nil {
-				log.Printf("vector: layer repair of tenant %s: %v", t.ID, err)
-				continue
+		wg.Add(1)
+		go func(tenant string) {
+			defer wg.Done()
+			if !r.checkTenant(ctx, det, tenant) {
+				go r.retryCheck(ctx, det, tenant)
 			}
-			if stats.any() {
-				log.Printf("vector: layer repair of tenant %s: %d vector(s) given their manifest's layer, %d deleted with no manifest or layer, %d layerless domain embedding(s) deleted",
-					t.ID, stats.backfilled, stats.orphans, stats.domains)
+		}(t.ID)
+	}
+	wg.Wait()
+}
+
+// backfillTenant repairs one tenant on a collocated backend.
+func (r legacyRepair) backfillTenant(ctx context.Context, bf vector.LayerBackfiller, tenant string) {
+	rows, err := bf.RowsWithoutLayer(ctx, tenant)
+	if err != nil {
+		log.Printf("vector: layer repair of tenant %s: %v", tenant, err)
+		return
+	}
+	if len(rows) == 0 {
+		r.setMark(ctx, tenant, false)
+		return
+	}
+	r.setMark(ctx, tenant, true)
+	stats, err := backfillVectorLayers(ctx, r.st, bf, tenant, rows, r.staticLayers)
+	if err != nil {
+		log.Printf("vector: layer repair of tenant %s: %v; search reports degraded until a full re-embed", tenant, err)
+		return
+	}
+	log.Printf("vector: layer repair of tenant %s: %d vector(s) given their manifest's layer, %d deleted with no manifest or layer, %d layerless domain embedding(s) deleted",
+		tenant, stats.backfilled, stats.orphans, stats.domains)
+	if stats.domains > 0 {
+		reembedDomainsAfterRepair(core.ContextWithTenant(ctx, tenant), r.reg, tenant)
+	}
+	r.setMark(ctx, tenant, false)
+}
+
+// checkTenant runs one layerless check of a managed backend and records its
+// answer in the tenant's mark. It reports whether the check answered.
+func (r legacyRepair) checkTenant(ctx context.Context, det vector.LayerlessDetector, tenant string) bool {
+	dctx, cancel := context.WithTimeout(ctx, legacyCheckTimeout)
+	has, err := det.HasRowsWithoutLayer(dctx, tenant)
+	cancel()
+	switch {
+	case err != nil:
+		r.setMark(ctx, tenant, true)
+		log.Printf("vector: WARNING could not check %s for vectors written without a layer in tenant %s: %v; search reports degraded until the check answers or `podium admin reembed` with no flags completes in that tenant", r.vec.ID(), tenant, err)
+		return false
+	case has:
+		r.setMark(ctx, tenant, true)
+		log.Printf("vector: WARNING %s holds vectors of tenant %s written without a layer, which no search matches; search reports degraded until `podium admin reembed` with no flags completes in that tenant", r.vec.ID(), tenant)
+	default:
+		r.setMark(ctx, tenant, false)
+	}
+	return true
+}
+
+// retryCheck repeats the tenant's check every retry interval until it
+// answers or ctx ends.
+func (r legacyRepair) retryCheck(ctx context.Context, det vector.LayerlessDetector, tenant string) {
+	every := r.retry
+	if every <= 0 {
+		every = defaultVectorLayerCheckSeconds * time.Second
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if r.checkTenant(ctx, det, tenant) {
+				return
 			}
-			if stats.domains > 0 {
-				go reembedDomainsAfterRepair(core.ContextWithTenant(ctx, t.ID), reg, t.ID)
-			}
-			continue
 		}
-		dctx, cancel := context.WithTimeout(ctx, legacyCheckTimeout)
-		has, err := det.HasRowsWithoutLayer(dctx, t.ID)
-		cancel()
-		switch {
-		case err != nil:
-			log.Printf("vector: could not check %s for vectors written without a layer in tenant %s: %v; run `podium admin reembed` with no flags in that tenant if it holds vectors from an earlier release", vec.ID(), t.ID, err)
-		case has:
-			reg.MarkLegacyVectors(t.ID)
-			log.Printf("vector: WARNING %s holds vectors of tenant %s written without a layer, which no search matches; search reports degraded until `podium admin reembed` with no flags completes in that tenant", vec.ID(), t.ID)
-		}
+	}
+}
+
+// setMark records the tenant's layerless-vector mark, logging a failure.
+func (r legacyRepair) setMark(ctx context.Context, tenant string, marked bool) {
+	if err := r.st.SetVectorLayerMark(ctx, tenant, marked); err != nil {
+		log.Printf("vector: record the layerless-vector mark of tenant %s: %v", tenant, err)
 	}
 }
 
@@ -92,20 +187,14 @@ type backfillStats struct {
 	backfilled, orphans, domains int
 }
 
-func (s backfillStats) any() bool { return s.backfilled+s.orphans+s.domains > 0 }
-
-// backfillVectorLayers gives every layerless vector of the tenant the layer
-// of the manifest it embeds, deletes one whose manifest no longer exists or
+// backfillVectorLayers gives every layerless row of the tenant the layer of
+// the manifest it embeds, deletes one whose manifest no longer exists or
 // whose layer is neither configured, registered, nor within its recovery
-// window, and deletes every layerless domain embedding.
+// window, and deletes every layerless domain embedding, in batches.
 //
 // Spec: §4.7
-func backfillVectorLayers(ctx context.Context, st store.Store, bf vector.LayerBackfiller, vec vector.Provider, tenant string, staticLayers []string) (backfillStats, error) {
+func backfillVectorLayers(ctx context.Context, st store.Store, bf vector.LayerBackfiller, tenant string, rows []vector.RowKey, staticLayers []string) (backfillStats, error) {
 	var stats backfillStats
-	rows, err := bf.RowsWithoutLayer(ctx, tenant)
-	if err != nil || len(rows) == 0 {
-		return stats, err
-	}
 	known, err := knownLayers(ctx, st, tenant, staticLayers)
 	if err != nil {
 		return stats, err
@@ -118,23 +207,27 @@ func backfillVectorLayers(ctx context.Context, st store.Store, bf vector.LayerBa
 	for _, m := range manifests {
 		layerOf[vector.RowKey{ArtifactID: m.ArtifactID, Version: m.Version}] = m.Layer
 	}
+	var assign []vector.LayerAssignment
+	var drop []vector.RowKey
 	for _, row := range rows {
 		l, ok := layerOf[row]
 		switch {
 		case row.Version == legacyDomainVersion || core.IsDomainVectorVersion(row.Version):
 			stats.domains++
+			drop = append(drop, row)
 		case !ok || !known[l]:
 			stats.orphans++
+			drop = append(drop, row)
 		default:
-			if err := bf.SetLayer(ctx, tenant, row, l); err != nil {
-				return stats, fmt.Errorf("set layer of %s@%s: %w", row.ArtifactID, row.Version, err)
-			}
 			stats.backfilled++
-			continue
+			assign = append(assign, vector.LayerAssignment{Row: row, Layer: l})
 		}
-		if err := vec.Delete(ctx, tenant, "", row.ArtifactID, row.Version); err != nil {
-			return stats, fmt.Errorf("delete %s@%s: %w", row.ArtifactID, row.Version, err)
-		}
+	}
+	if err := bf.SetLayers(ctx, tenant, assign); err != nil {
+		return stats, fmt.Errorf("set layers: %w", err)
+	}
+	if err := bf.DeleteRows(ctx, tenant, drop); err != nil {
+		return stats, fmt.Errorf("delete rows: %w", err)
 	}
 	return stats, nil
 }

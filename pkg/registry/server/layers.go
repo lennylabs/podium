@@ -408,7 +408,7 @@ func (e *LayerEndpoint) readableBy(r *http.Request, caller layer.Identity, confi
 	for _, c := range configs {
 		// VisibleWith takes a layer.Layer and reads its Visibility field.
 		// Precedence is unused on this read, so it stays at its zero value.
-		l := layer.Layer{ID: c.ID, Visibility: core.VisibilityOf(c)}
+		l := layer.Layer{ID: c.ID, Visibility: core.VisibilityOf(c), UserDefined: c.UserDefined}
 		if layer.VisibleWith(l, caller, e.resolveGroup) {
 			out = append(out, wireLayer(c))
 		}
@@ -660,6 +660,11 @@ func (e *LayerEndpoint) emitLayerEvent(r *http.Request, before, cfg store.LayerC
 		fields["owner"] = cfg.Owner
 	}
 	e.emitAudit(r, typ, cfg.ID, fields)
+	// Only an admin-defined layer reaches the publish below, because typ is
+	// layer.config_changed for that class alone. layerEventScope relies on
+	// this to leave the scope's PriorUserDefined false; a change that
+	// publishes a user-defined layer's event must set it from the record.
+	//
 	// Spec: §7.5.4 — the watcher re-resolves its profile on
 	// layer.config_changed, so an admin layer change wakes it. A personal
 	// layer emits layer.user_registered instead and is not a §7.5.4 trigger:
@@ -683,6 +688,10 @@ func (e *LayerEndpoint) emitLayerEvent(r *http.Request, before, cfg store.LayerC
 // The tenant is the one the record is stored under, which every store read
 // fills. On a routed request it equals the request tenant, and on the inbound
 // webhook, which carries no routed context, it is the only tenant available.
+//
+// The scope leaves PriorUserDefined false: emitLayerEvent publishes
+// layer.config_changed for an admin-defined layer only, and an update cannot
+// change a layer's class, so the prior record is always admin-defined.
 //
 // Spec: §7.6
 func layerEventScope(before, cfg store.LayerConfig, action string) core.EventScope {
@@ -2094,18 +2103,11 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 			cfg.Public = true
 		case "organization":
 			cfg.Organization = true
-		case "users":
-			// spec §13.10: PODIUM_DEFAULT_LAYER_VISIBILITY=users selects the
-			// standard "users: [<registrant>]" behavior. Derive the registrant
-			// from the authenticated caller; with no authenticated identity
-			// (anonymous standalone) the layer stays private (no filters),
-			// which is the safe fallback for the `users` selection.
-			if id := e.caller(r); id.IsAuthenticated && id.Sub != "" {
-				cfg.Users = []string{id.Sub}
-			}
 		}
-		// "private" / unset / unknown: leave the layer with no
-		// visibility filters — only explicit grants will see it.
+		// "private" / unset / unknown: leave the layer with no visibility
+		// filters, so only explicit grants see it. §13.12 admits no other
+		// value and serverboot refuses one at startup; an embedder that
+		// passes one gets private here.
 	}
 
 	// spec: §7.3.1 (Visibility entries) — the owner and the users entry the

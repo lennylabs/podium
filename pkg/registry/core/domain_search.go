@@ -165,7 +165,7 @@ func (r *Registry) SearchDomains(ctx context.Context, id layer.Identity, opts Se
 	// Spec: §4.7 — a tenant whose backend holds vectors without a layer
 	// reports degraded until a full re-embed completes.
 	active := r.vectorSearchActive()
-	degraded := !active || r.hasLegacyVectors(r.TenantFor(ctx))
+	degraded := !active || r.hasLegacyVectors(ctx, r.TenantFor(ctx))
 	if active && opts.Query != "" {
 		vecRanks, vecErr := r.domainVectorRanks(ctx, opts.Query, byPath, sources, opts.TopK)
 		if vecErr != nil {

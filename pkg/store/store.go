@@ -609,6 +609,12 @@ type Store interface {
 	// the §7.3.1 removed artifacts of live layers, which end their window on
 	// their own clock. Returns the number of rows removed.
 	PurgeExpiredArtifactRemovals(ctx context.Context, before time.Time) (int, error)
+	// SetVectorLayerMark marks the tenant as possibly holding vectors written
+	// without a layer, or clears the mark (§4.7). Every replica reads the
+	// same mark, so a full re-embed on one replica clears it for all.
+	SetVectorLayerMark(ctx context.Context, tenantID string, marked bool) error
+	// VectorLayerMark reports whether the tenant is marked.
+	VectorLayerMark(ctx context.Context, tenantID string) (bool, error)
 	// SoftDeleteArtifacts tombstones, at the given time, every live manifest
 	// row of tenantID that layerID contributed for one of artifactIDs: the
 	// §7.3.1 removed-artifact case. Rows of other layers and rows already

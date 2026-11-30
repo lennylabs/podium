@@ -98,11 +98,6 @@ type Registry struct {
 	// vectorSearchMaxRows bounds the vector rows one search reads (§13.12
 	// PODIUM_VECTOR_SEARCH_MAX_ROWS); below 1 selects the default.
 	vectorSearchMaxRows int
-	// legacyVectors names the tenants whose managed vector backend holds
-	// vectors without a layer (§4.7). Their searches report Degraded until a
-	// full re-embed completes. Guarded by legacyMu.
-	legacyMu      sync.Mutex
-	legacyVectors map[string]bool
 	// resolveGroup expands a layer's `groups:` filter via the §6.3.1
 	// SCIM membership store. Nil disables expansion: visibility falls
 	// back to JWT-claim group matching only.
@@ -498,7 +493,7 @@ func VisibilityOf(c store.LayerConfig) layer.Visibility {
 // layerFromConfig projects a stored layer config onto the visibility layer
 // the §4.6 evaluator consumes, at the given precedence.
 func layerFromConfig(c store.LayerConfig, precedence int) layer.Layer {
-	return layer.Layer{ID: c.ID, Precedence: precedence, Visibility: VisibilityOf(c)}
+	return layer.Layer{ID: c.ID, Precedence: precedence, Visibility: VisibilityOf(c), UserDefined: c.UserDefined}
 }
 
 // ----- LoadDomain ----------------------------------------------------------
@@ -1313,7 +1308,7 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 	// Spec: §4.7 — a tenant whose backend holds vectors without a layer
 	// reports degraded until a full re-embed completes.
 	active := r.vectorSearchActive()
-	degraded := !active || r.hasLegacyVectors(r.TenantFor(ctx))
+	degraded := !active || r.hasLegacyVectors(ctx, r.TenantFor(ctx))
 	if active && opts.Query != "" {
 		vecRanks, vecErr := r.vectorRanks(ctx, opts.Query, filtered, visible, opts.TopK)
 		if vecErr != nil {

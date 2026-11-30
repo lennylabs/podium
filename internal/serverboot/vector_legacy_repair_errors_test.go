@@ -11,24 +11,35 @@ import (
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
-// failingBackfill is the in-memory backend whose SetLayer or Delete fails.
+// failingBackfill is the in-memory backend whose SetLayers or DeleteRows fails.
 type failingBackfill struct {
 	*vector.Memory
 	setErr, delErr error
 }
 
-func (f failingBackfill) SetLayer(ctx context.Context, tenant string, row vector.RowKey, layerID string) error {
+func (f failingBackfill) SetLayers(ctx context.Context, tenant string, rows []vector.LayerAssignment) error {
 	if f.setErr != nil {
 		return f.setErr
 	}
-	return f.Memory.SetLayer(ctx, tenant, row, layerID)
+	return f.Memory.SetLayers(ctx, tenant, rows)
 }
 
-func (f failingBackfill) Delete(ctx context.Context, tenant, layerID, id, version string) error {
+func (f failingBackfill) DeleteRows(ctx context.Context, tenant string, rows []vector.RowKey) error {
 	if f.delErr != nil {
 		return f.delErr
 	}
-	return f.Memory.Delete(ctx, tenant, layerID, id, version)
+	return f.Memory.DeleteRows(ctx, tenant, rows)
+}
+
+// layerlessRows lists the tenant's rows without a layer, failing the test on
+// an error.
+func layerlessRows(t *testing.T, bf vector.LayerBackfiller, tenant string) []vector.RowKey {
+	t.Helper()
+	rows, err := bf.RowsWithoutLayer(context.Background(), tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
 }
 
 type deletedListFails struct{ store.Store }
@@ -48,7 +59,7 @@ func TestRepairLegacyVectors_FailurePaths(t *testing.T) {
 	} {
 		st := store.NewMemory()
 		legacyFixture(t, st, vec)
-		if _, err := backfillVectorLayers(ctx, st, vec, vec, "t", nil); err == nil || !strings.Contains(err.Error(), "write failed") {
+		if _, err := backfillVectorLayers(ctx, st, vec, "t", layerlessRows(t, vec, "t"), nil); err == nil || !strings.Contains(err.Error(), "write failed") {
 			t.Errorf("%s: backfill = %v, want the write error", name, err)
 		}
 	}
@@ -58,11 +69,11 @@ func TestRepairLegacyVectors_FailurePaths(t *testing.T) {
 	if err := mem.Put(ctx, "t", "", "a", "1.0.0", v); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := backfillVectorLayers(ctx, deletedListFails{store.NewMemory()}, mem, mem, "t", nil); err == nil {
+	if _, err := backfillVectorLayers(ctx, deletedListFails{store.NewMemory()}, mem, "t", layerlessRows(t, mem, "t"), nil); err == nil {
 		t.Errorf("backfill with a failing unregistered-layer listing returned no error")
 	}
 	// A backend with neither capability: nothing to do, nothing changes.
-	repairLegacyVectors(ctx, store.NewMemory(), plainProvider{mem}, core.New(store.NewMemory(), "t", nil), nil)
+	repairLegacyVectors(ctx, legacyRepair{st: store.NewMemory(), vec: plainProvider{mem}, reg: core.New(store.NewMemory(), "t", nil)})
 	if rows, _ := mem.RowsWithoutLayer(ctx, "t"); len(rows) != 1 {
 		t.Errorf("rows changed through a backend with no repair capability: %v", rows)
 	}

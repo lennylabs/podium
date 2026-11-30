@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,20 +43,62 @@ func TestLayerBackfiller_CollocatedStores(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(rows, []vector.RowKey{{ArtifactID: "old", Version: "1.0.0"}}) {
 				t.Fatalf("RowsWithoutLayer = %v, %v; want old only", rows, err)
 			}
-			if err := b.SetLayer(ctx, "t", rows[0], "pub"); err != nil {
-				t.Fatal(err)
-			}
-			if err := b.SetLayer(ctx, "t", vector.RowKey{ArtifactID: "new", Version: "1.0.0"}, "other"); err != nil {
+			if err := b.SetLayers(ctx, "t", []vector.LayerAssignment{
+				{Row: rows[0], Layer: "pub"},
+				{Row: vector.RowKey{ArtifactID: "new", Version: "1.0.0"}, Layer: "other"},
+			}); err != nil {
 				t.Fatal(err)
 			}
 			got, _ := b.Query(ctx, "t", v, 5, vector.Layers("pub"))
 			if len(got) != 2 {
-				t.Errorf("rows of layer pub after SetLayer = %+v, want old and new", got)
+				t.Errorf("rows of layer pub after SetLayers = %+v, want old and new", got)
 			}
 			if rows, _ := b.RowsWithoutLayer(ctx, "t"); len(rows) != 0 {
-				t.Errorf("rows without a layer after SetLayer = %v", rows)
+				t.Errorf("rows without a layer after SetLayers = %v", rows)
 			}
+			checkBatchedRepair(t, b)
 		})
+	}
+}
+
+// checkBatchedRepair writes more layerless rows than one repair batch holds,
+// assigns a layer to the first 1001 and deletes the rest, so both lists cross
+// a batch boundary, and checks every row was reached. The assigned rows
+// alternate between two layers so each query stays under a backend's row cap.
+func checkBatchedRepair(t *testing.T, b interface {
+	vector.Provider
+	vector.LayerBackfiller
+}) {
+	t.Helper()
+	ctx := context.Background()
+	const n, assigned = 2*1000 + 3, 1000 + 1
+	v := []float32{0, 1}
+	var assign []vector.LayerAssignment
+	var drop []vector.RowKey
+	for i := range n {
+		row := vector.RowKey{ArtifactID: "bulk/" + strconv.Itoa(i), Version: "1.0.0"}
+		if err := b.Put(ctx, "bulk", "", row.ArtifactID, row.Version, v); err != nil {
+			t.Fatal(err)
+		}
+		if i < assigned {
+			assign = append(assign, vector.LayerAssignment{Row: row, Layer: "k" + strconv.Itoa(i%2)})
+		} else {
+			drop = append(drop, row)
+		}
+	}
+	if err := b.SetLayers(ctx, "bulk", assign); err != nil {
+		t.Fatalf("SetLayers: %v", err)
+	}
+	if err := b.DeleteRows(ctx, "bulk", drop); err != nil {
+		t.Fatalf("DeleteRows: %v", err)
+	}
+	if rows, err := b.RowsWithoutLayer(ctx, "bulk"); err != nil || len(rows) != 0 {
+		t.Fatalf("rows without a layer after the batched repair = %d, %v; want 0", len(rows), err)
+	}
+	for l, want := range map[string]int{"k0": 501, "k1": 500} {
+		if got, err := b.Query(ctx, "bulk", v, 1000, vector.Layers(l)); err != nil || len(got) != want {
+			t.Errorf("rows of layer %s = %d, %v; want %d", l, len(got), err, want)
+		}
 	}
 }
 
@@ -116,6 +159,9 @@ func TestQdrant_PrepareAndHasRowsWithoutLayer(t *testing.T) {
 	}})
 	if f := rs.last(t, "/collections/c/points/count")["filter"]; !reflect.DeepEqual(f, want) {
 		t.Errorf("count filter = %v, want %v", f, want)
+	}
+	if e := rs.last(t, "/collections/c/points/count")["exact"]; e != true {
+		t.Errorf("count exact = %v, want true: an estimate can under-report a few layerless points", e)
 	}
 }
 

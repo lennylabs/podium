@@ -105,8 +105,13 @@ func resolveKnobs(opts LoadDomainOptions, dom *manifest.Domain, td DiscoveryDefa
 
 // mergedDomains loads every DOMAIN.md visible to id and merges the
 // candidates for each path across layers per §4.5.4 (lowest precedence
-// first). Malformed DOMAIN.md frontmatter is skipped here; the linter
-// reports it at ingest. Returns a map keyed by canonical domain path.
+// first). A DOMAIN.md that does not parse is read as one that sets
+// unlisted: true and nothing else, so a file meant to hide its subtree never
+// lists it because of a typo, and the most-restrictive merge of unlisted
+// hides the path whatever another layer sets; ingest reports the file with
+// lint.domain_unparseable. Returns a map keyed by canonical domain path.
+//
+// Spec: §4.5.1 (A DOMAIN.md that does not parse), §4.5.3, §4.5.4
 func (r *Registry) mergedDomains(ctx context.Context, id layer.Identity) (map[string]*manifest.Domain, error) {
 	merged, _, err := r.mergedDomainsWithSources(ctx, id)
 	return merged, err
@@ -155,7 +160,7 @@ func (r *Registry) mergedDomainsWithSources(ctx context.Context, id layer.Identi
 		for _, rec := range group {
 			d, perr := manifest.ParseDomain(rec.Raw)
 			if perr != nil {
-				continue
+				d = &manifest.Domain{Unlisted: true}
 			}
 			cands = append(cands, d)
 			sources[domainSource{layer: rec.Layer, path: path}] = true
