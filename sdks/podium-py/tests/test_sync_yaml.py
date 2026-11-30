@@ -360,7 +360,7 @@ def test_pin_signers_takes_a_yaml_12_boolean(tmp_path, value):
         ("0b11", True), ("1_000", True), ("0X1F", True), ("0x_1", True), ("1__0", True), ("+0b1", True), ("0B1", True),
         ("2001-12-14", True), ("2001-12-14t21:59:43.10Z", True), ("2001-12-14 21:59:43.10", True), ("1_0.5", True),
         ("017", True), ("08", True), (".5", True), ("+.5", True), ("1e3", True), (".NaN", True), ("-0", True),
-        ("0o8", False), ("12:30", False), ("2001-13-14", False), ("1e", False), (".5_0", False), ("p.json", False),
+        ("0o8", False), ("12:30", False), ("2001-13-14", False), ("1e", False), (".5_0", True), (".5__0", False), ("p.json", False),
         ("0xFFFFFFFFFFFFFFFFFF", False), ("yes", False), ("'0b11'", False), ("!!str 0b11", False), ("! 0b11", True),
     ],
 )
@@ -420,7 +420,8 @@ def test_escapes_documents_and_directives(tmp_path):
         ("listing_budgets: [anything, {at: all}]\nunknown: [1]\ndefaults: {attestation: {policy: warn}}\n", False),
         ("defaults:\n  registry: a\n  !!str registry: b\n  attestation: {policy: warn}\n", True),
         ("profiles: {? [a] : {include: [a]}}\ndefaults: {attestation: {policy: warn}}\n", True),
-        ("x: &k registry\ndefaults:\n  *k : a\n  attestation: {policy: warn}\n", False),
+        # An alias key refuses the file, as the Go readers read it apart.
+        ("x: &k registry\ndefaults:\n  *k : a\n  attestation: {policy: warn}\n", True),
         ("x: &k {a: 1}\ndefaults:\n  <<: [*k, *k]\n  attestation: {policy: warn}\n", False),
     ],
 )
@@ -601,7 +602,7 @@ _FLOW = "---\ndefaults: {attestation: {policy: require}}\n"
         ("%TAG !e! tag:x,2000:x\n" + _FLOW, "policy", "require"),
         ("%TAG\t!e!\ttag:yaml.org,2002:\t# c\n---\ndefaults: {attestation: {policy: !e!str require}}\n", "policy", "require"),
         ("]\ndefaults: {attestation: {policy: require}}\n", "policy", None),
-        ("&a]\n" + _ATT + "    policy: require\n", "policy", "absent"),
+        ("&a]\n" + _ATT + "    policy: require\n", "policy", None),
         (_ATT + "    policy_file: |0\n      p.json\n", "policy_file", None),
         (_ATT + "    policy_file: |-x\n      p.json\n", "policy_file", None),
         (_ATT + "    policy_file: |2-\n        p.json\n", "policy_file", "  p.json"),
@@ -622,6 +623,18 @@ _FLOW = "---\ndefaults: {attestation: {policy: require}}\n"
         ("defaults: # a\n\t\n# b\n  attestation:\n    policy: require\n", "policy", None),
         (_ATT + "    policy: require\n---\nx\ny: 1\n", "policy", None),
         (_ATT + "    overlay: allow\t\n    policy:\trequire\n", "policy", "require"),
+        ('defaults:\n  registry: "\\uDFFF"\n' + _ATT[10:] + "    policy: require\n", "policy", None),
+        ('defaults:\n  registry: "\\U0000D800"\n' + _ATT[10:] + "    policy: require\n", "policy", None),
+        ('defaults:\n  registry: "\\x80"\n' + _ATT[10:] + "    policy: require\n", "policy", "require"),
+        (_ATT + "    policy: require\n---\nx: [\n", "policy", "require"),
+        (_ATT + "    policy: require\n...\nx: 1\n", "policy", None),
+        (_ATT + "    policy: require\n...\n" + "".join(f"%TAG !{c}! x\n" for c in "abcde") + "%TAG f\n", "policy", "require"),
+        ("{} \n" + _ATT + "    policy: require\n", "policy", None),
+        ("x: &k a\nprofiles:\n  *k : {}\n" + _ATT + "    policy: require\n", "policy", None),
+        ("targets: [{workflow: {prepare: [{run: [git], skip_if_no_changes: !!binary eWVz}]}}]\n" + _ATT + "    policy: require\n",
+         "policy", "require"),
+        (_ATT + "    policy: require\n    policy_file: 0000-02-29\n", "policy", None),
+        (_ATT + "    policy: require\n    policy_file: 1900-02-29\n", "policy_file", "1900-02-29"),
     ],
 )
 def test_yaml_v3_scanner_rules(tmp_path, text, key, want):

@@ -363,7 +363,12 @@ def test_bundle_vectors(case):
 
 
 # The client reads every sync_yaml_block case as Go reads it, the cases that
-# PyYAML's own scanner reads otherwise included (§7.6.3).
+# PyYAML's own scanner reads otherwise included, but for a document nested
+# deeper than the 256 levels to which §7.6.3 bounds the client, which it
+# refuses where Go reads it, which fails closed.
+SYNC_YAML_DEEPER_THAN_BOUND = {"nesting-deeper-than-256"}
+
+
 #
 # Spec: §4.7.11 (Keys), §7.5 (Author attestation), §7.5.2 (defaults.attestation), §7.6.3
 @_cases(CONSUMER, "sync_yaml_block")
@@ -373,9 +378,9 @@ def test_sync_yaml_block(case, tmp_path):
     try:
         block = _sync_yaml.read_attestation_block(str(path))
     except _sync_yaml.BlockError:
-        assert case["code"] == "config.attestation_policy_unavailable"
+        assert case["code"] == "config.attestation_policy_unavailable" or case["name"] in SYNC_YAML_DEEPER_THAN_BOUND
         return
-    assert case["code"] == ""
+    assert case["code"] == "" and case["name"] not in SYNC_YAML_DEEPER_THAN_BOUND
     assert (block is not None) is case["block"]
     if block is None:
         return

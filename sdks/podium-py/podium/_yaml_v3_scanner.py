@@ -41,6 +41,14 @@ the SDK exactly when it loads for the Go consumers:
   ``yaml_parser_scan_block_scalar_breaks``).
 - ``fetch_flow_collection_end``: a ``]`` or ``}`` in the block context
   leaves the flow level at zero (``yaml_parser_decrease_flow_level``).
+- ``scan_flow_scalar_non_spaces``: an escape that names a surrogate, such
+  as ``\\uD800``, refuses the file (``yaml_parser_scan_flow_scalar``).
+- ``stale_possible_simple_keys``, ``fetch_value``: a required simple key
+  that went stale refuses the file only where yaml.v3 checks it
+  (``yaml_simple_key_is_valid``).
+
+``Parser`` holds the one parser rule that differs: after a ``?`` in a flow
+sequence, yaml.v3 consumes a following ``:``, ``,``, or ``]``.
 """
 
 from __future__ import annotations
@@ -66,6 +74,25 @@ _COMMENT_PEEK = 512
 _URI = _ALPHA + ";/?:@&=+$,.!~*'()[]%"
 
 
+class Parser:
+    """A mixin of yaml.v3's parser rules for a PyYAML loader class."""
+
+    def parse_flow_sequence_entry_mapping_key(self):
+        # yaml_parser_parse_flow_sequence_entry_mapping_key consumes the
+        # token after a "?" in a flow sequence when it is a ":", a ",", or
+        # a "]", so "[? ]" and "[? , a]" do not parse in yaml.v3, where
+        # PyYAML reads a mapping with an empty key.
+        from yaml.tokens import FlowEntryToken, FlowSequenceEndToken, ValueToken
+
+        token = self.get_token()
+        if not self.check_token(ValueToken, FlowEntryToken, FlowSequenceEndToken):
+            self.states.append(self.parse_flow_sequence_entry_mapping_value)
+            return self.parse_flow_node()
+        self.get_token()
+        self.state = self.parse_flow_sequence_entry_mapping_value
+        return self.process_empty_scalar(token.end_mark)
+
+
 class Scanner:
     """A mixin of yaml.v3's scanner rules for a PyYAML loader class."""
 
@@ -75,7 +102,42 @@ class Scanner:
         # Spec: §7.6.3 — the head token and two more, as yaml.v3 queues them.
         if len(self.tokens) < 3:
             return True
-        return super().need_more_tokens()
+        # The head token may begin a simple key, which another token decides;
+        # a required key that went stale there refuses the file.
+        self.stale_possible_simple_keys()
+        for key in self.possible_simple_keys.values():
+            if key.token_number == self.tokens_taken:
+                self._valid_key(key)
+                return True
+        return False
+
+    def _stale(self, key) -> bool:
+        return key.line != self.line or self.index - key.index > 1024
+
+    def _valid_key(self, key) -> None:
+        if self._stale(key):
+            self._error("while scanning a simple key", key.mark, "could not find expected ':'")
+
+    def stale_possible_simple_keys(self):
+        # yaml.v3 checks a possible simple key only where it matters
+        # (yaml_simple_key_is_valid): when the key is the head token, when a
+        # ":" follows it, and when another key or indicator replaces it at
+        # its flow level (yaml_parser_remove_simple_key). PyYAML refuses a
+        # required key here as soon as the scanner leaves its line, also
+        # where yaml.v3 never looks at it again, such as past the end of the
+        # first document, so a stale required key stays for those checks. A
+        # stale key that is not required is dropped, as yaml.v3 reads it as
+        # no key.
+        for level in list(self.possible_simple_keys):
+            key = self.possible_simple_keys[level]
+            if not key.required and self._stale(key):
+                del self.possible_simple_keys[level]
+
+    def fetch_value(self):
+        key = self.possible_simple_keys.get(self.flow_level)
+        if key is not None:
+            self._valid_key(key)
+        return super().fetch_value()
 
     # The line breaks read since the last character that is no blank, which
     # yaml.v3 keeps as parser.newlines.
@@ -312,6 +374,16 @@ class Scanner:
         if self.peek() not in _BLANKZ:
             self._error("while scanning a tag", start_mark, "did not find expected whitespace or line break")
         return TagToken((handle, suffix), start_mark, self.get_mark())
+
+    def scan_flow_scalar_non_spaces(self, double, start_mark):
+        # yaml.v3 refuses an escape that names a surrogate, such as "\uD800"
+        # ("found invalid Unicode character escape code"); PyYAML reads it.
+        # The decoded stream holds no surrogate, so one in a chunk came from
+        # an escape.
+        chunks = super().scan_flow_scalar_non_spaces(double, start_mark)
+        if any("\ud800" <= c <= "\udfff" for chunk in chunks for c in chunk):
+            self._error("while parsing a quoted scalar", start_mark, "found invalid Unicode character escape code")
+        return chunks
 
     def _plain_ends(self) -> bool:
         ch = self.peek()

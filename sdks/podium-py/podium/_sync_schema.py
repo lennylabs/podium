@@ -137,10 +137,13 @@ class _Decoder:
             return tag, n.value
         if tag not in _RESOLVABLE:
             if tag == "binary":
+                # yaml.v3 decodes a !!binary scalar into a string field as
+                # its decoded bytes, so "timeout: !!binary MzBz" is "30s".
                 try:
-                    base64.b64decode("".join(n.value.split("\n")).replace("\r", ""), validate=True)
+                    data = base64.b64decode("".join(n.value.split("\n")).replace("\r", ""), validate=True)
                 except (binascii.Error, ValueError):
                     self.fail("!!binary value contains invalid base64 data")
+                return tag, data.decode("utf-8", "surrogateescape")
             return tag, n.value
         rtag = _short(self.y.go_tag(n.value, timestamps=tag in ("", "timestamp")))
         if rtag != tag and not (tag == "float" and rtag == "int"):
@@ -226,7 +229,9 @@ class _Decoder:
                 if token in merged:
                     continue
                 merged.add(token)
-            if token is not None and token[0] in ("map", "seq"):
+            # A collection key is invalid; a scalar key tagged !!seq or !!map,
+            # whose token carries its value, decodes as the scalar it is.
+            if token is not None and token[1] is None and token[0] in ("map", "seq"):
                 self.fail("invalid map key")
             yield (v, elem_t)
         self.merged = merged
