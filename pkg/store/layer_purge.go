@@ -60,24 +60,42 @@ func (s *Memory) PurgeExpiredArtifactRemovals(_ context.Context, before time.Tim
 	return n, nil
 }
 
+// txBeginner is what purgeTx opens its transaction on: a *sql.DB or a
+// *sql.Conn pinned to an organization schema.
+type txBeginner interface {
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
+// purgeTx runs fn and then the dialect's attestation sweep in one
+// transaction on db, and commits when both succeed.
+func purgeTx(ctx context.Context, db txBeginner, dialect string, fn func(*sql.Tx) (bool, error)) (bool, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	sweep := sweepAttestations
+	if dialect == `$` {
+		sweep = pgSweepAttestations
+	}
+	changed, err := fn(tx)
+	if err == nil && changed {
+		err = sweep(ctx, tx)
+	}
+	if err != nil || !changed {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // PurgeExpiredLayer hard-deletes one soft-deleted layer of the SQLite store
 // in one transaction.
 //
 // Spec: §8.4
 func (s *SQLite) PurgeExpiredLayer(ctx context.Context, tenantID, layerID string, before time.Time) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	purged, err := purgeLayerTx(ctx, tx, `?`, tenantID, layerID, before.UTC().Format(time.RFC3339Nano))
-	if err != nil || !purged {
-		return false, err
-	}
-	if err := sweepAttestations(ctx, tx); err != nil {
-		return false, err
-	}
-	return true, tx.Commit()
+	return purgeTx(ctx, s.db, `?`, func(tx *sql.Tx) (bool, error) {
+		return purgeLayerTx(ctx, tx, `?`, tenantID, layerID, before.UTC().Format(time.RFC3339Nano))
+	})
 }
 
 // PurgeExpiredArtifactRemovals hard-deletes the SQLite store's manifest rows
@@ -85,19 +103,21 @@ func (s *SQLite) PurgeExpiredLayer(ctx context.Context, tenantID, layerID string
 //
 // Spec: §7.3.1 (Removed artifacts), §8.4
 func (s *SQLite) PurgeExpiredArtifactRemovals(ctx context.Context, before time.Time) (int, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	return purgeRemovals(ctx, s.db, `?`, before.UTC().Format(time.RFC3339Nano))
+}
+
+// purgeRemovals runs the removed-artifact purge in one transaction on db.
+func purgeRemovals(ctx context.Context, db txBeginner, dialect string, cutoff any) (int, error) {
+	n := 0
+	_, err := purgeTx(ctx, db, dialect, func(tx *sql.Tx) (bool, error) {
+		var err error
+		n, err = purgeRemovalsTx(ctx, tx, dialect, cutoff)
+		return true, err
+	})
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	n, err := purgeRemovalsTx(ctx, tx, `?`, before.UTC().Format(time.RFC3339Nano))
-	if err != nil {
-		return 0, err
-	}
-	if err := sweepAttestations(ctx, tx); err != nil {
-		return 0, err
-	}
-	return n, tx.Commit()
+	return n, nil
 }
 
 // PurgeExpiredLayer hard-deletes one soft-deleted layer of the Postgres
@@ -110,19 +130,9 @@ func (p *Postgres) PurgeExpiredLayer(ctx context.Context, tenantID, layerID stri
 		return false, err
 	}
 	defer release()
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	purged, err := purgeLayerTx(ctx, tx, `$`, tenantID, layerID, before.UTC())
-	if err != nil || !purged {
-		return false, err
-	}
-	if err := pgSweepAttestations(ctx, tx); err != nil {
-		return false, err
-	}
-	return true, tx.Commit()
+	return purgeTx(ctx, conn, `$`, func(tx *sql.Tx) (bool, error) {
+		return purgeLayerTx(ctx, tx, `$`, tenantID, layerID, before.UTC())
+	})
 }
 
 // PurgeExpiredArtifactRemovals hard-deletes, in every organization schema,
@@ -132,18 +142,16 @@ func (p *Postgres) PurgeExpiredLayer(ctx context.Context, tenantID, layerID stri
 // Spec: §7.3.1 (Removed artifacts), §8.4
 func (p *Postgres) PurgeExpiredArtifactRemovals(ctx context.Context, before time.Time) (int, error) {
 	idents, err := p.listOrgSchemas(ctx)
-	if err != nil {
-		return 0, err
-	}
 	total := 0
 	for _, ident := range idents {
-		n, err := p.purgeRemovalsInSchema(ctx, ident, before.UTC())
-		total += n
 		if err != nil {
-			return total, err
+			break
 		}
+		var n int
+		n, err = p.purgeRemovalsInSchema(ctx, ident, before.UTC())
+		total += n
 	}
-	return total, nil
+	return total, err
 }
 
 // purgeRemovalsInSchema runs the removed-artifact purge in one schema.
@@ -156,19 +164,7 @@ func (p *Postgres) purgeRemovalsInSchema(ctx context.Context, ident string, cuto
 	if _, err := conn.ExecContext(ctx, `SET search_path TO `+ident+`, public`); err != nil {
 		return 0, err
 	}
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	n, err := purgeRemovalsTx(ctx, tx, `$`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	if err := pgSweepAttestations(ctx, tx); err != nil {
-		return 0, err
-	}
-	return n, tx.Commit()
+	return purgeRemovals(ctx, conn, `$`, cutoff)
 }
 
 // placeholders returns the n bind placeholders of the dialect: "?" for

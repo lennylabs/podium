@@ -1,0 +1,22 @@
+package metrics
+
+import (
+	"strings"
+	"testing"
+)
+
+// Spec: §8.4, §13.8 — a deferred layer purge increments
+// podium_layer_purge_deferred_total, which carries no labels, so the scrape
+// names no layer and no tenant.
+func TestRegistry_LayerPurgeDeferredHasNoLabels(t *testing.T) {
+	m := New()
+	m.IncLayerPurgeDeferred()
+	m.IncLayerPurgeDeferred()
+	body := scrape(t, m)
+	if !strings.Contains(body, "\npodium_layer_purge_deferred_total 2\n") {
+		t.Errorf("scrape lacks the unlabeled counter at 2:\n%s", body)
+	}
+	if strings.Contains(body, "podium_layer_purge_deferred_total{") {
+		t.Errorf("podium_layer_purge_deferred_total carries labels")
+	}
+}
