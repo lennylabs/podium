@@ -3,7 +3,6 @@ package scim
 import (
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 )
@@ -56,7 +55,7 @@ func (d *directory) restore(r records) {
 // Spec: §6.3.1
 func (d *directory) userNameTaken(userName, except string) bool {
 	for id, existing := range d.users {
-		if id != except && strings.EqualFold(existing.UserName, userName) {
+		if id != except && NameFold(existing.UserName) == NameFold(userName) {
 			return true
 		}
 	}
