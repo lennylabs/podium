@@ -45,8 +45,6 @@ import (
 	"syscall"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	oteltrace "go.opentelemetry.io/otel/trace"
 
@@ -2270,7 +2268,11 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 			// rewrite or drop files and emit warnings; the chain is a no-op
 			// when none are configured and runs whether or not an adapter
 			// translated (harness: none still produces the canonical layout).
-			hookedOut, hookWarnings, herr := hook.Run(s.reqCtx(), s.hooks, manifestContext(resp.Frontmatter), out)
+			hookCtx, merr := hookManifest(s.hooks, resp.Frontmatter)
+			if merr != nil {
+				return errorResult("materialize.hook_failed: " + merr.Error())
+			}
+			hookedOut, hookWarnings, herr := hook.Run(s.reqCtx(), s.hooks, hookCtx, out)
 			if herr != nil {
 				return errorResult("materialize.hook_failed: " + herr.Error())
 			}
@@ -2398,19 +2400,30 @@ func deliveryRecordOf(resp loadArtifactResponse) version.DeliveryRecord {
 	}
 }
 
-// manifestContext parses the served frontmatter into the map[string]any the
-// MaterializationHook chain receives for context (§6.6 step 4). A parse
-// failure yields a nil map; the hooks still run over the file bytes.
-func manifestContext(frontmatter string) map[string]any {
-	fm, _, err := manifest.SplitFrontmatter([]byte(frontmatter))
+// manifestContext decodes the served frontmatter into the map[string]any the
+// MaterializationHook chain receives for context (§6.6 step 4), with the
+// decode that ingest applies under the §4.1 unparseable-manifest rule.
+func manifestContext(frontmatter string) (map[string]any, error) {
+	return manifest.HookContext([]byte(frontmatter))
+}
+
+// hookManifest returns the manifest the configured hooks receive. With no
+// hook configured nothing reads it, so it decodes nothing. A manifest that
+// does not decode is an error rather than a nil map, because a hook that
+// decides policy from the frontmatter would otherwise run without it; a
+// workspace overlay artifact, to which no ingest rule applies (§6.4), can
+// carry such frontmatter.
+//
+// Spec: §6.6
+func hookManifest(hooks []hook.Hook, frontmatter string) (map[string]any, error) {
+	if len(hooks) == 0 {
+		return nil, nil
+	}
+	m, err := manifestContext(frontmatter)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("the manifest does not decode for the hooks: %w", err)
 	}
-	var m map[string]any
-	if err := yaml.Unmarshal(fm, &m); err != nil {
-		return nil
-	}
-	return m
+	return m, nil
 }
 
 // materializeTargetsHarness reports whether the artifact whose full
@@ -2533,7 +2546,11 @@ func (s *mcpServer) loadArtifactFromOverlay(rec *filesystem.ArtifactRecord, args
 			// §6.6 step 4 — the hook chain runs on the overlay path too, so
 			// the workspace-overlay layer is subject to the same per-file
 			// rewrite/drop contract as a registry-served artifact.
-			hookedOut, hookWarnings, herr := hook.Run(context.Background(), s.hooks, manifestContext(string(rec.ArtifactBytes)), out)
+			hookCtx, merr := hookManifest(s.hooks, string(rec.ArtifactBytes))
+			if merr != nil {
+				return errorResult("materialize.hook_failed: " + merr.Error())
+			}
+			hookedOut, hookWarnings, herr := hook.Run(context.Background(), s.hooks, hookCtx, out)
 			if herr != nil {
 				return errorResult("materialize.hook_failed: " + herr.Error())
 			}

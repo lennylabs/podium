@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/manifest"
 )
 
@@ -65,6 +66,11 @@ func NewPackageRecord(id string, l Layer, hasArtifact, hasSkill bool, files map[
 		Fields:          res.Fields,
 		FileSums:        sums,
 		entryPathErr:    pathErr,
+	}
+	if hasArtifact {
+		if _, err := manifest.HookContext(files[manifest.ArtifactFile]); err != nil {
+			rec.UndecodableManifest = layer.UnparseableReason(id+"/"+manifest.ArtifactFile, err)
+		}
 	}
 	for p, b := range files {
 		switch {
