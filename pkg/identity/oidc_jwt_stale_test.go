@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 // idpLink is an http.RoundTripper between the verifier and its test IdP. It
@@ -472,5 +474,56 @@ func TestOIDCVerifier_StaleRequestsDoNotWaitOnFetch(t *testing.T) {
 	}
 	if !errors.Is(err, ErrKeySetUnavailable) {
 		t.Errorf("Verify past the grace while the fetch hangs: err = %v, want ErrKeySetUnavailable", err)
+	}
+}
+
+// Spec: §6.3.3 — with a grace of 0, every token-bearing request is anonymous
+// from the moment the cached set reaches the TTL until the refresh the first
+// such request starts completes, not only that first request. The IdP is
+// healthy and its JWKS response is held at a gate, so the refresh is in flight
+// for every request below; once it lands, a request verifies.
+func TestOIDCVerifier_ZeroGraceAnonymousUntilRefreshCompletes(t *testing.T) {
+	t.Parallel()
+	f := newStaleFixture(t, 300*time.Second, WithJWKSStaleGrace(0))
+	f.link.gate = make(chan struct{})
+	f.link.entered = make(chan struct{}, 1)
+	f.set(f.at().Add(300 * time.Second))
+
+	for i := range 5 {
+		returned, err := verifyWithin(t, f, f.raw, 2*time.Second)
+		if !returned {
+			close(f.link.gate)
+			t.Fatalf("request %d waited on the refresh", i)
+		}
+		if !errors.Is(err, ErrKeySetUnavailable) {
+			t.Errorf("request %d while the refresh is in flight: err = %v, want ErrKeySetUnavailable", i, err)
+		}
+	}
+	close(f.link.gate)
+	f.waitIdle()
+	if id, err := f.v.Verify(f.raw); err != nil || !id.IsAuthenticated {
+		t.Errorf("request after the refresh completed: id = %+v, err = %v; want an authenticated caller", id, err)
+	}
+}
+
+// Spec: §6.3.3 — a kid the cached set publishes starts no refresh, so while
+// the set is fresh a token signed by key material the issuer replaced under
+// the same kid is rejected with auth.untrusted_token and no fetch is made.
+func TestOIDCVerifier_SameKidReplacementRejectedWhileFresh(t *testing.T) {
+	t.Parallel()
+	f := newStaleFixture(t, 300*time.Second)
+	priv := f.idp.rotate(t, "key-1")
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, validClaims(f.idp.issuer(), testAudience))
+	tok.Header["kid"] = "key-1"
+	raw, err := tok.SignedString(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.link.jwksHits.Load()
+	if _, err := f.v.Verify(raw); !errors.Is(err, ErrUntrustedToken) {
+		t.Errorf("token under a replaced kid while the set is fresh: err = %v, want ErrUntrustedToken", err)
+	}
+	if got := f.link.jwksHits.Load() - before; got != 0 {
+		t.Errorf("JWKS fetches for a known kid in a fresh set = %d, want 0", got)
 	}
 }
