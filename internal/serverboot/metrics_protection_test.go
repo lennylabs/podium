@@ -29,6 +29,11 @@ func TestMountMetrics_MainListenerRule(t *testing.T) {
 		{"non-loopback with token", Config{bind: "0.0.0.0:8080", metricsToken: metricsUnitToken}, "", http.StatusForbidden, http.StatusOK},
 		{"loopback with token", Config{bind: "127.0.0.1:8080", metricsToken: metricsUnitToken}, "", http.StatusForbidden, http.StatusOK},
 		{"separate listener", Config{bind: "127.0.0.1:8080", metricsAddr: "127.0.0.1:0"}, "", http.StatusNotFound, http.StatusNotFound},
+		{"loopback behind trusted-headers", Config{bind: "127.0.0.1:8080", identityProvider: "trusted-headers"}, "", http.StatusNotFound, http.StatusNotFound},
+		{"loopback behind external", Config{bind: "127.0.0.1:8080", identityProvider: "external"}, "", http.StatusNotFound, http.StatusNotFound},
+		{"loopback with a proxy secret", Config{bind: "127.0.0.1:8080", identityProvider: "oidc-jwt", trustedProxySecret: "s"}, "", http.StatusNotFound, http.StatusNotFound},
+		{"loopback under oidc-jwt", Config{bind: "127.0.0.1:8080", identityProvider: "oidc-jwt"}, "", http.StatusOK, http.StatusOK},
+		{"trusted-headers with token", Config{bind: "127.0.0.1:8080", identityProvider: "trusted-headers", metricsToken: metricsUnitToken}, "", http.StatusForbidden, http.StatusOK},
 	}
 	for _, c := range cases {
 		mux := http.NewServeMux()
@@ -118,10 +123,15 @@ func TestMetricsSettingsError(t *testing.T) {
 		{"", "", false},
 		{metricsUnitToken, "127.0.0.1:9090", false},
 		{metricsUnitToken, ":9090", false},
+		{"", "[::1]:9090", false},
 		{"short", "", true},
 		{metricsUnitToken + " x", "", true},
 		{metricsUnitToken + "\n", "", true},
 		{"", "127.0.0.1", true},
+		{"", "127.0.0.1:9090", false},
+		{"", "0.0.0.0:9090", true},
+		{"", ":9090", true},
+		{metricsUnitToken, "0.0.0.0:9090", false},
 	}
 	for _, c := range cases {
 		err := metricsSettingsError(c.token, c.addr)

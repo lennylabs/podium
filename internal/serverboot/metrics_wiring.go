@@ -32,12 +32,26 @@ func mountMetrics(mux *http.ServeMux, h http.Handler, cfg *Config) {
 	case cfg.metricsToken != "":
 		mux.Handle("/metrics", server.MetricsTokenGate(cfg.metricsToken, h))
 		log.Printf("metrics: Prometheus endpoint mounted at /metrics (bearer token required)")
-	case server.IsLoopbackBind(cfg.bind):
+	case server.IsLoopbackBind(cfg.bind) && !cfg.declaresFrontingProxy():
 		mux.Handle("/metrics", h)
 		log.Printf("metrics: Prometheus endpoint mounted at /metrics")
+	case server.IsLoopbackBind(cfg.bind):
+		log.Printf("metrics: /metrics withheld on %s, because the configuration declares a proxy in front of the registry (trusted-headers, external, or PODIUM_TRUSTED_PROXY_SECRET) that would forward it to every client it admits; set PODIUM_METRICS_TOKEN to require a bearer token, or PODIUM_METRICS_ADDR to serve it on a separate listener", cfg.bind)
 	default:
 		log.Printf("metrics: /metrics withheld on the non-loopback bind %s; set PODIUM_METRICS_TOKEN to require a bearer token, or PODIUM_METRICS_ADDR to serve it on a separate listener", cfg.bind)
 	}
+}
+
+// declaresFrontingProxy reports whether the configuration names a proxy in
+// front of the registry: the trusted-headers and external identity providers
+// exist for one, and a proxy secret authenticates one. Such a proxy reaches a
+// loopback bind and forwards /metrics to every client it admits, so a loopback
+// bind alone does not keep the endpoint from callers of the API.
+//
+// Spec: §13.8 (Protecting /metrics)
+func (c *Config) declaresFrontingProxy() bool {
+	return c.identityProvider == "trusted-headers" || c.identityProvider == server.ExternalIdentityProvider ||
+		c.trustedProxySecret != ""
 }
 
 // startMetricsListener binds the PODIUM_METRICS_ADDR listener and serves
@@ -86,6 +100,12 @@ func metricsSettingsError(token, addr string) error {
 	}
 	if _, _, err := net.SplitHostPort(addr); err != nil {
 		return fmt.Errorf("config.invalid: PODIUM_METRICS_ADDR %q is not a host:port address: %w", addr, err)
+	}
+	// Every host that reaches a non-loopback address, such as every pod of a
+	// cluster, would read the metrics, so the separate listener needs the
+	// token there.
+	if token == "" && !server.IsLoopbackBind(addr) {
+		return fmt.Errorf("config.invalid: PODIUM_METRICS_ADDR %q is not a loopback address, so PODIUM_METRICS_TOKEN is required", addr)
 	}
 	return nil
 }

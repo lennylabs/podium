@@ -14,7 +14,7 @@ import (
 // Spec: §13.8 (Metric content) — the not-found observer fires once for every
 // load answered as not found, alike for an ID held only in a layer the caller
 // cannot see and for an ID that does not exist, and not for a served load. The
-// visibility.denied audit event keeps its existence check.
+// visibility.denied audit event is recorded for both alike.
 func TestNotFoundObserver_HiddenAndMissingAlike(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -63,7 +63,7 @@ func TestNotFoundObserver_HiddenAndMissingAlike(t *testing.T) {
 	if notFound != 2 {
 		t.Errorf("observer fired for a served load: count %d, want 2", notFound)
 	}
-	if len(denied) != 1 || denied[0] != "secret" {
-		t.Errorf("visibility.denied events = %v, want [secret]", denied)
+	if len(denied) != 2 || denied[0] != "secret" || denied[1] != "does-not-exist" {
+		t.Errorf("visibility.denied events = %v, want [secret does-not-exist]", denied)
 	}
 }

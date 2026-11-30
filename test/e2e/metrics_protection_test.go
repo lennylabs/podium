@@ -2,11 +2,14 @@ package e2e
 
 import (
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lennylabs/podium/internal/testharness/auditharness"
 )
 
 // metricsTestToken is a PODIUM_METRICS_TOKEN that meets the 32-character rule.
@@ -14,11 +17,14 @@ const metricsTestToken = "metrics-scrape-token-0123456789abcdef"
 
 var deniedCounterRE = regexp.MustCompile(`(?m)^podium_visibility_denied_total ([0-9.e+]+)$`)
 
-// deniedCounter scrapes url (a /metrics URL) with no credential and returns
+// metricsAuth is the request header that carries metricsTestToken.
+var metricsAuth = map[string]string{"Authorization": "Bearer " + metricsTestToken}
+
+// deniedCounter scrapes url (a /metrics URL) with metricsTestToken and returns
 // podium_visibility_denied_total.
 func deniedCounter(t *testing.T, url string) float64 {
 	t.Helper()
-	st, body := gwHeaderGet(t, url, nil)
+	st, body := gwHeaderGet(t, url, metricsAuth)
 	if st != http.StatusOK {
 		t.Fatalf("GET %s = %d %s", url, st, body)
 	}
@@ -39,7 +45,7 @@ func deniedCounter(t *testing.T, url string) float64 {
 // tell the two apart from a request of their own.
 func TestMetrics_DeniedCounterCarriesNoExistenceSignal(t *testing.T) {
 	t.Parallel()
-	srv := gwTrustedHeadersServer(t, "", "")
+	srv, _ := gwTrustedHeadersRegistry(t, "PODIUM_METRICS_TOKEN="+metricsTestToken)
 	probe := func(id string) (int, float64) {
 		before := deniedCounter(t, srv.BaseURL+"/metrics")
 		st, _ := gwHeaderGet(t, srv.BaseURL+"/v1/load_artifact?id="+id, nil)
@@ -139,15 +145,96 @@ func TestMetrics_WithheldOnNonLoopbackBind(t *testing.T) {
 	}
 }
 
+// Spec: §13.8 (Metric content) — a load of an ID hidden from the caller and a
+// load of an ID that does not exist write the same audit records, so the audit
+// delivery series move alike. With an HTTP audit destination that refuses
+// every batch, the queue depth grows by the same amount for ten hidden-ID loads
+// as for ten missing-ID loads.
+func TestMetrics_AuditQueueDepthCarriesNoExistenceSignal(t *testing.T) {
+	t.Parallel()
+	rcv := auditharness.NewReceiver(t)
+	rcv.SetResponse(http.StatusServiceUnavailable, "600")
+	srv, _ := gwTrustedHeadersRegistry(t, "PODIUM_METRICS_TOKEN="+metricsTestToken,
+		"PODIUM_AUDIT_LOG_PATH="+filepath.Join(t.TempDir(), "audit.log")+","+rcv.URL())
+	const series = `podium_audit_queue_depth{destination="http"}`
+	depth := func() float64 {
+		t.Helper()
+		st, body := gwHeaderGet(t, srv.BaseURL+"/metrics", metricsAuth)
+		if st != http.StatusOK {
+			t.Fatalf("GET /metrics = %d", st)
+		}
+		v := metricValue(string(body), series)
+		if v < 0 {
+			v = 0
+		}
+		return v
+	}
+	settle := func() float64 {
+		t.Helper()
+		last := depth()
+		for i := 0; i < 20; i++ {
+			time.Sleep(100 * time.Millisecond)
+			v := depth()
+			if v == last {
+				return v
+			}
+			last = v
+		}
+		return last
+	}
+	probe := func(id string) float64 {
+		before := settle()
+		for i := 0; i < 10; i++ {
+			if st, _ := gwHeaderGet(t, srv.BaseURL+"/v1/load_artifact?id="+id, nil); st != http.StatusNotFound {
+				t.Fatalf("load %s = %d, want 404", id, st)
+			}
+		}
+		return settle() - before
+	}
+	hidden := probe("secret")
+	missing := probe("does-not-exist")
+	if hidden != missing || hidden == 0 {
+		t.Errorf("%s moved by %v for 10 hidden-ID loads and by %v for 10 missing-ID loads", series, hidden, missing)
+	}
+}
+
+// Spec: §13.8 (Protecting /metrics) — a configuration that declares a proxy
+// in front of the registry withholds /metrics without a token even on a
+// loopback bind, because the proxy forwards the path to every client it
+// admits: trusted-headers, external, and a set proxy secret.
+func TestMetrics_WithheldBehindDeclaredProxy(t *testing.T) {
+	t.Parallel()
+	for name, env := range map[string][]string{
+		"trusted-headers": nil,
+		"proxy secret":    {"PODIUM_TRUSTED_PROXY_SECRET=" + metricsTestToken},
+	} {
+		srv, _ := gwTrustedHeadersRegistry(t, env...)
+		if st, body := gwHeaderGet(t, srv.BaseURL+"/metrics", nil); st != http.StatusNotFound {
+			t.Errorf("%s: GET /metrics = %d, want 404\n%s", name, st, body)
+		}
+		if !strings.Contains(srv.log(), "/metrics withheld") {
+			t.Errorf("%s: the start log does not say /metrics is withheld:\n%s", name, srv.log())
+		}
+	}
+	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
+	ext := startServerArgs(t, []string{"HOME=" + t.TempDir(), "PODIUM_IDENTITY_PROVIDER=external"},
+		"serve", "--standalone", "--layer-path", reg)
+	if st, _ := gwHeaderGet(t, ext.BaseURL+"/metrics", nil); st != http.StatusNotFound {
+		t.Errorf("external: GET /metrics = %d, want 404", st)
+	}
+}
+
 // Spec: §13.8 (Protecting /metrics) — a token shorter than 32 characters, a
-// token holding whitespace, and a PODIUM_METRICS_ADDR that is not a host:port
-// address refuse the start with config.invalid.
+// token holding whitespace, a PODIUM_METRICS_ADDR that is not a host:port
+// address, and a non-loopback PODIUM_METRICS_ADDR without a token refuse the
+// start with config.invalid.
 func TestMetrics_InvalidSettingsRefuseStart(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{
 		"short token":      "PODIUM_METRICS_TOKEN=short",
 		"token with space": "PODIUM_METRICS_TOKEN=metrics scrape token 0123456789abcdef",
 		"address no port":  "PODIUM_METRICS_ADDR=127.0.0.1",
+		"open address":     "PODIUM_METRICS_ADDR=0.0.0.0:0",
 	}
 	for name, kv := range cases {
 		out, code := ipvServe(t, []string{"HOME=" + t.TempDir(), kv}, "--bind", "127.0.0.1:0")

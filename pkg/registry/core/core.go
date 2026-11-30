@@ -1650,11 +1650,18 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 			// and not-found calls do not inflate it.
 			r.usageCounts.recordLoad(ctx, r.TenantFor(ctx), res.Layer, res.ID)
 		}
-		// Spec: §13.8 (Metric content) — every not-found answer is observed,
-		// so the counter carries no signal the visibility.denied event's
-		// existence check would otherwise add.
-		if r.notFoundObserver != nil && errors.Is(err, ErrNotFound) {
-			r.notFoundObserver()
+		// Spec: §13.8 (Metric content), §8.1 — every not-found answer is
+		// observed and audited alike, whether the ID is missing, hidden,
+		// out of scope, retired, or refused to the bridge: one
+		// visibility.denied record with no field that tells the cases apart.
+		// Emitting it only for an ID that exists would add a record, and so
+		// move the audit delivery series and the audit volume, exactly when
+		// a hidden ID exists.
+		if errors.Is(err, ErrNotFound) {
+			if r.notFoundObserver != nil {
+				r.notFoundObserver()
+			}
+			r.emit(ctx, AuditEvent{Type: "visibility.denied", Caller: callerOf(id), Target: artifactID})
 		}
 		r.emit(ctx, ev)
 	}()
@@ -1677,17 +1684,6 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		}
 	}
 	if len(candidates) == 0 {
-		// §8.1 visibility.denied: the artifact ID exists in the
-		// store but its layer is not in the caller's effective
-		// view. Emitting before the not-found return lets SIEM
-		// pipelines tell "missing" from "filtered."
-		if r.artifactExistsAnywhere(ctx, artifactID) {
-			r.emit(ctx, AuditEvent{
-				Type:   "visibility.denied",
-				Caller: callerOf(id),
-				Target: artifactID,
-			})
-		}
 		return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 	}
 	// §6.3.1 fine-grained scopes: a load grant (with any "@version" pin)
@@ -1716,13 +1712,6 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 		}
 		if scopes.Active() && !scopes.AllowsLoad(artifactID, rec.Version) {
-			if r.artifactExistsAnywhere(ctx, artifactID) {
-				r.emit(ctx, AuditEvent{
-					Type:   "visibility.denied",
-					Caller: callerOf(id),
-					Target: artifactID,
-				})
-			}
 			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 		}
 		// §8.2 manifest-declared redaction + §4.7.5 read-event context:
@@ -2117,23 +2106,6 @@ func withDeprecationWarning(r *LoadArtifactResult) *LoadArtifactResult {
 }
 
 // ----- Visibility ---------------------------------------------------------
-
-// artifactExistsAnywhere reports whether artifactID has at least
-// one manifest in the tenant store regardless of layer
-// visibility. Used by visibility.denied emission to distinguish
-// filtered records from genuine misses.
-func (r *Registry) artifactExistsAnywhere(ctx context.Context, artifactID string) bool {
-	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
-	if err != nil {
-		return false
-	}
-	for _, m := range r.servableRows(ctx, all) {
-		if m.ArtifactID == artifactID {
-			return true
-		}
-	}
-	return false
-}
 
 // visibleManifests returns every servable manifest from the tenant whose
 // originating layer is visible to id. In standalone / filesystem
