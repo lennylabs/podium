@@ -21,24 +21,27 @@ func TestHookContext_RefusesWhatTheTypedDecodeSkips(t *testing.T) {
 		"x2: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]\nx3: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]\n" +
 		"x4: [*d, *d, *d, *d, *d, *d, *d, *d, *d]\n"
 	cases := map[string]string{
-		"sequence key":               "x: {? [k]: v}\n",
-		"mapping key":                "x: {? {a: b}: v}\n",
-		"key in a sequence":          "x: [{? [k]: v}]\n",
-		"alias key":                  "x: &k [a]\ny: {*k : v}\n",
-		"key beside a merge":         "x: {1: a, <<: {? [k] : v}}\n",
-		"key given twice":            "x: {a: 1, a: 2}\n",
-		"merge of a scalar":          "x: {<<: 1}\n",
-		"aliases past the limit":     laughs,
-		"tag that cannot apply":      "x: !!int abc\n",
-		"anchor containing itself":   "x: &a [*a]\n",
-		"null key at the top":        "~: hidden\n",
-		"null key merged at the top": "<<: {~: hidden}\n",
-		"top keys that decode alike": "hi: a\n!!binary aGk=: b\n",
-		"keys that decode alike":     "x: {1: a, 0x1: b}\n",
-		"zero and negative zero":     "x: {0.0: a, -0.0: b}\n",
-		"binary key beside its text": "x: {a: 1, !!binary YQ==: 2}\n",
-		"two nested null keys":       "x: {~: a, null: b}\n",
-		"key whose tag fails":        "x: {!!int abc: v}\n",
+		"sequence key":                  "x: {? [k]: v}\n",
+		"mapping key":                   "x: {? {a: b}: v}\n",
+		"key in a sequence":             "x: [{? [k]: v}]\n",
+		"alias key":                     "x: &k [a]\ny: {*k : v}\n",
+		"key beside a merge":            "x: {1: a, <<: {? [k] : v}}\n",
+		"key given twice":               "x: {a: 1, a: 2}\n",
+		"merge of a scalar":             "x: {<<: 1}\n",
+		"aliases past the limit":        laughs,
+		"tag that cannot apply":         "x: !!int abc\n",
+		"anchor containing itself":      "x: &a [*a]\n",
+		"null key at the top":           "~: hidden\n",
+		"null key merged at the top":    "<<: {~: hidden}\n",
+		"top keys that decode alike":    "hi: a\n!!binary aGk=: b\n",
+		"keys that decode alike":        "x: {1: a, 0x1: b}\n",
+		"zero and negative zero":        "x: {0.0: a, -0.0: b}\n",
+		"binary key beside its text":    "x: {a: 1, !!binary YQ==: 2}\n",
+		"two nested null keys":          "x: {~: a, null: b}\n",
+		"null merged into a string map": "x: {a: 1, <<: {~: hidden}}\n",
+		"nulls merged from a sequence":  "x: {a: 1, <<: [{~: p}, {~: q}]}\n",
+		"anchored source as a value":    "m: &m {0.0: a, -0.0: b}\ny: {a: 1, <<: *m}\n",
+		"key whose tag fails":           "x: {!!int abc: v}\n",
 	}
 	for name, extra := range cases {
 		src := []byte("---\n" + hookContextBase + extra + "---\n\nbody\n")
@@ -76,6 +79,39 @@ func TestHookContext_KeepsKeysTheDecodeKeepsApart(t *testing.T) {
 	}
 	if z, _ := m["z"].(map[any]any); len(z) != 2 || z[nil] != "g" {
 		t.Errorf("z = %#v, want the null key and the empty key", m["z"])
+	}
+}
+
+// Spec: §4.1 (Unparseable manifests), §6.6 — a merge source decodes into
+// the map of the mapping that merges it: merged into a mapping whose keys
+// are all strings, 1 and 0x1, and 0.0 and -0.0, are keys of their own, as
+// at the top level, and the decoded map holds every one of them.
+func TestHookContext_MergeSourcesTakeTheKeyTypeOfTheirMap(t *testing.T) {
+	t.Parallel()
+	src := []byte("---\n" + hookContextBase + "x: {a: 1, <<: {1: b, 0x1: c}}\ny: {a: 1, <<: {0.0: b, -0.0: c}}\n<<: {1: a, 0x1: b}\n---\n\nbody\n")
+	if _, err := ParseArtifact(src); err != nil {
+		t.Fatalf("ParseArtifact = %v", err)
+	}
+	m, err := HookContext(src)
+	if err != nil {
+		t.Fatalf("HookContext = %v, want the merged keys kept", err)
+	}
+	x, _ := m["x"].(map[string]any)
+	y, _ := m["y"].(map[string]any)
+	if len(x) != 3 || x["1"] != "b" || x["0x1"] != "c" || len(y) != 3 || y["0.0"] != "b" || y["-0.0"] != "c" {
+		t.Errorf("x = %#v, y = %#v, want each merged key kept", m["x"], m["y"])
+	}
+	if m["1"] != "a" || m["0x1"] != "b" {
+		t.Errorf("top level = %v, want the merged keys 1 and 0x1", m)
+	}
+}
+
+// Spec: §4.1 (Unparseable manifests) — a top-level key whose tag the decoder
+// cannot apply does not decode.
+func TestHookContext_TopLevelKeyThatDoesNotDecode(t *testing.T) {
+	t.Parallel()
+	if _, err := HookContext([]byte("---\n!!int abc: v\n---\n")); !errors.Is(err, ErrInvalidYAML) || !strings.Contains(err.Error(), "does not decode") {
+		t.Errorf("HookContext = %v, want ErrInvalidYAML naming the key", err)
 	}
 }
 

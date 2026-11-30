@@ -12,11 +12,12 @@ import (
 // field defines, so frontmatter can parse while this decode fails under such
 // a key: a mapping that has a sequence or a mapping as a key, gives a key
 // twice, has two keys that decode to one key, such as 0.0 and -0.0, or
-// merges a value that is not a mapping, a null top-level key, which the
-// decode drops, a tag the decoder cannot apply, an anchor whose value
-// contains an alias to itself, or aliases that expand beyond the decoder's
-// limit. A null key below the top level is a key of its own and is kept. A failure wraps ErrInvalidYAML. Ingest
-// refuses an artifact whose frontmatter fails here.
+// merges a value that is not a mapping, a null key in a mapping that decodes
+// with string keys, which the decode drops, a tag the decoder cannot apply,
+// an anchor whose value contains an alias to itself, or aliases that expand
+// beyond the decoder's limit. A null key of a mapping that decodes with
+// other keys is a key of its own and is kept. A failure wraps
+// ErrInvalidYAML. Ingest refuses an artifact whose frontmatter fails here.
 //
 // Spec: §4.1 (Unparseable manifests), §6.6
 func HookContext(src []byte) (map[string]any, error) {
@@ -56,7 +57,9 @@ func HookContext(src []byte) (map[string]any, error) {
 // files declare none, such as a skill whose version the registry assigned.
 //
 // Spec: §6.6, §4.3.4
-func HookManifest(artifactMD, skillMD []byte, served string) (map[string]any, error) {
+func HookManifest(artifactMD, skillMD []byte, served string) (
+	map[string]any, error,
+) {
 	m, err := HookContext(artifactMD)
 	if err != nil {
 		return nil, err
@@ -64,7 +67,8 @@ func HookManifest(artifactMD, skillMD []byte, served string) (map[string]any, er
 	// ParseArtifact decodes the bytes HookContext decoded, so ResolveArtifact
 	// fails only if the two decoders disagree; the frontmatter is then the
 	// manifest as decoded.
-	if a, err := ResolveArtifact(artifactMD, skillMD); err == nil && a.Type == TypeSkill {
+	a, err := ResolveArtifact(artifactMD, skillMD)
+	if err == nil && a.Type == TypeSkill {
 		for key, v := range resolvedSkillFields(a) {
 			if v == nil {
 				delete(m, key)
@@ -116,87 +120,91 @@ func resolvedSkillFields(a *Artifact) map[string]any {
 }
 
 // checkKeys returns an error for the first mapping key in doc that the map
-// decode of HookContext would refuse, drop, or let replace another key. Every
-// mapping refuses a key that is a sequence or a mapping, or an alias to one,
-// and a key whose tag the decoder cannot apply. The keys are then compared as
-// the decode produces them. The root mapping, and each mapping a merge key
-// of a top-level mapping brings in, decode into the string-keyed top level,
-// where a key is the string its scalar decodes to and a null key is dropped,
-// so a null key is refused there. A mapping below the top level decodes its
-// keys as Go values, where 1 and 1.0 stay apart, 0.0 and -0.0 are one key,
-// and a null key is a key of its own, which the decode keeps. A merge key (<<)
-// is left to the decoder. It walks each node where the document defines it
-// and does not follow aliases, so it visits every mapping once.
+// decode of HookContext would refuse, drop, or let replace another key of the
+// same mapping. It follows the decoder: a mapping decodes into a map with
+// string keys when it is the root, or when its own keys are all strings or
+// merge keys (yaml.v3's isStringMap), and into a map of Go values otherwise.
+// A merge source decodes into the map of the mapping that merges it, so its
+// keys take that map's key type wherever it is defined. In a string-keyed map
+// a key is the string its scalar decodes to and a null key is dropped, so a
+// null key is refused there. In a map of Go values 1 and 1.0 stay apart, 0.0
+// and -0.0 are one key, and a null key is a key of its own. Every mapping
+// refuses a key that is a sequence or a mapping, or an alias to one, and a
+// key whose tag the decoder cannot apply. A key that the mapping itself
+// gives replaces a merged one, and an earlier merge source replaces a later
+// one, as YAML merge keys define, so those are not refused. Each mapping is
+// checked once per key type, so the walk is linear.
 func checkKeys(doc *yaml.Node) error {
-	root := doc
-	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
-		root = resolveAlias(root.Content[0])
-	}
-	top := map[*yaml.Node]bool{}
-	collectTopLevel(root, top)
-	return walkKeys(doc, root, top)
-}
-
-// collectTopLevel adds m, when it is a mapping, and every mapping that a merge
-// key of m brings in, to top.
-func collectTopLevel(m *yaml.Node, top map[*yaml.Node]bool) {
-	if m.Kind != yaml.MappingNode || top[m] {
-		return
-	}
-	top[m] = true
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if resolveAlias(m.Content[i]).ShortTag() != "!!merge" {
-			continue
-		}
-		v := resolveAlias(m.Content[i+1])
-		sources := []*yaml.Node{v}
-		if v.Kind == yaml.SequenceNode {
-			sources = v.Content
-		}
-		for _, src := range sources {
-			collectTopLevel(resolveAlias(src), top)
-		}
-	}
-}
-
-// walkKeys checks the keys of every mapping in the tree of n.
-func walkKeys(n, root *yaml.Node, top map[*yaml.Node]bool) error {
-	if n.Kind == yaml.MappingNode {
-		if top[n] {
-			if err := mappingKeys(n, topLevelKey); err != nil {
-				return err
-			}
-		}
-		// A merge source of the root can also be reached below the top
-		// level through an alias, so it meets both rules.
-		if n != root {
-			if err := mappingKeys(n, nestedKey); err != nil {
-				return err
-			}
-		}
-	}
-	for _, c := range n.Content {
-		if err := walkKeys(c, root, top); err != nil {
-			return err
+	k := keyChecker{checked: map[keyContext]bool{}, visited: map[*yaml.Node]bool{}}
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {
+		root := resolveAlias(doc.Content[0])
+		if root.Kind == yaml.MappingNode {
+			return k.mapping(root, true)
 		}
 	}
 	return nil
 }
 
-// mappingKeys refuses a collection key in the mapping m and two of its keys
-// that key decodes to one value. key returns the decoded key, or an error.
-func mappingKeys(m *yaml.Node, key func(*yaml.Node) (any, error)) error {
+// keyContext is a mapping and the key type it decodes with.
+type keyContext struct {
+	m          *yaml.Node
+	stringKeys bool
+}
+
+// keyChecker holds the state of one checkKeys walk: the mappings checked
+// under each key type and the nodes visited where a value is decoded.
+type keyChecker struct {
+	checked map[keyContext]bool
+	visited map[*yaml.Node]bool
+}
+
+// value checks the mappings under n, a node that decodes as a value: a
+// mapping value, a sequence item, or an alias to one.
+func (k keyChecker) value(n *yaml.Node) error {
+	n = resolveAlias(n)
+	if k.visited[n] {
+		return nil
+	}
+	k.visited[n] = true
+	switch n.Kind {
+	case yaml.MappingNode:
+		return k.mapping(n, isStringKeyed(n))
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			if err := k.value(c); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// mapping checks the keys of m, decoded with string keys or not, its merge
+// sources under the same key type, and the values of both.
+func (k keyChecker) mapping(m *yaml.Node, stringKeys bool) error {
+	ctx := keyContext{m: m, stringKeys: stringKeys}
+	if k.checked[ctx] {
+		return nil
+	}
+	k.checked[ctx] = true
+	key := nestedKey
+	if stringKeys {
+		key = stringKey
+	}
 	seen := map[any]bool{}
-	for i := 0; i < len(m.Content); i += 2 {
+	for i := 0; i+1 < len(m.Content); i += 2 {
 		line := m.Content[i].Line
-		k := resolveAlias(m.Content[i])
-		if k.Kind == yaml.SequenceNode || k.Kind == yaml.MappingNode {
+		kn := resolveAlias(m.Content[i])
+		if kn.Kind == yaml.SequenceNode || kn.Kind == yaml.MappingNode {
 			return fmt.Errorf("line %d: a mapping key is a sequence or a mapping", line)
 		}
-		if k.ShortTag() == "!!merge" {
+		if kn.ShortTag() == "!!merge" {
+			if err := k.merge(m.Content[i+1], stringKeys); err != nil {
+				return err
+			}
 			continue
 		}
-		v, err := key(k)
+		v, err := key(kn)
 		if err != nil {
 			return fmt.Errorf("line %d: %v", line, err)
 		}
@@ -204,15 +212,48 @@ func mappingKeys(m *yaml.Node, key func(*yaml.Node) (any, error)) error {
 			return fmt.Errorf("line %d: two keys of one mapping decode to the key %v", line, v)
 		}
 		seen[v] = true
+		if err := k.value(m.Content[i+1]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// topLevelKey decodes k as a key of the string-keyed top level. A null key is
-// an error, because the decode drops it.
-func topLevelKey(k *yaml.Node) (any, error) {
+// merge checks the merge sources in v, a mapping or a sequence of mappings,
+// as part of a map with string keys or not. A value of another kind is left
+// to the decoder, which refuses it.
+func (k keyChecker) merge(v *yaml.Node, stringKeys bool) error {
+	v = resolveAlias(v)
+	sources := []*yaml.Node{v}
+	if v.Kind == yaml.SequenceNode {
+		sources = v.Content
+	}
+	for _, src := range sources {
+		if src = resolveAlias(src); src.Kind == yaml.MappingNode {
+			if err := k.mapping(src, stringKeys); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// isStringKeyed reports whether yaml.v3 decodes the mapping m, as a value,
+// into a map with string keys: every key of m is a string or a merge key.
+func isStringKeyed(m *yaml.Node) bool {
+	for i := 0; i < len(m.Content); i += 2 {
+		if t := m.Content[i].ShortTag(); t != "!!str" && t != "!!merge" {
+			return false
+		}
+	}
+	return true
+}
+
+// stringKey decodes k as a key of a map with string keys. A null key is an
+// error, because the decode drops it.
+func stringKey(k *yaml.Node) (any, error) {
 	if k.ShortTag() == "!!null" {
-		return nil, fmt.Errorf("a top-level key is null")
+		return nil, fmt.Errorf("a mapping key that decodes as a string is null")
 	}
 	var s string
 	if err := k.Decode(&s); err != nil {
@@ -221,8 +262,8 @@ func topLevelKey(k *yaml.Node) (any, error) {
 	return s, nil
 }
 
-// nestedKey decodes k as a key of a mapping below the top level, with -0
-// read as 0, because a Go map holds the two as one key.
+// nestedKey decodes k as a key of a map of Go values, with -0 read as 0,
+// because a Go map holds the two as one key.
 func nestedKey(k *yaml.Node) (any, error) {
 	var v any
 	if err := k.Decode(&v); err != nil {

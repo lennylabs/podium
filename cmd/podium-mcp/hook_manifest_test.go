@@ -191,3 +191,15 @@ func TestDeliver_HookManifestMatchesTheAdapterSource(t *testing.T) {
 		}
 	})
 }
+
+// Spec: §6.6 — an overlay record with no parsed artifact serves no version,
+// so the hook manifest takes none from it.
+func TestOverlayVersion(t *testing.T) {
+	t.Parallel()
+	if v := overlayVersion(&filesystem.ArtifactRecord{}); v != "" {
+		t.Errorf("overlayVersion of a record with no artifact = %q, want empty", v)
+	}
+	if v := overlayVersion(&filesystem.ArtifactRecord{Artifact: &manifest.Artifact{Version: "1.2.0"}}); v != "1.2.0" {
+		t.Errorf("overlayVersion = %q, want 1.2.0", v)
+	}
+}
