@@ -84,7 +84,7 @@ The registry stream records the following events. Each carries the trace ID of t
 | `admin.granted` | An admin grant was added or revoked. |
 | `admin.visibility_override` | An admin read a layer's contents with a visibility override for diagnostics. |
 | `tenant.managed` | An operator created, updated, or deactivated a tenant. |
-| `visibility.denied` | A call was rejected because the requested resource was not visible. |
+| `visibility.denied` | A `load_artifact` request or a bulk-load item was answered as not found, whether the ID does not exist or is not visible to the caller. The record does not tell the two apart. |
 | `freeze.break_glass` | An admin used break-glass during a freeze window. |
 | `user.erased` | An admin ran the erasure command. |
 | `registry.read_only_entered` | The registry entered read-only mode because the Postgres primary was unreachable. |
