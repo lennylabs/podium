@@ -1478,6 +1478,19 @@ podium admin scim import --org <org> [--merge] [--all-records-into-this-tenant] 
 - An org that names no active tenant, and a file that cannot be read or parsed, exit 1. A missing `--org` or file exits 2 with the usage text.
 - [Directory files of earlier releases](../deployment/identity/groups#directory-files-of-earlier-releases) describes when a registry imports the file at startup instead.
 
+### `podium admin scim users`
+
+Deletes a user from one tenant's SCIM directory and recomputes the tenant's case-folded `userName` forms, to resolve a `config.scim_name_fold_collision` hold.
+
+```
+podium admin scim users --org <org> --delete <id>
+```
+
+- `<org>` is an org ID or an org name, and `<id>` is the user's SCIM `id`, which the start log names.
+- The command reads the registry's configuration and opens the metadata store directly, as `podium admin scim import` does.
+- When no collision remains, it releases the tenant's hold, and a running registry accepts the tenant's SCIM writes again without a restart. When a collision remains, it prints the users still in it, keeps the hold, and exits 1.
+- An org that names no active tenant, and an `<id>` that names no user of the tenant, exit 1. A missing `--org` or `--delete` exits 2 with the usage text.
+
 ### `podium admin grant` / `podium admin revoke`
 
 Grants or revokes the tenant `admin` role for a user.

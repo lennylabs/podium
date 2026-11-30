@@ -39,7 +39,7 @@ This page indexes registry problems by symptom and by error code, and links each
 | `config.audit_anchor_key_unavailable` | [Audit and observability](observability#the-registry-refuses-to-start-with-configaudit_anchor_key_unavailable) |
 | `config.audit_anchor_key_shared` | [Audit and observability](observability#the-registry-refuses-to-start-with-configaudit_anchor_key_shared) |
 | `config.scim_store_unavailable` | [Startup refusals](#the-registry-refuses-to-start-with-configscim_store_unavailable) |
-| `config.scim_name_fold_collision` | [Startup refusals](#the-registry-refuses-to-start-with-configscim_name_fold_collision) |
+| `config.scim_name_fold_collision` | [SCIM writes answer 503](#scim-writes-to-one-tenant-answer-503-with-configscim_name_fold_collision) |
 | `config.multitenant_no_verifier` | [Multi-tenant startup refusals](../modes/helm-chart#multi-tenant-startup-refusals) |
 | `config.identity_provider_removed` | [Removing an identity provider](../identity/#removing-an-identity-provider) |
 | `config.public_bind_refused` | [Running without a provider](../identity/#running-without-a-provider) for a registry with no identity provider, [External authentication](../identity/#external-authentication) for a registry with `PODIUM_IDENTITY_PROVIDER=external`, and [Public mode](../modes/single-node#public-mode) for a registry in public mode |
@@ -77,10 +77,10 @@ Startup refusals that belong to signing, the audit configuration, and the Helm c
 
 The directory lives in the metadata store, so a SCIM write that the store does not commit changes nothing and returns HTTP 500, and the identity provider retries it. The registry log names the cause.
 
-### The registry refuses to start with `config.scim_name_fold_collision`
+### SCIM writes to one tenant answer 503 with `config.scim_name_fold_collision`
 
-- **Cause.** The store keeps each SCIM `userName` in a case-folded form for the uniqueness check. The running release folds names under a newer Unicode version than the one the store recorded, and under it two users of one tenant fold to one form. The error names the tenant and the `id` and `userName` of each user, and the start changed no stored form.
-- **Fix.** Start the earlier release, delete or rename one of the named users through the identity provider or with `DELETE /scim/v2/Users/{id}`, and start the new release again.
+- **Cause.** The store keeps each SCIM `userName` in a case-folded form for the uniqueness check. The running release folds names under a newer Unicode version than the one the store recorded, and under it two users of one tenant fold to one form. The start held that tenant: it left the tenant's stored forms as they were and logged `config.scim_name_fold_collision` with the tenant and the `id` and `userName` of each user. Reads and group checks of the tenant keep working, and other tenants are unaffected.
+- **Fix.** Delete one of the named users with `podium admin scim users --org <org> --delete <id>`, run where the registry's store credentials are. The command releases the hold when no collision remains, and the running registry accepts the tenant's SCIM writes again. The identity provider recreates the user on its next push.
 
 ## Public-mode misconfiguration
 
