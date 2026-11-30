@@ -164,6 +164,16 @@ From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII let
 - A trust region that the `claude-code` adapter writes escapes its `source` attribute, and a `</untrusted-data` closing tag inside the prose of a region is written as `&lt;/untrusted-data`, so the prose cannot end the region early.
 - A rollback to 0.7.0 needs no step for the quoted TOML keys and the double-quoted scalars, which 0.7.0 reads. 0.7.0 reads an escaped marker line of a body as content.
 
+### `DOMAIN.md` records of unregistered layers
+
+From 0.8.0, a stored `DOMAIN.md` follows the lifecycle of its layer's artifacts. In 0.7.0, a `DOMAIN.md` record was never removed: one deleted from the source, and every one of an unregistered or purged layer, stayed served.
+
+- The first start of 0.8.0 adds a `deleted_at` column to the `domains` table of the SQLite and Postgres stores.
+- A `DOMAIN.md` of a layer that is unregistered when the upgrade runs is hidden from then on, and a restore of the layer serves it again.
+- A `DOMAIN.md` that 0.7.0 kept for a layer that was purged before the upgrade stays stored, because no layer row names it. A registry in public mode or with no identity provider serves it, and so does a layer later registered under its ID. Find such records with `SELECT tenant_id, layer, path FROM domains WHERE (tenant_id, layer) NOT IN (SELECT tenant_id, id FROM layer_configs)` against the metadata store, run in each tenant schema on Postgres, and delete them.
+- A `DOMAIN.md` that was deleted from the source before the upgrade is removed by the first completed ingest of its layer on 0.8.0. Reingest the layers whose `DOMAIN.md` files changed.
+- A rollback to 0.7.0 needs no step. 0.7.0 ignores the `deleted_at` column and serves every record again, the removed ones included, until 0.8.0 runs again.
+
 ### Ingests that an unregister overtakes
 
 From 0.8.0, an ingest checks its claim on the layer in the store write of each artifact version, and an unregister clears that claim. In 0.7.0, an ingest that was running when its layer was unregistered could store versions after the unregister, and those versions stayed served.
