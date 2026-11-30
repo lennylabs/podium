@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 )
 
 // FileStore persists every tenant's SCIM directory to one JSON file, in
@@ -20,8 +21,12 @@ import (
 // and infrequent IdP pushes. Heavier deployments should use a
 // SQL-backed store.
 type FileStore struct {
-	// path and memory are set at load. Every write holds memory.mu across
-	// the change, the save, and the undo of a failed save.
+	// mu serializes writers, because every save rewrites the one file that
+	// holds all tenants. A writer also holds its tenant's directory lock
+	// across the change, the save, and the undo of a failed save, so no
+	// reader of that tenant sees a change the file does not hold. Readers
+	// take only their tenant's directory lock and never wait on mu.
+	mu     sync.Mutex
 	path   string
 	memory *Memory
 }
@@ -149,15 +154,31 @@ func (f *FileStore) loadDir(tenant, legacyTenant, kind, id string) (loadedDir, e
 	return loadedDir{directory: d, tenant: tenant}, nil
 }
 
-func (f *FileStore) save() error {
+// save writes every tenant's directory to the file. The caller holds f.mu
+// and the write lock of held, the directory it changed. Every other
+// directory is read under its read lock; no writer holds one of those write
+// locks, because every writer holds f.mu first.
+func (f *FileStore) save(held *directory) error {
+	f.memory.mu.RLock()
+	dirs := make([]*directory, 0, len(f.memory.dirs))
+	for _, d := range f.memory.dirs {
+		dirs = append(dirs, d)
+	}
+	f.memory.mu.RUnlock()
 	var users []User
 	var groups []Group
-	for _, d := range f.memory.dirs {
+	for _, d := range dirs {
+		if d != held {
+			d.mu.RLock()
+		}
 		for _, u := range d.users {
 			users = append(users, u)
 		}
 		for _, g := range d.groups {
 			groups = append(groups, g)
+		}
+		if d != held {
+			d.mu.RUnlock()
 		}
 	}
 	sort.Slice(users, func(i, j int) bool {
@@ -186,32 +207,34 @@ func (f *FileStore) save() error {
 	return os.Rename(tmp, f.path)
 }
 
-// write runs fn on tenant's directory and persists the result, under one hold
-// of the Memory lock so no reader sees a change the file does not hold. When
-// the save fails, the directory is restored to its state before fn and the
-// error wraps ErrPersist, which the handler answers with 500: the identity
-// provider retries a server failure, while a 4xx would tell it the request
-// was invalid and leave the change applied until the next restart dropped
-// it.
+// write runs fn on tenant's directory and persists the result. When the
+// save fails, the directory is restored to its state before fn (and a
+// directory the write created is removed), and the error wraps ErrPersist,
+// which the handler answers with 500: the identity provider retries a server
+// failure, while a 4xx would tell it the request was invalid and leave the
+// change applied until the next restart dropped it.
 //
-// Spec: §6.3.1
+// Spec: §4.7.1, §6.3.1
 func (f *FileStore) write(tenant string, create bool, fn func(d *directory) error) error {
-	m := f.memory
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	prior, existed := m.dirs[tenant]
-	var snap *directory
-	if existed {
-		snap = prior.clone()
-	}
-	if err := m.updateLocked(tenant, create, fn); err != nil {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, created, err := f.memory.dirFor(tenant, create)
+	if err != nil {
 		return err
 	}
-	if err := f.save(); err != nil {
-		if existed {
-			*prior = *snap
-		} else {
-			delete(m.dirs, tenant)
+	if d == nil {
+		return fn(newDirectory())
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	snap := d.snapshot()
+	if err := fn(d); err != nil {
+		return err
+	}
+	if err := f.save(d); err != nil {
+		d.restore(snap)
+		if created {
+			f.memory.drop(tenant, d)
 		}
 		log.Printf("scim: write %s: %v; the change is undone", f.path, err)
 		return fmt.Errorf("%w: %v", ErrPersist, err)

@@ -4,12 +4,19 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 // directory is one tenant's users and groups, keyed by id. Its methods take
-// no lock; the store that owns the directory serializes access to it.
+// no lock: the caller holds mu, for reading or for writing as the method
+// requires. Each tenant's directory has its own lock, so a write to one
+// tenant never delays a read or a write of another (§4.7.1).
 type directory struct {
+	// mu guards users, groups, and every record in them. Every uniqueness
+	// check and the write it admits run under one write hold, so two
+	// concurrent creations cannot both pass the check.
+	mu     sync.RWMutex
 	users  map[string]User
 	groups map[string]Group
 }
@@ -18,15 +25,27 @@ func newDirectory() *directory {
 	return &directory{users: map[string]User{}, groups: map[string]Group{}}
 }
 
-// clone copies the directory, member lists included, so a failed file-store
-// save can put the copy back.
-func (d *directory) clone() *directory {
-	c := &directory{users: maps.Clone(d.users), groups: make(map[string]Group, len(d.groups))}
+// records is a copy of a directory's users and groups.
+type records struct {
+	users  map[string]User
+	groups map[string]Group
+}
+
+// snapshot copies the directory's records, member lists included, so a
+// failed file-store save can put them back. The caller holds d.mu.
+func (d *directory) snapshot() records {
+	r := records{users: maps.Clone(d.users), groups: make(map[string]Group, len(d.groups))}
 	for id, g := range d.groups {
 		g.MemberIDs = slices.Clone(g.MemberIDs)
-		c.groups[id] = g
+		r.groups[id] = g
 	}
-	return c
+	return r
+}
+
+// restore puts back records a snapshot took. The caller holds d.mu for
+// writing.
+func (d *directory) restore(r records) {
+	d.users, d.groups = r.users, r.groups
 }
 
 // userNameTaken reports whether a stored user other than the one whose id is
