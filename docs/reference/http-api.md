@@ -197,6 +197,18 @@ X-Podium-Trace-Id: 4bf92f3577b34da6a3ce929d0e0e4736
 
 The header names an audit trace ID and carries no trace context. It neither starts nor parents a span, and it has no effect on the registry's sampling decision. `podium-mcp` sends it on the registry requests of a meta-tool call when its trace export is off, so its local audit records and the registry's share the ID.
 
+## Response caching
+
+Every response under `/v1/`, under `/scim/v2/`, and on the [`/objects/{key}` route](#object-bytes) depends on the caller's identity, because the registry filters it by the caller's visibility. Each such response, an error response included, carries the `private` cache directive, so a CDN or a proxy in front of the registry does not store it and serve it to another caller.
+
+| Response | `Cache-Control` |
+|:--|:--|
+| `GET /objects/{key}`, `HEAD /objects/{key}`, and a served [attestation bundle](#get-an-attestation) | `private, max-age=31536000, immutable` |
+| Every other response under `/v1/`, under `/scim/v2/`, and on `/objects/` | `private, no-cache` |
+| `/healthz`, `/readyz`, `/metrics`, and the web UI assets under `/app/` | None from this rule |
+
+Under `no-cache`, a cache that belongs to the caller keeps a response only to revalidate it, and the registry evaluates the caller's visibility again before it answers `304`. An object fetched through a presigned S3 URL comes from the bucket and carries `public, max-age=31536000, immutable`, because any holder of the URL can fetch it until it expires.
+
 ---
 
 ## SLO targets (server source)
@@ -1694,7 +1706,7 @@ HEAD /objects/{key}
 |:--|:--|
 | `key` | A content hash. |
 
-**Response.** `GET` streams the bytes. `HEAD` reports the size without streaming the body.
+**Response.** `GET` streams the bytes. `HEAD` reports the size without streaming the body. Both carry `Cache-Control: private, max-age=31536000, immutable`, so only the caller's own cache keeps the bytes (see [Response caching](#response-caching)).
 
 **Notes.**
 

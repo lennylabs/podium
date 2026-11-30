@@ -28,7 +28,7 @@ Embeddings account for most of the Postgres growth at scale. Each artifact's tex
 
 Bundled resources account for most of the object-storage growth. A resource at or below the 256 KB inline cutoff stays in the manifest row in Postgres, and only larger resources go to object storage. For most teams the p99 artifact size sits well under the cutoff. [The inline cutoff](../../consuming/handling-artifact-responses#the-inline-cutoff) describes how consumers receive each kind.
 
-Object-storage keys are content hashes, and the object under a key never changes, so a CDN in front of object storage caches resource bytes safely.
+Object-storage keys are content hashes, and the object under a key never changes, so a CDN in front of object storage caches resource bytes safely. The S3 backend stores each object with `Cache-Control: public, max-age=31536000, immutable` for that purpose. A CDN in front of the registry itself does not cache its responses: every `/v1/` response and every response of the filesystem backend's `/objects/` route carries the `private` directive, because the registry filters it by the caller's identity. [Response caching](../../reference/http-api#response-caching) lists the headers.
 
 ## Read-only mode
 

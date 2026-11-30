@@ -147,7 +147,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", privateRevalidateCacheControl) // §7.2 Response caching
-	w.Header().Set("X-Accel-Buffering", "no") // disable nginx buffering
+	w.Header().Set("X-Accel-Buffering", "no")                      // disable nginx buffering
 	w.WriteHeader(http.StatusOK)
 	// Flush the response headers immediately so a subscriber's client returns
 	// from its request as soon as the stream is established, rather than blocking
