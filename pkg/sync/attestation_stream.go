@@ -23,7 +23,10 @@ var byteOrderMarks = []string{"\xef\xbb\xbf", "\xff\xfe", "\xfe\xff"}
 
 // errDocumentStart is the parser error of yaml.v3 for content that follows
 // a document with no "---" before it (parserc.go,
-// yaml_parser_parse_document_start).
+// yaml_parser_parse_document_start). yaml.v3 exports no error type for it,
+// so checkStream matches the text, which a yaml.v3 upgrade could change; the
+// vectors document-root-then-text, document-root-then-key, and
+// document-after-end-marker fail if the match stops refusing them.
 const errDocumentStart = "did not find expected <document start>"
 
 // checkStream refuses a sync.yaml stream that yaml.v3 reads otherwise than

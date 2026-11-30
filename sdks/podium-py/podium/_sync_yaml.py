@@ -90,7 +90,9 @@ _TIMESTAMPS = (
 def _go_int(s: str, base: int = 0, signed: bool = True) -> bool:
     """Report whether Go's strconv.ParseInt (or ParseUint) accepts s."""
     neg = False
-    if s[:1] in "+-":
+    # "" in "+-" is true, so the test reads the first character itself: a
+    # plain "0b" or "0o" leaves nothing after its prefix.
+    if s and s[0] in "+-":
         if not signed:
             return False
         neg = s[0] == "-"
@@ -327,6 +329,10 @@ def _check_next_document(yaml, reader) -> None:
     try:
         reader.check_event()
     except yaml.parser.ParserError as exc:
+        # PyYAML exports no error type for it, so the problem text is
+        # matched; the vectors document-root-then-text,
+        # document-root-then-key, and document-after-end-marker fail if the
+        # match stops refusing them.
         if str(exc.problem).startswith("expected '<document start>'"):
             raise BlockError("content follows the first document with no document start marker (---)") from exc
     except yaml.YAMLError:

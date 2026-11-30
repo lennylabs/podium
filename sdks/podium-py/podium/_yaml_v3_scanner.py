@@ -380,7 +380,12 @@ class Scanner:
         # ("found invalid Unicode character escape code"); PyYAML reads it.
         # The decoded stream holds no surrogate, so one in a chunk came from
         # an escape.
-        chunks = super().scan_flow_scalar_non_spaces(double, start_mark)
+        # An escape above U+10FFFF, such as "\U00110000", which yaml.v3 also
+        # refuses, makes chr() raise ValueError inside PyYAML.
+        try:
+            chunks = super().scan_flow_scalar_non_spaces(double, start_mark)
+        except ValueError:
+            self._error("while parsing a quoted scalar", start_mark, "found invalid Unicode character escape code")
         if any("\ud800" <= c <= "\udfff" for chunk in chunks for c in chunk):
             self._error("while parsing a quoted scalar", start_mark, "found invalid Unicode character escape code")
         return chunks
