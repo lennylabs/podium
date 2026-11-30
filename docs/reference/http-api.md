@@ -1603,13 +1603,13 @@ GET /v1/scope/preview
 
 ## Quota
 
-Returns the limits the registry enforces against the calling tenant and the tenant's current usage.
+Returns the limits the registry enforces against the calling tenant and the current storage usage, counted over the tenant for a tenant admin and over the caller's own view for every other caller.
 
 ```
 GET /v1/quota
 ```
 
-**Authorization.** Any caller. The endpoint is read-only and not admin-gated, because quota visibility is informational.
+**Authorization.** Any caller. The endpoint is read-only and not admin-gated, because quota visibility is informational. The storage usage depends on the caller: a tenant admin reads the tenant's usage, and every other caller, an anonymous caller included, reads the usage of the artifacts it can see. A tenant-wide figure would move whenever content is stored in a layer the caller cannot see.
 
 **Response.**
 
@@ -1623,16 +1623,21 @@ GET /v1/quota
     "audit_volume_per_day": 1073741824,
     "max_user_layers": 3
   },
-  "usage": { "storage_bytes": 1234567 }
+  "usage": { "storage_bytes": 1234567, "scope": "tenant" }
 }
 ```
 
 `limits` uses the field names `GET /v1/admin/tenants` uses.
 
+| `usage` field | Value |
+|:--|:--|
+| `storage_bytes` | With the scope `tenant`, the bytes of every stored manifest and every stored author attestation bundle in the tenant. With the scope `visible`, the bytes of the stored manifests the caller can read under layer visibility and its read scope, with no attestation bundle. |
+| `scope` | `tenant` for a tenant admin, `visible` for every other caller. An admin check the registry cannot evaluate reports `visible`. |
+
 | Field | Reported value |
 |:--|:--|
 | `search_qps`, `materialize_rate`, `audit_volume_per_day` | The limit the registry enforces against the calling tenant. A zero tenant value is replaced by the deployment default (`PODIUM_QUOTA_SEARCH_QPS`, `PODIUM_QUOTA_MATERIALIZE_RATE`, or `PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY`). A negative tenant value disables the budget for that tenant. A `0` in these fields means the budget is not enforced, so they can differ from the stored values that `GET /v1/admin/tenants` reports. |
-| `storage_bytes` | The stored value. `usage.storage_bytes` counts the stored manifests and the stored author attestation bundles. |
+| `storage_bytes` | The stored value. |
 | `max_user_layers` | The stored value. A positive value is the enforced cap. A zero value selects the deployment default, which is `PODIUM_MAX_USER_LAYERS` when the deployment sets it and 3 otherwise. A negative value disables the cap. |
 
 **Notes.**
