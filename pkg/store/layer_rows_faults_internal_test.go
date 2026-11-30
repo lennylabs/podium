@@ -169,7 +169,15 @@ func TestLayerRows_StoreFailuresSurfacePostgres(t *testing.T) {
 				return err
 			}
 			defer release()
-			_, err = conn.ExecContext(context.Background(), `DROP TABLE `+table)
+			// The table stays, so the pass and the purge, which skip a
+			// schema that lacks one of their tables, reach it and fail. A
+			// subquery over layer_configs would resolve tenant_id to the
+			// outer row, so that table loses deleted_at instead.
+			column := "tenant_id"
+			if table == "layer_configs" {
+				column = "deleted_at"
+			}
+			_, err = conn.ExecContext(context.Background(), `ALTER TABLE `+table+` RENAME COLUMN `+column+` TO gone`)
 			return err
 		}
 	})

@@ -103,7 +103,7 @@ func legacyEdgeAcrossRegistrations(t *testing.T, startPass bool) {
 	// The upgraded registry's start, or a replica of the earlier release that
 	// wrote the edge after it.
 	if startPass {
-		if _, err := st.TombstoneUnservedRows(ctx, store.UnservedDependencyRows, time.Now()); err != nil {
+		if err := unservedEdgePass(ctx, st); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,7 +120,7 @@ func legacyEdgeAcrossRegistrations(t *testing.T, startPass bool) {
 		t.Fatal(err)
 	}
 	// The next sweep finds no edge without a layer to give bob's layer.
-	if _, err := st.TombstoneUnservedRows(ctx, store.UnservedDependencyRows, time.Now()); err != nil {
+	if err := unservedEdgePass(ctx, st); err != nil {
 		t.Fatal(err)
 	}
 	if edges := bobsDependents(t, st); len(edges) != 0 {
