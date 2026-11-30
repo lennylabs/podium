@@ -96,13 +96,13 @@ On a registry that enables the browser flow (see [Web UI](../#web-ui)), a reques
 
 ## Issuer outages
 
-The registry refreshes the cached JWKS when it is older than `jwks_cache_ttl_seconds`. When the refresh fails, the registry keeps verifying tokens against the cached set until the set's age reaches `jwks_cache_ttl_seconds` plus `jwks_stale_grace_seconds`, and retries the refresh on each request that needs it. From that point, every request that carries a token is anonymous and sees public visibility only, until a refresh succeeds.
+The registry refreshes the cached JWKS in the background. The first request that finds the cached set older than `jwks_cache_ttl_seconds` starts a refresh and does not wait for it. Until the set's age reaches `jwks_cache_ttl_seconds` plus `jwks_stale_grace_seconds`, that request and the ones after it verify against the cached set. From that point, every request that carries a token is anonymous and sees public visibility only, until a refresh succeeds. Each such request also starts a refresh when none is running.
 
-The grace bounds how long a key the IdP has withdrawn keeps verifying while the registry cannot reach the IdP. A shorter grace narrows that window, and it also makes authenticated callers anonymous sooner during an IdP outage. A grace of `0` stops trusting the cached set as soon as it is older than the TTL and a refresh has failed.
+The grace bounds how long a key the IdP has withdrawn keeps verifying while the registry cannot reach the IdP. A shorter grace narrows that window, and it also makes authenticated callers anonymous sooner during an IdP outage. A grace of `0` stops trusting the cached set as soon as it is older than the TTL, so with a grace of `0` the first token-bearing request after each TTL expiry is anonymous while the refresh it starts runs.
 
-The registry runs one discovery or JWKS fetch at a time. A request that needs a refresh while one is in progress waits for that fetch's result, and a request that the cached set can serve does not wait. Each fetch times out after 10 seconds.
+Two requests wait for a fetch, each for at most the 10-second fetch timeout: a request made before any key set has been fetched, and a request whose token presents a `kid` absent from a cached set inside the grace. The second waits so that a signing key the IdP has just added verifies on its first use. The registry runs one discovery or JWKS fetch at a time, and a request that needs a fetch while one is in progress uses that fetch.
 
-After a fetch fails, the registry starts no further fetch for a backoff of 2 to 4 seconds, drawn at random for each failure. During the backoff, a request inside the grace verifies against the cached set at once, and a request past the grace is anonymous at once. Neither waits for the IdP. The first successful fetch ends the backoff.
+After a fetch fails, the registry starts no further fetch for a backoff of 2 to 4 seconds, drawn at random for each failure. During the backoff a request starts no fetch and waits for none, so a token whose `kid` is absent from the cached set is rejected with `auth.untrusted_token` at once. The first successful fetch ends the backoff.
 
 ## Cookbooks
 
