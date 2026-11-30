@@ -9,6 +9,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/attest"
 )
 
@@ -335,7 +336,7 @@ func (b *AttestationBlock) set(key string, val *yaml.Node) error {
 		}
 		b.TrustedRootFile = p
 	case "root_max_age":
-		d, err := time.ParseDuration(val.Value)
+		d, err := duration.Parse(val.Value)
 		if err != nil || d < 0 {
 			return fmt.Errorf("want a duration of zero or more, got %q", val.Value)
 		}

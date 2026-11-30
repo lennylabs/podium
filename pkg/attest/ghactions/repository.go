@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/lennylabs/podium/internal/duration"
 )
 
 // APIBase is the GitHub API the preset and `podium attest init` read. A
@@ -351,7 +353,7 @@ func TimeoutFromEnv(getenv func(string) string) (time.Duration, error) {
 	if v == "" {
 		return DefaultTimeout, nil
 	}
-	d, err := time.ParseDuration(v)
+	d, err := duration.Parse(v)
 	if err != nil || d <= 0 {
 		return 0, fmt.Errorf("%s %q is not a duration above zero", TimeoutEnv, v)
 	}

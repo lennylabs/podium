@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/internal/buildinfo"
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -68,14 +69,14 @@ type rootSettings struct {
 func readRootSettings(getenv func(string) string) (rootSettings, error) {
 	s := rootSettings{rootFile: strings.TrimSpace(getenv(attestRootFileEnv)), timeout: sign.DefaultRootRefreshTimeout, maxAge: sign.DefaultRootMaxAge}
 	if raw := strings.TrimSpace(getenv(attestRootTimeoutEnv)); raw != "" {
-		d, err := time.ParseDuration(raw)
+		d, err := duration.Parse(raw)
 		if err != nil || d <= 0 {
 			return s, fmt.Errorf("%s must be a duration above zero, such as 30s, got %q", attestRootTimeoutEnv, raw)
 		}
 		s.timeout = d
 	}
 	if raw := strings.TrimSpace(getenv(attestRootMaxAgeEnv)); raw != "" {
-		d, err := time.ParseDuration(raw)
+		d, err := duration.Parse(raw)
 		if err != nil || d < 0 {
 			return s, fmt.Errorf("%s must be a duration of zero or more, such as 2160h, got %q", attestRootMaxAgeEnv, raw)
 		}

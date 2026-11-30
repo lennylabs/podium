@@ -10,6 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/materialize"
@@ -144,7 +145,7 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 	if err := node.Decode(&s); err != nil {
 		return fmt.Errorf("timeout: expected a duration string such as \"30s\": %w", err)
 	}
-	parsed, err := time.ParseDuration(s)
+	parsed, err := duration.Parse(s)
 	if err != nil {
 		return fmt.Errorf("timeout: invalid duration %q: %w", s, err)
 	}
