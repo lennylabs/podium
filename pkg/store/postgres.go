@@ -1577,7 +1577,8 @@ func (p *Postgres) RevokeAdmin(ctx context.Context, userID, orgID string) error 
 	return err
 }
 
-// PutLayerConfig inserts or replaces a layer config.
+// PutLayerConfig is the registration write: it inserts the row, or replaces
+// the held row, live or soft-deleted, with cfg, its tombstone included.
 func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
@@ -1587,15 +1588,48 @@ func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 	return pgPutLayer(ctx, conn, cfg)
 }
 
-// PutLayerConfigKeepingVisibility writes cfg and keeps the visibility
-// members of a row the store holds.
+// PutLayerConfigKeepingVisibility writes cfg over the live row and keeps its
+// visibility members.
 func (p *Postgres) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error {
+	return p.writeLiveLayer(ctx, cfg, layerKeepVisibilityAssignments, nil)
+}
+
+// writeLiveLayer writes cfg over the live row of its layer with assignments,
+// in one transaction that locks the row, after check accepts it; a nil check
+// accepts every live row. A layer with no live row, absent or soft-deleted,
+// returns ErrNotFound and writes nothing, so a write built from a row read
+// earlier never registers an unregistered layer again.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (p *Postgres) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return pgUpsertLayer(ctx, conn, cfg, layerKeepVisibilityAssignments)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var one int
+	switch err := tx.QueryRowContext(ctx, `
+		SELECT 1 FROM layer_configs
+		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&one); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrNotFound
+	case err != nil:
+		return err
+	}
+	if check != nil {
+		if err := check(tx); err != nil {
+			return err
+		}
+	}
+	if err := pgUpsertLayer(ctx, tx, cfg, assignments); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // pgPutLayer writes cfg through ex, an org connection or a transaction on

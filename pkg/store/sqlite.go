@@ -1149,15 +1149,51 @@ func (s *SQLite) IsOperator(ctx context.Context, identity string) (bool, error) 
 	return true, nil
 }
 
-// PutLayerConfig inserts or replaces a layer config.
+// PutLayerConfig is the registration write: it inserts the row, or replaces
+// the held row, live or soft-deleted, with cfg, its tombstone included.
 func (s *SQLite) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 	return sqlitePutLayer(ctx, s.db, cfg)
 }
 
-// PutLayerConfigKeepingVisibility writes cfg and keeps the visibility
-// members of a row the store holds.
+// PutLayerConfigKeepingVisibility writes cfg over the live row and keeps its
+// visibility members.
 func (s *SQLite) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error {
-	return sqliteUpsertLayer(ctx, s.db, cfg, layerKeepVisibilityAssignments)
+	return s.writeLiveLayer(ctx, cfg, layerKeepVisibilityAssignments, nil)
+}
+
+// writeLiveLayer writes cfg over the live row of its layer with assignments,
+// in one transaction, after check accepts the row; a nil check accepts every
+// live row. The first statement takes the database's write lock on the live
+// row, so no unregister can commit between the check and the write. A layer
+// with no live row, absent or soft-deleted, returns ErrNotFound and writes
+// nothing, so a write built from a row read earlier never registers an
+// unregistered layer again.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (s *SQLite) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	live, err := rowsChanged(tx.ExecContext(ctx, `
+		UPDATE layer_configs SET ingest_claim = ingest_claim
+		WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL`, cfg.TenantID, cfg.ID))
+	if err != nil {
+		return err
+	}
+	if !live {
+		return ErrNotFound
+	}
+	if check != nil {
+		if err := check(tx); err != nil {
+			return err
+		}
+	}
+	if err := sqliteUpsertLayer(ctx, tx, cfg, assignments); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // sqlitePutLayer writes cfg through ex, a database or a transaction.

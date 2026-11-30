@@ -63,7 +63,7 @@ const startVisibilityRetries = 5
 //
 // Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start write, Mode none)
 func startVisibility(ctx context.Context, st store.Store, cfg store.LayerConfig, mode string, dir directoryVisibility, def layer.Visibility, emit ingest.AuditEmitterFunc) (store.LayerConfig, bool, error) {
-	_, found, err := storedBootstrapRow(ctx, st, cfg.TenantID, cfg.ID)
+	held, found, err := storedBootstrapRow(ctx, st, cfg.TenantID, cfg.ID)
 	if err != nil {
 		return cfg, false, err
 	}
@@ -74,7 +74,7 @@ func startVisibility(ctx context.Context, st store.Store, cfg store.LayerConfig,
 		}
 		return cfg, true, nil
 	}
-	if err := st.PutLayerConfigKeepingVisibility(ctx, cfg); err != nil {
+	if err := putHeldBootstrapRow(ctx, st, cfg, held); err != nil {
 		return cfg, false, fmt.Errorf("persist layer config %s: %w", cfg.ID, err)
 	}
 	for range startVisibilityRetries {
@@ -93,6 +93,23 @@ func startVisibility(ctx context.Context, st store.Store, cfg store.LayerConfig,
 		return next, false, nil
 	}
 	return cfg, false, fmt.Errorf("write the visibility of layer %s: the stored visibility changed during each of %d attempts", cfg.ID, startVisibilityRetries)
+}
+
+// putHeldBootstrapRow writes cfg over the row the store holds for a layer
+// that --layer-path bootstraps and keeps the row's visibility members. A
+// live row takes the keeping write. A soft-deleted row takes the registration
+// write with the visibility members it holds, because the start registers
+// the layer again; the keeping write acts on a live row alone, and no cycle
+// can change the members of a soft-deleted row, which holds no ingest claim.
+//
+// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start write), §7.3.1 (Writes on an unregistered layer)
+func putHeldBootstrapRow(ctx context.Context, st store.Store, cfg, held store.LayerConfig) error {
+	if held.DeletedAt == nil {
+		return st.PutLayerConfigKeepingVisibility(ctx, cfg)
+	}
+	cfg = withVisibilityState(cfg, held.VisibilityState())
+	cfg.DeletedAt = nil
+	return st.PutLayerConfig(ctx, cfg)
 }
 
 // startMembers returns the visibility members the start write applies over
