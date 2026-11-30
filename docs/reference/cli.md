@@ -1464,12 +1464,16 @@ podium admin tenant deactivate <id> --registry <url>
 Imports a SCIM directory file that a release before 0.8.0 wrote into one tenant's directory.
 
 ```
-podium admin scim import --org <org> <file>
+podium admin scim import --org <org> [--merge] <file>
 ```
 
 - `<org>` is an org ID or an org name, which the command resolves to an active tenant as request routing does.
 - The command reads the registry's configuration, as a registry start does, and opens the metadata store directly, so it runs where the registry's store credentials are. It does not call the registry over HTTP, and a running registry serves the imported records at once.
-- Each record keeps its `id`, names, `active` state, and members. A record whose `id`, `userName`, or `displayName` the tenant already holds is skipped, and the summary counts the skipped records.
+- Each record keeps its `id`, names, `externalId`, email, `active` state, and members. Users of the file whose `userName` values differ only in letter case become one user, as [Directory files of earlier releases](../deployment/identity/groups#directory-files-of-earlier-releases) describes, and the command prints each merge and each record or member it does not import.
+- Without `--merge`, a file record whose `id`, `userName` (ignoring letter case), or `displayName` the tenant already holds is a conflict. The command then writes nothing, prints every conflict to standard error, and exits 1.
+- With `--merge`, a file user whose `userName` matches a stored user is that stored user, a file group whose `displayName` names a stored group adds its members to it, and the command prints every such mapping. A file record whose `id` the tenant holds under another name is still a conflict.
+- An import that fails after it began writing removes what it wrote and exits 1.
+- The command ends with the numbers of users and groups it created, merged, and did not import.
 - An org that names no active tenant, and a file that cannot be read or parsed, exit 1. A missing `--org` or file exits 2 with the usage text.
 - [Directory files of earlier releases](../deployment/identity/groups#directory-files-of-earlier-releases) describes when a registry imports the file at startup instead.
 

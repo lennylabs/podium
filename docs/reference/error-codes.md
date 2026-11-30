@@ -184,9 +184,10 @@ The registry also refuses to start with `config.invalid` on the author attestati
 
 The registry raises this code under every identity provider, and whether or not `PODIUM_SCIM_TOKENS` mounts the receiver, when `PODIUM_SCIM_STORE_PATH` names a file and any of these holds:
 
-- The file cannot be read, for example because the path is a directory.
-- The file is non-empty and does not parse as the directory document.
-- The registry cannot rename the file to `<path>.imported`, or on a multi-tenant registry to `<path>.unimported`.
+- The path holds something other than a regular file, such as a directory.
+- The file cannot be read, or it is non-empty and does not parse as the directory document.
+- On a single-tenant registry, a file record's `id` names a stored user or group with another name, so the import conflicts.
+- The registry cannot rename the file to `<path>.imported.<time>`, or on a multi-tenant registry to `<path>.unimported.<time>`.
 
 #### config.audit_sink_unavailable causes
 

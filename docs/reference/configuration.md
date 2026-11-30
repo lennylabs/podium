@@ -143,8 +143,8 @@ A boolean environment variable reads `true`, `1`, `yes`, and `on` as true, ignor
 `PODIUM_SCIM_STORE_PATH` notes:
 
 - The registry keeps the SCIM directory in its metadata store. It reads this file only to import it.
-- A single-tenant start imports the file into the `default` org once and renames it to `<path>.imported`. A multi-tenant start renames it to `<path>.unimported`, imports nothing, and logs a warning; `podium admin scim import --org <org> <file>` imports it into a tenant.
-- A file the registry cannot read, parse, or rename aborts startup with `config.scim_store_unavailable`. An unset variable, or a path that holds no file, imports nothing.
+- A single-tenant start imports the file into the `default` org, once per file content, and renames it to `<path>.imported.<time>`. A multi-tenant start renames it to `<path>.unimported.<time>`, imports nothing, and logs a warning; `podium admin scim import --org <org> [--merge] <file>` imports it into a tenant. A start never replaces a file an earlier start set aside.
+- A path that holds something other than a regular file, and a file the registry cannot read, parse, import, or rename, abort startup with `config.scim_store_unavailable`. An unset variable, or a path that holds nothing, imports nothing.
 
 ## Web UI
 
