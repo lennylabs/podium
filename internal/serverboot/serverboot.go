@@ -90,7 +90,26 @@ func buildSCIMHandler(store scim.Store) *scim.Handler {
 	if len(tokens) == 0 {
 		return nil
 	}
-	return &scim.Handler{Store: store, Tokens: tokens}
+	return &scim.Handler{Store: store, Tokens: tokens, MaxBodyBytes: scimMaxBodyBytes(os.Getenv("PODIUM_SCIM_MAX_BODY_BYTES"))}
+}
+
+// scimMaxBodyBytes reads PODIUM_SCIM_MAX_BODY_BYTES, the largest request body
+// the SCIM receiver reads. An unset value is the default. A value that is not
+// a positive integer also leaves the default in force, with a warning, so a
+// typo never removes the bound.
+//
+// Spec: §6.3.1, §13.12
+func scimMaxBodyBytes(raw string) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return scim.DefaultMaxBodyBytes
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		log.Printf("warning: PODIUM_SCIM_MAX_BODY_BYTES=%q is not a positive integer; the SCIM receiver keeps its default limit of %d bytes", raw, scim.DefaultMaxBodyBytes)
+		return scim.DefaultMaxBodyBytes
+	}
+	return n
 }
 
 // scimResolvesGroups reports whether a layer's §4.6 `groups:` filter expands

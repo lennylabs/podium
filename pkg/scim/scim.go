@@ -42,6 +42,9 @@ var (
 	// ErrInvalidFilter signals an unsupported SCIM filter; maps
 	// to SCIM error code "invalidFilter".
 	ErrInvalidFilter = errors.New("scim: invalid filter")
+	// ErrPersist is returned when a write could not be saved to the store
+	// file. The store has undone the write; the handler answers 500.
+	ErrPersist = errors.New("scim: the directory could not be saved")
 
 	// errUserNameRequired and errDisplayNameRequired refuse a resource
 	// without the attribute RFC 7643 requires. Creation and replacement
@@ -170,6 +173,11 @@ func NewMemory() *Memory {
 func (m *Memory) CreateUser(_ context.Context, u User) (User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.createUserLocked(u)
+}
+
+// createUserLocked is CreateUser for a caller that holds m.mu.
+func (m *Memory) createUserLocked(u User) (User, error) {
 	if u.UserName == "" {
 		return User{}, errUserNameRequired
 	}
@@ -257,6 +265,11 @@ func (m *Memory) ListUsers(_ context.Context, filter Filter) ([]User, error) {
 func (m *Memory) ReplaceUser(_ context.Context, id string, u User) (User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.replaceUserLocked(id, u)
+}
+
+// replaceUserLocked is ReplaceUser for a caller that holds m.mu.
+func (m *Memory) replaceUserLocked(id string, u User) (User, error) {
 	existing, ok := m.users[id]
 	if !ok {
 		return User{}, ErrNotFound
@@ -273,6 +286,11 @@ func (m *Memory) ReplaceUser(_ context.Context, id string, u User) (User, error)
 func (m *Memory) PatchUser(_ context.Context, id string, apply func(User) (User, error)) (User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.patchUserLocked(id, apply)
+}
+
+// patchUserLocked is PatchUser for a caller that holds m.mu.
+func (m *Memory) patchUserLocked(id string, apply func(User) (User, error)) (User, error) {
 	existing, ok := m.users[id]
 	if !ok {
 		return User{}, ErrNotFound
@@ -305,6 +323,11 @@ func (m *Memory) storeUserLocked(existing, u User) (User, error) {
 func (m *Memory) DeleteUser(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.deleteUserLocked(id)
+}
+
+// deleteUserLocked is DeleteUser for a caller that holds m.mu.
+func (m *Memory) deleteUserLocked(id string) error {
 	delete(m.users, id)
 	for gid, g := range m.groups {
 		filtered := g.MemberIDs[:0:0]
@@ -323,6 +346,11 @@ func (m *Memory) DeleteUser(_ context.Context, id string) error {
 func (m *Memory) CreateGroup(_ context.Context, g Group) (Group, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.createGroupLocked(g)
+}
+
+// createGroupLocked is CreateGroup for a caller that holds m.mu.
+func (m *Memory) createGroupLocked(g Group) (Group, error) {
 	if g.DisplayName == "" {
 		return Group{}, errDisplayNameRequired
 	}
@@ -379,6 +407,11 @@ func (m *Memory) ListGroups(_ context.Context, filter Filter) ([]Group, error) {
 func (m *Memory) ReplaceGroup(_ context.Context, id string, g Group) (Group, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.replaceGroupLocked(id, g)
+}
+
+// replaceGroupLocked is ReplaceGroup for a caller that holds m.mu.
+func (m *Memory) replaceGroupLocked(id string, g Group) (Group, error) {
 	existing, ok := m.groups[id]
 	if !ok {
 		return Group{}, ErrNotFound
@@ -395,6 +428,11 @@ func (m *Memory) ReplaceGroup(_ context.Context, id string, g Group) (Group, err
 func (m *Memory) PatchGroup(_ context.Context, id string, apply func(Group) (Group, error)) (Group, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.patchGroupLocked(id, apply)
+}
+
+// patchGroupLocked is PatchGroup for a caller that holds m.mu.
+func (m *Memory) patchGroupLocked(id string, apply func(Group) (Group, error)) (Group, error) {
 	existing, ok := m.groups[id]
 	if !ok {
 		return Group{}, ErrNotFound
@@ -428,6 +466,11 @@ func (m *Memory) storeGroupLocked(existing, g Group) (Group, error) {
 func (m *Memory) DeleteGroup(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.deleteGroupLocked(id)
+}
+
+// deleteGroupLocked is DeleteGroup for a caller that holds m.mu.
+func (m *Memory) deleteGroupLocked(id string) error {
 	delete(m.groups, id)
 	return nil
 }
@@ -455,6 +498,31 @@ func (m *Memory) MembersOf(_ context.Context, groupName string) ([]string, error
 		return out, nil
 	}
 	return nil, nil
+}
+
+// memorySnapshot is a copy of a Memory's users and groups that a failed
+// file-store save restores.
+type memorySnapshot struct {
+	users  map[string]User
+	groups map[string]Group
+}
+
+// snapshotLocked copies the directory. The caller holds m.mu.
+func (m *Memory) snapshotLocked() memorySnapshot {
+	snap := memorySnapshot{users: make(map[string]User, len(m.users)), groups: make(map[string]Group, len(m.groups))}
+	for id, u := range m.users {
+		snap.users[id] = u
+	}
+	for id, g := range m.groups {
+		g.MemberIDs = slices.Clone(g.MemberIDs)
+		snap.groups[id] = g
+	}
+	return snap
+}
+
+// restoreLocked puts back a snapshot. The caller holds m.mu.
+func (m *Memory) restoreLocked(snap memorySnapshot) {
+	m.users, m.groups = snap.users, snap.groups
 }
 
 // newRandomID returns a random (version 4) UUID. A clock reading is not

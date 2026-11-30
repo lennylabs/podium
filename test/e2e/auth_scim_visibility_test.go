@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -300,7 +301,11 @@ func TestAuthSCIMVisibility_PatchAndDeactivationRevokeVisibility(t *testing.T) {
 	expect("after member PATCHes", map[string]int{"alice": 404, "bob": 200, "carol": 200})
 
 	// Entra ID deactivates with a string value; Okta with a value object.
-	scimvisPatch(t, srv, "/scim/v2/Users/"+bobID, `{"op":"Replace","path":"active","value":"False"}`)
+	// Entra sends the changed attributes of its default mapping, such as the
+	// work phone and address, in the same request as the deactivation.
+	scimvisPatch(t, srv, "/scim/v2/Users/"+bobID, `{"op":"Replace","path":"active","value":"False"},`+
+		`{"op":"Add","path":"phoneNumbers[type eq \"work\"].value","value":"+1 555 0100"},`+
+		`{"op":"Add","path":"addresses[type eq \"work\"].formatted","value":"1 Main St"}`)
 	scimvisPatch(t, srv, "/scim/v2/Users/"+carolID, `{"op":"replace","value":{"active":false}}`)
 	expect("after deactivation", map[string]int{"bob": 404, "carol": 404})
 
@@ -317,5 +322,28 @@ func TestAuthSCIMVisibility_PatchAndDeactivationRevokeVisibility(t *testing.T) {
 	expect("after PUT deactivation", map[string]int{"carol": 404})
 	if ids := scimvisLayerIDs(t, srv, token["carol"]); scimvisListsLayer(ids, "eng") {
 		t.Errorf("deactivated carol layer read = %v, want the groups-restricted layer withheld", ids)
+	}
+}
+
+// Spec: §6.3.1, §13.12 — PODIUM_SCIM_MAX_BODY_BYTES bounds the body the SCIM
+// receiver reads, and a larger body is answered 413 with nothing stored.
+func TestAuthSCIM_BodyLimitFromEnvironment(t *testing.T) {
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
+	srv := startServerArgs(t, []string{
+		"HOME=" + t.TempDir(),
+		"PODIUM_SCIM_TOKENS=" + scimvisToken,
+		"PODIUM_SCIM_MAX_BODY_BYTES=1024",
+	}, "serve", "--standalone", "--layer-path", reg)
+	big := []byte(`{"userName":"` + strings.Repeat("a", 2048) + `@acme.com","active":true}`)
+	if st, body := oidcSCIMDo(t, http.MethodPost, srv.BaseURL+"/scim/v2/Users", scimvisToken, "application/scim+json", big); st != http.StatusRequestEntityTooLarge {
+		t.Fatalf("2 KiB POST = %d %s, want 413\nlog:\n%s", st, body, srv.log())
+	}
+	if st, body := oidcSCIMDo(t, http.MethodPost, srv.BaseURL+"/scim/v2/Users", scimvisToken, "application/scim+json", oidcSCIMUserBody("alice@acme.com")); st != http.StatusCreated {
+		t.Fatalf("small POST = %d %s, want 201", st, body)
+	}
+	st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users", scimvisToken, "", nil)
+	if st != http.StatusOK || strings.Count(string(body), `"userName"`) != 1 {
+		t.Fatalf("users after the refused POST = %d %s, want only alice", st, body)
 	}
 }

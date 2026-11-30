@@ -27,6 +27,49 @@ import (
 type Handler struct {
 	Store  Store
 	Tokens map[string]bool // valid bearer tokens
+	// MaxBodyBytes is the largest request body the handler reads. Zero or a
+	// negative value means DefaultMaxBodyBytes, so the handler never reads an
+	// unbounded body.
+	MaxBodyBytes int64
+}
+
+// DefaultMaxBodyBytes is the request body limit of a handler whose
+// MaxBodyBytes is unset, and the default of PODIUM_SCIM_MAX_BODY_BYTES. A
+// limit bounds the work one request can make the receiver do while it holds
+// the directory: a PATCH that adds members is linear in its body.
+//
+// Spec: §6.3.1, §13.12
+const DefaultMaxBodyBytes int64 = 1 << 20
+
+// errBodyTooLarge reports a request body over the handler's limit. It is
+// answered with 413.
+var errBodyTooLarge = errors.New("scim: request body exceeds the receiver's limit")
+
+// decodeBody decodes the request body into v. A body over the limit
+// ServeHTTP installed is reported as errBodyTooLarge.
+func decodeBody(r *http.Request, v any) error {
+	err := json.NewDecoder(r.Body).Decode(v)
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return errBodyTooLarge
+	}
+	return err
+}
+
+// writeDecodeError answers a create or replace body that could not be read.
+func writeDecodeError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errBodyTooLarge) {
+		writeStoreError(w, err)
+		return
+	}
+	writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+}
+
+func (h *Handler) maxBody() int64 {
+	if h.MaxBodyBytes > 0 {
+		return h.MaxBodyBytes
+	}
+	return DefaultMaxBodyBytes
 }
 
 // Core schema URNs of the resources the receiver serves (RFC 7643 §8.7.1).
@@ -65,6 +108,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, http.StatusUnauthorized, "", "missing or invalid bearer token")
 		return
 	}
+	// Spec: §6.3.1 — a body over the limit is refused with 413.
+	r.Body = http.MaxBytesReader(w, r.Body, h.maxBody())
 	path := strings.TrimPrefix(r.URL.Path, "/scim/v2")
 	switch {
 	case strings.HasPrefix(path, "/Users"):
@@ -178,8 +223,8 @@ func primaryEmail(emails []scimUserEmail) string {
 
 func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 	var s scimUser
-	if err := json.NewDecoder(r.Body).Decode(&s); err != nil {
-		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+	if err := decodeBody(r, &s); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	// Spec: §6.3.1 — the receiver assigns the id (RFC 7643 §3.1), so an id
@@ -223,11 +268,20 @@ func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) replaceUser(w http.ResponseWriter, r *http.Request, id string) {
 	var s scimUser
-	if err := json.NewDecoder(r.Body).Decode(&s); err != nil {
-		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+	if err := decodeBody(r, &s); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
-	updated, err := h.Store.ReplaceUser(r.Context(), id, scimToUser(s))
+	// Spec: §6.3.1 — a PUT that omits active keeps the stored value, so it
+	// never reactivates a user an earlier request deactivated. The replace
+	// runs as a patch so the stored value is read and kept under one lock.
+	updated, err := h.Store.PatchUser(r.Context(), id, func(stored User) (User, error) {
+		next := scimToUser(s)
+		if s.Active == nil {
+			next.Active = stored.Active
+		}
+		return next, nil
+	})
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -258,7 +312,7 @@ func (h *Handler) patchUser(w http.ResponseWriter, r *http.Request, id string) {
 
 func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
 	if err := h.Store.DeleteUser(r.Context(), id); err != nil {
-		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
+		writeStoreError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -301,8 +355,8 @@ func scimToGroup(s scimGroup) Group {
 
 func (h *Handler) createGroup(w http.ResponseWriter, r *http.Request) {
 	var s scimGroup
-	if err := json.NewDecoder(r.Body).Decode(&s); err != nil {
-		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+	if err := decodeBody(r, &s); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	// Spec: §6.3.1 — the receiver assigns the id (RFC 7643 §3.1).
@@ -345,8 +399,8 @@ func (h *Handler) listGroups(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) replaceGroup(w http.ResponseWriter, r *http.Request, id string) {
 	var s scimGroup
-	if err := json.NewDecoder(r.Body).Decode(&s); err != nil {
-		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+	if err := decodeBody(r, &s); err != nil {
+		writeDecodeError(w, err)
 		return
 	}
 	updated, err := h.Store.ReplaceGroup(r.Context(), id, scimToGroup(s))
@@ -379,7 +433,7 @@ func (h *Handler) patchGroup(w http.ResponseWriter, r *http.Request, id string) 
 
 func (h *Handler) deleteGroup(w http.ResponseWriter, r *http.Request, id string) {
 	if err := h.Store.DeleteGroup(r.Context(), id); err != nil {
-		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
+		writeStoreError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -418,14 +472,20 @@ func parseFilter(input string) (Filter, error) {
 	return Filter{Attribute: attr, Operator: op, Value: value}, nil
 }
 
-// writeStoreError answers a refused create or replace with the RFC 7644 §3.12
-// status and error type the failure maps to: a missing resource is 404, a
-// uniqueness violation is 409 `uniqueness`, and any other refusal of the
-// request's content is 400 `invalidValue`.
+// writeStoreError answers a refused write with the RFC 7644 §3.12 status and
+// error type the failure maps to: a missing resource is 404, a uniqueness
+// violation is 409 `uniqueness`, a body over the limit is 413, a write the
+// store could not persist is 500 with no error type and a detail that does
+// not name the store file, and any other refusal of the request's content is
+// 400 `invalidValue`.
 //
 // Spec: §6.3.1
 func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrPersist):
+		writeSCIMError(w, http.StatusInternalServerError, "", ErrPersist.Error())
+	case errors.Is(err, errBodyTooLarge):
+		writeSCIMError(w, http.StatusRequestEntityTooLarge, "", errBodyTooLarge.Error())
 	case errors.Is(err, ErrNotFound):
 		writeSCIMError(w, http.StatusNotFound, "", err.Error())
 	case errors.Is(err, ErrConflict):
