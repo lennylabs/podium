@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -215,26 +216,31 @@ func TestParseStateYAML_LaterDocuments(t *testing.T) {
 }
 
 // Spec: §7.5.2 (YAML anchors and aliases) — the later-document check holds
-// one document at a time, so the allocations of a stream of many documents
-// grow linearly with the number of documents read: a stream ten times
-// longer allocates about ten times as much, and an anchor in its last
-// document is still found. yamlsafe's TestEachDocument_HoldsOneDocument
-// bounds the memory held at once.
+// one document at a time, so the heap it maps over a stream of 500,000
+// documents stays a few megabytes, and an anchor after them is still found.
+// A table of one yaml.Node per document marker, as the check sized it
+// before, maps hundreds of megabytes here. The bound reads the heap that is
+// mapped and not released (HeapSys minus HeapReleased) after the heap was
+// returned to the system, which a peak of live memory raises and garbage
+// collected along the way does not, so it holds after an earlier test grew
+// the heap.
 //
-// AllocsPerRun counts the allocations of the whole process, so the test does
-// not run in parallel.
+// The test reads the process heap, so it does not run in parallel.
 func TestRefuseLaterAnchors_ManyDocumentsStream(t *testing.T) {
-	stream := func(n int) []byte {
-		return []byte("defaults: {}\n" + strings.Repeat("---\n", n) + "x: &a 1\n")
+	const docs = 500_000
+	data := []byte("defaults: {}\n" + strings.Repeat("---\n", docs) + "x: &a 1\n")
+	var before, after runtime.MemStats
+	runtime.GC()
+	debug.FreeOSMemory()
+	runtime.ReadMemStats(&before)
+	err := refuseLaterAnchors(data)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrYAMLAnchor) {
+		t.Fatalf("an anchor after %d empty documents: %v", docs, err)
 	}
-	if err := refuseLaterAnchors(stream(100_000)); !errors.Is(err, ErrYAMLAnchor) {
-		t.Fatalf("an anchor after 100,000 empty documents: %v", err)
-	}
-	small, large := stream(1_000), stream(10_000)
-	a := testing.AllocsPerRun(2, func() { _ = refuseLaterAnchors(small) })
-	b := testing.AllocsPerRun(2, func() { _ = refuseLaterAnchors(large) })
-	if b > 12*a {
-		t.Errorf("allocations of 10,000 documents = %.0f, of 1,000 = %.0f; want at most 12 times as many", b, a)
+	mapped := func(m runtime.MemStats) int64 { return int64(m.HeapSys) - int64(m.HeapReleased) }
+	if grew := mapped(after) - mapped(before); grew > 48<<20 {
+		t.Errorf("the check over %d documents mapped %d more bytes of heap; want one document held at a time", docs, grew)
 	}
 }
 
