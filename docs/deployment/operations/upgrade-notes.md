@@ -1,7 +1,7 @@
 ---
 title: Upgrade notes
 nav_order: 5
-description: "Release-specific upgrade steps, newest release first: the 0.8.0 Git snapshot deadline and bounded Git fetch, ingest verification of author attestations with several requirements, required types, a tenant trust floor, and key-based signers, the refusal of a workspace .podium symbolic link, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
+description: "Release-specific upgrade steps, newest release first: the 0.8.0 Git snapshot deadline and bounded Git fetch, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
 ---
 
 # Upgrade notes
@@ -14,7 +14,7 @@ The current release is 0.7.0. The notes in this section describe behavior on `ma
 
 ### Attestation check in podium-mcp
 
-From 0.8.0, `podium-mcp` checks that every record it loads answers the request, and, under an [attestation policy](../../consuming/attestation-policy), that a trusted author signed it.
+From 0.8.0, `podium-mcp` checks that every record it loads answers the request, and, under an [attestation policy](../../signing-and-attestation/consumers/attestation-policy), that a trusted author signed it.
 
 - The request binding and the well-formed rule run with no policy. A registry that follows the spec answers no request with a record of another ID or another pinned version, so these refusals (`materialize.request_mismatch`) appear only for a misbehaving registry or for a requested ID such as `GIT~1` that is not well formed.
 - `podium-mcp` reads `~/.podium/sync.yaml` from the home directory that the account database records for the user, and no longer from `HOME`. A deployment that pointed `HOME` at another directory to give `podium-mcp` a `defaults.registry` moves that file to the account home, or sets `PODIUM_REGISTRY`. A container that runs under a user ID with no entry in `/etc/passwd` reads no user file, and each load result carries `config.attestation_policy_unavailable (constraint user_home)` in `attestation_warning`.
@@ -41,7 +41,7 @@ From 0.8.0, the TypeScript client checks that every registry-served record answe
 
 ### Attestation check in podium-py
 
-From 0.8.0, the Python SDK checks that every record it loads answers the request, and, under an attestation policy, that a trusted author signed it ([Author attestation in the Python SDK](../../consuming/custom-via-sdk#author-attestation-in-the-python-sdk)).
+From 0.8.0, the Python SDK checks that every record it loads answers the request, and, under an attestation policy, that a trusted author signed it ([Author attestation in the Python SDK](../../signing-and-attestation/consumers/sdks#the-python-sdk)).
 
 - The request binding and the well-formed rule run with no policy. A record whose `id` differs from the requested ID, including a record with no `id`, which 0.7.0 returned with an empty `id`, now raises `materialize.request_mismatch`, and so does a requested ID such as `GIT~1` or `a/../b`, before any request.
 - The client skips a workspace overlay package whose ID or resource path holds a segment that is not a portable name, such as `CON` or `GIT~2`, with a `RuntimeWarning`, and the registry serves that ID.
@@ -60,100 +60,21 @@ From 0.8.0, every ingest of a `git` layer clones under the deadline that `PODIUM
 - A value that is not a duration above zero, such as `0s` or `600`, refuses startup with `config.invalid`.
 - A rollback to 0.7.0 needs no step. 0.7.0 does not read the variable and ignores the key.
 
-### Sigstore trusted roots for author attestation
+### Signing and attestation in the registry
 
-From 0.8.0, the registry loads the Sigstore instances and trusted roots of author attestation verification at its start (spec §4.7.11), and ingest verification uses them. [Configuration](../../reference/configuration#author-attestation) lists the settings.
+From 0.8.0, a layer carries a trust policy, and every ingest of a layer whose mode resolves to `warn` or `require` verifies the layer's author attestations against it. A tenant carries a trust floor. [Signing and attestation](../../signing-and-attestation/) describes the features. A layer stored by 0.7.0 has an empty policy, which resolves to `PODIUM_LAYER_TRUST_DEFAULT`, `none` by default, so its ingest is unchanged until an operator sets a policy. The items below are the ones that affect a 0.7.0 deployment.
 
-- The refresh of the Sigstore public-good trusted root, a request to `https://tuf-repo-cdn.sigstore.dev` every 24 hours that writes `sigstore/public-good/` beside the SQLite store file, runs only on a registry that verifies attestations on the public-good instance: one with a layer whose policy resolves to `warn` or `require` and names a signer of that instance. A registry with no such layer makes no such request and creates no such directory. An air-gapped registry sets `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` to a trusted root file, which turns the refresh off, and a registry deployed with the Helm chart, whose root filesystem is read-only, points `PODIUM_SQLITE_PATH` at a mounted writable volume to keep the root copy across restarts.
-- A start refuses with `config.invalid` when `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE`, `PODIUM_SIGSTORE_ROOT_REFRESH`, `PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT`, `PODIUM_SIGSTORE_ROOT_MAX_AGE`, or a `sigstore.instances` entry of `registry.yaml` holds a value the registry cannot use, such as a trusted root file that cannot be read or a refresh interval below `1m`. 0.7.0 read none of them. Before the upgrade, check that any of them a deployment already sets holds a valid value.
-- `PODIUM_SIGSTORE_TRUSTED_ROOT_FILE` keeps its meaning for `podium sign` and `podium verify`. The registry does not read it for attestations.
-- A rollback to 0.7.0 needs no step. 0.7.0 ignores the settings and the `sigstore/` directory, which can be deleted.
-
-### Attested release binaries
-
-From 0.8.0, the release workflow attests each published binary (`podium`, `podium-server`, and `podium-mcp` for each platform) with `actions/attest-build-provenance`, signed by `lennylabs/podium/.github/workflows/release.yml`. Verify a downloaded binary with `gh attestation verify <file> --repo lennylabs/podium --cert-identity https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/vX.Y.Z --cert-oidc-issuer https://token.actions.githubusercontent.com --deny-self-hosted-runners`, where `vX.Y.Z` is the release's tag. The exact identity names the tag, so an attestation from a run of the release workflow on another ref does not pass.
-
-- The workflow that `podium attest init` writes verifies the binary it installs this way and fails when the verification fails. Binaries of 0.7.0 and earlier carry no attestation, so the workflow cannot install them, and it installs 0.8.0 when the version that wrote it is older. [Signing with GitHub Actions](../../authoring/signing-with-github-actions) describes the workflow.
-- No step is needed on upgrade or rollback.
-
-### Layer trust policy
-
-From 0.8.0, a layer carries a trust policy: `trust_mode`, `trust_requirements`, and `trust_layer_root` (spec §4.7.11). The registry stores and validates it, and ingest verifies attestations against it, as [Ingest verification of author attestations](#ingest-verification-of-author-attestations) describes. [Layer trust policy](../content/layers#layer-trust-policy) describes it.
-
-- The SQLite and Postgres stores add the columns `trust_mode`, `trust_requirements`, and `trust_layer_root` to `layer_configs` at the first start, and every existing layer reads with an empty policy. No step is needed.
-- With `PODIUM_LAYER_TRUST_DEFAULT` at `warn` or `require`, the layer endpoints refuse a registration, and an update that touches the trust policy, that leaves a layer with no `trust_mode` and no requirement. A deployment that sets the default registers each new layer with a policy or with `--trust none`.
-- A start refuses with `config.invalid_layer_trust` when `PODIUM_LAYER_TRUST_DEFAULT` holds a value other than `none`, `warn`, or `require`, or when a layer declared in `registry.yaml` carries a trust policy that breaks a rule. 0.7.0 read neither, and it ignored the `trust_mode`, `trust_requirements`, and `trust_layer_root` keys of a declaration.
-- A rollback to 0.7.0 starts on the migrated store, and 0.7.0 does not read the columns. On SQLite, a layer write under 0.7.0, such as an update, a reorder, or the re-seed of a declared or `--layer-path` layer at each start, replaces the row and clears its policy. On Postgres the columns keep their values. After a rollback and a return to 0.8.0, check each policy with `podium layer show <id>`.
-
-### Ingest verification of author attestations
-
-From 0.8.0, every ingest cycle of a layer whose trust mode resolves to `warn` or `require` verifies the layer's attestation bundles before it writes anything, and writes the layer's attestation record (spec §4.7.11). [Ingest verification](../content/layers#ingest-verification) describes the checks and the record.
-
-- Set a layer's `trust_mode` to `warn` or `require`, and `PODIUM_LAYER_TRUST_DEFAULT` to either, only after every replica that shares the store runs 0.8.0. A 0.7.0 replica ignores the policy: its cycles of the layer run no attestation step, store unsigned content, and write no attestation record, so a rolling upgrade with mixed replicas accepts what 0.8.0 replicas refuse.
-- A layer stored by 0.7.0 has an empty trust policy, which resolves to `PODIUM_LAYER_TRUST_DEFAULT`, `none` by default, so its cycles are unchanged. A deployment that sets the default to `warn` or `require`, or gives a layer such a policy, signs the layer first: under `require`, a cycle with no accepted bundle is refused with `ingest.attestation_missing`, and the versions already stored keep serving. Set `warn` while the signing workflow is set up, and read `podium layer show <id>` for the status and the next step.
-- A start whose `PODIUM_LAYER_TRUST_DEFAULT` is `warn` or `require` and that bootstraps layers with `--layer-path` or `PODIUM_LAYER_PATH` refuses to start with `config.invalid_layer_trust` unless `PODIUM_LAYER_TRUST_REQUIREMENTS_FILE` names a requirements file, or each bootstrap layer stores a requirement.
-- A startup ingest that an attestation step refuses no longer aborts the start. The start log names the layer and the code, and the layer's attestation record holds the refusal. Every other failure of a startup ingest still aborts it.
-- An ingest whose package walk fails, such as one that meets an unreadable directory of a `local` layer, now writes no `DOMAIN.md` record before it fails. 0.7.0 wrote the domain records first.
-- `PODIUM_ATTESTATION_MAX_BYTES` and `PODIUM_ATTESTATION_MAX_BUNDLES` are read at each start, and a value outside the form and range §13.12 gives, plain decimal digits from 1 to 1073741824 and from 1 to 4096, refuses the start with `config.invalid`.
-- Under `warn` or `require`, an entry of the attestation directory whose name ends in `.sigstore.json` and that is not a readable regular file, such as a directory, a submodule, or a dangling symbolic link, fails the layer step with `ingest.attestation_invalid` and the constraint `unreadable`. Remove or rename such an entry before raising a layer's mode. `podium attest import` writes regular files only.
-- The SQLite and Postgres stores add the attestation record columns to `layer_configs` at the first start. No step is needed.
-- A rollback to 0.7.0 starts on the migrated store and does not read the columns. On SQLite, 0.7.0 replaces a layer row on each layer write, such as the re-seed of a declared or `--layer-path` layer at each start, which clears the attestation mark and the recorded commit. After a return to 0.8.0, the first cycle of such a layer accepts any signed state, as a first ingest does. To restore the protection against a replayed older state, reset the mark to the current signed commit with `podium layer reingest <id> --reset-attestation-mark --to-commit <sha>`. On Postgres the columns keep their values.
-
-### Several requirements and required types
-
-From 0.8.0, a layer trust policy holds several requirements, an optional requirement, and the `trust_require_types` member (spec §4.7.11). [Several requirements](../content/layers#several-requirements) describes them.
-
-- The SQLite and Postgres stores add the column `trust_require_types` to `layer_configs` at the first start, and every existing layer reads with no listed type. No step is needed.
-- A requirement stores its `covers_layer` and `optional` members in the `trust_requirements` column, so no other migration applies.
-- `podium layer update --trust-signer` on a layer whose policy holds several requirements exits 1 and sends nothing, because the flags would replace every requirement with one. Write such a policy with `--trust-requirements-file`.
-- A rollback to 0.7.0 needs no step beyond the one of *Layer trust policy* above. 0.7.0 does not read the column.
-
-### Tenant trust floor
-
-From 0.8.0, a tenant carries a trust floor that every layer trust policy of the tenant meets (spec §4.7.11). [Tenant trust floor](../content/layers#tenant-trust-floor) describes it.
-
-- The SQLite and Postgres stores add the columns `trust_floor_mode`, `trust_floor_require_types`, and `trust_floor_signers` to the tenants table (on Postgres, `public.tenants`) at the first start, and every existing tenant reads with no floor. No step is needed.
-- A single-tenant registry reads `PODIUM_LAYER_TRUST_FLOOR_FILE` and the `registry.yaml` key `trust_floor` at each start. A value the registry cannot use refuses the start with `config.invalid_layer_trust`, and so does either setting on a multi-tenant registry. 0.7.0 read neither.
-- A floor applies to the layers that exist when it is set. A layer whose policy it makes invalid keeps serving its stored versions, its `verified` versions are reported as `failed` with `ingest.attestation_policy_invalid`, and its ingest cycles are refused until its policy meets the floor. Before a floor is raised, review the layers the start log or the `invalid_layers` member of the floor update names, and update their policies.
-- Raise a floor only after every replica that shares the store runs 0.8.0. A 0.7.0 replica does not read the floor and ingests a layer below it.
-- A rollback to 0.7.0 leaves the columns in place and does not read them; 0.7.0 ignores the setting. A floor that the tenant endpoints set is kept for a return to 0.8.0.
-
-### Key-based signers
-
-From 0.8.0, a trust policy signer can name an ECDSA P-256 `public_key` in place of an issuer and an identity, and the registry verifies a key-signed bundle under it with no certificate, log entry, or timestamp (spec §4.7.11). [Key-based signers](../content/layers#key-based-signers) describes the policy and the signing recipe.
-
-- The stored trust policy keeps the key in the existing `trust_requirements` column, so the stores need no migration step.
-- The registry reads `PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE` at its start, `5m` by default. A value that is not a duration from `0s` to `24h` refuses the start with `config.invalid`. 0.7.0 does not read it.
-- A key-signed layer subject must list the signed-time subject that `podium attest --signed-time` writes, and the registry refuses one whose signed time is later than its clock plus the allowance (`ingest.attestation_stale`, `signed_time_ahead`). Keep the clocks of the signing machines and of every replica synchronized.
-- Register a key-based signer only after every replica that shares the store runs 0.8.0, because a 0.7.0 replica ingests without attestation steps.
-- A rollback to 0.7.0 follows the steps of *Layer trust policy* above, and the key needs no step of its own.
-
-### Attestation links and outcomes
-
-From 0.8.0, the registry stores the attestation bundles it accepts, links them to the versions they cover, keeps an attestation outcome for each version, and serves both in `load_artifact` and in each `ok` bulk-load item (spec §4.7.11, §7.2). [Attestation links and outcomes](../content/layers#attestation-links-and-outcomes) describes them.
-
-- The SQLite and Postgres stores add the `attestations` and `artifact_attestations` tables, the `attestation_roots` table (on Postgres, in the `public` schema), and the `attestation_outcome`, `attestation_failure`, and `attestation_evaluated_at` columns of `manifests` at the first start. No step is needed. Every version stored before the upgrade reads as `not_evaluated`, which `load_artifact` reports by omitting `attestation_outcome`, until a cycle of its layer under `warn` or `require` evaluates it.
-- A version that a 0.7.0 replica stores during a rolling upgrade is `not_evaluated` and has no link until a 0.8.0 cycle finds it unchanged and evaluates it.
+- The SQLite and Postgres stores add the trust policy, attestation record, `trust_require_types`, `visibility_source`, and `visibility_pending` columns of `layer_configs`, the trust floor columns of the tenants table (on Postgres, `public.tenants`), the `attestations`, `artifact_attestations`, and `attestation_roots` tables (on Postgres, `attestation_roots` in the `public` schema), and the `attestation_outcome`, `attestation_failure`, and `attestation_evaluated_at` columns of `manifests` at the first start. No step is needed. Every existing layer reads with an empty policy, every existing tenant with no floor, and every stored version as `not_evaluated`, which `load_artifact` reports by omitting `attestation_outcome`.
+- A start refuses with `config.invalid_layer_trust` when `PODIUM_LAYER_TRUST_DEFAULT` holds a value other than `none`, `warn`, or `require`, when a layer declared in `registry.yaml` carries a trust policy that breaks a [policy rule](../../signing-and-attestation/registry/trust-policy#policy-rules), including a key whose name begins with `trust` and that is no trust key, and when `PODIUM_LAYER_TRUST_FLOOR_FILE` or the `registry.yaml` key `trust_floor` holds a value the registry cannot use or is set on a multi-tenant registry. 0.7.0 read none of them and ignored the `trust_mode`, `trust_requirements`, and `trust_layer_root` keys of a declaration.
+- A start refuses with `config.invalid` when `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE`, `PODIUM_SIGSTORE_ROOT_REFRESH`, `PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT`, `PODIUM_SIGSTORE_ROOT_MAX_AGE`, `PODIUM_ATTESTATION_MAX_BYTES`, `PODIUM_ATTESTATION_MAX_BUNDLES`, `PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE`, or a `sigstore.instances` entry of `registry.yaml` holds a value the registry cannot use, such as a trusted root file that cannot be read or a refresh interval below `1m`. Before the upgrade, check that any of them a deployment already sets holds a valid value. [Configuration → Author attestation](../../reference/configuration#author-attestation) gives each range. `PODIUM_SIGSTORE_TRUSTED_ROOT_FILE` keeps its meaning for `podium sign` and `podium verify`, and the registry does not read it for attestations.
+- Each start re-evaluates the attestation links of every stored layer of every tenant before it serves. A start that cannot complete this, such as one whose store cannot be read or one that cannot list the tenants of a multi-tenant registry, fails with an error that names the step.
 - A layer under `none` whose snapshot holds `.podium/attestations/` now gets `unverified` links to the bundles that verify under a configured instance, and those bundles count toward the tenant's storage quota.
-- `podium layer update` and a re-registration that change a layer's trust policy now re-evaluate the layer's links before they answer. A link whose bundle the new policy no longer accepts becomes `unverified`, and its version's outcome becomes `failed` with the constraint `link_downgraded`. The versions keep serving.
-- A rollback to 0.7.0 leaves the new tables and columns in place and does not read them. A version stored by 0.7.0 after the rollback reads as `not_evaluated` after a return to 0.8.0, until a cycle evaluates it.
-- Each start re-evaluates the attestation links of every stored layer of every tenant before it serves, so a trust policy that a `registry.yaml` declaration, `PODIUM_LAYER_TRUST_DEFAULT`, or a replaced trusted root changed while the registry was stopped takes effect at the start. A start that cannot complete this, such as one whose store cannot be read or one that cannot list the tenants of a multi-tenant registry, fails with an error that names the step.
-- A trust policy change through `podium layer update` or a re-registration also starts an ingest cycle of the layer in the background; a process keeps at most one such cycle of a layer waiting, and a shutdown waits for the running ones within its 15-second drain deadline.
-- `podium admin migrate-to-standard` copies the outcome of each migrated version, its links, and the bundles they reference. It copies no root record, because each target process writes the record of the trusted roots it uses.
-
-### Visibility of a `--layer-path` layer under `warn` and `require`
-
-From 0.8.0, a layer that `--layer-path` or `PODIUM_LAYER_PATH` loads and whose trust mode resolves to `warn` or `require` no longer takes every change of its `.layer-config` at the next start (spec §4.7.11). [Visibility of a `--layer-path` layer](../content/layers#visibility-of-a---layer-path-layer) describes the rules.
-
-- A `.layer-config` that admits fewer callers applies at the next start and in every ingest cycle. One that admits more callers applies only once a cycle passes the layer step over a signed state that holds it, and until then the layer object reports it in `visibility_pending`. An operator who widens such a layer before its signing is set up edits the file and runs `podium layer update` with the same visibility.
-- A `.layer-config` that a later cycle cannot parse, or that holds an empty `groups` or `users` entry, makes the layer visible to no caller. 0.7.0 read the file at a start alone.
-- A layer whose row a start creates is visible only to callers the deployment default admits. A deployment that relies on `.layer-config` alone to restrict layers sets `PODIUM_DEFAULT_LAYER_VISIBILITY=private` before the upgrade.
-- A layer under the mode `none` is unaffected: each start applies its file, as in 0.7.0.
-- The SQLite and Postgres stores add the `visibility_source` and `visibility_pending` columns of `layer_configs` at the first start. No step is needed. A row stored by 0.7.0 is read as `declared`, so its stored visibility bounds the next file.
+- An ingest whose package walk fails, such as one that meets an unreadable directory of a `local` layer, now writes no `DOMAIN.md` record before it fails. 0.7.0 wrote the domain records first.
 - A read that cannot read the layer rows now uses the rows of the tenant's last successful read, and a tenant with no successful read sees no layer. 0.7.0 used the layers of the start for every tenant.
-- `podium layer update` with a visibility flag on such a layer narrows it until the next cycle that passes the layer step, including the startup ingest of a restart over the same signed state, and prints a warning that says so. 0.7.0 kept such an update until the next start applied the file. Make a lasting narrowing in `.layer-config`.
 - `podium layer reorder` and a `podium layer update` without a visibility flag no longer write the visibility of every layer they touch; they keep the stored one.
-- A rollback to 0.7.0 leaves the new columns in place and does not read them, and its next start applies each file as written.
+- `podium admin migrate-to-standard` copies the outcome of each migrated version, its links, and the bundles they reference. It copies no root record, because each target process writes the record of the trusted roots it uses.
+- Set a layer's `trust_mode` to `warn` or `require`, `PODIUM_LAYER_TRUST_DEFAULT` to either, a tenant floor, or a key-based signer only after every replica that shares the store runs 0.8.0. A 0.7.0 replica ignores the policy and the floor: its cycles run no attestation step, store unsigned content, and write no attestation record, so a rolling upgrade with mixed replicas accepts what 0.8.0 replicas refuse. A version that a 0.7.0 replica stores is `not_evaluated` and has no link until a 0.8.0 cycle finds it unchanged and evaluates it.
+- A rollback to 0.7.0 starts on the migrated store, leaves the new tables and columns in place, and does not read them. On SQLite, a layer write under 0.7.0, such as an update, a reorder, or the re-seed of a declared or `--layer-path` layer at each start, replaces the row and clears its trust policy, its attestation mark, and its recorded commit. On Postgres the columns keep their values, and a floor that the tenant endpoints set is kept on either store. After a rollback and a return to 0.8.0, check each policy with `podium layer show <id>`. The first cycle of a layer whose mark was cleared accepts any signed state, as a first ingest does, so reset the mark to the current signed commit with `podium layer reingest <id> --reset-attestation-mark --to-commit <sha>`. A version that 0.7.0 stored after the rollback reads as `not_evaluated` until a cycle evaluates it. 0.7.0 ignores the `sigstore/` directory beside the store, which can be deleted.
 
 ### Bounded Git fetch
 
@@ -184,7 +105,7 @@ From 0.8.0, `podium sync` records a `file_hash` for each file it writes whole in
 
 ### Author attestation in `podium sync`, marketplace renders, and `podium verify`
 
-From 0.8.0, `podium sync` and `podium verify` check author attestations under a consumer trust policy that they read from `PODIUM_ATTESTATION_POLICY`, `PODIUM_ATTESTATION_POLICY_FILE`, and the `defaults.attestation` block of `~/.podium/sync.yaml` and the workspace `sync.yaml` files ([Author attestation in `podium sync`](../../consuming/verifying-deliveries#author-attestation-in-podium-sync)). A run that sets no policy checks no attestation, and the checks below that run under every mode refuse no record of a registry that follows the spec.
+From 0.8.0, `podium sync` and `podium verify` check author attestations under a consumer trust policy that they read from `PODIUM_ATTESTATION_POLICY`, `PODIUM_ATTESTATION_POLICY_FILE`, and the `defaults.attestation` block of `~/.podium/sync.yaml` and the workspace `sync.yaml` files ([Author attestation in `podium sync`](../../signing-and-attestation/consumers/podium-sync)). A run that sets no policy checks no attestation, and the checks below that run under every mode refuse no record of a registry that follows the spec.
 
 - A server-source sync refuses a record whose ID differs from the ID it requested, and it no longer requests a sync-manifest ID that breaks the well-formed rule. Every sync refuses an ID or a resource path with a segment that is not a portable name, such as `CON`, `a.`, or `CLOSE-~1`, under every mode. A resource name with a backslash now refuses its whole package, where 0.7.0 skipped that one file and wrote the rest. Rename such an artifact or resource; `lint.non_portable_name` names it at ingest.
 - A workspace sync that refuses a record writes the other records, keeps the refused record's earlier files and lock entries, and exits 1, where a failed load failed the target before. A `--config` run counts such a target as failed.
@@ -221,7 +142,7 @@ From 0.8.0, `mcp-server` artifacts are left out of the MCP server's results, as 
 
 ### MCP server names and encoded harness configuration
 
-From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII letters, digits, `_`, or `-` (spec §4.1). The name is the key of the server's entry in `.mcp.json`, `.codex/config.toml`, and the other harness configuration files. 0.7.0 accepted any string and wrote it into the `[mcp_servers.<name>]` header of `.codex/config.toml` unescaped.
+From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII letters, digits, `_`, or `-`. The name is the key of the server's entry in `.mcp.json`, `.codex/config.toml`, and the other harness configuration files. 0.7.0 accepted any string and wrote it into the `[mcp_servers.<name>]` header of `.codex/config.toml` unescaped.
 
 - Before the upgrade, search each layer for `mcp-server` artifacts whose `name` holds another character, such as a dot or a space, and rename them. An `mcp-server` that declares no `name` takes the last segment of its ID and is unaffected.
 - Ingest refuses such an artifact with `ingest.invalid_artifact` and `details.constraint: "mcp_server_name"`, and `podium layer reingest` names it. A filesystem-source `podium sync` drops it and exits 1, and `podium lint` lists it in `rejected`.
@@ -700,7 +621,7 @@ Where the rewrite runs depends on the store:
 - **A Helm chart deployment** runs `sign-stored-rows` through the chart's migrate Job, as [Upgrading the chart from v0.4.0](#upgrading-the-chart-from-v040) describes.
 - **A Docker Compose evaluation stack** follows [Upgrade a Docker Compose evaluation stack](#upgrade-a-docker-compose-evaluation-stack).
 
-[Stores that need `sign-stored-rows` before a start](signing-keys#stores-that-need-sign-stored-rows-before-a-start) states which stores a start refuses and what a refused start leaves behind. The 0.5.0 entry of `CHANGELOG.md` also states the order in which consumers roll.
+[Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#stores-that-need-sign-stored-rows-before-a-start) states which stores a start refuses and what a refused start leaves behind. The 0.5.0 entry of `CHANGELOG.md` also states the order in which consumers roll.
 
 ### Upgrading the chart from v0.4.0
 
@@ -708,7 +629,7 @@ This procedure applies to a clustered deployment whose store a v0.4.0 registry w
 
 #### How the upgrade works
 
-A registry pod over a store that a v0.4.0 registry wrote, with no record that the rewrite of stored content hashes has completed, exits at start in either signing mode and names `sign-stored-rows` in its log. [Stores that need `sign-stored-rows` before a start](signing-keys#stores-that-need-sign-stored-rows-before-a-start) states what such a start leaves behind. A serving render over an unmigrated store therefore starts no pod that serves or rewrites, and its rollout does not progress. A store that holds no manifest row records the rewrite at its first start.
+A registry pod over a store that a v0.4.0 registry wrote, with no record that the rewrite of stored content hashes has completed, exits at start in either signing mode and names `sign-stored-rows` in its log. [Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#stores-that-need-sign-stored-rows-before-a-start) states what such a start leaves behind. A serving render over an unmigrated store therefore starts no pod that serves or rewrites, and its rollout does not progress. A store that holds no manifest row records the rewrite at its first start.
 
 The rewrite requires every registry process on the previous release to be stopped first. The chart runs it as a Kubernetes Job while the Deployment is held at zero replicas, so no probe restarts the pass and no v0.4.0 pod writes beside it. The procedure runs the Job before any pod of this release starts, with signing on and with signing off. The Job runs `podium-server sign-stored-rows`, which performs the whole rewrite when the store holds no record of it, and records its completion. Registry pods that start afterwards find the record and skip the pass.
 
@@ -924,7 +845,7 @@ A later upgrade runs `helm upgrade podium ./deploy/helm/podium -f podium-values.
 - A release whose changelog names a new stored-value migration follows this procedure again.
 - A release whose changelog names a rollback floor rolls with the default rolling update from a version at or above the floor. From a version below the floor, scale the Deployment to zero replicas before the upgrade, and pass neither `--rollback-on-failure` nor `--atomic`. [Rollback floor for the layer credential columns](#rollback-floor-for-the-layer-credential-columns) states the floor for 0.7.0.
 
-Key rotation runs `sign-stored-rows` on a serving pod with `kubectl exec`, as [Rotating the signing key across replicas](signing-keys#rotating-the-signing-key-across-replicas) shows. A rerun of the migration command after step 5 takes the same route, with a dry run first and its plan digest passed to the run:
+Key rotation runs `sign-stored-rows` on a serving pod with `kubectl exec`, as [Rotating the signing key across replicas](../../signing-and-attestation/registry/delivery-keys#rotating-the-signing-key-across-replicas) shows. A rerun of the migration command after step 5 takes the same route, with a dry run first and its plan digest passed to the run:
 
 ```bash
 kubectl exec deployment/podium-podium -- /usr/local/bin/podium-server sign-stored-rows --include-unsigned --dry-run
@@ -935,7 +856,7 @@ Over the migrated store, the rerun rewrites no content hash. `--include-unsigned
 
 ### Upgrade a Docker Compose evaluation stack
 
-Signing off does not exempt the [Docker Compose evaluation stack](../modes/docker-compose#evaluating-with-docker-compose) from the stored-row migration of 0.5.0. Its store is Postgres, which a start does not rewrite, so a stack whose `postgres_data` volume holds rows a v0.4.0 registry wrote is refused at the upgraded registry's first start, as [Stores that need `sign-stored-rows` before a start](signing-keys#stores-that-need-sign-stored-rows-before-a-start) describes.
+Signing off does not exempt the [Docker Compose evaluation stack](../modes/docker-compose#evaluating-with-docker-compose) from the stored-row migration of 0.5.0. Its store is Postgres, which a start does not rewrite, so a stack whose `postgres_data` volume holds rows a v0.4.0 registry wrote is refused at the upgraded registry's first start, as [Stores that need `sign-stored-rows` before a start](../../signing-and-attestation/registry/delivery-keys#stores-that-need-sign-stored-rows-before-a-start) describes.
 
 Upgrade such a stack by stopping the registry, rebuilding its image, running `sign-stored-rows` once through the registry service, and then starting the stack:
 

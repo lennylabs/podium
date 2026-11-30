@@ -1,6 +1,7 @@
 package e2e
 
-// End-to-end coverage for the §4.7.11 layer trust policy through the
+// End-to-end tests for docs/signing-and-attestation/registry/trust-policy.md
+// (D-attest-trust-policy): the §4.7.11 layer trust policy through the
 // compiled binary: the trust flags of `podium layer register` and `podium
 // layer update`, `podium layer show`, the start refusal of a declared policy
 // that breaks a rule, the start refusal of an invalid
@@ -100,6 +101,29 @@ func writeTrustRegistryYAML(t *testing.T, home, policy string) string {
 		t.Fatalf("write registry.yaml: %v", err)
 	}
 	return path
+}
+
+// Spec: §7.3.1 (Layer CLI) — `podium layer register`, `update`, and `list`
+// take no positional argument. A trust signer value that a shell split in
+// two leaves its second half behind, and the command exits 2 and registers
+// nothing rather than stop reading flags there and register the policy
+// without the binding flags that follow.
+func TestLayerCLI_LeftoverArgumentRegistersNothing(t *testing.T) {
+	t.Parallel()
+	srv := startServer(t, "")
+	env := brEnv(srv.BaseURL)
+	res := runPodium(t, "", env, "layer", "register", "--id", "split", "--repo", e2eTrustRepo, "--ref", "main",
+		"--trust", "require", "--trust-signer", e2eTrustIssuer+"=a", "b", "--trust-source-repository-ref", "refs/heads/main")
+	cliWantExit(t, res, 2, "register with a leftover argument")
+	cliContains(t, res.Stderr, `unexpected argument "b"`, "register with a leftover argument")
+	res = runPodium(t, "", env, "layer", "update", "--id", "split", "--trust", "warn", "stray", "--trust-require-type", "hook")
+	cliWantExit(t, res, 2, "update with a leftover argument")
+	cliContains(t, res.Stderr, `unexpected argument "stray"`, "update with a leftover argument")
+	res = runPodium(t, "", env, "layer", "list", "stray")
+	cliWantExit(t, res, 2, "list with a leftover argument")
+	list := runPodium(t, "", env, "layer", "list")
+	cliWantExit(t, list, 0, "layer list")
+	cliNotContains(t, list.Stdout, `"split"`, "layer list")
 }
 
 // Spec: §7.3.1 (Layer trust policy), §4.7.11 (Policy rules) — a declared

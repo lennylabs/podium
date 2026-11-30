@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -57,6 +59,40 @@ func TestLayerSubcommands_MissingRegistryExits2(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Spec: §7.3.1 (Layer CLI) — register, update, and list take no positional
+// argument: a leftover one, such as the second half of a value a shell
+// split, exits 2 with no request, where flag parsing would otherwise stop
+// there and drop every flag after it.
+func TestLayerSubcommands_LeftoverArgumentExits2(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"layers":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("PODIUM_REGISTRY", srv.URL)
+	for name, c := range map[string]struct {
+		cmd  func([]string) int
+		args []string
+	}{
+		"layerRegister": {layerRegister, []string{"--id", "x", "--repo", "https://github.com/acme/x", "--ref", "main",
+			"--trust", "require", "--trust-signer", "https://i.example=a", "b", "--trust-source-repository", "https://github.com/acme/x"}},
+		"layerUpdate": {layerUpdate, []string{"--registry", srv.URL, "--id", "x", "--trust", "warn", "stray", "--trust-require-type", "hook"}},
+		"layerList":   {layerList, []string{"stray", "--deleted"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var code int
+			stderr := captureStderr(t, func() { code = c.cmd(c.args) })
+			if code != 2 || !strings.Contains(stderr, "error: unexpected argument") || !strings.Contains(stderr, "takes no positional argument") {
+				t.Errorf("%s = %d, stderr %q", name, code, stderr)
+			}
+		})
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("a leftover argument sent %d requests", n)
 	}
 }
 

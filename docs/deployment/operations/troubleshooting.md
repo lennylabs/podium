@@ -12,10 +12,10 @@ This page indexes registry problems by symptom and by error code, and links each
 
 | Symptom | Where to look |
 |:--|:--|
-| The registry refuses to start and names `sign-stored-rows`. | [Signing keys](signing-keys#the-registry-refuses-to-start-and-names-sign-stored-rows) |
-| The registry refuses to start because the signing key would be generated under the process's home. | [Signing keys](signing-keys#the-registry-refuses-to-start-because-the-signing-key-would-be-generated-under-the-processs-home) |
-| Every row signed before a restart is refused after the key file went missing. | [Losing the signing key](signing-keys#losing-the-signing-key) |
-| Rows are refused because the key file holds a different key from the one that signed them. | [Signing keys](signing-keys#the-key-file-is-present-but-is-not-the-key-that-signed-the-stored-rows) |
+| The registry refuses to start and names `sign-stored-rows`. | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#the-registry-refuses-to-start-and-names-sign-stored-rows) |
+| The registry refuses to start because the signing key would be generated under the process's home. | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#the-registry-refuses-to-start-because-the-signing-key-would-be-generated-under-the-processs-home) |
+| Every row signed before a restart is refused after the key file went missing. | [Losing the signing key](../../signing-and-attestation/registry/delivery-keys#losing-the-signing-key) |
+| Rows are refused because the key file holds a different key from the one that signed them. | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#the-key-file-is-present-but-is-not-the-key-that-signed-the-stored-rows) |
 | A Helm migrate Job fails, times out, or exits with status 3. | [Recovering from a failed run](upgrade-notes#recovering-from-a-failed-run) |
 | A Helm migrate Job never completes on a service mesh. | [Service mesh sidecars](upgrade-notes#service-mesh-sidecars) |
 | A private Git layer stops cloning after an upgrade or a rollback. | [Upgrade notes for 0.7.0](upgrade-notes#rollback-floor-for-the-layer-credential-columns) |
@@ -34,7 +34,7 @@ This page indexes registry problems by symptom and by error code, and links each
 
 | Code | Where to look |
 |:--|:--|
-| `config.signature_provider_unavailable` | [`podium-mcp` refuses to start](signing-keys#podium-mcp-refuses-to-start-with-configsignature_provider_unavailable), or [the registry or `sign-stored-rows` refuses](signing-keys#the-registry-or-sign-stored-rows-refuses-with-configsignature_provider_unavailable-naming-the-key-file) |
+| `config.signature_provider_unavailable` | [`podium-mcp` refuses to start](../../signing-and-attestation/registry/delivery-keys#podium-mcp-refuses-to-start-with-configsignature_provider_unavailable), or [the registry or `sign-stored-rows` refuses](../../signing-and-attestation/registry/delivery-keys#the-registry-or-sign-stored-rows-refuses-with-configsignature_provider_unavailable-naming-the-key-file) |
 | `config.audit_sink_unavailable` | [Audit and observability](observability#the-process-refuses-to-start-with-configaudit_sink_unavailable) |
 | `config.audit_anchor_key_unavailable` | [Audit and observability](observability#the-registry-refuses-to-start-with-configaudit_anchor_key_unavailable) |
 | `config.audit_anchor_key_shared` | [Audit and observability](observability#the-registry-refuses-to-start-with-configaudit_anchor_key_shared) |
@@ -43,10 +43,10 @@ This page indexes registry problems by symptom and by error code, and links each
 | `config.identity_provider_removed` | [Removing an identity provider](../identity/#removing-an-identity-provider) |
 | `config.public_bind_refused` | [Running without a provider](../identity/#running-without-a-provider) for a registry with no identity provider, [External authentication](../identity/#external-authentication) for a registry with `PODIUM_IDENTITY_PROVIDER=external`, and [Public mode](../modes/single-node#public-mode) for a registry in public mode |
 | `config.identity_provider_unverified` | [Identity providers](../identity/#identity-providers) lists the values the registry starts with |
-| `materialize.signature_missing` | [Signing keys](signing-keys#loads-fail-with-materializesignature_missing) |
-| `materialize.signature_invalid` | [Signing keys](signing-keys#signing-failures), then [When to escalate](#when-to-escalate) |
+| `materialize.signature_missing` | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#loads-fail-with-materializesignature_missing) |
+| `materialize.signature_invalid` | [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#signing-failures), then [When to escalate](#when-to-escalate) |
 | `materialize.content_hash_mismatch` | [When to escalate](#when-to-escalate) |
-| `materialize.stale_resolution` | [Stale `latest` protection](../../consuming/verifying-deliveries#stale-latest-protection) |
+| `materialize.stale_resolution` | [Stale `latest` protection](../../signing-and-attestation/consumers/deliveries#stale-latest-protection) |
 | `registry.read_only` | [Read-only mode](capacity#read-only-mode) |
 | `auth.token_expired` | [Operational issues](#operational-issues) and [Error codes](../../reference/error-codes#authtoken_expired-recovery) |
 | `ingest.webhook_invalid` | [Connecting layer sources](../content/layer-sources#webhooks) |

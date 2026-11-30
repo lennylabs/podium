@@ -47,7 +47,7 @@ Some registry settings have no chart value:
 
 ## Signing values
 
-The registry signs every artifact at ingest by default, and the chart mounts the signing key from a Secret rather than letting each pod generate its own. The Secret holds the key file that `podium admin signing-key generate --key-file <path>` writes, under the key that `signing.key` names, `registry-signing.key` by default. The chart mounts it read-only at `signing.mountPath`, `/signing` by default, and sets `PODIUM_SIGN_KEY_PATH` to the file. [Signing keys](../operations/signing-keys) covers generating, backing up, and rotating the key.
+The registry signs every artifact at ingest by default, and the chart mounts the signing key from a Secret rather than letting each pod generate its own. The Secret holds the key file that `podium admin signing-key generate --key-file <path>` writes, under the key that `signing.key` names, `registry-signing.key` by default. The chart mounts it read-only at `signing.mountPath`, `/signing` by default, and sets `PODIUM_SIGN_KEY_PATH` to the file. [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys) covers generating, backing up, and rotating the key.
 
 | Value | Default | Effect |
 |:--|:--|:--|
@@ -63,11 +63,11 @@ Consumers of the registry configure verification to match:
 
 An install over a store that already holds signed rows creates the Secret from the key that signed them. The registry refuses every row whose envelope does not verify under a key of its verification key set: the key file's `public:` key and every `verify:` key.
 
-Every registry process resolves `PODIUM_SIGN_KEY_PATH` to a key file on the store's persistent storage, and the chart mounts that one file from its Secret. A hand-rolled deployment arranges the same. A hand-rolled deployment with signing on, a Postgres store, and no `PODIUM_SIGN_KEY_PATH` is refused at start, as [Signing keys](../operations/signing-keys#the-registry-refuses-to-start-because-the-signing-key-would-be-generated-under-the-processs-home) describes.
+Every registry process resolves `PODIUM_SIGN_KEY_PATH` to a key file on the store's persistent storage, and the chart mounts that one file from its Secret. A hand-rolled deployment arranges the same. A hand-rolled deployment with signing on, a Postgres store, and no `PODIUM_SIGN_KEY_PATH` is refused at start, as [Delivery signing keys](../../signing-and-attestation/registry/delivery-keys#the-registry-refuses-to-start-because-the-signing-key-would-be-generated-under-the-processs-home) describes.
 
 ## Stored-row migration
 
-A release that migrates stored values rewrites every stored row before it serves. In either signing mode, a registry pod over a store that holds manifest rows and has not completed the current release's stored-row migration exits at start, and its log names `sign-stored-rows`. [The registry refuses to start and names `sign-stored-rows`](../operations/signing-keys#the-registry-refuses-to-start-and-names-sign-stored-rows) describes the refusal. A pod over a store that holds no manifest row records the migration at its first start.
+A release that migrates stored values rewrites every stored row before it serves. In either signing mode, a registry pod over a store that holds manifest rows and has not completed the current release's stored-row migration exits at start, and its log names `sign-stored-rows`. [The registry refuses to start and names `sign-stored-rows`](../../signing-and-attestation/registry/delivery-keys#the-registry-refuses-to-start-and-names-sign-stored-rows) describes the refusal. A pod over a store that holds no manifest row records the migration at its first start.
 
 The chart runs the migration as a Job, `podium-server sign-stored-rows`, rendered as a Helm post-install and post-upgrade hook while the Deployment is held at zero replicas. The `migration` values control it:
 
