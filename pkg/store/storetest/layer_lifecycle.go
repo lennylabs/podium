@@ -11,6 +11,81 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 )
 
+// domainRecordLifecycle covers the DOMAIN.md record lifecycle: a claimed put,
+// the removal of a record whose file left the source, an unregister that
+// hides every record of the layer, a restore that serves again the records
+// the unregister hid and leaves the removed one hidden, and the purge. Two
+// layers whose IDs and paths join to the same string keep separate records.
+//
+// Spec: §7.3.1 (Removed artifacts), §8.4, §4.5
+func domainRecordLifecycle(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	for _, id := range []string{"L", "notes", "notes/x"} {
+		must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: id, SourceType: "local", LocalPath: "/x"}))
+	}
+	_, _, err := s.ClaimLayerIngest(ctx, "t", "L", "c1")
+	must(t, err)
+	dom := func(layerID, path, raw string) store.DomainRecord {
+		return store.DomainRecord{TenantID: "t", Layer: layerID, Path: path, Raw: []byte(raw)}
+	}
+	var got []string
+	list := func(step string) {
+		recs, err := s.ListDomains(ctx, "t")
+		must(t, err)
+		var parts []string
+		for _, r := range recs {
+			parts = append(parts, r.Layer+":"+r.Path+"="+string(r.Raw))
+		}
+		got = append(got, step+" "+strings.Join(parts, ","))
+	}
+	must(t, s.PutDomain(ctx, dom("L", "a", "A"), "c1"))
+	must(t, s.PutDomain(ctx, dom("L", "b", "B"), "c1"))
+	err = s.PutDomain(ctx, dom("L", "c", "C"), "c0")
+	got = append(got, fmt.Sprintf("other-claim superseded=%v", errors.Is(err, store.ErrIngestSuperseded)))
+	must(t, s.PutDomain(ctx, dom("notes/x", "y", "first"), ""))
+	must(t, s.PutDomain(ctx, dom("notes", "x/y", "second"), ""))
+	list("put")
+	err = s.SoftDeleteDomains(ctx, "t", "L", []string{"b"}, time.Now(), "c0")
+	got = append(got, fmt.Sprintf("remove-other-claim superseded=%v", errors.Is(err, store.ErrIngestSuperseded)))
+	must(t, s.SoftDeleteDomains(ctx, "t", "L", []string{"b"}, time.Now().Add(-time.Minute), "c1"))
+	list("removed")
+	must(t, s.DeleteLayerConfig(ctx, "t", "L"))
+	list("unregistered")
+	must(t, s.RestoreLayerConfig(ctx, "t", "L"))
+	list("restored")
+	_, _, err = s.ClaimLayerIngest(ctx, "t", "L", "c2")
+	must(t, err)
+	must(t, s.PutDomain(ctx, dom("L", "b", "B2"), "c2"))
+	list("returned")
+	must(t, s.SoftDeleteDomains(ctx, "t", "L", []string{"b"}, time.Now().Add(-2*time.Hour), "c2"))
+	must(t, s.DeleteLayerConfig(ctx, "t", "notes"))
+	_, err = s.PurgeExpiredLayerDeletions(ctx, time.Now().Add(-time.Hour))
+	must(t, err)
+	must(t, s.RestoreLayerConfig(ctx, "t", "notes"))
+	list("purged-own-clock")
+	must(t, s.DeleteLayerConfig(ctx, "t", "L"))
+	_, err = s.PurgeExpiredLayerDeletions(ctx, time.Now().Add(time.Hour))
+	must(t, err)
+	must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/y"}))
+	list("purged-layer")
+	want := strings.Join([]string{
+		"other-claim superseded=true",
+		"put L:a=A,L:b=B,notes:x/y=second,notes/x:y=first",
+		"remove-other-claim superseded=true",
+		"removed L:a=A,notes:x/y=second,notes/x:y=first",
+		"unregistered notes:x/y=second,notes/x:y=first",
+		"restored L:a=A,notes:x/y=second,notes/x:y=first",
+		"returned L:a=A,L:b=B2,notes:x/y=second,notes/x:y=first",
+		"purged-own-clock L:a=A,notes:x/y=second,notes/x:y=first",
+		"purged-layer notes:x/y=second,notes/x:y=first",
+	}, "\n")
+	if strings.Join(got, "\n") != want {
+		t.Errorf("DOMAIN.md record lifecycle:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
+	}
+}
+
 // manifestPutsFollowTheClaim covers the claimed manifest put an ingest cycle
 // makes: it stores a version while the live layer holds the claim, and stores
 // nothing once a later claim or an unregister superseded it, a restore of a

@@ -82,6 +82,8 @@ var additiveColumns = []additiveColumn{
 
 	// domains
 	{"domains", "raw BLOB", "raw BYTEA"},
+	// Spec: §8.4 — the tombstone of a DOMAIN.md record.
+	{"domains", "deleted_at TEXT", "deleted_at TIMESTAMPTZ"},
 
 	// layer_configs
 	{"layer_configs", "repo TEXT NOT NULL DEFAULT ''", "repo TEXT NOT NULL DEFAULT ''"},

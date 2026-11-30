@@ -598,7 +598,10 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	// §8.1: a DOMAIN.md that is newly added or whose source changed since
 	// the previous ingest emits domain.published. Compare against the
 	// stored record so an unchanged re-ingest stays quiet.
-	domainAdvisories, err := persistDomains(ctx, st, req, domainRecs)
+	domainAdvisories, removedDomains, err := persistDomains(ctx, st, req, domainRecs)
+	if errors.Is(err, store.ErrIngestSuperseded) {
+		return supersededResult(true, nil)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -921,6 +924,15 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 		case err != nil:
 			return nil, fmt.Errorf("ingest: soft-delete removed artifacts: %w", err)
 		}
+	}
+	// Spec: §7.3.1 (Removed artifacts) — a DOMAIN.md the snapshot no longer
+	// contains is removed with the artifacts, under the same claim.
+	if !res.Superseded {
+		superseded, err := removeDomains(ctx, st, req, removedDomains, now)
+		if err != nil {
+			return nil, err
+		}
+		res.Superseded = superseded
 	}
 	// Spec: §4.7.11 (Visibility of a path-bootstrapped layer) — a cycle that
 	// passed the layer step applies the visibility of its signed snapshot

@@ -19,8 +19,8 @@ type Memory struct {
 	// operators holds instance-level operator grants (§4.7.1 Operator
 	// role), keyed by identity with no org scope.
 	operators map[string]bool
-	layers    map[string]LayerConfig  // key: tenantID + "/" + id
-	domains   map[string]DomainRecord // key: tenantID + "/" + layer + "/" + path
+	layers    map[string]LayerConfig // key: tenantID + "/" + id
+	domains   map[domainKey]storedDomain
 	// vectorPending is the §4.7.2 transactional vector outbox, keyed like
 	// manifests (tenant/artifact@version).
 	vectorPending map[string]VectorPending
@@ -52,7 +52,7 @@ func NewMemory() *Memory {
 		admins:        map[string]AdminGrant{},
 		operators:     map[string]bool{},
 		layers:        map[string]LayerConfig{},
-		domains:       map[string]DomainRecord{},
+		domains:       map[domainKey]storedDomain{},
 		vectorPending: map[string]VectorPending{},
 		migrations:    map[string]bool{},
 		overlaps:      map[string]map[[2]string]OverlapRecord{},
@@ -431,27 +431,62 @@ func (s *Memory) PurgeDeprecatedManifests(_ context.Context, before time.Time) (
 	return n, nil
 }
 
-func domainKey(tenantID, layer, path string) string {
-	return tenantID + "/" + layer + "/" + path
+// domainKey identifies one DOMAIN.md record. It is a struct, so a layer ID
+// and a path that both hold "/" cannot name the record of another layer, as
+// "notes/x" with "y" and "notes" with "x/y" would in one joined string.
+type domainKey struct {
+	tenantID, layer, path string
 }
 
-// PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).
-func (s *Memory) PutDomain(_ context.Context, rec DomainRecord) error {
+// storedDomain is a DOMAIN.md record with its §8.4 tombstone.
+type storedDomain struct {
+	rec       DomainRecord
+	deletedAt *time.Time
+}
+
+// PutDomain upserts the DOMAIN.md record for a (tenant, layer, path) as a
+// live record while the live layer holds claim, checked under the store lock.
+// An empty claim writes unconditionally.
+func (s *Memory) PutDomain(_ context.Context, rec DomainRecord, claim string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.domains[domainKey(rec.TenantID, rec.Layer, rec.Path)] = rec
+	if claim != "" && !s.holdsClaimLocked(rec.TenantID, rec.Layer, claim) {
+		return ErrIngestSuperseded
+	}
+	s.domains[domainKey{rec.TenantID, rec.Layer, rec.Path}] = storedDomain{rec: rec}
 	return nil
 }
 
-// ListDomains returns every domain record for the tenant in a stable
-// order (path, then layer).
+// SoftDeleteDomains tombstones the live DOMAIN.md records layerID holds at
+// paths, while the live layer holds claim (§7.3.1 removed artifacts).
+func (s *Memory) SoftDeleteDomains(_ context.Context, tenantID, layerID string, paths []string, at time.Time, claim string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if claim != "" && !s.holdsClaimLocked(tenantID, layerID, claim) {
+		return ErrIngestSuperseded
+	}
+	at = at.UTC()
+	for _, p := range paths {
+		key := domainKey{tenantID, layerID, p}
+		if d, ok := s.domains[key]; ok && d.deletedAt == nil {
+			stamp := at
+			d.deletedAt = &stamp
+			s.domains[key] = d
+		}
+	}
+	return nil
+}
+
+// ListDomains returns every live domain record for the tenant in a stable
+// order (path, then layer). A tombstoned record and a record of an
+// unregistered layer are left out (§8.4).
 func (s *Memory) ListDomains(_ context.Context, tenantID string) ([]DomainRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []DomainRecord
-	for _, rec := range s.domains {
-		if rec.TenantID == tenantID {
-			out = append(out, rec)
+	for k, d := range s.domains {
+		if k.tenantID == tenantID && d.deletedAt == nil && !s.layerUnregisteredLocked(tenantID, k.layer) {
+			out = append(out, d.rec)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -700,6 +735,13 @@ func (s *Memory) DeleteLayerConfig(_ context.Context, tenantID, id string) error
 			s.manifests[key] = rec
 		}
 	}
+	for key, d := range s.domains {
+		if key.tenantID == tenantID && key.layer == id && d.deletedAt == nil {
+			stamp := now
+			d.deletedAt = &stamp
+			s.domains[key] = d
+		}
+	}
 	return nil
 }
 
@@ -723,6 +765,12 @@ func (s *Memory) RestoreLayerConfig(_ context.Context, tenantID, id string) erro
 		if rec.TenantID == tenantID && rec.Layer == id && rec.DeletedAt != nil && rec.DeletedAt.Equal(unregisteredAt) {
 			rec.DeletedAt = nil
 			s.manifests[key] = rec
+		}
+	}
+	for key, d := range s.domains {
+		if key.tenantID == tenantID && key.layer == id && d.deletedAt != nil && d.deletedAt.Equal(unregisteredAt) {
+			d.deletedAt = nil
+			s.domains[key] = d
 		}
 	}
 	return nil
@@ -760,6 +808,11 @@ func (s *Memory) PurgeExpiredLayerDeletions(_ context.Context, before time.Time)
 					delete(s.manifests, mk)
 				}
 			}
+			for dk := range s.domains {
+				if dk.tenantID == cfg.TenantID && dk.layer == cfg.ID {
+					delete(s.domains, dk)
+				}
+			}
 			s.deleteLayerUsageLocked(cfg.TenantID, cfg.ID)
 		}
 	}
@@ -768,6 +821,11 @@ func (s *Memory) PurgeExpiredLayerDeletions(_ context.Context, before time.Time)
 	for mk, rec := range s.manifests {
 		if rec.DeletedAt != nil && rec.DeletedAt.Before(before) {
 			delete(s.manifests, mk)
+		}
+	}
+	for dk, d := range s.domains {
+		if d.deletedAt != nil && d.deletedAt.Before(before) {
+			delete(s.domains, dk)
 		}
 	}
 	s.sweepAttestationsLocked()

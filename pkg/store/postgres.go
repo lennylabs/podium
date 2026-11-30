@@ -99,6 +99,7 @@ var orgTableStmts = append([]string{
 		layer TEXT NOT NULL,
 		path TEXT NOT NULL,
 		raw BYTEA,
+		deleted_at TIMESTAMPTZ,
 		PRIMARY KEY (tenant_id, layer, path)
 	)`,
 	`CREATE TABLE IF NOT EXISTS dependencies (
@@ -1426,18 +1427,73 @@ func (p *Postgres) purgeDeprecatedInSchema(ctx context.Context, ident string, be
 }
 
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).
-func (p *Postgres) PutDomain(ctx context.Context, rec DomainRecord) error {
+func (p *Postgres) PutDomain(ctx context.Context, rec DomainRecord, claim string) error {
 	conn, release, err := p.org(ctx, rec.TenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	_, err = conn.ExecContext(ctx, `
-		INSERT INTO domains (tenant_id, layer, path, raw)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (tenant_id, layer, path) DO UPDATE SET raw = EXCLUDED.raw`,
+	if claim == "" {
+		return pgPutDomain(ctx, conn, rec)
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := postgresHoldsClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+		return err
+	}
+	if err := pgPutDomain(ctx, tx, rec); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// pgPutDomain upserts rec as a live record through ex.
+func pgPutDomain(ctx context.Context, ex execContexter, rec DomainRecord) error {
+	_, err := ex.ExecContext(ctx, `
+		INSERT INTO domains (tenant_id, layer, path, raw, deleted_at)
+		VALUES ($1, $2, $3, $4, NULL)
+		ON CONFLICT (tenant_id, layer, path) DO UPDATE SET raw = EXCLUDED.raw, deleted_at = NULL`,
 		rec.TenantID, rec.Layer, rec.Path, rec.Raw)
 	return err
+}
+
+// SoftDeleteDomains tombstones the live DOMAIN.md records layerID holds at
+// paths, in one transaction that first reads the layer row FOR UPDATE where
+// it holds claim (§7.3.1 removed artifacts).
+func (p *Postgres) SoftDeleteDomains(ctx context.Context, tenantID, layerID string, paths []string, at time.Time, claim string) error {
+	conn, release, err := p.org(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if claim != "" {
+		if err := postgresHoldsClaim(ctx, tx, tenantID, layerID, claim); err != nil {
+			return err
+		}
+	}
+	for _, batch := range idBatches(paths, softDeleteBatchSize) {
+		args := []any{at.UTC(), tenantID, layerID}
+		marks := make([]string, len(batch))
+		for i, path := range batch {
+			args = append(args, path)
+			marks[i] = fmt.Sprintf("$%d", len(args))
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE domains SET deleted_at = $1
+			WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL
+				AND path IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ListDomains returns every domain record for the tenant, ordered by
@@ -1451,7 +1507,7 @@ func (p *Postgres) ListDomains(ctx context.Context, tenantID string) ([]DomainRe
 	rows, err := conn.QueryContext(ctx, `
 		SELECT tenant_id, layer, path, raw
 		FROM domains
-		WHERE tenant_id = $1
+		WHERE tenant_id = $1 AND deleted_at IS NULL AND `+domainLayerLive+`
 		ORDER BY path ASC, layer ASC`, tenantID)
 	if err != nil {
 		return nil, err
@@ -1797,10 +1853,12 @@ func (p *Postgres) DeleteLayerConfig(ctx context.Context, tenantID, id string) e
 		WHERE tenant_id = $2 AND id = $3 AND deleted_at IS NULL`, now, tenantID, id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE manifests SET deleted_at = $1
-		WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL`, now, tenantID, id); err != nil {
-		return err
+	for _, table := range []string{"manifests", "domains"} {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+table+` SET deleted_at = $1
+			WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL`, now, tenantID, id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -1823,11 +1881,13 @@ func (p *Postgres) RestoreLayerConfig(ctx context.Context, tenantID, id string) 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE manifests SET deleted_at = NULL
-		WHERE tenant_id = $1 AND layer = $2 AND deleted_at = (
-			SELECT deleted_at FROM layer_configs WHERE tenant_id = $1 AND id = $2)`, tenantID, id); err != nil {
-		return err
+	for _, table := range []string{"manifests", "domains"} {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+table+` SET deleted_at = NULL
+			WHERE tenant_id = $1 AND layer = $2 AND deleted_at = (
+				SELECT deleted_at FROM layer_configs WHERE tenant_id = $1 AND id = $2)`, tenantID, id); err != nil {
+			return err
+		}
 	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE layer_configs SET deleted_at = NULL
@@ -1908,19 +1968,22 @@ func (p *Postgres) purgeExpiredLayersInSchema(ctx context.Context, ident string,
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE deleted_at IS NOT NULL AND deleted_at < $1`, cutoff); err != nil {
-		return 0, err
-	}
 	// Spec: §8.4 — every row of a purged layer goes, a live one included, so
-	// no later holder of the ID is served it.
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE (tenant_id, layer) IN (
-			SELECT tenant_id, id FROM layer_configs
-			WHERE deleted_at IS NOT NULL AND deleted_at < $1)`, cutoff); err != nil {
-		return 0, err
+	// no later holder of the ID is served it, and a row tombstoned in a live
+	// layer ends its window on its own clock.
+	for _, table := range []string{"manifests", "domains"} {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM `+table+`
+			WHERE deleted_at IS NOT NULL AND deleted_at < $1`, cutoff); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM `+table+`
+			WHERE (tenant_id, layer) IN (
+				SELECT tenant_id, id FROM layer_configs
+				WHERE deleted_at IS NOT NULL AND deleted_at < $1)`, cutoff); err != nil {
+			return 0, err
+		}
 	}
 	if err := purgeExpiredLayerUsage(ctx, tx, cutoff); err != nil {
 		return 0, err

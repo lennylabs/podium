@@ -111,6 +111,7 @@ func (s *SQLite) applySchema() error {
 			layer TEXT NOT NULL,
 			path TEXT NOT NULL,
 			raw BLOB,
+			deleted_at TEXT,
 			PRIMARY KEY (tenant_id, layer, path)
 		)`,
 		`CREATE TABLE IF NOT EXISTS dependencies (
@@ -570,9 +571,21 @@ func sqliteRevive(ctx context.Context, ex execContexter, rec ManifestRecord, ing
 // while the unregister ran, is therefore served by no read.
 //
 // Spec: §8.4
-const manifestLayerLive = `NOT EXISTS (
+var manifestLayerLive = layerNotUnregistered("manifests")
+
+// domainLayerLive is manifestLayerLive for the DOMAIN.md records.
+//
+// Spec: §8.4
+var domainLayerLive = layerNotUnregistered("domains")
+
+// layerNotUnregistered returns the predicate that a row of table, which
+// carries tenant_id and layer columns, belongs to no layer the store holds
+// soft-deleted.
+func layerNotUnregistered(table string) string {
+	return `NOT EXISTS (
 			SELECT 1 FROM layer_configs l
-			WHERE l.tenant_id = manifests.tenant_id AND l.id = manifests.layer AND l.deleted_at IS NOT NULL)`
+			WHERE l.tenant_id = ` + table + `.tenant_id AND l.id = ` + table + `.layer AND l.deleted_at IS NOT NULL)`
+}
 
 // rowsChanged reports whether a statement changed any row, passing its error
 // through. Both SQL stores' restore updates read it.
@@ -1049,12 +1062,64 @@ func (s *SQLite) PurgeDeprecatedManifests(ctx context.Context, before time.Time)
 }
 
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).
-func (s *SQLite) PutDomain(ctx context.Context, rec DomainRecord) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT OR REPLACE INTO domains (tenant_id, layer, path, raw)
-		VALUES (?, ?, ?, ?)`,
+func (s *SQLite) PutDomain(ctx context.Context, rec DomainRecord, claim string) error {
+	if claim == "" {
+		return sqlitePutDomain(ctx, s.db, rec)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := sqliteLockClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+		return err
+	}
+	if err := sqlitePutDomain(ctx, tx, rec); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// sqlitePutDomain upserts rec as a live record through ex.
+func sqlitePutDomain(ctx context.Context, ex execContexter, rec DomainRecord) error {
+	_, err := ex.ExecContext(ctx, `
+		INSERT INTO domains (tenant_id, layer, path, raw, deleted_at)
+		VALUES (?, ?, ?, ?, NULL)
+		ON CONFLICT (tenant_id, layer, path) DO UPDATE SET raw = excluded.raw, deleted_at = NULL`,
 		rec.TenantID, rec.Layer, rec.Path, rec.Raw)
 	return err
+}
+
+// SoftDeleteDomains tombstones the live DOMAIN.md records layerID holds at
+// paths, in one transaction that first checks claim with the write lock
+// taken (§7.3.1 removed artifacts).
+func (s *SQLite) SoftDeleteDomains(ctx context.Context, tenantID, layerID string, paths []string, at time.Time, claim string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if claim != "" {
+		if err := sqliteLockClaim(ctx, tx, tenantID, layerID, claim); err != nil {
+			return err
+		}
+	}
+	stamp := at.UTC().Format(time.RFC3339Nano)
+	for _, batch := range idBatches(paths, softDeleteBatchSize) {
+		args := []any{stamp, tenantID, layerID}
+		marks := make([]string, len(batch))
+		for i, p := range batch {
+			marks[i] = "?"
+			args = append(args, p)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE domains SET deleted_at = ?
+			WHERE tenant_id = ? AND layer = ? AND deleted_at IS NULL
+				AND path IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ListDomains returns every domain record for the tenant, ordered by
@@ -1063,7 +1128,7 @@ func (s *SQLite) ListDomains(ctx context.Context, tenantID string) ([]DomainReco
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT tenant_id, layer, path, raw
 		FROM domains
-		WHERE tenant_id = ?
+		WHERE tenant_id = ? AND deleted_at IS NULL AND `+domainLayerLive+`
 		ORDER BY path ASC, layer ASC`, tenantID)
 	if err != nil {
 		return nil, err
@@ -1384,6 +1449,11 @@ func (s *SQLite) DeleteLayerConfig(ctx context.Context, tenantID, id string) err
 		WHERE tenant_id = ? AND layer = ? AND deleted_at IS NULL`, now, tenantID, id); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE domains SET deleted_at = ?
+		WHERE tenant_id = ? AND layer = ? AND deleted_at IS NULL`, now, tenantID, id); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -1400,12 +1470,14 @@ func (s *SQLite) RestoreLayerConfig(ctx context.Context, tenantID, id string) er
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE manifests SET deleted_at = NULL
-		WHERE tenant_id = ? AND layer = ? AND deleted_at = (
-			SELECT deleted_at FROM layer_configs WHERE tenant_id = ? AND id = ?)`,
-		tenantID, id, tenantID, id); err != nil {
-		return err
+	for _, table := range []string{"manifests", "domains"} {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+table+` SET deleted_at = NULL
+			WHERE tenant_id = ? AND layer = ? AND deleted_at = (
+				SELECT deleted_at FROM layer_configs WHERE tenant_id = ? AND id = ?)`,
+			tenantID, id, tenantID, id); err != nil {
+			return err
+		}
 	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE layer_configs SET deleted_at = NULL
@@ -1456,19 +1528,22 @@ func (s *SQLite) PurgeExpiredLayerDeletions(ctx context.Context, before time.Tim
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff); err != nil {
-		return 0, err
-	}
 	// Spec: §8.4 — every row of a purged layer goes, a live one included, so
-	// no later holder of the ID is served it.
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE (tenant_id, layer) IN (
-			SELECT tenant_id, id FROM layer_configs
-			WHERE deleted_at IS NOT NULL AND deleted_at < ?)`, cutoff); err != nil {
-		return 0, err
+	// no later holder of the ID is served it, and a row tombstoned in a live
+	// layer ends its window on its own clock.
+	for _, table := range []string{"manifests", "domains"} {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM `+table+`
+			WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM `+table+`
+			WHERE (tenant_id, layer) IN (
+				SELECT tenant_id, id FROM layer_configs
+				WHERE deleted_at IS NOT NULL AND deleted_at < ?)`, cutoff); err != nil {
+			return 0, err
+		}
 	}
 	// Spec: §8.7 — the counts are keyed by layer identifier, so they go with
 	// the layer; left behind, they would report to a later layer that

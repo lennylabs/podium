@@ -258,7 +258,9 @@ func UnmarshalResources(data []byte) ([]ResourceRef, error) {
 // the full DOMAIN.md source; the registry re-parses it via
 // manifest.ParseDomain at load time and merges candidates for the same
 // path across layers per §4.5.4. Keyed by (TenantID, Layer, Path);
-// re-ingesting a layer replaces its record for a path.
+// re-ingesting a layer replaces its record for a path. The store keeps the
+// record's §8.4 tombstone apart from this value, and a read returns live
+// records only.
 type DomainRecord struct {
 	TenantID string
 	// Path is the canonical domain path (slash-separated, relative to
@@ -528,11 +530,28 @@ type Store interface {
 	// and not-yet-expired versions are left untouched.
 	PurgeDeprecatedManifests(ctx context.Context, before time.Time) (int, error)
 
-	// Domains (§4.5 DOMAIN.md composition). PutDomain upserts the
-	// record for a (tenant, layer, path); ListDomains returns every
-	// domain record for the tenant so LoadDomain can merge candidates
-	// across layers (§4.5.4).
-	PutDomain(ctx context.Context, rec DomainRecord) error
+	// Domains (§4.5 DOMAIN.md composition). A DOMAIN.md record follows the
+	// lifecycle of the manifest rows of its layer (§7.3.1 Removed artifacts,
+	// §8.4): DeleteLayerConfig tombstones the layer's records with the
+	// layer, RestoreLayerConfig clears the tombstones the unregister set, and
+	// PurgeExpiredLayerDeletions deletes every record of a purged layer and
+	// every record tombstoned before its cutoff.
+	//
+	// PutDomain upserts the record for a (tenant, layer, path) as a live
+	// record. With a non-empty claim it applies only while the live layer
+	// rec.Layer holds the claim, as PutManifestClaimed does, and returns
+	// ErrIngestSuperseded, writing nothing, otherwise.
+	PutDomain(ctx context.Context, rec DomainRecord, claim string) error
+	// SoftDeleteDomains tombstones, at the given time, the live records of
+	// layerID at paths: the records whose DOMAIN.md a completed ingest
+	// cycle's snapshot no longer contains. With a non-empty claim it checks
+	// the claim in the same store write and returns ErrIngestSuperseded,
+	// changing nothing, when the live layer does not hold it.
+	SoftDeleteDomains(ctx context.Context, tenantID, layerID string, paths []string, at time.Time, claim string) error
+	// ListDomains returns every live domain record for the tenant so
+	// LoadDomain can merge candidates across layers (§4.5.4). It excludes a
+	// tombstoned record and every record of a layer the store holds
+	// soft-deleted.
 	ListDomains(ctx context.Context, tenantID string) ([]DomainRecord, error)
 
 	// Dependencies
