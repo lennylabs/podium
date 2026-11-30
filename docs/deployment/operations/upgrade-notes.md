@@ -224,6 +224,8 @@ From 0.8.0, a filesystem-source `podium sync`, `podium lint`, and the podium-mcp
 From 0.8.0, a registry under `oidc-jwt` stops trusting its cached JWKS once the set is older than `jwks_cache_ttl_seconds` plus `jwks_stale_grace_seconds` (default 300 seconds) and every refresh has failed. Requests that carry a token are then anonymous and see public visibility only, until a refresh succeeds. 0.7.0 kept verifying against the cached set for as long as the issuer stayed unreachable, so a key the IdP had withdrawn kept verifying tokens.
 
 - With the defaults, authenticated callers become anonymous at most 10 minutes after the registry's last successful JWKS fetch while the IdP stays unreachable, and they are authenticated again on the first successful refresh. A deployment that needs a longer window sets `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` or `identity_provider.jwks_stale_grace_seconds`. A longer window also keeps a withdrawn key trusted for longer.
+- The setting takes an integer number of seconds from 0 to 86400. Any other value, such as `60s`, refuses startup with `config.invalid`.
+- After a failed JWKS fetch, the registry waits 2 to 4 seconds before it fetches again. During that wait, requests are answered from the cached keys inside the grace, or as anonymous past it, without contacting the IdP.
 - A rollback to 0.7.0 needs no step. 0.7.0 ignores the setting.
 
 ### Identity provider values the registry does not recognize

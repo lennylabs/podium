@@ -52,7 +52,7 @@ The registry then accepts each request that carries a valid token from the confi
 | `identity_provider.audience` | `PODIUM_OAUTH_AUDIENCE` | required | Audience values this registry answers to. A token is accepted when its `aud` claim carries at least one configured value. The config-file key takes a string or a list of strings, and the environment variable takes a comma-separated list. |
 | `identity_provider.token_header` | `PODIUM_OAUTH_TOKEN_HEADER` | `Authorization` | Header carrying the token, parsed as `Bearer <token>` for any header name. |
 | `identity_provider.jwks_cache_ttl_seconds` | `PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS` | `300` | A `kid` absent from the cached set forces an earlier refresh. |
-| `identity_provider.jwks_stale_grace_seconds` | `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` | `300` | Seconds past the cache TTL during which the registry keeps verifying against the cached JWKS while every refresh fails. `0` allows no grace. A value that is not a non-negative integer is ignored. [Issuer outages](#issuer-outages) describes the behavior. |
+| `identity_provider.jwks_stale_grace_seconds` | `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` | `300` | Seconds past the cache TTL during which the registry keeps verifying against the cached JWKS while every refresh fails. An integer from `0` to `86400`, where `0` allows no grace. Any other value refuses startup with `config.invalid`. [Issuer outages](#issuer-outages) describes the behavior. |
 | `identity_provider.subject_claim` | `PODIUM_OAUTH_SUBJECT_CLAIM` | `(unset; sub)` | Claim read as the caller's subject. When it is set the registry reads that claim alone and rejects a token that does not carry it with `auth.untrusted_token`. AD FS access tokens carry `idsub` and no `sub`. |
 | `identity_provider.groups_claim` | `PODIUM_OAUTH_GROUPS_CLAIM` | `(unset; groups)` | Claim read for group membership. AD FS issuance rules emit the full claim-type URI (`http://schemas.microsoft.com/ws/2008/06/identity/claims/groups`) unless authored with a short name. Single-value and multi-value forms are both accepted. |
 
@@ -101,6 +101,8 @@ The registry refreshes the cached JWKS when it is older than `jwks_cache_ttl_sec
 The grace bounds how long a key the IdP has withdrawn keeps verifying while the registry cannot reach the IdP. A shorter grace narrows that window, and it also makes authenticated callers anonymous sooner during an IdP outage. A grace of `0` stops trusting the cached set as soon as it is older than the TTL and a refresh has failed.
 
 The registry runs one discovery or JWKS fetch at a time. A request that needs a refresh while one is in progress waits for that fetch's result, and a request that the cached set can serve does not wait. Each fetch times out after 10 seconds.
+
+After a fetch fails, the registry starts no further fetch for a backoff of 2 to 4 seconds, drawn at random for each failure. During the backoff, a request inside the grace verifies against the cached set at once, and a request past the grace is anonymous at once. Neither waits for the IdP. The first successful fetch ends the backoff.
 
 ## Cookbooks
 
