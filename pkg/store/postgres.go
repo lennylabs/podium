@@ -416,18 +416,23 @@ func (p *Postgres) ensureOrg(ctx context.Context, orgID string) (string, error) 
 		return "", err
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS `+ident); err != nil {
+	// A session lock keyed on the schema serializes two processes that
+	// provision it at once, through the additive columns and the indexes,
+	// which run outside the transaction; the second finds everything in
+	// place.
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('podium.provision'), hashtext($1))`, ident); err != nil {
 		return "", fmt.Errorf("provision org schema %s: %w", ident, err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('podium.provision'), hashtext($1))`, ident)
+	}()
+	if err := provisionOrgSchema(ctx, conn, ident); err != nil {
+		return "", err
 	}
 	// Org tables resolve to the org schema (first on the path); shared tables
 	// referenced by the additive migration resolve to public.
 	if _, err := conn.ExecContext(ctx, `SET search_path TO `+ident+`, public`); err != nil {
 		return "", err
-	}
-	for _, stmt := range orgTableStmts {
-		if _, err := conn.ExecContext(ctx, stmt); err != nil {
-			return "", fmt.Errorf("provision org table: %w (statement: %s)", err, stmt)
-		}
 	}
 	if err := applyAdditivePostgresCtx(ctx, conn); err != nil {
 		return "", err
@@ -439,6 +444,30 @@ func (p *Postgres) ensureOrg(ctx context.Context, orgID string) (string, error) 
 	}
 	p.provisioned[orgID] = true
 	return ident, nil
+}
+
+// provisionOrgSchema creates the org schema and its tables in one
+// transaction, so no other process sees the schema without its tables.
+//
+// Spec: §8.4
+func provisionOrgSchema(ctx context.Context, conn *sql.Conn, ident string) error {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS `+ident); err != nil {
+		return fmt.Errorf("provision org schema %s: %w", ident, err)
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL search_path TO `+ident+`, public`); err != nil {
+		return err
+	}
+	for _, stmt := range orgTableStmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("provision org table: %w (statement: %s)", err, stmt)
+		}
+	}
+	return tx.Commit()
 }
 
 // org returns a pooled connection pinned to the org's schema for the duration
@@ -1653,6 +1682,9 @@ func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := pgLockTenantLayers(ctx, tx); err != nil {
+		return err
+	}
 	var deleted sql.NullTime
 	switch err := tx.QueryRowContext(ctx, `
 		SELECT deleted_at FROM layer_configs WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&deleted); {
@@ -1841,6 +1873,9 @@ func (p *Postgres) DeleteLayerConfig(ctx context.Context, tenantID, id string) e
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := pgLockTenantLayers(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE layer_configs SET deleted_at = $1, ingest_claim = NULL
 		WHERE tenant_id = $2 AND id = $3 AND deleted_at IS NULL`, now, tenantID, id); err != nil {
@@ -1852,14 +1887,39 @@ func (p *Postgres) DeleteLayerConfig(ctx context.Context, tenantID, id string) e
 	return tx.Commit()
 }
 
+// pgLockTenantLayers takes the per-tenant transaction lock that the
+// unserved-row pass over a tenant schema, a registration, an unregister, and
+// a restore of a layer in it take first, keyed on the schema the connection's
+// search_path names. A pass statement then reads the layer state its writes
+// apply to: a registration that starts while the pass runs waits for it, and
+// a pass that starts while a registration runs reads the registration's
+// result.
+//
+// Spec: §8.4
+func pgLockTenantLayers(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('podium.layer-rows'), hashtext(current_schema()))`)
+	return err
+}
+
+// pgSchemaHolds reports whether the schema ident names holds every table. A
+// schema an earlier release is still creating can lack them.
+//
+// Spec: §8.4
+func pgSchemaHolds(ctx context.Context, q queryRower, ident string, tables ...string) (bool, error) {
+	for _, table := range tables {
+		var ok bool
+		if err := q.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, ident+"."+table).Scan(&ok); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // pgTombstoneLayerRows stamps every live row the layer contributed to the
 // layerRowTables with stamp, in tx.
 //
 // Spec: §8.4
 func pgTombstoneLayerRows(ctx context.Context, tx *sql.Tx, tenantID, layerID string, stamp time.Time) error {
-	if _, err := tx.ExecContext(ctx, claimLegacyEdgesSQL("$1", "$2"), tenantID, layerID); err != nil {
-		return err
-	}
 	for _, table := range layerRowTables {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE `+table+` SET deleted_at = $1
@@ -1888,6 +1948,9 @@ func (p *Postgres) RestoreLayerConfig(ctx context.Context, tenantID, id string) 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := pgLockTenantLayers(ctx, tx); err != nil {
+		return err
+	}
 	for _, table := range layerRowTables {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE `+table+` SET deleted_at = NULL
@@ -1950,14 +2013,18 @@ func (p *Postgres) PurgeExpiredLayerDeletions(ctx context.Context, before time.T
 		return 0, err
 	}
 	total := 0
+	var errs []error
 	for _, ident := range idents {
 		n, err := p.purgeExpiredLayersInSchema(ctx, ident, before)
 		if err != nil {
-			return total, err
+			// Spec: §8.4 — a failure in one schema leaves the others
+			// purged; the next sweep retries it.
+			errs = append(errs, fmt.Errorf("schema %s: %w", ident, err))
+			continue
 		}
 		total += n
 	}
-	return total, nil
+	return total, errors.Join(errs...)
 }
 
 func (p *Postgres) purgeExpiredLayersInSchema(ctx context.Context, ident string, before time.Time) (int, error) {
@@ -1968,6 +2035,11 @@ func (p *Postgres) purgeExpiredLayersInSchema(ctx context.Context, ident string,
 	}
 	defer func() { _ = conn.Close() }()
 	if _, err := conn.ExecContext(ctx, `SET search_path TO `+ident+`, public`); err != nil {
+		return 0, err
+	}
+	// Spec: §8.4 — a schema another process is still creating holds no
+	// row to purge.
+	if ok, err := pgSchemaHolds(ctx, conn, ident, append([]string{"layer_configs"}, layerRowTables...)...); err != nil || !ok {
 		return 0, err
 	}
 	tx, err := conn.BeginTx(ctx, nil)

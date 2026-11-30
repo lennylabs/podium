@@ -1444,9 +1444,6 @@ func (s *SQLite) DeleteLayerConfig(ctx context.Context, tenantID, id string) err
 //
 // Spec: §8.4
 func sqliteTombstoneLayerRows(ctx context.Context, tx *sql.Tx, tenantID, layerID, stamp string) error {
-	if _, err := tx.ExecContext(ctx, claimLegacyEdgesSQL("?1", "?2"), tenantID, layerID); err != nil {
-		return err
-	}
 	for _, table := range layerRowTables {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE `+table+` SET deleted_at = ?

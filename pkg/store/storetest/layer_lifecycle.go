@@ -107,7 +107,7 @@ func registrationTombstonesEarlierRows(t *testing.T, s store.Store) {
 	want := strings.Join([]string{
 		"before=live/a,orphan/a",
 		"after-registration=live/a",
-		"pass={OnUnregisteredLayer:1 WithoutLayer:1 LegacyLayered:0 LegacyDeleted:0} after-restore=gone/a,live/a,nolayer/a",
+		"pass={OnUnregisteredLayer:1 WithoutLayer:1} after-restore=gone/a,live/a,nolayer/a",
 		"edge-other-claim superseded=true",
 		"claimed edges=legacy/a@,live/a@live in-degree=2",
 		"unregistered edges=legacy/a@ in-degree=1",

@@ -31,9 +31,11 @@ type DependentsEdge struct {
 // returns no edge of a kind §4.7.3 does not define. The query is filtered
 // rather than refused: an invisible target yields the same empty list as a
 // target that does not exist, and no visibility.denied event is emitted. An
-// edge that names a layer survives only when that layer serves its From to
-// the caller, so the edge of a removed artifact is not attributed to another
-// layer that later publishes the same ID.
+// edge survives only when the layer it names serves its From to the caller,
+// and an edge that names no layer only when a version that names no layer
+// does, so the edge of a removed artifact, or one an earlier release stored
+// with no layer, is not attributed to another layer that later publishes the
+// same ID.
 //
 // Spec: §4.7.3, §4.1, §4.6, §8.4
 func (r *Registry) DependentsOf(ctx context.Context, id layer.Identity, artifactID string) ([]DependentsEdge, error) {
@@ -58,7 +60,7 @@ func (r *Registry) DependentsOf(ctx context.Context, id layer.Identity, artifact
 	}
 	out := make([]DependentsEdge, 0, len(edges))
 	for _, e := range edges {
-		if e.Layer != "" && !servedBy[e.Layer+"\x00"+e.From] {
+		if !servedBy[e.Layer+"\x00"+e.From] {
 			continue
 		}
 		if ids[e.From] && ids[e.To] {

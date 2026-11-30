@@ -34,10 +34,10 @@ func TestDependentsOf_FiltersByVisibility(t *testing.T) {
 		ContentHash: "sha256:s", Type: "agent", Layer: "secret-layer",
 	})
 	_ = st.PutDependency(context.Background(), "t", store.DependencyEdge{
-		From: "child", To: "parent", Kind: "delegates_to",
+		From: "child", To: "parent", Kind: "delegates_to", Layer: "public-layer",
 	}, "")
 	_ = st.PutDependency(context.Background(), "t", store.DependencyEdge{
-		From: "secret-child", To: "parent", Kind: "delegates_to",
+		From: "secret-child", To: "parent", Kind: "delegates_to", Layer: "secret-layer",
 	}, "")
 
 	reg := core.New(st, "t", []layer.Layer{
@@ -300,6 +300,13 @@ func depFixture(t *testing.T, layers []layer.Layer, recs []store.ManifestRecord,
 		}
 	}
 	for _, e := range edges {
+		// An ingest records an edge under its version's layer, which the
+		// dependents_of read requires to serve the edge's From (§8.4).
+		for _, rec := range recs {
+			if e.Layer == "" && rec.ArtifactID == e.From {
+				e.Layer = rec.Layer
+			}
+		}
 		if err := st.PutDependency(ctx, "t", e, ""); err != nil {
 			t.Fatalf("PutDependency(%s->%s): %v", e.From, e.To, err)
 		}

@@ -42,7 +42,7 @@ func TestDependents_InvisibleTargetReturnsEmpty200(t *testing.T) {
 		TenantID: "default", ArtifactID: "acme/child", Version: "1.0.0", Layer: "team", Type: "agent",
 	})
 	if err := st.PutDependency(ctx, "default", store.DependencyEdge{
-		From: "acme/child", To: "acme/hidden-target", Kind: "delegates_to",
+		From: "acme/child", To: "acme/hidden-target", Kind: "delegates_to", Layer: "team",
 	}, ""); err != nil {
 		t.Fatalf("PutDependency: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestDependents_AllRetiredSourceEdgeNotReturned(t *testing.T) {
 	})
 	for _, from := range []string{"acme/live", "acme/legacy"} {
 		if err := st.PutDependency(ctx, "default", store.DependencyEdge{
-			From: from, To: "acme/target", Kind: "delegates_to",
+			From: from, To: "acme/target", Kind: "delegates_to", Layer: "team",
 		}, ""); err != nil {
 			t.Fatalf("PutDependency %s: %v", from, err)
 		}

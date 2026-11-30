@@ -631,11 +631,18 @@ type Store interface {
 	// every tenant, it tombstones each live row of rows that a layer the
 	// store holds soft-deleted contributed, with that layer's unregister
 	// time, and each live row of a layer the store does not hold, with at,
-	// and returns the counts. For the dependency edges it first gives each
-	// edge that names no layer the layer of a stored version of its from
-	// artifact, and deletes such an edge whose from artifact has none. It is
-	// idempotent.
+	// and returns the counts. It is idempotent.
 	TombstoneUnservedRows(ctx context.Context, rows UnservedRows, at time.Time) (UnservedCount, error)
+	// HasLegacyEdges reports whether the tenant holds a dependency edge that
+	// names no layer and whose from artifact has no stored version naming no
+	// layer: an edge an earlier release stored (§8.4).
+	HasLegacyEdges(ctx context.Context, tenantID string) (bool, error)
+	// RebuildLegacyEdges deletes those edges and records edges, each derived
+	// from the stored version it names, with the version's layer and
+	// soft-delete time as the version stands, and only when no edge with the
+	// same endpoints, kind, and layer is stored, in one transaction (§8.4).
+	// A tenant that holds no such edge by then is left unchanged.
+	RebuildLegacyEdges(ctx context.Context, tenantID string, edges []VersionEdge) (LegacyEdgeRebuild, error)
 	// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers whose
 	// DeletedAt predates `before` with every manifest row of those layers,
 	// live or soft-deleted, and every soft-deleted manifest row whose

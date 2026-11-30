@@ -25,7 +25,8 @@ import (
 func TestTombstoneUnservedRows_EveryRun(t *testing.T) {
 	ctx := context.Background()
 	st := newMemoryStoreWithTenant(t)
-	if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "default", ArtifactID: "gone/a", Version: "1.0.0", ContentHash: "h", Layer: "gone"}); err != nil {
+	doc := "---\ntype: agent\nversion: 1.0.0\ndescription: Routes the plan.\ndelegates_to:\n  - x/y\n---\n\nRoutes.\n"
+	if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "default", ArtifactID: "gone/a", Version: "1.0.0", ContentHash: "h", Type: "agent", Layer: "gone", Frontmatter: []byte(doc)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutDependency(ctx, "default", store.DependencyEdge{From: "gone/a", To: "x/y", Kind: "delegates_to"}, ""); err != nil {
@@ -43,11 +44,11 @@ func TestTombstoneUnservedRows_EveryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := fmt.Sprintf("served=%d edges=%d lines=%d", len(rows), len(edges), len(lines))
-	if got != "served=0 edges=0 lines=2" ||
-		!strings.Contains(lines[0], "unserved manifests: soft-deleted 0 row(s) of an unregistered layer") ||
-		!strings.Contains(lines[0], "1 row(s) of a layer the store does not hold") ||
-		!strings.Contains(lines[1], "unserved dependencies:") ||
-		!strings.Contains(lines[1], "gave 1 edge(s) that named no layer") {
+	if got != "served=0 edges=0 lines=3" ||
+		lines[0] != "unserved dependencies: tenant default: deleted 1 edge(s) that named no layer and recorded 1 edge(s) from the stored versions" ||
+		!strings.Contains(lines[1], "unserved manifests: soft-deleted 0 row(s) of an unregistered layer") ||
+		!strings.Contains(lines[1], "1 row(s) of a layer the store does not hold") ||
+		!strings.Contains(lines[2], "unserved dependencies: soft-deleted 0 row(s) of an unregistered layer with the layer's unregister time and 1 row(s)") {
 		t.Errorf("unserved-row pass: %s %q", got, lines)
 	}
 }
@@ -108,5 +109,20 @@ func TestTombstoneUnservedRows_PassFailure(t *testing.T) {
 	err := tombstoneUnservedRows(context.Background(), passFault{Store: newMemoryStoreWithTenant(t), err: boom}, time.Now(), func(string, ...any) {})
 	if !errors.Is(err, boom) {
 		t.Errorf("failed pass: err=%v, want the store failure", err)
+	}
+}
+
+// TestStartUnservedPass_FailureDoesNotStopTheStart pins that a pass the
+// store fails at a start is logged as a warning and returns, so the start
+// goes on and the next sweep retries it.
+//
+// Spec: §8.4
+func TestStartUnservedPass_FailureDoesNotStopTheStart(t *testing.T) {
+	var lines []string
+	startUnservedPass(context.Background(), passFault{Store: newMemoryStoreWithTenant(t), err: errors.New("relation \"layer_configs\" does not exist")}, time.Now(),
+		func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) })
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "warning: unserved manifests: relation \"layer_configs\" does not exist") ||
+		!strings.HasSuffix(lines[0], "; the next store retention sweep retries it") {
+		t.Errorf("start pass failure logged %q", lines)
 	}
 }

@@ -16,7 +16,6 @@ type storedEdge struct {
 //
 // Spec: §8.4
 func (s *Memory) tombstoneLayerRowsLocked(tenantID, layerID string, at time.Time) {
-	s.claimLegacyEdgesLocked(tenantID, layerID)
 	for key, rec := range s.manifests {
 		if rec.TenantID == tenantID && rec.Layer == layerID && rec.DeletedAt == nil {
 			stamp := at
@@ -28,28 +27,6 @@ func (s *Memory) tombstoneLayerRowsLocked(tenantID, layerID string, at time.Time
 		if e.edge.Layer == layerID && e.deletedAt == nil {
 			stamp := at
 			s.deps[tenantID][i].deletedAt = &stamp
-		}
-	}
-}
-
-// claimLegacyEdgesLocked is the Memory form of claimLegacyEdgesSQL. The
-// caller holds s.mu.
-//
-// Spec: §8.4
-func (s *Memory) claimLegacyEdgesLocked(tenantID, layerID string) {
-	inLayer, servedElsewhere := map[string]bool{}, map[string]bool{}
-	for _, rec := range s.manifests {
-		switch {
-		case rec.TenantID != tenantID:
-		case rec.Layer == layerID:
-			inLayer[rec.ArtifactID] = true
-		case rec.Layer != "" && rec.DeletedAt == nil:
-			servedElsewhere[rec.ArtifactID] = true
-		}
-	}
-	for i, e := range s.deps[tenantID] {
-		if e.edge.Layer == "" && inLayer[e.edge.From] && !servedElsewhere[e.edge.From] {
-			s.deps[tenantID][i].edge.Layer = layerID
 		}
 	}
 }
@@ -166,66 +143,18 @@ func (s *Memory) unservedStamp(tenantID, layerID string, at time.Time, out *Unse
 }
 
 // tombstoneUnservedEdgesLocked is the pass over the dependency edges: it
-// gives each edge that names no layer the layer of a stored version of its
-// from artifact, deletes such an edge whose from artifact has none, and then
-// tombstones the edges of unregistered and absent layers. The caller holds
-// s.mu.
+// tombstones the live edges of unregistered and absent layers. The caller
+// holds s.mu.
 //
 // Spec: §8.4
 func (s *Memory) tombstoneUnservedEdgesLocked(at time.Time) UnservedCount {
 	var out UnservedCount
 	for tenant, edges := range s.deps {
-		kept := edges[:0]
-		for _, e := range edges {
-			if e.edge.Layer == "" {
-				src, stored := s.legacyEdgeSourceLocked(tenant, e.edge.From)
-				switch {
-				case !stored:
-					out.LegacyDeleted++
-					continue
-				case src.Layer != "":
-					e.edge.Layer, e.deletedAt = src.Layer, src.DeletedAt
-					out.LegacyLayered++
-				}
-			}
+		for i, e := range edges {
 			if e.deletedAt == nil {
-				e.deletedAt = s.unservedStamp(tenant, e.edge.Layer, at, &out)
+				s.deps[tenant][i].deletedAt = s.unservedStamp(tenant, e.edge.Layer, at, &out)
 			}
-			kept = append(kept, e)
 		}
-		s.deps[tenant] = kept
 	}
 	return out
-}
-
-// legacyEdgeSourceLocked returns the version whose layer an edge that names
-// no layer takes: among the stored versions of from that name a layer, a
-// served one first, then the most recently soft-deleted one, ties broken by
-// layer, as layerLegacyEdges orders them. stored reports whether from has any
-// stored version; a zero record with stored set means its versions name no
-// layer. The caller holds s.mu.
-func (s *Memory) legacyEdgeSourceLocked(tenantID, from string) (ManifestRecord, bool) {
-	var best ManifestRecord
-	stored := false
-	for _, rec := range s.manifests {
-		if rec.TenantID != tenantID || rec.ArtifactID != from {
-			continue
-		}
-		stored = true
-		if rec.Layer != "" && (best.Layer == "" || legacySourceBefore(rec, best)) {
-			best = rec
-		}
-	}
-	return best, stored
-}
-
-// legacySourceBefore orders the candidate versions of legacyEdgeSourceLocked.
-func legacySourceBefore(a, b ManifestRecord) bool {
-	switch {
-	case (a.DeletedAt == nil) != (b.DeletedAt == nil):
-		return a.DeletedAt == nil
-	case a.DeletedAt != nil && !a.DeletedAt.Equal(*b.DeletedAt):
-		return a.DeletedAt.After(*b.DeletedAt)
-	}
-	return a.Layer < b.Layer
 }

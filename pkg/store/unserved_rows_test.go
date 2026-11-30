@@ -107,8 +107,8 @@ func TestTombstoneUnservedRows_EarlierReleaseDatabase(t *testing.T) {
 	}
 	got := fmt.Sprintf("before=%s counts=%+v after=%s stamps=%v again=%+v restored=%s",
 		before, n, after, stamps, again, servedIDs(t, s))
-	want := "before=gone/late,kept/tool counts={OnUnregisteredLayer:1 WithoutLayer:1 LegacyLayered:0 LegacyDeleted:0} after=kept/tool " +
-		"stamps=map[gone/late:pass-stamp kept/tool:live notes/plan:layer-stamp] again={OnUnregisteredLayer:0 WithoutLayer:0 LegacyLayered:0 LegacyDeleted:0} " +
+	want := "before=gone/late,kept/tool counts={OnUnregisteredLayer:1 WithoutLayer:1} after=kept/tool " +
+		"stamps=map[gone/late:pass-stamp kept/tool:live notes/plan:layer-stamp] again={OnUnregisteredLayer:0 WithoutLayer:0} " +
 		"restored=kept/tool,notes/plan"
 	if got != want {
 		t.Errorf("unserved-row pass over an earlier release's database:\n got %s\nwant %s", got, want)
