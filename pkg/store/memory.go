@@ -175,9 +175,21 @@ func (s *Memory) DeactivateTenant(_ context.Context, id string) error {
 
 // PutManifest enforces the immutability invariant: the same
 // (tenant, id, version) with a different content hash is rejected.
-func (s *Memory) PutManifest(_ context.Context, rec ManifestRecord) error {
+func (s *Memory) PutManifest(ctx context.Context, rec ManifestRecord) error {
+	return s.PutManifestClaimed(ctx, rec, "")
+}
+
+// PutManifestClaimed puts rec as PutManifest does while the live layer
+// rec.Layer holds claim, checked under the store lock. An empty claim puts
+// unconditionally.
+//
+// Spec: §7.3.1 (Removed artifacts)
+func (s *Memory) PutManifestClaimed(_ context.Context, rec ManifestRecord, claim string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if claim != "" && !s.holdsClaimLocked(rec.TenantID, rec.Layer, claim) {
+		return ErrIngestSuperseded
+	}
 	stampDeprecation(&rec)
 	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
 	if existing, ok := s.manifests[key]; ok {
@@ -201,9 +213,12 @@ func (s *Memory) PutManifest(_ context.Context, rec ManifestRecord) error {
 // atomically (under the single store lock). The pending row is written only
 // when the manifest is newly inserted, so an idempotent re-ingest does not
 // re-queue an unchanged artifact.
-func (s *Memory) PutManifestWithVectorPending(_ context.Context, rec ManifestRecord, pending VectorPending) error {
+func (s *Memory) PutManifestWithVectorPending(_ context.Context, rec ManifestRecord, pending VectorPending, claim string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if claim != "" && !s.holdsClaimLocked(rec.TenantID, rec.Layer, claim) {
+		return ErrIngestSuperseded
+	}
 	stampDeprecation(&rec)
 	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
 	if existing, ok := s.manifests[key]; ok {
@@ -292,11 +307,22 @@ func (s *Memory) GetManifest(_ context.Context, tenantID, artifactID, version st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.manifests[mkey(tenantID, artifactID, version)]
-	if !ok || rec.DeletedAt != nil {
-		// A soft-deleted manifest is hidden from normal reads (§8.4).
+	if !ok || rec.DeletedAt != nil || s.layerUnregisteredLocked(tenantID, rec.Layer) {
+		// A soft-deleted manifest, and one of an unregistered layer, is
+		// hidden from normal reads (§8.4).
 		return ManifestRecord{}, ErrNotFound
 	}
 	return rec, nil
+}
+
+// layerUnregisteredLocked reports whether the store holds layerID's row
+// soft-deleted. The caller holds s.mu.
+//
+// Spec: §8.4 — no read serves a row of an unregistered layer, whatever the
+// state of the row itself.
+func (s *Memory) layerUnregisteredLocked(tenantID, layerID string) bool {
+	cfg, ok := s.layers[layerKey(tenantID, layerID)]
+	return ok && cfg.DeletedAt != nil
 }
 
 // RehashManifest rewrites one row's content hash and signature under the
@@ -376,7 +402,7 @@ func (s *Memory) listManifests(tenantID string, includeDeleted bool) ([]Manifest
 	defer s.mu.Unlock()
 	var out []ManifestRecord
 	for _, rec := range s.manifests {
-		if rec.TenantID == tenantID && (includeDeleted || rec.DeletedAt == nil) {
+		if rec.TenantID == tenantID && (includeDeleted || (rec.DeletedAt == nil && !s.layerUnregisteredLocked(tenantID, rec.Layer))) {
 			out = append(out, rec)
 		}
 	}
@@ -727,8 +753,10 @@ func (s *Memory) PurgeExpiredLayerDeletions(_ context.Context, before time.Time)
 		if cfg.DeletedAt != nil && cfg.DeletedAt.Before(before) {
 			delete(s.layers, key)
 			n++
+			// Spec: §8.4 — every row of the purged layer goes, a live one
+			// included, so no later holder of the ID is served it.
 			for mk, rec := range s.manifests {
-				if rec.TenantID == cfg.TenantID && rec.Layer == cfg.ID && rec.DeletedAt != nil {
+				if rec.TenantID == cfg.TenantID && rec.Layer == cfg.ID {
 					delete(s.manifests, mk)
 				}
 			}

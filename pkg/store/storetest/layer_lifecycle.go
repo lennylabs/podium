@@ -6,9 +6,69 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/store"
 )
+
+// manifestPutsFollowTheClaim covers the claimed manifest put an ingest cycle
+// makes: it stores a version while the live layer holds the claim, and stores
+// nothing once a later claim or an unregister superseded it, a restore of a
+// version the layer tombstoned included. Reads serve no row of an
+// unregistered layer, even a row the unregister did not reach, and the purge
+// of the layer removes every row it holds, live or soft-deleted.
+//
+// Spec: §7.3.1 (Removed artifacts), §8.4
+func manifestPutsFollowTheClaim(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x"}))
+	_, _, err := s.ClaimLayerIngest(ctx, "t", "L", "c1")
+	must(t, err)
+	rec := func(id, hash string) store.ManifestRecord {
+		r := manifestRec("t", id, "1.0.0", hash)
+		r.Layer = "L"
+		return r
+	}
+	var got []string
+	put := func(note string, r store.ManifestRecord, claim string) {
+		err := s.PutManifestClaimed(ctx, r, claim)
+		_, gerr := s.GetManifest(ctx, "t", r.ArtifactID, r.Version)
+		got = append(got, fmt.Sprintf("%s superseded=%v served=%v", note, errors.Is(err, store.ErrIngestSuperseded), gerr == nil))
+	}
+	put("held", rec("a", "h1"), "c1")
+	put("other-claim", rec("b", "h2"), "c0")
+	must(t, s.SoftDeleteArtifacts(ctx, "t", "L", []string{"a"}, time.Now(), "c1"))
+	_, _, err = s.ClaimLayerIngest(ctx, "t", "L", "c2")
+	must(t, err)
+	put("restore-after-later-claim", rec("a", "h1"), "c1")
+	must(t, s.DeleteLayerConfig(ctx, "t", "L"))
+	put("after-unregister", rec("c", "h3"), "c2")
+	// A put that names no claim, as one an earlier release made while the
+	// unregister ran, stores a live row the unregister did not reach.
+	must(t, s.PutManifest(ctx, rec("d", "h4")))
+	listed, err := s.ListManifests(ctx, "t")
+	must(t, err)
+	_, gerr := s.GetManifest(ctx, "t", "d", "1.0.0")
+	got = append(got, fmt.Sprintf("unregistered listed=%d got=%v", len(listed), gerr == nil))
+	n, err := s.PurgeExpiredLayerDeletions(ctx, time.Now().Add(time.Hour))
+	must(t, err)
+	all, err := s.ListManifestsIncludingDeleted(ctx, "t")
+	must(t, err)
+	got = append(got, fmt.Sprintf("purged layers=%d rows=%d", n, len(all)))
+	want := strings.Join([]string{
+		"held superseded=false served=true",
+		"other-claim superseded=true served=false",
+		"restore-after-later-claim superseded=true served=false",
+		"after-unregister superseded=true served=false",
+		"unregistered listed=0 got=false",
+		"purged layers=1 rows=0",
+	}, "\n")
+	if strings.Join(got, "\n") != want {
+		t.Errorf("claimed manifest puts:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
+	}
+}
 
 // layerLiveWritesKeepUnregistered covers the layer writes built from a row
 // read earlier: PutLayerConfigKeepingVisibility, PutLayerConfigIf, and

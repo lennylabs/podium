@@ -773,6 +773,13 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 		// assign the version of a skill that declares none.
 		placer := &manifestPlacer{st: st, req: req, rec: rec, mr: &mr}
 		placed, err := placer.place(ctx, rowsByID)
+		if errors.Is(err, store.ErrIngestSuperseded) {
+			// Spec: §7.3.1 (Removed artifacts) — a later claim or an
+			// unregister superseded the cycle at this version's write: it
+			// stores and removes nothing more.
+			res.Removed, res.Superseded = []string{}, true
+			return res, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1161,7 +1168,11 @@ func (p *manifestPlacer) prepare(ctx context.Context) (*RejectedArtifact, error)
 // commits the manifest and a vector_pending row atomically, so an external
 // backend is reconciled asynchronously without ingest blocking on it. With no
 // embedding text, or a store that does not implement the outbox, or the inline
-// path, it falls back to a plain PutManifest.
+// path, it falls back to a plain put. Either write applies only while the
+// layer holds the cycle's claim, so a cycle that a later claim or an
+// unregister superseded stores nothing more and gets store.ErrIngestSuperseded.
+//
+// Spec: §7.3.1 (Removed artifacts)
 func commitManifest(ctx context.Context, st store.Store, req Request, mr store.ManifestRecord) error {
 	if req.UseVectorOutbox {
 		if ob, ok := st.(store.VectorOutbox); ok {
@@ -1174,11 +1185,11 @@ func commitManifest(ctx context.Context, st store.Store, req Request, mr store.M
 					Text:        text,
 					EnqueuedAt:  now,
 					NextRetryAt: now,
-				})
+				}, req.IngestClaim)
 			}
 		}
 	}
-	return st.PutManifest(ctx, mr)
+	return st.PutManifestClaimed(ctx, mr, req.IngestClaim)
 }
 
 // embedAndStore takes the §4.7 embedding text projection from the

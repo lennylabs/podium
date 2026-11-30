@@ -426,6 +426,61 @@ func (s *SQLite) DeactivateTenant(ctx context.Context, id string) error {
 // differing hash is the conflict (ErrImmutableViolation), an identical
 // hash is the idempotent retry.
 func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
+	return sqlitePutManifest(ctx, s.db, rec)
+}
+
+// PutManifestClaimed puts rec as PutManifest does, in one transaction that
+// first checks, with the write lock taken, that the live layer rec.Layer
+// holds claim. An empty claim puts unconditionally.
+//
+// Spec: §7.3.1 (Removed artifacts)
+func (s *SQLite) PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string) error {
+	if claim == "" {
+		return s.PutManifest(ctx, rec)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := sqliteLockClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+		return err
+	}
+	if err := sqlitePutManifest(ctx, tx, rec); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// sqliteLockClaim takes the database's write lock in tx with a no-op update
+// of the live layer row that holds claim, and returns ErrIngestSuperseded
+// when no such row exists. An unregister clears the claim in the statement
+// that tombstones the layer, so a put after it stores nothing, and a put
+// before it commits first and is tombstoned by it.
+//
+// Spec: §7.3.1 (Removed artifacts)
+func sqliteLockClaim(ctx context.Context, tx *sql.Tx, tenantID, layerID, claim string) error {
+	held, err := rowsChanged(tx.ExecContext(ctx, `
+		UPDATE layer_configs SET ingest_claim = ingest_claim
+		WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL AND ingest_claim = ?`,
+		tenantID, layerID, claim))
+	if err != nil {
+		return err
+	}
+	if !held {
+		return ErrIngestSuperseded
+	}
+	return nil
+}
+
+// sqlExecQuerier is a database or a transaction.
+type sqlExecQuerier interface {
+	execContexter
+	queryRower
+}
+
+// sqlitePutManifest is PutManifest through ex, a database or a transaction.
+func sqlitePutManifest(ctx context.Context, ex sqlExecQuerier, rec ManifestRecord) error {
 	ingestedAt := rec.IngestedAt
 	if ingestedAt.IsZero() {
 		ingestedAt = time.Now().UTC()
@@ -439,7 +494,7 @@ func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := ex.ExecContext(ctx, `
 		INSERT INTO manifests
 			(tenant_id, artifact_id, version, content_hash, type, description,
 			 tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body, skill_raw,
@@ -467,7 +522,7 @@ func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if n > 0 {
 		return nil // inserted these bytes
 	}
-	if revived, err := sqliteRevive(ctx, s.db, rec, ingestedAt, resources, failure); err != nil || revived {
+	if revived, err := sqliteRevive(ctx, ex, rec, ingestedAt, resources, failure); err != nil || revived {
 		return err
 	}
 	// The row already existed (a prior ingest, or the winner of a
@@ -475,7 +530,7 @@ func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	// rows are never deleted, so the SELECT always finds it.
 	var existing, layer string
 	var deleted bool
-	err = s.db.QueryRowContext(ctx, `
+	err = ex.QueryRowContext(ctx, `
 		SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
 		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
 		rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
@@ -508,6 +563,16 @@ func sqliteRevive(ctx context.Context, ex execContexter, rec ManifestRecord, ing
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Layer)
 	return rowsChanged(res, err)
 }
+
+// manifestLayerLive is the predicate the SQL stores add to every served
+// manifest read: the row's layer is not one the store holds soft-deleted. A
+// row an unregister did not reach, such as one an earlier release stored
+// while the unregister ran, is therefore served by no read.
+//
+// Spec: §8.4
+const manifestLayerLive = `NOT EXISTS (
+			SELECT 1 FROM layer_configs l
+			WHERE l.tenant_id = manifests.tenant_id AND l.id = manifests.layer AND l.deleted_at IS NOT NULL)`
 
 // rowsChanged reports whether a statement changed any row, passing its error
 // through. Both SQL stores' restore updates read it.
@@ -625,7 +690,7 @@ func softDeleteBatches(ctx context.Context, tx *sql.Tx, stamp, tenantID, layerID
 // the manifest is newly inserted; an idempotent re-ingest (same hash) commits
 // the manifest no-op without re-queuing, and a differing hash rolls back with
 // ErrImmutableViolation.
-func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending) error {
+func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string) error {
 	ingestedAt := rec.IngestedAt
 	if ingestedAt.IsZero() {
 		ingestedAt = time.Now().UTC()
@@ -644,6 +709,11 @@ func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestR
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if claim != "" {
+		if err := sqliteLockClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+			return err
+		}
+	}
 
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO manifests
@@ -806,7 +876,7 @@ func (s *SQLite) GetManifest(ctx context.Context, tenantID, artifactID, version 
 		       signature, search_visibility, resources, deprecated_at, deleted_at, package_digest,
 		       attestation_outcome, attestation_failure, attestation_evaluated_at
 		FROM manifests
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ? AND deleted_at IS NULL`,
+		WHERE tenant_id = ? AND artifact_id = ? AND version = ? AND deleted_at IS NULL AND `+manifestLayerLive,
 		tenantID, artifactID, version)
 	rec, err := scanManifest(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -923,7 +993,7 @@ func (s *SQLite) ListManifestsIncludingDeleted(ctx context.Context, tenantID str
 }
 
 func (s *SQLite) listManifests(ctx context.Context, tenantID string, includeDeleted bool) ([]ManifestRecord, error) {
-	tombstone := "AND deleted_at IS NULL"
+	tombstone := "AND deleted_at IS NULL AND " + manifestLayerLive
 	if includeDeleted {
 		tombstone = ""
 	}
@@ -1389,6 +1459,15 @@ func (s *SQLite) PurgeExpiredLayerDeletions(ctx context.Context, before time.Tim
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM manifests
 		WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff); err != nil {
+		return 0, err
+	}
+	// Spec: §8.4 — every row of a purged layer goes, a live one included, so
+	// no later holder of the ID is served it.
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM manifests
+		WHERE (tenant_id, layer) IN (
+			SELECT tenant_id, id FROM layer_configs
+			WHERE deleted_at IS NOT NULL AND deleted_at < ?)`, cutoff); err != nil {
 		return 0, err
 	}
 	// Spec: §8.7 — the counts are keyed by layer identifier, so they go with

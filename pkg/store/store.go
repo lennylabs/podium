@@ -484,6 +484,17 @@ type Store interface {
 
 	// Manifests
 	PutManifest(ctx context.Context, rec ManifestRecord) error
+	// PutManifestClaimed puts rec as PutManifest does, in one store write
+	// that applies only while the live layer rec.Layer holds claim
+	// (ClaimLayerIngest). It returns ErrIngestSuperseded, writing nothing,
+	// otherwise, which covers a layer a later cycle claimed and one an
+	// unregister soft-deleted, because DeleteLayerConfig clears the claim.
+	// An empty claim puts unconditionally. An ingest cycle stores and
+	// restores every version through it (§7.3.1 Removed artifacts).
+	PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string) error
+	// GetManifest and ListManifests return the live rows only: they exclude
+	// a soft-deleted row and every row whose layer the store holds
+	// soft-deleted (§8.4).
 	GetManifest(ctx context.Context, tenantID, artifactID, version string) (ManifestRecord, error)
 	ListManifests(ctx context.Context, tenantID string) ([]ManifestRecord, error)
 	// RehashManifest replaces the content_hash and signature of one manifest
@@ -605,7 +616,8 @@ type Store interface {
 	// an admin can see what is recoverable within the window.
 	ListDeletedLayerConfigs(ctx context.Context, tenantID string) ([]LayerConfig, error)
 	// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers whose
-	// DeletedAt predates `before`, and every soft-deleted manifest row whose
+	// DeletedAt predates `before` with every manifest row of those layers,
+	// live or soft-deleted, and every soft-deleted manifest row whose
 	// DeletedAt predates it, whether a layer unregistration or a §7.3.1
 	// removed-artifact ingest tombstoned the row, ending the §8.4 recovery
 	// window. Returns the number of layers removed.
@@ -852,8 +864,11 @@ type VectorOutbox interface {
 	// without a queued embedding. It enforces the same immutability invariant
 	// as PutManifest; on an idempotent re-ingest (same content hash) the row is
 	// upserted so a previously-drained artifact is re-queued only when its
-	// content actually changed.
-	PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending) error
+	// content actually changed. A non-empty claim makes the transaction
+	// conditional on it as PutManifestClaimed is, returning
+	// ErrIngestSuperseded and writing nothing when the live layer rec.Layer
+	// does not hold it.
+	PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string) error
 	// ListVectorPending returns up to limit rows eligible for a drain attempt
 	// (NextRetryAt not after now), oldest first.
 	ListVectorPending(ctx context.Context, limit int, now time.Time) ([]VectorPending, error)

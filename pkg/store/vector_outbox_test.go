@@ -31,6 +31,45 @@ func mr(id, version, hash string) ManifestRecord {
 	}
 }
 
+// TestVectorOutbox_PutFollowsTheClaim pins the claimed outbox put: it commits
+// the manifest and the pending row while the live layer holds the claim, and
+// neither once an unregister cleared it.
+//
+// Spec: §7.3.1 (Removed artifacts), §4.7.2
+func TestVectorOutbox_PutFollowsTheClaim(t *testing.T) {
+	for name, ob := range outboxBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			st := ob.(Store)
+			if err := st.CreateTenant(ctx, Tenant{ID: "default"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.PutLayerConfig(ctx, LayerConfig{TenantID: "default", ID: "L", SourceType: "local", LocalPath: "/x"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := st.ClaimLayerIngest(ctx, "default", "L", "c1"); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+			put := func(id string) error {
+				rec := mr(id, "1.0.0", "sha256:"+id)
+				rec.Layer = "L"
+				return ob.PutManifestWithVectorPending(ctx, rec, VectorPending{TenantID: "default", ArtifactID: id, Version: "1.0.0", Text: "t", EnqueuedAt: now, NextRetryAt: now}, "c1")
+			}
+			held := put("a")
+			if err := st.DeleteLayerConfig(ctx, "default", "L"); err != nil {
+				t.Fatal(err)
+			}
+			after := put("b")
+			rows, _ := st.ListManifestsIncludingDeleted(ctx, "default")
+			depth, _, _ := ob.VectorOutboxStats(ctx)
+			if held != nil || !errors.Is(after, ErrIngestSuperseded) || len(rows) != 1 || depth != 1 {
+				t.Errorf("held=%v after=%v rows=%d depth=%d, want nil, ErrIngestSuperseded, 1, 1", held, after, len(rows), depth)
+			}
+		})
+	}
+}
+
 func TestVectorOutbox_EnqueueListDone(t *testing.T) {
 	for name, ob := range outboxBackends(t) {
 		t.Run(name, func(t *testing.T) {
@@ -40,7 +79,7 @@ func TestVectorOutbox_EnqueueListDone(t *testing.T) {
 				TenantID: "default", ArtifactID: "a/x", Version: "1.0.0",
 				Text: "embed me", EnqueuedAt: now, NextRetryAt: now,
 			}
-			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p); err != nil {
+			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p, ""); err != nil {
 				t.Fatalf("put: %v", err)
 			}
 
@@ -77,7 +116,7 @@ func TestVectorOutbox_IdempotentReingestDoesNotRequeue(t *testing.T) {
 			ctx := context.Background()
 			now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 			p := VectorPending{TenantID: "default", ArtifactID: "a/x", Version: "1.0.0", Text: "t", EnqueuedAt: now, NextRetryAt: now}
-			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p); err != nil {
+			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p, ""); err != nil {
 				t.Fatalf("put: %v", err)
 			}
 			// Drain it.
@@ -85,7 +124,7 @@ func TestVectorOutbox_IdempotentReingestDoesNotRequeue(t *testing.T) {
 				t.Fatalf("done: %v", err)
 			}
 			// Re-ingest the same content hash: must not re-queue.
-			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p); err != nil {
+			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p, ""); err != nil {
 				t.Fatalf("reput: %v", err)
 			}
 			depth, _, _ := ob.VectorOutboxStats(ctx)
@@ -102,12 +141,12 @@ func TestVectorOutbox_ImmutableViolationRollsBack(t *testing.T) {
 			ctx := context.Background()
 			now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 			p := VectorPending{TenantID: "default", ArtifactID: "a/x", Version: "1.0.0", Text: "t", EnqueuedAt: now, NextRetryAt: now}
-			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p); err != nil {
+			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p, ""); err != nil {
 				t.Fatalf("put: %v", err)
 			}
 			_ = ob.MarkVectorPendingDone(ctx, "default", "a/x", "1.0.0")
 			// Same version, different hash -> immutability violation, no new row.
-			err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:2"), p)
+			err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:2"), p, "")
 			if !errors.Is(err, ErrImmutableViolation) {
 				t.Fatalf("err = %v, want ErrImmutableViolation", err)
 			}
@@ -129,7 +168,7 @@ func checkPendingKeys(t *testing.T, ob VectorOutbox, a, b string) {
 	for _, k := range []struct{ tenant, id string }{{a, "a/x"}, {a, "a/y"}, {b, "b/z"}} {
 		rec := ManifestRecord{TenantID: k.tenant, ArtifactID: k.id, Version: "1.0.0", ContentHash: "sha256:" + k.id, Type: "agent", Description: "d"}
 		p := VectorPending{TenantID: k.tenant, ArtifactID: k.id, Version: "1.0.0", Text: "t", EnqueuedAt: now, NextRetryAt: now}
-		if err := ob.PutManifestWithVectorPending(ctx, rec, p); err != nil {
+		if err := ob.PutManifestWithVectorPending(ctx, rec, p, ""); err != nil {
 			t.Fatalf("put %s/%s: %v", k.tenant, k.id, err)
 		}
 		t.Cleanup(func() { _ = ob.MarkVectorPendingDone(context.Background(), k.tenant, k.id, "1.0.0") })
@@ -184,7 +223,7 @@ func TestVectorOutbox_RetryBackoffHidesRow(t *testing.T) {
 			ctx := context.Background()
 			now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 			p := VectorPending{TenantID: "default", ArtifactID: "a/x", Version: "1.0.0", Text: "t", EnqueuedAt: now, NextRetryAt: now}
-			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p); err != nil {
+			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p, ""); err != nil {
 				t.Fatalf("put: %v", err)
 			}
 			next := now.Add(5 * time.Minute)
@@ -220,18 +259,18 @@ func TestVectorOutbox_ExistingVersionPostgres(t *testing.T) {
 		return m
 	}
 	pending := VectorPending{TenantID: tenant, ArtifactID: "a/x", Version: "1.0.0", Text: "t", EnqueuedAt: now, NextRetryAt: now}
-	if err := p.PutManifestWithVectorPending(ctx, rec("team", "sha256:1"), pending); err != nil {
+	if err := p.PutManifestWithVectorPending(ctx, rec("team", "sha256:1"), pending, ""); err != nil {
 		t.Fatalf("put: %v", err)
 	}
 	if err := p.MarkVectorPendingDone(ctx, tenant, "a/x", "1.0.0"); err != nil {
 		t.Fatalf("done: %v", err)
 	}
-	same := p.PutManifestWithVectorPending(ctx, rec("team", "sha256:1"), pending)
-	other := p.PutManifestWithVectorPending(ctx, rec("team", "sha256:2"), pending)
+	same := p.PutManifestWithVectorPending(ctx, rec("team", "sha256:1"), pending, "")
+	other := p.PutManifestWithVectorPending(ctx, rec("team", "sha256:2"), pending, "")
 	if err := p.SoftDeleteArtifacts(ctx, tenant, "team", []string{"a/x"}, now, ""); err != nil {
 		t.Fatalf("soft delete: %v", err)
 	}
-	foreign := p.PutManifestWithVectorPending(ctx, rec("org", "sha256:1"), pending)
+	foreign := p.PutManifestWithVectorPending(ctx, rec("org", "sha256:1"), pending, "")
 	keys, err := p.ListVectorPendingKeys(ctx, tenant)
 	if err != nil {
 		t.Fatal(err)

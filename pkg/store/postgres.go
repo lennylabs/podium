@@ -781,6 +781,41 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 		return err
 	}
 	defer release()
+	return pgPutManifest(ctx, conn, rec)
+}
+
+// PutManifestClaimed puts rec as PutManifest does, in one transaction that
+// first reads the live layer row rec.Layer FOR UPDATE where it holds claim,
+// so an unregister, which clears the claim, cannot commit between the check
+// and the put. An empty claim puts unconditionally.
+//
+// Spec: §7.3.1 (Removed artifacts)
+func (p *Postgres) PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string) error {
+	if claim == "" {
+		return p.PutManifest(ctx, rec)
+	}
+	conn, release, err := p.org(ctx, rec.TenantID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := postgresHoldsClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+		return err
+	}
+	if err := pgPutManifest(ctx, tx, rec); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// pgPutManifest is PutManifest through ex, an org connection or a
+// transaction on one.
+func pgPutManifest(ctx context.Context, ex sqlExecQuerier, rec ManifestRecord) error {
 	ingestedAt := rec.IngestedAt
 	if ingestedAt.IsZero() {
 		ingestedAt = time.Now().UTC()
@@ -794,7 +829,7 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if err != nil {
 		return err
 	}
-	res, err := conn.ExecContext(ctx, `
+	res, err := ex.ExecContext(ctx, `
 		INSERT INTO manifests
 			(tenant_id, artifact_id, version, content_hash, type, description,
 			 tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body,
@@ -821,7 +856,7 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if n > 0 {
 		return nil // inserted these bytes
 	}
-	if revived, err := postgresRevive(ctx, conn, rec, ingestedAt, resources, failure); err != nil || revived {
+	if revived, err := postgresRevive(ctx, ex, rec, ingestedAt, resources, failure); err != nil || revived {
 		return err
 	}
 	// The row already existed (a prior ingest, or the winner of a
@@ -829,7 +864,7 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	// rows are never deleted, so the SELECT always finds it.
 	var existing, layer string
 	var deleted bool
-	err = conn.QueryRowContext(ctx, `
+	err = ex.QueryRowContext(ctx, `
 		SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
 		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
 		rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
@@ -993,7 +1028,7 @@ func (p *Postgres) RecordLayerIngest(ctx context.Context, tenantID, layerID, cla
 // without re-queuing, and a differing hash rolls back with
 // ErrImmutableViolation. The manifest lands in the org schema; the outbox row
 // in the cross-org public.vector_pending, both within the one transaction.
-func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending) error {
+func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string) error {
 	ingestedAt := rec.IngestedAt
 	if ingestedAt.IsZero() {
 		ingestedAt = time.Now().UTC()
@@ -1017,6 +1052,11 @@ func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec Manifes
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if claim != "" {
+		if err := postgresHoldsClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+			return err
+		}
+	}
 
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO manifests
@@ -1169,7 +1209,7 @@ func (p *Postgres) GetManifest(ctx context.Context, tenantID, artifactID, versio
 		       signature, search_visibility, resources, deprecated_at, deleted_at, skill_raw, package_digest,
 		       attestation_outcome, attestation_failure, attestation_evaluated_at
 		FROM manifests
-		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3 AND deleted_at IS NULL`,
+		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3 AND deleted_at IS NULL AND `+manifestLayerLive,
 		tenantID, artifactID, version)
 	rec, err := scanManifestPG(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1306,7 +1346,7 @@ func (p *Postgres) listManifests(ctx context.Context, tenantID string, includeDe
 		return nil, err
 	}
 	defer release()
-	tombstone := "AND deleted_at IS NULL"
+	tombstone := "AND deleted_at IS NULL AND " + manifestLayerLive
 	if includeDeleted {
 		tombstone = ""
 	}
@@ -1871,6 +1911,15 @@ func (p *Postgres) purgeExpiredLayersInSchema(ctx context.Context, ident string,
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM manifests
 		WHERE deleted_at IS NOT NULL AND deleted_at < $1`, cutoff); err != nil {
+		return 0, err
+	}
+	// Spec: §8.4 — every row of a purged layer goes, a live one included, so
+	// no later holder of the ID is served it.
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM manifests
+		WHERE (tenant_id, layer) IN (
+			SELECT tenant_id, id FROM layer_configs
+			WHERE deleted_at IS NOT NULL AND deleted_at < $1)`, cutoff); err != nil {
 		return 0, err
 	}
 	if err := purgeExpiredLayerUsage(ctx, tx, cutoff); err != nil {
