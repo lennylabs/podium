@@ -20,7 +20,7 @@
 
 import { CODE_POLICY_UNAVAILABLE, fail, type AttestationFailure } from "./failure.js";
 import { excludedSubjectCodePoint } from "./record.js";
-import { parseGoDuration } from "./record_lock.js";
+import { parseGoDuration, parseGoDurationNs } from "./record_lock.js";
 
 export type Node =
   | { kind: "map"; entries: Array<{ key: Scalar; value: Node }> }
@@ -51,7 +51,7 @@ function unquote(s: string): { value: string; rest: string } {
   let i = 1;
   let out = "";
   for (;;) {
-    if (i >= s.length) throw new Unsupported("a quoted scalar that spans lines");
+    if (i >= s.length || s[i] === "\n") throw new Unsupported("a quoted scalar that spans lines");
     const c = s[i];
     if (q === "'" && c === "'") {
       if (s[i + 1] === "'") {
@@ -144,21 +144,36 @@ function refuseIndicator(s: string): void {
   if (/^[&*!|>%@`?]/.test(s)) throw new Unsupported(`the construct ${JSON.stringify(s[0])}`);
 }
 
+// refuseBlockIndicator refuses a block key or value that begins with a token
+// gopkg.in/yaml.v3 reads as structure rather than as a plain scalar: a ",",
+// "]", or "}", and a "-" or ":" followed by a blank or the end, which is a
+// sequence entry or a value that the context does not admit ("key: -").
+function refuseBlockIndicator(s: string): void {
+  if (",]}".includes(s[0]) || ("-:".includes(s[0]) && (s.length === 1 || isBlank(s[1])))) {
+    throw new Unsupported(`the construct ${JSON.stringify(s[0])}`);
+  }
+}
+
+// isFlowSpace reports whether c separates tokens in a flow collection: a
+// blank, or the line feed that joins the lines of a collection that spans
+// lines (Block.flowText).
+const isFlowSpace = (c: string | undefined) => isBlank(c) || c === "\n";
+
 // flowPlainEnd returns the length of the plain scalar at the start of s in a
-// flow collection: it ends before the blanks that precede a ",", "]", or "}",
-// a ":" followed by a blank, one of those, or the end, or the end of s. A
-// "[" or "{" before that point leaves no scalar. It scans once, where a lazy
-// regular expression with a look-ahead over the blanks takes quadratic time
-// on a long run of them.
+// flow collection, as gopkg.in/yaml.v3 ends one (scannerc.go,
+// yaml_parser_scan_plain_scalar): before the white space that precedes a
+// ",", "?", "[", "]", "{", or "}", or a ":" followed by white space or the
+// end. A ":" followed by a flow indicator does not end it, so "{overlay:}"
+// holds the key "overlay:". It scans once, where a lazy regular expression
+// with a look-ahead over the blanks takes quadratic time on a long run of
+// them.
 function flowPlainEnd(s: string): number {
   for (let i = 0; ; ) {
     let j = i;
-    while (j < s.length && isBlank(s[j])) j++;
+    while (j < s.length && isFlowSpace(s[j])) j++;
     const c = s[j];
-    const after = s[j + 1];
-    if (j === s.length || c === "," || c === "]" || c === "}") return i;
-    if (c === ":" && (after === undefined || isBlank(after) || after === "," || after === "]" || after === "}")) return i;
-    if (c === "[" || c === "{") return 0;
+    if (j === s.length || ",?[]{}".includes(c)) return i;
+    if (c === ":" && (j + 1 === s.length || isFlowSpace(s[j + 1]))) return i;
     i = j + 1;
   }
 }
@@ -169,11 +184,14 @@ class Flow {
   private depth = 0;
   constructor(private readonly s: string) {}
 
-  ws(): void {
-    while (this.i < this.s.length && /[ \t]/.test(this.s[this.i])) this.i++;
-    if (this.s[this.i] === "#" && (this.i === 0 || /[ \t]/.test(this.s[this.i - 1]))) {
+  // ws skips white space and reports whether it crossed a line break.
+  ws(): boolean {
+    const start = this.i;
+    while (this.i < this.s.length && isFlowSpace(this.s[this.i])) this.i++;
+    if (this.s[this.i] === "#" && (this.i === 0 || isFlowSpace(this.s[this.i - 1]))) {
       throw new Unsupported("a comment inside a flow collection");
     }
+    return this.s.slice(start, this.i).includes("\n");
   }
 
   node(): Node {
@@ -192,6 +210,11 @@ class Flow {
     this.ws();
     const rest = this.s.slice(this.i);
     refuseIndicator(rest);
+    // In a flow collection a ":" is always a value indicator, and a "-"
+    // before white space a sequence entry, so neither begins a scalar.
+    if (rest[0] === ":" || (rest[0] === "-" && (rest.length === 1 || isFlowSpace(rest[1])))) {
+      throw new Unsupported(`the construct ${JSON.stringify(rest[0])}`);
+    }
     if (rest[0] === '"' || rest[0] === "'") {
       const { value, rest: after } = unquote(rest);
       this.i = this.s.length - after.length;
@@ -199,6 +222,17 @@ class Flow {
     }
     const end = inFlow ? flowPlainEnd(rest) : rest.length;
     const text = trimBlank(rest.slice(0, end));
+    // yaml.v3 folds a plain scalar that spans lines and keeps U+2028 and
+    // U+2029 in it, which the joined lines no longer tell apart, and it
+    // refuses such a scalar as a key, so the reader refuses it.
+    if (text.includes("\n")) throw new Unsupported("a scalar that spans lines");
+    // A plain scalar that yaml.v3 ends at "?", "[", or "{" is followed by a
+    // token that no flow entry continues with.
+    let next = end;
+    while (next < rest.length && isFlowSpace(rest[next])) next++;
+    if (inFlow && text !== "" && next < rest.length && "?[{".includes(rest[next])) {
+      throw new Unsupported(`the construct ${JSON.stringify(rest[next])} after a plain scalar`);
+    }
     if (text === "" && inFlow) return NULL;
     this.i += end;
     return scalar(text, false);
@@ -214,8 +248,11 @@ class Flow {
         return { kind: "map", entries };
       }
       if (this.s[this.i] === "{" || this.s[this.i] === "[") throw new Unsupported("a complex key");
+      if (this.s[this.i] === ":") throw new Unsupported("a flow mapping entry with no key");
       const key = this.scalar(true);
-      this.ws();
+      // A flow key is a simple key, which yaml.v3 refuses across a line
+      // break, every kind of break included (Block.flowText joins them).
+      if (this.ws()) throw new Unsupported("a flow key followed by a line break");
       if (this.s[this.i] !== ":") throw new Unsupported("a flow mapping entry with no value");
       this.i++;
       this.ws();
@@ -299,6 +336,7 @@ class Block {
       }
       if (next && next.indent > parentIndent) throw new Unsupported("a scalar that spans lines");
       refuseIndicator(text);
+      refuseBlockIndicator(text);
       if (text[0] === '"' || text[0] === "'") {
         const { value, rest: after } = unquote(text);
         if (stripComment(after) !== "") throw new Unsupported("text after a quoted scalar");
@@ -332,7 +370,7 @@ class Block {
         } else if (c === '"' || c === "'") q = c;
         else if (c === "{" || c === "[") depth++;
         else if (c === "}" || c === "]") depth--;
-        else if (c === "#" && (i === 0 || isBlank(s[i - 1]))) return { depth, end: i };
+        else if (c === "#" && (i === 0 || isFlowSpace(s[i - 1]))) return { depth, end: i };
       }
       return { depth, end: s.length };
     };
@@ -340,7 +378,10 @@ class Block {
     while (b.depth > 0) {
       const next = this.peek();
       if (!next) throw new Unsupported("an unterminated flow collection");
-      text = text.slice(0, b.end) + " " + next.text;
+      // A line feed joins the lines, so Flow can refuse a key and its ":"
+      // on two lines and a scalar that spans lines; every kind of line
+      // break was split on, so the joined text tells none apart.
+      text = text.slice(0, b.end) + "\n" + next.text;
       this.pos++;
       b = balanced(text);
     }
@@ -349,6 +390,7 @@ class Block {
 
   key(text: string): { key: Scalar; rest: string } {
     refuseIndicator(text);
+    refuseBlockIndicator(text);
     if (text[0] === "{" || text[0] === "[") throw new Unsupported("a complex key");
     if (text[0] === '"' || text[0] === "'") {
       const { value, rest } = unquote(text);
@@ -361,6 +403,9 @@ class Block {
     while (k < text.length && !(text[k] === ":" && (k + 1 === text.length || isBlank(text[k + 1])))) k++;
     const name = trimBlankEnd(text.slice(0, k));
     if (k === text.length || name === "") throw new Unsupported("a line that is no mapping entry");
+    // yaml.v3 ends the key at a comment, and the scalar then runs on to the
+    // next line, so "defaults #x:" is no key there.
+    if (/[ \t]#/.test(name)) throw new Unsupported("a comment inside a key");
     return { key: scalar(name, false), rest: text.slice(k + 2) };
   }
 
@@ -383,6 +428,9 @@ class Block {
       const line = this.peek();
       if (!line || line.indent !== indent || !(line.text.startsWith("- ") || line.text === "-")) break;
       const body = line.text === "-" ? "" : line.text.slice(2);
+      // yaml.v3 reads no tab between a "-" and its item ("found character
+      // that cannot start any token"), because a simple key may follow.
+      if (/^ *\t/.test(body)) throw new Unsupported("a tab after a sequence entry");
       const inner = body.replace(/^ +/, "");
       const col = indent + 2 + (body.length - inner.length);
       if (inner === "" || inner.startsWith("{") || inner.startsWith("[") || /^["']/.test(inner) || !/^[^#]*?:([ \t]|$)/.test(inner)) {
@@ -403,11 +451,13 @@ export function parseSyncYAML(text: string): Node | undefined {
   if (NOT_PRINTABLE.test(text)) throw new Unsupported("a character that YAML does not allow in a stream");
   const lines: Line[] = [];
   let started = false;
+  let marked = false;
   // A byte order mark is skipped at the start of the stream; elsewhere
   // yaml.v3 reads it as text, as this reader does. yaml.v3 also skips a
   // second mark at the start, and then misreads the columns of what follows
   // it ("\uFEFF\uFEFFa: 1\nb: 2" does not parse, and a later top-level key
-  // loses its first character), so a second mark is refused.
+  // loses its first character), so the Go reader refuses a second mark
+  // (checkLeadingMarks), and so does this one.
   const body = text.replace(/^\uFEFF/, "");
   if (body.startsWith("\uFEFF")) throw new Unsupported("a second byte order mark at the start of the stream");
   for (const raw of body.split(LINE_BREAK)) {
@@ -422,6 +472,10 @@ export function parseSyncYAML(text: string): Node | undefined {
       if (raw.startsWith("...") || started || trimBlank(stripComment(raw.slice(3))) !== "") {
         throw new Unsupported("a document marker after content");
       }
+      // A second "---" ends the first document, which Go reads alone, so
+      // "---\n---\ndefaults: ..." holds no block for Go.
+      if (marked) throw new Unsupported("a second document");
+      marked = true;
       continue;
     }
     started = true;
@@ -445,9 +499,10 @@ export function parseSyncYAML(text: string): Node | undefined {
 
 // tagOf resolves the tag of a scalar as gopkg.in/yaml.v3 does for a plain
 // scalar; a quoted scalar is a string.
-export function tagOf(s: Scalar): "null" | "bool" | "int" | "float" | "timestamp" | "str" {
+export function tagOf(s: Scalar): "null" | "bool" | "int" | "float" | "timestamp" | "merge" | "str" {
   if (s.quoted) return "str";
   const v = s.value;
+  if (v === "<<") return "merge";
   if (["", "~", "null", "Null", "NULL"].includes(v)) return "null";
   if (["true", "True", "TRUE", "false", "False", "FALSE"].includes(v)) return "bool";
   if (/^[-+]?(0b[01_]+|0o[0-7_]+|0x[0-9a-fA-F_]+|[0-9][0-9_]*)$/.test(v)) return "int";
@@ -502,61 +557,89 @@ function lookupMerged(m: Node, key: string): Node | undefined {
 
 // The kinds that Go's decode of the sync.yaml schema (yaml.Unmarshal into
 // pkg/sync.SyncConfig) admits for each field it types: a string field takes
-// any scalar, a list of strings a sequence of scalars, a struct or a map a
-// mapping, and null leaves any field unset. Every consumer runs that decode
-// first, so a file it refuses, such as "defaults: 3" or a top-level
-// sequence, loads for no consumer.
-type Kind = "scalar" | "strings" | "map" | "seq" | "any";
-const DEFAULTS_SCHEMA: Record<string, Kind> = {
-  registry: "scalar", harness: "scalar", target: "scalar", profile: "scalar", identity: "scalar",
-  verify_signatures: "scalar", on_unparseable: "scalar", min_server_version: "scalar", attestation: "any",
+// any scalar, a list of strings a sequence of scalars, a bool field a
+// boolean or a YAML 1.1 boolean word, a duration field (Command.Timeout) a
+// scalar that is a Go duration, a struct or a map a mapping whose fields
+// have their kinds, and null leaves any field unset. A merge key (<<) of a
+// decoded mapping takes a mapping or a sequence of mappings, whose fields
+// have the kinds of the mapping they merge into. Every consumer runs that
+// decode first, so a file it refuses, such as "defaults: 3", a top-level
+// sequence, or a workflow command with "timeout: 30", loads for no consumer.
+type Kind =
+  | "scalar"
+  | "strings"
+  | "bool"
+  | "duration"
+  | "any"
+  | { struct: Record<string, Kind> }
+  | { list: Kind }
+  | { mapOf: Kind };
+
+const COMMAND_SCHEMA: Kind = {
+  struct: { run: "strings", sh: "scalar", skip_if_no_changes: "bool", continue_on_error: "bool", timeout: "duration" },
 };
-const PROFILE_SCHEMA: Record<string, Kind> = {
-  include: "strings", exclude: "strings", type: "strings", target: "scalar", harness: "scalar", min_server_version: "scalar",
+const TARGET_SCHEMA: Kind = {
+  struct: {
+    id: "scalar", kind: "scalar", harness: "scalar", target: "scalar", profile: "scalar", include: "strings", exclude: "strings",
+    type: "strings", harnesses: "strings", commit_message: "scalar", identity: "scalar",
+    git: { struct: { remote: "scalar", branch: "scalar" } },
+    plugins: { list: { struct: { name: "scalar", description: "scalar", include: "strings", exclude: "strings", type: "strings" } } },
+    workflow: {
+      struct: {
+        prepare: { list: COMMAND_SCHEMA }, publish: { list: COMMAND_SCHEMA },
+        prepare_on_error: { list: COMMAND_SCHEMA }, publish_on_error: { list: COMMAND_SCHEMA },
+      },
+    },
+  },
 };
-const TARGET_SCHEMA: Record<string, Kind> = {
-  id: "scalar", kind: "scalar", harness: "scalar", target: "scalar", profile: "scalar", include: "strings", exclude: "strings",
-  type: "strings", harnesses: "strings", git: "map", commit_message: "scalar", identity: "scalar", plugins: "seq", workflow: "map",
+const SYNC_CONFIG_SCHEMA: Kind = {
+  struct: {
+    defaults: {
+      struct: {
+        registry: "scalar", harness: "scalar", target: "scalar", profile: "scalar", identity: "scalar",
+        verify_signatures: "scalar", on_unparseable: "scalar", min_server_version: "scalar", attestation: "any",
+      },
+    },
+    listing_budgets: "any",
+    profiles: {
+      mapOf: {
+        struct: {
+          include: "strings", exclude: "strings", type: "strings", target: "scalar", harness: "scalar", min_server_version: "scalar",
+        },
+      },
+    },
+    targets: { list: TARGET_SCHEMA },
+  },
 };
+
+// YAML11_BOOLS are the words that yaml.v3 decodes into a bool field besides
+// the YAML 1.2 booleans, for compatibility with YAML 1.1.
+const YAML11_BOOLS = ["y", "Y", "yes", "Yes", "YES", "on", "On", "ON", "n", "N", "no", "No", "NO", "off", "Off", "OFF"];
 
 function isNullNode(n: Node): boolean {
   return n.kind === "scalar" && tagOf(n) === "null";
 }
 
+// kindOk reports whether the schema decode admits n for a field of kind k.
+// A key of a struct outside its fields is ignored, as the decode ignores it.
 function kindOk(n: Node, k: Kind): boolean {
   if (k === "any" || isNullNode(n)) return true;
-  if (k === "scalar") return n.kind === "scalar";
-  if (k === "map") return n.kind === "map";
-  if (k === "seq") return n.kind === "seq";
-  return n.kind === "seq" && n.items.every((i) => i.kind === "scalar");
-}
-
-// fieldsOk checks the typed fields of a mapping; a key outside the schema is
-// ignored, as the decode ignores it.
-function fieldsOk(m: Node, schema: Record<string, Kind>): boolean {
-  if (isNullNode(m)) return true;
-  if (m.kind !== "map") return false;
-  return m.entries.every((e) => !Object.hasOwn(schema, e.key.value) || isMergeKey(e.key) || kindOk(e.value, schema[e.key.value]));
-}
-
-// schemaViolation returns the field of the document that the schema decode
-// refuses, or undefined.
-function schemaViolation(root: Node): string | undefined {
-  if (isNullNode(root)) return undefined;
-  if (root.kind !== "map") return "the document is not a mapping";
-  for (const { key, value } of root.entries) {
-    if (isMergeKey(key)) continue;
-    if (key.value === "defaults" && !fieldsOk(value, DEFAULTS_SCHEMA)) return "defaults";
-    if (key.value === "profiles") {
-      if (isNullNode(value)) continue;
-      if (value.kind !== "map" || !value.entries.every((e) => fieldsOk(e.value, PROFILE_SCHEMA))) return "profiles";
-    }
-    if (key.value === "targets") {
-      if (isNullNode(value)) continue;
-      if (value.kind !== "seq" || !value.items.every((t) => fieldsOk(t, TARGET_SCHEMA))) return "targets";
-    }
+  if (n.kind === "scalar") {
+    if (k === "scalar") return true;
+    if (k === "bool") return tagOf(n) === "bool" || (tagOf(n) === "str" && YAML11_BOOLS.includes(n.value));
+    return k === "duration" && parseGoDurationNs(n.value) !== undefined;
   }
-  return undefined;
+  if (typeof k === "string") return k === "strings" && n.kind === "seq" && n.items.every((i) => i.kind === "scalar");
+  if ("list" in k) return n.kind === "seq" && n.items.every((i) => kindOk(i, k.list));
+  if (n.kind !== "map") return false;
+  return n.entries.every((e) => {
+    if (isMergeKey(e.key)) {
+      const sources = e.value.kind === "seq" ? e.value.items : [e.value];
+      return sources.every((src) => src.kind === "map" && kindOk(src, k));
+    }
+    if ("mapOf" in k) return kindOk(e.value, k.mapOf);
+    return !Object.hasOwn(k.struct, e.key.value) || kindOk(e.value, k.struct[e.key.value]);
+  });
 }
 
 const TOP_KEYS = ["defaults", "listing_budgets", "profiles", "targets"];
@@ -676,8 +759,7 @@ export function readAttestationBlock(text: string, file: string, user: boolean):
     throw refuse(`the SDK reads sync.yaml without a YAML library and does not read ${what}; write the file in block form`);
   }
   if (!root) return undefined;
-  const wrong = schemaViolation(root);
-  if (wrong !== undefined) throw refuse(`the sync.yaml schema refuses ${wrong}`);
+  if (!kindOk(root, SYNC_CONFIG_SCHEMA)) throw refuse("the sync.yaml schema refuses the document");
   const dup = repeatedKey(root);
   if (dup !== undefined) throw refuse(`key ${JSON.stringify(dup)} is given twice in one mapping`);
   if (user) {

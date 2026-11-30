@@ -154,7 +154,54 @@ describe("the forms of review round 1 of #274", () => {
     expect(["12", "-0x1f", "0o17", "1_000"].map(tag)).toEqual(["int", "int", "int", "int"]);
     expect(["1.5", ".inf", "1e3", "2024-01-02", "require"].map(tag)).toEqual(["float", "float", "float", "timestamp", "str"]);
     expect(tagOf({ kind: "scalar", value: "12", quoted: true })).toBe("str");
+    expect(tag("<<")).toBe("merge");
   });
+});
+
+// The schema decode of Go and the rules of its scanner that a fuzz of the
+// readers found the reader departing from; each outcome is Go's
+// (pkg/sync.ReadAttestationBlock). Go reads a nested field of the schema by
+// its type, also through a merge key, and takes a merge key's value only as
+// a mapping or a sequence of mappings.
+//
+// Spec: §7.5.2 (defaults.attestation), §7.6.3
+describe("yaml.v3 parity", () => {
+  const flow = "defaults: {attestation: {policy: require}}\n";
+  const cases: Array<[string, string]> = [
+    ["profiles:\n  <<: {p: {include: [a]}}\n" + flow, "require"],
+    ["profiles:\n  <<: {p: {include: {a: b}}}\n" + flow, "refused"],
+    ["profiles:\n  p: {<<: [{target: [a]}]}\n" + flow, "refused"],
+    ["targets:\n  - id: t\n    <<: ~\n" + flow, "refused"],
+    ["targets:\n  - id: t\n    <<: []\n" + flow, "require"],
+    ["targets:\n  - id: t\n    plugins: [{name: a, include: [x]}]\n    git: {remote: r, branch: main}\n" + flow, "require"],
+    [
+      "targets:\n  - id: t\n    workflow: {prepare: [{run: [git], timeout: 30s, continue_on_error: false, skip_if_no_changes: 'no'}]}\n" + flow,
+      "require",
+    ],
+    ["targets:\n  - id: t\n    workflow: {prepare: [{timeout: [1]}]}\n" + flow, "refused"],
+    ["targets:\n  - id: t\n    workflow: {prepare: [{skip_if_no_changes: 1}]}\n" + flow, "refused"],
+    ["targets:\n  - id: t\n    workflow: {prepare: x}\n" + flow, "refused"],
+    ["targets:\n  - id: t\n    workflow: [x]\n" + flow, "refused"],
+    ["defaults: {attestation: {policy: require, policy_file: -}}\n", "require"],
+    ["defaults: {attestation: {policy: require, policy_file: a{}}\n", "refused"],
+    ["defaults:\n  registry: ]\n  attestation: {policy: require}\n", "refused"],
+    ["defaults:\n  registry: :\n  attestation: {policy: require}\n", "refused"],
+    ["defaults:\n  registry: :x\n  attestation: {policy: require}\n", "require"],
+    ["defaults:\n  registry: -x\n  attestation: {policy: require}\n", "require"],
+    ["defaults:\n  -\tx: 1\n  attestation: {policy: require}\n", "refused"],
+    ['defaults:\n  attestation: {policy: require, overlay: "al\nlow"}\n', "refused"],
+    ["defaults:\n  attestation: {policy: require, # c\n    overlay: allow}\n", "require"],
+    ["defaults:\n  attestation: {policy: require,\n# c\n    overlay: allow}\n", "require"],
+    ["defaults:\n  attestation: {policy: require\n    }\n", "require"],
+    ["defaults:\n  attestation: {policy: require, layer_roots: {<<: x}}\n", "refused"],
+    ["defaults:\n  attestation:\n    policy: require\n    layer_roots: {team: <<}\n", "refused"],
+    ["defaults:\n  attestation:\n    policy: require\n    pin_signers: <<\n", "refused"],
+  ];
+  for (const [text, want] of cases) {
+    it(JSON.stringify(text), () => {
+      expect(outcome(text, false)).toBe(want);
+    });
+  }
 });
 
 // Review round 2 of #274 (N1): a double-quoted scalar takes the escapes of
@@ -203,13 +250,18 @@ describe("deep nesting", () => {
 describe("sync_yaml_block vectors", () => {
   const consumer = JSON.parse(readFileSync(new URL("../../../../test/vectors/attestation-consumer.json", import.meta.url), "utf-8"));
   // The cases Go reads through a construct this reader refuses because it
-  // carries no YAML library (§7.6.3), which fails closed. yaml.v3 skips a
-  // second byte order mark at the start of the stream and then misreads the
-  // columns after it, so the reader refuses a second mark.
+  // carries no YAML library (§7.6.3), which fails closed. The reader refuses
+  // no case that Go refuses.
   const subsetRefused: Record<string, string> = {
     "accepted-layer-root-tagged-str-key": "a tag",
-    "bom-two-at-start": "a second byte order mark at the start",
-    "bom-three-at-start": "a second byte order mark at the start",
+    "block-scalar-tab-after-header": "a block scalar",
+    "comment-tab-line-after-document-start": "a tab in indentation",
+    "comment-tab-line-between-comments": "a tab in indentation",
+    "directive-tab-before-comment": "a directive",
+    "document-second-marker": "a second document",
+    "flow-value-spans-lines-ls": "a scalar that spans lines",
+    "tag-handle-not-closed": "a tag",
+    "tag-tab-after": "a tag",
   };
   for (const c of consumer.sync_yaml_block) {
     it(c.name, () => {
