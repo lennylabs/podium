@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // This file holds the checks that keep the Go readers of a sync.yaml in
@@ -50,13 +52,13 @@ func checkStream(data []byte) error {
 			return errors.New("the file begins with a second byte order mark")
 		}
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var first, next yaml.Node
-	if err := dec.Decode(&first); err != nil {
+	n, err := yamlsafe.Documents(data, &first, &next)
+	if n == 0 {
 		// The caller's own parse of the file reports it.
 		return nil
 	}
-	if err := dec.Decode(&next); err != nil && strings.Contains(err.Error(), errDocumentStart) {
+	if err != nil && strings.Contains(err.Error(), errDocumentStart) {
 		return errors.New("content follows the first document with no document start marker (---)")
 	}
 	return nil
