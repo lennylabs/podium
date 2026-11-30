@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/adapter"
 )
 
@@ -74,19 +73,42 @@ func DiscoverWorkspace(start string) (string, bool) {
 	}
 }
 
+// ConfigFileError is the error of a sync.yaml that exists and does not load
+// because it cannot be read, it does not parse, its schema decode refuses
+// it, or it holds a YAML anchor or alias. Such a file loads for no consumer
+// of its defaults.attestation block, so podium sync refuses it as that
+// block's readers do.
+//
+// Spec: §7.5.2 (defaults.attestation, YAML anchors and aliases)
+type ConfigFileError struct {
+	// Path is the file that does not load.
+	Path string
+	// Err is the read, parse, decode, or anchor error.
+	Err error
+}
+
+// Error names the file and the failure.
+func (e *ConfigFileError) Error() string { return e.Path + ": " + e.Err.Error() }
+
+// Unwrap returns the read, parse, decode, or anchor error.
+func (e *ConfigFileError) Unwrap() error { return e.Err }
+
 // ReadConfigFile reads a SyncConfig from an explicit path. A missing file
-// returns (nil, nil) so callers can treat absent scopes as empty.
+// returns (nil, nil) so callers can treat absent scopes as empty. A file that
+// cannot be read, such as one the process may not read or a directory at the
+// path, or that does not parse, decode, or pass the anchor refusal, returns a
+// *ConfigFileError.
 func ReadConfigFile(path string) (*SyncConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, &ConfigFileError{Path: path, Err: fmt.Errorf("cannot read the file: %w", err)}
 	}
 	cfg := &SyncConfig{}
-	if err := yamlsafe.Unmarshal(data, cfg); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	if err := decodeStateYAML(data, cfg); err != nil {
+		return nil, &ConfigFileError{Path: path, Err: err}
 	}
 	return cfg, nil
 }

@@ -37,7 +37,7 @@ func CheckKnownKeys(data []byte) error {
 	if err := yamlsafe.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
 		return nil
 	}
-	if err := checkAliasCycles(&doc); err != nil {
+	if err := refuseAnchors(&doc); err != nil {
 		return err
 	}
 	top := doc.Content[0]
@@ -52,9 +52,6 @@ func CheckKnownKeys(data []byte) error {
 			continue
 		}
 		d := top.Content[i+1]
-		if d.Kind == yaml.AliasNode {
-			d = d.Alias
-		}
 		if d.Kind == yaml.MappingNode {
 			if err := checkMappingKeys(d, "defaults.", yamlKeys(reflect.TypeFor[Defaults]())); err != nil {
 				return err

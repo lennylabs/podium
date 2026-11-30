@@ -144,9 +144,9 @@ type ListingBudget struct {
 // decodes a `!!binary` scalar into a Go string, so neither a typed decode nor
 // a decode into interface values enforces the §7.5.2 rule that each value's
 // resolved YAML tag matches its key. The block is therefore decoded into
-// yamlNode values: the decoder still follows aliases and applies `<<` merges,
-// and each value keeps the node it resolved to, so its tag is checked
-// directly. A key outside the schema is ignored, as an unknown key is anywhere
+// yamlNode values: the decoder still applies `<<` merges, and each value
+// keeps the node it resolved to, so its tag is checked directly. The readers
+// refuse a file with an alias (parseStateYAML), so no value is an alias. A key outside the schema is ignored, as an unknown key is anywhere
 // in SyncConfig. The error names the adapter and the key; LoadMergedConfig
 // wraps it with the file path and listing_budgets.
 //
@@ -183,9 +183,9 @@ func (c *SyncConfig) listingBudgets() (map[string]ListingBudget, error) {
 	return out, nil
 }
 
-// yamlNode captures the node a value resolved to. The decoder follows an
-// alias before it calls UnmarshalYAML, so n is never an alias node. A null
-// value never reaches UnmarshalYAML and leaves n nil.
+// yamlNode captures the node a value resolved to. The readers refuse a file
+// with an alias, so n is never an alias node. A null value never reaches
+// UnmarshalYAML and leaves n nil.
 type yamlNode struct{ n *yaml.Node }
 
 // UnmarshalYAML implements yaml.Unmarshaler.
@@ -297,13 +297,9 @@ func yamlStrings(n *yaml.Node) ([]string, error) {
 		return nil, fmt.Errorf("want a list of strings, got %s", yamlTypeName(n))
 	}
 	// The items are walked rather than decoded, because a decode into a
-	// slice drops a null item and would read `[~]` as an empty list. An
-	// anchor cannot sit on an alias, so one step resolves an aliased item.
+	// slice drops a null item and would read `[~]` as an empty list.
 	out := make([]string, 0, len(n.Content))
 	for _, item := range n.Content {
-		if item.Kind == yaml.AliasNode {
-			item = item.Alias
-		}
 		if item.ShortTag() != "!!str" {
 			return nil, fmt.Errorf("want a list of strings, got an item that is %s", yamlTypeName(item))
 		}
@@ -414,7 +410,7 @@ func ReadConfig(workspace string) (*SyncConfig, error) {
 		return nil, err
 	}
 	cfg := &SyncConfig{}
-	if err := yamlsafe.Unmarshal(data, cfg); err != nil {
+	if err := decodeStateYAML(data, cfg); err != nil {
 		return nil, fmt.Errorf("sync.yaml: %w", err)
 	}
 	return cfg, nil
@@ -435,7 +431,7 @@ func readStateConfig(workspace string) (*SyncConfig, error) {
 		return nil, stateDirError(workspace, err)
 	}
 	cfg := &SyncConfig{}
-	if err := yamlsafe.Unmarshal(data, cfg); err != nil {
+	if err := decodeStateYAML(data, cfg); err != nil {
 		return nil, fmt.Errorf("sync.yaml: %w", err)
 	}
 	return cfg, nil
@@ -475,19 +471,10 @@ const configRelPath = ".podium/sync.yaml"
 // spec: §7.5.6 — a fresh sync.yaml is created "with the new profile and an
 // empty defaults: block".
 //
-// A `listing_budgets` block is encoded through a detached copy (detachNode),
-// because an alias in it can name an anchor under a key SyncConfig does not
-// hold, which the encoder would otherwise fail to resolve.
+// A `listing_budgets` block encodes as the node it was read as. The readers
+// refuse a sync.yaml that holds an anchor or an alias (parseStateYAML), so
+// the node refers to no anchor outside it.
 func marshalConfig(cfg *SyncConfig, ensureDefaults bool) ([]byte, error) {
-	if cfg.ListingBudgets.Kind != 0 {
-		detached, err := detachNode(&cfg.ListingBudgets)
-		if err != nil {
-			return nil, fmt.Errorf("sync.yaml: listing_budgets: %w", err)
-		}
-		cp := *cfg
-		cp.ListingBudgets = *detached
-		cfg = &cp
-	}
 	var node yaml.Node
 	if err := node.Encode(cfg); err != nil {
 		return nil, err
@@ -499,46 +486,6 @@ func marshalConfig(cfg *SyncConfig, ensureDefaults bool) ([]byte, error) {
 		}, node.Content...)
 	}
 	return yaml.Marshal(&node)
-}
-
-// detachNode returns a deep copy of n in which every alias is replaced by a
-// detached copy of the node it names and every anchor is cleared, so the copy
-// encodes without reference to any anchor outside it. Scalars, tags, styles,
-// `<<` merge keys, and values of the wrong type are copied as they are, and
-// yaml.v3 merges an inline `<<` mapping as it merged the alias. An alias that
-// names a node enclosing it is an error: yaml.v3 parses it into a cycle, which
-// has no finite copy.
-//
-// Spec: §7.5.6, §7.5.2
-func detachNode(n *yaml.Node) (*yaml.Node, error) {
-	return detachOnPath(n, map[*yaml.Node]bool{})
-}
-
-// detachOnPath copies n, where onPath holds the nodes on the copy path from
-// the root to n. The set is what detects an alias to an enclosing node.
-func detachOnPath(n *yaml.Node, onPath map[*yaml.Node]bool) (*yaml.Node, error) {
-	if n.Kind == yaml.AliasNode {
-		if n.Alias == nil {
-			return nil, fmt.Errorf("unknown anchor %q referenced", n.Value)
-		}
-		if onPath[n.Alias] {
-			return nil, fmt.Errorf("alias *%s names a node that encloses it", n.Value)
-		}
-		return detachOnPath(n.Alias, onPath)
-	}
-	onPath[n] = true
-	defer delete(onPath, n)
-	cp := *n
-	cp.Anchor = ""
-	cp.Content = make([]*yaml.Node, len(n.Content))
-	for i, child := range n.Content {
-		c, err := detachOnPath(child, onPath)
-		if err != nil {
-			return nil, err
-		}
-		cp.Content[i] = c
-	}
-	return &cp, nil
 }
 
 // findConfigKey returns the value node for key in a mapping node, or nil.

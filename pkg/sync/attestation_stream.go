@@ -65,33 +65,25 @@ func checkStream(data []byte) error {
 }
 
 // keyForm refuses a mapping key, in any mapping of the document, that the
-// node walk and the struct decode read as two names: an alias, which the
-// walk reads as the anchor name and the decode as the value it names
-// ("x: &k defaults\n*k : ..."), and a scalar tagged !!binary, which the
-// walk reads as written and the decode as its base64 decoding. seen guards
-// against alias cycles.
+// node walk and the struct decode read as two names: a scalar tagged
+// !!binary, which the walk reads as written and the decode as its base64
+// decoding. An alias key, which the two would also read apart, is refused
+// before this check with every other alias (refuseAnchors).
 //
 // Spec: §7.5.2 (defaults.attestation), §7.6.3
-func keyForm(n *yaml.Node, seen map[*yaml.Node]bool) error {
-	if n == nil || seen[n] {
-		return nil
-	}
-	seen[n] = true
+func keyForm(n *yaml.Node) error {
 	if n.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k := n.Content[i]
-			if k.Kind == yaml.AliasNode {
-				return fmt.Errorf("key *%s is an alias", k.Value)
-			}
 			if k.Kind == yaml.ScalarNode && k.Tag == "!!binary" {
 				return fmt.Errorf("key %q is tagged !!binary", k.Value)
 			}
 		}
 	}
 	for _, c := range n.Content {
-		if err := keyForm(c, seen); err != nil {
+		if err := keyForm(c); err != nil {
 			return err
 		}
 	}
-	return keyForm(n.Alias, seen)
+	return nil
 }

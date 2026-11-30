@@ -23,6 +23,24 @@ const (
 	attestPolicyFileEnv = "PODIUM_ATTESTATION_POLICY_FILE"
 )
 
+// syncConfigLoadExit reports a failed load of the sync.yaml scopes for
+// podium sync and returns its exit status. A file that does not parse,
+// decode, or pass the anchor refusal is a file that loads for no consumer of
+// its defaults.attestation block, so it refuses the invocation with
+// config.attestation_policy_unavailable and status 2. Any other load failure,
+// such as a listing_budgets value of the wrong YAML type, exits 1.
+//
+// Spec: §7.5.2 (defaults.attestation, YAML anchors and aliases, listing_budgets)
+func syncConfigLoadExit(err error) int {
+	var pe *sync.ConfigFileError
+	if errors.As(err, &pe) {
+		fmt.Fprintf(os.Stderr, "error: %s: %v\n", attest.CodePolicyUnavailable, err)
+		return 2
+	}
+	fmt.Fprintf(os.Stderr, "error: %v\n", err)
+	return 1
+}
+
 // syncAttestationInputs are the settings and paths a podium sync or podium
 // verify invocation builds its consumer trust policy from.
 type syncAttestationInputs struct {

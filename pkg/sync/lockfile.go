@@ -11,7 +11,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/materialize"
 )
 
@@ -154,7 +153,10 @@ func ReadLock(target string) (*LockFile, error) {
 		return nil, stateDirError(target, err)
 	}
 	var lf LockFile
-	if err := yamlsafe.Unmarshal(data, &lf); err != nil {
+	// Spec: §7.5.3 — a committed lock is written by whoever can push to its
+	// repository, and an override or a run that keeps prior entries writes
+	// them back, so a lock that holds an anchor or an alias cannot be read.
+	if err := decodeStateYAML(data, &lf); err != nil {
 		return nil, fmt.Errorf("lock: invalid yaml: %w", err)
 	}
 	// Spec: §7.5.3 — a lock of a later version is a lock this release

@@ -14,7 +14,7 @@ import (
 // decoderPanicSyncYAML is a sync.yaml that is valid YAML and that makes
 // yaml.v3 panic: the mapping {a: b} is a key of a mapping that also holds a
 // merge key, and the merge code hashes every key of that mapping.
-const decoderPanicSyncYAML = "x: &s {a: 1}\ndefaults:\n  <<: *s\n  ? {a: b}\n"
+const decoderPanicSyncYAML = "defaults:\n  <<: {a: 1}\n  ? {a: b}\n"
 
 // decoderPanicTopLevel is the same construct at the top level of a document,
 // with a sequence as the key, so it reaches a reader that decodes the

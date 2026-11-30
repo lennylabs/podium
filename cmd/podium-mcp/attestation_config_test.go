@@ -371,9 +371,10 @@ func TestConsumerAttestation_UnparseableWorkspaceFile(t *testing.T) {
 
 // Spec: §4.7.11 (Keys) — every refusal of a workspace file, an attestation
 // block that does not decode, a bad mode, and a policy file that does not
-// load as well as a file that does not parse, applies only to the user's own
-// file in the working directory: the same file in an ancestor, a linked
-// file, and a file under a linked .podium are ignored with workspace_file.
+// load as well as a file that does not parse or holds a YAML anchor,
+// applies only to the user's own file in the working directory: the same
+// file in an ancestor, a linked file, and a file under a linked .podium are
+// ignored with workspace_file.
 func TestConsumerAttestation_EveryWorkspaceRefusalIsLocal(t *testing.T) {
 	t.Parallel()
 	for name, body := range map[string]string{
@@ -381,6 +382,8 @@ func TestConsumerAttestation_EveryWorkspaceRefusalIsLocal(t *testing.T) {
 		"bad block key": "defaults:\n  attestation:\n    bogus: 1\n",
 		"bad mode":      "defaults:\n  attestation:\n    policy: bogus\n",
 		"missing file":  "defaults:\n  attestation:\n    policy_file: /nonexistent/p.json\n",
+		// Spec: §7.5.2 (YAML anchors and aliases)
+		"anchor": "x: &p warn\ndefaults:\n  attestation:\n    policy: *p\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

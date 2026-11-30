@@ -301,6 +301,8 @@ describe("sync_yaml_block vectors", () => {
   // no case that Go refuses.
   const subsetRefused: Record<string, string> = {
     "accepted-layer-root-tagged-str-key": "a tag",
+    "alias-of-no-anchor-later": "a second document",
+    "anchor-after-bad-document": "a second document",
     "block-scalar-tab-after-header": "a block scalar",
     "comment-tab-line-after-document-start": "a tab in indentation",
     "comment-tab-line-between-comments": "a tab in indentation",

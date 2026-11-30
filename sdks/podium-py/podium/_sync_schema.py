@@ -6,21 +6,20 @@ Go's block reader decodes the whole file into ``pkg/sync.SyncConfig`` with
 ``yaml.Unmarshal`` before it reads the block, and a file that decode refuses
 loads for no consumer. This module walks the node graph as yaml.v3's
 ``decoder.unmarshal`` walks it (gopkg.in/yaml.v3 v3.0.1, decode.go) and
-raises ``BlockError`` where that decode fails:
+raises ``BlockError`` where that decode fails. The loader has already refused
+a file with an anchor or an alias (§7.5.2 YAML anchors and aliases), so the
+walk meets no alias and yaml.v3's alias limit never applies. The failures
+are:
 
-- the excessive-aliasing rule: every ``unmarshal`` call counts, a call made
-  below an alias counts as aliased, and once more than 100 calls are aliased
-  and more than 1,000 made, an aliased share above ``allowed_alias_ratio``
-  refuses the file, so a billion-laughs file and a long merge chain refuse;
 - a type error, such as a scalar ``defaults``, a top-level sequence, a
   sequence where a string goes, or a key repeated in a decoded mapping;
 - an explicit tag on a scalar that its value does not resolve to, such as
   ``!!int abc``, and a ``!!binary`` scalar that is not base64;
 - a merge of a value that is not a mapping.
 
-Values are not built; the walk keeps only what the counts and the merge
-bookkeeping need. It runs iteratively, each ``unmarshal`` call a generator
-on an explicit stack, so a chain of thousands of aliases cannot exhaust the
+Values are not built; the walk keeps only what the type checks and the
+merge bookkeeping need. It runs iteratively, each ``unmarshal`` call a generator
+on an explicit stack, so a deeply nested document cannot exhaust the
 interpreter's stack.
 """
 
@@ -53,19 +52,9 @@ _DEFAULTS = ("struct", {**{k: STRING for k in ("registry", "harness", "target", 
 SYNC_CONFIG = ("struct", {"defaults": _DEFAULTS, "listing_budgets": NODE,
                           "profiles": ("map", STRING, _PROFILE), "targets": ("slice", _TARGET)})
 
-_RATIO_LOW, _RATIO_HIGH = 400_000, 4_000_000
 _TRUE_11 = ("y", "Y", "yes", "Yes", "YES", "on", "On", "ON")
 _FALSE_11 = ("n", "N", "no", "No", "NO", "off", "Off", "OFF")
 _RESOLVABLE = ("", "str", "bool", "int", "float", "null", "timestamp")
-
-
-def allowed_alias_ratio(decode_count: int) -> float:
-    """Port of yaml.v3's allowedAliasRatio."""
-    if decode_count <= _RATIO_LOW:
-        return 0.99
-    if decode_count >= _RATIO_HIGH:
-        return 0.10
-    return 0.99 - 0.89 * ((decode_count - _RATIO_LOW) / float(_RATIO_HIGH - _RATIO_LOW))
 
 
 class _TypeError(Exception):
@@ -83,10 +72,6 @@ class _Decoder:
         from . import _sync_yaml as y
 
         self.y = y
-        self.decode_count = 0
-        self.alias_count = 0
-        self.alias_depth = 0
-        self.aliases: set[int] = set()
         self.merged: set | None = None
         self.terror = False
 
@@ -97,26 +82,8 @@ class _Decoder:
     # unmarshal call run, receives (good, token), and returns (good, token).
 
     def unmarshal(self, n, t):
-        self.decode_count += 1
-        if self.alias_depth > 0:
-            self.alias_count += 1
-        if (
-            self.alias_count > 100
-            and self.decode_count > 1000
-            and self.alias_count / self.decode_count > allowed_alias_ratio(self.decode_count)
-        ):
-            self.fail("document contains excessive aliasing")
         if t == NODE:
             return True, None
-        if isinstance(n, self.y.AliasRef):
-            if id(n) in self.aliases:
-                self.fail(f"anchor {n.value!r} value contains itself")
-            self.aliases.add(id(n))
-            self.alias_depth += 1
-            result = yield (n.target, t)
-            self.alias_depth -= 1
-            self.aliases.discard(id(n))
-            return result
         null = self.y._is_scalar(n) and n.tag == self.y._NULL
         if t == DURATION and not null:
             return self._duration(n)
@@ -167,7 +134,6 @@ class _Decoder:
         # of its own and parses it; no call of this decoder is made.
         from ._duration import parse_duration
 
-        n = self.y.deref(n)
         if not self.y._is_scalar(n):
             self.fail("timeout: expected a duration string")
         try:
@@ -277,14 +243,9 @@ class _Decoder:
         y = self.y
         if y._is_mapping(merge):
             yield (merge, t)
-        elif isinstance(merge, y.AliasRef):
-            if not y._is_mapping(merge.target):
-                self.fail("map merge requires map or sequence of maps as the value")
-            yield (merge, t)
         elif y._is_sequence(merge):
             for item in merge.value:
-                target = item.target if isinstance(item, y.AliasRef) else item
-                if not y._is_mapping(target):
+                if not y._is_mapping(item):
                     self.fail("map merge requires map or sequence of maps as the value")
                 yield (item, t)
         else:
@@ -300,7 +261,6 @@ def decode(doc) -> None:
     if doc is None:
         return
     d = _Decoder()
-    d.decode_count = 1  # the document node
     stack = [d.unmarshal(doc, SYNC_CONFIG)]
     sent = None
     while stack:

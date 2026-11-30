@@ -336,8 +336,7 @@ func syncCmd(args []string) int {
 	home, _ := os.UserHomeDir()
 	merged, workspace, merrr := sync.LoadMergedConfig(ws, home)
 	if merrr != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", merrr)
-		return 1
+		return syncConfigLoadExit(merrr)
 	}
 	if workspace == "" {
 		workspace = ws
@@ -600,8 +599,7 @@ func runWatchLoop(opts sync.Options, overlay string, budget sync.EffectiveListin
 func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, dryRun, check, watch, asJSON bool) int {
 	cfg, err := sync.ReadConfigFile(configPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 1
+		return syncConfigLoadExit(err)
 	}
 	if cfg == nil {
 		fmt.Fprintf(os.Stderr, "error: config not found: %s\n", configPath)
@@ -629,8 +627,7 @@ func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, 
 	home, _ := os.UserHomeDir()
 	merged, _, err := sync.LoadMergedConfig(workspace, home)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 1
+		return syncConfigLoadExit(err)
 	}
 	budgets, code := resolveTargetBudgets(merged, plans)
 	if code != 0 {
@@ -939,8 +936,7 @@ func runSyncCheck() int {
 	home, _ := os.UserHomeDir()
 	merged, _, err := sync.LoadMergedConfig(ws, home)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 1
+		return syncConfigLoadExit(err)
 	}
 	// Spec: §7.5 (Author attestation) — --check loads the consumer trust
 	// policy and refuses as a sync start does.
@@ -992,7 +988,7 @@ func syncOverrideCmd(args []string) int {
 	// deletes. A missing registry leaves materialization off; the toggles are
 	// still recorded. An invalid --on-unparseable exits 2 before either mode
 	// records a toggle (§13.11.3).
-	merged, workspace := loadOverrideConfig()
+	merged, workspace, loadErr := loadOverrideConfig()
 	onUnparseable, ok := resolveOnUnparseable(*onUnparseableFlag, merged)
 	if !ok {
 		return 2
@@ -1006,10 +1002,14 @@ func syncOverrideCmd(args []string) int {
 	registryPath := resolveOverrideRegistry(merged, workspace, *registry)
 	harnessID := resolveOverrideHarness(merged, *harness, abs)
 	// Spec: §7.5.2, §7.5.8 — with a registry and without --dry-run, Override
-	// re-materializes, so an invalid listing_budgets entry exits 2 here, before
-	// Override records a toggle.
+	// re-materializes, so a sync.yaml that does not load for the policy and an
+	// invalid listing_budgets entry exit 2 here, before Override records a
+	// toggle.
 	var budget sync.EffectiveListingBudget
 	if registryPath != "" && !*dryRun {
+		if refuseOverrideConfig(loadErr) {
+			return 2
+		}
 		var ok bool
 		if budget, ok = overrideListingBudget(merged, harnessID); !ok {
 			return 2
@@ -1075,17 +1075,37 @@ func resolveOnUnparseable(flagVal string, merged *sync.MergedConfig) (sync.OnUnp
 
 // loadOverrideConfig loads the merged sync.yaml for `podium sync override` and
 // returns it with the workspace that relative registry paths resolve against.
-// A load error is ignored, so merged is nil and the override takes its
-// registry and harness from the flags, the environment, or the lock, and the
-// §7.5.8 listing defaults (§7.5.2).
-func loadOverrideConfig() (*sync.MergedConfig, string) {
+// On a load error merged is nil, and the override takes its registry and
+// harness from the flags, the environment, or the lock, and the §7.5.8
+// listing defaults (§7.5.2). The error is returned so an override that
+// re-materializes can refuse a file that does not load for the policy
+// (refuseOverrideConfig).
+func loadOverrideConfig() (*sync.MergedConfig, string, error) {
 	ws, _ := os.Getwd()
 	home, _ := os.UserHomeDir()
-	merged, workspace, _ := sync.LoadMergedConfig(ws, home)
+	merged, workspace, err := sync.LoadMergedConfig(ws, home)
 	if workspace == "" {
 		workspace = ws
 	}
-	return merged, workspace
+	return merged, workspace, err
+}
+
+// refuseOverrideConfig reports whether an override that re-materializes must
+// stop before it records a toggle because a sync.yaml scope does not load
+// for any reader of its defaults.attestation block: it cannot be read, does
+// not parse, or holds a YAML anchor or alias. It prints the refusal, and the
+// caller exits 2. Any other load error, such as a listing_budgets value of
+// the wrong type, leaves the override to run as it does on a file that does
+// not load.
+//
+// Spec: §7.5.2 (defaults.attestation, YAML anchors and aliases), §7.5.5
+func refuseOverrideConfig(loadErr error) bool {
+	var fe *sync.ConfigFileError
+	if !errors.As(loadErr, &fe) {
+		return false
+	}
+	syncConfigLoadExit(loadErr)
+	return true
 }
 
 // resolveOverrideRegistry resolves the registry source for `podium sync

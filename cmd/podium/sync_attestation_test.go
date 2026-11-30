@@ -328,3 +328,36 @@ func TestVerifyAttestation_UndecodableFailsUnderNone(t *testing.T) {
 		t.Fatalf("verify with a broken policy and an ill-formed ID = %d, want 2", code)
 	}
 }
+
+// Spec: §7.5.2 (defaults.attestation, YAML anchors and aliases,
+// listing_budgets) — a sync.yaml that does not parse, decode, or pass the
+// anchor refusal refuses podium sync with config.attestation_policy_unavailable
+// and status 2, and any other load failure exits 1.
+func TestSyncConfigLoadExit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sync.yaml")
+	if err := os.WriteFile(path, []byte("x: &a 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := sync.ReadConfigFile(path)
+	var code int
+	stderr := captureStderr(t, func() { code = syncConfigLoadExit(err) })
+	if code != 2 || !strings.HasPrefix(stderr, "error: "+attest.CodePolicyUnavailable+": "+path+": line 1: anchor &a: ") {
+		t.Errorf("an anchored file: exit %d, stderr %q", code, stderr)
+	}
+	other := errors.New("listing_budgets: claude-code: max_chars: want an integer")
+	stderr = captureStderr(t, func() { code = syncConfigLoadExit(other) })
+	if code != 1 || stderr != "error: "+other.Error()+"\n" {
+		t.Errorf("another load failure: exit %d, stderr %q", code, stderr)
+	}
+
+	// Spec: §7.5.5 — a re-materializing override refuses the file before it
+	// records a toggle, and runs on any other load error and on none.
+	var refused bool
+	stderr = captureStderr(t, func() { refused = refuseOverrideConfig(err) })
+	if !refused || !strings.Contains(stderr, attest.CodePolicyUnavailable) {
+		t.Errorf("an anchored file: refused %v, stderr %q", refused, stderr)
+	}
+	if refuseOverrideConfig(other) || refuseOverrideConfig(nil) {
+		t.Errorf("the override refused a listing_budgets error or no error")
+	}
+}

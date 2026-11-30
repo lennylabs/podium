@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,9 +24,7 @@ func TestDefaultsAttestationBlock_MatchesTheFileReader(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sync.yaml")
 	for _, body := range []string{
-		"defaults:\n  attestation:\n    policy: require\n    policy_file: p.json\n    trusted_root_file: r.json\n    root_max_age: 24h\n    overlay: deny\n    pin_signers: true\n    layer_roots: {team: skills, other: &r docs}\n",
-		"x: &mode warn\ndefaults:\n  attestation:\n    policy: *mode\n",
-		"x: &blk {policy: none}\ndefaults:\n  attestation: *blk\n",
+		"defaults:\n  attestation:\n    policy: require\n    policy_file: p.json\n    trusted_root_file: r.json\n    root_max_age: 24h\n    overlay: deny\n    pin_signers: true\n    layer_roots: {team: skills, other: docs}\n",
 		"defaults: {}\n", "defaults:\n  attestation:\n", "defaults:\n  attestation: ~\n", "defaults:\n  attestation:\n    policy: ~\n",
 		"defaults:\n  attestation: require\n",
 		"defaults:\n  attestation:\n    polcy: require\n",
@@ -102,26 +101,23 @@ func decodeBlock(t *testing.T, path, body string) (*AttestationBlock, error) {
 }
 
 // Spec: §7.5.2, §4.7.11 (User sources of the MCP server) — the
-// defaults.attestation block decodes its keys, follows aliases (a layer
-// root included), resolves a
-// relative path against the directory of its file and keeps an absolute
-// one, and an absent or null block or key is unset.
+// defaults.attestation block decodes its keys, resolves a relative path
+// against the directory of its file and keeps an absolute one, and an absent
+// or null block or key is unset.
 func TestAttestationBlock_Decode(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".podium", "sync.yaml")
 	abs := filepath.Join(dir, "abs.json")
-	got, err := decodeBlock(t, path, `x: &mode require
-root: &r skills
-defaults:
+	got, err := decodeBlock(t, path, `defaults:
   registry: http://x
   attestation:
-    policy: *mode
+    policy: require
     policy_file: ../p.json
     trusted_root_file: `+abs+`
     root_max_age: 24h
     overlay: deny
-    layer_roots: {team: *r, other: &a docs}
+    layer_roots: {team: skills, other: docs}
     pin_signers: true
 `)
 	want := &AttestationBlock{Path: path, Policy: attest.ModeRequire, PolicyFile: filepath.Join(dir, "p.json"), TrustedRootFile: abs,
@@ -177,11 +173,12 @@ func TestAttestationBlock_Refusals(t *testing.T) {
 	}
 }
 
-// Spec: §7.5.2 — the key check follows YAML aliases, as the rest of the
-// file's decoding does.
-func TestCheckKnownKeys_Aliases(t *testing.T) {
+// Spec: §7.5.2 (YAML anchors and aliases) — the key check refuses an anchor
+// or an alias before it reads a key, so it never follows an alias.
+func TestCheckKnownKeys_RefusesAnchors(t *testing.T) {
 	t.Parallel()
-	if err := CheckKnownKeys([]byte("listing_budgets: &a {}\ndefaults: *a\n")); err != nil {
-		t.Errorf("an aliased defaults block: %v", err)
+	err := CheckKnownKeys([]byte("listing_budgets: &a {}\ndefaults: *a\n"))
+	if !errors.Is(err, ErrYAMLAnchor) || !strings.Contains(err.Error(), "line 1: anchor &a") {
+		t.Errorf("an aliased defaults block: err = %v, want the anchor refused", err)
 	}
 }

@@ -18,8 +18,9 @@ import (
 // holds a merge key, and the merge code hashes every key of that mapping.
 const decoderPanicSkill = "---\nname: bad\ndescription: d\n<<: {license: x}\n? [k]\n: v\n---\n\nbad body.\n"
 
-// decoderPanicSyncYAML is the same construct in a sync.yaml.
-const decoderPanicSyncYAML = "x: &s {a: 1}\ndefaults:\n  <<: *s\n  ? {a: b}\n"
+// decoderPanicSyncYAML is the same construct in a sync.yaml, with an inline
+// merge source because a sync.yaml holds no anchor.
+const decoderPanicSyncYAML = "defaults:\n  <<: {a: 1}\n  ? {a: b}\n"
 
 // goCrash matches the first line of the report the Go runtime writes when a
 // panic or a fatal error ends the process.
@@ -117,17 +118,19 @@ func TestCLI_DecoderPanicManifestRefused(t *testing.T) {
 }
 
 // podium sync in a workspace whose committed .podium/sync.yaml makes the YAML
-// decoder panic fails with an error that names the file and the decoder
-// failure, exits 1, and writes nothing.
+// decoder panic refuses the file as a file that does not parse: it names the
+// file and the decoder failure under config.attestation_policy_unavailable,
+// exits 2, and writes nothing.
 //
-// Spec: §7.5.2
+// Spec: §7.5.2 (defaults.attestation)
 func TestSync_DecoderPanicSyncYAMLIsAConfigError(t *testing.T) {
 	t.Parallel()
 	ws := t.TempDir()
 	writeSync(t, ws, decoderPanicSyncYAML)
 	res := runPodium(t, ws, nil, "sync", "--harness", "none")
 	wantNoPanic(t, res.Stderr, "podium sync")
-	cliWantExit(t, res, 1, "sync over a sync.yaml the decoder cannot process")
+	cliWantExit(t, res, 2, "sync over a sync.yaml the decoder cannot process")
+	cliContains(t, res.Stderr, "error: config.attestation_policy_unavailable: ", "the refusal code")
 	cliContains(t, res.Stderr, "sync.yaml", "the file name")
 	cliContains(t, res.Stderr, yamlsafe.ErrUnprocessable.Error(), "the decoder failure")
 	mustNotExist(t, filepath.Join(ws, ".podium", "sync.lock"))

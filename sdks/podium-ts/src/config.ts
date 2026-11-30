@@ -2,7 +2,8 @@
 // verification policy and key set (spec §7.6.3).
 //
 // The SDK keeps no YAML dependency, so this reads only the single
-// `defaults:` mapping the client needs. It mirrors the Go client's
+// `defaults:` mapping the client needs, and skips a file that holds a YAML
+// anchor or alias, which Go's readers refuse. It mirrors the Go client's
 // merged-config lookup: the registry resolves from PODIUM_REGISTRY first,
 // then the project-local, project-shared, and user-global sync.yaml scopes
 // in descending precedence. Node's fs/path load lazily so importing the
@@ -16,6 +17,7 @@ import {
   type Verification,
   type VerifyPolicy,
 } from "./delivery.js";
+import { holdsAnchor } from "./attest/syncyaml.js";
 import { RegistryError } from "./errors.js";
 
 const PODIUM_DIR = ".podium";
@@ -88,7 +90,8 @@ type FsModule = typeof import("node:fs/promises");
 type PathModule = typeof import("node:path");
 
 // readDefaults returns the `defaults:` mapping of one sync.yaml file, or {}
-// when the file cannot be read.
+// when the file cannot be read or holds a YAML anchor or alias, which Go's
+// readers of these keys skip (spec §7.5.2).
 async function readDefaults(fs: FsModule, file: string): Promise<Record<string, string>> {
   let text: string;
   try {
@@ -96,6 +99,7 @@ async function readDefaults(fs: FsModule, file: string): Promise<Record<string, 
   } catch {
     return {};
   }
+  if (holdsAnchor(text)) return {};
   return parseDefaults(text);
 }
 

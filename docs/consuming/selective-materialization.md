@@ -263,6 +263,9 @@ found the way `git` finds `.git`.
   that defined it.
 - `podium init` writes the project-shared file, and `podium init --global`
   writes the user-global one.
+- A file that holds a YAML anchor (`&name`) or alias (`*name`), including a
+  merge key whose value is an alias (`<<: *name`), does not load. The error
+  names the file and the line of the first one. Write each value out in full.
 
 Commit the project-shared file to share profiles with teammates. Keep
 machine-specific choices in `sync.local.yaml`, which `podium init` adds to

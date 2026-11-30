@@ -30,9 +30,11 @@ func editProfileYAML(opts ProfileEditOptions) (*ProfileEditResult, error) {
 
 	var doc yaml.Node
 	if len(data) > 0 {
-		if err := yamlsafe.Unmarshal(data, &doc); err != nil {
+		parsed, err := parseStateYAML(data)
+		if err != nil {
 			return nil, fmt.Errorf("sync.yaml: %w", err)
 		}
+		doc = *parsed
 	}
 	root := documentRoot(&doc)
 	created := len(data) == 0

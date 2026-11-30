@@ -294,8 +294,14 @@ func appendUnique(list []string, s string) []string {
 // scripted input prints actionable guidance instead of blocking. onUnparseable
 // is the resolved §13.11.3 setting the re-materialization applies.
 func runSyncOverrideInteractive(target, registryFlag, harnessFlag string, dryRun bool, onUnparseable sync.OnUnparseable) int {
-	merged, workspace := loadOverrideConfig()
+	merged, workspace, loadErr := loadOverrideConfig()
 	registryPath := resolveOverrideRegistry(merged, workspace, registryFlag)
+	// Spec: §7.5.2, §7.5.5 — the checklist re-materializes through a
+	// registry, so a sync.yaml that does not load for the policy exits 2
+	// before it records a toggle.
+	if registryPath != "" && !dryRun && refuseOverrideConfig(loadErr) {
+		return 2
+	}
 	// One resolver serves both the view and the override, so the check
 	// resolves once, before the checklist (§7.5).
 	delivery := newSyncDeliveryCheck(workingDir())

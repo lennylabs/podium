@@ -137,7 +137,7 @@ func TestReadAttestationBlock(t *testing.T) {
 		t.Fatalf("an unknown key = %+v", b)
 	}
 	b, err = ReadAttestationBlock(write(`defaults:
-  attestation: &a
+  attestation:
     policy: require
     policy_file: p.json
     trusted_root_file: /abs/root.json

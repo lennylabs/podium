@@ -67,6 +67,14 @@ func TestReadMachineConfig_ReadsACheckedFile(t *testing.T) {
 	if _, err := ReadMachineConfig(opts); err == nil || errors.Is(err, ErrMachineFileUnsafe) {
 		t.Fatalf("a file that does not parse: %v", err)
 	}
+	// Spec: §7.5.2 (YAML anchors and aliases) — the machine file is a
+	// sync.yaml, so an anchor refuses it with the file and the line.
+	if err := os.WriteFile(p, []byte("x: &p {policy: require}\ndefaults:\n  attestation: *p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadMachineConfig(opts); !errors.Is(err, ErrYAMLAnchor) || !strings.Contains(err.Error(), p+": line 1: anchor &p") {
+		t.Fatalf("an anchored machine file: %v", err)
+	}
 	if err := os.WriteFile(p, make([]byte, maxMachineConfigBytes+1), 0o644); err != nil {
 		t.Fatal(err)
 	}

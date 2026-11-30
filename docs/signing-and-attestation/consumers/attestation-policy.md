@@ -309,11 +309,16 @@ not dropped without an error.
 in each of these cases:
 
 - A policy file that a source names cannot be read or is invalid.
-- `~/.podium/sync.yaml` does not parse or holds an unknown key.
+- `~/.podium/sync.yaml` cannot be read, does not parse, holds a YAML anchor
+  or alias, or holds an unknown key.
+- A workspace `sync.yaml` or `sync.local.yaml` cannot be read, does not
+  parse, or holds a YAML anchor or alias. This applies only to the user's own
+  file in the working directory.
 - A `sync.yaml` holds a `defaults.attestation` block with an unknown key or a
   value of the wrong type, an empty string included. For a workspace file, this
   applies only to the user's own file in the working directory.
-- The machine file passes its check and does not parse.
+- The machine file passes its check and does not parse or holds a YAML
+  anchor or alias.
 - Under a policy above `none`, `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` cannot be
   loaded or a root setting is not a valid duration.
 
