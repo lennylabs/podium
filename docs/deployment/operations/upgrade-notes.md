@@ -169,16 +169,20 @@ From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII let
 From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that contain no control character, such as a line feed, a carriage return, or a tab. 0.7.0 accepted any string, and the SQLite and Postgres stores read an entry containing a line feed back as several entries.
 
 - Before the upgrade, check the `visibility:` block of each layer in `registry.yaml` and each `.layer-config` that a registry reads through `--layer-path` for an empty entry and for an entry with a control character. An entry written as `${ENV_VAR}` is empty when the variable is unset. A start that finds such an entry exits with `config.invalid`, and the message names the layer and the entry's position.
-- A layer registration or update that carries such an entry, or an `owner` with a control character, is refused with `400 registry.invalid_argument`. A registration is refused the same way when the caller's subject, which the registry stores as the owner and `users` entry of a user-defined layer or as the `users` entry that `PODIUM_DEFAULT_LAYER_VISIBILITY=users` grants, contains a control character.
+- A layer registration or update that carries such an entry, or an `owner` with a control character, is refused with `400 registry.invalid_argument`. A registration is refused the same way when the caller's subject, which the registry stores as the owner and `users` entry of a user-defined layer, contains a control character.
 - A layer that 0.7.0 stored keeps its entries. Where its stored `users` or `groups` holds an empty entry, an update that sends that list back unchanged, as a client that returns the layer object it read does, is refused; send the list without the empty entry, or omit the member. The web UI's Edit dialog sends both lists on every update of an admin-defined layer, so such a layer cannot have its ref changed or its webhook secret rotated there until the empty entry is removed. The dialog shows the entry as a token labelled `(empty entry)`; remove that token, then save.
 - White space around an entry is kept and matched as written, as in 0.7.0.
 - A rollback to 0.7.0 needs no step.
 
-### Users entry of a user-defined layer
+### Users entry of a user-defined layer and the `users` default visibility
+
+From 0.8.0, `PODIUM_DEFAULT_LAYER_VISIBILITY`, and the `registry.yaml` key `default_layer_visibility`, accept `public`, `organization`, or `private`, and any other non-empty value fails startup with `config.invalid`. 0.7.0 also accepted `users`, which stamped the registering admin's subject as the `users` entry of an admin-defined layer registered without a `visibility:` block, and read any other value as `private`. Before the upgrade, set the variable to one of the accepted values. A layer that 0.7.0 stamped keeps its `users` entry, and a tenant admin can change it with `podium layer update`.
+
 
 From 0.8.0, the registry matches the implicit `users` entry of a user-defined layer against a caller's subject only. The entry holds the registrant's verified subject. 0.7.0 also matched it against the caller's email, so a caller whose email claim equaled the registrant's subject saw the registrant's layer in search, in `load_artifact`, on the layer list, and on the change-event stream.
 
-- The registrant keeps access to its own layers, because its subject equals the entry.
+- On a registry with an identity provider, the registrant keeps access to its own layers, because the registry stored its subject as the entry.
+- A registry with no identity provider verifies no caller and stores the `owner` the registration request names, which can be an email address. Such a registry applies no layer visibility, so nothing changes while it runs without a provider. Once an identity provider is configured, a stored owner that is not the owner's subject under that provider, such as an email address where the provider issues opaque subjects, admits no caller, the owner included. Before or after enabling the provider, list the user-defined layers with `podium layer list` and compare each owner with the subject the provider issues for that user. For each layer whose owner differs, a tenant admin either re-registers the layer's ID as an admin-defined layer whose `users` names the owner, or unregisters it so that the owner registers it again while signed in.
 - A `users` entry of an admin-defined layer still matches a caller's subject or email. Review each admin-defined layer's `users` entries when the identity provider lets an account choose its subject or set its email, because an entry that equals one account's subject and another account's email admits both.
 - A rollback to 0.7.0 needs no step.
 

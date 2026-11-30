@@ -46,7 +46,7 @@ SCIM is recommended once group-based visibility gates artifacts that matter, bec
 
 ### Deployment defaults
 
-`PODIUM_DEFAULT_LAYER_VISIBILITY` sets the visibility an admin-defined layer takes when it registers without a `visibility:` block. It accepts `public`, `organization`, or `private`. Without an explicit setting, the value follows whether identity is configured:
+`PODIUM_DEFAULT_LAYER_VISIBILITY` sets the visibility an admin-defined layer takes when it registers without a `visibility:` block. It accepts `public`, `organization`, or `private`, and any other value stops the registry at startup with `config.invalid`. Without an explicit setting, the value follows whether identity is configured:
 
 | Registry state | Default for an admin-defined layer with no declaration |
 |:--|:--|
@@ -55,7 +55,7 @@ SCIM is recommended once group-based visibility gates artifacts that matter, bec
 
 The default changes when identity is turned on so that admin-defined layers do not stay open by accident.
 
-A user-defined layer is a separate case. Its visibility is implicitly `users: [<registrant>]`, where the entry is the registrant's verified subject, and it cannot be widened. The registry matches that entry against a caller's subject only, so a caller whose email equals the registrant's subject does not see the layer. The deployment default does not apply to it.
+A user-defined layer is a separate case. Its visibility is implicitly `users: [<registrant>]`, where the entry is the registrant's verified subject, and it cannot be widened. The registry matches that entry against a caller's subject only, so a caller whose email equals the registrant's subject does not see the layer. A registry with no identity provider verifies no caller and stores the `owner` the registration request names instead; once an identity provider is configured, such an owner admits the user only when it equals the subject the provider issues. The deployment default does not apply to it.
 
 ---
 
