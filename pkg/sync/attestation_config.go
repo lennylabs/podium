@@ -97,6 +97,9 @@ func CheckRepeatedKeys(data []byte) error {
 	if err := checkStream(data); err != nil {
 		return err
 	}
+	if err := refuseLaterAnchors(data); err != nil {
+		return err
+	}
 	var doc yaml.Node
 	if err := yamlsafe.Unmarshal(data, &doc); err != nil {
 		return nil

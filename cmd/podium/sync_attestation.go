@@ -32,7 +32,7 @@ const (
 //
 // Spec: §7.5.2 (defaults.attestation, YAML anchors and aliases, listing_budgets)
 func syncConfigLoadExit(err error) int {
-	var pe *sync.ConfigParseError
+	var pe *sync.ConfigFileError
 	if errors.As(err, &pe) {
 		fmt.Fprintf(os.Stderr, "error: %s: %v\n", attest.CodePolicyUnavailable, err)
 		return 2

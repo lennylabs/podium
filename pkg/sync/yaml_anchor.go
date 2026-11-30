@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"slices"
@@ -36,7 +37,48 @@ func parseStateYAML(data []byte) (*yaml.Node, error) {
 	if err := refuseAnchors(&doc); err != nil {
 		return nil, err
 	}
+	if err := refuseLaterAnchors(data); err != nil {
+		return nil, err
+	}
 	return &doc, nil
+}
+
+// refuseLaterAnchors refuses an anchor or an alias in a document after the
+// first. The readers decode the first document alone, so a later document
+// holds nothing they read; the rule still covers it, so a file holds no
+// anchor anywhere a reader of the stream could reach. yaml.v3 reads the
+// documents in turn and stops at the first that does not parse, and so does
+// this check, so a later document that does not parse ends it and does not
+// refuse the file.
+//
+// Spec: §7.5.2 (YAML anchors and aliases)
+func refuseLaterAnchors(data []byte) error {
+	// Each later document begins with a "---" at the start of a line, so
+	// their count bounds the documents of the stream.
+	docs := make([]yaml.Node, documentMarkers(data)+1)
+	outs := make([]any, len(docs))
+	for i := range docs {
+		outs[i] = &docs[i]
+	}
+	n, _ := yamlsafe.Documents(data, outs...)
+	for i := 1; i < n; i++ {
+		if err := refuseAnchors(&docs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// documentMarkers counts the lines of data that begin with "---", an upper
+// bound on the document start markers of the stream.
+func documentMarkers(data []byte) int {
+	n := 0
+	for line := range bytes.Lines(data) {
+		if bytes.HasPrefix(line, []byte("---")) {
+			n++
+		}
+	}
+	return n
 }
 
 // decodeStateYAML decodes a sync.yaml or sync.lock body into out after

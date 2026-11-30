@@ -3,6 +3,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -133,5 +134,101 @@ func TestCLI_SyncLockAnchorsAreRefused(t *testing.T) {
 	written := readFile(t, lockPath)
 	if strings.ContainsAny(written, "&*") || !strings.Contains(written, "personal/greet") {
 		t.Errorf("the lock sync wrote:\n%s", written)
+	}
+}
+
+// Spec: §7.5.2 (YAML anchors and aliases), §7.5.5 — a podium sync override
+// that re-materializes refuses a sync.yaml that does not load with
+// config.attestation_policy_unavailable and exit 2 before it records a
+// toggle, and an override that does not re-materialize records its toggle
+// and takes no value from the file.
+func TestCLI_OverrideRefusesAnUnloadableSyncYAML(t *testing.T) {
+	t.Parallel()
+	reg := cliReg(t)
+	ws := t.TempDir()
+	cliWantExit(t, runPodium(t, "", nil, "sync", "--registry", reg, "--target", ws, "--harness", "none"), 0, "the first sync")
+	cfgPath := filepath.Join(ws, ".podium", "sync.yaml")
+	if err := os.WriteFile(cfgPath, []byte("defaults:\n  harness: none\nx: &a 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(ws, ".podium", "sync.lock")
+	lockBefore := readFile(t, lockPath)
+
+	res := runPodium(t, ws, nil, "sync", "override", "--registry", reg, "--target", ".", "--remove", "personal/note")
+	cliWantExit(t, res, 2, "a re-materializing override")
+	cliContains(t, res.Stderr, "error: config.attestation_policy_unavailable: ", "the override names the code")
+	cliContains(t, res.Stderr, cfgPath+": line 3: anchor &a: "+anchorRefusal, "the override names the file and the line")
+	if got := readFile(t, lockPath); got != lockBefore {
+		t.Errorf("the refused override changed the lock:\n%s", got)
+	}
+
+	res = runPodium(t, ws, nil, "sync", "override", "--target", ".", "--remove", "personal/note")
+	cliWantExit(t, res, 0, "an override that does not re-materialize")
+	if got := readFile(t, lockPath); !strings.Contains(got, "personal/note") {
+		t.Errorf("the override recorded no toggle:\n%s", got)
+	}
+}
+
+// Spec: §7.5.3 — podium sync override over a lock that holds an anchor
+// names the lock and proceeds as if no prior lock existed, recording its
+// toggle in a new lock that holds no anchor.
+func TestCLI_OverrideAnchoredLock(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".podium"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(ws, ".podium", "sync.lock")
+	if err := os.WriteFile(lockPath, []byte("version: 2\nartifacts:\n  - &e {id: x/old, materialized_path: old.md}\n  - *e\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := runPodium(t, ws, nil, "sync", "override", "--target", ".", "--add", "personal/greet")
+	cliWantExit(t, res, 0, "an override over an anchored lock")
+	cliContains(t, res.Stderr, "line 3: anchor &e: "+anchorRefusal, "the override names the line and the refusal")
+	cliContains(t, res.Stderr, "as if no prior lock existed", "the override states how it proceeds")
+	written := readFile(t, lockPath)
+	if strings.ContainsAny(written, "&*") || !strings.Contains(written, "personal/greet") || strings.Contains(written, "x/old") {
+		t.Errorf("the lock the override wrote:\n%s", written)
+	}
+}
+
+// Spec: §7.5.2 (defaults.attestation) — a sync.yaml that exists and cannot
+// be read, a directory at its path or a file the process may not read,
+// refuses podium sync with config.attestation_policy_unavailable and exit 2
+// in a one-shot run, under --check, and under --config.
+func TestCLI_SyncRefusesAnUnreadableSyncYAML(t *testing.T) {
+	t.Parallel()
+	reg := cliReg(t)
+	for _, form := range []string{"directory", "mode 0"} {
+		t.Run(form, func(t *testing.T) {
+			t.Parallel()
+			if form == "mode 0" && (os.Geteuid() == 0 || runtime.GOOS == "windows") {
+				t.Skip("root and Windows read a file of mode 0")
+			}
+			ws := t.TempDir()
+			cfgPath := filepath.Join(ws, ".podium", "sync.yaml")
+			if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if form == "directory" {
+				if err := os.Mkdir(cfgPath, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(cfgPath, []byte("defaults: {}\n"), 0o000); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{
+				{"sync", "--registry", reg, "--target", ws, "--harness", "none"},
+				{"sync", "--check"},
+				{"sync", "--config", cfgPath},
+			} {
+				res := runPodium(t, ws, nil, args...)
+				what := strings.Join(args[:2], " ")
+				cliWantExit(t, res, 2, what)
+				cliContains(t, res.Stderr, "error: config.attestation_policy_unavailable: ", what+" names the code")
+				cliContains(t, res.Stderr, cfgPath+": cannot read the file: ", what+" names the file")
+			}
+			mustNotExist(t, filepath.Join(ws, ".podium", "sync.lock"))
+		})
 	}
 }

@@ -102,7 +102,11 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 			return nil, fmt.Errorf("%w: empty id", ErrInvalidArtifactID)
 		}
 	}
-	lock, err := ReadLock(opts.Target)
+	// Spec: §7.5.3 — a lock that cannot be read, such as one that does not
+	// parse or holds a YAML anchor, is named on standard error and the
+	// override proceeds as if no prior lock existed; an unusable .podium
+	// fails it.
+	lock, err := readPriorLock(opts.Target)
 	if err != nil {
 		return nil, err
 	}

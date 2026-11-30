@@ -144,9 +144,9 @@ type ListingBudget struct {
 // decodes a `!!binary` scalar into a Go string, so neither a typed decode nor
 // a decode into interface values enforces the §7.5.2 rule that each value's
 // resolved YAML tag matches its key. The block is therefore decoded into
-// yamlNode values: the decoder still follows aliases and applies `<<` merges,
-// and each value keeps the node it resolved to, so its tag is checked
-// directly. A key outside the schema is ignored, as an unknown key is anywhere
+// yamlNode values: the decoder still applies `<<` merges, and each value
+// keeps the node it resolved to, so its tag is checked directly. The readers
+// refuse a file with an alias (parseStateYAML), so no value is an alias. A key outside the schema is ignored, as an unknown key is anywhere
 // in SyncConfig. The error names the adapter and the key; LoadMergedConfig
 // wraps it with the file path and listing_budgets.
 //
@@ -183,9 +183,9 @@ func (c *SyncConfig) listingBudgets() (map[string]ListingBudget, error) {
 	return out, nil
 }
 
-// yamlNode captures the node a value resolved to. The decoder follows an
-// alias before it calls UnmarshalYAML, so n is never an alias node. A null
-// value never reaches UnmarshalYAML and leaves n nil.
+// yamlNode captures the node a value resolved to. The readers refuse a file
+// with an alias, so n is never an alias node. A null value never reaches
+// UnmarshalYAML and leaves n nil.
 type yamlNode struct{ n *yaml.Node }
 
 // UnmarshalYAML implements yaml.Unmarshaler.

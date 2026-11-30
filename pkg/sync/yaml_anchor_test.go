@@ -2,8 +2,10 @@ package sync
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -161,5 +163,74 @@ func TestReadLock_RefusesAnchors(t *testing.T) {
 	}
 	if lock, err := readPriorLock(target); lock != nil || err != nil {
 		t.Errorf("readPriorLock = %+v, %v; want the run to proceed with no prior lock", lock, err)
+	}
+	// An override proceeds as if no prior lock existed and records its
+	// toggle in a new lock that holds no anchor.
+	res, err := Override(OverrideOptions{Target: target, Add: []string{"finance/x"}})
+	if err != nil || len(res.Lock.Toggles.Add) != 1 {
+		t.Fatalf("Override over an anchored lock = %+v, %v", res, err)
+	}
+	if got, _ := os.ReadFile(LockFilePath(target)); strings.ContainsAny(string(got), "&*") || !strings.Contains(string(got), "finance/x") {
+		t.Errorf("the lock the override wrote:\n%s", got)
+	}
+}
+
+// Spec: §7.5.2 (YAML anchors and aliases) — an anchor or alias in a later
+// document refuses the file, and a later document that does not parse ends
+// the check, as yaml.v3 stops reading the stream there.
+func TestParseStateYAML_LaterDocuments(t *testing.T) {
+	t.Parallel()
+	const first = "defaults:\n  harness: none\n"
+	for later, refused := range map[string]bool{
+		"---\nx: &a [1]\ny: *a\n":       true,
+		"---\nx: 1\n---\ny: &a 1\n":     true,
+		"---\nx: [\n---\ny: &a 1\n":     false,
+		"---\nx: *nope\n---\ny: &a 1\n": false,
+		"---\nx: \"&a\"\n# ---\n":       false,
+		"---\n---\n---\nz: |\n  ---\n":  false,
+		"...\n---\nk: &late v\n":        true,
+		"---\nx: 1\n...\n---\nk: *x\n":  false,
+		"---\n- &a x\n":                 true,
+	} {
+		_, err := parseStateYAML([]byte(first + later))
+		if refused != errors.Is(err, ErrYAMLAnchor) || !refused && err != nil {
+			t.Errorf("%q: err = %v, want refused %v", later, err, refused)
+		}
+		if err := CheckRepeatedKeys([]byte(first + later)); refused != errors.Is(err, ErrYAMLAnchor) {
+			t.Errorf("%q: CheckRepeatedKeys = %v, want refused %v", later, err, refused)
+		}
+	}
+	if n := documentMarkers([]byte("---\na: 1\n--- # x\n b: ---\n---")); n != 3 {
+		t.Errorf("documentMarkers = %d, want 3", n)
+	}
+}
+
+// Spec: §7.5.2 — a sync.yaml that exists and cannot be read does not load:
+// ReadConfigFile returns a *ConfigFileError that names the file, and an
+// absent file is no file.
+func TestReadConfigFile_Unreadable(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if cfg, err := ReadConfigFile(filepath.Join(dir, "absent.yaml")); cfg != nil || err != nil {
+		t.Fatalf("absent file = %+v, %v", cfg, err)
+	}
+	asDir := filepath.Join(dir, "sync.yaml")
+	if err := os.Mkdir(asDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ReadConfigFile(asDir)
+	var fe *ConfigFileError
+	if !errors.As(err, &fe) || fe.Path != asDir || !strings.HasPrefix(err.Error(), asDir+": cannot read the file: ") {
+		t.Fatalf("a directory at the path: %v", err)
+	}
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		return // root, and Windows, read a file of mode 0
+	}
+	locked := filepath.Join(dir, "locked.yaml")
+	if err := os.WriteFile(locked, []byte("defaults: {}\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadConfigFile(locked); !errors.As(err, &fe) || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("a file the process may not read: %v", err)
 	}
 }

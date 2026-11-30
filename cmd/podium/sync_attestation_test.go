@@ -349,4 +349,15 @@ func TestSyncConfigLoadExit(t *testing.T) {
 	if code != 1 || stderr != "error: "+other.Error()+"\n" {
 		t.Errorf("another load failure: exit %d, stderr %q", code, stderr)
 	}
+
+	// Spec: §7.5.5 — a re-materializing override refuses the file before it
+	// records a toggle, and runs on any other load error and on none.
+	var refused bool
+	stderr = captureStderr(t, func() { refused = refuseOverrideConfig(err) })
+	if !refused || !strings.Contains(stderr, attest.CodePolicyUnavailable) {
+		t.Errorf("an anchored file: refused %v, stderr %q", refused, stderr)
+	}
+	if refuseOverrideConfig(other) || refuseOverrideConfig(nil) {
+		t.Errorf("the override refused a listing_budgets error or no error")
+	}
 }
