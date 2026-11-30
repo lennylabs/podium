@@ -272,9 +272,7 @@ func TestLayerEndpoint_UpdateRefusesVisibilityEntries(t *testing.T) {
 // Spec: §7.3.1 (Visibility entries) — an owner or users entry the registry
 // resolves from the caller's identity is checked on the same terms as the
 // request's own: a user-defined registration stores the caller's subject as
-// owner and as its users entry, and an admin-defined one under
-// PODIUM_DEFAULT_LAYER_VISIBILITY=users stores it as its users entry. A
-// trusted-headers subject can carry a tab or a C1 control character and an
+// owner and as its users entry. A trusted-headers subject can carry a tab or a C1 control character and an
 // OIDC sub is any JSON string, so each such subject is refused with 400
 // registry.invalid_argument and nothing is stored; a line feed is refused
 // with 400 rather than reaching the store's backstop as a 500.
@@ -302,11 +300,6 @@ func TestLayerEndpoint_RegisterRefusesIdentityDerivedEntries(t *testing.T) {
 					WithIdentityResolver(asCaller(sub))
 			}
 		}, "owner "},
-		{"default visibility users", func(sub string) func(*server.LayerEndpoint) *server.LayerEndpoint {
-			return func(e *server.LayerEndpoint) *server.LayerEndpoint {
-				return e.WithDefaultVisibility("users").WithIdentityResolver(asCaller(sub))
-			}
-		}, "users[0] "},
 	}
 	for _, arm := range arms {
 		for _, s := range subjects {

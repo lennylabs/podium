@@ -192,3 +192,13 @@ func TestBootstrapVisibility_RowCreatedUnderWarnIsBoundedByTheDefault(t *testing
 	run("private", 404, 404)
 	run("organization", 404, 404)
 }
+
+// Spec: §13.12 — PODIUM_DEFAULT_LAYER_VISIBILITY is public, organization, or
+// private. The users value an earlier release accepted fails startup with
+// config.invalid, and the message names the value.
+func TestDefaultLayerVisibility_UsersRefusesStartup(t *testing.T) {
+	out := gwExpectStartupFailure(t, "config.invalid:", "PODIUM_DEFAULT_LAYER_VISIBILITY=users")
+	if !strings.Contains(out, `"users"`) {
+		t.Errorf("refusal does not name the value:\n%s", out)
+	}
+}

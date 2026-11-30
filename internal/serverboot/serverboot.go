@@ -3091,6 +3091,16 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("config.invalid_sign_mode: PODIUM_SIGN must be registry-key or none, got %q", c.signMode)
 	}
+	// §13.12: the default layer visibility is public, organization, or
+	// private. An earlier release also accepted users on the register path
+	// and stamped the registrant's subject on an admin-defined layer, where
+	// §4.6 matches it by email as well; any value off the list is refused so
+	// a stale setting is named rather than read as private.
+	switch c.defaultLayerVisibility {
+	case "", "public", "organization", "private":
+	default:
+		return fmt.Errorf("config.invalid: PODIUM_DEFAULT_LAYER_VISIBILITY (default_layer_visibility) must be public, organization, or private, got %q", c.defaultLayerVisibility)
+	}
 	// §6.3.1 / §13.12: a non-empty PODIUM_IDP_GROUP_MAPPING that does not
 	// resolve to a table fails startup under every identity provider.
 	if c.idpGroupMappingErr != nil {
