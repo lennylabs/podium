@@ -458,7 +458,7 @@ func TestLayerTrust_DeclaredLayerRefusesTrustMembers(t *testing.T) {
 	h := newTrustHarness(t, layer.Identity{Sub: "admin", IsAuthenticated: true}, true, func(e *server.LayerEndpoint) *server.LayerEndpoint {
 		return e.WithDeclaredLayers(func(tenant, id string) bool { return tenant == "t" && id == "finance" })
 	})
-	declared := store.LayerConfig{TenantID: "t", ID: "finance", SourceType: "git", Repo: trustRepo, Ref: "main", TrustMode: "warn",
+	declared := store.LayerConfig{TenantID: "t", ID: "finance", SourceType: "git", Repo: trustRepo, Ref: "podium/signed", TrustMode: "warn",
 		TrustRequirements: []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: trustIssuer, Identity: "alice@acme.com"}}}}}
 	if err := h.st.PutLayerConfig(context.Background(), declared); err != nil {
 		t.Fatal(err)
@@ -476,7 +476,9 @@ func TestLayerTrust_DeclaredLayerRefusesTrustMembers(t *testing.T) {
 			t.Errorf("trust member on a declared layer: %d %s", resp.StatusCode, out)
 		}
 	}
-	if resp, out := mustPut(t, h.base, "/v1/layers/update?id=finance", map[string]any{"ref": "release"}); resp.StatusCode != http.StatusOK {
+	// A webhook-secret rotation is the update member the start does not
+	// declare (§7.3.1 Declared layers).
+	if resp, out := mustPut(t, h.base, "/v1/layers/update?id=finance", map[string]any{"rotate_webhook_secret": true}); resp.StatusCode != http.StatusOK {
 		t.Errorf("an update of another member: %d %s", resp.StatusCode, out)
 	}
 	if resp, out := mustPost(t, h.base, "/v1/layers", gitTrustBody(nil)); resp.StatusCode != http.StatusCreated {
@@ -524,7 +526,7 @@ func TestLayerTrust_DeclaredLayerAdmitsARestatedPolicy(t *testing.T) {
 		return e.WithDeclaredLayers(func(_, id string) bool { return id == "finance" || id == "local" })
 	})
 	derived := store.TrustSigner{Issuer: trustIssuer, Identity: trustWorkflow, SourceRepository: trustRepo, SourceRepositoryRef: "refs/heads/main"}
-	declared := store.LayerConfig{TenantID: "t", ID: "finance", SourceType: "git", Repo: trustRepo, Ref: "main", TrustMode: "require",
+	declared := store.LayerConfig{TenantID: "t", ID: "finance", SourceType: "git", Repo: trustRepo, Ref: "podium/signed", TrustMode: "require",
 		TrustRequirements: []store.TrustRequirement{{Signers: []store.TrustSigner{derived}}}}
 	local := store.LayerConfig{TenantID: "t", ID: "local", SourceType: "local", LocalPath: t.TempDir(), TrustMode: "none", TrustLayerRoot: "skills"}
 	for _, cfg := range []store.LayerConfig{declared, local} {
@@ -532,13 +534,13 @@ func TestLayerTrust_DeclaredLayerAdmitsARestatedPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	restated := map[string]any{"trust_mode": "require", "ref": "release",
+	restated := map[string]any{"trust_mode": "require", "rotate_webhook_secret": true,
 		"trust_requirements": requirement(map[string]any{"issuer": trustIssuer, "identity": trustWorkflow, "instance": "public-good"})}
 	if resp, out := mustPut(t, h.base, "/v1/layers/update?id=finance", restated); resp.StatusCode != http.StatusOK {
 		t.Fatalf("a restated policy on update: %d %s", resp.StatusCode, out)
 	}
-	if got := h.stored(t, "finance"); got.Ref != "release" || !layer.TrustPolicyEqual(got, declared) {
-		t.Errorf("after the restating update: ref %q policy %+v", got.Ref, got.TrustRequirements)
+	if got := h.stored(t, "finance"); got.WebhookSecret == "" || !layer.TrustPolicyEqual(got, declared) {
+		t.Errorf("after the restating update: secret rotated %v policy %+v", got.WebhookSecret != "", got.TrustRequirements)
 	}
 	if resp, out := mustPost(t, h.base, "/v1/layers", gitTrustBody(map[string]any{"trust_mode": "require", "trust_requirements": requirement(ownSigner())})); resp.StatusCode != http.StatusCreated {
 		t.Errorf("a restated policy on registration: %d %s", resp.StatusCode, out)

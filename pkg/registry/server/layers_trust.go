@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -102,12 +103,80 @@ func (e *LayerEndpoint) isDeclared(tenantID, id string) bool {
 	return e.declaredLayer != nil && e.declaredLayer(tenantID, id)
 }
 
-// declaredVisibilityRefusal is the message of a register or update that would
-// change the visibility of a declared layer.
+// declaredMembersChanged returns, in a fixed order, the members a registry
+// start rewrites from registry.yaml that next changes against stored: the
+// source, the git settings, the owner and class, and the visibility. A
+// restated member is not changed: visibilities compare as §4.6 evaluates
+// them, and repo compares in its registered value.
 //
 // Spec: §7.3.1 (Declared layers)
-func declaredVisibilityRefusal(id string) string {
-	return fmt.Sprintf("the visibility of layer %s is declared in registry.yaml; change it in the declaration, which the registry applies at its next start", id)
+func declaredMembersChanged(stored, next store.LayerConfig) []string {
+	var out []string
+	for _, m := range []struct {
+		name    string
+		changed bool
+	}{
+		{"source_type", stored.SourceType != next.SourceType},
+		{"repo", stored.CloneRepo() != next.CloneRepo()},
+		{"ref", stored.Ref != next.Ref},
+		{"root", stored.Root != next.Root},
+		{"local_path", stored.LocalPath != next.LocalPath},
+		{"git_provider", stored.GitProvider != next.GitProvider},
+		{"force_push_policy", stored.ForcePushPolicy != next.ForcePushPolicy},
+		{"owner", stored.Owner != next.Owner},
+		{"user_defined", stored.UserDefined != next.UserDefined},
+		{"visibility", !layer.SameVisibility(core.VisibilityOf(stored), core.VisibilityOf(next))},
+	} {
+		if m.changed {
+			out = append(out, m.name)
+		}
+	}
+	return out
+}
+
+// declaredMembersRefusal is the message of a register or update that would
+// change members of a declared layer that the next start rewrites.
+//
+// Spec: §7.3.1 (Declared layers)
+func declaredMembersRefusal(id string, members []string) string {
+	return fmt.Sprintf("layer %s declares %s in registry.yaml, which the registry applies at its next start; change the declaration instead", id, strings.Join(members, ", "))
+}
+
+// declaredOrderRefusal is the message of a reorder that would move a declared
+// layer.
+//
+// Spec: §7.3.1 (Declared layers)
+func declaredOrderRefusal(id string) string {
+	return fmt.Sprintf("the position of layer %s is its place in the layers list of registry.yaml, which the registry applies at its next start; change the order there", id)
+}
+
+// declaredLayerMoved returns the ID of a declared layer that a reorder
+// renumbering order as the reorder handler does would move to another index
+// of the tenant's precedence sequence, or the empty string.
+//
+// Spec: §7.3.1 (Declared layers)
+func (e *LayerEndpoint) declaredLayerMoved(tenantID string, layers []store.LayerConfig, order []string) string {
+	next := make([]store.LayerConfig, len(layers))
+	copy(next, layers)
+	pos := make(map[string]int, len(order))
+	for i, id := range order {
+		pos[id] = (i + 1) * 10
+	}
+	for i := range next {
+		if o, ok := pos[next[i].ID]; ok {
+			next[i].Order = o
+		}
+	}
+	after := map[string]int{}
+	for i, id := range precedenceSequence(next) {
+		after[id] = i
+	}
+	for i, id := range precedenceSequence(layers) {
+		if e.isDeclared(tenantID, id) && after[id] != i {
+			return id
+		}
+	}
+	return ""
 }
 
 // declaredUnregisterRefusal is the message of an unregister of a declared

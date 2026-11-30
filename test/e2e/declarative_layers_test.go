@@ -459,11 +459,12 @@ func TestDeclarativeLayers_RepoCredentialRefusesStart(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.1 — the declaration is the setter for a declared layer's git
-// provider: a value set over HTTP is reverted to the declared value at the
-// next start, and a declared entry that omits the key re-seeds the empty
-// string that resolves to github.
-func TestDeclarativeLayers_HTTPGitProviderRevertsToDeclared(t *testing.T) {
+// Spec: §7.3.1 (Declared layers) — the declaration is the setter for a
+// declared layer's git provider: an update over HTTP that would change it is
+// refused with registry.invalid_argument and changes nothing, and each start
+// seeds the declared value, where a declared entry that omits the key seeds
+// the empty string that resolves to github.
+func TestDeclarativeLayers_HTTPGitProviderRefusedForDeclared(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name     string
@@ -493,9 +494,12 @@ func TestDeclarativeLayers_HTTPGitProviderRevertsToDeclared(t *testing.T) {
 			}
 			st, body := apiDo(t, http.MethodPut, srv.BaseURL+"/v1/layers/update?id=team-finance",
 				map[string]any{"git_provider": "bitbucket"})
-			apiWantStatus(t, st, 200, "set git_provider over HTTP", body)
-			if got := layerGitProvider(t, srv, "team-finance"); got != "bitbucket" {
-				t.Fatalf("git_provider after the HTTP update = %q, want bitbucket", got)
+			apiWantStatus(t, st, 400, "set git_provider over HTTP", body)
+			if !strings.Contains(string(body), "registry.invalid_argument") || !strings.Contains(string(body), "git_provider") {
+				t.Errorf("the refusal does not name registry.invalid_argument and git_provider: %s", body)
+			}
+			if got := layerGitProvider(t, srv, "team-finance"); got != tc.declared {
+				t.Fatalf("git_provider after the refused update = %q, want the declared %q", got, tc.declared)
 			}
 			stopProc(srv.cmd)
 
@@ -533,11 +537,12 @@ func TestDeclarativeLayers_UnknownGitProviderRefusesStart(t *testing.T) {
 
 // Spec: §7.3.1 (Declared layers) — the declaration is the setter for a
 // declared layer's visibility and its registration, so an update that would
-// change the visibility, a registration under the ID with another visibility,
-// and an unregister are refused with registry.invalid_argument and leave the
-// layer as declared, while a restatement is admitted. A layer removed from
-// the declaration stays registered with its stored record across the next
-// start, and an unregister then removes it.
+// change the visibility or the local path, a registration under the ID with
+// another visibility, and an unregister are refused with
+// registry.invalid_argument and leave the layer as declared, while a
+// restatement is admitted. A layer removed from the declaration stays
+// registered with its stored record across the next start, which logs a
+// warning naming it, and an unregister then removes it and ends the warning.
 func TestDeclarativeLayers_VisibilityAndUnregisterRefused(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -577,11 +582,12 @@ func TestDeclarativeLayers_VisibilityAndUnregisterRefused(t *testing.T) {
 	}
 	call("narrow", http.MethodPut, "/v1/layers/update?id=org-defaults", map[string]any{"public": false})
 	call("restate", http.MethodPut, "/v1/layers/update?id=org-defaults", map[string]any{"public": true})
+	call("local_path", http.MethodPut, "/v1/layers/update?id=org-defaults", map[string]any{"local_path": t.TempDir()})
 	call("register", http.MethodPost, "/v1/layers", map[string]any{
 		"id": "org-defaults", "source_type": "local", "local_path": layerRoot, "groups": []string{"finance"},
 	})
 	call("unregister", http.MethodDelete, "/v1/layers?id=org-defaults", nil)
-	got = append(got, fmt.Sprintf("public=%v", layerIsPublic(t, srv, "org-defaults")))
+	got = append(got, fmt.Sprintf("public=%v local_path-kept=%v", layerIsPublic(t, srv, "org-defaults"), layerLocalPath(t, srv, "org-defaults") == layerRoot))
 	stopProc(srv.cmd)
 
 	// The declaration no longer names the layer.
@@ -589,20 +595,45 @@ func TestDeclarativeLayers_VisibilityAndUnregisterRefused(t *testing.T) {
 		t.Fatalf("write registry.yaml: %v", err)
 	}
 	srv = startServerArgs(t, env, "serve", "--standalone")
-	got = append(got, fmt.Sprintf("undeclared-public=%v", layerIsPublic(t, srv, "org-defaults")))
+	const warning = "layer org-defaults was declared in registry.yaml and no longer is"
+	got = append(got, fmt.Sprintf("undeclared-public=%v warned=%v", layerIsPublic(t, srv, "org-defaults"), strings.Contains(srv.log(), warning)))
 	call("undeclared-unregister", http.MethodDelete, "/v1/layers?id=org-defaults", nil)
+	stopProc(srv.cmd)
+	srv = startServerArgs(t, env, "serve", "--standalone")
+	got = append(got, fmt.Sprintf("after-unregister warned=%v", strings.Contains(srv.log(), warning)))
 	want := strings.Join([]string{
 		"narrow=400 registry.invalid_argument yaml=true",
 		"restate=200  yaml=false",
+		"local_path=400 registry.invalid_argument yaml=true",
 		"register=400 registry.invalid_argument yaml=true",
 		"unregister=400 registry.invalid_argument yaml=true",
-		"public=true",
-		"undeclared-public=true",
+		"public=true local_path-kept=true",
+		"undeclared-public=true warned=true",
 		"undeclared-unregister=200  yaml=false",
+		"after-unregister warned=false",
 	}, "\n")
 	if s := strings.Join(got, "\n"); s != want {
 		t.Errorf("writes on a declared layer:\n%s\nwant:\n%s", s, want)
 	}
+}
+
+// layerLocalPath reads one layer's local_path from the layer list.
+func layerLocalPath(t *testing.T, srv *serverProc, id string) string {
+	t.Helper()
+	var layers struct {
+		Layers []struct {
+			ID        string `json:"id"`
+			LocalPath string `json:"local_path"`
+		} `json:"layers"`
+	}
+	getJSON(t, srv.BaseURL+"/v1/layers", &layers)
+	for _, l := range layers.Layers {
+		if l.ID == id {
+			return l.LocalPath
+		}
+	}
+	t.Fatalf("layer %q missing from /v1/layers: %+v", id, layers.Layers)
+	return ""
 }
 
 // layerIsPublic reads one layer's public axis from the §7.3.1 layer object

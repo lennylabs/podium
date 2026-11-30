@@ -406,6 +406,16 @@ type LayerConfig struct {
 	// RestoreLayerConfig for the 30-day window, after which the purge job
 	// hard-deletes it. Nil for an active layer.
 	DeletedAt *time.Time `json:"deleted_at"`
+	// Declared records that a registry start wrote the row from a layer
+	// declared in the registry configuration. The registration write
+	// (PutLayerConfig) stores it as given, so a start sets it and a
+	// registration through the layer endpoints clears it; every other layer
+	// write keeps it. A start logs a registered layer that carries it and
+	// that the declaration no longer names. It is withheld from every
+	// response.
+	//
+	// Spec: §7.3.1 (Declared layers)
+	Declared bool `json:"-"`
 	// AttestationRecord holds the layer's §4.7.11 attestation record. A read
 	// returns it as stored, and the layer object reports its members as
 	// read-only. PutLayerConfig ignores it and keeps the stored record.

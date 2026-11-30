@@ -115,6 +115,9 @@ var additiveColumns = []additiveColumn{
 	{"layer_configs", "attestation_checked_at TEXT", "attestation_checked_at TIMESTAMPTZ"},
 	{"layer_configs", "visibility_source TEXT NOT NULL DEFAULT ''", "visibility_source TEXT NOT NULL DEFAULT ''"},
 	{"layer_configs", "visibility_pending TEXT NOT NULL DEFAULT ''", "visibility_pending TEXT NOT NULL DEFAULT ''"},
+	// Spec: §7.3.1 (Declared layers) — whether a start wrote the row from
+	// the registry configuration's declaration.
+	{"layer_configs", "declared INTEGER NOT NULL DEFAULT 0", "declared BOOLEAN NOT NULL DEFAULT FALSE"},
 
 	// vector_pending
 	{"vector_pending", "attempts INTEGER NOT NULL DEFAULT 0", "attempts BIGINT NOT NULL DEFAULT 0"},

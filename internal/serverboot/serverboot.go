@@ -837,6 +837,9 @@ func layerConfigFromEntry(tenantID string, entry yamlLayerEntry, order int, cfg 
 		Groups:       vis.Groups,
 		Users:        vis.Users,
 		CreatedAt:    time.Now().UTC(),
+		// Spec: §7.3.1 (Declared layers) — the row records that a start
+		// wrote it from the declaration.
+		Declared: true,
 	}
 	switch {
 	case hasGit:
@@ -1346,6 +1349,9 @@ func run(ctx context.Context, stop func()) error {
 	// config rows for the §7.3.1 reingest/webhook path.
 	declared, err := bootstrapDeclaredLayers(st, tenantID, cfg, resourcePut, ingestSigner, useVectorOutbox, collocatedVec)
 	if err != nil {
+		return err
+	}
+	if err := warnUndeclaredLayers(context.Background(), st, tenantID, cfg, log.Printf); err != nil {
 		return err
 	}
 	// PODIUM_LAYER_PATH: when set, ingest a filesystem registry at

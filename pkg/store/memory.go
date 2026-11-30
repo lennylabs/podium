@@ -616,13 +616,16 @@ func sameRegistration(held, read time.Time) bool {
 }
 
 // putLiveLayerLocked stores cfg over a live row and keeps that row live,
-// whatever tombstone cfg carries: only an unregister, a restore, and a
-// registration change it. The caller holds s.mu and has checked that the row
-// is live.
+// whatever tombstone cfg carries, and keeps its declared marker: only an
+// unregister, a restore, and a registration change them. The caller holds
+// s.mu and has checked that the row is live.
 //
 // Spec: §7.3.1 (Writes on an unregistered layer)
 func (s *Memory) putLiveLayerLocked(cfg LayerConfig) {
 	cfg.DeletedAt = nil
+	// Spec: §7.3.1 (Declared layers) — only a registration writes the
+	// declared marker.
+	cfg.Declared = s.layers[layerKey(cfg.TenantID, cfg.ID)].Declared
 	s.putLayerLocked(cfg)
 }
 
