@@ -508,36 +508,85 @@ func marshalConfig(cfg *SyncConfig, ensureDefaults bool) ([]byte, error) {
 // names a node enclosing it is an error: yaml.v3 parses it into a cycle, which
 // has no finite copy.
 //
+// The block decodes into a yaml.Node, which yaml.v3 fills without expanding
+// any alias, so the decoder's alias limit never sees it. A copy that writes
+// each alias out in full grows exponentially with nested aliases, so a block
+// of a few hundred bytes would take minutes and gigabytes to copy. The copy
+// therefore applies the limit yaml.v3 applies to a decode, and a block that
+// passes it is an error.
+//
 // Spec: §7.5.6, §7.5.2
 func detachNode(n *yaml.Node) (*yaml.Node, error) {
-	return detachOnPath(n, map[*yaml.Node]bool{})
+	d := detacher{onPath: map[*yaml.Node]bool{}}
+	return d.copy(n)
 }
 
-// detachOnPath copies n, where onPath holds the nodes on the copy path from
-// the root to n. The set is what detects an alias to an enclosing node.
-func detachOnPath(n *yaml.Node, onPath map[*yaml.Node]bool) (*yaml.Node, error) {
+// detacher holds the state of one detachNode copy. onPath holds the nodes on
+// the copy path from the root to the node being copied, which detects an
+// alias to an enclosing node. nodes counts the nodes visited, aliased counts
+// those visited inside an alias, and aliasDepth is the number of aliases
+// being expanded on the current path, as yaml.v3's decoder counts them.
+type detacher struct {
+	onPath     map[*yaml.Node]bool
+	nodes      int
+	aliased    int
+	aliasDepth int
+}
+
+// copy copies n under the alias limit.
+func (d *detacher) copy(n *yaml.Node) (*yaml.Node, error) {
+	d.nodes++
+	if d.aliasDepth > 0 {
+		d.aliased++
+	}
+	if excessiveAliasing(d.nodes, d.aliased) {
+		return nil, errors.New("its aliases expand beyond the YAML decoder's limit (document contains excessive aliasing)")
+	}
 	if n.Kind == yaml.AliasNode {
 		if n.Alias == nil {
 			return nil, fmt.Errorf("unknown anchor %q referenced", n.Value)
 		}
-		if onPath[n.Alias] {
+		if d.onPath[n.Alias] {
 			return nil, fmt.Errorf("alias *%s names a node that encloses it", n.Value)
 		}
-		return detachOnPath(n.Alias, onPath)
+		d.aliasDepth++
+		defer func() { d.aliasDepth-- }()
+		return d.copy(n.Alias)
 	}
-	onPath[n] = true
-	defer delete(onPath, n)
+	d.onPath[n] = true
+	defer delete(d.onPath, n)
 	cp := *n
 	cp.Anchor = ""
 	cp.Content = make([]*yaml.Node, len(n.Content))
 	for i, child := range n.Content {
-		c, err := detachOnPath(child, onPath)
+		c, err := d.copy(child)
 		if err != nil {
 			return nil, err
 		}
 		cp.Content[i] = c
 	}
 	return &cp, nil
+}
+
+// excessiveAliasing reports whether a walk that visited nodes nodes, aliased
+// of them inside an alias, passes the alias limit of gopkg.in/yaml.v3
+// (decode.go, allowedAliasRatio). The limit is the decoder's, so a block is
+// copied when a decode of the same nodes would succeed: up to 400,000 nodes
+// 99% may come from aliases, from 4,000,000 nodes 10% may, and the ratio
+// falls linearly between them.
+func excessiveAliasing(nodes, aliased int) bool {
+	const low, high = 400_000, 4_000_000
+	if aliased <= 100 || nodes <= 1000 {
+		return false
+	}
+	allowed := 0.99
+	switch {
+	case nodes >= high:
+		allowed = 0.10
+	case nodes > low:
+		allowed = 0.99 - 0.89*float64(nodes-low)/float64(high-low)
+	}
+	return float64(aliased)/float64(nodes) > allowed
 }
 
 // findConfigKey returns the value node for key in a mapping node, or nil.
