@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -95,5 +96,65 @@ func TestDomain_ReRegistrationHidesRecordsAnEarlierReleaseLeft(t *testing.T) {
 	bob := layer.Identity{Sub: "bob", IsAuthenticated: true}
 	if got := domainDescription(domainRegistry(t, st), bob, "private/plans"); got != "not-found" {
 		t.Errorf("bob load_domain(private/plans) after the re-registration = %q, want not-found", got)
+	}
+}
+
+// domainStoreFault answers ListDomains with listErr and PutDomain with putErr
+// where they are set.
+type domainStoreFault struct {
+	store.Store
+	listErr, putErr error
+}
+
+func (s domainStoreFault) ListDomains(ctx context.Context, tenantID string) ([]store.DomainRecord, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.Store.ListDomains(ctx, tenantID)
+}
+
+func (s domainStoreFault) PutDomain(ctx context.Context, rec store.DomainRecord, claim string) error {
+	if s.putErr != nil {
+		return s.putErr
+	}
+	return s.Store.PutDomain(ctx, rec, claim)
+}
+
+// TestDomain_StoreFailuresEndTheCycle pins the outcomes of a DOMAIN.md store
+// call that fails: a record read that fails fails the cycle, because its
+// removals depend on it; a put a later claim or an unregister superseded ends
+// the cycle superseded; and another put failure fails the cycle.
+//
+// Spec: §7.3.1 (Removed artifacts)
+func TestDomain_StoreFailuresEndTheCycle(t *testing.T) {
+	boom := errors.New("store down")
+	for _, tc := range []struct {
+		name  string
+		fault domainStoreFault
+		want  string
+	}{
+		{"list", domainStoreFault{listErr: boom}, "superseded=false err=true"},
+		{"put-superseded", domainStoreFault{putErr: store.ErrIngestSuperseded}, "superseded=true err=false"},
+		{"put", domainStoreFault{putErr: boom}, "superseded=false err=true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			inner := store.NewMemory()
+			if err := inner.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", Organization: true}); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			writeTree(t, dir, map[string]string{"hr/DOMAIN.md": "---\ndescription: HR\n---\n"})
+			writeSkills(t, dir, "hr/onboard")
+			fault := tc.fault
+			fault.Store = inner
+			res, err := ingestClaimed(t, fault, "L", dir, nil)
+			if got := fmt.Sprintf("superseded=%v err=%v", res != nil && res.Superseded, err != nil); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
 	}
 }

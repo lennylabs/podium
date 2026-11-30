@@ -76,6 +76,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("ManifestPutsFollowTheClaim", func(t *testing.T) { manifestPutsFollowTheClaim(t, factory(t)) })
 	t.Run("RegistrationTombstonesEarlierRows", func(t *testing.T) { registrationTombstonesEarlierRows(t, factory(t)) })
 	t.Run("DomainRecordLifecycle", func(t *testing.T) { domainRecordLifecycle(t, factory(t)) })
+	t.Run("DomainRecordsAnEarlierReleaseLeft", func(t *testing.T) { domainRecordsAnEarlierReleaseLeft(t, factory(t)) })
 	t.Run("AttestationStorage", func(t *testing.T) { attestationStorage(t, factory(t)) })
 	t.Run("LayerConfigDelete", func(t *testing.T) { layerConfigDelete(t, factory(t)) })
 	t.Run("LayerVisibilityEntries", func(t *testing.T) { layerVisibilityEntries(t, factory(t)) })

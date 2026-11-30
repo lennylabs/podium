@@ -12,6 +12,58 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 )
 
+// domainRecordsAnEarlierReleaseLeft covers the DOMAIN.md records an earlier
+// release kept live behind an unregister: a registration over the
+// unregistered layer hides them, and the one-time pass hides a record of an
+// unregistered layer with that layer's unregister time and one of an absent
+// layer with its own time, and leaves a record that names no layer served.
+//
+// Spec: §8.4
+func domainRecordsAnEarlierReleaseLeft(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	dom := func(layerID, path string) store.DomainRecord {
+		return store.DomainRecord{TenantID: "t", Layer: layerID, Path: path, Raw: []byte(layerID + "/" + path)}
+	}
+	list := func() string {
+		recs, err := s.ListDomains(ctx, "t")
+		must(t, err)
+		var parts []string
+		for _, r := range recs {
+			parts = append(parts, r.Layer+":"+r.Path)
+		}
+		return strings.Join(parts, ",")
+	}
+	var got []string
+	// A record put without a claim after the unregister, as 0.7.0 left
+	// every record of an unregistered layer live.
+	for _, id := range []string{"old", "gone"} {
+		must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: id, SourceType: "local", LocalPath: "/" + id}))
+		must(t, s.DeleteLayerConfig(ctx, "t", id))
+		must(t, s.PutDomain(ctx, dom(id, id), ""))
+	}
+	must(t, s.PutDomain(ctx, dom("absent", "absent"), ""))
+	must(t, s.PutDomain(ctx, dom("", "nolayer"), ""))
+	got = append(got, "before="+list())
+	must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "old", SourceType: "local", LocalPath: "/old2"}))
+	got = append(got, "after-registration="+list())
+	n, err := s.TombstoneUnservedRows(ctx, store.UnservedDomainRows, time.Now())
+	must(t, err)
+	got = append(got, fmt.Sprintf("pass=%+v after=%s", n, list()))
+	must(t, s.RestoreLayerConfig(ctx, "t", "gone"))
+	got = append(got, "restored="+list())
+	want := strings.Join([]string{
+		"before=absent:absent,:nolayer",
+		"after-registration=absent:absent,:nolayer",
+		"pass={OnUnregisteredLayer:1 WithoutLayer:1} after=:nolayer",
+		"restored=gone:gone,:nolayer",
+	}, "\n")
+	if strings.Join(got, "\n") != want {
+		t.Errorf("DOMAIN.md records an earlier release left:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
+	}
+}
+
 // domainRecordLifecycle covers the DOMAIN.md record lifecycle: a claimed put,
 // the removal of a record whose file left the source, an unregister that
 // hides every record of the layer, a restore that serves again the records

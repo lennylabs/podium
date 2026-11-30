@@ -41,6 +41,8 @@ func runLayerRowFaults(t *testing.T, fresh func(t *testing.T) (Store, func(strin
 	_, err := s.TombstoneUnservedRows(cancelled, UnservedManifestRows, at)
 	c.note("unserved-cancelled", err)
 	c.note("delete-cancelled", s.DeleteLayerConfig(cancelled, "t", "L"))
+	c.note("put-domain-cancelled", s.PutDomain(cancelled, DomainRecord{TenantID: "t", Layer: "L", Path: "p", Raw: []byte("x")}, "c1"))
+	c.note("remove-domains-cancelled", s.SoftDeleteDomains(cancelled, "t", "L", []string{"p"}, at, "c1"))
 
 	// Without the dependencies table, every write over the layer's rows that
 	// reaches it fails.
@@ -71,6 +73,20 @@ func runLayerRowFaults(t *testing.T, fresh func(t *testing.T) (Store, func(strin
 	_, err = s.TombstoneUnservedRows(ctx, UnservedRows("other"), at)
 	c.note("unserved-unknown", err)
 
+	// Without the domains table, a claimed DOMAIN.md put fails after its
+	// claim check, and so do a removal and a read.
+	s, drop = fresh(t)
+	if err := drop("domains"); err != nil {
+		t.Fatal(err)
+	}
+	c.note("put-domain", s.PutDomain(ctx, DomainRecord{TenantID: "t", Layer: "L", Path: "p", Raw: []byte("x")}, "c1"))
+	c.note("put-domain-unclaimed", s.PutDomain(ctx, DomainRecord{TenantID: "t", Layer: "L", Path: "p", Raw: []byte("x")}, ""))
+	c.note("remove-domains", s.SoftDeleteDomains(ctx, "t", "L", []string{"p"}, at, "c1"))
+	_, err = s.ListDomains(ctx, "t")
+	c.note("list-domains", err)
+	_, err = s.TombstoneUnservedRows(ctx, UnservedDomainRows, at)
+	c.note("unserved-domains", err)
+
 	// Without the layer table, a registration cannot read the row it would
 	// replace, and the purge of a layer's rows cannot name its layers.
 	s, drop = fresh(t)
@@ -86,10 +102,11 @@ func runLayerRowFaults(t *testing.T, fresh func(t *testing.T) (Store, func(strin
 // layerRowFaultsWant is what every backend reports: each write fails.
 var layerRowFaultsWant = strings.Join([]string{
 	"put-layer-cancelled=true", "put-dependency-cancelled=true", "put-claimed-cancelled=true",
-	"unserved-cancelled=true", "delete-cancelled=true",
+	"unserved-cancelled=true", "delete-cancelled=true", "put-domain-cancelled=true", "remove-domains-cancelled=true",
 	"put-dependency=true", "register-new=true", "delete=true", "restore=true", "purge=true",
 	"dependents=true", "in-degree=true",
 	"put-claimed=true", "unserved=true", "unserved-unknown=true",
+	"put-domain=true", "put-domain-unclaimed=true", "remove-domains=true", "list-domains=true", "unserved-domains=true",
 	"register-read=true", "purge-layers=true",
 }, "\n")
 
