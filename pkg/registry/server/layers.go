@@ -406,7 +406,7 @@ func (e *LayerEndpoint) readableBy(r *http.Request, caller layer.Identity, confi
 	for _, c := range configs {
 		// VisibleWith takes a layer.Layer and reads its Visibility field.
 		// Precedence is unused on this read, so it stays at its zero value.
-		l := layer.Layer{ID: c.ID, Visibility: core.VisibilityOf(c)}
+		l := layer.Layer{ID: c.ID, Visibility: core.VisibilityOf(c), UserDefined: c.UserDefined}
 		if layer.VisibleWith(l, caller, e.resolveGroup) {
 			out = append(out, wireLayer(c))
 		}
@@ -688,10 +688,10 @@ func layerEventScope(before, cfg store.LayerConfig, action string) core.EventSco
 	switch {
 	case action == "unregister":
 		v := core.VisibilityOf(cfg)
-		scope.Prior = &v
+		scope.Prior, scope.PriorUserDefined = &v, cfg.UserDefined
 	case action == "update" && before.ID != "":
 		v := core.VisibilityOf(before)
-		scope.Prior = &v
+		scope.Prior, scope.PriorUserDefined = &v, before.UserDefined
 	}
 	return scope
 }
