@@ -189,6 +189,25 @@ func parsePositional(fs *flag.FlagSet, args []string) (pos string, n int, err er
 	return ops[0], len(ops), nil
 }
 
+// parseNoOperands parses args into fs for a command that takes no
+// positional argument, and returns the exit code of a parse failure or of a
+// leftover argument, having written the reason, or -1 when the parse
+// succeeds. flag.Parse stops at the first argument that is neither a flag
+// nor a flag's value, so without the check a pasted value that a shell
+// split in two would drop every flag after the split without an error.
+//
+// Spec: §7.3.1 (Layer CLI)
+func parseNoOperands(fs *flag.FlagSet, args []string) int {
+	if err := fs.Parse(args); err != nil {
+		return parseExit(err)
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(fs.Output(), "error: unexpected argument %q; %s takes no positional argument, so the flags after it were not read\n", fs.Arg(0), fs.Name())
+		return 2
+	}
+	return -1
+}
+
 const usage = `usage: podium <command> [flags]
 
 Commands:
@@ -1250,7 +1269,7 @@ func lintCmd(args []string) int {
 	// §4.4: prose URL references are validated by an HTTP HEAD (200/3xx)
 	// by default; --offline (or PODIUM_INGEST_OFFLINE=true) skips the
 	// network probe and validates only bundled-file references.
-	offline := fs.Bool("offline", false, "skip the §4.4 URL HEAD check (validate bundled files only)")
+	offline := fs.Bool("offline", false, "skip the URL HEAD check (validate bundled files only)")
 	asJSON := fs.Bool("json", false, "write one JSON object with the diagnostics, the refused artifacts, and the counts")
 	failOnFlag := fs.String("fail-on", string(lint.SeverityError), "lowest severity that fails the run: error or warning")
 	fs.SetOutput(os.Stderr)

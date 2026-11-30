@@ -386,9 +386,14 @@ The registry signs each artifact version at ingest with a registry-managed
 Ed25519 key, and signing is on by default. Each response carries a delivery
 signature over the served record. The MCP server and server-source
 `podium sync` verify it before they write anything, as step 2 of the
-materialization pipeline. [Verifying deliveries](../consuming/verifying-deliveries)
-covers the verification policy a consumer applies, and
-[Signing keys](../deployment/operations/signing-keys) covers the key itself.
+materialization pipeline.
+
+A layer can also carry author attestations: signatures that the layer
+repository's CI makes over the digests of its artifacts. The registry verifies
+them at each ingest against the layer's trust policy, and a consumer can verify
+them again under a policy of its own.
+[Signing and attestation](../signing-and-attestation/) covers what each
+signature protects, the registry's key, and the setup of both.
 
 ### Audit
 

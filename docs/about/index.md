@@ -1,6 +1,6 @@
 ---
 title: About
-nav_order: 7
+nav_order: 8
 description: "Project context for Podium: implementation status, contributing, the live vector backend tests, governance, and the changelog."
 ---
 
