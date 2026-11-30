@@ -7,6 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/manifest"
 )
 
@@ -95,7 +96,7 @@ func withUserOnlyFrontmatter(b []byte) []byte {
 		return injectFrontmatterLine(b, "", userOnlyKey, "true")
 	}
 	var doc yaml.Node
-	if yaml.Unmarshal(fm, &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+	if yamlsafe.Unmarshal(fm, &doc) != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
 		return injectFrontmatterLine(b, "", userOnlyKey, "true")
 	}
 	root := doc.Content[0]
@@ -285,7 +286,7 @@ func openAIYAMLFile(dir string, src Source) File {
 // order are not preserved.
 func openAIYAMLPolicy(authored []byte) []byte {
 	var doc map[string]any
-	if yaml.Unmarshal(authored, &doc) != nil || len(doc) == 0 {
+	if yamlsafe.Unmarshal(authored, &doc) != nil || len(doc) == 0 {
 		return []byte(minimalOpenAIYAML)
 	}
 	doc["policy"] = withImplicitInvocationOff(doc["policy"])

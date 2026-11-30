@@ -6,6 +6,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/manifest"
 )
 
@@ -36,7 +37,7 @@ func withClaudeWhenToUse(b []byte, src Source) []byte {
 		return b
 	}
 	var doc yaml.Node
-	if yaml.Unmarshal(fm, &doc) != nil || len(doc.Content) == 0 {
+	if yamlsafe.Unmarshal(fm, &doc) != nil || len(doc.Content) == 0 {
 		return b
 	}
 	root := doc.Content[0]

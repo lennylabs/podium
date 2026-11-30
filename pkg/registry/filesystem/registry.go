@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // Errors returned by Open. Tests assert against them via errors.Is. Codes
@@ -148,7 +148,7 @@ func readConfig(root string) (Config, bool, error) {
 		return Config{}, false, err
 	}
 	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	if err := yamlsafe.Unmarshal(data, &cfg); err != nil {
 		return Config{}, false, fmt.Errorf("%w: %v", ErrConfigInvalid, err)
 	}
 	return cfg, true, nil

@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 
-	"gopkg.in/yaml.v3"
+	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // MachineConfigName is the name of the machine file in its directory.
@@ -80,7 +80,7 @@ func ReadMachineConfig(opts MachineFileOptions) (*MachineFile, error) {
 		return nil, fmt.Errorf("%w: %s is larger than %d bytes", ErrMachineFileUnsafe, path, maxMachineConfigBytes)
 	}
 	cfg := &SyncConfig{}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	if err := yamlsafe.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if err := CheckRepeatedKeys(data); err != nil {
