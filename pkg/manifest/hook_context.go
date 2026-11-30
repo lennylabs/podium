@@ -29,7 +29,7 @@ func HookContext(src []byte) (map[string]any, error) {
 	}
 	var doc yaml.Node
 	if err := yamlsafe.Unmarshal(fm, &doc); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidYAML, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidYAML, err)
 	}
 	// The keys are checked before the map decode. yaml.v3 panics on a
 	// collection key in a mapping that also holds a merge key, rather than
@@ -38,11 +38,11 @@ func HookContext(src []byte) (map[string]any, error) {
 	// earlier without an error, so a hook would read a value the document
 	// does not show.
 	if err := checkKeys(&doc); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidYAML, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidYAML, err)
 	}
 	m := map[string]any{}
 	if err := yamlsafe.Unmarshal(fm, &m); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidYAML, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidYAML, err)
 	}
 	return m, nil
 }
@@ -134,8 +134,10 @@ func resolvedSkillFields(a *Artifact) map[string]any {
 // refuses a key that is a sequence or a mapping, or an alias to one, and a
 // key whose tag the decoder cannot apply. A key that the mapping itself
 // gives replaces a merged one, and an earlier merge source replaces a later
-// one, as YAML merge keys define, so those are not refused. Each mapping is
-// checked once per key type, so the walk is linear.
+// one, as YAML merge keys define, so those are not refused. The exception is
+// a key of a string-keyed mapping whose scalar is not a string, which the
+// decoder lets a merged key replace, so checkMergedOverOwn refuses it. Each
+// mapping is checked once per key type, so the walk is linear.
 func checkKeys(doc *yaml.Node) error {
 	k := keyChecker{checked: map[keyContext]bool{}, visited: map[*yaml.Node]bool{}}
 	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {
@@ -194,6 +196,12 @@ func (k keyChecker) mapping(m *yaml.Node, stringKeys bool) error {
 		key = stringKey
 	}
 	seen := map[any]bool{}
+	// nonString holds the line of each key of a string-keyed mapping whose
+	// scalar is not a string, such as 1 or true, by the string it decodes
+	// to. Only the root can hold one, since a nested mapping with such a key
+	// decodes with Go-value keys.
+	nonString := map[string]int{}
+	var merges []*yaml.Node
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		line := m.Content[i].Line
 		kn := resolveAlias(m.Content[i])
@@ -204,6 +212,7 @@ func (k keyChecker) mapping(m *yaml.Node, stringKeys bool) error {
 			if err := k.merge(m.Content[i+1], stringKeys); err != nil {
 				return err
 			}
+			merges = append(merges, m.Content[i+1])
 			continue
 		}
 		v, err := key(kn)
@@ -214,11 +223,66 @@ func (k keyChecker) mapping(m *yaml.Node, stringKeys bool) error {
 			return fmt.Errorf("line %d: two keys of one mapping decode to the key %v", line, v)
 		}
 		seen[v] = true
+		if s, ok := v.(string); ok && stringKeys && kn.ShortTag() != "!!str" {
+			nonString[s] = line
+		}
 		if err := k.value(m.Content[i+1]); err != nil {
 			return err
 		}
 	}
+	return checkMergedOverOwn(nonString, merges)
+}
+
+// checkMergedOverOwn refuses a key of a string-keyed mapping whose scalar is
+// not a string and that a merge source of the mapping also gives. yaml.v3
+// records the mapping's own key as the value its scalar resolves to, such as
+// the int 1, and the merged key as the string "1", so the two do not match
+// and the merged value replaces the mapping's own, which YAML merge keys
+// define the other way round. A hook would read a value the document does
+// not show for that key.
+func checkMergedOverOwn(nonString map[string]int, merges []*yaml.Node) error {
+	if len(nonString) == 0 || len(merges) == 0 {
+		return nil
+	}
+	merged := map[string]bool{}
+	seen := map[*yaml.Node]bool{}
+	for _, v := range merges {
+		mergedStringKeys(v, merged, seen)
+	}
+	for s, line := range nonString {
+		if merged[s] {
+			return fmt.Errorf("line %d: the key %s is also given by a merge source, and the decode would keep the merged value", line, s)
+		}
+	}
 	return nil
+}
+
+// mergedStringKeys adds to out the string each key decodes to that the merge
+// sources in v supply, a mapping or a sequence of mappings, including the
+// keys the sources merge in turn. seen keeps the walk linear.
+func mergedStringKeys(v *yaml.Node, out map[string]bool, seen map[*yaml.Node]bool) {
+	v = resolveAlias(v)
+	sources := []*yaml.Node{v}
+	if v.Kind == yaml.SequenceNode {
+		sources = v.Content
+	}
+	for _, src := range sources {
+		src = resolveAlias(src)
+		if src.Kind != yaml.MappingNode || seen[src] {
+			continue
+		}
+		seen[src] = true
+		for i := 0; i+1 < len(src.Content); i += 2 {
+			kn := resolveAlias(src.Content[i])
+			if kn.ShortTag() == "!!merge" {
+				mergedStringKeys(src.Content[i+1], out, seen)
+				continue
+			}
+			if s, err := stringKey(kn); err == nil {
+				out[s.(string)] = true
+			}
+		}
+	}
 }
 
 // merge checks the merge sources in v, a mapping or a sequence of mappings,

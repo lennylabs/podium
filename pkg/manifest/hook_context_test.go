@@ -201,3 +201,42 @@ func TestHookManifest_TakesTheServedVersion(t *testing.T) {
 		t.Errorf("HookManifest = %v, %v, want the declared version", m, err)
 	}
 }
+
+// Spec: §4.1 (Unparseable manifests), §6.6 — a top-level key whose scalar
+// is not a string and that a merge source also gives is refused, because the
+// decode lets the merged value replace the mapping's own. A string key the
+// mapping gives keeps its own value, and a merged non-string key that the
+// mapping does not give is kept.
+func TestHookContext_TopLevelNonStringKeyAlsoMerged(t *testing.T) {
+	t.Parallel()
+	for name, doc := range map[string]string{
+		"int":                  "<<: {1: source}\n1: parent\n",
+		"int before the merge": "1: parent\n<<: {1: source}\n",
+		"bool":                 "<<: {true: source}\ntrue: parent\n",
+		"float":                "<<: {1.5: source}\n1.5: parent\n",
+		"timestamp":            "<<: {2001-12-14: source}\n2001-12-14: parent\n",
+		"quoted merged key":    "<<: {\"1\": source}\n1: parent\n",
+		"sequence of sources":  "<<: [{a: x}, {1: source}]\n1: parent\n",
+		"merge inside a merge": "<<: {<<: {1: source}}\n1: parent\n",
+	} {
+		_, err := HookContext([]byte("---\n" + doc + "---\n"))
+		if !errors.Is(err, ErrInvalidYAML) || !strings.Contains(err.Error(), "also given by a merge source") {
+			t.Errorf("%s: HookContext = %v, want ErrInvalidYAML naming the merged key", name, err)
+		}
+	}
+
+	m, err := HookContext([]byte("---\n<<: {a: source, 2: merged}\na: parent\n1: own\n---\n"))
+	if err != nil {
+		t.Fatalf("HookContext = %v, want the keys kept", err)
+	}
+	if m["a"] != "parent" || m["2"] != "merged" || m["1"] != "own" {
+		t.Errorf("HookContext = %v, want a: parent, 2: merged, 1: own", m)
+	}
+	nested, err := HookContext([]byte("---\ny: {<<: {1: source}, 1: parent}\n---\n"))
+	if err != nil {
+		t.Fatalf("HookContext of a nested merge = %v, want it kept", err)
+	}
+	if y, _ := nested["y"].(map[any]any); y[1] != "parent" {
+		t.Errorf("y = %#v, want the mapping's own 1: parent", nested["y"])
+	}
+}
