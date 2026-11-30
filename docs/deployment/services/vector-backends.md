@@ -274,7 +274,7 @@ When the [semantic overlap](#semantic-overlap) check is on, a re-embed pass also
 
 ### Model changes on pgvector and sqlite-vec
 
-Model versioning applies to the collocated backends only. `pgvector` and `sqlite-vec` tag each row with the embedding model. While a re-embed is in flight, they restrict a query to the current model. They drop the previous model's rows once a full pass completes. A pass scoped with `--only-missing` or `--since` purges nothing.
+Model versioning applies to the collocated backends only. `pgvector` and `sqlite-vec` tag each row with the embedding model. While a re-embed is in flight, they restrict a query to the current model. They drop the previous model's rows once a full pass completes without a failure. A full pass in which an embedding failed purges nothing, so each artifact whose new embedding failed keeps the row it had until a later full pass completes without a failure. A pass scoped with `--only-missing` or `--since` purges nothing.
 
 ### Model changes on Pinecone, Weaviate Cloud, and Qdrant Cloud
 
