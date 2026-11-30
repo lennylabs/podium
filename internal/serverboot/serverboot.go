@@ -3065,7 +3065,29 @@ func (c *Config) SettingErrors() []error {
 	if err := c.idpGroupMappingError(); err != nil {
 		errs = append(errs, err)
 	}
+	if err := c.defaultLayerVisibilityError(); err != nil {
+		errs = append(errs, err)
+	}
 	return append(errs, c.attestation.errs...)
+}
+
+// defaultLayerVisibilityError is the config.invalid refusal of a default
+// layer visibility off the list, or nil. validate returns it and
+// SettingErrors reports it.
+//
+// §13.12: the default layer visibility is public, organization, or private.
+// An earlier release also accepted users on the register path and stamped
+// the registrant's subject on an admin-defined layer, where §4.6 matches it
+// by email as well; any value off the list is refused so a stale setting is
+// named rather than read as private.
+//
+// Spec: §13.12
+func (c *Config) defaultLayerVisibilityError() error {
+	switch c.defaultLayerVisibility {
+	case "", "public", "organization", "private":
+		return nil
+	}
+	return fmt.Errorf("config.invalid: PODIUM_DEFAULT_LAYER_VISIBILITY (default_layer_visibility) must be public, organization, or private, got %q", c.defaultLayerVisibility)
 }
 
 // idpGroupMappingError is the config.invalid_idp_group_mapping refusal of the
@@ -3147,6 +3169,9 @@ func (c *Config) validate() error {
 	case "", "registry-key", "none":
 	default:
 		return fmt.Errorf("config.invalid_sign_mode: PODIUM_SIGN must be registry-key or none, got %q", c.signMode)
+	}
+	if err := c.defaultLayerVisibilityError(); err != nil {
+		return err
 	}
 	// §6.3.1 / §13.12: a non-empty PODIUM_IDP_GROUP_MAPPING that does not
 	// resolve to a table, and a PODIUM_IDP_GROUP_MAPPING_STRICT that is
