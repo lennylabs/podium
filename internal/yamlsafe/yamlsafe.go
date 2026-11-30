@@ -18,7 +18,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"runtime"
 	"runtime/debug"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -32,7 +34,7 @@ var ErrUnprocessable = errors.New("yaml: the decoder cannot process the document
 // decoder, or inside an UnmarshalYAML method it calls, returns an error that
 // wraps ErrUnprocessable.
 func Unmarshal(data []byte, out any) (err error) {
-	defer recoverDecode(&err, func() string { return fmt.Sprintf("unmarshal of %d bytes into %T", len(data), out) })
+	defer recoverDecode(&err, decodeSite{what: "unmarshal", bytes: len(data), out: out})
 	return yaml.Unmarshal(data, out)
 }
 
@@ -40,22 +42,94 @@ func Unmarshal(data []byte, out any) (err error) {
 // inside an UnmarshalYAML method it calls, returns an error that wraps
 // ErrUnprocessable.
 func Decode(n *yaml.Node, out any) (err error) {
-	defer recoverDecode(&err, func() string { return fmt.Sprintf("decode of the node at line %d into %T", n.Line, out) })
+	site := decodeSite{what: "decode", line: -1, out: out}
+	if n != nil {
+		site.line = n.Line
+	}
+	defer recoverDecode(&err, site)
 	return n.Decode(out)
 }
+
+// decodeSite names a decode for the log line of a recovered panic. Its fields
+// are read before the decode runs, so formatting it after a panic reads no
+// value the panic may have left invalid, such as the line of a nil node.
+type decodeSite struct {
+	what  string
+	bytes int
+	line  int
+	out   any
+}
+
+// String renders the site for the log line. Formatting ints and the dynamic
+// type of out cannot panic.
+func (s decodeSite) String() string {
+	if s.what == "unmarshal" {
+		return fmt.Sprintf("unmarshal of %d bytes into %T", s.bytes, s.out)
+	}
+	if s.line < 0 {
+		return fmt.Sprintf("decode of a nil node into %T", s.out)
+	}
+	return fmt.Sprintf("decode of the node at line %d into %T", s.line, s.out)
+}
+
+// modulePrefix is the import-path prefix of this module's packages.
+const modulePrefix = "github.com/lennylabs/podium/"
 
 // recoverDecode turns a panic of the decode it is deferred in into an error.
 // yaml.v3 leaves no state behind a decode, so the caller can go on after it.
 //
-// The panic can also come from a defect in one of this module's UnmarshalYAML
-// methods, such as a nil dereference, whose error alone reads as "invalid
-// memory address" in a layer author's rejection reason. The stack is logged
-// on the process that decoded, with what the decode was, so an operator or a
-// developer can tell the two apart; the returned error carries no stack text,
-// because it reaches clients. context is called only on a panic.
-func recoverDecode(err *error, context func() string) {
-	if r := recover(); r != nil {
-		log.Printf("yamlsafe: the YAML decoder panicked in the %s: %v\n%s", context(), r, debug.Stack())
-		*err = fmt.Errorf("%w: %v", ErrUnprocessable, r)
+// Every recovered panic is logged in one line that names the decode and the
+// panic value, so an operator sees which document failed. A document that
+// makes yaml.v3 itself panic needs nothing more, and a layer of many such
+// files must not fill the log with stack dumps. A panic that starts in this
+// module's code, such as a nil dereference in an UnmarshalYAML method, is a
+// defect whose error alone reads as "invalid memory address" in a layer
+// author's rejection reason, so its stack follows the line. The returned
+// error, which reaches clients, carries no stack text. Nothing in this
+// function can panic again while the first panic is being recovered.
+func recoverDecode(err *error, site decodeSite) {
+	r := recover()
+	if r == nil {
+		return
 	}
+	if panicStartsInModule() {
+		log.Printf("yamlsafe: the YAML decoder panicked in the %s: %v\n%s", site, r, debug.Stack())
+	} else {
+		log.Printf("yamlsafe: the YAML decoder panicked in the %s: %v", site, r)
+	}
+	*err = fmt.Errorf("%w: %v", ErrUnprocessable, r)
+}
+
+// panicStartsInModule reports whether the first frame below the deepest
+// runtime.gopanic on the stack that is not in package runtime belongs to
+// this module. The deepest gopanic is the original panic: yaml.v3 re-panics
+// a runtime error from its own deferred handler, which adds a later gopanic
+// above the frames of the first.
+func panicStartsInModule() bool {
+	pcs := make([]uintptr, 128)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	var stack []string
+	for {
+		f, more := frames.Next()
+		stack = append(stack, f.Function)
+		if !more {
+			break
+		}
+	}
+	origin := -1
+	for i, fn := range stack {
+		if fn == "runtime.gopanic" {
+			origin = i
+		}
+	}
+	if origin < 0 {
+		return false
+	}
+	for _, fn := range stack[origin+1:] {
+		if strings.HasPrefix(fn, "runtime.") {
+			continue
+		}
+		return strings.HasPrefix(fn, modulePrefix)
+	}
+	return false
 }

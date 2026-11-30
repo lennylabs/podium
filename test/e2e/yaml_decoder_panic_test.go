@@ -21,21 +21,24 @@ const decoderPanicSkill = "---\nname: bad\ndescription: d\n<<: {license: x}\n? [
 // decoderPanicSyncYAML is the same construct in a sync.yaml.
 const decoderPanicSyncYAML = "x: &s {a: 1}\ndefaults:\n  <<: *s\n  ? {a: b}\n"
 
-// goPanic matches the first line of the report the Go runtime writes when a
-// panic ends the process. The stack that yamlsafe logs for a recovered panic
-// is introduced by its own log line, so it does not match.
-var goPanic = regexp.MustCompile(`(?m)^panic: `)
+// goCrash matches the first line of the report the Go runtime writes when a
+// panic or a fatal error ends the process.
+var goCrash = regexp.MustCompile(`(?m)^(panic: |fatal error: )`)
 
-// wantNoPanic fails when output carries a panic that ended the process, and
-// when it lacks the log line of the recovered decoder panic, which names the
-// decode and carries the stack for an operator.
+// wantNoPanic fails when output carries a panic or a fatal error that ended
+// the process, when it lacks the one-line log of the recovered decoder panic,
+// and when that log carries a stack: the documents here make yaml.v3 itself
+// panic, so the line alone is logged.
 func wantNoPanic(t *testing.T, output, what string) {
 	t.Helper()
-	if goPanic.MatchString(output) {
+	if goCrash.MatchString(output) {
 		t.Fatalf("%s crashed:\n%s", what, output)
 	}
-	if !strings.Contains(output, "yamlsafe: the YAML decoder panicked in the ") || !strings.Contains(output, "goroutine ") {
-		t.Errorf("%s did not log the recovered panic with its stack:\n%s", what, output)
+	if !strings.Contains(output, "yamlsafe: the YAML decoder panicked in the ") {
+		t.Errorf("%s did not log the recovered panic:\n%s", what, output)
+	}
+	if strings.Contains(output, "goroutine ") {
+		t.Errorf("%s logged a stack for a panic inside yaml.v3:\n%s", what, output)
 	}
 }
 

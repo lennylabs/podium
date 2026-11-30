@@ -94,11 +94,13 @@ type holder struct {
 	Field nilDeref `yaml:"field"`
 }
 
-// Spec: §4.1 (Unparseable manifests) — a recovered panic is logged with the
-// decode it happened in and its stack, so a defect in an UnmarshalYAML method
-// can be told apart from a document the decoder cannot process, and the
-// returned error, which reaches clients, carries neither. The test captures
-// the standard logger, so it does not run in parallel.
+// Spec: §4.1 (Unparseable manifests) — every recovered panic is logged in one
+// line that names the decode and the panic value. A panic that starts in this
+// module's code, a defect in an UnmarshalYAML method, adds its stack; a
+// document that makes yaml.v3 panic logs the line alone, so a layer of many
+// such files does not fill the log. The returned error, which reaches
+// clients, carries no stack. The test captures the standard logger, so it
+// does not run in parallel.
 func TestRecoveredPanicIsLoggedWithItsStack(t *testing.T) {
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
@@ -133,6 +135,18 @@ func TestRecoveredPanicIsLoggedWithItsStack(t *testing.T) {
 	}
 	want := fmt.Sprintf("yamlsafe: the YAML decoder panicked in the unmarshal of %d bytes into *yamlsafe.target: runtime error: hash of unhashable type", len(mergeWithMappingKey))
 	if !strings.Contains(buf.String(), want) {
+		t.Errorf("log does not contain %q:\n%s", want, buf.String())
+	}
+	if n := strings.Count(buf.String(), "\n"); n != 1 || strings.Contains(buf.String(), "goroutine ") {
+		t.Errorf("a panic inside yaml.v3 logged %d lines, want the one line without a stack:\n%s", n, buf.String())
+	}
+
+	buf.Reset()
+	var m map[string]any
+	if err := Decode(nil, &m); !errors.Is(err, ErrUnprocessable) {
+		t.Fatalf("Decode of a nil node = %v, want ErrUnprocessable", err)
+	}
+	if want := "yamlsafe: the YAML decoder panicked in the decode of a nil node into *map[string]interface {}"; !strings.Contains(buf.String(), want) {
 		t.Errorf("log does not contain %q:\n%s", want, buf.String())
 	}
 }
