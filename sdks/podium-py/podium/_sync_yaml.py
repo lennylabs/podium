@@ -48,7 +48,9 @@ _TAG = "tag:yaml.org,2002:"
 _STR, _BOOL, _NULL, _MERGE = _TAG + "str", _TAG + "bool", _TAG + "null", _TAG + "merge"
 
 
-_BOM = "\ufeff".encode("utf-8")
+# The byte order marks of the encodings yaml.v3 reads: UTF-8, UTF-16LE, and
+# UTF-16BE.
+_BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
 
 
 class BlockError(ValueError):
@@ -198,8 +200,14 @@ def _loader():
     except ImportError as exc:  # pragma: no cover - PyYAML is a dependency of the package
         raise BlockError("the PyYAML package is not installed") from exc
 
-    class Loader(yaml.SafeLoader):
+    from ._yaml_v3_scanner import Scanner
+
+    class Loader(Scanner, yaml.SafeLoader):
         """A loader that builds the node graph that gopkg.in/yaml.v3 builds.
+
+        It scans the text by yaml.v3's rules where PyYAML's differ
+        (``_yaml_v3_scanner.Scanner``), so a text that nests no deeper than
+        ``MAX_DEPTH`` loads here exactly when it loads in Go.
 
         A plain scalar takes the tag that yaml.v3 resolves it to, a quoted or
         block scalar is a string, and an explicit tag stays as written. An
@@ -482,10 +490,10 @@ def _read(path: str, user: bool) -> Block | None:
         return None
     except OSError as exc:
         raise BlockError(f"cannot read the file: {exc}") from exc
-    # yaml.v3 skips a second byte order mark at the start of the stream, and
-    # then misreads the columns after it, where PyYAML reads the mark as text
-    # and so reads no block where Go reads one; a second mark refuses.
-    if raw.startswith(_BOM * 2):
+    # yaml.v3 skips a second byte order mark at the start of the stream and
+    # then misreads the columns after it, so the Go reader refuses such a
+    # file (checkLeadingMarks), and so does this one.
+    if any(raw.startswith(m * 2) for m in _BOMS):
         raise BlockError("the file begins with a second byte order mark")
     doc = _compose(raw)
     _check_acyclic(doc)

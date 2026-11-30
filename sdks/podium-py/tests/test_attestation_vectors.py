@@ -362,19 +362,9 @@ def test_bundle_vectors(case):
 # ---------------------------------------------------------------------------
 
 
-# The sync_yaml_block cases that Go reads and the PyYAML scanner refuses,
-# which fails closed (§7.6.3): PyYAML takes no tab after a plain scalar or
-# after the ":" of a block mapping, where yaml.v3 skips it, and the reader
-# refuses a second byte order mark at the start of the stream, which PyYAML
-# would read as text.
-SYNC_YAML_STRICTER = {
-    "space-tab-after-colon": "PyYAML refuses a tab after the colon of a block mapping",
-    "space-trailing-tab": "PyYAML refuses a tab after a plain scalar",
-    "bom-two-at-start": "a second byte order mark at the start, after which yaml.v3 misreads columns",
-    "bom-three-at-start": "a second byte order mark at the start, after which yaml.v3 misreads columns",
-}
-
-
+# The client reads every sync_yaml_block case as Go reads it, the cases that
+# PyYAML's own scanner reads otherwise included (§7.6.3).
+#
 # Spec: §4.7.11 (Keys), §7.5 (Author attestation), §7.5.2 (defaults.attestation), §7.6.3
 @_cases(CONSUMER, "sync_yaml_block")
 def test_sync_yaml_block(case, tmp_path):
@@ -383,9 +373,9 @@ def test_sync_yaml_block(case, tmp_path):
     try:
         block = _sync_yaml.read_attestation_block(str(path))
     except _sync_yaml.BlockError:
-        assert case["code"] == "config.attestation_policy_unavailable" or case["name"] in SYNC_YAML_STRICTER
+        assert case["code"] == "config.attestation_policy_unavailable"
         return
-    assert case["code"] == "" and case["name"] not in SYNC_YAML_STRICTER
+    assert case["code"] == ""
     assert (block is not None) is case["block"]
     if block is None:
         return

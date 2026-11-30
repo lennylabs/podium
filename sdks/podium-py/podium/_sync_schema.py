@@ -186,7 +186,9 @@ class _Decoder:
         return True, ("seq", None)
 
     def _is_merge(self, k) -> bool:
-        return self.y._is_scalar(k) and k.value == "<<" and (not getattr(k, "explicit", False) or _short(k.tag) == "merge")
+        # isMerge in decode.go: a plain << or one tagged !!merge; a quoted
+        # "<<" is a string key, which the loader tags !!str.
+        return self.y._is_scalar(k) and k.value == "<<" and _short(k.tag) == "merge"
 
     def _unique(self, n) -> bool:
         seen: set[tuple[str, str]] = set()

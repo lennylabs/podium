@@ -568,9 +568,80 @@ def test_parse_duration_accepts_what_go_accepts(text, ns):
         "2562047h2562047h",
         "99999999999999999999ns",
         "-9223372036854775809ns",
+        "9223372036854775808ns9223372036854775808ns",
+        "9223372036854775808ns9223372036854775808ns1h",
         "١s",
     ],
 )
 def test_parse_duration_refuses_what_go_refuses(text):
     with pytest.raises(ValueError):
         parse_duration_ns(text)
+
+
+_ATT = "defaults:\n  attestation:\n"
+_FLOW = "---\ndefaults: {attestation: {policy: require}}\n"
+
+
+# Spec: §7.5.2 (defaults.attestation), §7.6.3 — the scanner rules of yaml.v3
+# that podium/_yaml_v3_scanner.py ports. Each outcome is the Go reader's
+# (pkg/sync.ReadAttestationBlock): the value of the key, "absent" for a file
+# that sets no block, or None for a file that it refuses.
+@pytest.mark.parametrize(
+    "text, key, want",
+    [
+        ("% x\n" + _FLOW, "policy", None),
+        ("%YAML: 1.1\n" + _FLOW, "policy", None),
+        ("%YAML 1\n" + _FLOW, "policy", None),
+        ("%YAML 100.1\n" + _FLOW, "policy", None),
+        ("%YAML .1\n" + _FLOW, "policy", None),
+        ("%YAML 1.1 x\n" + _FLOW, "policy", None),
+        ("%YAML 1.1#c\n" + _FLOW, "policy", "require"),
+        ("%TAG !e! tag:yaml.org,2002:\n---\ndefaults: {attestation: {policy: !e!str require}}\n", "policy", "require"),
+        ("%TAG !e!tag:x,2000:\n" + _FLOW, "policy", None),
+        ("%TAG !e! tag:x,2000:x\n" + _FLOW, "policy", "require"),
+        ("%TAG\t!e!\ttag:yaml.org,2002:\t# c\n---\ndefaults: {attestation: {policy: !e!str require}}\n", "policy", "require"),
+        ("]\ndefaults: {attestation: {policy: require}}\n", "policy", None),
+        ("&a]\n" + _ATT + "    policy: require\n", "policy", "absent"),
+        (_ATT + "    policy_file: |0\n      p.json\n", "policy_file", None),
+        (_ATT + "    policy_file: |-x\n      p.json\n", "policy_file", None),
+        (_ATT + "    policy_file: |2-\n        p.json\n", "policy_file", "  p.json"),
+        (_ATT + "    policy_file: >-#c\n      p.json\n", "policy_file", "p.json"),
+        (_ATT + "    policy: !<tag:yaml.org,2002:str> require\n", "policy", "require"),
+        (_ATT + "    policy: !<tag:yaml.org,2002:str require\n", "policy", None),
+        (_ATT + "    policy: ! require\n", "policy", "require"),
+        (_ATT + "    policy: !!str,x require\n", "policy", None),
+        (_ATT + "    policy_file: a\n\n\n      b\n", "policy_file", "a\n\nb"),
+        (_ATT + "    policy_file: a\u2028      b\n", "policy_file", "a\u2028b"),
+        (_ATT + "    policy_file: a\n\t    b\n", "policy_file", None),
+        (_ATT + "    policy_file: a\n      \tb\n", "policy_file", "a b"),
+        (_ATT + "    policy_file: a\n---\n", "policy_file", "a"),
+        (_ATT + "    policy_file: |\n      p.json\n     \tq\n", "policy_file", None),
+        (_ATT + "    policy_file: |2\n      p.json\n  \t\n", "policy_file", None),
+        ("? x\t# c\n: 1\n" + _ATT + "    policy: require\n", "policy", "require"),
+        ("--- # a\n\t\n# b\n" + _ATT + "    policy: require\n", "policy", "require"),
+        ("defaults: # a\n\t\n# b\n  attestation:\n    policy: require\n", "policy", None),
+        (_ATT + "    policy: require\n---\nx\ny: 1\n", "policy", None),
+        (_ATT + "    overlay: allow\t\n    policy:\trequire\n", "policy", "require"),
+    ],
+)
+def test_yaml_v3_scanner_rules(tmp_path, text, key, want):
+    if want is None:
+        with pytest.raises(sy.BlockError):
+            _read(tmp_path, text)
+        return
+    block = _read(tmp_path, text)
+    if want == "absent":
+        assert block is None
+    else:
+        assert block.get(key) == want
+
+
+# Spec: §7.5.2 (defaults.attestation), §7.6.3 — a second byte order mark at
+# the start, in any encoding that yaml.v3 reads, refuses the file, as Go's
+# checkLeadingMarks refuses it; one mark is stripped.
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be"])
+def test_second_byte_order_mark_refuses(tmp_path, encoding):
+    text = "\ufeff" + _ATT + "    policy: require\n"
+    assert _read(tmp_path, text.encode(encoding)).get("policy") == "require"
+    with pytest.raises(sy.BlockError):
+        _read(tmp_path, ("\ufeff" + text).encode(encoding))
