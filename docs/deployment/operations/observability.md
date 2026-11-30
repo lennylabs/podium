@@ -14,7 +14,7 @@ The following table summarizes each signal, the setting that turns it on, and th
 |:--|:--|:--|:--|:--|
 | Audit records | Registry | `PODIUM_AUDIT_LOG_PATH` | The file `~/.podium/audit.log` | [Audit log](#audit-log), [Audit destinations](#audit-destinations) |
 | Audit records | `podium-mcp` | `PODIUM_AUDIT_SINK` | Off | [Record local audit from podium-mcp](#record-local-audit-from-podium-mcp) |
-| Prometheus metrics | Registry | `PODIUM_METRICS` | On, at `/metrics` | [Registry metrics](#registry-metrics) |
+| Prometheus metrics | Registry | `PODIUM_METRICS`, `PODIUM_METRICS_TOKEN`, `PODIUM_METRICS_ADDR` | On, at `/metrics` on a loopback bind | [Protect the metrics endpoint](#protect-the-metrics-endpoint) |
 | Prometheus metrics | `podium-mcp` | `PODIUM_MCP_METRICS_ADDR` | Off | [podium-mcp metrics](#podium-mcp-metrics) |
 | Traces | Registry and `podium-mcp` | `PODIUM_TRACING` or `OTEL_EXPORTER_OTLP_ENDPOINT` | Off | [Tracing](#tracing) |
 | Notifications | Registry | `PODIUM_NOTIFICATION_PROVIDER` | Off | [Notifications](#notifications) |
@@ -269,11 +269,38 @@ SIGKILL, a crash, and other forced terminations skip the flush. [Shutdown](../..
 
 ## Metrics
 
-The registry serves Prometheus metrics at `/metrics` by default. Set `PODIUM_METRICS=false` to remove the endpoint.
+The registry serves Prometheus metrics at `/metrics` by default, under the protection rule in [Protect the metrics endpoint](#protect-the-metrics-endpoint). Set `PODIUM_METRICS=false` to remove the endpoint.
 
 `podium-mcp` is a stdio process with no listener of its own. It serves metrics only when `PODIUM_MCP_METRICS_ADDR`, the `--metrics-addr` flag, or the `metrics-addr` config-file key names a bind address, such as `127.0.0.1:9090`.
 
 The repository holds a reference Grafana dashboard at `deploy/grafana-dashboard.json`.
+
+### Protect the metrics endpoint
+
+The registry's metrics count activity in every tenant and every layer, including layers a given caller cannot see, so the registry does not serve them to every caller of its API. Two environment variables control where `/metrics` is served and who can read it:
+
+| Variable | Effect |
+|:--|:--|
+| `PODIUM_METRICS_TOKEN` | A bearer token of at least 32 characters with no whitespace. `/metrics` answers only a request that carries `Authorization: Bearer <token>`, and refuses every other request with `403 auth.forbidden`. |
+| `PODIUM_METRICS_ADDR` | A `host:port` address for a separate listener that serves `/metrics` and no other route. The main listener then serves no `/metrics`. The token applies on this listener when it is set. |
+
+With neither variable set, the main listener serves `/metrics` only when it binds a loopback address, as a single-node registry does by default. On any other bind, such as `0.0.0.0:8080` in a container, the registry serves no `/metrics` and logs a line at startup that names both variables.
+
+A token that is too short or holds whitespace, and an address that is not `host:port`, refuse the start with `config.invalid`. An address the registry cannot bind also refuses the start.
+
+To scrape with a token, store it in a file that Prometheus reads and reference the file from the scrape configuration:
+
+```yaml
+scrape_configs:
+  - job_name: podium
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/podium-metrics-token
+    static_configs:
+      - targets: ["podium.internal:8080"]
+```
+
+To scrape a separate listener instead, set `PODIUM_METRICS_ADDR=0.0.0.0:9090`, keep port 9090 off the ingress or load balancer that exposes the API, and point the target at that port.
 
 ### Registry metrics
 
@@ -282,7 +309,7 @@ The repository holds a reference Grafana dashboard at `deploy/grafana-dashboard.
 | `podium_request_duration_seconds{endpoint}` | Histogram | Latency per endpoint. |
 | `podium_request_total{endpoint}` | Counter | Requests per endpoint. |
 | `podium_request_errors_total{endpoint}` | Counter | Responses with a status at or above 400, per endpoint. |
-| `podium_visibility_denied_total` | Counter | Reads rejected by visibility filtering. |
+| `podium_visibility_denied_total` | Counter | `load_artifact` requests and bulk-load items answered as not found, whether the ID does not exist, is held only in layers the caller cannot see, or is outside the caller's read scope. |
 | `podium_cache_hits_total`, `podium_cache_misses_total` | Counter | Hits and misses on the cache of `DOMAIN.md` import-glob expansions. |
 | `podium_ingest_success_total`, `podium_ingest_failure_total` | Counter | Ingest attempts that succeeded or failed. |
 | `podium_vector_outbox_depth` | Gauge | Pending rows in the external-vector-backend outbox. |
@@ -300,7 +327,7 @@ The meta-tool endpoints carry these latency targets at p99:
 Read the metrics as follows:
 
 - **Error rate.** The per-endpoint error rate is `rate(podium_request_errors_total) / rate(podium_request_total)`.
-- **Visibility denials.** The counter is informational. A sudden spike usually means a layer configuration error rather than an authorization issue.
+- **Visibility denials.** The counter is informational. It moves alike for an ID that does not exist and for one the caller cannot see, so it carries no sign of hidden content. A sudden spike usually means a layer configuration error or a client requesting stale IDs. The `visibility.denied` audit event records only the loads of IDs that exist, and the audit log is the place to tell the two apart.
 - **Cache hit ratio.** The cache key combines the include and exclude patterns with a fingerprint of the caller's visible artifact-ID set. The ratio falls when ingest changes that set frequently, when callers see different subsets of the catalog, or when a domain's globs vary from request to request.
 - **Ingest failures.** Flag a recent rise in `podium_ingest_failure_total`.
 - **Vector outbox.** A rising depth means the drain worker is falling behind. The gauge reads 0 on a collocated backend, which uses no outbox.

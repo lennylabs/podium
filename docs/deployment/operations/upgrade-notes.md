@@ -1,7 +1,7 @@
 ---
 title: Upgrade notes
 nav_order: 5
-description: "Release-specific upgrade steps, newest release first: the 0.8.0 Git snapshot deadline and bounded Git fetch, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
+description: "Release-specific upgrade steps, newest release first: the 0.8.0 protected metrics endpoint, the Git snapshot deadline and bounded Git fetch, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
 ---
 
 # Upgrade notes
@@ -11,6 +11,18 @@ This page lists the upgrade steps that belong to one release, newest release fir
 ## 0.8.0 (unreleased)
 
 The current release is 0.7.0. The notes in this section describe behavior on `main` that ships in 0.8.0.
+
+### Protected metrics endpoint
+
+From 0.8.0, the registry serves `/metrics` without a credential only on a loopback bind. In 0.7.0 it served `/metrics` to anyone who could reach the API, and `podium_visibility_denied_total` moved only when a caller loaded an ID that exists in a layer hidden from them, so any caller could test whether a hidden ID exists.
+
+- A registry that binds a non-loopback address, such as `0.0.0.0:8080` in a container or the Helm chart, serves no `/metrics` after the upgrade until one of the new settings is configured, and logs a line at startup that names them. Before the upgrade, choose one:
+  - Set `PODIUM_METRICS_TOKEN` to a secret of at least 32 characters, and add an `authorization` block with that token to the Prometheus scrape job, as [Protect the metrics endpoint](observability#protect-the-metrics-endpoint) shows.
+  - Set `PODIUM_METRICS_ADDR`, such as `0.0.0.0:9090`, expose that port only to Prometheus, and change the scrape target to that port.
+- A registry on a loopback bind needs no change. Setting `PODIUM_METRICS_TOKEN` there requires the token as well.
+- `podium_visibility_denied_total` now counts every `load_artifact` request and bulk-load item answered as not found, including IDs that do not exist. Alert thresholds on this counter rise accordingly. The `visibility.denied` audit event is unchanged.
+- A token shorter than 32 characters, a token with whitespace, and a `PODIUM_METRICS_ADDR` that is not `host:port` refuse the start with `config.invalid`.
+- A rollback to 0.7.0 ignores both variables and serves `/metrics` to every caller again.
 
 ### Attestation check in podium-mcp
 

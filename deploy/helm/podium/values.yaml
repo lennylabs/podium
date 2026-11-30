@@ -154,7 +154,11 @@ service:
 
 # A prometheus-operator ServiceMonitor was declared here and no template
 # rendered it, so setting it did nothing. It is removed rather than left as a
-# switch that reports success and changes nothing. Scrape /metrics directly.
+# switch that reports success and changes nothing. Scrape /metrics directly:
+# the pod binds a non-loopback address, so set PODIUM_METRICS_TOKEN (through
+# existingSecret) and send it as a bearer token, or set PODIUM_METRICS_ADDR to
+# a port that only Prometheus reaches. With neither, the registry serves no
+# /metrics.
 # The ingress below is rendered; see the `ingress:` block.
 
 podSecurityContext:
