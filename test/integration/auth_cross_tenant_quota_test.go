@@ -148,7 +148,7 @@ func TestAuthCrossTenantQuota_NonInterferenceOverSharedPostgres(t *testing.T) {
 	}
 	mustPutEdge := func(tenant, from, to string) {
 		t.Helper()
-		if err := pg.PutDependency(ctx, tenant, store.DependencyEdge{From: from, To: to, Kind: "delegates_to"}, ""); err != nil {
+		if err := pg.PutDependency(ctx, tenant, store.DependencyEdge{From: from, To: to, Kind: "delegates_to", Layer: "shared"}, ""); err != nil {
 			t.Fatalf("PutDependency(%s %s->%s): %v", tenant, from, to, err)
 		}
 	}

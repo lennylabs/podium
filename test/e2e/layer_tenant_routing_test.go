@@ -512,8 +512,9 @@ func ltrDaveRegisters(t *testing.T, f *ltrFixture, carolH, daveH http.Header) (s
 }
 
 // ltrWebhookRoutes is step 4: the tenant-qualified webhook route checks the
-// delivery signature in globex, answers an unknown tenant segment as an
-// unknown layer, and a secret rotation advertises the globex URL again.
+// delivery signature in globex, answers an unknown tenant segment with the one
+// refusal every unaccepted delivery receives (§7.3.1 Inbound webhook
+// refusals), and a secret rotation advertises the globex URL again.
 func ltrWebhookRoutes(t *testing.T, f *ltrFixture, daveH http.Header, layerID string) {
 	t.Helper()
 	path := "/v1/ingest/webhook/" + f.globexID + "/" + layerID
@@ -523,7 +524,7 @@ func ltrWebhookRoutes(t *testing.T, f *ltrFixture, daveH http.Header, layerID st
 		http.StatusUnauthorized, "ingest.webhook_invalid", "a badly signed delivery to dave's webhook")
 	unknown := "/v1/ingest/webhook/" + core.OrgIDForName("absent-"+f.suffix) + "/" + layerID
 	apiWantCodeAs(t, f.srv, http.MethodPost, unknown, badSig, map[string]any{},
-		http.StatusNotFound, "registry.not_found", "a delivery naming an unknown tenant")
+		http.StatusUnauthorized, "ingest.webhook_invalid", "a delivery naming an unknown tenant")
 
 	st, body := apiDoAs(t, http.MethodPost, f.srv.BaseURL+"/v1/layers/update?id="+layerID, daveH,
 		map[string]any{"rotate_webhook_secret": true})

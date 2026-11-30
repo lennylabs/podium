@@ -109,3 +109,14 @@ func TestDefaultRegistry_RegistersServerSideProviders(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §6.3.3 — an X-Podium-User-Groups value that holds a control
+// character is dropped, so no caller holds a group name that a visibility
+// entry cannot name.
+func TestIdentityFromTrustedHeaders_DropsControlCharacterGroups(t *testing.T) {
+	t.Parallel()
+	id := IdentityFromTrustedHeaders("bob", "", "eng, \x00podium-placeholder ,a\tb,ops", "", "", "")
+	if !reflect.DeepEqual(id.Groups, []string{"eng", "ops"}) {
+		t.Errorf("groups = %q, want [eng ops]", id.Groups)
+	}
+}

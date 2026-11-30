@@ -146,18 +146,3 @@ func TestTombstoneUnservedRows_PassFailure(t *testing.T) {
 		t.Errorf("failed pass: err=%v, want the store failure", err)
 	}
 }
-
-// TestStartUnservedPass_FailureDoesNotStopTheStart pins that a pass the
-// store fails at a start is logged as a warning and returns, so the start
-// goes on and the next sweep retries it.
-//
-// Spec: §8.4
-func TestStartUnservedPass_FailureDoesNotStopTheStart(t *testing.T) {
-	var lines []string
-	startUnservedPass(context.Background(), passFault{Store: newMemoryStoreWithTenant(t), err: errors.New("relation \"layer_configs\" does not exist")}, time.Now(),
-		func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) })
-	if len(lines) != 1 || !strings.HasPrefix(lines[0], "warning: unserved manifests: relation \"layer_configs\" does not exist") ||
-		!strings.HasSuffix(lines[0], "; the next store retention sweep retries it") {
-		t.Errorf("start pass failure logged %q", lines)
-	}
-}

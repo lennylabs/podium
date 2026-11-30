@@ -151,6 +151,21 @@ func TestWriteIngestReport_Classification(t *testing.T) {
 			wantStderr:  []string{"conflict: ops/runbook@2.1.0 rejected (ingest.immutable_violation); bump the version\n"},
 		},
 		{
+			// Spec: §7.3.1 (A version another layer holds) — a conflict that
+			// another layer's concurrent ingest caused says so and does not
+			// direct the author to change the version.
+			name: "concurrent conflict",
+			body: `{"layer":"team","accepted":1,"idempotent":0,
+				"artifacts":[{"id":"ops/oncall","version":"1.0.0","status":"accepted"}],
+				"conflicts":[{"artifact_id":"ops/runbook","version":"2.1.0",
+				"new_hash":"bbb","code":"ingest.immutable_violation","concurrent":true}]}`,
+			wantDropped: 1,
+			wantOK:      true,
+			wantStdout:  []string{"artifact: ops/oncall@1.0.0   layer: team\n"},
+			wantStderr: []string{"conflict: ops/runbook@2.1.0 rejected (ingest.immutable_violation); " +
+				"another layer's ingest stored this version while the cycle ran, and the layer's next ingest stores the artifact\n"},
+		},
+		{
 			// Neither a §3.3 advisory nor a §4.7 embedding failure is a drop:
 			// the artifact is stored and served in both cases.
 			name: "advisory and embedding failure are not drops",
