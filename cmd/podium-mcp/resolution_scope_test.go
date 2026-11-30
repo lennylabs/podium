@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -187,7 +188,7 @@ func TestCredentialScope(t *testing.T) {
 			t.Errorf("a token with another %s kept the scope", name)
 		}
 	}
-	if s("opaque-a") == s("opaque-b") || s("opaque-a") != s("opaque-a") {
+	if s("opaque-a") == s("opaque-b") || s("opaque-a") != credentialScope("opaque-"+"a") {
 		t.Error("opaque tokens are not scoped by their digest")
 	}
 	if s("") == s("opaque-a") || s("") != "anonymous" {
@@ -195,5 +196,35 @@ func TestCredentialScope(t *testing.T) {
 	}
 	if s(scopeTestToken(t, map[string]any{"exp": 1})) == s(scopeTestToken(t, map[string]any{"exp": 2})) {
 		t.Error("a JWT with no subject is not scoped by its digest")
+	}
+}
+
+// Spec: §6.5 (Resolution cache) — under oauth-device-code the scope reads the
+// keychain token without starting the device flow, so a cache-only load stays
+// offline; a missing token or store scopes the call as anonymous, and two
+// accounts in the keychain scope apart.
+func TestStoredCredential_DeviceCode(t *testing.T) {
+	t.Parallel()
+	cfg := &config{identityProvider: "oauth-device-code", oauthAuthEndpoint: "https://idp.acme.com/device", registry: "https://reg.acme.com"}
+	s := newTestServer(t, cfg)
+	s.tokens = nil
+	if got := s.storedCredential(); got != "" {
+		t.Errorf("no token store: credential %q", got)
+	}
+	store := identity.NewMemoryStore()
+	s.tokens = store
+	if got := s.storedCredential(); got != "" {
+		t.Errorf("empty token store: credential %q", got)
+	}
+	empty := s.resolutionScope()
+	alice := scopeTestToken(t, map[string]any{"iss": "https://idp.acme.com", "sub": "alice", "exp": 1})
+	_ = store.Save("https://reg.acme.com", alice)
+	if got := s.storedCredential(); got != alice {
+		t.Errorf("credential = %q, want the expired keychain token, read without a refresh", got)
+	}
+	aliceScope := s.resolutionScope()
+	_ = store.Save("https://reg.acme.com", scopeTestToken(t, map[string]any{"iss": "https://idp.acme.com", "sub": "bob"}))
+	if bobScope := s.resolutionScope(); bobScope == aliceScope || aliceScope == empty || len(aliceScope) != 32 {
+		t.Errorf("scopes: anonymous %q, alice %q, bob %q", empty, aliceScope, bobScope)
 	}
 }

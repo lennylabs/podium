@@ -1918,6 +1918,8 @@ podium cache prune [--dir <path>] [--days <n>] [--dry-run]
 
 The cache lives at `~/.podium/cache/` by default; override it with `PODIUM_CACHE_DIR`. Content cache entries are immutable, so pruning by age is safe.
 
+`podium-mcp` records each `(id, version)` resolution under the registry URL, the `PODIUM_TENANT_ID` value, and the identity of the credential it presents: the issuer, subject, and organization of a JWT, or a digest of any other token. A resolution that another identity or another registry recorded is a cache miss, in every cache mode and when the registry is unreachable. Several identities can therefore share one cache directory without one of them receiving an artifact through another's resolution. A refreshed token of the same identity keeps its resolutions.
+
 ### `podium cache reset-revisions`
 
 Deletes the revision marks `podium-mcp` keeps for `latest` loads.
@@ -1988,7 +1990,7 @@ The tables below list the variables that client processes read: the CLI, `podium
 | `PODIUM_REGISTRY` | Registry source: URL or filesystem path. |
 | `PODIUM_HARNESS` | Default harness adapter. |
 | `PODIUM_OVERLAY_PATH` | Workspace local-overlay path. |
-| `PODIUM_CACHE_DIR` | Content-addressed cache directory. Default `~/.podium/cache/`. |
+| `PODIUM_CACHE_DIR` | Content-addressed cache directory. Default `~/.podium/cache/`. `podium-mcp` keeps its resolutions there per registry and identity. |
 | `PODIUM_CACHE_MODE` | `always-revalidate` (default), `offline-first`, or `offline-only`. |
 | `PODIUM_MATERIALIZE_ROOT` | Default destination for `load_artifact` materialization. |
 | `PODIUM_SYNC_ON_UNPARSEABLE` | `keep` (default) or `remove`: what a filesystem-source `podium sync` does with the previous output of an artifact whose manifest does not parse. `--on-unparseable` overrides it. |
