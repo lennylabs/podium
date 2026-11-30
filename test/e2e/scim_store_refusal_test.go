@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -123,10 +124,12 @@ func TestSCIMTokens_MultiTenantTokenActsOnItsTenant(t *testing.T) {
 }
 
 // Spec: §6.3.1, §13.12 — a multi-tenant start that finds a SCIM directory
-// file of an earlier release moves it to <path>.unimported, imports nothing,
-// and warns; `podium admin scim import --org <org> <file>` then imports it
-// into a named tenant's directory in the metadata store, which the running
-// registry serves at once.
+// file of an earlier release moves it to <path>.unimported.<time>, imports
+// nothing, and warns; `podium admin scim import --org <org> <file>` then
+// imports it into a named tenant's directory in the metadata store, which the
+// running registry serves at once. A second import without --merge finds
+// every record already held, prints each conflict, and fails; with --merge
+// it maps the records onto the stored ones and prints each mapping.
 func TestSCIMStore_LegacyFileMultiTenantImportCommand(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -143,8 +146,8 @@ func TestSCIMStore_LegacyFileMultiTenantImportCommand(t *testing.T) {
 		"PODIUM_SCIM_STORE_PATH="+path,
 		"PODIUM_SCIM_TOKENS=default=default-scim-token-0001",
 	), "serve", "--standalone", "--layer-path", reg)
-	mustExist(t, path+".unimported")
-	if log := srv.log(); !strings.Contains(log, path+".unimported") || !strings.Contains(log, "podium admin scim import --org") {
+	aside := setAsideFileE2E(t, path, "unimported")
+	if log := srv.log(); !strings.Contains(log, aside) || !strings.Contains(log, "podium admin scim import --org") {
 		t.Fatalf("start did not warn about the moved file:\n%s", log)
 	}
 	if st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users", "default-scim-token-0001", "", nil); st != http.StatusOK || strings.Contains(string(body), "alice") {
@@ -152,23 +155,44 @@ func TestSCIMStore_LegacyFileMultiTenantImportCommand(t *testing.T) {
 	}
 
 	res := runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
-		"admin", "scim", "import", "--org", "default", path+".unimported")
-	if res.Exit != 0 || !strings.Contains(res.Stdout, "imported 1 users and 1 groups into tenant default") {
+		"admin", "scim", "import", "--org", "default", aside)
+	if res.Exit != 0 || !strings.Contains(res.Stdout, "into tenant default") || !strings.Contains(res.Stdout, "created 1 users and 1 groups") {
 		t.Fatalf("import: exit %d\nstdout: %s\nstderr: %s", res.Exit, res.Stdout, res.Stderr)
 	}
 	if st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users", "default-scim-token-0001", "", nil); st != http.StatusOK || !strings.Contains(string(body), "alice@acme.com") {
 		t.Fatalf("users after the import = %d %s, want alice", st, body)
 	}
 	res = runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
-		"admin", "scim", "import", "--org", "initech", path+".unimported")
+		"admin", "scim", "import", "--org", "initech", aside)
 	if res.Exit != 1 || !strings.Contains(res.Stderr, `"initech"`) {
 		t.Fatalf("import into an unknown org: exit %d stderr %s", res.Exit, res.Stderr)
 	}
+	res = runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
+		"admin", "scim", "import", "--org", "default", aside)
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "user u-1") || !strings.Contains(res.Stderr, "group g-1") {
+		t.Fatalf("repeat import without --merge: exit %d\nstdout: %s\nstderr: %s", res.Exit, res.Stdout, res.Stderr)
+	}
+	res = runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
+		"admin", "scim", "import", "--org", "default", "--merge", aside)
+	if res.Exit != 0 || !strings.Contains(res.Stdout, "user u-1") || !strings.Contains(res.Stdout, "merged 1 users and 1 groups") {
+		t.Fatalf("repeat import with --merge: exit %d\nstdout: %s\nstderr: %s", res.Exit, res.Stdout, res.Stderr)
+	}
+}
+
+// setAsideFileE2E returns the one file a start set aside for path as kind,
+// whose name carries the start time.
+func setAsideFileE2E(t *testing.T, path, kind string) string {
+	t.Helper()
+	names, err := filepath.Glob(path + "." + kind + ".*")
+	if err != nil || len(names) != 1 || !regexp.MustCompile(`\.`+kind+`\.\d{8}T\d{6}Z$`).MatchString(names[0]) {
+		t.Fatalf("set-aside files for %s = %v, %v; want one <path>.%s.<time>", path, names, err, kind)
+	}
+	return names[0]
 }
 
 // Spec: §6.3.1, §13.4 — a single-tenant start imports a SCIM directory file
 // of an earlier release into the sole tenant once, renames it to
-// <path>.imported, and the imported group then grants its layer.
+// <path>.imported.<time>, and the imported group then grants its layer.
 func TestSCIMStore_LegacyFileSingleTenantImported(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -178,7 +202,7 @@ func TestSCIMStore_LegacyFileSingleTenantImported(t *testing.T) {
 	}
 	priv, pemPath := injKeyPair(t)
 	srv, _ := scimvisStartServer(t, t.TempDir(), "engineering", pemPath, "PODIUM_SCIM_STORE_PATH="+path)
-	mustExist(t, path+".imported")
+	setAsideFileE2E(t, path, "imported")
 	if status, body := injGet(t, srv.BaseURL+"/v1/load_artifact?id=engineering/runbook", injSignJWT(t, priv, injClaims("alice@acme.com"))); status != http.StatusOK {
 		t.Fatalf("alice through the imported group = %d %s\nlog:\n%s", status, body, srv.log())
 	}

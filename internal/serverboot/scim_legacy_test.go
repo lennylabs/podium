@@ -2,6 +2,8 @@ package serverboot
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -36,10 +39,10 @@ func openTestSQLite(t *testing.T) *store.SQLite {
 }
 
 // Spec: §6.3.1, §13.4, §13.12 — a single-tenant start imports a directory
-// file of an earlier release into the sole tenant once, records the data
-// migration, and renames the file to <path>.imported. A later start whose
-// marker is set leaves a file it finds in place and imports nothing.
-func TestMigrateLegacySCIMFile_SingleTenantImportsOnce(t *testing.T) {
+// file of an earlier release into the sole tenant, records the data
+// migration under the digest of the file's content, and sets the file aside
+// as <path>.imported.<time>.
+func TestMigrateLegacySCIMFile_SingleTenantImports(t *testing.T) {
 	buf := captureLog(t)
 	ctx := t.Context()
 	st := openTestSQLite(t)
@@ -48,30 +51,20 @@ func TestMigrateLegacySCIMFile_SingleTenantImportsOnce(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	members, _ := st.SCIMGroupMembers(ctx, "sole", "finance")
-	done, _ := st.DataMigrationApplied(ctx, DataMigrationSCIMDirectoryFile)
+	sum := sha256.Sum256([]byte(legacyDirectory))
+	done, _ := st.DataMigrationApplied(ctx, dataMigrationSCIMFilePrefix+hex.EncodeToString(sum[:]))
 	_, statErr := os.Stat(path)
-	_, importedErr := os.Stat(path + ".imported")
-	if !slices.Equal(members, []string{"alice@acme.com", "bob@acme.com"}) || !done || !errors.Is(statErr, os.ErrNotExist) || importedErr != nil {
-		t.Fatalf("after import: members %v, marker %t, file %v, renamed %v", members, done, statErr, importedErr)
+	if !slices.Equal(members, []string{"alice@acme.com", "bob@acme.com"}) || !done || !errors.Is(statErr, os.ErrNotExist) || len(setAside(t, path, "imported")) != 1 {
+		t.Fatalf("after import: members %v, marker %t, file %v", members, done, statErr)
 	}
-	// A second file at the path after the marker is set is left alone.
-	if err := os.WriteFile(path, []byte(`{"users":[{"ID":"u-9","UserName":"mallory@acme.com","Active":true}]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateLegacySCIMFile(ctx, st, path, false, "sole"); err != nil {
-		t.Fatalf("second start: %v", err)
-	}
-	if _, err := st.GetSCIMUser(ctx, "sole", "u-9"); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("second file imported: %v", err)
-	}
-	if _, err := os.Stat(path); err != nil || !strings.Contains(buf.String(), "imported by an earlier start") {
-		t.Fatalf("second file not left in place with a warning: %v\n%s", err, buf)
+	if !strings.Contains(buf.String(), "created 2 users and 1 groups") {
+		t.Fatalf("log does not count the import:\n%s", buf)
 	}
 }
 
-// Spec: §6.3.1, §13.12 — a multi-tenant start renames the file to
-// <path>.unimported, imports nothing, and logs a warning naming both paths
-// and the import command.
+// Spec: §6.3.1, §13.12 — a multi-tenant start sets the file aside as
+// <path>.unimported.<time>, imports nothing, and logs a warning naming both
+// paths and the import command.
 func TestMigrateLegacySCIMFile_MultiTenantMovesAside(t *testing.T) {
 	buf := captureLog(t)
 	ctx := t.Context()
@@ -81,10 +74,26 @@ func TestMigrateLegacySCIMFile_MultiTenantMovesAside(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	users, _ := st.ListSCIMUsers(ctx, "default-tenant")
-	_, asideErr := os.Stat(path + ".unimported")
 	out := buf.String()
-	if len(users) != 0 || asideErr != nil || !strings.Contains(out, path+".unimported") || !strings.Contains(out, "podium admin scim import --org") {
-		t.Fatalf("multi-tenant: users %v, aside %v, log %q", users, asideErr, out)
+	if len(users) != 0 || len(setAside(t, path, "unimported")) != 1 || !strings.Contains(out, path+".unimported.") || !strings.Contains(out, "podium admin scim import --org") {
+		t.Fatalf("multi-tenant: users %v, log %q", users, out)
+	}
+}
+
+// Spec: §6.3.1 — when the name for the start time is taken, the set-aside
+// file takes the next counter.
+func TestSetAsideFile_CountsPastTakenNames(t *testing.T) {
+	path := writeLegacy(t, "a")
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	base := path + ".imported.20261130T120000Z"
+	for _, taken := range []string{base, base + "-2"} {
+		if err := os.WriteFile(taken, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := setAsideFile(path, "imported", now)
+	if err != nil || got != base+"-3" {
+		t.Fatalf("setAsideFile = %q, %v; want %s-3", got, err, base)
 	}
 }
 
@@ -170,21 +179,21 @@ func TestImportSCIMFile(t *testing.T) {
 	}
 	path := writeLegacy(t, legacyDirectory)
 	var out bytes.Buffer
-	if err := importSCIMFile(ctx, st, "globex", path, &out); err != nil {
+	if err := importSCIMFile(ctx, st, "globex", path, false, &out); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	members, _ := st.SCIMGroupMembers(ctx, globex, "finance")
-	if len(members) != 2 || !strings.Contains(out.String(), "imported 2 users and 1 groups into tenant globex") {
+	if len(members) != 2 || !strings.Contains(out.String(), "into tenant globex") || !strings.Contains(out.String(), "created 2 users and 1 groups") {
 		t.Fatalf("members %v, output %q", members, out.String())
 	}
 	out.Reset()
-	if err := importSCIMFile(ctx, st, "globex", path, &out); err != nil || !strings.Contains(out.String(), "skipped 2 users and 1 groups") {
-		t.Fatalf("second import: %v %q", err, out.String())
+	if err := importSCIMFile(ctx, st, "globex", path, true, &out); err != nil || !strings.Contains(out.String(), "merged 2 users and 1 groups") {
+		t.Fatalf("second import with merge: %v %q", err, out.String())
 	}
-	if err := importSCIMFile(ctx, st, "initech", path, &out); err == nil || !strings.Contains(err.Error(), `"initech"`) {
+	if err := importSCIMFile(ctx, st, "initech", path, false, &out); err == nil || !strings.Contains(err.Error(), `"initech"`) {
 		t.Fatalf("unknown org: %v", err)
 	}
-	if err := importSCIMFile(ctx, st, "globex", writeLegacy(t, "{"), &out); err == nil {
+	if err := importSCIMFile(ctx, st, "globex", writeLegacy(t, "{"), false, &out); err == nil {
 		t.Fatal("unparseable file imported")
 	}
 	var stderr bytes.Buffer

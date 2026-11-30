@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -158,23 +159,48 @@ func TestImportLegacy(t *testing.T) {
 		"groups":[{"ID":"g-1","DisplayName":"finance","MemberIDs":["u-1","u-2"]},{"ID":"g-2","DisplayName":"ops"},{"ID":"g-3","DisplayName":""}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mem := store.NewMemory()
-	if _, err := mem.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "acme", ID: "u-9", UserName: "carol@acme.com", UserNameKey: scim.NameFold("carol@acme.com")}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := mem.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "acme", ID: "g-2", DisplayName: "ops-new"}); err != nil {
-		t.Fatal(err)
-	}
 	f, err := scim.ReadLegacyFile(path)
 	if err != nil {
 		t.Fatalf("ReadLegacyFile: %v", err)
 	}
-	res, err := scim.ImportLegacy(ctx, mem, "acme", f)
+	withCarol := func(groups ...store.SCIMGroup) *store.Memory {
+		mem := store.NewMemory()
+		if _, err := mem.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "acme", ID: "u-9", UserName: "carol@acme.com", UserNameKey: scim.NameFold("carol@acme.com")}); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range groups {
+			if _, err := mem.CreateSCIMGroup(ctx, g); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return mem
+	}
+
+	// An id the tenant holds under another displayName refuses the import,
+	// with merge or without, and nothing is written.
+	held := withCarol(store.SCIMGroup{TenantID: "acme", ID: "g-2", DisplayName: "ops-new"})
+	rep, err := scim.ImportLegacy(ctx, held, "acme", f, true)
+	users, _ := held.ListSCIMUsers(ctx, "acme")
+	if !errors.Is(err, scim.ErrImportConflict) || len(rep.Conflicts) != 1 || !strings.Contains(rep.Conflicts[0], "g-2") || len(users) != 1 {
+		t.Fatalf("id conflict: err %v, conflicts %q, users %d", err, rep.Conflicts, len(users))
+	}
+
+	// Without merge, a userName the tenant holds is a conflict.
+	if rep, err := scim.ImportLegacy(ctx, withCarol(), "acme", f, false); !errors.Is(err, scim.ErrImportConflict) || len(rep.Conflicts) != 1 || !strings.Contains(rep.Conflicts[0], "u-4") {
+		t.Fatalf("userName conflict without merge: err %v, conflicts %q", err, rep.Conflicts)
+	}
+
+	// With merge, CAROL is the stored carol, and the records without a name
+	// are named and not imported.
+	mem := withCarol()
+	rep, err = scim.ImportLegacy(ctx, mem, "acme", f, true)
 	if err != nil {
 		t.Fatalf("ImportLegacy: %v", err)
 	}
-	if res != (scim.ImportResult{Users: 2, Groups: 1, SkippedUsers: 2, SkippedGroups: 2}) {
-		t.Errorf("result = %+v", res)
+	want := scim.ImportReport{CreatedUsers: 2, CreatedGroups: 2, MergedUsers: 1, NotImportedUsers: 1, NotImportedGroups: 1}
+	rep.Notes, rep.Conflicts = nil, nil
+	if !reflect.DeepEqual(rep, want) {
+		t.Errorf("report = %+v, want %+v", rep, want)
 	}
 	dir := scim.NewDirectory(mem)
 	u, err := dir.GetUser(ctx, "acme", "u-1")
@@ -184,7 +210,7 @@ func TestImportLegacy(t *testing.T) {
 	if got := members(t, dir, "finance"); !slices.Equal(got, []string{"alice@acme.com"}) {
 		t.Errorf("finance = %v, want [alice@acme.com] (bob is inactive)", got)
 	}
-	if _, err := scim.ImportLegacy(ctx, mem, "", f); err == nil {
+	if _, err := scim.ImportLegacy(ctx, mem, "", f, true); err == nil {
 		t.Error("import with no tenant succeeded")
 	}
 	for name, body := range map[string]string{"empty": "", "bad": "{not json"} {

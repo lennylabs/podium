@@ -11,8 +11,8 @@ import (
 )
 
 // Spec: §6.3.1, §13.10 — migrate-to-standard carries each tenant's SCIM
-// directory with its ids, and a record whose id or name the target tenant
-// already holds keeps the target's record.
+// directory exactly, with its ids and members. TestCopySCIMDirectory_RefusesConflicts
+// covers a target that already holds a conflicting record.
 func TestAdminMigrateToStandard_CarriesSCIMDirectory(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -41,19 +41,11 @@ func TestAdminMigrateToStandard_CarriesSCIMDirectory(t *testing.T) {
 		}
 	}
 	_ = src.Close()
-	dst, err := store.OpenSQLite(dstDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := dst.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "default", ID: "u-9", UserName: "BOB@acme.com", UserNameKey: scim.NameFold("BOB@acme.com"), Active: false}); err != nil {
-		t.Fatal(err)
-	}
-	_ = dst.Close()
 
 	if rc := adminMigrateToStandard([]string{"--source-sqlite", srcDB, "--target-store", "sqlite", "--target-sqlite", dstDB}); rc != 0 {
 		t.Fatalf("rc = %d, want 0", rc)
 	}
-	dst, err = store.OpenSQLite(dstDB)
+	dst, err := store.OpenSQLite(dstDB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +56,7 @@ func TestAdminMigrateToStandard_CarriesSCIMDirectory(t *testing.T) {
 		ids = append(ids, u.ID)
 	}
 	members, _ := dst.SCIMGroupMembers(ctx, "default", "finance")
-	if !slices.Equal(ids, []string{"u-1", "u-9"}) || !slices.Equal(members, []string{"alice@acme.com"}) {
-		t.Fatalf("target users %v, finance members %v; want u-1 carried, u-9 kept over the source's bob, and alice in finance", ids, members)
+	if !slices.Equal(ids, []string{"u-1", "u-2"}) || !slices.Equal(members, []string{"alice@acme.com", "bob@acme.com"}) {
+		t.Fatalf("target users %v, finance members %v; want both users and both members carried", ids, members)
 	}
 }

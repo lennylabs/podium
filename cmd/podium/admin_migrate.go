@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -453,19 +452,28 @@ func pumpTenant(ctx context.Context, tp tenantPlan, target store.Store) error {
 	return copySCIMDirectory(ctx, target, tp)
 }
 
-// copySCIMDirectory carries the tenant's §6.3.1 SCIM directory with its ids
-// and times. A user or group whose id, userName, or displayName the target
-// tenant already holds keeps the target's record.
+// copySCIMDirectory carries the tenant's §6.3.1 SCIM directory exactly,
+// with its ids and times. When the target tenant already holds a record whose
+// id, folded userName, or displayName a source record carries, it copies no
+// SCIM record of the tenant and fails naming every conflict.
 //
 // Spec: §6.3.1, §13.10
 func copySCIMDirectory(ctx context.Context, target store.Store, tp tenantPlan) error {
+	conflicts, err := scimCopyConflicts(ctx, target, tp)
+	if err != nil {
+		return fmt.Errorf("read the target's SCIM directory of tenant %s: %w", tp.tenant.ID, err)
+	}
+	if len(conflicts) > 0 {
+		return fmt.Errorf("tenant %s: the target's SCIM directory conflicts with the source in %d places, so no SCIM record of the tenant was copied:\n  %s",
+			tp.tenant.ID, len(conflicts), strings.Join(conflicts, "\n  "))
+	}
 	for _, u := range tp.scimUsers {
-		if _, err := target.CreateSCIMUser(ctx, u); err != nil && !errors.Is(err, store.ErrSCIMConflict) {
+		if _, err := target.CreateSCIMUser(ctx, u); err != nil {
 			return fmt.Errorf("copy SCIM user %s/%s: %w", tp.tenant.ID, u.ID, err)
 		}
 	}
 	for _, g := range tp.scimGroups {
-		if _, err := target.CreateSCIMGroup(ctx, g); err != nil && !errors.Is(err, store.ErrSCIMConflict) {
+		if _, err := target.CreateSCIMGroup(ctx, g); err != nil {
 			return fmt.Errorf("copy SCIM group %s/%s: %w", tp.tenant.ID, g.ID, err)
 		}
 	}
@@ -473,6 +481,45 @@ func copySCIMDirectory(ctx context.Context, target store.Store, tp tenantPlan) e
 		fmt.Printf("tenant %s: SCIM directory of %d user(s) and %d group(s) carried\n", tp.tenant.ID, len(tp.scimUsers), len(tp.scimGroups))
 	}
 	return nil
+}
+
+// scimCopyConflicts names every source SCIM record whose id, folded
+// userName, or displayName the target tenant already holds.
+func scimCopyConflicts(ctx context.Context, target store.Store, tp tenantPlan) ([]string, error) {
+	users, err := target.ListSCIMUsers(ctx, tp.tenant.ID)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := target.ListSCIMGroups(ctx, tp.tenant.ID)
+	if err != nil {
+		return nil, err
+	}
+	ids, keys := map[string]bool{}, map[string]string{}
+	for _, u := range users {
+		ids[u.ID], keys[u.UserNameKey] = true, u.ID
+	}
+	var out []string
+	for _, u := range tp.scimUsers {
+		switch {
+		case ids[u.ID]:
+			out = append(out, fmt.Sprintf("user %s (%q): the target holds a user with this id", u.ID, u.UserName))
+		case keys[u.UserNameKey] != "":
+			out = append(out, fmt.Sprintf("user %s (%q): the target holds user %s with the same userName", u.ID, u.UserName, keys[u.UserNameKey]))
+		}
+	}
+	gids, names := map[string]bool{}, map[string]string{}
+	for _, g := range groups {
+		gids[g.ID], names[g.DisplayName] = true, g.ID
+	}
+	for _, g := range tp.scimGroups {
+		switch {
+		case gids[g.ID]:
+			out = append(out, fmt.Sprintf("group %s (%q): the target holds a group with this id", g.ID, g.DisplayName))
+		case names[g.DisplayName] != "":
+			out = append(out, fmt.Sprintf("group %s (%q): the target holds group %s with the same displayName", g.ID, g.DisplayName, names[g.DisplayName]))
+		}
+	}
+	return out, nil
 }
 
 // pumpObjects walks the filesystem-backed source object store and

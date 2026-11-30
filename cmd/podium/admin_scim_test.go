@@ -64,3 +64,35 @@ func TestCopySCIMDirectory_WriteErrorsStopTheCopy(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §13.10 — the migration copies the SCIM directory exactly. When the
+// target tenant already holds a record whose id, folded userName, or
+// displayName a source record carries, it copies no SCIM record of that
+// tenant, names every conflict, and fails. Before the fix it kept the
+// target's records, skipped the source's, and reported success.
+func TestCopySCIMDirectory_RefusesConflicts(t *testing.T) {
+	ctx := context.Background()
+	target := store.NewMemory()
+	if err := target.CreateTenant(ctx, store.Tenant{ID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := target.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "t-1", UserName: "ALICE", UserNameKey: scim.NameFold("ALICE")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := target.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "t-g", DisplayName: "eng"}); err != nil {
+		t.Fatal(err)
+	}
+	tp := tenantPlan{
+		tenant: store.Tenant{ID: "a"},
+		scimUsers: []store.SCIMUser{
+			{TenantID: "a", ID: "u-1", UserName: "alice", UserNameKey: scim.NameFold("alice")},
+			{TenantID: "a", ID: "u-2", UserName: "bob", UserNameKey: scim.NameFold("bob")},
+		},
+		scimGroups: []store.SCIMGroup{{TenantID: "a", ID: "g-1", DisplayName: "eng", MemberIDs: []string{"u-1"}}},
+	}
+	err := copySCIMDirectory(ctx, target, tp)
+	users, _ := target.ListSCIMUsers(ctx, "a")
+	if err == nil || !strings.Contains(err.Error(), "u-1") || !strings.Contains(err.Error(), "g-1") || len(users) != 1 {
+		t.Fatalf("err = %v, target users %d; want a failure naming u-1 and g-1 and nothing copied", err, len(users))
+	}
+}
