@@ -8,6 +8,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -530,19 +531,21 @@ func TestDeclarativeLayers_UnknownGitProviderRefusesStart(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.1 / §4.6 — the declaration is the setter for a declared layer's
-// visibility too: a narrowing applied over HTTP holds until the next start,
-// where the boot re-seed restores the declared block. This is the documented
-// consequence of the update endpoint gaining the ability to withdraw an axis,
-// on the same terms the declared git_provider case already has.
-func TestDeclarativeLayers_HTTPVisibilityNarrowingRevertsToDeclared(t *testing.T) {
+// Spec: §7.3.1 (Declared layers) — the declaration is the setter for a
+// declared layer's visibility and its registration, so an update that would
+// change the visibility, a registration under the ID with another visibility,
+// and an unregister are refused with registry.invalid_argument and leave the
+// layer as declared, while a restatement is admitted. A layer removed from
+// the declaration stays registered with its stored record across the next
+// start, and an unregister then removes it.
+func TestDeclarativeLayers_VisibilityAndUnregisterRefused(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	layerRoot := writeRegistry(t, map[string]string{
 		"finance/ap/pay-invoice/ARTIFACT.md": "---\ntype: agent\nversion: 1.0.0\ndescription: pay vendor invoices\nsensitivity: low\n---\n\nbody\n",
 	})
 	cfgPath := filepath.Join(home, "registry.yaml")
-	cfg := "" +
+	declared := "" +
 		"registry:\n" +
 		"  layers:\n" +
 		"    - id: org-defaults\n" +
@@ -551,7 +554,7 @@ func TestDeclarativeLayers_HTTPVisibilityNarrowingRevertsToDeclared(t *testing.T
 		"          path: " + layerRoot + "\n" +
 		"      visibility:\n" +
 		"        public: true\n"
-	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(declared), 0o644); err != nil {
 		t.Fatalf("write registry.yaml: %v", err)
 	}
 	env := []string{
@@ -561,22 +564,44 @@ func TestDeclarativeLayers_HTTPVisibilityNarrowingRevertsToDeclared(t *testing.T
 		"PODIUM_SIGN=none",
 		"PODIUM_INGEST_OFFLINE=true",
 	}
-
 	srv := startServerArgs(t, env, "serve", "--standalone")
-	if !layerIsPublic(t, srv, "org-defaults") {
-		t.Fatalf("the declared layer is not public at the first boot")
+	var got []string
+	call := func(what, method, u string, body any) {
+		st, resp := apiDo(t, method, srv.BaseURL+u, body)
+		var env struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(resp, &env)
+		got = append(got, fmt.Sprintf("%s=%d %s yaml=%v", what, st, env.Code, strings.Contains(env.Message, "registry.yaml")))
 	}
-	st, body := apiDo(t, http.MethodPut, srv.BaseURL+"/v1/layers/update?id=org-defaults",
-		map[string]any{"public": false})
-	apiWantStatus(t, st, 200, "withdraw the declared layer's public axis", body)
-	if layerIsPublic(t, srv, "org-defaults") {
-		t.Fatalf("the withdrawal did not apply before the restart")
-	}
+	call("narrow", http.MethodPut, "/v1/layers/update?id=org-defaults", map[string]any{"public": false})
+	call("restate", http.MethodPut, "/v1/layers/update?id=org-defaults", map[string]any{"public": true})
+	call("register", http.MethodPost, "/v1/layers", map[string]any{
+		"id": "org-defaults", "source_type": "local", "local_path": layerRoot, "groups": []string{"finance"},
+	})
+	call("unregister", http.MethodDelete, "/v1/layers?id=org-defaults", nil)
+	got = append(got, fmt.Sprintf("public=%v", layerIsPublic(t, srv, "org-defaults")))
 	stopProc(srv.cmd)
 
-	srv2 := startServerArgs(t, env, "serve", "--standalone")
-	if !layerIsPublic(t, srv2, "org-defaults") {
-		t.Errorf("the declared visibility was not restored at the next start")
+	// The declaration no longer names the layer.
+	if err := os.WriteFile(cfgPath, []byte("registry:\n  layers: []\n"), 0o644); err != nil {
+		t.Fatalf("write registry.yaml: %v", err)
+	}
+	srv = startServerArgs(t, env, "serve", "--standalone")
+	got = append(got, fmt.Sprintf("undeclared-public=%v", layerIsPublic(t, srv, "org-defaults")))
+	call("undeclared-unregister", http.MethodDelete, "/v1/layers?id=org-defaults", nil)
+	want := strings.Join([]string{
+		"narrow=400 registry.invalid_argument yaml=true",
+		"restate=200  yaml=false",
+		"register=400 registry.invalid_argument yaml=true",
+		"unregister=400 registry.invalid_argument yaml=true",
+		"public=true",
+		"undeclared-public=true",
+		"undeclared-unregister=200  yaml=false",
+	}, "\n")
+	if s := strings.Join(got, "\n"); s != want {
+		t.Errorf("writes on a declared layer:\n%s\nwant:\n%s", s, want)
 	}
 }
 

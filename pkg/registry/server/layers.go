@@ -1698,6 +1698,14 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Spec: §7.3.1 (Declared layers) — a declared layer's visibility is set
+	// in registry.yaml, which the next start re-applies, so a patch that
+	// would change it is refused; a restatement is admitted.
+	if e.isDeclared(cfg.TenantID, cfg.ID) && vis.carried() &&
+		!layer.SameVisibility(core.VisibilityOf(cfg), core.VisibilityOf(vis.applyTo(cfg))) {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredVisibilityRefusal(cfg.ID))
+		return
+	}
 	// spec: §7.3.1 — the repository credential rule, read against the stored
 	// source type and registered repo because an update never changes the
 	// remote. It runs above every field assignment and the secret rotation,
@@ -2126,6 +2134,15 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Spec: §7.3.1 (Declared layers) — a registration under a declared ID
+	// whose visibility, after the deployment default applies, differs from
+	// the stored one is refused, because the next start re-applies the
+	// declaration. It writes nothing and mints no secret.
+	if declared && exists && !layer.SameVisibility(core.VisibilityOf(stored), core.VisibilityOf(cfg)) {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredVisibilityRefusal(cfg.ID))
+		return
+	}
+
 	// Pick a default order: the highest existing ord + 10.
 	if existing, err := e.store.ListLayerConfigs(r.Context(), tenantID); err == nil && len(existing) > 0 {
 		cfg.Order = existing[len(existing)-1].Order + 10
@@ -2304,6 +2321,12 @@ func (e *LayerEndpoint) unregister(w http.ResponseWriter, r *http.Request) {
 	// spec: §7.3.1 — the layer-write authorization rule.
 	if err := e.authorizeLayerWrite(r, cfg); err != nil {
 		writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
+		return
+	}
+	// Spec: §7.3.1 (Declared layers) — the next start registers a declared
+	// layer again, so an unregister of one is refused.
+	if e.isDeclared(tenantID, id) {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredUnregisterRefusal(id))
 		return
 	}
 	if err := e.store.DeleteLayerConfig(r.Context(), tenantID, id); err != nil {

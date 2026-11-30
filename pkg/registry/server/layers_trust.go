@@ -102,6 +102,22 @@ func (e *LayerEndpoint) isDeclared(tenantID, id string) bool {
 	return e.declaredLayer != nil && e.declaredLayer(tenantID, id)
 }
 
+// declaredVisibilityRefusal is the message of a register or update that would
+// change the visibility of a declared layer.
+//
+// Spec: §7.3.1 (Declared layers)
+func declaredVisibilityRefusal(id string) string {
+	return fmt.Sprintf("the visibility of layer %s is declared in registry.yaml; change it in the declaration, which the registry applies at its next start", id)
+}
+
+// declaredUnregisterRefusal is the message of an unregister of a declared
+// layer.
+//
+// Spec: §7.3.1 (Declared layers)
+func declaredUnregisterRefusal(id string) string {
+	return fmt.Sprintf("layer %s is declared in registry.yaml, and the registry registers it again at its next start; remove it from the declaration and restart the registry, then unregister it", id)
+}
+
 // declaredTrustRefusal is the message of a trust member sent for a declared
 // layer.
 func declaredTrustRefusal(id string) string {
