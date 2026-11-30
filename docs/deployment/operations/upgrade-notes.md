@@ -263,6 +263,13 @@ From 0.8.0, `podium sign --provider sigstore-keyless` prints a Sigstore bundle o
 - The certificate checks are narrower. The subject alternative name holds exactly one email address or URI, which `PODIUM_SIGSTORE_CERT_IDENTITY` lists; the issuer comes from the Issuer (V2) extension alone; and the key is an ECDSA P-256 key. The certificates Fulcio issues to `podium sign` meet these rules.
 - A rollback to 0.7.0 needs a step for each bundle that 0.8.0 printed and 0.7.0 must verify: 0.7.0 refuses the bundle, so sign the content hash again under 0.7.0.
 
+### Domain embeddings per layer
+
+From 0.8.0, the vector index holds one `DOMAIN.md` embedding per layer and path, and `search_domains` ranks a domain only by the embeddings of the layers the caller can see. 0.7.0 held one embedding per path, written by the layer that ingested last, so a `DOMAIN.md` in a layer the caller could not see could rank a domain the caller could see.
+
+- 0.8.0 does not read the domain embeddings that 0.7.0 wrote. Until each layer is ingested again or a full re-embed runs, `search_domains` ranks domains by their text alone. Run `podium admin reembed` with no flags in each tenant after the upgrade to rebuild the domain embeddings. The domain embeddings that 0.7.0 wrote stay in the vector index and are not read.
+- A rollback to 0.7.0 needs no step. 0.7.0 does not read the embeddings that 0.8.0 writes, and it reads the domain embeddings it wrote before the upgrade, which miss a `DOMAIN.md` change made under 0.8.0 until 0.7.0 ingests the layer again.
+
 ## 0.7.0
 
 ### Rollback floor for the layer credential columns
