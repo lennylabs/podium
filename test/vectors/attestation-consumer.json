@@ -2149,7 +2149,7 @@
     {
       "name": "bom-three-at-start",
       "text": "﻿﻿﻿defaults:\n  attestation:\n    policy: require\n",
-      "code": "",
+      "code": "config.attestation_policy_unavailable",
       "block": false,
       "policy": "",
       "policy_file": "",
@@ -2163,9 +2163,9 @@
     {
       "name": "bom-two-at-start",
       "text": "﻿﻿defaults:\n  attestation:\n    policy: require\n",
-      "code": "",
-      "block": true,
-      "policy": "require",
+      "code": "config.attestation_policy_unavailable",
+      "block": false,
+      "policy": "",
       "policy_file": "",
       "trusted_root_file": "",
       "root_max_age_set": false,

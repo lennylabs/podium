@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -61,6 +62,9 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 	if err != nil {
 		return nil, blockError(path, "cannot read the file: %v", err)
 	}
+	if err := checkLeadingMarks(raw); err != nil {
+		return nil, blockError(path, "%v", err)
+	}
 	// Spec: §7.5.2 — the schema decode that podium-mcp runs (ReadConfigFile)
 	// runs here first, so a file it refuses, such as one whose aliases
 	// expand beyond yaml.v3's limit, loads for no consumer.
@@ -85,13 +89,41 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 // check on every sync.yaml they read, so a file loads for all of them or
 // for none (§7.5.2).
 //
+// It also refuses a file that begins with a second byte order mark, as
+// checkLeadingMarks states.
+//
 // Spec: §7.5.2 (defaults.attestation)
 func CheckRepeatedKeys(data []byte) error {
+	if err := checkLeadingMarks(data); err != nil {
+		return err
+	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil
 	}
 	return checkRepeatedKeys(&doc)
+}
+
+// byteOrderMarks are the marks of the encodings yaml.v3 reads, each of
+// which it strips once at the start of a stream.
+var byteOrderMarks = []string{"\xef\xbb\xbf", "\xff\xfe", "\xfe\xff"}
+
+// checkLeadingMarks refuses a sync.yaml that begins with a second byte
+// order mark. yaml.v3 strips the first mark of the stream, skips a second
+// one as though it began a line, and then misreads the columns after it:
+// a later top-level key loses its first character, so
+// "\uFEFF\uFEFFx: 1\ndefaults: ..." reads no defaults and drops the block
+// that the file holds rather than refusing it. The SDKs refuse such a file
+// as well, so the three readers agree (§7.6.3).
+//
+// Spec: §7.5.2 (defaults.attestation), §7.6.3
+func checkLeadingMarks(data []byte) error {
+	for _, m := range byteOrderMarks {
+		if strings.HasPrefix(string(data), m+m) {
+			return errors.New("the file begins with a second byte order mark")
+		}
+	}
+	return nil
 }
 
 // checkRepeatedKeys is CheckRepeatedKeys over a decoded document. It
