@@ -36,8 +36,10 @@ type Provider interface {
 }
 
 // ConstantWork is implemented by a Provider whose Verify computes exactly one
-// keyed hash over the whole body on every call, whatever the signature and the
-// secret hold. The registry relies on it to give every inbound delivery the
+// HMAC-SHA256 over the whole body on every call, whatever the signature and
+// the secret hold, and no other hash of the body. The algorithm is part of the
+// contract: the registry's own placeholder hashes are HMAC-SHA256, so a check
+// that used another algorithm would take a different time. The registry relies on it to give every inbound delivery the
 // same hashing cost (§7.3.1 Inbound webhook refusals): a provider that does not
 // declare it is followed by a hash of the registry's own.
 type ConstantWork interface {

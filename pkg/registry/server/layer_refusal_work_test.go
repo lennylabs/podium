@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -302,5 +304,97 @@ func TestWebhook_GithubRefusesSha1(t *testing.T) {
 	}
 	if status, _ := deliver("gh", map[string]string{"X-Hub-Signature-256": sig}); status == http.StatusUnauthorized {
 		t.Error("a correct sha256 delivery was refused")
+	}
+}
+
+// shaForgeAlgorithms records the digest size of every hash shaForge computes.
+var shaForgeAlgorithms struct {
+	sync.Mutex
+	sizes []int
+}
+
+// shaForge is a GitHub-style plugin provider that declares ConstantWork and
+// hashes the body once, with SHA-1 when the signature it receives says sha1=
+// and with SHA-256 otherwise, recording the algorithm of each hash.
+type shaForge struct{}
+
+func (shaForge) ID() string    { return "sha-forge" }
+func (shaForge) ConstantWork() {}
+func (shaForge) Verify(body []byte, signature, secret string) error {
+	h := sha256.New
+	if strings.HasPrefix(signature, "sha1=") {
+		h = sha1.New
+	}
+	mac := hmac.New(h, []byte(secret))
+	_, _ = mac.Write(body)
+	shaForgeAlgorithms.Lock()
+	shaForgeAlgorithms.sizes = append(shaForgeAlgorithms.sizes, mac.Size())
+	shaForgeAlgorithms.Unlock()
+	return webhook.ErrInvalidSignature
+}
+
+// Spec: §7.3.1 (Inbound webhook refusals) — a plugin layer whose provider
+// declares ConstantWork costs the same as a missing ID, counting both the
+// number of hashes and their algorithm: two HMAC-SHA256 computations. The
+// registry reads a custom provider's signature from X-Hub-Signature-256
+// alone, so a delivery that carries a sha1= value in the legacy
+// X-Hub-Signature header cannot steer the provider's check to SHA-1.
+func TestWebhook_ConstantWorkPluginCostsAsMissingID(t *testing.T) {
+	if _, ok := webhook.Default.Get("sha-forge"); !ok {
+		if err := webhook.Default.Register(shaForge{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := store.NewMemory()
+	ctx := context.Background()
+	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "plugin", SourceType: "git",
+		GitProvider: "sha-forge", WebhookSecret: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	e := NewLayerEndpoint(st, "t", NewModeTracker())
+	var placeholder atomic.Int32
+	inner := e.webhookMAC
+	e.webhookMAC = func(body []byte) {
+		placeholder.Add(1)
+		inner(body)
+	}
+	h := e.WebhookHandler()
+	body := bytes.Repeat([]byte("a"), 4096)
+	// cost returns the digest sizes of every hash a delivery costs; the
+	// placeholder hash is HMAC-SHA256.
+	cost := func(id string, hdr map[string]string) []int {
+		placeholder.Store(0)
+		shaForgeAlgorithms.Lock()
+		shaForgeAlgorithms.sizes = nil
+		shaForgeAlgorithms.Unlock()
+		req := httptest.NewRequest(http.MethodPost, "/v1/ingest/webhook/"+id, bytes.NewReader(body))
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		var out []int
+		for i := int32(0); i < placeholder.Load(); i++ {
+			out = append(out, sha256.Size)
+		}
+		shaForgeAlgorithms.Lock()
+		out = append(out, shaForgeAlgorithms.sizes...)
+		shaForgeAlgorithms.Unlock()
+		return out
+	}
+	want := fmt.Sprint([]int{sha256.Size, sha256.Size})
+	for name, c := range map[string]struct {
+		id  string
+		hdr map[string]string
+	}{
+		"missing ID":            {"no-such", map[string]string{"X-Hub-Signature": "sha1=" + strings.Repeat("0", 40)}},
+		"plugin, legacy header": {"plugin", map[string]string{"X-Hub-Signature": "sha1=" + strings.Repeat("0", 40)}},
+		"plugin, sha256 header": {"plugin", map[string]string{"X-Hub-Signature-256": "sha256=" + strings.Repeat("0", 64)}},
+	} {
+		if got := fmt.Sprint(cost(c.id, c.hdr)); got != want {
+			t.Errorf("%s: hash digest sizes %s, want %s (two HMAC-SHA256)", name, got, want)
+		}
 	}
 }

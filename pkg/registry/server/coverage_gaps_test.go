@@ -412,6 +412,15 @@ func TestWebhookSignatureHeader_ProviderSelection(t *testing.T) {
 		}
 	})
 
+	// Spec: §7.3.1 (Inbound webhook refusals) — a custom provider reads
+	// X-Hub-Signature-256 alone.
+	t.Run("custom_provider_ignores_v1", func(t *testing.T) {
+		r := newReq(map[string]string{"X-Hub-Signature": "v1"})
+		if got := webhookSignatureHeader(r, "acme-forge"); got != "" {
+			t.Errorf("custom provider: got %q from X-Hub-Signature, want none", got)
+		}
+	})
+
 	t.Run("absent_header_yields_empty", func(t *testing.T) {
 		r := newReq(nil)
 		if got := webhookSignatureHeader(r, "github"); got != "" {
