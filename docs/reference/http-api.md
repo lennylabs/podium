@@ -617,7 +617,7 @@ GET /v1/attestations/{digest}
 
 `{digest}` is the attestation digest that the `attestations` member of a `load_artifact` response names, in the form `sha256:` followed by 64 lowercase hexadecimal digits.
 
-**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. The registry reads the layer from each linked version. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists.
+**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. The registry reads the layer from each linked version. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists. The registry also withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see. A subject that matches no served version, such as an artifact removed after the bundle was signed, withholds nothing. A withheld bundle is answered as a digest the registry does not store.
 
 **Response.** `200` with the bundle bytes in canonical base64 (standard alphabet with padding):
 

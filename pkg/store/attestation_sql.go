@@ -163,6 +163,13 @@ func (d attSQL) writeAttestations(ctx context.Context, tx *sql.Tx, tenantID, lay
 	}
 	var res AttestationWriteResult
 	for _, v := range w.Versions {
+		owns, err := d.contributes(ctx, tx, tenantID, layerID, v)
+		if err != nil {
+			return AttestationWriteResult{}, err
+		}
+		if !owns {
+			continue
+		}
 		updated, err := d.writeVersion(ctx, tx, tenantID, v)
 		if err != nil {
 			return AttestationWriteResult{}, err
@@ -170,6 +177,25 @@ func (d attSQL) writeAttestations(ctx context.Context, tx *sql.Tx, tenantID, lay
 		res.Updated = append(res.Updated, updated...)
 	}
 	return res, nil
+}
+
+// contributes reports whether the write of v may apply under layerID, read in
+// the write's transaction: a write that names no layer (the migration copy)
+// applies to every version, and a cycle's write applies only to a version
+// whose stored row its layer contributes.
+//
+// Spec: §4.7.11 (Link ownership)
+func (d attSQL) contributes(ctx context.Context, tx *sql.Tx, tenantID, layerID string, v VersionAttestations) (bool, error) {
+	if layerID == "" {
+		return true, nil
+	}
+	var owner string
+	err := tx.QueryRowContext(ctx, d.q(`SELECT layer FROM manifests WHERE tenant_id = ? AND artifact_id = ? AND version = ?`),
+		tenantID, v.ArtifactID, v.Version).Scan(&owner)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("store: read the layer of %s@%s: %w", v.ArtifactID, v.Version, err)
+	}
+	return err == nil && owner == layerID, nil
 }
 
 // checkClaim locks the layer row while it holds claim, and the stored trust
