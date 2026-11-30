@@ -89,6 +89,10 @@ type LayerEndpoint struct {
 	// SCIM group expander here, the same one the registry reads. Nil leaves
 	// group membership to the caller's own JWT claims.
 	resolveGroup layer.GroupResolver
+	// webhookMAC hashes every inbound webhook body under the placeholder
+	// secret (§7.3.1 Inbound webhook refusals). It is placeholderMAC; a test
+	// wraps it to count the work a delivery does.
+	webhookMAC func(body []byte)
 	// defaultLayerVisibility is the fallback applied at register
 	// time when an admin-defined layer arrives with no explicit
 	// visibility. One of "public" | "organization" | "private".
@@ -245,8 +249,9 @@ func (e *LayerEndpoint) webhookURL(tenantID, layerID string) string {
 func NewLayerEndpoint(s store.Store, tenantID string, mode *ModeTracker) *LayerEndpoint {
 	return &LayerEndpoint{
 		store: s, tenantID: tenantID, mode: mode,
-		authAdmin: func(*http.Request) error { return nil },
-		identify:  func(*http.Request) (layer.Identity, error) { return layer.Identity{IsPublic: true}, nil },
+		authAdmin:  func(*http.Request) error { return nil },
+		identify:   func(*http.Request) (layer.Identity, error) { return layer.Identity{IsPublic: true}, nil },
+		webhookMAC: placeholderMAC,
 	}
 }
 
@@ -425,6 +430,21 @@ func (e *LayerEndpoint) callerSees(caller layer.Identity, cfg store.LayerConfig)
 	return layer.VisibleWith(l, caller, e.resolveGroup)
 }
 
+// placeholderGroup names the one group of placeholderLayer. A visibility
+// entry with a control character is refused at registration, so no stored
+// layer names it and no caller holds it.
+const placeholderGroup = "\x00podium-placeholder"
+
+// placeholderLayer is the layer a write that names no stored layer evaluates
+// the withheld-layer rule against, so a missing ID costs the lookups a
+// withheld layer with a group entry costs: the admin check and one group
+// resolution. The result is discarded; a missing ID is always answered 404.
+//
+// Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
+func placeholderLayer(id string) store.LayerConfig {
+	return store.LayerConfig{ID: id, Groups: []string{placeholderGroup}}
+}
+
 // hiddenFromWriter reports whether the §7.3.1 list read withholds cfg from the
 // caller of a write. A write refuses such a layer as it refuses an ID that names
 // no layer, so a 403 that only an existing layer can earn does not tell the
@@ -592,7 +612,12 @@ func (e *LayerEndpoint) writableLayer(w http.ResponseWriter, r *http.Request, te
 		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 		return store.LayerConfig{}, false
 	}
-	if err != nil || e.hiddenFromWriter(r, cfg) {
+	missing := err != nil
+	if missing {
+		cfg = placeholderLayer(id)
+	}
+	// The rule runs for a missing ID too, so both cost the same lookups.
+	if hidden := e.hiddenFromWriter(r, cfg); missing || hidden {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
 		return store.LayerConfig{}, false
 	}
@@ -2278,7 +2303,10 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	// Spec: §7.3.1 (Write refusals for a layer the caller cannot see) — a
 	// tombstoned layer the soft-deleted list arm withholds reads as absent.
-	if !found || e.hiddenFromWriter(r, cfg) {
+	if !found {
+		cfg = placeholderLayer(id)
+	}
+	if hidden := e.hiddenFromWriter(r, cfg); !found || hidden {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no recoverable layer: "+id)
 		return
 	}
@@ -2393,8 +2421,12 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	// Verify the caller is authorized for each affected layer.
 	for _, id := range req.Order {
 		l, ok := byID[id]
-		// Spec: §7.3.1 (Write refusals for a layer the caller cannot see).
-		if !ok || e.hiddenFromWriter(r, l) {
+		if !ok {
+			l = placeholderLayer(id)
+		}
+		// Spec: §7.3.1 (Write refusals for a layer the caller cannot see) —
+		// the rule runs for a missing ID too, so both cost the same lookups.
+		if hidden := e.hiddenFromWriter(r, l); !ok || hidden {
 			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
 			return
 		}

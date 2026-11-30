@@ -1,7 +1,9 @@
 package server
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -25,11 +27,21 @@ const maxWebhookBody = 1 << 20 // 1 MiB
 // Spec: §7.3.1 (Inbound webhook refusals)
 const webhookRefusal = "webhook delivery refused: the signature does not verify for the named layer"
 
-// placeholderWebhookSecret is the secret a delivery that names no git layer is
-// checked against, so the refusal costs the same signature work as a delivery
-// whose signature fails for a real layer. It is random per process, and the
-// handler refuses such a delivery whatever the check returns.
+// placeholderWebhookSecret is the secret every delivery's body is hashed
+// under, whatever the named layer, so the hashing work does not depend on
+// whether the layer exists, how it is sourced, or which provider it names. It
+// is random per process, and its digest is never compared with anything.
 var placeholderWebhookSecret = newPlaceholderWebhookSecret()
+
+// placeholderMAC computes the HMAC-SHA256 of body under the placeholder
+// secret and discards it. It is the default LayerEndpoint.webhookMAC.
+//
+// Spec: §7.3.1 (Inbound webhook refusals)
+func placeholderMAC(body []byte) {
+	mac := hmac.New(sha256.New, []byte(placeholderWebhookSecret))
+	_, _ = mac.Write(body)
+	_ = mac.Sum(nil)
+}
 
 func newPlaceholderWebhookSecret() string {
 	b := make([]byte, 32)
@@ -82,24 +94,27 @@ func (e *LayerEndpoint) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 		return
 	}
-	// Spec: §7.3.1 (Inbound webhook refusals) — a delivery that names no git
-	// layer is checked against the github scheme and the placeholder secret,
-	// so it reads its body and runs one signature check as a real delivery
-	// does, and it is refused whatever that check returns.
-	verifiable := found && cfg.SourceType == "git"
-	provID, secret := "github", placeholderWebhookSecret
-	if verifiable {
-		provID, secret = cfg.GitProvider, cfg.WebhookSecret
-		if provID == "" {
-			provID = "github"
-		}
-	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBody))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "could not read body")
 		return
 	}
-	verr := webhook.Default.Verify(provID, body, webhookSignatureHeader(r, provID), secret)
+	// Spec: §7.3.1 (Inbound webhook refusals) — every delivery hashes its
+	// body once under the placeholder secret, so the hashing a refusal costs
+	// is the same for a missing layer, a layer that is not a git source, a
+	// provider that hashes nothing (gitlab compares a token), a provider the
+	// registry has not registered, and a layer with no secret. A git layer's
+	// own provider then runs its check on top.
+	e.webhookMAC(body)
+	verifiable := found && cfg.SourceType == "git"
+	var verr error
+	if verifiable {
+		provID := cfg.GitProvider
+		if provID == "" {
+			provID = "github"
+		}
+		verr = webhook.Default.Verify(provID, body, webhookSignatureHeader(r, provID), cfg.WebhookSecret)
+	}
 	if !verifiable || verr != nil {
 		// §6.10 ingest.webhook_invalid: the signature did not verify, the
 		// provider id has no registered GitProvider, or the delivery names no
