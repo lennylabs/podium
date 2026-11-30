@@ -488,7 +488,7 @@ Every backend:
 | Var                             | Description                                                                                                                                                                                  | Default |
 | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `PODIUM_VECTOR_SEARCH_MAX_ROWS` | The most vector rows one `search_artifacts` or `search_domains` call reads from the vector backend, across every request it makes while it widens its window (§4.7). A positive integer. | `1000`  |
-| `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` | Interval at which the registry repeats a check for vectors without a layer that could not answer (§4.7) on Pinecone, Qdrant Cloud, and Weaviate Cloud. A positive integer. | `300` |
+| `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` | Interval at which the registry repeats a check for vectors without a layer that could not answer on Pinecone, Qdrant Cloud, and Weaviate Cloud, and a repair of such vectors that failed on pgvector and sqlite-vec (§4.7). A positive integer. | `300` |
 
 `pinecone`:
 
