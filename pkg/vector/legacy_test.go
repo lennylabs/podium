@@ -26,6 +26,11 @@ func TestLayerBackfiller_CollocatedStores(t *testing.T) {
 		vector.Provider
 		vector.LayerBackfiller
 	}{"memory": vector.NewMemory(2), "sqlite-vec": sqlite}
+	if _, ok := pgVectorDSN(); ok {
+		scope := openPgSchema(t, 2)
+		t.Cleanup(scope.close)
+		backends["pgvector"] = scope.pg
+	}
 	for name, b := range backends {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()

@@ -178,13 +178,10 @@ func (v *SQLiteVec) upsert(ctx context.Context, tenantID, layerID, artifactID, v
 		if _, err := tx.ExecContext(ctx, `UPDATE vec_artifacts SET embedding = ? WHERE rowid = ?`, blob, rowid); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE vec_index SET layer = ? WHERE rowid = ?`, layerID, rowid); err != nil {
+		// A NULL model argument keeps the row's model tag.
+		if _, err := tx.ExecContext(ctx, `UPDATE vec_index SET layer = ?, model_id = COALESCE(?, model_id) WHERE rowid = ?`,
+			layerID, modelID, rowid); err != nil {
 			return err
-		}
-		if modelID != nil {
-			if _, err := tx.ExecContext(ctx, `UPDATE vec_index SET model_id = ? WHERE rowid = ?`, *modelID, rowid); err != nil {
-				return err
-			}
 		}
 	case sql.ErrNoRows:
 		res, err := tx.ExecContext(ctx, `INSERT INTO vec_artifacts (embedding) VALUES (?)`, blob)
