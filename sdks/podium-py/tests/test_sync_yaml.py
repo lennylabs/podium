@@ -80,6 +80,11 @@ def test_forms_go_reads_as_require(tmp_path, text):
         "defaults:\n  attestation: {policy: warn}\n  \"attestation\": {policy: none}\n",
         "a: 1\n---\nb: 2\n",
         b"defaults:\n  attestation:\n    policy: \xff\n",
+        # Bytes that are no UTF-8 refuse the file wherever they lie, an
+        # overlong form and an encoded surrogate included, as in Go.
+        b"# \xc0\xaf\ndefaults:\n  attestation:\n    policy: require\n",
+        b"# \xed\xa0\x80\ndefaults:\n  attestation:\n    policy: require\n",
+        b"# \xe2\x82\ndefaults:\n  attestation:\n    policy: require\n",
     ],
 )
 def test_forms_that_refuse(tmp_path, text):
