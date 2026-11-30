@@ -10,6 +10,7 @@ package serverboot
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -91,9 +92,43 @@ func TestLayerVerifiers_UnsetExpectedOrganizationAdmitsAnyOrganization(t *testin
 	}, memberView)
 }
 
-// gated returns the verifier run installs for verify: the result of
-// gateIdentityVerifier.
+// gated returns the caller resolver gateIdentityVerifier builds for verify,
+// which is what the layer endpoint reads and what wraps the verifier the
+// meta-tool server installs.
 func gated(cfg *Config, verify func(*http.Request) (layer.Identity, error)) func(*http.Request) (layer.Identity, error) {
-	v, _ := gateIdentityVerifier(cfg, verify)
-	return v
+	return gateIdentityVerifier(cfg, verify).caller
+}
+
+// Spec: §6.3.3, §7.3.1 — a registry with no request-time verifier gets no
+// install option from the gate and the anonymous-public resolvers.
+func TestGateIdentityVerifier_NoVerifier(t *testing.T) {
+	t.Parallel()
+	gate := gateIdentityVerifier(&Config{expectedOrganization: "acme"}, nil)
+	if gate.install != nil {
+		t.Error("install option for a nil verifier, want none")
+	}
+	r := httptest.NewRequest(http.MethodGet, "/v1/layers", nil)
+	if id, err := gate.caller(r); err != nil || !id.IsPublic {
+		t.Errorf("caller = %+v, %v; want the anonymous-public caller", id, err)
+	}
+	if id := gate.identity(r); !id.IsPublic {
+		t.Errorf("identity = %+v, want the anonymous-public caller", id)
+	}
+}
+
+// Spec: §6.3.3, §4.7.2 — the admin gate's resolver from the gate resolves a
+// foreign-organization caller as anonymous, as the layer endpoint's does.
+func TestGateIdentityVerifier_AdminResolverIsGated(t *testing.T) {
+	t.Parallel()
+	gate := gateIdentityVerifier(&Config{expectedOrganization: "acme"}, trustedHeadersLayerVerifier(&Config{}))
+	r := httptest.NewRequest(http.MethodGet, "/v1/layers", nil)
+	r.Header.Set(identity.HeaderUserSub, "mallory")
+	r.Header.Set(identity.HeaderUserOrg, "globex")
+	if id := gate.identity(r); id.IsAuthenticated || id.Sub != "" {
+		t.Errorf("admin resolver for org globex = %+v, want anonymous", id)
+	}
+	r.Header.Set(identity.HeaderUserOrg, "acme")
+	if id := gate.identity(r); !id.IsAuthenticated || id.Sub != "mallory" {
+		t.Errorf("admin resolver for org acme = %+v, want mallory", id)
+	}
 }

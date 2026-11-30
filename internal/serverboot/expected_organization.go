@@ -36,17 +36,38 @@ func requireOrganization(verify func(*http.Request) (layer.Identity, error), exp
 	}
 }
 
+// identityGate is every reading of the caller identity run wires: the server
+// option that installs the gated verifier on the meta-tool server, nil when no
+// provider built a verifier; the resolver the §7.3.1 layer endpoint reads; and
+// the never-failing resolver the §4.7.2 admin gate and the §7.3.4 posture read
+// use. All three derive from one gated verifier, so run holds no ungated value
+// it could pass to any of them.
+type identityGate struct {
+	install  server.Option
+	caller   func(*http.Request) (layer.Identity, error)
+	identity func(*http.Request) layer.Identity
+}
+
 // gateIdentityVerifier wraps the request-time verifier a provider built with
-// the §6.3.3 expected-organization check and returns the wrapped verifier and
-// the server option that installs it. run calls it once, after the provider
-// switch, so every provider, including one added later, is wrapped; no
-// provider case installs a verifier itself. A guard test in this package fails
-// when WithIdentityVerifier or requireOrganization is called anywhere else.
+// the §6.3.3 expected-organization check and returns every reading of it that
+// run wires. run calls it once, after the provider switch, so every provider,
+// including one added later, is wrapped on the meta-tool server, the layer
+// endpoint, and the admin gate alike. A nil verify, which a registry with no
+// request-time verifier passes, yields no install option and the
+// anonymous-public resolvers. A guard test in this package fails when
+// WithIdentityVerifier, requireOrganization, or a layer resolver is built
+// anywhere else.
 //
 // Spec: §6.3.3
-func gateIdentityVerifier(cfg *Config, verify func(*http.Request) (layer.Identity, error)) (func(*http.Request) (layer.Identity, error), server.Option) {
-	gated := requireOrganization(verify, cfg.expectedOrganization)
-	return gated, server.WithIdentityVerifier(gated)
+func gateIdentityVerifier(cfg *Config, verify func(*http.Request) (layer.Identity, error)) identityGate {
+	var gate identityGate
+	if verify != nil {
+		verify = requireOrganization(verify, cfg.expectedOrganization)
+		gate.install = server.WithIdentityVerifier(verify)
+	}
+	gate.caller = layerCallerResolver(verify)
+	gate.identity = layerIdentityResolver(verify)
+	return gate
 }
 
 // injectedLayerVerifier, oidcLayerVerifier, and trustedHeadersLayerVerifier

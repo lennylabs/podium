@@ -1654,10 +1654,11 @@ func run(ctx context.Context, stop func()) error {
 	// other unregistered value before this point.
 	verifierInstalled := false
 	providerSelected := false
-	// layerVerify is the request-time verifier the §7.3.1 layer endpoint uses
-	// to attribute user-defined layers and gate admin operations. It is the
-	// same verifier installed on the meta-tool server; nil leaves the layer
-	// endpoint on the anonymous resolver.
+	// layerVerify is the request-time verifier the selected provider builds,
+	// before the §6.3.3 expected-organization gate. Nothing reads it after
+	// gateIdentityVerifier: the meta-tool server, the §7.3.1 layer endpoint,
+	// and the admin gate take the gated readings the gate returns. nil leaves
+	// all of them on the anonymous resolver.
 	var layerVerify func(*http.Request) (layer.Identity, error)
 	if prov, err := selectIdentityProvider(cfg); err != nil {
 		return fmt.Errorf("identity provider %q: %w", cfg.identityProvider, err)
@@ -1732,14 +1733,12 @@ func run(ctx context.Context, stop func()) error {
 		}
 	}
 
-	if layerVerify != nil {
-		// Spec: §6.3.3 — one gate wraps whichever provider built layerVerify
-		// with the expected-organization check and installs it, so the layer
-		// endpoint, the admin gate, and the meta-tool server all read the
-		// same wrapped verifier.
-		var installVerifier server.Option
-		layerVerify, installVerifier = gateIdentityVerifier(cfg, layerVerify)
-		bootOpts = append(bootOpts, installVerifier)
+	// Spec: §6.3.3 — one gate wraps whichever provider built layerVerify with
+	// the expected-organization check, and the meta-tool server, the layer
+	// endpoint, and the admin gate all read the caller through it.
+	gate := gateIdentityVerifier(cfg, layerVerify)
+	if gate.install != nil {
+		bootOpts = append(bootOpts, gate.install)
 	}
 	if verifierInstalled && cfg.expectedOrganization != "" {
 		log.Printf("identity provider: single-tenant registry admits only callers of organization %q; other callers are anonymous", cfg.expectedOrganization)
@@ -1816,7 +1815,7 @@ func run(ctx context.Context, stop func()) error {
 	// a user-defined layer to its authenticated registrant and gate
 	// admin-defined operations on the real identity rather than a hardcoded
 	// anonymous caller.
-	layerIdentity := layerIdentityResolver(layerVerify)
+	layerIdentity := gate.identity
 	layers := server.NewLayerEndpoint(st, tenantID, mode)
 	if cfg.multiTenant {
 		// §7.3.1 Tenant selection: a multi-tenant endpoint serves the tenant
@@ -1854,7 +1853,7 @@ func run(ctx context.Context, stop func()) error {
 		WithDeclaredLayers(cfg.isDeclaredLayer(tenantID)).
 		WithMaxUserLayers(cfg.maxUserLayers).
 		WithPublicBaseURL(cfg.publicURL).
-		WithIdentityResolver(layerCallerResolver(layerVerify)).
+		WithIdentityResolver(gate.caller).
 		WithGroupResolver(resolveGroup).
 		WithAdminAuth(func(r *http.Request) error {
 			// §7.3.1 Operator token in public mode: public mode authenticates

@@ -58,21 +58,30 @@ func callSites(t *testing.T, names ...string) map[string][]string {
 	return sites
 }
 
-// Spec: §6.3.3 — run installs the request-time verifier through one gate, so
-// every identity provider, the current ones and any added later, is wrapped by
-// the expected-organization check. The test reads the package source: a
-// provider case that installs its own verifier with server.WithIdentityVerifier,
-// or wraps it with requireOrganization itself, adds a call site outside the gate
-// and fails it.
+// Spec: §6.3.3 — run takes every consumer of the caller identity from one
+// gate, so every identity provider, the current ones and any added later, is
+// wrapped by the expected-organization check on the meta-tool server, the
+// layer endpoint, and the admin gate alike. The test reads the package source:
+// a provider case that installs its own verifier with
+// server.WithIdentityVerifier, wraps it with requireOrganization itself, or
+// builds a layer resolver from an ungated verifier adds a call site outside the
+// gate and fails it.
 func TestIdentityVerifierInstalledThroughOneGate(t *testing.T) {
-	sites := callSites(t, "WithIdentityVerifier", "requireOrganization", "gateIdentityVerifier")
+	sites := callSites(t, "WithIdentityVerifier", "requireOrganization", "gateIdentityVerifier",
+		"layerCallerResolver", "layerIdentityResolver")
 	want := map[string][]string{
-		"WithIdentityVerifier": {"gateIdentityVerifier"},
-		"requireOrganization":  {"gateIdentityVerifier"},
-		"gateIdentityVerifier": {"run"},
+		"WithIdentityVerifier":  {"gateIdentityVerifier"},
+		"requireOrganization":   {"gateIdentityVerifier"},
+		"gateIdentityVerifier":  {"run"},
+		"layerIdentityResolver": {"gateIdentityVerifier"},
+		// layerIdentityResolver is the swallowing form of layerCallerResolver
+		// and builds on it.
+		"layerCallerResolver": {"layerIdentityResolver", "gateIdentityVerifier"},
 	}
 	for name, w := range want {
-		if got := sites[name]; !slices.Equal(got, w) {
+		got := slices.Sorted(slices.Values(sites[name]))
+		w = slices.Sorted(slices.Values(w))
+		if !slices.Equal(got, w) {
 			t.Errorf("calls to %s are in %v, want exactly %v", name, got, w)
 		}
 	}
