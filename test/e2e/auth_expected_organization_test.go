@@ -8,6 +8,9 @@ package e2e
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 // Spec: §4.6, §6.3.3 — a single-tenant trusted-headers registry started with
@@ -53,5 +56,76 @@ func TestExpectedOrganization_MultiTenantRefused(t *testing.T) {
 	)
 	if !strings.Contains(out, "PODIUM_EXPECTED_ORGANIZATION") {
 		t.Errorf("refusal does not name the setting:\n%s", out)
+	}
+}
+
+// Spec: §4.6, §6.3.3 — a single-tenant oidc-jwt registry started with
+// PODIUM_EXPECTED_ORGANIZATION=acme resolves a token whose org_id is absent or
+// names another organization as anonymous, so the engineering layer is hidden
+// although the token's groups claim names engineering. An acme token reads it.
+// The case runs where the spawned binary can trust the test IdP (Linux).
+func TestExpectedOrganization_OIDCJWTSingleTenant(t *testing.T) {
+	requireCustomTrustStore(t)
+	idp := startOIDCTestIdP(t, "")
+	srv := gwOIDCServer(t, idp, []string{oidcAudience}, "PODIUM_EXPECTED_ORGANIZATION=acme")
+	tok := func(org string) map[string]string {
+		c := jwt.MapClaims{
+			"iss":    idp.srv.URL,
+			"aud":    oidcAudience,
+			"sub":    "mallory@globex.com",
+			"groups": []string{"engineering"},
+			"exp":    time.Now().Add(time.Hour).Unix(),
+		}
+		if org != "" {
+			c["org_id"] = org
+		}
+		return bearer(idp.token(t, c))
+	}
+	for name, hdr := range map[string]map[string]string{"org_id globex": tok("globex"), "no org_id": tok("")} {
+		if st, body := gwHeaderGet(t, srv.BaseURL+"/v1/load_artifact?id=secret", hdr); st != 404 {
+			t.Errorf("%s load engineering secret = %d, want 404\nbody: %s\nlog:\n%s", name, st, body, srv.log())
+		}
+		if st, body := gwHeaderGet(t, srv.BaseURL+"/v1/load_artifact?id=welcome", hdr); st != 200 {
+			t.Errorf("%s load public welcome = %d, want 200\nbody: %s", name, st, body)
+		}
+	}
+	if st, body := gwHeaderGet(t, srv.BaseURL+"/v1/load_artifact?id=secret", tok("acme")); st != 200 {
+		t.Errorf("org_id acme load engineering secret = %d, want 200\nbody: %s\nlog:\n%s", st, body, srv.log())
+	}
+}
+
+// Spec: §4.6, §6.3.2, §6.3.3 — the same rule through the spawned registry
+// under injected-session-token, where the runtime token's org_id is compared.
+// It runs on every platform.
+func TestExpectedOrganization_InjectedSessionTokenSingleTenant(t *testing.T) {
+	t.Parallel()
+	srv := startAuthServer(t, authServerSpec{
+		ExtraEnv: []string{"PODIUM_EXPECTED_ORGANIZATION=acme"},
+		Layers: []authLayer{
+			{
+				ID:         "public",
+				Files:      map[string]string{"shared/welcome/ARTIFACT.md": authAgent("public welcome")},
+				Visibility: authVisibility{Public: true},
+			},
+			{
+				ID:         "eng",
+				Files:      map[string]string{"eng/secret/ARTIFACT.md": authAgent("engineering secret")},
+				Visibility: authVisibility{Groups: []string{"engineering"}},
+			},
+		},
+	})
+	caller := func(org string) string {
+		return srv.token(authIdentity{Sub: "mallory@globex.com", Org: org, Groups: []string{"engineering"}})
+	}
+	for name, tok := range map[string]string{"org globex": caller("globex"), "no org": caller("")} {
+		if st := srv.loadStatus("eng/secret", tok); st != 404 {
+			t.Errorf("%s load eng/secret = %d, want 404\nlog:\n%s", name, st, srv.log())
+		}
+		if st := srv.loadStatus("shared/welcome", tok); st != 200 {
+			t.Errorf("%s load shared/welcome = %d, want 200", name, st)
+		}
+	}
+	if st := srv.loadStatus("eng/secret", caller("acme")); st != 200 {
+		t.Errorf("org acme load eng/secret = %d, want 200\nlog:\n%s", st, srv.log())
 	}
 }

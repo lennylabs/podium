@@ -1682,8 +1682,7 @@ func run(ctx context.Context, stop func()) error {
 			}
 			sort.Strings(issuers)
 			log.Printf("identity provider: injected-session-token trusts runtime issuers %s (from %s)", strings.Join(issuers, ", "), runtimeKeysPath)
-			layerVerify = requireOrganization(injectedTokenVerifier(runtimeKeys, cfg.oauthAudiences, cfg.idpGroupMapping,
-				identity.AcceptUnverifiedEmail(cfg.acceptUnverifiedEmail)), cfg.expectedOrganization)
+			layerVerify = injectedLayerVerifier(cfg, runtimeKeys)
 			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
 			verifierInstalled = true
 			log.Printf("identity provider: injected-session-token (verifying runtime-signed JWTs)")
@@ -1701,7 +1700,7 @@ func run(ctx context.Context, stop func()) error {
 			if err := verifier.Prime(); err != nil {
 				return fmt.Errorf("oidc-jwt: issuer %q is unreachable at startup, refusing to start: %w", cfg.oauthIssuer, err)
 			}
-			layerVerify = requireOrganization(oidcJWTVerifier(verifier, cfg.oauthTokenHeader, cfg.idpGroupMapping, cfg.webUIAuth), cfg.expectedOrganization)
+			layerVerify = oidcLayerVerifier(cfg, verifier)
 			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
 			verifierInstalled = true
 			// Spec: §6.3.3 — the accepted issuer set is the configured issuer
@@ -1725,7 +1724,7 @@ func run(ctx context.Context, stop func()) error {
 			// §6.3.3: trust gateway-injected identity headers. The bind
 			// constraint (config.trusted_headers_public_bind) is enforced in
 			// StartupConfig.Validate before the store opens.
-			layerVerify = requireOrganization(trustedHeadersVerifier(cfg.trustedProxySecret), cfg.expectedOrganization)
+			layerVerify = trustedHeadersLayerVerifier(cfg)
 			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
 			verifierInstalled = true
 			if cfg.trustedProxySecret != "" {
