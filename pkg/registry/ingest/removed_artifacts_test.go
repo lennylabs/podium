@@ -169,9 +169,11 @@ func TestIngest_RemovedAutoVersionedSkillRestores(t *testing.T) {
 	erAssertServes(t, reg, "ops/greet", "", "0.0.0-auto.0")
 }
 
-// Spec: §7.3.1 (Removed artifacts) — a cycle of another layer that ingests a
-// removed version, the same bytes included, is rejected as an immutability
-// violation, and the version stays unserved; it was reported accepted.
+// Spec: §7.3.1 (Removed artifacts, A version another layer holds), §4.6 — a
+// cycle of another layer that ingests a removed version, the same bytes
+// included, is rejected with the collision rejection a served row of another
+// layer gets, which carries no hash and no removal state of the removed row,
+// and the version stays unserved; it was reported accepted.
 func TestIngest_RemovedVersionInAnotherLayerIsRefused(t *testing.T) {
 	t.Parallel()
 	st := newStore(t)
@@ -182,13 +184,13 @@ func TestIngest_RemovedVersionInAnotherLayerIsRefused(t *testing.T) {
 		t.Fatalf("Removed = %v, want [ops/gone]", res.Removed)
 	}
 	res := erIngest(t, st, "other", moved)
-	if res.Accepted != 0 || len(res.Conflicts) != 1 || res.Conflicts[0].ArtifactID != "ops/gone" {
-		t.Fatalf("other layer's cycle: accepted=%d conflicts=%+v, want one conflict on ops/gone", res.Accepted, res.Conflicts)
-	}
-	// The conflict names the removed row as the holder, with its hash, which
-	// equals the new one because the bytes are the same.
-	if c := res.Conflicts[0]; !c.Removed || c.OldHash == "" || c.OldHash != c.NewHash {
-		t.Errorf("conflict = %+v, want Removed with OldHash equal to NewHash", c)
+	want := ingest.RejectedArtifact{ArtifactID: "ops/gone", Code: "ingest.collision",
+		Reason: layer.Collision{ArtifactID: "ops/gone"}.Reason()}
+	if res.Accepted != 0 || len(res.Conflicts) != 0 || len(res.Rejected) != 1 ||
+		res.Rejected[0].ArtifactID != want.ArtifactID || res.Rejected[0].Code != want.Code ||
+		res.Rejected[0].Reason != want.Reason || res.Rejected[0].Details != nil {
+		t.Fatalf("other layer's cycle: accepted=%d conflicts=%+v rejected=%+v, want only %+v",
+			res.Accepted, res.Conflicts, res.Rejected, want)
 	}
 	erAssertUnserved(t, reg, "ops/gone")
 }

@@ -24,6 +24,11 @@ type collocatedVectorIngest struct {
 	Embedder        ingest.EmbedderFunc
 	VectorPut       ingest.VectorPutFunc
 	DomainVectorPut ingest.DomainVectorPutFunc
+	// VectorDelete removes the vectors of the versions a §4.6 takeover
+	// deleted. Run sets it after buildCollocatedVectorIngest returns, for
+	// every vector backend, collocated or managed, because the takeover's
+	// deletion applies whichever path wrote the vector.
+	VectorDelete ingest.VectorDeleteFunc
 	// SemanticOverlap is the §7.3.1 overlap computation each reingest path
 	// runs after its writes on a collocated backend. Run sets it after
 	// buildCollocatedVectorIngest returns, from the check's configuration; it
@@ -79,4 +84,15 @@ func buildCollocatedVectorIngest(vec vector.Provider, emb embedding.Provider, us
 			return vec.Put(ctx, tenantID, path, core.DomainVectorVersion(layerID), v)
 		},
 	}
+}
+
+// buildVectorDelete returns the §4.6 takeover's vector deletion for vec, and
+// nil when the registry has no vector backend.
+//
+// Spec: §4.6 (Collisions), §4.7
+func buildVectorDelete(vec vector.Provider) ingest.VectorDeleteFunc {
+	if vec == nil {
+		return nil
+	}
+	return vec.Delete
 }

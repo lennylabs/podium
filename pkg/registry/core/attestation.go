@@ -173,7 +173,55 @@ func (r *Registry) LoadAttestation(ctx context.Context, id layer.Identity, diges
 	if scopes := layer.ParseScopes(id.Scopes); scopes.Active() && !scopeAdmitsSubjects(scopes, a.Bundle) {
 		return nil, notFound
 	}
+	hides, err := r.namesHiddenVersion(ctx, a.Bundle, visible)
+	if err != nil {
+		return nil, err
+	}
+	if hides {
+		return nil, notFound
+	}
 	return a.Bundle, nil
+}
+
+// namesHiddenVersion reports whether the bundle's statement lists an artifact
+// subject that names a served version, by ID and package digest, that is not
+// among the caller's visible versions. A subject that names no served
+// version, such as an artifact removed after signing, names nothing hidden,
+// so a stale link keeps serving. A bundle that does not parse is treated as
+// naming a hidden version, which fails closed; the registry stored only
+// bundles it verified.
+//
+// Spec: §7.3.5 (Serving bundles)
+func (r *Registry) namesHiddenVersion(ctx context.Context, raw []byte, visible []store.ManifestRecord) (bool, error) {
+	sum, err := sign.InspectAttestationBundle(raw)
+	if err != nil {
+		return true, nil
+	}
+	named := map[[2]string]bool{}
+	for _, s := range sum.Statement.Subjects {
+		if strings.HasPrefix(s.Name, ".podium/") {
+			continue
+		}
+		id, _ := attest.ParseSubjectName(s.Name)
+		named[[2]string{id, s.Digest["sha256"]}] = true
+	}
+	if len(named) == 0 {
+		return false, nil
+	}
+	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
+	if err != nil {
+		return false, fmt.Errorf("%w: list the served versions: %v", ErrUnavailable, err)
+	}
+	seen := make(map[[2]string]bool, len(visible))
+	for _, m := range visible {
+		seen[[2]string{m.ArtifactID, m.Version}] = true
+	}
+	for _, m := range r.servableRows(ctx, all) {
+		if named[[2]string{m.ArtifactID, strings.TrimPrefix(m.PackageDigest, "sha256:")}] && !seen[[2]string{m.ArtifactID, m.Version}] {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // linksVisible reports whether a link names a version of visible.

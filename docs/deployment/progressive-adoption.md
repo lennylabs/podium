@@ -61,7 +61,7 @@ Each consumer verifies the signature on every artifact it loads, under `PODIUM_V
 
 1. Change the `team-shared` layer's visibility to `organization: true`. Authenticated users from the organization see it, and other callers do not.
 2. When several OIDC groups exist, such as engineering, sales, and support, and some artifacts are team-specific, introduce group-based visibility on a second layer. An example is `engineering-internal` with `groups: [engineering]`.
-3. Audit a week of `visibility.denied` events to confirm callers are not blocked from artifacts they should see.
+3. Audit a week of `visibility.denied` events to confirm callers are not blocked from artifacts they should see. Each event is a load answered as not found, so check that the target exists with an `as_admin=1` load before treating it as a block.
 
 **Exit criteria:**
 

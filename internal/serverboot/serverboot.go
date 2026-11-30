@@ -574,6 +574,7 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 			Embedder:        collocatedVec.Embedder,
 			VectorPut:       collocatedVec.VectorPut,
 			DomainVectorPut: collocatedVec.DomainVectorPut,
+			VectorDelete:    collocatedVec.VectorDelete,
 			// §7.3.1: no SemanticOverlap. The startup ingest computes no
 			// overlap, so readiness never waits on it; the startup pass
 			// computes these artifacts once every bootstrap layer is in.
@@ -757,6 +758,7 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 				Embedder:        collocatedVec.Embedder,
 				VectorPut:       collocatedVec.VectorPut,
 				DomainVectorPut: collocatedVec.DomainVectorPut,
+				VectorDelete:    collocatedVec.VectorDelete,
 				// §7.3.1: no SemanticOverlap. The startup ingest computes no
 				// overlap; the startup pass computes these artifacts.
 			})
@@ -1339,6 +1341,9 @@ func run(ctx context.Context, stop func()) error {
 	// The bootstrap ingests below do not run the hook (startup computes no
 	// overlap), and the startup pass computes their artifacts.
 	collocatedVec.SemanticOverlap = buildSemanticOverlap(st, vecProvider, embedProvider, cfg.semanticOverlap, isManagedVectorBackend(cfg.vectorBackend))
+	// §4.6: a takeover deletes the vectors of the user-defined versions it
+	// deleted, on every vector backend.
+	collocatedVec.VectorDelete = buildVectorDelete(vecProvider)
 
 	// §4.6 declarative layers: the registry.yaml `layers:` list seeds an
 	// admin-defined layer per entry (lowest precedence first, in config
@@ -1417,9 +1422,11 @@ func run(ctx context.Context, stop func()) error {
 	registry = registry.WithUsageRanking(core.NewUsageRanking(clock.Real{}, cfg.usage.flushInterval, cfg.usage.retentionDays))
 
 	// §13.8: the metric set built before the audit stream opened also
-	// records the registry cache.
+	// records the registry cache and the visibility-denial counter, which
+	// counts every load answered as not found (§13.8 Metric content).
 	if mreg != nil {
-		registry = registry.WithCacheObserver(mreg.ObserveCache)
+		registry = registry.WithCacheObserver(mreg.ObserveCache).
+			WithNotFoundObserver(mreg.IncVisibilityDenied)
 	}
 	// §4.7 hybrid search: wire the vector backend and embedder (opened above,
 	// before bootstrap ingest, so a collocated backend embedded each artifact at
@@ -1682,7 +1689,8 @@ func run(ctx context.Context, stop func()) error {
 			}
 			sort.Strings(issuers)
 			log.Printf("identity provider: injected-session-token trusts runtime issuers %s (from %s)", strings.Join(issuers, ", "), runtimeKeysPath)
-			layerVerify = injectedTokenVerifier(runtimeKeys, cfg.oauthAudiences, cfg.idpGroupMapping)
+			layerVerify = injectedTokenVerifier(runtimeKeys, cfg.oauthAudiences, cfg.idpGroupMapping,
+				identity.AcceptUnverifiedEmail(cfg.acceptUnverifiedEmail))
 			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
 			verifierInstalled = true
 			log.Printf("identity provider: injected-session-token (verifying runtime-signed JWTs)")
@@ -1694,16 +1702,7 @@ func run(ctx context.Context, stop func()) error {
 			if err := oidcJWTConfigGuard(cfg.identityProvider, cfg.oauthIssuer, cfg.oauthAudiences); err != nil {
 				return err
 			}
-			// §6.3.3: an empty claim name leaves the default in place, so the
-			// verifier reads "sub" and "groups" unless the deployment names
-			// other claims.
-			verifier := identity.NewOIDCVerifier(
-				cfg.oauthIssuer,
-				cfg.oauthAudiences,
-				time.Duration(cfg.oauthJWKSCacheTTLSeconds)*time.Second,
-				identity.WithSubjectClaim(cfg.oauthSubjectClaim),
-				identity.WithGroupsClaim(cfg.oauthGroupsClaim),
-			)
+			verifier := oidcVerifierFromConfig(cfg)
 			// §6.3.3: fail to start if the IdP discovery document or JWKS is
 			// unreachable at boot, rather than serve an unverifiable registry.
 			if err := verifier.Prime(); err != nil {
@@ -1976,8 +1975,7 @@ func run(ctx context.Context, stop func()) error {
 	if mreg != nil {
 		// §13.8 Prometheus scrape endpoint. operationName("/metrics") is "", so
 		// the latency observer does not record scrapes against any meta-tool.
-		mux.Handle("/metrics", mreg.Handler())
-		log.Printf("metrics: Prometheus endpoint mounted at /metrics")
+		mountMetrics(mux, mreg.Handler(), cfg)
 	}
 	mux.Handle("/", srv.Handler())
 
@@ -2006,15 +2004,11 @@ func run(ctx context.Context, stop func()) error {
 	// tenant record can carry its own cap.
 	auditMeter := server.NewAuditVolumeMeter()
 	emitter := wrapAuditVolume(auditMeter, registry.TenantFor, baseEmitter)
-	// §13.8: the visibility-denial metric is driven from the registry audit
-	// stream, so wrap the emitter (which may be nil) when metrics are on. This
-	// installs an emitter even with no sink, so the counter still moves.
-	switch {
-	case mreg != nil:
-		registry = registry.WithAudit(metricsAuditEmitter(mreg, emitter))
-	case emitter != nil:
-		registry = registry.WithAudit(emitter)
-	}
+	// §13.8 Metric content: no metric reads the audit stream. The
+	// visibility.denied event is emitted only for an ID that exists, so a
+	// counter driven by it would tell a reader of /metrics which hidden IDs
+	// exist; the not-found observer above drives the counter instead.
+	registry = registry.WithAudit(emitter)
 	if auditSink != nil {
 		// spec §8.1: the same §8.3 sink records the HTTP-boundary events —
 		// admin.granted (grants handler) and layer.config_changed /
@@ -2166,7 +2160,11 @@ func run(ctx context.Context, stop func()) error {
 	// §13.10: the security headers wrap the gate, so a refusal the gate
 	// writes carries them too. Installed inside the gate they would be
 	// absent from exactly the responses a cross-site attempt produces.
-	handler := otelhttp.NewHandler(server.SecurityHeaders(server.BrowserOriginGate(mux)), "podium-registry",
+	// §7.2 Response caching: the layer, erase, webhook, and web UI routes the
+	// boot mux registers ahead of the catch-all are identity-dependent too, so
+	// the private cache policy wraps the whole mux rather than srv.Handler()
+	// alone.
+	handler := otelhttp.NewHandler(server.SecurityHeaders(server.PrivateCaching(server.BrowserOriginGate(mux))), "podium-registry",
 		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
 			if op := server.OperationName(r.URL.Path); op != "" {
 				return op
@@ -2194,6 +2192,17 @@ func run(ctx context.Context, stop func()) error {
 	if bindErr != nil {
 		return fmt.Errorf("serve: bind %s: %w", configuredBind, bindErr)
 	}
+	// §13.8 Protecting /metrics: the separate metrics listener is bound after
+	// every startup refusal, as the main listener's bind failure is reported.
+	var metricsHandler http.Handler
+	if mreg != nil {
+		metricsHandler = mreg.Handler()
+	}
+	stopMetrics, err := startMetricsListener(cfg, metricsHandler)
+	if err != nil {
+		return err
+	}
+	defer stopMetrics()
 	// cfg.bind is the address the listener actually holds, resolved at the bind
 	// above, so this line reports an ephemeral port rather than the zero the
 	// operator configured.
@@ -2381,10 +2390,24 @@ type Config struct {
 	// (PODIUM_TRUSTED_PROXY_SECRET, environment only). Empty honors the identity
 	// headers on every request.
 	trustedProxySecret string
+	// acceptUnverifiedEmail is the §4.6 / §13.12 opt-out that records a token's
+	// email claim whatever email_verified holds (PODIUM_ACCEPT_UNVERIFIED_EMAIL
+	// or identity_provider.accept_unverified_email). Read under oidc-jwt and
+	// injected-session-token; false keeps an unverified email out of users:
+	// and SCIM member matching.
+	acceptUnverifiedEmail bool
 	// operatorToken is PODIUM_OPERATOR_TOKEN (§13.12, environment only): the
 	// shared secret that admits a re-embed or overlap rebuild pass in public
 	// mode (§13.10). Empty refuses both passes there.
 	operatorToken string
+	// metricsToken is PODIUM_METRICS_TOKEN (§13.8, environment only): the
+	// bearer token /metrics requires on whichever listener serves it. Empty
+	// requires none.
+	metricsToken string
+	// metricsAddr is PODIUM_METRICS_ADDR (§13.8, environment only): the bind
+	// address of a separate listener that serves /metrics alone. Empty keeps
+	// the endpoint on the main listener under the loopback rule.
+	metricsAddr string
 	// multiTenant enables §6.3.1 per-request tenant routing (PODIUM_MULTI_TENANT):
 	// the registry binds to a no-data tenant and resolves each request's tenant
 	// from the caller's organization. validate refuses it without a
@@ -2673,6 +2696,7 @@ func (c *Config) Settings() []Setting {
 		{"multi_tenant", boolStr(c.multiTenant), envOrSrc("PODIUM_MULTI_TENANT", defaultSrc)},
 		{"operator_admins", strings.Join(c.operatorAdmins, ","), envOrSrc("PODIUM_OPERATOR_ADMINS", defaultSrc)},
 		{"idp_group_mapping", idpGroupMappingStr(c.idpGroupMapping), envOrSrc("PODIUM_IDP_GROUP_MAPPING", defaultSrc)},
+		{"identity_provider.accept_unverified_email", boolStr(c.acceptUnverifiedEmail), envOrSrc("PODIUM_ACCEPT_UNVERIFIED_EMAIL", yamlSrc)},
 		{"idp_group_mapping_strict", boolStr(c.idpGroupMappingStrict), envOrSrc("PODIUM_IDP_GROUP_MAPPING_STRICT", defaultSrc)},
 		{"store.type", c.storeType, envOrSrc("PODIUM_REGISTRY_STORE", defaultSrc)},
 		{"store.sqlite_path", c.sqlitePath, envOrSrc("PODIUM_SQLITE_PATH", defaultSrc)},
@@ -2762,6 +2786,9 @@ func LoadConfig() *Config {
 		oauthJWKSCacheTTLSeconds:        envInt("PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", 0),
 		trustedProxySecret:              os.Getenv("PODIUM_TRUSTED_PROXY_SECRET"),
 		operatorToken:                   os.Getenv("PODIUM_OPERATOR_TOKEN"),
+		metricsToken:                    os.Getenv("PODIUM_METRICS_TOKEN"),
+		metricsAddr:                     os.Getenv("PODIUM_METRICS_ADDR"),
+		acceptUnverifiedEmail:           isTrue(os.Getenv("PODIUM_ACCEPT_UNVERIFIED_EMAIL")),
 		multiTenant:                     isTrue(os.Getenv("PODIUM_MULTI_TENANT")),
 		operatorAdmins:                  parseBootstrapAdmins(os.Getenv("PODIUM_OPERATOR_ADMINS")),
 		storeType:                       envDefault("PODIUM_REGISTRY_STORE", "sqlite"),
@@ -3194,6 +3221,11 @@ func (c *Config) validate() error {
 			return err
 		}
 	}
+	if metricsEnabled() {
+		if err := metricsSettingsError(c.metricsToken, c.metricsAddr); err != nil {
+			return err
+		}
+	}
 	if c.usage.err != nil {
 		return c.usage.err
 	}
@@ -3241,11 +3273,20 @@ func (c *Config) validate() error {
 //
 // Spec: §13.12, §7.3.1
 func operatorTokenError(token string) error {
+	return sharedTokenError("PODIUM_OPERATOR_TOKEN", token)
+}
+
+// sharedTokenError applies the operator-token rules to the shared secret that
+// the variable name carries: at least server.MinOperatorTokenLength characters
+// and no whitespace or control character. An unset token is valid.
+//
+// Spec: §13.12, §13.8 (Protecting /metrics)
+func sharedTokenError(name, token string) error {
 	if token != "" && utf8.RuneCountInString(token) < server.MinOperatorTokenLength {
-		return fmt.Errorf("config.invalid: PODIUM_OPERATOR_TOKEN must be at least %d characters", server.MinOperatorTokenLength)
+		return fmt.Errorf("config.invalid: %s must be at least %d characters", name, server.MinOperatorTokenLength)
 	}
 	if strings.IndexFunc(token, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-		return fmt.Errorf("config.invalid: PODIUM_OPERATOR_TOKEN must not contain whitespace or control characters")
+		return fmt.Errorf("config.invalid: %s must not contain whitespace or control characters", name)
 	}
 	return nil
 }

@@ -23,7 +23,7 @@ A layer's `visibility:` block takes one or more of these fields.
 | `public: true` | Anyone, including unauthenticated callers. |
 | `organization: true` | Any authenticated user in the tenant org. |
 | `groups: [<oidc-group>, ...]` | Members of the listed OIDC groups. |
-| `users: [<user-id>, ...]` | The listed identifiers, matched by OIDC subject or email. A user-defined layer matches its owner's subject only. |
+| `users: [<user-id>, ...]` | The listed identifiers, matched by OIDC subject or [verified email](#verified-email). A user-defined layer matches its owner's subject only. |
 
 Multiple fields combine as a union. A layer with `groups: [acme-finance]` and `users: [security-lead@acme.com]` is visible to every member of `acme-finance` and to that one additional identity.
 
@@ -31,9 +31,15 @@ A `users` entry of an admin-defined layer matches a caller whose subject or whos
 
 Each `groups` and `users` entry is a non-empty string with no control character, such as a line feed or a tab. The registry matches an entry exactly as written, including any surrounding white space. A layer registration or update that carries any other entry is refused with `registry.invalid_argument`, and so is a registration whose owner or implicit `users` entry, taken from the caller's identity, contains a control character. A `registry.yaml` declaration or a `.layer-config` file that carries any other entry stops the registry at startup with `config.invalid`.
 
+### Verified email
+
+A `users:` entry that holds an email address matches the caller's verified email. Under `oidc-jwt` and `injected-session-token`, the verified email is the token's `email` claim when the token's `email_verified` claim is `true` (the JSON boolean or the string `"true"`). A token whose `email_verified` claim is absent, false, or any other value carries no verified email, so its `email` claim matches no `users:` entry and no SCIM group member. Under `trusted-headers`, the verified email is the `X-Podium-User-Email` header, because the gateway is the authority for the caller's identity.
+
+An identity provider that emits no `email_verified` claim, such as Microsoft Entra ID for access tokens, produces no verified email. List such callers by subject, or set `PODIUM_ACCEPT_UNVERIFIED_EMAIL=true` (`identity_provider.accept_unverified_email: true`) when the identity provider issues only addresses it has verified. With that setting, a caller whose identity provider lets them set an arbitrary address can claim another user's `users:` entry and SCIM group membership.
+
 ### Enforcement
 
-The registry enforces visibility on every call. A call that visibility rejects returns the `visibility.denied` outcome, which mirrors a not-found result, so the rejection does not reveal that a hidden artifact exists. The [audit log](../operations/observability#audit-log) records each denial, and the `podium_visibility_denied_total` metric counts them.
+The registry enforces visibility on every call. A call that visibility rejects returns the `visibility.denied` outcome, which mirrors a not-found result, so the rejection does not reveal that a hidden artifact exists. The [audit log](../operations/observability#audit-log) records each denial as a `visibility.denied` event. It records a load of an ID that does not exist the same way, and the `podium_visibility_denied_total` metric counts every load answered as not found, so neither separates denials from missing IDs. A tenant admin tells them apart by loading the ID with `as_admin=1`.
 
 > [!IMPORTANT]
 > A registry with no identity provider, a registry with `PODIUM_IDENTITY_PROVIDER=external`, a catalog read from a filesystem source, and a registry in public mode do not enforce visibility, so every caller sees every layer whatever its declaration. [When visibility is not enforced](#when-visibility-is-not-enforced) lists each case.
@@ -137,7 +143,7 @@ When a caller reports a missing artifact, work through these checks in order:
 1. Confirm the artifact's layer is registered and current with `podium layer list`.
 2. Confirm the layer's visibility matches the caller's identity with `podium admin show-effective`.
 3. Confirm the caller's token carries the expected `groups` claim. A claim that arrives as an opaque identifier needs `PODIUM_IDP_GROUP_MAPPING`.
-4. Check the [audit log](../operations/observability#audit-log) for `visibility.denied` entries against that identity.
+4. Check the [audit log](../operations/observability#audit-log) for `visibility.denied` entries against that identity. Each entry is a load answered as not found, which covers an ID that does not exist as well as one the identity cannot see.
 
 An artifact can also be present in the view yet absent from search results. `search_visibility: direct-only` in the artifact's frontmatter keeps it out of `search_artifacts`, while `load_artifact` still returns it to an entitled caller. That setting is an authoring choice rather than an access-control decision, and the [frontmatter reference](../../authoring/frontmatter-reference) documents it.
 
