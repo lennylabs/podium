@@ -62,13 +62,9 @@ func TestVisible_FieldUnion(t *testing.T) {
 	}
 }
 
-// Spec: §4.6 — the visibility table calls `users:` entries "OIDC
-// subject", but the section's own config example uses email-style identifiers
-// (users: [alice@acme.com]). The table and example contradict each other; the
-// evaluator follows the example and matches a configured entry against either
-// the caller's Sub or Email, which is what makes the documented example
-// functional. This change-detector pins that dual-match behavior. Reconciling
-// the spec wording is a read-only spec edit and is tracked as deferred.
+// Spec: §4.6 — a `users:` entry of an admin-defined layer matches the caller's
+// OIDC subject or email, so the section's email-style config example
+// (users: [alice@acme.com]) admits a caller whose subject is opaque.
 func TestVisible_UsersMatchSubjectOrEmail(t *testing.T) {
 	t.Parallel()
 	layer := Layer{ID: "x", Visibility: Visibility{Users: []string{"alice@acme.com"}}}
@@ -83,6 +79,29 @@ func TestVisible_UsersMatchSubjectOrEmail(t *testing.T) {
 	// A caller matching neither attribute is not granted.
 	if Visible(layer, Identity{Sub: "auth0|other", Email: "bob@acme.com", IsAuthenticated: true}) {
 		t.Errorf("a caller matching neither Sub nor Email must not be granted")
+	}
+}
+
+// Spec: §4.6 — a user-defined layer's implicit `users: [<registrant>]` entry
+// is the registrant's verified subject and matches a caller's subject alone. A
+// caller whose email equals the registrant's subject, which an identity
+// provider can let an account choose, does not see the layer.
+func TestVisible_UserDefinedLayerMatchesSubjectOnly(t *testing.T) {
+	t.Parallel()
+	personal := Layer{ID: "bob-personal", UserDefined: true, Visibility: Visibility{Users: []string{"bob"}}}
+	if !Visible(personal, Identity{Sub: "bob", Email: "bob@acme.com", IsAuthenticated: true}) {
+		t.Errorf("the registrant's subject must see its own user-defined layer")
+	}
+	if Visible(personal, Identity{Sub: "u-999", Email: "bob", IsAuthenticated: true}) {
+		t.Errorf("a caller whose email equals the registrant's subject must not see the layer")
+	}
+	if Visible(Layer{ID: "p", UserDefined: true, Visibility: Visibility{Users: []string{""}}}, Identity{Email: "x", IsAuthenticated: true}) {
+		t.Errorf("an empty users entry must admit no caller with an empty subject")
+	}
+	// The same entry on an admin-defined layer keeps the subject-or-email match.
+	admin := Layer{ID: "a", Visibility: Visibility{Users: []string{"bob"}}}
+	if !Visible(admin, Identity{Sub: "u-999", Email: "bob", IsAuthenticated: true}) {
+		t.Errorf("an admin-defined layer's users entry must match the caller's email")
 	}
 }
 
