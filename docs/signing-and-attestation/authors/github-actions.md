@@ -1,27 +1,32 @@
 ---
-title: Signing with GitHub Actions
-nav_order: 11
-description: Set up a GitHub Actions workflow that signs a layer's artifacts on each push and publishes the signed state to a branch the registry tracks, and register the layer with a trust policy that accepts those signatures.
+title: Sign on GitHub Actions
+nav_order: 1
+description: Set up the GitHub Actions workflow that podium attest init writes, which signs a layer's artifacts on each push and publishes the signed state to the podium/signed branch, and register the layer with the github-actions trust preset.
 ---
 
-# Signing with GitHub Actions
+# Sign on GitHub Actions
 
-A layer whose trust policy requires author attestations needs a signing step in its repository. This page covers the workflow that `podium attest init` writes, the registration with `--trust-preset github-actions`, and the variants for several signers, an organization-wide workflow, private repositories, and other CI systems.
-
-The workflow signs on each push to the default branch and publishes the signed state to the `podium/signed` branch. The registry tracks `podium/signed`, so the content it ingests carries its signatures in the same tree.
-
-> [!NOTE]
-> The registry stores and validates a layer's trust policy in this release, and no ingest step verifies attestations against it yet. The statements below about what the registry refuses describe that verification.
+This page is for the author of a layer whose repository is on GitHub. It sets up a workflow that signs the layer's artifacts on each push to the default branch, and registers the layer with a trust policy that accepts those signatures. When it is finished, every push to `main` produces a signed state on the `podium/signed` branch, and the registry ingests that branch and verifies the signatures each time. The page assumes the terms of [Basic concepts](../concepts) and [How Podium uses them](../in-podium). The example layer is `finance`, from the repository `acme/finance-skills`, with its artifacts under `skills/`.
 
 ---
 
-## Setup
+## Set up signing
 
-Run `podium attest init` at the top of the repository's working tree. The command reads the `origin` remote, requests the repository's record from the GitHub API, and writes `.github/workflows/podium-attest.yml`:
+### Prerequisites
+
+- The repository is public and on `github.com`. A private or internal repository takes the steps of [A private repository](#a-private-repository).
+- `podium` 0.8.0 or later is installed on the workstation.
+- A working tree of the repository is checked out, with `origin` pointing at GitHub.
+
+### 1. Write the workflow
+
+Run `podium attest init` at the top of the working tree, with one `--root` for each layer root of the repository:
 
 ```bash
 podium attest init --root skills
 ```
+
+The command reads the `origin` remote, requests the repository's record from the GitHub API, and writes `.github/workflows/podium-attest.yml`. It prints the command that registers the layer:
 
 ```
 Wrote .github/workflows/podium-attest.yml
@@ -29,17 +34,96 @@ Commit the file and push it to main. Then register the layer:
   podium layer register --id <id> --repo https://github.com/acme/finance-skills --root skills --trust-preset github-actions
 ```
 
-Commit the file and push it to the default branch. The first run creates `podium/signed`. Then register the layer with the printed command, with the layer's ID in place of `<id>`:
+### 2. Commit and push the workflow
+
+Commit the file and push it to the default branch. The push starts the first run of the workflow, which signs the layer and creates the `podium/signed` branch.
+
+### 3. Register the layer
+
+Run the printed command with the layer's ID in place of `<id>`. [Who can change a layer](../../deployment/content/access-control#who-can-change-a-layer) states who may register a layer, so the registry operator may run this step.
 
 ```bash
 podium layer register --id finance --repo https://github.com/acme/finance-skills --root skills --trust-preset github-actions
 ```
 
-- Each `--root` names one layer root of the repository, and the workflow signs every root in one run. Without `--root`, the top of the repository is the layer root. Each segment of a root holds only ASCII letters, digits, `.`, `_`, and `-`.
-- The command refuses to replace an existing workflow file. `--force` replaces it.
-- `GH_TOKEN` or `GITHUB_TOKEN` supplies a token for the request. A public repository needs none. `PODIUM_GITHUB_API_TIMEOUT` sets the deadline of the request, 30 seconds by default.
-- When the request fails, the command writes the workflow and states that it could not read the repository's visibility.
-- The workflow installs the `podium` release whose version wrote it. The release binaries carry build provenance attestations from 0.8.0 on, and the workflow verifies them, so a workflow written by an earlier version, such as a build from source, installs 0.8.0. Releases before 0.8.0 cannot be installed by the workflow.
+`--trust-preset github-actions` requests the repository's record again and registers the layer at the ref `podium/signed` with the mode `require` and one signer: the workflow file of this repository on its default branch, bound to the repository's numeric identifiers. The command prints the resolved policy on standard error before it registers. [The registration preset](#the-registration-preset) lists each member.
+
+To adopt signing without refusing anything yet, add `--trust warn`. Under `warn`, the registry records each failed check and keeps ingesting. [Sign a layer and require it](../tutorial) walks through `warn` first and `require` after.
+
+### 4. Check that it worked
+
+Open the run in the repository's Actions tab. A run that signed ends with this line in its summary:
+
+```text
+podium-attest signed <commit> and pushed <commit> to podium/signed
+```
+
+Then reingest the layer and read its attestation record:
+
+```bash
+podium layer reingest finance
+podium layer show finance
+```
+
+A layer whose signatures the registry accepted shows `"attestation_status": "ok"` in the printed layer object. Any other status is the code of the failed check, and the command prints the next step for it on standard error. [Troubleshooting](../troubleshooting) lists each code.
+
+---
+
+## Variants
+
+### Several signers
+
+A second signer, such as a scanner, signs its own statements over the same subjects. It runs as a job of this workflow before the `publish` job, or in a workflow of its own that appends a commit with its bundles to the tip of `podium/signed`. Such a commit has the tip as its only parent, and its push repeats the fetch on a refusal, as step 6 of [How the workflow runs](#how-the-workflow-runs) does. A separate workflow uses a concurrency group of its own, because a group keeps one pending run and a shared group would let a scanner run cancel a pending signing run.
+
+A second signer that runs as a job of this workflow receives the certificate identity of the build, so its statements use a predicate type of their own. `podium attest import` leaves the other signer's bundles in place. The layer's trust policy lists the second signer as a requirement of its own, as [Several requirements](../registry/trust-policy#several-requirements) describes.
+
+### An organization-wide workflow
+
+An organization can keep the signing steps in one shared workflow that every layer repository calls. Write it into the organization's shared repository, such as `acme/.github`:
+
+```bash
+podium attest init --reusable
+```
+
+In each layer repository, write the workflow that calls it:
+
+```bash
+podium attest init --root skills --shared-workflow acme/.github
+```
+
+The caller workflow calls the shared workflow at `main`. The printed registration command adds the shared workflow's identity as an explicit `--trust-signer`, and the preset keeps the binding to the layer's repository and default branch:
+
+```bash
+podium layer register --id finance --repo https://github.com/acme/finance-skills --root skills \
+  --trust-preset github-actions \
+  --trust-signer 'https://token.actions.githubusercontent.com=https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main'
+```
+
+Every repository that may call the shared workflow obtains a certificate with its identity, so the binding members are what restrict a signature to the layer's repository and branch. The shared workflow's guard also stops a run unless the calling ref is the default branch of the calling repository, which it reads from the event's repository record. A caller cannot change that record or edit the shared workflow.
+
+### A private repository
+
+GitHub signs for a private or internal repository with its own Sigstore instance, which publishes no repository name to a public transparency log. Signing such a repository needs GitHub Enterprise Cloud. The preset covers public repositories, so `podium attest init` prints the explicit trust flags with `--trust-instance github` for a private repository.
+
+The registry's operator configures the `github` instance in `registry.yaml` with a trusted root file that holds the line of GitHub's instance from `gh attestation trusted-root`:
+
+```bash
+gh attestation trusted-root | grep fulcio.githubapp.com > github-trusted-root.json
+```
+
+[Configuration → Author attestation](../../reference/configuration#author-attestation) covers the `sigstore.instances` entry. A private repository outside GitHub Enterprise Cloud signs with a key, as [Sign in other environments](other-environments#sign-with-a-key) describes.
+
+### A renamed repository
+
+The preset refuses a `--repo` whose name differs from the repository's current name, and the message names the current name. Register the layer again under its ID with the new URL and the preset. The identifier members stay the same, and the preset rebuilds the identity and the name member. The re-registration replaces the stored layer, so restore its order with `podium layer reorder` and register its new webhook secret on the repository.
+
+### Other environments
+
+`podium attest init` writes a GitHub Actions workflow and refuses a repository whose `origin` is not on `github.com`. [Sign in other environments](other-environments) covers signing in another CI system and signing with a key.
+
+---
+
+## Details
 
 ### The registration preset
 
@@ -54,20 +138,30 @@ podium layer register --id finance --repo https://github.com/acme/finance-skills
 | `source_repository_owner_id` | The owner's numeric identifier |
 | `source_repository_ref` | `refs/heads/<default branch>` |
 
-The command prints the resolved policy on standard error before it registers. A repository or owner name can be registered again by another party after a rename or a deletion, and an identifier is not assigned twice, so the identifier members refuse a certificate from such a party.
+A repository or owner name can be registered again by another party after a rename or a deletion, and an identifier is not assigned twice, so the identifier members refuse a certificate from such a party.
 
-`--trust` and `--ref` replace the mode and the ref. Each `--trust-signer` replaces the issuer and the identity and keeps the binding members. `--trust-require-type` sets `trust_require_types` as it does without the preset, so `--trust warn --trust-require-type hook` drops a hook whose attestation fails. The other trust flags are refused beside the preset. The preset registers nothing in the following cases. Except after a rename, it prints the explicit trust flags in its place. The flags carry the `--trust` and each `--trust-signer` given in place of the preset's mode and signer, and end with each `--trust-require-type` given. For a repository on `github.com`, they also carry the `--ref` given in place of `podium/signed` and the preset's binding flags, so a registration with them, once each placeholder is replaced, requests the policy the preset would have resolved. For a `--repo` outside `github.com`, they name `--ref` only when one was given and hold a placeholder for each binding value.
+`--trust` and `--ref` replace the mode and the ref. Each `--trust-signer` replaces the issuer and the identity and keeps the binding members. `--trust-require-type` sets `trust_require_types` as it does without the preset, so `--trust warn --trust-require-type hook` drops a hook whose attestation fails. The other trust flags are refused beside the preset.
+
+The preset registers nothing in the following cases. Except after a rename, it prints the explicit trust flags in its place. The flags carry the `--trust` and each `--trust-signer` given in place of the preset's mode and signer, and end with each `--trust-require-type` given. For a repository on `github.com`, they also carry the `--ref` given in place of `podium/signed` and the preset's binding flags, so a registration with them, once each placeholder is replaced, requests the policy the preset would have resolved. For a `--repo` outside `github.com`, they name `--ref` only when one was given and hold a placeholder for each binding value.
 
 - The `--repo` is not on `github.com`. The command then sends no request, so the token reaches no other host.
 - The request fails, reaches its deadline, or receives a status other than 200. A private repository answers 404 without a token that reads it.
 - The repository was renamed, or the letter case of `--repo` differs from its name. The message names the current name. A registration with `--repo` naming it and the preset applies the `--trust-require-type` values of that registration.
-- The repository is private or internal. See [Private repositories](#private-repositories).
+- The repository is private or internal. See [A private repository](#a-private-repository).
 
-After a rename, register the layer again under its ID with the new URL and the preset. The identifier members stay the same, and the preset rebuilds the identity and the name member. The re-registration replaces the stored layer, so restore its order with `podium layer reorder` and register its new webhook secret on the repository.
+[Trust preset](../../reference/cli#trust-preset) in the CLI reference lists the exit status of each case.
 
----
+### `podium attest init`
 
-## The workflow
+- Each `--root` names one layer root of the repository, and the workflow signs every root in one run. Without `--root`, the top of the repository is the layer root. Each segment of a root holds only ASCII letters, digits, `.`, `_`, and `-`.
+- The command refuses to replace an existing workflow file. `--force` replaces it.
+- `GH_TOKEN` or `GITHUB_TOKEN` supplies a token for the request. A public repository needs none. `PODIUM_GITHUB_API_TIMEOUT` sets the deadline of the request, 30 seconds by default.
+- When the request fails, the command writes the workflow and states that it could not read the repository's visibility.
+- The workflow installs the `podium` release whose version wrote it. The release binaries carry build provenance attestations from 0.8.0 on, and the workflow verifies them, so a workflow written by an earlier version, such as a build from source, installs 0.8.0. Releases before 0.8.0 cannot be installed by the workflow.
+
+[`podium attest init`](../../reference/cli#podium-attest-init) in the CLI reference lists the flags and exit statuses.
+
+### The workflow
 
 `podium attest init --root skills` in a repository whose default branch is `main` writes this file:
 
@@ -307,7 +401,7 @@ jobs:
           exit 1
 ```
 
-The workflow runs these steps:
+### How the workflow runs
 
 1. A push to `main` starts a run, except a push that changes only the attestation directory, which the path filter ignores. The concurrency group, one per ref, keeps two runs of `main` from overlapping, and a run on another ref cannot displace a pending run of `main`. A manual run takes a `recover` input.
 2. The guard stops the run without signing unless its commit is the current tip of `main` on the remote. A full re-run of an old workflow run stops here, and the run for the tip signs the current state. A stopped run ends successfully with a notice.
@@ -317,6 +411,16 @@ The workflow runs these steps:
 6. It commits the tree of the signed commit with the attestation directories, with the tip of `podium/signed` and the signed commit as parents. Before it pushes, it checks again that the signed commit is the tip of `main`, and otherwise publishes nothing and ends with a notice. A re-run of the `publish` job alone of an old run reuses the guard's earlier result, and this check keeps it from moving `podium/signed` back to an older state. It pushes the commit to `podium/signed`. The push is a fast-forward, so the branch is append-only. When another writer moved the branch first, the job repeats the fetch, the restore, and the commit, up to 5 attempts.
 
 Each action is pinned to a commit hash, and only the `sign` job holds the `id-token: write` and `attestations: write` permissions. Only the `publish` job can write to the repository.
+
+The same check verifies a `podium` binary downloaded by hand, with the release's tag in place of `vX.Y.Z`:
+
+```bash
+gh attestation verify <file> --repo lennylabs/podium \
+  --cert-identity https://github.com/lennylabs/podium/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+  --cert-oidc-issuer https://token.actions.githubusercontent.com --deny-self-hosted-runners
+```
+
+Each published binary, `podium`, `podium-server`, and `podium-mcp` for each platform, carries such an attestation.
 
 ### Failed runs and recovery
 
@@ -331,69 +435,14 @@ Two cases leave the tip of `main` unsigned while `podium/signed` keeps serving t
 - A commit that starts no run: one whose message skips workflows, such as `[skip ci]`, or one that changes only the attestation directory, which the path filter ignores. When a run of an older commit reaches its `publish` job after such a commit, it publishes nothing and its notice names the new tip.
 - A re-run of an older run of `main`. It joins the concurrency group of `main` and replaces the pending run of the current tip, and then its guard stops it, because its commit is not the tip.
 
-In both cases, start the workflow by hand on `main` (the *Run workflow* button, or `gh workflow run podium-attest.yml --ref main`). The next push to `main` signs the tip as well.
+In both cases, start the workflow by hand on `main`, with the *Run workflow* button or with this command. The next push to `main` signs the tip as well.
+
+```bash
+gh workflow run podium-attest.yml --ref main
+```
 
 A rewrite of `main` needs no change to the workflow. The next run signs the new tip, and its commit on `podium/signed` has the previous tip and the new `main` as parents, so the push stays a fast-forward.
 
 ### Protecting the signed branch
 
 The integrity of ingest does not depend on who can push to `podium/signed`: a commit that another party pushes there carries no valid signature for changed content, and the registry refuses it. A party who can push there can still stall ingest with a refused commit. Restrict pushes to `podium/signed` to the workflow with a repository ruleset.
-
----
-
-## Several signers
-
-A second signer, such as a scanner, signs its own statements over the same subjects. It runs as a job of this workflow before the `publish` job, or in a workflow of its own that appends a commit with its bundles to the tip of `podium/signed`. Such a commit has the tip as its only parent, and its push repeats the fetch on a refusal, as step 6 does. A separate workflow uses a concurrency group of its own, because a group keeps one pending run and a shared group would let a scanner run cancel a pending signing run.
-
-A second signer that runs as a job of this workflow receives the certificate identity of the build, so its statements use a predicate type of their own. `podium attest import` leaves the other signer's bundles in place.
-
----
-
-## Organization-wide workflow
-
-An organization can keep the signing steps in one shared workflow that every layer repository calls. Write it into the organization's shared repository, such as `acme/.github`:
-
-```bash
-podium attest init --reusable
-```
-
-In each layer repository, write the workflow that calls it:
-
-```bash
-podium attest init --root skills --shared-workflow acme/.github
-```
-
-The caller workflow calls the shared workflow at `main`. The printed registration command adds the shared workflow's identity as an explicit `--trust-signer`, and the preset keeps the binding to the layer's repository and default branch:
-
-```bash
-podium layer register --id finance --repo https://github.com/acme/finance-skills --root skills \
-  --trust-preset github-actions \
-  --trust-signer 'https://token.actions.githubusercontent.com=https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main'
-```
-
-Every repository that may call the shared workflow obtains a certificate with its identity, so the binding members are what restrict a signature to the layer's repository and branch. The shared workflow's guard also stops a run unless the calling ref is the default branch of the calling repository, which it reads from the event's repository record. A caller cannot change that record or edit the shared workflow.
-
----
-
-## Private repositories
-
-GitHub signs for a private or internal repository with its own Sigstore instance, which publishes no repository name to a public transparency log. Signing such a repository needs GitHub Enterprise Cloud. The preset covers public repositories, so `podium attest init` prints the explicit trust flags with `--trust-instance github` for a private repository.
-
-The registry's operator configures the `github` instance in `registry.yaml` with a trusted root file that holds the line of GitHub's instance from `gh attestation trusted-root`:
-
-```bash
-gh attestation trusted-root | grep fulcio.githubapp.com > github-trusted-root.json
-```
-
-[Configuration → Author attestation](../reference/configuration#author-attestation) covers the `sigstore.instances` entry.
-
----
-
-## Other environments
-
-`podium attest init` refuses a repository whose `origin` is not on `github.com`. In another CI system, sign the statements that `podium attest --format statement` writes with a keyless signing tool, such as `cosign attest-blob --statement <file> --bundle <file>`, and import the bundles with `podium attest import`. A recipe written by hand meets two conditions:
-
-- The signed commit is the commit the registry tracks or an ancestor of it. A recipe that publishes to a separate branch gives each published commit the signed commit as a parent, as the workflow above does.
-- The statements of the covering signer together list every artifact of the layer. A recipe that signs every file `podium attest` writes meets it.
-
-[`podium attest`](../reference/cli#podium-attest) describes the subject files.

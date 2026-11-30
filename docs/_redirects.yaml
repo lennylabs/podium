@@ -3,6 +3,11 @@
 
 - from: consuming/publishing
   to: deployment/content/publishing
+- from: consuming/verifying-deliveries
+  to: signing-and-attestation/consumers/deliveries
+  anchors:
+    key-set-resolution: signing-and-attestation/consumers/deliveries#set-up-the-key-set
+    signature-verification: signing-and-attestation/consumers/deliveries#signature-policy
 - from: deployment/access-control
   to: deployment/content/access-control
 - from: deployment/clustered
@@ -20,10 +25,10 @@
     multi-tenant-startup-refusals: deployment/modes/helm-chart#multi-tenant-startup-refusals
     recovering-from-a-failed-run: deployment/operations/upgrade-notes#recovering-from-a-failed-run
     rollback: deployment/operations/upgrade-notes#rollback
-    rotating-the-signing-key-across-replicas: deployment/operations/signing-keys#rotating-the-signing-key-across-replicas
+    rotating-the-signing-key-across-replicas: signing-and-attestation/registry/delivery-keys#rotating-the-signing-key-across-replicas
     service-mesh-sidecars: deployment/operations/upgrade-notes#service-mesh-sidecars
     signing-key-mismatches-after-migration: deployment/modes/migrating#if-the-key-step-was-skipped
-    signing-key-operations: deployment/operations/signing-keys#rotating-the-signing-key
+    signing-key-operations: signing-and-attestation/registry/delivery-keys#rotating-the-signing-key
     signing-values: deployment/modes/helm-chart#signing-values
     stored-row-migration-at-start: deployment/modes/helm-chart#stored-row-migration
     upgrade-a-docker-compose-evaluation-stack: deployment/operations/upgrade-notes#upgrade-a-docker-compose-evaluation-stack
@@ -91,45 +96,47 @@
   to: deployment/identity/oidc/keycloak
 - from: deployment/oidc/okta
   to: deployment/identity/oidc/okta
+- from: deployment/operations/signing-keys
+  to: signing-and-attestation/registry/delivery-keys
 - from: deployment/operator-guide
   to: deployment/operations/troubleshooting
   anchors:
     allowing-internal-receivers: deployment/operations/outbound-webhooks#allowing-internal-receivers
     capacity-planning: deployment/operations/capacity#capacity-planning
-    compromised-keys: deployment/operations/signing-keys#compromised-keys
+    compromised-keys: signing-and-attestation/registry/delivery-keys#compromised-keys
     declared-layers: deployment/operations/upgrade-notes#declared-layers
     how-070-stores-the-credential: deployment/operations/upgrade-notes#how-070-stores-the-credential
     limits-of-stored-row-admission: deployment/operations/security-review#limits-of-stored-row-admission
-    loads-fail-with-materializesignature_missing: deployment/operations/signing-keys#loads-fail-with-materializesignature_missing
+    loads-fail-with-materializesignature_missing: signing-and-attestation/registry/delivery-keys#loads-fail-with-materializesignature_missing
     mixed-060-and-070-replicas: deployment/operations/upgrade-notes#mixed-060-and-070-replicas
     mixed-version-replicas: deployment/operations/upgrading#mixed-version-replicas
     monitoring-audit-and-alerting: deployment/operations/observability
     outbound-webhook-receivers: deployment/operations/outbound-webhooks#outbound-webhook-receivers
-    output-and-exit-status: deployment/operations/signing-keys#output-and-exit-status
-    podium-mcp-refuses-to-start-with-configsignature_provider_unavailable: deployment/operations/signing-keys#podium-mcp-refuses-to-start-with-configsignature_provider_unavailable
+    output-and-exit-status: signing-and-attestation/registry/delivery-keys#output-and-exit-status
+    podium-mcp-refuses-to-start-with-configsignature_provider_unavailable: signing-and-attestation/registry/delivery-keys#podium-mcp-refuses-to-start-with-configsignature_provider_unavailable
     read-only-mode: deployment/operations/capacity#read-only-mode
     receiver-registration-on-a-deployment-without-authentication: deployment/operations/outbound-webhooks#receiver-registration-on-a-deployment-without-authentication
     receiver-url-policy: deployment/operations/outbound-webhooks#receiver-url-policy
-    refusals: deployment/operations/signing-keys#refusals
+    refusals: signing-and-attestation/registry/delivery-keys#refusals
     releases-that-migrate-stored-values: deployment/operations/upgrading#releases-that-migrate-stored-values
     rollback-floor-for-the-layer-credential-columns: deployment/operations/upgrade-notes#rollback-floor-for-the-layer-credential-columns
     rolling-back: deployment/operations/upgrading#rolling-back
-    rotate-the-key-across-several-registry-processes: deployment/operations/signing-keys#rotate-the-key-across-several-registry-processes
-    rotate-the-key-of-a-single-registry-process: deployment/operations/signing-keys#rotate-the-key-of-a-single-registry-process
-    rotating-the-signing-key: deployment/operations/signing-keys#rotating-the-signing-key
+    rotate-the-key-across-several-registry-processes: signing-and-attestation/registry/delivery-keys#rotate-the-key-across-several-registry-processes
+    rotate-the-key-of-a-single-registry-process: signing-and-attestation/registry/delivery-keys#rotate-the-key-of-a-single-registry-process
+    rotating-the-signing-key: signing-and-attestation/registry/delivery-keys#rotating-the-signing-key
     running-052-against-a-database-070-has-written-to: deployment/operations/upgrade-notes#running-052-against-a-database-070-has-written-to
-    running-beside-a-serving-registry: deployment/operations/signing-keys#running-beside-a-serving-registry
+    running-beside-a-serving-registry: signing-and-attestation/registry/delivery-keys#running-beside-a-serving-registry
     signature-enforcement: deployment/operations/security-review#signature-enforcement
-    signing-failures: deployment/operations/signing-keys#signing-failures
-    signing-unsigned-rows: deployment/operations/signing-keys#signing-unsigned-rows
+    signing-failures: signing-and-attestation/registry/delivery-keys#signing-failures
+    signing-unsigned-rows: signing-and-attestation/registry/delivery-keys#signing-unsigned-rows
     tamper-checks: deployment/operations/security-review#tamper-checks
     test-a-restore: deployment/operations/backup-restore#test-a-restore
-    the-key-file-is-lost-after-the-first-start-rewrite-has-completed: deployment/operations/signing-keys#losing-the-signing-key
-    the-key-file-is-present-but-is-not-the-key-that-signed-the-stored-rows: deployment/operations/signing-keys#the-key-file-is-present-but-is-not-the-key-that-signed-the-stored-rows
-    the-registry-or-sign-stored-rows-refuses-with-configsignature_provider_unavailable-naming-the-key-file: deployment/operations/signing-keys#the-registry-or-sign-stored-rows-refuses-with-configsignature_provider_unavailable-naming-the-key-file
-    the-registry-refuses-to-start-and-names-sign-stored-rows: deployment/operations/signing-keys#the-registry-refuses-to-start-and-names-sign-stored-rows
-    the-registry-refuses-to-start-because-the-signing-key-would-be-generated-under-the-processs-home: deployment/operations/signing-keys#the-registry-refuses-to-start-because-the-signing-key-would-be-generated-under-the-processs-home
-    the-sign-stored-rows-command: deployment/operations/signing-keys#the-sign-stored-rows-command
+    the-key-file-is-lost-after-the-first-start-rewrite-has-completed: signing-and-attestation/registry/delivery-keys#losing-the-signing-key
+    the-key-file-is-present-but-is-not-the-key-that-signed-the-stored-rows: signing-and-attestation/registry/delivery-keys#the-key-file-is-present-but-is-not-the-key-that-signed-the-stored-rows
+    the-registry-or-sign-stored-rows-refuses-with-configsignature_provider_unavailable-naming-the-key-file: signing-and-attestation/registry/delivery-keys#the-registry-or-sign-stored-rows-refuses-with-configsignature_provider_unavailable-naming-the-key-file
+    the-registry-refuses-to-start-and-names-sign-stored-rows: signing-and-attestation/registry/delivery-keys#the-registry-refuses-to-start-and-names-sign-stored-rows
+    the-registry-refuses-to-start-because-the-signing-key-would-be-generated-under-the-processs-home: signing-and-attestation/registry/delivery-keys#the-registry-refuses-to-start-because-the-signing-key-would-be-generated-under-the-processs-home
+    the-sign-stored-rows-command: signing-and-attestation/registry/delivery-keys#the-sign-stored-rows-command
     troubleshooting: deployment/operations/observability#troubleshooting
     upgrade-procedure: deployment/operations/upgrading#upgrade-procedure
     upgrading-directly-from-052-or-earlier: deployment/operations/upgrade-notes#upgrading-directly-from-052-or-earlier
@@ -140,7 +147,7 @@
   anchors:
     carry-the-signing-key: deployment/modes/migrating#carry-the-signing-key
     if-the-key-step-was-skipped: deployment/modes/migrating#if-the-key-step-was-skipped
-    losing-the-signing-key: deployment/operations/signing-keys#losing-the-signing-key
+    losing-the-signing-key: signing-and-attestation/registry/delivery-keys#losing-the-signing-key
     migrating-to-clustered: deployment/modes/migrating#single-node-to-clustered
     rewrite-of-stored-content-hashes: deployment/modes/migrating#rewrite-of-stored-content-hashes
 - from: deployment/vector-backends

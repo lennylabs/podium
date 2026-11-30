@@ -1,25 +1,33 @@
 ---
-title: Signing keys
-nav_order: 2
-description: "Generate, distribute, back up, and rotate the registry signing key, recover from a lost or compromised key, and re-sign stored rows with sign-stored-rows."
+title: Delivery signing keys
+nav_order: 1
+description: "Generate, distribute, back up, and rotate the registry signing key that signs every stored version and every delivery, recover from a lost or compromised key, and re-sign stored rows with sign-stored-rows."
 ---
 
-# Signing keys
+# Delivery signing keys
 
-The registry signs what it stores and what it serves with one Ed25519 key, the registry signing key. This page covers the key's lifecycle: the key file, generating and distributing the key, backing it up, rotating it, recovering from a compromised or lost key, the `sign-stored-rows` command, and the signing failures an operator meets.
+This page is for the operator of a registry. It covers the one Ed25519 key with which the registry signs every version it stores and every record it serves: creating the key, giving its public half to the consumers, backing it up, rotating it, and recovering from a lost or compromised key. When the key is set up, every consumer verifies each delivery without a setting of its own beyond the public key. [How Podium uses them](../in-podium#the-delivery-path) describes where the key sits on the delivery path, and [Verify deliveries](../consumers/deliveries) covers the consumer side.
 
-Signing is on by default. `PODIUM_SIGN=none`, or `podium serve --sign none` for one process, turns it off. Consumers verify what the registry signs as [Verifying deliveries](../../consuming/verifying-deliveries) describes.
+Signing is on by default. `PODIUM_SIGN=none`, or `podium serve --sign none` for one process, turns it off, and the consumers of such a registry set `PODIUM_VERIFY_SIGNATURES=never`.
+
+---
 
 ## What the registry signs
 
 The registry uses the signing key at ingest and when it serves an artifact:
 
 - **At ingest.** The registry signs the content hash of each artifact version it stores. The signature envelope is stored with the row.
-- **When it serves an artifact.** Before it serves a stored row's content, the registry admits the row: it recomputes the content hash from the stored bytes and verifies the stored signature under its verification key set. It refuses a row with no signature with `materialize.signature_missing`, and a row whose signature does not verify under any key of the set with `materialize.signature_invalid`. It then signs the delivery hash of the response. Consumers verify that delivery signature. [Tamper checks](security-review#tamper-checks) lists what admission checks and which requests skip it.
+- **When it serves an artifact.** Before it serves a stored row's content, the registry admits the row: it recomputes the content hash from the stored bytes and verifies the stored signature under its verification key set. It refuses a row with no signature with `materialize.signature_missing`, and a row whose signature does not verify under any key of the set with `materialize.signature_invalid`. It then signs the delivery hash of the response. Consumers verify that delivery signature. [Tamper checks](../../deployment/operations/security-review#tamper-checks) lists what admission checks and which requests skip it.
 
 Each envelope names its key in a `key_id` field: the lowercase hex of the first 8 bytes of the SHA-256 digest of the public key.
 
-## The key file
+---
+
+## Set up the key
+
+A single-node registry needs no step: it writes its key on the first run and its consumers on the same host and account read it. The steps below cover every other deployment.
+
+### The key file
 
 The registry reads its signing material from the file at `PODIUM_SIGN_KEY_PATH`, which defaults to `~/.podium/standalone/registry-signing.key`. The file holds these lines:
 
@@ -32,29 +40,41 @@ The registry loads the key file once, at start. A change to the file takes effec
 
 A consumer accepts a delivery signature under any key of its own set. It reads the set from `PODIUM_SIGNATURE_VERIFY_KEY`, as one key or a comma-separated list, or, when that variable is unset, from the `public:` line and every `verify:` line of the key file at `PODIUM_SIGN_KEY_PATH`.
 
-## Generate a key
+### Generate a key
 
 A single-node registry writes `~/.podium/standalone/registry-signing.key` on its first run, unless signing is off. A registry start generates a key at `PODIUM_SIGN_KEY_PATH` whenever no file exists there, except in the cases [Signing failures](#signing-failures) lists, where a generated key would leave stored rows unverifiable.
 
 To create a key file ahead of the first start, run `podium admin signing-key generate --key-file <path>`. The command writes only the file `--key-file` names, with mode `0600`, and refuses to replace an existing file. Its first line is the new verification key set.
 
-A Helm chart deployment mounts an operator-supplied key from a Secret, so every replica signs under the same key. [Deploy the registry](../modes/clustered#2-deploy-the-registry) gives the commands that generate the key and create the Secret.
+A Helm chart deployment mounts an operator-supplied key from a Secret, so every replica signs under the same key. [Deploy the registry](../../deployment/modes/clustered#2-deploy-the-registry) gives the commands that generate the key and create the Secret.
 
 When signing is on and `PODIUM_SIGN_KEY_PATH` is unset, the registry refuses to start unless its store is the SQLite store beside the default key. [The registry refuses to start because the signing key would be generated under the process's home](#the-registry-refuses-to-start-because-the-signing-key-would-be-generated-under-the-processs-home) describes that refusal.
 
-## Distribute the verification key set
+### Distribute the verification key set
 
 Every consumer that verifies signatures needs the registry's verification key set:
 
 - A consumer on the registry's host, under the same user account, reads the key file itself and needs no setting.
-- Every other consumer sets `PODIUM_SIGNATURE_VERIFY_KEY` to the registry's public key, the base64 text after the `public:` prefix of the key file. [Deploy the registry](../modes/clustered#2-deploy-the-registry) shows the command that extracts it.
+- Every other consumer sets `PODIUM_SIGNATURE_VERIFY_KEY` to the registry's public key, the base64 text after the `public:` prefix of the key file. [Deploy the registry](../../deployment/modes/clustered#2-deploy-the-registry) shows the command that extracts it.
 - During a rotation, `PODIUM_SIGNATURE_VERIFY_KEY` holds a comma-separated list, as the rotation procedures below state.
 
-A consumer of a registry that runs with `PODIUM_SIGN=none` sets `PODIUM_VERIFY_SIGNATURES=never`. [Carry the signing key](../modes/migrating#carry-the-signing-key) describes how to take the key along when a registry moves to another deployment mode.
+A consumer of a registry that runs with `PODIUM_SIGN=none` sets `PODIUM_VERIFY_SIGNATURES=never`. [Carry the signing key](../../deployment/modes/migrating#carry-the-signing-key) describes how to take the key along when a registry moves to another deployment mode.
 
-## Back up the key
+### Back up the key
 
-Back up the key file together with the store it signs, and back up the rotated file after each rotation. Once the key is lost, the registry refuses every row the key signed, to every reader and under any consumer policy, until the key or its public half is restored. [Backup and restore](backup-restore#what-to-back-up) lists the key with the rest of what a deployment backs up, and [Losing the signing key](#losing-the-signing-key) gives the repair.
+Back up the key file together with the store it signs, and back up the rotated file after each rotation. Once the key is lost, the registry refuses every row the key signed, to every reader and under any consumer policy, until the key or its public half is restored. [Backup and restore](../../deployment/operations/backup-restore#what-to-back-up) lists the key with the rest of what a deployment backs up, and [Losing the signing key](#losing-the-signing-key) gives the repair.
+
+### Check that it worked
+
+Run `podium verify` for any artifact from a consumer machine with the consumer's settings. The command reads the registry from `--registry` or `PODIUM_REGISTRY`:
+
+```bash
+podium verify --registry https://podium.acme.com finance/close-books
+```
+
+The command writes `verify ok` on standard error when the delivery signature verifies under the consumer's key set. A consumer that lacks the key the registry signs under fails with `materialize.signature_invalid`, and one with no key at all fails with `config.signature_provider_unavailable`. [Signing failures](#signing-failures) gives the fix for each.
+
+---
 
 ## Rotating the signing key
 
@@ -73,7 +93,7 @@ A rotation replaces the signing keypair and keeps the previous public key on a `
    - It re-signs under the new key every stored row that a `verify:` key verifies and whose stored bytes reproduce its stored hash.
    - It prints `rehash: verify key <key_id>: <n> row(s) still signed under it` for each verification-only key.
    - The run may take `--plan-digest=<digest>` from a preceding `sign-stored-rows --dry-run`, which binds it to the reviewed plan. The digest is optional here, because the run passes no `--include-unsigned`. [The `sign-stored-rows` command](#the-sign-stored-rows-command) describes the command.
-5. **Prepare offline-only consumers.** For each consumer that runs with `PODIUM_CACHE_MODE=offline-only`, keep the retired key in its set, or clear its cache directory and refill the cache in `always-revalidate` or `offline-first`, before the retired key leaves that consumer's set. An `offline-only` consumer never calls the registry, so it refuses a cached delivery signature made under a key it no longer trusts with `materialize.signature_invalid`. A consumer in `always-revalidate` or `offline-first` treats such a record as a cache miss and refetches it, so its cache needs no clear. [Cached records after a key rotation](../../consuming/verifying-deliveries#cached-records-after-a-key-rotation) describes the consumer side.
+5. **Prepare offline-only consumers.** For each consumer that runs with `PODIUM_CACHE_MODE=offline-only`, keep the retired key in its set, or clear its cache directory and refill the cache in `always-revalidate` or `offline-first`, before the retired key leaves that consumer's set. An `offline-only` consumer never calls the registry, so it refuses a cached delivery signature made under a key it no longer trusts with `materialize.signature_invalid`. A consumer in `always-revalidate` or `offline-first` treats such a record as a cache miss and refetches it, so its cache needs no clear. [Cached records after a key rotation](../consumers/deliveries#cached-records-after-a-key-rotation) describes the consumer side.
 6. **Remove the retired key.** Remove it only after a run of `sign-stored-rows` that exits 0 reports `0 row(s) still signed under it` for its `key_id`. A run that exits non-zero leaves that count incomplete: repair what its log names and run it again. Then delete the retired key's `verify:` line from the key file, restart the registry, and remove the key from every consumer's set. A row still signed under a key that has left the registry's set is refused with `materialize.signature_invalid`.
 
 ### Rotate the key across several registry processes
@@ -104,6 +124,8 @@ Back up the rotated file, and delete the scratch copies once the Secret holds it
 
 A `verify:` line trusts every envelope its key made, including an envelope made after the key was compromised. `sign-stored-rows` also re-signs a row such a key verifies under the current signing key. Remove a compromised key from every set at once, with no `verify:` line kept for it, and restore the rows it signed from a backup or re-ingest them at a new version.
 
+---
+
 ## Losing the signing key
 
 What a lost key file does depends on whether the store records that the rewrite of stored content hashes for the current release has completed:
@@ -119,66 +141,7 @@ Where no copy of the public half survives, ingest a new version of each affected
 
 When the store holds no record that the rewrite has completed, `sign-stored-rows` performs that rewrite, so it must run only while no registry process on the previous release serves the store. [Running beside a serving registry](#running-beside-a-serving-registry) states the condition.
 
-## The `sign-stored-rows` command
-
-`sign-stored-rows` runs as `podium-server sign-stored-rows` or `podium admin sign-stored-rows`. It reads the configuration a registry start reads, opens the same store and object storage, rewrites and signs stored rows, binds no listen address, and exits. It never generates a key.
-
-The command has these uses:
-
-- It re-signs rows under the current key after a rotation or a key repair.
-- It performs a release's rewrite of stored content hashes for every store that a registry start does not rewrite itself, as [Stores that need `sign-stored-rows` before a start](#stores-that-need-sign-stored-rows-before-a-start) describes.
-
-### Stores that need `sign-stored-rows` before a start
-
-A release that changes how the content hash is computed rewrites every stored row once and records in the store that the rewrite has completed. Later starts find the record and skip the rewrite.
-
-Two kinds of store run the rewrite at their first start and record its completion there:
-
-- The SQLite store in the directory of the signing key file, which is the default single-node layout. The key file is at `PODIUM_SIGN_KEY_PATH`, or at the default key location when that variable is unset. The key file need not exist for the store to sit in that directory. With signing off, a default key location that cannot be resolved places the store outside that directory.
-- A store that holds no manifest row.
-
-The registry refuses to start over any other store that holds manifest rows, a soft-deleted row included, until `sign-stored-rows` records the rewrite. The refusal applies whether signing is on or off. The refused start applies the additive schema and seeds the default tenant and the bootstrap grants. It rewrites no manifest row, signs no row, loads or generates no signing key, and records no completion, so the next start with the same configuration is refused the same way. Its error names the store, one stored row, the key location, and `sign-stored-rows`. [The registry refuses to start and names `sign-stored-rows`](#the-registry-refuses-to-start-and-names-sign-stored-rows) gives the repair, and a Helm chart deployment runs it through the migrate Job that [Upgrading the chart from v0.4.0](upgrade-notes#upgrading-the-chart-from-v040) describes.
-
-### Refusals
-
-- **Signing on.** The command refuses with `config.signature_provider_unavailable`, writing nothing, when the key file at `PODIUM_SIGN_KEY_PATH` is absent. A key file with no `private:` or `public:` line, a line that does not decode, or a `public:` line that is not the public half of the `private:` line refuses it with the same code.
-- **Signing off (`PODIUM_SIGN=none`).** The command rewrites without signing and signs no row. It refuses `--include-unsigned` given with `--dry-run` or `--plan-digest` with `config.signature_provider_unavailable`, writing nothing. `--include-unsigned` given alone stays a usage error.
-- **Unpersisted key.** The command is subject to the refusal for a signing key that is not persisted with the store, as a registry start is.
-
-### Running beside a serving registry
-
-When the store records that the rewrite of stored content hashes has completed, the command may run while registry processes on the current release serve the store. Each write replaces a row only when the row's stored content hash and stored signature are still the ones the command read.
-
-When that record is absent, the command performs the rewrite in place of the first start and records its completion. It must then run only while no registry process on the previous release serves the store. The command binds nothing and cannot detect such a process, so stop every one before it runs. In that case the command also signs each unsigned row the first start would sign, which it does only when the store is the SQLite store in the key file's directory.
-
-### Signing unsigned rows
-
-Beyond the rows it signs in place of the first start, the command signs a row that carries no signature only under `--include-unsigned`. The flag is the operator's attestation for every unsigned row the reviewed dry run lists, because an unsigned row carries no evidence of who stored it.
-
-| Flag | Effect |
-|:--|:--|
-| `--dry-run` | Lists every write the command would make, with each row's current signature state and stored content hash, and makes none. The output ends with a `dry-run: plan digest sha256:<hex> over <K> row(s)` line. The dry run shows the unsigned rows before `--include-unsigned` attests them. |
-| `--include-unsigned` | Signs rows that carry no signature. Outside `--dry-run`, it requires `--plan-digest=<digest>` with the value from the dry run. |
-| `--plan-digest=<digest>` | Binds the run to a reviewed dry run. The command computes the digest of the plan it builds before any write. When that digest differs, it writes no row, no audit event, and no completion record, prints its own plan as `plan:` lines in the dry-run format, and exits with status 3. |
-
-The plan digest has these consequences:
-
-- An unsigned row stored between the dry run and the run refuses the run.
-- A row stored after the run builds its plan is left as it is, unsigned, until a later reviewed run.
-- A change to the key file's `verify:` lines or signing key after the dry run also refuses the run.
-
-The command never signs a row whose envelope fails under every key of the verification key set.
-
-### Output and exit status
-
-After the rewrite's summary line, with signing on, the command prints `rehash: <n> unsigned left` and one `still signed under it` line per verification-only key. With signing off, it prints only the summary line.
-
-| Exit status | Meaning |
-|:--|:--|
-| 0 | Success. |
-| 1 | A row holds the completion record back, a write fails, or the command is refused. |
-| 2 | A usage error. |
-| 3 | The plan differs from the one `--plan-digest` names. |
+---
 
 ## Signing failures
 
@@ -232,9 +195,74 @@ Repair the store as follows:
 4. Run `sign-stored-rows` with `--plan-digest` set to the digest on the report's last line, with the same `--include-unsigned` setting and environment.
 5. Start the registry again.
 
-On a Helm chart deployment, the migrate Job runs both commands, as [Upgrading the chart from v0.4.0](upgrade-notes#upgrading-the-chart-from-v040) shows.
+On a Helm chart deployment, the migrate Job runs both commands, as [Upgrading the chart from v0.4.0](../../deployment/operations/upgrade-notes#upgrading-the-chart-from-v040) shows.
 
 ### The registry or `sign-stored-rows` refuses with `config.signature_provider_unavailable`, naming the key file
 
 - **Cause.** The key file has no `private:` line or no `public:` line, one of its lines does not decode, or its `public:` line is not the public half of its `private:` line.
 - **Fix.** Restore the file from the backup, or repair the line the message names.
+
+---
+
+## Details
+
+### The `sign-stored-rows` command
+
+`sign-stored-rows` runs as `podium-server sign-stored-rows` or `podium admin sign-stored-rows`. It reads the configuration a registry start reads, opens the same store and object storage, rewrites and signs stored rows, binds no listen address, and exits. It never generates a key.
+
+The command has these uses:
+
+- It re-signs rows under the current key after a rotation or a key repair.
+- It performs a release's rewrite of stored content hashes for every store that a registry start does not rewrite itself, as [Stores that need `sign-stored-rows` before a start](#stores-that-need-sign-stored-rows-before-a-start) describes.
+
+#### Stores that need `sign-stored-rows` before a start
+
+A release that changes how the content hash is computed rewrites every stored row once and records in the store that the rewrite has completed. Later starts find the record and skip the rewrite.
+
+Two kinds of store run the rewrite at their first start and record its completion there:
+
+- The SQLite store in the directory of the signing key file, which is the default single-node layout. The key file is at `PODIUM_SIGN_KEY_PATH`, or at the default key location when that variable is unset. The key file need not exist for the store to sit in that directory. With signing off, a default key location that cannot be resolved places the store outside that directory.
+- A store that holds no manifest row.
+
+The registry refuses to start over any other store that holds manifest rows, a soft-deleted row included, until `sign-stored-rows` records the rewrite. The refusal applies whether signing is on or off. The refused start applies the additive schema and seeds the default tenant and the bootstrap grants. It rewrites no manifest row, signs no row, loads or generates no signing key, and records no completion, so the next start with the same configuration is refused the same way. Its error names the store, one stored row, the key location, and `sign-stored-rows`. [The registry refuses to start and names `sign-stored-rows`](#the-registry-refuses-to-start-and-names-sign-stored-rows) gives the repair, and a Helm chart deployment runs it through the migrate Job that [Upgrading the chart from v0.4.0](../../deployment/operations/upgrade-notes#upgrading-the-chart-from-v040) describes.
+
+#### Refusals
+
+- **Signing on.** The command refuses with `config.signature_provider_unavailable`, writing nothing, when the key file at `PODIUM_SIGN_KEY_PATH` is absent. A key file with no `private:` or `public:` line, a line that does not decode, or a `public:` line that is not the public half of the `private:` line refuses it with the same code.
+- **Signing off (`PODIUM_SIGN=none`).** The command rewrites without signing and signs no row. It refuses `--include-unsigned` given with `--dry-run` or `--plan-digest` with `config.signature_provider_unavailable`, writing nothing. `--include-unsigned` given alone stays a usage error.
+- **Unpersisted key.** The command is subject to the refusal for a signing key that is not persisted with the store, as a registry start is.
+
+#### Running beside a serving registry
+
+When the store records that the rewrite of stored content hashes has completed, the command may run while registry processes on the current release serve the store. Each write replaces a row only when the row's stored content hash and stored signature are still the ones the command read.
+
+When that record is absent, the command performs the rewrite in place of the first start and records its completion. It must then run only while no registry process on the previous release serves the store. The command binds nothing and cannot detect such a process, so stop every one before it runs. In that case the command also signs each unsigned row the first start would sign, which it does only when the store is the SQLite store in the key file's directory.
+
+#### Signing unsigned rows
+
+Beyond the rows it signs in place of the first start, the command signs a row that carries no signature only under `--include-unsigned`. The flag is the operator's attestation for every unsigned row the reviewed dry run lists, because an unsigned row carries no evidence of who stored it.
+
+| Flag | Effect |
+|:--|:--|
+| `--dry-run` | Lists every write the command would make, with each row's current signature state and stored content hash, and makes none. The output ends with a `dry-run: plan digest sha256:<hex> over <K> row(s)` line. The dry run shows the unsigned rows before `--include-unsigned` attests them. |
+| `--include-unsigned` | Signs rows that carry no signature. Outside `--dry-run`, it requires `--plan-digest=<digest>` with the value from the dry run. |
+| `--plan-digest=<digest>` | Binds the run to a reviewed dry run. The command computes the digest of the plan it builds before any write. When that digest differs, it writes no row, no audit event, and no completion record, prints its own plan as `plan:` lines in the dry-run format, and exits with status 3. |
+
+The plan digest has these consequences:
+
+- An unsigned row stored between the dry run and the run refuses the run.
+- A row stored after the run builds its plan is left as it is, unsigned, until a later reviewed run.
+- A change to the key file's `verify:` lines or signing key after the dry run also refuses the run.
+
+The command never signs a row whose envelope fails under every key of the verification key set.
+
+#### Output and exit status
+
+After the rewrite's summary line, with signing on, the command prints `rehash: <n> unsigned left` and one `still signed under it` line per verification-only key. With signing off, it prints only the summary line.
+
+| Exit status | Meaning |
+|:--|:--|
+| 0 | Success. |
+| 1 | A row holds the completion record back, a write fails, or the command is refused. |
+| 2 | A usage error. |
+| 3 | The plan differs from the one `--plan-digest` names. |

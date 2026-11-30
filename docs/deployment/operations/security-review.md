@@ -28,7 +28,7 @@ This page lists the checks to run before a tenant that handles sensitive content
 
 ## Signature enforcement
 
-The signature a consumer verifies is the registry's delivery signature. The registry signs the delivery hash of each response it serves with its registry-managed key, as [What the registry signs](signing-keys#what-the-registry-signs) describes.
+The signature a consumer verifies is the registry's delivery signature. The registry signs the delivery hash of each response it serves with its registry-managed key, as [What the registry signs](../../signing-and-attestation/registry/delivery-keys#what-the-registry-signs) describes.
 
 Each consumer resolves its signature policy as follows:
 
@@ -43,9 +43,9 @@ The registry side carries these conditions:
 - Every node that serves reads holds the registry signing key. A read-only replica topology, if one is ever deployed, places the key on each replica.
 - A registry running with `PODIUM_SIGN=none` serves each delivery record unsigned, and `podium-mcp` still recomputes the delivery hash on every load.
 - The delivery signature is a registry-managed envelope whatever key model signed the artifact at ingest. A consumer verifies it with `PODIUM_SIGNATURE_PROVIDER=registry-managed` and the registry's verification key set in `PODIUM_SIGNATURE_VERIFY_KEY`. `podium-mcp` refuses to start under `sigstore-keyless` with `config.invalid`.
-- A registry process signs under a rotated key from its next response onward, so each consumer adds the new key to its set before the rotation, as [Rotating the signing key](signing-keys#rotating-the-signing-key) states.
+- A registry process signs under a rotated key from its next response onward, so each consumer adds the new key to its set before the rotation, as [Rotating the signing key](../../signing-and-attestation/registry/delivery-keys#rotating-the-signing-key) states.
 
-[Verifying deliveries](../../consuming/verifying-deliveries) describes the consumer settings in full.
+[Verify deliveries](../../signing-and-attestation/consumers/deliveries) describes the consumer settings in full.
 
 ## Tamper checks
 
@@ -66,7 +66,7 @@ Admission checks a row's content. It does not attest which row answers a request
 - Where the store is the SQLite store in the key file's directory, it can delete the completion record of the first-start rewrite, so that the next start signs the unsigned rows the party wrote. On every other store, such a start is refused in either signing mode and signs nothing.
 - On any store, a later `sign-stored-rows --include-unsigned` signs every unsigned row its reviewed dry run lists, including one such a party stored before that dry run. Read the rows the dry run lists before passing its plan digest.
 - An unsigned row such a party stores between the dry run and the run changes the plan digest, and the run refuses with exit status 3. A row stored after the run builds its plan is absent from that plan and stays unsigned.
-- A `sign-stored-rows` run also re-signs rows signed under a `verify:` key. While a compromised key stays on a `verify:` line, a run re-signs rows its holder stored. [Compromised keys](signing-keys#compromised-keys) gives the response.
+- A `sign-stored-rows` run also re-signs rows signed under a `verify:` key. While a compromised key stays on a `verify:` line, a run re-signs rows its holder stored. [Compromised keys](../../signing-and-attestation/registry/delivery-keys#compromised-keys) gives the response.
 
 Restrict write access to the metadata store and to its backups.
 

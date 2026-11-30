@@ -74,6 +74,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **A rule body cannot end its inject block early** (§6.7): a body line reading as `<!-- podium:end:<id> -->` ended the block, and the rest of the body stayed in `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, or `.codex/config.toml` as operator content after the artifact's removal. Such a line is now written with a backslash before the colon that follows `podium`.
 - **Trust regions cannot be closed from inside** (§4.4.2): the `claude-code` adapter wrote the `source` attribute of an `<untrusted-data>` region unescaped and kept a `</untrusted-data>` that imported text held, which ended the region early. The attribute is escaped, and a closing tag inside the prose is written as `&lt;/untrusted-data`.
 
+### Documentation
+
+- **Signing and attestation has its own documentation section**: `docs/signing-and-attestation/` covers both the registry's delivery signatures and author attestation. It opens with what each signature protects, a page of basic concepts, a page on how Podium uses them, and a tutorial from `podium attest init` to a consumer policy that `podium verify` applies, followed by pages for layer authors, registry operators, and consumers and a troubleshooting page indexed by where each code appears. The pages on signing with GitHub Actions, the consumer attestation policy, verifying deliveries, and signing keys, the trust policy sections of the layered composition page, and the verification sections of the SDK page moved into it, and the attestation subjects predicate keeps its address. The opening note of the GitHub Actions signing page, which said that no ingest step verifies attestations, is removed, because every ingest of a layer under `warn` or `require` now verifies its attestations.
+
 ## [0.7.0] - 2026-11-19
 
 ### Added

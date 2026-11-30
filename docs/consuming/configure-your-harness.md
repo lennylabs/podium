@@ -14,7 +14,7 @@ platform engineers who set up a workspace or a harness to consume the catalog.
 The page covers the consumption paths and the harness roster, the setup of
 `podium sync` and its listing budget, authentication against a server registry,
 the setup of the Podium MCP server, and a reference section per harness.
-[Verifying deliveries](verifying-deliveries) covers the signature and freshness
+[Verify deliveries](../signing-and-attestation/consumers/deliveries) covers the signature and freshness
 checks the MCP server runs on each load.
 
 ---
@@ -460,7 +460,7 @@ entry when the agent needs the bundled files on disk.
 | `PODIUM_SIGNATURE_VERIFY_KEY` | The registry's verification key set: one base64 Ed25519 public key, or a comma-separated list of them during a key rotation. |
 | `PODIUM_SIGN_KEY_PATH` | Optional. The registry key file that supplies the verification key set when `PODIUM_SIGNATURE_VERIFY_KEY` is unset. Default `~/.podium/standalone/registry-signing.key`. |
 
-[Verifying deliveries](verifying-deliveries) gives the rules for the signature
+[Verify deliveries](../signing-and-attestation/consumers/deliveries) gives the rules for the signature
 variables and the cache settings that affect verification. The
 [environment variable reference](../reference/cli#environment-variables) lists
 every variable the MCP server reads, including the cache and runtime-requirement

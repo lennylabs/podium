@@ -1,6 +1,7 @@
 package e2e
 
-// End-to-end coverage of the §4.7.11 consumer procedure in `podium sync`
+// End-to-end tests for docs/signing-and-attestation/consumers/podium-sync.md
+// (D-attest-sync): the §4.7.11 consumer procedure in `podium sync`
 // (§7.5 Author attestation, §13.11.3), in a marketplace render (§7.8), and in
 // `podium verify <artifact>` (§4.7.9), through the compiled binary: exit
 // statuses, the rejected lines, the kept output, and the version 2 lock.

@@ -1,6 +1,6 @@
 package e2e
 
-// End-to-end tests for docs/authoring/signing-with-github-actions.md (D-attest-signing).
+// End-to-end tests for docs/signing-and-attestation/authors/github-actions.md (D-attest-signing).
 // They drive `podium layer register --trust-preset github-actions` and
 // `podium attest init` through the binary that the harness builds with the
 // podiumtest tag, whose hidden --test-github-api flag points the one GitHub
@@ -341,7 +341,7 @@ func e2eRepo(t *testing.T, url, branch string) string {
 // workflow `podium attest init --root skills` writes.
 func docWorkflow(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "authoring", "signing-with-github-actions.md"))
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "signing-and-attestation", "authors", "github-actions.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
