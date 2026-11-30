@@ -139,8 +139,9 @@ func TestWithJWKSStaleGrace_NegativeKeepsDefault(t *testing.T) {
 }
 
 // Spec: §6.3.3 — the fail-closed state lasts until a refresh succeeds: once
-// the IdP is reachable again, the next request refreshes the set and
-// verifies, and the grace counts from that new fetch.
+// the IdP is reachable again and the backoff after the failed fetch has
+// passed, the next request refreshes the set and verifies. A success ends the
+// backoff, so a kid miss right after it fetches at once.
 func TestOIDCVerifier_RecoversWhenRefreshSucceeds(t *testing.T) {
 	t.Parallel()
 	f := newStaleFixture(t, 300*time.Second, WithJWKSStaleGrace(0))
@@ -150,6 +151,7 @@ func TestOIDCVerifier_RecoversWhenRefreshSucceeds(t *testing.T) {
 		t.Fatalf("Verify while unreachable: err = %v, want ErrKeySetUnavailable", err)
 	}
 	f.link.down.Store(false)
+	f.now = f.now.Add(fetchBackoffMin + fetchBackoffSpread)
 	id, err := f.v.Verify(f.raw)
 	if err != nil || !id.IsAuthenticated {
 		t.Fatalf("Verify after the IdP returned: id = %+v, err = %v; want an authenticated caller", id, err)
@@ -255,12 +257,17 @@ func TestOIDCVerifier_RefreshIsSingleFlight(t *testing.T) {
 	<-f.link.entered
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		f.v.mu.Lock()
-		joined := 0
-		if f.v.refreshing != nil {
-			joined = f.v.refreshing.waiters
+		// TryLock rather than Lock: an implementation that held the lock
+		// across the gated fetch would block a Lock here until the package
+		// timeout, while TryLock lets the deadline below fail the test.
+		joined := -1
+		if f.v.mu.TryLock() {
+			joined = 0
+			if f.v.refreshing != nil {
+				joined = f.v.refreshing.waiters
+			}
+			f.v.mu.Unlock()
 		}
-		f.v.mu.Unlock()
 		if joined == n-1 {
 			break
 		}
@@ -280,6 +287,101 @@ func TestOIDCVerifier_RefreshIsSingleFlight(t *testing.T) {
 	for err := range errs {
 		if !errors.Is(err, ErrKeySetUnavailable) {
 			t.Errorf("err = %v, want ErrKeySetUnavailable", err)
+		}
+	}
+}
+
+// Spec: §6.3.3 — after a failed fetch the registry starts no fetch for the
+// 2 to 4 second backoff, and a request inside the grace verifies against the
+// cached set at once. Once the backoff has passed, the next request fetches.
+func TestOIDCVerifier_BackoffServesStaleKeysWithoutFetch(t *testing.T) {
+	t.Parallel()
+	f := newStaleFixture(t, 300*time.Second)
+	f.link.down.Store(true)
+	f.now = f.now.Add(400 * time.Second)
+
+	before := f.link.jwksHits.Load()
+	if _, err := f.v.Verify(f.raw); err != nil {
+		t.Fatalf("first Verify inside the grace: %v", err)
+	}
+	if got := f.link.jwksHits.Load() - before; got != 1 {
+		t.Fatalf("JWKS fetches for the first stale request = %d, want 1", got)
+	}
+	if _, err := f.v.Verify(f.raw); err != nil {
+		t.Fatalf("Verify during the backoff: %v, want the cached set to verify", err)
+	}
+	if got := f.link.jwksHits.Load() - before; got != 1 {
+		t.Errorf("JWKS fetches after a second request inside the backoff = %d, want 1", got)
+	}
+	f.now = f.now.Add(4 * time.Second)
+	if _, err := f.v.Verify(f.raw); err != nil {
+		t.Fatalf("Verify after the backoff: %v", err)
+	}
+	if got := f.link.jwksHits.Load() - before; got != 2 {
+		t.Errorf("JWKS fetches once the backoff has passed = %d, want 2", got)
+	}
+}
+
+// Spec: §6.3.3 — past the grace, a request during the backoff fails closed at
+// once without waiting on a fetch. The JWKS endpoint is held at a gate after
+// the first failure, so a request that fetched would block on it.
+func TestOIDCVerifier_BackoffPastGraceFailsClosedWithoutWaiting(t *testing.T) {
+	t.Parallel()
+	f := newStaleFixture(t, 300*time.Second, WithJWKSStaleGrace(0))
+	f.link.down.Store(true)
+	f.now = f.now.Add(time.Hour)
+	if _, err := f.v.Verify(f.raw); !errors.Is(err, ErrKeySetUnavailable) {
+		t.Fatalf("first Verify past the grace: err = %v, want ErrKeySetUnavailable", err)
+	}
+	before := f.link.jwksHits.Load()
+	f.link.gate = make(chan struct{})
+	f.link.entered = make(chan struct{}, 1)
+	defer close(f.link.gate)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.v.Verify(f.raw)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrKeySetUnavailable) {
+			t.Errorf("Verify during the backoff: err = %v, want ErrKeySetUnavailable", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Verify past the grace during the backoff waited on a fetch")
+	}
+	if got := f.link.jwksHits.Load() - before; got != 0 {
+		t.Errorf("JWKS fetches during the backoff = %d, want 0", got)
+	}
+}
+
+// Spec: §6.3.3 — a kid absent from a fresh set refreshes once; when that fetch
+// fails, a second kid miss during the backoff issues no fetch and is still
+// auth.untrusted_token.
+func TestOIDCVerifier_BackoffUnknownKidAgainstFreshSet(t *testing.T) {
+	t.Parallel()
+	f := newStaleFixture(t, 300*time.Second)
+	f.idp.addKey(t, "key-new")
+	unknown := f.idp.sign(t, "key-new", validClaims(f.idp.issuer(), testAudience))
+	f.link.down.Store(true)
+	before := f.link.jwksHits.Load()
+	for i := range 2 {
+		if _, err := f.v.Verify(unknown); !errors.Is(err, ErrUntrustedToken) {
+			t.Errorf("kid miss %d: err = %v, want ErrUntrustedToken", i, err)
+		}
+	}
+	if got := f.link.jwksHits.Load() - before; got != 1 {
+		t.Errorf("JWKS fetches for two kid misses inside the backoff = %d, want 1", got)
+	}
+}
+
+// Spec: §6.3.3 — each backoff delay lies from 2 to 4 seconds.
+func TestDefaultFetchBackoffRange(t *testing.T) {
+	t.Parallel()
+	for range 1000 {
+		if d := defaultFetchBackoff(); d < 2*time.Second || d >= 4*time.Second {
+			t.Fatalf("defaultFetchBackoff() = %v, want a delay in [2s, 4s)", d)
 		}
 	}
 }

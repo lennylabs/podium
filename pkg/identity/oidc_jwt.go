@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -141,6 +142,14 @@ type OIDCVerifier struct {
 	// serve, and a request that needs a refresh while one runs waits for that
 	// fetch's result instead of issuing a second one.
 	refreshing *jwksRefresh
+	// retryAt is the end of the §6.3.3 backoff after a failed fetch, zero when
+	// the last fetch succeeded; lastFetchErr is that failure. Both are guarded
+	// by mu.
+	retryAt      time.Time
+	lastFetchErr error
+	// backoff draws the delay after a failed fetch. Tests substitute it
+	// in-package; it is written at construction.
+	backoff func() time.Duration
 }
 
 // jwksRefresh is one in-progress key-set fetch. err is written before done is
@@ -251,6 +260,7 @@ func NewOIDCVerifier(issuer string, audiences []string, cacheTTL time.Duration, 
 		audiences:  NormalizeAudiences(audiences),
 		cacheTTL:   cacheTTL,
 		staleGrace: DefaultJWKSStaleGrace,
+		backoff:    defaultFetchBackoff,
 		httpc:      &http.Client{Timeout: 10 * time.Second},
 		clock:      time.Now,
 	}
@@ -504,6 +514,13 @@ func (v *OIDCVerifier) refresh() error {
 		<-f.done
 		return f.err
 	}
+	if v.clock().Before(v.retryAt) {
+		// Spec: §6.3.3 — no fetch during the backoff, so the caller decides
+		// from the cached set at once rather than waiting on the IdP.
+		err := fmt.Errorf("%w: %v", errFetchBackoff, v.lastFetchErr)
+		v.mu.Unlock()
+		return err
+	}
 	f := &jwksRefresh{done: make(chan struct{})}
 	v.refreshing = f
 	jwksURI, accessTokenIssuer := v.jwksURI, v.accessTokenIssuer
@@ -512,11 +529,42 @@ func (v *OIDCVerifier) refresh() error {
 	defer func() {
 		v.mu.Lock()
 		v.refreshing = nil
+		v.endRefreshLocked(f.err)
 		v.mu.Unlock()
 		close(f.done)
 	}()
 	f.err = v.fetchKeySet(jwksURI, accessTokenIssuer)
 	return f.err
+}
+
+// errFetchBackoff reports that refresh issued no fetch because the backoff
+// after a failed fetch has not passed (§6.3.3).
+var errFetchBackoff = errors.New("backing off after a failed key-set fetch")
+
+// fetchBackoffMin and fetchBackoffSpread bound the §6.3.3 backoff after a
+// failed fetch: a delay drawn uniformly from [2s, 4s) for each failure. The
+// jitter keeps the replicas of a deployment from retrying an IdP in step.
+const (
+	fetchBackoffMin    = 2 * time.Second
+	fetchBackoffSpread = 2 * time.Second
+)
+
+// defaultFetchBackoff draws one §6.3.3 backoff delay.
+func defaultFetchBackoff() time.Duration {
+	return fetchBackoffMin + rand.N(fetchBackoffSpread)
+}
+
+// endRefreshLocked records a fetch's outcome under v.mu: a failure starts the §6.3.3
+// backoff, during which refresh issues no fetch, and a success ends it.
+// Caller holds v.mu.
+func (v *OIDCVerifier) endRefreshLocked(err error) {
+	if err == nil {
+		v.retryAt = time.Time{}
+		v.lastFetchErr = nil
+		return
+	}
+	v.retryAt = v.clock().Add(v.backoff())
+	v.lastFetchErr = err
 }
 
 // fetchKeySet is the network half of refresh, and it installs the result under
