@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/lennylabs/podium/pkg/scim"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -19,6 +20,23 @@ func SCIMSuite(t *testing.T, factory Factory) {
 	t.Run("SCIMUniquenessPerTenant", func(t *testing.T) { scimUniquenessPerTenant(t, factory(t)) })
 	t.Run("SCIMVersionedWrites", func(t *testing.T) { scimVersionedWrites(t, factory(t)) })
 	t.Run("SCIMConcurrentGroupUpdates", func(t *testing.T) { scimConcurrentGroupUpdates(t, factory(t)) })
+	t.Run("SCIMUserNameKeyRequired", func(t *testing.T) { scimUserNameKeyRequired(t, factory(t)) })
+}
+
+// Spec: §6.3.1 — the store's unique index compares the userName key the
+// receiver computes, so a user written without one is refused rather than
+// stored outside the uniqueness rule.
+func scimUserNameKeyRequired(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "a")
+	_, createErr := s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u1", UserName: "alice"})
+	u := scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u2", UserName: "bob"})))(t, "create bob")
+	u.UserNameKey = ""
+	_, updateErr := s.UpdateSCIMUser(ctx, u)
+	if !errors.Is(createErr, store.ErrSCIMKeyRequired) || !errors.Is(updateErr, store.ErrSCIMKeyRequired) {
+		t.Fatalf("create %v, update %v; want ErrSCIMKeyRequired for both", createErr, updateErr)
+	}
 }
 
 // scimMust returns v through a check that fails the test on err, naming
@@ -31,6 +49,13 @@ func scimMust[T any](v T, err error) func(t *testing.T, what string) T {
 		}
 		return v
 	}
+}
+
+// scimUser sets the userName key the SCIM receiver computes, so the store's
+// unique index sees the key the receiver would write.
+func scimUser(u store.SCIMUser) store.SCIMUser {
+	u.UserNameKey = scim.NameFold(u.UserName)
+	return u
 }
 
 // scimView renders a tenant's directory for one comparison.
@@ -58,9 +83,9 @@ func scimDirectoryRoundTrip(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	for _, tenant := range []string{"a", "b"} {
 		mustCreateTenant(t, s, tenant)
-		scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: tenant, ID: "u1", UserName: "alice@" + tenant, Email: "x@" + tenant, ExternalID: "e1", Active: true}))(t, "create u1")
-		scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: tenant, ID: "u2", UserName: "bob@" + tenant, Active: tenant == "a"}))(t, "create u2")
-		scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: tenant, ID: "u3", UserName: "carol@" + tenant, Active: true}))(t, "create u3")
+		scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: tenant, ID: "u1", UserName: "alice@" + tenant, Email: "x@" + tenant, ExternalID: "e1", Active: true})))(t, "create u1")
+		scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: tenant, ID: "u2", UserName: "bob@" + tenant, Active: tenant == "a"})))(t, "create u2")
+		scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: tenant, ID: "u3", UserName: "carol@" + tenant, Active: true})))(t, "create u3")
 		scimMust(s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: tenant, ID: "g1", DisplayName: "eng", MemberIDs: []string{"u3", "u1", "u2", "u1", "ghost"}}))(t, "create g1")
 	}
 	want := map[string]string{
@@ -95,19 +120,19 @@ func scimUniquenessPerTenant(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	mustCreateTenant(t, s, "a")
 	mustCreateTenant(t, s, "b")
-	scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u1", UserName: "Alice@acme.com"}))(t, "alice")
-	bob := scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u2", UserName: "bob@acme.com"}))(t, "bob")
+	scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u1", UserName: "Alice@acme.com"})))(t, "alice")
+	bob := scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u2", UserName: "bob@acme.com"})))(t, "bob")
 	scimMust(s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g1", DisplayName: "eng"}))(t, "eng")
 	ops := scimMust(s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g2", DisplayName: "ops"}))(t, "ops")
-	scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "b", ID: "u1", UserName: "alice@acme.com"}))(t, "other tenant alice")
+	scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "b", ID: "u1", UserName: "alice@acme.com"})))(t, "other tenant alice")
 	scimMust(s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "b", ID: "g1", DisplayName: "eng"}))(t, "other tenant eng")
 
-	_, e1 := s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u3", UserName: "ALICE@acme.com"})
-	_, e2 := s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u1", UserName: "dave@acme.com"})
+	_, e1 := s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u3", UserName: "ALICE@acme.com"}))
+	_, e2 := s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u1", UserName: "dave@acme.com"}))
 	_, e3 := s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g3", DisplayName: "eng"})
 	_, e4 := s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g1", DisplayName: "sales"})
 	bob.UserName = "alice@ACME.com"
-	_, e5 := s.UpdateSCIMUser(ctx, bob)
+	_, e5 := s.UpdateSCIMUser(ctx, scimUser(bob))
 	ops.DisplayName = "eng"
 	_, e6 := s.UpdateSCIMGroup(ctx, ops)
 	for i, err := range []error{e1, e2, e3, e4, e5, e6} {
@@ -118,9 +143,9 @@ func scimUniquenessPerTenant(t *testing.T, s store.Store) {
 	// A user may change the case of its own userName; Greek sigma forms
 	// fold together.
 	bob.UserName = "BOB@acme.com"
-	scimMust(s.UpdateSCIMUser(ctx, bob))(t, "recase bob")
-	scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u4", UserName: "ΣΑΣ"}))(t, "sigma")
-	if _, err := s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u5", UserName: "σας"}); !errors.Is(err, store.ErrSCIMConflict) {
+	scimMust(s.UpdateSCIMUser(ctx, scimUser(bob)))(t, "recase bob")
+	scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u4", UserName: "ΣΑΣ"})))(t, "sigma")
+	if _, err := s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u5", UserName: "σας"})); !errors.Is(err, store.ErrSCIMConflict) {
 		t.Errorf("σας after ΣΑΣ: err = %v, want ErrSCIMConflict", err)
 	}
 	if got := scimView(t, s, "a"); got != "u u1 Alice@acme.com   false v1\nu u2 BOB@acme.com   false v2\nu u4 ΣΑΣ   false v1\ng g1 eng [] v1\ng g2 ops [] v1" {
@@ -135,14 +160,14 @@ func scimVersionedWrites(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	mustCreateTenant(t, s, "a")
-	u := scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u1", UserName: "alice", Active: true}))(t, "alice")
-	scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u2", UserName: "bob", Active: true}))(t, "bob")
+	u := scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u1", UserName: "alice", Active: true})))(t, "alice")
+	scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u2", UserName: "bob", Active: true})))(t, "bob")
 	g := scimMust(s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g1", DisplayName: "eng", MemberIDs: []string{"u1", "u2"}}))(t, "eng")
 
 	u.Active = false
-	u2 := scimMust(s.UpdateSCIMUser(ctx, u))(t, "update alice")
-	_, stale := s.UpdateSCIMUser(ctx, u)
-	_, missing := s.UpdateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "nope", UserName: "x", Version: 1})
+	u2 := scimMust(s.UpdateSCIMUser(ctx, scimUser(u)))(t, "update alice")
+	_, stale := s.UpdateSCIMUser(ctx, scimUser(u))
+	_, missing := s.UpdateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "nope", UserName: "x", Version: 1}))
 	g.MemberIDs = []string{"u2", "u1"}
 	g.DisplayName = "engineering"
 	g2 := scimMust(s.UpdateSCIMGroup(ctx, g))(t, "update eng")

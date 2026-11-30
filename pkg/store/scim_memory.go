@@ -45,7 +45,7 @@ func (s *memSCIM) dir(tenantID string, create bool) *memSCIMDir {
 
 func (d *memSCIMDir) nameTaken(fold, exceptID string) bool {
 	for id, u := range d.users {
-		if id != exceptID && SCIMNameFold(u.UserName) == fold {
+		if id != exceptID && u.UserNameKey == fold {
 			return true
 		}
 	}
@@ -71,7 +71,10 @@ func (m *Memory) CreateSCIMUser(_ context.Context, u SCIMUser) (SCIMUser, error)
 	d := m.scim.dir(u.TenantID, true)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, ok := d.users[u.ID]; ok || d.nameTaken(SCIMNameFold(u.UserName), "") {
+	if u.UserNameKey == "" {
+		return SCIMUser{}, ErrSCIMKeyRequired
+	}
+	if _, ok := d.users[u.ID]; ok || d.nameTaken(u.UserNameKey, "") {
 		return SCIMUser{}, ErrSCIMConflict
 	}
 	if u.CreatedAt.IsZero() {
@@ -132,7 +135,10 @@ func (m *Memory) UpdateSCIMUser(_ context.Context, u SCIMUser) (SCIMUser, error)
 	if cur.Version != u.Version {
 		return SCIMUser{}, ErrSCIMStale
 	}
-	if d.nameTaken(SCIMNameFold(u.UserName), u.ID) {
+	if u.UserNameKey == "" {
+		return SCIMUser{}, ErrSCIMKeyRequired
+	}
+	if d.nameTaken(u.UserNameKey, u.ID) {
 		return SCIMUser{}, ErrSCIMConflict
 	}
 	u.CreatedAt = cur.CreatedAt

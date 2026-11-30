@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lennylabs/podium/pkg/scim"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -47,7 +48,7 @@ func TestCopySCIMDirectory_WriteErrorsStopTheCopy(t *testing.T) {
 	ctx := context.Background()
 	tp := tenantPlan{
 		tenant:     store.Tenant{ID: "a"},
-		scimUsers:  []store.SCIMUser{{TenantID: "a", ID: "u-1", UserName: "alice"}},
+		scimUsers:  []store.SCIMUser{{TenantID: "a", ID: "u-1", UserName: "alice", UserNameKey: scim.NameFold("alice")}},
 		scimGroups: []store.SCIMGroup{{TenantID: "a", ID: "g-1", DisplayName: "eng"}},
 	}
 	disk := errors.New("disk full")

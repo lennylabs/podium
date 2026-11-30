@@ -159,7 +159,7 @@ func TestImportLegacy(t *testing.T) {
 		t.Fatal(err)
 	}
 	mem := store.NewMemory()
-	if _, err := mem.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "acme", ID: "u-9", UserName: "carol@acme.com"}); err != nil {
+	if _, err := mem.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "acme", ID: "u-9", UserName: "carol@acme.com", UserNameKey: scim.NameFold("carol@acme.com")}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mem.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "acme", ID: "g-2", DisplayName: "ops-new"}); err != nil {

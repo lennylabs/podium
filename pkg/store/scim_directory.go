@@ -3,9 +3,7 @@ package store
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
-	"unicode"
 )
 
 // SCIMUser is a §6.3.1 SCIM user of one tenant's directory. Version counts
@@ -17,11 +15,16 @@ type SCIMUser struct {
 	ID         string
 	ExternalID string
 	UserName   string
-	Email      string
-	Active     bool
-	Version    int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// UserNameKey is the key userName uniqueness compares, which the caller
+	// computes from UserName (the SCIM receiver uses scim.NameFold) so that
+	// the receiver's list filter and the store's unique index apply one
+	// fold. The store keeps it and refuses a user without one.
+	UserNameKey string
+	Email       string
+	Active      bool
+	Version     int64
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 // SCIMGroup is a §6.3.1 SCIM group of one tenant's directory, with its
@@ -39,7 +42,7 @@ type SCIMGroup struct {
 // SCIMDirectoryStore holds the §6.3.1 SCIM directory of every tenant. Every
 // method is scoped to one tenant, and no method reads or writes another
 // tenant's rows. The store enforces per-tenant uniqueness of an id, of a
-// userName under SCIMNameFold, and of a displayName, so writers on different
+// userName key (SCIMUser.UserNameKey), and of a displayName, so writers on different
 // replicas cannot both admit one name.
 //
 // Spec: §4.7.1, §6.3.1, §9.1
@@ -90,26 +93,6 @@ var (
 	// ErrSCIMStale reports an update whose version no longer matches the
 	// stored row, because another writer changed it first.
 	ErrSCIMStale = errors.New("store: scim: stale version")
+	// ErrSCIMKeyRequired refuses a user write without a UserNameKey.
+	ErrSCIMKeyRequired = errors.New("store: scim: userName key is required")
 )
-
-// SCIMNameFold returns the key that userName uniqueness compares: each rune
-// replaced by the smallest rune of its Unicode simple case folding orbit.
-// Two names have one key exactly when strings.EqualFold reports them equal,
-// so the unique index of every backend applies the §6.3.1 rule that
-// Alice@acme.com and alice@acme.com name one user.
-//
-// Spec: §6.3.1
-func SCIMNameFold(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		low := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			if f < low {
-				low = f
-			}
-		}
-		b.WriteRune(low)
-	}
-	return b.String()
-}

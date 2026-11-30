@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/lennylabs/podium/pkg/scim"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -23,11 +24,11 @@ func TestAdminMigrateToStandard_CarriesSCIMDirectory(t *testing.T) {
 	for _, step := range []func() error{
 		func() error { return src.CreateTenant(ctx, store.Tenant{ID: "default", Name: "default"}) },
 		func() error {
-			_, err := src.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "default", ID: "u-1", UserName: "alice@acme.com", Active: true})
+			_, err := src.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "default", ID: "u-1", UserName: "alice@acme.com", UserNameKey: scim.NameFold("alice@acme.com"), Active: true})
 			return err
 		},
 		func() error {
-			_, err := src.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "default", ID: "u-2", UserName: "bob@acme.com", Active: true})
+			_, err := src.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "default", ID: "u-2", UserName: "bob@acme.com", UserNameKey: scim.NameFold("bob@acme.com"), Active: true})
 			return err
 		},
 		func() error {
@@ -44,7 +45,7 @@ func TestAdminMigrateToStandard_CarriesSCIMDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dst.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "default", ID: "u-9", UserName: "BOB@acme.com", Active: false}); err != nil {
+	if _, err := dst.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "default", ID: "u-9", UserName: "BOB@acme.com", UserNameKey: scim.NameFold("BOB@acme.com"), Active: false}); err != nil {
 		t.Fatal(err)
 	}
 	_ = dst.Close()

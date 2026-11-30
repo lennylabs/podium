@@ -14,7 +14,7 @@ import (
 // scimTableStmts create the §6.3.1 SCIM directory tables. bool and ts are
 // the backend's boolean and timestamp types. Every row carries its tenant,
 // and the unique indexes of scimIndexStmts enforce the per-tenant uniqueness
-// of a userName under SCIMNameFold and of a displayName.
+// of a userName key and of a displayName.
 //
 // Spec: §4.7.1, §6.3.1
 func scimTableStmts(boolType, ts string) []string {
@@ -89,12 +89,12 @@ func conflictOr(err error) error {
 	return err
 }
 
-const scimUserCols = `tenant_id, id, external_id, user_name, email, active, version, created_at, updated_at`
+const scimUserCols = `tenant_id, id, external_id, user_name, user_name_fold, email, active, version, created_at, updated_at`
 
 func scanSCIMUser(sc rowScanner) (SCIMUser, error) {
 	var u SCIMUser
 	var created, updated timeCol
-	if err := sc.Scan(&u.TenantID, &u.ID, &u.ExternalID, &u.UserName, &u.Email, &u.Active, &u.Version, &created, &updated); err != nil {
+	if err := sc.Scan(&u.TenantID, &u.ID, &u.ExternalID, &u.UserName, &u.UserNameKey, &u.Email, &u.Active, &u.Version, &created, &updated); err != nil {
 		return SCIMUser{}, err
 	}
 	u.CreatedAt, u.UpdatedAt = created.t, updated.t
@@ -102,6 +102,9 @@ func scanSCIMUser(sc rowScanner) (SCIMUser, error) {
 }
 
 func (d scimSQL) createUser(ctx context.Context, ex sqlExec, u SCIMUser) (SCIMUser, error) {
+	if u.UserNameKey == "" {
+		return SCIMUser{}, ErrSCIMKeyRequired
+	}
 	now := time.Now().UTC()
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = now
@@ -113,7 +116,7 @@ func (d scimSQL) createUser(ctx context.Context, ex sqlExec, u SCIMUser) (SCIMUs
 	_, err := ex.ExecContext(ctx, d.q(`INSERT INTO scim_users
 		(tenant_id, id, user_name, user_name_fold, external_id, email, active, version, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		u.TenantID, u.ID, u.UserName, SCIMNameFold(u.UserName), u.ExternalID, u.Email, u.Active, u.Version,
+		u.TenantID, u.ID, u.UserName, u.UserNameKey, u.ExternalID, u.Email, u.Active, u.Version,
 		d.tm(u.CreatedAt), d.tm(u.UpdatedAt))
 	if err != nil {
 		return SCIMUser{}, conflictOr(err)
@@ -162,12 +165,15 @@ func (d scimSQL) staleOrMissing(ctx context.Context, ex sqlExec, table, tenantID
 }
 
 func (d scimSQL) updateUser(ctx context.Context, ex sqlExec, u SCIMUser) (SCIMUser, error) {
+	if u.UserNameKey == "" {
+		return SCIMUser{}, ErrSCIMKeyRequired
+	}
 	now := time.Now().UTC()
 	res, err := ex.ExecContext(ctx, d.q(`UPDATE scim_users SET
 			user_name = ?, user_name_fold = ?, external_id = ?, email = ?, active = ?,
 			version = version + 1, updated_at = ?
 		WHERE tenant_id = ? AND id = ? AND version = ?`),
-		u.UserName, SCIMNameFold(u.UserName), u.ExternalID, u.Email, u.Active, d.tm(now),
+		u.UserName, u.UserNameKey, u.ExternalID, u.Email, u.Active, d.tm(now),
 		u.TenantID, u.ID, u.Version)
 	if err != nil {
 		return SCIMUser{}, conflictOr(err)

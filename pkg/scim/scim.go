@@ -133,9 +133,9 @@ type Filter struct {
 }
 
 // Match reports whether s passes the filter. A userName comparison uses
-// store.SCIMNameFold, the key of the store's uniqueness index (RFC 7643
-// §4.1.1 caseExact false), so a lookup finds the user a creation would
-// collide with.
+// NameFold, which also computes the key of the store's uniqueness index
+// (RFC 7643 §4.1.1 caseExact false), so a lookup finds the user a creation
+// would collide with.
 //
 // Spec: §6.3.1
 func (f Filter) Match(attr, value string) bool {
@@ -147,7 +147,7 @@ func (f Filter) Match(attr, value string) bool {
 	}
 	want := f.Value
 	if attr == "userName" {
-		value, want = store.SCIMNameFold(value), store.SCIMNameFold(want)
+		value, want = NameFold(value), NameFold(want)
 	}
 	switch f.Operator {
 	case "eq":
@@ -160,6 +160,30 @@ func (f Filter) Match(attr, value string) bool {
 		return value != ""
 	}
 	return false
+}
+
+// NameFold returns the key that userName uniqueness and the userName list
+// filter compare: each rune replaced by the smallest rune of its Unicode
+// simple case folding orbit. Two names have one key exactly when
+// strings.EqualFold reports them equal, so "ſam" and "sam" share a key while
+// "İx", whose dotted capital I folds only to itself, and "ix" do not. The
+// directory stores this key with each user (store.SCIMUser.UserNameKey), so
+// one function serves the filter and the store's unique index.
+//
+// Spec: §6.3.1
+func NameFold(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		low := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < low {
+				low = f
+			}
+		}
+		b.WriteRune(low)
+	}
+	return b.String()
 }
 
 func contains(haystack, needle string) bool {
@@ -252,7 +276,7 @@ func (m *Directory) CreateUser(ctx context.Context, tenant string, u User) (User
 		u.ID = "u-" + m.newID()
 	}
 	row, err := m.db.CreateSCIMUser(ctx, store.SCIMUser{TenantID: tenant, ID: u.ID, ExternalID: u.ExternalID,
-		UserName: u.UserName, Email: u.Email, Active: u.Active})
+		UserName: u.UserName, UserNameKey: NameFold(u.UserName), Email: u.Email, Active: u.Active})
 	if err != nil {
 		return User{}, storeErr(err)
 	}
@@ -315,6 +339,7 @@ func (m *Directory) PatchUser(ctx context.Context, tenant, id string, apply func
 			return User{}, err
 		}
 		row.ExternalID, row.UserName, row.Email, row.Active = next.ExternalID, next.UserName, next.Email, next.Active
+		row.UserNameKey = NameFold(next.UserName)
 		out, err := m.db.UpdateSCIMUser(ctx, row)
 		if !errors.Is(err, store.ErrSCIMStale) {
 			if err != nil {

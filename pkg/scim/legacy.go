@@ -77,7 +77,7 @@ func ImportLegacy(ctx context.Context, db store.SCIMDirectoryStore, tenant strin
 			continue
 		}
 		_, err := db.CreateSCIMUser(ctx, store.SCIMUser{TenantID: tenant, ID: u.ID, ExternalID: u.ExternalID,
-			UserName: u.UserName, Email: u.Email, Active: u.Active, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt})
+			UserName: u.UserName, UserNameKey: NameFold(u.UserName), Email: u.Email, Active: u.Active, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt})
 		switch {
 		case errors.Is(err, store.ErrSCIMConflict):
 			res.SkippedUsers++

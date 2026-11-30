@@ -20,7 +20,7 @@ func TestSQLiteSCIM_StoreFailuresAreReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := s.CreateSCIMUser(ctx, SCIMUser{TenantID: "a", ID: "u1", UserName: "alice"}); err != nil {
+	if _, err := s.CreateSCIMUser(ctx, SCIMUser{TenantID: "a", ID: "u1", UserName: "alice", UserNameKey: "alice"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.CreateSCIMGroup(ctx, SCIMGroup{TenantID: "a", ID: "g1", DisplayName: "eng", MemberIDs: []string{"u1"}}); err != nil {
@@ -31,13 +31,13 @@ func TestSQLiteSCIM_StoreFailuresAreReported(t *testing.T) {
 	}
 	calls := map[string]func() error{
 		"create user": func() error {
-			_, err := s.CreateSCIMUser(ctx, SCIMUser{TenantID: "a", ID: "u2", UserName: "bob"})
+			_, err := s.CreateSCIMUser(ctx, SCIMUser{TenantID: "a", ID: "u2", UserName: "bob", UserNameKey: "bob"})
 			return err
 		},
 		"get user":   func() error { _, err := s.GetSCIMUser(ctx, "a", "u1"); return err },
 		"list users": func() error { _, err := s.ListSCIMUsers(ctx, "a"); return err },
 		"update user": func() error {
-			_, err := s.UpdateSCIMUser(ctx, SCIMUser{TenantID: "a", ID: "u1", UserName: "x", Version: 1})
+			_, err := s.UpdateSCIMUser(ctx, SCIMUser{TenantID: "a", ID: "u1", UserName: "x", UserNameKey: "x", Version: 1})
 			return err
 		},
 		"delete user": func() error { return s.DeleteSCIMUser(ctx, "a", "u1") },
