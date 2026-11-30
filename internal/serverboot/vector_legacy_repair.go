@@ -14,7 +14,7 @@ import (
 
 // legacyDomainVersion is the version under which a release that did not key
 // domain embeddings by layer stored them. No search reads such a row (§4.7).
-const legacyDomainVersion = "@domain"
+const legacyDomainVersion = core.LegacyDomainVectorVersion
 
 // legacyCheckTimeout bounds each startup call to a managed vector backend
 // that prepares its schema or looks for vectors without a layer.

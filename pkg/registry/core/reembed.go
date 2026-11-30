@@ -145,7 +145,11 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 		if opts.OnlyIfMissing && present[m.ArtifactID+"@"+m.Version] {
 			continue
 		}
-		if err := r.embedAndUpsert(ctx, m); err != nil {
+		err := r.deleteLayerlessKey(ctx, m.TenantID, m.ArtifactID, m.Version)
+		if err == nil {
+			err = r.embedAndUpsert(ctx, m)
+		}
+		if err != nil {
 			res.Failed = append(res.Failed, ReembedFailure{
 				ArtifactID: m.ArtifactID,
 				Version:    m.Version,
