@@ -174,6 +174,24 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 - White space around an entry is kept and matched as written, as in 0.7.0.
 - A rollback to 0.7.0 needs no step.
 
+### Malformed `podium:` scopes
+
+From 0.8.0, a token scope that begins with `podium:`, in any letter case, narrows the caller's view even when it does not have the form `podium:<action>:<resource>[@<version>]`, and such a scope grants nothing. 0.7.0 ignored a malformed scope, so a token whose only `podium:` scopes were malformed, such as `podium:Load:finance/*` or `podium:read`, reached every artifact its caller's layer visibility allowed.
+
+- A client whose token carries only malformed `podium:` scopes reaches no artifact after the upgrade. Correct the scope values the identity provider issues: the action is `read`, `load`, or `write` in lower case, and a resource follows it.
+- `podium:read:/*` no longer names the whole catalog, and a grant with an empty version pin, such as `podium:load:finance/*@`, no longer covers every version. Both are malformed and grant nothing. Write `podium:read:*` for the whole catalog, and write the pin or drop the `@`.
+- The registry splits each element of an array `scope` or `scp` claim on white space, as it splits a string claim. A `podium:` scope inside an element such as `"openid podium:load:finance/*"` now narrows the caller; 0.7.0 ignored it.
+- A rollback to 0.7.0 needs no step.
+
+### Strict group mapping
+
+0.8.0 adds `PODIUM_IDP_GROUP_MAPPING_STRICT`. When it is true, the group-mapping table drops a group claim value that has no entry instead of passing it through. The default is `false`, which keeps the 0.7.0 pass-through behavior.
+
+- A registry whose IdP lets a user or an application choose a value that the group claim carries passes that value through and matches it against layer `groups:` filters. Set `PODIUM_IDP_GROUP_MAPPING_STRICT=true` on such a registry, and give the table an entry for each group name layer visibility uses, mapped from an identifier the IdP controls and a user cannot set, such as the group object ID.
+- An entry that maps a name to itself, such as `engineering=engineering`, admits every token whose claim carries that name, including a value a user set, so strict mode gives that name no protection. Configure the IdP to emit group object IDs where it offers them, and replace self-mappings with entries from those IDs.
+- The setting accepts `true`, `1`, `yes`, or `on` and `false`, `0`, `no`, or `off`, in any letter case. Any other value, and a true value with no `PODIUM_IDP_GROUP_MAPPING` table, fails startup with `config.invalid_idp_group_mapping`. `podium config show --server` prints the refusal as a warning.
+- A rollback to 0.7.0 ignores the setting, so unmapped claim values pass through again.
+
 ### Users entry of a user-defined layer and the `users` default visibility
 
 From 0.8.0, `PODIUM_DEFAULT_LAYER_VISIBILITY`, and the `registry.yaml` key `default_layer_visibility`, accept `public`, `organization`, or `private`, and any other non-empty value fails startup with `config.invalid`. 0.7.0 also accepted `users`, which stamped the registering admin's subject as the `users` entry of an admin-defined layer registered without a `visibility:` block, and read any other value as `private`. Before the upgrade, set the variable to one of the accepted values. A layer that 0.7.0 stamped keeps its `users` entry, and a tenant admin can change it with `podium layer update`.
