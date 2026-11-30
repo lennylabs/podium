@@ -127,6 +127,8 @@ Defaults, configurable per deployment:
 
 A purge of a version deletes its §4.7.11 attestation links, and the purge then deletes each stored bundle that no version links.
 
+The purge of an unregistered layer deletes every version stored under the layer's ID in its tenant, whether or not the version is soft-deleted, so a layer later registered under that ID is served none of them. No read path serves a version whose layer is unregistered, whatever the state of the version's own record, and that holds on a registry in public mode and on one with no identity provider.
+
 Retention rewrites only the file destination (§8.3). The receiving system of a stdout, HTTP, or OTLP destination owns the retention of the records it received.
 
 Optional sampling for high-volume low-sensitivity events (e.g., `domain.loaded` at 10% sample) reduces storage cost.
