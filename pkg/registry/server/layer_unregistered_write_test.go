@@ -230,3 +230,49 @@ func TestLayerWrite_UnregisterRacingUpdateStress(t *testing.T) {
 		})
 	}
 }
+
+// TestLayerWrite_ReRegistrationRacingUpdateOrReorder lands an unregister and an
+// admin's registration under the same ID between alice's read and her write:
+// the update or reorder writes nothing over the new registration, whose
+// created_at differs from the row alice read, and is answered 404.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func TestLayerWrite_ReRegistrationRacingUpdateOrReorder(t *testing.T) {
+	for _, op := range []string{"update", "reorder"} {
+		for name, inner := range lifecycleStores(t) {
+			t.Run(op+"/"+name, func(t *testing.T) {
+				ctx := context.Background()
+				st := &unregisterRacingStore{Store: inner}
+				base := lifecycleEndpoint(t, st)
+				registerGitLayer(t, base, "alice", "notes")
+				reregister := func() {
+					if err := inner.DeleteLayerConfig(ctx, "t", "notes"); err != nil {
+						t.Errorf("DeleteLayerConfig: %v", err)
+					}
+					if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "notes", SourceType: "git",
+						Repo: "https://example.invalid/admin/handbook.git", Ref: "main", Organization: true, Order: 10}); err != nil {
+						t.Errorf("PutLayerConfig: %v", err)
+					}
+				}
+				var code int
+				if op == "update" {
+					st.afterGet = reregister
+					code, _ = lifecycleCall(t, http.MethodPost, base+"/v1/layers/update?id=notes", "alice", false, map[string]any{"ref": "dev"})
+				} else {
+					st.afterList = reregister
+					code, _ = lifecycleCall(t, http.MethodPost, base+"/v1/layers/reorder", "alice", false, map[string]any{"order": []string{"notes"}})
+				}
+				stored, err := inner.GetLayerConfig(ctx, "t", "notes")
+				if err != nil {
+					t.Fatalf("GetLayerConfig: %v", err)
+				}
+				got := fmt.Sprintf("status=%d repo=%s ref=%s owner=%q user_defined=%v organization=%v",
+					code, stored.CloneRepo(), stored.Ref, stored.Owner, stored.UserDefined, stored.Organization)
+				want := "status=404 repo=https://example.invalid/admin/handbook.git ref=main owner=\"\" user_defined=false organization=true"
+				if got != want {
+					t.Errorf("%s racing a re-registration:\n got %s\nwant %s", op, got, want)
+				}
+			})
+		}
+	}
+}

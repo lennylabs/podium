@@ -1636,9 +1636,11 @@ func (p *Postgres) PutLayerConfigKeepingVisibility(ctx context.Context, cfg Laye
 
 // writeLiveLayer writes cfg over the live row of its layer with assignments,
 // in one transaction that locks the row, after check accepts it; a nil check
-// accepts every live row. A layer with no live row, absent or soft-deleted,
-// returns ErrNotFound and writes nothing, so a write built from a row read
-// earlier never registers an unregistered layer again.
+// accepts every live row of cfg's registration. A layer with no live row,
+// absent or soft-deleted, and a live row of another registration, whose
+// created_at differs from cfg's, return ErrNotFound and write nothing, so a
+// write built from a row read earlier never registers an unregistered layer
+// again and never writes over a later registration of the ID.
 //
 // Spec: §7.3.1 (Writes on an unregistered layer)
 func (p *Postgres) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
@@ -1652,14 +1654,17 @@ func (p *Postgres) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignme
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var one int
+	var created time.Time
 	switch err := tx.QueryRowContext(ctx, `
-		SELECT 1 FROM layer_configs
-		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&one); {
+		SELECT created_at FROM layer_configs
+		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&created); {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrNotFound
 	case err != nil:
 		return err
+	}
+	if !sameRegistration(created, cfg.CreatedAt) {
+		return ErrNotFound
 	}
 	if check != nil {
 		if err := check(tx); err != nil {
