@@ -124,7 +124,7 @@ func TestPinecone_DeleteIssuesPostToVectorsDelete(t *testing.T) {
 		APIKey: "k", Host: srv.URL, Dimensions: 4, Namespace: "global",
 	})
 	p.Client = srv.Client()
-	if err := p.Delete(context.Background(), "tenant-1", "art", "1.0.0"); err != nil {
+	if err := p.Delete(context.Background(), "tenant-1", "L", "art", "1.0.0"); err != nil {
 		t.Errorf("Delete: %v", err)
 	}
 	if !strings.Contains(gotPath, "/vectors/delete") {
@@ -145,7 +145,7 @@ func TestQdrant_DeleteIssuesPostWithFilter(t *testing.T) {
 		URL: srv.URL, Collection: "podium", Dimensions: 4,
 	})
 	q.Client = srv.Client()
-	if err := q.Delete(context.Background(), "tenant-1", "art", "1.0.0"); err != nil {
+	if err := q.Delete(context.Background(), "tenant-1", "L", "art", "1.0.0"); err != nil {
 		t.Errorf("Delete: %v", err)
 	}
 	if !strings.Contains(gotPath, "podium") {
@@ -166,7 +166,7 @@ func TestWeaviate_DeleteIssuesPostWithFilter(t *testing.T) {
 		URL: srv.URL, Collection: "Podium", Dimensions: 4,
 	})
 	w.Client = srv.Client()
-	if err := w.Delete(context.Background(), "tenant-1", "art", "1.0.0"); err != nil {
+	if err := w.Delete(context.Background(), "tenant-1", "L", "art", "1.0.0"); err != nil {
 		t.Errorf("Delete: %v", err)
 	}
 	if gotPath == "" {

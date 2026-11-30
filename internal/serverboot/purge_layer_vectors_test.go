@@ -94,7 +94,7 @@ func TestStoreRetention_PurgeDeletesLayerVectors(t *testing.T) {
 				}
 			}
 
-			runStoreRetentionOnce(context.Background(), st, vec, 0, time.Nanosecond)
+			storeRetention{st: st, vec: vec, deprecatedWindow: 0, layerWindow: time.Nanosecond}.runOnce(context.Background())
 
 			if deleted, _ := st.ListDeletedLayerConfigs(context.Background(), "t"); len(deleted) != 0 {
 				t.Fatalf("control: the purge left soft-deleted layers %+v", deleted)
@@ -137,7 +137,7 @@ func TestStoreRetention_VectorDeleteFailureDefersPurge(t *testing.T) {
 	vec := &failingLayerDelete{Memory: vector.NewMemory(8), fail: true}
 	purgeFixture(t, st, vec)
 
-	runStoreRetentionOnce(ctx, st, vec, 0, time.Nanosecond)
+	storeRetention{st: st, vec: vec, deprecatedWindow: 0, layerWindow: time.Nanosecond}.runOnce(ctx)
 	if deleted, _ := st.ListDeletedLayerConfigs(ctx, "t"); len(deleted) != 1 || deleted[0].ID != "gone" {
 		t.Fatalf("soft-deleted layers after a failed vector deletion = %+v, want gone kept for the retry", deleted)
 	}
@@ -146,7 +146,7 @@ func TestStoreRetention_VectorDeleteFailureDefersPurge(t *testing.T) {
 	}
 
 	vec.fail = false
-	runStoreRetentionOnce(ctx, st, vec, 0, time.Nanosecond)
+	storeRetention{st: st, vec: vec, deprecatedWindow: 0, layerWindow: time.Nanosecond}.runOnce(ctx)
 	if deleted, _ := st.ListDeletedLayerConfigs(ctx, "t"); len(deleted) != 0 {
 		t.Errorf("soft-deleted layers after the retry = %+v, want none", deleted)
 	}

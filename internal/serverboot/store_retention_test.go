@@ -45,7 +45,7 @@ func TestRunStoreRetentionOnce_PurgesExpiredRecords(t *testing.T) {
 		t.Fatalf("PutLayerConfig: %v", err)
 	}
 
-	runStoreRetentionOnce(ctx, st, nil, 90*24*time.Hour, 30*24*time.Hour)
+	storeRetention{st: st, vec: nil, deprecatedWindow: 90 * 24 * time.Hour, layerWindow: 30 * 24 * time.Hour}.runOnce(ctx)
 
 	if _, err := st.GetManifest(ctx, "t", "skill/x", "1.0.0"); err == nil {
 		t.Errorf("old deprecated version survived store retention")

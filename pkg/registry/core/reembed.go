@@ -263,7 +263,7 @@ func (r *Registry) embedAndUpsertDomain(ctx context.Context, dr store.DomainReco
 			return nil
 		}
 	}
-	if err := r.vector.Delete(ctx, dr.TenantID, dr.Path, DomainVectorVersion(dr.Layer)); err != nil {
+	if err := r.vector.Delete(ctx, dr.TenantID, dr.Layer, dr.Path, DomainVectorVersion(dr.Layer)); err != nil {
 		return errors.Join(cause, fmt.Errorf("vector delete: %w", err))
 	}
 	return cause

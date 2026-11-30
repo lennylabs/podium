@@ -116,8 +116,8 @@ func (h *hostedIndex) Put(ctx context.Context, t, layerID, id, ver string, v []f
 func (h *hostedIndex) Query(ctx context.Context, t string, v []float32, k int, f vector.Filter) ([]vector.Match, error) {
 	return h.mem.Query(ctx, t, v, k, f)
 }
-func (h *hostedIndex) Delete(ctx context.Context, t, id, ver string) error {
-	return h.mem.Delete(ctx, t, id, ver)
+func (h *hostedIndex) Delete(ctx context.Context, t, layerID, id, ver string) error {
+	return h.mem.Delete(ctx, t, layerID, id, ver)
 }
 func (h *hostedIndex) DeleteLayer(ctx context.Context, t, layerID string) error {
 	return h.mem.DeleteLayer(ctx, t, layerID)

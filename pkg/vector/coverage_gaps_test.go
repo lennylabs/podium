@@ -227,7 +227,7 @@ func TestSQLiteVec_DeleteMissingKeyNoOp(t *testing.T) {
 	t.Parallel()
 	v := openVec(t, 4)
 	ctx := context.Background()
-	if err := v.Delete(ctx, "default", "does-not-exist", "1.0.0"); err != nil {
+	if err := v.Delete(ctx, "default", "L", "does-not-exist", "1.0.0"); err != nil {
 		t.Errorf("Delete of a missing key = %v, want nil (no-op)", err)
 	}
 }
@@ -242,7 +242,7 @@ func TestSQLiteVec_DeleteExistingThenAgain(t *testing.T) {
 	if err := v.Put(ctx, "default", "L", "a/1", "1.0.0", []float32{1, 0, 0, 0}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	if err := v.Delete(ctx, "default", "a/1", "1.0.0"); err != nil {
+	if err := v.Delete(ctx, "default", "L", "a/1", "1.0.0"); err != nil {
 		t.Fatalf("Delete existing: %v", err)
 	}
 	got, err := v.Query(ctx, "default", []float32{1, 0, 0, 0}, 5, vector.AnyLayer())
@@ -255,7 +255,7 @@ func TestSQLiteVec_DeleteExistingThenAgain(t *testing.T) {
 		}
 	}
 	// Deleting again exercises the missing-row branch on a now-empty key.
-	if err := v.Delete(ctx, "default", "a/1", "1.0.0"); err != nil {
+	if err := v.Delete(ctx, "default", "L", "a/1", "1.0.0"); err != nil {
 		t.Errorf("second Delete = %v, want nil (no-op)", err)
 	}
 }

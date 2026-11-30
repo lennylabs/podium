@@ -540,7 +540,7 @@ func TestPgVector_Depth_TenantIsolation(t *testing.T) {
 	}
 
 	// Deleting acme's row leaves globex's identical key intact.
-	if err := p.Delete(ctx, "acme", "shared/x", "1.0.0"); err != nil {
+	if err := p.Delete(ctx, "acme", "L", "shared/x", "1.0.0"); err != nil {
 		t.Fatalf("Delete acme: %v", err)
 	}
 	gotA, _ = p.Query(ctx, "acme", vA, 10, vector.AnyLayer())

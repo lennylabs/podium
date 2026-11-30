@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // Weaviate is the §4.7 Weaviate Cloud vector backend. Talks to the
@@ -27,6 +28,11 @@ type Weaviate struct {
 	// vector and the module embeds the text property; Dim is unused (0).
 	Vectorizer string
 	Client     *http.Client
+
+	// layerFieldMu guards layerFieldOK, the latch DeleteLayer sets once it
+	// has read that the collection's layer property is field tokenized.
+	layerFieldMu sync.Mutex
+	layerFieldOK bool
 }
 
 // WeaviateConfig is the constructor input.
@@ -348,7 +354,7 @@ func (w *Weaviate) QueryText(ctx context.Context, tenantID, text string, topK in
 
 // Delete removes the (tenant, id, version) object via DELETE
 // /v1/objects/<class>/<uuid>.
-func (w *Weaviate) Delete(ctx context.Context, tenantID, artifactID, version string) error {
+func (w *Weaviate) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
 	id := w.objectID(tenantID, artifactID, version)
 	_, err := w.doJSON(ctx, http.MethodDelete,
 		fmt.Sprintf("/v1/objects/%s/%s", w.Collection, id), nil)
@@ -373,6 +379,9 @@ const weaviateMaxBatchDeletes = 1000
 func (w *Weaviate) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
 	if tenantID == "" || layerID == "" {
 		return ErrInvalidArgument
+	}
+	if present, err := w.layerFilterExact(ctx); err != nil || !present {
+		return err
 	}
 	body := map[string]any{
 		"match": map[string]any{

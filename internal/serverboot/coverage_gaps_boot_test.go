@@ -27,7 +27,7 @@ func (selfEmbedVector) ID() string       { return "self-embed-memory" }
 func (selfEmbedVector) Dimensions() int  { return 0 }
 func (selfEmbedVector) Close() error     { return nil }
 func (selfEmbedVector) SelfEmbeds() bool { return true }
-func (selfEmbedVector) Delete(context.Context, string, string, string) error {
+func (selfEmbedVector) Delete(context.Context, string, string, string, string) error {
 	return nil
 }
 func (selfEmbedVector) DeleteLayer(context.Context, string, string) error {

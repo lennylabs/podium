@@ -132,7 +132,7 @@ func backfillVectorLayers(ctx context.Context, st store.Store, bf vector.LayerBa
 			stats.backfilled++
 			continue
 		}
-		if err := vec.Delete(ctx, tenant, row.ArtifactID, row.Version); err != nil {
+		if err := vec.Delete(ctx, tenant, "", row.ArtifactID, row.Version); err != nil {
 			return stats, fmt.Errorf("delete %s@%s: %w", row.ArtifactID, row.Version, err)
 		}
 	}

@@ -596,6 +596,19 @@ type Store interface {
 	// removed-artifact ingest tombstoned the row, ending the §8.4 recovery
 	// window. Returns the number of layers removed.
 	PurgeExpiredLayerDeletions(ctx context.Context, before time.Time) (int, error)
+	// PurgeExpiredLayer hard-deletes one layer soft-deleted before `before`:
+	// its layer row, its soft-deleted manifest rows, its §8.7 usage counts,
+	// and its §4.7.2 vector outbox rows, and then the attestation bundles no
+	// version links. It reports false, changing nothing, when the layer is not
+	// soft-deleted before the cutoff. The §8.4 sweep calls it per layer after
+	// the layer's vectors are deleted, so a layer whose vector deletion fails
+	// is deferred alone.
+	PurgeExpiredLayer(ctx context.Context, tenantID, layerID string, before time.Time) (bool, error)
+	// PurgeExpiredArtifactRemovals hard-deletes every manifest row of every
+	// tenant soft-deleted before `before` whose layer is not soft-deleted:
+	// the §7.3.1 removed artifacts of live layers, which end their window on
+	// their own clock. Returns the number of rows removed.
+	PurgeExpiredArtifactRemovals(ctx context.Context, before time.Time) (int, error)
 	// SoftDeleteArtifacts tombstones, at the given time, every live manifest
 	// row of tenantID that layerID contributed for one of artifactIDs: the
 	// §7.3.1 removed-artifact case. Rows of other layers and rows already

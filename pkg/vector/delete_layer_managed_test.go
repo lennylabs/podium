@@ -2,35 +2,125 @@ package vector_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
-// Spec: §8.4 — Pinecone deletes a purged layer's vectors with a delete by
-// metadata filter in the tenant's namespace.
+// Spec: §8.4, §13.12 — Pinecone deletes a purged layer's vectors by listing
+// the IDs under the layer's prefix, page by page, and deleting them by ID,
+// which a serverless index accepts. A vector's ID carries the tenant and the
+// layer; one written with no layer keeps the "<id>@<version>" form.
 func TestPinecone_DeleteLayer(t *testing.T) {
 	t.Parallel()
-	rs := newRecordingServer(t, nil)
-	p, err := vector.NewPinecone(vector.PineconeConfig{APIKey: "k", Host: rs.srv.URL, Dimensions: 2, Namespace: "g"})
+	var mu sync.Mutex
+	var lists []string
+	var deletes []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/vectors/list":
+			lists = append(lists, r.URL.RawQuery)
+			if r.URL.Query().Get("paginationToken") == "" {
+				_, _ = w.Write([]byte(`{"vectors":[{"id":"tenant/gone/a@1.0.0"}],"pagination":{"next":"p2"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"vectors":[{"id":"tenant/gone/b@1.0.0"}]}`))
+		case "/vectors/delete":
+			var b map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			deletes = append(deletes, b)
+			_, _ = w.Write([]byte(`{}`))
+		case "/vectors/upsert", "/vectors/fetch":
+			_, _ = w.Write([]byte(`{"vectors":{"tenant/pub/a@1.0.0":{"values":[1,0]}}}`))
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p, err := vector.NewPinecone(vector.PineconeConfig{APIKey: "k", Host: srv.URL, Dimensions: 2, Namespace: "g"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Client = rs.srv.Client()
+	p.Client = srv.Client()
+	ctx := context.Background()
+	if err := p.DeleteLayer(ctx, "tenant", "gone"); err != nil {
+		t.Fatalf("DeleteLayer: %v", err)
+	}
+	if err := p.Delete(ctx, "tenant", "", "legacy", "1.0.0"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if err := p.Delete(ctx, "tenant", "a/b", "x", "1.0.0"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	vec, _, err := p.StoredVector(ctx, "tenant", "pub", "a", "1.0.0")
+	if err != nil || len(vec) != 2 {
+		t.Errorf("StoredVector by the prefixed ID = %v, %v", vec, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(lists) != 2 || !strings.Contains(lists[0], "prefix=tenant%2Fgone%2F") || !strings.Contains(lists[1], "paginationToken=p2") {
+		t.Errorf("list requests = %v, want two pages under the prefix tenant/gone/", lists)
+	}
+	want := []any{
+		asJSON(t, map[string]any{"namespace": "g_tenant", "ids": []string{"tenant/gone/a@1.0.0", "tenant/gone/b@1.0.0"}}),
+		asJSON(t, map[string]any{"namespace": "g_tenant", "ids": []string{"legacy@1.0.0"}}),
+		asJSON(t, map[string]any{"namespace": "g_tenant", "ids": []string{"tenant/a%2Fb/x@1.0.0"}}),
+	}
+	got := make([]any, len(deletes))
+	for i, d := range deletes {
+		got[i] = any(d)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("delete bodies = %v, want %v", got, want)
+	}
+	if err := p.DeleteLayer(ctx, "tenant", ""); !errors.Is(err, vector.ErrInvalidArgument) {
+		t.Errorf("DeleteLayer(empty) = %v, want ErrInvalidArgument", err)
+	}
+}
+
+// Spec: §8.4 — an index that does not list by prefix (a pod-based index
+// answers the list call with a client error) is purged with a delete by
+// metadata filter; a server error fails the deletion.
+func TestPinecone_DeleteLayerFallsBackToMetadataFilter(t *testing.T) {
+	t.Parallel()
+	status := http.StatusBadRequest
+	var mu sync.Mutex
+	var filterDelete map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/vectors/list" {
+			w.WriteHeader(status)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&filterDelete)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	p, _ := vector.NewPinecone(vector.PineconeConfig{APIKey: "k", Host: srv.URL, Dimensions: 2})
+	p.Client = srv.Client()
 	if err := p.DeleteLayer(context.Background(), "tenant", "gone"); err != nil {
 		t.Fatalf("DeleteLayer: %v", err)
 	}
-	want := asJSON(t, map[string]any{"namespace": "g_tenant", "filter": map[string]any{"layer": map[string]any{"$eq": "gone"}}})
-	if got := rs.last(t, "/vectors/delete"); !reflect.DeepEqual(any(got), want) {
-		t.Errorf("delete body = %v, want %v", got, want)
+	want := asJSON(t, map[string]any{"namespace": "tenant", "filter": map[string]any{"layer": map[string]any{"$eq": "gone"}}})
+	mu.Lock()
+	if !reflect.DeepEqual(any(filterDelete), want) {
+		t.Errorf("fallback delete = %v, want %v", filterDelete, want)
 	}
-	if err := p.DeleteLayer(context.Background(), "tenant", ""); !errors.Is(err, vector.ErrInvalidArgument) {
-		t.Errorf("DeleteLayer(empty) = %v, want ErrInvalidArgument", err)
+	status = http.StatusServiceUnavailable
+	mu.Unlock()
+	if err := p.DeleteLayer(context.Background(), "tenant", "gone"); !errors.Is(err, vector.ErrUnreachable) {
+		t.Errorf("DeleteLayer with a failing list = %v, want ErrUnreachable", err)
 	}
 }
 
@@ -68,6 +158,10 @@ func TestWeaviate_DeleteLayer(t *testing.T) {
 	var calls atomic.Int32
 	var failed atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/schema/C" {
+			_, _ = w.Write([]byte(`{"properties":[{"name":"layer","dataType":["text"],"tokenization":"field"}]}`))
+			return
+		}
 		n := calls.Add(1)
 		if r.Method != http.MethodDelete || r.URL.Path != "/v1/batch/objects" {
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
@@ -106,7 +200,10 @@ func TestWeaviate_DeleteLayer(t *testing.T) {
 // its where filter.
 func TestWeaviate_DeleteLayerBody(t *testing.T) {
 	t.Parallel()
-	rs := newRecordingServer(t, map[string]string{"/v1/batch/objects": `{"results":{"matches":0,"limit":10000}}`})
+	rs := newRecordingServer(t, map[string]string{
+		"/v1/batch/objects": `{"results":{"matches":0,"limit":10000}}`,
+		"/v1/schema/C":      `{"properties":[{"name":"layer","dataType":["text"],"tokenization":"field"}]}`,
+	})
 	w, err := vector.NewWeaviate(vector.WeaviateConfig{URL: rs.srv.URL, Collection: "C", Dimensions: 2})
 	if err != nil {
 		t.Fatal(err)

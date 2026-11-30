@@ -345,7 +345,7 @@ func (v *SQLiteVec) PurgeModelExcept(ctx context.Context, tenantID, modelID stri
 
 // Delete removes the (tenant, id, version) row from both the index
 // and the vec0 table.
-func (v *SQLiteVec) Delete(ctx context.Context, tenantID, artifactID, version string) error {
+func (v *SQLiteVec) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
 	tx, err := v.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

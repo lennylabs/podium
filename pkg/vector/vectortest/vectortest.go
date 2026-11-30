@@ -42,26 +42,19 @@ func deleteLayerRemovesOnlyThatLayer(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	ctx := context.Background()
 	v := unit(dim, 0)
+	var err error
 	for _, r := range []struct{ tenant, layer, id string }{
 		{"t1", "gone", "a"}, {"t1", "gone", "b"}, {"t1", "kept", "c"}, {"t2", "gone", "d"},
 	} {
-		if err := p.Put(ctx, r.tenant, r.layer, r.id, "1.0.0", v); err != nil {
-			t.Fatalf("Put %+v: %v", r, err)
-		}
+		err = errors.Join(err, p.Put(ctx, r.tenant, r.layer, r.id, "1.0.0", v))
 	}
-	if err := p.DeleteLayer(ctx, "t1", "gone"); err != nil {
-		t.Fatalf("DeleteLayer: %v", err)
-	}
-	got, err := p.Query(ctx, "t1", v, 10, vector.AnyLayer())
-	if err != nil || len(got) != 1 || got[0].ArtifactID != "c" {
-		t.Errorf("t1 rows after DeleteLayer(gone) = %+v, %v; want only c", got, err)
-	}
-	got, err = p.Query(ctx, "t2", v, 10, vector.AnyLayer())
-	if err != nil || len(got) != 1 || got[0].ArtifactID != "d" {
-		t.Errorf("t2 rows after DeleteLayer(t1, gone) = %+v, %v; want d", got, err)
-	}
-	if err := p.DeleteLayer(ctx, "t1", ""); !errors.Is(err, vector.ErrInvalidArgument) {
-		t.Errorf("DeleteLayer(empty layer) = %v, want ErrInvalidArgument", err)
+	err = errors.Join(err, p.DeleteLayer(ctx, "t1", "gone"))
+	t1, e1 := p.Query(ctx, "t1", v, 10, vector.AnyLayer())
+	t2, e2 := p.Query(ctx, "t2", v, 10, vector.AnyLayer())
+	empty := p.DeleteLayer(ctx, "t1", "")
+	got := fmt.Sprintf("%v|%s|%s|%v", errors.Join(err, e1, e2), describe(t1), describe(t2), errors.Is(empty, vector.ErrInvalidArgument))
+	if want := "<nil>|c@kept|d@gone|true"; got != want {
+		t.Errorf("errors|t1 rows|t2 rows|empty layer refused = %q, want %q", got, want)
 	}
 }
 
@@ -199,7 +192,7 @@ func deleteRemovesVector(t *testing.T, p vector.Provider, dim int) {
 	ctx := context.Background()
 	v := unit(dim, 0)
 	_ = p.Put(ctx, "t1", "L", "a", "1.0.0", v)
-	if err := p.Delete(ctx, "t1", "a", "1.0.0"); err != nil {
+	if err := p.Delete(ctx, "t1", "L", "a", "1.0.0"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	matches, _ := p.Query(ctx, "t1", v, 5, vector.AnyLayer())

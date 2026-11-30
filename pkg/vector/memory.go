@@ -165,7 +165,7 @@ func (m *Memory) PurgeModelExcept(_ context.Context, tenantID, modelID string) (
 
 // Delete removes the vector for (tenant, id, version). Missing key
 // is a no-op.
-func (m *Memory) Delete(_ context.Context, tenantID, artifactID, version string) error {
+func (m *Memory) Delete(_ context.Context, tenantID, _, artifactID, version string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if bucket, ok := m.rows[tenantID]; ok {

@@ -13,7 +13,7 @@ import (
 // deleteFailingVec is the in-memory backend whose Delete fails.
 type deleteFailingVec struct{ *vector.Memory }
 
-func (deleteFailingVec) Delete(context.Context, string, string, string) error {
+func (deleteFailingVec) Delete(context.Context, string, string, string, string) error {
 	return errors.New("index down")
 }
 

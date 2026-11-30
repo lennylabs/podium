@@ -186,7 +186,7 @@ func (p *Pinecone) doRaw(ctx context.Context, method, path, contentType string, 
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("%w: HTTP %d: %s", ErrUnreachable, resp.StatusCode, string(respBody))
+		return nil, &pineconeStatusError{status: resp.StatusCode, body: string(respBody)}
 	}
 	return respBody, nil
 }
@@ -194,7 +194,7 @@ func (p *Pinecone) doRaw(ctx context.Context, method, path, contentType string, 
 // Put upserts a single vector under the (tenant, id, version) key.
 // Pinecone supports batch upsert via /vectors/upsert; we send one
 // vector per call for simplicity. The vector ID is the canonical
-// "<artifactID>@<version>" form, and the row's layer is stored as the
+// prefixed form pineconeID builds, and the row's layer is also stored as the
 // `layer` metadata field that a query filters on.
 func (p *Pinecone) Put(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	if tenantID == "" || artifactID == "" || version == "" {
@@ -206,7 +206,7 @@ func (p *Pinecone) Put(ctx context.Context, tenantID, layerID, artifactID, versi
 	body := map[string]any{
 		"namespace": p.namespaceFor(tenantID),
 		"vectors": []map[string]any{{
-			"id":     artifactID + "@" + version,
+			"id":     pineconeID(tenantID, layerID, artifactID, version),
 			"values": vec,
 			"metadata": map[string]string{
 				"artifact_id": artifactID,
@@ -303,7 +303,7 @@ func (p *Pinecone) PutText(ctx context.Context, tenantID, layerID, artifactID, v
 		return ErrInvalidArgument
 	}
 	rec := map[string]any{
-		"_id":         artifactID + "@" + version,
+		"_id":         pineconeID(tenantID, layerID, artifactID, version),
 		"text":        text,
 		"chunk_text":  text,
 		"artifact_id": artifactID,
@@ -368,32 +368,6 @@ func (p *Pinecone) QueryText(ctx context.Context, tenantID, text string, topK in
 		})
 	}
 	return out, nil
-}
-
-// Delete removes the (tenant, id, version) vector.
-func (p *Pinecone) Delete(ctx context.Context, tenantID, artifactID, version string) error {
-	body := map[string]any{
-		"namespace": p.namespaceFor(tenantID),
-		"ids":       []string{artifactID + "@" + version},
-	}
-	_, err := p.doJSON(ctx, http.MethodPost, "/vectors/delete", body)
-	return err
-}
-
-// DeleteLayer removes every vector of the tenant's namespace whose `layer`
-// metadata is layerID, through a delete by metadata filter.
-//
-// Spec: §8.4
-func (p *Pinecone) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
-	if tenantID == "" || layerID == "" {
-		return ErrInvalidArgument
-	}
-	body := map[string]any{
-		"namespace": p.namespaceFor(tenantID),
-		"filter":    map[string]any{"layer": map[string]any{"$eq": layerID}},
-	}
-	_, err := p.doJSON(ctx, http.MethodPost, "/vectors/delete", body)
-	return err
 }
 
 // Close is a no-op for HTTP-backed providers.

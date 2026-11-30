@@ -24,11 +24,11 @@ func (f failingBackfill) SetLayer(ctx context.Context, tenant string, row vector
 	return f.Memory.SetLayer(ctx, tenant, row, layerID)
 }
 
-func (f failingBackfill) Delete(ctx context.Context, tenant, id, version string) error {
+func (f failingBackfill) Delete(ctx context.Context, tenant, layerID, id, version string) error {
 	if f.delErr != nil {
 		return f.delErr
 	}
-	return f.Memory.Delete(ctx, tenant, id, version)
+	return f.Memory.Delete(ctx, tenant, layerID, id, version)
 }
 
 type deletedListFails struct{ store.Store }

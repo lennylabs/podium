@@ -2,6 +2,7 @@ package serverboot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -42,8 +43,54 @@ type vectorDrainWorker struct {
 	// it and the log line carries it (§4.7). The zero value still removes URL
 	// userinfo, query strings, and connection-string passwords.
 	redact outboxRedactor
+	// layers resolves the layer a row's vector is written for and whether
+	// that layer is still registered (§4.7). Nil writes every row with the
+	// layer it records.
+	layers outboxLayerStore
 
 	wasLagging bool
+}
+
+// outboxLayerStore is the store read the drain worker needs to keep a row's
+// vector inside a registered layer.
+type outboxLayerStore interface {
+	GetLayerConfig(ctx context.Context, tenantID, id string) (store.LayerConfig, error)
+	GetManifest(ctx context.Context, tenantID, artifactID, version string) (store.ManifestRecord, error)
+}
+
+// rowLayer returns the layer the row's vector is written for and whether the
+// row is written at all. A row that records no layer takes its manifest's
+// layer; a row whose manifest is gone, or whose layer is not registered, is
+// not written, so a drained row never writes a vector of a layer the §8.4
+// purge removed or an unregister retired.
+//
+// Spec: §4.7, §8.4
+func (w *vectorDrainWorker) rowLayer(ctx context.Context, p store.VectorPending) (string, bool, error) {
+	if w.layers == nil {
+		return p.Layer, true, nil
+	}
+	layerID := p.Layer
+	if layerID == "" {
+		m, err := w.layers.GetManifest(ctx, p.TenantID, p.ArtifactID, p.Version)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		layerID = m.Layer
+	}
+	// A manifest stored with no layer names nothing to check; its vector is
+	// written without one and matches no search query (§4.7).
+	if layerID == "" {
+		return "", true, nil
+	}
+	if _, err := w.layers.GetLayerConfig(ctx, p.TenantID, layerID); errors.Is(err, store.ErrNotFound) {
+		return "", false, nil
+	} else if err != nil {
+		return "", false, err
+	}
+	return layerID, true, nil
 }
 
 // outboxWrite is one outbox row a pass wrote to the backend: the row, and
@@ -64,7 +111,17 @@ func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
 	}
 	var written []outboxWrite
 	for _, p := range rows {
-		out, err := w.drainRow(ctx, p)
+		layerID, keep, err := w.rowLayer(ctx, p)
+		if err == nil && !keep {
+			log.Printf("vector outbox: dropped %s@%s: its layer %q is not registered", p.ArtifactID, p.Version, p.Layer)
+			_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, p.ArtifactID, p.Version)
+			continue
+		}
+		p.Layer = layerID
+		out := outboxWrite{}
+		if err == nil {
+			out, err = w.drainRow(ctx, p)
+		}
 		if err != nil {
 			backoff := w.backoff(p.Attempts)
 			msg := w.redact.text(err)
@@ -171,6 +228,7 @@ func startVectorOutboxWorker(ctx context.Context, cfg *Config, st store.Store, v
 		onLagging: vectorOutboxLaggingCallback(auditSink, tenantID),
 		onWritten: onWritten,
 		redact:    newOutboxRedactor(cfg.outboxSecrets()...),
+		layers:    st,
 	}
 	go func() {
 		t := time.NewTicker(interval)

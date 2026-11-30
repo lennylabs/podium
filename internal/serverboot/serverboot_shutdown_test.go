@@ -106,7 +106,7 @@ func TestStartRetentionScheduler_StopsOnContextCancel(t *testing.T) {
 func TestStartStoreRetentionScheduler_StopsOnContextCancel(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, deprecatedRetentionDays: 90, layerRecoveryDays: 30}, store.NewMemory(), nil)
+	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, deprecatedRetentionDays: 90, layerRecoveryDays: 30}, storeRetention{st: store.NewMemory()})
 	cancel()
 }
 

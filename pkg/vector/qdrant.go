@@ -316,7 +316,7 @@ func (q *Qdrant) QueryText(ctx context.Context, tenantID, text string, topK int,
 }
 
 // Delete removes the point.
-func (q *Qdrant) Delete(ctx context.Context, tenantID, artifactID, version string) error {
+func (q *Qdrant) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
 	body := map[string]any{
 		"points": []uint64{q.pointID(tenantID, artifactID, version)},
 	}

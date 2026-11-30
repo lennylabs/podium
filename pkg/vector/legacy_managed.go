@@ -168,6 +168,50 @@ func (w *Weaviate) Prepare(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// errWeaviateLayerTokenized refuses a delete by layer on a collection whose
+// layer property is not field tokenized: its Equal filter matches by word
+// token, so it would also delete the vectors of every layer whose identifier
+// shares a word with the purged one.
+var errWeaviateLayerTokenized = errors.New("weaviate: the collection's layer property is not field tokenized, so a delete by layer could reach other layers; re-create the collection")
+
+// layerFilterExact reports whether the collection holds a layer property, and
+// returns errWeaviateLayerTokenized when that property matches by token. A
+// collection or a property that does not exist holds no object of any layer,
+// so there is nothing to delete. A field-tokenized property is remembered.
+//
+// Spec: §8.4, §13.12
+func (w *Weaviate) layerFilterExact(ctx context.Context) (bool, error) {
+	w.layerFieldMu.Lock()
+	defer w.layerFieldMu.Unlock()
+	if w.layerFieldOK {
+		return true, nil
+	}
+	status, raw, err := w.doStatus(ctx, http.MethodGet, "/v1/schema/"+w.Collection, nil)
+	if status == http.StatusNotFound {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var class struct {
+		Properties []weaviateProperty `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &class); err != nil {
+		return false, fmt.Errorf("weaviate: decode schema: %w", err)
+	}
+	for _, p := range class.Properties {
+		if p.Name != "layer" {
+			continue
+		}
+		if p.Tokenization != "field" {
+			return false, errWeaviateLayerTokenized
+		}
+		w.layerFieldOK = true
+		return true, nil
+	}
+	return false, nil
+}
+
 // createClass creates the collection with the registry's properties.
 func (w *Weaviate) createClass(ctx context.Context) error {
 	vectorizer := w.Vectorizer

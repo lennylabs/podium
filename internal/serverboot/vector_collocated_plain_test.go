@@ -24,13 +24,13 @@ func TestCollocatedDomainVectorPut_PlainBackend(t *testing.T) {
 	if err := civ.DomainVectorPut(ctx, "t", "pub", "finance", v); err != nil {
 		t.Fatalf("DomainVectorPut: %v", err)
 	}
-	if _, _, err := mem.StoredVector(ctx, "t", "finance", core.DomainVectorVersion("pub")); err != nil {
+	if _, _, err := mem.StoredVector(ctx, "t", "L", "finance", core.DomainVectorVersion("pub")); err != nil {
 		t.Fatalf("domain row not written under the layer's version: %v", err)
 	}
 	if err := civ.DomainVectorPut(ctx, "t", "pub", "finance", nil); err != nil {
 		t.Fatalf("DomainVectorPut(nil): %v", err)
 	}
-	if _, _, err := mem.StoredVector(ctx, "t", "finance", core.DomainVectorVersion("pub")); err == nil {
+	if _, _, err := mem.StoredVector(ctx, "t", "L", "finance", core.DomainVectorVersion("pub")); err == nil {
 		t.Fatalf("a nil vector left the domain row in place")
 	}
 }

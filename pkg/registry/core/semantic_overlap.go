@@ -199,7 +199,7 @@ func (r *Registry) currentStoredVector(ctx context.Context, tenant string, rec s
 	if !ok {
 		return nil, fmt.Errorf("vector backend %s cannot return stored vectors", r.vector.ID())
 	}
-	vec, model, err := reader.StoredVector(ctx, tenant, rec.ArtifactID, rec.Version)
+	vec, model, err := reader.StoredVector(ctx, tenant, rec.Layer, rec.ArtifactID, rec.Version)
 	if errors.Is(err, vector.ErrNotFound) {
 		return nil, errStoredVectorAbsent
 	}

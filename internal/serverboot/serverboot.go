@@ -1317,8 +1317,12 @@ func run(ctx context.Context, stop func()) error {
 	// and leaves the closures nil so ingest writes no vector inline.
 	var vecProvider vector.Provider
 	var embedProvider embedding.Provider
+	// vectorOpenFailed records a configured vector backend that did not open;
+	// the §8.4 layer purge defers rather than leave that backend's vectors.
+	vectorOpenFailed := false
 	if v, e, verr := openVectorAndEmbedder(cfg); verr != nil {
 		log.Printf("warning: vector search disabled: %v", verr)
+		vectorOpenFailed = true
 	} else {
 		vecProvider, embedProvider = v, e
 	}
@@ -1820,6 +1824,9 @@ func run(ctx context.Context, stop func()) error {
 	// anonymous caller.
 	layerIdentity := layerIdentityResolver(layerVerify)
 	layers := server.NewLayerEndpoint(st, tenantID, mode)
+	// Spec: §8.4 — restore stops at the recovery window the retention sweep
+	// purges at.
+	layers = layers.WithRecoveryWindow(time.Duration(cfg.layerRecoveryDays)*24*time.Hour, nil)
 	if cfg.multiTenant {
 		// §7.3.1 Tenant selection: a multi-tenant endpoint serves the tenant
 		// §6.3.1 routes each request to, and refuses an unrouted write.
@@ -2117,7 +2124,11 @@ func run(ctx context.Context, stop func()) error {
 	// 90-day window and hard-deletes soft-deleted layers past the 30-day
 	// recovery window.
 	if cfg.storeRetentionInterval > 0 {
-		startStoreRetentionScheduler(ctx, cfg, st, vecProvider)
+		retention := storeRetention{st: st, vec: vecProvider, vecOpenFailed: vectorOpenFailed, sink: auditSink}
+		if mreg != nil {
+			retention.onDeferred = mreg.IncLayerPurgeDeferred
+		}
+		startStoreRetentionScheduler(ctx, cfg, retention)
 	}
 
 	// §13.2.1 read-only probe: ping the metadata store on a tick

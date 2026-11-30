@@ -78,9 +78,9 @@ func (p *plainVec) Put(_ context.Context, _, _, id, ver string, vec []float32) e
 func (*plainVec) Query(context.Context, string, []float32, int, vector.Filter) ([]vector.Match, error) {
 	return nil, nil
 }
-func (*plainVec) Delete(context.Context, string, string, string) error { return nil }
-func (*plainVec) DeleteLayer(context.Context, string, string) error    { return nil }
-func (*plainVec) Close() error                                         { return nil }
+func (*plainVec) Delete(context.Context, string, string, string, string) error { return nil }
+func (*plainVec) DeleteLayer(context.Context, string, string) error            { return nil }
+func (*plainVec) Close() error                                                 { return nil }
 
 // gapSelfEmbed is a §13.12 self-embedding backend for the white-box suite.
 // It stores raw text and answers via the TextVectorizer methods; the
@@ -112,9 +112,9 @@ func (*gapSelfEmbed) Put(context.Context, string, string, string, string, []floa
 func (*gapSelfEmbed) Query(context.Context, string, []float32, int, vector.Filter) ([]vector.Match, error) {
 	panic("Query called on a self-embedding backend; expected QueryText")
 }
-func (*gapSelfEmbed) Delete(context.Context, string, string, string) error { return nil }
-func (*gapSelfEmbed) DeleteLayer(context.Context, string, string) error    { return nil }
-func (*gapSelfEmbed) Close() error                                         { return nil }
+func (*gapSelfEmbed) Delete(context.Context, string, string, string, string) error { return nil }
+func (*gapSelfEmbed) DeleteLayer(context.Context, string, string) error            { return nil }
+func (*gapSelfEmbed) Close() error                                                 { return nil }
 
 var (
 	_ vector.Provider       = (*plainVec)(nil)

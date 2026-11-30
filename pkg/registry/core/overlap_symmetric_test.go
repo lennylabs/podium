@@ -58,8 +58,8 @@ func (*passageIndex) HostedModel() string { return "multilingual-e5-large" }
 func (p *passageIndex) Put(ctx context.Context, t, layerID, id, ver string, v []float32) error {
 	return p.mem.Put(ctx, t, layerID, id, ver, v)
 }
-func (p *passageIndex) Delete(ctx context.Context, t, id, ver string) error {
-	return p.mem.Delete(ctx, t, id, ver)
+func (p *passageIndex) Delete(ctx context.Context, t, layerID, id, ver string) error {
+	return p.mem.Delete(ctx, t, layerID, id, ver)
 }
 func (p *passageIndex) DeleteLayer(ctx context.Context, t, layerID string) error {
 	return p.mem.DeleteLayer(ctx, t, layerID)
@@ -80,8 +80,8 @@ func (p *passageIndex) QueryText(ctx context.Context, t, text string, k int, f v
 // Pinecone, Qdrant, and Weaviate implement for a self-embedding index.
 type readablePassageIndex struct{ *passageIndex }
 
-func (p readablePassageIndex) StoredVector(ctx context.Context, t, id, ver string) ([]float32, string, error) {
-	return p.mem.StoredVector(ctx, t, id, ver)
+func (p readablePassageIndex) StoredVector(ctx context.Context, t, layerID, id, ver string) ([]float32, string, error) {
+	return p.mem.StoredVector(ctx, t, layerID, id, ver)
 }
 
 // selfEmbedFixture stores a, a2 (the same text as a), and b on idx through

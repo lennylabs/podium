@@ -7,37 +7,58 @@ import (
 	"log"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/vector"
 )
+
+// errVectorBackendUnavailable defers a layer purge while the configured
+// vector backend did not open: the purge cannot delete the layer's vectors,
+// and a purge that left them would orphan them (§8.4).
+var errVectorBackendUnavailable = errors.New("the configured vector backend did not open at startup")
+
+// storeRetention holds what the §8.4 store-level retention sweeps need.
+type storeRetention struct {
+	st store.Store
+	// vec is the registry's vector backend, nil when vector search is off or
+	// the configured backend did not open; vecOpenFailed tells the two apart.
+	vec           vector.Provider
+	vecOpenFailed bool
+	// sink records layer.purge_deferred; nil records nothing.
+	sink audit.Sink
+	// onDeferred counts a deferred layer purge; nil counts nothing.
+	onDeferred func()
+	// now is the clock the cutoffs are computed from.
+	now func() time.Time
+
+	deprecatedWindow, layerWindow time.Duration
+}
 
 // startStoreRetentionScheduler runs the §8.4 store-level retention sweeps
 // on a cadence: it purges deprecated artifact versions older than the
 // deprecated-version window ("90 days after the deprecation flag is set")
 // and hard-deletes soft-deleted layers and their artifacts once they pass
 // the owner-unregistered recovery window ("30 days (artifacts
-// soft-deleted, recoverable via admin)"). vec is the registry's vector
-// backend, or nil when vector search is off; the layer purge deletes the
-// purged layers' vectors from it.
+// soft-deleted, recoverable via admin)").
 //
 // The scheduler is best-effort: a sweep failure logs a warning and the
 // next tick retries. Disabled when the interval is non-positive.
-func startStoreRetentionScheduler(ctx context.Context, cfg *Config, st store.Store, vec vector.Provider) {
-	if st == nil {
+func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeRetention) {
+	if r.st == nil {
 		return
 	}
 	interval := time.Duration(cfg.storeRetentionInterval) * time.Second
 	if interval <= 0 {
 		return
 	}
-	deprecatedWindow := time.Duration(cfg.deprecatedRetentionDays) * 24 * time.Hour
-	layerWindow := time.Duration(cfg.layerRecoveryDays) * 24 * time.Hour
+	r.deprecatedWindow = time.Duration(cfg.deprecatedRetentionDays) * 24 * time.Hour
+	r.layerWindow = time.Duration(cfg.layerRecoveryDays) * 24 * time.Hour
 	go func() {
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		// An immediate pass, then one per tick, until ctx is cancelled.
 		for {
-			runStoreRetentionOnce(ctx, st, vec, deprecatedWindow, layerWindow)
+			r.runOnce(ctx)
 			select {
 			case <-ctx.Done():
 				return
@@ -49,66 +70,159 @@ func startStoreRetentionScheduler(ctx context.Context, cfg *Config, st store.Sto
 		cfg.storeRetentionInterval, cfg.deprecatedRetentionDays, cfg.layerRecoveryDays)
 }
 
-func runStoreRetentionOnce(ctx context.Context, st store.Store, vec vector.Provider, deprecatedWindow, layerWindow time.Duration) {
+// runOnce runs one sweep.
+func (r storeRetention) runOnce(ctx context.Context) {
 	now := time.Now().UTC()
-	if deprecatedWindow > 0 {
-		if n, err := st.PurgeDeprecatedManifests(ctx, now.Add(-deprecatedWindow)); err != nil {
-			if !errors.Is(err, context.Canceled) {
-				log.Printf("store retention: purge deprecated versions: %v", err)
-			}
+	if r.now != nil {
+		now = r.now()
+	}
+	if r.deprecatedWindow > 0 {
+		if n, err := r.st.PurgeDeprecatedManifests(ctx, now.Add(-r.deprecatedWindow)); err != nil {
+			logRetentionErr("purge deprecated versions", err)
 		} else if n > 0 {
 			log.Printf("store retention: purged %d deprecated artifact version(s)", n)
 		}
 	}
-	if layerWindow > 0 {
-		cutoff := now.Add(-layerWindow)
-		// Spec: §8.4 — the purge deletes the layers' vectors first, and a
-		// sweep whose vector deletion fails purges nothing, so the next
-		// sweep retries both and no purged layer leaves vectors behind.
-		if err := deleteExpiredLayerVectors(ctx, st, vec, cutoff); err != nil {
-			if !errors.Is(err, context.Canceled) {
-				log.Printf("store retention: purge expired layer deletions deferred: %v", err)
-			}
-			return
-		}
-		if n, err := st.PurgeExpiredLayerDeletions(ctx, cutoff); err != nil {
-			if !errors.Is(err, context.Canceled) {
-				log.Printf("store retention: purge expired layer deletions: %v", err)
-			}
-		} else if n > 0 {
-			log.Printf("store retention: purged %d expired soft-deleted layer(s)", n)
-		}
+	if r.layerWindow <= 0 {
+		return
+	}
+	cutoff := now.Add(-r.layerWindow)
+	r.purgeExpiredLayers(ctx, cutoff)
+	if n, err := r.st.PurgeExpiredArtifactRemovals(ctx, cutoff); err != nil {
+		logRetentionErr("purge removed artifacts", err)
+	} else if n > 0 {
+		log.Printf("store retention: purged %d removed artifact version(s)", n)
 	}
 }
 
-// deleteExpiredLayerVectors deletes, from the vector backend, every vector of
-// each soft-deleted layer whose tombstone predates cutoff: the layers the
-// following PurgeExpiredLayerDeletions removes. A nil backend has nothing to
-// delete. It stops at the first failure and returns it, so the caller defers
-// the purge.
+// logRetentionErr logs a sweep failure other than a cancelled context.
+func logRetentionErr(what string, err error) {
+	if !errors.Is(err, context.Canceled) {
+		log.Printf("store retention: %s: %v", what, err)
+	}
+}
+
+// purgeExpiredLayers purges, in every tenant, each layer soft-deleted before
+// cutoff on its own: it deletes the layer's vectors, and purges the layer's
+// records only when the deletion succeeded. A layer whose vectors cannot be
+// deleted is deferred alone, and the next sweep retries it.
 //
 // Spec: §8.4
-func deleteExpiredLayerVectors(ctx context.Context, st store.Store, vec vector.Provider, cutoff time.Time) error {
-	if vec == nil {
-		return nil
-	}
-	tenants, err := st.ListTenants(ctx)
+func (r storeRetention) purgeExpiredLayers(ctx context.Context, cutoff time.Time) {
+	tenants, err := r.st.ListTenants(ctx)
 	if err != nil {
-		return fmt.Errorf("list tenants: %w", err)
+		logRetentionErr("purge expired layer deletions: list tenants", err)
+		return
 	}
-	for _, tenant := range tenants {
-		deleted, err := st.ListDeletedLayerConfigs(ctx, tenant.ID)
+	purged := 0
+	for _, t := range tenants {
+		deleted, err := r.st.ListDeletedLayerConfigs(ctx, t.ID)
 		if err != nil {
-			return fmt.Errorf("list deleted layers of tenant %s: %w", tenant.ID, err)
+			logRetentionErr("purge expired layer deletions: list layers of tenant "+t.ID, err)
+			continue
 		}
 		for _, cfg := range deleted {
-			if cfg.DeletedAt == nil || !cfg.DeletedAt.Before(cutoff) {
-				continue
+			if cfg.DeletedAt != nil && cfg.DeletedAt.Before(cutoff) && r.purgeOne(ctx, t.ID, cfg.ID, cutoff) {
+				purged++
 			}
-			if err := vec.DeleteLayer(ctx, tenant.ID, cfg.ID); err != nil {
-				return fmt.Errorf("delete vectors of layer %s in tenant %s: %w", cfg.ID, tenant.ID, err)
-			}
+		}
+	}
+	if purged > 0 {
+		log.Printf("store retention: purged %d expired soft-deleted layer(s)", purged)
+	}
+}
+
+// purgeOne deletes one expired layer's vectors and then purges its records,
+// or defers the layer when its vectors cannot be deleted. It reports whether
+// the layer was purged.
+//
+// Spec: §8.4
+func (r storeRetention) purgeOne(ctx context.Context, tenant, layerID string, cutoff time.Time) bool {
+	if err := r.deleteLayerVectors(ctx, tenant, layerID); err != nil {
+		r.deferPurge(ctx, tenant, layerID, err)
+		return false
+	}
+	ok, err := r.st.PurgeExpiredLayer(ctx, tenant, layerID, cutoff)
+	if err != nil {
+		logRetentionErr(fmt.Sprintf("purge layer %s of tenant %s", layerID, tenant), err)
+		return false
+	}
+	return ok
+}
+
+// deleteLayerVectors deletes every vector of the layer: the rows that record
+// the layer, and, on a backend that reports rows written without a layer,
+// the rows keyed by the layer's versions and DOMAIN.md paths. A nil backend
+// has nothing to delete unless the configured backend did not open.
+//
+// Spec: §8.4
+func (r storeRetention) deleteLayerVectors(ctx context.Context, tenant, layerID string) error {
+	if r.vec == nil {
+		if r.vecOpenFailed {
+			return errVectorBackendUnavailable
+		}
+		return nil
+	}
+	if err := r.vec.DeleteLayer(ctx, tenant, layerID); err != nil {
+		return err
+	}
+	det, ok := r.vec.(vector.LayerlessDetector)
+	if !ok {
+		return nil
+	}
+	has, err := det.HasRowsWithoutLayer(ctx, tenant)
+	if err != nil || !has {
+		return err
+	}
+	return r.deleteLayerlessKeys(ctx, tenant, layerID)
+}
+
+// deleteLayerlessKeys deletes the rows written without a layer under the key
+// of each version and each DOMAIN.md path of the layer.
+func (r storeRetention) deleteLayerlessKeys(ctx context.Context, tenant, layerID string) error {
+	manifests, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
+	if err != nil {
+		return fmt.Errorf("list manifests: %w", err)
+	}
+	for _, m := range manifests {
+		if m.Layer != layerID {
+			continue
+		}
+		if err := r.vec.Delete(ctx, tenant, "", m.ArtifactID, m.Version); err != nil {
+			return err
+		}
+	}
+	domains, err := r.st.ListDomains(ctx, tenant)
+	if err != nil {
+		return fmt.Errorf("list domains: %w", err)
+	}
+	for _, d := range domains {
+		if d.Layer != layerID {
+			continue
+		}
+		if err := r.vec.Delete(ctx, tenant, "", d.Path, legacyDomainVersion); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// deferPurge logs, counts, and audits a layer purge deferred because the
+// layer's vectors could not be deleted.
+//
+// Spec: §8.1, §8.4
+func (r storeRetention) deferPurge(ctx context.Context, tenant, layerID string, cause error) {
+	log.Printf("store retention: purge of layer %s in tenant %s deferred: %v", layerID, tenant, cause)
+	if r.onDeferred != nil {
+		r.onDeferred()
+	}
+	if r.sink == nil {
+		return
+	}
+	_ = r.sink.Append(ctx, audit.Event{
+		Type:    audit.EventLayerPurgeDeferred,
+		Caller:  "system",
+		Target:  layerID,
+		Context: map[string]string{"tenant": tenant, "layer": layerID, "reason": cause.Error()},
+	})
 }

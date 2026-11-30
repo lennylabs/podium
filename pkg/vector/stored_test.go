@@ -50,11 +50,11 @@ func checkStoredAndCosine(t *testing.T, b collocatedScorer) {
 			t.Fatalf("PutModel %s: %v", id, err)
 		}
 	}
-	got, model, err := b.StoredVector(ctx, "t", "far", "1")
+	got, model, err := b.StoredVector(ctx, "t", "L", "far", "1")
 	if err != nil || model != "m1" || len(got) != 4 || got[0] != 10 || got[1] != 3 {
 		t.Fatalf("StoredVector = %v, %q, %v", got, model, err)
 	}
-	if _, _, err := b.StoredVector(ctx, "t", "missing", "1"); !errors.Is(err, vector.ErrNotFound) {
+	if _, _, err := b.StoredVector(ctx, "t", "L", "missing", "1"); !errors.Is(err, vector.ErrNotFound) {
 		t.Errorf("StoredVector of a missing row = %v, want ErrNotFound", err)
 	}
 	sims, err := b.CosineSimilarities(ctx, "t", a, []vector.RowKey{
@@ -181,7 +181,7 @@ func TestManaged_StoredVectorAndHostedModel(t *testing.T) {
 		}
 		wv.Client = srv.Client()
 		for name, r := range map[string]vector.VectorReader{"pinecone": pc, "qdrant": qd, "weaviate": wv} {
-			vec, model, err := r.StoredVector(context.Background(), "t", "a", "1.0.0")
+			vec, model, err := r.StoredVector(context.Background(), "t", "L", "a", "1.0.0")
 			switch {
 			case found && (err != nil || len(vec) != 4 || model != ""):
 				t.Errorf("%s StoredVector = %v, %q, %v; want the vector and no model", name, vec, model, err)
@@ -202,7 +202,7 @@ func TestManaged_StoredVectorAndHostedModel(t *testing.T) {
 	bqd, _ := vector.NewQdrant(vector.QdrantConfig{URL: broken.URL, Collection: "c", Dimensions: 4})
 	bwv, _ := vector.NewWeaviate(vector.WeaviateConfig{URL: broken.URL, Collection: "C", Dimensions: 4})
 	for name, r := range map[string]vector.VectorReader{"pinecone": bpc, "qdrant": bqd, "weaviate": bwv} {
-		if _, _, err := r.StoredVector(context.Background(), "t", "a", "1.0.0"); err == nil || errors.Is(err, vector.ErrNotFound) {
+		if _, _, err := r.StoredVector(context.Background(), "t", "L", "a", "1.0.0"); err == nil || errors.Is(err, vector.ErrNotFound) {
 			t.Errorf("%s StoredVector from a broken backend = %v, want a read error", name, err)
 		}
 	}
@@ -271,7 +271,7 @@ func TestManaged_SelfEmbeddingStoredVectorQuery(t *testing.T) {
 			if named && name != "weaviate" {
 				continue
 			}
-			vec, _, err := b.(vector.VectorReader).StoredVector(context.Background(), "t", "a", "1")
+			vec, _, err := b.(vector.VectorReader).StoredVector(context.Background(), "t", "L", "a", "1")
 			if err != nil || len(vec) != 5 {
 				t.Fatalf("%s (named=%v) StoredVector = %v, %v; want the 5-dimension hosted vector", name, named, vec, err)
 			}
@@ -292,7 +292,7 @@ func TestManaged_SelfEmbeddingStoredVectorQuery(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	wv, _ := vector.NewWeaviate(vector.WeaviateConfig{URL: srv.URL, Collection: "C", Vectorizer: "text2vec-weaviate"})
-	if _, _, err := wv.StoredVector(context.Background(), "t", "a", "1"); !errors.Is(err, vector.ErrNotFound) {
+	if _, _, err := wv.StoredVector(context.Background(), "t", "L", "a", "1"); !errors.Is(err, vector.ErrNotFound) {
 		t.Errorf("Weaviate StoredVector with two named vectors = %v, want ErrNotFound", err)
 	}
 }
