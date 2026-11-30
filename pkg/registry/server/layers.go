@@ -2066,6 +2066,11 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg = cfg.WithTrustPolicy(store.PolicyOf(stored))
+		// Spec: §7.3.1 (Declared layers) — a registration that restates a
+		// declared layer keeps the record that a start wrote it from the
+		// declaration, so a later removal of its entry still draws the
+		// start's warning.
+		cfg.Declared = true
 	}
 
 	// spec: §7.3.1 / §1.4 — cap of N user-defined layers per identity
@@ -2156,9 +2161,9 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	case declared && exists:
 		cfg.Order = stored.Order
 	case err == nil && len(existing) > 0:
-		cfg.Order = existing[len(existing)-1].Order + 10
+		cfg.Order = existing[len(existing)-1].Order + store.LayerOrderStep
 	default:
-		cfg.Order = 10
+		cfg.Order = store.LayerOrderStep
 	}
 
 	// Generate the webhook HMAC secret for git sources (§7.3.1).
@@ -2411,14 +2416,14 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	// Spec: §7.3.1 (Declared layers) — the next start restores a declared
 	// layer's position, so a reorder that would move one is refused before
 	// any order is written.
-	if moved := e.declaredLayerMoved(tenantID, layers, req.Order); moved != "" {
+	if moved := e.declaredLayerMoved(tenantID, byID, req.Order); moved != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredOrderRefusal(moved))
 		return
 	}
 	var unregistered []string
 	for i, id := range req.Order {
 		l := byID[id]
-		l.Order = (i + 1) * 10
+		l.Order = (i + 1) * store.LayerOrderStep
 		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes
 		// that keep the visibility) — the row was read above, so the write
 		// keeps the stored visibility members a cycle may have changed since.

@@ -150,29 +150,17 @@ func declaredOrderRefusal(id string) string {
 	return fmt.Sprintf("the position of layer %s is its place in the layers list of registry.yaml, which the registry applies at its next start; change the order there", id)
 }
 
-// declaredLayerMoved returns the ID of a declared layer that a reorder
-// renumbering order as the reorder handler does would move to another index
-// of the tenant's precedence sequence, or the empty string.
+// declaredLayerMoved returns the first layer of order that is declared and
+// that the reorder, which writes the layer at position i the order
+// (i + 1) * store.LayerOrderStep, would write an order other than the one it
+// stores, or the empty string. It reads only the layers the request names,
+// so a reorder that names no declared layer is never refused, and the ID it
+// returns is one the caller named.
 //
 // Spec: §7.3.1 (Declared layers)
-func (e *LayerEndpoint) declaredLayerMoved(tenantID string, layers []store.LayerConfig, order []string) string {
-	next := make([]store.LayerConfig, len(layers))
-	copy(next, layers)
-	pos := make(map[string]int, len(order))
+func (e *LayerEndpoint) declaredLayerMoved(tenantID string, byID map[string]store.LayerConfig, order []string) string {
 	for i, id := range order {
-		pos[id] = (i + 1) * 10
-	}
-	for i := range next {
-		if o, ok := pos[next[i].ID]; ok {
-			next[i].Order = o
-		}
-	}
-	after := map[string]int{}
-	for i, id := range precedenceSequence(next) {
-		after[id] = i
-	}
-	for i, id := range precedenceSequence(layers) {
-		if e.isDeclared(tenantID, id) && after[id] != i {
+		if e.isDeclared(tenantID, id) && byID[id].Order != (i+1)*store.LayerOrderStep {
 			return id
 		}
 	}

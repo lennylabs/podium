@@ -422,6 +422,22 @@ type LayerConfig struct {
 	AttestationRecord
 }
 
+// LayerOrderStep is the gap between consecutive layer orders: a reorder
+// writes the layers it names (i + 1) * LayerOrderStep, a registration places
+// a new layer LayerOrderStep above the highest order, and a start seeds the
+// declared layers and the --layer-path layers on the same scale, so a reorder
+// never shifts a declared layer it does not name.
+//
+// Spec: §7.3.1 (Declared layers)
+const LayerOrderStep = 10
+
+// DataMigrationLayerOrderScale names the one-time start pass that multiplies
+// every stored layer order by LayerOrderStep, so an earlier release's orders
+// keep their precedence beside the declared orders a start now writes.
+//
+// Spec: §7.3.1 (Declared layers)
+const DataMigrationLayerOrderScale = "layer-order-scale"
+
 // stampDeprecation sets DeprecatedAt from IngestedAt (falling back to
 // now) when a manifest is deprecated and the timestamp is unset, so the
 // §8.4 deprecated-version purge window has an anchor.

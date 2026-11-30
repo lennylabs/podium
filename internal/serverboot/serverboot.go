@@ -481,7 +481,7 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 	ctx := context.Background()
 	layers := make([]layer.Layer, 0, len(fsReg.Layers))
 	for i, l := range fsReg.Layers {
-		order := startOrder + i + 1
+		order := (startOrder + i + 1) * store.LayerOrderStep
 		// §4.6: the directory visibility is the visibility declared in the
 		// layer's .layer-config, which filesystem.Open parses into
 		// l.Visibility (the two Visibility types carry identical fields, so
@@ -709,7 +709,9 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 	ctx := context.Background()
 	layers := make([]layer.Layer, 0, len(cfg.declaredLayers))
 	for i, entry := range cfg.declaredLayers {
-		order := i + 1
+		// Spec: §7.3.1 (Declared layers) — declared orders are on the scale
+		// a reorder writes, so a reorder of other layers never shifts one.
+		order := (i + 1) * store.LayerOrderStep
 		lc, vis, err := layerConfigFromEntry(tenantID, entry, order, cfg)
 		if err != nil {
 			return nil, err
@@ -809,7 +811,7 @@ func validForcePushPolicyYAML(p string) bool {
 
 func layerConfigFromEntry(tenantID string, entry yamlLayerEntry, order int, cfg *Config) (store.LayerConfig, layer.Visibility, error) {
 	if entry.ID == "" {
-		return store.LayerConfig{}, layer.Visibility{}, fmt.Errorf("declared layer at position %d is missing id", order)
+		return store.LayerConfig{}, layer.Visibility{}, fmt.Errorf("declared layer at position %d is missing id", order/store.LayerOrderStep)
 	}
 	hasGit := entry.Source.Git != nil
 	hasLocal := entry.Source.Local != nil
@@ -1347,6 +1349,12 @@ func run(ctx context.Context, stop func()) error {
 	// admin-defined layer per entry (lowest precedence first, in config
 	// order). Local sources are ingested at boot; git sources are seeded as
 	// config rows for the §7.3.1 reingest/webhook path.
+	// Spec: §7.3.1 (Declared layers) — once per store, before the seed
+	// writes declared orders on the reorder's scale, every stored order moves
+	// to that scale, so the stored precedence is unchanged.
+	if err := scaleLayerOrders(ctx, st, log.Printf); err != nil {
+		return err
+	}
 	declared, err := bootstrapDeclaredLayers(st, tenantID, cfg, resourcePut, ingestSigner, useVectorOutbox, collocatedVec)
 	if err != nil {
 		return err

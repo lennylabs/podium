@@ -33,7 +33,7 @@ func TestLayerWrite_DeclaredLayerVisibilityAndUnregisterRefused(t *testing.T) {
 	}
 	for i, id := range []string{"org-defaults", "registered", "other"} {
 		if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: id, SourceType: "git",
-			Repo: "https://example.invalid/acme/" + id + ".git", Ref: "main", Organization: true, Order: i + 1}); err != nil {
+			Repo: "https://example.invalid/acme/" + id + ".git", Ref: "main", Organization: true, Order: i + 1, Declared: id == "org-defaults"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,8 +84,8 @@ func TestLayerWrite_DeclaredLayerVisibilityAndUnregisterRefused(t *testing.T) {
 	call("other-narrow", http.MethodPost, "/v1/layers/update?id=registered", map[string]any{"organization": false, "groups": []string{"sec"}})
 	call("other-unregister", http.MethodDelete, "/v1/layers?id=registered", nil)
 	cfg, err := st.GetLayerConfig(ctx, "t", "org-defaults")
-	got = append(got, fmt.Sprintf("declared ref=%s root=%q owner=%q organization=%v groups=%v order=%d live=%v",
-		cfg.Ref, cfg.Root, cfg.Owner, cfg.Organization, cfg.Groups, cfg.Order, err == nil))
+	got = append(got, fmt.Sprintf("declared ref=%s root=%q owner=%q organization=%v groups=%v order=%d live=%v marker=%v",
+		cfg.Ref, cfg.Root, cfg.Owner, cfg.Organization, cfg.Groups, cfg.Order, err == nil, cfg.Declared))
 	_, err = st.GetLayerConfig(ctx, "t", "registered")
 	got = append(got, fmt.Sprintf("registered unregistered=%v", errors.Is(err, store.ErrNotFound)))
 	want := strings.Join([]string{
@@ -107,7 +107,7 @@ func TestLayerWrite_DeclaredLayerVisibilityAndUnregisterRefused(t *testing.T) {
 		"unregister=400 registry.invalid_argument yaml=true",
 		"other-narrow=200  yaml=false",
 		"other-unregister=200  yaml=false",
-		`declared ref=main root="" owner="" organization=true groups=[] order=1 live=true`,
+		`declared ref=main root="" owner="" organization=true groups=[] order=1 live=true marker=true`,
 		"registered unregistered=true",
 	}, "\n")
 	if s := strings.Join(got, "\n"); s != want {
