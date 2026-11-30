@@ -3,8 +3,11 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -45,7 +48,7 @@ func newScopeRegistry(t *testing.T) *scopeRegistry {
 	r.ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.calls.Add(1)
 		tok := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-		if claims, ok := tokenClaims(tok); ok && claims.Sub == "alice" {
+		if payload, ok := decodeJWTPayload(tok); ok && strings.Contains(string(payload), `"sub":"alice"`) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(body))
 			return
@@ -175,15 +178,29 @@ func TestResolutionCache_ScopedToRegistry(t *testing.T) {
 // has a scope of its own.
 func TestCredentialScope(t *testing.T) {
 	t.Parallel()
-	base := map[string]any{"iss": "https://idp.acme.com", "sub": "alice", "exp": 1}
-	same := map[string]any{"iss": "https://idp.acme.com", "sub": "alice", "exp": 2}
-	org := map[string]any{"iss": "https://idp.acme.com", "sub": "alice", "org_id": "acme"}
-	iss := map[string]any{"iss": "https://other.example", "sub": "alice"}
+	base := map[string]any{"iss": "https://idp.acme.com", "sub": "alice", "email": "alice@acme.com", "groups": []string{"eng"},
+		"exp": 1, "iat": 1, "nbf": 1, "jti": "a", "auth_time": 1, "nonce": "n", "at_hash": "h", "c_hash": "c", "uti": "u", "rh": "r", "aio": "o"}
+	same := map[string]any{"iss": "https://idp.acme.com", "sub": "alice", "email": "alice@acme.com", "groups": []string{"eng"},
+		"exp": 2, "iat": 2, "nbf": 2, "jti": "b", "auth_time": 2, "nonce": "m", "at_hash": "i", "c_hash": "d", "uti": "v", "rh": "s", "aio": "p"}
+	with := func(k string, v any) map[string]any {
+		out := map[string]any{}
+		for key, val := range base {
+			out[key] = val
+		}
+		out[k] = v
+		return out
+	}
 	s := func(tok string) string { return credentialScope(tok) }
 	if s(scopeTestToken(t, base)) != s(scopeTestToken(t, same)) {
-		t.Error("a refreshed token changed the scope")
+		t.Error("a refreshed token, which differs only in the claims that change on refresh, changed the scope")
 	}
-	for name, c := range map[string]map[string]any{"org": org, "issuer": iss} {
+	for name, c := range map[string]map[string]any{
+		"organization": with("org_id", "acme"),
+		"issuer":       with("iss", "https://other.example"),
+		"email":        with("email", "bob@acme.com"),
+		"read scope":   with("scope", "podium:read:finance/*"),
+		"groups":       with("groups", []string{"eng", "m-and-a"}),
+	} {
 		if s(scopeTestToken(t, base)) == s(scopeTestToken(t, c)) {
 			t.Errorf("a token with another %s kept the scope", name)
 		}
@@ -194,8 +211,12 @@ func TestCredentialScope(t *testing.T) {
 	if s("") == s("opaque-a") || s("") != "anonymous" {
 		t.Errorf("no credential scope = %q", s(""))
 	}
-	if s(scopeTestToken(t, map[string]any{"exp": 1})) == s(scopeTestToken(t, map[string]any{"exp": 2})) {
-		t.Error("a JWT with no subject is not scoped by its digest")
+	if s("a.%%%.c") != credentialScope("a.%%%.c") || s("a.%%%.c") == s("a.%%%.d") {
+		t.Error("a token whose payload does not decode is not scoped by its digest")
+	}
+	notObject := "e30." + base64.RawURLEncoding.EncodeToString([]byte(`["x"]`)) + ".sig"
+	if !strings.HasPrefix(s(notObject), "opaque") {
+		t.Errorf("a JWT whose payload is not an object scoped as %q, want its digest", s(notObject))
 	}
 }
 
@@ -208,23 +229,171 @@ func TestStoredCredential_DeviceCode(t *testing.T) {
 	cfg := &config{identityProvider: "oauth-device-code", oauthAuthEndpoint: "https://idp.acme.com/device", registry: "https://reg.acme.com"}
 	s := newTestServer(t, cfg)
 	s.tokens = nil
-	if got := s.storedCredential(); got != "" {
-		t.Errorf("no token store: credential %q", got)
+	if got, ok := s.storedCredential(); got != "" || !ok {
+		t.Errorf("no token store: credential %q, %v", got, ok)
 	}
 	store := identity.NewMemoryStore()
 	s.tokens = store
-	if got := s.storedCredential(); got != "" {
-		t.Errorf("empty token store: credential %q", got)
+	if got, ok := s.storedCredential(); got != "" || !ok {
+		t.Errorf("empty token store: credential %q, %v", got, ok)
 	}
-	empty := s.resolutionScope()
+	empty, _ := s.lookupScope()
 	alice := scopeTestToken(t, map[string]any{"iss": "https://idp.acme.com", "sub": "alice", "exp": 1})
 	_ = store.Save("https://reg.acme.com", alice)
-	if got := s.storedCredential(); got != alice {
+	if got, ok := s.storedCredential(); got != alice || !ok {
 		t.Errorf("credential = %q, want the expired keychain token, read without a refresh", got)
 	}
-	aliceScope := s.resolutionScope()
+	aliceScope, _ := s.lookupScope()
 	_ = store.Save("https://reg.acme.com", scopeTestToken(t, map[string]any{"iss": "https://idp.acme.com", "sub": "bob"}))
-	if bobScope := s.resolutionScope(); bobScope == aliceScope || aliceScope == empty || len(aliceScope) != 32 {
+	if bobScope, _ := s.lookupScope(); bobScope == aliceScope || aliceScope == empty || len(aliceScope) != 32 {
 		t.Errorf("scopes: anonymous %q, alice %q, bob %q", empty, aliceScope, bobScope)
+	}
+}
+
+// review316Registry serves team/secret only to a token that is not narrowed by
+// a read scope and whose email is alice@acme.com; onServe runs before it
+// answers.
+func review316Registry(t *testing.T, onServe func()) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	body := loadArtifactJSON(t, map[string]any{
+		"id": "team/secret", "type": "agent", "version": "1.0.0",
+		"manifest_body": "acquisition plan", "frontmatter": "---\ntype: agent\nversion: 1.0.0\n---\n",
+	})
+	var calls atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		calls.Add(1)
+		payload, _ := decodeJWTPayload(strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer "))
+		p := string(payload)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(p, `"alice@acme.com"`) && !strings.Contains(p, `"scope"`) {
+			if onServe != nil {
+				onServe()
+			}
+			_, _ = w.Write([]byte(body))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"code":"registry.not_found","message":"artifact team/secret"}`))
+	}))
+	t.Cleanup(ts.Close)
+	return ts, &calls
+}
+
+// Spec: §6.5 (Resolution cache) — the identity in the scope covers every
+// claim that does not change on refresh, so a token narrowed by a read scope,
+// and a token that names another user by email under a shared subject, each
+// miss the resolutions a full token of alice recorded, and offline-first asks
+// the registry, which refuses them.
+func TestResolutionCache_ScopeCoversEveryStableClaim(t *testing.T) {
+	t.Setenv("PODIUM_SESSION_TOKEN", "")
+	t.Setenv("PODIUM_SESSION_TOKEN_ENV", "")
+	args := map[string]any{"id": "team/secret"}
+	for name, c := range map[string]struct{ first, second map[string]any }{
+		"narrowed read scope": {
+			first:  map[string]any{"iss": "https://idp.acme.com", "sub": "alice", "email": "alice@acme.com"},
+			second: map[string]any{"iss": "https://idp.acme.com", "sub": "alice", "email": "alice@acme.com", "scope": "podium:read:finance/*"},
+		},
+		"another email under a shared subject": {
+			first:  map[string]any{"iss": "https://idp.acme.com", "sub": "agent-runtime", "email": "alice@acme.com"},
+			second: map[string]any{"iss": "https://idp.acme.com", "sub": "agent-runtime", "email": "bob@acme.com"},
+		},
+	} {
+		ts, calls := review316Registry(t, nil)
+		dir := t.TempDir()
+		a := scopeServer(t, ts.URL, dir, "offline-first", scopeTestToken(t, c.first))
+		if _, ok := servedBody(a.loadArtifact(args)); !ok {
+			t.Fatalf("%s: the first token's load was not served", name)
+		}
+		_ = a.resolutions.Close()
+		before := calls.Load()
+		b := scopeServer(t, ts.URL, dir, "offline-first", scopeTestToken(t, c.second))
+		if body, ok := servedBody(b.loadArtifact(args)); ok || calls.Load() == before {
+			t.Errorf("%s: served %q from the first token's resolution with %d registry calls", name, body, calls.Load()-before)
+		}
+		_ = b.resolutions.Close()
+	}
+}
+
+// Spec: §6.5 (Resolution cache) — a resolution is recorded under the scope of
+// the credential the registry call sent, not of a credential read after the
+// call: when the token file rotates from alice to bob while the registry
+// answers alice, the answer is recorded for alice, and bob's next load in the
+// same process asks the registry.
+func TestResolutionCache_WriteScopeIsTheSentCredential(t *testing.T) {
+	t.Setenv("PODIUM_SESSION_TOKEN", "")
+	t.Setenv("PODIUM_SESSION_TOKEN_ENV", "")
+	dir := t.TempDir()
+	tokFile := filepath.Join(t.TempDir(), "token")
+	alice := scopeTestToken(t, map[string]any{"iss": "https://idp.acme.com", "sub": "alice", "email": "alice@acme.com"})
+	bob := scopeTestToken(t, map[string]any{"iss": "https://idp.acme.com", "sub": "bob", "email": "bob@acme.com"})
+	if err := os.WriteFile(tokFile, []byte(alice), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts, calls := review316Registry(t, func() { _ = os.WriteFile(tokFile, []byte(bob), 0o600) })
+	srv, err := newServer(&config{
+		registry: ts.URL, cacheDir: dir, cacheMode: "offline-first", harness: "none",
+		identityProvider: "injected-session-token", sessionTokenFile: tokFile,
+		verifyPolicy: sign.PolicyNever, resolutionTTL: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.http = &http.Client{}
+	t.Cleanup(func() { _ = srv.resolutions.Close() })
+	args := map[string]any{"id": "team/secret"}
+	if _, ok := servedBody(srv.loadArtifact(args)); !ok {
+		t.Fatal("alice's load was not served")
+	}
+	before := calls.Load()
+	if body, ok := servedBody(srv.loadArtifact(args)); ok || calls.Load() == before {
+		t.Errorf("after the token file rotated to bob, bob was served %q with %d registry calls", body, calls.Load()-before)
+	}
+	// alice's own resolution is intact: with her token back, offline-first
+	// serves it without a registry call.
+	if err := os.WriteFile(tokFile, []byte(alice), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before = calls.Load()
+	if _, ok := servedBody(srv.loadArtifact(args)); !ok || calls.Load() != before {
+		t.Errorf("alice's resolution was not recorded under her scope: %d registry calls", calls.Load()-before)
+	}
+}
+
+// failingTokenStore fails every keychain read with an error other than a
+// missing entry.
+type failingTokenStore struct{ identity.TokenStore }
+
+func (failingTokenStore) Load(string) (string, error) { return "", errors.New("keychain locked") }
+
+// Spec: §6.5 (Resolution cache) — when the credential cannot be read, as when
+// the keychain refuses the read, the lookup scope is unknown and every lookup
+// misses, so the call is never answered from the anonymous scope's entries.
+func TestStoredCredential_UnreadableCredentialMisses(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := newTestServer(t, &config{identityProvider: "oauth-device-code", oauthAuthEndpoint: "https://idp.acme.com/device",
+		registry: "https://reg.acme.com", cacheDir: dir})
+	s.resolutions = newResolutionCache(dir)
+	t.Cleanup(func() { _ = s.resolutions.Close() })
+	s.resolutions.scope, s.resolutions.scopeOf = s.lookupScope, s.scopeForCredential
+	s.tokens = identity.NewMemoryStore()
+	if _, ok := s.storedCredential(); !ok {
+		t.Fatal("an empty keychain is no credential to read, which is the anonymous scope")
+	}
+	s.resolutions.putVersionIn(s.scopeForCredential(""), "team/x", "1.0.0", "sha256:x", time.Now())
+	if _, hit := s.resolutions.Resolve("team/x", "1.0.0", time.Now(), 0, true); !hit {
+		t.Fatal("control: the anonymous scope's entry is not found by an anonymous lookup")
+	}
+	s.tokens = failingTokenStore{}
+	if _, ok := s.storedCredential(); ok {
+		t.Error("a keychain read that failed reported a credential")
+	}
+	if _, hit := s.resolutions.Resolve("team/x", "1.0.0", time.Now(), 0, true); hit {
+		t.Error("a lookup whose credential could not be read was answered from the anonymous scope")
+	}
+	s.resolutions.PutVersion("team/y", "1.0.0", "sha256:y", time.Now())
+	s.tokens = identity.NewMemoryStore()
+	if _, hit := s.resolutions.Resolve("team/y", "1.0.0", time.Now(), 0, true); hit {
+		t.Error("a write whose credential could not be read was recorded under the anonymous scope")
 	}
 }

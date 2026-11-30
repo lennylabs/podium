@@ -58,21 +58,37 @@ type resolutionCache struct {
 	// against a disabled cache (no backing db) are not reported. nil disables
 	// the callback.
 	observe func(hit bool)
-	// scope returns the §6.5 scope of the current call: a digest of the
-	// registry and the identity the call presents. Every resolution key
-	// carries it, so a cache directory several identities or registries use
-	// never answers one of them from another's resolution. It is read once
-	// per operation, outside mu. nil scopes nothing, which only tests that
-	// build the cache directly rely on.
-	scope func() string
+	// scope returns the §6.5 lookup scope: a digest of the registry and the
+	// identity of the credential the next call would send, and false when
+	// that credential cannot be read, in which case every lookup misses.
+	// Every resolution key carries a scope, so a cache directory several
+	// identities or registries use never answers one of them from another's
+	// resolution. It is read once per operation, outside mu. nil scopes
+	// nothing, which only tests that build the cache directly rely on.
+	scope func() (string, bool)
+	// scopeOf returns the §6.5 scope of a write from the credential the
+	// registry call sent, so a credential that rotates during the call does
+	// not move the answer to another identity's scope. nil scopes nothing.
+	scopeOf func(credential string) string
 }
 
-// currentScope returns the scope of the current call, or "" when none is set.
-func (r *resolutionCache) currentScope() string {
+// currentScope returns the lookup scope, ("", true) when none is set.
+func (r *resolutionCache) currentScope() (string, bool) {
 	if r == nil || r.scope == nil {
-		return ""
+		return "", true
 	}
 	return r.scope()
+}
+
+// writeScope returns the scope a write records under for the credential a
+// registry call sent, "" when none is set.
+//
+// Spec: §6.5 (Resolution cache)
+func (r *resolutionCache) writeScope(credential string) string {
+	if r == nil || r.scopeOf == nil {
+		return ""
+	}
+	return r.scopeOf(credential)
 }
 
 // resolutionBucket is the BoltDB bucket holding every resolution entry.
@@ -309,12 +325,25 @@ func (r *resolutionCache) noteSessionLocked(k revmark.Key, session string, revis
 //
 // Spec: §6.5
 func (r *resolutionCache) PutLatestAdvancing(k revmark.Key, session, id, version, contentHash string, revision uint64, now time.Time) {
+	// The scope is read before mu: it reads the credential, which can mean
+	// a keychain read, and it touches no state mu guards. An unreadable
+	// credential records no resolution and still advances the mark.
+	scope, ok := r.currentScope()
+	r.putLatestAdvancing(scope, ok, k, session, id, version, contentHash, revision, now)
+}
+
+// PutLatestAdvancingIn is PutLatestAdvancing under the scope of the
+// credential the registry call sent (writeScope).
+func (r *resolutionCache) PutLatestAdvancingIn(scope string, k revmark.Key, session, id, version, contentHash string, revision uint64, now time.Time) {
+	r.putLatestAdvancing(scope, true, k, session, id, version, contentHash, revision, now)
+}
+
+// putLatestAdvancing advances the mark and, when record is set, records the
+// `latest` resolution entries under scope.
+func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmark.Key, session, id, version, contentHash string, revision uint64, now time.Time) {
 	if r == nil {
 		return
 	}
-	// The scope is read before mu: it reads the credential, which can mean
-	// a keychain read, and it touches no state mu guards.
-	scope := r.currentScope()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.noteSessionLocked(k, session, revision)
@@ -331,6 +360,9 @@ func (r *resolutionCache) PutLatestAdvancing(k revmark.Key, session, id, version
 	entries, err := latestEntries(scope, id, version, contentHash, now)
 	if err != nil {
 		return
+	}
+	if !record {
+		entries = nil
 	}
 	_ = r.db.Update(func(tx *bolt.Tx) error {
 		marks := tx.Bucket(revmark.Bucket())
@@ -377,7 +409,14 @@ func latestEntries(scope, id, version, contentHash string, now time.Time) (map[s
 // PutVersion records a pinned (id, version) → content_hash resolution. Pinned
 // versions are immutable, so the entry never expires.
 func (r *resolutionCache) PutVersion(id, version, contentHash string, now time.Time) {
-	r.putEntry(resolutionKey(r.currentScope(), id, version), resolutionEntry{ContentHash: contentHash, FetchedAt: now})
+	if scope, ok := r.currentScope(); ok {
+		r.putVersionIn(scope, id, version, contentHash, now)
+	}
+}
+
+// putVersionIn records a pinned resolution under scope.
+func (r *resolutionCache) putVersionIn(scope, id, version, contentHash string, now time.Time) {
+	r.putEntry(resolutionKey(scope, id, version), resolutionEntry{ContentHash: contentHash, FetchedAt: now})
 }
 
 // RefreshLatest bumps the (id, "latest") entry's fetch timestamp after a
@@ -385,7 +424,14 @@ func (r *resolutionCache) PutVersion(id, version, contentHash string, now time.T
 // window without rewriting the resolved-version chain. A no-op when no latest
 // entry exists.
 func (r *resolutionCache) RefreshLatest(id string, now time.Time) {
-	key := resolutionKey(r.currentScope(), id, "")
+	if scope, ok := r.currentScope(); ok {
+		r.refreshLatestIn(scope, id, now)
+	}
+}
+
+// refreshLatestIn bumps the (id, "latest") entry under scope.
+func (r *resolutionCache) refreshLatestIn(scope, id string, now time.Time) {
+	key := resolutionKey(scope, id, "")
 	e, ok := r.getEntry(key)
 	if !ok {
 		return
@@ -405,7 +451,10 @@ func (r *resolutionCache) Resolve(id, version string, now time.Time, ttl time.Du
 	if r != nil && r.db != nil && r.observe != nil {
 		defer func() { r.observe(hit) }()
 	}
-	scope := r.currentScope()
+	scope, readable := r.currentScope()
+	if !readable {
+		return "", false
+	}
 	e, ok := r.getEntry(resolutionKey(scope, id, version))
 	if !ok {
 		return "", false
