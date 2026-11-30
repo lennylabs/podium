@@ -178,7 +178,7 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 
 From 0.8.0, an artifact ID that a user-defined layer holds no longer keeps an admin-defined layer from publishing it. 0.7.0 rejected the admin-defined layer's artifact with `ingest.collision` when a user-defined layer had ingested the ID first.
 
-- An ingest of an admin-defined layer stores its artifact and permanently deletes every version of that ID that user-defined layers hold, including versions of an unregistered user-defined layer that a restore would otherwise serve again. The registry logs each deletion with the tenant, the artifact, and both layers.
+- An ingest of an admin-defined layer stores its artifact and permanently deletes every version of that ID that user-defined layers hold, including versions of an unregistered user-defined layer that a restore would otherwise serve again, with their dependency edges, pending embeddings, overlap records, attestation links, and vectors. The deletion and the store of the artifact are one transaction, so a refused artifact deletes nothing. Each takeover records the new audit event `artifact.taken`. A SIEM rule that allow-lists audit event types adds it.
 - The first ingest of each admin-defined layer after the upgrade applies this to the IDs that 0.7.0 rejected. Each such artifact is reported as accepted, and the user-defined copy is gone.
 - A user-defined layer's next ingest reports a taken artifact with `ingest.collision` and does not count it as removed. Its owner renames the artifact to keep a personal copy.
 - Collisions between two admin-defined layers, or between two user-defined layers, are rejected as in 0.7.0.
