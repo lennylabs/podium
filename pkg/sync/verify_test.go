@@ -126,7 +126,7 @@ func TestResolveVerifyPolicy_StaleNeverWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "signature verification is off because defaults.verify_signatures is never in " + global +
-		"; remove defaults.verify_signatures from that file to verify under the always default (§4.7.9)"
+		"; remove defaults.verify_signatures from that file to verify under the always default"
 	if warning != want {
 		t.Errorf("warning = %q, want %q", warning, want)
 	}

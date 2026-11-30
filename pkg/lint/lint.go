@@ -381,7 +381,7 @@ func (r ruleHookEventCanonical) Check(_ context.Context, _ *filesystem.Registry,
 			continue
 		}
 		out = append(out, errMsg(rec.ID, r,
-			fmt.Sprintf("hook_event %q is not a canonical §4.3.5 event; valid events: %s",
+			fmt.Sprintf("hook_event %q is not a canonical hook event; valid events: %s",
 				event, strings.Join(manifest.CanonicalHookEvents(), ", "))))
 	}
 	return out

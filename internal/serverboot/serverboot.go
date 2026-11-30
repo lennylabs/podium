@@ -982,7 +982,7 @@ func openSCIMStore(path string) (scim.Store, error) {
 	}
 	fs, err := scim.LoadFileStore(path)
 	if err != nil {
-		return nil, fmt.Errorf("config.scim_store_unavailable: PODIUM_SCIM_STORE_PATH=%q cannot hold the SCIM directory (§6.3.1, §13.12): %w; fix the file or its directory, or unset PODIUM_SCIM_STORE_PATH to keep the directory in memory", path, err)
+		return nil, fmt.Errorf("config.scim_store_unavailable: PODIUM_SCIM_STORE_PATH=%q cannot hold the SCIM directory: %w; fix the file or its directory, or unset PODIUM_SCIM_STORE_PATH to keep the directory in memory", path, err)
 	}
 	log.Printf("SCIM directory persisted at %s", path)
 	return fs, nil
@@ -1192,7 +1192,7 @@ func run(ctx context.Context, stop func()) error {
 	if signingOn {
 		signProvider = signKey
 		ingestSigner = signKey.Sign
-		log.Printf("ingest signing: registry-managed key (§4.7.9)")
+		log.Printf("ingest signing: registry-managed key")
 	}
 
 	// §13.8 Prometheus instrumentation: build the metric set once and thread it
@@ -1607,7 +1607,7 @@ func run(ctx context.Context, stop func()) error {
 	var latencyObs server.LatencyObserver
 	if accessLogEnabled() {
 		latencyObs = accessLogObserver()
-		log.Printf("access log: enabled (per-request latency keyed by operation; §7.1 SLO surface)")
+		log.Printf("access log: enabled (per-request latency keyed by operation)")
 	}
 	if mreg != nil {
 		latencyObs = combineObservers(latencyObs, metricsLatencyObserver(mreg))
@@ -1627,7 +1627,7 @@ func run(ctx context.Context, stop func()) error {
 	if runtimeKeysPath != "" {
 		persisted, err := identity.LoadFilePersistedRuntimeKeyRegistry(runtimeKeysPath)
 		if err != nil {
-			return fmt.Errorf("config.runtime_keys_unavailable: PODIUM_RUNTIME_KEYS_PATH=%q could not be read as a trusted runtime key set (§6.3.2, §13.12): %w", runtimeKeysPath, err)
+			return fmt.Errorf("config.runtime_keys_unavailable: PODIUM_RUNTIME_KEYS_PATH=%q could not be read as a trusted runtime key set: %w", runtimeKeysPath, err)
 		}
 		runtimeKeys = persisted
 	}
@@ -1706,7 +1706,7 @@ func run(ctx context.Context, stop func()) error {
 			// §6.3.3: fail to start if the IdP discovery document or JWKS is
 			// unreachable at boot, rather than serve an unverifiable registry.
 			if err := verifier.Prime(); err != nil {
-				return fmt.Errorf("oidc-jwt: issuer %q is unreachable at startup, refusing to start (§6.3.3): %w", cfg.oauthIssuer, err)
+				return fmt.Errorf("oidc-jwt: issuer %q is unreachable at startup, refusing to start: %w", cfg.oauthIssuer, err)
 			}
 			layerVerify = oidcJWTVerifier(verifier, cfg.oauthTokenHeader, cfg.idpGroupMapping, cfg.webUIAuth)
 			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
@@ -1946,7 +1946,7 @@ func run(ctx context.Context, stop func()) error {
 			mux.Handle(server.PathWebUISignIn, browserAuth.SignInHandler())
 			mux.Handle(server.PathWebUICallback, browserAuth.CallbackHandler())
 			mux.Handle(server.PathWebUISignOut, browserAuth.SignOutHandler())
-			log.Printf("web UI browser sign-in mounted at %s (§6.3.4)", server.PathWebUISignIn)
+			log.Printf("web UI browser sign-in mounted at %s", server.PathWebUISignIn)
 		}
 		// §7.3.4: the posture read is mounted on the web UI alone rather than
 		// on the browser flow, because a registry serving the UI with no
@@ -1976,7 +1976,7 @@ func run(ctx context.Context, stop func()) error {
 		// §13.8 Prometheus scrape endpoint. operationName("/metrics") is "", so
 		// the latency observer does not record scrapes against any meta-tool.
 		mux.Handle("/metrics", mreg.Handler())
-		log.Printf("metrics: Prometheus endpoint mounted at /metrics (§13.8)")
+		log.Printf("metrics: Prometheus endpoint mounted at /metrics")
 	}
 	mux.Handle("/", srv.Handler())
 

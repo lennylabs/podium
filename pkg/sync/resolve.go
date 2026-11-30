@@ -655,7 +655,7 @@ func validateTargetKind(kind string, entry TargetEntry, in PlanInput) error {
 				ErrConfigInvalid, entry.ID)
 		}
 		if in.Watch {
-			return fmt.Errorf("%w: target %q is kind: marketplace and cannot run under --watch (§7.5.4)",
+			return fmt.Errorf("%w: target %q is kind: marketplace and cannot run under --watch",
 				ErrConfigInvalid, entry.ID)
 		}
 		for _, h := range entry.Harnesses {

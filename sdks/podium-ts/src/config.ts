@@ -216,7 +216,7 @@ async function resolvePolicy(
       // Reached only after a sync.yaml read succeeded, so a Node runtime.
       globalThis.process?.emitWarning(
         `signature verification is off because defaults.verify_signatures is never in ${setting.file}; ` +
-          "remove defaults.verify_signatures from that file to verify under the SDK default (§4.7.9)",
+          "remove defaults.verify_signatures from that file to verify under the SDK default",
       );
     }
     return policy;

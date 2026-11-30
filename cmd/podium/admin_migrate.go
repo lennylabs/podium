@@ -47,8 +47,8 @@ func adminMigrateToStandard(args []string) int {
 	fs := flag.NewFlagSet("admin migrate-to-standard", flag.ContinueOnError)
 	setUsage(fs, "Pump standalone state (SQLite + filesystem) into a standard deployment (Postgres + S3).")
 	// §13.4 short form: --postgres / --object-store.
-	postgres := fs.String("postgres", "", "target Postgres DSN (§13.4 short form; implies --target-store=postgres)")
-	objectStore := fs.String("object-store", "", "target object store URL: file:///path or s3://[key:secret@]endpoint/bucket[?region=R&ssl=false] (§13.4 short form)")
+	postgres := fs.String("postgres", "", "target Postgres DSN (short form; implies --target-store=postgres)")
+	objectStore := fs.String("object-store", "", "target object store URL: file:///path or s3://[key:secret@]endpoint/bucket[?region=R&ssl=false] (short form)")
 	srcSQLite := fs.String("source-sqlite", "", "source SQLite path (default ~/.podium/standalone/podium.db)")
 	srcObjects := fs.String("source-objects", "", "source filesystem object store path (default ~/.podium/standalone/objects)")
 	srcAudit := fs.String("source-audit-log", "", "source audit log file (default ~/.podium/audit.log)")
@@ -203,7 +203,7 @@ func adminMigrateToStandard(args []string) int {
 			fmt.Println("audit log copied")
 		} else {
 			fmt.Fprintf(os.Stderr,
-				"warning: audit history at %s was NOT copied; pass --target-audit-log to preserve it (§13.10)\n",
+				"warning: audit history at %s was NOT copied; pass --target-audit-log to preserve it\n",
 				*srcAudit)
 		}
 	}

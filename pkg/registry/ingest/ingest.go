@@ -1325,7 +1325,7 @@ func newlyUnlistedAdvisory(dr store.DomainRecord, prevRaw string, seen bool) *li
 		Code:       "lint.domain_newly_unlisted",
 		Severity:   lint.SeverityWarning,
 		Message: fmt.Sprintf(
-			"DOMAIN.md %q sets unlisted: true, hiding the subtree from load_domain and search_domains enumeration (§4.5.3); review whether this is intended",
+			"DOMAIN.md %q sets unlisted: true, hiding the subtree from load_domain and search_domains enumeration; review whether this is intended",
 			dr.Path),
 	}
 }

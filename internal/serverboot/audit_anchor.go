@@ -97,9 +97,9 @@ func loadAnchorSigner(cfg *Config, stream *audit.Stream, registryKey sign.Regist
 // anchor failure as a registry-key failure. Spec: §8.6, §13.12.
 func anchorKeyUnavailable(path string, err error) error {
 	if path == "" {
-		return fmt.Errorf("config.audit_anchor_key_unavailable: PODIUM_AUDIT_SIGNING_KEY_PATH is unset and its default ~/.podium/standalone/audit.key cannot be resolved (§8.6, §13.12): %w", err)
+		return fmt.Errorf("config.audit_anchor_key_unavailable: PODIUM_AUDIT_SIGNING_KEY_PATH is unset and its default ~/.podium/standalone/audit.key cannot be resolved: %w", err)
 	}
-	return fmt.Errorf("config.audit_anchor_key_unavailable: PODIUM_AUDIT_SIGNING_KEY_PATH resolves to %s, which cannot be read, parsed, or generated as the audit anchor key (§8.6, §13.12): %w", path, err)
+	return fmt.Errorf("config.audit_anchor_key_unavailable: PODIUM_AUDIT_SIGNING_KEY_PATH resolves to %s, which cannot be read, parsed, or generated as the audit anchor key: %w", path, err)
 }
 
 // refuseSharedAnchorKey refuses an anchor key whose public half equals the
@@ -113,7 +113,7 @@ func refuseSharedAnchorKey(anchor sign.RegistryManagedKey, anchorPath string, re
 	if role == "" {
 		return nil
 	}
-	return fmt.Errorf("config.audit_anchor_key_shared: the audit anchor key at %s (PODIUM_AUDIT_SIGNING_KEY_PATH) has key_id %s, which the registry signing key file at %s (PODIUM_SIGN_KEY_PATH) carries as its %s key; the anchor signature carries no purpose label, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH (§8.6, §13.12)", anchorPath, sign.KeyIDFor(anchor.PublicKey), registryPath, role)
+	return fmt.Errorf("config.audit_anchor_key_shared: the audit anchor key at %s (PODIUM_AUDIT_SIGNING_KEY_PATH) has key_id %s, which the registry signing key file at %s (PODIUM_SIGN_KEY_PATH) carries as its %s key; the anchor signature carries no purpose label, so generate a separate keypair for PODIUM_AUDIT_SIGNING_KEY_PATH", anchorPath, sign.KeyIDFor(anchor.PublicKey), registryPath, role)
 }
 
 // sharedKeyRole names the role in which registryKey carries pub: "signing"

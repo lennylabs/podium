@@ -31,7 +31,7 @@ Flags:
   -json
         write one JSON object with the diagnostics, the refused artifacts, and the counts
   -offline
-        skip the §4.4 URL HEAD check (validate bundled files only)
+        skip the URL HEAD check (validate bundled files only)
   -registry string
         filesystem registry path (required)
 ```
@@ -53,7 +53,7 @@ Subcommands:
   runtime              Manage trusted runtime signing keys.
   tenant               Manage tenants (operator role).
   migrate-to-standard  Pump standalone state into a standard deployment.
-  sign-stored-rows     Rewrite stored rows under the §13.4 rules, signing under the registry signing key when signing is on.
+  sign-stored-rows     Run the stored-row content-hash rewrite, signing under the registry signing key when signing is on.
   signing-key          Generate or rotate the registry signing key file.
 ```
 
@@ -1582,7 +1582,7 @@ The registry loads the key file once, at start, so a running registry picks a ro
 
 ### `podium admin sign-stored-rows`
 
-Rewrites stored rows under the §13.4 rules, signing under the registry signing key when signing is on. The same command runs as `podium-server sign-stored-rows`, which is the form the container image carries, and both forms share one implementation. It reads the configuration a registry start reads, opens the same store and object storage, binds no listen address, and exits.
+Runs the stored-row content-hash rewrite, signing under the registry signing key when signing is on. The same command runs as `podium-server sign-stored-rows`, which is the form the container image carries, and both forms share one implementation. It reads the configuration a registry start reads, opens the same store and object storage, binds no listen address, and exits.
 
 ```
 podium admin sign-stored-rows [--include-unsigned] [--dry-run | --plan-digest=<digest>]

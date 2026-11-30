@@ -748,7 +748,7 @@ def resolve_policy(
             warnings.warn(
                 f"signature verification is off because defaults.verify_signatures is never in "
                 f"{path}; remove defaults.verify_signatures from that file to verify under the "
-                "SDK default (§4.7.9)",
+                "SDK default",
                 RuntimeWarning,
                 stacklevel=4,
             )

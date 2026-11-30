@@ -419,7 +419,7 @@ func layerList(args []string) int {
 	fs := flag.NewFlagSet("layer list", flag.ContinueOnError)
 	setUsage(fs, "List registered layers.")
 	registry := fs.String("registry", os.Getenv("PODIUM_REGISTRY"), "registry URL")
-	deleted := fs.Bool("deleted", false, "list soft-deleted layers recoverable within the §8.4 window")
+	deleted := fs.Bool("deleted", false, "list soft-deleted layers recoverable within the recovery window")
 	fs.SetOutput(os.Stderr)
 	if err := fs.Parse(args); err != nil {
 		return parseExit(err)
