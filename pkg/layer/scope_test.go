@@ -161,3 +161,98 @@ func TestScopeSet_MultipleGrantsUnion(t *testing.T) {
 		t.Errorf("finance read denied (load implies read)")
 	}
 }
+
+// Spec: §6.3.1 — a scope in the "podium:" namespace that does not parse, such
+// as one with an unknown action, an action in another letter case, no
+// resource, or a namespace prefix in another letter case, activates narrowing
+// and grants nothing. A token whose only Podium scopes are malformed reaches
+// no artifact, and a malformed scope beside a valid one leaves the valid
+// grant as the whole surface.
+func TestScopeSet_UnparseablePodiumScopeNarrows(t *testing.T) {
+	t.Parallel()
+	for _, raw := range [][]string{
+		{"podium:Load:fin/*"},
+		{"podium:delete:fin/*"},
+		{"podium:read"},
+		{"podium:load", "fin/*"},
+		{"podium:"},
+		{"Podium:read:fin/*"},
+		{"PODIUM:load:fin/*", "openid"},
+	} {
+		set := layer.ParseScopes(raw)
+		if !set.Active() {
+			t.Errorf("%q: Active() = false, want narrowing", raw)
+		}
+		if set.AllowsRead("fin/pay") || set.AllowsRead("hr/doc") {
+			t.Errorf("%q: AllowsRead admitted an artifact", raw)
+		}
+		if set.AllowsLoad("fin/pay", "1.0.0") {
+			t.Errorf("%q: AllowsLoad admitted an artifact", raw)
+		}
+		if got := set.ReadGrants(); got != nil {
+			t.Errorf("%q: ReadGrants = %+v, want none", raw, got)
+		}
+	}
+	mixed := layer.ParseScopes([]string{"podium:load:fin/*", "podium:Load:hr/*"})
+	if !mixed.AllowsLoad("fin/pay", "1.0.0") {
+		t.Errorf("the valid grant beside a malformed one was dropped")
+	}
+	if mixed.AllowsRead("hr/doc") {
+		t.Errorf("the malformed grant admitted its resource")
+	}
+}
+
+// Spec: §6.3.1 — a grant's resource is a non-empty path, a non-empty path
+// followed by "/*", or "*" alone, and a present version pin is non-empty. An
+// empty resource, an empty prefix before "/*", and an empty pin are
+// malformed: each narrows and grants nothing, so an empty pin does not widen
+// to every version and "/*" does not name the whole catalog. The well-formed
+// spellings beside them keep their grants.
+func TestScopeSet_ResourceGrammar(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		"podium:load:fin/*@",
+		"podium:load:fin/pay@",
+		"podium:read:/*",
+		"podium:load:/*@1.x",
+		"podium:load:",
+		"podium:read:@1.x",
+		"podium:load:*@",
+	} {
+		set := layer.ParseScopes([]string{raw})
+		if !set.Active() {
+			t.Errorf("%q: Active() = false, want narrowing", raw)
+		}
+		if set.AllowsRead("fin/pay") || set.AllowsRead("hr/doc") || set.AllowsRead("") {
+			t.Errorf("%q: AllowsRead admitted an artifact", raw)
+		}
+		if set.AllowsLoad("fin/pay", "9.9.9") {
+			t.Errorf("%q: AllowsLoad admitted an artifact", raw)
+		}
+		if got := set.ReadGrants(); got != nil {
+			t.Errorf("%q: ReadGrants = %+v, want none", raw, got)
+		}
+	}
+	cases := []struct {
+		raw        string
+		id, ver    string
+		read, load bool
+	}{
+		{"podium:read:*", "hr/doc", "1.0.0", true, false},
+		{"podium:load:*@1.x", "hr/doc", "1.2.0", true, true},
+		{"podium:load:*@1.x", "hr/doc", "2.0.0", true, false},
+		{"podium:load:fin/*@1.x", "fin/pay", "1.4.2", true, true},
+		{"podium:load:fin/*@1.x", "fin/pay", "9.9.9", true, false},
+		{"podium:load:fin/pay@2", "fin/pay", "2.0.1", true, true},
+		{"podium:read:fin/pay", "fin/pay", "1.0.0", true, false},
+	}
+	for _, tc := range cases {
+		set := layer.ParseScopes([]string{tc.raw})
+		if got := set.AllowsRead(tc.id); got != tc.read {
+			t.Errorf("%q: AllowsRead(%s) = %v, want %v", tc.raw, tc.id, got, tc.read)
+		}
+		if got := set.AllowsLoad(tc.id, tc.ver); got != tc.load {
+			t.Errorf("%q: AllowsLoad(%s, %s) = %v, want %v", tc.raw, tc.id, tc.ver, got, tc.load)
+		}
+	}
+}
