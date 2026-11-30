@@ -1201,13 +1201,47 @@ func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecor
 		}
 		p.prepared = true
 	}
-	if err := p.commit(ctx); err != nil {
-		if errors.Is(err, store.ErrImmutableViolation) {
+	for round := 1; ; round++ {
+		err := p.commit(ctx)
+		if err == nil {
+			return placement{}, false, nil
+		}
+		if !errors.Is(err, store.ErrImmutableViolation) {
+			return placement{}, false, err
+		}
+		// Spec: §7.3.1 (A version another layer holds), §4.6 — a user-defined
+		// layer's row that committed after the takeover's last round is taken
+		// in another round rather than answered as a collision.
+		raced, rerr := p.racedByUserRow(ctx)
+		if rerr != nil {
+			return placement{}, false, rerr
+		}
+		if !raced || round == commitRounds {
 			return p.commitConflict(ctx, rows), true, nil
 		}
-		return placement{}, false, err
 	}
-	return placement{}, false, nil
+}
+
+// commitRounds bounds the commits of one attempt that a racing user-defined
+// row refuses. Each further round runs the takeover again, which takes the
+// row; the bound guards against a livelock and is not a deployment setting.
+const commitRounds = 3
+
+// racedByUserRow reports whether the row that refused the commit belongs to
+// a user-defined layer, reading the layer classes again for a holder the
+// cycle does not know.
+func (p *manifestPlacer) racedByUserRow(ctx context.Context) (bool, error) {
+	if !p.takes() {
+		return false, nil
+	}
+	existing, err := p.st.GetManifest(ctx, p.req.TenantID, p.mr.ArtifactID, p.mr.Version)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return p.userDefinedHolder(ctx, existing.Layer)
 }
 
 // commit stores the placed record. A placement that takes commits through
@@ -1292,7 +1326,11 @@ func (p *manifestPlacer) commitConflict(ctx context.Context, rows []store.Manife
 // Spec: §4.6 (Collisions), §7.3.1 (A version another layer holds)
 func (p *manifestPlacer) heldByOtherLayer(holder string) placement {
 	mr := p.mr
-	if p.rec.VersionAssigned {
+	// Spec: §7.3.1 (A version another layer holds) — an admin-defined layer's
+	// cycle never answers a user-defined row with a collision; a row that
+	// outlasted the takeover rounds is a hash-free conflict, and the next
+	// cycle takes it.
+	if p.rec.VersionAssigned || (p.takes() && p.exempt[holder]) {
 		return placement{conflict: &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash}}
 	}
 	rej := collisionRejection(p.req.TenantID, p.req.LayerID, mr.ArtifactID, holder)
