@@ -286,7 +286,7 @@ The registry's metrics count activity in every tenant and every layer, including
 
 With neither variable set, the main listener serves `/metrics` only when it binds a loopback address and the configuration declares no proxy in front of the registry. `PODIUM_IDENTITY_PROVIDER=trusted-headers`, `PODIUM_IDENTITY_PROVIDER=external`, and a set `PODIUM_TRUSTED_PROXY_SECRET` each declare one, because that proxy reaches the loopback bind and forwards `/metrics` to every client it admits. On any other bind, such as `0.0.0.0:8080` in a container, and behind a declared proxy, the registry serves no `/metrics` and logs a line at startup that names both variables.
 
-A reverse proxy on the registry's host that the configuration does not declare, such as a TLS proxy in front of a registry that verifies OIDC tokens itself, also forwards `/metrics` from the loopback bind. In that deployment, set `PODIUM_METRICS_TOKEN`, or have the proxy refuse the `/metrics` path.
+A reverse proxy in the registry's network namespace that the configuration does not declare, on the same host or in the same pod, such as a TLS proxy in front of a registry that verifies OIDC tokens itself, also forwards `/metrics` from the loopback bind. In that deployment, set `PODIUM_METRICS_TOKEN`, or have the proxy refuse the `/metrics` path.
 
 A token that is too short or holds whitespace, an address that is not `host:port`, and a non-loopback `PODIUM_METRICS_ADDR` without `PODIUM_METRICS_TOKEN` refuse the start with `config.invalid`. An address the registry cannot bind also refuses the start.
 
@@ -302,7 +302,7 @@ scrape_configs:
       - targets: ["podium.internal:8080"]
 ```
 
-To scrape a separate listener instead, set `PODIUM_METRICS_ADDR` and point the target at that port. A Prometheus on the same host scrapes `PODIUM_METRICS_ADDR=127.0.0.1:9090` without a token. A listener that other hosts reach, such as `0.0.0.0:9090` in a Kubernetes pod, needs `PODIUM_METRICS_TOKEN` as well, because every pod of the cluster reaches the pod address. The Helm chart renders no container port, Service port, or NetworkPolicy for the separate listener, so on the chart, scrape the main port with the token or add those objects yourself.
+To scrape a separate listener instead, set `PODIUM_METRICS_ADDR` and point the target at that port. A Prometheus in the registry's network namespace, on the same host for a registry that runs directly on it or as a sidecar in the registry's pod, scrapes `PODIUM_METRICS_ADDR=127.0.0.1:9090` without a token. A loopback address inside a container or a pod is reachable only from that container's or pod's network namespace. A listener that other hosts reach, such as `0.0.0.0:9090` in a Kubernetes pod, needs `PODIUM_METRICS_TOKEN` as well, because every pod of the cluster reaches the pod address. The Helm chart renders no container port, Service port, or NetworkPolicy for the separate listener, so on the chart, scrape the main port with the token or add those objects yourself.
 
 ### Registry metrics
 
