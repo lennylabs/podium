@@ -53,7 +53,7 @@ Subcommands:
   runtime              Manage trusted runtime signing keys.
   tenant               Manage tenants (operator role).
   migrate-to-standard  Pump standalone state into a standard deployment.
-  sign-stored-rows     Rewrite stored content hashes under the current release's rules, signing under the registry signing key when signing is on.
+  sign-stored-rows     Rewrite stored content hashes under the current release's rules or, once that rewrite is recorded, re-sign the rows a verification-only key verifies, signing under the registry signing key when signing is on.
   signing-key          Generate or rotate the registry signing key file.
 ```
 
@@ -1583,7 +1583,7 @@ The registry loads the key file once, at start, so a running registry picks a ro
 
 ### `podium admin sign-stored-rows`
 
-Rewrites stored content hashes under the current release's rules, signing under the registry signing key when signing is on. [The `sign-stored-rows` command](../signing-and-attestation/registry/delivery-keys#the-sign-stored-rows-command) describes when to run it. The same command runs as `podium-server sign-stored-rows`, which is the form the container image carries, and both forms share one implementation. It reads the configuration a registry start reads, opens the same store and object storage, binds no listen address, and exits.
+Rewrites stored content hashes under the current release's rules or, once that rewrite is recorded, re-signs the rows a verification-only key verifies, signing under the registry signing key when signing is on. [The `sign-stored-rows` command](../signing-and-attestation/registry/delivery-keys#the-sign-stored-rows-command) describes when to run it. The same command runs as `podium-server sign-stored-rows`, which is the form the container image carries, and both forms share one implementation. It reads the configuration a registry start reads, opens the same store and object storage, binds no listen address, and exits.
 
 ```
 podium admin sign-stored-rows [--include-unsigned] [--dry-run | --plan-digest=<digest>]

@@ -83,7 +83,7 @@ func ResolveVerifyPolicy(envValue, cwd, home string) (policy sign.VerificationPo
 		return "", "", "", fmt.Errorf("PODIUM_VERIFY_SIGNATURES must be never | always, got %q from defaults.verify_signatures in %s", value, path)
 	}
 	if policy == sign.PolicyNever {
-		warning = fmt.Sprintf("signature verification is off because defaults.verify_signatures is never in %s; remove defaults.verify_signatures from that file to verify under the always default (§4.7.9)", path)
+		warning = fmt.Sprintf("signature verification is off because defaults.verify_signatures is never in %s; remove defaults.verify_signatures from that file to verify under the always default", path)
 	}
 	return policy, path, warning, nil
 }

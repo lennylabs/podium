@@ -407,7 +407,7 @@ func loadConfig(paths systemPaths) (*config, error) {
 	// start with a clear message rather than passing startup and failing
 	// opaquely on the first tool call with an HTTP-client scheme error.
 	if !synccfg.IsServerSource(c.registry) {
-		return nil, fmt.Errorf("config.filesystem_registry_unsupported: PODIUM_REGISTRY %q is a filesystem-source registry; the MCP server speaks HTTP and requires a server source (http:// or https://). Use `podium sync` to consume a filesystem registry (§6.1, §7.5.2)", c.registry)
+		return nil, fmt.Errorf("config.filesystem_registry_unsupported: PODIUM_REGISTRY %q is a filesystem-source registry; the MCP server speaks HTTP and requires a server source (http:// or https://). Use `podium sync` to consume a filesystem registry", c.registry)
 	}
 	// §4.7.9 / §6.2 / §7.5.2: resolve the consumer-side signature policy.
 	// An explicit env/flag/config value (already applied above) wins and is

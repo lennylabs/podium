@@ -431,7 +431,7 @@ func refuseStrandedSignature(plan []rehashRow, signer keyedSigner) error {
 	if len(stranded) == 0 {
 		return nil
 	}
-	return fmt.Errorf("rehash: %d stored row(s) carry a §4.7.9 signature and need their content hash rewritten while no signer is configured: %s; remove PODIUM_SIGN=none and point PODIUM_SIGN_KEY_PATH at the key that signed them", len(stranded), strings.Join(stranded, ", "))
+	return fmt.Errorf("rehash: %d stored row(s) carry a signature and need their content hash rewritten while no signer is configured: %s; remove PODIUM_SIGN=none and point PODIUM_SIGN_KEY_PATH at the key that signed them", len(stranded), strings.Join(stranded, ", "))
 }
 
 // rehashCounts is what the summary lines report.
@@ -725,7 +725,7 @@ func refuseGeneratedSigningKey(ctx context.Context, st store.Store, signMode str
 	if !found {
 		return nil
 	}
-	return fmt.Errorf("PODIUM_SIGN_KEY_PATH names no file (%s) and generating a key now would strand the §4.7.9 signature on %s/%s@%s, because the §13.4 content-hash rewrite has not completed: point PODIUM_SIGN_KEY_PATH at the key that signed the stored rows",
+	return fmt.Errorf("PODIUM_SIGN_KEY_PATH names no file (%s) and generating a key now would strand the signature on %s/%s@%s, because the content-hash rewrite has not completed: point PODIUM_SIGN_KEY_PATH at the key that signed the stored rows",
 		path, rec.TenantID, rec.ArtifactID, rec.Version)
 }
 
@@ -815,7 +815,7 @@ func refuseUnmigratedStore(ctx context.Context, st store.Store, cfg *Config) err
 func unmigratedStoreError(cfg *Config, rec store.ManifestRecord, keyPath string) error {
 	row := fmt.Sprintf("%s/%s@%s", rec.TenantID, rec.ArtifactID, rec.Version)
 	if !registrySigningEnabled(cfg.signMode) {
-		return fmt.Errorf("registry start: the store is %s and holds manifest rows, such as %s, with no record that the §13.4 content-hash rewrite completed, and outside the SQLite store in the directory of the registry signing key location %s a start does not run that rewrite, with signing off as with signing on; with no registry process on the previous release serving the store, and with PODIUM_SIGN=none in the command's environment, run sign-stored-rows --dry-run, review its report, run sign-stored-rows, and start the registry again",
+		return fmt.Errorf("registry start: the store is %s and holds manifest rows, such as %s, with no record that the content-hash rewrite completed, and outside the SQLite store in the directory of the registry signing key location %s a start does not run that rewrite, with signing off as with signing on; with no registry process on the previous release serving the store, and with PODIUM_SIGN=none in the command's environment, run sign-stored-rows --dry-run, review its report, run sign-stored-rows, and start the registry again",
 			storeLabel(cfg), row, keyLocationLabel(keyPath))
 	}
 	steps := "run sign-stored-rows --dry-run"
@@ -824,7 +824,7 @@ func unmigratedStoreError(cfg *Config, rec store.ManifestRecord, keyPath string)
 	if _, err := os.Stat(keyPath); errors.Is(err, fs.ErrNotExist) {
 		steps = fmt.Sprintf("create the signing key file, which sign-stored-rows never generates, with podium admin signing-key generate --key-file %s and keep it in the deployment's backup, then run sign-stored-rows --dry-run", keyPath)
 	}
-	return fmt.Errorf("registry start: the store is %s and holds manifest rows, such as %s, with no record that the §13.4 content-hash rewrite completed, and outside the SQLite store in the directory of the signing key file %s a start does not run that rewrite; with no registry process on the previous release serving the store, %s, adding --include-unsigned to attest unsigned rows, review its report, run sign-stored-rows with the same --include-unsigned setting and --plan-digest set to the digest on the report's last line, and start the registry again",
+	return fmt.Errorf("registry start: the store is %s and holds manifest rows, such as %s, with no record that the content-hash rewrite completed, and outside the SQLite store in the directory of the signing key file %s a start does not run that rewrite; with no registry process on the previous release serving the store, %s, adding --include-unsigned to attest unsigned rows, review its report, run sign-stored-rows with the same --include-unsigned setting and --plan-digest set to the digest on the report's last line, and start the registry again",
 		storeLabel(cfg), row, keyPath, steps)
 }
 
@@ -873,6 +873,6 @@ func refuseUnrecordedIngest(ctx context.Context, st store.Store, cfg *Config, bi
 	if bindErr != nil {
 		return fmt.Errorf("serve: bind %s: %w", configuredBind, bindErr)
 	}
-	return fmt.Errorf("registry start: the §13.4 content-hash rewrite did not record its completion on the store %s, and outside the SQLite store in the directory of the signing key file %s a start does not ingest before that record exists; the rehash: lines above name the row that held it back or the failed record write; fix that cause and start the registry again",
+	return fmt.Errorf("registry start: the content-hash rewrite did not record its completion on the store %s, and outside the SQLite store in the directory of the signing key file %s a start does not ingest before that record exists; the rehash: lines above name the row that held it back or the failed record write; fix that cause and start the registry again",
 		storeLabel(cfg), keyLocationLabel(keyPath))
 }

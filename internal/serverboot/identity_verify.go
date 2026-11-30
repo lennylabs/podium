@@ -127,7 +127,7 @@ func identityVisibilityGuard(identityProvider string, providerSelected, publicMo
 	if !providerSelected || publicMode || verifierInstalled {
 		return nil
 	}
-	return fmt.Errorf("config.identity_provider_unverified: PODIUM_IDENTITY_PROVIDER=%q has no request-time token verifier wired, so the registry would resolve every caller as anonymous-public and never apply per-layer visibility (§2.2, §6.3.1); the registry verifies %s server-side. Select one of those. To run an open single-tenant registry instead, unset PODIUM_IDENTITY_PROVIDER and set PODIUM_PUBLIC_MODE=true; a registry started with PODIUM_MULTI_TENANT requires a verified provider (§6.3.1)", identityProvider, strings.Join(verifiedProviders, ", "))
+	return fmt.Errorf("config.identity_provider_unverified: PODIUM_IDENTITY_PROVIDER=%q has no request-time token verifier wired, so the registry would resolve every caller as anonymous-public and never apply per-layer visibility; the registry verifies %s server-side. Select one of those. To run an open single-tenant registry instead, unset PODIUM_IDENTITY_PROVIDER and set PODIUM_PUBLIC_MODE=true; a registry started with PODIUM_MULTI_TENANT requires a verified provider", identityProvider, strings.Join(verifiedProviders, ", "))
 }
 
 // multiTenantVerifierGuard refuses a multi-tenant configuration whose identity
@@ -152,7 +152,7 @@ func multiTenantVerifierGuard(multiTenant, publicMode bool, identityProvider str
 		cause = "public mode (PODIUM_PUBLIC_MODE) verifies no caller"
 		remedy = "unset PODIUM_PUBLIC_MODE and " + remedy
 	}
-	return fmt.Errorf("config.multitenant_no_verifier: PODIUM_MULTI_TENANT=true selects each request's tenant from the verified caller identity (§6.3.1), and %s; %s, or unset PODIUM_MULTI_TENANT", cause, remedy)
+	return fmt.Errorf("config.multitenant_no_verifier: PODIUM_MULTI_TENANT=true selects each request's tenant from the verified caller identity, and %s; %s, or unset PODIUM_MULTI_TENANT", cause, remedy)
 }
 
 // identityProviderLabelGuard refuses a PODIUM_IDENTITY_PROVIDER value that
@@ -177,7 +177,7 @@ func identityProviderLabelGuard(identityProvider string) error {
 		identity.Default.Has(identityProvider) {
 		return nil
 	}
-	return fmt.Errorf("config.identity_provider_unverified: PODIUM_IDENTITY_PROVIDER=%q names no identity provider this registry recognizes, so it would verify no caller, resolve every caller as anonymous-public, and never apply per-layer visibility (§4.6, §6.3); the registry verifies %s server-side. Select one of those, or set PODIUM_IDENTITY_PROVIDER=%s when authentication in front of the registry decides who reaches it (§13.10)",
+	return fmt.Errorf("config.identity_provider_unverified: PODIUM_IDENTITY_PROVIDER=%q names no identity provider this registry recognizes, so it would verify no caller, resolve every caller as anonymous-public, and never apply per-layer visibility; the registry verifies %s server-side. Select one of those, or set PODIUM_IDENTITY_PROVIDER=%s when authentication in front of the registry decides who reaches it",
 		identityProvider, strings.Join(verifiedProviders, ", "), server.ExternalIdentityProvider)
 }
 
@@ -206,7 +206,7 @@ func canonicalAudience(audiences []string) string {
 // audience is optional for oauth-device-code) are exempt.
 func injectedTokenAudienceGuard(identityProvider string, audiences []string) error {
 	if identityProvider == "injected-session-token" && len(identity.NormalizeAudiences(audiences)) == 0 {
-		return fmt.Errorf("config.injected_token_audience_unset: PODIUM_IDENTITY_PROVIDER=injected-session-token requires PODIUM_OAUTH_AUDIENCE to name at least one audience this registry answers to, so the required aud claim is verified on every token (§6.3.2)")
+		return fmt.Errorf("config.injected_token_audience_unset: PODIUM_IDENTITY_PROVIDER=injected-session-token requires PODIUM_OAUTH_AUDIENCE to name at least one audience this registry answers to, so the required aud claim is verified on every token")
 	}
 	return nil
 }
@@ -229,7 +229,7 @@ func runtimeKeyBootstrapGuard(identityProvider, path string, keys identity.Runti
 	if keys != nil && len(keys.All()) > 0 {
 		return nil
 	}
-	return fmt.Errorf("config.runtime_keys_unavailable: PODIUM_IDENTITY_PROVIDER=injected-session-token requires PODIUM_RUNTIME_KEYS_PATH to name a file carrying at least one trusted runtime signing key (§6.3.2), and the configured path %q carries none; write one with 'podium admin runtime register --keys-file', then restart the registry", path)
+	return fmt.Errorf("config.runtime_keys_unavailable: PODIUM_IDENTITY_PROVIDER=injected-session-token requires PODIUM_RUNTIME_KEYS_PATH to name a file carrying at least one trusted runtime signing key, and the configured path %q carries none; write one with 'podium admin runtime register --keys-file', then restart the registry", path)
 }
 
 // selectIdentityProvider resolves the §9.1 IdentityProvider for
@@ -378,10 +378,10 @@ func oidcJWTConfigGuard(identityProvider, issuer string, audiences []string) err
 	}
 	u, err := url.Parse(strings.TrimSpace(issuer))
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("config.invalid_issuer_scheme: PODIUM_IDENTITY_PROVIDER=oidc-jwt requires PODIUM_OAUTH_ISSUER to be an https URL (got %q); the registry fetches the OIDC discovery document and JWKS over this URL and an http endpoint lets a man-in-the-middle substitute a signing key (§6.3.3, §13.12)", issuer)
+		return fmt.Errorf("config.invalid_issuer_scheme: PODIUM_IDENTITY_PROVIDER=oidc-jwt requires PODIUM_OAUTH_ISSUER to be an https URL (got %q); the registry fetches the OIDC discovery document and JWKS over this URL and an http endpoint lets a man-in-the-middle substitute a signing key", issuer)
 	}
 	if len(identity.NormalizeAudiences(audiences)) == 0 {
-		return fmt.Errorf("config.oidc_jwt_audience_unset: PODIUM_IDENTITY_PROVIDER=oidc-jwt requires PODIUM_OAUTH_AUDIENCE set to this registry's endpoint so the required aud claim is verified on every forwarded token (§6.3.3, §13.12)")
+		return fmt.Errorf("config.oidc_jwt_audience_unset: PODIUM_IDENTITY_PROVIDER=oidc-jwt requires PODIUM_OAUTH_AUDIENCE set to this registry's endpoint so the required aud claim is verified on every forwarded token")
 	}
 	return nil
 }

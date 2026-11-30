@@ -28,11 +28,11 @@ func newAuditSeries() auditSeries {
 	return auditSeries{
 		queueDepth: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "podium_audit_queue_depth",
-			Help: "Audit records queued for an HTTP or OTLP destination (§8.3), by destination kind.",
+			Help: "Audit records queued for an HTTP or OTLP destination, by destination kind.",
 		}, []string{"destination"}),
 		dropped: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "podium_audit_dropped_total",
-			Help: "Audit records dropped for a destination (§8.3 Loss accounting), by destination kind and reason.",
+			Help: "Audit records dropped for a destination, by destination kind and reason.",
 		}, []string{"destination", "reason"}),
 	}
 }
