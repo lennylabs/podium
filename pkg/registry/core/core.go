@@ -86,6 +86,9 @@ type Registry struct {
 	// resolve to, for the rows a SQL store returns without them.
 	projection *projectionFieldCache
 	audit      AuditEmitter
+	// notFoundObserver fires once per load_artifact answered as not found,
+	// whatever the cause. Nil observes nothing.
+	notFoundObserver func()
 	sessionsMu sync.Mutex
 	sessions   map[sessionKey]string
 	// vector and embedder enable §4.7 hybrid retrieval. When both are
@@ -280,6 +283,20 @@ func (r *Registry) WithCacheObserver(observe func(hit bool)) *Registry {
 	if r.importCache != nil {
 		r.importCache.observe = observe
 	}
+	return r
+}
+
+// WithNotFoundObserver attaches a callback that fires once per LoadArtifact
+// answered with ErrNotFound. It feeds the §13.8 visibility-denial counter
+// without giving the core a metrics dependency. It fires alike for an ID that
+// does not exist and for one the caller cannot see, because a counter that
+// moved only for the second would tell a reader of the metrics that the ID
+// exists in a layer hidden from them. nil disables it. Returns the registry
+// for chaining.
+//
+// Spec: §13.8 (Metric content)
+func (r *Registry) WithNotFoundObserver(observe func()) *Registry {
+	r.notFoundObserver = observe
 	return r
 }
 
@@ -1631,6 +1648,12 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 			// learn-from-usage signal. Recorded only on success so denied
 			// and not-found calls do not inflate it.
 			r.usageCounts.recordLoad(ctx, r.TenantFor(ctx), res.Layer, res.ID)
+		}
+		// Spec: §13.8 (Metric content) — every not-found answer is observed,
+		// so the counter carries no signal the visibility.denied event's
+		// existence check would otherwise add.
+		if r.notFoundObserver != nil && errors.Is(err, ErrNotFound) {
+			r.notFoundObserver()
 		}
 		r.emit(ctx, ev)
 	}()
