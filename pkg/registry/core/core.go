@@ -510,7 +510,7 @@ func VisibilityOf(c store.LayerConfig) layer.Visibility {
 // layerFromConfig projects a stored layer config onto the visibility layer
 // the §4.6 evaluator consumes, at the given precedence.
 func layerFromConfig(c store.LayerConfig, precedence int) layer.Layer {
-	return layer.Layer{ID: c.ID, Precedence: precedence, Visibility: VisibilityOf(c)}
+	return layer.Layer{ID: c.ID, Precedence: precedence, Visibility: VisibilityOf(c), UserDefined: c.UserDefined}
 }
 
 // ----- LoadDomain ----------------------------------------------------------

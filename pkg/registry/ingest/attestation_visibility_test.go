@@ -478,6 +478,49 @@ func TestBootstrapVisibility_ChangeReachesTheEventStream(t *testing.T) {
 	}
 }
 
+// TestBootstrapVisibility_EventCarriesTheLayerClass covers the class of the
+// prior record on the cycle's event: §4.6 matches a user-defined layer's
+// users entry against the subject alone, so the scope names the class the
+// row held, and a row stored as user-defined is published as one.
+//
+// Spec: §4.6, §7.6
+func TestBootstrapVisibility_EventCarriesTheLayerClass(t *testing.T) {
+	t.Parallel()
+	for _, userDefined := range []bool{false, true} {
+		f := newAttestFixture(t, layer.TrustModeWarn)
+		f.bootstrapRow(layer.TrustModeWarn, store.LayerVisibility{Users: []string{"bob"}}, store.VisibilitySourceDeclared)
+		ctx := context.Background()
+		lc, err := f.st.GetLayerConfig(ctx, "tenant-1", "team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lc.UserDefined, lc.Owner = userDefined, "bob"
+		if err := f.st.PutLayerConfig(ctx, lc); err != nil {
+			t.Fatal(err)
+		}
+		f.layerConfig("visibility:\n  users: []\n")
+		claim, _, claimed, err := ingest.ClaimLayer(ctx, f.st, "tenant-1", "team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []bool
+		if _, err := ingest.Ingest(ctx, f.st, ingest.Request{
+			TenantID: "tenant-1", LayerID: "team", IngestClaim: claim,
+			Files: source.ConfinedFS(f.dir), Clock: f.clock, Attestation: f.cfg.Cycle(claimed, claim),
+			PublishEvent: func(_ context.Context, scope core.EventScope, typ string, _ map[string]any) {
+				if typ == "layer.config_changed" {
+					got = append(got, scope.PriorUserDefined)
+				}
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if want := []bool{userDefined}; !slices.Equal(got, want) {
+			t.Errorf("user_defined=%v: PriorUserDefined of the published events = %v, want %v", userDefined, got, want)
+		}
+	}
+}
+
 // TestBootstrapVisibility_ReplayOfAnOlderWiderSignedStateIsRefused covers a
 // party who restores an older signed state whose .layer-config was wider,
 // with its bundle: the mark refuses it as stale, the row keeps the newer
