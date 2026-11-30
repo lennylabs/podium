@@ -104,7 +104,9 @@ func (s decodeSite) String() string {
 const modulePrefix = "github.com/lennylabs/podium/"
 
 // recoverDecode turns a panic of the decode it is deferred in into an error.
-// yaml.v3 leaves no state behind a decode, so the caller can go on after it.
+// An Unmarshal or a Decode leaves no state behind, so the caller can go on
+// after it. A yaml.Decoder keeps its parser state after a panic, which is why
+// Documents stops at the first error and never reads the stream further.
 //
 // Every recovered panic is logged in one line that names the decode and the
 // panic value, so an operator sees which document failed. A document that
@@ -167,8 +169,8 @@ func panicStartsInModule() bool {
 		return strings.HasPrefix(fn, modulePrefix) || strings.HasPrefix(fn, "main.")
 	}
 	// Unreachable: a panic recovered by a deferred call of this package has
-	// the frame of Unmarshal or Decode below it, which is not in the
-	// standard library.
+	// the frame of Unmarshal, Decode, or decodeDocument below it, which is
+	// not in the standard library.
 	return false
 }
 

@@ -336,7 +336,7 @@ func checkImports(t *testing.T, f sourceFile) bool {
 			return true
 		}
 		if id, ok := sel.X.(*ast.Ident); ok && id.Name == name && (sel.Sel.Name == "Unmarshal" || sel.Sel.Name == "NewDecoder") {
-			t.Errorf("%s uses %s.%s; decode with yamlsafe.Unmarshal", f.path, name, sel.Sel.Name)
+			t.Errorf("%s uses %s.%s; decode with yamlsafe.Unmarshal, or yamlsafe.Documents for a stream", f.path, name, sel.Sel.Name)
 		}
 		return true
 	})
