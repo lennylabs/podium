@@ -444,6 +444,9 @@ func stampDeprecation(rec *ManifestRecord) {
 // Store is the SPI implementations satisfy. Methods take a
 // context.Context first per §9.3.
 type Store interface {
+	// SCIMDirectoryStore holds the §6.3.1 SCIM directory of each tenant.
+	SCIMDirectoryStore
+
 	// Tenants
 	CreateTenant(ctx context.Context, t Tenant) error
 	GetTenant(ctx context.Context, id string) (Tenant, error)
