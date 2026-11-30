@@ -141,11 +141,13 @@ Authoring rights stay with the source. Whoever can merge to a layer's tracked Gi
 
 ### Layers declared in `registry.yaml`
 
-The registry applies the `registry.layers` list at every start, so `registry.yaml` is where a declared layer's visibility and registration change:
+The registry applies the `registry.layers` list at every start. The start rewrites each declared layer's source (`repo` and its credential, `ref`, `root`, or `local_path`), its `git_provider` and `force_push_policy`, its visibility, its trust policy, and its position in the list, and it writes the layer with no owner. `registry.yaml` is therefore where those change:
 
-- An update that would change the visibility of a declared layer, and a registration under its ID with another visibility, are refused with `registry.invalid_argument`. Edit the layer's `visibility:` block and restart the registry. An update that restates the stored visibility, or that changes another member such as `ref`, is accepted.
+- An update that would change one of those members, and a registration under the layer's ID that would change one, are refused with `registry.invalid_argument`. The message names the members. Edit the entry in `registry.yaml` and restart the registry.
+- A reorder that would move a declared layer to another position is refused with `registry.invalid_argument`. Change the order of the entries in `registry.yaml`. A reorder of other layers that leaves the declared layers where they are applies.
 - An unregister of a declared layer is refused with `registry.invalid_argument`.
-- To remove a declared layer, delete its entry from `registry.yaml` and restart the registry. The layer stays registered as an admin-defined layer with its stored visibility, so then unregister it with `podium layer unregister <id>`.
+- A request that restates the stored values, such as a layer object a client read and sends back, is accepted. A webhook-secret rotation is accepted, and the next start removes the secret, as [Keeping layers current](layer-sources#keeping-layers-current) describes.
+- To remove a declared layer, delete its entry from `registry.yaml` and restart the registry. The layer stays registered as an admin-defined layer with its stored visibility and source. Each start logs a warning that names it, until it is unregistered with `podium layer unregister <id>` or registered again under its ID with `podium layer register`.
 
 ---
 
@@ -168,7 +170,7 @@ podium layer reorder alice-scratch alice-personal
 - A deployment with no identity provider has no authenticated callers, so the local operator reorders any layer.
 - A deployment in public mode reorders a layer only for a request that carries `PODIUM_OPERATOR_TOKEN`, as [Public mode](../modes/single-node#public-mode) describes.
 
-A layer declared in the `registry.layers` list of `registry.yaml` is re-seeded from that file in list order at every restart, so a reorder of it reverts. Change its position in `registry.yaml` to make a new order durable.
+A layer declared in the `registry.layers` list of `registry.yaml` takes its position from that file at every start, so a reorder that would move it is refused with `registry.invalid_argument`. Change its position in `registry.yaml`.
 
 ---
 

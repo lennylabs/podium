@@ -168,8 +168,10 @@ From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII let
 
 From 0.8.0, the layer endpoints refuse the writes that the next start would undo on a layer declared in `registry.yaml`. In 0.7.0 they were answered with success and reverted at the next start.
 
-- An update that would change the visibility of a declared layer, and a registration under its ID with another visibility, are refused with `400 registry.invalid_argument`. Change the `visibility:` block in `registry.yaml` and restart the registry instead. Automation that narrows a declared layer through the API stops working and moves to the file.
+- An update or a registration that would change a declared layer's visibility, `repo` or its credential, `ref`, `root`, `local_path`, `git_provider`, `force_push_policy`, or owner is refused with `400 registry.invalid_argument`. Change the entry in `registry.yaml` and restart the registry instead. Automation that changes a declared layer through the API stops working and moves to the file.
+- A reorder that would move a declared layer to another position is refused with `400 registry.invalid_argument`, and writes no order. Change the order of the entries in `registry.yaml`.
 - An unregister of a declared layer is refused with `400 registry.invalid_argument`. Delete the entry from `registry.yaml`, restart the registry, and then unregister the layer, which stays registered with its stored visibility until then.
+- The first start of 0.8.0 adds a `declared` column to the layer table of the SQLite and Postgres stores and sets it on each declared layer. From then on, each start logs a warning for a registered layer whose entry was removed from `registry.yaml`, until it is unregistered or registered again under its ID. A layer whose entry was removed before the upgrade carries no marker and draws no warning.
 - A rollback to 0.7.0 needs no step.
 
 ### Writes on an unregistered layer

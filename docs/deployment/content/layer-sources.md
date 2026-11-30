@@ -75,7 +75,7 @@ registry:
 
 A document that starts at `layers:` parses to an empty config, and the registry ignores it without reporting an error.
 
-The registry re-seeds every declared layer from `registry.yaml` at each start, in list order. The declaration is authoritative for the fields it carries, so a change made over the CLI or the API to a declared layer reverts at the next start. A declared `git` layer is seeded without an ingest. Run `podium layer reingest <id>` after the first start, or use one of the mechanisms under [Keeping layers current](#keeping-layers-current).
+The registry re-seeds every declared layer from `registry.yaml` at each start, in list order. The declaration is authoritative for the fields it carries, so the CLI and the API refuse a change to them on a declared layer with `registry.invalid_argument`, as [Layers declared in `registry.yaml`](layers#layers-declared-in-registryyaml) describes. A declared `git` layer is seeded without an ingest. Run `podium layer reingest <id>` after the first start, or use one of the mechanisms under [Keeping layers current](#keeping-layers-current).
 
 A declared layer never holds a webhook secret, so a Git host cannot push to it. [Webhooks](#webhooks) states the consequence and the alternatives.
 
