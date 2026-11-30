@@ -1,7 +1,7 @@
 ---
 title: Upgrade notes
 nav_order: 5
-description: "Release-specific upgrade steps, newest release first: the 0.8.0 attestation bundles that name another layer's versions, the resolution cache of podium-mcp per identity, the Git snapshot deadline and bounded Git fetch, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
+description: "Release-specific upgrade steps, newest release first: the 0.8.0 attestation bundles that name another layer's versions, the resolution cache of podium-mcp per identity, the Git snapshot deadline and bounded Git fetch, the email_verified requirement for email matching, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
 ---
 
 # Upgrade notes
@@ -295,6 +295,17 @@ From 0.8.0, a filesystem-source `podium sync`, `podium lint`, and the podium-mcp
 
 - A workspace whose overlay path is a symbolic link starts serving the overlay's artifacts and domains after the upgrade. Remove the link to keep the overlay empty.
 - A rollback to 0.7.0 needs no step.
+
+### Email matching requires `email_verified`
+
+From 0.8.0, under `oidc-jwt` and `injected-session-token`, the registry records a token's `email` claim only when the token's `email_verified` claim is `true` (the JSON boolean or the string `"true"`). A `users:` entry and a SCIM `userName` that hold an email address match only that verified email. 0.7.0 matched the `email` claim whatever `email_verified` held, so a caller whose identity provider let them set an unverified address could claim another user's layer. `trusted-headers` is unchanged: the registry treats `X-Podium-User-Email` as verified.
+
+- Before the upgrade, check whether the tokens your identity provider issues carry `email_verified: true`. A caller whose layer access depends on an email-address `users:` entry or SCIM `userName`, and whose token carries no `email_verified: true`, loses that access after the upgrade.
+- Microsoft Entra ID access tokens carry no `email_verified` claim. Change such `users:` entries and SCIM `userName` values to subjects.
+- A runtime that mints injected session tokens adds `email_verified: true` to a token whose `email` it has verified.
+- `PODIUM_ACCEPT_UNVERIFIED_EMAIL=true`, or `identity_provider.accept_unverified_email: true`, restores the 0.7.0 matching. Set it only when the identity provider issues no unverified address.
+- The audit record and the `GET /v1/ui/session` response carry the verified email only, so they carry no email for a token without `email_verified: true`.
+- A rollback to 0.7.0 needs no step. 0.7.0 ignores the setting.
 
 ### Identity provider values the registry does not recognize
 

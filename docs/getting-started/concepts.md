@@ -236,7 +236,7 @@ Each layer declares its visibility independently:
 | `public: true` | Anyone, including unauthenticated callers. |
 | `organization: true` | Any authenticated user in the tenant org. |
 | `groups: [<oidc-group>, ...]` | Members of the listed OIDC groups. |
-| `users: [<user-id>, ...]` | Listed user identifiers, by OIDC subject or email. A user-defined layer matches its owner's subject only. |
+| `users: [<user-id>, ...]` | Listed user identifiers, by OIDC subject or verified email. A user-defined layer matches its owner's subject only. |
 
 Multiple fields combine as a union. The registry enforces visibility on every
 call. It does not consult Git permissions or other source-side controls at

@@ -141,6 +141,7 @@ Notes:
 - The registry process does not serve that document itself. Discovery succeeds only when a fronting proxy or gateway publishes it. Otherwise, pass `--issuer` or set `PODIUM_OAUTH_AUTHORIZATION_ENDPOINT`.
 - Setting `PODIUM_NO_BROWSER` to a truthy value (`1`, `true`, `yes`, or `on`) has the same effect as `--no-browser`, for headless and CI environments.
 - Tokens are cached in the OS keychain, keyed by registry URL, so several registries can be authenticated at the same time.
+- On success without `--json`, when the IdP returns an ID token, `podium login` prints the identity it decodes from that token on stderr, for example `Logged in as: sub=alice email=alice@acme.com groups=engineering,finance`. A field the token does not carry is left out. An email the token does not mark verified, meaning its `email_verified` claim is not `true`, is printed as `email=alice@acme.com (unverified)`, because by default the registry does not match such an email against `users:` entries or SCIM group members. A registry that sets `PODIUM_ACCEPT_UNVERIFIED_EMAIL` matches it. [Verified email](../deployment/content/access-control#verified-email) describes the rule.
 - `podium login` is a no-op when the resolved registry is a filesystem path or one of the loopback defaults, `http://127.0.0.1:8080` or `http://localhost:8080`. It reports that the registry needs no authentication and exits.
 - A single-node server published at any other URL runs the full device-code flow, so a deployment that configures `oidc-jwt` authenticates the CLI through this command.
 - Where the registry enables the browser flow, the registry signs a browser in through its own authorization-code exchange instead.
@@ -1077,7 +1078,7 @@ podium layer register --id <id> --repo <git-url> [--ref <ref>] [--root <subpath>
 | `--public` | Public visibility. |
 | `--organization` | Organization-wide visibility. |
 | `--group <oidc-group>` | Grant visibility to an OIDC group. Repeatable. |
-| `--user <oidc-sub-or-email>` | Grant visibility to an OIDC subject or email. Repeatable. |
+| `--user <oidc-sub-or-email>` | Grant visibility to an OIDC subject or verified email. Repeatable. |
 | Trust flags | Set the layer's trust policy. See [Trust policy flags](#trust-policy-flags). |
 | `--trust-preset github-actions` | Resolve the trust policy from the repository's record on GitHub. See [Trust preset](#trust-preset). |
 
@@ -1173,7 +1174,7 @@ A `--repo` that carries a credential in its URL is refused with `details.constra
 Visibility flags set who can see the layer. They apply to an admin-defined layer. A user-defined layer takes the fixed visibility `users: [<owner>]` instead.
 
 - `--public` sets public visibility, and `--organization` sets organization-wide visibility.
-- `--group` grants visibility to an OIDC group, and `--user` grants visibility to an OIDC subject or email. Both are repeatable.
+- `--group` grants visibility to an OIDC group, and `--user` grants visibility to an OIDC subject or verified email. Both are repeatable.
 - On a registry that authenticates callers, `--public`, `--organization`, `--group`, and `--user` each require the per-tenant `admin` role.
 
 The registry reads `--owner`, `--public`, `--organization`, `--group`, and `--user` on a tenant admin's registration alone. This is the admin-only fields rule:
