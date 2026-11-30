@@ -169,10 +169,11 @@ From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII let
 From 0.8.0, a stored `DOMAIN.md` follows the lifecycle of its layer's artifacts. In 0.7.0, a `DOMAIN.md` record was never removed: one deleted from the source, and every one of an unregistered or purged layer, stayed served.
 
 - The first start of 0.8.0 adds a `deleted_at` column to the `domains` table of the SQLite and Postgres stores.
-- A `DOMAIN.md` of a layer that is unregistered when the upgrade runs is hidden from then on, and a restore of the layer serves it again.
-- A `DOMAIN.md` that 0.7.0 kept for a layer that was purged before the upgrade stays stored, because no layer row names it. A registry in public mode or with no identity provider serves it, and so does a layer later registered under its ID. Find such records with `SELECT tenant_id, layer, path FROM domains WHERE (tenant_id, layer) NOT IN (SELECT tenant_id, id FROM layer_configs)` against the metadata store, run in each tenant schema on Postgres, and delete them.
+- The first start of 0.8.0 soft-deletes, once, the `DOMAIN.md` records 0.7.0 kept behind an unregister. A record of a layer that is unregistered when the upgrade runs takes the layer's unregister time, so a restore of the layer serves it again and a registration under its ID does not. A record of a layer that the purge removed before the upgrade takes the start's time, and the purge deletes it at the end of the recovery window. The start logs the two counts in a line that begins `unserved domains:`, and records that it ran.
+- A registration under the ID of an unregistered layer, or of a layer the store does not hold, soft-deletes every `DOMAIN.md` record still served under that ID before it registers the layer.
+- An ingest that cannot read a `DOMAIN.md` of its source, or cannot walk a directory of it, fails before it stores or removes anything, as one that cannot read a package does. In 0.7.0 it skipped the file.
 - A `DOMAIN.md` that was deleted from the source before the upgrade is removed by the first completed ingest of its layer on 0.8.0. Reingest the layers whose `DOMAIN.md` files changed.
-- A rollback to 0.7.0 needs no step. 0.7.0 ignores the `deleted_at` column and serves every record again, the removed ones included, until 0.8.0 runs again.
+- A rollback to 0.7.0 needs no step. 0.7.0 ignores the `deleted_at` column and serves every record again, the removed ones included. On Postgres, a `DOMAIN.md` that 0.8.0 removed and that returns to the source while 0.7.0 runs keeps its tombstone, because the 0.7.0 Postgres store rewrites only the record's text; after returning to 0.8.0, reingest the layers whose `DOMAIN.md` files came back. The SQLite store clears the tombstone in that case.
 
 ### Ingests that an unregister overtakes
 
