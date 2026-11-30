@@ -279,6 +279,15 @@ From 0.8.0, every vector records the layer of the artifact or `DOMAIN.md` it emb
 - A vector that 0.7.0 wrote records no layer, and 0.8.0 does not return it to any search. Run `podium admin reembed` with no flags in each tenant after the upgrade. An ingest does not rewrite the vector of an unchanged version, so until the re-embed runs, search ranks those artifacts by text alone. An outbox row that 0.7.0 queued is written with no layer as well, and the re-embed rewrites it.
 - A rollback to 0.7.0 needs no step: 0.7.0 ignores the `layer` column and the layer fields. A vector that 0.7.0 writes records no layer, so run the re-embed again after a later upgrade to 0.8.0.
 
+### Layer purge deletes the layer's vectors
+
+From 0.8.0, the store retention sweep deletes an unregistered layer's search vectors, those of its artifacts and of its `DOMAIN.md` files, when it purges the layer at the end of the recovery window. 0.7.0 purged the layer's records and left its vectors in the vector backend.
+
+- The sweep deletes the vectors before it purges any layer. When the vector backend does not confirm a deletion, the sweep logs `store retention: purge expired layer deletions deferred` and purges no layer until a later run deletes the vectors. An unreachable managed backend therefore delays the purge of expired layers.
+- On Pinecone the deletion is a delete by metadata filter, on Qdrant Cloud a delete by payload filter, and on Weaviate Cloud a batch delete.
+- Vectors that record no layer, such as those 0.7.0 wrote, are not deleted by the sweep. A full `podium admin reembed` rewrites the vectors of the layers that are registered.
+- A rollback to 0.7.0 needs no step.
+
 ## 0.7.0
 
 ### Rollback floor for the layer credential columns

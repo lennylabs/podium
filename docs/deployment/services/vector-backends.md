@@ -30,6 +30,8 @@ Every vector the registry writes records the layer of the artifact or `DOMAIN.md
 | Weaviate Cloud | The `layer` text property of each object. A collection created with a fixed schema needs this property. |
 | Qdrant Cloud | The `layer` payload field. The registry creates a keyword payload index on it beside the one on `tenant_id`. |
 
+When the store retention sweep purges an unregistered layer at the end of its recovery window, it deletes that layer's vectors from the backend first: a `DELETE` by layer on pgvector and sqlite-vec, a delete by metadata filter on Pinecone, a delete by payload filter on Qdrant Cloud, and a batch delete on Weaviate Cloud. A sweep whose deletion fails purges no layer and retries on its next run.
+
 A vector written before the registry recorded layers matches no search. Run `podium admin reembed` with no flags in each tenant after upgrading to a release that records layers.
 
 ---
