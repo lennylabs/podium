@@ -17,7 +17,7 @@ The registry does not verify the headers, so `trusted-headers` depends on every 
 | `X-Podium-User-Sub` | The caller's subject. A request without it is anonymous. |
 | `X-Podium-User-Email` | The caller's email. The registry treats it as the caller's verified email, so the gateway sets it only to an address its identity provider verified. |
 | `X-Podium-User-Groups` | The caller's groups, comma-separated. |
-| `X-Podium-User-Org` | The caller's organization, which a multi-tenant registry routes by. A single-tenant registry ignores it. |
+| `X-Podium-User-Org` | The caller's organization, which a multi-tenant registry routes by. A single-tenant registry ignores it unless `PODIUM_EXPECTED_ORGANIZATION` is set, in which case a caller whose header is absent or differs is anonymous. |
 | `X-Podium-Proxy-Secret` | The shared secret matched against `PODIUM_TRUSTED_PROXY_SECRET`. |
 
 When `PODIUM_TRUSTED_PROXY_SECRET` is set, the registry honors the identity headers only on a request whose `X-Podium-Proxy-Secret` matches it under a constant-time comparison, and treats any other request as anonymous. When the secret is unset, the registry ignores `X-Podium-Proxy-Secret` and honors the identity headers on every request.
