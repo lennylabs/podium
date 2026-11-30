@@ -39,34 +39,53 @@ func mr(id, version, hash string) ManifestRecord {
 func TestVectorOutbox_PutFollowsTheClaim(t *testing.T) {
 	for name, ob := range outboxBackends(t) {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
 			st := ob.(Store)
-			if err := st.CreateTenant(ctx, Tenant{ID: "default"}); err != nil {
+			if err := st.CreateTenant(context.Background(), Tenant{ID: "default"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.PutLayerConfig(ctx, LayerConfig{TenantID: "default", ID: "L", SourceType: "local", LocalPath: "/x"}); err != nil {
-				t.Fatal(err)
-			}
-			if _, _, err := st.ClaimLayerIngest(ctx, "default", "L", "c1"); err != nil {
-				t.Fatal(err)
-			}
-			now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-			put := func(id string) error {
-				rec := mr(id, "1.0.0", "sha256:"+id)
-				rec.Layer = "L"
-				return ob.PutManifestWithVectorPending(ctx, rec, VectorPending{TenantID: "default", ArtifactID: id, Version: "1.0.0", Text: "t", EnqueuedAt: now, NextRetryAt: now}, "c1")
-			}
-			held := put("a")
-			if err := st.DeleteLayerConfig(ctx, "default", "L"); err != nil {
-				t.Fatal(err)
-			}
-			after := put("b")
-			rows, _ := st.ListManifestsIncludingDeleted(ctx, "default")
-			depth, _, _ := ob.VectorOutboxStats(ctx)
-			if held != nil || !errors.Is(after, ErrIngestSuperseded) || len(rows) != 1 || depth != 1 {
-				t.Errorf("held=%v after=%v rows=%d depth=%d, want nil, ErrIngestSuperseded, 1, 1", held, after, len(rows), depth)
-			}
+			outboxClaimCase(t, st, ob, "default")
 		})
+	}
+}
+
+// TestVectorOutbox_PutFollowsTheClaimPostgres runs the claimed outbox put on
+// Postgres, whose transaction reads the layer row FOR UPDATE where it holds
+// the claim. It skips without PODIUM_POSTGRES_DSN.
+//
+// Spec: §7.3.1 (Removed artifacts), §4.7.2
+func TestVectorOutbox_PutFollowsTheClaimPostgres(t *testing.T) {
+	tenant := "outbox-claim-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	p, _ := openPostgresOrg(t, tenant)
+	outboxClaimCase(t, p, p, tenant)
+}
+
+// outboxClaimCase puts one version while the live layer holds the claim and
+// one after an unregister cleared it, and checks that only the first wrote
+// its manifest and its outbox row.
+func outboxClaimCase(t *testing.T, st Store, ob VectorOutbox, tenant string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := st.PutLayerConfig(ctx, LayerConfig{TenantID: tenant, ID: "L", SourceType: "local", LocalPath: "/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.ClaimLayerIngest(ctx, tenant, "L", "c1"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	put := func(id string) error {
+		rec := mr(id, "1.0.0", "sha256:"+id)
+		rec.TenantID, rec.Layer = tenant, "L"
+		return ob.PutManifestWithVectorPending(ctx, rec, VectorPending{TenantID: tenant, ArtifactID: id, Version: "1.0.0", Text: "t", EnqueuedAt: now, NextRetryAt: now}, "c1")
+	}
+	held := put("a")
+	if err := st.DeleteLayerConfig(ctx, tenant, "L"); err != nil {
+		t.Fatal(err)
+	}
+	after := put("b")
+	rows, _ := st.ListManifestsIncludingDeleted(ctx, tenant)
+	keys, _ := ob.ListVectorPendingKeys(ctx, tenant)
+	if held != nil || !errors.Is(after, ErrIngestSuperseded) || len(rows) != 1 || len(keys) != 1 {
+		t.Errorf("held=%v after=%v rows=%d outbox=%d, want nil, ErrIngestSuperseded, 1, 1", held, after, len(rows), len(keys))
 	}
 }
 

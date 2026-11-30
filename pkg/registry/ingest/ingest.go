@@ -865,9 +865,20 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 			}
 		}
 
-		// Populate cross-type dependency edges for §4.7.3.
+		// Populate cross-type dependency edges for §4.7.3. Each edge names
+		// the layer and is written under the cycle's claim, so an edge of a
+		// cycle an unregister superseded is not recorded and an edge follows
+		// its layer through unregister, restore, and purge.
+		//
+		// Spec: §7.3.1 (Removed artifacts), §8.4
 		for _, edge := range edgesFor(rec.Artifact, rec.ID, serverIDs) {
-			if err := st.PutDependency(ctx, req.TenantID, edge); err != nil {
+			edge.Layer = req.LayerID
+			err := st.PutDependency(ctx, req.TenantID, edge, req.IngestClaim)
+			if errors.Is(err, store.ErrIngestSuperseded) {
+				res.Removed, res.Superseded = []string{}, true
+				return res, nil
+			}
+			if err != nil {
 				return nil, err
 			}
 		}

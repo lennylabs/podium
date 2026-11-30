@@ -117,7 +117,9 @@ func (s *SQLite) applySchema() error {
 			tenant_id TEXT NOT NULL,
 			from_artifact TEXT NOT NULL,
 			to_artifact TEXT NOT NULL,
-			kind TEXT NOT NULL
+			kind TEXT NOT NULL,
+			layer TEXT NOT NULL DEFAULT '',
+			deleted_at TEXT
 		)`,
 		`CREATE TABLE IF NOT EXISTS admin_grants (
 			user_id TEXT NOT NULL,
@@ -570,9 +572,7 @@ func sqliteRevive(ctx context.Context, ex execContexter, rec ManifestRecord, ing
 // while the unregister ran, is therefore served by no read.
 //
 // Spec: §8.4
-const manifestLayerLive = `NOT EXISTS (
-			SELECT 1 FROM layer_configs l
-			WHERE l.tenant_id = manifests.tenant_id AND l.id = manifests.layer AND l.deleted_at IS NOT NULL)`
+var manifestLayerLive = layerNotUnregistered("manifests")
 
 // rowsChanged reports whether a statement changed any row, passing its error
 // through. Both SQL stores' restore updates read it.
@@ -1080,21 +1080,35 @@ func (s *SQLite) ListDomains(ctx context.Context, tenantID string) ([]DomainReco
 	return out, rows.Err()
 }
 
-// PutDependency records a dependency edge.
-func (s *SQLite) PutDependency(ctx context.Context, tenantID string, edge DependencyEdge) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO dependencies (tenant_id, from_artifact, to_artifact, kind)
-		VALUES (?, ?, ?, ?)`,
-		tenantID, edge.From, edge.To, edge.Kind)
-	return err
+// PutDependency records a dependency edge. With a claim it runs in one
+// transaction that first checks, with the write lock taken, that the live
+// layer edge.Layer holds the claim.
+func (s *SQLite) PutDependency(ctx context.Context, tenantID string, edge DependencyEdge, claim string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if claim != "" {
+		if err := sqliteLockClaim(ctx, tx, tenantID, edge.Layer, claim); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO dependencies (tenant_id, from_artifact, to_artifact, kind, layer)
+		VALUES (?, ?, ?, ?, ?)`,
+		tenantID, edge.From, edge.To, edge.Kind, edge.Layer); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DependentsOf returns every §4.7.3 edge whose To matches artifactID.
 func (s *SQLite) DependentsOf(ctx context.Context, tenantID, artifactID string) ([]DependencyEdge, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT from_artifact, to_artifact, kind
+		SELECT from_artifact, to_artifact, kind, layer
 		FROM dependencies
-		WHERE tenant_id = ? AND to_artifact = ? AND `+indexedEdgeKindsSQL+`
+		WHERE tenant_id = ? AND to_artifact = ? AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL+`
 		ORDER BY from_artifact, kind`,
 		tenantID, artifactID)
 	if err != nil {
@@ -1104,7 +1118,7 @@ func (s *SQLite) DependentsOf(ctx context.Context, tenantID, artifactID string) 
 	var out []DependencyEdge
 	for rows.Next() {
 		var e DependencyEdge
-		if err := rows.Scan(&e.From, &e.To, &e.Kind); err != nil {
+		if err := rows.Scan(&e.From, &e.To, &e.Kind, &e.Layer); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -1117,7 +1131,7 @@ func (s *SQLite) DependencyInDegree(ctx context.Context, tenantID string) (map[s
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT to_artifact, COUNT(DISTINCT from_artifact)
 		FROM dependencies
-		WHERE tenant_id = ? AND `+indexedEdgeKindsSQL+`
+		WHERE tenant_id = ? AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL+`
 		GROUP BY to_artifact`,
 		tenantID)
 	if err != nil {
@@ -1220,9 +1234,35 @@ func (s *SQLite) IsOperator(ctx context.Context, identity string) (bool, error) 
 }
 
 // PutLayerConfig is the registration write: it inserts the row, or replaces
-// the held row, live or soft-deleted, with cfg, its tombstone included.
+// the held row, live or soft-deleted, with cfg, its tombstone included. In the
+// same transaction, a registration over a layer the store holds no live row
+// for first tombstones every row still live under the ID, with the held
+// layer's unregister time or, for an absent layer, the current time.
+//
+// Spec: §8.4
 func (s *SQLite) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
-	return sqlitePutLayer(ctx, s.db, cfg)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var deleted sql.NullString
+	switch err := tx.QueryRowContext(ctx, `
+		SELECT deleted_at FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID).Scan(&deleted); {
+	case errors.Is(err, sql.ErrNoRows):
+		deleted = sql.NullString{String: time.Now().UTC().Format(time.RFC3339Nano), Valid: true}
+	case err != nil:
+		return err
+	}
+	if deleted.Valid {
+		if err := sqliteTombstoneLayerRows(ctx, tx, cfg.TenantID, cfg.ID, deleted.String); err != nil {
+			return err
+		}
+	}
+	if err := sqlitePutLayer(ctx, tx, cfg); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // PutLayerConfigKeepingVisibility writes cfg over the live row and keeps its
@@ -1389,12 +1429,25 @@ func (s *SQLite) DeleteLayerConfig(ctx context.Context, tenantID, id string) err
 		WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL`, now, tenantID, id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE manifests SET deleted_at = ?
-		WHERE tenant_id = ? AND layer = ? AND deleted_at IS NULL`, now, tenantID, id); err != nil {
+	if err := sqliteTombstoneLayerRows(ctx, tx, tenantID, id, now); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// sqliteTombstoneLayerRows stamps every live row the layer contributed to the
+// layerRowTables with stamp, in tx.
+//
+// Spec: §8.4
+func sqliteTombstoneLayerRows(ctx context.Context, tx *sql.Tx, tenantID, layerID, stamp string) error {
+	for _, table := range layerRowTables {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+table+` SET deleted_at = ?
+			WHERE tenant_id = ? AND layer = ? AND deleted_at IS NULL`, stamp, tenantID, layerID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RestoreLayerConfig clears the soft-delete tombstone on a layer and on the
@@ -1410,12 +1463,14 @@ func (s *SQLite) RestoreLayerConfig(ctx context.Context, tenantID, id string) er
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE manifests SET deleted_at = NULL
-		WHERE tenant_id = ? AND layer = ? AND deleted_at = (
-			SELECT deleted_at FROM layer_configs WHERE tenant_id = ? AND id = ?)`,
-		tenantID, id, tenantID, id); err != nil {
-		return err
+	for _, table := range layerRowTables {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+table+` SET deleted_at = NULL
+			WHERE tenant_id = ? AND layer = ? AND deleted_at = (
+				SELECT deleted_at FROM layer_configs WHERE tenant_id = ? AND id = ?)`,
+			tenantID, id, tenantID, id); err != nil {
+			return err
+		}
 	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE layer_configs SET deleted_at = NULL
@@ -1466,19 +1521,22 @@ func (s *SQLite) PurgeExpiredLayerDeletions(ctx context.Context, before time.Tim
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff); err != nil {
-		return 0, err
-	}
 	// Spec: §8.4 — every row of a purged layer goes, a live one included, so
-	// no later holder of the ID is served it.
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE (tenant_id, layer) IN (
-			SELECT tenant_id, id FROM layer_configs
-			WHERE deleted_at IS NOT NULL AND deleted_at < ?)`, cutoff); err != nil {
-		return 0, err
+	// no later holder of the ID is served it, and a row tombstoned in a live
+	// layer ends its window on its own clock.
+	for _, table := range layerRowTables {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM `+table+`
+			WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM `+table+`
+			WHERE (tenant_id, layer) IN (
+				SELECT tenant_id, id FROM layer_configs
+				WHERE deleted_at IS NOT NULL AND deleted_at < ?)`, cutoff); err != nil {
+			return 0, err
+		}
 	}
 	// Spec: §8.7 — the counts are keyed by layer identifier, so they go with
 	// the layer; left behind, they would report to a later layer that

@@ -14,7 +14,7 @@ type Memory struct {
 	mu        sync.Mutex
 	tenants   map[string]Tenant
 	manifests map[string]ManifestRecord
-	deps      map[string][]DependencyEdge
+	deps      map[string][]storedEdge
 	admins    map[string]AdminGrant // key: userID + "/" + orgID
 	// operators holds instance-level operator grants (§4.7.1 Operator
 	// role), keyed by identity with no org scope.
@@ -48,7 +48,7 @@ func NewMemory() *Memory {
 	return &Memory{
 		tenants:       map[string]Tenant{},
 		manifests:     map[string]ManifestRecord{},
-		deps:          map[string][]DependencyEdge{},
+		deps:          map[string][]storedEdge{},
 		admins:        map[string]AdminGrant{},
 		operators:     map[string]bool{},
 		layers:        map[string]LayerConfig{},
@@ -463,12 +463,31 @@ func (s *Memory) ListDomains(_ context.Context, tenantID string) ([]DomainRecord
 	return out, nil
 }
 
-// PutDependency records a dependency edge.
-func (s *Memory) PutDependency(_ context.Context, tenantID string, edge DependencyEdge) error {
+// PutDependency records a dependency edge while the live layer edge.Layer
+// holds claim, checked under the store lock. An empty claim records it
+// unconditionally.
+func (s *Memory) PutDependency(_ context.Context, tenantID string, edge DependencyEdge, claim string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.deps[tenantID] = append(s.deps[tenantID], edge)
+	if claim != "" && !s.holdsClaimLocked(tenantID, edge.Layer, claim) {
+		return ErrIngestSuperseded
+	}
+	s.deps[tenantID] = append(s.deps[tenantID], storedEdge{edge: edge})
 	return nil
+}
+
+// servedEdgesLocked returns the tenant's edges that are not tombstoned and
+// whose layer is not soft-deleted. The caller holds s.mu.
+//
+// Spec: §8.4, §4.7.3
+func (s *Memory) servedEdgesLocked(tenantID string) []DependencyEdge {
+	var out []DependencyEdge
+	for _, e := range s.deps[tenantID] {
+		if e.deletedAt == nil && !s.layerUnregisteredLocked(tenantID, e.edge.Layer) {
+			out = append(out, e.edge)
+		}
+	}
+	return out
 }
 
 // DependentsOf returns every §4.7.3 edge ending at artifactID.
@@ -476,7 +495,7 @@ func (s *Memory) DependentsOf(_ context.Context, tenantID, artifactID string) ([
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []DependencyEdge
-	for _, e := range s.deps[tenantID] {
+	for _, e := range s.servedEdgesLocked(tenantID) {
 		if e.To == artifactID && isIndexedEdgeKind(e.Kind) {
 			out = append(out, e)
 		}
@@ -492,7 +511,7 @@ func (s *Memory) DependencyInDegree(_ context.Context, tenantID string) (map[str
 	// that both delegates to a target and names it under mcpServers counts
 	// once. An edge of a kind §4.7.3 does not define is not read.
 	sources := map[string]map[string]struct{}{}
-	for _, e := range s.deps[tenantID] {
+	for _, e := range s.servedEdgesLocked(tenantID) {
 		if e.To == "" || e.From == "" || !isIndexedEdgeKind(e.Kind) {
 			continue
 		}
@@ -589,6 +608,14 @@ func (s *Memory) PutLayerConfig(_ context.Context, cfg LayerConfig) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Spec: §8.4 — a registration over a layer the store holds no live row
+	// for first tombstones the rows still live under the ID.
+	switch held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]; {
+	case !ok:
+		s.tombstoneLayerRowsLocked(cfg.TenantID, cfg.ID, time.Now().UTC())
+	case held.DeletedAt != nil:
+		s.tombstoneLayerRowsLocked(cfg.TenantID, cfg.ID, *held.DeletedAt)
+	}
 	s.putLayerLocked(cfg)
 	return nil
 }
@@ -713,12 +740,7 @@ func (s *Memory) DeleteLayerConfig(_ context.Context, tenantID, id string) error
 	cfg.DeletedAt = &now
 	s.layers[layerKey(tenantID, id)] = cfg
 	delete(s.ingestClaims, layerKey(tenantID, id))
-	for key, rec := range s.manifests {
-		if rec.TenantID == tenantID && rec.Layer == id && rec.DeletedAt == nil {
-			rec.DeletedAt = &now
-			s.manifests[key] = rec
-		}
-	}
+	s.tombstoneLayerRowsLocked(tenantID, id, now)
 	return nil
 }
 
@@ -738,12 +760,7 @@ func (s *Memory) RestoreLayerConfig(_ context.Context, tenantID, id string) erro
 	unregisteredAt := *cfg.DeletedAt
 	cfg.DeletedAt = nil
 	s.layers[layerKey(tenantID, id)] = cfg
-	for key, rec := range s.manifests {
-		if rec.TenantID == tenantID && rec.Layer == id && rec.DeletedAt != nil && rec.DeletedAt.Equal(unregisteredAt) {
-			rec.DeletedAt = nil
-			s.manifests[key] = rec
-		}
-	}
+	s.restoreLayerRowsLocked(tenantID, id, unregisteredAt)
 	return nil
 }
 
@@ -772,23 +789,11 @@ func (s *Memory) PurgeExpiredLayerDeletions(_ context.Context, before time.Time)
 		if cfg.DeletedAt != nil && cfg.DeletedAt.Before(before) {
 			delete(s.layers, key)
 			n++
-			// Spec: §8.4 — every row of the purged layer goes, a live one
-			// included, so no later holder of the ID is served it.
-			for mk, rec := range s.manifests {
-				if rec.TenantID == cfg.TenantID && rec.Layer == cfg.ID {
-					delete(s.manifests, mk)
-				}
-			}
+			s.purgeLayerRowsLocked(cfg.TenantID, cfg.ID)
 			s.deleteLayerUsageLocked(cfg.TenantID, cfg.ID)
 		}
 	}
-	// Spec: §7.3.1 (Removed artifacts), §8.4 — a row tombstoned in a live
-	// layer ends its window on its own clock.
-	for mk, rec := range s.manifests {
-		if rec.DeletedAt != nil && rec.DeletedAt.Before(before) {
-			delete(s.manifests, mk)
-		}
-	}
+	s.purgeExpiredRowsLocked(before)
 	s.sweepAttestationsLocked()
 	return n, nil
 }
