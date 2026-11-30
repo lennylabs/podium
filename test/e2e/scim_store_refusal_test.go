@@ -127,9 +127,11 @@ func TestSCIMTokens_MultiTenantTokenActsOnItsTenant(t *testing.T) {
 // file of an earlier release moves it to <path>.unimported.<time>, imports
 // nothing, and warns; `podium admin scim import --org <org> <file>` then
 // imports it into a named tenant's directory in the metadata store, which the
-// running registry serves at once. A second import without --merge finds
-// every record already held, prints each conflict, and fails; with --merge
-// it maps the records onto the stored ones and prints each mapping.
+// running registry serves at once. On a multi-tenant registry the command
+// needs --all-records-into-this-tenant. A second import without --merge
+// finds every record already held, prints each conflict, and fails; with
+// --merge it maps the records onto the stored ones, prints each mapping, and
+// adds no membership the group already holds.
 func TestSCIMStore_LegacyFileMultiTenantImportCommand(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -154,27 +156,32 @@ func TestSCIMStore_LegacyFileMultiTenantImportCommand(t *testing.T) {
 		t.Fatalf("users before the import = %d %s, want none", st, body)
 	}
 
-	res := runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
-		"admin", "scim", "import", "--org", "default", aside)
+	cli := scimMultiTenantEnv("HOME="+t.TempDir(), "PODIUM_SQLITE_PATH="+db, "PODIUM_SIGN=none")
+	res := runPodium(t, dir, cli, "admin", "scim", "import", "--org", "default", aside)
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "--all-records-into-this-tenant") {
+		t.Fatalf("multi-tenant import without the confirmation: exit %d\nstdout: %s\nstderr: %s", res.Exit, res.Stdout, res.Stderr)
+	}
+	res = runPodium(t, dir, cli,
+		"admin", "scim", "import", "--org", "default", "--all-records-into-this-tenant", aside)
 	if res.Exit != 0 || !strings.Contains(res.Stdout, "into tenant default") || !strings.Contains(res.Stdout, "created 1 users and 1 groups") {
 		t.Fatalf("import: exit %d\nstdout: %s\nstderr: %s", res.Exit, res.Stdout, res.Stderr)
 	}
 	if st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users", "default-scim-token-0001", "", nil); st != http.StatusOK || !strings.Contains(string(body), "alice@acme.com") {
 		t.Fatalf("users after the import = %d %s, want alice", st, body)
 	}
-	res = runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
-		"admin", "scim", "import", "--org", "initech", aside)
+	res = runPodium(t, dir, cli,
+		"admin", "scim", "import", "--org", "initech", "--all-records-into-this-tenant", aside)
 	if res.Exit != 1 || !strings.Contains(res.Stderr, `"initech"`) {
 		t.Fatalf("import into an unknown org: exit %d stderr %s", res.Exit, res.Stderr)
 	}
-	res = runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
-		"admin", "scim", "import", "--org", "default", aside)
+	res = runPodium(t, dir, cli,
+		"admin", "scim", "import", "--org", "default", "--all-records-into-this-tenant", aside)
 	if res.Exit != 1 || !strings.Contains(res.Stderr, "user u-1") || !strings.Contains(res.Stderr, "group g-1") {
 		t.Fatalf("repeat import without --merge: exit %d\nstdout: %s\nstderr: %s", res.Exit, res.Stdout, res.Stderr)
 	}
-	res = runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
-		"admin", "scim", "import", "--org", "default", "--merge", aside)
-	if res.Exit != 0 || !strings.Contains(res.Stdout, "user u-1") || !strings.Contains(res.Stdout, "merged 1 users and 1 groups") {
+	res = runPodium(t, dir, cli,
+		"admin", "scim", "import", "--org", "default", "--all-records-into-this-tenant", "--merge", aside)
+	if res.Exit != 0 || !strings.Contains(res.Stdout, "user u-1") || !strings.Contains(res.Stdout, "merged 1 users and 1 groups") || strings.Contains(res.Stdout, "added user") {
 		t.Fatalf("repeat import with --merge: exit %d\nstdout: %s\nstderr: %s", res.Exit, res.Stdout, res.Stderr)
 	}
 }
