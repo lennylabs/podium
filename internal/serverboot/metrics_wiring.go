@@ -138,5 +138,3 @@ func combineObservers(a, b server.LatencyObserver) server.LatencyObserver {
 		b(op, status, elapsed)
 	}
 }
-
-

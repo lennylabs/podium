@@ -89,6 +89,7 @@ type Registry struct {
 	// notFoundObserver fires once per load_artifact answered as not found,
 	// whatever the cause. Nil observes nothing.
 	notFoundObserver func()
+
 	sessionsMu sync.Mutex
 	sessions   map[sessionKey]string
 	// vector and embedder enable §4.7 hybrid retrieval. When both are
