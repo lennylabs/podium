@@ -132,7 +132,7 @@ Presigned URLs are CDN-friendly. Recommend CloudFront / Fastly / Cloudflare in f
 
 ## 13.8 Observability
 
-- **Metrics.** Prometheus endpoint on registry and MCP server. Histograms for latency; counters for cache hit rate, error rate, visibility-denial rate, ingest success/failure rate; gauges for queue depths. The registry serves `/metrics` by default; set `PODIUM_METRICS=false` to remove it. The MCP server is a stdio process with no HTTP listener of its own, so it serves `/metrics` on a separate address only when `PODIUM_MCP_METRICS_ADDR` (or `--metrics-addr`) names a bind address.
+- **Metrics.** Prometheus endpoint on registry and MCP server. Histograms for latency; counters for cache hit rate, error rate, visibility-denial rate, ingest success/failure rate, and deferred layer purges (§8.4); gauges for queue depths. The registry serves `/metrics` by default; set `PODIUM_METRICS=false` to remove it. The MCP server is a stdio process with no HTTP listener of its own, so it serves `/metrics` on a separate address only when `PODIUM_MCP_METRICS_ADDR` (or `--metrics-addr`) names a bind address.
 - **Tracing.** OpenTelemetry trace export. W3C Trace Context propagation across all calls. One root span per `load_domain` / `search_domains` / `search_artifacts` / `load_artifact`; child spans for registry round-trip, object-storage fetch, adapter translation, materialization. Tracing is off by default; set `PODIUM_TRACING=otlp` (or a standard `OTEL_EXPORTER_OTLP_ENDPOINT`) to export over OTLP/HTTP, or `PODIUM_TRACING=stdout` for local inspection. The W3C propagator is always installed, so trace context flows between the bridge and the registry even when export is off. A bridge call that has no span context sends its trace ID in `X-Podium-Trace-Id` (§8.1) and sends no `traceparent`. A span that Podium exports carries no URL query component or fragment, no text of a `search_artifacts` or `search_domains` query, and no `session_id` in its name, attributes, events, links, or status description. An attribute value that is an `http` or `https` URL is exported with its query component and fragment removed, so an HTTP client span records `url.full` as scheme, authority, and path, and the signature of a §7.2 presigned URL stays out of exported traces.
 - **Reference Grafana dashboard** ships with the registry.
 
@@ -499,6 +499,8 @@ Every backend:
 | `PODIUM_PINECONE_NAMESPACE`       | Namespace prefix used per tenant                                                 | `default`                                                 |
 | `PODIUM_PINECONE_INFERENCE_MODEL` | Hosted model name to enable Integrated Inference (e.g., `multilingual-e5-large`) | (unset → storage-only mode; `EmbeddingProvider` required) |
 
+A vector ID carries the tenant and the layer as a prefix, so the §8.4 purge lists a layer's vectors by prefix and deletes them by ID, which a serverless index accepts. An index that does not list by prefix is purged with a delete by metadata filter instead.
+
 `weaviate-cloud`:
 
 | Var                          | Description                                                                                          | Default                                                   |
@@ -509,7 +511,7 @@ Every backend:
 | `PODIUM_WEAVIATE_GRPC_URL`   | gRPC endpoint. Reserved and not currently read; the Weaviate backend uses the REST data plane.                                                                                        | (derived from REST URL)                                   |
 | `PODIUM_WEAVIATE_VECTORIZER` | Vectorizer module name (e.g., `text2vec-openai`, `text2vec-weaviate`); set to enable self-embedding | (unset → storage-only mode; `EmbeddingProvider` required) |
 
-At startup the registry creates the collection, when it is absent, and the `tenantId` and `layer` properties, when they are absent, with `field` tokenization, so a filter on either matches the whole value. A collection whose `layer` property uses another tokenization matches a layer filter by word token,, so a filter on a layer whose identifier shares a token with another layer also reads the other layer's vectors. The registry logs a warning at startup for such a collection; the operator re-creates the collection and runs a full re-embed.
+At startup the registry creates the collection, when it is absent, and the `tenantId` and `layer` properties, when they are absent, with `field` tokenization, so a filter on either matches the whole value. A collection whose `layer` property uses another tokenization matches a layer filter by word token,, so a filter on a layer whose identifier shares a token with another layer also reads the other layer's vectors. The registry logs a warning at startup for such a collection and refuses to delete vectors by layer from it, so the §8.4 purge of a layer is deferred there; the operator re-creates the collection and runs a full re-embed.
 
 `qdrant-cloud`:
 
