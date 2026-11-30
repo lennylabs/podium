@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/pkg/adapter"
+	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -88,7 +89,8 @@ func cachedRecord(id, frontmatter, body string, resources map[string]string) loa
 // manifestFields reads the string-valued top-level keys of a frontmatter block.
 func manifestFields(frontmatter string) map[string]string {
 	out := map[string]string{}
-	for k, v := range manifestContext(frontmatter) {
+	m, _ := manifest.HookContext([]byte(frontmatter))
+	for k, v := range m {
 		if s, ok := v.(string); ok {
 			out[k] = s
 		}

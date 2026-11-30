@@ -6,8 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/manifest"
 )
 
@@ -124,7 +123,7 @@ func frontmatterType(src []byte) string {
 	var holder struct {
 		Type string `yaml:"type"`
 	}
-	if err := yaml.Unmarshal([]byte(fm), &holder); err != nil {
+	if err := yamlsafe.Unmarshal([]byte(fm), &holder); err != nil {
 		return ""
 	}
 	return holder.Type
@@ -147,7 +146,7 @@ func documentSource(src []byte) string {
 	var holder struct {
 		Source string `yaml:"source"`
 	}
-	if err := yaml.Unmarshal([]byte(fm), &holder); err != nil {
+	if err := yamlsafe.Unmarshal([]byte(fm), &holder); err != nil {
 		return ""
 	}
 	return holder.Source

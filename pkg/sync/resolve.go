@@ -8,8 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/adapter"
 )
 
@@ -86,7 +85,7 @@ func ReadConfigFile(path string) (*SyncConfig, error) {
 		return nil, err
 	}
 	cfg := &SyncConfig{}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	if err := yamlsafe.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil

@@ -34,6 +34,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/lennylabs/podium/internal/clock"
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/internal/repourl"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/embedding"
@@ -221,7 +222,7 @@ func parseDurationList(raw string) []time.Duration {
 	}
 	out := make([]time.Duration, 0, len(parts))
 	for _, p := range parts {
-		d, err := time.ParseDuration(p)
+		d, err := duration.Parse(p)
 		if err != nil || d < 0 {
 			continue
 		}
@@ -300,7 +301,7 @@ var defaultWebUIOAuthScopes = []string{"openid", "profile", "email", "groups"}
 // passes a literal 0 through: a zero deadline is no deadline at all, and a
 // zero cookie Max-Age is not the sign-in window §7.3.4 bounds.
 func envPositiveDuration(key string, def time.Duration) time.Duration {
-	d, err := time.ParseDuration(os.Getenv(key))
+	d, err := duration.Parse(os.Getenv(key))
 	if err != nil || d <= 0 {
 		return def
 	}

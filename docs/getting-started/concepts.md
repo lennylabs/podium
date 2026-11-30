@@ -297,6 +297,13 @@ server, such as the MCP server and `podium sync`, verify the registry's
 signature before they write an artifact to disk. A local-mode catalog read
 from disk is neither signed nor verified.
 
+The registry's signature shows that a record came from the registry unchanged,
+and says nothing about who wrote the content. A layer whose repository CI
+signs its artifacts carries **author attestations**, which the registry
+verifies at ingest against the layer's trust policy and a consumer can verify
+again under a policy of its own.
+[Signing and attestation](../signing-and-attestation/) explains both.
+
 A registry server also records significant events in a hash-chained **audit
 log**. Every `load_domain`, `search_domains`, `search_artifacts`, and
 `load_artifact` call is an audit event, as are ingests, layer changes, and
@@ -332,7 +339,7 @@ filesystem. For `load_artifact`, the MCP server runs these steps:
 
 1. **Fetch**: download bytes (or read from cache).
 2. **Verify**: check the served record against the registry's signature.
-   [Verifying deliveries](../consuming/verifying-deliveries) covers the check
+   [Verify deliveries](../signing-and-attestation/consumers/deliveries) covers the check
    and the settings that control it.
 3. **Adapt**: run the harness adapter to translate to native format.
 4. **Hook**: run any configured `MaterializationHook` plugins for

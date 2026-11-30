@@ -133,6 +133,7 @@ func KnownMatrices() []Matrix {
 					"materialize.attestation_mismatch",
 					"materialize.attestation_root_stale",
 					"materialize.output_conflict",
+					"materialize.hook_failed",
 					"quota.storage_exceeded",
 					"quota.materialize_rate_exceeded",
 					"mcp.unsupported_version",

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/layer/source"
 )
 
@@ -55,7 +56,7 @@ func resolveGitFetchTimeout(envValue, fileValue string) gitFetchConfig {
 // parseGitFetchTimeout parses one set value. name is what the refusal names
 // and from is what `podium config show` reports as the source.
 func parseGitFetchTimeout(raw, name, from string) gitFetchConfig {
-	d, err := time.ParseDuration(raw)
+	d, err := duration.Parse(raw)
 	if err != nil || d <= 0 {
 		return gitFetchConfig{
 			timeout: source.DefaultFetchTimeout,

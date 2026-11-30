@@ -68,6 +68,14 @@ type ArtifactRecord struct {
 	// Refusal before any rule that reads the parsed fields, so Walk never
 	// returns one.
 	Unparseable string
+	// UndecodableManifest is the §4.1 unparseable-manifest reason of a
+	// resolved package whose ARTIFACT.md frontmatter does not decode as a
+	// whole into the YAML data a MaterializationHook receives
+	// (manifest.HookContext). The package stays resolved, so its digest and
+	// fields are those of a resolved package, and Refusal refuses it as an
+	// unparseable manifest. The workspace overlay applies no ingest rule and
+	// does not read it.
+	UndecodableManifest string
 }
 
 // UnparseableRecord returns the record of package id in layer l whose
@@ -101,6 +109,11 @@ func UnparseableRecord(id string, l Layer, file string, err error) ArtifactRecor
 func (r *ArtifactRecord) Refusal() (constraint, reason string, ok bool) {
 	if r.Unparseable != "" {
 		return layer.ManifestUnparseableConstraint, r.Unparseable, true
+	}
+	// Spec: §4.1 (Unparseable manifests), §6.6 — frontmatter whose typed
+	// fields parse but that does not decode as the hook manifest.
+	if r.UndecodableManifest != "" {
+		return layer.ManifestUnparseableConstraint, r.UndecodableManifest, true
 	}
 	if constraint, reason, ok := layer.RemovedFeature(r.AuthoredBytes, r.Type()); ok {
 		return constraint, reason, true

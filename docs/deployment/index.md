@@ -24,7 +24,7 @@ This section is for operators who run Podium. It covers choosing and installing 
 - Set up an OIDC identity provider: [OIDC](identity/oidc/).
 - Create tenants and grant admins: [Tenants and admins](identity/tenants).
 - Send audit records to a file, standard output, an HTTP receiver, or an OpenTelemetry Collector: [Audit and observability](operations/observability).
-- Generate, back up, or rotate the signing key: [Signing keys](operations/signing-keys).
+- Generate, back up, or rotate the signing key: [Delivery signing keys](../signing-and-attestation/registry/delivery-keys).
 - Back up a registry and test a restore: [Backup and restore](operations/backup-restore).
 - Upgrade a registry: [Upgrading](operations/upgrading) and [Upgrade notes](operations/upgrade-notes).
 - Diagnose a startup refusal or an error code: [Troubleshooting](operations/troubleshooting).
@@ -69,7 +69,7 @@ This section is for operators who run Podium. It covers choosing and installing 
 |:--|:--|
 | [Operations](operations/) | An overview of the day-two operations pages. |
 | [Audit and observability](operations/observability) | Audit destinations, Prometheus metrics, tracing, notifications, and alerting. |
-| [Signing keys](operations/signing-keys) | Generating, distributing, backing up, and rotating the registry signing key, and the `sign-stored-rows` command. |
+| [Signing and attestation](../signing-and-attestation/registry/) | The registry signing key and the `sign-stored-rows` command, the layer trust policy, ingest verification, and the tenant trust floor. |
 | [Backup and restore](operations/backup-restore) | What to back up in each mode and how to test a restore. |
 | [Upgrading](operations/upgrading) | The upgrade procedure, mixed-version replicas, and rollback. |
 | [Upgrade notes](operations/upgrade-notes) | Release-specific upgrade steps. |

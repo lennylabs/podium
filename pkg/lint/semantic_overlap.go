@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/lennylabs/podium/internal/duration"
 )
 
 // SemanticOverlapCode is the §7.3.1 code of the semantic overlap check.
@@ -239,7 +241,7 @@ func (e thresholdEnv) refreshInterval(name string, def time.Duration) time.Durat
 	if v == "" {
 		return def
 	}
-	d, err := time.ParseDuration(v)
+	d, err := duration.Parse(v)
 	if err != nil || (d != 0 && d < minSemanticRefreshInterval) {
 		e.invalid(name, v, "want a duration of at least 1m, or 0 to turn the sweep off", def)
 		return def

@@ -117,8 +117,8 @@ func layerUpdate(args []string) int {
 	fs.Var(&groups, "group", "OIDC group with visibility (repeatable)")
 	fs.Var(&users, "user", "OIDC subject or email with visibility (repeatable)")
 	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args); err != nil {
-		return parseExit(err)
+	if code := parseNoOperands(fs, args); code >= 0 {
+		return code
 	}
 	if *registry == "" || *id == "" {
 		fmt.Fprintln(os.Stderr, "error: --registry and --id are required")
@@ -293,8 +293,8 @@ func layerRegister(args []string) int {
 	fs.Var(&groups, "group", "OIDC group with visibility (repeatable; requires the administrator role)")
 	fs.Var(&users, "user", "OIDC subject or email with visibility (repeatable; requires the administrator role)")
 	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args); err != nil {
-		return parseExit(err)
+	if code := parseNoOperands(fs, args); code >= 0 {
+		return code
 	}
 	*registry = resolveLayerRegistry(*registry)
 	if *registry == "" {
@@ -421,8 +421,8 @@ func layerList(args []string) int {
 	registry := fs.String("registry", os.Getenv("PODIUM_REGISTRY"), "registry URL")
 	deleted := fs.Bool("deleted", false, "list soft-deleted layers recoverable within the recovery window")
 	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args); err != nil {
-		return parseExit(err)
+	if code := parseNoOperands(fs, args); code >= 0 {
+		return code
 	}
 	if *registry == "" {
 		fmt.Fprintln(os.Stderr, "error: --registry is required")

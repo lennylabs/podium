@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/internal/serverboot"
 	"github.com/lennylabs/podium/pkg/audit"
 )
@@ -348,7 +349,7 @@ func parsePolicies(flags []string) ([]audit.Policy, error) {
 		}
 		t := raw[:i]
 		val := raw[i+1:]
-		dur, err := time.ParseDuration(val)
+		dur, err := duration.Parse(val)
 		if err != nil {
 			// Fall back to "N days" form: "30d" → 30*24h.
 			if strings.HasSuffix(val, "d") {
