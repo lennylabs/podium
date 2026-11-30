@@ -31,14 +31,17 @@ Codecov reports the coverage of the changed lines, and it is a separate signal f
 
 ## Tests for fixed behavior
 
-A pull request that fixes a defect adds a test that pins the fixed behavior. Coverage of the changed lines does not satisfy this rule, because a line can be covered by a test that never checks the result the fix restores.
+A pull request that fixes a defect adds a test that pins the fixed behavior. Coverage of the changed lines does not satisfy this rule, because a line can be covered by a test that never checks the result the fix restores. This section applies to fixes in the code listed under *Where these rules apply*. A change to documentation, CI workflows, or rule text carries no test obligation.
 
-- The test fails on the base branch and passes with the fix. Run it in both states, and state in the pull request that it failed before the fix and how.
+- The test fails against the pre-fix code and passes with the fix. The pre-fix code is the merge base for a fix the pull request carries from its first commit, and the commit before the fix for a fix made in response to a review.
+- The failure is the test's assertion on the wrong result. A test that fails on the pre-fix code only because it does not compile does not count. When the fix adds the API the test calls, revert only the fix's behavioral lines to observe the failure.
+- Run the test by name with `-v` in both states and confirm that it reports `--- FAIL` before the fix and `--- PASS` after it. A `--- SKIP` in either run does not count. A test that skips on the local platform is confirmed on a platform where it runs, such as the Linux CI lane. The pull request quotes the failure message from the pre-fix run and names the platform that produced each result.
 - The test asserts the observable result that was wrong: the response, the exit code, the stored row, the error code, or the absence of a leaked value. A test that only runs the changed code without asserting that result does not count.
-- The test exercises the defect at the level where it was observed, following the test levels above. A defect reproduced through the HTTP API gets an integration test, and a defect reproduced through the binary gets an end-to-end test. A unit test can be added alongside it.
-- A race gets a deterministic test that forces the interleaving through a hook or an injected dependency. A stress test under `-race` can supplement it, and cannot replace it.
+- The test runs at the level that owns the behavior, following the test levels above, and at least at the level where the defect was observed. Identity, visibility, and CLI behavior are owned end-to-end under `test/e2e/`. Reconciliation, idempotency, and deduplication are owned at integration. Harness output paths and layouts are owned by `test/materialization/`, store and SPI contracts by `test/conformance/`, and pure logic and error mapping by unit tests. A unit test can be added alongside the owning-level test.
+- A race gets a deterministic test that forces the interleaving through a hook or an injected dependency. A stress test under `-race` does not satisfy this requirement on its own.
+- A fix to a flaky test states how the flake was reproduced, through a forced interleaving or a `-count=N` run that failed before the fix, and the same run passes after it.
 - A reviewer's or a reporter's reproduction is the starting point for the test. Keep its setup and its assertion, and give it a name that describes the behavior rather than the review.
-- A change that adds or changes behavior without fixing a defect follows the same rule for the new behavior: a test asserts each behavior the change introduces, including its error and boundary cases.
+- A change that adds or changes behavior without fixing a defect carries tests that assert each behavior it introduces, covering the paths the *Test-driven* section of [`spec-driven-development.md`](spec-driven-development.md) lists.
 
 ## Code that runs in a spawned process
 
@@ -55,7 +58,7 @@ A pull request that fixes a defect adds a test that pins the fixed behavior. Cov
 ## How to apply when editing
 
 1. Identify the level the change reaches and add or extend a test there.
-2. For a fix, write the test that reproduces the defect first, confirm it fails on the base branch, then confirm it passes with the fix.
+2. For a fix, write the test that reproduces the defect first, confirm that its assertion fails against the pre-fix code, then confirm that it passes with the fix.
 3. Run the cross-package coverage profile over the packages you changed and confirm the new lines reach 85%.
 4. For a boot-path or CLI change, add or extend an end-to-end test under `test/e2e/` and assert the observable result.
 5. For a branch that needs external infrastructure such as a live database or a real identity provider, cover it in the live or nightly suite and make the default run skip it cleanly.
@@ -63,6 +66,7 @@ A pull request that fixes a defect adds a test that pins the fixed behavior. Cov
 ## Escape hatches
 
 - A branch that cannot run without external infrastructure may be covered by a live or nightly test instead of the default suite.
+- A defect that reproduces only against external infrastructure gets its test in the live or nightly suite, and the pull request names that suite and records the before-and-after runs. When an in-process fake or the in-memory store reproduces the defect, the default suite carries a test as well. A reviewer without the infrastructure records the test as read and not run.
 - Generated code and vendored code are exempt.
 - An unreachable branch, such as a default arm on an exhaustive switch or a guard against a condition the type system already prevents, carries a comment that names why instead of a contrived test.
 
