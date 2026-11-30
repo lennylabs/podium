@@ -96,3 +96,47 @@ func TestCopySCIMDirectory_RefusesConflicts(t *testing.T) {
 		t.Fatalf("err = %v, target users %d; want a failure naming u-1 and g-1 and nothing copied", err, len(users))
 	}
 }
+
+// listFailingTarget is a migration target that cannot list its SCIM records.
+type listFailingTarget struct {
+	store.Store
+	users bool
+}
+
+func (l listFailingTarget) ListSCIMUsers(ctx context.Context, tenant string) ([]store.SCIMUser, error) {
+	if l.users {
+		return nil, errors.New("list users failed")
+	}
+	return l.Store.ListSCIMUsers(ctx, tenant)
+}
+
+func (l listFailingTarget) ListSCIMGroups(context.Context, string) ([]store.SCIMGroup, error) {
+	return nil, errors.New("list groups failed")
+}
+
+// Spec: §13.10 — a source record whose id the target holds is a conflict
+// too, and a target whose SCIM directory cannot be read stops the copy.
+func TestCopySCIMDirectory_IDConflictsAndUnreadableTarget(t *testing.T) {
+	ctx := context.Background()
+	target := store.NewMemory()
+	if _, err := target.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u-1", UserName: "zed", UserNameKey: scim.NameFold("zed")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := target.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g-1", DisplayName: "ops"}); err != nil {
+		t.Fatal(err)
+	}
+	tp := tenantPlan{
+		tenant:     store.Tenant{ID: "a"},
+		scimUsers:  []store.SCIMUser{{TenantID: "a", ID: "u-1", UserName: "alice", UserNameKey: scim.NameFold("alice")}},
+		scimGroups: []store.SCIMGroup{{TenantID: "a", ID: "g-1", DisplayName: "eng"}},
+	}
+	err := copySCIMDirectory(ctx, target, tp)
+	if err == nil || !strings.Contains(err.Error(), "user u-1") || !strings.Contains(err.Error(), "group g-1") {
+		t.Fatalf("err = %v, want both id conflicts named", err)
+	}
+	for _, users := range []bool{true, false} {
+		if err := copySCIMDirectory(ctx, listFailingTarget{Store: store.NewMemory(), users: users}, tp); err == nil || !strings.Contains(err.Error(), "read the target's SCIM directory") {
+			t.Errorf("users=%t: err = %v, want the read failure", users, err)
+		}
+	}
+}

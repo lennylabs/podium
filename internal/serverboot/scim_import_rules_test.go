@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/scim"
 	"github.com/lennylabs/podium/pkg/store"
@@ -281,5 +283,108 @@ func TestRunSCIMImport_ConflictsAndMerge(t *testing.T) {
 	code = SCIMImportExitCode(&stderr, RunSCIMImport(ctx, []string{"--org", "acme", "--merge", file}, &out))
 	if code != 0 || !strings.Contains(out.String(), "u-1") || !strings.Contains(out.String(), bob.ID) || !slices.Equal(members(), []string{"bob@acme.com", "carol@acme.com"}) {
 		t.Fatalf("with --merge: exit %d, stdout %q, stderr %q, finance %v", code, out.String(), stderr.String(), members())
+	}
+}
+
+// markerFaults is a store whose data-migration marker reads or writes fail.
+type markerFaults struct {
+	store.Store
+	readErr, writeErr error
+}
+
+func (m markerFaults) DataMigrationApplied(ctx context.Context, name string) (bool, error) {
+	if m.readErr != nil {
+		return false, m.readErr
+	}
+	return m.Store.DataMigrationApplied(ctx, name)
+}
+
+func (m markerFaults) SetDataMigrationApplied(ctx context.Context, name string, applied bool) error {
+	if m.writeErr != nil {
+		return m.writeErr
+	}
+	return m.Store.SetDataMigrationApplied(ctx, name, applied)
+}
+
+// Spec: §6.3.1, §13.4 — a start that cannot read or record the import's
+// marker, or whose import conflicts, refuses with config.scim_store_unavailable
+// naming each conflict, and the file stays in place.
+func TestMigrateLegacySCIMFile_MarkerAndConflictRefusals(t *testing.T) {
+	captureLog(t)
+	ctx := t.Context()
+	st := openTestSQLite(t)
+	if _, err := st.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "sole", ID: "u-1", UserName: "mallory@acme.com", UserNameKey: scim.NameFold("mallory@acme.com")}); err != nil {
+		t.Fatal(err)
+	}
+	broken := errors.New("store unavailable")
+	for name, c := range map[string]struct {
+		st   store.Store
+		want string
+	}{
+		"marker read":  {markerFaults{Store: st, readErr: broken}, "store unavailable"},
+		"marker write": {markerFaults{Store: openTestSQLite(t), writeErr: broken}, "store unavailable"},
+		"conflict":     {st, `user u-1 ("alice@acme.com"): the tenant holds this id for userName "mallory@acme.com"`},
+	} {
+		path := writeLegacy(t, legacyDirectory)
+		err := migrateLegacySCIMFile(ctx, c.st, path, false, "sole")
+		if err == nil || !strings.HasPrefix(err.Error(), "config.scim_store_unavailable:") || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want a refusal naming %q", name, err, c.want)
+		}
+		if _, statErr := os.Stat(path); statErr != nil {
+			t.Errorf("%s: file moved: %v", name, statErr)
+		}
+	}
+}
+
+// Spec: §6.3.1 — the set-aside name counts past taken names up to a bound,
+// and a name the start cannot check is an error rather than a replacement.
+func TestSetAsideFile_Exhaustion(t *testing.T) {
+	path := writeLegacy(t, "a")
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	base := path + ".imported.20261130T120000Z"
+	if err := os.WriteFile(base, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for n := 2; n <= 1000; n++ {
+		if err := os.WriteFile(fmt.Sprintf("%s-%d", base, n), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := setAsideFile(path, "imported", now); err == nil || !strings.Contains(err.Error(), "is taken") {
+		t.Fatalf("err = %v, want every name taken", err)
+	}
+	if _, err := setAsideFile(filepath.Join(path, "child"), "imported", now); err == nil {
+		t.Fatal("a name under a regular file was accepted")
+	}
+}
+
+// failingWriter fails every write, as a closed standard output does.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("stdout closed") }
+
+// Spec: §6.3.1, §13.12 — a path the start cannot stat or a file it cannot
+// read refuses the start, and a summary the import command cannot print is
+// its failure.
+func TestMigrateLegacySCIMFile_UnreadablePaths(t *testing.T) {
+	ctx := t.Context()
+	st := openTestSQLite(t)
+	file := writeLegacy(t, legacyDirectory)
+	unreadable := writeLegacy(t, legacyDirectory)
+	if err := os.Chmod(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o600) })
+	for name, path := range map[string]string{"under a file": filepath.Join(file, "scim.json"), "unreadable": unreadable} {
+		if err := migrateLegacySCIMFile(ctx, st, path, false, "sole"); err == nil || !strings.HasPrefix(err.Error(), "config.scim_store_unavailable:") {
+			t.Errorf("%s: err = %v, want config.scim_store_unavailable", name, err)
+		}
+	}
+	if err := st.CreateTenant(ctx, store.Tenant{ID: orgIDForName("acme"), Name: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	f := writeLegacy(t, `{"users":[{"ID":"u-1","UserName":"alice@acme.com","Active":true},{"ID":"u-2","UserName":"","Active":true}]}`)
+	if err := importSCIMFile(ctx, st, "acme", f, false, failingWriter{}); err == nil {
+		t.Fatal("an import whose output failed reported success")
 	}
 }
