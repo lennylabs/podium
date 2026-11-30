@@ -184,6 +184,14 @@ From 0.8.0, an artifact ID that a user-defined layer holds no longer keeps an ad
 - Collisions between two admin-defined layers, or between two user-defined layers, are rejected as in 0.7.0.
 - A rollback to 0.7.0 needs no step. The deleted user-defined versions do not return, and the user-defined layer's next ingest under 0.7.0 is rejected with `ingest.collision` while the admin-defined layer holds the ID.
 
+### Versions another layer holds
+
+From 0.8.0, an ingest of an `(artifact_id, version)` that a row of another layer holds is rejected with `ingest.collision`, whether that row is served, removed, or retired. 0.7.0 reported a removed or retired row of another layer as an `ingest.immutable_violation` conflict that carried the row's content hash in `old_hash` and its removal in `removed`, which told the owner of any layer the content hash of a version a layer they cannot read had removed.
+
+- A reingest whose only problem is such a version now answers `200` with an `ingest.collision` entry in `rejected`, where 0.7.0 answered `409 ingest.immutable_violation`. A client or script that waits for the `409` to detect a version moved between layers reads the `rejected` list instead.
+- A conflict on a version the reingested layer itself holds or removed is unchanged and still carries `old_hash` and `removed`.
+- A rollback to 0.7.0 needs no step.
+
 ### Skills whose `SKILL.md` is missing or does not parse
 
 From 0.8.0, an artifact whose `ARTIFACT.md` declares `type: skill` and whose directory holds no `SKILL.md` is refused on its own under the unparseable-manifest rule, as an artifact whose `SKILL.md` does not parse already was. 0.7.0 failed the whole layer instead.
