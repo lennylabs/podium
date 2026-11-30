@@ -275,8 +275,8 @@ On dispatch, the workflow runs `podium sync --config <path>`.
 ## Author attestation
 
 A render checks author attestations under the consumer trust policy of the
-`podium sync` process, as a workspace sync does (spec §7.8,
-[Author attestation in `podium sync`](../../consuming/verifying-deliveries#author-attestation-in-podium-sync)).
+`podium sync` process, as a workspace sync does
+([Author attestation in `podium sync`](../../consuming/verifying-deliveries#author-attestation-in-podium-sync)).
 
 - Every record the render loads meets the well-formed rule and the request
   binding, and every record that a plugin selects meets the attestation check

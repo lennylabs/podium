@@ -1269,7 +1269,7 @@ func lintCmd(args []string) int {
 	// §4.4: prose URL references are validated by an HTTP HEAD (200/3xx)
 	// by default; --offline (or PODIUM_INGEST_OFFLINE=true) skips the
 	// network probe and validates only bundled-file references.
-	offline := fs.Bool("offline", false, "skip the §4.4 URL HEAD check (validate bundled files only)")
+	offline := fs.Bool("offline", false, "skip the URL HEAD check (validate bundled files only)")
 	asJSON := fs.Bool("json", false, "write one JSON object with the diagnostics, the refused artifacts, and the counts")
 	failOnFlag := fs.String("fail-on", string(lint.SeverityError), "lowest severity that fails the run: error or warning")
 	fs.SetOutput(os.Stderr)
