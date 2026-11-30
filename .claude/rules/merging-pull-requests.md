@@ -19,8 +19,9 @@ Every pull request gets an adversarial review before `gh pr merge` runs.
 - The reviewer is independent of the change: a person or an agent that did not write it.
 - The reviewer reads the PR's diff against the spec and the `.claude/rules/` files, tries to break the change, and reproduces each finding it reports.
 - Before the merge, each confirmed finding is either fixed, with the fix reviewed again, or explicitly accepted by the user.
+- Every commit pushed after the review is reviewed before the merge as well. A merge of `main` into the branch is one of these commits. Its conflict resolutions are reviewed, and so is any change it made necessary, such as routing the branch's new code through a helper that `main` added. A merge that Git completed with no conflict and that needed no further change needs no new review, because the green CI run on its exact head covers it.
 - The review runs after CI is green or alongside CI.
-- The review's outcome, with its findings and how each was resolved, is recorded in the PR as a comment or in the PR description.
+- The review's outcome, with its findings and how each was resolved, is recorded in the PR as a comment or in the PR description. A review of commits pushed after the first review is recorded the same way and names the commits it covered.
 
 ## When a squash is justified
 
