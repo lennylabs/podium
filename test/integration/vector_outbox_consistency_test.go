@@ -207,6 +207,9 @@ func TestVectorOutbox_RetriesTransientFailureToConsistentState(t *testing.T) {
 			return vec.Put(c, tid, layerID, id, ver, v)
 		},
 		DomainVectorPut: func(c context.Context, tid, layerID, path string, v []float32) error {
+			if v == nil {
+				return vec.Delete(c, tid, path, core.DomainVectorVersion(layerID))
+			}
 			return vec.Put(c, tid, layerID, path, core.DomainVectorVersion(layerID), v)
 		},
 		UseVectorOutbox: true,

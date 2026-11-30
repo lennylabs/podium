@@ -374,7 +374,9 @@ type VectorPutFunc func(ctx context.Context, tenantID, layerID, artifactID, vers
 // reuses the same vector backend as artifacts under a reserved version that
 // names the layer; the wiring closure builds that version so ingest need not
 // know it. The layer is part of the key, so a DOMAIN.md in one layer never
-// replaces the embedding of another layer's DOMAIN.md at the same path.
+// replaces the embedding of another layer's DOMAIN.md at the same path. A nil
+// vec deletes the layer's row for the path; ingest passes one when the
+// DOMAIN.md has nothing to embed or its embedding fails (§4.7).
 type DomainVectorPutFunc func(ctx context.Context, tenantID, layerID, domainPath string, vec []float32) error
 
 // ResourcePutFunc uploads one bundled resource's bytes to the §7.2
@@ -1202,26 +1204,39 @@ func embedAndStore(ctx context.Context, req Request, mr store.ManifestRecord) er
 }
 
 // embedDomain composes the §4.7 domain projection from a DOMAIN.md
-// record and upserts its embedding into the domain index. Malformed
-// frontmatter is skipped (the linter reports it at ingest); a domain with
-// no projectable text (e.g. an include-only DOMAIN.md) is a no-op.
+// record and upserts its embedding into the domain index. A DOMAIN.md with
+// malformed frontmatter (the linter reports it at ingest) or with no
+// projectable text (e.g. an include-only DOMAIN.md), and one whose embedding
+// or write fails, has its layer's row for the path deleted instead, so the
+// path never ranks by text the file no longer holds.
+//
+// Spec: §4.7
 func embedDomain(ctx context.Context, req Request, dr store.DomainRecord) error {
-	d, err := manifest.ParseDomain(dr.Raw)
-	if err != nil {
-		return nil
+	text := ""
+	if d, err := manifest.ParseDomain(dr.Raw); err == nil {
+		text = domainpkg.EmbeddingProjection(d)
 	}
-	text := domainpkg.EmbeddingProjection(d)
 	if text == "" {
-		return nil
+		return deleteDomainVector(ctx, req, dr, nil)
 	}
 	vec, err := req.Embedder(ctx, text)
 	if err != nil {
-		return fmt.Errorf("embed: %w", err)
+		return deleteDomainVector(ctx, req, dr, fmt.Errorf("embed: %w", err))
 	}
 	if err := req.DomainVectorPut(ctx, dr.TenantID, dr.Layer, dr.Path, vec); err != nil {
-		return fmt.Errorf("vector put: %w", err)
+		return deleteDomainVector(ctx, req, dr, fmt.Errorf("vector put: %w", err))
 	}
 	return nil
+}
+
+// deleteDomainVector deletes the layer's domain row for dr's path through
+// DomainVectorPut with a nil vector and returns cause joined with any
+// deletion error.
+func deleteDomainVector(ctx context.Context, req Request, dr store.DomainRecord, cause error) error {
+	if err := req.DomainVectorPut(ctx, dr.TenantID, dr.Layer, dr.Path, nil); err != nil {
+		return errors.Join(cause, fmt.Errorf("vector delete: %w", err))
+	}
+	return cause
 }
 
 // walkLayer enumerates every artifact package in the snapshot by the §4.2

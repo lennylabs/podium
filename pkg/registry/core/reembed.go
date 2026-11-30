@@ -249,14 +249,25 @@ func (r *Registry) embedAndUpsert(ctx context.Context, mr store.ManifestRecord) 
 // DOMAIN.md record and upserts it under the record's layer's reserved
 // version (DomainVectorVersion), so each layer's DOMAIN.md at a path keeps
 // its own row and search_domains can rank over the rows the caller may see.
-// Malformed frontmatter is skipped (the linter reports it at ingest); a
-// domain with no projectable text is a no-op.
+// A DOMAIN.md with malformed frontmatter (the linter reports it at ingest)
+// or no projectable text, and one whose embedding or write fails, has the
+// layer's row for the path deleted instead, so the path never ranks by text
+// the file no longer holds.
 //
 // Spec: §4.7
 func (r *Registry) embedAndUpsertDomain(ctx context.Context, dr store.DomainRecord) error {
-	d, err := manifest.ParseDomain(dr.Raw)
-	if err != nil {
-		return nil
+	text := ""
+	if d, err := manifest.ParseDomain(dr.Raw); err == nil {
+		text = domainpkg.EmbeddingProjection(d)
 	}
-	return r.upsertVector(ctx, dr.TenantID, dr.Layer, dr.Path, DomainVectorVersion(dr.Layer), domainpkg.EmbeddingProjection(d))
+	var cause error
+	if text != "" {
+		if cause = r.upsertVector(ctx, dr.TenantID, dr.Layer, dr.Path, DomainVectorVersion(dr.Layer), text); cause == nil {
+			return nil
+		}
+	}
+	if err := r.vector.Delete(ctx, dr.TenantID, dr.Path, DomainVectorVersion(dr.Layer)); err != nil {
+		return errors.Join(cause, fmt.Errorf("vector delete: %w", err))
+	}
+	return cause
 }

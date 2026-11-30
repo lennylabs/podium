@@ -81,6 +81,9 @@ func TestDomainSearch_IngestToSearchDomains(t *testing.T) {
 			return v.Put(ctx, tenantID, layerID, id, ver, vec)
 		},
 		DomainVectorPut: func(ctx context.Context, tenantID, layerID, path string, vec []float32) error {
+			if vec == nil {
+				return v.Delete(ctx, tenantID, path, core.DomainVectorVersion(layerID))
+			}
 			return v.Put(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID), vec)
 		},
 	}); err != nil {

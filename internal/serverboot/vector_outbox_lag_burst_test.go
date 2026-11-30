@@ -191,6 +191,9 @@ func TestVectorOutbox_LagSignalUnderBurstThenDrains(t *testing.T) {
 			return vec.Put(c, tid, layerID, id, ver, v)
 		},
 		DomainVectorPut: func(c context.Context, tid, layerID, p string, v []float32) error {
+			if v == nil {
+				return vec.Delete(c, tid, p, core.DomainVectorVersion(layerID))
+			}
 			return vec.Put(c, tid, layerID, p, core.DomainVectorVersion(layerID), v)
 		},
 		UseVectorOutbox: true,
