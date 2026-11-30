@@ -2,6 +2,8 @@ package vector_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -67,50 +69,112 @@ func TestQdrant_DeleteLayerless(t *testing.T) {
 	}
 }
 
-// weaviateObjectServer answers the object read with status and body and
-// records the methods it receives.
-type weaviateObjectServer struct {
-	mu      sync.Mutex
-	methods []string
+// weaviateFake models one Weaviate object and the endpoints DeleteLayerless
+// uses: the schema read, the batch delete, which it evaluates against the
+// object as it is at delete time, and the object read and delete.
+type weaviateFake struct {
+	mu        sync.Mutex
+	nullState bool
+	exists    bool
+	layer     *string
+	// writeAfter, when set, gives the object this layer right after the
+	// request with that method and path prefix, as a concurrent write would.
+	writeAfter, writeLayer string
+	requests               []string
+	schemaStatus           int
 }
 
-func (s *weaviateObjectServer) start(t *testing.T, status int, body string) *httptest.Server {
+func strp(s string) *string { return &s }
+
+func (f *weaviateFake) start(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.methods = append(s.methods, r.Method)
-		s.mu.Unlock()
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/objects/C/") {
-			w.WriteHeader(status)
-			_, _ = w.Write([]byte(body))
-			return
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		req := r.Method + " " + r.URL.Path
+		f.requests = append(f.requests, req)
+		defer func() {
+			if f.writeAfter != "" && strings.HasPrefix(req, f.writeAfter) {
+				f.layer, f.writeAfter = strp(f.writeLayer), ""
+			}
+		}()
+		switch {
+		case r.URL.Path == "/v1/schema/C":
+			if f.schemaStatus != 0 {
+				w.WriteHeader(f.schemaStatus)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"class":"C","invertedIndexConfig":{"indexNullState":%v}}`, f.nullState)
+		case r.URL.Path == "/v1/batch/objects":
+			var body struct {
+				Match struct {
+					Where struct {
+						Operands []struct {
+							Operands []struct {
+								Operator  string `json:"operator"`
+								ValueText string `json:"valueText"`
+							} `json:"operands"`
+						} `json:"operands"`
+					} `json:"where"`
+				} `json:"match"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			matched := 0
+			for _, cond := range body.Match.Where.Operands[1].Operands {
+				if f.exists && ((cond.Operator == "IsNull" && f.layer == nil) ||
+					(cond.Operator == "Equal" && f.layer != nil && *f.layer == cond.ValueText)) {
+					matched = 1
+				}
+			}
+			if matched == 1 {
+				f.exists = false
+			}
+			_, _ = fmt.Fprintf(w, `{"results":{"matches":%d,"limit":10000,"failed":0}}`, matched)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/objects/C/"):
+			if !f.exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if f.layer == nil {
+				_, _ = w.Write([]byte(`{"properties":{"artifactId":"a"}}`))
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"properties":{"layer":%q}}`, *f.layer)
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/objects/C/"):
+			f.exists = false
+			w.WriteHeader(http.StatusNoContent)
 		}
-		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
 }
 
-// Spec: §4.7, §8.4 — Weaviate reads the key's object and deletes it only when
-// its layer property is empty or absent; it needs no null-state index.
+// Spec: §4.7, §8.4, §13.12 — Weaviate deletes an object without a layer
+// through a batch delete filtered on its ID and an empty or, with null-state
+// indexing, absent layer, so an object a concurrent write gives a layer is
+// kept; without null-state indexing an absent layer is read, then deleted.
 func TestWeaviate_DeleteLayerless(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		status  int
-		body    string
-		want    []string
-		wantErr bool
+		fake        weaviateFake
+		wantDeleted bool
+		wantErr     bool
 	}{
-		"no layer":    {http.StatusOK, `{"properties":{"artifactId":"a"}}`, []string{"GET", "DELETE"}, false},
-		"empty layer": {http.StatusOK, `{"properties":{"layer":""}}`, []string{"GET", "DELETE"}, false},
-		"owned":       {http.StatusOK, `{"properties":{"layer":"team"}}`, []string{"GET"}, false},
-		"missing":     {http.StatusNotFound, `{}`, []string{"GET"}, false},
-		"read fails":  {http.StatusInternalServerError, `boom`, []string{"GET"}, true},
-		"undecodable": {http.StatusOK, `not json`, []string{"GET"}, true},
+		"null state, absent layer":        {weaviateFake{nullState: true, exists: true}, true, false},
+		"null state, empty layer":         {weaviateFake{nullState: true, exists: true, layer: strp("")}, true, false},
+		"null state, owned":               {weaviateFake{nullState: true, exists: true, layer: strp("team")}, false, false},
+		"null state, concurrent write":    {weaviateFake{nullState: true, exists: true, writeAfter: "GET /v1/schema", writeLayer: "other"}, false, false},
+		"no null state, empty layer":      {weaviateFake{exists: true, layer: strp("")}, true, false},
+		"no null state, absent layer":     {weaviateFake{exists: true}, true, false},
+		"no null state, owned":            {weaviateFake{exists: true, layer: strp("team")}, false, false},
+		"no null state, missing":          {weaviateFake{}, false, false},
+		"no null state, concurrent write": {weaviateFake{exists: true, layer: strp(""), writeAfter: "GET /v1/schema", writeLayer: "other"}, false, false},
+		"no collection":                   {weaviateFake{schemaStatus: http.StatusNotFound, exists: true}, false, false},
+		"schema read fails":               {weaviateFake{schemaStatus: http.StatusInternalServerError, exists: true}, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := &weaviateObjectServer{}
-			srv := s.start(t, tc.status, tc.body)
+			f := tc.fake
+			srv := f.start(t)
 			w, _ := vector.NewWeaviate(vector.WeaviateConfig{URL: srv.URL, Collection: "C", Dimensions: 2})
 			w.Client = srv.Client()
 			if w.LayerlessKeySeparate() {
@@ -120,11 +184,37 @@ func TestWeaviate_DeleteLayerless(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Errorf("DeleteLayerless = %v, want error %v", err, tc.wantErr)
 			}
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if !reflect.DeepEqual(s.methods, tc.want) {
-				t.Errorf("requests = %v, want %v", s.methods, tc.want)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if deleted := tc.fake.exists && !f.exists; deleted != tc.wantDeleted {
+				t.Errorf("deleted = %v, want %v (requests %v)", deleted, tc.wantDeleted, f.requests)
 			}
 		})
+	}
+}
+
+// Spec: §13.12 — a collection that indexes null state is remembered, so later
+// deletes skip the schema read.
+func TestWeaviate_DeleteLayerlessRemembersNullState(t *testing.T) {
+	t.Parallel()
+	f := weaviateFake{nullState: true, exists: true}
+	srv := f.start(t)
+	w, _ := vector.NewWeaviate(vector.WeaviateConfig{URL: srv.URL, Collection: "C", Dimensions: 2})
+	w.Client = srv.Client()
+	for range 2 {
+		if err := w.DeleteLayerless(context.Background(), "tenant", "team/a", "1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	schemaReads := 0
+	for _, r := range f.requests {
+		if r == "GET /v1/schema/C" {
+			schemaReads++
+		}
+	}
+	if schemaReads != 1 {
+		t.Errorf("schema reads = %d, want 1: %v", schemaReads, f.requests)
 	}
 }

@@ -268,16 +268,70 @@ func (q *Qdrant) DeleteLayerless(ctx context.Context, tenantID, artifactID, vers
 // LayerlessKeySeparate is false: the point ID ignores the layer.
 func (*Qdrant) LayerlessKeySeparate() bool { return false }
 
-// DeleteLayerless reads the key's object and deletes it when its layer
-// property is empty or absent. A filter on a missing property needs
-// null-state indexing, which a collection 0.7.0 created lacks, so the check
-// reads the object instead. A write between the read and the delete would
-// have to come from another layer writing the same artifact version, which
-// the registry does not do while the layer that held it is being purged.
+// DeleteLayerless deletes the key's object only when it records no layer,
+// through a batch delete filtered on the object ID and on a layer that is
+// empty or, on a collection that indexes null state, absent. The filter is
+// evaluated by Weaviate at delete time, so an object a concurrent write gives
+// a layer is kept. A collection without null-state indexing, such as one
+// 0.7.0 created, cannot filter on an absent property; there an object whose
+// layer is absent is read and then deleted by ID, which leaves a window
+// between the two requests.
 //
-// Spec: §4.7, §8.4
+// Spec: §4.7, §8.4, §13.12
 func (w *Weaviate) DeleteLayerless(ctx context.Context, tenantID, artifactID, version string) error {
-	path := fmt.Sprintf("/v1/objects/%s/%s", w.Collection, w.objectID(tenantID, artifactID, version))
+	id := w.objectID(tenantID, artifactID, version)
+	exists, nullState, err := w.indexesNullState(ctx)
+	if err != nil || !exists {
+		return err
+	}
+	empty := []map[string]any{{"path": []string{"layer"}, "operator": "Equal", "valueText": ""}}
+	if nullState {
+		empty = append(empty, map[string]any{"path": []string{"layer"}, "operator": "IsNull", "valueBoolean": true})
+	}
+	where := map[string]any{"operator": "And", "operands": []map[string]any{
+		{"path": []string{"id"}, "operator": "Equal", "valueText": id},
+		{"operator": "Or", "operands": empty},
+	}}
+	if _, err := w.batchDelete(ctx, where); err != nil {
+		return err
+	}
+	if nullState {
+		return nil
+	}
+	return w.deleteIfLayerAbsent(ctx, id)
+}
+
+// indexesNullState reports whether the collection exists and whether it
+// indexes null state. A true answer is remembered.
+func (w *Weaviate) indexesNullState(ctx context.Context) (exists, nullState bool, err error) {
+	w.nullStateMu.Lock()
+	defer w.nullStateMu.Unlock()
+	if w.nullStateOK {
+		return true, true, nil
+	}
+	status, raw, err := w.doStatus(ctx, http.MethodGet, "/v1/schema/"+w.Collection, nil)
+	if status == http.StatusNotFound {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	var class struct {
+		InvertedIndexConfig struct {
+			IndexNullState bool `json:"indexNullState"`
+		} `json:"invertedIndexConfig"`
+	}
+	if err := json.Unmarshal(raw, &class); err != nil {
+		return false, false, fmt.Errorf("weaviate: decode schema: %w", err)
+	}
+	w.nullStateOK = class.InvertedIndexConfig.IndexNullState
+	return true, w.nullStateOK, nil
+}
+
+// deleteIfLayerAbsent reads the object and deletes it by ID when it has no
+// layer property, on a collection that cannot filter on an absent one.
+func (w *Weaviate) deleteIfLayerAbsent(ctx context.Context, id string) error {
+	path := fmt.Sprintf("/v1/objects/%s/%s", w.Collection, id)
 	status, raw, err := w.doStatus(ctx, http.MethodGet, path, nil)
 	if status == http.StatusNotFound {
 		return nil
@@ -287,13 +341,13 @@ func (w *Weaviate) DeleteLayerless(ctx context.Context, tenantID, artifactID, ve
 	}
 	var obj struct {
 		Properties struct {
-			Layer string `json:"layer"`
+			Layer *string `json:"layer"`
 		} `json:"properties"`
 	}
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return fmt.Errorf("weaviate: decode object: %w", err)
 	}
-	if obj.Properties.Layer != "" {
+	if obj.Properties.Layer != nil {
 		return nil
 	}
 	_, err = w.doJSON(ctx, http.MethodDelete, path, nil)

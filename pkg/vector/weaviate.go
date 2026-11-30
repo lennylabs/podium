@@ -33,6 +33,12 @@ type Weaviate struct {
 	// has read that the collection's layer property is field tokenized.
 	layerFieldMu sync.Mutex
 	layerFieldOK bool
+	// nullStateMu guards nullStateOK, the latch DeleteLayerless sets once it
+	// has read that the collection indexes null state. Weaviate sets
+	// indexNullState only when it creates a collection, so the answer
+	// cannot change from true to false.
+	nullStateMu sync.Mutex
+	nullStateOK bool
 }
 
 // WeaviateConfig is the constructor input.
@@ -383,43 +389,49 @@ func (w *Weaviate) DeleteLayer(ctx context.Context, tenantID, layerID string) er
 	if present, err := w.layerFilterExact(ctx); err != nil || !present {
 		return err
 	}
-	body := map[string]any{
-		"match": map[string]any{
-			"class": w.Collection,
-			"where": map[string]any{
-				"operator": "And",
-				"operands": []map[string]any{
-					{"path": []string{"tenantId"}, "operator": "Equal", "valueText": tenantID},
-					{"path": []string{"layer"}, "operator": "Equal", "valueText": layerID},
-				},
-			},
+	where := map[string]any{
+		"operator": "And",
+		"operands": []map[string]any{
+			{"path": []string{"tenantId"}, "operator": "Equal", "valueText": tenantID},
+			{"path": []string{"layer"}, "operator": "Equal", "valueText": layerID},
 		},
-		"output": "minimal",
 	}
 	for range weaviateMaxBatchDeletes {
-		respBody, err := w.doJSON(ctx, http.MethodDelete, "/v1/batch/objects", body)
-		if err != nil {
+		more, err := w.batchDelete(ctx, where)
+		if err != nil || !more {
 			return err
-		}
-		var parsed struct {
-			Results struct {
-				Matches int `json:"matches"`
-				Limit   int `json:"limit"`
-				Failed  int `json:"failed"`
-			} `json:"results"`
-		}
-		if err := json.Unmarshal(respBody, &parsed); err != nil {
-			return fmt.Errorf("weaviate: decode batch delete: %w", err)
-		}
-		r := parsed.Results
-		if r.Failed > 0 {
-			return fmt.Errorf("%w: weaviate batch delete failed for %d object(s)", ErrUnreachable, r.Failed)
-		}
-		if r.Limit == 0 || r.Matches < r.Limit {
-			return nil
 		}
 	}
 	return fmt.Errorf("%w: weaviate batch delete did not finish in %d requests", ErrUnreachable, weaviateMaxBatchDeletes)
+}
+
+// batchDelete sends one batch delete of the objects that match where. It
+// reports whether the request reached the server's per-request limit, so
+// more matching objects may remain.
+func (w *Weaviate) batchDelete(ctx context.Context, where map[string]any) (bool, error) {
+	body := map[string]any{
+		"match":  map[string]any{"class": w.Collection, "where": where},
+		"output": "minimal",
+	}
+	respBody, err := w.doJSON(ctx, http.MethodDelete, "/v1/batch/objects", body)
+	if err != nil {
+		return false, err
+	}
+	var parsed struct {
+		Results struct {
+			Matches int `json:"matches"`
+			Limit   int `json:"limit"`
+			Failed  int `json:"failed"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return false, fmt.Errorf("weaviate: decode batch delete: %w", err)
+	}
+	r := parsed.Results
+	if r.Failed > 0 {
+		return false, fmt.Errorf("%w: weaviate batch delete failed for %d object(s)", ErrUnreachable, r.Failed)
+	}
+	return r.Limit != 0 && r.Matches >= r.Limit, nil
 }
 
 // Close is a no-op for HTTP-backed providers.
