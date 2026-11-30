@@ -104,10 +104,10 @@ SCIM 2.0 push applies group-membership changes without waiting for the user's ne
 3. Set **Authentication** to **HTTP Header**, with one of the bearer tokens listed in the registry's `PODIUM_SCIM_TOKENS` environment variable.
 4. Test the connection.
 5. Enable **Push Groups** and **Update User Attributes**.
-6. Map each provisioned user's SCIM `userName` to the `sub` or `email` claim its token carries.
+6. Map each provisioned user's SCIM `userName` to the Okta username, which an access token from an Okta authorization server carries as `sub`. Map it to the email address only when the access token carries the `email` claim with `email_verified: true`, which the `default` authorization server adds only through a custom claim.
 7. Map each pushed group's `displayName` to the name that the layer's `groups:` filter declares.
 
-On the registry, enable the receiver with `PODIUM_SCIM_TOKENS` and `PODIUM_SCIM_STORE_PATH`, as [Enable the receiver](../groups#enable-the-receiver) describes. A `userName` that matches neither the caller's `sub` nor `email` resolves to no group visibility and reports no error, as [Matching users and groups](../groups#matching-users-and-groups) describes.
+On the registry, enable the receiver with `PODIUM_SCIM_TOKENS` and `PODIUM_SCIM_STORE_PATH`, as [Enable the receiver](../groups#enable-the-receiver) describes. A `userName` that matches neither the caller's `sub` nor its verified email resolves to no group visibility and reports no error, as [Matching users and groups](../groups#matching-users-and-groups) describes.
 
 > [!WARNING]
 > The registry's SCIM receiver serves `GET`, `POST`, `PUT`, and `DELETE` on `/Users` and `/Groups`, and answers every other method with HTTP 405. Okta sends group-membership changes and user deactivations as `PATCH`, so the registry rejects those requests, and the pushed directory keeps the state the create requests established. Confirm that a membership change reaches the registry before relying on SCIM for group visibility. The token's `groups` claim resolves membership as of each login.

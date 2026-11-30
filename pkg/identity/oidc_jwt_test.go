@@ -132,15 +132,16 @@ func (i *testIdP) sign(t *testing.T, kid string, claims jwt.MapClaims) string {
 // validClaims returns a well-formed claim set for the given issuer/audience.
 func validClaims(iss, aud string) jwt.MapClaims {
 	return jwt.MapClaims{
-		"iss":    iss,
-		"aud":    aud,
-		"sub":    "alice@acme.com",
-		"email":  "alice@acme.com",
-		"org_id": "acme",
-		"groups": []any{"engineering", "finance"},
-		"scope":  "podium:read:finance/*",
-		"exp":    time.Now().Add(time.Hour).Unix(),
-		"iat":    time.Now().Unix(),
+		"iss":            iss,
+		"aud":            aud,
+		"sub":            "alice@acme.com",
+		"email":          "alice@acme.com",
+		"email_verified": true,
+		"org_id":         "acme",
+		"groups":         []any{"engineering", "finance"},
+		"scope":          "podium:read:finance/*",
+		"exp":            time.Now().Add(time.Hour).Unix(),
+		"iat":            time.Now().Unix(),
 	}
 }
 
