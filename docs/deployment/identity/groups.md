@@ -54,7 +54,7 @@ Neither variable has a `registry.yaml` key. A set `PODIUM_SCIM_STORE_PATH` that 
 ### Matching users and groups
 
 - A layer's `groups:` entry names a SCIM group by its `displayName`. The `IdpGroupMapping` table does not apply to SCIM group names.
-- The registry grants visibility when that group holds a member whose SCIM `userName` equals the caller's subject or `email`.
+- The registry grants visibility when that group holds an active member whose SCIM `userName` equals the caller's subject or `email`. A user whose `active` is `false` grants nothing through any group and keeps its memberships, so reactivating the user restores them. A `POST` or `PUT` that omits `active` stores it as `true`.
 - Provision each user under a `userName` that the caller's token also carries. A `userName` that matches neither the subject nor the email resolves to no group visibility and reports no error. The SCIM user's `emails` value is stored but never compared.
 - The receiver refuses a user with an empty `userName`, and a group with an empty `displayName`, with HTTP 400 and the SCIM error type `invalidValue`. The refusal applies on creation (`POST`) and on replacement (`PUT`), and a refused request changes no stored resource.
 - The receiver assigns each user's and group's `id` as a random UUID with a `u-` or `g-` prefix, and it ignores an `id` in a `POST` body. A group's `members` names users by this `id`.
@@ -67,14 +67,31 @@ The receiver accepts the following requests. A request without one of the listed
 | Path | Methods |
 | --- | --- |
 | `/scim/v2/Users` | `GET` (list, with an optional filter) and `POST` |
-| `/scim/v2/Users/{id}` | `GET`, `PUT`, and `DELETE` |
+| `/scim/v2/Users/{id}` | `GET`, `PUT`, `PATCH`, and `DELETE` |
 | `/scim/v2/Groups` | `GET` (list, with an optional filter) and `POST` |
-| `/scim/v2/Groups/{id}` | `GET`, `PUT`, and `DELETE` |
+| `/scim/v2/Groups/{id}` | `GET`, `PUT`, `PATCH`, and `DELETE` |
 
 - A list filter takes the form `<attribute> <operator> "<value>"` with the `eq`, `sw`, `co`, or `pr` operator.
-- Any other method on these paths, including `PATCH`, returns HTTP 405. An IdP that sends membership changes or deactivations as `PATCH` therefore leaves the directory in the state its create and replace requests established. The Okta and Entra ID cookbooks describe this limitation for those IdPs.
+- Any other method on these paths returns HTTP 405.
 - `/scim/v2/ServiceProviderConfig` returns HTTP 501, and any other path returns HTTP 404.
 
+### PATCH requests
+
+The receiver applies the SCIM `PatchOp` requests that Okta and Entra ID send for membership changes and deactivations. Each operation carries an `op` of `add`, `remove`, or `replace`, in any letter case.
+
+| Resource | Path | Effect |
+| --- | --- | --- |
+| Group | `members` | `add` adds the listed members, `replace` sets the member list, `remove` with a value removes the listed members, and `remove` without a value removes every member. |
+| Group | `members[value eq "<id>"]` | `remove` removes that member. |
+| Group | `displayName` | `add` and `replace` rename the group. |
+| User | `active` | `add` and `replace` set it from `true`, `false`, `"True"`, or `"False"`. `remove` sets it to `false`. |
+| User | `userName`, `externalId`, and `emails` | `add` and `replace` set the attribute. `remove` clears `externalId` and `emails`. An `emails` path with a filter or a `.value` suffix, such as `emails[type eq "work"].value`, sets the stored email. |
+| Either | none | The operation applies the attributes in the table above that its value object carries, such as `{"op":"replace","value":{"active":false}}`. |
+
+- A path that names an attribute the directory does not hold, such as `name.givenName`, changes nothing and does not fail the request. A path may carry the core schema prefix, as in `urn:ietf:params:scim:schemas:core:2.0:User:userName`.
+- Removing a member that the group does not hold changes nothing.
+- A request that does not parse, carries no operation, or names an unknown `op` returns HTTP 400 with the SCIM error type `invalidSyntax`. A `remove` without a path returns `noTarget`. Another filter path, or an `add` or `replace` on the member filter, returns `invalidPath`. A `remove` of `userName` or `displayName`, and a value of the wrong type, return `invalidValue`. A result with an empty or duplicate name is refused as a `PUT` is.
+- The operations of one request apply together. A refused request changes nothing, and a successful one returns HTTP 200 with the resource.
 The [HTTP API reference](../../reference/http-api#scim-provisioning) lists the route with the other registry endpoints.
 
 ### Where the directory is held

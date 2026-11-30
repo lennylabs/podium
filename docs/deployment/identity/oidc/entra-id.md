@@ -146,8 +146,7 @@ Entra pushes user and group records to the registry's SCIM endpoint through the 
 
 On the registry, enable the receiver with `PODIUM_SCIM_TOKENS` and `PODIUM_SCIM_STORE_PATH`, as [Enable the receiver](../groups#enable-the-receiver) describes. The registry compares each group member's `userName` against the caller's `sub` and `email`, as [Matching users and groups](../groups#matching-users-and-groups) describes.
 
-> [!WARNING]
-> The registry's SCIM receiver serves `GET`, `POST`, `PUT`, and `DELETE` on `/Users` and `/Groups`, and answers every other method with HTTP 405. Entra's provisioning service sends updates, including group-membership changes, as `PATCH`. The pushed directory therefore records what the create requests established, and the registry rejects later updates. Confirm that a membership change reaches the registry before relying on SCIM for group visibility.
+Entra's provisioning service sends updates, including group-membership changes and deactivations with `active` set to the string `"False"`, as `PATCH` requests, which the receiver applies as [PATCH requests](../groups#patch-requests) describes. A deactivated user keeps its group memberships in the directory and is granted nothing through them until Entra reactivates it.
 
 ## Next steps
 

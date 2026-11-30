@@ -183,6 +183,14 @@ From 0.8.0, the SCIM receiver assigns each new user and group a random id, such 
 - If the directory ever held two users under one id, a group that named the first user resolved to the second. Re-push the groups from the identity provider after the upgrade so their `members` name the intended users.
 - A rollback to 0.7.0 needs no step.
 
+### SCIM deactivation and PATCH
+
+From 0.8.0, a SCIM user whose `active` is `false` grants nothing through a group, and the SCIM receiver applies `PATCH` requests to `/scim/v2/Users/{id}` and `/scim/v2/Groups/{id}`. 0.7.0 granted a deactivated user every group it belonged to and answered `PATCH` with HTTP 405, so the membership removals and deactivations that Okta and Entra ID send as `PATCH` never reached the directory.
+
+- A user stored with `active` set to `false` loses its group grants at the upgrade. 0.7.0 stored `false` for a user created or replaced without an `active` attribute, and 0.8.0 stores `true` in that case. Before the upgrade, list the directory with `GET /scim/v2/Users`, or read the store file that `PODIUM_SCIM_STORE_PATH` names, and note each user whose `active` is `false`. After the upgrade, reactivate each such user that should keep its grants, from the identity provider or with a `PUT` that sets `active` to `true`.
+- The directory holds the memberships that 0.7.0 accepted. A membership the identity provider removed with a `PATCH` that 0.7.0 refused is still stored. After the upgrade, run a full provisioning cycle from the identity provider, such as **Restart provisioning** in Entra ID, or pushing each group again from the **Push Groups** tab in Okta, so the directory matches the identity provider.
+- A rollback to 0.7.0 needs no step, and 0.7.0 again grants deactivated users their groups.
+
 ### Skills whose `SKILL.md` is missing or does not parse
 
 From 0.8.0, an artifact whose `ARTIFACT.md` declares `type: skill` and whose directory holds no `SKILL.md` is refused on its own under the unparseable-manifest rule, as an artifact whose `SKILL.md` does not parse already was. 0.7.0 failed the whole layer instead.

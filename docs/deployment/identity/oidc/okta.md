@@ -97,7 +97,7 @@ Expected result:
 
 ## SCIM provisioning (optional)
 
-SCIM 2.0 push applies group-membership changes without waiting for the user's next login. Without SCIM, group membership reflects the token's `groups` claim at login time. SCIM is recommended for Okta, subject to the `PATCH` limitation below.
+SCIM 2.0 push applies group-membership changes without waiting for the user's next login. Without SCIM, group membership reflects the token's `groups` claim at login time. SCIM is recommended for Okta.
 
 1. In Okta, open **Applications → \[the Podium app\] → Provisioning → To App → Enable SCIM**.
 2. Set **SCIM Connector base URL** to the registry's SCIM endpoint, `https://podium.acme.com/scim/v2`.
@@ -109,8 +109,7 @@ SCIM 2.0 push applies group-membership changes without waiting for the user's ne
 
 On the registry, enable the receiver with `PODIUM_SCIM_TOKENS` and `PODIUM_SCIM_STORE_PATH`, as [Enable the receiver](../groups#enable-the-receiver) describes. A `userName` that matches neither the caller's `sub` nor `email` resolves to no group visibility and reports no error, as [Matching users and groups](../groups#matching-users-and-groups) describes.
 
-> [!WARNING]
-> The registry's SCIM receiver serves `GET`, `POST`, `PUT`, and `DELETE` on `/Users` and `/Groups`, and answers every other method with HTTP 405. Okta sends group-membership changes and user deactivations as `PATCH`, so the registry rejects those requests, and the pushed directory keeps the state the create requests established. Confirm that a membership change reaches the registry before relying on SCIM for group visibility. The token's `groups` claim resolves membership as of each login.
+Okta sends group-membership changes and user deactivations as `PATCH` requests, which the receiver applies as [PATCH requests](../groups#patch-requests) describes. A deactivated user keeps its group memberships in the directory and is granted nothing through them until Okta reactivates it.
 
 ## Next steps
 

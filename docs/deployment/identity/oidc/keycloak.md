@@ -115,7 +115,7 @@ For most Keycloak deployments, the OIDC `groups` claim is sufficient, and group 
 
 Keycloak does not ship a built-in SCIM server, but extensions exist, for example `keycloak-scim-server`. When one is installed, configure it to push user and group records to the registry's SCIM endpoint at `https://podium.acme.com/scim/v2`. Authenticate with one of the bearer tokens listed in the registry's `PODIUM_SCIM_TOKENS` environment variable.
 
-On the registry, enable the receiver as [Enable the receiver](../groups#enable-the-receiver) describes. The receiver answers `PATCH` with HTTP 405, so confirm which methods the extension sends, as [Endpoints](../groups#endpoints) describes.
+On the registry, enable the receiver as [Enable the receiver](../groups#enable-the-receiver) describes. The receiver accepts `POST`, `PUT`, `PATCH`, and `DELETE`, as [Endpoints](../groups#endpoints) describes.
 
 ## Next steps
 
