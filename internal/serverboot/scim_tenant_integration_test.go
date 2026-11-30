@@ -219,6 +219,22 @@ func TestParseSCIMTokens(t *testing.T) {
 	}
 }
 
+// failingDirectory is a SCIM store whose group expansion always fails.
+type failingDirectory struct{ scim.Store }
+
+func (failingDirectory) MembersOf(context.Context, string, string) ([]string, error) {
+	return []string{"alice"}, context.DeadlineExceeded
+}
+
+// Spec: §6.3.1 — a directory read that fails expands to no members, so the
+// groups: filter it was asked for denies.
+func TestSCIMDirectoryResolver_FailedReadDenies(t *testing.T) {
+	t.Parallel()
+	if got := scimDirectoryResolver(failingDirectory{})(t.Context(), "acme", "eng"); got != nil {
+		t.Errorf("failed read expanded to %v, want nil", got)
+	}
+}
+
 // Spec: §6.3.1, §13.12 — a store record that names no tenant loads into the
 // sole tenant on a single-tenant registry and refuses a multi-tenant start
 // with config.scim_store_unavailable.
