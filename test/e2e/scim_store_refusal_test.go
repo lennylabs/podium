@@ -118,7 +118,7 @@ func TestSCIMTokens_MultiTenantTokenActsOnItsTenant(t *testing.T) {
 	}
 	// The start warns about the organization that names no tenant, and the
 	// log never carries a token.
-	if log := srv.log(); !strings.Contains(log, `"acme"`) || !strings.Contains(log, "names no active tenant") || strings.Contains(log, "scim-token-0001") {
+	if log := srv.log(); !strings.Contains(log, `PODIUM_SCIM_TOKENS binds a token to organization "acme"`) || strings.Contains(log, "scim-token-0001") {
 		t.Errorf("startup log does not warn about acme, or names a token:\n%s", log)
 	}
 	raw, err := os.ReadFile(storePath)

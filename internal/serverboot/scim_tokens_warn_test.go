@@ -33,7 +33,7 @@ func TestBuildSCIMHandler_WarnsForUnresolvedOrganization(t *testing.T) {
 		t.Fatalf("buildSCIMHandler = %v, %v; want a handler", h, err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, `"initech"`) || !strings.Contains(out, "names no active tenant") {
+	if !strings.Contains(out, `PODIUM_SCIM_TOKENS binds a token to organization "initech"`) {
 		t.Errorf("log = %q, want a warning naming initech", out)
 	}
 	if strings.Contains(out, `"acme"`) || strings.Contains(out, "scim-token") {
