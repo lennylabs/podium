@@ -45,12 +45,10 @@ func sumOverflows(s string) bool {
 	for s != "" {
 		end := termEnd(s)
 		v, err := time.ParseDuration("-" + s[:end])
-		if err != nil {
-			// Unreachable: every term of a value that parses parses alone.
-			return false
-		}
 		magnitude := uint64(-(v + 1)) + 1
-		if magnitude > limit-total {
+		// Every term of a value that parses parses alone, so err is nil;
+		// were it not, the value would refuse, which fails closed.
+		if err != nil || magnitude > limit-total {
 			return true
 		}
 		total += magnitude
