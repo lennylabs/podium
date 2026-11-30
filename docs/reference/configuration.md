@@ -312,6 +312,12 @@ These variables tune the outbox through which a managed backend receives vectors
 | `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the registry records `vector.outbox_lagging`. |
 | `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the registry records `vector.outbox_lagging`. |
 
+This variable bounds the vector backend reads of one search, on every vector backend. It is an environment variable only.
+
+| Variable | Type | Default | Description |
+|:--|:--|:--|:--|
+| `PODIUM_VECTOR_SEARCH_MAX_ROWS` | integer | `1000` | The most vector rows one `search_artifacts` or `search_domains` call reads, across the requests it makes while it widens its window. A value below 1 selects the default. |
+
 ## Signing
 
 These settings are environment variables only. [Delivery signing keys](../signing-and-attestation/registry/delivery-keys) covers generating, distributing, and rotating the key.
