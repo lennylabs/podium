@@ -18,6 +18,20 @@ The MCP server opens a vector backend of its own only for the workspace-local ov
 
 A filesystem-source registry has no registry-side vector search, because no registry process runs to answer a query.
 
+### Layer filtering
+
+Every vector the registry writes records the layer of the artifact or `DOMAIN.md` it embeds. A search asks the backend only for vectors of the layers the caller can see, and the backend applies that restriction before it selects the nearest vectors, so vectors of layers the caller cannot see do not change the caller's results. Each backend stores the layer as follows:
+
+| Backend | Where the layer is stored |
+|:--|:--|
+| pgvector | The `layer` column of `vec_artifacts`, indexed with `tenant_id`. |
+| sqlite-vec | The `layer` column of `vec_index`. |
+| Pinecone | The `layer` metadata field, which the query filters with `$in`. |
+| Weaviate Cloud | The `layer` text property of each object. A collection created with a fixed schema needs this property. |
+| Qdrant Cloud | The `layer` payload field. The registry creates a keyword payload index on it beside the one on `tenant_id`. |
+
+A vector written before the registry recorded layers matches no search. Run `podium admin reembed` with no flags in each tenant after upgrading to a release that records layers.
+
 ---
 
 ## Choosing a backend

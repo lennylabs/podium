@@ -270,6 +270,15 @@ From 0.8.0, the vector index holds one `DOMAIN.md` embedding per layer and path,
 - 0.8.0 does not read the domain embeddings that 0.7.0 wrote. Until each layer is ingested again or a full re-embed runs, `search_domains` ranks domains by their text alone. Run `podium admin reembed` with no flags in each tenant after the upgrade to rebuild the domain embeddings. The domain embeddings that 0.7.0 wrote stay in the vector index and are not read.
 - A rollback to 0.7.0 needs no step. 0.7.0 does not read the embeddings that 0.8.0 writes, and it reads the domain embeddings it wrote before the upgrade, which miss a `DOMAIN.md` change made under 0.8.0 until 0.7.0 ingests the layer again.
 
+### Vector search restricted to visible layers
+
+From 0.8.0, every vector records the layer of the artifact or `DOMAIN.md` it embeds, and the vector backend restricts each search to the layers the caller can see before it selects the nearest vectors. 0.7.0 fetched the nearest vectors of the whole tenant and removed the hidden ones afterwards, so vectors of a layer the caller could not see could push the caller's own matches out of `search_artifacts` and `search_domains` results.
+
+- pgvector and sqlite-vec gain a `layer` column at startup, and the outbox table `vector_pending` gains one through the additive schema migration. Pinecone, Weaviate Cloud, and Qdrant Cloud store the layer in the metadata, property, or payload of each vector, and on Qdrant Cloud the registry creates a keyword payload index on `layer`.
+- A Weaviate Cloud collection created with a fixed schema needs a `layer` text property before the upgrade. Without it, vector writes fail and searches fall back to text ranking.
+- A vector that 0.7.0 wrote records no layer, and 0.8.0 does not return it to any search. Run `podium admin reembed` with no flags in each tenant after the upgrade. An ingest does not rewrite the vector of an unchanged version, so until the re-embed runs, search ranks those artifacts by text alone. An outbox row that 0.7.0 queued is written with no layer as well, and the re-embed rewrites it.
+- A rollback to 0.7.0 needs no step: 0.7.0 ignores the `layer` column and the layer fields. A vector that 0.7.0 writes records no layer, so run the re-embed again after a later upgrade to 0.8.0.
+
 ## 0.7.0
 
 ### Rollback floor for the layer credential columns
