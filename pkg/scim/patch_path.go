@@ -44,6 +44,13 @@ func parsePath(path, schema string) (attrPath, error) {
 	return attrPath{Attr: strings.ToLower(attr), Rest: rest}, nil
 }
 
+// heldUserAttrs and heldGroupAttrs are the attributes, after path parsing,
+// that the directory stores for a user and for a group.
+var (
+	heldUserAttrs  = map[string]bool{"username": true, "externalid": true, "emails": true, "active": true}
+	heldGroupAttrs = map[string]bool{"displayname": true, "members": true}
+)
+
 // wellFormedRest reports whether rest, the part of a path after its attribute
 // name, is `.sub`, `[filter]`, or `[filter].sub`, with one pair of brackets
 // and a non-empty filter and sub-attribute.
@@ -66,14 +73,15 @@ func wellFormedRest(rest string) bool {
 }
 
 // valueObjectAttrs decodes the value object of an operation without a path
-// and refuses one whose keys name an attribute more than once, such as
-// `active` and `ACTIVE`, `userName` and its schema-qualified form, or
-// `emails` and `emails[type eq "work"].value`: Go
-// iterates a map in random order, so the result of such a request would be
-// undefined.
+// and refuses one whose keys name an attribute of held more than once, such
+// as `active` and `ACTIVE`, `userName` and its schema-qualified form, or
+// `emails` and `emails[type eq "work"].value`: Go iterates a map in random
+// order, so the result of such a request would be undefined. Keys of
+// attributes the directory does not hold change nothing in any order, so
+// `name.givenName` with `name.familyName` is not compared.
 //
 // Spec: §6.3.1
-func valueObjectAttrs(raw json.RawMessage, schema string) (map[string]json.RawMessage, error) {
+func valueObjectAttrs(raw json.RawMessage, schema string, held map[string]bool) (map[string]json.RawMessage, error) {
 	var attrs map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &attrs); err != nil || attrs == nil {
 		return nil, errPatch("invalidValue", "an operation without a path carries an object value")
@@ -88,6 +96,9 @@ func valueObjectAttrs(raw json.RawMessage, schema string) (map[string]json.RawMe
 			return nil, err
 		}
 		norm := p.Attr
+		if !held[norm] {
+			continue
+		}
 		if other, dup := seen[norm]; dup {
 			return nil, errPatch("invalidSyntax", "value object names one attribute twice: %q and %q", other, key)
 		}

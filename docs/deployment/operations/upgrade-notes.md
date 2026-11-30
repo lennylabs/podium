@@ -1,7 +1,7 @@
 ---
 title: Upgrade notes
 nav_order: 5
-description: "Release-specific upgrade steps, newest release first: the 0.8.0 Git snapshot deadline and bounded Git fetch, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
+description: "Release-specific upgrade steps, newest release first: the 0.8.0 attestation bundles that name another layer's versions, the resolution cache of podium-mcp per identity, the Git snapshot deadline and bounded Git fetch, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
 ---
 
 # Upgrade notes
@@ -11,6 +11,24 @@ This page lists the upgrade steps that belong to one release, newest release fir
 ## 0.8.0 (unreleased)
 
 The current release is 0.7.0. The notes in this section describe behavior on `main` that ships in 0.8.0.
+
+### Attestation bundles that name another layer's versions
+
+From 0.8.0, `GET /v1/attestations/{digest}` withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see. 0.7.0 served such a bundle to every caller who could see one version that links it, which disclosed the hidden version's ID and digest.
+
+- A bundle that covers artifacts of two layers with different visibility, such as one statement signed over two repositories, is withheld from a caller who sees only one of them, and that caller's attestation check reports the bundle as missing. Sign each layer's artifacts in a bundle of their own.
+- An ingest cycle that finds the same bytes at the same `(id, version)` stored by another layer, which another layer's cycle stored after this cycle's collision check, now rejects that artifact as a collision (`ingest.collision`) and links nothing to it. 0.7.0 counted the other layer's row as its own unchanged version.
+- A rollback to 0.7.0 needs no step.
+
+### Resolution cache of podium-mcp per identity
+
+From 0.8.0, `podium-mcp` records each resolution under the registry URL, the `PODIUM_TENANT_ID` value, and the identity of the credential the registry call sent: a digest of a JWT's claims other than those that change on refresh, or of any other token. In 0.7.0 a resolution was keyed by artifact ID and version alone. A `podium-mcp` that ran as another identity, or against another registry, over the same `PODIUM_CACHE_DIR` served the cached artifact without asking the registry in `offline-first` and `offline-only`, and through the fallback when the registry was unreachable, including an artifact the registry withholds from that identity.
+
+- Resolutions that 0.7.0 recorded are not found after the upgrade, so the first load of each artifact goes to the registry. A `podium-mcp` in `offline-only` answers those loads with the cache-miss error until a run in another mode loads them again. After the upgrade, run such a consumer once in `always-revalidate` or `offline-first` over the artifacts it needs, then return it to `offline-only`.
+- The content cache is unchanged and is not re-downloaded when the registry confirms the content hash.
+- An identity provider that adds a claim which changes on every refresh, other than the ones `podium-mcp` leaves out, makes each refreshed token a new identity, so each refresh starts with empty resolutions.
+- In `offline-first` and `offline-only`, and when the registry is unreachable, an identity keeps receiving its own earlier resolutions after it loses access to an artifact, until the cache entry is removed.
+- A rollback to 0.7.0 reads none of the resolutions 0.8.0 recorded, and the first load of each artifact goes to the registry.
 
 ### Attestation check in podium-mcp
 
@@ -169,7 +187,7 @@ From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII let
 From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that contain no control character, such as a line feed, a carriage return, or a tab. 0.7.0 accepted any string, and the SQLite and Postgres stores read an entry containing a line feed back as several entries.
 
 - Before the upgrade, check the `visibility:` block of each layer in `registry.yaml` and each `.layer-config` that a registry reads through `--layer-path` for an empty entry and for an entry with a control character. An entry written as `${ENV_VAR}` is empty when the variable is unset. A start that finds such an entry exits with `config.invalid`, and the message names the layer and the entry's position.
-- A layer registration or update that carries such an entry, or an `owner` with a control character, is refused with `400 registry.invalid_argument`. A registration is refused the same way when the caller's subject, which the registry stores as the owner and `users` entry of a user-defined layer or as the `users` entry that `PODIUM_DEFAULT_LAYER_VISIBILITY=users` grants, contains a control character.
+- A layer registration or update that carries such an entry, or an `owner` with a control character, is refused with `400 registry.invalid_argument`. A registration is refused the same way when the caller's subject, which the registry stores as the owner and `users` entry of a user-defined layer, contains a control character.
 - A layer that 0.7.0 stored keeps its entries. Where its stored `users` or `groups` holds an empty entry, an update that sends that list back unchanged, as a client that returns the layer object it read does, is refused; send the list without the empty entry, or omit the member. The web UI's Edit dialog sends both lists on every update of an admin-defined layer, so such a layer cannot have its ref changed or its webhook secret rotated there until the empty entry is removed. The dialog shows the entry as a token labelled `(empty entry)`; remove that token, then save.
 - White space around an entry is kept and matched as written, as in 0.7.0.
 - A rollback to 0.7.0 needs no step.
@@ -204,6 +222,45 @@ From 0.8.0, a SCIM user whose `active` is `false` grants nothing through a group
 - A SCIM request body over 1 MiB returns HTTP 413. Raise `PODIUM_SCIM_MAX_BODY_BYTES` if an identity provider pushes larger groups in one request.
 - A SCIM write that the metadata store does not commit changes nothing and returns HTTP 500. 0.7.0 kept a write that it could not save to its file in memory until the next restart and returned 400.
 - A rollback to 0.7.0 needs no step, and 0.7.0 again grants deactivated users their groups.
+
+### `DOMAIN.md` files that do not parse
+
+From 0.8.0, the registry treats a `DOMAIN.md` whose frontmatter does not parse as one that sets `unlisted: true`. 0.7.0 ignored such a file, so a folder whose `DOMAIN.md` set `unlisted: "true"` in quotes, or carried a YAML error in another field, was listed in `load_domain` and `search_domains`.
+
+- `unlisted` now parses only as a plain `true` or `false`. A value of `yes`, `no`, `on`, or an empty `unlisted:` key no longer parses, and the folder is hidden. `podium-mcp` applies the same rule to the workspace overlay and logs a warning for each such file.
+- A `DOMAIN.md` with no frontmatter block does not parse either, so a folder that held a `DOMAIN.md` with prose only is hidden from enumeration after the upgrade. Add a frontmatter block, such as one that sets `description`, to list it again.
+- Each reingest reports such a file as the warning `lint.domain_unparseable`, and `podium lint` reports it. Before the upgrade, run `podium lint` on each layer's source to find the files.
+- Each reingest and `podium lint` also report a key that `DOMAIN.md` does not define, such as a misspelled `Unlisted`, as the warning `lint.domain_unknown_field`. Such a key sets nothing, so a folder whose only `unlisted` key is misspelled stays listed.
+- A rollback to 0.7.0 needs no step.
+
+### Malformed `podium:` scopes
+
+From 0.8.0, a token scope that begins with `podium:`, in any letter case, narrows the caller's view even when it does not have the form `podium:<action>:<resource>[@<version>]`, and such a scope grants nothing. 0.7.0 ignored a malformed scope, so a token whose only `podium:` scopes were malformed, such as `podium:Load:finance/*` or `podium:read`, reached every artifact its caller's layer visibility allowed.
+
+- A client whose token carries only malformed `podium:` scopes reaches no artifact after the upgrade. Correct the scope values the identity provider issues: the action is `read`, `load`, or `write` in lower case, and a resource follows it.
+- `podium:read:/*` no longer names the whole catalog, and a grant with an empty version pin, such as `podium:load:finance/*@`, no longer covers every version. Both are malformed and grant nothing. Write `podium:read:*` for the whole catalog, and write the pin or drop the `@`.
+- The registry splits each element of an array `scope` or `scp` claim on white space, as it splits a string claim. A `podium:` scope inside an element such as `"openid podium:load:finance/*"` now narrows the caller; 0.7.0 ignored it.
+- A rollback to 0.7.0 needs no step.
+
+### Strict group mapping
+
+0.8.0 adds `PODIUM_IDP_GROUP_MAPPING_STRICT`. When it is true, the group-mapping table drops a group claim value that has no entry instead of passing it through. The default is `false`, which keeps the 0.7.0 pass-through behavior.
+
+- A registry whose IdP lets a user or an application choose a value that the group claim carries passes that value through and matches it against layer `groups:` filters. Set `PODIUM_IDP_GROUP_MAPPING_STRICT=true` on such a registry, and give the table an entry for each group name layer visibility uses, mapped from an identifier the IdP controls and a user cannot set, such as the group object ID.
+- An entry that maps a name to itself, such as `engineering=engineering`, admits every token whose claim carries that name, including a value a user set, so strict mode gives that name no protection. Configure the IdP to emit group object IDs where it offers them, and replace self-mappings with entries from those IDs.
+- The setting accepts `true`, `1`, `yes`, or `on` and `false`, `0`, `no`, or `off`, in any letter case. Any other value, and a true value with no `PODIUM_IDP_GROUP_MAPPING` table, fails startup with `config.invalid_idp_group_mapping`. `podium config show --server` prints the refusal as a warning.
+- A rollback to 0.7.0 ignores the setting, so unmapped claim values pass through again.
+
+### Users entry of a user-defined layer and the `users` default visibility
+
+From 0.8.0, `PODIUM_DEFAULT_LAYER_VISIBILITY`, and the `registry.yaml` key `default_layer_visibility`, accept `public`, `organization`, or `private`, and any other non-empty value fails startup with `config.invalid`. 0.7.0 also accepted `users`, which stamped the registering admin's subject as the `users` entry of an admin-defined layer registered without a `visibility:` block, and read any other value as `private`. Before the upgrade, set the variable to one of the accepted values. `podium config show --server` prints the refusal as a warning, so the command finds a stale value before a restart does. A layer that 0.7.0 stamped keeps its `users` entry, and a tenant admin can change it with `podium layer update`.
+
+From 0.8.0, the registry matches the implicit `users` entry of a user-defined layer against a caller's subject only. The entry holds the registrant's verified subject. 0.7.0 also matched it against the caller's email, so a caller whose email claim equaled the registrant's subject saw the registrant's layer in search, in `load_artifact`, on the layer list, and on the change-event stream.
+
+- On a registry with an identity provider, the registrant keeps access to its own layers, because the registry stored its subject as the entry.
+- A registry with no identity provider verifies no caller and stores the `owner` the registration request names, which can be an email address. Such a registry applies no layer visibility, so nothing changes while it runs without a provider. Once an identity provider is configured, a stored owner that is not the owner's subject under that provider, such as an email address where the provider issues opaque subjects, admits no caller, the owner included. Before or after enabling the provider, list the user-defined layers with `podium layer list` and compare each owner with the subject the provider issues for that user. For each layer whose owner differs, a tenant admin either re-registers the layer's ID as an admin-defined layer whose `users` names the owner, or unregisters it so that the owner registers it again while signed in.
+- A `users` entry of an admin-defined layer still matches a caller's subject or email. Review each admin-defined layer's `users` entries when the identity provider lets an account choose its subject or set its email, because an entry that equals one account's subject and another account's email admits both.
+- A rollback to 0.7.0 needs no step.
 
 ### Skills whose `SKILL.md` is missing or does not parse
 

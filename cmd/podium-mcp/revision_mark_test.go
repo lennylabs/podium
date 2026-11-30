@@ -29,7 +29,7 @@ func testMarkKey(id string) revmark.Key {
 // latestVersion returns the semver the (id, "latest") entry resolves to.
 func latestVersion(t *testing.T, r *resolutionCache, id string) string {
 	t.Helper()
-	e, ok := r.getEntry(resolutionKey(id, ""))
+	e, ok := r.getEntry(resolutionKey("", id, ""))
 	if !ok {
 		return ""
 	}
@@ -60,7 +60,7 @@ func TestResolutionCache_PutLatestAdvancing(t *testing.T) {
 	if v := latestVersion(t, r, "team/x"); v != "2.0.0" {
 		t.Errorf("latest after a lower answer = %q, want 2.0.0", v)
 	}
-	if _, ok := r.getEntry(resolutionKey("team/x", "1.0.0")); ok {
+	if _, ok := r.getEntry(resolutionKey("", "team/x", "1.0.0")); ok {
 		t.Error("a lower answer wrote its id@semver entry")
 	}
 	// Equality is accepted and rewrites the entries.
