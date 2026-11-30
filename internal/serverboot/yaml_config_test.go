@@ -203,6 +203,7 @@ func TestReadYAMLConfig_IdentityProviderKeysRoundTrip(t *testing.T) {
 		{key: "subject_claim", value: "upn", got: func(c *Config) string { return c.oauthSubjectClaim }},
 		{key: "groups_claim", value: "roles", got: func(c *Config) string { return c.oauthGroupsClaim }},
 		{key: "accept_unverified_email", value: "true", got: func(c *Config) string { return strconv.FormatBool(c.acceptUnverifiedEmail) }},
+		{key: "expected_organization", value: "acme", got: func(c *Config) string { return c.expectedOrganization }},
 		{key: "jwks_cache_ttl_seconds", value: "900", got: func(c *Config) string {
 			return strconv.Itoa(c.oauthJWKSCacheTTLSeconds)
 		}},
