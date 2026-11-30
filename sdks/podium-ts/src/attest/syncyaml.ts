@@ -15,8 +15,9 @@
 // key supplies defaults and defaults.attestation when the mapping does not
 // give them, the earlier source first; a plain scalar takes the tag that
 // gopkg.in/yaml.v3 resolves; and the user's own file holds only the known
-// keys at its top level and under defaults. A file that Go reads with an
-// anchor or a tag is refused here, which fails closed.
+// keys at its top level and under defaults. A file that Go reads with a tag
+// is refused here, which fails closed. Go refuses an anchor or an alias as
+// this reader does (§7.5.2 YAML anchors and aliases).
 
 import { CODE_POLICY_UNAVAILABLE, fail, type AttestationFailure } from "./failure.js";
 import { excludedSubjectCodePoint } from "./record.js";
