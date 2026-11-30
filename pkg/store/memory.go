@@ -205,7 +205,7 @@ func (s *Memory) putDecisionLocked(rec ManifestRecord) (write bool, err error) {
 	if !ok {
 		return true, nil
 	}
-	if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer, existing.DeletedAt != nil); err != nil {
+	if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer); err != nil {
 		return false, err
 	}
 	// Spec: §7.3.1 (Removed artifacts) — the same bytes put again by the

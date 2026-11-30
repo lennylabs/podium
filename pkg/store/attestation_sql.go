@@ -189,9 +189,18 @@ func (d attSQL) contributes(ctx context.Context, tx *sql.Tx, tenantID, layerID s
 	if layerID == "" {
 		return true, nil
 	}
+	// On Postgres the read locks the row FOR SHARE, so a §4.6 takeover's
+	// deletion of it waits for this write to commit and its attestation
+	// sweep then removes the links this write adds; under read committed a
+	// plain read would let the takeover commit between the read and the
+	// link insert and leave this layer's link on the admin-defined layer's
+	// version. SQLite serializes writers, so it needs no lock clause.
+	query := `SELECT layer FROM manifests WHERE tenant_id = ? AND artifact_id = ? AND version = ?`
+	if d.pg {
+		query += ` FOR SHARE`
+	}
 	var owner string
-	err := tx.QueryRowContext(ctx, d.q(`SELECT layer FROM manifests WHERE tenant_id = ? AND artifact_id = ? AND version = ?`),
-		tenantID, v.ArtifactID, v.Version).Scan(&owner)
+	err := tx.QueryRowContext(ctx, d.q(query), tenantID, v.ArtifactID, v.Version).Scan(&owner)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("store: read the layer of %s@%s: %w", v.ArtifactID, v.Version, err)
 	}
