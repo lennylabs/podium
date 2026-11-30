@@ -1960,6 +1960,8 @@ podium quota [--registry <url>]
 
 The search QPS, materialization rate, and audit volume limits are the values the registry enforces against the caller's tenant, after the deployment default replaces a zero tenant value.
 
+The storage usage covers the whole tenant only for a tenant admin. For every other caller it covers the artifacts that caller can see, and the output's `usage.scope` reads `visible`. See [Quota](http-api#quota).
+
 ---
 
 ## JSON output
