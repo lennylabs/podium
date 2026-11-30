@@ -1130,6 +1130,15 @@ func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecor
 	}
 	switch {
 	case err == nil:
+		// Spec: §4.7.11 (Link ownership), §4.6 — a row another layer
+		// contributes is not this layer's unchanged version, even with the
+		// same bytes: another layer's cycle stored it after this cycle's
+		// collision check read the rows. Counting it unchanged would report
+		// that layer's row as ingested here and give it this layer's links.
+		if existing.ContentHash == mr.ContentHash && existing.Layer != p.req.LayerID {
+			rej := collisionRejection(p.req.TenantID, p.req.LayerID, mr.ArtifactID, existing.Layer)
+			return placement{rejected: &rej}, false, nil
+		}
 		if existing.ContentHash == mr.ContentHash {
 			p.fillPackageDigest(ctx, existing)
 			return placement{idempotent: true}, false, nil
