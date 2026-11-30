@@ -205,3 +205,66 @@ func TestRefoldSCIMUserNames_HoldRecordFailures(t *testing.T) {
 		}
 	}
 }
+
+// namedMarkerFaults is a store whose writes of markers with one prefix fail.
+type namedMarkerFaults struct {
+	store.Store
+	prefix    string
+	deleteErr error
+}
+
+func (m namedMarkerFaults) SetDataMigrationApplied(ctx context.Context, name string, applied bool) error {
+	if m.prefix != "" && strings.HasPrefix(name, m.prefix) {
+		return errors.New("marker write failed")
+	}
+	return m.Store.SetDataMigrationApplied(ctx, name, applied)
+}
+
+func (m namedMarkerFaults) DeleteSCIMUser(ctx context.Context, tenant, id string) error {
+	if m.deleteErr != nil {
+		return m.deleteErr
+	}
+	return m.Store.DeleteSCIMUser(ctx, tenant, id)
+}
+
+// Spec: §6.3.1 — the command runs against the store the registry's
+// configuration names, and reports a failed delete, a failed hold release,
+// and a failed record of the Unicode version.
+func TestSCIMUsersCommand_ConfiguredStoreAndFailures(t *testing.T) {
+	ctx := t.Context()
+	captureLog(t)
+	dir := t.TempDir()
+	db := filepath.Join(dir, "podium.db")
+	t.Setenv("HOME", dir)
+	t.Setenv("PODIUM_REGISTRY_STORE", "sqlite")
+	t.Setenv("PODIUM_SQLITE_PATH", db)
+	t.Setenv("PODIUM_CONFIG_FILE", "")
+	acme := orgIDForName("acme")
+	st, err := store.OpenSQLite(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTenant(ctx, store.Tenant{ID: acme, Name: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"u-1", "u-2", "u-3"} {
+		if _, err := st.CreateSCIMUser(ctx, store.SCIMUser{TenantID: acme, ID: id, UserName: id, UserNameKey: scim.NameFold(id)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := deleteSCIMUser(ctx, namedMarkerFaults{Store: st, deleteErr: errors.New("delete failed")}, "acme", "u-1", &out); err == nil {
+		t.Error("a failed delete was not reported")
+	}
+	if err := deleteSCIMUser(ctx, namedMarkerFaults{Store: st, prefix: "scim-name-fold-held:"}, "acme", "u-1", &out); err == nil {
+		t.Error("a failed hold release was not reported")
+	}
+	if err := refoldSCIMUserNames(ctx, namedMarkerFaults{Store: openTestSQLite(t), prefix: dataMigrationSCIMNameFold}, "sole"); err == nil {
+		t.Error("a failed record of the Unicode version was not reported")
+	}
+	_ = st.Close()
+	out.Reset()
+	if err := RunSCIMUsers(ctx, []string{"--org", "acme", "--delete", "u-2"}, &out); err != nil || !strings.Contains(out.String(), "deleted user u-2") {
+		t.Fatalf("RunSCIMUsers: %v, output %q", err, out.String())
+	}
+}
