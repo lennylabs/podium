@@ -1184,6 +1184,10 @@ func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecor
 	}
 	switch {
 	case err == nil:
+		// Spec: §7.3.1 (A version another layer holds), §4.7.11 (Link
+		// ownership) — a row another layer contributes, with the same bytes or
+		// others, is not this layer's version: counting it unchanged would report
+		// that layer's row as ingested here and give it this layer's links.
 		if existing.Layer != p.req.LayerID {
 			return p.heldByOtherLayer(existing.Layer), true, nil
 		}
