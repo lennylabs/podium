@@ -210,6 +210,7 @@ From 0.8.0, an ingest of an `(artifact_id, version)` that a row of another layer
 - A conflict on a version the reingested layer itself holds or removed is unchanged and still carries `old_hash` and `removed`.
 - The collision is decided before the quota checks, the signing, and the resource upload, so such an artifact is no longer signed, uploaded, or reported with a quota code, and an admin-defined layer's ingest no longer answers a row of a user-defined layer with `ingest.collision`.
 - A skill with no declared version whose bytes another layer stored is no longer rejected with `auto_version_duplicate_content`. It is stored under a new registry-assigned version. The duplicate-content check reads only the ingesting layer's rows.
+- A conflict that another layer's concurrent ingest causes carries the new member `concurrent: true` in the `conflicts` list of the reingest response, and its error message says that the layer's next ingest stores the artifact. `podium layer reingest` prints `another layer's ingest stored this version while the cycle ran, and the layer's next ingest stores the artifact` for it where it printed `bump the version`. A script that matches the old line matches the `concurrent` member instead.
 - A rollback to 0.7.0 needs no step.
 
 ### `DOMAIN.md` files that do not parse
