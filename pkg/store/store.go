@@ -842,6 +842,10 @@ type VectorPending struct {
 	NextRetryAt time.Time
 	// LastError is the most recent drain failure, retained for diagnostics.
 	LastError string
+	// Held marks a row the drain worker keeps for a layer that is
+	// unregistered but not purged (§4.7). VectorOutboxStats leaves held rows
+	// out, so they never raise vector.outbox_lagging.
+	Held bool
 }
 
 // VectorPendingKey identifies one row of a tenant's §4.7.2 vector outbox by
@@ -878,9 +882,15 @@ type VectorOutbox interface {
 	// MarkVectorPendingRetry records a failed attempt: it increments Attempts,
 	// sets NextRetryAt, and stores the error.
 	MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error
+	// MarkVectorPendingHeld records that the drain held the row for an
+	// unregistered layer: it increments Attempts, sets NextRetryAt, stores
+	// the reason, and sets Held. MarkVectorPendingRetry and a new enqueue of
+	// the row clear Held (§4.7).
+	MarkVectorPendingHeld(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error
 	// VectorOutboxStats returns the current outbox depth and the oldest
-	// EnqueuedAt across pending rows (zero time when the outbox is empty), for
-	// the §13.8 depth gauge and the vector.outbox_lagging threshold.
+	// EnqueuedAt across pending rows that are not held (zero time when there
+	// are none), for the §13.8 depth gauge and the vector.outbox_lagging
+	// threshold.
 	VectorOutboxStats(ctx context.Context) (depth int, oldest time.Time, err error)
 }
 

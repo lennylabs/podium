@@ -220,6 +220,7 @@ func (s *Memory) PutManifestWithVectorPending(_ context.Context, rec ManifestRec
 	}
 	s.manifests[key] = rec
 	pending.Layer = rec.Layer
+	pending.Held = false
 	s.vectorPending[key] = pending
 	return nil
 }
@@ -274,21 +275,48 @@ func (s *Memory) MarkVectorPendingRetry(_ context.Context, tenantID, artifactID,
 	p.Attempts++
 	p.NextRetryAt = nextRetryAt
 	p.LastError = errMsg
+	p.Held = false
 	s.vectorPending[key] = p
 	return nil
 }
 
-// VectorOutboxStats returns the outbox depth and the oldest enqueue time.
+// MarkVectorPendingHeld records that the drain held the row for an
+// unregistered layer.
+//
+// Spec: §4.7
+func (s *Memory) MarkVectorPendingHeld(_ context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := mkey(tenantID, artifactID, version)
+	p, ok := s.vectorPending[key]
+	if !ok {
+		return nil
+	}
+	p.Attempts++
+	p.NextRetryAt = nextRetryAt
+	p.LastError = reason
+	p.Held = true
+	s.vectorPending[key] = p
+	return nil
+}
+
+// VectorOutboxStats returns the depth and the oldest enqueue time of the
+// outbox rows that are not held.
 func (s *Memory) VectorOutboxStats(_ context.Context) (int, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var oldest time.Time
+	depth := 0
 	for _, p := range s.vectorPending {
+		if p.Held {
+			continue
+		}
+		depth++
 		if oldest.IsZero() || p.EnqueuedAt.Before(oldest) {
 			oldest = p.EnqueuedAt
 		}
 	}
-	return len(s.vectorPending), oldest, nil
+	return depth, oldest, nil
 }
 
 // GetManifest returns the manifest or ErrNotFound.

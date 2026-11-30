@@ -237,6 +237,7 @@ var sharedTableStmts = append([]string{
 		next_retry_at TIMESTAMPTZ NOT NULL,
 		last_error TEXT NOT NULL DEFAULT '',
 		layer TEXT NOT NULL DEFAULT '',
+		held BOOLEAN NOT NULL DEFAULT FALSE,
 		PRIMARY KEY (tenant_id, artifact_id, version)
 	)`,
 	`CREATE TABLE IF NOT EXISTS public.operator_grants (
@@ -1072,7 +1073,7 @@ func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec Manifes
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '')
 		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
 			layer = EXCLUDED.layer, text = EXCLUDED.text, enqueued_at = EXCLUDED.enqueued_at,
-			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = ''`,
+			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = '', held = FALSE`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
 		pending.EnqueuedAt.UTC(), pending.Attempts, pending.NextRetryAt.UTC()); err != nil {
 		return err
@@ -1137,9 +1138,22 @@ func (p *Postgres) MarkVectorPendingDone(ctx context.Context, tenantID, artifact
 func (p *Postgres) MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
 	_, err := p.db.ExecContext(ctx, `
 		UPDATE public.vector_pending
-		SET attempts = attempts + 1, next_retry_at = $1, last_error = $2
+		SET attempts = attempts + 1, next_retry_at = $1, last_error = $2, held = FALSE
 		WHERE tenant_id = $3 AND artifact_id = $4 AND version = $5`,
 		nextRetryAt.UTC(), errMsg, tenantID, artifactID, version)
+	return err
+}
+
+// MarkVectorPendingHeld records that the drain held the row for an
+// unregistered layer.
+//
+// Spec: §4.7
+func (p *Postgres) MarkVectorPendingHeld(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error {
+	_, err := p.db.ExecContext(ctx, `
+		UPDATE public.vector_pending
+		SET attempts = attempts + 1, next_retry_at = $1, last_error = $2, held = TRUE
+		WHERE tenant_id = $3 AND artifact_id = $4 AND version = $5`,
+		nextRetryAt.UTC(), reason, tenantID, artifactID, version)
 	return err
 }
 
@@ -1148,7 +1162,7 @@ func (p *Postgres) VectorOutboxStats(ctx context.Context) (int, time.Time, error
 	var depth int
 	var oldest sql.NullTime
 	err := p.db.QueryRowContext(ctx, `
-		SELECT COUNT(*), MIN(enqueued_at) FROM public.vector_pending`).Scan(&depth, &oldest)
+		SELECT COUNT(*), MIN(enqueued_at) FROM public.vector_pending WHERE NOT held`).Scan(&depth, &oldest)
 	if err != nil {
 		return 0, time.Time{}, err
 	}

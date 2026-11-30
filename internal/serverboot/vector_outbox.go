@@ -121,11 +121,13 @@ func (w *vectorDrainWorker) rowLayer(ctx context.Context, p store.VectorPending)
 
 // hold reschedules a row whose layer is unregistered but not yet purged,
 // with the retry backoff, so a restore within the recovery window writes its
-// vector. The row counts toward the outbox depth and age while it waits.
+// vector. The row is marked held, which leaves it out of the outbox depth and
+// age, so a layer unregistered with rows pending does not raise
+// vector.outbox_lagging for the length of its recovery window.
 func (w *vectorDrainWorker) hold(ctx context.Context, p store.VectorPending, layerID string, now time.Time) {
 	backoff := w.backoff(p.Attempts)
 	msg := fmt.Sprintf("layer %q is unregistered; the row waits for a restore or the purge", layerID)
-	_ = w.outbox.MarkVectorPendingRetry(ctx, p.TenantID, p.ArtifactID, p.Version, now.Add(backoff), msg)
+	_ = w.outbox.MarkVectorPendingHeld(ctx, p.TenantID, p.ArtifactID, p.Version, now.Add(backoff), msg)
 	log.Printf("vector outbox: held %s@%s: %s; next check in %s", p.ArtifactID, p.Version, msg, backoff)
 }
 

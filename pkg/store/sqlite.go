@@ -177,6 +177,7 @@ func (s *SQLite) applySchema() error {
 			next_retry_at TEXT NOT NULL,
 			last_error TEXT NOT NULL DEFAULT '',
 			layer TEXT NOT NULL DEFAULT '',
+			held INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant_id, artifact_id, version)
 		)`,
 		`CREATE TABLE IF NOT EXISTS data_migrations (
@@ -700,7 +701,7 @@ func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestR
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '')
 		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
 			layer = excluded.layer, text = excluded.text, enqueued_at = excluded.enqueued_at,
-			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = ''`,
+			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = '', held = 0`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
 		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano), pending.Attempts,
 		pending.NextRetryAt.UTC().Format(time.RFC3339Nano)); err != nil {
@@ -779,9 +780,22 @@ func (s *SQLite) MarkVectorPendingDone(ctx context.Context, tenantID, artifactID
 func (s *SQLite) MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE vector_pending
-		SET attempts = attempts + 1, next_retry_at = ?, last_error = ?
+		SET attempts = attempts + 1, next_retry_at = ?, last_error = ?, held = 0
 		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
 		nextRetryAt.UTC().Format(time.RFC3339Nano), errMsg, tenantID, artifactID, version)
+	return err
+}
+
+// MarkVectorPendingHeld records that the drain held the row for an
+// unregistered layer.
+//
+// Spec: §4.7
+func (s *SQLite) MarkVectorPendingHeld(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE vector_pending
+		SET attempts = attempts + 1, next_retry_at = ?, last_error = ?, held = 1
+		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
+		nextRetryAt.UTC().Format(time.RFC3339Nano), reason, tenantID, artifactID, version)
 	return err
 }
 
@@ -790,7 +804,7 @@ func (s *SQLite) VectorOutboxStats(ctx context.Context) (int, time.Time, error) 
 	var depth int
 	var oldest sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*), MIN(enqueued_at) FROM vector_pending`).Scan(&depth, &oldest)
+		SELECT COUNT(*), MIN(enqueued_at) FROM vector_pending WHERE held = 0`).Scan(&depth, &oldest)
 	if err != nil {
 		return 0, time.Time{}, err
 	}

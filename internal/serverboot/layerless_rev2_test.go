@@ -275,6 +275,29 @@ func TestVectorOutbox_DropsRowOfUnknownLayer(t *testing.T) {
 	}
 }
 
+// Spec: §4.7 — a row held for an unregistered layer does not raise
+// vector.outbox_lagging, however long it waits. Before the fix the held row
+// counted toward the outbox depth and age and fired the lag event.
+func TestVectorOutbox_HeldRowDoesNotRaiseLag(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	st := drainFixture(t, now)
+	if err := st.DeleteLayerConfig(ctx, "t", "team"); err != nil {
+		t.Fatal(err)
+	}
+	lagged := 0
+	w := &vectorDrainWorker{outbox: st, vec: vector.NewMemory(8), embedder: fakeEmbedder{dim: 8}, interval: time.Second,
+		batch: 50, layers: st, lagDepth: 1, lagAge: time.Minute, onLagging: func(int, time.Duration) { lagged++ }}
+	w.runOnce(ctx, now.Add(24*time.Hour))
+	w.runOnce(ctx, now.Add(48*time.Hour))
+	if pending, _ := st.ListVectorPending(ctx, 10, now.Add(72*time.Hour)); len(pending) != 1 {
+		t.Fatalf("outbox = %+v, want the row held", pending)
+	}
+	if lagged != 0 {
+		t.Errorf("vector.outbox_lagging raised %d time(s) for a held row", lagged)
+	}
+}
+
 // checkFails is a managed backend whose layerless check cannot answer, as on
 // a Weaviate collection without null-state indexing, and which deletes
 // layerless rows by key.

@@ -121,6 +121,9 @@ var additiveColumns = []additiveColumn{
 	{"vector_pending", "last_error TEXT NOT NULL DEFAULT ''", "last_error TEXT NOT NULL DEFAULT ''"},
 	// Spec: §4.7 — the layer the drain worker records on the vector row.
 	{"vector_pending", "layer TEXT NOT NULL DEFAULT ''", "layer TEXT NOT NULL DEFAULT ''"},
+	// Spec: §4.7 — a row the drain holds for an unregistered layer, left out
+	// of the outbox lag statistics.
+	{"vector_pending", "held INTEGER NOT NULL DEFAULT 0", "held BOOLEAN NOT NULL DEFAULT FALSE"},
 }
 
 // applyAdditiveSQLite backfills any §13.4 additive column missing from an
