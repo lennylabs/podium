@@ -75,7 +75,7 @@ func scimTenantServer(t *testing.T, idp *jwksIdP, tokens string) (*httptest.Serv
 		t.Fatal(err)
 	}
 	dir := scim.NewMemory()
-	h, err := buildSCIMHandler(dir, tokens, true, orgIDForName(defaultOrgName), tenantResolver(st))
+	h, err := buildSCIMHandler(dir, tokens, true, orgIDForName(defaultOrgName), tenantResolver(st), 0)
 	if err != nil || h == nil {
 		t.Fatalf("buildSCIMHandler = %v, %v", h, err)
 	}
@@ -207,13 +207,13 @@ func TestParseSCIMTokens(t *testing.T) {
 			t.Errorf("%q: error repeats the token: %v", raw, err)
 		}
 	}
-	if h, err := buildSCIMHandler(scim.NewMemory(), " , ", true, "sole", nil); h != nil || err != nil {
+	if h, err := buildSCIMHandler(scim.NewMemory(), " , ", true, "sole", nil, 0); h != nil || err != nil {
 		t.Errorf("blank tokens = %v, %v; want no handler", h, err)
 	}
-	if _, err := buildSCIMHandler(scim.NewMemory(), "unbound", true, "sole", nil); err == nil {
+	if _, err := buildSCIMHandler(scim.NewMemory(), "unbound", true, "sole", nil, 0); err == nil {
 		t.Error("buildSCIMHandler accepted an unbound multi-tenant token")
 	}
-	h, err := buildSCIMHandler(scim.NewMemory(), "tok", false, "sole", nil)
+	h, err := buildSCIMHandler(scim.NewMemory(), "tok", false, "sole", nil, 0)
 	if err != nil || h == nil || h.Tokens["tok"] != "sole" || h.ResolveTenant != nil {
 		t.Errorf("single-tenant handler = %+v, %v", h, err)
 	}

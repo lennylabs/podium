@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"sync"
 )
 
 // FileStore persists every tenant's SCIM directory to one JSON file, in
@@ -21,7 +20,8 @@ import (
 // and infrequent IdP pushes. Heavier deployments should use a
 // SQL-backed store.
 type FileStore struct {
-	mu     sync.Mutex
+	// path and memory are set at load. Every write holds memory.mu across
+	// the change, the save, and the undo of a failed save.
 	path   string
 	memory *Memory
 }
@@ -138,9 +138,13 @@ func (f *FileStore) loadDir(tenant, legacyTenant, kind, id string) (loadedDir, e
 	if tenant == "" {
 		tenant = legacyTenant
 	}
-	d, err := f.memory.write(tenant)
-	if err != nil {
+	if tenant == "" {
 		return loadedDir{}, fmt.Errorf("scim: tenant %s: %s %q names no tenant, and a multi-tenant registry cannot assign one", f.path, kind, id)
+	}
+	d, ok := f.memory.dirs[tenant]
+	if !ok {
+		d = newDirectory()
+		f.memory.dirs[tenant] = d
 	}
 	return loadedDir{directory: d, tenant: tenant}, nil
 }
@@ -182,18 +186,47 @@ func (f *FileStore) save() error {
 	return os.Rename(tmp, f.path)
 }
 
-// CreateUser delegates to the embedded Memory store and persists.
-func (f *FileStore) CreateUser(ctx context.Context, tenant string, u User) (User, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out, err := f.memory.CreateUser(ctx, tenant, u)
-	if err != nil {
-		return User{}, err
+// write runs fn on tenant's directory and persists the result, under one hold
+// of the Memory lock so no reader sees a change the file does not hold. When
+// the save fails, the directory is restored to its state before fn and the
+// error wraps ErrPersist, which the handler answers with 500: the identity
+// provider retries a server failure, while a 4xx would tell it the request
+// was invalid and leave the change applied until the next restart dropped
+// it.
+//
+// Spec: §6.3.1
+func (f *FileStore) write(tenant string, create bool, fn func(d *directory) error) error {
+	m := f.memory
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	prior, existed := m.dirs[tenant]
+	var snap *directory
+	if existed {
+		snap = prior.clone()
+	}
+	if err := m.updateLocked(tenant, create, fn); err != nil {
+		return err
 	}
 	if err := f.save(); err != nil {
-		return User{}, err
+		if existed {
+			*prior = *snap
+		} else {
+			delete(m.dirs, tenant)
+		}
+		log.Printf("scim: write %s: %v; the change is undone", f.path, err)
+		return fmt.Errorf("%w: %v", ErrPersist, err)
 	}
-	return out, nil
+	return nil
+}
+
+// CreateUser delegates to the embedded Memory store and persists.
+func (f *FileStore) CreateUser(_ context.Context, tenant string, u User) (User, error) {
+	var out User
+	err := f.write(tenant, true, func(d *directory) (err error) {
+		out, err = d.createUser(tenant, u, f.memory.newID)
+		return err
+	})
+	return out, err
 }
 
 // GetUser delegates to the embedded Memory store.
@@ -207,55 +240,41 @@ func (f *FileStore) ListUsers(ctx context.Context, tenant string, filter Filter)
 }
 
 // ReplaceUser delegates and persists.
-func (f *FileStore) ReplaceUser(ctx context.Context, tenant, id string, u User) (User, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out, err := f.memory.ReplaceUser(ctx, tenant, id, u)
-	if err != nil {
-		return User{}, err
-	}
-	if err := f.save(); err != nil {
-		return User{}, err
-	}
-	return out, nil
+func (f *FileStore) ReplaceUser(_ context.Context, tenant, id string, u User) (User, error) {
+	var out User
+	err := f.write(tenant, false, func(d *directory) (err error) {
+		out, err = d.replaceUser(id, u)
+		return err
+	})
+	return out, err
 }
 
 // PatchUser delegates and persists.
-func (f *FileStore) PatchUser(ctx context.Context, tenant, id string, apply func(User) (User, error)) (User, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out, err := f.memory.PatchUser(ctx, tenant, id, apply)
-	if err != nil {
-		return User{}, err
-	}
-	if err := f.save(); err != nil {
-		return User{}, err
-	}
-	return out, nil
+func (f *FileStore) PatchUser(_ context.Context, tenant, id string, apply func(User) (User, error)) (User, error) {
+	var out User
+	err := f.write(tenant, false, func(d *directory) (err error) {
+		out, err = d.patchUser(id, apply)
+		return err
+	})
+	return out, err
 }
 
 // DeleteUser delegates and persists.
-func (f *FileStore) DeleteUser(ctx context.Context, tenant, id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.memory.DeleteUser(ctx, tenant, id); err != nil {
-		return err
-	}
-	return f.save()
+func (f *FileStore) DeleteUser(_ context.Context, tenant, id string) error {
+	return f.write(tenant, false, func(d *directory) error {
+		d.deleteUser(id)
+		return nil
+	})
 }
 
 // CreateGroup delegates and persists.
-func (f *FileStore) CreateGroup(ctx context.Context, tenant string, g Group) (Group, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out, err := f.memory.CreateGroup(ctx, tenant, g)
-	if err != nil {
-		return Group{}, err
-	}
-	if err := f.save(); err != nil {
-		return Group{}, err
-	}
-	return out, nil
+func (f *FileStore) CreateGroup(_ context.Context, tenant string, g Group) (Group, error) {
+	var out Group
+	err := f.write(tenant, true, func(d *directory) (err error) {
+		out, err = d.createGroup(tenant, g, f.memory.newID)
+		return err
+	})
+	return out, err
 }
 
 // GetGroup delegates to the embedded Memory store.
@@ -269,41 +288,31 @@ func (f *FileStore) ListGroups(ctx context.Context, tenant string, filter Filter
 }
 
 // ReplaceGroup delegates and persists.
-func (f *FileStore) ReplaceGroup(ctx context.Context, tenant, id string, g Group) (Group, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out, err := f.memory.ReplaceGroup(ctx, tenant, id, g)
-	if err != nil {
-		return Group{}, err
-	}
-	if err := f.save(); err != nil {
-		return Group{}, err
-	}
-	return out, nil
+func (f *FileStore) ReplaceGroup(_ context.Context, tenant, id string, g Group) (Group, error) {
+	var out Group
+	err := f.write(tenant, false, func(d *directory) (err error) {
+		out, err = d.replaceGroup(id, g)
+		return err
+	})
+	return out, err
 }
 
 // PatchGroup delegates and persists.
-func (f *FileStore) PatchGroup(ctx context.Context, tenant, id string, apply func(Group) (Group, error)) (Group, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out, err := f.memory.PatchGroup(ctx, tenant, id, apply)
-	if err != nil {
-		return Group{}, err
-	}
-	if err := f.save(); err != nil {
-		return Group{}, err
-	}
-	return out, nil
+func (f *FileStore) PatchGroup(_ context.Context, tenant, id string, apply func(Group) (Group, error)) (Group, error) {
+	var out Group
+	err := f.write(tenant, false, func(d *directory) (err error) {
+		out, err = d.patchGroup(id, apply)
+		return err
+	})
+	return out, err
 }
 
 // DeleteGroup delegates and persists.
-func (f *FileStore) DeleteGroup(ctx context.Context, tenant, id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.memory.DeleteGroup(ctx, tenant, id); err != nil {
-		return err
-	}
-	return f.save()
+func (f *FileStore) DeleteGroup(_ context.Context, tenant, id string) error {
+	return f.write(tenant, false, func(d *directory) error {
+		delete(d.groups, id)
+		return nil
+	})
 }
 
 // MembersOf delegates to the embedded Memory store.

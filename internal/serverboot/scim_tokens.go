@@ -53,10 +53,11 @@ func parseSCIMTokens(raw string, multiTenant bool, soleTenant string) (map[strin
 // only. On a multi-tenant registry the handler resolves each token's
 // organization to a tenant at request time with resolve, as the per-request
 // tenant selection resolves an organization value, so a tenant provisioned
-// after the start is served.
+// after the start is served. maxBody is the request body limit
+// PODIUM_SCIM_MAX_BODY_BYTES sets.
 //
 // Spec: §4.7.1, §6.3.1, §13.12
-func buildSCIMHandler(st scim.Store, raw string, multiTenant bool, soleTenant string, resolve func(context.Context, string) (store.Tenant, bool)) (*scim.Handler, error) {
+func buildSCIMHandler(st scim.Store, raw string, multiTenant bool, soleTenant string, resolve func(context.Context, string) (store.Tenant, bool), maxBody int64) (*scim.Handler, error) {
 	tokens, err := parseSCIMTokens(raw, multiTenant, soleTenant)
 	if err != nil {
 		return nil, err
@@ -64,7 +65,7 @@ func buildSCIMHandler(st scim.Store, raw string, multiTenant bool, soleTenant st
 	if len(tokens) == 0 {
 		return nil, nil
 	}
-	h := &scim.Handler{Store: st, Tokens: tokens}
+	h := &scim.Handler{Store: st, Tokens: tokens, MaxBodyBytes: maxBody}
 	if multiTenant {
 		h.ResolveTenant = func(ctx context.Context, org string) (string, bool) {
 			t, ok := resolve(ctx, org)

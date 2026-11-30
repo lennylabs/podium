@@ -288,7 +288,7 @@ func TestHandler_PatchRefusals(t *testing.T) {
 		{"user remove without a path", user, patchOp(`{"op":"remove"}`), 400, "noTarget"},
 		{"add on the member filter", group, patchOp(`{"op":"add","path":"members[value eq \"x\"]","value":[{"value":"x"}]}`), 400, "invalidPath"},
 		{"other group filter", group, patchOp(`{"op":"remove","path":"members[display eq \"x\"]"}`), 400, "invalidPath"},
-		{"other user filter", user, patchOp(`{"op":"replace","path":"addresses[type eq \"work\"].locality","value":"x"}`), 400, "invalidPath"},
+		{"filter on a held user attribute", user, patchOp(`{"op":"replace","path":"userName[value eq \"x\"]","value":"x"}`), 400, "invalidPath"},
 		{"remove displayName", group, patchOp(`{"op":"remove","path":"displayName"}`), 400, "invalidValue"},
 		{"remove userName", user, patchOp(`{"op":"remove","path":"userName"}`), 400, "invalidValue"},
 		{"active not a boolean", user, patchOp(`{"op":"replace","path":"active","value":"maybe"}`), 400, "invalidValue"},

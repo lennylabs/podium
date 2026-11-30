@@ -70,6 +70,25 @@ func envFirst(keys ...string) string {
 	return ""
 }
 
+// scimMaxBodyBytes reads PODIUM_SCIM_MAX_BODY_BYTES, the largest request body
+// the SCIM receiver reads. An unset value is the default. A value that is not
+// a positive integer also leaves the default in force, with a warning, so a
+// typo never removes the bound.
+//
+// Spec: §6.3.1, §13.12
+func scimMaxBodyBytes(raw string) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return scim.DefaultMaxBodyBytes
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		log.Printf("warning: PODIUM_SCIM_MAX_BODY_BYTES=%q is not a positive integer; the SCIM receiver keeps its default limit of %d bytes", raw, scim.DefaultMaxBodyBytes)
+		return scim.DefaultMaxBodyBytes
+	}
+	return n
+}
+
 // scimResolvesGroups reports whether a layer's §4.6 `groups:` filter expands
 // against the §6.3.1 SCIM directory under the configured identity provider.
 //
@@ -1462,7 +1481,8 @@ func run(ctx context.Context, stop func()) error {
 	// single-tenant registry binds every token to its sole tenant; a
 	// multi-tenant registry reads the tenant from each entry and resolves it
 	// per request.
-	scimHandler, err := buildSCIMHandler(scimStore, os.Getenv("PODIUM_SCIM_TOKENS"), cfg.multiTenant, tenantID, tenantResolver(st))
+	scimHandler, err := buildSCIMHandler(scimStore, os.Getenv("PODIUM_SCIM_TOKENS"), cfg.multiTenant, tenantID, tenantResolver(st),
+		scimMaxBodyBytes(os.Getenv("PODIUM_SCIM_MAX_BODY_BYTES")))
 	if err != nil {
 		return err
 	}

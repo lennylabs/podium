@@ -25,6 +25,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +42,9 @@ var (
 	// ErrInvalidFilter signals an unsupported SCIM filter; maps
 	// to SCIM error code "invalidFilter".
 	ErrInvalidFilter = errors.New("scim: invalid filter")
+	// ErrPersist is returned when a write could not be saved to the store
+	// file. The store has undone the write; the handler answers 500.
+	ErrPersist = errors.New("scim: the directory could not be saved")
 
 	// errUserNameRequired and errDisplayNameRequired refuse a resource
 	// without the attribute RFC 7643 requires. Creation and replacement
@@ -121,7 +125,11 @@ type Filter struct {
 	Value     string
 }
 
-// Match reports whether s passes the filter.
+// Match reports whether s passes the filter. A userName comparison ignores
+// letter case, as the uniqueness check does (RFC 7643 §4.1.1 caseExact
+// false), so a lookup finds the user a creation would collide with.
+//
+// Spec: §6.3.1
 func (f Filter) Match(attr, value string) bool {
 	if f.Attribute == "" {
 		return true
@@ -129,13 +137,17 @@ func (f Filter) Match(attr, value string) bool {
 	if f.Attribute != attr {
 		return true // not our attribute
 	}
+	want := f.Value
+	if attr == "userName" {
+		value, want = strings.ToLower(value), strings.ToLower(want)
+	}
 	switch f.Operator {
 	case "eq":
-		return value == f.Value
+		return value == want
 	case "sw":
-		return len(value) >= len(f.Value) && value[:len(f.Value)] == f.Value
+		return strings.HasPrefix(value, want)
 	case "co":
-		return contains(value, f.Value)
+		return contains(value, want)
 	case "pr":
 		return value != ""
 	}
@@ -172,13 +184,6 @@ type Memory struct {
 	newID func() string
 }
 
-// directory is one tenant's users and groups, keyed by id. Its methods run
-// with Memory.mu held.
-type directory struct {
-	users  map[string]User
-	groups map[string]Group
-}
-
 // NewMemory returns an empty in-memory SCIM store.
 func NewMemory() *Memory {
 	return &Memory{dirs: map[string]*directory{}, newID: newRandomID}
@@ -190,77 +195,44 @@ func (m *Memory) read(tenant string) *directory {
 	if d, ok := m.dirs[tenant]; ok {
 		return d
 	}
-	return &directory{}
+	return newDirectory()
 }
 
-// write returns tenant's directory for a write, creating it on the first
-// write. An empty tenant names no directory and is refused, so a caller that
-// failed to resolve a tenant cannot write into a shared one. The caller holds
-// m.mu.
-func (m *Memory) write(tenant string) (*directory, error) {
-	if tenant == "" {
-		return nil, errTenantRequired
-	}
+// updateLocked runs fn on tenant's directory. With create, a tenant without
+// a directory gets one; without it, fn runs on an empty scratch directory, so
+// a replace answers ErrNotFound and a delete is a no-op. An empty tenant
+// names no directory and is refused, so a caller that failed to resolve a
+// tenant cannot write into a shared one. The caller holds m.mu.
+func (m *Memory) updateLocked(tenant string, create bool, fn func(d *directory) error) error {
 	d, ok := m.dirs[tenant]
 	if !ok {
-		d = &directory{users: map[string]User{}, groups: map[string]Group{}}
+		if !create {
+			return fn(newDirectory())
+		}
+		if tenant == "" {
+			return errTenantRequired
+		}
+		d = newDirectory()
 		m.dirs[tenant] = d
 	}
-	return d, nil
+	return fn(d)
+}
+
+func (m *Memory) update(tenant string, create bool, fn func(d *directory) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.updateLocked(tenant, create, fn)
 }
 
 // CreateUser stores u in tenant's directory and returns the persisted form
 // (with ID and TenantID set).
 func (m *Memory) CreateUser(_ context.Context, tenant string, u User) (User, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if u.UserName == "" {
-		return User{}, errUserNameRequired
-	}
-	d, err := m.write(tenant)
-	if err != nil {
-		return User{}, err
-	}
-	if d.userNameTaken(u.UserName, "") {
-		return User{}, ErrConflict
-	}
-	if u.ID == "" {
-		u.ID = "u-" + m.newID()
-	}
-	// Spec: §6.3.1 — an id that already names a stored user refuses the
-	// creation. Overwriting it would hand the earlier user's group
-	// memberships, which name users by id, to the new user.
-	if _, taken := d.users[u.ID]; taken {
-		return User{}, ErrConflict
-	}
-	now := time.Now().UTC()
-	u.TenantID = tenant
-	u.CreatedAt = now
-	u.UpdatedAt = now
-	d.users[u.ID] = u
-	return u, nil
-}
-
-// userNameTaken reports whether a stored user other than the one whose id is
-// except carries userName.
-func (d *directory) userNameTaken(userName, except string) bool {
-	for id, existing := range d.users {
-		if id != except && existing.UserName == userName {
-			return true
-		}
-	}
-	return false
-}
-
-// displayNameTaken reports whether a stored group other than the one whose id
-// is except carries displayName.
-func (d *directory) displayNameTaken(displayName, except string) bool {
-	for id, existing := range d.groups {
-		if id != except && existing.DisplayName == displayName {
-			return true
-		}
-	}
-	return false
+	var out User
+	err := m.update(tenant, true, func(d *directory) (err error) {
+		out, err = d.createUser(tenant, u, m.newID)
+		return err
+	})
+	return out, err
 }
 
 // GetUser returns the user of tenant's directory or ErrNotFound. An id of
@@ -279,37 +251,20 @@ func (m *Memory) GetUser(_ context.Context, tenant, id string) (User, error) {
 func (m *Memory) ListUsers(_ context.Context, tenant string, filter Filter) ([]User, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	d := m.read(tenant)
-	out := make([]User, 0, len(d.users))
-	for _, u := range d.users {
-		if !filter.Match("userName", u.UserName) {
-			continue
-		}
-		if !filter.Match("externalId", u.ExternalID) {
-			continue
-		}
-		out = append(out, u)
-	}
-	return out, nil
+	return m.read(tenant).listUsers(filter), nil
 }
 
-// ReplaceUser overwrites the stored user with u (id from the path
-// wins). An empty userName is refused as CreateUser refuses it: the group
-// expansion returns each member's userName, so a stored empty one would reach
-// the §4.6 evaluator as an empty member name. A userName that another user of
-// the tenant carries is refused with ErrConflict, because two users sharing
-// one userName would turn a group grant to either into a grant to both.
+// ReplaceUser overwrites the stored user with u (id from the path wins),
+// under the rules directory.storeUser enforces.
 //
 // Spec: §6.3.1
 func (m *Memory) ReplaceUser(_ context.Context, tenant, id string, u User) (User, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	d := m.read(tenant)
-	existing, ok := d.users[id]
-	if !ok {
-		return User{}, ErrNotFound
-	}
-	return d.storeUser(existing, u)
+	var out User
+	err := m.update(tenant, false, func(d *directory) (err error) {
+		out, err = d.replaceUser(id, u)
+		return err
+	})
+	return out, err
 }
 
 // PatchUser applies apply to a copy of the stored user and stores the result
@@ -319,83 +274,32 @@ func (m *Memory) ReplaceUser(_ context.Context, tenant, id string, u User) (User
 //
 // Spec: §6.3.1
 func (m *Memory) PatchUser(_ context.Context, tenant, id string, apply func(User) (User, error)) (User, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	d := m.read(tenant)
-	existing, ok := d.users[id]
-	if !ok {
-		return User{}, ErrNotFound
-	}
-	next, err := apply(existing)
-	if err != nil {
-		return User{}, err
-	}
-	return d.storeUser(existing, next)
-}
-
-// storeUser writes u over existing after the required-attribute and
-// uniqueness checks. The id, tenant, and creation time come from existing.
-func (d *directory) storeUser(existing, u User) (User, error) {
-	if u.UserName == "" {
-		return User{}, errUserNameRequired
-	}
-	if d.userNameTaken(u.UserName, existing.ID) {
-		return User{}, ErrConflict
-	}
-	u.ID = existing.ID
-	u.TenantID = existing.TenantID
-	u.CreatedAt = existing.CreatedAt
-	u.UpdatedAt = time.Now().UTC()
-	d.users[u.ID] = u
-	return u, nil
+	var out User
+	err := m.update(tenant, false, func(d *directory) (err error) {
+		out, err = d.patchUser(id, apply)
+		return err
+	})
+	return out, err
 }
 
 // DeleteUser removes the user from tenant's directory and from that
 // directory's groups; a missing id is a no-op.
 func (m *Memory) DeleteUser(_ context.Context, tenant, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	d, ok := m.dirs[tenant]
-	if !ok {
+	return m.update(tenant, false, func(d *directory) error {
+		d.deleteUser(id)
 		return nil
-	}
-	delete(d.users, id)
-	for gid, g := range d.groups {
-		g.MemberIDs = slices.DeleteFunc(slices.Clone(g.MemberIDs), func(mid string) bool { return mid == id })
-		d.groups[gid] = g
-	}
-	return nil
+	})
 }
 
 // CreateGroup persists g in tenant's directory and returns its committed
 // form.
 func (m *Memory) CreateGroup(_ context.Context, tenant string, g Group) (Group, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if g.DisplayName == "" {
-		return Group{}, errDisplayNameRequired
-	}
-	d, err := m.write(tenant)
-	if err != nil {
-		return Group{}, err
-	}
-	if d.displayNameTaken(g.DisplayName, "") {
-		return Group{}, ErrConflict
-	}
-	if g.ID == "" {
-		g.ID = "g-" + m.newID()
-	}
-	// Spec: §6.3.1 — an id that already names a stored group refuses the
-	// creation rather than replacing that group's membership.
-	if _, taken := d.groups[g.ID]; taken {
-		return Group{}, ErrConflict
-	}
-	now := time.Now().UTC()
-	g.TenantID = tenant
-	g.CreatedAt = now
-	g.UpdatedAt = now
-	d.groups[g.ID] = g
-	return g, nil
+	var out Group
+	err := m.update(tenant, true, func(d *directory) (err error) {
+		out, err = d.createGroup(tenant, g, m.newID)
+		return err
+	})
+	return out, err
 }
 
 // GetGroup returns the group of tenant's directory or ErrNotFound.
@@ -414,84 +318,42 @@ func (m *Memory) GetGroup(_ context.Context, tenant, id string) (Group, error) {
 func (m *Memory) ListGroups(_ context.Context, tenant string, filter Filter) ([]Group, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	d := m.read(tenant)
-	out := make([]Group, 0, len(d.groups))
-	for _, g := range d.groups {
-		if !filter.Match("displayName", g.DisplayName) {
-			continue
-		}
-		g.MemberIDs = slices.Clone(g.MemberIDs)
-		out = append(out, g)
-	}
-	return out, nil
+	return m.read(tenant).listGroups(filter), nil
 }
 
-// ReplaceGroup overwrites the stored group. An empty displayName is refused
-// as CreateGroup refuses it, and a displayName that another group of the
-// tenant carries is refused with ErrConflict, because a layer's `groups:`
-// filter names a group by its displayName.
+// ReplaceGroup overwrites the stored group under the rules
+// directory.storeGroup enforces.
 //
 // Spec: §6.3.1
 func (m *Memory) ReplaceGroup(_ context.Context, tenant, id string, g Group) (Group, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	d := m.read(tenant)
-	existing, ok := d.groups[id]
-	if !ok {
-		return Group{}, ErrNotFound
-	}
-	return d.storeGroup(existing, g)
+	var out Group
+	err := m.update(tenant, false, func(d *directory) (err error) {
+		out, err = d.replaceGroup(id, g)
+		return err
+	})
+	return out, err
 }
 
 // PatchGroup applies apply to a copy of the stored group and stores the
 // result under the rules ReplaceGroup enforces, under one hold of the lock.
-// apply receives its own copy of the member list, so an error it returns
-// leaves the stored group unchanged.
 //
 // Spec: §6.3.1
 func (m *Memory) PatchGroup(_ context.Context, tenant, id string, apply func(Group) (Group, error)) (Group, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	d := m.read(tenant)
-	existing, ok := d.groups[id]
-	if !ok {
-		return Group{}, ErrNotFound
-	}
-	draft := existing
-	draft.MemberIDs = slices.Clone(existing.MemberIDs)
-	next, err := apply(draft)
-	if err != nil {
-		return Group{}, err
-	}
-	return d.storeGroup(existing, next)
-}
-
-// storeGroup writes g over existing after the required-attribute and
-// uniqueness checks.
-func (d *directory) storeGroup(existing, g Group) (Group, error) {
-	if g.DisplayName == "" {
-		return Group{}, errDisplayNameRequired
-	}
-	if d.displayNameTaken(g.DisplayName, existing.ID) {
-		return Group{}, ErrConflict
-	}
-	g.ID = existing.ID
-	g.TenantID = existing.TenantID
-	g.CreatedAt = existing.CreatedAt
-	g.UpdatedAt = time.Now().UTC()
-	d.groups[g.ID] = g
-	return g, nil
+	var out Group
+	err := m.update(tenant, false, func(d *directory) (err error) {
+		out, err = d.patchGroup(id, apply)
+		return err
+	})
+	return out, err
 }
 
 // DeleteGroup removes the group from tenant's directory; a missing id is a
 // no-op.
 func (m *Memory) DeleteGroup(_ context.Context, tenant, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if d, ok := m.dirs[tenant]; ok {
+	return m.update(tenant, false, func(d *directory) error {
 		delete(d.groups, id)
-	}
-	return nil
+		return nil
+	})
 }
 
 // MembersOf returns userName values for every active user in the named group
@@ -506,20 +368,7 @@ func (m *Memory) DeleteGroup(_ context.Context, tenant, id string) error {
 func (m *Memory) MembersOf(_ context.Context, tenant, groupName string) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	d := m.read(tenant)
-	for _, g := range d.groups {
-		if g.DisplayName != groupName {
-			continue
-		}
-		out := make([]string, 0, len(g.MemberIDs))
-		for _, mid := range g.MemberIDs {
-			if u, ok := d.users[mid]; ok && u.Active {
-				out = append(out, u.UserName)
-			}
-		}
-		return out, nil
-	}
-	return nil, nil
+	return m.read(tenant).membersOf(groupName), nil
 }
 
 // newRandomID returns a random (version 4) UUID. A clock reading is not
