@@ -21,14 +21,21 @@ func TestHookContext_RefusesWhatTheTypedDecodeSkips(t *testing.T) {
 		"x2: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]\nx3: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]\n" +
 		"x4: [*d, *d, *d, *d, *d, *d, *d, *d, *d]\n"
 	cases := map[string]string{
-		"sequence key":           "x: {? [k]: v}\n",
-		"mapping key":            "x: {? {a: b}: v}\n",
-		"key in a sequence":      "x: [{? [k]: v}]\n",
-		"alias key":              "x: &k [a]\ny: {*k : v}\n",
-		"key beside a merge":     "x: {1: a, <<: {? [k] : v}}\n",
-		"key given twice":        "x: {a: 1, a: 2}\n",
-		"merge of a scalar":      "x: {<<: 1}\n",
-		"aliases past the limit": laughs,
+		"sequence key":             "x: {? [k]: v}\n",
+		"mapping key":              "x: {? {a: b}: v}\n",
+		"key in a sequence":        "x: [{? [k]: v}]\n",
+		"alias key":                "x: &k [a]\ny: {*k : v}\n",
+		"key beside a merge":       "x: {1: a, <<: {? [k] : v}}\n",
+		"key given twice":          "x: {a: 1, a: 2}\n",
+		"merge of a scalar":        "x: {<<: 1}\n",
+		"aliases past the limit":   laughs,
+		"tag that cannot apply":    "x: !!int abc\n",
+		"anchor containing itself": "x: &a [*a]\n",
+		"null key at the top":      "~: hidden\n",
+		"null key nested":          "x: {~: a}\n",
+		"null and empty keys":      "x: {~: a, \"\": b}\n",
+		"keys that decode alike":   "x: {1: a, 0x1: b}\n",
+		"key whose tag fails":      "x: {!!int abc: v}\n",
 	}
 	for name, extra := range cases {
 		src := []byte("---\n" + hookContextBase + extra + "---\n\nbody\n")
@@ -41,17 +48,18 @@ func TestHookContext_RefusesWhatTheTypedDecodeSkips(t *testing.T) {
 	}
 }
 
-// Spec: §6.6 — HookContext returns every key of the frontmatter, an
-// integer key and a key no field defines included, and an empty map for
-// empty frontmatter.
+// Spec: §6.6 — HookContext returns the frontmatter as YAML data, with a
+// key no field defines and a nested integer key, and an empty map for
+// frontmatter with no keys. A merge key keeps the decoder's meaning.
 func TestHookContext_DecodesTheFrontmatter(t *testing.T) {
 	t.Parallel()
-	m, err := HookContext([]byte("---\n" + hookContextBase + "policy: {tier: 2, 1: one}\n---\n\nbody\n"))
+	m, err := HookContext([]byte("---\n" + hookContextBase + "policy: {tier: 2, <<: {tier: 3, extra: x}}\nids: {1: one}\n---\n\nbody\n"))
 	if err != nil {
 		t.Fatalf("HookContext = %v", err)
 	}
-	if m["type"] != "agent" || m["policy"] == nil {
-		t.Errorf("HookContext = %v, want type and policy", m)
+	policy, _ := m["policy"].(map[string]any)
+	if m["type"] != "agent" || policy["tier"] != 2 || policy["extra"] != "x" || m["ids"] == nil {
+		t.Errorf("HookContext = %v, want type and the merged policy", m)
 	}
 	if m, err := HookContext([]byte("---\n# no keys\n---\n\nbody\n")); err != nil || m == nil || len(m) != 0 {
 		t.Errorf("HookContext of empty frontmatter = %v, %v, want an empty map", m, err)
@@ -61,5 +69,52 @@ func TestHookContext_DecodesTheFrontmatter(t *testing.T) {
 	}
 	if _, err := HookContext([]byte("---\na: [unclosed\n---\n")); !errors.Is(err, ErrInvalidYAML) || !strings.Contains(err.Error(), "yaml:") {
 		t.Errorf("HookContext of invalid YAML = %v, want ErrInvalidYAML", err)
+	}
+}
+
+// Spec: §6.6, §4.3.4 — the manifest a hook receives for a skill carries the
+// values the consumer acts on: a SKILL.md metadata value replaces what a
+// merge key in ARTIFACT.md supplies, a plain skill's synthesized document
+// gains its metadata values, a field the skill does not resolve is absent,
+// and an artifact of another type is its frontmatter as decoded.
+func TestHookManifest_CarriesTheResolvedSkillFields(t *testing.T) {
+	t.Parallel()
+	skill := []byte("---\nname: s\ndescription: d\nmetadata:\n  sensitivity: high\n  tags: a, b\n---\n\nbody\n")
+	merged := []byte("---\ntype: skill\nversion: 1.0.0\n<<: {sensitivity: low, deprecated: true}\npolicy: keep\n---\n")
+	a, err := ResolveArtifact(merged, skill)
+	if err != nil || a.Sensitivity != SensitivityHigh {
+		t.Fatalf("ResolveArtifact = %+v, %v, want sensitivity high", a, err)
+	}
+	m, err := HookManifest(merged, skill)
+	if err != nil {
+		t.Fatalf("HookManifest = %v", err)
+	}
+	if m["sensitivity"] != "high" || m["policy"] != "keep" || m["version"] != "1.0.0" {
+		t.Errorf("HookManifest = %v, want sensitivity high beside policy", m)
+	}
+	if tags, _ := m["tags"].([]any); len(tags) != 2 || tags[0] != "a" || tags[1] != "b" {
+		t.Errorf("tags = %v, want [a b]", m["tags"])
+	}
+	if a.Deprecated != (m["deprecated"] == true) {
+		t.Errorf("deprecated = %v, resolved %v", m["deprecated"], a.Deprecated)
+	}
+	if _, ok := m["replaced_by"]; ok {
+		t.Errorf("HookManifest = %v, want no replaced_by", m)
+	}
+
+	synth, err := SynthesizedSkillDocument("1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, err := HookManifest(synth, skill); err != nil || m["sensitivity"] != "high" || m["type"] != "skill" {
+		t.Errorf("HookManifest of a plain skill = %v, %v, want sensitivity high", m, err)
+	}
+
+	agent := []byte("---\ntype: agent\nversion: 1.0.0\n<<: {sensitivity: low}\n---\n\nbody\n")
+	if m, err := HookManifest(agent, nil); err != nil || m["sensitivity"] != "low" {
+		t.Errorf("HookManifest of an agent = %v, %v, want sensitivity low", m, err)
+	}
+	if _, err := HookManifest([]byte("---\ntype: agent\nx: {~: a}\n---\n"), nil); !errors.Is(err, ErrInvalidYAML) {
+		t.Errorf("HookManifest of undecodable frontmatter = %v, want ErrInvalidYAML", err)
 	}
 }

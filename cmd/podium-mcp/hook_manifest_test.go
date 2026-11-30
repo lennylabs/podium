@@ -11,6 +11,7 @@ import (
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/sign"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // undecodableFrontmatter parses for the typed fields of ARTIFACT.md, which
@@ -51,6 +52,7 @@ func wantHookManifestRefusal(t *testing.T, out any, calls int, dest string) {
 // before any hook runs and writes nothing, on the registry-served path and on
 // the workspace overlay, to which no ingest rule applies (§6.4). With no hook
 // configured the same load materializes, because nothing reads the manifest.
+// Matrix: §6.10 (materialize.hook_failed)
 func TestDeliver_HookManifestThatDoesNotDecode(t *testing.T) {
 	t.Parallel()
 	t.Run("registry-served", func(t *testing.T) {
@@ -86,6 +88,56 @@ func TestDeliver_HookManifestThatDoesNotDecode(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(dest, "team/x", "ARTIFACT.md")); err != nil {
 			t.Errorf("ARTIFACT.md not written: %v", err)
+		}
+	})
+}
+
+// skillWithMetadataSensitivity is a SKILL.md whose metadata resolves the
+// skill's sensitivity to high.
+const skillWithMetadataSensitivity = "---\nname: s\ndescription: d\nmetadata:\n  sensitivity: high\n---\n\nbody\n"
+
+// Spec: §6.6, §4.3.4 — a hook receives the skill's resolved fields: an
+// ARTIFACT.md whose merge key supplies sensitivity low beside a SKILL.md
+// whose metadata resolves it to high hands the hook high, on the
+// registry-served path and on the workspace overlay.
+func TestDeliver_HookReceivesTheResolvedSkillFields(t *testing.T) {
+	t.Parallel()
+	fm := "---\ntype: skill\nversion: 1.0.0\n<<: {sensitivity: low}\n---\n"
+	t.Run("registry-served", func(t *testing.T) {
+		t.Parallel()
+		dest := t.TempDir()
+		s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
+		var seen map[string]any
+		s.hooks = []hook.Hook{ctxHook{seen: &seen}}
+		resp := sealDelivery(loadArtifactResponse{
+			ID: "team/s", Type: "skill", Version: "1.0.0", Frontmatter: fm, SkillRaw: skillWithMetadataSensitivity,
+			ContentHash: "sha256:" + version.CanonicalContentHash([]byte(fm), []byte(skillWithMetadataSensitivity), nil),
+		})
+		if m, _ := s.deliverLoadArtifact(resp, deliverOpts{harness: "none", destination: dest}).(map[string]any); m["code"] != nil {
+			t.Fatalf("result = %v", m)
+		}
+		if seen["sensitivity"] != "high" || seen["type"] != "skill" {
+			t.Errorf("hook manifest = %v, want sensitivity high", seen)
+		}
+	})
+	t.Run("overlay", func(t *testing.T) {
+		t.Parallel()
+		dest := t.TempDir()
+		s := newTestServer(t, &config{harness: "none", materializeRoot: dest, verifyPolicy: sign.PolicyNever})
+		var seen map[string]any
+		s.hooks = []hook.Hook{ctxHook{seen: &seen}}
+		rec := &filesystem.ArtifactRecord{
+			ID:            "personal/s",
+			ArtifactBytes: []byte(fm),
+			AuthoredBytes: []byte(fm),
+			SkillBytes:    []byte(skillWithMetadataSensitivity),
+			Artifact:      &manifest.Artifact{Type: manifest.TypeSkill, Version: "1.0.0", Sensitivity: manifest.SensitivityHigh},
+		}
+		if m, _ := s.loadArtifactFromOverlay(rec, map[string]any{}).(map[string]any); m["code"] != nil {
+			t.Fatalf("result = %v", m)
+		}
+		if seen["sensitivity"] != "high" {
+			t.Errorf("hook manifest = %v, want sensitivity high", seen)
 		}
 	})
 }
