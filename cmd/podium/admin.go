@@ -36,7 +36,7 @@ func adminCmd(args []string) int {
 			{"runtime", "Manage trusted runtime signing keys."},
 			{"tenant", "Manage tenants (operator role)."},
 			{"migrate-to-standard", "Pump standalone state into a standard deployment."},
-			{"sign-stored-rows", "Run the stored-row content-hash rewrite, signing under the registry signing key when signing is on."},
+			{"sign-stored-rows", "Rewrite stored content hashes under the current release's rules, signing under the registry signing key when signing is on."},
 			{"signing-key", "Generate or rotate the registry signing key file."},
 		})
 		if len(args) == 0 {

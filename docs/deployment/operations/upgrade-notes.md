@@ -62,7 +62,7 @@ From 0.8.0, every ingest of a `git` layer clones under the deadline that `PODIUM
 
 ### Sigstore trusted roots for author attestation
 
-From 0.8.0, the registry loads the Sigstore instances and trusted roots of author attestation verification at its start (spec §4.7.11), and ingest verification uses them. [Configuration](../../reference/configuration#author-attestation) lists the settings.
+From 0.8.0, the registry loads the Sigstore instances and trusted roots of author attestation verification at its start, and ingest verification uses them. [Configuration](../../reference/configuration#author-attestation) lists the settings.
 
 - The refresh of the Sigstore public-good trusted root, a request to `https://tuf-repo-cdn.sigstore.dev` every 24 hours that writes `sigstore/public-good/` beside the SQLite store file, runs only on a registry that verifies attestations on the public-good instance: one with a layer whose policy resolves to `warn` or `require` and names a signer of that instance. A registry with no such layer makes no such request and creates no such directory. An air-gapped registry sets `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` to a trusted root file, which turns the refresh off, and a registry deployed with the Helm chart, whose root filesystem is read-only, points `PODIUM_SQLITE_PATH` at a mounted writable volume to keep the root copy across restarts.
 - A start refuses with `config.invalid` when `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE`, `PODIUM_SIGSTORE_ROOT_REFRESH`, `PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT`, `PODIUM_SIGSTORE_ROOT_MAX_AGE`, or a `sigstore.instances` entry of `registry.yaml` holds a value the registry cannot use, such as a trusted root file that cannot be read or a refresh interval below `1m`. 0.7.0 read none of them. Before the upgrade, check that any of them a deployment already sets holds a valid value.
@@ -78,7 +78,7 @@ From 0.8.0, the release workflow attests each published binary (`podium`, `podiu
 
 ### Layer trust policy
 
-From 0.8.0, a layer carries a trust policy: `trust_mode`, `trust_requirements`, and `trust_layer_root` (spec §4.7.11). The registry stores and validates it, and ingest verifies attestations against it, as [Ingest verification of author attestations](#ingest-verification-of-author-attestations) describes. [Layer trust policy](../content/layers#layer-trust-policy) describes it.
+From 0.8.0, a layer carries a trust policy: `trust_mode`, `trust_requirements`, and `trust_layer_root`. The registry stores and validates it, and ingest verifies attestations against it, as [Ingest verification of author attestations](#ingest-verification-of-author-attestations) describes. [Layer trust policy](../content/layers#layer-trust-policy) describes it.
 
 - The SQLite and Postgres stores add the columns `trust_mode`, `trust_requirements`, and `trust_layer_root` to `layer_configs` at the first start, and every existing layer reads with an empty policy. No step is needed.
 - With `PODIUM_LAYER_TRUST_DEFAULT` at `warn` or `require`, the layer endpoints refuse a registration, and an update that touches the trust policy, that leaves a layer with no `trust_mode` and no requirement. A deployment that sets the default registers each new layer with a policy or with `--trust none`.
@@ -87,21 +87,21 @@ From 0.8.0, a layer carries a trust policy: `trust_mode`, `trust_requirements`, 
 
 ### Ingest verification of author attestations
 
-From 0.8.0, every ingest cycle of a layer whose trust mode resolves to `warn` or `require` verifies the layer's attestation bundles before it writes anything, and writes the layer's attestation record (spec §4.7.11). [Ingest verification](../content/layers#ingest-verification) describes the checks and the record.
+From 0.8.0, every ingest cycle of a layer whose trust mode resolves to `warn` or `require` verifies the layer's attestation bundles before it writes anything, and writes the layer's attestation record. [Ingest verification](../content/layers#ingest-verification) describes the checks and the record.
 
 - Set a layer's `trust_mode` to `warn` or `require`, and `PODIUM_LAYER_TRUST_DEFAULT` to either, only after every replica that shares the store runs 0.8.0. A 0.7.0 replica ignores the policy: its cycles of the layer run no attestation step, store unsigned content, and write no attestation record, so a rolling upgrade with mixed replicas accepts what 0.8.0 replicas refuse.
 - A layer stored by 0.7.0 has an empty trust policy, which resolves to `PODIUM_LAYER_TRUST_DEFAULT`, `none` by default, so its cycles are unchanged. A deployment that sets the default to `warn` or `require`, or gives a layer such a policy, signs the layer first: under `require`, a cycle with no accepted bundle is refused with `ingest.attestation_missing`, and the versions already stored keep serving. Set `warn` while the signing workflow is set up, and read `podium layer show <id>` for the status and the next step.
 - A start whose `PODIUM_LAYER_TRUST_DEFAULT` is `warn` or `require` and that bootstraps layers with `--layer-path` or `PODIUM_LAYER_PATH` refuses to start with `config.invalid_layer_trust` unless `PODIUM_LAYER_TRUST_REQUIREMENTS_FILE` names a requirements file, or each bootstrap layer stores a requirement.
 - A startup ingest that an attestation step refuses no longer aborts the start. The start log names the layer and the code, and the layer's attestation record holds the refusal. Every other failure of a startup ingest still aborts it.
 - An ingest whose package walk fails, such as one that meets an unreadable directory of a `local` layer, now writes no `DOMAIN.md` record before it fails. 0.7.0 wrote the domain records first.
-- `PODIUM_ATTESTATION_MAX_BYTES` and `PODIUM_ATTESTATION_MAX_BUNDLES` are read at each start, and a value outside the form and range §13.12 gives, plain decimal digits from 1 to 1073741824 and from 1 to 4096, refuses the start with `config.invalid`.
+- `PODIUM_ATTESTATION_MAX_BYTES` and `PODIUM_ATTESTATION_MAX_BUNDLES` are read at each start, and a value outside the form and range that [Configuration](../../reference/configuration#author-attestation) gives, plain decimal digits from 1 to 1073741824 and from 1 to 4096, refuses the start with `config.invalid`.
 - Under `warn` or `require`, an entry of the attestation directory whose name ends in `.sigstore.json` and that is not a readable regular file, such as a directory, a submodule, or a dangling symbolic link, fails the layer step with `ingest.attestation_invalid` and the constraint `unreadable`. Remove or rename such an entry before raising a layer's mode. `podium attest import` writes regular files only.
 - The SQLite and Postgres stores add the attestation record columns to `layer_configs` at the first start. No step is needed.
 - A rollback to 0.7.0 starts on the migrated store and does not read the columns. On SQLite, 0.7.0 replaces a layer row on each layer write, such as the re-seed of a declared or `--layer-path` layer at each start, which clears the attestation mark and the recorded commit. After a return to 0.8.0, the first cycle of such a layer accepts any signed state, as a first ingest does. To restore the protection against a replayed older state, reset the mark to the current signed commit with `podium layer reingest <id> --reset-attestation-mark --to-commit <sha>`. On Postgres the columns keep their values.
 
 ### Several requirements and required types
 
-From 0.8.0, a layer trust policy holds several requirements, an optional requirement, and the `trust_require_types` member (spec §4.7.11). [Several requirements](../content/layers#several-requirements) describes them.
+From 0.8.0, a layer trust policy holds several requirements, an optional requirement, and the `trust_require_types` member. [Several requirements](../content/layers#several-requirements) describes them.
 
 - The SQLite and Postgres stores add the column `trust_require_types` to `layer_configs` at the first start, and every existing layer reads with no listed type. No step is needed.
 - A requirement stores its `covers_layer` and `optional` members in the `trust_requirements` column, so no other migration applies.
@@ -110,7 +110,7 @@ From 0.8.0, a layer trust policy holds several requirements, an optional require
 
 ### Tenant trust floor
 
-From 0.8.0, a tenant carries a trust floor that every layer trust policy of the tenant meets (spec §4.7.11). [Tenant trust floor](../content/layers#tenant-trust-floor) describes it.
+From 0.8.0, a tenant carries a trust floor that every layer trust policy of the tenant meets. [Tenant trust floor](../content/layers#tenant-trust-floor) describes it.
 
 - The SQLite and Postgres stores add the columns `trust_floor_mode`, `trust_floor_require_types`, and `trust_floor_signers` to the tenants table (on Postgres, `public.tenants`) at the first start, and every existing tenant reads with no floor. No step is needed.
 - A single-tenant registry reads `PODIUM_LAYER_TRUST_FLOOR_FILE` and the `registry.yaml` key `trust_floor` at each start. A value the registry cannot use refuses the start with `config.invalid_layer_trust`, and so does either setting on a multi-tenant registry. 0.7.0 read neither.
@@ -120,7 +120,7 @@ From 0.8.0, a tenant carries a trust floor that every layer trust policy of the 
 
 ### Key-based signers
 
-From 0.8.0, a trust policy signer can name an ECDSA P-256 `public_key` in place of an issuer and an identity, and the registry verifies a key-signed bundle under it with no certificate, log entry, or timestamp (spec §4.7.11). [Key-based signers](../content/layers#key-based-signers) describes the policy and the signing recipe.
+From 0.8.0, a trust policy signer can name an ECDSA P-256 `public_key` in place of an issuer and an identity, and the registry verifies a key-signed bundle under it with no certificate, log entry, or timestamp. [Key-based signers](../content/layers#key-based-signers) describes the policy and the signing recipe.
 
 - The stored trust policy keeps the key in the existing `trust_requirements` column, so the stores need no migration step.
 - The registry reads `PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE` at its start, `5m` by default. A value that is not a duration from `0s` to `24h` refuses the start with `config.invalid`. 0.7.0 does not read it.
@@ -130,7 +130,7 @@ From 0.8.0, a trust policy signer can name an ECDSA P-256 `public_key` in place 
 
 ### Attestation links and outcomes
 
-From 0.8.0, the registry stores the attestation bundles it accepts, links them to the versions they cover, keeps an attestation outcome for each version, and serves both in `load_artifact` and in each `ok` bulk-load item (spec §4.7.11, §7.2). [Attestation links and outcomes](../content/layers#attestation-links-and-outcomes) describes them.
+From 0.8.0, the registry stores the attestation bundles it accepts, links them to the versions they cover, keeps an attestation outcome for each version, and serves both in `load_artifact` and in each `ok` bulk-load item. [Attestation links and outcomes](../content/layers#attestation-links-and-outcomes) describes them.
 
 - The SQLite and Postgres stores add the `attestations` and `artifact_attestations` tables, the `attestation_roots` table (on Postgres, in the `public` schema), and the `attestation_outcome`, `attestation_failure`, and `attestation_evaluated_at` columns of `manifests` at the first start. No step is needed. Every version stored before the upgrade reads as `not_evaluated`, which `load_artifact` reports by omitting `attestation_outcome`, until a cycle of its layer under `warn` or `require` evaluates it.
 - A version that a 0.7.0 replica stores during a rolling upgrade is `not_evaluated` and has no link until a 0.8.0 cycle finds it unchanged and evaluates it.
@@ -143,7 +143,7 @@ From 0.8.0, the registry stores the attestation bundles it accepts, links them t
 
 ### Visibility of a `--layer-path` layer under `warn` and `require`
 
-From 0.8.0, a layer that `--layer-path` or `PODIUM_LAYER_PATH` loads and whose trust mode resolves to `warn` or `require` no longer takes every change of its `.layer-config` at the next start (spec §4.7.11). [Visibility of a `--layer-path` layer](../content/layers#visibility-of-a---layer-path-layer) describes the rules.
+From 0.8.0, a layer that `--layer-path` or `PODIUM_LAYER_PATH` loads and whose trust mode resolves to `warn` or `require` no longer takes every change of its `.layer-config` at the next start. [Visibility of a `--layer-path` layer](../content/layers#visibility-of-a---layer-path-layer) describes the rules.
 
 - A `.layer-config` that admits fewer callers applies at the next start and in every ingest cycle. One that admits more callers applies only once a cycle passes the layer step over a signed state that holds it, and until then the layer object reports it in `visibility_pending`. An operator who widens such a layer before its signing is set up edits the file and runs `podium layer update` with the same visibility.
 - A `.layer-config` that a later cycle cannot parse, or that holds an empty `groups` or `users` entry, makes the layer visible to no caller. 0.7.0 read the file at a start alone.
@@ -221,7 +221,7 @@ From 0.8.0, `mcp-server` artifacts are left out of the MCP server's results, as 
 
 ### MCP server names and encoded harness configuration
 
-From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII letters, digits, `_`, or `-` (spec §4.1). The name is the key of the server's entry in `.mcp.json`, `.codex/config.toml`, and the other harness configuration files. 0.7.0 accepted any string and wrote it into the `[mcp_servers.<name>]` header of `.codex/config.toml` unescaped.
+From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII letters, digits, `_`, or `-`. The name is the key of the server's entry in `.mcp.json`, `.codex/config.toml`, and the other harness configuration files. 0.7.0 accepted any string and wrote it into the `[mcp_servers.<name>]` header of `.codex/config.toml` unescaped.
 
 - Before the upgrade, search each layer for `mcp-server` artifacts whose `name` holds another character, such as a dot or a space, and rename them. An `mcp-server` that declares no `name` takes the last segment of its ID and is unaffected.
 - Ingest refuses such an artifact with `ingest.invalid_artifact` and `details.constraint: "mcp_server_name"`, and `podium layer reingest` names it. A filesystem-source `podium sync` drops it and exits 1, and `podium lint` lists it in `rejected`.

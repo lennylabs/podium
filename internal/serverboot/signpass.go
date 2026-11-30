@@ -30,7 +30,7 @@ var ErrSignStoredRowsPlanChanged = errors.New("plan changed since the reviewed d
 // SignStoredRowsUsage is the usage text a dispatcher prints on a usage error.
 const SignStoredRowsUsage = `usage: sign-stored-rows [--include-unsigned] [--dry-run | --plan-digest=<digest>]
 
-Run the stored-row content-hash rewrite, signing under the registry signing key when signing is on.
+Rewrite stored content hashes under the current release's rules, signing under the registry signing key when signing is on.
 It reads the configuration a registry start reads and binds no listen address.
 
   --include-unsigned  also sign every stored row that carries no signature; refused with signing off

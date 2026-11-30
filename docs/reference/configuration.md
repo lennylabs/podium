@@ -323,7 +323,7 @@ These settings are environment variables only. [Signing keys](../deployment/oper
 
 ## Author attestation
 
-These settings name the Sigstore instances and the trusted roots that author attestations are verified against (spec §4.7.11). The registry reads them at its start and reports the digest and root time of each root in its log. Every ingest cycle of a layer whose trust mode resolves to `warn` or `require` verifies the layer's bundles under them ([Ingest verification](../deployment/content/layers#ingest-verification)).
+These settings name the Sigstore instances and the trusted roots that author attestations are verified against. The registry reads them at its start and reports the digest and root time of each root in its log. Every ingest cycle of a layer whose trust mode resolves to `warn` or `require` verifies the layer's bundles under them ([Ingest verification](../deployment/content/layers#ingest-verification)).
 
 | Key | Variable | Type | Default | Description |
 |:--|:--|:--|:--|:--|
