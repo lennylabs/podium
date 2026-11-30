@@ -250,16 +250,20 @@ unlisted: true
 
 ### A DOMAIN.md that does not parse
 
-The registry treats a `DOMAIN.md` whose frontmatter does not parse as one that sets `unlisted: true` and nothing else. A typo in a file that hides a folder therefore keeps the folder hidden rather than listing it. The file contributes no description, imports, exclusions, or discovery overrides, and under the cross-layer merge it hides the folder for every caller who can see its layer, whatever another layer's `DOMAIN.md` for the folder sets.
+The registry treats a `DOMAIN.md` whose frontmatter does not parse as one that sets `unlisted: true` and nothing else. A value that does not parse in a file that hides a folder therefore keeps the folder hidden rather than listing it. The file contributes no description, imports, exclusions, or discovery overrides, and under the cross-layer merge it hides the folder for every caller who can see its layer, whatever another layer's `DOMAIN.md` for the folder sets.
 
 A `DOMAIN.md` does not parse when any of these hold:
 
 - It has no frontmatter block.
 - The frontmatter is not valid YAML, or its top level is not a mapping.
 - A field holds a value of the wrong kind, such as a single string for `include`.
-- `unlisted` holds anything other than `true` or `false`, such as `"true"` in quotes, `yes`, `1`, or an empty value.
+- `unlisted` holds anything other than a plain `true` or `false`, such as `"true"` in quotes, `yes`, `on`, `1`, an empty value, or `!!bool "true"`.
 
-Registry ingest stores the file and reports it as the warning `lint.domain_unparseable` among the reingest response's advisories, naming the folder and the parse error. `podium lint` reports the same warning. The warning does not block the ingest of any artifact. Fix the frontmatter and reingest to list the folder again. The workspace overlay is merged by the consumer and does not follow this rule.
+Registry ingest stores the file and reports it as the warning `lint.domain_unparseable` among the reingest response's advisories, naming the folder and the parse error. `podium lint` reports the same warning. The warning does not block the ingest of any artifact. Fix the frontmatter and reingest to list the folder again.
+
+`podium-mcp` reads a `DOMAIN.md` of the workspace overlay that does not parse in the same way: it hides the folder and logs a warning that names the file and the parse error.
+
+A misspelled key is a different case. `Unlisted: true` or `unlist: true` parses, sets nothing, and leaves the folder listed. Ingest and `podium lint` report each key that `DOMAIN.md` does not define as the warning `lint.domain_unknown_field`, which names the key. The defined keys are `unlisted`, `description`, `include`, `exclude`, and `discovery`, and under `discovery` the settings in [Discovery rendering](#discovery-rendering).
 
 ---
 
