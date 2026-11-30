@@ -192,3 +192,29 @@ func TestBootstrapVisibility_RowCreatedUnderWarnIsBoundedByTheDefault(t *testing
 	run("private", 404, 404)
 	run("organization", 404, 404)
 }
+
+// Spec: §13.12 — PODIUM_DEFAULT_LAYER_VISIBILITY is public, organization, or
+// private. The users value an earlier release accepted fails startup with
+// config.invalid, and the message names the value.
+func TestDefaultLayerVisibility_UsersRefusesStartup(t *testing.T) {
+	out := gwExpectStartupFailure(t, "config.invalid:", "PODIUM_DEFAULT_LAYER_VISIBILITY=users")
+	if !strings.Contains(out, `"users"`) {
+		t.Errorf("refusal does not name the value:\n%s", out)
+	}
+}
+
+// Spec: §13.12 — `podium config show --server` prints the refusal of an
+// off-list PODIUM_DEFAULT_LAYER_VISIBILITY as a warning and exits 0.
+func TestDefaultLayerVisibility_ConfigShowWarns(t *testing.T) {
+	t.Parallel()
+	res := runPodium(t, "", []string{
+		"PODIUM_CONFIG_FILE=" + filepath.Join(t.TempDir(), "absent.yaml"),
+		"PODIUM_DEFAULT_LAYER_VISIBILITY=users",
+	}, "config", "show", "--server")
+	if res.Exit != 0 {
+		t.Fatalf("config show --server exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	if !strings.Contains(res.Stderr, "warning: config.invalid: PODIUM_DEFAULT_LAYER_VISIBILITY") {
+		t.Errorf("config show --server printed no default-visibility warning:\n%s", res.Stderr)
+	}
+}
