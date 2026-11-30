@@ -178,8 +178,9 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 
 0.8.0 adds `PODIUM_IDP_GROUP_MAPPING_STRICT`. When it is true, the group-mapping table drops a group claim value that has no entry instead of passing it through. The default is `false`, which keeps the 0.7.0 pass-through behavior.
 
-- A registry whose IdP lets a user or an application choose a value that the group claim carries passes that value through and matches it against layer `groups:` filters. Set `PODIUM_IDP_GROUP_MAPPING_STRICT=true` on such a registry, and add a table entry, such as `engineering=engineering`, for each group name the IdP emits directly and layer visibility names.
-- A true value with no `PODIUM_IDP_GROUP_MAPPING` table fails startup with `config.invalid_idp_group_mapping`.
+- A registry whose IdP lets a user or an application choose a value that the group claim carries passes that value through and matches it against layer `groups:` filters. Set `PODIUM_IDP_GROUP_MAPPING_STRICT=true` on such a registry, and give the table an entry for each group name layer visibility uses, mapped from an identifier the IdP controls and a user cannot set, such as the group object ID.
+- An entry that maps a name to itself, such as `engineering=engineering`, admits every token whose claim carries that name, including a value a user set, so strict mode gives that name no protection. Configure the IdP to emit group object IDs where it offers them, and replace self-mappings with entries from those IDs.
+- The setting accepts `true`, `1`, `yes`, or `on` and `false`, `0`, `no`, or `off`, in any letter case. Any other value, and a true value with no `PODIUM_IDP_GROUP_MAPPING` table, fails startup with `config.invalid_idp_group_mapping`. `podium config show --server` prints the refusal as a warning.
 - A rollback to 0.7.0 ignores the setting, so unmapped claim values pass through again.
 
 ### Skills whose `SKILL.md` is missing or does not parse
