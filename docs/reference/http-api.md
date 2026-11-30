@@ -2113,7 +2113,7 @@ A Prometheus scrape endpoint.
 GET /metrics
 ```
 
-**Availability.** Mounted by default on a loopback bind. `PODIUM_METRICS=false` removes the endpoint and the per-request recording. On a non-loopback bind the main listener serves it only when `PODIUM_METRICS_TOKEN` is set, and `PODIUM_METRICS_ADDR` moves it to a separate listener. See [Protect the metrics endpoint](../deployment/operations/observability#protect-the-metrics-endpoint) and [Metrics](../deployment/operations/observability#metrics) for what the registry records.
+**Availability.** Mounted by default on a loopback bind with no declared fronting proxy (`trusted-headers`, `external`, or `PODIUM_TRUSTED_PROXY_SECRET`). `PODIUM_METRICS=false` removes the endpoint and the per-request recording. On a non-loopback bind the main listener serves it only when `PODIUM_METRICS_TOKEN` is set, and `PODIUM_METRICS_ADDR` moves it to a separate listener. See [Protect the metrics endpoint](../deployment/operations/observability#protect-the-metrics-endpoint) and [Metrics](../deployment/operations/observability#metrics) for what the registry records.
 
 **Authorization.** When `PODIUM_METRICS_TOKEN` is set, `Authorization: Bearer <token>`.
 

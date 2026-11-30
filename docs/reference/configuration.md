@@ -453,8 +453,8 @@ These settings are environment variables only. [Audit and observability](../depl
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
 | `PODIUM_METRICS` | boolean | `true` | Serve the Prometheus endpoint at `/metrics` and record request metrics. `false` removes both. |
-| `PODIUM_METRICS_TOKEN` | string | (none) | Bearer token that `/metrics` requires, at least 32 characters with no whitespace. Without it, and without `PODIUM_METRICS_ADDR`, the main listener serves `/metrics` only on a loopback bind. See [Protect the metrics endpoint](../deployment/operations/observability#protect-the-metrics-endpoint). |
-| `PODIUM_METRICS_ADDR` | string | (none) | `host:port` of a separate listener that serves `/metrics` alone. When set, the main listener serves no `/metrics`. |
+| `PODIUM_METRICS_TOKEN` | string | (none) | Bearer token that `/metrics` requires, at least 32 characters with no whitespace. Without it, and without `PODIUM_METRICS_ADDR`, the main listener serves `/metrics` only on a loopback bind with no declared fronting proxy. See [Protect the metrics endpoint](../deployment/operations/observability#protect-the-metrics-endpoint). |
+| `PODIUM_METRICS_ADDR` | string | (none) | `host:port` of a separate listener that serves `/metrics` alone. When set, the main listener serves no `/metrics`. An address that is not a loopback address requires `PODIUM_METRICS_TOKEN`. |
 | `PODIUM_TRACING` | string | (none) | `otlp` exports spans over OTLP/HTTP, and `stdout` writes them to standard output. `off`, `none`, and `false` disable export. Any other value refuses startup. Unset, a set `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` turns OTLP export on. The exporter reads the standard `OTEL_EXPORTER_OTLP_*` variables. |
 | `PODIUM_ACCESS_LOG` | boolean | `true` | Write one log line per served request with its operation, status, and elapsed time. `false` silences it. |
 

@@ -31,7 +31,7 @@ Each `groups` and `users` entry is a non-empty string with no control character,
 
 ### Enforcement
 
-The registry enforces visibility on every call. A call that visibility rejects returns the `visibility.denied` outcome, which mirrors a not-found result, so the rejection does not reveal that a hidden artifact exists. The [audit log](../operations/observability#audit-log) records each denial, and the `podium_visibility_denied_total` metric counts them.
+The registry enforces visibility on every call. A call that visibility rejects returns the `visibility.denied` outcome, which mirrors a not-found result, so the rejection does not reveal that a hidden artifact exists. The [audit log](../operations/observability#audit-log) records each denial as a `visibility.denied` event. It records a load of an ID that does not exist the same way, and the `podium_visibility_denied_total` metric counts every load answered as not found, so neither separates denials from missing IDs. A tenant admin tells them apart by loading the ID with `as_admin=1`.
 
 > [!IMPORTANT]
 > A registry with no identity provider, a registry with `PODIUM_IDENTITY_PROVIDER=external`, a catalog read from a filesystem source, and a registry in public mode do not enforce visibility, so every caller sees every layer whatever its declaration. [When visibility is not enforced](#when-visibility-is-not-enforced) lists each case.
@@ -127,7 +127,7 @@ When a caller reports a missing artifact, work through these checks in order:
 1. Confirm the artifact's layer is registered and current with `podium layer list`.
 2. Confirm the layer's visibility matches the caller's identity with `podium admin show-effective`.
 3. Confirm the caller's token carries the expected `groups` claim. A claim that arrives as an opaque identifier needs `PODIUM_IDP_GROUP_MAPPING`.
-4. Check the [audit log](../operations/observability#audit-log) for `visibility.denied` entries against that identity.
+4. Check the [audit log](../operations/observability#audit-log) for `visibility.denied` entries against that identity. Each entry is a load answered as not found, which covers an ID that does not exist as well as one the identity cannot see.
 
 An artifact can also be present in the view yet absent from search results. `search_visibility: direct-only` in the artifact's frontmatter keeps it out of `search_artifacts`, while `load_artifact` still returns it to an entitled caller. That setting is an authoring choice rather than an access-control decision, and the [frontmatter reference](../../authoring/frontmatter-reference) documents it.
 

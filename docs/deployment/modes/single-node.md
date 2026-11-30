@@ -88,7 +88,7 @@ podium.your-team.example {
 }
 ```
 
-Any reverse proxy that forwards requests to the bind address and terminates TLS for the `endpoint:` host serves the same purpose.
+Any reverse proxy that forwards requests to the bind address and terminates TLS for the `endpoint:` host serves the same purpose. Such a proxy also forwards `/metrics`, which the registry serves without a credential on a loopback bind. Set `PODIUM_METRICS_TOKEN`, or have the proxy refuse the path, as [Protect the metrics endpoint](../operations/observability#protect-the-metrics-endpoint) describes.
 
 ### Run as a service
 

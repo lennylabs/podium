@@ -61,6 +61,8 @@ The registry does not consult a SCIM directory under this provider. A `groups:` 
 
 The proxy secret is the registry's only request-level control over header trust, because the registry serves HTTP and TLS terminates upstream. The `--allow-public-bind` flag, or `PODIUM_ALLOW_PUBLIC_BIND`, records the operator's assumption that an upstream control the registry cannot verify, such as mutual TLS, a firewall, or a network policy, keeps the registry reachable only through the gateway.
 
+The gateway forwards `/metrics` as it forwards every other path, so under `trusted-headers` the registry serves no `/metrics` without `PODIUM_METRICS_TOKEN` or `PODIUM_METRICS_ADDR`, even on a loopback bind. [Protect the metrics endpoint](../operations/observability#protect-the-metrics-endpoint) gives the settings.
+
 ## A gateway that rewrites Host
 
 The registry refuses a state-changing request that carries cross-site browser-origin evidence with `403 auth.csrf_invalid`. It compares the request's `Origin` header against the request's own `Host` header, which keeps the check free of a configuration key for the registry's public origin. The check runs on every registry, under `trusted-headers` and under `oidc-jwt` behind a gateway alike.

@@ -282,11 +282,13 @@ The registry's metrics count activity in every tenant and every layer, including
 | Variable | Effect |
 |:--|:--|
 | `PODIUM_METRICS_TOKEN` | A bearer token of at least 32 characters with no whitespace. `/metrics` answers only a request that carries `Authorization: Bearer <token>`, and refuses every other request with `403 auth.forbidden`. |
-| `PODIUM_METRICS_ADDR` | A `host:port` address for a separate listener that serves `/metrics` and no other route. The main listener then serves no `/metrics`. The token applies on this listener when it is set. |
+| `PODIUM_METRICS_ADDR` | A `host:port` address for a separate listener that serves `/metrics` and no other route. The main listener then serves no `/metrics`. The token applies on this listener when it is set, and an address that is not a loopback address requires it. |
 
-With neither variable set, the main listener serves `/metrics` only when it binds a loopback address, as a single-node registry does by default. On any other bind, such as `0.0.0.0:8080` in a container, the registry serves no `/metrics` and logs a line at startup that names both variables.
+With neither variable set, the main listener serves `/metrics` only when it binds a loopback address and the configuration declares no proxy in front of the registry. `PODIUM_IDENTITY_PROVIDER=trusted-headers`, `PODIUM_IDENTITY_PROVIDER=external`, and a set `PODIUM_TRUSTED_PROXY_SECRET` each declare one, because that proxy reaches the loopback bind and forwards `/metrics` to every client it admits. On any other bind, such as `0.0.0.0:8080` in a container, and behind a declared proxy, the registry serves no `/metrics` and logs a line at startup that names both variables.
 
-A token that is too short or holds whitespace, and an address that is not `host:port`, refuse the start with `config.invalid`. An address the registry cannot bind also refuses the start.
+A reverse proxy on the registry's host that the configuration does not declare, such as a TLS proxy in front of a registry that verifies OIDC tokens itself, also forwards `/metrics` from the loopback bind. In that deployment, set `PODIUM_METRICS_TOKEN`, or have the proxy refuse the `/metrics` path.
+
+A token that is too short or holds whitespace, an address that is not `host:port`, and a non-loopback `PODIUM_METRICS_ADDR` without `PODIUM_METRICS_TOKEN` refuse the start with `config.invalid`. An address the registry cannot bind also refuses the start.
 
 To scrape with a token, store it in a file that Prometheus reads and reference the file from the scrape configuration:
 
@@ -300,7 +302,7 @@ scrape_configs:
       - targets: ["podium.internal:8080"]
 ```
 
-To scrape a separate listener instead, set `PODIUM_METRICS_ADDR=0.0.0.0:9090`, keep port 9090 off the ingress or load balancer that exposes the API, and point the target at that port.
+To scrape a separate listener instead, set `PODIUM_METRICS_ADDR` and point the target at that port. A Prometheus on the same host scrapes `PODIUM_METRICS_ADDR=127.0.0.1:9090` without a token. A listener that other hosts reach, such as `0.0.0.0:9090` in a Kubernetes pod, needs `PODIUM_METRICS_TOKEN` as well, because every pod of the cluster reaches the pod address. The Helm chart renders no container port, Service port, or NetworkPolicy for the separate listener, so on the chart, scrape the main port with the token or add those objects yourself.
 
 ### Registry metrics
 
@@ -327,7 +329,7 @@ The meta-tool endpoints carry these latency targets at p99:
 Read the metrics as follows:
 
 - **Error rate.** The per-endpoint error rate is `rate(podium_request_errors_total) / rate(podium_request_total)`.
-- **Visibility denials.** The counter is informational. It moves alike for an ID that does not exist and for one the caller cannot see, so it carries no sign of hidden content. A sudden spike usually means a layer configuration error or a client requesting stale IDs. The `visibility.denied` audit event records only the loads of IDs that exist, and the audit log is the place to tell the two apart.
+- **Visibility denials.** The counter is informational. It moves alike for an ID that does not exist and for one the caller cannot see, so it carries no sign of hidden content. A sudden spike usually means a layer configuration error or a client requesting stale IDs. The `visibility.denied` audit event is recorded for both cases alike as well. To tell them apart, load the ID as a tenant admin with `as_admin=1`.
 - **Cache hit ratio.** The cache key combines the include and exclude patterns with a fingerprint of the caller's visible artifact-ID set. The ratio falls when ingest changes that set frequently, when callers see different subsets of the catalog, or when a domain's globs vary from request to request.
 - **Ingest failures.** Flag a recent rise in `podium_ingest_failure_total`.
 - **Vector outbox.** A rising depth means the drain worker is falling behind. The gauge reads 0 on a collocated backend, which uses no outbox.
