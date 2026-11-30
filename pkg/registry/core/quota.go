@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/lennylabs/podium/pkg/layer"
@@ -47,8 +48,11 @@ type QuotaInfo struct {
 // Spec: §4.7.8
 func (r *Registry) Quota(ctx context.Context, id layer.Identity, tenantWide bool) (*QuotaInfo, error) {
 	t, err := r.store.GetTenant(ctx, r.TenantFor(ctx))
+	if errors.Is(err, store.ErrTenantNotFound) {
+		return nil, fmt.Errorf("%w: quota: %v", ErrNotFound, err)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("quota: %w", err)
+		return nil, fmt.Errorf("%w: quota: read the tenant: %v", ErrUnavailable, err)
 	}
 	out := &QuotaInfo{TenantID: t.ID, Limits: t.Quota}
 	if !tenantWide {
@@ -62,7 +66,7 @@ func (r *Registry) Quota(ctx context.Context, id layer.Identity, tenantWide bool
 	}
 	manifests, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("quota: list manifests: %w", err)
+		return nil, fmt.Errorf("%w: quota: list manifests: %v", ErrUnavailable, err)
 	}
 	out.Scope = QuotaScopeTenant
 	out.StorageBytes = manifestBytes(manifests)
@@ -70,7 +74,7 @@ func (r *Registry) Quota(ctx context.Context, id layer.Identity, tenantWide bool
 	// count toward the tenant's storage usage.
 	bundles, err := r.store.ListAttestations(ctx, r.TenantFor(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("quota: list attestations: %w", err)
+		return nil, fmt.Errorf("%w: quota: list attestations: %v", ErrUnavailable, err)
 	}
 	for _, b := range bundles {
 		out.StorageBytes += int64(len(b.Bundle))

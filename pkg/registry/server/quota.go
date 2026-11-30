@@ -1,14 +1,24 @@
 package server
 
-import "net/http"
+import (
+	"errors"
+	"log"
+	"net/http"
+
+	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/registry/core"
+)
 
 // handleQuota serves §4.7.8 GET /v1/quota. Returns the configured
 // tenant's limits plus current usage. Read-only and open to every caller,
 // because quota visibility is informational, but the storage usage is the
-// tenant's only for a tenant admin: every other caller gets the usage of its
-// own visible view, so the figure does not move when content lands in a layer
-// the caller cannot see. An admin check that cannot be evaluated reports the
-// caller's own view.
+// tenant's only for a tenant admin whose token carries no read scope: every
+// other caller gets the usage of its own visible view, so the figure does not
+// move when content lands in a layer the caller cannot see, and a scoped token
+// learns nothing outside its scope. An admin check that cannot be evaluated
+// reports the caller's own view. A usage read that fails answers 503
+// registry.unavailable with a fixed message; the store error is logged rather
+// than returned, because it can name the database host to an anonymous caller.
 //
 // The search QPS, materialization rate, and audit volume limits are the ones
 // the limiter enforces against this request: the tenant record routing carried
@@ -22,10 +32,16 @@ func (s *Server) handleQuota(w http.ResponseWriter, r *http.Request) {
 			"method not allowed: "+r.Method)
 		return
 	}
-	tenantWide := s.requireAdmin(r) == nil
-	info, err := s.core.Quota(r.Context(), s.identity(r), tenantWide)
+	id := s.identity(r)
+	tenantWide := !layer.ParseScopes(id.Scopes).Active() && s.requireAdmin(r) == nil
+	info, err := s.core.Quota(r.Context(), id, tenantWide)
+	if errors.Is(err, core.ErrUnavailable) {
+		log.Printf("quota: tenant %q: %v", s.core.TenantFor(r.Context()), err)
+		writeError(w, http.StatusServiceUnavailable, "registry.unavailable", "the registry could not read the tenant's usage")
+		return
+	}
 	if err != nil {
-		writeError(w, http.StatusNotFound, "registry.not_found", err.Error())
+		s.writeCoreError(w, err)
 		return
 	}
 	limits := info.Limits

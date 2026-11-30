@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"testing/fstest"
 
@@ -68,5 +69,33 @@ func TestQuota_StorageScopeFollowsCaller(t *testing.T) {
 	}
 	if admin2.Scope != core.QuotaScopeTenant {
 		t.Errorf("tenant-wide scope = %q, want %q", admin2.Scope, core.QuotaScopeTenant)
+	}
+}
+
+// quotaListFails fails the manifest list.
+type quotaListFails struct{ store.Store }
+
+func (quotaListFails) ListManifests(context.Context, string) ([]store.ManifestRecord, error) {
+	return nil, errors.New("dial tcp 10.0.0.5:5432: connection refused")
+}
+
+// Spec: §4.7.8 — a manifest list that fails refuses the quota read with
+// ErrUnavailable on the visible-view and the tenant-wide read alike, and a
+// tenant the store does not hold reads as ErrNotFound.
+func TestQuota_StoreFailures(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mem := store.NewMemory()
+	if err := mem.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	reg := core.New(quotaListFails{mem}, "t", nil)
+	for _, tenantWide := range []bool{false, true} {
+		if _, err := reg.Quota(ctx, layer.Identity{}, tenantWide); !errors.Is(err, core.ErrUnavailable) {
+			t.Errorf("tenantWide=%v: err = %v, want ErrUnavailable", tenantWide, err)
+		}
+	}
+	if _, err := core.New(mem, "absent", nil).Quota(ctx, layer.Identity{}, true); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("absent tenant: err = %v, want ErrNotFound", err)
 	}
 }
