@@ -994,11 +994,14 @@ These write operations are gated: `POST /v1/layers`, `DELETE /v1/layers`, `/v1/l
 | User-defined | The layer's stored `owner`, or a caller holding the per-tenant `admin` role. |
 | Admin-defined | A tenant admin alone, whatever the layer's stored `owner` field names. On an admin-defined layer, that field is supplied by the requesting caller and names no authorized subject. |
 
-- A caller authorized by neither arm is refused with `403 auth.forbidden`, whether that caller resolves a different subject or resolves none at all.
+- A caller authorized by neither arm is refused with `403 auth.forbidden`, whether that caller resolves a different subject or resolves none at all, except for a layer the caller cannot see, as the next item states.
+- `DELETE /v1/layers`, `/v1/layers/update`, `/v1/layers/restore`, `/v1/layers/reorder`, and `/v1/layers/reingest` answer a layer that [layer read visibility](#layer-read-visibility) withholds from the caller with `404 registry.not_found` and the same message as an ID that names no layer: `no such layer: <id>`, or `no recoverable layer: <id>` on restore. A tenant admin sees every layer, a caller who resolves no verified subject sees none, and any other caller sees the layers visible to it. `403 auth.forbidden` therefore names a layer the caller can list. A reorder checks the IDs it names in request order.
+- A registration whose `id` names a stored layer is refused under the arms above whether or not the caller can see that layer, so a registration discloses that an ID is in use. Choose layer IDs that do not describe a layer's content when that matters.
+- A refusal names no tenant identifier.
 - On `POST /v1/layers`, the gate applies when the request's `id` names a layer that already exists in the tenant. The stored layer's class and stored owner decide the arm, and nothing in the request body does. A layer that is soft-deleted and still inside its recovery window exists for this rule.
 - A registration whose `id` names no stored layer is authorized to a caller the admin arm admits, or to a caller who resolves a verified subject. Where that registration resolves to a user-defined layer and a subject resolves, the stored `owner` is that subject.
 - A registration whose existence lookup fails is refused with `500 registry.unavailable` and writes nothing.
-- On `POST /v1/layers/reorder`, a caller whose credential fails verification under the configured identity provider's rule is refused with `auth.token_expired`, `auth.untrusted_token`, or `auth.untrusted_runtime` before either arm is evaluated. On that operation, `auth.forbidden` therefore names a caller the registry verified and did not authorize. The other layer write operations answer such a caller `auth.forbidden`.
+- On `POST /v1/layers/reorder`, a caller whose credential fails verification under the configured identity provider's rule is refused with `auth.token_expired`, `auth.untrusted_token`, or `auth.untrusted_runtime` before either arm is evaluated. On that operation, `auth.forbidden` therefore names a caller the registry verified and did not authorize. The other layer write operations resolve such a caller with no subject, so they answer a stored layer it names with `404 registry.not_found` and a registration under the arms above.
 - A registry started with no identity provider configured authenticates no caller. No caller can hold the admin role or resolve as an owner there, so these endpoints admit the request.
 - A registry started in public mode authenticates no caller either. The [operator token](#operator-token-in-public-mode) rule decides its admin arm.
 
@@ -1359,7 +1362,7 @@ Forces a fresh snapshot of the layer regardless of the trigger model.
 POST /v1/layers/reingest?id={id}
 ```
 
-**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden` before any Git fetch runs. On a layer that names a filesystem path on the registry host, [local-source authorization](#local-source-authorization) additionally requires the `admin` role.
+**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden` before any Git fetch runs, and a layer the caller cannot see is answered with `404 registry.not_found` as an ID that names no layer. On a layer that names a filesystem path on the registry host, [local-source authorization](#local-source-authorization) additionally requires the `admin` role.
 
 **Body.** Optional. It carries a break-glass override during a freeze window, and the [mark reset](../signing-and-attestation/registry/ingest) of a layer under a trust policy:
 
@@ -1389,7 +1392,7 @@ An artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does not parse is reje
 |:--|:--|
 | `403 auth.forbidden` | Layer write authorization refuses the caller, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | Local-source authorization refuses the caller. |
-| `404 registry.not_found` | The layer is not registered, including a layer unregistered while the reingest waited for an earlier ingest of it to finish. |
+| `404 registry.not_found` | The layer is not registered, including a layer unregistered while the reingest waited for an earlier ingest of it to finish, or the caller cannot see it. |
 | `409 ingest.immutable_violation` | The cycle accepted no artifact, classified none unchanged, and has a same-version conflict. `details.conflicts` carries the entries the `conflicts` field describes. |
 | `422 ingest.lint_failed` | The cycle accepted no artifact, classified none unchanged, and has a lint failure and no conflict. |
 | `422 ingest.attestation_*` | The layer's [trust policy](../signing-and-attestation/registry/ingest) refused the cycle under `require`, or the policy is invalid. The envelope carries the refusal's `details`, and the cycle stored and removed nothing. The [error codes](error-codes#attestation-codes) list each code. |
@@ -1404,7 +1407,7 @@ Re-sequences the named layers.
 POST /v1/layers/reorder
 ```
 
-**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer.
+**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. The registry checks the named IDs in request order, and answers the first ID that names no layer, or a layer the caller cannot see, with `404 registry.not_found` before it writes anything.
 
 **Body.** `{ "order": ["layer-a", "layer-b", "layer-c"] }`. The `order` array re-sequences the named layers.
 
@@ -1415,7 +1418,8 @@ POST /v1/layers/reorder
 | Code | When |
 |:--|:--|
 | `auth.token_expired`, `auth.untrusted_token`, `auth.untrusted_runtime` | The caller's credential fails verification under the configured identity provider's rule. This is checked before either authorization arm is evaluated. |
-| `auth.forbidden` | The registry verified the caller and neither arm authorizes it, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
+| `auth.forbidden` | The registry verified the caller, the caller can see the layer, and neither arm authorizes it, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
+| `registry.not_found` | A named ID names no layer, or names a layer the caller cannot see. The message is `no such layer: <id>` in both cases. |
 
 ### Update a layer
 
@@ -1426,7 +1430,7 @@ POST /v1/layers/update?id={id}
 PUT  /v1/layers/update?id={id}
 ```
 
-**Authorization.** [Layer write authorization](#layer-write-authorization). A patch carrying `local_path` also requires the `admin` role under [local-source authorization](#local-source-authorization).
+**Authorization.** [Layer write authorization](#layer-write-authorization). A layer the caller cannot see is answered with `404 registry.not_found` as an ID that names no layer. A patch carrying `local_path` also requires the `admin` role under [local-source authorization](#local-source-authorization).
 
 **Body.** The identifying fields (`id`, `source_type`) are immutable. The patchable fields:
 
@@ -1449,10 +1453,12 @@ PUT  /v1/layers/update?id={id}
 | `400 registry.invalid_argument` with `details.constraint: "immutable_visibility"` | The patch asserts `owner` or a visibility field against a stored user-defined layer. |
 | `403 auth.forbidden` | Layer write authorization refuses the caller, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | The patch carries `local_path` and the caller does not hold the `admin` role. |
+| `404 registry.not_found` | The ID names no layer, or the caller cannot see the layer. The message is `no such layer: <id>` in both cases. |
+| `500 registry.unavailable` | The registry could not read the stored layer. |
 
 **Evaluation order.**
 
-1. Layer write authorization.
+1. Layer write authorization, after the check that the caller can see the layer.
 2. Local-source authorization.
 3. The immutable visibility rule.
 4. The repository credential refusals.
@@ -1527,7 +1533,7 @@ Soft-deletes the layer and the artifacts ingested from it. They are recoverable 
 DELETE /v1/layers?id={id}
 ```
 
-**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden`.
+**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden`, and a layer the caller cannot see is answered with `404 registry.not_found` as an ID that names no layer.
 
 ### List soft-deleted layers and restore
 
@@ -1542,7 +1548,7 @@ POST /v1/layers/restore?id={id}
 
 `POST /v1/layers/restore?id={id}` clears the tombstone and recovers the layer and the artifacts the unregister soft-deleted. An artifact an ingest removed before the unregister stays soft-deleted. The response is `{"restored": "<id>"}`. On a registry that verifies no caller, it also carries the [unapplied-visibility warning](#unapplied-visibility-warning) when the restored layer sets no `public` grant.
 
-**Authorization for restore.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden`. On a layer that names a filesystem path on the registry host, [local-source authorization](#local-source-authorization) additionally requires the `admin` role. Any other caller is refused with `403 auth.forbidden` carrying `details.constraint: "local_source"`.
+**Authorization for restore.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden`, and a soft-deleted layer the caller cannot see is answered with `404 registry.not_found` and `no recoverable layer: <id>`, as an ID that names no recoverable layer. On a layer that names a filesystem path on the registry host, [local-source authorization](#local-source-authorization) additionally requires the `admin` role. Any other caller is refused with `403 auth.forbidden` carrying `details.constraint: "local_source"`.
 
 ---
 
@@ -1576,8 +1582,7 @@ The response summarizes the cycle. Its `lint.semantic_overlap` advisories name o
 
 | Code | When |
 |:--|:--|
-| `401 ingest.webhook_invalid` | Signature verification failed. The failure is logged and never reaches the content store. |
-| `404 registry.not_found` | On a multi-tenant registry, the delivery names a tenant that is not provisioned and active. |
+| `401 ingest.webhook_invalid` | The registry does not accept the delivery: the signature does not verify under the layer's provider and secret, the ID names no layer, the layer is not a `git` source, or, on a multi-tenant registry, the tenant is not provisioned and active. Every such delivery gets the same message, which names no layer, tenant, source type, or provider, and the registry computes the same number of body hashes for each one: two, counting the check of a built-in provider (`github`, `gitlab`, or `bitbucket`), which computes one HMAC-SHA256 over the body. A provider registered as a plugin receives its signature from `X-Hub-Signature-256` alone; a plugin that does not declare that its check computes exactly one HMAC-SHA256 over the body adds work of its own, so a refusal for such a layer can take longer than one for a missing ID. The delivery never reaches the content store. |
 
 ---
 

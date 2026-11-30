@@ -51,8 +51,9 @@ const (
 // A missing X-Podium-User-Sub yields an anonymous (unauthenticated) Identity.
 // trusted-headers raises no authentication error: a missing or distrusted
 // identity is anonymous and sees public visibility only (§4.6), never a
-// rejection. Groups come from X-Podium-User-Groups directly; SCIM and the
-// IdpGroupMapping adapter are not consulted in this mode.
+// rejection. Groups come from X-Podium-User-Groups directly, less any value
+// that holds a control character; SCIM and the IdpGroupMapping adapter are not
+// consulted in this mode.
 func IdentityFromTrustedHeaders(sub, email, groups, org, proxySecret, presentedSecret string) Identity {
 	if proxySecret != "" &&
 		subtle.ConstantTimeCompare([]byte(proxySecret), []byte(presentedSecret)) != 1 {
@@ -69,7 +70,8 @@ func IdentityFromTrustedHeaders(sub, email, groups, org, proxySecret, presentedS
 		IsAuthenticated: true,
 	}
 	for _, g := range strings.Split(groups, ",") {
-		if g = strings.TrimSpace(g); g != "" {
+		// Spec: §6.3.3 — a value with a control character is dropped.
+		if g = strings.TrimSpace(g); usableGroup(g) {
 			id.Groups = append(id.Groups, g)
 		}
 	}
