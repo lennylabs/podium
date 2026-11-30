@@ -106,7 +106,9 @@ var orgTableStmts = append([]string{
 		tenant_id TEXT NOT NULL,
 		from_artifact TEXT NOT NULL,
 		to_artifact TEXT NOT NULL,
-		kind TEXT NOT NULL
+		kind TEXT NOT NULL,
+		layer TEXT NOT NULL DEFAULT '',
+		deleted_at TIMESTAMPTZ
 	)`,
 	`CREATE TABLE IF NOT EXISTS admin_grants (
 		user_id TEXT NOT NULL,
@@ -1525,17 +1527,29 @@ func (p *Postgres) ListDomains(ctx context.Context, tenantID string) ([]DomainRe
 }
 
 // PutDependency records a dependency edge.
-func (p *Postgres) PutDependency(ctx context.Context, tenantID string, edge DependencyEdge) error {
+func (p *Postgres) PutDependency(ctx context.Context, tenantID string, edge DependencyEdge, claim string) error {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	_, err = conn.ExecContext(ctx, `
-		INSERT INTO dependencies (tenant_id, from_artifact, to_artifact, kind)
-		VALUES ($1, $2, $3, $4)`,
-		tenantID, edge.From, edge.To, edge.Kind)
-	return err
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if claim != "" {
+		if err := postgresHoldsClaim(ctx, tx, tenantID, edge.Layer, claim); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO dependencies (tenant_id, from_artifact, to_artifact, kind, layer)
+		VALUES ($1, $2, $3, $4, $5)`,
+		tenantID, edge.From, edge.To, edge.Kind, edge.Layer); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DependentsOf returns every §4.7.3 edge whose To matches artifactID.
@@ -1546,9 +1560,9 @@ func (p *Postgres) DependentsOf(ctx context.Context, tenantID, artifactID string
 	}
 	defer release()
 	rows, err := conn.QueryContext(ctx, `
-		SELECT from_artifact, to_artifact, kind
+		SELECT from_artifact, to_artifact, kind, layer
 		FROM dependencies
-		WHERE tenant_id = $1 AND to_artifact = $2 AND `+indexedEdgeKindsSQL+`
+		WHERE tenant_id = $1 AND to_artifact = $2 AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL+`
 		ORDER BY from_artifact, kind`,
 		tenantID, artifactID)
 	if err != nil {
@@ -1558,7 +1572,7 @@ func (p *Postgres) DependentsOf(ctx context.Context, tenantID, artifactID string
 	var out []DependencyEdge
 	for rows.Next() {
 		var e DependencyEdge
-		if err := rows.Scan(&e.From, &e.To, &e.Kind); err != nil {
+		if err := rows.Scan(&e.From, &e.To, &e.Kind, &e.Layer); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -1576,7 +1590,7 @@ func (p *Postgres) DependencyInDegree(ctx context.Context, tenantID string) (map
 	rows, err := conn.QueryContext(ctx, `
 		SELECT to_artifact, COUNT(DISTINCT from_artifact)
 		FROM dependencies
-		WHERE tenant_id = $1 AND `+indexedEdgeKindsSQL+`
+		WHERE tenant_id = $1 AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL+`
 		GROUP BY to_artifact`,
 		tenantID)
 	if err != nil {
@@ -1674,14 +1688,40 @@ func (p *Postgres) RevokeAdmin(ctx context.Context, userID, orgID string) error 
 }
 
 // PutLayerConfig is the registration write: it inserts the row, or replaces
-// the held row, live or soft-deleted, with cfg, its tombstone included.
+// the held row, live or soft-deleted, with cfg, its tombstone included. In the
+// same transaction, a registration over a layer the store holds no live row
+// for first tombstones every row still live under the ID, with the held
+// layer's unregister time or, for an absent layer, the current time.
+//
+// Spec: §8.4
 func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return pgPutLayer(ctx, conn, cfg)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var deleted sql.NullTime
+	switch err := tx.QueryRowContext(ctx, `
+		SELECT deleted_at FROM layer_configs WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&deleted); {
+	case errors.Is(err, sql.ErrNoRows):
+		deleted = sql.NullTime{Time: time.Now().UTC(), Valid: true}
+	case err != nil:
+		return err
+	}
+	if deleted.Valid {
+		if err := pgTombstoneLayerRows(ctx, tx, cfg.TenantID, cfg.ID, deleted.Time); err != nil {
+			return err
+		}
+	}
+	if err := pgPutLayer(ctx, tx, cfg); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // PutLayerConfigKeepingVisibility writes cfg over the live row and keeps its
@@ -1858,14 +1898,25 @@ func (p *Postgres) DeleteLayerConfig(ctx context.Context, tenantID, id string) e
 		WHERE tenant_id = $2 AND id = $3 AND deleted_at IS NULL`, now, tenantID, id); err != nil {
 		return err
 	}
-	for _, table := range []string{"manifests", "domains"} {
+	if err := pgTombstoneLayerRows(ctx, tx, tenantID, id, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// pgTombstoneLayerRows stamps every live row the layer contributed to the
+// layerRowTables with stamp, in tx.
+//
+// Spec: §8.4
+func pgTombstoneLayerRows(ctx context.Context, tx *sql.Tx, tenantID, layerID string, stamp time.Time) error {
+	for _, table := range layerRowTables {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE `+table+` SET deleted_at = $1
-			WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL`, now, tenantID, id); err != nil {
+			WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL`, stamp, tenantID, layerID); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // RestoreLayerConfig clears the soft-delete tombstone on a layer and on the
@@ -1886,7 +1937,7 @@ func (p *Postgres) RestoreLayerConfig(ctx context.Context, tenantID, id string) 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, table := range []string{"manifests", "domains"} {
+	for _, table := range layerRowTables {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE `+table+` SET deleted_at = NULL
 			WHERE tenant_id = $1 AND layer = $2 AND deleted_at = (
@@ -1976,7 +2027,7 @@ func (p *Postgres) purgeExpiredLayersInSchema(ctx context.Context, ident string,
 	// Spec: §8.4 — every row of a purged layer goes, a live one included, so
 	// no later holder of the ID is served it, and a row tombstoned in a live
 	// layer ends its window on its own clock.
-	for _, table := range []string{"manifests", "domains"} {
+	for _, table := range layerRowTables {
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM `+table+`
 			WHERE deleted_at IS NOT NULL AND deleted_at < $1`, cutoff); err != nil {

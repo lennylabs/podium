@@ -277,6 +277,11 @@ type DependencyEdge struct {
 	From string
 	To   string
 	Kind string // "delegates_to" | "mcpServers"
+	// Layer is the layer whose version recorded the edge. The edge follows
+	// that layer's lifecycle: an unregister tombstones it, a restore serves
+	// it again, and the purge deletes it (§8.4). An edge an earlier release
+	// stored names no layer.
+	Layer string
 }
 
 // indexedEdgeKindsSQL is the predicate the SQL stores apply to every
@@ -555,7 +560,13 @@ type Store interface {
 	ListDomains(ctx context.Context, tenantID string) ([]DomainRecord, error)
 
 	// Dependencies
-	PutDependency(ctx context.Context, tenantID string, edge DependencyEdge) error
+	//
+	// PutDependency records edge. With a non-empty claim it applies only
+	// while the live layer edge.Layer holds the claim, as PutManifestClaimed
+	// does, and returns ErrIngestSuperseded, writing nothing, otherwise. The
+	// reads below serve no edge that is tombstoned or whose layer is
+	// soft-deleted (§8.4).
+	PutDependency(ctx context.Context, tenantID string, edge DependencyEdge, claim string) error
 	DependentsOf(ctx context.Context, tenantID, artifactID string) ([]DependencyEdge, error)
 	// DependencyInDegree returns, per depended-on artifact, the number of
 	// distinct artifacts that depend on it (§4.7.3 "frequently-depended-on
@@ -634,6 +645,13 @@ type Store interface {
 	// ListDeletedLayerConfigs returns the tenant's soft-deleted layers so
 	// an admin can see what is recoverable within the window.
 	ListDeletedLayerConfigs(ctx context.Context, tenantID string) ([]LayerConfig, error)
+	// TombstoneUnservedRows is the one-time start pass over the rows an
+	// earlier release left served (§8.4): across every tenant, it tombstones
+	// each live row of rows that a layer the store holds soft-deleted
+	// contributed, with that layer's unregister time, and each live row of a
+	// layer the store does not hold, with at, and returns the counts. The
+	// start records its completion under the matching DataMigration marker.
+	TombstoneUnservedRows(ctx context.Context, rows UnservedRows, at time.Time) (UnservedCount, error)
 	// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers whose
 	// DeletedAt predates `before` with every manifest row of those layers,
 	// live or soft-deleted, and every soft-deleted manifest row whose

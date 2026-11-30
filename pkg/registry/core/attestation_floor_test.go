@@ -26,12 +26,7 @@ func (listFailStore) ListLayerConfigs(context.Context, string) ([]store.LayerCon
 func TestAttestationServing_FloorDecisions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, _ := attFixture(t)
-	for _, lc := range []store.LayerConfig{{TenantID: "t", ID: "L", SourceType: "local"}, {TenantID: "t", ID: "M", SourceType: "local", TrustMode: "warn"}} {
-		if err := st.PutLayerConfig(ctx, lc); err != nil {
-			t.Fatal(err)
-		}
-	}
+	st, _ := attFixture(t, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local"}, store.LayerConfig{TenantID: "t", ID: "M", SourceType: "local", TrustMode: "warn"})
 	var checkErr error
 	check := func(_ context.Context, lc store.LayerConfig) (string, error) {
 		if lc.TrustMode == "warn" {

@@ -35,10 +35,10 @@ func TestDependentsOf_FiltersByVisibility(t *testing.T) {
 	})
 	_ = st.PutDependency(context.Background(), "t", store.DependencyEdge{
 		From: "child", To: "parent", Kind: "delegates_to",
-	})
+	}, "")
 	_ = st.PutDependency(context.Background(), "t", store.DependencyEdge{
 		From: "secret-child", To: "parent", Kind: "delegates_to",
-	})
+	}, "")
 
 	reg := core.New(st, "t", []layer.Layer{
 		{ID: "public-layer", Visibility: layer.Visibility{Public: true}, Precedence: 1},
@@ -300,7 +300,7 @@ func depFixture(t *testing.T, layers []layer.Layer, recs []store.ManifestRecord,
 		}
 	}
 	for _, e := range edges {
-		if err := st.PutDependency(ctx, "t", e); err != nil {
+		if err := st.PutDependency(ctx, "t", e, ""); err != nil {
 			t.Fatalf("PutDependency(%s->%s): %v", e.From, e.To, err)
 		}
 	}

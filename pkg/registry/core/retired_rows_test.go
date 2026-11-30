@@ -186,7 +186,7 @@ func rtSeed(t *testing.T, st store.Store, cause string, letters ...string) map[s
 	}
 	for _, letter := range letters {
 		if e, ok := edges[letter]; ok {
-			if err := st.PutDependency(ctx, rtTenant, e); err != nil {
+			if err := st.PutDependency(ctx, rtTenant, e, ""); err != nil {
 				t.Fatalf("PutDependency %s->%s: %v", e.From, e.To, err)
 			}
 		}
