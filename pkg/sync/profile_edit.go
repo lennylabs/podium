@@ -7,6 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/materialize"
 )
 
@@ -29,7 +30,7 @@ func editProfileYAML(opts ProfileEditOptions) (*ProfileEditResult, error) {
 
 	var doc yaml.Node
 	if len(data) > 0 {
-		if err := yaml.Unmarshal(data, &doc); err != nil {
+		if err := yamlsafe.Unmarshal(data, &doc); err != nil {
 			return nil, fmt.Errorf("sync.yaml: %w", err)
 		}
 	}
@@ -62,7 +63,7 @@ func editProfileYAML(opts ProfileEditOptions) (*ProfileEditResult, error) {
 
 	// Decode the edited profile node for the returned result.
 	var decoded Profile
-	if err := prof.Decode(&decoded); err != nil {
+	if err := yamlsafe.Decode(prof, &decoded); err != nil {
 		return nil, fmt.Errorf("sync.yaml: decode profile %q: %w", opts.Profile, err)
 	}
 	res := &ProfileEditResult{Profile: decoded}

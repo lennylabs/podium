@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // AllowedTools is the SKILL.md `allowed-tools` field. The Agent Skills
@@ -36,7 +38,7 @@ func (a *AllowedTools) UnmarshalYAML(node *yaml.Node) error {
 		return nil
 	case yaml.SequenceNode:
 		var list []string
-		if err := node.Decode(&list); err != nil {
+		if err := yamlsafe.Decode(node, &list); err != nil {
 			return err
 		}
 		*a = list

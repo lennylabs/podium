@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // skillMDAllowedFields is the agentskills.io subset that may appear as
@@ -121,8 +123,8 @@ func TopLevelFrontmatterKeys(src []byte) ([]string, error) {
 		return nil, err
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(fm, &doc); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidYAML, err)
+	if err := yamlsafe.Unmarshal(fm, &doc); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidYAML, err)
 	}
 	if len(doc.Content) == 0 {
 		return nil, nil
@@ -154,7 +156,7 @@ func DeclaresExtends(src []byte) bool {
 		return false
 	}
 	var all map[string]yaml.Node
-	if err := yaml.Unmarshal(fm, &all); err != nil {
+	if err := yamlsafe.Unmarshal(fm, &all); err != nil {
 		return false
 	}
 	_, ok := all["extends"]

@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/lennylabs/podium/internal/duration"
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/attest"
 )
 
@@ -67,11 +68,11 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 	// Spec: §7.5.2 — the schema decode that podium-mcp runs (ReadConfigFile)
 	// runs here first, so a file it refuses, such as one whose aliases
 	// expand beyond yaml.v3's limit, loads for no consumer.
-	if err := yaml.Unmarshal(raw, &SyncConfig{}); err != nil {
+	if err := yamlsafe.Unmarshal(raw, &SyncConfig{}); err != nil {
 		return nil, blockError(path, "%v", err)
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	if err := yamlsafe.Unmarshal(raw, &doc); err != nil {
 		return nil, blockError(path, "%v", err)
 	}
 	if err := checkRepeatedKeys(&doc); err != nil {
@@ -97,7 +98,7 @@ func CheckRepeatedKeys(data []byte) error {
 		return err
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := yamlsafe.Unmarshal(data, &doc); err != nil {
 		return nil
 	}
 	return checkRepeatedKeys(&doc)
@@ -319,7 +320,7 @@ func (b *AttestationBlock) set(key string, val *yaml.Node) error {
 		if val.Kind != yaml.ScalarNode || val.Tag != "!!bool" {
 			return errors.New("want a boolean")
 		}
-		return val.Decode(&b.PinSigners)
+		return yamlsafe.Decode(val, &b.PinSigners)
 	}
 	if val.Kind != yaml.ScalarNode || val.Tag != "!!str" {
 		return errors.New("want a string")
