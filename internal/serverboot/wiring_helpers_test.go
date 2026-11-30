@@ -10,14 +10,14 @@ import (
 
 func TestBuildSCIMHandler_NoTokensDisablesSCIM(t *testing.T) {
 	t.Setenv("PODIUM_SCIM_TOKENS", "")
-	if h := buildSCIMHandler(scim.NewMemory()); h != nil {
+	if h := buildSCIMHandler(scim.NewMemory(), 0); h != nil {
 		t.Errorf("expected nil handler, got %+v", h)
 	}
 }
 
 func TestBuildSCIMHandler_WithTokens(t *testing.T) {
 	t.Setenv("PODIUM_SCIM_TOKENS", "tok1, tok2, ,tok3")
-	h := buildSCIMHandler(scim.NewMemory())
+	h := buildSCIMHandler(scim.NewMemory(), 0)
 	if h == nil {
 		t.Fatal("expected handler, got nil")
 	}
@@ -28,7 +28,7 @@ func TestBuildSCIMHandler_WithTokens(t *testing.T) {
 
 func TestBuildSCIMHandler_OnlyWhitespaceTokens(t *testing.T) {
 	t.Setenv("PODIUM_SCIM_TOKENS", "  ,  ,")
-	if h := buildSCIMHandler(scim.NewMemory()); h != nil {
+	if h := buildSCIMHandler(scim.NewMemory(), 0); h != nil {
 		t.Errorf("expected nil handler for empty tokens, got %+v", h)
 	}
 }
