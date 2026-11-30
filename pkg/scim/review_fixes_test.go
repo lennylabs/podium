@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -196,64 +194,6 @@ func rawDo(t *testing.T, method, url string, body []byte) (int, map[string]any) 
 	out := map[string]any{}
 	_ = json.Unmarshal(raw, &out)
 	return resp.StatusCode, out
-}
-
-// Spec: §6.3.1, §13.12 — when the store file cannot be written, every write
-// (create, replace, patch, and delete of users and groups) is undone and
-// answered with 500 and no SCIM error type. Before the fix the change stayed
-// in memory until the next restart and the IdP was told 400 invalidValue.
-func TestFileStore_FailedSaveUndoesEveryWrite(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "scim.json")
-	fs, err := scim.LoadFileStore(path, testTenant)
-	if err != nil {
-		t.Fatalf("LoadFileStore: %v", err)
-	}
-	ts, ids := patchFixture(t, fs)
-	before := dirState(t, fs)
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	users, groups := ts.URL+"/scim/v2/Users", ts.URL+"/scim/v2/Groups"
-	writes := []struct {
-		name, method, url, body string
-	}{
-		{"create user", http.MethodPost, users, `{"userName":"dave@acme.com","active":true}`},
-		{"replace user", http.MethodPut, users + "/" + ids["alice"], `{"userName":"alice2@acme.com","active":false}`},
-		{"patch user", http.MethodPatch, users + "/" + ids["alice"], patchOp(`{"op":"replace","path":"active","value":false}`)},
-		{"delete user", http.MethodDelete, users + "/" + ids["alice"], ``},
-		{"create group", http.MethodPost, groups, `{"displayName":"ops"}`},
-		{"replace group", http.MethodPut, groups + "/" + ids["finance"], `{"displayName":"finance","members":[]}`},
-		{"patch group", http.MethodPatch, groups + "/" + ids["finance"], patchOp(`{"op":"add","path":"members","value":[{"value":"` + ids["carol"] + `"}]}`)},
-		{"delete group", http.MethodDelete, groups + "/" + ids["finance"], ``},
-	}
-	for _, w := range writes {
-		code, body := rawDo(t, w.method, w.url, []byte(w.body))
-		if code != http.StatusInternalServerError {
-			t.Errorf("%s: status %d %v, want 500", w.name, code, body)
-		}
-		if st, ok := body["scimType"]; ok {
-			t.Errorf("%s: scimType %v, want none", w.name, st)
-		}
-		if detail, _ := body["detail"].(string); strings.Contains(detail, dir) {
-			t.Errorf("%s: detail names the store file: %q", w.name, detail)
-		}
-		if got := dirState(t, fs); got != before {
-			t.Errorf("%s: directory changed by a write that was not saved:\n%s\nwant:\n%s", w.name, got, before)
-		}
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	reloaded, err := scim.LoadFileStore(path, testTenant)
-	if err != nil {
-		t.Fatalf("reload: %v", err)
-	}
-	if got := dirState(t, reloaded); got != before {
-		t.Fatalf("store file differs from the directory:\n%s\nwant:\n%s", got, before)
-	}
 }
 
 // Spec: §6.3.1, §13.12 — a request body larger than the receiver's limit is

@@ -35,7 +35,7 @@ const scimvisToken = "scimvis-bearer"
 // visibility is restricted to the named group. Setting PODIUM_SCIM_TOKENS is
 // what wires WithGroupResolver(scimStore.MembersOf), so the group filter is
 // resolved through the SCIM directory.
-func scimvisStartServer(t *testing.T, home, groupName, pemPath string) (*serverProc, string) {
+func scimvisStartServer(t *testing.T, home, groupName, pemPath string, extraEnv ...string) (*serverProc, string) {
 	t.Helper()
 	layerRoot := writeRegistry(t, map[string]string{
 		"engineering/runbook/ARTIFACT.md": "---\ntype: agent\nversion: 1.0.0\ndescription: engineering runbook\n---\n\nbody\n",
@@ -53,7 +53,7 @@ func scimvisStartServer(t *testing.T, home, groupName, pemPath string) (*serverP
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
 		t.Fatalf("write registry.yaml: %v", err)
 	}
-	srv := startServerArgs(t, []string{
+	srv := startServerArgs(t, append([]string{
 		"HOME=" + home,
 		"PODIUM_CONFIG_FILE=" + cfgPath,
 		"PODIUM_INGEST_OFFLINE=true",
@@ -61,7 +61,7 @@ func scimvisStartServer(t *testing.T, home, groupName, pemPath string) (*serverP
 		"PODIUM_OAUTH_AUDIENCE=" + injAudience,
 		"PODIUM_RUNTIME_KEYS_PATH=" + injSeedRuntimeKeys(t, pemPath),
 		"PODIUM_SCIM_TOKENS=" + scimvisToken,
-	}, "serve", "--standalone")
+	}, extraEnv...), "serve", "--standalone")
 	return srv, cfgPath
 }
 
@@ -345,5 +345,41 @@ func TestAuthSCIM_BodyLimitFromEnvironment(t *testing.T) {
 	st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users", scimvisToken, "", nil)
 	if st != http.StatusOK || strings.Count(string(body), `"userName"`) != 1 {
 		t.Fatalf("users after the refused POST = %d %s, want only alice", st, body)
+	}
+}
+
+// Spec: §6.3.1 — the SCIM directory lives in the metadata store, so two
+// registry processes on one store serve one directory: a push that replica
+// A accepts grants the groups-restricted layer on replica B, and a removal
+// pushed to B revokes it on A. Before the fix each process kept its own
+// directory in memory, so B never saw A's push.
+func TestAuthSCIMVisibility_ReplicasShareDirectory(t *testing.T) {
+	t.Parallel()
+	priv, pemPath := injKeyPair(t)
+	db := filepath.Join(t.TempDir(), "shared", "podium.db")
+	a, _ := scimvisStartServer(t, t.TempDir(), "engineering", pemPath, "PODIUM_SQLITE_PATH="+db, "PODIUM_SIGN=none")
+	b, _ := scimvisStartServer(t, t.TempDir(), "engineering", pemPath, "PODIUM_SQLITE_PATH="+db, "PODIUM_SIGN=none")
+
+	aliceID := scimvisPushUser(t, a, "alice@acme.com")
+	st, body := oidcSCIMDo(t, http.MethodPost, a.BaseURL+"/scim/v2/Groups",
+		scimvisToken, "application/scim+json", oidcSCIMGroupBody("engineering", []string{aliceID}))
+	if st != http.StatusCreated {
+		t.Fatalf("create group on A: HTTP %d body=%s", st, body)
+	}
+	var group struct{ ID string }
+	if err := json.Unmarshal(body, &group); err != nil || group.ID == "" {
+		t.Fatalf("decode group: %v (body=%s)", err, body)
+	}
+	const artifactURL = "/v1/load_artifact?id=engineering/runbook"
+	alice := injSignJWT(t, priv, injClaims("alice@acme.com"))
+	if status, got := injGet(t, b.BaseURL+artifactURL, alice); status != http.StatusOK {
+		t.Fatalf("alice on replica B after the push to A = %d, want 200\nbody: %s\nlog B:\n%s", status, got, b.log())
+	}
+	if st, body := oidcSCIMDo(t, http.MethodGet, b.BaseURL+"/scim/v2/Users/"+aliceID, scimvisToken, "", nil); st != http.StatusOK {
+		t.Fatalf("GET alice on replica B = %d %s, want 200", st, body)
+	}
+	scimvisPatch(t, b, "/scim/v2/Groups/"+group.ID, `{"op":"remove","path":"members[value eq \"`+aliceID+`\"]"}`)
+	if status, _ := injGet(t, a.BaseURL+artifactURL, alice); status != http.StatusNotFound {
+		t.Errorf("alice on replica A after the removal on B = %d, want 404", status)
 	}
 }

@@ -15,19 +15,22 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/lennylabs/podium/pkg/scim"
+	"github.com/lennylabs/podium/pkg/store"
 )
 
-// idStores returns the directory backends the receiver runs on: the in-memory
-// store and the file-backed one PODIUM_SCIM_STORE_PATH selects.
+// idStores returns the directory over the metadata-store backends the tests
+// run without a database server: the in-memory store and SQLite. The
+// Postgres backend runs the same rules through the store conformance suite.
 func idStores() map[string]func(t *testing.T) scim.Store {
 	return map[string]func(t *testing.T) scim.Store{
 		"memory": func(*testing.T) scim.Store { return scim.NewMemory() },
-		"file": func(t *testing.T) scim.Store {
-			fs, err := scim.LoadFileStore(filepath.Join(t.TempDir(), "scim.json"), testTenant)
+		"sqlite": func(t *testing.T) scim.Store {
+			db, err := store.OpenSQLite(filepath.Join(t.TempDir(), "podium.db"))
 			if err != nil {
-				t.Fatalf("LoadFileStore: %v", err)
+				t.Fatalf("OpenSQLite: %v", err)
 			}
-			return fs
+			t.Cleanup(func() { _ = db.Close() })
+			return scim.NewDirectory(db)
 		},
 	}
 }

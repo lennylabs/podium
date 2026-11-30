@@ -24,12 +24,15 @@ package scim
 import (
 	"context"
 	"errors"
-	"slices"
+	"fmt"
+	"log"
+	"math/rand/v2"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/lennylabs/podium/pkg/store"
 )
 
 // Errors returned by Store implementations.
@@ -42,9 +45,12 @@ var (
 	// ErrInvalidFilter signals an unsupported SCIM filter; maps
 	// to SCIM error code "invalidFilter".
 	ErrInvalidFilter = errors.New("scim: invalid filter")
-	// ErrPersist is returned when a write could not be saved to the store
-	// file. The store has undone the write; the handler answers 500.
+	// ErrPersist is returned when the metadata store did not commit a
+	// write, which then changed nothing; the handler answers 500.
 	ErrPersist = errors.New("scim: the directory could not be saved")
+	// ErrBusy is returned when concurrent writers invalidated every attempt
+	// of a replace or patch; the handler answers 503.
+	ErrBusy = errors.New("scim: the resource changed during every attempt of the request")
 
 	// errUserNameRequired and errDisplayNameRequired refuse a resource
 	// without the attribute RFC 7643 requires. Creation and replacement
@@ -166,246 +172,286 @@ func contains(haystack, needle string) bool {
 	return false
 }
 
-// Memory is an in-memory Store holding one directory per tenant. Used by
-// tests and standalone deployments that don't need SCIM persistence across
-// restarts.
+// Directory is the Store the registry serves: every tenant's SCIM directory
+// in the registry's metadata store (RegistryStore, §9.1), so every replica
+// that shares the metadata store serves the same directories. The metadata
+// store enforces per-tenant uniqueness; Directory adds the required
+// attributes, id assignment, and the optimistic retry that makes a replace
+// or patch atomic across replicas.
 //
 // Spec: §4.7.1, §6.3.1
-type Memory struct {
-	// mu guards the dirs map alone: a tenant lookup, and the creation of a
-	// tenant's directory on its first write. It is never held across an
-	// operation on a directory, each of which takes the directory's own
-	// lock, so one tenant's long write does not delay another tenant's
-	// group expansion.
-	mu sync.RWMutex
-	// dirs maps a tenant ID to that tenant's directory.
-	dirs map[string]*directory
+type Directory struct {
+	db store.SCIMDirectoryStore
 	// newID returns the opaque part of a generated resource id. Tests
-	// substitute it to force a collision; NewMemory installs newRandomID.
+	// substitute it to force a collision; NewDirectory installs
+	// newRandomID.
 	newID func() string
 }
 
-// NewMemory returns an empty in-memory SCIM store.
-func NewMemory() *Memory {
-	return &Memory{dirs: map[string]*directory{}, newID: newRandomID}
+// NewDirectory returns the directory over db.
+func NewDirectory(db store.SCIMDirectoryStore) *Directory {
+	return &Directory{db: db, newID: newRandomID}
 }
 
-// lookup returns tenant's directory, or nil when the tenant has none.
-func (m *Memory) lookup(tenant string) *directory {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.dirs[tenant]
+// NewMemory returns a directory over a fresh in-memory metadata store, for
+// tests and tools that need no persistence.
+func NewMemory() *Directory {
+	return NewDirectory(store.NewMemory())
 }
 
-// dirFor returns tenant's directory. With create, a tenant without one gets
-// one, and created reports that it did; without create, a missing directory
-// is nil. An empty tenant names no directory and is refused, so a caller that
-// failed to resolve a tenant cannot write into a shared one.
-func (m *Memory) dirFor(tenant string, create bool) (d *directory, created bool, err error) {
-	if d = m.lookup(tenant); d != nil || !create {
-		return d, false, nil
-	}
-	if tenant == "" {
-		return nil, false, errTenantRequired
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if d = m.dirs[tenant]; d != nil {
-		return d, false, nil
-	}
-	d = newDirectory()
-	m.dirs[tenant] = d
-	return d, true, nil
-}
+// maxWriteAttempts bounds the reads and reapplications of one replace or
+// patch that a concurrent writer keeps invalidating.
+//
+// Spec: §6.3.1
+const maxWriteAttempts = 8
 
-// drop removes tenant's directory if it is still d. A failed file-store save
-// of a tenant's first write uses it to undo the directory's creation.
-func (m *Memory) drop(tenant string, d *directory) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.dirs[tenant] == d {
-		delete(m.dirs, tenant)
-	}
-}
-
-// view runs fn on tenant's directory under its read lock, or on an empty
-// directory when the tenant has none.
-func (m *Memory) view(tenant string, fn func(d *directory)) {
-	d := m.lookup(tenant)
-	if d == nil {
-		fn(newDirectory())
-		return
-	}
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	fn(d)
-}
-
-// update runs fn on tenant's directory under its write lock. With create, a
-// tenant without a directory gets one; without it, fn runs on an empty
-// scratch directory, so a replace answers ErrNotFound and a delete is a
-// no-op.
-func (m *Memory) update(tenant string, create bool, fn func(d *directory) error) error {
-	d, _, err := m.dirFor(tenant, create)
-	if err != nil {
+// storeErr maps a metadata-store error onto the errors the handler answers:
+// a uniqueness violation is ErrConflict, a missing row ErrNotFound, and any
+// other failure ErrPersist, whose response does not describe the store.
+func storeErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, store.ErrSCIMConflict):
+		return ErrConflict
+	case errors.Is(err, store.ErrNotFound):
+		return ErrNotFound
+	case errors.Is(err, store.ErrSCIMStale):
 		return err
 	}
-	if d == nil {
-		return fn(newDirectory())
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return fn(d)
+	log.Printf("scim: metadata store: %v", err)
+	return fmt.Errorf("%w: %v", ErrPersist, err)
+}
+
+func userFromRow(r store.SCIMUser) User {
+	return User{ID: r.ID, TenantID: r.TenantID, ExternalID: r.ExternalID, UserName: r.UserName,
+		Email: r.Email, Active: r.Active, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+}
+
+func groupFromRow(r store.SCIMGroup) Group {
+	return Group{ID: r.ID, TenantID: r.TenantID, DisplayName: r.DisplayName,
+		MemberIDs: r.MemberIDs, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 }
 
 // CreateUser stores u in tenant's directory and returns the persisted form
-// (with ID and TenantID set).
-func (m *Memory) CreateUser(_ context.Context, tenant string, u User) (User, error) {
-	var out User
-	err := m.update(tenant, true, func(d *directory) (err error) {
-		out, err = d.createUser(tenant, u, m.newID)
-		return err
-	})
-	return out, err
+// (with ID and TenantID set). An id that a stored user already holds refuses
+// the creation, because overwriting it would hand the earlier user's group
+// memberships, which name users by id, to the new user.
+//
+// Spec: §6.3.1
+func (m *Directory) CreateUser(ctx context.Context, tenant string, u User) (User, error) {
+	if u.UserName == "" {
+		return User{}, errUserNameRequired
+	}
+	if tenant == "" {
+		return User{}, errTenantRequired
+	}
+	if u.ID == "" {
+		u.ID = "u-" + m.newID()
+	}
+	row, err := m.db.CreateSCIMUser(ctx, store.SCIMUser{TenantID: tenant, ID: u.ID, ExternalID: u.ExternalID,
+		UserName: u.UserName, Email: u.Email, Active: u.Active})
+	if err != nil {
+		return User{}, storeErr(err)
+	}
+	return userFromRow(row), nil
 }
 
 // GetUser returns the user of tenant's directory or ErrNotFound. An id of
 // another tenant's user is not found.
-func (m *Memory) GetUser(_ context.Context, tenant, id string) (User, error) {
-	var u User
-	var ok bool
-	m.view(tenant, func(d *directory) { u, ok = d.users[id] })
-	if !ok {
-		return User{}, ErrNotFound
+func (m *Directory) GetUser(ctx context.Context, tenant, id string) (User, error) {
+	row, err := m.db.GetSCIMUser(ctx, tenant, id)
+	if err != nil {
+		return User{}, storeErr(err)
 	}
-	return u, nil
+	return userFromRow(row), nil
 }
 
 // ListUsers returns every user of tenant's directory matching filter.
-func (m *Memory) ListUsers(_ context.Context, tenant string, filter Filter) ([]User, error) {
-	var out []User
-	m.view(tenant, func(d *directory) { out = d.listUsers(filter) })
+func (m *Directory) ListUsers(ctx context.Context, tenant string, filter Filter) ([]User, error) {
+	rows, err := m.db.ListSCIMUsers(ctx, tenant)
+	if err != nil {
+		return nil, storeErr(err)
+	}
+	out := make([]User, 0, len(rows))
+	for _, r := range rows {
+		if filter.Match("userName", r.UserName) && filter.Match("externalId", r.ExternalID) {
+			out = append(out, userFromRow(r))
+		}
+	}
 	return out, nil
 }
 
-// ReplaceUser overwrites the stored user with u (id from the path wins),
-// under the rules directory.storeUser enforces.
+// ReplaceUser overwrites the stored user with u (id from the path wins). An
+// empty userName is refused: the group expansion returns each member's
+// userName, so a stored empty one would reach the §4.6 evaluator as an empty
+// member name.
 //
 // Spec: §6.3.1
-func (m *Memory) ReplaceUser(_ context.Context, tenant, id string, u User) (User, error) {
-	var out User
-	err := m.update(tenant, false, func(d *directory) (err error) {
-		out, err = d.replaceUser(id, u)
-		return err
-	})
-	return out, err
+func (m *Directory) ReplaceUser(ctx context.Context, tenant, id string, u User) (User, error) {
+	return m.PatchUser(ctx, tenant, id, func(User) (User, error) { return u, nil })
 }
 
-// PatchUser applies apply to a copy of the stored user and stores the result
-// under the rules ReplaceUser enforces. The read, apply, and write run under
-// one hold of the lock, so a concurrent request cannot interleave and lose an
-// update, and an error from apply or from those rules stores nothing.
+// PatchUser applies apply to the stored user and writes the result only
+// while the stored row still holds the version it read. When another writer,
+// on this replica or another, changed the row first, it reads the row again
+// and reapplies apply, up to maxWriteAttempts, and then returns ErrBusy. An
+// error from apply or a refused result stores nothing.
 //
 // Spec: §6.3.1
-func (m *Memory) PatchUser(_ context.Context, tenant, id string, apply func(User) (User, error)) (User, error) {
-	var out User
-	err := m.update(tenant, false, func(d *directory) (err error) {
-		out, err = d.patchUser(id, apply)
-		return err
-	})
-	return out, err
+func (m *Directory) PatchUser(ctx context.Context, tenant, id string, apply func(User) (User, error)) (User, error) {
+	for attempt := range maxWriteAttempts {
+		row, err := m.db.GetSCIMUser(ctx, tenant, id)
+		if err != nil {
+			return User{}, storeErr(err)
+		}
+		next, err := apply(userFromRow(row))
+		if err != nil {
+			return User{}, err
+		}
+		if next.UserName == "" {
+			return User{}, errUserNameRequired
+		}
+		row.ExternalID, row.UserName, row.Email, row.Active = next.ExternalID, next.UserName, next.Email, next.Active
+		out, err := m.db.UpdateSCIMUser(ctx, row)
+		if !errors.Is(err, store.ErrSCIMStale) {
+			if err != nil {
+				return User{}, storeErr(err)
+			}
+			return userFromRow(out), nil
+		}
+		if err := retryPause(ctx, attempt); err != nil {
+			return User{}, err
+		}
+	}
+	return User{}, ErrBusy
 }
 
 // DeleteUser removes the user from tenant's directory and from that
 // directory's groups; a missing id is a no-op.
-func (m *Memory) DeleteUser(_ context.Context, tenant, id string) error {
-	return m.update(tenant, false, func(d *directory) error {
-		d.deleteUser(id)
-		return nil
-	})
+func (m *Directory) DeleteUser(ctx context.Context, tenant, id string) error {
+	return storeErr(m.db.DeleteSCIMUser(ctx, tenant, id))
 }
 
 // CreateGroup persists g in tenant's directory and returns its committed
-// form.
-func (m *Memory) CreateGroup(_ context.Context, tenant string, g Group) (Group, error) {
-	var out Group
-	err := m.update(tenant, true, func(d *directory) (err error) {
-		out, err = d.createGroup(tenant, g, m.newID)
-		return err
-	})
-	return out, err
+// form. An id or a displayName the tenant already holds is ErrConflict.
+//
+// Spec: §6.3.1
+func (m *Directory) CreateGroup(ctx context.Context, tenant string, g Group) (Group, error) {
+	if g.DisplayName == "" {
+		return Group{}, errDisplayNameRequired
+	}
+	if tenant == "" {
+		return Group{}, errTenantRequired
+	}
+	if g.ID == "" {
+		g.ID = "g-" + m.newID()
+	}
+	row, err := m.db.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: tenant, ID: g.ID, DisplayName: g.DisplayName, MemberIDs: g.MemberIDs})
+	if err != nil {
+		return Group{}, storeErr(err)
+	}
+	return groupFromRow(row), nil
 }
 
 // GetGroup returns the group of tenant's directory or ErrNotFound.
-func (m *Memory) GetGroup(_ context.Context, tenant, id string) (Group, error) {
-	var g Group
-	var ok bool
-	m.view(tenant, func(d *directory) {
-		g, ok = d.groups[id]
-		g.MemberIDs = slices.Clone(g.MemberIDs)
-	})
-	if !ok {
-		return Group{}, ErrNotFound
+func (m *Directory) GetGroup(ctx context.Context, tenant, id string) (Group, error) {
+	row, err := m.db.GetSCIMGroup(ctx, tenant, id)
+	if err != nil {
+		return Group{}, storeErr(err)
 	}
-	return g, nil
+	return groupFromRow(row), nil
 }
 
 // ListGroups returns every group of tenant's directory matching filter.
-func (m *Memory) ListGroups(_ context.Context, tenant string, filter Filter) ([]Group, error) {
-	var out []Group
-	m.view(tenant, func(d *directory) { out = d.listGroups(filter) })
+func (m *Directory) ListGroups(ctx context.Context, tenant string, filter Filter) ([]Group, error) {
+	rows, err := m.db.ListSCIMGroups(ctx, tenant)
+	if err != nil {
+		return nil, storeErr(err)
+	}
+	out := make([]Group, 0, len(rows))
+	for _, r := range rows {
+		if filter.Match("displayName", r.DisplayName) {
+			out = append(out, groupFromRow(r))
+		}
+	}
 	return out, nil
 }
 
-// ReplaceGroup overwrites the stored group under the rules
-// directory.storeGroup enforces.
+// ReplaceGroup overwrites the stored group. An empty displayName is refused,
+// and a displayName that another group of the tenant carries is refused with
+// ErrConflict, because a layer's `groups:` filter names a group by its
+// displayName.
 //
 // Spec: §6.3.1
-func (m *Memory) ReplaceGroup(_ context.Context, tenant, id string, g Group) (Group, error) {
-	var out Group
-	err := m.update(tenant, false, func(d *directory) (err error) {
-		out, err = d.replaceGroup(id, g)
-		return err
-	})
-	return out, err
+func (m *Directory) ReplaceGroup(ctx context.Context, tenant, id string, g Group) (Group, error) {
+	return m.PatchGroup(ctx, tenant, id, func(Group) (Group, error) { return g, nil })
 }
 
-// PatchGroup applies apply to a copy of the stored group and stores the
-// result under the rules ReplaceGroup enforces, under one hold of the
-// tenant's directory lock.
+// PatchGroup applies apply to a copy of the stored group, members included,
+// and writes the result under the version rule of PatchUser.
 //
 // Spec: §6.3.1
-func (m *Memory) PatchGroup(_ context.Context, tenant, id string, apply func(Group) (Group, error)) (Group, error) {
-	var out Group
-	err := m.update(tenant, false, func(d *directory) (err error) {
-		out, err = d.patchGroup(id, apply)
-		return err
-	})
-	return out, err
+func (m *Directory) PatchGroup(ctx context.Context, tenant, id string, apply func(Group) (Group, error)) (Group, error) {
+	for attempt := range maxWriteAttempts {
+		row, err := m.db.GetSCIMGroup(ctx, tenant, id)
+		if err != nil {
+			return Group{}, storeErr(err)
+		}
+		next, err := apply(groupFromRow(row))
+		if err != nil {
+			return Group{}, err
+		}
+		if next.DisplayName == "" {
+			return Group{}, errDisplayNameRequired
+		}
+		row.DisplayName, row.MemberIDs = next.DisplayName, next.MemberIDs
+		out, err := m.db.UpdateSCIMGroup(ctx, row)
+		if !errors.Is(err, store.ErrSCIMStale) {
+			if err != nil {
+				return Group{}, storeErr(err)
+			}
+			return groupFromRow(out), nil
+		}
+		if err := retryPause(ctx, attempt); err != nil {
+			return Group{}, err
+		}
+	}
+	return Group{}, ErrBusy
 }
 
 // DeleteGroup removes the group from tenant's directory; a missing id is a
 // no-op.
-func (m *Memory) DeleteGroup(_ context.Context, tenant, id string) error {
-	return m.update(tenant, false, func(d *directory) error {
-		delete(d.groups, id)
-		return nil
-	})
+func (m *Directory) DeleteGroup(ctx context.Context, tenant, id string) error {
+	return storeErr(m.db.DeleteSCIMGroup(ctx, tenant, id))
 }
 
 // MembersOf returns userName values for every active user in the named group
-// of tenant's directory. Used by the §4.6 visibility evaluator to expand
-// `groups:` filters for a request routed to tenant, so a group that another
-// tenant's identity provider pushed grants nothing. An identity provider
-// deprovisions a user by setting active to false and keeps the record, so an
-// inactive member is skipped: returning it would keep every group grant of a
-// user the IdP has switched off.
+// of tenant's directory, for the §4.6 expansion of a request routed to
+// tenant, so a group that another tenant's identity provider pushed grants
+// nothing. An identity provider deprovisions a user by setting active to
+// false and keeps the record, so an inactive member is skipped.
 //
 // Spec: §4.7.1, §6.3.1
-func (m *Memory) MembersOf(_ context.Context, tenant, groupName string) ([]string, error) {
-	var out []string
-	m.view(tenant, func(d *directory) { out = d.membersOf(groupName) })
-	return out, nil
+func (m *Directory) MembersOf(ctx context.Context, tenant, groupName string) ([]string, error) {
+	out, err := m.db.SCIMGroupMembers(ctx, tenant, groupName)
+	return out, storeErr(err)
+}
+
+// retryPause waits before attempt+1 of a write a concurrent writer
+// invalidated: a jittered delay that grows with the attempt, so writers on
+// several replicas do not retry in lockstep. It returns early with the
+// context's error.
+func retryPause(ctx context.Context, attempt int) error {
+	d := time.Duration(1+rand.IntN(4*(attempt+1))) * time.Millisecond
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // newRandomID returns a random (version 4) UUID. A clock reading is not

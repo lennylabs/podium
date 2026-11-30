@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +72,7 @@ func scimTenantServer(t *testing.T, idp *jwksIdP, tokens string) (*httptest.Serv
 	}, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
-	dir := scim.NewMemory()
+	dir := scim.NewDirectory(st)
 	h, err := buildSCIMHandler(t.Context(), dir, tokens, true, orgIDForName(defaultOrgName), tenantResolver(st), 0)
 	if err != nil || h == nil {
 		t.Fatalf("buildSCIMHandler = %v, %v", h, err)
@@ -238,28 +236,5 @@ func TestSCIMDirectoryResolver_FailedReadDenies(t *testing.T) {
 	t.Parallel()
 	if got := scimDirectoryResolver(failingDirectory{})(t.Context(), "acme", "eng"); got != nil {
 		t.Errorf("failed read expanded to %v, want nil", got)
-	}
-}
-
-// Spec: §6.3.1, §13.12 — a store record that names no tenant loads into the
-// sole tenant on a single-tenant registry and refuses a multi-tenant start
-// with config.scim_store_unavailable.
-func TestOpenSCIMStore_RecordsWithoutTenant(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "scim.json")
-	legacy := `{"users":[{"ID":"u-1","UserName":"alice","Active":true}],"groups":[{"ID":"g-1","DisplayName":"eng","MemberIDs":["u-1"]}]}`
-	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st, err := openSCIMStore(path, scimLegacyTenant(false, "sole"))
-	if err != nil {
-		t.Fatalf("single-tenant open: %v", err)
-	}
-	if got, _ := st.MembersOf(context.Background(), "sole", "eng"); len(got) != 1 || got[0] != "alice" {
-		t.Errorf("legacy group in the sole tenant = %v, want [alice]", got)
-	}
-	_, err = openSCIMStore(path, scimLegacyTenant(true, "sole"))
-	if err == nil || !strings.HasPrefix(err.Error(), "config.scim_store_unavailable:") || !strings.Contains(err.Error(), path) {
-		t.Errorf("multi-tenant open = %v, want config.scim_store_unavailable naming %s", err, path)
 	}
 }

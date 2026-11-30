@@ -8,8 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"sync"
@@ -366,42 +364,5 @@ func TestHandler_ConcurrentPatchesKeepEveryMember(t *testing.T) {
 	}
 	if got := members(t, st, "finance"); len(got) != n+2 {
 		t.Fatalf("finance holds %d members after %d concurrent adds, want %d", len(got), n, n+2)
-	}
-}
-
-// Spec: §6.3.1, §13.12 — a file-backed PATCH that cannot persist reports the
-// failure rather than answering success.
-func TestFileStore_PatchReportsSaveFailure(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	fs, err := scim.LoadFileStore(filepath.Join(dir, "scim.json"), testTenant)
-	if err != nil {
-		t.Fatalf("LoadFileStore: %v", err)
-	}
-	u, err := fs.CreateUser(t.Context(), testTenant, scim.User{UserName: "alice", Active: true})
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	g, err := fs.CreateGroup(t.Context(), testTenant, scim.Group{DisplayName: "eng"})
-	if err != nil {
-		t.Fatalf("create group: %v", err)
-	}
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	deactivate := func(u scim.User) (scim.User, error) { u.Active = false; return u, nil }
-	if _, err := fs.PatchUser(t.Context(), testTenant, u.ID, deactivate); err == nil {
-		t.Error("PatchUser on an unwritable directory reported success")
-	}
-	keep := func(g scim.Group) (scim.Group, error) { return g, nil }
-	if _, err := fs.PatchGroup(t.Context(), testTenant, g.ID, keep); err == nil {
-		t.Error("PatchGroup on an unwritable directory reported success")
-	}
-	if _, err := fs.PatchUser(t.Context(), testTenant, "u-missing", deactivate); err == nil {
-		t.Error("PatchUser of a missing user reported success")
-	}
-	if _, err := fs.PatchGroup(t.Context(), testTenant, "g-missing", keep); err == nil {
-		t.Error("PatchGroup of a missing group reported success")
 	}
 }

@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -96,15 +95,12 @@ func TestSCIMTokens_UnboundEntryRefusesMultiTenantStart(t *testing.T) {
 // Spec: §4.7.1, §6.3.1, §13.12 — a multi-tenant registry resolves a SCIM
 // token's organization when a request presents it: a token bound to a
 // provisioned org (by name alias) acts on that org's directory, and a token
-// bound to an org that names no tenant is refused with 401. The store file
-// records the tenant of each record.
+// bound to an org that names no tenant is refused with 401.
 func TestSCIMTokens_MultiTenantTokenActsOnItsTenant(t *testing.T) {
 	t.Parallel()
-	storePath := filepath.Join(t.TempDir(), "scim.json")
 	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
 	srv := startServerArgs(t, scimMultiTenantEnv(
 		"HOME="+t.TempDir(),
-		"PODIUM_SCIM_STORE_PATH="+storePath,
 		"PODIUM_SCIM_TOKENS=default=default-scim-token-0001,acme=acme-scim-token-0001",
 	), "serve", "--standalone", "--layer-path", reg)
 
@@ -121,34 +117,69 @@ func TestSCIMTokens_MultiTenantTokenActsOnItsTenant(t *testing.T) {
 	if log := srv.log(); !strings.Contains(log, `PODIUM_SCIM_TOKENS binds a token to organization "acme"`) || strings.Contains(log, "scim-token-0001") {
 		t.Errorf("startup log does not warn about acme, or names a token:\n%s", log)
 	}
-	raw, err := os.ReadFile(storePath)
-	if err != nil {
-		t.Fatalf("read store: %v", err)
-	}
-	var snap struct {
-		Users []struct{ TenantID, UserName string } `json:"users"`
-	}
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		t.Fatalf("decode store: %v", err)
-	}
-	if len(snap.Users) != 1 || snap.Users[0].TenantID == "" {
-		t.Errorf("stored users = %+v, want one record that names its tenant", snap.Users)
+	if st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users", "default-scim-token-0001", "", nil); st != http.StatusOK || !strings.Contains(string(body), "alice@acme.com") {
+		t.Errorf("default-org list = %d %s, want alice", st, body)
 	}
 }
 
-// Spec: §6.3.1, §13.12 — a SCIM store record that names no tenant, which an
-// earlier release wrote, refuses a multi-tenant start with
-// config.scim_store_unavailable, because the registry cannot tell which
-// tenant's identity provider pushed it.
-func TestSCIMStore_RecordWithoutTenantRefusesMultiTenantStart(t *testing.T) {
+// Spec: §6.3.1, §13.12 — a multi-tenant start that finds a SCIM directory
+// file of an earlier release moves it to <path>.unimported, imports nothing,
+// and warns; `podium admin scim import --org <org> <file>` then imports it
+// into a named tenant's directory in the metadata store, which the running
+// registry serves at once.
+func TestSCIMStore_LegacyFileMultiTenantImportCommand(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "scim.json")
-	if err := os.WriteFile(path, []byte(`{"users":[{"ID":"u-1","UserName":"alice","Active":true}],"groups":[]}`), 0o600); err != nil {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scim.json")
+	if err := os.WriteFile(path, []byte(`{"users":[{"ID":"u-1","UserName":"alice@acme.com","Active":true}],"groups":[{"ID":"g-1","DisplayName":"finance","MemberIDs":["u-1"]}]}`), 0o600); err != nil {
 		t.Fatalf("write store: %v", err)
 	}
-	out := gwExpectStartupFailure(t, "config.scim_store_unavailable",
-		scimMultiTenantEnv("PODIUM_SCIM_STORE_PATH="+path, "PODIUM_SCIM_TOKENS=acme=acme-scim-token-0001")...)
-	if !strings.Contains(out, path) || !strings.Contains(out, "names no tenant") {
-		t.Errorf("refusal output does not name %s and the missing tenant:\n%s", path, out)
+	db := filepath.Join(dir, "data", "podium.db")
+	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
+	srv := startServerArgs(t, scimMultiTenantEnv(
+		"HOME="+t.TempDir(),
+		"PODIUM_SQLITE_PATH="+db,
+		"PODIUM_SIGN=none",
+		"PODIUM_SCIM_STORE_PATH="+path,
+		"PODIUM_SCIM_TOKENS=default=default-scim-token-0001",
+	), "serve", "--standalone", "--layer-path", reg)
+	mustExist(t, path+".unimported")
+	if log := srv.log(); !strings.Contains(log, path+".unimported") || !strings.Contains(log, "podium admin scim import --org") {
+		t.Fatalf("start did not warn about the moved file:\n%s", log)
+	}
+	if st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users", "default-scim-token-0001", "", nil); st != http.StatusOK || strings.Contains(string(body), "alice") {
+		t.Fatalf("users before the import = %d %s, want none", st, body)
+	}
+
+	res := runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
+		"admin", "scim", "import", "--org", "default", path+".unimported")
+	if res.Exit != 0 || !strings.Contains(res.Stdout, "imported 1 users and 1 groups into tenant default") {
+		t.Fatalf("import: exit %d\nstdout: %s\nstderr: %s", res.Exit, res.Stdout, res.Stderr)
+	}
+	if st, body := oidcSCIMDo(t, http.MethodGet, srv.BaseURL+"/scim/v2/Users", "default-scim-token-0001", "", nil); st != http.StatusOK || !strings.Contains(string(body), "alice@acme.com") {
+		t.Fatalf("users after the import = %d %s, want alice", st, body)
+	}
+	res = runPodium(t, dir, []string{"HOME=" + t.TempDir(), "PODIUM_SQLITE_PATH=" + db, "PODIUM_SIGN=none"},
+		"admin", "scim", "import", "--org", "initech", path+".unimported")
+	if res.Exit != 1 || !strings.Contains(res.Stderr, `"initech"`) {
+		t.Fatalf("import into an unknown org: exit %d stderr %s", res.Exit, res.Stderr)
+	}
+}
+
+// Spec: §6.3.1, §13.4 — a single-tenant start imports a SCIM directory file
+// of an earlier release into the sole tenant once, renames it to
+// <path>.imported, and the imported group then grants its layer.
+func TestSCIMStore_LegacyFileSingleTenantImported(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scim.json")
+	if err := os.WriteFile(path, []byte(`{"users":[{"ID":"u-1","UserName":"alice@acme.com","Active":true}],"groups":[{"ID":"g-1","DisplayName":"engineering","MemberIDs":["u-1"]}]}`), 0o600); err != nil {
+		t.Fatalf("write store: %v", err)
+	}
+	priv, pemPath := injKeyPair(t)
+	srv, _ := scimvisStartServer(t, t.TempDir(), "engineering", pemPath, "PODIUM_SCIM_STORE_PATH="+path)
+	mustExist(t, path+".imported")
+	if status, body := injGet(t, srv.BaseURL+"/v1/load_artifact?id=engineering/runbook", injSignJWT(t, priv, injClaims("alice@acme.com"))); status != http.StatusOK {
+		t.Fatalf("alice through the imported group = %d %s\nlog:\n%s", status, body, srv.log())
 	}
 }

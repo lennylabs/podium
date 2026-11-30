@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -269,6 +270,9 @@ type tenantPlan struct {
 	manifests    []store.ManifestRecord
 	layerConfigs []store.LayerConfig
 	adminGrants  []store.AdminGrant
+	// scimUsers and scimGroups are the tenant's §6.3.1 SCIM directory.
+	scimUsers  []store.SCIMUser
+	scimGroups []store.SCIMGroup
 	// attestations holds the §4.7.11 bundles and the links of the migrated
 	// manifests, which the pump writes after them.
 	attestations store.AttestationWrites
@@ -326,11 +330,21 @@ func planMigration(ctx context.Context, sqlitePath string) (*migrationPlan, erro
 		if err != nil {
 			return nil, err
 		}
+		users, err := src.ListSCIMUsers(ctx, t.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list SCIM users for %s: %w", t.ID, err)
+		}
+		groups, err := src.ListSCIMGroups(ctx, t.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list SCIM groups for %s: %w", t.ID, err)
+		}
 		plan.tenants = append(plan.tenants, tenantPlan{
 			tenant:       t,
 			manifests:    manifests,
 			layerConfigs: layers,
 			adminGrants:  grants,
+			scimUsers:    users,
+			scimGroups:   groups,
 			attestations: attestations,
 		})
 		plan.manifestCount += len(manifests)
@@ -435,6 +449,28 @@ func pumpTenant(ctx context.Context, tp tenantPlan, target store.Store) error {
 		if err := target.GrantAdmin(ctx, g); err != nil {
 			return fmt.Errorf("grant admin %s/%s: %w", tp.tenant.ID, g.UserID, err)
 		}
+	}
+	return copySCIMDirectory(ctx, target, tp)
+}
+
+// copySCIMDirectory carries the tenant's §6.3.1 SCIM directory with its ids
+// and times. A user or group whose id, userName, or displayName the target
+// tenant already holds keeps the target's record.
+//
+// Spec: §6.3.1, §13.10
+func copySCIMDirectory(ctx context.Context, target store.Store, tp tenantPlan) error {
+	for _, u := range tp.scimUsers {
+		if _, err := target.CreateSCIMUser(ctx, u); err != nil && !errors.Is(err, store.ErrSCIMConflict) {
+			return fmt.Errorf("copy SCIM user %s/%s: %w", tp.tenant.ID, u.ID, err)
+		}
+	}
+	for _, g := range tp.scimGroups {
+		if _, err := target.CreateSCIMGroup(ctx, g); err != nil && !errors.Is(err, store.ErrSCIMConflict) {
+			return fmt.Errorf("copy SCIM group %s/%s: %w", tp.tenant.ID, g.ID, err)
+		}
+	}
+	if n := len(tp.scimUsers) + len(tp.scimGroups); n > 0 {
+		fmt.Printf("tenant %s: SCIM directory of %d user(s) and %d group(s) carried\n", tp.tenant.ID, len(tp.scimUsers), len(tp.scimGroups))
 	}
 	return nil
 }

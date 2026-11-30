@@ -965,28 +965,6 @@ func declaredToken(id string, g *yamlGitSource) (string, error) {
 	return tok.Value, nil
 }
 
-// openSCIMStore returns the §6.3.1 SCIM directory store. An empty path
-// keeps the directories in memory. A set path that scim.LoadFileStore
-// cannot read, parse, or write refuses startup with
-// config.scim_store_unavailable rather than falling back to memory,
-// because a fallback would silently discard every record the IdP pushes
-// and the operator would learn of it only after the next restart. A
-// record that names no tenant loads into legacyTenant, and with an empty
-// legacyTenant it refuses the start on the same terms.
-//
-// Spec: §6.3.1, §13.12
-func openSCIMStore(path, legacyTenant string) (scim.Store, error) {
-	if path == "" {
-		return scim.NewMemory(), nil
-	}
-	fs, err := scim.LoadFileStore(path, legacyTenant)
-	if err != nil {
-		return nil, fmt.Errorf("config.scim_store_unavailable: PODIUM_SCIM_STORE_PATH=%q cannot hold the SCIM directory: %w; fix the file or its directory, or unset PODIUM_SCIM_STORE_PATH to keep the directory in memory", path, err)
-	}
-	log.Printf("SCIM directory persisted at %s", path)
-	return fs, nil
-}
-
 // Run loads configuration, opens the configured backends, mounts every
 // endpoint, and serves until a SIGINT or SIGTERM triggers a graceful shutdown.
 // It installs the signal handler, then delegates to run with the resulting
@@ -1462,21 +1440,20 @@ func run(ctx context.Context, stop func()) error {
 	// §6.3.1 SCIM 2.0: when at least one bearer token is configured,
 	// the SCIM IdP receiver is mounted at /scim/v2/. Under an identity
 	// provider that resolves the caller from a verified credential, the
-	// store feeds the §4.6 visibility evaluator's `groups:` expander so
-	// layer filters resolve against IdP-pushed group membership. When
-	// PODIUM_SCIM_STORE_PATH is set, the directory persists to that file,
-	// and a path the registry cannot read, parse, or write refuses the
-	// start with config.scim_store_unavailable rather than falling back
-	// to memory. The store opens here, after the bootstrap ingest, as the
-	// config.runtime_keys_unavailable refusal does; opening it earlier
-	// would let the writability probe create the SCIM directory on a
-	// start that a later refusal rejects.
+	// directory feeds the §4.6 visibility evaluator's `groups:` expander so
+	// layer filters resolve against IdP-pushed group membership. The
+	// directory lives in the metadata store, so every replica on the store
+	// serves it. A directory file of an earlier release at
+	// PODIUM_SCIM_STORE_PATH is imported (single-tenant) or moved aside
+	// (multi-tenant) here, after the bootstrap ingest, as the
+	// config.runtime_keys_unavailable refusal runs; a file the start cannot
+	// handle refuses it with config.scim_store_unavailable.
 	//
-	// Spec: §6.3.1, §13.12
-	scimStore, err := openSCIMStore(os.Getenv("PODIUM_SCIM_STORE_PATH"), scimLegacyTenant(cfg.multiTenant, tenantID))
-	if err != nil {
+	// Spec: §6.3.1, §13.4, §13.12
+	if err := migrateLegacySCIMFile(ctx, st, os.Getenv("PODIUM_SCIM_STORE_PATH"), cfg.multiTenant, tenantID); err != nil {
 		return err
 	}
+	scimStore := scim.NewDirectory(st)
 	// §4.7.1, §6.3.1: each token acts on one tenant's directory. A
 	// single-tenant registry binds every token to its sole tenant; a
 	// multi-tenant registry reads the tenant from each entry and resolves it

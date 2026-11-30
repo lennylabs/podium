@@ -127,16 +127,3 @@ func scimDirectoryResolver(st scim.Store) layer.DirectoryResolver {
 		return members
 	}
 }
-
-// scimLegacyTenant is the tenant a SCIM store record that names no tenant
-// loads into: the sole tenant on a single-tenant registry, and none on a
-// multi-tenant registry, where scim.LoadFileStore then refuses the record
-// because the identity provider that pushed it is unknown.
-//
-// Spec: §6.3.1, §13.12
-func scimLegacyTenant(multiTenant bool, soleTenant string) string {
-	if multiTenant {
-		return ""
-	}
-	return soleTenant
-}

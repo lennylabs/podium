@@ -528,8 +528,9 @@ func parseFilter(input string) (Filter, error) {
 // writeStoreError answers a refused write with the RFC 7644 §3.12 status and
 // error type the failure maps to: a missing resource is 404, a uniqueness
 // violation is 409 `uniqueness`, a body over the limit is 413, a write the
-// store could not persist is 500 with no error type and a detail that does
-// not name the store file, and any other refusal of the request's content is
+// metadata store did not commit is 500 with no error type and a detail that
+// does not describe the store, a write concurrent writers kept invalidating
+// is 503, and any other refusal of the request's content is
 // 400 `invalidValue`.
 //
 // Spec: §6.3.1
@@ -537,6 +538,8 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrPersist):
 		writeSCIMError(w, http.StatusInternalServerError, "", ErrPersist.Error())
+	case errors.Is(err, ErrBusy):
+		writeSCIMError(w, http.StatusServiceUnavailable, "", ErrBusy.Error())
 	case errors.Is(err, errBodyTooLarge):
 		writeSCIMError(w, http.StatusRequestEntityTooLarge, "", errBodyTooLarge.Error())
 	case errors.Is(err, ErrNotFound):

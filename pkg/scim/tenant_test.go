@@ -5,8 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -80,60 +78,6 @@ func TestStore_DirectoriesArePerTenant(t *testing.T) {
 				t.Error("CreateGroup with no tenant succeeded")
 			}
 		})
-	}
-}
-
-// Spec: §6.3.1, §13.12 — the store file records each record's tenant, so a
-// reload restores every tenant's directory, and a record that names no
-// tenant loads into the legacy tenant or, with none, refuses the load.
-func TestFileStore_PersistsTenants(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "scim.json")
-	s1, err := scim.LoadFileStore(path, "")
-	if err != nil {
-		t.Fatalf("LoadFileStore: %v", err)
-	}
-	for _, tenant := range []string{"acme", "globex"} {
-		u, err := s1.CreateUser(t.Context(), tenant, scim.User{UserName: tenant + "-user", Active: true})
-		if err != nil {
-			t.Fatalf("create: %v", err)
-		}
-		if _, err := s1.CreateGroup(t.Context(), tenant, scim.Group{DisplayName: "eng", MemberIDs: []string{u.ID}}); err != nil {
-			t.Fatalf("create group: %v", err)
-		}
-	}
-	s2, err := scim.LoadFileStore(path, "")
-	if err != nil {
-		t.Fatalf("reload with every record tenanted: %v", err)
-	}
-	for _, tenant := range []string{"acme", "globex"} {
-		if got, _ := s2.MembersOf(t.Context(), tenant, "eng"); !slices.Equal(got, []string{tenant + "-user"}) {
-			t.Errorf("%s MembersOf(eng) after reload = %v", tenant, got)
-		}
-	}
-
-	legacy := filepath.Join(t.TempDir(), "legacy.json")
-	if err := os.WriteFile(legacy, []byte(`{"users":[{"ID":"u-1","UserName":"alice","Active":true}],"groups":[{"ID":"g-1","DisplayName":"eng","MemberIDs":["u-1"]}]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s3, err := scim.LoadFileStore(legacy, "sole")
-	if err != nil {
-		t.Fatalf("legacy load into sole: %v", err)
-	}
-	if u, err := s3.GetUser(t.Context(), "sole", "u-1"); err != nil || u.TenantID != "sole" {
-		t.Errorf("legacy user = %+v, %v; want it in sole", u, err)
-	}
-	for _, body := range []string{
-		`{"users":[{"ID":"u-1","UserName":"alice"}]}`,
-		`{"groups":[{"ID":"g-1","DisplayName":"eng"}]}`,
-	} {
-		if err := os.WriteFile(legacy, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		_, err := scim.LoadFileStore(legacy, "")
-		if err == nil || !strings.HasPrefix(err.Error(), "scim: tenant") {
-			t.Errorf("load of %s with no legacy tenant = %v, want a scim: tenant error", body, err)
-		}
 	}
 }
 
