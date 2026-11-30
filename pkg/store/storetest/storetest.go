@@ -73,6 +73,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("LayerVisibilityKeptAndConditional", func(t *testing.T) { layerVisibilityKeptAndConditional(t, factory(t)) })
 	t.Run("LayerWriteConditionalOnVisibility", func(t *testing.T) { layerWriteConditionalOnVisibility(t, factory(t)) })
 	t.Run("AttestationStorage", func(t *testing.T) { attestationStorage(t, factory(t)) })
+	t.Run("AttestationLinksBoundToLayerRows", func(t *testing.T) { attestationLinksBoundToLayerRows(t, factory(t)) })
 	t.Run("LayerConfigDelete", func(t *testing.T) { layerConfigDelete(t, factory(t)) })
 	t.Run("LayerVisibilityEntries", func(t *testing.T) { layerVisibilityEntries(t, factory(t)) })
 	t.Run("DeprecatedAtStampedAndPurged", func(t *testing.T) { deprecatedAtStampedAndPurged(t, factory(t)) })
