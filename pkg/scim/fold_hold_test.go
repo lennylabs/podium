@@ -39,11 +39,11 @@ func TestHandler_UnassignedCodePointsRefused(t *testing.T) {
 }
 
 // Spec: §6.3.1 — while the metadata store records a fold-collision hold on a
-// tenant, the receiver answers every write to that tenant's directory with
-// 503 and a detail that begins with config.scim_name_fold_collision, and
-// changes nothing; reads and the groups: expansion keep serving the stored
-// rows, and another tenant's writes go through. Before the fix there was no
-// hold and the writes were accepted.
+// tenant, the receiver refuses the writes that could add a folded key, a
+// user creation and a userName change, with 503 and a detail that begins
+// with config.scim_name_fold_collision, and changes nothing; reads keep
+// serving the stored rows, and another tenant's writes go through.
+// TestHandler_HeldTenantStillRevokes covers the writes a hold lets through.
 func TestHandler_HeldTenantRefusesWrites(t *testing.T) {
 	t.Parallel()
 	mem := store.NewMemory()
@@ -52,23 +52,20 @@ func TestHandler_HeldTenantRefusesWrites(t *testing.T) {
 	if err := mem.SetDataMigrationApplied(t.Context(), "scim-name-fold-held:"+testTenant, true); err != nil {
 		t.Fatal(err)
 	}
-	users, groups := ts.URL+"/scim/v2/Users", ts.URL+"/scim/v2/Groups"
+	users := ts.URL + "/scim/v2/Users"
 	for _, c := range []struct {
 		name, method, url, body string
 	}{
 		{"POST user", http.MethodPost, users, `{"userName":"dave@acme.com"}`},
-		{"PUT user", http.MethodPut, users + "/" + ids["alice"], `{"userName":"alice@acme.com","active":false}`},
-		{"DELETE user", http.MethodDelete, users + "/" + ids["bob"], ``},
-		{"POST group", http.MethodPost, groups, `{"displayName":"ops"}`},
-		{"DELETE group", http.MethodDelete, groups + "/" + ids["finance"], ``},
+		{"PUT with a new userName", http.MethodPut, users + "/" + ids["alice"], `{"userName":"alicia@acme.com","active":false}`},
 	} {
 		code, body := rawDo(t, c.method, c.url, []byte(c.body))
 		if detail, _ := body["detail"].(string); code != http.StatusServiceUnavailable || !strings.HasPrefix(detail, "config.scim_name_fold_collision") {
 			t.Errorf("%s on a held tenant: %d %v, want 503 with config.scim_name_fold_collision", c.name, code, body)
 		}
 	}
-	if code, body := patchDo(t, groups+"/"+ids["finance"], patchOp(`{"op":"remove","path":"members"}`)); code != http.StatusServiceUnavailable {
-		t.Errorf("PATCH group on a held tenant: %d %v, want 503", code, body)
+	if alice, _ := mem.GetSCIMUser(t.Context(), testTenant, ids["alice"]); alice.UserName != "alice@acme.com" || !alice.Active {
+		t.Errorf("alice after the refused PUT = %+v, want unchanged", alice)
 	}
 	if code, _ := scimDo(t, http.MethodGet, users, nil); code != http.StatusOK {
 		t.Errorf("GET users on a held tenant = %d, want 200", code)

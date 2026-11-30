@@ -272,7 +272,7 @@ func (m *Directory) CreateUser(ctx context.Context, tenant string, u User) (User
 	if err := validUser(u); err != nil {
 		return User{}, err
 	}
-	if err := m.writable(ctx, tenant); err != nil {
+	if err := m.renamable(ctx, tenant, u.UserName); err != nil {
 		return User{}, err
 	}
 	if tenant == "" {
@@ -332,9 +332,6 @@ func (m *Directory) ReplaceUser(ctx context.Context, tenant, id string, u User) 
 //
 // Spec: §6.3.1
 func (m *Directory) PatchUser(ctx context.Context, tenant, id string, apply func(User) (User, error)) (User, error) {
-	if err := m.writable(ctx, tenant); err != nil {
-		return User{}, err
-	}
 	defer m.locks.lock("u\x00" + tenant + "\x00" + id)()
 	var applyErr error
 	step := func(row store.SCIMUser) (store.SCIMUser, error) {
@@ -346,8 +343,17 @@ func (m *Directory) PatchUser(ctx context.Context, tenant, id string, apply func
 			applyErr = err
 			return store.SCIMUser{}, err
 		}
+		// Spec: §6.3.1 — only a changed userName takes a new key and
+		// the checks a new name meets; an unchanged one keeps its stored
+		// key, which a held tenant's recomputed fold could collide with.
+		if next.UserName != row.UserName {
+			if err := m.renamable(ctx, tenant, next.UserName); err != nil {
+				applyErr = err
+				return store.SCIMUser{}, err
+			}
+			row.UserNameKey = NameFold(next.UserName)
+		}
 		row.ExternalID, row.UserName, row.Email, row.Active = next.ExternalID, next.UserName, next.Email, next.Active
-		row.UserNameKey = NameFold(next.UserName)
 		return row, nil
 	}
 	for attempt := range maxWriteAttempts {
@@ -390,9 +396,6 @@ func (m *Directory) updateUser(ctx context.Context, tenant, id string, step func
 // DeleteUser removes the user from tenant's directory and from that
 // directory's groups; a missing id is a no-op.
 func (m *Directory) DeleteUser(ctx context.Context, tenant, id string) error {
-	if err := m.writable(ctx, tenant); err != nil {
-		return err
-	}
 	return storeErr(m.db.DeleteSCIMUser(ctx, tenant, id))
 }
 
@@ -402,9 +405,6 @@ func (m *Directory) DeleteUser(ctx context.Context, tenant, id string) error {
 // Spec: §6.3.1
 func (m *Directory) CreateGroup(ctx context.Context, tenant string, g Group) (Group, error) {
 	if err := validGroup(g); err != nil {
-		return Group{}, err
-	}
-	if err := m.writable(ctx, tenant); err != nil {
 		return Group{}, err
 	}
 	if tenant == "" {
@@ -459,9 +459,6 @@ func (m *Directory) ReplaceGroup(ctx context.Context, tenant, id string, g Group
 //
 // Spec: §6.3.1
 func (m *Directory) PatchGroup(ctx context.Context, tenant, id string, apply func(Group) (Group, error)) (Group, error) {
-	if err := m.writable(ctx, tenant); err != nil {
-		return Group{}, err
-	}
 	defer m.locks.lock("g\x00" + tenant + "\x00" + id)()
 	var applyErr error
 	step := func(row store.SCIMGroup) (store.SCIMGroup, error) {
@@ -567,9 +564,6 @@ func (r *resourceLocks) lock(key string) func() {
 // DeleteGroup removes the group from tenant's directory; a missing id is a
 // no-op.
 func (m *Directory) DeleteGroup(ctx context.Context, tenant, id string) error {
-	if err := m.writable(ctx, tenant); err != nil {
-		return err
-	}
 	return storeErr(m.db.DeleteSCIMGroup(ctx, tenant, id))
 }
 
@@ -605,10 +599,10 @@ func hasUnassigned(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return !unicode.In(r, assigned...) }) >= 0
 }
 
-// ErrFoldHeld refuses a write to a tenant whose directory a start held
-// because its users' recomputed folded userName keys collide. The receiver
-// answers it with HTTP 503.
-var ErrFoldHeld = errors.New("config.scim_name_fold_collision: this tenant's SCIM directory holds users whose userName values fold to one key under the running Unicode version, so writes are refused until an operator deletes one of them with `podium admin scim users --org <org> --delete <id>`; the registry log names the users")
+// ErrFoldHeld refuses a user creation or a userName change in a tenant
+// whose directory a start held because its users' recomputed folded
+// userName keys collide. The receiver answers it with HTTP 503.
+var ErrFoldHeld = errors.New("config.scim_name_fold_collision: this tenant's SCIM directory holds users whose userName values fold to one key under the running Unicode version, so user creations and userName changes are refused until an operator deletes one of them with `podium admin scim users --org <org> --delete <id>`; the registry log names the users")
 
 // FoldHoldMarker is the data-migration marker (§13.4) that records a fold
 // collision hold on tenant's directory.
@@ -620,8 +614,10 @@ type migrationMarkers interface {
 	DataMigrationApplied(ctx context.Context, name string) (bool, error)
 }
 
-// writable refuses a write to a tenant whose directory is held for a fold
-// collision. Reads and the groups: expansion do not consult the hold.
+// writable refuses a write that could add a folded key, a user creation or
+// a userName change, to a tenant whose directory is held for a fold
+// collision. Every other write, revocations included, and reads and the
+// groups: expansion do not consult the hold.
 //
 // Spec: §6.3.1
 func (m *Directory) writable(ctx context.Context, tenant string) error {
@@ -655,10 +651,27 @@ func validUser(u User) error {
 			return fmt.Errorf("%w: %s", errControlCharacter, f[0])
 		}
 	}
-	if hasUnassigned(u.UserName) {
+	return nil
+}
+
+// validNewUserName refuses a userName that a write creates or changes and
+// that holds a code point the running Unicode version does not assign. A
+// stored userName is not checked again, so a release with a newer Unicode
+// version can still deactivate a user an earlier one stored.
+func validNewUserName(name string) error {
+	if hasUnassigned(name) {
 		return fmt.Errorf("%w: userName", errUnassignedCodePoint)
 	}
 	return nil
+}
+
+// renamable refuses a userName change that a held tenant cannot take, and a
+// new userName that fails validNewUserName.
+func (m *Directory) renamable(ctx context.Context, tenant, name string) error {
+	if err := m.writable(ctx, tenant); err != nil {
+		return err
+	}
+	return validNewUserName(name)
 }
 
 // validGroup refuses a group without a displayName or with a control

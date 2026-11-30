@@ -210,7 +210,11 @@ func (p *importPlan) keptUsers(users []LegacyUser) ([]LegacyUser, map[string]str
 	byKey := map[string]int{}
 	var kept []LegacyUser
 	for _, u := range users {
-		if err := validUser(User{ID: u.ID, UserName: u.UserName, ExternalID: u.ExternalID, Email: u.Email}); err != nil || u.ID == "" {
+		err := validUser(User{ID: u.ID, UserName: u.UserName, ExternalID: u.ExternalID, Email: u.Email})
+		if err == nil {
+			err = validNewUserName(u.UserName)
+		}
+		if err != nil || u.ID == "" {
 			p.rep.NotImportedUsers++
 			p.rep.note("user %q (userName %q) not imported: it has no id, no userName, or a control character", u.ID, u.UserName)
 			continue
