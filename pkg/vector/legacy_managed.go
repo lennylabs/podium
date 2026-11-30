@@ -292,14 +292,23 @@ func (w *Weaviate) DeleteLayerless(ctx context.Context, tenantID, artifactID, ve
 		{"path": []string{"id"}, "operator": "Equal", "valueText": id},
 		{"operator": "Or", "operands": empty},
 	}}
-	if _, err := w.batchDelete(ctx, where); err != nil {
+	_, err = w.batchDelete(ctx, where)
+	switch {
+	case errors.Is(err, errWeaviateFilterRejected):
+		// The filter itself was refused (an empty valueText, for example):
+		// fall back to reading the object rather than deferring the purge.
+		return w.deleteIfLayerless(ctx, id)
+	case err != nil:
 		return err
-	}
-	if nullState {
+	case nullState:
 		return nil
 	}
-	return w.deleteIfLayerAbsent(ctx, id)
+	return w.deleteIfLayerless(ctx, id)
 }
+
+// errWeaviateFilterRejected marks a batch delete that Weaviate refused as an
+// invalid request, such as a filter it does not accept.
+var errWeaviateFilterRejected = errors.New("weaviate: batch delete filter rejected")
 
 // indexesNullState reports whether the collection exists and whether it
 // indexes null state. A true answer is remembered.
@@ -328,9 +337,10 @@ func (w *Weaviate) indexesNullState(ctx context.Context) (exists, nullState bool
 	return true, w.nullStateOK, nil
 }
 
-// deleteIfLayerAbsent reads the object and deletes it by ID when it has no
-// layer property, on a collection that cannot filter on an absent one.
-func (w *Weaviate) deleteIfLayerAbsent(ctx context.Context, id string) error {
+// deleteIfLayerless reads the object and deletes it by ID when its layer is
+// empty or absent, on a collection that cannot filter on an absent layer or
+// that rejected the filter.
+func (w *Weaviate) deleteIfLayerless(ctx context.Context, id string) error {
 	path := fmt.Sprintf("/v1/objects/%s/%s", w.Collection, id)
 	status, raw, err := w.doStatus(ctx, http.MethodGet, path, nil)
 	if status == http.StatusNotFound {
@@ -347,7 +357,7 @@ func (w *Weaviate) deleteIfLayerAbsent(ctx context.Context, id string) error {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return fmt.Errorf("weaviate: decode object: %w", err)
 	}
-	if obj.Properties.Layer != nil {
+	if obj.Properties.Layer != nil && *obj.Properties.Layer != "" {
 		return nil
 	}
 	_, err = w.doJSON(ctx, http.MethodDelete, path, nil)

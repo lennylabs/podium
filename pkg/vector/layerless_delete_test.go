@@ -82,6 +82,9 @@ type weaviateFake struct {
 	writeAfter, writeLayer string
 	requests               []string
 	schemaStatus           int
+	// batchStatus, when set, answers the batch delete with that status, as
+	// Weaviate does when it rejects a filter (422) or fails (500).
+	batchStatus int
 }
 
 func strp(s string) *string { return &s }
@@ -105,6 +108,9 @@ func (f *weaviateFake) start(t *testing.T) *httptest.Server {
 				return
 			}
 			_, _ = fmt.Fprintf(w, `{"class":"C","invertedIndexConfig":{"indexNullState":%v}}`, f.nullState)
+		case r.URL.Path == "/v1/batch/objects" && f.batchStatus != 0:
+			w.WriteHeader(f.batchStatus)
+			_, _ = w.Write([]byte(`{"error":[{"message":"invalid filter"}]}`))
 		case r.URL.Path == "/v1/batch/objects":
 			var body struct {
 				Match struct {
@@ -171,6 +177,10 @@ func TestWeaviate_DeleteLayerless(t *testing.T) {
 		"no null state, concurrent write": {&weaviateFake{exists: true, layer: strp(""), writeAfter: "GET /v1/schema", writeLayer: "other"}, false, false},
 		"no collection":                   {&weaviateFake{schemaStatus: http.StatusNotFound, exists: true}, false, false},
 		"schema read fails":               {&weaviateFake{schemaStatus: http.StatusInternalServerError, exists: true}, false, true},
+		"filter rejected, empty layer":    {&weaviateFake{nullState: true, exists: true, layer: strp(""), batchStatus: http.StatusUnprocessableEntity}, true, false},
+		"filter rejected, absent layer":   {&weaviateFake{exists: true, batchStatus: http.StatusBadRequest}, true, false},
+		"filter rejected, owned":          {&weaviateFake{nullState: true, exists: true, layer: strp("team"), batchStatus: http.StatusUnprocessableEntity}, false, false},
+		"batch delete fails":              {&weaviateFake{nullState: true, exists: true, layer: strp(""), batchStatus: http.StatusInternalServerError}, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := tc.fake

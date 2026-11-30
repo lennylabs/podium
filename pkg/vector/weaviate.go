@@ -413,8 +413,11 @@ func (w *Weaviate) batchDelete(ctx context.Context, where map[string]any) (bool,
 		"match":  map[string]any{"class": w.Collection, "where": where},
 		"output": "minimal",
 	}
-	respBody, err := w.doJSON(ctx, http.MethodDelete, "/v1/batch/objects", body)
+	status, respBody, err := w.doStatus(ctx, http.MethodDelete, "/v1/batch/objects", body)
 	if err != nil {
+		if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+			return false, fmt.Errorf("%w: %w", errWeaviateFilterRejected, err)
+		}
 		return false, err
 	}
 	var parsed struct {
