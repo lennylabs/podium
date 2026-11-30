@@ -164,6 +164,16 @@ From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII let
 - A trust region that the `claude-code` adapter writes escapes its `source` attribute, and a `</untrusted-data` closing tag inside the prose of a region is written as `&lt;/untrusted-data`, so the prose cannot end the region early.
 - A rollback to 0.7.0 needs no step for the quoted TOML keys and the double-quoted scalars, which 0.7.0 reads. 0.7.0 reads an escaped marker line of a body as content.
 
+### Ingests that an unregister overtakes
+
+From 0.8.0, an ingest checks its claim on the layer in the store write of each artifact version, and an unregister clears that claim. In 0.7.0, an ingest that was running when its layer was unregistered could store versions after the unregister, and those versions stayed served.
+
+- An ingest whose layer is unregistered while it runs stops at its next version and reports `superseded: true`. `podium layer reingest` prints the superseded line and exits as before.
+- No read serves a version of an unregistered layer, also on a registry in public mode or with no identity provider. A version that 0.7.0 left live on an unregistered layer is therefore hidden from the upgrade on, and a restore of the layer serves it again.
+- The purge at the end of the recovery window deletes every version stored under the layer's ID, a live one included.
+- A version that 0.7.0 left live on a layer that was then purged stays stored, because no later purge finds a layer row for it. A registry in public mode or with no identity provider serves such a version, and so does a layer later registered under its ID. Find such rows with `SELECT tenant_id, layer, artifact_id, version FROM manifests WHERE (tenant_id, layer) NOT IN (SELECT tenant_id, id FROM layer_configs)` against the metadata store, run in each tenant schema on Postgres, and delete them.
+- A rollback to 0.7.0 needs no step.
+
 ### Writes on an unregistered layer
 
 From 0.8.0, a layer update and a layer reorder write a layer only while it is registered. In 0.7.0, an update or a reorder that read a layer before an unregister of it landed wrote the layer back as registered, and the next ingest of the layer served the artifacts the unregister removed.
