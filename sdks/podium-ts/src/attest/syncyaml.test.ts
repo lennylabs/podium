@@ -308,6 +308,7 @@ describe("sync_yaml_block vectors", () => {
     "document-second-bad": "a document marker after content",
     "document-second-marker": "a second document",
     "flow-hash-layer-roots": "a comment inside a flow collection",
+    "key-tagged-seq-profile": "a tag",
     "flow-value-spans-lines-ls": "a scalar that spans lines",
     "tag-handle-not-closed": "a tag",
     "tag-tab-after": "a tag",

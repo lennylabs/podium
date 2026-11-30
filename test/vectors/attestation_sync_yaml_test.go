@@ -3,6 +3,7 @@ package vectors_test
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -199,14 +200,68 @@ var syncYAMLParityTexts = map[string]string{
 		"defaults:\n  attestation:\n    policy: require\n",
 }
 
-// syncYAMLBlockVectors reads each case with pkg/sync.ReadAttestationBlock.
-func syncYAMLBlockVectors(t *testing.T) []syncYAMLBlockVector {
+// syncYAMLParity2Texts are the cases of the second review of the reader
+// parity. The Go readers refuse a key that the node walk and the schema
+// decode read as two names (an alias key, a !!binary key) and content after
+// the first document with no "---", which yaml.Unmarshal would drop.
+// podium-py reads a !!binary value as its decoding, refuses an escape of a
+// surrogate, and takes the year 0000 as a date. podium-ts refuses a tab
+// after "-" at the end of a line, a "#" that begins a token in a flow
+// collection, an integer that only a base prefix in capitals or an
+// underscore after the sign makes, a key longer than 1024 characters, and
+// an empty entry of a flow sequence. podium-py ends a flow sequence entry
+// "?" as yaml.v3 does, reads a float that begins with "." and holds "_"
+// between digits as a float, and checks a stale simple key where yaml.v3
+// checks it.
+// podium-py refuses a document nested deeper than 256 levels (§7.6.3).
+//
+// Spec: §7.5.2 (defaults.attestation), §7.6.3
+var syncYAMLParity2Texts = map[string]string{
+	"key-alias":                 "x: &k defaults\n*k :\n  attestation:\n    policy: require\n",
+	"key-binary-defaults":       "!!binary ZGVmYXVsdHM=: 1\n" + syncYAMLRequire,
+	"key-binary-attestation":    "defaults:\n  !!binary YXR0ZXN0YXRpb24=: {policy: require}\n",
+	"key-binary-plain":          "!!binary defaults:\n  attestation:\n    policy: require\n",
+	"value-binary-timeout":      "targets: [{workflow: {prepare: [{run: [git], timeout: !!binary MzBz}]}}]\n" + syncYAMLRequire,
+	"document-root-then-key":    "{}defaults:\n  attestation:\n    policy: require\n",
+	"document-root-then-text":   "{}\n" + syncYAMLRequire,
+	"document-after-end-marker": syncYAMLRequire + "...\nx: 1\n",
+	"document-second-bad":       syncYAMLRequire + "---\nx: [\n",
+	"escape-surrogate":          "defaults:\n  registry: \"\\uD800\"\n  attestation:\n    policy: require\n",
+	"timestamp-year-zero":       syncYAMLRequire + "    policy_file: 0000-01-01\n",
+	"timestamp-leap-year-zero":  syncYAMLRequire + "    layer_roots: {0000-02-29: a}\n",
+	"sequence-entry-tab-end":    "targets:\n- \t\n" + syncYAMLRequire,
+	"sequence-entry-tab-only":   "targets:\n-\t\n" + syncYAMLRequire,
+	"flow-hash-after-brace":     "listing_budgets: {#x: 1}\n" + syncYAMLRequire,
+	"flow-hash-after-comma":     "listing_budgets: [a,#b]\n" + syncYAMLRequire,
+	"flow-hash-layer-roots":     syncYAMLRequire + "    layer_roots: {team: a/b,#: c, other: d\n      }\n",
+	"int-hex-capital":           syncYAMLRequire + "    policy_file: 0X1\n",
+	"int-octal-capital":         syncYAMLRequire + "    policy_file: 0O7\n",
+	"int-binary-capital-key":    syncYAMLRequire + "    layer_roots: {0B1: a}\n",
+	"int-plus-underscore":       syncYAMLRequire + "    policy_file: +_1\n",
+	"int-minus-underscore":      syncYAMLRequire + "    policy_file: -_1\n",
+	"key-1024-characters":       strings.Repeat("k", 1024) + ": 1\n" + syncYAMLRequire,
+	"key-1025-characters":       strings.Repeat("k", 1025) + ": 1\n" + syncYAMLRequire,
+	"key-long-before-block":     "defaults:\n  " + strings.Repeat("x", 1014) + "attestation: {policy: require}\n",
+	"nesting-deeper-than-256":   "x: " + strings.Repeat("[", 256) + strings.Repeat("]", 256) + "\n" + syncYAMLRequire,
+	"float-dot-underscore":      syncYAMLRequire + "    trusted_root_file: .1_0\n",
+	"flow-sequence-empty-entry": "x:\n  - [a,,\n]\n" + syncYAMLRequire,
+	"flow-sequence-key-empty":   "x: [? ]\n" + syncYAMLRequire,
+	"document-start-stale-key":  "---\n...\n-\n--\n" + syncYAMLRequire,
+	"key-tagged-seq-profile":    "profiles: {!!seq p: {include: [a]}}\n" + syncYAMLRequire,
+}
+
+// syncYAMLRequire is a file whose block sets policy: require.
+const syncYAMLRequire = "defaults:\n  attestation:\n    policy: require\n"
+
+// syncYAMLTexts returns the text of each case of the sync_yaml_block section
+// by its name.
+func syncYAMLTexts(t *testing.T) map[string]string {
 	t.Helper()
 	texts := map[string]string{}
 	for name, body := range syncYAMLBlockTexts {
 		texts[name] = "defaults:\n  attestation:\n" + indent(body, "    ")
 	}
-	for _, cases := range []map[string]string{syncYAMLFileTexts, syncYAMLParityTexts} {
+	for _, cases := range []map[string]string{syncYAMLFileTexts, syncYAMLParityTexts, syncYAMLParity2Texts} {
 		for name, text := range cases {
 			if _, dup := texts[name]; dup {
 				t.Fatalf("case %q is named twice", name)
@@ -214,8 +269,53 @@ func syncYAMLBlockVectors(t *testing.T) []syncYAMLBlockVector {
 			texts[name] = text
 		}
 	}
+	return texts
+}
+
+// Spec: §7.5.2 (defaults.attestation), §4.7.11 (Keys) — the Go entry points
+// read every case alike: ReadAttestationBlock, which podium sync runs, and
+// the schema decode of ReadConfigFile with CheckRepeatedKeys and
+// Defaults.AttestationBlock, which podium-mcp runs on a workspace file.
+func TestSyncYAMLBlock_EntryPointsAgree(t *testing.T) {
+	t.Parallel()
+	for name, text := range syncYAMLTexts(t) {
+		path := filepath.Join(t.TempDir(), "sync.yaml")
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		walk, werr := sync.ReadAttestationBlock(path)
+		decoded, derr := decodedBlock(path, []byte(text))
+		if (werr == nil) != (derr == nil) {
+			t.Errorf("%s: ReadAttestationBlock: %v; the schema decode: %v", name, werr, derr)
+			continue
+		}
+		if werr == nil && !reflect.DeepEqual(walk, decoded) {
+			t.Errorf("%s: ReadAttestationBlock reads %+v, the schema decode %+v", name, walk, decoded)
+		}
+	}
+}
+
+// decodedBlock reads the block of the file at path as podium-mcp reads a
+// workspace sync.yaml.
+func decodedBlock(path string, raw []byte) (*sync.AttestationBlock, error) {
+	cfg, err := sync.ReadConfigFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := sync.CheckRepeatedKeys(raw); err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return nil, nil
+	}
+	return cfg.Defaults.AttestationBlock(path)
+}
+
+// syncYAMLBlockVectors reads each case with pkg/sync.ReadAttestationBlock.
+func syncYAMLBlockVectors(t *testing.T) []syncYAMLBlockVector {
+	t.Helper()
 	var out []syncYAMLBlockVector
-	for name, text := range texts {
+	for name, text := range syncYAMLTexts(t) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "sync.yaml")
 		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
