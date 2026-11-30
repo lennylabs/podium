@@ -254,7 +254,8 @@ From 0.8.0, a registry under `oidc-jwt` stops trusting its cached JWKS once the 
 
 - With the defaults, authenticated callers become anonymous at most 10 minutes after the registry's last successful JWKS fetch while the IdP stays unreachable, and they are authenticated again on the first successful refresh. A deployment that needs a longer window sets `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` or `identity_provider.jwks_stale_grace_seconds`. A longer window also keeps a withdrawn key trusted for longer.
 - The setting takes an integer number of seconds from 0 to 86400. Any other value, such as `60s`, refuses startup with `config.invalid`.
-- The registry refreshes the JWKS in the background, so a request no longer waits for a refresh during an IdP outage. A request past the grace is anonymous at once. With a grace of 0, the first token-bearing request after each `jwks_cache_ttl_seconds` expiry is anonymous while the refresh it starts runs; set a grace of at least a few seconds to avoid it.
+- The registry refreshes the JWKS in the background, so a request no longer waits for a refresh during an IdP outage. A request past the grace is anonymous at once. With a grace of 0, every token-bearing request is anonymous from each `jwks_cache_ttl_seconds` expiry until the refresh that the first such request starts completes; set a grace of at least a few seconds to avoid it.
+- An IdP that replaces key material under an unchanged `kid` has its new tokens rejected with `auth.untrusted_token` until the cached set reaches the TTL and the following refresh completes. 0.7.0 refreshed on the first request after the TTL before it verified the token.
 - After a failed JWKS fetch, the registry waits 2 to 4 seconds before it fetches again.
 - A rollback to 0.7.0 needs no step. 0.7.0 ignores the setting.
 

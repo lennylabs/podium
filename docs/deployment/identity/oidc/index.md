@@ -98,11 +98,13 @@ On a registry that enables the browser flow (see [Web UI](../#web-ui)), a reques
 
 The registry refreshes the cached JWKS in the background. The first request that finds the cached set older than `jwks_cache_ttl_seconds` starts a refresh and does not wait for it. Until the set's age reaches `jwks_cache_ttl_seconds` plus `jwks_stale_grace_seconds`, that request and the ones after it verify against the cached set. From that point, every request that carries a token is anonymous and sees public visibility only, until a refresh succeeds. Each such request also starts a refresh when none is running.
 
-The grace bounds how long a key the IdP has withdrawn keeps verifying while the registry cannot reach the IdP. A shorter grace narrows that window, and it also makes authenticated callers anonymous sooner during an IdP outage. A grace of `0` stops trusting the cached set as soon as it is older than the TTL, so with a grace of `0` the first token-bearing request after each TTL expiry is anonymous while the refresh it starts runs.
+The grace bounds how long a key the IdP has withdrawn keeps verifying while the registry cannot reach the IdP. A shorter grace narrows that window, and it also makes authenticated callers anonymous sooner during an IdP outage. A grace of `0` stops trusting the cached set as soon as it is older than the TTL, so with a grace of `0` every token-bearing request is anonymous from each TTL expiry until the refresh that the first such request starts completes. On a busy registry that covers every request arriving during the fetch round trip.
 
 Two requests wait for a fetch, each for at most the 10-second fetch timeout: a request made before any key set has been fetched, and a request whose token presents a `kid` absent from a cached set inside the grace. The second waits so that a signing key the IdP has just added verifies on its first use. The registry runs one discovery or JWKS fetch at a time, and a request that needs a fetch while one is in progress uses that fetch.
 
 After a fetch fails, the registry starts no further fetch for a backoff of 2 to 4 seconds, drawn at random for each failure. During the backoff a request starts no fetch and waits for none, so a token whose `kid` is absent from the cached set is rejected with `auth.untrusted_token` at once. The first successful fetch ends the backoff.
+
+A `kid` the cached set already publishes starts no refresh. An IdP that replaces the key material under an unchanged `kid` therefore has its newly signed tokens rejected with `auth.untrusted_token` until the cached set reaches `jwks_cache_ttl_seconds` and the refresh that follows completes. A burst of `auth.untrusted_token` right after such a rotation has this cause. Rotating to a new `kid`, as IdPs normally do, avoids it, because a token with an unknown `kid` waits for a refresh.
 
 ## Cookbooks
 
