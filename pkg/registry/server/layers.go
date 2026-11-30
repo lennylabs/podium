@@ -391,27 +391,48 @@ func (e *LayerEndpoint) WithGroupResolver(fn layer.GroupResolver) *LayerEndpoint
 // Spec: §4.6, §7.3.1
 func (e *LayerEndpoint) readableBy(r *http.Request, caller layer.Identity, configs []store.LayerConfig) []LayerObject {
 	out := make([]LayerObject, 0, len(configs))
-	// Spec: §7.3.1 — a public-mode registry returns the whole list to every
-	// caller; its admin callback is the operator token check, which decides
-	// writes and must not narrow the read.
-	if e.publicMode || e.authAdmin(r) == nil {
-		for _, c := range configs {
-			out = append(out, wireLayer(c))
-		}
-		return out
-	}
-	if !caller.IsAuthenticated || caller.Sub == "" {
-		return out
-	}
+	whole := e.readsWholeList(r)
 	for _, c := range configs {
-		// VisibleWith takes a layer.Layer and reads its Visibility field.
-		// Precedence is unused on this read, so it stays at its zero value.
-		l := layer.Layer{ID: c.ID, Visibility: core.VisibilityOf(c)}
-		if layer.VisibleWith(l, caller, e.resolveGroup) {
+		if whole || e.callerSees(caller, c) {
 			out = append(out, wireLayer(c))
 		}
 	}
 	return out
+}
+
+// readsWholeList reports whether the request reads the tenant's whole layer
+// list under §7.3.1 Layer read visibility: on a public-mode registry, whose
+// admin callback is the operator token check that decides writes and must not
+// narrow the read, and for a caller the admin callback admits.
+//
+// Spec: §7.3.1 (Layer read visibility)
+func (e *LayerEndpoint) readsWholeList(r *http.Request) bool {
+	return e.publicMode || e.authAdmin(r) == nil
+}
+
+// callerSees reports whether a caller who does not read the whole list sees
+// cfg: it must resolve a verified subject, and the layer must be visible to it
+// under §4.6.
+//
+// Spec: §4.6, §7.3.1 (Layer read visibility)
+func (e *LayerEndpoint) callerSees(caller layer.Identity, cfg store.LayerConfig) bool {
+	if !caller.IsAuthenticated || caller.Sub == "" {
+		return false
+	}
+	// VisibleWith takes a layer.Layer and reads its Visibility field.
+	// Precedence is unused on this read, so it stays at its zero value.
+	l := layer.Layer{ID: cfg.ID, Visibility: core.VisibilityOf(cfg)}
+	return layer.VisibleWith(l, caller, e.resolveGroup)
+}
+
+// hiddenFromWriter reports whether the §7.3.1 list read withholds cfg from the
+// caller of a write. A write refuses such a layer as it refuses an ID that names
+// no layer, so a 403 that only an existing layer can earn does not tell the
+// caller that a layer it cannot list exists.
+//
+// Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
+func (e *LayerEndpoint) hiddenFromWriter(r *http.Request, cfg store.LayerConfig) bool {
+	return !e.readsWholeList(r) && !e.callerSees(e.caller(r), cfg)
 }
 
 // reportedRepo returns the repo a response reports for cfg. It redacts the
@@ -556,6 +577,26 @@ func (e *LayerEndpoint) lookupLayerForWrite(ctx context.Context, tenantID, id st
 		}
 	}
 	return store.LayerConfig{}, false, nil
+}
+
+// writableLayer reads the live layer id names for a write that acts on a stored
+// layer, and writes the refusal when there is none to act on: 404
+// registry.not_found with one message for an ID that names no live layer and
+// for a layer the list read withholds from the caller, and 500 for a store
+// failure. The caller then runs the layer write authorization rule.
+//
+// Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
+func (e *LayerEndpoint) writableLayer(w http.ResponseWriter, r *http.Request, tenantID, id string) (store.LayerConfig, bool) {
+	cfg, err := e.store.GetLayerConfig(r.Context(), tenantID, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		return store.LayerConfig{}, false
+	}
+	if err != nil || e.hiddenFromWriter(r, cfg) {
+		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
+		return store.LayerConfig{}, false
+	}
+	return cfg, true
 }
 
 // WithMaxUserLayers sets the deployment default for the §7.3.1
@@ -1575,9 +1616,8 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "id query param is required")
 		return
 	}
-	cfg, err := e.store.GetLayerConfig(r.Context(), tenantID, id)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "registry.not_found", err.Error())
+	cfg, ok := e.writableLayer(w, r, tenantID, id)
+	if !ok {
 		return
 	}
 	// before is the stored record every later comparison reads: what the
@@ -2236,7 +2276,9 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if !found {
+	// Spec: §7.3.1 (Write refusals for a layer the caller cannot see) — a
+	// tombstoned layer the soft-deleted list arm withholds reads as absent.
+	if !found || e.hiddenFromWriter(r, cfg) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no recoverable layer: "+id)
 		return
 	}
@@ -2285,13 +2327,8 @@ func (e *LayerEndpoint) unregister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "id query param required")
 		return
 	}
-	cfg, err := e.store.GetLayerConfig(r.Context(), tenantID, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
-		} else {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
-		}
+	cfg, ok := e.writableLayer(w, r, tenantID, id)
+	if !ok {
 		return
 	}
 	// spec: §7.3.1 — the layer-write authorization rule.
@@ -2356,7 +2393,8 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	// Verify the caller is authorized for each affected layer.
 	for _, id := range req.Order {
 		l, ok := byID[id]
-		if !ok {
+		// Spec: §7.3.1 (Write refusals for a layer the caller cannot see).
+		if !ok || e.hiddenFromWriter(r, l) {
 			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
 			return
 		}
@@ -2460,13 +2498,8 @@ func (e *LayerEndpoint) reingest(w http.ResponseWriter, r *http.Request) {
 		}
 		bg = &BreakGlass{Justification: body.Justification, Approvers: body.Approvers}
 	}
-	cfg, err := e.store.GetLayerConfig(r.Context(), tenantID, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
-		} else {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
-		}
+	cfg, ok := e.writableLayer(w, r, tenantID, id)
+	if !ok {
 		return
 	}
 	// spec: §7.3.1 — the layer-write authorization rule runs after the layer

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/layer/source"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
@@ -548,11 +549,11 @@ func TestRestore_GuardBranches(t *testing.T) {
 		if err := st.CreateTenant(context.Background(), store.Tenant{ID: tenantID}); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
-		// Seed and soft-delete an admin-defined (non-user-defined) layer so
-		// the deleted-list lookup finds a recoverable layer the caller is not
-		// authorized to restore.
+		// Seed and soft-delete a public admin-defined (non-user-defined)
+		// layer so the deleted-list lookup finds a recoverable layer the
+		// caller sees and is not authorized to restore.
 		if err := st.PutLayerConfig(context.Background(), store.LayerConfig{
-			TenantID: tenantID, ID: "org-shared", SourceType: "local", LocalPath: "/tmp/x",
+			TenantID: tenantID, ID: "org-shared", SourceType: "local", LocalPath: "/tmp/x", Public: true,
 		}); err != nil {
 			t.Fatalf("PutLayerConfig: %v", err)
 		}
@@ -560,7 +561,10 @@ func TestRestore_GuardBranches(t *testing.T) {
 			t.Fatalf("DeleteLayerConfig: %v", err)
 		}
 		e := NewLayerEndpoint(st, tenantID, NewModeTracker()).
-			WithAdminAuth(func(*http.Request) error { return ErrAdminRequired })
+			WithAdminAuth(func(*http.Request) error { return ErrAdminRequired }).
+			WithIdentityResolver(func(*http.Request) (layer.Identity, error) {
+				return layer.Identity{Sub: "bob", IsAuthenticated: true}, nil
+			})
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/v1/layers/restore?id=org-shared", nil)
 		e.restore(rec, req)
