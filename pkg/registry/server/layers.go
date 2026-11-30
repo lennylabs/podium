@@ -2584,6 +2584,11 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 		if c.Removed {
 			entry["removed"] = true
 		}
+		// Spec: §7.3.1 (A version another layer holds) — a conflict another
+		// layer's concurrent ingest caused says so.
+		if c.Concurrent {
+			entry["concurrent"] = true
+		}
 		conflicts = append(conflicts, entry)
 	}
 	// A snapshot whose only outcome is conflicts (nothing accepted, nothing
@@ -2671,6 +2676,10 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 //
 // Spec: §7.3.1 (Removed artifacts)
 func conflictMessage(c ingest.ConflictReport) string {
+	if c.Concurrent {
+		return fmt.Sprintf("same-version conflict: another layer's ingest stored %s@%s while this cycle ran; the layer's next ingest stores the artifact",
+			c.ArtifactID, c.Version)
+	}
 	if c.Removed {
 		return fmt.Sprintf("same-version conflict: %s@%s is a removed version, which only the layer that contributed it serves again, by a reingest of the same content or, when the layer's unregister removed it, a restore of the layer, until the registry purges it; bump the version",
 			c.ArtifactID, c.Version)

@@ -479,6 +479,14 @@ type ConflictReport struct {
 	// soft-deleted row this cycle cannot restore, which holds the version
 	// whatever the new content hash is.
 	Removed bool
+	// Concurrent reports a conflict that another layer's concurrent ingest
+	// caused: a registry-assigned version it took, or a user-defined layer's
+	// row that outlasted an admin-defined layer's takeover rounds. The
+	// layer's next ingest stores the artifact, so the report carries no hash
+	// and does not direct the author to change the version.
+	//
+	// Spec: §7.3.1 (A version another layer holds)
+	Concurrent bool
 }
 
 // RejectedArtifact names an artifact rejected at ingest with a reason.
@@ -1302,11 +1310,13 @@ func (p *manifestPlacer) commitConflict(ctx context.Context, rows []store.Manife
 		out.OldHash = existing.ContentHash
 		return placement{conflict: out}
 	}
+	// The collision step already refused an authored version that a row of
+	// another layer in rows holds, and a registry-assigned version lies above
+	// every row in rows, so only the layer's own removed row can hold the
+	// version here. Matching only that layer's rows keeps another layer's
+	// hash out of the report in any case.
 	for _, row := range rows {
-		if row.Version == mr.Version && row.DeletedAt != nil {
-			if row.Layer != p.req.LayerID {
-				return p.heldByOtherLayer(row.Layer)
-			}
+		if row.Version == mr.Version && row.DeletedAt != nil && row.Layer == p.req.LayerID {
 			out.OldHash, out.Removed = row.ContentHash, true
 			break
 		}
@@ -1331,7 +1341,7 @@ func (p *manifestPlacer) heldByOtherLayer(holder string) placement {
 	// outlasted the takeover rounds is a hash-free conflict, and the next
 	// cycle takes it.
 	if p.rec.VersionAssigned || (p.takes() && p.exempt[holder]) {
-		return placement{conflict: &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash}}
+		return placement{conflict: &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash, Concurrent: true}}
 	}
 	rej := collisionRejection(p.req.TenantID, p.req.LayerID, mr.ArtifactID, holder)
 	return placement{rejected: &rej}
