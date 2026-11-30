@@ -1399,7 +1399,7 @@ POST /v1/layers/reorder
 |:--|:--|
 | `auth.token_expired`, `auth.untrusted_token`, `auth.untrusted_runtime` | The caller's credential fails verification under the configured identity provider's rule. This is checked before either authorization arm is evaluated. |
 | `auth.forbidden` | The registry verified the caller and neither arm authorizes it, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
-| `400 registry.invalid_argument` | The new order would move a layer declared in `registry.yaml` to another position. The message names the layer. No order is written. |
+| `400 registry.invalid_argument` | The request names a layer declared in `registry.yaml` at a position whose order differs from the one the layer stores. The message names that layer. No order is written. |
 | `404 registry.not_found` | A named layer is not registered. A layer unregistered after the reorder read it is left unregistered and is named in the message, and the reorder still writes the order of every other layer it names. |
 
 ### Update a layer
