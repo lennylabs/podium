@@ -28,6 +28,8 @@ The registry resolves the caller through the provider named by its `PODIUM_IDENT
 | `oidc-jwt` | The caller presents an IdP-signed token that the registry verifies itself. The registry checks the signature, `iss`, and `aud` against the issuer's JWKS. |
 | `trusted-headers` | An authenticating reverse proxy asserts the identity in `X-Podium-User-Sub`, `X-Podium-User-Email`, `X-Podium-User-Groups`, and `X-Podium-User-Org`, optionally authenticated with `X-Podium-Proxy-Secret`. |
 
+On a single-tenant registry with `PODIUM_EXPECTED_ORGANIZATION` set, a caller whose organization value (the `org_id` claim, or `X-Podium-User-Org` under `trusted-headers`) is absent or differs is anonymous on every route, so it holds no admin role and sees public visibility only. [Organization visibility](../deployment/content/access-control#organization-visibility) describes the setting.
+
 Under `oidc-jwt`, the token reaches the registry in one of two locations:
 
 - **The configured token header.** A gateway forwards the token there, or a CLI, an SDK, or another API client presents a token it acquired through the device-code flow.
@@ -2026,7 +2028,7 @@ List, single-read, and `PUT` responses mask the secret as `***`. `GET` and `DELE
 
 **Notes.**
 
-- On a multi-tenant registry, a request routed to no provisioned tenant is refused before any receiver is read. A single-tenant registry does not consult the organization value and serves every request against its sole tenant.
+- On a multi-tenant registry, a request routed to no provisioned tenant is refused before any receiver is read. A single-tenant registry does not route by the organization value and serves every request against its sole tenant. With `PODIUM_EXPECTED_ORGANIZATION` set, a caller of another organization or of none is anonymous and holds no admin role.
 - A `DELETE` of another tenant's receiver `id` returns `204 No Content` and leaves the receiver in place.
 - The registry wires the outbound webhook worker at startup, so these routes are mounted on every deployment.
 - Receivers are held in memory unless `PODIUM_WEBHOOK_STORE_PATH` names a file. With a file, the store reloads them on restart. The file stores each receiver under the ID of the tenant that registered it. The registry loads a row that carries no tenant ID and neither lists it nor delivers to it.

@@ -21,7 +21,7 @@ A layer's `visibility:` block takes one or more of these fields.
 | Field | Who matches |
 |:--|:--|
 | `public: true` | Anyone, including unauthenticated callers. |
-| `organization: true` | Any authenticated user in the tenant org. |
+| `organization: true` | Any authenticated caller in the layer's tenant. On a single-tenant registry, any caller the identity provider authenticates, as [Organization visibility](#organization-visibility) describes. |
 | `groups: [<oidc-group>, ...]` | Members of the listed OIDC groups. |
 | `users: [<user-id>, ...]` | The listed identifiers, matched by OIDC subject or [verified email](#verified-email). A user-defined layer matches its owner's subject only. |
 
@@ -30,6 +30,12 @@ Multiple fields combine as a union. A layer with `groups: [acme-finance]` and `u
 A `users` entry of an admin-defined layer matches a caller whose subject or whose email equals it. The identity provider issues subjects and emails from separate namespaces, so an entry admits two accounts when one account's subject equals the other's email. Declare `users` entries only on an identity provider whose subjects cannot take the value of another account's email, such as one that issues opaque subject identifiers.
 
 Each `groups` and `users` entry is a non-empty string with no control character, such as a line feed or a tab. The registry matches an entry exactly as written, including any surrounding white space. A layer registration or update that carries any other entry is refused with `registry.invalid_argument`, and so is a registration whose owner or implicit `users` entry, taken from the caller's identity, contains a control character. A `registry.yaml` declaration or a `.layer-config` file that carries any other entry stops the registry at startup with `config.invalid`.
+
+### Organization visibility
+
+A multi-tenant registry routes each caller to the tenant its organization value names, so `organization: true` admits the authenticated callers of the layer's tenant. A single-tenant registry does not use the organization value to route, so `organization: true` admits every caller the identity provider authenticates, whatever `org_id` claim or `X-Podium-User-Org` header the caller carries. An identity provider that authenticates the users of several organizations, such as an IdP application open to other tenants, admits all of them.
+
+Set `PODIUM_EXPECTED_ORGANIZATION` (`identity_provider.expected_organization`) on a single-tenant registry to admit one organization only. The registry compares the caller's organization value with the setting as an exact string: the `org_id` claim under `oidc-jwt` and `injected-session-token`, and the `X-Podium-User-Org` header under `trusted-headers`. A caller whose value is absent or differs is anonymous. It sees the `public: true` layers only, matches no `groups:` or `users:` entry, and holds neither a tenant admin role nor the instance-operator role. The rule has no exception for those roles, so the tokens or gateway identities of operators, administrators, and service accounts carry the expected organization value as well. A multi-tenant registry with the setting refuses to start with `config.invalid`.
 
 ### Verified email
 

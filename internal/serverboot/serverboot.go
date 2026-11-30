@@ -1672,10 +1672,11 @@ func run(ctx context.Context, stop func()) error {
 	// other unregistered value before this point.
 	verifierInstalled := false
 	providerSelected := false
-	// layerVerify is the request-time verifier the §7.3.1 layer endpoint uses
-	// to attribute user-defined layers and gate admin operations. It is the
-	// same verifier installed on the meta-tool server; nil leaves the layer
-	// endpoint on the anonymous resolver.
+	// layerVerify is the request-time verifier the selected provider builds,
+	// before the §6.3.3 expected-organization gate. Nothing reads it after
+	// gateIdentityVerifier: the meta-tool server, the §7.3.1 layer endpoint,
+	// and the admin gate take the gated readings the gate returns. nil leaves
+	// all of them on the anonymous resolver.
 	var layerVerify func(*http.Request) (layer.Identity, error)
 	if prov, err := selectIdentityProvider(cfg); err != nil {
 		return fmt.Errorf("identity provider %q: %w", cfg.identityProvider, err)
@@ -1700,9 +1701,7 @@ func run(ctx context.Context, stop func()) error {
 			}
 			sort.Strings(issuers)
 			log.Printf("identity provider: injected-session-token trusts runtime issuers %s (from %s)", strings.Join(issuers, ", "), runtimeKeysPath)
-			layerVerify = injectedTokenVerifier(runtimeKeys, cfg.oauthAudiences, cfg.idpGroupMapping,
-				identity.AcceptUnverifiedEmail(cfg.acceptUnverifiedEmail))
-			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
+			layerVerify = injectedLayerVerifier(cfg, runtimeKeys)
 			verifierInstalled = true
 			log.Printf("identity provider: injected-session-token (verifying runtime-signed JWTs)")
 		}
@@ -1719,8 +1718,7 @@ func run(ctx context.Context, stop func()) error {
 			if err := verifier.Prime(); err != nil {
 				return fmt.Errorf("oidc-jwt: issuer %q is unreachable at startup, refusing to start: %w", cfg.oauthIssuer, err)
 			}
-			layerVerify = oidcJWTVerifier(verifier, cfg.oauthTokenHeader, cfg.idpGroupMapping, cfg.webUIAuth)
-			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
+			layerVerify = oidcLayerVerifier(cfg, verifier)
 			verifierInstalled = true
 			// Spec: §6.3.3 — the accepted issuer set is the configured issuer
 			// plus the access_token_issuer the discovery document published,
@@ -1743,8 +1741,7 @@ func run(ctx context.Context, stop func()) error {
 			// §6.3.3: trust gateway-injected identity headers. The bind
 			// constraint (config.trusted_headers_public_bind) is enforced in
 			// StartupConfig.Validate before the store opens.
-			layerVerify = trustedHeadersVerifier(cfg.trustedProxySecret)
-			bootOpts = append(bootOpts, server.WithIdentityVerifier(layerVerify))
+			layerVerify = trustedHeadersLayerVerifier(cfg)
 			verifierInstalled = true
 			if cfg.trustedProxySecret != "" {
 				log.Printf("identity provider: trusted-headers (proxy secret required on every request)")
@@ -1752,6 +1749,17 @@ func run(ctx context.Context, stop func()) error {
 				log.Printf("identity provider: trusted-headers (no proxy secret; identity headers honored on every request)")
 			}
 		}
+	}
+
+	// Spec: §6.3.3 — one gate wraps whichever provider built layerVerify with
+	// the expected-organization check, and the meta-tool server, the layer
+	// endpoint, and the admin gate all read the caller through it.
+	gate := gateIdentityVerifier(cfg, layerVerify)
+	if gate.install != nil {
+		bootOpts = append(bootOpts, gate.install)
+	}
+	if verifierInstalled && cfg.expectedOrganization != "" {
+		log.Printf("identity provider: single-tenant registry admits only callers of organization %q; other callers are anonymous", cfg.expectedOrganization)
 	}
 
 	if cfg.multiTenant && verifierInstalled {
@@ -1825,7 +1833,7 @@ func run(ctx context.Context, stop func()) error {
 	// a user-defined layer to its authenticated registrant and gate
 	// admin-defined operations on the real identity rather than a hardcoded
 	// anonymous caller.
-	layerIdentity := layerIdentityResolver(layerVerify)
+	layerIdentity := gate.identity
 	layers := server.NewLayerEndpoint(st, tenantID, mode)
 	if cfg.multiTenant {
 		// §7.3.1 Tenant selection: a multi-tenant endpoint serves the tenant
@@ -1863,7 +1871,7 @@ func run(ctx context.Context, stop func()) error {
 		WithDeclaredLayers(cfg.isDeclaredLayer(tenantID)).
 		WithMaxUserLayers(cfg.maxUserLayers).
 		WithPublicBaseURL(cfg.publicURL).
-		WithIdentityResolver(layerCallerResolver(layerVerify)).
+		WithIdentityResolver(gate.caller).
 		WithGroupResolver(resolveGroup).
 		WithAdminAuth(func(r *http.Request) error {
 			// §7.3.1 Operator token in public mode: public mode authenticates
@@ -2413,6 +2421,12 @@ type Config struct {
 	// injected-session-token; false keeps an unverified email out of users:
 	// and SCIM member matching.
 	acceptUnverifiedEmail bool
+	// expectedOrganization is the §6.3.3 / §13.12 organization value every
+	// caller of a single-tenant registry must carry (PODIUM_EXPECTED_ORGANIZATION
+	// or identity_provider.expected_organization). Empty admits every caller
+	// the identity provider authenticates; validate refuses it on a
+	// multi-tenant registry.
+	expectedOrganization string
 	// operatorToken is PODIUM_OPERATOR_TOKEN (§13.12, environment only): the
 	// shared secret that admits a re-embed or overlap rebuild pass in public
 	// mode (§13.10). Empty refuses both passes there.
@@ -2715,6 +2729,7 @@ func (c *Config) Settings() []Setting {
 		{"operator_admins", strings.Join(c.operatorAdmins, ","), envOrSrc("PODIUM_OPERATOR_ADMINS", defaultSrc)},
 		{"idp_group_mapping", idpGroupMappingStr(c.idpGroupMapping), envOrSrc("PODIUM_IDP_GROUP_MAPPING", defaultSrc)},
 		{"identity_provider.accept_unverified_email", boolStr(c.acceptUnverifiedEmail), envOrSrc("PODIUM_ACCEPT_UNVERIFIED_EMAIL", yamlSrc)},
+		{"identity_provider.expected_organization", c.expectedOrganization, envOrSrc("PODIUM_EXPECTED_ORGANIZATION", yamlSrc)},
 		{"idp_group_mapping_strict", boolStr(c.idpGroupMappingStrict), envOrSrc("PODIUM_IDP_GROUP_MAPPING_STRICT", defaultSrc)},
 		{"store.type", c.storeType, envOrSrc("PODIUM_REGISTRY_STORE", defaultSrc)},
 		{"store.sqlite_path", c.sqlitePath, envOrSrc("PODIUM_SQLITE_PATH", defaultSrc)},
@@ -2808,6 +2823,7 @@ func LoadConfig() *Config {
 		metricsToken:                    os.Getenv("PODIUM_METRICS_TOKEN"),
 		metricsAddr:                     os.Getenv("PODIUM_METRICS_ADDR"),
 		acceptUnverifiedEmail:           isTrue(os.Getenv("PODIUM_ACCEPT_UNVERIFIED_EMAIL")),
+		expectedOrganization:            strings.TrimSpace(os.Getenv("PODIUM_EXPECTED_ORGANIZATION")),
 		multiTenant:                     isTrue(os.Getenv("PODIUM_MULTI_TENANT")),
 		operatorAdmins:                  parseBootstrapAdmins(os.Getenv("PODIUM_OPERATOR_ADMINS")),
 		storeType:                       envDefault("PODIUM_REGISTRY_STORE", "sqlite"),
@@ -3206,6 +3222,9 @@ func (c *Config) validate() error {
 	// after StartupConfig.Validate, so every refusal Validate returns keeps
 	// precedence (§13.10).
 	if err := multiTenantVerifierGuard(c.multiTenant, c.publicMode, c.identityProvider); err != nil {
+		return err
+	}
+	if err := expectedOrganizationGuard(c.multiTenant, c.expectedOrganization); err != nil {
 		return err
 	}
 	// §13.10 signing: --sign / PODIUM_SIGN accepts "registry-key" and "none",

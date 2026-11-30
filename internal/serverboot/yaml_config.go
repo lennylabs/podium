@@ -110,6 +110,7 @@ type yamlIdentityCfg struct {
 	Type                  string       `yaml:"type,omitempty"`
 	Audience              audienceList `yaml:"audience,omitempty"`
 	AuthorizationEndpoint string       `yaml:"authorization_endpoint,omitempty"`
+	ExpectedOrganization  string       `yaml:"expected_organization,omitempty"` // §6.3.3 single-tenant organization restriction
 	// §6.3.3 / §13.12 oidc-jwt keys.
 	Issuer              string `yaml:"issuer,omitempty"`
 	TokenHeader         string `yaml:"token_header,omitempty"`
@@ -581,6 +582,9 @@ func applyYAML(c *Config, y *yamlConfig) {
 	}
 	if y.Identity.AcceptUnverifiedEmail != nil && os.Getenv("PODIUM_ACCEPT_UNVERIFIED_EMAIL") == "" {
 		c.acceptUnverifiedEmail = *y.Identity.AcceptUnverifiedEmail
+	}
+	if org := strings.TrimSpace(y.Identity.ExpectedOrganization); c.expectedOrganization == "" && org != "" {
+		c.expectedOrganization = org
 	}
 	if c.oauthJWKSCacheTTLSeconds == 0 && y.Identity.JWKSCacheTTLSeconds != 0 {
 		c.oauthJWKSCacheTTLSeconds = y.Identity.JWKSCacheTTLSeconds
