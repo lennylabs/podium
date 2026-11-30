@@ -129,6 +129,12 @@ A purge of a version deletes its §4.7.11 attestation links, and the purge then 
 
 The purge of an unregistered layer deletes every version stored under the layer's ID in its tenant, whether or not the version is soft-deleted, so a layer later registered under that ID is served none of them. No read path serves a version whose layer is unregistered, whatever the state of the version's own record, and that holds on a registry in public mode and on one with no identity provider.
 
+The §4.7.3 dependency edges a layer's versions contribute follow the lifecycle of those versions: an unregister soft-deletes them, a restore serves again those the unregister soft-deleted, the purge of the layer deletes them, and `dependents_of` and the dependency ranking read no edge that is soft-deleted or whose layer is unregistered. An edge an earlier release stored names no layer, and these rules leave it as stored.
+
+A registration that writes a layer row the store does not hold live, which covers a `register` under a new or an unregistered ID and a registry start that seeds or registers again a declared or `--layer-path` layer, first soft-deletes every version and dependency edge that is still served under the layer's ID in its tenant. A row of an unregistered layer takes that layer's unregister time, so its purge follows the layer's recovery window, and a row whose layer the store does not hold takes the registration's time. A layer registered under an ID therefore starts with no served version of an earlier registration.
+
+The first start of a release that stores soft-deletes under these rules applies them once to the rows an earlier release left served. It soft-deletes each version whose layer the store holds soft-deleted, with that layer's unregister time, so a restore of the layer serves the version again, and each version whose layer the store does not hold, with the start's time, so the purge deletes it at the end of the recovery window. It runs after the start has seeded the declared and `--layer-path` layers, records its completion in the store as a §13.4 data migration does so that no later start runs it again, and logs the number of rows it soft-deleted under each rule.
+
 Retention rewrites only the file destination (§8.3). The receiving system of a stdout, HTTP, or OTLP destination owns the retention of the records it received.
 
 Optional sampling for high-volume low-sensitivity events (e.g., `domain.loaded` at 10% sample) reduces storage cost.
