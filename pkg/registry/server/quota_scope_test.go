@@ -111,3 +111,18 @@ func TestQuota_FailedUsageReadIsUnavailable(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §4.7.8 — a quota read for a tenant the store does not hold answers
+// 404 registry.not_found.
+func TestQuota_UnknownTenantIsNotFound(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	srv := server.New(core.New(st, "absent", nil),
+		server.WithIdentityResolver(func(*http.Request) layer.Identity { return layer.Identity{IsPublic: true} }))
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	status, body := readQuota(t, ts)
+	if status != http.StatusNotFound || body["code"] != "registry.not_found" {
+		t.Errorf("unknown tenant: %d %v, want 404 registry.not_found", status, body)
+	}
+}

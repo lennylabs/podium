@@ -72,6 +72,13 @@ func TestQuota_StorageScopeFollowsCaller(t *testing.T) {
 	}
 }
 
+// quotaTenantFails fails the tenant read with a store error.
+type quotaTenantFails struct{ store.Store }
+
+func (quotaTenantFails) GetTenant(context.Context, string) (store.Tenant, error) {
+	return store.Tenant{}, errors.New("connection refused")
+}
+
 // quotaListFails fails the manifest list.
 type quotaListFails struct{ store.Store }
 
@@ -97,5 +104,8 @@ func TestQuota_StoreFailures(t *testing.T) {
 	}
 	if _, err := core.New(mem, "absent", nil).Quota(ctx, layer.Identity{}, true); !errors.Is(err, core.ErrNotFound) {
 		t.Errorf("absent tenant: err = %v, want ErrNotFound", err)
+	}
+	if _, err := core.New(quotaTenantFails{mem}, "t", nil).Quota(ctx, layer.Identity{}, false); !errors.Is(err, core.ErrUnavailable) {
+		t.Errorf("a failed tenant read: err = %v, want ErrUnavailable", err)
 	}
 }
