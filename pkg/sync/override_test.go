@@ -304,9 +304,8 @@ func claudeCodeBudget(t *testing.T, ws string) sync.EffectiveListingBudget {
 }
 
 // Spec: §7.5.6, §7.5.2 — `podium sync save-as` writes the listing_budgets
-// block back with the keys and values it read, writes each alias as a copy of
-// the value it names, and fails without writing on an alias to a node that
-// encloses it.
+// block back with the keys and values it read, and fails without writing on
+// a sync.yaml that holds an anchor or an alias.
 func TestSaveAs_PreservesListingBudgets(t *testing.T) {
 	t.Parallel()
 
@@ -336,50 +335,45 @@ func TestSaveAs_PreservesListingBudgets(t *testing.T) {
 		}
 	})
 
-	aliased := map[string]string{
-		"merge key":   "x-ok: &ok {max_chars: 12000}\nlisting_budgets:\n  claude-code:\n    <<: *ok\n    check: error\n",
-		"block alias": "x-all: &all {claude-code: {max_chars: 12000, check: error}}\nlisting_budgets: *all\n",
+	t.Run("inline merge key", func(t *testing.T) {
+		t.Parallel()
+		ws := saveAsWorkspace(t, "listing_budgets:\n  claude-code:\n    <<: {max_chars: 12000}\n    check: error\n")
+		if _, err := sync.SaveAs(sync.SaveAsOptions{Target: ws, Profile: "team"}); err != nil {
+			t.Fatalf("SaveAs: %v", err)
+		}
+		got := claudeCodeBudget(t, ws)
+		if got.MaxChars != 12000 || got.Check != "error" {
+			t.Errorf("budget = %+v, want MaxChars 12000 and Check error", got)
+		}
+	})
+
+	// Spec: §7.5.2 (YAML anchors and aliases) — a sync.yaml with an anchor
+	// or an alias anywhere, inside listing_budgets or elsewhere, fails
+	// save-as before it writes sync.yaml or the lock.
+	anchored := map[string]string{
+		"merge key":         "x-ok: &ok {max_chars: 12000}\nlisting_budgets:\n  claude-code:\n    <<: *ok\n",
+		"block alias":       "x-all: &all {claude-code: {max_chars: 12000}}\nlisting_budgets: *all\n",
+		"enclosing alias":   "listing_budgets: &a {claude-code: {x: *a}}\n",
+		"anchor in profile": "profiles:\n  dev: {include: &i [\"a/**\"]}\n",
 	}
-	for name, doc := range aliased {
+	for name, doc := range anchored {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ws := saveAsWorkspace(t, doc)
-			if _, err := sync.SaveAs(sync.SaveAsOptions{Target: ws, Profile: "team"}); err != nil {
-				t.Fatalf("SaveAs: %v", err)
+			beforeCfg, _ := os.ReadFile(sync.ConfigPath(ws))
+			lockPath := filepath.Join(ws, ".podium", "sync.lock")
+			beforeLock, _ := os.ReadFile(lockPath)
+			_, err := sync.SaveAs(sync.SaveAsOptions{Target: ws, Profile: "team"})
+			if !errors.Is(err, sync.ErrYAMLAnchor) || !strings.Contains(err.Error(), "sync.yaml: line ") {
+				t.Fatalf("SaveAs error = %v, want the anchor refused with its line", err)
 			}
-			raw, err := os.ReadFile(sync.ConfigPath(ws))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.ContainsAny(string(raw), "*&") {
-				t.Errorf("rewritten sync.yaml holds an alias or anchor:\n%s", raw)
-			}
-			if _, err := sync.ReadConfig(ws); err != nil {
-				t.Fatalf("ReadConfig: %v", err)
-			}
-			got := claudeCodeBudget(t, ws)
-			if got.MaxChars != 12000 || got.Check != "error" {
-				t.Errorf("budget = %+v, want MaxChars 12000 and Check error", got)
+			afterCfg, _ := os.ReadFile(sync.ConfigPath(ws))
+			afterLock, _ := os.ReadFile(lockPath)
+			if !bytes.Equal(beforeCfg, afterCfg) || !bytes.Equal(beforeLock, afterLock) {
+				t.Errorf("a failed save-as changed sync.yaml or the lock")
 			}
 		})
 	}
-
-	t.Run("alias to an enclosing node", func(t *testing.T) {
-		t.Parallel()
-		ws := saveAsWorkspace(t, "listing_budgets: &a {claude-code: {x: *a}}\n")
-		beforeCfg, _ := os.ReadFile(sync.ConfigPath(ws))
-		lockPath := filepath.Join(ws, ".podium", "sync.lock")
-		beforeLock, _ := os.ReadFile(lockPath)
-		_, err := sync.SaveAs(sync.SaveAsOptions{Target: ws, Profile: "team"})
-		if err == nil || !strings.Contains(err.Error(), "listing_budgets") {
-			t.Fatalf("SaveAs error = %v, want one naming listing_budgets", err)
-		}
-		afterCfg, _ := os.ReadFile(sync.ConfigPath(ws))
-		afterLock, _ := os.ReadFile(lockPath)
-		if !bytes.Equal(beforeCfg, afterCfg) || !bytes.Equal(beforeLock, afterLock) {
-			t.Errorf("a failed save-as changed sync.yaml or the lock")
-		}
-	})
 }
 
 // Spec: §7.5.5, §7.5.8 — Override returns the re-materialization's Result for

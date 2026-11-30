@@ -413,7 +413,7 @@ func ReadConfig(workspace string) (*SyncConfig, error) {
 		return nil, err
 	}
 	cfg := &SyncConfig{}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	if err := decodeStateYAML(data, cfg); err != nil {
 		return nil, fmt.Errorf("sync.yaml: %w", err)
 	}
 	return cfg, nil
@@ -434,7 +434,7 @@ func readStateConfig(workspace string) (*SyncConfig, error) {
 		return nil, stateDirError(workspace, err)
 	}
 	cfg := &SyncConfig{}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	if err := decodeStateYAML(data, cfg); err != nil {
 		return nil, fmt.Errorf("sync.yaml: %w", err)
 	}
 	return cfg, nil
@@ -474,19 +474,10 @@ const configRelPath = ".podium/sync.yaml"
 // spec: §7.5.6 — a fresh sync.yaml is created "with the new profile and an
 // empty defaults: block".
 //
-// A `listing_budgets` block is encoded through a detached copy (detachNode),
-// because an alias in it can name an anchor under a key SyncConfig does not
-// hold, which the encoder would otherwise fail to resolve.
+// A `listing_budgets` block encodes as the node it was read as. The readers
+// refuse a sync.yaml that holds an anchor or an alias (parseStateYAML), so
+// the node refers to no anchor outside it.
 func marshalConfig(cfg *SyncConfig, ensureDefaults bool) ([]byte, error) {
-	if cfg.ListingBudgets.Kind != 0 {
-		detached, err := detachNode(&cfg.ListingBudgets)
-		if err != nil {
-			return nil, fmt.Errorf("sync.yaml: listing_budgets: %w", err)
-		}
-		cp := *cfg
-		cp.ListingBudgets = *detached
-		cfg = &cp
-	}
 	var node yaml.Node
 	if err := node.Encode(cfg); err != nil {
 		return nil, err
@@ -498,95 +489,6 @@ func marshalConfig(cfg *SyncConfig, ensureDefaults bool) ([]byte, error) {
 		}, node.Content...)
 	}
 	return yaml.Marshal(&node)
-}
-
-// detachNode returns a deep copy of n in which every alias is replaced by a
-// detached copy of the node it names and every anchor is cleared, so the copy
-// encodes without reference to any anchor outside it. Scalars, tags, styles,
-// `<<` merge keys, and values of the wrong type are copied as they are, and
-// yaml.v3 merges an inline `<<` mapping as it merged the alias. An alias that
-// names a node enclosing it is an error: yaml.v3 parses it into a cycle, which
-// has no finite copy.
-//
-// The block decodes into a yaml.Node, which yaml.v3 fills without expanding
-// any alias, so the decoder's alias limit never sees it. A copy that writes
-// each alias out in full grows exponentially with nested aliases, so a block
-// of a few hundred bytes would take minutes and gigabytes to copy. The copy
-// therefore applies the limit yaml.v3 applies to a decode, and a block that
-// passes it is an error.
-//
-// Spec: §7.5.6, §7.5.2
-func detachNode(n *yaml.Node) (*yaml.Node, error) {
-	d := detacher{onPath: map[*yaml.Node]bool{}}
-	return d.copy(n)
-}
-
-// detacher holds the state of one detachNode copy. onPath holds the nodes on
-// the copy path from the root to the node being copied, which detects an
-// alias to an enclosing node. nodes counts the nodes visited, aliased counts
-// those visited inside an alias, and aliasDepth is the number of aliases
-// being expanded on the current path, as yaml.v3's decoder counts them.
-type detacher struct {
-	onPath     map[*yaml.Node]bool
-	nodes      int
-	aliased    int
-	aliasDepth int
-}
-
-// copy copies n under the alias limit.
-func (d *detacher) copy(n *yaml.Node) (*yaml.Node, error) {
-	d.nodes++
-	if d.aliasDepth > 0 {
-		d.aliased++
-	}
-	if excessiveAliasing(d.nodes, d.aliased) {
-		return nil, errors.New("its aliases expand beyond the YAML decoder's limit (document contains excessive aliasing)")
-	}
-	if n.Kind == yaml.AliasNode {
-		if n.Alias == nil {
-			return nil, fmt.Errorf("unknown anchor %q referenced", n.Value)
-		}
-		if d.onPath[n.Alias] {
-			return nil, fmt.Errorf("alias *%s names a node that encloses it", n.Value)
-		}
-		d.aliasDepth++
-		defer func() { d.aliasDepth-- }()
-		return d.copy(n.Alias)
-	}
-	d.onPath[n] = true
-	defer delete(d.onPath, n)
-	cp := *n
-	cp.Anchor = ""
-	cp.Content = make([]*yaml.Node, len(n.Content))
-	for i, child := range n.Content {
-		c, err := d.copy(child)
-		if err != nil {
-			return nil, err
-		}
-		cp.Content[i] = c
-	}
-	return &cp, nil
-}
-
-// excessiveAliasing reports whether a walk that visited nodes nodes, aliased
-// of them inside an alias, passes the alias limit of gopkg.in/yaml.v3
-// (decode.go, allowedAliasRatio). The limit is the decoder's, so a block is
-// copied when a decode of the same nodes would succeed: up to 400,000 nodes
-// 99% may come from aliases, from 4,000,000 nodes 10% may, and the ratio
-// falls linearly between them.
-func excessiveAliasing(nodes, aliased int) bool {
-	const low, high = 400_000, 4_000_000
-	if aliased <= 100 || nodes <= 1000 {
-		return false
-	}
-	allowed := 0.99
-	switch {
-	case nodes >= high:
-		allowed = 0.10
-	case nodes > low:
-		allowed = 0.99 - 0.89*float64(nodes-low)/float64(high-low)
-	}
-	return float64(aliased)/float64(nodes) > allowed
 }
 
 // findConfigKey returns the value node for key in a mapping node, or nil.

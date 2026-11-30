@@ -60,20 +60,20 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 	if err != nil {
 		return nil, blockError(path, "cannot read the file: %v", err)
 	}
-	// Spec: §7.5.2 — the schema decode that podium-mcp runs (ReadConfigFile)
-	// runs here first, so a file it refuses, such as one whose aliases
-	// expand beyond yaml.v3's limit, loads for no consumer.
-	if err := yaml.Unmarshal(raw, &SyncConfig{}); err != nil {
+	// Spec: §7.5.2 — the anchor refusal and the schema decode that
+	// podium-mcp runs (ReadConfigFile) run here first, so a file they refuse
+	// loads for no consumer.
+	doc, err := parseStateYAML(raw)
+	if err != nil {
 		return nil, blockError(path, "%v", err)
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	if err := decodeDocument(doc, &SyncConfig{}); err != nil {
 		return nil, blockError(path, "%v", err)
 	}
-	if err := checkRepeatedKeys(&doc); err != nil {
+	if err := checkRepeatedKeys(doc); err != nil {
 		return nil, blockError(path, "%v", err)
 	}
-	return decodeAttestationBlock(path, attestationNode(&doc))
+	return decodeAttestationBlock(path, attestationNode(doc))
 }
 
 // CheckRepeatedKeys refuses a sync.yaml whose document gives one key twice
@@ -94,52 +94,16 @@ func CheckRepeatedKeys(data []byte) error {
 }
 
 // checkRepeatedKeys is CheckRepeatedKeys over a decoded document. It
-// refuses an alias cycle first, so no walker of the document recurses
-// without end.
+// refuses an anchor or an alias first (refuseAnchors), so no walker of the
+// document follows an alias.
 func checkRepeatedKeys(doc *yaml.Node) error {
-	if err := checkAliasCycles(doc); err != nil {
+	if err := refuseAnchors(doc); err != nil {
 		return err
 	}
 	if key, ok := repeatedKey(doc, map[*yaml.Node]bool{}); ok {
 		return fmt.Errorf("key %q is given twice in one mapping", key)
 	}
 	return nil
-}
-
-// checkAliasCycles refuses a document in which an alias names a node that
-// encloses it, such as "defaults: &d {<<: *d}" or "a: &a [*a]". yaml.v3
-// parses such a document into a yaml.Node without an error (its struct
-// decoder refuses a merge of an enclosing node, "anchor 'd' value contains
-// itself", and a reference to an anchor defined later is refused at parse
-// time, "unknown anchor"), and a walker that follows aliases or merge keys
-// would recurse until the stack overflows. Every reader of a sync.yaml runs
-// this check before any such walk (§7.5.2).
-//
-// Spec: §7.5.2 (defaults.attestation)
-func checkAliasCycles(doc *yaml.Node) error {
-	done := map[*yaml.Node]bool{}
-	var walk func(n *yaml.Node, onPath map[*yaml.Node]bool) error
-	walk = func(n *yaml.Node, onPath map[*yaml.Node]bool) error {
-		if n == nil || done[n] {
-			return nil
-		}
-		if n.Kind == yaml.AliasNode {
-			if onPath[n.Alias] {
-				return fmt.Errorf("alias *%s names a node that encloses it", n.Value)
-			}
-			return walk(n.Alias, onPath)
-		}
-		onPath[n] = true
-		for _, c := range n.Content {
-			if err := walk(c, onPath); err != nil {
-				return err
-			}
-		}
-		delete(onPath, n)
-		done[n] = true
-		return nil
-	}
-	return walk(doc, map[*yaml.Node]bool{})
 }
 
 // repeatedKey returns a scalar key that a mapping of the document gives
@@ -270,7 +234,8 @@ func lookupMerged(m *yaml.Node, key string) *yaml.Node {
 }
 
 // lookupMergedSeen is lookupMerged with the mappings already searched, so a
-// merge cycle that checkAliasCycles did not see ends rather than recursing.
+// merge cycle ends rather than recursing. A merge cycle needs an alias, which
+// the readers refuse (refuseAnchors), so the guard is defensive.
 func lookupMergedSeen(m *yaml.Node, key string, seen map[*yaml.Node]bool) *yaml.Node {
 	if seen[m] {
 		return nil

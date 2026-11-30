@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,9 +24,7 @@ func TestDefaultsAttestationBlock_MatchesTheFileReader(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sync.yaml")
 	for _, body := range []string{
-		"defaults:\n  attestation:\n    policy: require\n    policy_file: p.json\n    trusted_root_file: r.json\n    root_max_age: 24h\n    overlay: deny\n    pin_signers: true\n    layer_roots: {team: skills, other: &r docs}\n",
-		"x: &mode warn\ndefaults:\n  attestation:\n    policy: *mode\n",
-		"x: &blk {policy: none}\ndefaults:\n  attestation: *blk\n",
+		"defaults:\n  attestation:\n    policy: require\n    policy_file: p.json\n    trusted_root_file: r.json\n    root_max_age: 24h\n    overlay: deny\n    pin_signers: true\n    layer_roots: {team: skills, other: docs}\n",
 		"defaults: {}\n", "defaults:\n  attestation:\n", "defaults:\n  attestation: ~\n", "defaults:\n  attestation:\n    policy: ~\n",
 		"defaults:\n  attestation: require\n",
 		"defaults:\n  attestation:\n    polcy: require\n",
@@ -177,11 +176,12 @@ func TestAttestationBlock_Refusals(t *testing.T) {
 	}
 }
 
-// Spec: §7.5.2 — the key check follows YAML aliases, as the rest of the
-// file's decoding does.
-func TestCheckKnownKeys_Aliases(t *testing.T) {
+// Spec: §7.5.2 (YAML anchors and aliases) — the key check refuses an anchor
+// or an alias before it reads a key, so it never follows an alias.
+func TestCheckKnownKeys_RefusesAnchors(t *testing.T) {
 	t.Parallel()
-	if err := CheckKnownKeys([]byte("listing_budgets: &a {}\ndefaults: *a\n")); err != nil {
-		t.Errorf("an aliased defaults block: %v", err)
+	err := CheckKnownKeys([]byte("listing_budgets: &a {}\ndefaults: *a\n"))
+	if !errors.Is(err, ErrYAMLAnchor) || !strings.Contains(err.Error(), "line 1: anchor &a") {
+		t.Errorf("an aliased defaults block: err = %v, want the anchor refused", err)
 	}
 }

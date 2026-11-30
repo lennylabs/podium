@@ -22,9 +22,8 @@ func TestAttestationBlock_MergeKeysReadAlike(t *testing.T) {
 	p := filepath.Join(dir, "sync.yaml")
 	for _, body := range []string{
 		"defaults:\n  <<: {attestation: {policy: require}}\n",
-		"base: &b {attestation: {policy: warn}}\ndefaults:\n  <<: *b\n",
-		"x: &x {registry: r}\ny: &y {attestation: {policy: require}}\ndefaults:\n  <<: [*x, *y]\n",
-		"y: &y {attestation: {policy: require}}\ndefaults:\n  <<: *y\n  attestation: {policy: warn}\n",
+		"defaults:\n  <<: [{registry: r}, {attestation: {policy: require}}]\n",
+		"defaults:\n  <<: {attestation: {policy: require}}\n  attestation: {policy: warn}\n",
 		"<<: {defaults: {attestation: {policy: require}}}\n",
 		"defaults:\n  <<: {registry: r}\n",
 	} {
@@ -53,7 +52,7 @@ func TestReadAttestationBlock_RepeatedKeys(t *testing.T) {
 		"defaults:\n  attestation:\n    policy: none\ndefaults:\n  attestation:\n    policy: require\n",
 		"defaults:\n  attestation:\n    policy: none\n  attestation:\n    policy: require\n",
 		"profiles:\n  a: {}\n  a: {}\n",
-		"x: &a {k: 1, k: 2}\ndefaults: {attestation: *a}\n",
+		"x: {k: 1, k: 2}\ndefaults: {attestation: {policy: warn}}\n",
 	} {
 		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -61,12 +60,6 @@ func TestReadAttestationBlock_RepeatedKeys(t *testing.T) {
 		if _, err := ReadAttestationBlock(p); err == nil {
 			t.Errorf("%q loaded", body)
 		}
-	}
-	if err := os.WriteFile(p, []byte("a: &a {policy: warn}\ndefaults:\n  attestation: *a\n  registry: r\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := ReadAttestationBlock(p); err != nil || b == nil {
-		t.Errorf("an alias used once = %+v, %v", b, err)
 	}
 }
 
