@@ -116,7 +116,7 @@ registry:
     audience: https://podium.acme.com          # or api://podium, per IdP convention
 ```
 
-Each cookbook includes a `podium login` run from a developer machine. Where the flow completes, the command prints the identity it decodes from the ID token: the `sub`, the `email`, and the groups the token carries.
+Each cookbook includes a `podium login` run from a developer machine. Where the flow completes, the command prints the identity it decodes from the ID token: the `sub`, the `email`, and the groups the token carries. An email the ID token does not mark verified is printed with `(unverified)`, because the registry does not match it against `users:` entries or SCIM members.
 
 Every cookbook except Google Workspace ends with a credential the registry accepts. For Google, `podium login` caches an opaque access token that the verifier cannot parse, so that cookbook routes callers through a gateway instead.
 
