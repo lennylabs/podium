@@ -15,9 +15,9 @@ import (
 // committing after the takeover's last round does.
 type racingUserStore struct{ store.Store }
 
-func (s racingUserStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending) ([]store.TakenRow, error) {
+func (s racingUserStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending, claim store.LayerClaim) ([]store.TakenRow, error) {
 	if put == nil {
-		return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending)
+		return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending, claim)
 	}
 	racing := *put
 	racing.Layer, racing.ContentHash = "bob-notes", "sha256:bob"

@@ -103,7 +103,7 @@ func TestTakeArtifact_RacingSameBytesUserPut(t *testing.T) {
 				var terr error
 				wg.Add(2)
 				go func() { defer wg.Done(); _ = s.st.PutManifest(ctx, user) }()
-				go func() { defer wg.Done(); _, terr = s.st.TakeArtifact(ctx, s.tenant, id, &org, nil) }()
+				go func() { defer wg.Done(); _, terr = s.st.TakeArtifact(ctx, s.tenant, id, &org, nil, store.LayerClaim{}) }()
 				wg.Wait()
 				if terr != nil {
 					errs++
@@ -148,7 +148,7 @@ func TestTakeArtifact_RacingUserLinkWrite(t *testing.T) {
 				var werr, terr error
 				wg.Add(2)
 				go func() { defer wg.Done(); _, werr = s.st.WriteAttestations(ctx, s.tenant, "u", "", w) }()
-				go func() { defer wg.Done(); _, terr = s.st.TakeArtifact(ctx, s.tenant, id, &org, nil) }()
+				go func() { defer wg.Done(); _, terr = s.st.TakeArtifact(ctx, s.tenant, id, &org, nil, store.LayerClaim{}) }()
 				wg.Wait()
 				if werr != nil || terr != nil {
 					errs++
@@ -203,7 +203,7 @@ func TestTakeArtifact_MultiVersionLinkWriteNoDeadlock(t *testing.T) {
 					defer wg.Done()
 					_, werr = s.st.WriteAttestations(ctx, s.tenant, "u", "", store.AttestationWrites{Versions: vs})
 				}()
-				go func() { defer wg.Done(); _, terr = s.st.TakeArtifact(ctx, s.tenant, id, &org, nil) }()
+				go func() { defer wg.Done(); _, terr = s.st.TakeArtifact(ctx, s.tenant, id, &org, nil, store.LayerClaim{}) }()
 				wg.Wait()
 				for _, e := range []error{werr, terr} {
 					if e != nil {

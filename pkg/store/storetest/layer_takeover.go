@@ -55,8 +55,11 @@ func takeArtifact(t *testing.T, s store.Store) {
 	} {
 		must(t, s.PutManifest(ctx, r))
 	}
-	must(t, s.PutDependency(ctx, "t", store.DependencyEdge{From: "x", To: "y", Kind: "delegates_to"}, ""))
-	must(t, s.PutDependency(ctx, "t", store.DependencyEdge{From: "y", To: "x", Kind: "delegates_to"}, ""))
+	// Spec: §4.6 — the takeover deletes the edges the user-defined layers'
+	// versions of x recorded and keeps the admin-defined layer's own.
+	must(t, s.PutDependency(ctx, "t", store.DependencyEdge{From: "x", To: "y", Kind: "delegates_to", Layer: "bob"}, ""))
+	must(t, s.PutDependency(ctx, "t", store.DependencyEdge{From: "x", To: "y", Kind: "mcpServers", Layer: "org"}, ""))
+	must(t, s.PutDependency(ctx, "t", store.DependencyEdge{From: "y", To: "x", Kind: "delegates_to", Layer: "bob"}, ""))
 	must(t, s.ReplaceOverlapRecords(ctx, "t", store.OverlapComputation{ArtifactID: "x", Version: "1.0.0", ComputedAt: at},
 		[]store.OverlapRecord{{Owner: "x", OwnerVersion: "1.0.0", Peer: "y", PeerVersion: "1.0.0", Similarity: 0.9, ComputedAt: at}}))
 	must(t, s.ReplaceOverlapRecords(ctx, "t", store.OverlapComputation{ArtifactID: "y", Version: "1.0.0", ComputedAt: at},
@@ -135,14 +138,14 @@ func takeArtifact(t *testing.T, s store.Store) {
 	// one comparison with the takeover below.
 	clash := row("t", "x", "3.0.0", "org")
 	clash.ContentHash = "sha256:other"
-	_, clashErr := s.TakeArtifact(ctx, "t", "x", &clash, nil)
-	takenZ, errZ := s.TakeArtifact(ctx, "t", "z", nil, nil)
+	_, clashErr := s.TakeArtifact(ctx, "t", "x", &clash, nil, store.LayerClaim{})
+	takenZ, errZ := s.TakeArtifact(ctx, "t", "z", nil, nil, store.LayerClaim{})
 	got := fmt.Sprintf("refused: %v, unchanged: %v, take of z: %d %v",
 		errors.Is(clashErr, store.ErrImmutableViolation), view() == before, len(takenZ), errZ)
 
 	put := row("t", "x", "1.0.0", "org")
 	putPending := pending(put)
-	taken, err := s.TakeArtifact(ctx, "t", "x", &put, &putPending)
+	taken, err := s.TakeArtifact(ctx, "t", "x", &put, &putPending, store.LayerClaim{})
 	must(t, err)
 	var tv []string
 	for _, r := range taken {
@@ -158,7 +161,7 @@ func takeArtifact(t *testing.T, s store.Store) {
 		"t: x@1.0.0 org, x@3.0.0 org, y@1.0.0 bob",
 		"u: x@1.0.0 bob",
 		"pending: x@1.0.0",
-		"edges into y: 0, into x: 1",
+		"edges into y: 1, into x: 1",
 		"overlaps: ", "computations: y",
 		"bundles: d-org",
 		"links: [x@3.0.0 p/public-good/iss/id=d-org:verified:k]",

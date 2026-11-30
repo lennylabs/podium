@@ -35,7 +35,7 @@ func TestTakeArtifact_StatementFailureChangesNothing(t *testing.T) {
 				t.Fatalf("drop %s: %v", table, err)
 			}
 			put := ManifestRecord{TenantID: "t", ArtifactID: "x", Version: "2.0.0", Layer: "org", ContentHash: "sha256:org"}
-			if _, err := s.TakeArtifact(ctx, "t", "x", &put, nil); err == nil {
+			if _, err := s.TakeArtifact(ctx, "t", "x", &put, nil, LayerClaim{}); err == nil {
 				t.Fatalf("takeover without %s: got nil, want an error", table)
 			}
 			// The rows are read directly: the served read joins the layer

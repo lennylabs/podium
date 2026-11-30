@@ -64,17 +64,6 @@ func rebuildTenantLegacyEdges(ctx context.Context, st store.Store, tenantID stri
 	return st.RebuildLegacyEdges(ctx, tenantID, ingest.StoredVersionEdges(recs))
 }
 
-// startUnservedPass runs the pass at a start and logs a failure instead of
-// stopping the start: the failure can be confined to a tenant schema another
-// process is creating, and the next store retention sweep retries it.
-//
-// Spec: §8.4
-func startUnservedPass(ctx context.Context, st store.Store, now time.Time, logf func(string, ...any)) {
-	if err := tombstoneUnservedRows(ctx, st, now, logf); err != nil {
-		logf("warning: %v; the next store retention sweep retries it", err)
-	}
-}
-
 // rebuildLegacyEdges replaces, in each tenant, the dependency edges an
 // earlier release stored with no layer by the edges its stored versions
 // record, and logs each tenant it changed.

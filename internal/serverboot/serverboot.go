@@ -1386,10 +1386,11 @@ func run(ctx context.Context, stop func()) error {
 		// Spec: §8.4 — at each start, after the seed and the --layer-path
 		// bootstrap, the rows an earlier release left served on an
 		// unregistered or absent layer are soft-deleted; each store retention
-		// sweep runs the same pass. A failure is logged rather than fatal:
-		// it can be confined to a tenant schema another process is creating,
-		// and the next sweep retries it.
-		startUnservedPass(ctx, st, time.Now().UTC(), log.Printf)
+		// sweep runs the same pass. A failure is retried with backoff for a
+		// few minutes before the start serves, then every minute in the
+		// background; it does not stop the start, because it can be confined
+		// to a tenant schema another process is creating.
+		startUnservedPass(ctx, st, log.Printf)
 	}
 	bootLayers := append(declared, pathLayers...)
 	// §6.3.1: a multi-tenant registry binds to a no-data tenant; every request

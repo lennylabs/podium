@@ -24,9 +24,14 @@ func takenVersions(taken []TakenRow) []string {
 // put is refused.
 //
 // Spec: §4.6 (Collisions)
-func (s *Memory) TakeArtifact(_ context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending) ([]TakenRow, error) {
+func (s *Memory) TakeArtifact(_ context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending, claim LayerClaim) ([]TakenRow, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Spec: §7.3.1 (Removed artifacts), §4.6 — the takeover applies only
+	// while the admin-defined layer holds the cycle's claim.
+	if claim.Claim != "" && !s.holdsClaimLocked(tenantID, claim.Layer, claim.Claim) {
+		return nil, ErrIngestSuperseded
+	}
 	var taken []TakenRow
 	for _, rec := range s.manifests {
 		if rec.TenantID == tenantID && rec.ArtifactID == artifactID && s.userDefinedLocked(tenantID, rec.Layer) {
@@ -63,7 +68,8 @@ func (s *Memory) userDefinedLocked(tenantID, layerID string) bool {
 // deleteTakenLocked deletes the taken rows of artifactID and what the store
 // keeps under them: their outbox entries, the overlap records that name them
 // as a peer, the overlap records and computation of the ID, the dependency
-// edges of the ID, and the attestation links no stored version holds.
+// edges of the ID that a user-defined layer recorded, and the attestation
+// links no stored version holds.
 func (s *Memory) deleteTakenLocked(tenantID, artifactID string, taken []TakenRow) {
 	if len(taken) == 0 {
 		return
@@ -82,7 +88,7 @@ func (s *Memory) deleteTakenLocked(tenantID, artifactID string, taken []TakenRow
 	delete(s.overlapRuns[tenantID], artifactID)
 	kept := s.deps[tenantID][:0]
 	for _, e := range s.deps[tenantID] {
-		if e.edge.From != artifactID {
+		if e.edge.From != artifactID || !s.userDefinedLocked(tenantID, e.edge.Layer) {
 			kept = append(kept, e)
 		}
 	}
@@ -93,12 +99,21 @@ func (s *Memory) deleteTakenLocked(tenantID, artifactID string, taken []TakenRow
 // TakeArtifact is the SQLite form of the §4.6 takeover, in one transaction.
 //
 // Spec: §4.6 (Collisions)
-func (s *SQLite) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending) ([]TakenRow, error) {
+func (s *SQLite) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending, claim LayerClaim) ([]TakenRow, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Spec: §7.3.1 (Removed artifacts), §4.6 — the claim's no-op update is
+	// the transaction's first statement and a write, so it takes the write
+	// lock at once, and an unregister that cleared the claim leaves the
+	// takeover nothing to change.
+	if claim.Claim != "" {
+		if err := sqliteLockClaim(ctx, tx, tenantID, claim.Layer, claim.Claim); err != nil {
+			return nil, err
+		}
+	}
 	taken, err := takeAndPlace(ctx, tx, sqliteTakeSQL, tenantID, artifactID, put, func() error {
 		return sqlitePlaceManifest(ctx, tx, *put, pending)
 	})
@@ -112,7 +127,7 @@ func (s *SQLite) TakeArtifact(ctx context.Context, tenantID, artifactID string, 
 // in the tenant's schema; the outbox entries live in the public schema.
 //
 // Spec: §4.6 (Collisions)
-func (p *Postgres) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending) ([]TakenRow, error) {
+func (p *Postgres) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending, claim LayerClaim) ([]TakenRow, error) {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -123,8 +138,21 @@ func (p *Postgres) TakeArtifact(ctx context.Context, tenantID, artifactID string
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Spec: §8.4 — the locks in their one order: the per-tenant lock, shared
+	// with other takeovers, then the claimed layer row, then the ID's lock.
+	// A registration, an unregister, a restore, and the unserved-row pass
+	// take the tenant lock exclusively first, so none of them holds a row
+	// this transaction waits for while it waits for this one.
+	if err := pgLockTenantLayersShared(ctx, tx); err != nil {
+		return nil, err
+	}
+	if claim.Claim != "" {
+		if err := postgresHoldsClaim(ctx, tx, tenantID, claim.Layer, claim.Claim); err != nil {
+			return nil, err
+		}
+	}
 	// Spec: §4.6, §4.7.11 (Link ownership) — the takeover and a link write of
-	// the same ID take the ID's lock first and so run one after the other.
+	// the same ID take the ID's lock and so run one after the other.
 	if err := lockArtifactIDs(ctx, tx, tenantID, artifactID); err != nil {
 		return nil, err
 	}
@@ -149,8 +177,9 @@ const takeAttempts = 3
 // rows of artifactID that a user-defined layer holds and then places put.
 // When the store refuses put because a user-defined layer's row, committed
 // after the round's deletion, holds its version, the next round takes that
-// row as well. Under SQLite the deletion is the transaction's first statement,
-// so the transaction holds the write lock from the start and no other writer
+// row as well. Under SQLite the transaction's first statement is a write, the
+// claim's no-op update or else the deletion, so the transaction holds the
+// write lock from the start and no other writer
 // commits inside it; under Postgres's read committed isolation such a put can
 // commit between two statements, which the rounds cover.
 //
@@ -203,15 +232,18 @@ type takeSQL struct {
 }
 
 var sqliteTakeSQL = takeSQL{
-	// The deletion is the transaction's first statement, so SQLite takes the
-	// write lock under the busy timeout at once rather than upgrading a read
-	// snapshot, which fails with SQLITE_BUSY once another writer committed.
+	// The deletion is the transaction's first statement when the takeover
+	// checks no claim, and the claim's no-op update precedes it otherwise;
+	// either way SQLite takes the write lock under the busy timeout at once
+	// rather than upgrading a read snapshot, which fails with SQLITE_BUSY once
+	// another writer committed.
 	deleteTaken: `DELETE FROM manifests WHERE tenant_id = ? AND artifact_id = ?
 		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = ? AND user_defined = 1)
 		RETURNING layer, version`,
 	countUserHolder: `SELECT COUNT(*) FROM manifests WHERE tenant_id = ? AND artifact_id = ? AND version = ?
 		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = ? AND user_defined = 1)`,
-	deleteEdges:         `DELETE FROM dependencies WHERE tenant_id = ? AND from_artifact = ?`,
+	deleteEdges: `DELETE FROM dependencies WHERE tenant_id = ? AND from_artifact = ?
+		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = ? AND user_defined = 1)`,
 	deleteOwnedOverlaps: `DELETE FROM semantic_overlap_records WHERE tenant_id = ? AND owner_id = ?`,
 	deleteComputation:   `DELETE FROM semantic_overlap_computations WHERE tenant_id = ? AND artifact_id = ?`,
 	deleteOutbox:        `DELETE FROM vector_pending WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
@@ -225,7 +257,8 @@ var postgresTakeSQL = takeSQL{
 		RETURNING layer, version`,
 	countUserHolder: `SELECT COUNT(*) FROM manifests WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3
 		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = $4 AND user_defined)`,
-	deleteEdges:         `DELETE FROM dependencies WHERE tenant_id = $1 AND from_artifact = $2`,
+	deleteEdges: `DELETE FROM dependencies WHERE tenant_id = $1 AND from_artifact = $2
+		AND layer IN (SELECT id FROM layer_configs WHERE tenant_id = $3 AND user_defined)`,
 	deleteOwnedOverlaps: `DELETE FROM semantic_overlap_records WHERE tenant_id = $1 AND owner_id = $2`,
 	deleteComputation:   `DELETE FROM semantic_overlap_computations WHERE tenant_id = $1 AND artifact_id = $2`,
 	deleteOutbox:        `DELETE FROM public.vector_pending WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
@@ -249,7 +282,12 @@ func takeRows(ctx context.Context, tx sqlExec, q takeSQL, tenantID, artifactID s
 	if len(taken) == 0 {
 		return nil, nil
 	}
-	for _, stmt := range []string{q.deleteEdges, q.deleteOwnedOverlaps, q.deleteComputation} {
+	// Spec: §4.6 — the edges go with the user-defined layers' versions; the
+	// admin-defined layer's own edges for the ID stay.
+	if _, err := tx.ExecContext(ctx, q.deleteEdges, tenantID, artifactID, tenantID); err != nil {
+		return nil, fmt.Errorf("store: delete what %s keeps: %w", artifactID, err)
+	}
+	for _, stmt := range []string{q.deleteOwnedOverlaps, q.deleteComputation} {
 		if _, err := tx.ExecContext(ctx, stmt, tenantID, artifactID); err != nil {
 			return nil, fmt.Errorf("store: delete what %s keeps: %w", artifactID, err)
 		}

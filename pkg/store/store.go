@@ -305,6 +305,14 @@ type AdminGrant struct {
 	Granted time.Time
 }
 
+// LayerClaim names the §7.3.1 ingest claim a store write applies under: the
+// layer and the claim the layer must hold. An empty Claim writes
+// unconditionally.
+type LayerClaim struct {
+	Layer string
+	Claim string
+}
+
 // TakenRow is one manifest row the §4.6 takeover deleted: the user-defined
 // layer that held it and its version.
 type TakenRow struct {
@@ -676,15 +684,18 @@ type Store interface {
 	// stored record is user-defined when the transaction runs, with what the
 	// store keeps under those rows: their vector outbox entries, the overlap
 	// records that name them as a peer, the overlap records and computation
-	// entry of artifactID, the dependency edges from artifactID, and the
-	// attestation links and bundles no stored version holds afterwards. It
-	// deletes nothing when no such row exists. With put set, it then places
-	// put as PutManifest does, or as PutManifestWithVectorPending does when
-	// pending is set, and a put the store refuses, such as with
-	// ErrImmutableViolation, rolls the whole transaction back, so the
-	// user-defined rows stay. It returns the rows it deleted. The §8.4
-	// recovery window does not apply to them.
-	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending) ([]TakenRow, error)
+	// entry of artifactID, the dependency edges from artifactID that a
+	// user-defined layer recorded, and the attestation links and bundles no
+	// stored version holds afterwards. It deletes nothing when no such row
+	// exists. With put set, it then places put as PutManifest does, or as
+	// PutManifestWithVectorPending does when pending is set, and a put the
+	// store refuses, such as with ErrImmutableViolation, rolls the whole
+	// transaction back, so the user-defined rows stay. With claim set, the
+	// transaction first checks that the live layer claim.Layer holds
+	// claim.Claim and otherwise returns ErrIngestSuperseded and changes
+	// nothing (§7.3.1). It returns the rows it deleted. The §8.4 recovery
+	// window does not apply to them.
+	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending, claim LayerClaim) ([]TakenRow, error)
 	// ClaimLayerIngest makes claim the live layer's ingest claim, superseding
 	// the claim of every earlier §7.3.1 ingest cycle of the layer, and returns
 	// the layer as stored and the claim it replaced, empty when the layer held

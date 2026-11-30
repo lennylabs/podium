@@ -1851,6 +1851,16 @@ func pgLockTenantLayers(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// pgLockTenantLayersShared takes pgLockTenantLayers' lock in shared mode,
+// which a §4.6 takeover takes, so takeovers of one tenant run beside one
+// another and after a registration, an unregister, a restore, or a pass.
+//
+// Spec: §8.4
+func pgLockTenantLayersShared(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtext('podium.layer-rows'), hashtext(current_schema()))`)
+	return err
+}
+
 // pgSchemaHolds reports whether the schema ident names holds every table. A
 // schema an earlier release is still creating can lack them.
 //

@@ -153,13 +153,15 @@ type sqlExec interface {
 // when the layer no longer holds the claim or that policy.
 func (d attSQL) writeAttestations(ctx context.Context, tx *sql.Tx, tenantID, layerID, claim string, w AttestationWrites) (AttestationWriteResult, error) {
 	versions := sortedVersionWrites(w.Versions)
-	if err := d.serializeWithTakeover(ctx, tx, tenantID, claim, versions); err != nil {
-		return AttestationWriteResult{}, err
-	}
+	// Spec: §8.4 — the claimed layer row before the IDs' locks, the order a
+	// §4.6 takeover takes them in, so the two never wait on each other.
 	if claim != "" {
 		if err := d.checkClaim(ctx, tx, tenantID, layerID, claim, w.Policy); err != nil {
 			return AttestationWriteResult{}, err
 		}
+	}
+	if err := d.serializeWithTakeover(ctx, tx, tenantID, claim, versions); err != nil {
+		return AttestationWriteResult{}, err
 	}
 	for _, b := range w.Bundles {
 		if err := d.insertBundle(ctx, tx, tenantID, normalizeStoredAttestation(b)); err != nil {

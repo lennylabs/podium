@@ -16,7 +16,7 @@ type refusingTakeStore struct {
 	always  bool
 }
 
-func (s *refusingTakeStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending) ([]store.TakenRow, error) {
+func (s *refusingTakeStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending, claim store.LayerClaim) ([]store.TakenRow, error) {
 	if put != nil && (!s.refused || s.always) {
 		s.refused = true
 		racing := *put
@@ -26,7 +26,7 @@ func (s *refusingTakeStore) TakeArtifact(ctx context.Context, tenantID, artifact
 		}
 		return nil, store.ErrImmutableViolation
 	}
-	return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending)
+	return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending, claim)
 }
 
 // Spec: §7.3.1 (A version another layer holds), §4.6 (Collisions) — when the

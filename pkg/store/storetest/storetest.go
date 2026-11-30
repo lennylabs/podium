@@ -78,6 +78,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("EdgesFollowTheirArtifact", func(t *testing.T) { edgesFollowTheirArtifact(t, factory(t)) })
 	t.Run("AttestationStorage", func(t *testing.T) { attestationStorage(t, factory(t)) })
 	t.Run("TakeArtifact", func(t *testing.T) { takeArtifact(t, factory(t)) })
+	t.Run("TakeoverFollowsTheClaim", func(t *testing.T) { takeoverFollowsTheClaim(t, factory(t)) })
 	t.Run("AttestationLinksBoundToLayerRows", func(t *testing.T) { attestationLinksBoundToLayerRows(t, factory(t)) })
 	t.Run("LayerConfigDelete", func(t *testing.T) { layerConfigDelete(t, factory(t)) })
 	t.Run("LayerVisibilityEntries", func(t *testing.T) { layerVisibilityEntries(t, factory(t)) })
