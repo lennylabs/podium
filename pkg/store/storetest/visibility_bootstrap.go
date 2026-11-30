@@ -131,7 +131,7 @@ func layerVisibilityKeptAndConditional(t *testing.T, s store.Store) {
 		must(t, err)
 		got = append(got, fmt.Sprintf("%s %s order=%d", note, visibilityView(cfg), cfg.Order))
 	}
-	narrow := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"},
+	narrow := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
 		VisibilitySource: store.VisibilitySourceDeclared, VisibilityPending: &store.LayerVisibility{Public: true}}
 	must(t, s.PutLayerConfig(ctx, narrow))
 	stale := narrow
@@ -201,7 +201,8 @@ func layerWriteConditionalOnVisibility(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	mustCreateTenant(t, s, "t")
-	row := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, VisibilitySource: store.VisibilitySourceDeclared}
+	row := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, VisibilitySource: store.VisibilitySourceDeclared,
+		CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
 	must(t, s.PutLayerConfig(ctx, row))
 	held, err := s.GetLayerConfig(ctx, "t", "L")
 	must(t, err)
