@@ -11,7 +11,6 @@ import (
 // verified email for users: and SCIM matching. A verified email is printed
 // unmarked.
 func TestDecodeIdentity_MarksUnverifiedEmail(t *testing.T) {
-	t.Parallel()
 	token := func(payload string) string {
 		return "header." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".sig"
 	}
@@ -28,7 +27,6 @@ func TestDecodeIdentity_MarksUnverifiedEmail(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			got := decodeIdentity(token(tc.payload))
 			if !strings.Contains(got, tc.want) {
 				t.Errorf("decodeIdentity = %q, want it to contain %q", got, tc.want)
