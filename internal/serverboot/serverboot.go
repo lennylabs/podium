@@ -1430,7 +1430,13 @@ func run(ctx context.Context, stop func()) error {
 	// config.runtime_keys_unavailable refusal runs; a file the start cannot
 	// handle refuses it with config.scim_store_unavailable.
 	//
+	// The folded userName keys are first recomputed when the running
+	// binary's Unicode version differs from the one the store recorded.
+	//
 	// Spec: §6.3.1, §13.4, §13.12
+	if err := refoldSCIMUserNames(ctx, st, tenantID); err != nil {
+		return err
+	}
 	if err := migrateLegacySCIMFile(ctx, st, os.Getenv("PODIUM_SCIM_STORE_PATH"), cfg.multiTenant, tenantID); err != nil {
 		return err
 	}

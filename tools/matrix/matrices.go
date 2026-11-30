@@ -100,6 +100,7 @@ func KnownMatrices() []Matrix {
 					"config.invalid_sign_mode",
 					"config.signature_provider_unavailable",
 					"config.scim_store_unavailable",
+					"config.scim_name_fold_collision",
 					"config.invalid_scim_tokens",
 					"config.audit_sink_unavailable",
 					"config.audit_anchor_key_unavailable",
