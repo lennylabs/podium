@@ -388,7 +388,7 @@ For `quota.search_qps_exceeded`, `quota.materialize_rate_exceeded`, and `quota.a
 | `registry.method_not_allowed` | `load_artifact` was called with a method other than `GET` or `HEAD`. |
 | `registry.not_found` | The named artifact, layer, webhook receiver, object, or tenant quota record does not exist. Returned as `404`. |
 | `registry.tenant_not_found` | A tenant lookup or write named an ID that is not provisioned. Returned as `404` by `PATCH` and `DELETE /v1/admin/tenants/{id}`. |
-| `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. Returned as `500`. |
+| `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. Returned as `500`, and as `503` by the quota read and by a layer update whose conditional write kept losing to another writer. |
 | `registry.unknown` | A batch-load item failed for a reason that maps to no more specific code. Carried in that item's error envelope. The batch itself stays `200`. |
 
 ### visibility.*

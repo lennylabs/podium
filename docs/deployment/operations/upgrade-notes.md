@@ -14,10 +14,11 @@ The current release is 0.7.0. The notes in this section describe behavior on `ma
 
 ### Storage usage in the quota read
 
-From 0.8.0, `GET /v1/quota` and `podium quota` report the tenant's storage usage only to a tenant admin. Every other caller, an anonymous caller included, receives the bytes of the artifacts it can see. In 0.7.0 every caller received the tenant-wide figure, which moved whenever content was stored in a layer the caller cannot see.
+From 0.8.0, `GET /v1/quota` and `podium quota` report the tenant's storage usage only to a tenant admin whose token carries no read scope. Every other caller, an anonymous caller and a read-scoped token included, receives the bytes of the artifacts it can see. In 0.7.0 every caller received the tenant-wide figure, which moved whenever content was stored in a layer the caller cannot see.
 
 - The response carries a new `usage.scope` member, `tenant` or `visible`, that names which figure `usage.storage_bytes` holds.
-- A dashboard or script that reads `usage.storage_bytes` to track tenant storage runs as a tenant admin after the upgrade, or reads `scope` and treats `visible` as a partial figure.
+- A dashboard or script that reads `usage.storage_bytes` to track tenant storage runs as a tenant admin with an unscoped token after the upgrade, or reads `scope` and treats `visible` as a partial figure.
+- A quota read that cannot read the stored usage answers `503 registry.unavailable` with a fixed message. 0.7.0 answered `404 registry.not_found` and returned the store's error text.
 - A rollback to 0.7.0 needs no step.
 
 ### Attestation check in podium-mcp

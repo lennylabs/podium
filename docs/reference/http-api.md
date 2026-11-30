@@ -1632,13 +1632,20 @@ GET /v1/quota
 | `usage` field | Value |
 |:--|:--|
 | `storage_bytes` | With the scope `tenant`, the bytes of every stored manifest and every stored author attestation bundle in the tenant. With the scope `visible`, the bytes of the stored manifests the caller can read under layer visibility and its read scope, with no attestation bundle. |
-| `scope` | `tenant` for a tenant admin, `visible` for every other caller. An admin check the registry cannot evaluate reports `visible`. |
+| `scope` | `tenant` for a tenant admin whose token carries no read scope, and `visible` for every other caller, a tenant admin with a read-scoped token included. An admin check the registry cannot evaluate reports `visible`. |
 
 | Field | Reported value |
 |:--|:--|
 | `search_qps`, `materialize_rate`, `audit_volume_per_day` | The limit the registry enforces against the calling tenant. A zero tenant value is replaced by the deployment default (`PODIUM_QUOTA_SEARCH_QPS`, `PODIUM_QUOTA_MATERIALIZE_RATE`, or `PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY`). A negative tenant value disables the budget for that tenant. A `0` in these fields means the budget is not enforced, so they can differ from the stored values that `GET /v1/admin/tenants` reports. |
 | `storage_bytes` | The stored value. |
 | `max_user_layers` | The stored value. A positive value is the enforced cap. A zero value selects the deployment default, which is `PODIUM_MAX_USER_LAYERS` when the deployment sets it and 3 otherwise. A negative value disables the cap. |
+
+**Errors.**
+
+| Code | When |
+|:--|:--|
+| `404 registry.not_found` | The request's tenant does not exist. |
+| `503 registry.unavailable` | The registry could not read the tenant record or the stored usage. The message carries no detail of the failing store. |
 
 **Notes.**
 
