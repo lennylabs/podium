@@ -246,7 +246,7 @@ The same stream records changes to the catalog and to who can reach it:
 | `layer.ingested`, `layer.history_rewritten` | A layer completed an ingest cycle, or a force-push was detected on a `git` layer. |
 | `layer.config_changed`, `layer.user_registered` | An admin-defined layer or a personal layer was added, removed, restored, or patched, or the layer order changed. |
 | `admin.granted`, `admin.visibility_override` | An admin grant was added or revoked, or an admin read a layer with a visibility override. |
-| `visibility.denied` | A call was rejected because the requested resource was not visible. |
+| `visibility.denied` | A `load_artifact` request or a bulk-load item was answered as not found, whether the ID does not exist or is not visible to the caller. The record does not tell the two apart. |
 | `freeze.break_glass` | A caller with reingest rights on the layer used break-glass during a freeze window. |
 | `user.erased` | An admin ran the erasure command. |
 

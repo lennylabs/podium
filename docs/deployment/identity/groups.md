@@ -22,7 +22,7 @@ A registry with no identity provider, or in public mode, admits every caller to 
 
 ## OIDC group claims with IdpGroupMapping
 
-Under `oidc-jwt`, the registry reads group membership from the token's `groups` claim, or from the claim that `PODIUM_OAUTH_GROUPS_CLAIM` (`identity_provider.groups_claim`) names. Under `injected-session-token` it reads the `groups` claim.
+Under `oidc-jwt`, the registry reads group membership from the token's `groups` claim, or from the claim that `PODIUM_OAUTH_GROUPS_CLAIM` (`identity_provider.groups_claim`) names. Under `injected-session-token` it reads the `groups` claim. Under every provider, the registry drops a group value that holds a control character, because no `groups:` visibility entry can name one.
 
 - The claim value is a JSON array of strings, or a single string when the IdP emits one group. A single string yields one group whose name is the whole value, and the registry does not split it on any separator.
 - Membership reflects the token as the IdP issued it. A membership change applies once the caller presents a newly issued token, after the next login or token refresh.
@@ -69,8 +69,8 @@ Neither variable has a `registry.yaml` key. A set `PODIUM_SCIM_STORE_PATH` that 
 ### Matching users and groups
 
 - A layer's `groups:` entry names a SCIM group by its `displayName`. The `IdpGroupMapping` table does not apply to SCIM group names.
-- The registry grants visibility when that group holds a member whose SCIM `userName` equals the caller's subject or `email`.
-- Provision each user under a `userName` that the caller's token also carries. A `userName` that matches neither the subject nor the email resolves to no group visibility and reports no error. The SCIM user's `emails` value is stored but never compared.
+- The registry grants visibility when that group holds a member whose SCIM `userName` equals the caller's subject or [verified email](../content/access-control#verified-email). A token's `email` claim is the verified email only when its `email_verified` claim is `true`.
+- Provision each user under a `userName` that the caller's token also carries. A `userName` that matches neither the subject nor the verified email resolves to no group visibility and reports no error. The SCIM user's `emails` value is stored but never compared.
 - The receiver refuses a user with an empty `userName`, and a group with an empty `displayName`, with HTTP 400 and the SCIM error type `invalidValue`. The refusal applies on creation (`POST`) and on replacement (`PUT`), and a refused request changes no stored resource.
 
 ### Endpoints

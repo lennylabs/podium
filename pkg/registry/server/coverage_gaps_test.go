@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/layer/source"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
@@ -395,10 +396,12 @@ func TestWebhookSignatureHeader_ProviderSelection(t *testing.T) {
 		}
 	})
 
-	t.Run("github_falls_back_to_v1", func(t *testing.T) {
+	// Spec: §7.3.1 (Inbound webhook refusals) — github reads
+	// X-Hub-Signature-256 alone.
+	t.Run("github_ignores_v1", func(t *testing.T) {
 		r := newReq(map[string]string{"X-Hub-Signature": "v1"})
-		if got := webhookSignatureHeader(r, "github"); got != "v1" {
-			t.Errorf("github fallback: got %q, want v1", got)
+		if got := webhookSignatureHeader(r, "github"); got != "" {
+			t.Errorf("github: got %q from X-Hub-Signature, want none", got)
 		}
 	})
 
@@ -406,6 +409,15 @@ func TestWebhookSignatureHeader_ProviderSelection(t *testing.T) {
 		r := newReq(map[string]string{"X-Hub-Signature-256": "v256"})
 		if got := webhookSignatureHeader(r, "acme-forge"); got != "v256" {
 			t.Errorf("custom provider: got %q, want v256", got)
+		}
+	})
+
+	// Spec: §7.3.1 (Inbound webhook refusals) — a custom provider reads
+	// X-Hub-Signature-256 alone.
+	t.Run("custom_provider_ignores_v1", func(t *testing.T) {
+		r := newReq(map[string]string{"X-Hub-Signature": "v1"})
+		if got := webhookSignatureHeader(r, "acme-forge"); got != "" {
+			t.Errorf("custom provider: got %q from X-Hub-Signature, want none", got)
 		}
 	})
 
@@ -548,11 +560,11 @@ func TestRestore_GuardBranches(t *testing.T) {
 		if err := st.CreateTenant(context.Background(), store.Tenant{ID: tenantID}); err != nil {
 			t.Fatalf("CreateTenant: %v", err)
 		}
-		// Seed and soft-delete an admin-defined (non-user-defined) layer so
-		// the deleted-list lookup finds a recoverable layer the caller is not
-		// authorized to restore.
+		// Seed and soft-delete a public admin-defined (non-user-defined)
+		// layer so the deleted-list lookup finds a recoverable layer the
+		// caller sees and is not authorized to restore.
 		if err := st.PutLayerConfig(context.Background(), store.LayerConfig{
-			TenantID: tenantID, ID: "org-shared", SourceType: "local", LocalPath: "/tmp/x",
+			TenantID: tenantID, ID: "org-shared", SourceType: "local", LocalPath: "/tmp/x", Public: true,
 		}); err != nil {
 			t.Fatalf("PutLayerConfig: %v", err)
 		}
@@ -560,7 +572,10 @@ func TestRestore_GuardBranches(t *testing.T) {
 			t.Fatalf("DeleteLayerConfig: %v", err)
 		}
 		e := NewLayerEndpoint(st, tenantID, NewModeTracker()).
-			WithAdminAuth(func(*http.Request) error { return ErrAdminRequired })
+			WithAdminAuth(func(*http.Request) error { return ErrAdminRequired }).
+			WithIdentityResolver(func(*http.Request) (layer.Identity, error) {
+				return layer.Identity{Sub: "bob", IsAuthenticated: true}, nil
+			})
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/v1/layers/restore?id=org-shared", nil)
 		e.restore(rec, req)

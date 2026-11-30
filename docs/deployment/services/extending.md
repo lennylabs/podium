@@ -110,6 +110,8 @@ Identity attaches through the same OAuth flow the SDKs use. Visibility filtering
 
 Plugins ship as Go modules importable into a registry build. A deployment that needs a custom `IdentityProvider` or `GitProvider` builds a registry binary from source with the plugin imported.
 
+A custom `GitProvider` whose signature check computes exactly one HMAC-SHA256 over the whole delivery body on every call, and no other hash of it, whatever the signature and the secret hold, implements `webhook.ConstantWork` (a method `ConstantWork()` with no arguments). A check that hashes with SHA-1 or another algorithm, even once, does not meet the contract. The registry then adds no hash of its own to a delivery for that provider, so a refused delivery for one of its layers costs the same hashing as one that names a missing layer. A provider that does not implement it receives an extra hash from the registry, and its own check adds work beyond that. The registry passes a custom provider the signature from the `X-Hub-Signature-256` header alone and never from the legacy `X-Hub-Signature` header.
+
 ---
 
 ## Related pages

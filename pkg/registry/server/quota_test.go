@@ -49,7 +49,10 @@ func TestQuota_ReturnsLimitsAndUsage(t *testing.T) {
 	var parsed struct {
 		TenantID string         `json:"tenant_id"`
 		Limits   map[string]int `json:"limits"`
-		Usage    map[string]int `json:"usage"`
+		Usage    struct {
+			StorageBytes int    `json:"storage_bytes"`
+			Scope        string `json:"scope"`
+		} `json:"usage"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -61,7 +64,9 @@ func TestQuota_ReturnsLimitsAndUsage(t *testing.T) {
 		t.Errorf("limits.storage_bytes = %d, want %d", parsed.Limits["storage_bytes"], 1<<20)
 	}
 	want := 2 * len(body)
-	if parsed.Usage["storage_bytes"] != want {
-		t.Errorf("usage.storage_bytes = %d, want %d", parsed.Usage["storage_bytes"], want)
+	// No layer list makes every record visible, so the caller's own view
+	// holds the whole catalog; the caller is no admin, so the scope is visible.
+	if parsed.Usage.StorageBytes != want || parsed.Usage.Scope != "visible" {
+		t.Errorf("usage = %+v, want storage_bytes %d with scope visible", parsed.Usage, want)
 	}
 }

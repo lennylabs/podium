@@ -88,6 +88,7 @@ The envelope reaches each consumer as follows:
 | Layer write | A layer write that the [layer write authorization rule](http-api#layer-write-authorization) authorizes on neither arm. That is an admin-defined layer written by a caller without the per-tenant admin role, or a user-defined layer written by a caller who is neither its stored owner nor a tenant admin. A caller who resolves no subject is included. | none |
 | Local source | A registration, a filesystem-path patch, a restore, or a reingest of a layer that names a filesystem path on the registry host, by a caller without the per-tenant admin role. The [local-source authorization rule](http-api#local-source-authorization) governs it. | `"local_source"` |
 | Admin-only fields | A registration that asserts `owner`, `public`, `organization`, `groups`, or `users`, by a caller without the per-tenant admin role. These fields are read on a tenant admin's registration alone. | `"admin_only_fields"` |
+| Metrics token | A `/metrics` request that does not carry `PODIUM_METRICS_TOKEN` as an `Authorization: Bearer` credential, on a registry that sets the token. [Protect the metrics endpoint](../deployment/operations/observability#protect-the-metrics-endpoint) gives the rule. | none |
 
 Notes on the layer arms:
 
@@ -232,14 +233,14 @@ The code applies when `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above 0 and the 
 |:--|:--|
 | `ingest.lint_failed` | Manifest lint rejected the artifact at ingest. |
 | `ingest.history_rewritten` | A layer with `force_push_policy: strict` detected that the new ref no longer reaches the previously ingested ref. |
-| `ingest.webhook_invalid` | Git provider webhook signature didn't validate against the layer's HMAC secret. |
-| `ingest.immutable_violation` | Same `version:` ingested with different content. The author bumps the version. |
+| `ingest.webhook_invalid` | The registry does not accept an inbound webhook delivery: its signature does not verify against the layer's secret, or the delivery names no `git` layer the registry holds. Every such delivery gets the same message. |
+| `ingest.immutable_violation` | Same `version:` ingested with different content into the layer that holds that version. The author bumps the version. A version that another layer holds, including one another layer removed, is rejected with `ingest.collision` instead. |
 | `ingest.frozen` | A freeze window blocks ingest. Use `--break-glass` (with dual-signoff and justification) to override. |
 | `ingest.source_unreachable` | The layer's source (Git repo, S3 prefix, etc.) couldn't be reached at ingest time, a Git remote could not serve enough history to decide the force-push check, or a Git snapshot did not finish within [`PODIUM_GIT_FETCH_TIMEOUT`](configuration#ingest), in which case `details.constraint` is `fetch_deadline` and `details.depth` names the depth of the fetch that was running. Existing served artifacts are unaffected. |
 | `ingest.public_mode_rejects_sensitive` | Public-mode deployments reject ingest of `sensitivity: medium` and `sensitivity: high` artifacts. |
 | `ingest.sandbox_profile_unenforceable` | With `PODIUM_ENFORCE_SANDBOX_PROFILE=true`, the registry rejects an artifact whose `sandbox_profile` the local host cannot honor. The host advertises its enforceable set via `PODIUM_HOST_SANDBOXES`. |
 | `ingest.invalid_artifact` | The artifact is rejected and the rest of the ingest continues. See [ingest.invalid_artifact causes](#ingestinvalid_artifact-causes). |
-| `ingest.collision` | Another registry-side layer already contributes this canonical artifact ID. Ingest drops the incoming artifact. Rename the artifact, or remove the other copy first and then ingest the replacement. A filesystem-source `podium sync` drops the higher-precedence copy, materializes the rest, and exits 1. |
+| `ingest.collision` | Another registry-side layer already contributes this canonical artifact ID. Ingest drops the incoming artifact. Rename the artifact, or remove the other copy first and then ingest the replacement. A user-defined layer also receives this code for an ID that an admin-defined layer holds or has taken from it, because an admin-defined layer's ingest is not refused by a user-defined layer's copy. The rejection names no other layer. A filesystem-source `podium sync` drops the higher-precedence copy, materializes the rest, and exits 1. |
 | `ingest.sign_failed` | The configured signer rejected the artifact's content hash at ingest. The rejection covers that one artifact, and the rest of the batch is accepted. |
 | `ingest.resource_store_failed` | A bundled resource could not be persisted to the object store, so the manifest was not committed. |
 | `ingest.attestation_missing` | Under a layer trust policy, no accepted bundle lists the layer subject or an artifact. See [attestation codes](#attestation-codes). |
@@ -279,7 +280,7 @@ A `details` object stays below 32 KiB. When its lists would make it longer, the 
 | An `ARTIFACT.md` declares the removed type `command` or `context`. The registry refuses it before lint and after the `extends` check, so an `ARTIFACT.md` that declares both reports `extends_removed`. | `"type_removed"` |
 | The canonical ID holds a control character: a C0 or C1 control, DEL, U+2028, or U+2029, such as a directory name with a line feed. The registry refuses it before lint and after the `mcp-server` name check, and a filesystem-source `podium sync` drops it with the same code. | `"id_control_character"` |
 | An `mcp-server` declares a `name` that is not 1 to 64 ASCII letters, digits, `_`, or `-`. The name is the key of the server's entry in harness configuration files. The registry refuses it before lint and after the removed-type check, and a filesystem-source `podium sync` drops it with the same code. | `"mcp_server_name"` |
-| A skill with no declared version has content that a stored or soft-deleted row of the artifact already holds under another version. Set `metadata.version` in `SKILL.md`, or change the content, to publish such a skill. | `"auto_version_duplicate_content"` |
+| A skill with no declared version has content that a stored or soft-deleted row of the artifact in the same layer already holds under another version. Set `metadata.version` in `SKILL.md`, or change the content, to publish such a skill. | `"auto_version_duplicate_content"` |
 
 A filesystem-source `podium sync` reports the same code for an artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does not parse and for an `ARTIFACT.md` that declares `extends:` or a removed type. It drops that artifact before the collision rule, materializes the rest, and exits 1. `podium lint` lists such an artifact in `rejected`, lints the other artifacts, and exits 1.
 
@@ -388,9 +389,9 @@ For `quota.search_qps_exceeded`, `quota.materialize_rate_exceeded`, and `quota.a
 | `registry.reembed_unavailable` | A `POST /v1/admin/reembed` request (or a `podium admin reembed` command) reached a registry with no vector search configured. Returned as `404` with `retryable: false`. Configure a vector backend with an embedding provider, or a self-embedding backend, and restart the registry. |
 | `registry.invalid_argument` | A request argument failed validation. Examples are `top_k > 50`, or an outbound webhook receiver URL that is non-`https` or resolves to a loopback, link-local, or private target outside `PODIUM_WEBHOOK_ALLOWED_TARGETS`. Both the SDK (client-side) and the registry (server-side) enforce validation. The layer endpoints return it for a trust policy that breaks a [policy rule](../signing-and-attestation/registry/trust-policy#policy-rules). Most endpoints also return it for an unsupported HTTP method. |
 | `registry.method_not_allowed` | `load_artifact` was called with a method other than `GET` or `HEAD`. |
-| `registry.not_found` | The named artifact, layer, webhook receiver, object, or tenant quota record does not exist. Returned as `404`. |
+| `registry.not_found` | The named artifact, layer, webhook receiver, object, or tenant quota record does not exist, or the caller cannot see it. Returned as `404`. |
 | `registry.tenant_not_found` | A tenant lookup or write named an ID that is not provisioned. Returned as `404` by `PATCH` and `DELETE /v1/admin/tenants/{id}`. |
-| `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. Returned as `500`. |
+| `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. Returned as `500`, and as `503` by the quota read and by a layer update whose conditional write kept losing to another writer. |
 | `registry.unknown` | A batch-load item failed for a reason that maps to no more specific code. Carried in that item's error envelope. The batch itself stays `200`. |
 
 ### visibility.*

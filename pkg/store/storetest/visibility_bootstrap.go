@@ -115,11 +115,12 @@ func layerBootstrapVisibility(t *testing.T, s store.Store) {
 
 // layerVisibilityKeptAndConditional covers the writes that must not put a
 // stale visibility back: PutLayerConfigKeepingVisibility keeps the stored
-// visibility members of a live and a soft-deleted row and writes a new row
-// as given, and SetLayerVisibilityIf applies only while the row holds the
-// members the writer read, comparing lists in their stored form.
+// visibility members of a live row and writes neither a soft-deleted row nor
+// a row the store does not hold, and SetLayerVisibilityIf applies only while
+// the row holds the members the writer read, comparing lists in their stored
+// form.
 //
-// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start write, Writes that keep the visibility), §7.3.1
+// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start write, Writes that keep the visibility), §7.3.1 (Writes on an unregistered layer)
 func layerVisibilityKeptAndConditional(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -130,7 +131,7 @@ func layerVisibilityKeptAndConditional(t *testing.T, s store.Store) {
 		must(t, err)
 		got = append(got, fmt.Sprintf("%s %s order=%d", note, visibilityView(cfg), cfg.Order))
 	}
-	narrow := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"},
+	narrow := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
 		VisibilitySource: store.VisibilitySourceDeclared, VisibilityPending: &store.LayerVisibility{Public: true}}
 	must(t, s.PutLayerConfig(ctx, narrow))
 	stale := narrow
@@ -139,10 +140,13 @@ func layerVisibilityKeptAndConditional(t *testing.T, s store.Store) {
 	read("L", "kept")
 	must(t, s.DeleteLayerConfig(ctx, "t", "L"))
 	stale.Order = 30
-	must(t, s.PutLayerConfigKeepingVisibility(ctx, stale))
-	read("L", "kept-deleted")
-	must(t, s.PutLayerConfigKeepingVisibility(ctx, store.LayerConfig{TenantID: "t", ID: "N", SourceType: "local", Users: []string{"alice"}, VisibilitySource: store.VisibilitySourceDefault}))
-	read("N", "new")
+	err := s.PutLayerConfigKeepingVisibility(ctx, stale)
+	got = append(got, fmt.Sprintf("deleted notfound=%v", errors.Is(err, store.ErrNotFound)))
+	must(t, s.RestoreLayerConfig(ctx, "t", "L"))
+	read("L", "restored")
+	err = s.PutLayerConfigKeepingVisibility(ctx, store.LayerConfig{TenantID: "t", ID: "N", SourceType: "local", Users: []string{"alice"}, VisibilitySource: store.VisibilitySourceDefault})
+	_, gerr := s.GetLayerConfig(ctx, "t", "N")
+	got = append(got, fmt.Sprintf("absent notfound=%v stored=%v", errors.Is(err, store.ErrNotFound), gerr == nil))
 
 	cur, err := s.GetLayerConfig(ctx, "t", "L")
 	must(t, err)
@@ -170,13 +174,14 @@ func layerVisibilityKeptAndConditional(t *testing.T, s store.Store) {
 	got = append(got, fmt.Sprintf("line-feed %v", errors.Is(err, store.ErrLayerListEntry)))
 	want := strings.Join([]string{
 		`kept false/false/["g"]/[] declared true/false/[]/[] order=20`,
-		`kept-deleted false/false/["g"]/[] declared true/false/[]/[] order=30`,
-		`new false/false/[]/["alice"] default - order=0`,
+		`deleted notfound=true`,
+		`restored false/false/["g"]/[] declared true/false/[]/[] order=20`,
+		`absent notfound=true stored=false`,
 		`other-groups changed=true`,
 		`other-pending changed=true`,
 		`other-source changed=true`,
 		`held changed=false`,
-		`set false/true/[]/[] default - order=30`,
+		`set false/true/[]/[] default - order=20`,
 		`again changed=true`,
 		`absent notfound=true`,
 		`line-feed true`,
@@ -196,7 +201,8 @@ func layerWriteConditionalOnVisibility(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	mustCreateTenant(t, s, "t")
-	row := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, VisibilitySource: store.VisibilitySourceDeclared}
+	row := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, VisibilitySource: store.VisibilitySourceDeclared,
+		CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
 	must(t, s.PutLayerConfig(ctx, row))
 	held, err := s.GetLayerConfig(ctx, "t", "L")
 	must(t, err)

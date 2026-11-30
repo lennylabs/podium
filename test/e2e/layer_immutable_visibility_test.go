@@ -109,8 +109,9 @@ func assertAuthStackRan(t *testing.T, env []string, id, owner string) {
 // a stored user-defined layer is refused, and the refusal binds every caller.
 // The owner holds every right on the layer and a tenant admin is admitted on
 // the layer's write arm entirely, so both meeting the same 400 is what a 403
-// reading would get wrong. A caller with no write right keeps the write rule's
-// 403, which pins the precedence between the two rules through the binary.
+// reading would get wrong. A caller who cannot see the layer reads the 404 of
+// an ID that names no layer (§7.3.1 Write refusals for a layer the caller
+// cannot see), which pins the precedence of that refusal through the binary.
 //
 // The recourse the spec documents is re-registration: an admin registers the
 // ID as an admin-defined layer with the visibility they want, which is
@@ -146,12 +147,13 @@ func TestLayerCLI_ImmutableVisibilityRefusedForEveryCaller(t *testing.T) {
 		runPodium(t, "", adminEnv, "layer", "update", "--id", "bob-notes", "--public"),
 		"a tenant admin asserting --public on a user-defined layer")
 
-	// ---- A caller with no write right keeps the write rule's envelope -------
-	// The write rule runs first, so carol never reaches the immutable
-	// visibility rule and reads the 403 that names her missing right.
+	// ---- A caller who cannot see the layer reads it as missing --------------
+	// carol cannot list bob-notes, so the withheld-layer refusal runs ahead of
+	// both the write rule and the immutable visibility rule, and she reads
+	// the 404 an ID that names no layer receives.
 	carol := runPodium(t, "", carolEnv, "layer", "update", "--id", "bob-notes", "--public")
 	cliWantNonZero(t, carol, "a third caller asserting --public on another user's layer")
-	for _, want := range []string{"403", "auth.forbidden"} {
+	for _, want := range []string{"404", "registry.not_found", "no such layer: bob-notes"} {
 		if !strings.Contains(carol.Stderr, want) {
 			t.Errorf("a third caller asserting --public: stderr does not carry %q\nstderr: %s", want, carol.Stderr)
 		}

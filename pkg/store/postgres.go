@@ -781,6 +781,16 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 		return err
 	}
 	defer release()
+	return postgresPlaceManifest(ctx, conn, rec, nil)
+}
+
+// postgresPlaceManifest is the put PutManifest, PutManifestWithVectorPending,
+// and TakeArtifact share, run on ex, a connection or a transaction whose
+// search path is the tenant's schema. It inserts rec, restores a tombstoned
+// row of rec's layer with rec's hash, or classifies the row that holds the
+// key. With pending set, it writes the public outbox row when it inserted or
+// restored the manifest, and not on an idempotent put.
+func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pending *VectorPending) error {
 	ingestedAt := rec.IngestedAt
 	if ingestedAt.IsZero() {
 		ingestedAt = time.Now().UTC()
@@ -794,7 +804,7 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if err != nil {
 		return err
 	}
-	res, err := conn.ExecContext(ctx, `
+	res, err := ex.ExecContext(ctx, `
 		INSERT INTO manifests
 			(tenant_id, artifact_id, version, content_hash, type, description,
 			 tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body,
@@ -818,25 +828,38 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if err != nil {
 		return err
 	}
-	if n > 0 {
-		return nil // inserted these bytes
+	written := n > 0
+	if !written {
+		if written, err = postgresRevive(ctx, ex, rec, ingestedAt, resources, failure); err != nil {
+			return err
+		}
 	}
-	if revived, err := postgresRevive(ctx, conn, rec, ingestedAt, resources, failure); err != nil || revived {
-		return err
+	if !written {
+		// The row already existed (a prior ingest, or the winner of a
+		// concurrent race). Read the stored hash back to classify.
+		var existing, layer string
+		err = ex.QueryRowContext(ctx, `
+			SELECT content_hash, layer FROM manifests
+			WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
+			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer)
+		if err != nil {
+			return err
+		}
+		return classifyExistingManifest(rec, existing, layer)
 	}
-	// The row already existed (a prior ingest, or the winner of a
-	// concurrent race). Read the stored hash back to classify; immutable
-	// rows are never deleted, so the SELECT always finds it.
-	var existing, layer string
-	var deleted bool
-	err = conn.QueryRowContext(ctx, `
-		SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
-		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-		rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
-	if err != nil {
-		return err
+	if pending == nil {
+		return nil
 	}
-	return classifyExistingManifest(rec, existing, layer, deleted)
+	_, err = ex.ExecContext(ctx, `
+		INSERT INTO public.vector_pending
+			(tenant_id, artifact_id, version, text, enqueued_at, attempts, next_retry_at, last_error)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, '')
+		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
+			text = EXCLUDED.text, enqueued_at = EXCLUDED.enqueued_at,
+			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = ''`,
+		rec.TenantID, rec.ArtifactID, rec.Version, []byte(pending.Text),
+		pending.EnqueuedAt.UTC(), pending.Attempts, pending.NextRetryAt.UTC())
+	return err
 }
 
 // postgresRevive restores a tombstoned row of rec's (artifact_id, version)
@@ -994,19 +1017,6 @@ func (p *Postgres) RecordLayerIngest(ctx context.Context, tenantID, layerID, cla
 // ErrImmutableViolation. The manifest lands in the org schema; the outbox row
 // in the cross-org public.vector_pending, both within the one transaction.
 func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending) error {
-	ingestedAt := rec.IngestedAt
-	if ingestedAt.IsZero() {
-		ingestedAt = time.Now().UTC()
-	}
-	stampDeprecation(&rec)
-	resources, err := MarshalResources(rec.Resources)
-	if err != nil {
-		return fmt.Errorf("marshal resources: %w", err)
-	}
-	failure, err := failureColumn(rec.AttestationFailure)
-	if err != nil {
-		return err
-	}
 	conn, release, err := p.org(ctx, rec.TenantID)
 	if err != nil {
 		return err
@@ -1017,61 +1027,7 @@ func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec Manifes
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO manifests
-			(tenant_id, artifact_id, version, content_hash, type, description,
-			 tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body,
-			 signature, search_visibility, resources, deprecated_at, deleted_at, skill_raw, package_digest,
-			 attestation_outcome, attestation_failure, attestation_evaluated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
-		ON CONFLICT (tenant_id, artifact_id, version) DO NOTHING`,
-		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash,
-		rec.Type, rec.Description,
-		strings.Join(rec.Tags, "\n"),
-		rec.Sensitivity, rec.Layer,
-		rec.Deprecated, ingestedAt.UTC(),
-		rec.Frontmatter, rec.Body,
-		rec.Signature, rec.SearchVisibility, resources,
-		nullTimePG(rec.DeprecatedAt), nullTimePG(rec.DeletedAt), rec.SkillRaw, rec.PackageDigest,
-		rec.AttestationOutcome, failure, nullTimePG(rec.AttestationEvaluatedAt))
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	revived := false
-	if n == 0 {
-		if revived, err = postgresRevive(ctx, tx, rec, ingestedAt, resources, failure); err != nil {
-			return err
-		}
-	}
-	if n == 0 && !revived {
-		var existing, layer string
-		var deleted bool
-		err = tx.QueryRowContext(ctx, `
-			SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
-			WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
-		if err != nil {
-			return err
-		}
-		if err := classifyExistingManifest(rec, existing, layer, deleted); err != nil {
-			return err
-		}
-		return tx.Commit() // idempotent — same hash, no re-queue
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO public.vector_pending
-			(tenant_id, artifact_id, version, text, enqueued_at, attempts, next_retry_at, last_error)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, '')
-		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
-			text = EXCLUDED.text, enqueued_at = EXCLUDED.enqueued_at,
-			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = ''`,
-		rec.TenantID, rec.ArtifactID, rec.Version, []byte(pending.Text),
-		pending.EnqueuedAt.UTC(), pending.Attempts, pending.NextRetryAt.UTC()); err != nil {
+	if err := postgresPlaceManifest(ctx, tx, rec, &pending); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1577,7 +1533,8 @@ func (p *Postgres) RevokeAdmin(ctx context.Context, userID, orgID string) error 
 	return err
 }
 
-// PutLayerConfig inserts or replaces a layer config.
+// PutLayerConfig is the registration write: it inserts the row, or replaces
+// the held row, live or soft-deleted, with cfg, its tombstone included.
 func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
@@ -1587,15 +1544,53 @@ func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 	return pgPutLayer(ctx, conn, cfg)
 }
 
-// PutLayerConfigKeepingVisibility writes cfg and keeps the visibility
-// members of a row the store holds.
+// PutLayerConfigKeepingVisibility writes cfg over the live row and keeps its
+// visibility members.
 func (p *Postgres) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error {
+	return p.writeLiveLayer(ctx, cfg, layerKeepVisibilityAssignments, nil)
+}
+
+// writeLiveLayer writes cfg over the live row of its layer with assignments,
+// in one transaction that locks the row, after check accepts it; a nil check
+// accepts every live row of cfg's registration. A layer with no live row,
+// absent or soft-deleted, and a live row of another registration, whose
+// created_at differs from cfg's, return ErrNotFound and write nothing, so a
+// write built from a row read earlier never registers an unregistered layer
+// again and never writes over a later registration of the ID.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (p *Postgres) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return pgUpsertLayer(ctx, conn, cfg, layerKeepVisibilityAssignments)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var created time.Time
+	switch err := tx.QueryRowContext(ctx, `
+		SELECT created_at FROM layer_configs
+		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&created); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrNotFound
+	case err != nil:
+		return err
+	}
+	if !sameRegistration(created, cfg.CreatedAt) {
+		return ErrNotFound
+	}
+	if check != nil {
+		if err := check(tx); err != nil {
+			return err
+		}
+	}
+	if err := pgUpsertLayer(ctx, tx, cfg, assignments); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // pgPutLayer writes cfg through ex, an org connection or a transaction on

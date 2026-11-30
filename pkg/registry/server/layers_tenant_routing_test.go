@@ -1000,7 +1000,9 @@ func trAssertNoCrossover(t *testing.T, st store.Store, tenantID, foreign string)
 // grants, so an admin of A registers admin-defined layers in A alone.
 func TestLayerTenantRouting_AdminGatePerTenant(t *testing.T) {
 	t.Parallel()
-	shared := store.LayerConfig{TenantID: trTenantB, ID: "shared", SourceType: "git", Repo: trRepo(trTenantB, "shared"), Order: 10}
+	// shared is public, so olivia sees it in B and the admin gate, rather
+	// than the withheld-layer refusal, answers her update (§7.3.1).
+	shared := store.LayerConfig{TenantID: trTenantB, ID: "shared", SourceType: "git", Repo: trRepo(trTenantB, "shared"), Order: 10, Public: true}
 	f := newTenantRoutingFixture(t, trOptions{
 		grants: map[string][]string{trTenantA: {trOliviaA.user}},
 		layers: []store.LayerConfig{shared},

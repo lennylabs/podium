@@ -86,7 +86,7 @@ func New() *Registry {
 
 	m.visibilityDenied = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "podium_visibility_denied_total",
-		Help: "Total reads rejected because the caller could not see the target.",
+		Help: "Total artifact loads answered as not found, whether the ID is missing or hidden from the caller.",
 	})
 	m.cacheHits = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "podium_cache_hits_total",
@@ -147,7 +147,10 @@ func (m *Registry) ObserveRequest(endpoint string, status int, elapsed time.Dura
 	}
 }
 
-// IncVisibilityDenied counts one read rejected by §4.6 visibility filtering.
+// IncVisibilityDenied counts one artifact load answered as not found. It is
+// not limited to IDs that exist in a layer hidden from the caller, because a
+// counter that moved only for those would disclose their existence to anyone
+// who reads the metrics (§13.8 Metric content).
 func (m *Registry) IncVisibilityDenied() { m.visibilityDenied.Inc() }
 
 // ObserveCache counts one server-side cache lookup as a hit or a miss.
