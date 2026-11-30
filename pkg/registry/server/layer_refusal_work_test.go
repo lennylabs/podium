@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -252,5 +254,53 @@ func TestLayerWrites_PlaceholderIgnoresTheCallersGroups(t *testing.T) {
 	ms, mg := lookups("no-such")
 	if hs != http.StatusNotFound || ms != http.StatusNotFound || hg != 1 || mg != 1 {
 		t.Errorf("hidden layer: %d with %d group lookups; missing ID: %d with %d; want 404 with 1 for both", hs, hg, ms, mg)
+	}
+}
+
+// Spec: §7.3.1 (Inbound webhook refusals) — a github layer accepts only the
+// sha256 signature in X-Hub-Signature-256: a delivery signed correctly with
+// sha1 in the legacy X-Hub-Signature header, or with a sha1 value in the
+// sha256 header, gets the same 401 as a delivery naming no layer, and the
+// sha256 signature is accepted.
+func TestWebhook_GithubRefusesSha1(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	ctx := context.Background()
+	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "gh", SourceType: "git", GitProvider: "github",
+		WebhookSecret: "gh-secret", Repo: "https://github.com/acme/x.git"}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewLayerEndpoint(st, "t", NewModeTracker()).WebhookHandler()
+	body := []byte(`{"ref":"refs/heads/main"}`)
+	mac := hmac.New(sha1.New, []byte("gh-secret"))
+	_, _ = mac.Write(body)
+	sha1Sig := "sha1=" + hex.EncodeToString(mac.Sum(nil))
+	deliver := func(id string, hdr map[string]string) (int, string) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/ingest/webhook/"+id, bytes.NewReader(body))
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	_, missing := deliver("no-such", map[string]string{"X-Hub-Signature": sha1Sig})
+	for name, hdr := range map[string]map[string]string{
+		"legacy header": {"X-Hub-Signature": sha1Sig},
+		"sha1 value":    {"X-Hub-Signature-256": sha1Sig},
+	} {
+		if status, body := deliver("gh", hdr); status != http.StatusUnauthorized || body != missing {
+			t.Errorf("%s: %d %s, want the 401 a missing layer gets", name, status, body)
+		}
+	}
+	sig, err := webhook.Sign("github", body, "gh-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := deliver("gh", map[string]string{"X-Hub-Signature-256": sig}); status == http.StatusUnauthorized {
+		t.Error("a correct sha256 delivery was refused")
 	}
 }

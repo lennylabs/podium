@@ -396,10 +396,12 @@ func TestWebhookSignatureHeader_ProviderSelection(t *testing.T) {
 		}
 	})
 
-	t.Run("github_falls_back_to_v1", func(t *testing.T) {
+	// Spec: §7.3.1 (Inbound webhook refusals) — github reads
+	// X-Hub-Signature-256 alone.
+	t.Run("github_ignores_v1", func(t *testing.T) {
 		r := newReq(map[string]string{"X-Hub-Signature": "v1"})
-		if got := webhookSignatureHeader(r, "github"); got != "v1" {
-			t.Errorf("github fallback: got %q, want v1", got)
+		if got := webhookSignatureHeader(r, "github"); got != "" {
+			t.Errorf("github: got %q from X-Hub-Signature, want none", got)
 		}
 	})
 

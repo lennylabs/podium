@@ -12,10 +12,13 @@ import (
 // constant work. The test swaps the body-hash constructor, so it does not run
 // in parallel.
 func TestBuiltInProviders_HashTheBodyExactlyOnce(t *testing.T) {
-	var calls, bytes int
+	var calls, bytes, notSHA256 int
 	orig := newBodyMAC
 	newBodyMAC = func(h func() hash.Hash, key []byte) hash.Hash {
 		calls++
+		if h().Size() != 32 {
+			notSHA256++
+		}
 		return countingHash{Hash: orig(h, key), n: &bytes}
 	}
 	t.Cleanup(func() { newBodyMAC = orig })
@@ -26,11 +29,11 @@ func TestBuiltInProviders_HashTheBodyExactlyOnce(t *testing.T) {
 			{"", ""}, {"", "s"}, {"garbage", "s"}, {"md5=00", "s"}, {"sha1=00", "s"},
 			{sig256, "s"}, {sig256, ""}, {"s", "s"}, {"zz", "s"},
 		} {
-			calls, bytes = 0, 0
+			calls, bytes, notSHA256 = 0, 0, 0
 			_ = p.Verify(body, c.sig, c.secret)
-			if calls != 1 || bytes != len(body) {
-				t.Errorf("%s Verify(sig %q, secret %q): %d body hashes over %d bytes, want 1 over %d",
-					p.ID(), c.sig, c.secret, calls, bytes, len(body))
+			if calls != 1 || bytes != len(body) || notSHA256 != 0 {
+				t.Errorf("%s Verify(sig %q, secret %q): %d body hashes over %d bytes, %d not SHA-256; want 1 SHA-256 over %d",
+					p.ID(), c.sig, c.secret, calls, bytes, notSHA256, len(body))
 			}
 		}
 		if _, ok := p.(ConstantWork); !ok {

@@ -8,7 +8,6 @@ package webhook
 
 import (
 	"crypto/hmac"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -64,8 +63,7 @@ func equalHex(sum []byte, expectedHex string) bool {
 
 // GitHub verifies GitHub-style webhook signatures. The signature is
 // passed in the X-Hub-Signature-256 header in the form "sha256=<hex>".
-// Older webhooks use X-Hub-Signature with "sha1=<hex>"; that form is
-// supported as a fallback.
+// The legacy X-Hub-Signature "sha1=<hex>" form is not accepted.
 type GitHub struct{}
 
 // ID returns "github".
@@ -74,22 +72,19 @@ func (GitHub) ID() string { return "github" }
 // ConstantWork declares that Verify hashes the body exactly once.
 func (GitHub) ConstantWork() {}
 
-// Verify expects signature in the form "sha256=<hex>" or
-// "sha1=<hex>". The body is the raw request body bytes. The body is hashed
-// once before any check, with SHA-256 unless the signature names sha1, so a
-// missing secret or a malformed signature costs the same hashing as a wrong
-// one.
+// Verify expects signature in the form "sha256=<hex>", which GitHub sends
+// in X-Hub-Signature-256 on every delivery. The legacy "sha1=<hex>" form is
+// refused as an unsupported scheme, so the check always hashes with
+// HMAC-SHA256, as the registry's placeholder hashes do (§7.3.1 Inbound
+// webhook refusals). The body is hashed once before any check, so a missing
+// secret or a malformed signature costs the same hashing as a wrong one.
 func (GitHub) Verify(body []byte, signature, secret string) error {
 	scheme, digest, split := strings.Cut(signature, "=")
-	h := sha256.New
-	if scheme == "sha1" {
-		h = sha1.New
-	}
-	sum := bodyMAC(body, []byte(secret), h)
+	sum := bodyMAC(body, []byte(secret), sha256.New)
 	if signature == "" || secret == "" {
 		return ErrInvalidSignature
 	}
-	if !split || scheme != "sha256" && scheme != "sha1" {
+	if !split || scheme != "sha256" {
 		return ErrUnsupportedScheme
 	}
 	if !equalHex(sum, digest) {
