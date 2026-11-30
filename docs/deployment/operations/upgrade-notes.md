@@ -235,6 +235,7 @@ From 0.8.0, under `oidc-jwt` and `injected-session-token`, the registry records 
 0.8.0 adds `PODIUM_EXPECTED_ORGANIZATION` (`identity_provider.expected_organization`). A single-tenant registry admits through `organization: true` every caller its identity provider authenticates, whatever organization the caller's token or gateway header names, in 0.7.0 and in 0.8.0 alike. A registry whose identity provider also authenticates users of other organizations sets the variable to its own organization value, and callers of other organizations then see public layers only.
 
 - The setting is unset by default, so the upgrade changes no visibility.
+- Before setting it, confirm that the tokens or gateway identities of operators, administrators, and service accounts carry the expected organization value. A caller without it is anonymous and loses its admin and instance-operator roles.
 - A multi-tenant registry with the setting refuses to start with `config.invalid`.
 - A rollback to 0.7.0 needs no step. 0.7.0 ignores the setting, so it admits callers of every organization again.
 
