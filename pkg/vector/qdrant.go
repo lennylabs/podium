@@ -133,24 +133,31 @@ func (q *Qdrant) pointID(tenantID, artifactID, version string) uint64 {
 // tenant_id"), and the indexes also speed the storage-only filters at scale.
 // The PUT is idempotent: Qdrant treats a re-create of an existing index as a
 // completed no-op. The success latch is set only after both creates return
-// no error, so a transient outage during the first write retries on the next
-// write rather than permanently disabling indexing. It runs on the write path
-// (Put/PutText) so a read-only constructor stays network-free.
-func (q *Qdrant) ensureTenantIndex(ctx context.Context) {
+// no error, so a transient outage retries on the next call rather than
+// permanently disabling indexing. Prepare runs it at startup, and the writes
+// and the filtered reads run it again until it has succeeded, so the
+// constructor stays network-free.
+func (q *Qdrant) ensureTenantIndex(ctx context.Context) error {
 	q.tenantIndexMu.Lock()
 	defer q.tenantIndexMu.Unlock()
 	if q.tenantIndexDone {
-		return
+		return nil
 	}
 	for _, field := range []string{"tenant_id", "layer"} {
 		body := map[string]any{"field_name": field, "field_schema": "keyword"}
 		if _, err := q.doJSON(ctx, http.MethodPut,
 			fmt.Sprintf("/collections/%s/index?wait=true", q.Collection), body); err != nil {
-			return
+			return fmt.Errorf("qdrant: create %s payload index: %w", field, err)
 		}
 	}
 	q.tenantIndexDone = true
+	return nil
 }
+
+// Prepare creates the tenant_id and layer payload indexes at startup (§13.12).
+//
+// Spec: §13.12
+func (q *Qdrant) Prepare(ctx context.Context) error { return q.ensureTenantIndex(ctx) }
 
 // Put upserts via PUT /collections/<col>/points with a single point whose
 // payload carries the row's layer.
@@ -167,7 +174,7 @@ func (q *Qdrant) Put(ctx context.Context, tenantID, layerID, artifactID, version
 // upsertPoint writes one point: vector is a []float32 for the storage-only
 // path or a {text, model} document for Cloud Inference.
 func (q *Qdrant) upsertPoint(ctx context.Context, tenantID, layerID, artifactID, version string, vector any) error {
-	q.ensureTenantIndex(ctx)
+	_ = q.ensureTenantIndex(ctx)
 	body := map[string]any{
 		"points": []map[string]any{{
 			"id":     q.pointID(tenantID, artifactID, version),
@@ -241,6 +248,8 @@ func (q *Qdrant) Query(ctx context.Context, tenantID string, vec []float32, topK
 	if filter.MatchesNone() {
 		return nil, nil
 	}
+	// A filtered query needs the payload indexes; see ensureTenantIndex.
+	_ = q.ensureTenantIndex(ctx)
 	body := map[string]any{
 		"vector":       vec,
 		"limit":        topK,
@@ -282,6 +291,8 @@ func (q *Qdrant) QueryText(ctx context.Context, tenantID, text string, topK int,
 	if filter.MatchesNone() {
 		return nil, nil
 	}
+	// A filtered query needs the payload indexes; see ensureTenantIndex.
+	_ = q.ensureTenantIndex(ctx)
 	body := map[string]any{
 		"query":        map[string]any{"text": text, "model": q.InferenceModel},
 		"limit":        topK,

@@ -118,7 +118,9 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 		probe[0] = 1
 		matches, _ := r.vector.Query(ctx, r.TenantFor(ctx), probe, len(manifests)+len(domainRecs), vector.AnyLayer())
 		for _, m := range matches {
-			if IsDomainVectorVersion(m.Version) {
+			// Spec: §4.7 — a row that records no layer matches no search, so
+			// --only-missing treats it as missing and writes it again.
+			if IsDomainVectorVersion(m.Version) || m.Layer == "" {
 				continue
 			}
 			present[m.ArtifactID+"@"+m.Version] = true
@@ -164,18 +166,7 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	// artifacts) leaves them untouched; a full pass re-embeds them all (the
 	// upsert is idempotent).
 	if opts.Since.IsZero() {
-		for _, dr := range domainRecs {
-			res.Total++
-			if err := r.embedAndUpsertDomain(ctx, dr); err != nil {
-				res.Failed = append(res.Failed, ReembedFailure{
-					ArtifactID: dr.Path,
-					Version:    DomainVectorVersion(dr.Layer),
-					Reason:     err.Error(),
-				})
-				continue
-			}
-			res.Succeeded++
-		}
+		r.reembedDomainRecords(ctx, domainRecs, res)
 	}
 
 	// §4.7 "Once re-embedding completes, stale-dimension rows are purged." A
@@ -196,6 +187,12 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 		}
 	}
 	r.emitReembedProgress(ctx, res.Succeeded, res.Total, modelID)
+	// Spec: §4.7 — a full pass that wrote every vector without a failure
+	// clears the tenant's layerless-vector warning, and search stops
+	// reporting degraded.
+	if len(res.Failed) == 0 && !opts.OnlyIfMissing && opts.Since.IsZero() {
+		r.clearLegacyVectors(r.TenantFor(ctx))
+	}
 	// Spec: §7.3.1 — a full pass computes the overlap records of every
 	// artifact it re-embedded, so records of a replaced model are recomputed
 	// as soon as the new vectors exist. A failed computation is logged and
