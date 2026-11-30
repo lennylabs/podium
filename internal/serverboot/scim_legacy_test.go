@@ -126,6 +126,38 @@ func TestMigrateLegacySCIMFile_Refusals(t *testing.T) {
 	}
 }
 
+// Spec: §6.3.1, §13.12 — RunSCIMImport opens the metadata store the
+// registry's configuration names and imports into the tenant --org names.
+func TestRunSCIMImport_UsesTheConfiguredStore(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db := filepath.Join(dir, "podium.db")
+	t.Setenv("HOME", dir)
+	t.Setenv("PODIUM_REGISTRY_STORE", "sqlite")
+	t.Setenv("PODIUM_SQLITE_PATH", db)
+	t.Setenv("PODIUM_CONFIG_FILE", "")
+	st, err := store.OpenSQLite(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTenant(ctx, store.Tenant{ID: orgIDForName("acme"), Name: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	var out bytes.Buffer
+	if err := RunSCIMImport(ctx, []string{"--org", "acme", writeLegacy(t, legacyDirectory)}, &out); err != nil {
+		t.Fatalf("RunSCIMImport: %v", err)
+	}
+	st, err = store.OpenSQLite(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if members, _ := st.SCIMGroupMembers(ctx, orgIDForName("acme"), "finance"); len(members) != 2 {
+		t.Fatalf("finance after the import = %v; output %q", members, out.String())
+	}
+}
+
 // Spec: §6.3.1, §13.12 — podium admin scim import resolves --org as request
 // routing does and imports the file into that tenant; an org that names no
 // active tenant is refused, and usage errors exit 2.
