@@ -174,6 +174,14 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 - White space around an entry is kept and matched as written, as in 0.7.0.
 - A rollback to 0.7.0 needs no step.
 
+### Strict group mapping
+
+0.8.0 adds `PODIUM_IDP_GROUP_MAPPING_STRICT`. When it is true, the group-mapping table drops a group claim value that has no entry instead of passing it through. The default is `false`, which keeps the 0.7.0 pass-through behavior.
+
+- A registry whose IdP lets a user or an application choose a value that the group claim carries passes that value through and matches it against layer `groups:` filters. Set `PODIUM_IDP_GROUP_MAPPING_STRICT=true` on such a registry, and add a table entry, such as `engineering=engineering`, for each group name the IdP emits directly and layer visibility names.
+- A true value with no `PODIUM_IDP_GROUP_MAPPING` table fails startup with `config.invalid_idp_group_mapping`.
+- A rollback to 0.7.0 ignores the setting, so unmapped claim values pass through again.
+
 ### Skills whose `SKILL.md` is missing or does not parse
 
 From 0.8.0, an artifact whose `ARTIFACT.md` declares `type: skill` and whose directory holds no `SKILL.md` is refused on its own under the unparseable-manifest rule, as an artifact whose `SKILL.md` does not parse already was. 0.7.0 failed the whole layer instead.
