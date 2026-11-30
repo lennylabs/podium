@@ -174,6 +174,13 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 - White space around an entry is kept and matched as written, as in 0.7.0.
 - A rollback to 0.7.0 needs no step.
 
+### Malformed `podium:` scopes
+
+From 0.8.0, a token scope that begins with `podium:`, in any letter case, narrows the caller's view even when it does not have the form `podium:<action>:<resource>[@<version>]`, and such a scope grants nothing. 0.7.0 ignored a malformed scope, so a token whose only `podium:` scopes were malformed, such as `podium:Load:finance/*` or `podium:read`, reached every artifact its caller's layer visibility allowed.
+
+- A client whose token carries only malformed `podium:` scopes reaches no artifact after the upgrade. Correct the scope values the identity provider issues: the action is `read`, `load`, or `write` in lower case, and a resource follows it.
+- A rollback to 0.7.0 needs no step.
+
 ### Skills whose `SKILL.md` is missing or does not parse
 
 From 0.8.0, an artifact whose `ARTIFACT.md` declares `type: skill` and whose directory holds no `SKILL.md` is refused on its own under the unparseable-manifest rule, as an artifact whose `SKILL.md` does not parse already was. 0.7.0 failed the whole layer instead.
