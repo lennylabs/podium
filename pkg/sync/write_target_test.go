@@ -23,7 +23,7 @@ func TestWriteTarget_ComparesBytesOnDisk(t *testing.T) {
 		t.Parallel()
 		target := t.TempDir()
 		writeFile(t, filepath.Join(target, "a.md"), "alpha\n")
-		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}}, nil, keptOutput{})
+		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}}, nil, keptOutput{}, nil)
 		if err != nil || changed {
 			t.Fatalf("writeTarget = (%v, %v), want (false, nil)", changed, err)
 		}
@@ -33,7 +33,7 @@ func TestWriteTarget_ComparesBytesOnDisk(t *testing.T) {
 		t.Parallel()
 		target := t.TempDir()
 		writeFile(t, filepath.Join(target, "a.md"), "edited by hand\n")
-		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}}, nil, keptOutput{})
+		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}}, nil, keptOutput{}, nil)
 		if err != nil || !changed {
 			t.Fatalf("writeTarget = (%v, %v), want (true, nil)", changed, err)
 		}
@@ -44,7 +44,7 @@ func TestWriteTarget_ComparesBytesOnDisk(t *testing.T) {
 		target := t.TempDir()
 		writeFile(t, filepath.Join(target, "a.md"), "alpha\n")
 		writeFile(t, filepath.Join(target, "old.md"), "stale\n")
-		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}, "old.md": {FileHash: materialize.FileHash([]byte("stale\n"))}}, nil, keptOutput{})
+		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}, "old.md": {FileHash: materialize.FileHash([]byte("stale\n"))}}, nil, keptOutput{}, nil)
 		if err != nil || !changed {
 			t.Fatalf("writeTarget = (%v, %v), want (true, nil)", changed, err)
 		}
@@ -57,7 +57,7 @@ func TestWriteTarget_ComparesBytesOnDisk(t *testing.T) {
 		t.Parallel()
 		target := t.TempDir()
 		writeFile(t, filepath.Join(target, "a.md"), "alpha\n")
-		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}, "gone.md": {}}, nil, keptOutput{})
+		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}, "gone.md": {}}, nil, keptOutput{}, nil)
 		if err != nil || changed {
 			t.Fatalf("writeTarget = (%v, %v), want (false, nil)", changed, err)
 		}
@@ -70,7 +70,7 @@ func TestWriteTarget_ComparesBytesOnDisk(t *testing.T) {
 		// A non-empty directory at a stale path survives the best-effort
 		// cleanup and cannot be read as a file.
 		writeFile(t, filepath.Join(target, "old.md", "keep"), "operator\n")
-		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}, "old.md": {FileHash: materialize.FileHash([]byte("stale\n"))}}, nil, keptOutput{})
+		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}, "old.md": {FileHash: materialize.FileHash([]byte("stale\n"))}}, nil, keptOutput{}, nil)
 		if err != nil || !changed {
 			t.Fatalf("writeTarget = (%v, %v), want (true, nil)", changed, err)
 		}
@@ -82,7 +82,7 @@ func TestWriteTarget_ComparesBytesOnDisk(t *testing.T) {
 		// A non-empty directory at a standalone path makes materialize.Write
 		// fail; the before-read only marks the path unobservable.
 		writeFile(t, filepath.Join(target, "a.md", "keep"), "operator\n")
-		_, _, err := writeTarget(target, files, current, nil, nil, keptOutput{})
+		_, _, err := writeTarget(target, files, current, nil, nil, keptOutput{}, nil)
 		if err == nil {
 			t.Fatal("writeTarget returned no error over a directory at a materialized path")
 		}
@@ -102,7 +102,7 @@ func TestWriteTarget_ComparesBytesOnDisk(t *testing.T) {
 		if err := os.Chmod(path, 0); err != nil {
 			t.Fatalf("Chmod: %v", err)
 		}
-		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}}, nil, keptOutput{})
+		changed, _, err := writeTarget(target, files, current, map[string]LockArtifact{"a.md": {}}, nil, keptOutput{}, nil)
 		if err != nil || !changed {
 			t.Fatalf("writeTarget = (%v, %v), want (true, nil)", changed, err)
 		}

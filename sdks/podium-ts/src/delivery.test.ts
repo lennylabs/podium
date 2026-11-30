@@ -548,11 +548,13 @@ describe("single loads", () => {
 
   // Spec: §4.7.10 — the record frames an absent id as the empty string, so the
   // client returns that attested value rather than the id it requested.
-  it("returns the framed empty id of an id-less load", async () => {
+  // Spec: §4.7.10, §4.7.11 — the delivery check frames the empty id of an
+  // id-less load, and the request binding then refuses the record, because
+  // its served ID differs from the requested one.
+  it("refuses an id-less load by the request binding after the delivery check", async () => {
     const body = rule();
     delete body.id;
-    const art = await client(loadStub(await served(body))).loadArtifact("acme/rule");
-    expect(art.id).toBe("");
+    await expectCode(client(loadStub(await served(body))).loadArtifact("acme/rule"), "materialize.request_mismatch");
   });
 
   async function manifestUrlResponse(doc: Uint8Array, link: Record<string, unknown> = {}) {
@@ -1015,7 +1017,9 @@ describe("TypeScript client surface", () => {
     try {
       vi.stubGlobal("process", undefined);
       const c = new Client({ registry: REGISTRY, fetcher: stub.fetcher, overlayPath });
-      art = await c.loadArtifact("team/rule", "1.0.0");
+      // The pin names the served version, which the §4.7.11 request binding
+      // compares.
+      art = await c.loadArtifact("team/rule", "0.1.0");
       results = await c.loadArtifacts(["acme/batch-first"]);
       policy = c.verifySignatures;
     } finally {

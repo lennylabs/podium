@@ -77,6 +77,10 @@ type yamlConfig struct {
 	// rejected as ingest.frozen unless the manual reingest path passes
 	// break-glass. Config-file-only.
 	FreezeWindows []yamlFreezeWindow `yaml:"freeze_windows,omitempty"`
+	// TrustFloor is the §13.12 trust_floor key: the §4.7.11 trust floor of
+	// a single-tenant registry. It is kept as a node, so LoadConfig refuses a
+	// key the floor does not define. PODIUM_LAYER_TRUST_FLOOR_FILE wins.
+	TrustFloor yaml.Node `yaml:"trust_floor,omitempty"`
 }
 
 // yamlFreezeWindow is one §4.7.2 freeze window in the `freeze_windows:` list.
@@ -235,12 +239,13 @@ type yamlLayerEntry struct {
 	ID         string              `yaml:"id"`
 	Source     yamlLayerSource     `yaml:"source"`
 	Visibility yamlLayerVisibility `yaml:"visibility,omitempty"`
-	// TrustMode, TrustRequirements, and TrustLayerRoot are the §4.7.11 layer
-	// trust policy, in the form of the §7.3.1 layer object members of those
-	// names. TrustRequirements is a node so declaredTrustRequirements can
-	// refuse an unknown key with its line.
+	// TrustMode, TrustRequirements, TrustRequireTypes, and TrustLayerRoot are
+	// the §4.7.11 layer trust policy, in the form of the §7.3.1 layer object
+	// members of those names. TrustRequirements is a node so
+	// declaredTrustRequirements can refuse an unknown key with its line.
 	TrustMode         string    `yaml:"trust_mode,omitempty"`
 	TrustRequirements yaml.Node `yaml:"trust_requirements,omitempty"`
+	TrustRequireTypes []string  `yaml:"trust_require_types,omitempty"`
 	TrustLayerRoot    string    `yaml:"trust_layer_root,omitempty"`
 	// trustKeyErr records a misspelled trust key UnmarshalYAML found.
 	trustKeyErr error

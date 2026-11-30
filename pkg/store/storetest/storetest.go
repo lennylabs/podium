@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -58,13 +59,19 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("TenantListIncludesCreated", func(t *testing.T) { tenantListIncludesCreated(t, factory(t)) })
 	t.Run("TenantUpdateWritesMutableFields", func(t *testing.T) { tenantUpdateWritesMutableFields(t, factory(t)) })
 	t.Run("TenantDeactivateIsSoft", func(t *testing.T) { tenantDeactivateIsSoft(t, factory(t)) })
+	t.Run("TenantTrustFloorRoundTrip", func(t *testing.T) { tenantTrustFloorRoundTrip(t, factory(t)) })
+	t.Run("TenantUpdateIfIsConditional", func(t *testing.T) { tenantUpdateIfIsConditional(t, factory(t)) })
 	t.Run("OperatorGrantsRoundTrip", func(t *testing.T) { operatorGrantsRoundTrip(t, factory(t)) })
 	t.Run("GetManifestNotFound", func(t *testing.T) { getManifestNotFound(t, factory(t)) })
 	t.Run("LayerConfigCRUD", func(t *testing.T) { layerConfigCRUD(t, factory(t)) })
 	t.Run("LayerRepoCredential", func(t *testing.T) { layerRepoCredential(t, factory(t)) })
 	t.Run("LayerTrustPolicy", func(t *testing.T) { layerTrustPolicy(t, factory(t)) })
+	t.Run("LayerWriteIfTrust", func(t *testing.T) { layerWriteIfTrust(t, factory(t)) })
 	t.Run("LayerAttestationRecord", func(t *testing.T) { layerAttestationRecord(t, factory(t)) })
 	t.Run("LayerAttestationMigration", func(t *testing.T) { layerAttestationMigration(t, factory(t)) })
+	t.Run("LayerBootstrapVisibility", func(t *testing.T) { layerBootstrapVisibility(t, factory(t)) })
+	t.Run("LayerVisibilityKeptAndConditional", func(t *testing.T) { layerVisibilityKeptAndConditional(t, factory(t)) })
+	t.Run("LayerWriteConditionalOnVisibility", func(t *testing.T) { layerWriteConditionalOnVisibility(t, factory(t)) })
 	t.Run("AttestationStorage", func(t *testing.T) { attestationStorage(t, factory(t)) })
 	t.Run("LayerConfigDelete", func(t *testing.T) { layerConfigDelete(t, factory(t)) })
 	t.Run("LayerVisibilityEntries", func(t *testing.T) { layerVisibilityEntries(t, factory(t)) })
@@ -797,7 +804,7 @@ func layerConfigCRUD(t *testing.T, s store.Store) {
 func layerTrustView(cfgs ...store.LayerConfig) string {
 	lines := make([]string, 0, len(cfgs))
 	for _, c := range cfgs {
-		lines = append(lines, fmt.Sprintf("%s mode=%q root=%q reqs=%+v", c.ID, c.TrustMode, c.TrustLayerRoot, c.TrustRequirements))
+		lines = append(lines, fmt.Sprintf("%s mode=%q root=%q types=%q reqs=%+v", c.ID, c.TrustMode, c.TrustLayerRoot, c.TrustRequireTypes, c.TrustRequirements))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -817,9 +824,13 @@ func layerTrustPolicy(t *testing.T, s store.Store) {
 			SourceRepository: "https://github.com/acme/x", SourceRepositoryOwner: "https://github.com/acme",
 			SourceRepositoryID: "1", SourceRepositoryOwnerID: "2", SourceRepositoryRef: "refs/heads/main", Instance: "github",
 		}, {Issuer: "https://accounts.google.com", Identity: "alice@acme.com", AnySource: true, AnyRef: true}},
+		CoversLayer: true,
+	}, {
+		PredicateType: "https://acme.com/scan/v1", Optional: true,
+		Signers: []store.TrustSigner{{Issuer: "https://accounts.google.com", Identity: "scanner@acme.com"}},
 	}}
 	cfg := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x",
-		TrustMode: "require", TrustRequirements: reqs, TrustLayerRoot: "skills/finance"}
+		TrustMode: "warn", TrustRequirements: reqs, TrustRequireTypes: []string{"hook", "mcp-server"}, TrustLayerRoot: "skills/finance"}
 	must(t, s.PutLayerConfig(ctx, cfg))
 	want := layerTrustView(cfg)
 	got, err := s.GetLayerConfig(ctx, "t", "L")
@@ -841,7 +852,7 @@ func layerTrustPolicy(t *testing.T, s store.Store) {
 	reads = append(reads, list...)
 	reads = append(reads, deleted...)
 	if view := layerTrustView(reads...); len(reads) != 5 || view != strings.Repeat(want+"\n", 4)+want ||
-		cleared.TrustMode != "" || cleared.TrustRequirements != nil || cleared.TrustLayerRoot != "" {
+		cleared.TrustMode != "" || cleared.TrustRequirements != nil || cleared.TrustRequireTypes != nil || cleared.TrustLayerRoot != "" {
 		t.Errorf("reads:\n%s\nwant each:\n%s\ncleared: %s", view, want, layerTrustView(cleared))
 	}
 }
@@ -1535,6 +1546,71 @@ func tenantUpdateWritesMutableFields(t *testing.T, s store.Store) {
 	}
 }
 
+// Spec: §4.7.11 (Tenant trust floor) — a tenant's trust floor is written by
+// CreateTenant and UpdateTenant and read back by GetTenant and ListTenants
+// as written, and an update with the zero floor removes it.
+func tenantTrustFloorRoundTrip(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	floor := store.TrustFloor{Mode: "warn", RequireTypes: []string{"hook"}, Signers: []store.TrustFloorSigner{
+		{Issuer: "https://token.actions.githubusercontent.com", SourceRepositoryOwner: "https://github.com/acme", SourceRepositoryRef: "refs/heads/main"},
+		{Issuer: "https://issuer.acme.com", Instance: "acme-sigstore", SourceRepositoryOwnerID: "42", Identity: "ci@acme.com"},
+	}}
+	must(t, s.CreateTenant(ctx, store.Tenant{ID: "floor-org", Name: "Floor", TrustFloor: floor}))
+	raised := floor.Clone()
+	raised.Mode = "require"
+	must(t, s.UpdateTenant(ctx, store.Tenant{ID: "floor-org", Active: true, TrustFloor: raised}))
+	got, err := s.GetTenant(ctx, "floor-org")
+	must(t, err)
+	list, err := s.ListTenants(ctx)
+	must(t, err)
+	listed := store.TrustFloor{}
+	for _, lt := range list {
+		if lt.ID == "floor-org" {
+			listed = lt.TrustFloor
+		}
+	}
+	must(t, s.UpdateTenant(ctx, store.Tenant{ID: "floor-org", Active: true}))
+	cleared, err := s.GetTenant(ctx, "floor-org")
+	must(t, err)
+	if !reflect.DeepEqual(got.TrustFloor, raised) || !reflect.DeepEqual(listed, raised) || !cleared.TrustFloor.IsZero() {
+		t.Errorf("trust floor round trip: get %+v, list %+v, cleared %+v; want %+v and then the zero floor", got.TrustFloor, listed, cleared.TrustFloor, raised)
+	}
+}
+
+// Spec: §7.3.3, §4.7.11 (Tenant trust floor) — UpdateTenantIf writes only
+// while the stored mutable record equals the one the caller read: a write
+// from a stale read is refused with ErrTenantChanged and stores nothing, so
+// it cannot write back a floor another write changed, and an unknown ID is
+// ErrTenantNotFound. A floor that breaks the floor rules the store decides
+// is refused by every tenant write.
+func tenantUpdateIfIsConditional(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	must(t, s.CreateTenant(ctx, store.Tenant{ID: "cas-org", Name: "CAS"}))
+	read, err := s.GetTenant(ctx, "cas-org")
+	must(t, err)
+	raised := read
+	raised.TrustFloor = store.TrustFloor{Mode: "require", RequireTypes: []string{"hook"}}
+	must(t, s.UpdateTenantIf(ctx, raised, read))
+	stale := read
+	stale.Quota.StorageBytes = 5
+	staleErr := s.UpdateTenantIf(ctx, stale, read)
+	missingErr := s.UpdateTenantIf(ctx, store.Tenant{ID: "cas-missing"}, store.Tenant{ID: "cas-missing"})
+	bad := raised
+	bad.TrustFloor = store.TrustFloor{Mode: "REQUIRE"}
+	badErrs := []error{s.UpdateTenant(ctx, bad), s.UpdateTenantIf(ctx, bad, raised),
+		s.CreateTenant(ctx, store.Tenant{ID: "cas-bad", TrustFloor: store.TrustFloor{RequireTypes: []string{"hook"}}})}
+	got, err := s.GetTenant(ctx, "cas-org")
+	must(t, err)
+	_, absentErr := s.GetTenant(ctx, "cas-bad")
+	if !errors.Is(staleErr, store.ErrTenantChanged) || !errors.Is(missingErr, store.ErrTenantNotFound) ||
+		badErrs[0] == nil || badErrs[1] == nil || badErrs[2] == nil || !errors.Is(absentErr, store.ErrTenantNotFound) ||
+		got.Quota.StorageBytes != 0 || got.TrustFloor.Mode != "require" {
+		t.Errorf("conditional tenant write: stale %v, missing %v, refusals %v, absent %v, stored %+v", staleErr, missingErr, badErrs, absentErr, got)
+	}
+}
+
 // Spec: §4.7.1 — DeactivateTenant is soft: it flips Active false, keeps the
 // tenant's data, and returns ErrTenantNotFound for an unknown ID. UpdateTenant
 // with Active true reactivates it.
@@ -1698,5 +1774,53 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// Spec: §7.3.1 (Patch semantics on the update body) — a layer write
+// conditional on the stored trust requirements applies while they equal the
+// expected ones, keeping the held visibility without a visibility condition
+// and writing it with one; it refuses a changed requirement list and a
+// changed visibility, writing nothing, and a row the store does not hold.
+func layerWriteIfTrust(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	alice := []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "i", Identity: "alice@acme.com", AnySource: true, AnyRef: true}}}}
+	bob := []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "i", Identity: "bob@acme.com", AnySource: true, AnyRef: true}}}}
+	base := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, TrustMode: "warn", TrustRequirements: alice}
+	must(t, s.PutLayerConfig(ctx, base))
+	held, err := s.GetLayerConfig(ctx, "t", "L")
+	must(t, err)
+	next := base
+	next.Ref, next.Groups, next.TrustRequirements = "r1", nil, bob
+	var got []string
+	note := func(label string, err error) {
+		cfg, gerr := s.GetLayerConfig(ctx, "t", "L")
+		must(t, gerr)
+		got = append(got, fmt.Sprintf("%s: %v ref=%q groups=%v reqs=%s", label, err, cfg.Ref, cfg.Groups, cfg.TrustRequirements[0].Signers[0].Identity))
+	}
+	note("changed", s.PutLayerConfigIfTrust(ctx, next, bob, nil))
+	state := held.VisibilityState()
+	state.Visibility.Organization = true
+	note("visibility changed", s.PutLayerConfigIfTrust(ctx, next, alice, &state))
+	note("keep", s.PutLayerConfigIfTrust(ctx, next, alice, nil))
+	next.Ref, next.TrustRequirements = "r2", alice
+	held, err = s.GetLayerConfig(ctx, "t", "L")
+	must(t, err)
+	state = held.VisibilityState()
+	note("with visibility", s.PutLayerConfigIfTrust(ctx, next, bob, &state))
+	absent := next
+	absent.ID = "absent"
+	got = append(got, fmt.Sprint(errors.Is(s.PutLayerConfigIfTrust(ctx, absent, nil, nil), store.ErrNotFound)))
+	want := []string{
+		"changed: " + store.ErrTrustRequirementsChanged.Error() + ` ref="" groups=[g] reqs=alice@acme.com`,
+		"visibility changed: " + store.ErrVisibilityChanged.Error() + ` ref="" groups=[g] reqs=alice@acme.com`,
+		`keep: <nil> ref="r1" groups=[g] reqs=bob@acme.com`,
+		`with visibility: <nil> ref="r2" groups=[] reqs=alice@acme.com`,
+		"true",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

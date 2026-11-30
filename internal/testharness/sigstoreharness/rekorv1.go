@@ -14,9 +14,11 @@ import (
 
 // rekorV1Origin is the checkpoint origin of a Rekor v1 shard: the host and
 // the decimal tree ID. sigstore-go reads a checkpoint whose origin ends in
-// " - <digits>" as a Rekor v1 signed tree head.
+// " - <digits>" as a Rekor v1 signed tree head. The host is the host of the
+// log's baseUrl, as on a real shard, because @sigstore/verify accepts a
+// checkpoint signature only when the log's baseUrl holds the signer name.
 const (
-	rekorV1Host   = "rekor.acme.test"
+	rekorV1Host   = "log.acme.test"
 	rekorV1Origin = rekorV1Host + " - 1"
 )
 

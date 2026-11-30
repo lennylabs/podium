@@ -16,13 +16,45 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
 ]
+# Every client reads the defaults.attestation block of ~/.podium/sync.yaml,
+# which can carry the user's protective policy (§4.7.11, §7.5.2), and a
+# hand-written reader of a YAML subset read flow mappings, anchors, merge
+# keys, and a byte order mark as no block, so it failed open. PyYAML parses
+# the file as Go's yaml.v3 does, through its composer with the scalar
+# resolution of yaml.v3 (podium/_sync_yaml.py); it has no dependency of its
+# own. The range admits every 6.x release from 6.0.1, so the SDK installs
+# beside packages that pin PyYAML themselves; the suite runs on 6.0.1 and
+# 6.0.3.
+dependencies = ["PyYAML>=6.0.1,<7"]
 
 # The client verifies delivery signatures (§4.7.9, §7.6.3) with an Ed25519
 # primitive the standard library lacks. A client that resolves the always
 # policy imports it and refuses construction without it; a client under
 # never needs only hashlib.
+#
+# The author attestation check (§4.7.11, §7.6.3) verifies certificate bundles
+# with the Sigstore project's Python library, which verifies the chain, the
+# time, the signed certificate timestamp, the log entry, and the signature, so
+# the SDK carries no hand-written certificate path validation or RFC 3161
+# parsing. The pin is the newest release that is at least two weeks old,
+# 4.5.1, on which the suite runs the shared bundle vectors. The cap lifts to
+# admit 4.6.0, the release the design's library behaviour was read from and on
+# which the suite also passes, once 4.6.0 (2026-11-22) is two weeks old. A
+# client whose policy is none, or whose signers are all key-based, does not
+# need it; a key-based signer needs cryptography alone, which the library
+# also brings. sigstore 4.5.1 leaves four requirements open above; the extra
+# bounds each below its next major release, which can change an API the
+# library calls, at versions the suite runs on: cryptography 50, id 1,
+# PyJWT 2, and requests 2. Its other requirements carry upper bounds.
 [project.optional-dependencies]
 verify = ["cryptography>=42"]
+attest = [
+    "sigstore>=4.5.1,<4.6",
+    "cryptography>=47,<51",
+    "id>=1.1,<2",
+    "PyJWT>=2.1,<3",
+    "requests>=2,<3",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -139,6 +139,7 @@ var orgTableStmts = append([]string{
 		ingest_claim TEXT,
 		trust_mode TEXT NOT NULL DEFAULT '',
 		trust_requirements TEXT NOT NULL DEFAULT '',
+		trust_require_types TEXT NOT NULL DEFAULT '',
 		trust_layer_root TEXT NOT NULL DEFAULT '',
 		attestation_mark TIMESTAMPTZ,
 		attested_commit TEXT NOT NULL DEFAULT '',
@@ -146,6 +147,8 @@ var orgTableStmts = append([]string{
 		attestation_details TEXT NOT NULL DEFAULT '',
 		attestation_dropped BIGINT NOT NULL DEFAULT 0,
 		attestation_checked_at TIMESTAMPTZ,
+		visibility_source TEXT NOT NULL DEFAULT '',
+		visibility_pending TEXT NOT NULL DEFAULT '',
 		PRIMARY KEY (tenant_id, id)
 	)`,
 	// §7.3.1 semantic overlap records, keyed by owner and peer, and the
@@ -217,7 +220,10 @@ var sharedTableStmts = append([]string{
 		audit_volume_quota BIGINT NOT NULL DEFAULT 0,
 		max_user_layers BIGINT NOT NULL DEFAULT 0,
 		expose_scope_preview BOOLEAN,
-		active BOOLEAN NOT NULL DEFAULT TRUE
+		active BOOLEAN NOT NULL DEFAULT TRUE,
+		trust_floor_mode TEXT NOT NULL DEFAULT '',
+		trust_floor_require_types TEXT NOT NULL DEFAULT '',
+		trust_floor_signers TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE TABLE IF NOT EXISTS public.vector_pending (
 		tenant_id TEXT NOT NULL,
@@ -538,6 +544,9 @@ func (p *Postgres) ResetForTest(ctx context.Context) error {
 // (§4.7.1) and writes the registry row under the per-request podium.org_id so
 // the row passes the row-level-security WITH CHECK.
 func (p *Postgres) CreateTenant(ctx context.Context, t Tenant) error {
+	if err := checkTenantFloor(t); err != nil {
+		return err
+	}
 	if _, err := p.ensureOrg(ctx, t.ID); err != nil {
 		return err
 	}
@@ -549,15 +558,17 @@ func (p *Postgres) CreateTenant(ctx context.Context, t Tenant) error {
 	if _, err := tx.ExecContext(ctx, `SELECT set_config('podium.org_id', $1, true)`, t.ID); err != nil {
 		return err
 	}
+	fm, ft, fs := floorColumns(t.TrustFloor)
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO public.tenants
-			(id, name, storage_quota, search_qps_quota, materialize_rate_quota, audit_volume_quota, max_user_layers, expose_scope_preview)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			(id, name, storage_quota, search_qps_quota, materialize_rate_quota, audit_volume_quota, max_user_layers, expose_scope_preview,
+			 trust_floor_mode, trust_floor_require_types, trust_floor_signers)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		ON CONFLICT (id) DO NOTHING`,
 		t.ID, t.Name,
 		t.Quota.StorageBytes, t.Quota.SearchQPS,
 		t.Quota.MaterializeRate, t.Quota.AuditVolumePerDay, t.Quota.MaxUserLayers,
-		nullBoolFromPtr(t.ExposeScopePreview)); err != nil {
+		nullBoolFromPtr(t.ExposeScopePreview), fm, ft, fs); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -576,21 +587,15 @@ func (p *Postgres) GetTenant(ctx context.Context, id string) (Tenant, error) {
 		return Tenant{}, err
 	}
 	row := tx.QueryRowContext(ctx, `
-		SELECT id, name, storage_quota, search_qps_quota, materialize_rate_quota, audit_volume_quota, max_user_layers, expose_scope_preview, active
+		SELECT `+tenantColumns+`
 		FROM public.tenants WHERE id = $1`, id)
-	var t Tenant
-	var exposeScopePreview sql.NullBool
-	err = row.Scan(&t.ID, &t.Name,
-		&t.Quota.StorageBytes, &t.Quota.SearchQPS,
-		&t.Quota.MaterializeRate, &t.Quota.AuditVolumePerDay, &t.Quota.MaxUserLayers,
-		&exposeScopePreview, &t.Active)
+	t, err := scanTenant(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Tenant{}, ErrTenantNotFound
 	}
 	if err != nil {
 		return Tenant{}, err
 	}
-	t.ExposeScopePreview = ptrFromNullBool(exposeScopePreview)
 	if err := tx.Commit(); err != nil {
 		return Tenant{}, err
 	}
@@ -612,7 +617,7 @@ func (p *Postgres) ListTenants(ctx context.Context) ([]Tenant, error) {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, name, storage_quota, search_qps_quota, materialize_rate_quota, audit_volume_quota, max_user_layers, expose_scope_preview, active
+		SELECT `+tenantColumns+`
 		FROM public.tenants ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -620,15 +625,10 @@ func (p *Postgres) ListTenants(ctx context.Context) ([]Tenant, error) {
 	defer func() { _ = rows.Close() }()
 	var out []Tenant
 	for rows.Next() {
-		var t Tenant
-		var exposeScopePreview sql.NullBool
-		if err := rows.Scan(&t.ID, &t.Name,
-			&t.Quota.StorageBytes, &t.Quota.SearchQPS,
-			&t.Quota.MaterializeRate, &t.Quota.AuditVolumePerDay, &t.Quota.MaxUserLayers,
-			&exposeScopePreview, &t.Active); err != nil {
+		t, err := scanTenant(rows)
+		if err != nil {
 			return nil, err
 		}
-		t.ExposeScopePreview = ptrFromNullBool(exposeScopePreview)
 		out = append(out, t)
 	}
 	if err := rows.Err(); err != nil {
@@ -641,10 +641,32 @@ func (p *Postgres) ListTenants(ctx context.Context) ([]Tenant, error) {
 }
 
 // UpdateTenant writes a tenant's mutable configuration (Quota,
-// ExposeScopePreview, active), preserving the ID and name. It runs under the
+// ExposeScopePreview, active, the trust floor), preserving the ID and name.
+// It runs under the
 // per-request podium.org_id so the row-level-security WITH CHECK passes. An
 // unknown ID returns ErrTenantNotFound.
 func (p *Postgres) UpdateTenant(ctx context.Context, t Tenant) error {
+	return p.updateTenant(ctx, t, nil)
+}
+
+// UpdateTenantIf writes t only while the stored mutable record equals
+// expect's, in one conditional statement.
+//
+// Spec: §7.3.3
+func (p *Postgres) UpdateTenantIf(ctx context.Context, t Tenant, expect Tenant) error {
+	return p.updateTenant(ctx, t, &expect)
+}
+
+// updateTenant writes t's mutable record under the per-request
+// podium.org_id, conditional on expect's when it is not nil. The condition
+// compares decoded values: the row is read with SELECT ... FOR UPDATE and
+// decoded in the write's transaction, so a floor column that decodes to the
+// record the caller read matches whatever its stored text. An absent tenant
+// is ErrTenantNotFound and a changed record ErrTenantChanged.
+func (p *Postgres) updateTenant(ctx context.Context, t Tenant, expect *Tenant) error {
+	if err := checkTenantFloor(t); err != nil {
+		return err
+	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -653,14 +675,28 @@ func (p *Postgres) UpdateTenant(ctx context.Context, t Tenant) error {
 	if _, err := tx.ExecContext(ctx, `SELECT set_config('podium.org_id', $1, true)`, t.ID); err != nil {
 		return err
 	}
+	if expect != nil {
+		held, err := scanTenant(tx.QueryRowContext(ctx, `SELECT `+tenantColumns+` FROM public.tenants WHERE id = $1 FOR UPDATE`, t.ID))
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrTenantNotFound
+		case err != nil:
+			return err
+		case !sameMutableTenant(held, *expect):
+			return ErrTenantChanged
+		}
+	}
+	fm, ft, fs := floorColumns(t.TrustFloor)
 	res, err := tx.ExecContext(ctx, `
 		UPDATE public.tenants SET
 			storage_quota = $2, search_qps_quota = $3, materialize_rate_quota = $4,
-			audit_volume_quota = $5, max_user_layers = $6, expose_scope_preview = $7, active = $8
+			audit_volume_quota = $5, max_user_layers = $6, expose_scope_preview = $7, active = $8,
+			trust_floor_mode = $9, trust_floor_require_types = $10, trust_floor_signers = $11
 		WHERE id = $1`,
 		t.ID,
 		t.Quota.StorageBytes, t.Quota.SearchQPS, t.Quota.MaterializeRate,
-		t.Quota.AuditVolumePerDay, t.Quota.MaxUserLayers, nullBoolFromPtr(t.ExposeScopePreview), t.Active)
+		t.Quota.AuditVolumePerDay, t.Quota.MaxUserLayers, nullBoolFromPtr(t.ExposeScopePreview), t.Active,
+		fm, ft, fs)
 	if err != nil {
 		return err
 	}
@@ -1551,12 +1587,28 @@ func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 	return pgPutLayer(ctx, conn, cfg)
 }
 
+// PutLayerConfigKeepingVisibility writes cfg and keeps the visibility
+// members of a row the store holds.
+func (p *Postgres) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error {
+	conn, release, err := p.org(ctx, cfg.TenantID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return pgUpsertLayer(ctx, conn, cfg, layerKeepVisibilityAssignments)
+}
+
 // pgPutLayer writes cfg through ex, an org connection or a transaction on
 // one. The write rules run before any statement, so a config they refuse
 // writes nothing.
 //
 // Spec: §7.3.1 (Repository credentials)
 func pgPutLayer(ctx context.Context, ex execContexter, cfg LayerConfig) error {
+	return pgUpsertLayer(ctx, ex, cfg, layerWriteAssignments)
+}
+
+// pgUpsertLayer writes cfg through ex, updating a held row with assignments.
+func pgUpsertLayer(ctx context.Context, ex execContexter, cfg LayerConfig, assignments string) error {
 	repo, userinfo, err := LayerRepoColumns(cfg)
 	if err != nil {
 		return err
@@ -1569,6 +1621,12 @@ func pgPutLayer(ctx context.Context, ex execContexter, cfg LayerConfig) error {
 	if err != nil {
 		return err
 	}
+	pending, err := pendingColumn(cfg.VisibilityPending)
+	if err != nil {
+		// pendingColumn fails only on a visibility that does not encode,
+		// which booleans and strings cannot produce.
+		return err
+	}
 	createdAt := cfg.CreatedAt
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
@@ -1578,16 +1636,16 @@ func pgPutLayer(ctx context.Context, ex execContexter, cfg LayerConfig) error {
 			(tenant_id, id, source_type, repo, ref, root, local_path, ord,
 			 user_defined, owner, public, organization, groups, users,
 			 webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-			 repo_userinfo, trust_mode, trust_requirements, trust_layer_root)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
-		ON CONFLICT (tenant_id, id) DO UPDATE SET `+layerWriteAssignments,
+			 repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root, visibility_source, visibility_pending)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+		ON CONFLICT (tenant_id, id) DO UPDATE SET `+assignments,
 		cfg.TenantID, cfg.ID, cfg.SourceType, repo, cfg.Ref, cfg.Root, cfg.LocalPath,
 		cfg.Order, cfg.UserDefined, cfg.Owner,
 		cfg.Public, cfg.Organization,
 		groups, users,
 		cfg.WebhookSecret, cfg.LastIngestedRef, cfg.ForcePushPolicy, cfg.GitProvider,
 		createdAt.UTC(), nullTimePG(cfg.DeletedAt), nullTimePG(cfg.LastIngestedAt),
-		userinfo, cfg.TrustMode, trustReqs, cfg.TrustLayerRoot)
+		userinfo, cfg.TrustMode, trustReqs, requireTypesColumn(cfg.TrustRequireTypes), cfg.TrustLayerRoot, cfg.VisibilitySource, pending)
 	return err
 }
 
@@ -1602,8 +1660,9 @@ func (p *Postgres) GetLayerConfig(ctx context.Context, tenantID, id string) (Lay
 		SELECT tenant_id, id, source_type, repo, ref, root, local_path, ord,
 		       user_defined, owner, public, organization, groups, users,
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-		       repo_userinfo, trust_mode, trust_requirements, trust_layer_root,
-		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at
+		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
+		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
+		       visibility_source, visibility_pending
 		FROM layer_configs
 		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, tenantID, id)
 	cfg, err := scanLayerConfigPG(row)
@@ -1624,8 +1683,9 @@ func (p *Postgres) ListLayerConfigs(ctx context.Context, tenantID string) ([]Lay
 		SELECT tenant_id, id, source_type, repo, ref, root, local_path, ord,
 		       user_defined, owner, public, organization, groups, users,
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-		       repo_userinfo, trust_mode, trust_requirements, trust_layer_root,
-		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at
+		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
+		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
+		       visibility_source, visibility_pending
 		FROM layer_configs WHERE tenant_id = $1 AND deleted_at IS NULL
 		ORDER BY ord ASC, id ASC`, tenantID)
 	if err != nil {
@@ -1719,8 +1779,9 @@ func (p *Postgres) ListDeletedLayerConfigs(ctx context.Context, tenantID string)
 		SELECT tenant_id, id, source_type, repo, ref, root, local_path, ord,
 		       user_defined, owner, public, organization, groups, users,
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-		       repo_userinfo, trust_mode, trust_requirements, trust_layer_root,
-		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at
+		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
+		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
+		       visibility_source, visibility_pending
 		FROM layer_configs WHERE tenant_id = $1 AND deleted_at IS NOT NULL
 		ORDER BY id ASC`, tenantID)
 	if err != nil {
@@ -1881,10 +1942,10 @@ func ptrFromNullTime(nt sql.NullTime) *time.Time {
 // columns are scanned directly; timestamps come back as time.Time.
 func scanLayerConfigPG(scanner rowScanner) (LayerConfig, error) {
 	var cfg LayerConfig
-	var repo, groups, users, trustReqs string
+	var repo, groups, users, trustReqs, requireTypes string
 	var deletedAt, lastIngestedAt, mark, checkedAt sql.NullTime
 	var repoUserinfo sql.NullString
-	var details string
+	var details, pending string
 	err := scanner.Scan(
 		&cfg.TenantID, &cfg.ID, &cfg.SourceType,
 		&repo, &cfg.Ref, &cfg.Root, &cfg.LocalPath,
@@ -1892,13 +1953,19 @@ func scanLayerConfigPG(scanner rowScanner) (LayerConfig, error) {
 		&cfg.Public, &cfg.Organization, &groups, &users,
 		&cfg.WebhookSecret, &cfg.LastIngestedRef, &cfg.ForcePushPolicy, &cfg.GitProvider,
 		&cfg.CreatedAt, &deletedAt, &lastIngestedAt, &repoUserinfo,
-		&cfg.TrustMode, &trustReqs, &cfg.TrustLayerRoot,
+		&cfg.TrustMode, &trustReqs, &requireTypes, &cfg.TrustLayerRoot,
 		&mark, &cfg.Commit, &cfg.Status, &details,
-		&cfg.Dropped, &checkedAt)
+		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending)
 	if err != nil {
 		return LayerConfig{}, err
 	}
+	if cfg.VisibilityPending, err = parsePending(pending); err != nil {
+		return LayerConfig{}, err
+	}
 	if cfg.TrustRequirements, err = parseTrustRequirements(trustReqs); err != nil {
+		return LayerConfig{}, err
+	}
+	if cfg.TrustRequireTypes, err = parseRequireTypes(requireTypes); err != nil {
 		return LayerConfig{}, err
 	}
 	if cfg.Details, err = parseAttestationDetails(details); err != nil {

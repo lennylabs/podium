@@ -142,12 +142,27 @@ type AttestationConfig struct {
 	// Instances are the configured Sigstore instances by name.
 	Instances map[string]sign.AttestationInstance
 	// DefaultMode is PODIUM_LAYER_TRUST_DEFAULT, which an empty trust_mode
-	// resolves to.
+	// resolves to unless the tenant floor's mode is stricter.
 	DefaultMode string
+	// Floors returns the §4.7.11 trust floor of a tenant. Nil sets no
+	// floor. A floor that cannot be read fails the cycle, the
+	// re-evaluation, and the served-outcome decision that needs it.
+	Floors layer.TrustFloors
 	// MaxBundleBytes and MaxBundles are PODIUM_ATTESTATION_MAX_BYTES and
 	// PODIUM_ATTESTATION_MAX_BUNDLES. Zero takes the default.
 	MaxBundleBytes int64
 	MaxBundles     int
+	// SignedTimeAllowance is PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE: how
+	// far the signed time of a key-signed layer subject can lie ahead of the
+	// registry's clock. Zero is a valid setting that allows nothing ahead,
+	// so serverboot always sets it, to the 5-minute default when unset.
+	SignedTimeAllowance time.Duration
+	// DefaultVisibility is the deployment default visibility of a layer that
+	// --layer-path bootstraps (PODIUM_DEFAULT_LAYER_VISIBILITY): the directory
+	// visibility of a .layer-config that declares none, and the baseline of a
+	// row whose visibility_source is default. The zero value admits no
+	// caller, so a cycle without one fails closed.
+	DefaultVisibility layer.Visibility
 	// OnPublicGood is called before a cycle verifies under a policy that
 	// names a signer of the public-good instance. The registry starts the
 	// refresh of that instance's trusted root there, so a registry that never
@@ -168,6 +183,9 @@ type AttestationCycle struct {
 	layer store.LayerConfig
 	claim string
 	mode  string
+	// floor is the trust floor of the layer's tenant, which CheckPolicy
+	// reads before it resolves mode.
+	floor store.TrustFloor
 	// lineage and reference are set for a provider that answers lineage
 	// queries (WithLineage).
 	lineage   LineageFunc
@@ -187,6 +205,17 @@ type AttestationCycle struct {
 	// evaluated holds the bundles layer step 2 evaluated, which the cycle
 	// links after a failed layer step under warn as after a passed one.
 	evaluated []*snapshotBundle
+	// storedTypes holds, for a policy that lists types, the types of the
+	// live stored versions of the layer by ID (readStoredTypes).
+	storedTypes map[string][]string
+	// vis is the visibility rule of a cycle of a path-bootstrapped layer,
+	// nil for every other layer (§4.7.11 Visibility of a path-bootstrapped
+	// layer). rowCreated and visAudit are set by AtStart, and publish
+	// receives the §7.6 event of a visibility change.
+	vis        *visibilityStep
+	rowCreated bool
+	visAudit   AuditEmitterFunc
+	publish    EventEmitter
 }
 
 // Cycle returns the attestation steps of a cycle that claimed lc with claim.
@@ -204,9 +233,9 @@ type AttestationCycle struct {
 //
 // Spec: §4.7.11 (Ingest verification, Policy that became invalid, Unverified links)
 func (c *AttestationConfig) Cycle(lc store.LayerConfig, claim string) *AttestationCycle {
-	mode := layer.ResolveTrustMode(lc.TrustMode, "")
+	mode := layer.ResolveTrustMode(lc.TrustMode, "", "")
 	if c != nil {
-		mode = layer.ResolveTrustMode(lc.TrustMode, c.DefaultMode)
+		mode = layer.ResolveTrustMode(lc.TrustMode, "", c.DefaultMode)
 	}
 	if c == nil {
 		if mode == layer.TrustModeNone {
@@ -232,14 +261,16 @@ func (a *AttestationCycle) WithLineage(reference string, fn LineageFunc) {
 // Mode returns the cycle's resolved trust mode.
 func (a *AttestationCycle) Mode() string { return a.mode }
 
-// bind takes the clock and the audit emitter of the ingest request.
-func (a *AttestationCycle) bind(c clock.Clock, emit AuditEmitterFunc) {
+// bind takes the clock, the audit emitter, and the event publisher of the
+// ingest request.
+func (a *AttestationCycle) bind(c clock.Clock, emit AuditEmitterFunc, publish EventEmitter) {
 	if c != nil {
 		a.clock = c
 	}
 	if emit != nil {
 		a.audit = emit
 	}
+	a.publish = publish
 }
 
 // CheckPolicy runs the re-evaluation of the layer's links and then refuses
@@ -258,6 +289,9 @@ func (a *AttestationCycle) CheckPolicy(ctx context.Context, st store.Store, onWr
 		return false, nil
 	}
 	a.checked = true
+	if err := a.readFloor(ctx); err != nil {
+		return false, err
+	}
 	failure := a.policyFailure()
 	if failure == nil {
 		return a.reevaluate(ctx, st, onWrite)
@@ -270,14 +304,52 @@ func (a *AttestationCycle) CheckPolicy(ctx context.Context, st store.Store, onWr
 	return false, failure
 }
 
+// readFloor reads the trust floor of the layer's tenant and resolves the
+// cycle's mode under it, because an empty trust_mode resolves to the
+// stricter of the floor's mode and the trust default. A floor that cannot
+// be read fails the cycle before it writes anything.
+//
+// Spec: §4.7.11 (Tenant trust floor)
+func (a *AttestationCycle) readFloor(ctx context.Context) error {
+	floor, err := a.cfg.Floors.Floor(ctx, a.layer.TenantID)
+	if err != nil {
+		return fmt.Errorf("ingest: read the trust floor of tenant %s for layer %s: %w", a.layer.TenantID, a.layer.ID, err)
+	}
+	a.floor = floor
+	a.mode = layer.ResolveTrustMode(a.layer.TrustMode, floor.Mode, a.cfg.DefaultMode)
+	return nil
+}
+
 // policyFailure applies the per-cycle policy rules: a resolved mode above
-// none with no requirement, and a signer whose instance the registry no
-// longer configures. Any other rule a stored policy breaks, which the layer
-// endpoints refuse, fails closed under the constraint policy_rule.
+// none with no requirement, a signer whose instance the registry no longer
+// configures, and in every mode the tenant floor (below_floor,
+// missing_required_type, signer_outside_floor). Any other rule a stored
+// policy breaks, which the layer endpoints refuse, fails closed under the
+// constraint policy_rule.
 func (a *AttestationCycle) policyFailure() *AttestationError {
+	if a.mode != layer.TrustModeNone {
+		if f := a.modeFailure(); f != nil {
+			return f
+		}
+	}
+	if r := layer.CheckFloor(a.layer, a.floor, a.cfg.DefaultMode); r != nil {
+		return attestFailure(CodeAttestationPolicyInvalid, r.Constraint,
+			fmt.Sprintf("the trust policy of layer %s does not meet the tenant trust floor: %s", a.layer.ID, r.Message))
+	}
 	if a.mode == layer.TrustModeNone {
 		return nil
 	}
+	known := func(name string) bool { _, ok := a.cfg.Instances[name]; return ok }
+	if err := layer.CheckTrustPolicy(a.layer, known, a.cfg.DefaultMode); err != nil {
+		return attestFailure(CodeAttestationPolicyInvalid, "policy_rule",
+			fmt.Sprintf("the trust policy of layer %s breaks a rule: %v", a.layer.ID, err))
+	}
+	return nil
+}
+
+// modeFailure applies the rules of a mode above none: a mode the registry
+// can read, a requirement, and configured instances.
+func (a *AttestationCycle) modeFailure() *AttestationError {
 	if !layer.ValidTrustMode(a.mode) {
 		return attestFailure(CodeAttestationPolicyInvalid, "policy_rule",
 			fmt.Sprintf("layer %s has the trust mode %q, which is not none, warn, or require", a.layer.ID, a.mode),
@@ -289,6 +361,11 @@ func (a *AttestationCycle) policyFailure() *AttestationError {
 	}
 	for _, req := range a.layer.TrustRequirements {
 		for _, s := range req.Signers {
+			if layer.IsKeySigner(s) {
+				// A key-based signer names no instance; CheckTrustPolicy
+				// refuses one that does.
+				continue
+			}
 			if _, ok := a.instance(s.Instance); !ok {
 				return attestFailure(CodeAttestationPolicyInvalid, "unknown_instance",
 					fmt.Sprintf("a signer of layer %s names the Sigstore instance %q, which this registry does not configure", a.layer.ID, s.Instance),
@@ -296,30 +373,30 @@ func (a *AttestationCycle) policyFailure() *AttestationError {
 			}
 		}
 	}
-	known := func(name string) bool { _, ok := a.cfg.Instances[name]; return ok }
-	if err := layer.CheckTrustPolicy(a.layer, known, a.cfg.DefaultMode); err != nil {
-		return attestFailure(CodeAttestationPolicyInvalid, "policy_rule",
-			fmt.Sprintf("the trust policy of layer %s breaks a rule: %v", a.layer.ID, err))
-	}
 	return nil
 }
 
 // PolicyConstraint returns the constraint of the policy rule that the
-// resolved trust policy of lc breaks under the configured instances and the
-// trust default, and the empty string for a valid policy. Serving reads it
-// to decide the outcome of a verified version, with the rules a cycle
-// applies when it refuses an invalid policy.
+// resolved trust policy of lc breaks under the configured instances, the
+// trust default, and the floor of lc's tenant as the running process reads
+// it now, and the empty string for a valid policy. Serving reads it to
+// decide the outcome of a verified version, and a floor update to list the
+// layers it makes invalid, with the rules a cycle applies when it refuses
+// an invalid policy. A floor that cannot be read is an error.
 //
 // Spec: §4.7.11 (Policy that became invalid, Served outcome)
-func (c *AttestationConfig) PolicyConstraint(lc store.LayerConfig) string {
+func (c *AttestationConfig) PolicyConstraint(ctx context.Context, lc store.LayerConfig) (string, error) {
 	a := c.Cycle(lc, "")
 	if a == nil {
-		return ""
+		return "", nil
+	}
+	if err := a.readFloor(ctx); err != nil {
+		return "", err
 	}
 	if f := a.policyFailure(); f != nil {
-		return f.Constraint()
+		return f.Constraint(), nil
 	}
-	return ""
+	return "", nil
 }
 
 // instance returns the configured instance a signer names; an empty name is
@@ -358,6 +435,7 @@ func (a *AttestationCycle) write(ctx context.Context, st store.Store, w store.At
 	case err != nil:
 		return false, fmt.Errorf("ingest: write the attestation record of layer %s: %w", a.layer.ID, err)
 	}
+	a.noteVisibility(ctx, w.Visibility)
 	return false, nil
 }
 
@@ -397,6 +475,10 @@ type attestationVerdict struct {
 	outcomes map[string]AttestationOutcome
 	// bundles are the bundles layer step 2 evaluated, which the cycle links.
 	bundles []*snapshotBundle
+	// requireTypes is the layer's trust_require_types, which keeps the
+	// stored versions of a listed type from removal after a failed layer
+	// step (withholdsRemoval).
+	requireTypes []string
 }
 
 // AttestationOutcome is the §4.7.11 attestation outcome of one artifact

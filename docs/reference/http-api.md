@@ -435,7 +435,7 @@ The response carries these integrity and reference fields:
 
 **Attestation members.** The response carries the author attestation provenance of the served version in two members that `delivery_hash` does not cover. The registry asserts both, and no consumer check reads them.
 
-- `attestations` lists one object for each attestation the registry linked to the served version, verified links first, and is absent when the version has none. Each object carries `digest`, the attestation digest, `predicate_type`, and `verdict`, which is `verified` when a requirement of the layer's trust policy accepted the bundle when the registry linked or last re-evaluated it and `unverified` otherwise. `attestation_outcome` is authoritative for the version, so a link can read `verified` beside an outcome `failed`. A `verified` object also carries `signer`, with the Sigstore `instance` under which the bundle verified and the certificate's `issuer` and `identity`, and `attested_at`, the attested time. Fetch a bundle with [`GET /v1/attestations/{digest}`](#get-an-attestation).
+- `attestations` lists one object for each attestation the registry linked to the served version, verified links first, and is absent when the version has none. Each object carries `digest`, the attestation digest, `predicate_type`, and `verdict`, which is `verified` when a requirement of the layer's trust policy accepted the bundle when the registry linked or last re-evaluated it and `unverified` otherwise. `attestation_outcome` is authoritative for the version, so a link can read `verified` beside an outcome `failed`. A `verified` object also carries `signer`, with the Sigstore `instance` under which the bundle verified and the certificate's `issuer` and `identity`, and `attested_at`, the attested time. The `signer` of a bundle signed with a [key](../deployment/content/layers#key-based-signers) holds an empty `instance` and `issuer` and the key's identifier, `sha256:<hex>`, as `identity`, and its `attested_at` is the signed time of its statement, absent when the statement lists none. Fetch a bundle with [`GET /v1/attestations/{digest}`](#get-an-attestation).
 - `attestation_outcome` states whether the served version met the layer's trust policy as a whole when the registry last evaluated it: `outcome` is `verified` or `failed`, `failure` carries `code`, `scope` (`layer` or `artifact`), `constraint` where the code has one, and `requirement` for the scope `artifact`, and `evaluated_at` is the time of that evaluation. The member is absent for a version the registry has not evaluated, which is every version of a layer whose trust mode is `none` and every version stored before the registry kept outcomes. While the layer's trust policy is invalid, for example because it names an instance the registry no longer configures, a `verified` version is served as `failed` with `ingest.attestation_policy_invalid` and the scope `layer`. The [layer documentation](../deployment/content/layers#attestation-links-and-outcomes) states when the registry writes and changes both members.
 
 The entity tag covers both members, so a revalidation after a link changed or the served outcome changed, including the `failed` outcome of an invalid policy, is answered with the full response rather than `304`.
@@ -1047,10 +1047,12 @@ Every endpoint in this section that returns a layer returns the same object, wit
 | `users` | array | Visibility. `null` when the layer grants no user. |
 | `git_provider` | string | The provider whose signature scheme verifies this layer's inbound deliveries. Empty resolves to `github`. |
 | `force_push_policy` | string | `tolerant` or `strict`. Present on a layer that sets a policy and absent on one that does not. |
-| `trust_mode` | string | Trust mode: `none`, `warn`, `require`, or empty, which takes `PODIUM_LAYER_TRUST_DEFAULT`. See [Layer trust policy](../deployment/content/layers#layer-trust-policy). |
-| `trust_requirements` | array | The trust requirement, at most one, with any source binding members the registry derived. `null` when the layer has none. |
+| `trust_mode` | string | Trust mode: `none`, `warn`, `require`, or empty, which takes the stricter of the tenant trust floor's mode and `PODIUM_LAYER_TRUST_DEFAULT`. See [Layer trust policy](../deployment/content/layers#layer-trust-policy). |
+| `trust_requirements` | array | The trust requirements, each with `signers`, `predicate_type`, `covers_layer`, and `optional` where set, and with any source binding members the registry derived. `null` when the layer has none. |
+| `trust_require_types` | array | The artifact types whose failure drops the artifact under `warn` as under `require`. `null` when the layer lists none. |
 | `trust_layer_root` | string | For a `local` layer, the `root` under which its content was signed. |
 | `attestation_mark`, `attested_commit`, `attestation_status`, `attestation_details`, `attestation_dropped`, `attestation_checked_at` | mixed | The layer's [attestation record](../deployment/content/layers#ingest-verification), read-only: the attested time of the last accepted layer subject, its signed commit, `ok` or the code of the last cycle's attestation failure, that failure's `details`, the number of artifacts the last cycle's artifact step dropped, and the time of the last record write. Each is absent until a cycle writes it, and a register or update body that carries one changes nothing. |
+| `visibility_source`, `visibility_pending` | mixed | Read-only, on a layer that `--layer-path` loads: `declared` or `default`, and the `.layer-config` visibility (an object with `public`, `organization`, `groups`, and `users`) that the last start or cycle read and did not apply in full. Each is absent while it holds no value. See [Visibility of a `--layer-path` layer](../deployment/content/layers#visibility-of-a---layer-path-layer). |
 | `last_ingested_at` | string | RFC 3339 timestamp of the most recent completed ingest. Absent until the layer has ingested once. |
 | `last_ingested_ref` | string | The commit SHA of the most recent completed ingest for a `git` source. |
 | `created_at` | string | RFC 3339 timestamp of the layer's registration. |
@@ -1128,7 +1130,7 @@ POST /v1/layers
 | `local_path` | No | The filesystem path on the registry host. |
 | `git_provider` | No | The Git provider whose webhook signature scheme verifies this layer's inbound deliveries. It applies to a `git` source alone. Omitting it resolves the layer to `github`. |
 | `force_push_policy` | No | `tolerant` or `strict`. |
-| `trust_mode`, `trust_requirements`, `trust_layer_root` | No | The [layer trust policy](../deployment/content/layers#layer-trust-policy). The registry derives the source binding of a signer of the layer's own repository before it stores the policy. |
+| `trust_mode`, `trust_requirements`, `trust_require_types`, `trust_layer_root` | No | The [layer trust policy](../deployment/content/layers#layer-trust-policy). The registry derives the source binding of a signer of the layer's own repository before it stores the policy. |
 | `public`, `organization`, `groups`, `users` | No | Visibility. Read on a tenant admin's registration alone. |
 | `owner` | No | The layer owner. Read on a tenant admin's registration alone. |
 | `repo_username`, `repo_token` | No | The write-only repository credential. See [Repository credential](#repository-credential). |
@@ -1155,6 +1157,7 @@ POST /v1/layers
     "git_provider": "github",
     "trust_mode": "",
     "trust_requirements": null,
+    "trust_require_types": null,
     "trust_layer_root": "",
     "last_ingested_ref": "",
     "created_at": "2026-09-04T10:15:00Z",
@@ -1414,9 +1417,10 @@ PUT  /v1/layers/update?id={id}
 |:--|:--|
 | `public`, `organization`, `groups`, `users` | By presence. See [Visibility members](#visibility-members). |
 | `ref`, `root`, `local_path`, `owner`, `git_provider`, `force_push_policy` | By value. A non-zero field replaces the corresponding value, and a zero field leaves it unchanged. |
-| `trust_mode`, `trust_requirements`, `trust_layer_root` | By presence, matched without regard to letter case. A member the body carries replaces the stored value, so `"trust_mode": ""` returns the layer to `PODIUM_LAYER_TRUST_DEFAULT` and `"trust_requirements": []` or `null` removes the requirement; `null` for `trust_mode` or `trust_layer_root` is refused. An update that carries one of them checks the resulting policy; one that carries none leaves the stored policy unchecked. A trust member that changes the policy of a layer declared in `registry.yaml` is refused. |
+| `trust_mode`, `trust_requirements`, `trust_require_types`, `trust_layer_root` | By presence, matched without regard to letter case. A member the body carries replaces the stored value, so `"trust_mode": ""` returns the layer to `PODIUM_LAYER_TRUST_DEFAULT`, `"trust_requirements": []` or `null` removes the requirements, and `"trust_require_types": []` or `null` removes the listed types; `null` for `trust_mode` or `trust_layer_root` is refused. An update that carries one of them checks the resulting policy; one that carries none leaves the stored policy unchecked. A trust member that changes the policy of a layer declared in `registry.yaml` is refused. |
 | `repo_token`, `repo_username`, `clear_repo_credential` | See [Repository credential on update](#repository-credential-on-update). |
 | `rotate_webhook_secret` | Requests a webhook-secret rotation. The response then carries the new secret in `webhook_secret`. |
+| `expected_trust_requirements` | A precondition: the requirements, or `null` for none, that the client expects the layer to store. When the stored requirements differ, at the check or at the write, the update is refused with `400 registry.invalid_argument` and `details.constraint: "trust_requirements_changed"`, and nothing is written. |
 
 **Response.** The layer. An update that requests no secret rotation returns the layer alone, without `webhook_url` and `webhook_secret`. On a registry that verifies no caller, the response carries the [unapplied-visibility warning](#unapplied-visibility-warning) when the layer sets no `public` grant.
 
@@ -1850,8 +1854,8 @@ Creates, lists, updates, and deactivates tenants on a multi-tenant registry.
 
 ```
 GET    /v1/admin/tenants
-POST   /v1/admin/tenants        body: { "name": "...", "quota": {...}, "expose_scope_preview": true }
-PATCH  /v1/admin/tenants/{id}   body: { "quota": {...}, "expose_scope_preview": true, "active": false }
+POST   /v1/admin/tenants        body: { "name": "...", "quota": {...}, "expose_scope_preview": true, "trust_floor_mode": "warn", ... }
+PATCH  /v1/admin/tenants/{id}   body: { "quota": {...}, "expose_scope_preview": true, "active": false, "trust_floor_mode": "warn", ... }
 DELETE /v1/admin/tenants/{id}
 ```
 
@@ -1873,14 +1877,25 @@ DELETE /v1/admin/tenants/{id}
     "max_user_layers": 3
   },
   "expose_scope_preview": true,
-  "active": true
+  "active": true,
+  "trust_floor_mode": "warn",
+  "trust_floor_require_types": ["hook"],
+  "trust_floor_signers": [
+    {
+      "issuer": "https://token.actions.githubusercontent.com",
+      "source_repository_owner_id": "7890",
+      "source_repository_ref": "refs/heads/main"
+    }
+  ]
 }
 ```
 
+`trust_floor_mode`, `trust_floor_require_types`, and `trust_floor_signers` hold the [tenant trust floor](../deployment/content/layers#tenant-trust-floor). An empty mode is reported as `""` and an empty list as `null`.
+
 | Method | Behavior |
 |:--|:--|
-| `POST` | Requires `name` and derives the tenant ID from it. Creation is idempotent: a new tenant returns `201 Created`, and re-creating an already-provisioned name returns `200 OK` with the existing tenant unchanged. |
-| `PATCH` | Overlays only the keys present in the body, so an omitted key keeps its current value. A present `expose_scope_preview: null` clears the gate. `active` reactivates (`true`) or deactivates (`false`) the tenant. The name is fixed at creation and cannot be patched. |
+| `POST` | Requires `name` and derives the tenant ID from it. Creation is idempotent: a new tenant returns `201 Created`, and re-creating an already-provisioned name returns `200 OK` with the existing tenant unchanged, its floor included. |
+| `PATCH` | Overlays only the keys present in the body, so an omitted key keeps its current value. The write applies only while the tenant still holds the record the request read, and a change by another write in between is read again and the body applied to it, so a concurrent `PATCH` never writes back a floor it did not carry. A present `expose_scope_preview: null` clears the gate. `active` reactivates (`true`) or deactivates (`false`) the tenant. A floor member replaces the stored value, and `null` empties a list member. A body that carries a floor member also returns `invalid_layers`: each live layer of the tenant whose trust policy the merged floor makes invalid, as `{"id", "constraint"}`, or an empty list. A change of the floor re-evaluates the links of every layer of the tenant. The name is fixed at creation and cannot be patched. |
 | `DELETE` | Deactivates the tenant and returns `204 No Content`. The data persists while the tenant stops resolving. |
 
 **Errors.**
@@ -1890,7 +1905,9 @@ DELETE /v1/admin/tenants/{id}
 | `404 registry.tenant_management_unavailable` | The registry is single-tenant, started without `PODIUM_MULTI_TENANT`. This is checked before operator authorization. |
 | `403 auth.forbidden` | The caller does not hold the operator role. |
 | `404 registry.tenant_not_found` | A `PATCH` or `DELETE` names an unknown tenant. |
+| `400 registry.invalid_argument` | A `POST` or `PATCH` carries a floor that breaks a [floor rule](../deployment/content/layers#tenant-trust-floor), such as an entry that names an instance the registry does not configure, a `null` `trust_floor_mode`, a floor member twice, under the same name or under different letter case, or a member whose name begins with `trust` and is none of the three. Nothing is stored. |
 | `503 registry.read_only` | A `POST`, `PATCH`, or `DELETE` reached a registry in read-only mode. |
+| `503 registry.unavailable` | A `PATCH` found the tenant changed by another write on each of five attempts. Nothing is stored; send the request again. |
 
 ---
 

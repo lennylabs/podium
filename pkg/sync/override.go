@@ -23,7 +23,10 @@ var (
 
 // OverrideOptions captures the §7.5.5 invocation parameters.
 type OverrideOptions struct {
-	Target string
+	// LockStaleAfter is passed to the run that materializes the change
+	// (Options.LockStaleAfter).
+	LockStaleAfter time.Duration
+	Target         string
 	// Add IDs to materialize on top of the resolved profile.
 	Add []string
 	// Remove IDs to drop from the resolved profile.
@@ -55,6 +58,9 @@ type OverrideOptions struct {
 	// override keeps or removes an unparseable artifact's previous output as
 	// a sync does (§13.11.3).
 	OnUnparseable OnUnparseable
+	// Attestation is copied into the re-materialization's Run call, so an
+	// override checks the records it writes as a sync does (§7.5).
+	Attestation AttestationFunc
 }
 
 // OverrideResult is what Override returns: the new lock state, whether
@@ -169,6 +175,7 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 	var remat *Result
 	if !opts.DryRun && opts.RegistryPath != "" {
 		res, err := Run(Options{
+			LockStaleAfter:  opts.LockStaleAfter,
 			RegistryPath:    opts.RegistryPath,
 			Target:          opts.Target,
 			AdapterID:       opts.AdapterID,
@@ -177,6 +184,7 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 			HTTPClient:      opts.HTTPClient,
 			Delivery:        opts.Delivery,
 			OnUnparseable:   opts.OnUnparseable,
+			Attestation:     opts.Attestation,
 			Profile:         string(lock.Profile),
 			Scope: ScopeFilter{
 				Include: lock.Scope.Include,

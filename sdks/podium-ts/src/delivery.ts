@@ -360,6 +360,9 @@ export interface ParsedLoad {
   largeResources: Record<string, LargeResourceLink>;
   manifestLink?: ManifestLink;
   lifecycle: Lifecycle;
+  // members holds every member of the body by exact name, which the §4.7.11
+  // attestation check reads (deprecated, replaced_by, and attestations).
+  members: Members;
 }
 
 function readRecordMembers(m: Members): Served {
@@ -418,6 +421,7 @@ export async function parseLoadResponse(bytes: Uint8Array): Promise<ParsedLoad> 
     resourcesBase64: b64,
     largeResources: Object.fromEntries(large),
     lifecycle: lifecycleOf(m),
+    members: m,
   };
   const mbu = m.get("manifest_body_url");
   if (mbu !== undefined && mbu !== null) {

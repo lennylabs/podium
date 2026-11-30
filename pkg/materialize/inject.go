@@ -82,10 +82,13 @@ func injectBlock(base []byte, key string, block []byte, cs commentStyle) []byte 
 // reads as one. The body of a block comes from a record, and without the
 // escape a body could close its own block early, leaving the rest of the
 // body behind as operator content that survives the artifact's removal, or
-// open a block under the key of another ID. The escape changes a comment and
+// open a block under the key of another ID, in the plain or the quoted
+// marker form, which a later sync would then replace or strip as that ID's
+// output. markerKey is the reader the reconciliation uses, so every line it
+// would read as a marker is escaped. The escape changes a comment and
 // nothing a harness reads.
 //
-// Spec: §6.7 (Inject)
+// Spec: §6.6 (Output ownership), §6.7 (Inject)
 func escapeMarkers(block string, cs commentStyle) string {
 	lines := strings.Split(block, "\n")
 	for i, line := range lines {

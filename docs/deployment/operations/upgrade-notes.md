@@ -1,7 +1,7 @@
 ---
 title: Upgrade notes
 nav_order: 5
-description: "Release-specific upgrade steps, newest release first: the 0.8.0 Git snapshot deadline and bounded Git fetch, ingest verification of author attestations, the refusal of a workspace .podium symbolic link, the file hashes in the sync lock, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
+description: "Release-specific upgrade steps, newest release first: the 0.8.0 Git snapshot deadline and bounded Git fetch, ingest verification of author attestations with several requirements, required types, a tenant trust floor, and key-based signers, the refusal of a workspace .podium symbolic link, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
 ---
 
 # Upgrade notes
@@ -11,6 +11,45 @@ This page lists the upgrade steps that belong to one release, newest release fir
 ## 0.8.0 (unreleased)
 
 The current release is 0.7.0. The notes in this section describe behavior on `main` that ships in 0.8.0.
+
+### Attestation check in podium-mcp
+
+From 0.8.0, `podium-mcp` checks that every record it loads answers the request, and, under an [attestation policy](../../consuming/attestation-policy), that a trusted author signed it.
+
+- The request binding and the well-formed rule run with no policy. A registry that follows the spec answers no request with a record of another ID or another pinned version, so these refusals (`materialize.request_mismatch`) appear only for a misbehaving registry or for a requested ID such as `GIT~1` that is not well formed.
+- `podium-mcp` reads `~/.podium/sync.yaml` from the home directory that the account database records for the user, and no longer from `HOME`. A deployment that pointed `HOME` at another directory to give `podium-mcp` a `defaults.registry` moves that file to the account home, or sets `PODIUM_REGISTRY`. A container that runs under a user ID with no entry in `/etc/passwd` reads no user file, and each load result carries `config.attestation_policy_unavailable (constraint user_home)` in `attestation_warning`.
+- `podium-mcp` reads `/etc/podium/sync.yaml`, or `podium\sync.yaml` under `ProgramData` on Windows, when root or an administrator owns it and no other user can write it. A file that fails that check is reported in every load result.
+- A `~/.podium/sync.yaml` that does not parse now refuses the start of `podium-mcp` with `config.attestation_policy_unavailable`, also for a configuration that sets no attestation key, because the policy it may hold is unknown. So does a `.podium/sync.yaml` or `sync.local.yaml` in the working directory of `podium-mcp` that the user owns and that does not parse, or whose `defaults.attestation` block or policy file does not load. 0.7.0 ignored such files. A workspace file of an ancestor directory, a linked file, or one another user owns that fails these checks is ignored and reported as `config.attestation_policy_unavailable (constraint workspace_file)` in each load result. Repair or remove the file before the upgrade.
+- `~/.podium/sync.yaml` and the machine file refuse a top-level key other than `defaults`, `listing_budgets`, `profiles`, and `targets`, and an unknown key under `defaults`, so a misspelled or misplaced `attestation` block is not dropped. Remove keys the schema does not name before the upgrade.
+- The bundle fetch has a deadline of 30 seconds, which `PODIUM_ATTESTATION_FETCH_TIMEOUT` changes. `PODIUM_SIGSTORE_ROOT_REFRESH` of `podium-mcp` is at least `1m` and at least `PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT`.
+- On Linux, `podium-mcp` takes the account home from `/etc/passwd` (the release binaries are built with the `osusergo` tag). An account that exists only in LDAP, SSSD, or another directory service gets the `user_home` notice in each load result, and `podium-mcp` reads none of its `~/.podium/sync.yaml`, including `defaults.registry`. It does not fall back to `HOME`. On such a host, move the protective policy to the machine file `/etc/podium/sync.yaml`, and set `PODIUM_REGISTRY` or `--registry` in the harness's server entry before the upgrade.
+- Cached records from 0.7.0 carry no `attestations` member. Under a policy above `none` the first load of each is a cache miss and is fetched again; under `offline-only` it is refused until it is loaded online.
+- A rollback to 0.7.0 needs no step. 0.7.0 ignores `defaults.attestation`, the bundle cache under `${PODIUM_CACHE_DIR}/attestations/`, and the root copy under `~/.podium/sigstore/public-good/`.
+
+### Attestation check in the TypeScript SDK
+
+From 0.8.0, the TypeScript client checks that every registry-served record answers its request, and, under an attestation policy, that a trusted author signed it.
+
+- The request binding and the well-formed rule run with no policy. `loadArtifact` rejects a requested ID such as `GIT~1` before it sends the request, and a record whose ID, pinned version, or content hash does not answer the request, with `materialize.request_mismatch`. `loadArtifacts` turns an entry that answers no requested ID, or repeats one, into an error result.
+- A workspace overlay package whose ID or resource path holds a name that is not portable, such as `CON.txt` or `GIT~2`, is skipped with a warning, and the ID is served from the registry.
+- A policy above `none` needs `@sigstore/verify`, `@sigstore/bundle`, and `@sigstore/protobuf-specs` at the versions the package names as optional peer dependencies. Without them the first registry request fails with `config.attestation_policy_unavailable`.
+- The client verifies the `public-good` instance under the root the release embeds unless `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` or the `trusted_root_file` of `~/.podium/sync.yaml` names one, and makes no TUF request. The embedded root expires after `PODIUM_SIGSTORE_ROOT_MAX_AGE` (default `2160h`) from the package's release date, after which checks under it fail with `materialize.attestation_root_stale` until the SDK is upgraded; a package installed from a checkout has no release date and needs a root file or `PODIUM_SIGSTORE_ROOT_MAX_AGE=0`.
+- The client reads `sync.yaml` without a YAML library and refuses, with `config.attestation_policy_unavailable`, a file that holds an anchor, an alias, a tag, a block scalar, a multi-line value, or a key given twice, and, in `~/.podium/sync.yaml`, an unknown top-level or `defaults` key. Rewrite such a file in plain block or flow form before the upgrade.
+- The Sigstore peer dependencies must be installed at exactly the releases the package names, `@sigstore/core` 4.0.1 included.
+- The constructor fails with `config.invalid` on a `PODIUM_LOCK_STALE_AFTER` that is not a duration of at least `10s` or a `PODIUM_ATTESTATION_MAX_BYTES` that is not a number of bytes, also under no policy.
+- A rollback needs no step. An earlier client ignores `.podium/outputs.json` and the attestation settings.
+
+### Attestation check in podium-py
+
+From 0.8.0, the Python SDK checks that every record it loads answers the request, and, under an attestation policy, that a trusted author signed it ([Author attestation in the Python SDK](../../consuming/custom-via-sdk#author-attestation-in-the-python-sdk)).
+
+- The request binding and the well-formed rule run with no policy. A record whose `id` differs from the requested ID, including a record with no `id`, which 0.7.0 returned with an empty `id`, now raises `materialize.request_mismatch`, and so does a requested ID such as `GIT~1` or `a/../b`, before any request.
+- The client skips a workspace overlay package whose ID or resource path holds a segment that is not a portable name, such as `CON` or `GIT~2`, with a `RuntimeWarning`, and the registry serves that ID.
+- The package now depends on PyYAML (6.0.1 or later 6.x). A workspace `sync.yaml` that does not load and lies in an ancestor of the working directory, is linked, or belongs to another user is ignored with a `RuntimeWarning`.
+- `materialize()` refuses a path that a symbolic link under `to` carries outside it, and a written file that is a symbolic link, where 0.7.0 wrote through the link.
+- A `~/.podium/sync.yaml` or workspace `sync.yaml` whose `defaults.attestation` block does not load, and an invalid `PODIUM_ATTESTATION_MAX_BYTES`, `PODIUM_ATTESTATION_FETCH_TIMEOUT`, or `PODIUM_LOCK_STALE_AFTER`, now make the `Client` constructor raise. Repair the value before the upgrade.
+- `materialize()` reads the output record `.podium/outputs.json` that `podium sync` or `podium-mcp` keeps in its `to` directory, and refuses output that would touch a recorded unit. Install `podium-sdk[attest]` for a policy with certificate signers.
+- A rollback to 0.7.0 needs no step. 0.7.0 ignores the policy settings and the output record.
 
 ### Git snapshot deadline
 
@@ -60,6 +99,35 @@ From 0.8.0, every ingest cycle of a layer whose trust mode resolves to `warn` or
 - The SQLite and Postgres stores add the attestation record columns to `layer_configs` at the first start. No step is needed.
 - A rollback to 0.7.0 starts on the migrated store and does not read the columns. On SQLite, 0.7.0 replaces a layer row on each layer write, such as the re-seed of a declared or `--layer-path` layer at each start, which clears the attestation mark and the recorded commit. After a return to 0.8.0, the first cycle of such a layer accepts any signed state, as a first ingest does. To restore the protection against a replayed older state, reset the mark to the current signed commit with `podium layer reingest <id> --reset-attestation-mark --to-commit <sha>`. On Postgres the columns keep their values.
 
+### Several requirements and required types
+
+From 0.8.0, a layer trust policy holds several requirements, an optional requirement, and the `trust_require_types` member (spec §4.7.11). [Several requirements](../content/layers#several-requirements) describes them.
+
+- The SQLite and Postgres stores add the column `trust_require_types` to `layer_configs` at the first start, and every existing layer reads with no listed type. No step is needed.
+- A requirement stores its `covers_layer` and `optional` members in the `trust_requirements` column, so no other migration applies.
+- `podium layer update --trust-signer` on a layer whose policy holds several requirements exits 1 and sends nothing, because the flags would replace every requirement with one. Write such a policy with `--trust-requirements-file`.
+- A rollback to 0.7.0 needs no step beyond the one of *Layer trust policy* above. 0.7.0 does not read the column.
+
+### Tenant trust floor
+
+From 0.8.0, a tenant carries a trust floor that every layer trust policy of the tenant meets (spec §4.7.11). [Tenant trust floor](../content/layers#tenant-trust-floor) describes it.
+
+- The SQLite and Postgres stores add the columns `trust_floor_mode`, `trust_floor_require_types`, and `trust_floor_signers` to the tenants table (on Postgres, `public.tenants`) at the first start, and every existing tenant reads with no floor. No step is needed.
+- A single-tenant registry reads `PODIUM_LAYER_TRUST_FLOOR_FILE` and the `registry.yaml` key `trust_floor` at each start. A value the registry cannot use refuses the start with `config.invalid_layer_trust`, and so does either setting on a multi-tenant registry. 0.7.0 read neither.
+- A floor applies to the layers that exist when it is set. A layer whose policy it makes invalid keeps serving its stored versions, its `verified` versions are reported as `failed` with `ingest.attestation_policy_invalid`, and its ingest cycles are refused until its policy meets the floor. Before a floor is raised, review the layers the start log or the `invalid_layers` member of the floor update names, and update their policies.
+- Raise a floor only after every replica that shares the store runs 0.8.0. A 0.7.0 replica does not read the floor and ingests a layer below it.
+- A rollback to 0.7.0 leaves the columns in place and does not read them; 0.7.0 ignores the setting. A floor that the tenant endpoints set is kept for a return to 0.8.0.
+
+### Key-based signers
+
+From 0.8.0, a trust policy signer can name an ECDSA P-256 `public_key` in place of an issuer and an identity, and the registry verifies a key-signed bundle under it with no certificate, log entry, or timestamp (spec §4.7.11). [Key-based signers](../content/layers#key-based-signers) describes the policy and the signing recipe.
+
+- The stored trust policy keeps the key in the existing `trust_requirements` column, so the stores need no migration step.
+- The registry reads `PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE` at its start, `5m` by default. A value that is not a duration from `0s` to `24h` refuses the start with `config.invalid`. 0.7.0 does not read it.
+- A key-signed layer subject must list the signed-time subject that `podium attest --signed-time` writes, and the registry refuses one whose signed time is later than its clock plus the allowance (`ingest.attestation_stale`, `signed_time_ahead`). Keep the clocks of the signing machines and of every replica synchronized.
+- Register a key-based signer only after every replica that shares the store runs 0.8.0, because a 0.7.0 replica ingests without attestation steps.
+- A rollback to 0.7.0 follows the steps of *Layer trust policy* above, and the key needs no step of its own.
+
 ### Attestation links and outcomes
 
 From 0.8.0, the registry stores the attestation bundles it accepts, links them to the versions they cover, keeps an attestation outcome for each version, and serves both in `load_artifact` and in each `ok` bulk-load item (spec §4.7.11, §7.2). [Attestation links and outcomes](../content/layers#attestation-links-and-outcomes) describes them.
@@ -72,6 +140,20 @@ From 0.8.0, the registry stores the attestation bundles it accepts, links them t
 - Each start re-evaluates the attestation links of every stored layer of every tenant before it serves, so a trust policy that a `registry.yaml` declaration, `PODIUM_LAYER_TRUST_DEFAULT`, or a replaced trusted root changed while the registry was stopped takes effect at the start. A start that cannot complete this, such as one whose store cannot be read or one that cannot list the tenants of a multi-tenant registry, fails with an error that names the step.
 - A trust policy change through `podium layer update` or a re-registration also starts an ingest cycle of the layer in the background; a process keeps at most one such cycle of a layer waiting, and a shutdown waits for the running ones within its 15-second drain deadline.
 - `podium admin migrate-to-standard` copies the outcome of each migrated version, its links, and the bundles they reference. It copies no root record, because each target process writes the record of the trusted roots it uses.
+
+### Visibility of a `--layer-path` layer under `warn` and `require`
+
+From 0.8.0, a layer that `--layer-path` or `PODIUM_LAYER_PATH` loads and whose trust mode resolves to `warn` or `require` no longer takes every change of its `.layer-config` at the next start (spec §4.7.11). [Visibility of a `--layer-path` layer](../content/layers#visibility-of-a---layer-path-layer) describes the rules.
+
+- A `.layer-config` that admits fewer callers applies at the next start and in every ingest cycle. One that admits more callers applies only once a cycle passes the layer step over a signed state that holds it, and until then the layer object reports it in `visibility_pending`. An operator who widens such a layer before its signing is set up edits the file and runs `podium layer update` with the same visibility.
+- A `.layer-config` that a later cycle cannot parse, or that holds an empty `groups` or `users` entry, makes the layer visible to no caller. 0.7.0 read the file at a start alone.
+- A layer whose row a start creates is visible only to callers the deployment default admits. A deployment that relies on `.layer-config` alone to restrict layers sets `PODIUM_DEFAULT_LAYER_VISIBILITY=private` before the upgrade.
+- A layer under the mode `none` is unaffected: each start applies its file, as in 0.7.0.
+- The SQLite and Postgres stores add the `visibility_source` and `visibility_pending` columns of `layer_configs` at the first start. No step is needed. A row stored by 0.7.0 is read as `declared`, so its stored visibility bounds the next file.
+- A read that cannot read the layer rows now uses the rows of the tenant's last successful read, and a tenant with no successful read sees no layer. 0.7.0 used the layers of the start for every tenant.
+- `podium layer update` with a visibility flag on such a layer narrows it until the next cycle that passes the layer step, including the startup ingest of a restart over the same signed state, and prints a warning that says so. 0.7.0 kept such an update until the next start applied the file. Make a lasting narrowing in `.layer-config`.
+- `podium layer reorder` and a `podium layer update` without a visibility flag no longer write the visibility of every layer they touch; they keep the stored one.
+- A rollback to 0.7.0 leaves the new columns in place and does not read them, and its next start applies each file as written.
 
 ### Bounded Git fetch
 
@@ -99,6 +181,20 @@ From 0.8.0, `podium sync` records a `file_hash` for each file it writes whole in
 - A `kind: marketplace` render fails instead of keeping such a file. The first render after the upgrade that would remove a file the committed 0.7.0 lock records exits non-zero before it writes or removes anything, pushes nothing, and names each file with the reason that the lock entry records no `file_hash`. Remove the named files from the marketplace repository by hand, or remove their entries from `.podium/sync.lock` for a file the render did not write, and commit the change. The failed render left the checkout as it was, so the next run renders the whole catalog change and publishes it. Each successful render writes a `file_hash` for every file it renders into the lock in the checkout. That lock reaches the repository with the next commit the publish phase makes, because the lock alone does not count as a change. Until then, a render that starts from a fresh checkout of the repository, such as one a CI job clones, still reads the committed 0.7.0 lock, and a render in it that would remove a file fails in the same way. A render that reuses a checkout reads the lock the previous render wrote there.
 - A shared config file that sync merges entries into, such as `.mcp.json` or `AGENTS.md`, records no `file_hash`. The cleanup strips Podium's entries from it as before and never deletes it.
 - A rollback to 0.7.0 needs no step. 0.7.0 ignores the `file_hash` key and removes out-of-scope files without checking them.
+
+### Author attestation in `podium sync`, marketplace renders, and `podium verify`
+
+From 0.8.0, `podium sync` and `podium verify` check author attestations under a consumer trust policy that they read from `PODIUM_ATTESTATION_POLICY`, `PODIUM_ATTESTATION_POLICY_FILE`, and the `defaults.attestation` block of `~/.podium/sync.yaml` and the workspace `sync.yaml` files ([Author attestation in `podium sync`](../../consuming/verifying-deliveries#author-attestation-in-podium-sync)). A run that sets no policy checks no attestation, and the checks below that run under every mode refuse no record of a registry that follows the spec.
+
+- A server-source sync refuses a record whose ID differs from the ID it requested, and it no longer requests a sync-manifest ID that breaks the well-formed rule. Every sync refuses an ID or a resource path with a segment that is not a portable name, such as `CON`, `a.`, or `CLOSE-~1`, under every mode. A resource name with a backslash now refuses its whole package, where 0.7.0 skipped that one file and wrote the rest. Rename such an artifact or resource; `lint.non_portable_name` names it at ingest.
+- A workspace sync that refuses a record writes the other records, keeps the refused record's earlier files and lock entries, and exits 1, where a failed load failed the target before. A `--config` run counts such a target as failed.
+- A policy that does not load, including a `defaults.attestation` block with an unknown key or a value of another type, exits with status 2 and `config.attestation_policy_unavailable` before any request.
+- A `kind: marketplace` render fails its target, before it writes and before `publish`, on a record that a check refuses. Plugin names that are not portable, such as `con`, and names that two plugins share without regard to case or Unicode composition, now refuse the configuration with `config.invalid`; rename such a plugin before the upgrade, which also renames its subtree in the published repository.
+- The sync lock records version 2. An entry of an artifact whose check accepted a bundle records `package_digest` and `attestations`. A 0.8.0 sync reads a lock of version 1 and writes version 2. A rollback to 0.7.0 reads a version 2 lock and ignores the two members. A lock whose version is above 2 is named on standard error and read as no prior lock.
+- Two IDs under different consumer trust policy rules that write one file, add one named entry such as `mcpServers.db`, or write into one owned directory such as `.claude/skills/pay/`, compared without regard to letter case, Unicode composition, and trailing dots and spaces, contest the output: the ID under `require` keeps it and the other is skipped with `materialize.output_conflict`, where 0.7.0 let the later record replace the earlier one. Two IDs under `none`, or under one rule, are written as before. Every marketplace render in which two IDs contest a unit fails its target, whatever the modes, which includes two skills with one last segment in one plugin. Rename one artifact or narrow the scope of the target. A record whose output would lie under `.podium/` outside `.podium/resources/<id>/` or under `.git` is skipped with the constraint `reserved_path`.
+- Under a consumer trust policy above `none`, `podium sync` and `podium-mcp` keep the output record `.podium/outputs.json` at each destination, which lists the output each ID wrote, and lock it through `.podium/outputs.json.lock`. An ID under `require` whose output a sync removes keeps its paths reserved, so another ID cannot take them in a later run; `podium output release <id> --target <dir>` ends the hold. `podium init` adds the lock to `.gitignore`; add `.podium/outputs.json.lock` to the `.gitignore` of an existing workspace. A record that does not parse stops a sync under a `require` policy until it is repaired or deleted. A consumer with no policy refuses to write over output that the record lists.
+- `PODIUM_LOCK_STALE_AFTER`, default `10s`, sets when a lock left by a killed process is taken over. A destination that several hosts write over NFS or SMB sets it to at least the attribute-cache lifetime of the clients plus `5s`. A value below `10s` stops `podium sync`, `podium output release`, and `podium-mcp` at their start with `config.invalid`. A rollback to 0.7.0 ignores the record and the lock.
+- `podium verify <artifact>` prints the request binding and the attestation result on standard output and exits 1 on a refusal under `require`. A script that parses its standard output reads the new lines.
 
 ### Names that a filesystem resolves to `.git` or `.podium`
 

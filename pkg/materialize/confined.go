@@ -103,6 +103,37 @@ func RemoveStale(destination, rel, fileHash string) error {
 	return nil
 }
 
+// RemoveRecorded removes the regular file at rel below destination under the
+// conditions RemoveStale applies, without the hash check, and prunes the
+// directories that held it while they are empty. It serves the removals of
+// the output record (§6.6.2): a contest removal and podium output release
+// delete what the record lists, and the record carries no hash. A path that
+// fails the conditions is left in place and returned as an error; an absent
+// path prunes and returns nil.
+//
+// Spec: §6.6.2 (Recorded paths and removal), §7.5.3
+func RemoveRecorded(destination, rel string) error {
+	sp, err := openResolved(destination, rel, resolveOpts{recorded: true})
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer sp.close()
+	err = checkConfinedFile(sp.root, rel, sp.segs)
+	switch {
+	case err == nil:
+		if rerr := sp.root.Remove(filepath.Join(sp.segs...)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %q: %w", ErrStaleNotRemoved, rel, rerr)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	pruneEmptyDirs(sp.root, sp.segs[:len(sp.segs)-1], sp.keep)
+	return nil
+}
+
 // CheckStale applies the checks RemoveStale applies to rel and fileHash and
 // returns the error RemoveStale would return before its removal, without
 // changing anything. An absent path returns nil. The §7.8 render calls it for

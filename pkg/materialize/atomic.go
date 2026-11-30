@@ -228,6 +228,18 @@ func Write(destination string, files []adapter.File) error {
 // load_artifact writes one artifact and keeps every other artifact's entries
 // and blocks.
 func WriteKeeping(destination string, files []adapter.File, keep func(id string) bool) error {
+	return WriteChecked(destination, files, keep, nil)
+}
+
+// WriteChecked is WriteKeeping with check called before each staged file is
+// renamed into place. A holder of the lock of the output record passes the
+// read of its token (RecordLock.Check), so a holder that lost the lock writes
+// no further output file (§6.6.2 Locking). An error of check stops the write
+// and removes the temporaries not yet renamed; the files already renamed
+// stay.
+//
+// Spec: §6.6.2 (Locking)
+func WriteChecked(destination string, files []adapter.File, keep func(id string) bool, check func() error) error {
 	if destination == "" {
 		return ErrEmptyDestination
 	}
@@ -336,6 +348,12 @@ func WriteKeeping(destination string, files []adapter.File, keep func(id string)
 	// fail under the disk-full / unwritable conditions that abort the stage
 	// phase. A leftover temporary from a rename error is cleaned up.
 	for i := range items {
+		if check != nil {
+			if err := check(); err != nil {
+				cleanup()
+				return err
+			}
+		}
 		if err := os.Rename(staged[i], items[i].resolved); err != nil {
 			cleanup()
 			return err

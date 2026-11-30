@@ -73,8 +73,7 @@ type policyKeyInstance struct {
 // and is behind it. The replacement depends on no ingest claim.
 //
 // Spec: §4.7.11 (Policy key, Root record)
-func (c *AttestationConfig) policyState(ctx context.Context, st store.Store, lc store.LayerConfig) (policyState, error) {
-	mode := layer.ResolveTrustMode(lc.TrustMode, c.DefaultMode)
+func (c *AttestationConfig) policyState(ctx context.Context, st store.Store, lc store.LayerConfig, mode string) (policyState, error) {
 	if mode == layer.TrustModeNone {
 		return policyState{mode: mode, holds: true}, nil
 	}
@@ -146,16 +145,20 @@ func replaceRoot(ctx context.Context, st store.Store, records map[string]store.R
 	return records[name], nil
 }
 
-// policyInstances names, sorted, each instance a signer of lc names, with an
-// empty name read as public-good.
+// policyInstances names, sorted, each instance a certificate signer of lc
+// names, with an empty name read as public-good. A key-based signer names
+// no instance, so a policy of key-based signers alone names none and its
+// key depends on no root record.
+//
+// Spec: §4.7.11 (Policy key, Key-based signers)
 func policyInstances(lc store.LayerConfig) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, req := range lc.TrustRequirements {
 		for _, s := range req.Signers {
-			name := s.Instance
+			name := layer.SignerInstance(s)
 			if name == "" {
-				name = sign.PublicGoodInstance
+				continue
 			}
 			if !seen[name] {
 				seen[name] = true
@@ -173,7 +176,7 @@ func policyInstances(lc store.LayerConfig) []string {
 //
 // Spec: §4.7.11 (Re-evaluation)
 func (a *AttestationCycle) reevaluate(ctx context.Context, st store.Store, onWrite func()) (superseded bool, err error) {
-	r := reevaluation{cfg: a.cfg, st: st, layer: a.layer, claim: a.claim, clock: a.clock, audit: a.audit,
+	r := reevaluation{cfg: a.cfg, st: st, layer: a.layer, mode: a.mode, claim: a.claim, clock: a.clock, audit: a.audit,
 		cause: reevalCauseCycle, onWrite: onWrite}
 	ps, err := r.run(ctx)
 	if errors.Is(err, store.ErrIngestSuperseded) {
@@ -228,22 +231,31 @@ func (c *AttestationConfig) reevaluateClaimless(ctx context.Context, st store.St
 		c = &AttestationConfig{}
 	}
 	cyc := c.Cycle(lc, "")
-	if cyc == nil || cyc.policyFailure() != nil {
+	if cyc == nil {
+		return nil
+	}
+	if err := cyc.readFloor(ctx); err != nil {
+		return err
+	}
+	if cyc.policyFailure() != nil {
 		return nil
 	}
 	if clk == nil {
 		clk = clock.Real{}
 	}
-	r := reevaluation{cfg: c, st: st, layer: lc, clock: clk, audit: emit, cause: cause, clearAll: true, rows: rows}
+	r := reevaluation{cfg: c, st: st, layer: lc, mode: cyc.mode, clock: clk, audit: emit, cause: cause, clearAll: true, rows: rows}
 	_, err := r.run(ctx)
 	return err
 }
 
 // reevaluation is one re-evaluation of the links of a layer.
 type reevaluation struct {
-	cfg     *AttestationConfig
-	st      store.Store
-	layer   store.LayerConfig
+	cfg   *AttestationConfig
+	st    store.Store
+	layer store.LayerConfig
+	// mode is the layer's resolved trust mode under the tenant floor and the
+	// trust default.
+	mode    string
 	claim   string
 	clock   clock.Clock
 	audit   AuditEmitterFunc
@@ -285,7 +297,7 @@ type linkCheck struct {
 // store write and records layer.attestation_links_downgraded for the
 // downgrades.
 func (r *reevaluation) run(ctx context.Context) (policyState, error) {
-	ps, err := r.cfg.policyState(ctx, r.st, r.layer)
+	ps, err := r.cfg.policyState(ctx, r.st, r.layer, r.mode)
 	if err != nil {
 		return policyState{}, err
 	}
@@ -304,7 +316,10 @@ func (r *reevaluation) run(ctx context.Context) (policyState, error) {
 	if err != nil {
 		return ps, err
 	}
-	w := r.writes(ctx, links, selected, checks)
+	w, err := r.writes(ctx, links, selected, checks)
+	if err != nil {
+		return ps, err
+	}
 	if clear {
 		if err := r.clearOutcomes(ctx, &w); err != nil {
 			return ps, err
@@ -387,7 +402,7 @@ func (r *reevaluation) checkBundles(ctx context.Context, selected []store.Attest
 			case err != nil:
 				return nil, fmt.Errorf("ingest: read attestation %s: %w", l.Digest, err)
 			}
-			b = &snapshotBundle{raw: a.Bundle, verified: map[string]*sign.VerifiedAttestation{}, refusal: map[string]sign.AttestationReason{}}
+			b = storedBundle(a.Bundle)
 			raws[l.Digest] = b
 		}
 		c, err := r.check(ctx, b, l.Instance)
@@ -402,19 +417,23 @@ func (r *reevaluation) checkBundles(ctx context.Context, selected []store.Attest
 // check decides one stored bundle under the instance a link keys it on: a
 // process that holds the recorded roots verifies it under that instance for
 // each signer that names it, and a process behind a root record compares the
-// certificate with those signers alone.
+// certificate with those signers alone. A link of a key-signed bundle has
+// the empty instance, and every process verifies it in full under the
+// key-based signers, because no trusted root enters that verification.
+//
+// Spec: §4.7.11 (Re-evaluation, Key-based signers)
 func (r *reevaluation) check(ctx context.Context, b *snapshotBundle, instance string) (linkCheck, error) {
-	if !r.policy.holds {
+	if !r.policy.holds && instance != "" {
 		reqs := matchingRequirements(b.raw, r.layer.TrustRequirements, instance)
 		return linkCheck{accepted: reqs, decided: len(reqs) == 0}, nil
 	}
 	var accepted []int
 	for i, req := range r.layer.TrustRequirements {
 		for _, s := range req.Signers {
-			if signerInstance(s) != instance {
+			if layer.SignerInstance(s) != instance {
 				continue
 			}
-			v, _, err := r.cycle.verifyUnder(ctx, b, s.Instance)
+			v, _, err := r.cycle.verifyFor(ctx, b, s)
 			if err != nil {
 				return linkCheck{}, err
 			}
@@ -425,14 +444,6 @@ func (r *reevaluation) check(ctx context.Context, b *snapshotBundle, instance st
 		}
 	}
 	return linkCheck{accepted: accepted, decided: true}, nil
-}
-
-// signerInstance is the instance a signer names, public-good for none.
-func signerInstance(s store.TrustSigner) string {
-	if s.Instance == "" {
-		return sign.PublicGoodInstance
-	}
-	return s.Instance
 }
 
 // matchingRequirements returns the requirements that have a signer of
@@ -451,7 +462,7 @@ func matchingRequirements(raw []byte, reqs []store.TrustRequirement, instance st
 			continue
 		}
 		for _, s := range req.Signers {
-			if signerInstance(s) == instance && sum.MatchesSigner(layer.VerifierSigner(s)) == nil {
+			if layer.SignerInstance(s) == instance && sum.MatchesSigner(layer.VerifierSigner(s)) == nil {
 				out = append(out, i)
 				break
 			}
@@ -462,8 +473,9 @@ func matchingRequirements(raw []byte, reqs []store.TrustRequirement, instance st
 
 // writes builds the link updates and the outcome downgrades of the decided
 // bundles. Each update applies only while the link holds the digest, the
-// verdict, and the key the re-evaluation read.
-func (r *reevaluation) writes(ctx context.Context, links, selected []store.AttestationLink, checks map[checkKey]linkCheck) store.AttestationWrites {
+// verdict, and the key the re-evaluation read. A bundle the outcome
+// downgrade cannot read fails the re-evaluation, which then writes nothing.
+func (r *reevaluation) writes(ctx context.Context, links, selected []store.AttestationLink, checks map[checkKey]linkCheck) (store.AttestationWrites, error) {
 	now := r.clock.Now().UTC()
 	byVersion := map[[2]string]*store.VersionAttestations{}
 	var order [][2]string
@@ -499,23 +511,27 @@ func (r *reevaluation) writes(ctx context.Context, links, selected []store.Attes
 		v.Updates = append(v.Updates, store.LinkUpdate{Link: l, ReadVerdict: read.Verdict, ReadVerifiedUnder: read.VerifiedUnder})
 	}
 	if r.policy.mode != layer.TrustModeNone {
-		r.downgradeOutcomes(ctx, links, checks, downgradedLinks, version, now)
+		if err := r.downgradeOutcomes(ctx, links, checks, downgradedLinks, version, now); err != nil {
+			return store.AttestationWrites{}, err
+		}
 	}
 	w := store.AttestationWrites{}
 	for _, k := range order {
 		w.Versions = append(w.Versions, *byVersion[k])
 	}
-	return w
+	return w, nil
 }
 
 // downgradeOutcomes sets the outcome failed on each version that lost a
-// verified link, with the first requirement that accepts the bundle of none
-// of its remaining verified links. A version whose requirements each still
-// accept a remaining link keeps its outcome. A remaining link that the
+// verified link, with the first requirement that is not optional and that
+// accepts the bundle of none of its remaining verified links. A version
+// whose requirements that are not optional each still accept a remaining
+// link keeps its outcome, so a lost link of an optional requirement changes
+// no outcome. A remaining link that the
 // re-evaluation did not decide is credited to the requirements whose signers
 // its certificate matches.
 func (r *reevaluation) downgradeOutcomes(ctx context.Context, links []store.AttestationLink, checks map[checkKey]linkCheck,
-	downgraded map[[2]string]map[store.LinkKey]bool, version func(store.AttestationLink) *store.VersionAttestations, now time.Time) {
+	downgraded map[[2]string]map[store.LinkKey]bool, version func(store.AttestationLink) *store.VersionAttestations, now time.Time) error {
 	handled := map[[2]string]bool{}
 	for _, l := range links {
 		k := [2]string{l.ArtifactID, l.Version}
@@ -529,12 +545,16 @@ func (r *reevaluation) downgradeOutcomes(ctx context.Context, links []store.Atte
 			if other.ArtifactID != l.ArtifactID || other.Version != l.Version || other.Verdict != store.VerdictVerified || lost[other.Key()] {
 				continue
 			}
-			for _, req := range r.remainingRequirements(ctx, other, checks) {
+			reqs, err := r.remainingRequirements(ctx, other, checks)
+			if err != nil {
+				return err
+			}
+			for _, req := range reqs {
 				covered[req] = true
 			}
 		}
-		for req := range r.layer.TrustRequirements {
-			if covered[req] {
+		for req, tr := range r.layer.TrustRequirements {
+			if tr.Optional || covered[req] {
 				continue
 			}
 			n := req
@@ -545,26 +565,39 @@ func (r *reevaluation) downgradeOutcomes(ctx context.Context, links []store.Atte
 			break
 		}
 	}
+	return nil
 }
 
 // remainingRequirements returns the requirements a verified link that keeps
-// its verdict counts for.
-func (r *reevaluation) remainingRequirements(ctx context.Context, l store.AttestationLink, checks map[checkKey]linkCheck) []int {
+// its verdict counts for. A bundle the store no longer holds counts for no
+// requirement, as checkBundles decides it. A read that fails otherwise fails
+// the re-evaluation, so a read failure never keeps an outcome verified; the
+// next cycle or start runs the re-evaluation again.
+//
+// Spec: §4.7.11 (Re-evaluation)
+func (r *reevaluation) remainingRequirements(ctx context.Context, l store.AttestationLink, checks map[checkKey]linkCheck) ([]int, error) {
 	if c, ok := checks[keyOf(l)]; ok && c.decided {
-		return c.accepted
+		return c.accepted, nil
 	}
 	a, err := r.st.GetAttestation(ctx, r.layer.TenantID, l.Digest)
-	if err != nil {
-		// A link whose bundle cannot be read counts for every requirement it
-		// was verified for, which the outcome it holds records, so no read
-		// failure downgrades an outcome.
-		all := make([]int, len(r.layer.TrustRequirements))
-		for i := range all {
-			all[i] = i
-		}
-		return all
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("ingest: read attestation %s: %w", l.Digest, err)
 	}
-	return matchingRequirements(a.Bundle, r.layer.TrustRequirements, l.Instance)
+	if l.Instance == "" {
+		// A key-signed link carries no certificate to compare, and its
+		// verification reads no trusted root, so it is verified in full.
+		c, err := r.check(ctx, storedBundle(a.Bundle), "")
+		return c.accepted, err
+	}
+	return matchingRequirements(a.Bundle, r.layer.TrustRequirements, l.Instance), nil
+}
+
+// storedBundle wraps the bytes of a stored bundle for a verification.
+func storedBundle(raw []byte) *snapshotBundle {
+	return &snapshotBundle{raw: raw, verified: map[string]*sign.VerifiedAttestation{}, refusal: map[string]sign.AttestationReason{}}
 }
 
 // clearOutcomes sets the outcome not_evaluated on every version of a layer

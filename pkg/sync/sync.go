@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/pkg/adapter"
+	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/materialize"
@@ -61,6 +63,10 @@ var (
 // directory where adapter output lands. AdapterID selects the HarnessAdapter
 // from the registry; the default is "none" (canonical layout pass-through).
 type Options struct {
+	// LockStaleAfter is the staleness limit of the lock of the output
+	// record, PODIUM_LOCK_STALE_AFTER, which the caller validates at its
+	// start; zero is the default of 10 seconds (§6.6.2 Locking).
+	LockStaleAfter  time.Duration
 	RegistryPath    string
 	Target          string
 	AdapterID       string
@@ -121,6 +127,13 @@ type Options struct {
 	// drops (§13.11.3): keep it (the zero value) or remove it. A server
 	// source reports no drop, so the setting has no effect there.
 	OnUnparseable OnUnparseable
+	// Attestation resolves the §4.7.11 consumer trust policy of the sync
+	// (§7.5 Author attestation). It is called once, at the start of the
+	// effective-view resolution of either source, before the first registry
+	// request or filesystem read. A nil Attestation is a sync with no
+	// policy: the well-formed rule and the request binding still run, and
+	// every ID resolves to none.
+	Attestation AttestationFunc
 }
 
 // materialRecord is a source-neutral artifact ready for the HarnessAdapter.
@@ -155,6 +168,20 @@ type materialRecord struct {
 	// recorded hash and falls back to contentHashFor.
 	// spec: §14.11, §7.5.3.
 	ContentHash string
+	// refusal is the §4.7.11 well-formed rule or request binding refusal of
+	// the record at load. A refused record carries nothing else that a run
+	// reads, and a run that selects it skips it (§7.5).
+	refusal error
+	// check runs the §4.7.11 attestation check of the record, nil for a
+	// workspace overlay record, which is exempt (§6.4).
+	check recordCheck
+	// PackageDigest and Attestations are the lock version 2 members
+	// (§7.5.3). The check sets them when it accepts a bundle: the package
+	// digest a subject of that bundle lists, which is the walk's digest of
+	// a filesystem-source package and the candidate of a served record, so
+	// neither is ever a served value.
+	PackageDigest string
+	Attestations  []LockAttestation
 }
 
 // Result describes what a Run actually did. Used by callers (CLI, tests)
@@ -173,11 +200,13 @@ type Result struct {
 	Skipped []string
 	// Dropped lists the artifacts a filesystem-source composition dropped
 	// under the §4.6 collision rule, the §4.1 unparseable-manifest rule, the
-	// §4.6 no-inheritance rule, or the §4.1 removed-type rule (§13.11.3). Callers render each entry with its
-	// Code and Reason; a server source never reports one. An entry whose
-	// PreviousOutputKept is set is a §4.1 unparseable-manifest drop whose
-	// previous files and lock entries the run kept (a DryRun run reports what
-	// a real run would keep).
+	// §4.6 no-inheritance rule, or the §4.1 removed-type rule (§13.11.3),
+	// and the selected records of either source that the §4.7.11
+	// well-formed rule, request binding, or attestation check refused
+	// (§7.5), each with its code and details.constraint. Callers render each
+	// entry with its Code and Reason. An entry whose PreviousOutputKept is
+	// set is a drop whose previous files and lock entries the run kept (a
+	// DryRun run reports what a real run would keep).
 	Dropped []layer.Drop
 	// Offline is set when a §7.4 offline-first sync could not reach the
 	// server-source registry and left the existing materialized output in
@@ -194,6 +223,14 @@ type Result struct {
 	// writes nothing and leaves Changed false.
 	// Spec: §7.5.2
 	Changed bool
+	// Warnings are the §4.7.11 warning texts of the run: a failure of the
+	// attestation check under warn, an overlay artifact that is not
+	// applied, and an overlay package the well-formed rule skips. Callers
+	// write each on standard error (§7.5).
+	Warnings []string
+	// SignerChanges lists each checked artifact whose signers differ from
+	// those its prior lock entries record (§7.5.3).
+	SignerChanges []SignerChange
 }
 
 // ArtifactResult is one artifact's contribution to the materialized output.
@@ -217,6 +254,10 @@ type ArtifactResult struct {
 	// counts such a skill as an entry (§7.5.8). It is not part of the
 	// --json artifacts array.
 	UserInvoked bool
+	// PackageDigest and Attestations are the lock version 2 members each
+	// lock entry of the artifact records (§7.5.3).
+	PackageDigest string
+	Attestations  []LockAttestation
 }
 
 // listingEntry returns the §7.5.8 listing type and description of rec. A
@@ -285,7 +326,7 @@ func Run(opts Options) (*Result, error) {
 	// §7.5.2 dispatch: a URL routes to the Podium server, every other value
 	// to the local filesystem registry. The full effective view is resolved
 	// first; scope and toggles narrow it below.
-	all, dropped, err := resolveRecords(opts)
+	view, err := resolveRecords(opts)
 	if err != nil {
 		var unreachable *serverUnreachableError
 		if errors.As(err, &unreachable) {
@@ -328,44 +369,52 @@ func Run(opts Options) (*Result, error) {
 	}
 
 	// §7.5.1 scope + §7.5.5 toggles select the records to materialize.
-	records := selectRecords(opts.Scope, all, toggles)
+	res := &Result{Adapter: a.ID(), Target: opts.Target, Profile: opts.Profile, Scope: opts.Scope,
+		Dropped: view.dropped, Warnings: view.warnings}
+	// Spec: §7.5 — the well-formed rule, the request binding, and the
+	// attestation check decide each selected record before anything is
+	// written. A refused record is skipped and its previous output kept.
+	records, refused, blocked := checkSelected(context.Background(), selectRecords(opts.Scope, view.records, toggles), priorLock, view.att, res)
+	// Spec: §6.6.2 — the output record of the target, under its lock when
+	// the policy keeps one, is read before the comparison.
+	tr, err := openTargetRecord(opts.Target, view.att, opts.LockStaleAfter, opts.DryRun, res)
+	if err != nil {
+		return nil, err
+	}
+	defer tr.release()
 
-	res := &Result{Adapter: a.ID(), Target: opts.Target, Profile: opts.Profile, Scope: opts.Scope, Dropped: dropped}
-
-	allFiles := []adapter.File{}
+	adapted := make([]adaptedRecord, 0, len(records))
 	for _, rec := range records {
-		// §4.3 target_harnesses: an artifact that opts out of this
-		// adapter is not materialized for it. Skip it before adapting
-		// so its files are neither written nor counted as current
-		// (stale-file cleanup then removes any prior output for it).
-		if rec.Artifact != nil && !manifest.TargetsHarness(rec.Artifact.TargetHarnesses, a.ID()) {
+		ar, skip, err := adaptRecord(a, opts.Target, rec)
+		if err != nil {
+			var f *attest.Failure
+			if errors.As(err, &f) && f.Constraint == attest.ConstraintReservedPath {
+				// Spec: §6.6 (Reserved paths) — a record whose output
+				// would write a reserved path is skipped whole.
+				refused[rec.ID] = true
+				res.Dropped = append(res.Dropped, refusalDrop(rec.ID, err))
+				continue
+			}
+			return nil, err
+		}
+		if skip {
 			res.Skipped = append(res.Skipped, rec.ID)
 			continue
 		}
-		// §6.9 "Adapter cannot translate an artifact": refuse to
-		// materialize a field the selected harness has no §6.7.1
-		// equivalent for (a ✗ cell). The MCP server load_artifact path
-		// runs the same guard before adapting (cmd/podium-mcp/main.go),
-		// so both canonical-Adapt consumers fail an untranslatable
-		// artifact identically (§2.2) instead of one writing a verbatim
-		// copy and the other silently producing no output.
-		if terr := adapter.ArtifactIDError(a.ID(), rec.ID); terr != nil {
-			return nil, fmt.Errorf("adapter %q: %w", a.ID(), terr)
+		adapted = append(adapted, ar)
+	}
+	// Spec: §6.6 (Output ownership) — the output units of the run are
+	// compared before anything is written, and a record the attestation
+	// check refused still blocks the units its output would write.
+	displaced := ownershipRun(a, opts.Target, adapted, blocked, view.att, tr, refused, res)
+	all := withoutIDs(view.records, refused)
+
+	allFiles := []adapter.File{}
+	for _, ar := range adapted {
+		rec, out := ar.rec, ar.files
+		if refused[rec.ID] {
+			continue
 		}
-		if terr := adapter.TranslationError(a.ID(), rec.Artifact); terr != nil {
-			return nil, fmt.Errorf("adapter %q cannot translate %s: %w", a.ID(), rec.ID, terr)
-		}
-		out, err := a.Adapt(context.Background(), adapter.Source{
-			ArtifactID:    rec.ID,
-			ArtifactBytes: rec.ArtifactBytes,
-			SkillBytes:    rec.SkillBytes,
-			Resources:     rec.Resources,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("adapter %q failed for %s: %w", a.ID(), rec.ID, err)
-		}
-		stripHarnessConfigPrefix(opts.Target, out)
-		out = dropUnrecordablePaths(rec.ID, out)
 		paths := make([]string, len(out))
 		for i, f := range out {
 			paths[i] = f.Path
@@ -387,6 +436,8 @@ func Run(opts Options) (*Result, error) {
 			ListingType:        listingType,
 			ListingDescription: listingDesc,
 			UserInvoked:        rec.Artifact.UserInvoked(),
+			PackageDigest:      rec.PackageDigest,
+			Attestations:       rec.Attestations,
 		})
 		allFiles = append(allFiles, out...)
 	}
@@ -400,7 +451,7 @@ func Run(opts Options) (*Result, error) {
 	// known, because an artifact that now writes a kept path ends the keep, and
 	// before the dry-run return, so a dry run reports the drops a real run
 	// would keep.
-	kept := keepPreviousOutput(dropped, priorLock, keepRun{
+	kept := keepPreviousOutput(res.Dropped, priorLock, keepRun{
 		adapterID: a.ID(),
 		policy:    opts.OnUnparseable,
 		scope:     opts.Scope,
@@ -408,6 +459,7 @@ func Run(opts Options) (*Result, error) {
 		resolved:  all,
 		files:     allFiles,
 		target:    opts.Target,
+		refused:   refused,
 	})
 
 	if opts.DryRun {
@@ -434,8 +486,20 @@ func Run(opts Options) (*Result, error) {
 		currentPaths[f.Path] = true
 		fileMerge[f.Path] = mergeKind(f.Op)
 	}
-	changed, fileHashes, err := writeTarget(opts.Target, allFiles, currentPaths, priorPaths, legacySplitIDs(priorLock), kept)
+	// Spec: §6.6.1 — an ID under require that takes a unit from an ID
+	// under a less strict mode removes every recorded output of that ID.
+	if err := tr.removeDisplaced(opts.Target, displaced, res); err != nil {
+		return nil, err
+	}
+	changed, fileHashes, err := writeTarget(opts.Target, allFiles, currentPaths, priorPaths, legacySplitIDs(priorLock), kept, tr.check)
 	if err != nil {
+		return nil, err
+	}
+	written := map[string]bool{}
+	for _, art := range res.Artifacts {
+		written[art.ID] = true
+	}
+	if err := tr.update(opts.Target, adapted, written, displaced, priorLock, refused, view.att); err != nil {
 		return nil, err
 	}
 
@@ -474,6 +538,8 @@ func Run(opts Options) (*Result, error) {
 				MaterializedPath: p,
 				FileHash:         wholeFileHash(fileMerge[p], fileHashes[p]),
 				Merge:            fileMerge[p],
+				PackageDigest:    art.PackageDigest,
+				Attestations:     art.Attestations,
 			})
 		}
 	}
@@ -495,6 +561,60 @@ func Run(opts Options) (*Result, error) {
 		fmt.Fprintf(os.Stderr, "sync: lock write failed: %v\n", err)
 	}
 	return res, nil
+}
+
+// adaptedRecord is a selected record with the output its adapter computed
+// and the output units of that output (§6.6).
+type adaptedRecord struct {
+	rec   materialRecord
+	files []adapter.File
+	units []materialize.Unit
+}
+
+// adaptRecord computes the output of rec under the adapter a, with the
+// paths the run would record, and its output units. skip reports a record
+// whose target_harnesses opts out of the adapter. A unit at a reserved path
+// returns a materialize.output_conflict failure with the constraint
+// reserved_path (§6.6 Reserved paths).
+func adaptRecord(a adapter.HarnessAdapter, target string, rec materialRecord) (ar adaptedRecord, skip bool, err error) {
+	// §4.3 target_harnesses: an artifact that opts out of this adapter is
+	// not materialized for it. It is skipped before adapting so its files
+	// are neither written nor counted as current (stale-file cleanup then
+	// removes any prior output for it).
+	if rec.Artifact != nil && !manifest.TargetsHarness(rec.Artifact.TargetHarnesses, a.ID()) {
+		return ar, true, nil
+	}
+	// §6.9 "Adapter cannot translate an artifact": refuse to materialize a
+	// field the selected harness has no §6.7.1 equivalent for (a ✗ cell).
+	// The MCP server load_artifact path runs the same guard before adapting
+	// (cmd/podium-mcp/main.go), so both canonical-Adapt consumers fail an
+	// untranslatable artifact identically (§2.2) instead of one writing a
+	// verbatim copy and the other silently producing no output.
+	if terr := adapter.ArtifactIDError(a.ID(), rec.ID); terr != nil {
+		return ar, false, fmt.Errorf("adapter %q: %w", a.ID(), terr)
+	}
+	if terr := adapter.TranslationError(a.ID(), rec.Artifact); terr != nil {
+		return ar, false, fmt.Errorf("adapter %q cannot translate %s: %w", a.ID(), rec.ID, terr)
+	}
+	src := adapter.Source{
+		ArtifactID:    rec.ID,
+		ArtifactBytes: rec.ArtifactBytes,
+		SkillBytes:    rec.SkillBytes,
+		Resources:     rec.Resources,
+	}
+	out, err := a.Adapt(context.Background(), src)
+	if err != nil {
+		return ar, false, fmt.Errorf("adapter %q failed for %s: %w", a.ID(), rec.ID, err)
+	}
+	stated := stripUnitPrefix(target, a.Units(context.Background(), src, out))
+	stripHarnessConfigPrefix(target, out)
+	units := materialize.OutputUnits(rec.ID, out, stated)
+	for _, u := range units {
+		if rerr := materialize.CheckReservedUnit(u); rerr != nil {
+			return ar, false, reservedRefusal(rec.ID, u, rerr)
+		}
+	}
+	return adaptedRecord{rec: rec, files: dropUnrecordablePaths(rec.ID, out), units: units}, false, nil
 }
 
 // stripHarnessConfigPrefix removes the leading path segment from each
@@ -582,59 +702,103 @@ func offlineFirstNoop(opts Options, adapterID string) *Result {
 // removed-type rule (§13.11.3). A
 // server source contributes none, because ingest already rejected the artifact
 // (§7.3.1).
-func resolveRecords(opts Options) ([]materialRecord, []layer.Drop, error) {
-	var records []materialRecord
-	var dropped []layer.Drop
+func resolveRecords(opts Options) (resolvedView, error) {
+	var view resolvedView
 	var err error
 	if isServerSource(opts.RegistryPath) {
 		// Spec: §4.7.10, §7.5 — this is the one resolution point of the
-		// delivery check. It runs before the first registry request, so a
-		// resolution refusal sends nothing, and it runs whenever a server
-		// source is loaded, including an effective view that lists no artifact.
+		// delivery check and of the consumer trust policy. It runs before
+		// the first registry request, so a resolution refusal sends
+		// nothing, and it runs whenever a server source is loaded,
+		// including an effective view that lists no artifact.
 		check, cerr := deliveryCheck(opts.Delivery)
 		if cerr != nil {
-			return nil, nil, cerr
+			return view, cerr
 		}
-		records, err = fetchServerRecords(context.Background(), opts, check)
+		if view.att, err = resolveAttestation(opts.Attestation); err != nil {
+			return view, err
+		}
+		view.records, err = fetchServerRecords(context.Background(), opts, check, view.att)
 	} else {
-		records, dropped, err = filesystemRecords(opts)
+		// Spec: §7.5, §13.11.3 — a filesystem source resolves the policy
+		// before its first read of the layer directories.
+		if view.att, err = resolveAttestation(opts.Attestation); err != nil {
+			return view, err
+		}
+		view.records, view.dropped, err = filesystemRecords(opts, view.att)
 	}
 	if err != nil {
-		return nil, nil, err
+		return view, err
 	}
 	// §6.4 workspace overlay: records under OverlayPath sit at the highest
 	// precedence for both registry sources. The consumer (podium sync) merges
 	// the overlay client-side because the developer's overlay directory is
 	// local; a server source has no access to it.
 	if opts.OverlayPath != "" {
-		records, err = applyOverlay(records, opts.OverlayPath)
+		view.records, view.warnings, err = applyOverlay(view.records, opts.OverlayPath, view.att)
 		if err != nil {
-			return nil, nil, err
+			return view, err
 		}
 	}
-	return records, dropped, nil
+	return view, nil
+}
+
+// resolvedView is the effective view a load resolved: the records, the
+// artifacts a filesystem-source composition dropped, the warnings of the
+// workspace overlay, and the consumer trust policy the load resolved.
+type resolvedView struct {
+	records  []materialRecord
+	dropped  []layer.Drop
+	warnings []string
+	att      *Attestation
+}
+
+// withoutIDs returns the records whose ID ids does not hold.
+func withoutIDs(records []materialRecord, ids map[string]bool) []materialRecord {
+	if len(ids) == 0 {
+		return records
+	}
+	out := make([]materialRecord, 0, len(records))
+	for _, rec := range records {
+		if !ids[rec.ID] {
+			out = append(out, rec)
+		}
+	}
+	return out
 }
 
 // applyOverlay resolves the §6.4 workspace overlay and merges its records on
 // top of base at the source-neutral materialRecord level. An overlay record
-// replaces the same-ID base record (or appends when no base record matches),
+// replaces every same-ID base record (or is added when no base record matches),
 // per the §6.4 overlay exception, and the overlay applies no ingest rule.
 // ErrNoOverlay (the directory is absent) leaves base unchanged.
-func applyOverlay(base []materialRecord, overlayPath string) ([]materialRecord, error) {
+//
+// Each overlay package meets the §4.7.11 well-formed rule, and an overlay
+// artifact applies only to the IDs att admits it for (§7.5 Author
+// attestation). A package that is skipped leaves the base record of its ID
+// in place and is returned as a warning.
+func applyOverlay(base []materialRecord, overlayPath string, att *Attestation) ([]materialRecord, []string, error) {
 	overlayRecords, oerr := overlay.Filesystem{Path: overlayPath}.Resolve(context.Background())
 	if oerr != nil && !errors.Is(oerr, overlay.ErrNoOverlay) {
-		return nil, fmt.Errorf("overlay: %w", oerr)
+		return nil, nil, fmt.Errorf("overlay: %w", oerr)
 	}
 	if len(overlayRecords) == 0 {
-		return base, nil
+		return base, nil, nil
 	}
-	idx := map[string]int{}
-	for i, rec := range base {
-		idx[rec.ID] = i
-	}
-	out := make([]materialRecord, len(base))
-	copy(out, base)
+	var warnings []string
+	var applied []materialRecord
+	replaced := map[string]bool{}
 	for _, rec := range overlayRecords {
+		if err := wellFormedPackage(rec.ID, rec.Resources); err != nil {
+			warnings = append(warnings, fmt.Sprintf("overlay package %s skipped: %v", attest.ReportString(rec.ID), err))
+			continue
+		}
+		if ok, warning := att.overlayApplies(rec.ID); !ok {
+			if warning != "" {
+				warnings = append(warnings, warning)
+			}
+			continue
+		}
 		mr := materialRecord{
 			ID:            rec.ID,
 			LayerID:       rec.Layer.ID,
@@ -644,14 +808,13 @@ func applyOverlay(base []materialRecord, overlayPath string) ([]materialRecord, 
 			SkillBytes:    rec.SkillBytes,
 			Resources:     rec.Resources,
 		}
-		if i, ok := idx[rec.ID]; ok {
-			out[i] = mr
-			continue
-		}
-		idx[rec.ID] = len(out)
-		out = append(out, mr)
+		replaced[rec.ID] = true
+		applied = append(applied, mr)
 	}
-	return out, nil
+	// Spec: §7.5 (Author attestation) — the overlay replaces every record of
+	// an ID it applies to, so no refused copy of a repeated ID stays beside
+	// the overlay record.
+	return append(withoutIDs(base, replaced), applied...), warnings, nil
 }
 
 // filesystemRecords reads the filesystem registry and converts the result to
@@ -659,11 +822,12 @@ func applyOverlay(base []materialRecord, overlayPath string) ([]materialRecord, 
 // (resolveRecords) so both registry sources honor it identically. The
 // second return lists the artifacts dropped under the §4.6 collision rule,
 // the §4.6 no-inheritance rule, or the §4.1 removed-type rule (§13.11.3).
-func filesystemRecords(opts Options) ([]materialRecord, []layer.Drop, error) {
+func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []layer.Drop, error) {
 	reg, err := filesystem.Open(opts.RegistryPath)
 	if err != nil {
 		return nil, nil, err
 	}
+	layers := map[string]*fsLayer{}
 	// spec: §13.11.3 — the filesystem source runs the same §4.6 collision
 	// rule as the server, so materialization produces equivalent output for
 	// the same artifact directory (the §13.11.6 migration equivalence). A
@@ -676,14 +840,20 @@ func filesystemRecords(opts Options) ([]materialRecord, []layer.Drop, error) {
 	records, err := reg.Walk(filesystem.WalkOptions{
 		CollisionPolicy: filesystem.CollisionPolicyDrop,
 		OnDrop:          func(d layer.Drop) { dropped = append(dropped, d) },
+		// Spec: §13.11.3 — the layer digest lists the packages the walk
+		// read, so the digested bytes are the bytes the run writes.
+		OnLayer: func(l filesystem.Layer, all []filesystem.ArtifactRecord, fsys fs.FS) {
+			layers[l.ID] = &fsLayer{layer: l, records: all, fsys: fsys}
+		},
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 
+	checker := att.Checker(nil)
 	out := make([]materialRecord, 0, len(records))
 	for _, rec := range records {
-		out = append(out, materialRecord{
+		mr := materialRecord{
 			ID:            rec.ID,
 			LayerID:       rec.Layer.ID,
 			Artifact:      rec.Artifact,
@@ -691,7 +861,13 @@ func filesystemRecords(opts Options) ([]materialRecord, []layer.Drop, error) {
 			AuthoredBytes: rec.AuthoredBytes,
 			SkillBytes:    rec.SkillBytes,
 			Resources:     rec.Resources,
-		})
+		}
+		// Spec: §13.11.3 — the well-formed rule applies to every package
+		// under every mode; the check runs on the packages a run selects.
+		if mr.refusal = wellFormedPackage(rec.ID, rec.Resources); mr.refusal == nil {
+			mr.check = localCheck(checker, att, layers[rec.Layer.ID], rec)
+		}
+		out = append(out, mr)
 	}
 	return out, dropped, nil
 }
@@ -739,16 +915,26 @@ func legacySplitIDs(lock *LockFile) map[string][]string {
 // rest of the ID, such as a TOML key, in the operator's content. The lock is
 // the one record of the full ID, so this runs before the write, whose strip
 // would otherwise reach the block first. A path the stale-file cleanup
-// refuses is skipped (materialize.RewriteStale).
+// refuses is skipped (materialize.RewriteStale). check, when set, is the
+// token read of the output record's lock, and its error stops the cleanup.
 //
-// Spec: §6.7 (Encoding)
-func stripLegacySplitMarkers(target string, legacy map[string][]string) {
+// Spec: §6.7 (Encoding), §6.6.2 (Locking)
+func stripLegacySplitMarkers(target string, legacy map[string][]string, check func() error) error {
 	for rel, ids := range legacy {
+		// Spec: §6.6.2 (Locking) — a holder of the lock of the output
+		// record reads its token before each rewrite and rewrites nothing
+		// once it lost the lock.
+		if check != nil {
+			if err := check(); err != nil {
+				return err
+			}
+		}
 		strip := func(data []byte) []byte { return materialize.StripLegacySplitBlocks(data, rel, ids) }
 		if err := materialize.RewriteStale(target, rel, strip); err != nil {
 			fmt.Fprintf(os.Stderr, "sync: legacy marker cleanup: skipping %q: %v\n", rel, err)
 		}
 	}
+	return nil
 }
 
 // wholeFileHash returns the file_hash a lock entry records for a path written
@@ -864,18 +1050,24 @@ func selectRecords(scope ScopeFilter, all []materialRecord, toggles LockToggles)
 // The second result maps each current path to the digest of its bytes on disk
 // after the write, which is the §7.5.3 file hash (materialize.FileHash) the
 // lock records for a standalone path.
-func writeTarget(target string, files []adapter.File, current map[string]bool, prior map[string]LockArtifact, legacy map[string][]string, kept keptOutput) (bool, map[string]string, error) {
+func writeTarget(target string, files []adapter.File, current map[string]bool, prior map[string]LockArtifact, legacy map[string][]string, kept keptOutput, check func() error) (bool, map[string]string, error) {
 	priorOnly := priorOnlyPaths(current, prior)
 	beforeCurrent, unobservedCurrent := tolerantDigests(current, readRecorded(target))
 	beforePrior, unobservedPrior := tolerantDigests(priorOnly, readRecorded(target))
-	stripLegacySplitMarkers(target, legacy)
+	if err := stripLegacySplitMarkers(target, legacy, check); err != nil {
+		return false, nil, err
+	}
 
-	if err := materialize.WriteKeeping(target, files, kept.keepFunc()); err != nil {
+	if err := materialize.WriteChecked(target, files, kept.keepFunc(), check); err != nil {
 		return false, nil, err
 	}
 	// A workspace sync keeps a stale file the hash check refuses and only
-	// reports it (§7.5.3); removeStalePaths has already named each one.
-	_ = removeStalePaths(target, prior, current, kept)
+	// reports it (§7.5.3); removeStalePaths has already named each one. A
+	// holder of the lock of the output record reads its token before each
+	// removal and removes nothing once it lost the lock (§6.6.2 Locking).
+	if _, err := removeStalePaths(target, prior, current, kept, check); err != nil {
+		return false, nil, err
+	}
 
 	afterCurrent, err := onDiskDigests(target, current)
 	if err != nil {
@@ -977,7 +1169,7 @@ func mergeDigests(a, b map[string]string) map[string]string {
 // its only file is removed.
 //
 // Spec: §7.5.3
-func removeStalePaths(target string, prior map[string]LockArtifact, current map[string]bool, kept keptOutput) []StaleFileKept {
+func removeStalePaths(target string, prior map[string]LockArtifact, current map[string]bool, kept keptOutput, check func() error) ([]StaleFileKept, error) {
 	var live []os.FileInfo
 	var left []StaleFileKept
 	for _, p := range slices.Sorted(maps.Keys(prior)) {
@@ -995,6 +1187,11 @@ func removeStalePaths(target string, prior map[string]LockArtifact, current map[
 		if aliasesLive(target, p, live) {
 			continue
 		}
+		if check != nil {
+			if err := check(); err != nil {
+				return left, err
+			}
+		}
 		if entry.Merge != "" {
 			reconcileOrphanConfig(target, p, entry.Merge, kept.keepFunc())
 			continue
@@ -1006,7 +1203,7 @@ func removeStalePaths(target string, prior map[string]LockArtifact, current map[
 			}
 		}
 	}
-	return left
+	return left, nil
 }
 
 // liveFiles returns the file information of every path the run wrote and

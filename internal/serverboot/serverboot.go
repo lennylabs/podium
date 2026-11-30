@@ -464,9 +464,11 @@ func seedOperatorAdmins(ctx context.Context, st store.Store, operators []string)
 //
 // vis is the deployment default visibility (§4.6 / §13.10): public for
 // a no-identity-provider standalone, otherwise the configured default.
-// It applies to a layer that declares no visibility of its own. A layer
-// that declares a non-empty visibility in its .layer-config (§4.6)
-// overrides vis with the declared value.
+// It is the directory visibility of a layer that declares no visibility of
+// its own. The start write applies the directory visibility under the
+// §4.7.11 rules of a path-bootstrapped layer (startVisibility), and each
+// returned layer carries the visibility its row holds after its startup
+// ingest.
 func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Visibility, startOrder int, allowPerDomain bool, resourcePut ingest.ResourcePutFunc, rejectAtOrAbove manifest.Sensitivity, signer ingest.SignerFunc, useVectorOutbox bool, collocatedVec collocatedVectorIngest, enforceSandbox bool, hostSandboxes []string, trust bootstrapTrust) ([]layer.Layer, error) {
 	if layerPath == "" {
 		return []layer.Layer{}, nil
@@ -479,20 +481,20 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 	layers := make([]layer.Layer, 0, len(fsReg.Layers))
 	for i, l := range fsReg.Layers {
 		order := startOrder + i + 1
-		// §4.6: honor per-layer visibility declared in the layer's
-		// .layer-config. filesystem.Open parses it into l.Visibility (the
-		// two Visibility types carry identical fields, so the conversion is
-		// a direct copy). A non-empty declaration overrides the bootstrap
-		// default; a layer that declares nothing (no .layer-config, or a
-		// present file whose visibility block is empty) falls back to vis.
-		// This mirrors how layerConfigFromEntry resolves an empty
-		// declarative `visibility:` block, so both bootstrap paths agree.
-		effVis := layer.Visibility(l.Visibility)
-		if err := checkVisibilityEntries(effVis); err != nil {
+		// §4.6: the directory visibility is the visibility declared in the
+		// layer's .layer-config, which filesystem.Open parses into
+		// l.Visibility (the two Visibility types carry identical fields, so
+		// the conversion is a direct copy). A layer that declares nothing
+		// (no .layer-config, or a present file whose visibility block is
+		// empty) takes vis. This mirrors how layerConfigFromEntry resolves
+		// an empty declarative `visibility:` block, so both bootstrap paths
+		// agree.
+		dir := directoryVisibility{vis: layer.Visibility(l.Visibility), declared: true}
+		if err := checkVisibilityEntries(dir.vis); err != nil {
 			return nil, fmt.Errorf("config.invalid: layer %s: .layer-config visibility.%w", l.ID, err)
 		}
-		if visibilityIsEmpty(effVis) {
-			effVis = vis
+		if visibilityIsEmpty(dir.vis) {
+			dir = directoryVisibility{vis: vis}
 		}
 		// Persist a LayerConfig so /v1/layers, /v1/layers/reingest, and
 		// the standalone web UI (§13.10) see the bootstrap layers. The
@@ -502,16 +504,12 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 		// layer (§7.3.1).
 		now := time.Now().UTC()
 		cfg := store.LayerConfig{
-			TenantID:     tenantID,
-			ID:           l.ID,
-			SourceType:   "local",
-			LocalPath:    l.Path,
-			Order:        order,
-			Public:       effVis.Public,
-			Organization: effVis.Organization,
-			Groups:       effVis.Groups,
-			Users:        effVis.Users,
-			CreatedAt:    now,
+			TenantID:   tenantID,
+			ID:         l.ID,
+			SourceType: "local",
+			LocalPath:  l.Path,
+			Order:      order,
+			CreatedAt:  now,
 		}
 		// Spec: §7.3.1 (Layer trust policy), §4.7.11 (Local layers and the
 		// standalone bootstrap) — a re-seeded --layer-path layer keeps the
@@ -521,8 +519,13 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 		if err != nil {
 			return nil, err
 		}
-		if err := st.PutLayerConfig(ctx, cfg); err != nil {
-			return nil, fmt.Errorf("persist layer config %s: %w", l.ID, err)
+		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start
+		// write) — under warn and require a file that admits fewer callers
+		// applies here, before the startup ingest stores anything, and one
+		// that admits more waits for a cycle that passes the layer step.
+		_, rowCreated, err := startVisibility(ctx, st, cfg, trust.mode(cfg), dir, vis, trust.audit)
+		if err != nil {
+			return nil, err
 		}
 		// Spec: §7.3.1 (Removed artifacts) — the startup ingest claims the
 		// layer as every cycle does, so it and a cycle of the same layer on
@@ -538,7 +541,7 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 			IngestClaim: claim,
 			// Spec: §4.7.11 (Startup ingest) — the startup ingest is a cycle
 			// like any other and runs against the kept attestation record.
-			Attestation: trust.att.Cycle(claimed, claim),
+			Attestation: trust.att.Cycle(claimed, claim).AtStart(rowCreated, trust.audit),
 			// Spec: §7.3.1 (Removed artifacts) — a failure after the first
 			// write keeps the claim, so a displaced cycle cannot undo it.
 			OnFirstWrite: func() { wrote = true },
@@ -582,10 +585,16 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 		if err != nil && !startupRefusal(l.ID, err) {
 			return nil, fmt.Errorf("ingest layer %s from %s: %w", l.ID, l.Path, err)
 		}
+		// The layer carries the visibility its row holds after the startup
+		// ingest, which a cycle can have narrowed or, once signed, widened.
+		stored, rerr := st.GetLayerConfig(ctx, tenantID, l.ID)
+		if rerr != nil {
+			return nil, fmt.Errorf("read layer config %s: %w", l.ID, rerr)
+		}
 		layers = append(layers, layer.Layer{
 			ID:         l.ID,
 			Precedence: order,
-			Visibility: effVis,
+			Visibility: core.VisibilityOf(stored),
 		})
 		if err != nil {
 			continue
@@ -872,7 +881,7 @@ func layerConfigFromEntry(tenantID string, entry yamlLayerEntry, order int, cfg 
 	if err != nil {
 		return store.LayerConfig{}, layer.Visibility{}, err
 	}
-	lc.TrustMode, lc.TrustRequirements, lc.TrustLayerRoot = trust.TrustMode, trust.TrustRequirements, trust.TrustLayerRoot
+	lc = lc.WithTrustPolicy(store.PolicyOf(trust))
 	return lc, vis, nil
 }
 
@@ -1074,6 +1083,9 @@ func run(ctx context.Context, stop func()) error {
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
+	// Spec: §4.7.11 (Tenant trust floor) — every cycle, re-evaluation, and
+	// served-outcome decision reads the floor of the layer's tenant.
+	cfg.ingestAttest.Floors = cfg.trustFloors(st)
 	// A graceful shutdown returns from run, so release the store's connection
 	// pool (and its background opener goroutine) rather than leaking it. The
 	// in-memory store is not an io.Closer and needs no release.
@@ -1344,8 +1356,15 @@ func run(ctx context.Context, stop func()) error {
 	// visibility declared in its .layer-config (§4.6) when present, and the
 	// deployment default (§4.6 / §13.10) otherwise. They append after the
 	// declared layers.
+	// Spec: §4.7.11 (Tenant trust floor, Trust of bootstrap layers) — the
+	// bootstrap layers resolve their mode under the floor of the tenant
+	// they are seeded into, and a floor the start cannot read aborts it.
+	bootFloor, err := cfg.ingestAttest.Floors.Floor(ctx, tenantID)
+	if err != nil {
+		return fmt.Errorf("read the trust floor of tenant %s: %w", tenantID, err)
+	}
 	pathLayers, err := bootstrapLayerPath(st, tenantID, cfg.layerPath, defaultBootstrapVisibility(cfg), len(declared), cfg.allowPerDomain(), resourcePut, publicSensitivityFloor(cfg), ingestSigner, useVectorOutbox, collocatedVec, cfg.enforceSandboxProfile, cfg.hostSandboxes,
-		bootstrapTrust{file: cfg.bootstrapReqs, defaultMode: cfg.layerTrust.mode, att: cfg.ingestAttest})
+		bootstrapTrust{file: cfg.bootstrapReqs, defaultMode: cfg.layerTrust.mode, floorMode: bootFloor.Mode, att: cfg.ingestAttest, audit: startupAuditEmitter(ctx, auditSink, scrubber, tenantID)})
 	if err != nil {
 		return err
 	}
@@ -1374,6 +1393,13 @@ func run(ctx context.Context, stop func()) error {
 	// PODIUM_MIGRATION_OBJECT_READ_TIMEOUT deadline. It is set here, before
 	// the listener serves any request.
 	registry := core.New(st, boundTenant, bootLayers).WithAdmission(signProvider, objStore, cfg.migrationObjectReadTimeout)
+	// Spec: §4.6 (Fallback list) — the store keeps layer rows, so a read
+	// that cannot read them falls back per tenant, and the tenant that owns
+	// the bootstrap layers starts from its rows as the startup ingests left
+	// them.
+	if registry, err = registry.WithLayerRows(ctx, tenantID); err != nil {
+		return err
+	}
 	// Spec: §4.7.11 (Served outcome) — serving decides the policy validity
 	// of a verified version with the rules ingest applies.
 	registry = registry.WithAttestationPolicyCheck(cfg.ingestAttest.PolicyConstraint)
@@ -1727,7 +1753,11 @@ func run(ctx context.Context, stop func()) error {
 		// multi-tenant registry that serves requests installs this router.
 		// WithTenantRouter also selects the §8.1 audit tenant-label rule.
 		rejectUnknownTenant := cfg.identityProvider != "trusted-headers"
-		bootOpts = append(bootOpts, server.WithTenantRouter(tenantResolver(st), rejectUnknownTenant))
+		bootOpts = append(bootOpts, server.WithTenantRouter(tenantResolver(st), rejectUnknownTenant),
+			// §4.7.11 (Tenant trust floor): a floor entry names a configured
+			// instance, and a floor change re-evaluates the tenant's layers.
+			server.WithTrustFloorInstances(cfg.trustInstanceKnown),
+			server.WithTenantFloorChange(tenantFloorChangeHook(st, cfg.ingestAttest, auditSink, scrubber, clock.Real{})))
 		log.Printf("multi-tenant mode: routing requests by organization")
 	}
 
@@ -1743,6 +1773,9 @@ func run(ctx context.Context, stop func()) error {
 	// §4.7.11 (Policy changes): name each stored layer that the trust default
 	// leaves with no requirement, after the declared and --layer-path seed.
 	logUnrequiredTrustLayers(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.layerTrust.mode, log.Printf)
+	// §4.7.11 (Tenant trust floor): name each stored layer whose policy the
+	// floor of its tenant makes invalid.
+	logFloorInvalidLayers(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest.Floors, log.Printf)
 	// §4.7.11 (Trusted root refresh): a stored policy that verifies on the
 	// public-good instance starts the refresh at the start.
 	startRefreshForStoredPolicies(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest)
@@ -1813,6 +1846,9 @@ func run(ctx context.Context, stop func()) error {
 		// endpoints, and §7.3.1: a declared layer's policy is set in
 		// registry.yaml alone.
 		WithTrustDefault(cfg.layerTrust.mode).
+		// §4.7.11: a registration, and an update that carries a trust
+		// member, meets the floor of its tenant.
+		WithTrustFloors(cfg.ingestAttest.Floors).
 		WithDeclaredLayers(cfg.isDeclaredLayer(tenantID)).
 		WithMaxUserLayers(cfg.maxUserLayers).
 		WithPublicBaseURL(cfg.publicURL).
@@ -2442,6 +2478,9 @@ type Config struct {
 	// bootstrapReqs is the §13.12 PODIUM_LAYER_TRUST_REQUIREMENTS_FILE of
 	// the layers PODIUM_LAYER_PATH bootstraps.
 	bootstrapReqs bootstrapRequirements
+	// trustFloor is the §13.12 PODIUM_LAYER_TRUST_FLOOR_FILE or trust_floor
+	// key: the §4.7.11 trust floor of a single-tenant registry's org.
+	trustFloor trustFloorSetting
 	// ingestAttest is the §4.7.11 ingest verification every cycle runs,
 	// built once the instances are loaded.
 	ingestAttest *ingest.AttestationConfig
@@ -2651,6 +2690,7 @@ func (c *Config) Settings() []Setting {
 		{gitFetchTimeoutKey, c.gitFetch.display(), c.gitFetch.source},
 		{"layers.trust_default", c.layerTrust.display(), c.layerTrust.source},
 		{"layers.trust_requirements_file", c.bootstrapReqs.path, envOrSrc(layerTrustRequirementsFileEnv, "")},
+		{"layers.trust_floor", c.trustFloor.display(), envOrSrc(layerTrustFloorFileEnv, yamlSrc)},
 		{gitFetchDepthKey, c.gitFetchDepth.display(), c.gitFetchDepth.source},
 		{"tenant.expose_scope_preview", boolStr(c.exposeScopePreview == nil || *c.exposeScopePreview), envOrSrc("PODIUM_EXPOSE_SCOPE_PREVIEW", yamlSrc)},
 		{"read_only.probe_failures", intStr(c.readOnlyProbeFailures), envOrSrc("PODIUM_READONLY_PROBE_FAILURES", defaultSrc)},
@@ -2828,6 +2868,7 @@ func LoadConfig() *Config {
 	// provider, layers, and store settings (§13.12).
 	fileGitFetchTimeout, fileGitFetchDepth := "", ""
 	var fileSigstore yamlSigstore
+	var fileTrustFloor yaml.Node
 	if y, err := readYAMLConfig(); err != nil {
 		c.configFileErr = err
 	} else {
@@ -2836,6 +2877,7 @@ func LoadConfig() *Config {
 			fileGitFetchTimeout = y.GitFetchTimeout
 			fileGitFetchDepth = y.GitFetchDepth
 			fileSigstore = y.Sigstore
+			fileTrustFloor = y.TrustFloor
 		}
 	}
 	c.gitFetch = resolveGitFetchTimeout(os.Getenv(source.FetchTimeoutSetting), fileGitFetchTimeout)
@@ -2846,6 +2888,9 @@ func LoadConfig() *Config {
 	// relative trusted_root resolves beside registry.yaml.
 	c.attestation = resolveAttestation(os.Getenv, fileSigstore, filepath.Dir(registryYAMLPath()), clock.Real{}.Now())
 	c.bootstrapReqs = resolveBootstrapRequirements(os.Getenv(layerTrustRequirementsFileEnv), c.trustInstanceKnown)
+	// §4.7.11: the trust floor of a single-tenant registry, checked against
+	// the instances resolved above.
+	c.trustFloor = resolveTrustFloor(os.Getenv(layerTrustFloorFileEnv), fileTrustFloor, c.multiTenant, c.trustInstanceKnown)
 	// §13.12: the Pinecone namespace prefix defaults to "default"
 	// when neither the env var nor registry.yaml set it.
 	if c.pineconeNS == "" {
@@ -2987,6 +3032,9 @@ func (c *Config) SettingErrors() []error {
 	if c.bootstrapReqs.err != nil {
 		errs = append(errs, c.bootstrapReqs.err)
 	}
+	if c.trustFloor.err != nil {
+		errs = append(errs, c.trustFloor.err)
+	}
 	return append(errs, c.attestation.errs...)
 }
 
@@ -3087,6 +3135,11 @@ func (c *Config) validate() error {
 	}
 	if c.bootstrapReqs.err != nil {
 		return c.bootstrapReqs.err
+	}
+	// §4.7.11, §13.12: a floor setting the registry cannot use, and a floor
+	// setting on a multi-tenant registry, refuse the start.
+	if c.trustFloor.err != nil {
+		return c.trustFloor.err
 	}
 	return c.semanticOverlapGuard()
 }

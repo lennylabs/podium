@@ -51,6 +51,11 @@ type MarketplaceEmitter interface {
 	// The marketplace entry is an OpMergeJSON fragment keyed by the plugin name
 	// and tagged with PodiumOwnedKey on the plugin name.
 	Manifest(ctx context.Context, marketplaceName string, plugin PluginDescriptor) ([]File, error)
+
+	// UnitStater states the owned directories and the named entries of a
+	// component output: the skill directory, the hook resource tree, and
+	// the mcpServers entries (§7.8 Output units).
+	UnitStater
 }
 
 // pluginSubtree is the directory a plugin's content lives under within a

@@ -34,6 +34,38 @@ func (e *LayerEndpoint) WithTrustDefault(mode string) *LayerEndpoint {
 	return e
 }
 
+// WithTrustFloors installs the §4.7.11 trust floor of each tenant, which a
+// registration, and an update that carries a trust policy member, meets.
+// serverboot passes the tenant object's floor on a multi-tenant registry and
+// the deployment setting on a single-tenant one.
+//
+// Spec: §4.7.11 (Tenant trust floor), §7.3.1 (Layer trust policy)
+func (e *LayerEndpoint) WithTrustFloors(fn layer.TrustFloors) *LayerEndpoint {
+	e.trustFloors = fn
+	return e
+}
+
+// meetsTrustFloor refuses a policy that does not meet the trust floor of
+// cfg's tenant with 400 registry.invalid_argument and a message that names
+// the floor rule, and a floor the store cannot read with 500
+// registry.unavailable, and reports whether the request may proceed. Both
+// refusals precede every write of the request.
+//
+// Spec: §4.7.11 (Tenant trust floor), §7.3.1 (Layer trust policy)
+func (e *LayerEndpoint) meetsTrustFloor(w http.ResponseWriter, r *http.Request, cfg store.LayerConfig) bool {
+	floor, err := e.trustFloors.Floor(r.Context(), cfg.TenantID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "registry.unavailable",
+			fmt.Sprintf("read the trust floor of the tenant: %v", err))
+		return false
+	}
+	if refusal := layer.CheckFloor(cfg, floor, e.trustDefault); refusal != nil {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", refusal.Error())
+		return false
+	}
+	return true
+}
+
 // WithTrustPolicyChange installs the §4.7.11 re-evaluation that a register or
 // an update runs after it changed a layer's stored trust policy. It receives
 // the layer as written, and the caller that made the change. A failure is
@@ -95,8 +127,7 @@ func (e *LayerEndpoint) declaredRegistrationError(stored store.LayerConfig, exis
 		(cfg.SourceType != stored.SourceType || reportedRepo(cfg) != reportedRepo(stored)) {
 		return fmt.Sprintf("layer %s is declared in registry.yaml with a trust requirement, which was checked against its declared source; change its source in the declaration", cfg.ID)
 	}
-	kept := cfg
-	kept.TrustMode, kept.TrustRequirements, kept.TrustLayerRoot = stored.TrustMode, stored.TrustRequirements, stored.TrustLayerRoot
+	kept := cfg.WithTrustPolicy(store.PolicyOf(stored))
 	if err := layer.CheckTrustPolicy(kept, e.trustInstances, ""); err != nil {
 		return err.Error()
 	}
@@ -112,9 +143,10 @@ func (e *LayerEndpoint) declaredRegistrationError(stored store.LayerConfig, exis
 //
 // Spec: §7.3.1 (Patch semantics on the update body)
 type trustPatch struct {
-	mode *string
-	reqs *[]store.TrustRequirement
-	root *string
+	mode  *string
+	reqs  *[]store.TrustRequirement
+	types *[]string
+	root  *string
 }
 
 // decodeTrustPatch reads the trust policy members out of a register or update
@@ -123,7 +155,8 @@ type trustPatch struct {
 // that carries one member under two spellings, a member whose name reads as
 // a trust member and is none (layer.IsTrustLikeName), and a null trust_mode
 // or trust_layer_root are refused. A requirement or signer that holds an
-// unknown member fails its decode (store.TrustRequirement.UnmarshalJSON).
+// unknown member fails its decode (store.TrustRequirement.UnmarshalJSON),
+// and a trust_require_types that is not an array of strings fails as well.
 //
 // Spec: §7.3.1 (Layer trust policy), §7.3.1 (Patch semantics on the update body)
 func decodeTrustPatch(body []byte) (trustPatch, error) {
@@ -160,6 +193,16 @@ func decodeTrustPatch(body []byte) (trustPatch, error) {
 		}
 		p.reqs = &reqs
 	}
+	if v, ok := found["trust_require_types"]; ok {
+		var types []string
+		// The handlers decode the body into the request struct first, which
+		// refuses a value that is not an array of strings; the check stays
+		// for a caller that decodes the patch alone.
+		if err := json.Unmarshal(v, &types); err != nil {
+			return trustPatch{}, fmt.Errorf("layer request: trust_require_types: %w", err)
+		}
+		p.types = &types
+	}
 	return p, nil
 }
 
@@ -190,9 +233,79 @@ func trustString(found map[string]json.RawMessage, name string) (*string, error)
 	return &out, nil
 }
 
+// responseWarnings returns the warnings a register or update response
+// carries for the layer it wrote: the unapplied-visibility warning and the
+// trust_require_types warning.
+func (e *LayerEndpoint) responseWarnings(ctx context.Context, cfg store.LayerConfig) []string {
+	return append(e.visibilityWarnings(cfg), e.requireTypesWarning(ctx, cfg)...)
+}
+
+// requireTypesWarning is the warning of a layer that lists
+// trust_require_types while its trust mode resolves to none, which runs no
+// attestation step, so the list enforces nothing until the mode is raised.
+//
+// The mode resolves under the floor of the layer's tenant; a floor that
+// cannot be read is left out, because the warning changes nothing the
+// request stored.
+//
+// Spec: §7.3.1 (Layer trust policy), §4.7.11 (Layer trust policy)
+func (e *LayerEndpoint) requireTypesWarning(ctx context.Context, cfg store.LayerConfig) []string {
+	if len(cfg.TrustRequireTypes) == 0 {
+		return nil
+	}
+	floor, _ := e.trustFloors.Floor(ctx, cfg.TenantID)
+	if layer.ResolveTrustMode(cfg.TrustMode, floor.Mode, e.trustDefault) != layer.TrustModeNone {
+		return nil
+	}
+	return []string{fmt.Sprintf("layer %q lists trust_require_types, and its trust mode resolves to none, which runs no attestation step: the listed types are not enforced until the mode is warn or require", cfg.ID)}
+}
+
+// expectedRequirementsMember is the update body member that names the
+// requirements the client expects the layer to store.
+const expectedRequirementsMember = "expected_trust_requirements"
+
+// expectedRequirementsError reports whether an update body carries
+// expected_trust_requirements, which makes the update's write conditional
+// on the requirements cfg stores, and returns the refusal of a body whose
+// expectation differs from them, as the layer lifecycle event compares
+// them, or whose member does not decode. null and [] expect no
+// requirement. §6.10 holds no conflict code, so the refusal is
+// registry.invalid_argument with 400, as the endpoint's other refusals.
+//
+// Spec: §7.3.1 (Patch semantics on the update body)
+func expectedRequirementsError(body []byte, cfg store.LayerConfig) (carried bool, msg string, details map[string]any) {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(body, &raw) != nil {
+		return false, "", nil
+	}
+	v, ok := raw[expectedRequirementsMember]
+	if !ok {
+		return false, "", nil
+	}
+	var expected []store.TrustRequirement
+	if err := json.Unmarshal(v, &expected); err != nil {
+		return true, fmt.Sprintf("layer request: %s: %v", expectedRequirementsMember, err), nil
+	}
+	if layer.TrustPolicyEqual(store.LayerConfig{TrustRequirements: expected}, store.LayerConfig{TrustRequirements: cfg.TrustRequirements}) {
+		return true, "", nil
+	}
+	return true, trustRequirementsChangedMessage(cfg.ID), trustRequirementsChangedDetails()
+}
+
+// trustRequirementsChangedMessage is the refusal of an update whose
+// expected trust requirements the layer no longer stores.
+func trustRequirementsChangedMessage(id string) string {
+	return fmt.Sprintf("the trust requirements of layer %s changed since the client read them; read the layer again and repeat the update", id)
+}
+
+// trustRequirementsChangedDetails is the details object of that refusal.
+func trustRequirementsChangedDetails() map[string]any {
+	return map[string]any{"constraint": "trust_requirements_changed"}
+}
+
 // carried reports whether the body carried a trust policy member.
 func (p trustPatch) carried() bool {
-	return p.mode != nil || p.reqs != nil || p.root != nil
+	return p.mode != nil || p.reqs != nil || p.types != nil || p.root != nil
 }
 
 // applyTo overlays the carried members onto cfg and derives the §4.7.11
@@ -210,6 +323,12 @@ func (p trustPatch) applyTo(cfg store.LayerConfig) store.LayerConfig {
 	}
 	if p.reqs != nil {
 		cfg.TrustRequirements = layer.DeriveSourceBinding(cfg.SourceType, cfg.Repo, nilIfNoRequirement(*p.reqs))
+	}
+	if p.types != nil {
+		cfg.TrustRequireTypes = nil
+		if len(*p.types) > 0 {
+			cfg.TrustRequireTypes = *p.types
+		}
 	}
 	return cfg
 }
@@ -236,7 +355,7 @@ func (e *LayerEndpoint) trustPolicyError(cfg store.LayerConfig) string {
 
 // trustEventFields returns the §8.1 event fields that record a trust policy
 // change from before to after: the previous and the new mode, requirements,
-// and trust_layer_root. It returns nil when the policy did not change, so an
+// listed types, and trust_layer_root. It returns nil when the policy did not change, so an
 // event of another change carries no trust fields. The requirements are
 // recorded as JSON, which carries any use of any_source and any_ref.
 //
@@ -246,13 +365,25 @@ func trustEventFields(before, after store.LayerConfig) map[string]string {
 		return nil
 	}
 	return map[string]string{
-		"trust_mode_before":         before.TrustMode,
-		"trust_mode":                after.TrustMode,
-		"trust_requirements_before": requirementsJSON(before.TrustRequirements),
-		"trust_requirements":        requirementsJSON(after.TrustRequirements),
-		"trust_layer_root_before":   before.TrustLayerRoot,
-		"trust_layer_root":          after.TrustLayerRoot,
+		"trust_mode_before":          before.TrustMode,
+		"trust_mode":                 after.TrustMode,
+		"trust_requirements_before":  requirementsJSON(before.TrustRequirements),
+		"trust_requirements":         requirementsJSON(after.TrustRequirements),
+		"trust_require_types_before": typesJSON(before.TrustRequireTypes),
+		"trust_require_types":        typesJSON(after.TrustRequireTypes),
+		"trust_layer_root_before":    before.TrustLayerRoot,
+		"trust_layer_root":           after.TrustLayerRoot,
 	}
+}
+
+// typesJSON encodes a type list for an event field, "[]" for none.
+func typesJSON(types []string) string {
+	if len(types) == 0 {
+		return "[]"
+	}
+	// A list of strings always encodes.
+	b, _ := json.Marshal(types)
+	return string(b)
 }
 
 // requirementsJSON encodes reqs for an event field, "[]" for none.

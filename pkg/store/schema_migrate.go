@@ -53,6 +53,11 @@ var additiveColumns = []additiveColumn{
 	{"tenants", "max_user_layers INTEGER NOT NULL DEFAULT 0", "max_user_layers BIGINT NOT NULL DEFAULT 0"},
 	{"tenants", "expose_scope_preview INTEGER", "expose_scope_preview BOOLEAN"},
 	{"tenants", "active INTEGER NOT NULL DEFAULT 1", "active BOOLEAN NOT NULL DEFAULT TRUE"},
+	// Spec: §4.7.11 (Tenant trust floor) — the floor of a multi-tenant
+	// tenant. An empty column is no floor.
+	{"tenants", "trust_floor_mode TEXT NOT NULL DEFAULT ''", "trust_floor_mode TEXT NOT NULL DEFAULT ''"},
+	{"tenants", "trust_floor_require_types TEXT NOT NULL DEFAULT ''", "trust_floor_require_types TEXT NOT NULL DEFAULT ''"},
+	{"tenants", "trust_floor_signers TEXT NOT NULL DEFAULT ''", "trust_floor_signers TEXT NOT NULL DEFAULT ''"},
 
 	// manifests
 	{"manifests", "description TEXT NOT NULL DEFAULT ''", "description TEXT NOT NULL DEFAULT ''"},
@@ -100,6 +105,7 @@ var additiveColumns = []additiveColumn{
 	{"layer_configs", "ingest_claim TEXT", "ingest_claim TEXT"},
 	{"layer_configs", "trust_mode TEXT NOT NULL DEFAULT ''", "trust_mode TEXT NOT NULL DEFAULT ''"},
 	{"layer_configs", "trust_requirements TEXT NOT NULL DEFAULT ''", "trust_requirements TEXT NOT NULL DEFAULT ''"},
+	{"layer_configs", "trust_require_types TEXT NOT NULL DEFAULT ''", "trust_require_types TEXT NOT NULL DEFAULT ''"},
 	{"layer_configs", "trust_layer_root TEXT NOT NULL DEFAULT ''", "trust_layer_root TEXT NOT NULL DEFAULT ''"},
 	{"layer_configs", "attestation_mark TEXT", "attestation_mark TIMESTAMPTZ"},
 	{"layer_configs", "attested_commit TEXT NOT NULL DEFAULT ''", "attested_commit TEXT NOT NULL DEFAULT ''"},
@@ -107,6 +113,8 @@ var additiveColumns = []additiveColumn{
 	{"layer_configs", "attestation_details TEXT NOT NULL DEFAULT ''", "attestation_details TEXT NOT NULL DEFAULT ''"},
 	{"layer_configs", "attestation_dropped INTEGER NOT NULL DEFAULT 0", "attestation_dropped BIGINT NOT NULL DEFAULT 0"},
 	{"layer_configs", "attestation_checked_at TEXT", "attestation_checked_at TIMESTAMPTZ"},
+	{"layer_configs", "visibility_source TEXT NOT NULL DEFAULT ''", "visibility_source TEXT NOT NULL DEFAULT ''"},
+	{"layer_configs", "visibility_pending TEXT NOT NULL DEFAULT ''", "visibility_pending TEXT NOT NULL DEFAULT ''"},
 
 	// vector_pending
 	{"vector_pending", "attempts INTEGER NOT NULL DEFAULT 0", "attempts BIGINT NOT NULL DEFAULT 0"},

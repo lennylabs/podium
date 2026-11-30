@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -146,6 +147,10 @@ type LayerEndpoint struct {
 	// trustDefault is PODIUM_LAYER_TRUST_DEFAULT, which the no-requirement
 	// rule reads at the endpoints. Empty is none.
 	trustDefault string
+	// trustFloors returns the §4.7.11 trust floor of a tenant, which a
+	// registration and an update that carries a trust member meet. Nil sets
+	// no floor.
+	trustFloors layer.TrustFloors
 	// declaredLayer reports whether a layer is declared in registry.yaml,
 	// whose declaration alone sets its trust policy. Nil declares none.
 	declaredLayer func(tenantID, id string) bool
@@ -717,6 +722,8 @@ func layerConfigEqual(a, b store.LayerConfig) bool {
 		a.Organization == b.Organization &&
 		slices.Equal(a.Groups, b.Groups) &&
 		slices.Equal(a.Users, b.Users) &&
+		a.VisibilitySource == b.VisibilitySource &&
+		reflect.DeepEqual(a.VisibilityPending, b.VisibilityPending) &&
 		a.WebhookSecret == b.WebhookSecret &&
 		a.GitProvider == b.GitProvider &&
 		a.LastIngestedRef == b.LastIngestedRef &&
@@ -866,11 +873,13 @@ type LayerRegisterRequest struct {
 	RepoToken RepoSecret `json:"repo_token,omitempty"`
 	// ClearRepoCredential removes the stored repository credential.
 	ClearRepoCredential bool `json:"clear_repo_credential,omitempty"`
-	// TrustMode, TrustRequirements, and TrustLayerRoot are the §4.7.11 layer
-	// trust policy. A registration stores them as carried, with the derived
-	// source binding; an update reads them by presence (decodeTrustPatch).
+	// TrustMode, TrustRequirements, TrustRequireTypes, and TrustLayerRoot are
+	// the §4.7.11 layer trust policy. A registration stores them as carried,
+	// with the derived source binding; an update reads them by presence
+	// (decodeTrustPatch).
 	TrustMode         string                   `json:"trust_mode,omitempty"`
 	TrustRequirements []store.TrustRequirement `json:"trust_requirements,omitempty"`
+	TrustRequireTypes []string                 `json:"trust_require_types,omitempty"`
 	TrustLayerRoot    string                   `json:"trust_layer_root,omitempty"`
 }
 
@@ -1606,6 +1615,14 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return
 	}
+	// spec: §7.3.1 (Patch semantics on the update body) — an update that
+	// names the requirements it expects to replace applies only while the
+	// layer stores them, so a raced replacement drops no requirement.
+	trustConditional, msg, details := expectedRequirementsError(body, cfg)
+	if msg != "" {
+		writeErrorDetails(w, http.StatusBadRequest, "registry.invalid_argument", msg, details)
+		return
+	}
 	usernameSent, err := carriesRepoUsername(body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
@@ -1677,6 +1694,8 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		} else if msg := e.trustPolicyError(patched); msg != "" {
 			writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
 			return
+		} else if !e.meetsTrustFloor(w, r, patched) {
+			return
 		}
 	}
 	// spec: §7.3.1 — the repository credential rule, read against the stored
@@ -1745,24 +1764,38 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		cfg.Owner = patch.Owner
 	}
 	cfg = vis.applyTo(cfg)
+	cfg = declareUpdatedVisibility(before, cfg)
 	cfg = trustP.applyTo(cfg)
 	// spec: §7.3.1 — a patch that stores nothing writes no record and records
 	// no §8.1 event, so a body restating what the layer holds is answered 200
 	// with the unchanged layer object and leaves the audit stream reporting
 	// only changes that happened.
 	if layerConfigEqual(before, cfg) {
-		writeJSON(w, http.StatusOK, LayerRegisterResponse{Layer: wireLayer(cfg), Warnings: e.visibilityWarnings(cfg)})
+		writeJSON(w, http.StatusOK, LayerRegisterResponse{Layer: wireLayer(cfg), Warnings: e.responseWarnings(r.Context(), cfg)})
 		return
 	}
-	if err := e.store.PutLayerConfig(r.Context(), cfg); err != nil {
+	// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes that
+	// keep the visibility) — an update that carries no visibility member
+	// keeps the stored visibility members, so a cycle's narrowing that
+	// landed after the read above stays in force.
+	stored, prior, err := e.writeUpdatedLayer(r.Context(), before, cfg, vis, trustConditional)
+	switch {
+	case errors.Is(err, store.ErrTrustRequirementsChanged):
+		writeErrorDetails(w, http.StatusBadRequest, "registry.invalid_argument", trustRequirementsChangedMessage(cfg.ID), trustRequirementsChangedDetails())
+		return
+	case errors.Is(err, errVisibilityContended):
+		writeError(w, http.StatusServiceUnavailable, "registry.unavailable", err.Error())
+		return
+	case err != nil:
 		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 		return
 	}
 	// spec §8.1: a config mutation (including a secret rotation) is an
-	// auditable layer.config_changed / layer.user_registered event.
-	e.emitLayerEvent(r, before, cfg, "update", trustEventFields(before, cfg))
+	// auditable layer.config_changed / layer.user_registered event. It
+	// records the visibility written against the visibility it replaced.
+	e.emitLayerEvent(r, prior, stored, "update", trustEventFields(before, cfg))
 	e.afterTrustWrite(r, before, true, cfg)
-	resp := LayerRegisterResponse{Layer: wireLayer(cfg), Warnings: e.visibilityWarnings(cfg)}
+	resp := LayerRegisterResponse{Layer: wireLayer(stored), Warnings: append(e.responseWarnings(r.Context(), stored), e.signedVisibilityWarning(r.Context(), prior, stored)...)}
 	// Return the freshly rotated secret once so the operator can register
 	// it on the source repo; it is never echoed on a plain update.
 	if rotated {
@@ -1849,6 +1882,10 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	if !declared {
 		if msg := e.trustPolicyError(trust); msg != "" {
 			writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
+			return
+		}
+		trust.TenantID = tenantID
+		if !e.meetsTrustFloor(w, r, trust) {
 			return
 		}
 	}
@@ -1950,11 +1987,9 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		GitProvider:     req.GitProvider,
 		ForcePushPolicy: req.ForcePushPolicy,
 		CreatedAt:       time.Now().UTC(),
-		// Spec: §4.7.11 (Layer trust policy)
-		TrustMode:         trust.TrustMode,
-		TrustRequirements: trust.TrustRequirements,
-		TrustLayerRoot:    trust.TrustLayerRoot,
 	}
+	// Spec: §4.7.11 (Layer trust policy)
+	cfg = cfg.WithTrustPolicy(store.PolicyOf(trust))
 
 	if userDefined {
 		// spec: §4.6 / §7.3.1 — a user-defined layer has implicit visibility
@@ -2009,7 +2044,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
 			return
 		}
-		cfg.TrustMode, cfg.TrustRequirements, cfg.TrustLayerRoot = stored.TrustMode, stored.TrustRequirements, stored.TrustLayerRoot
+		cfg = cfg.WithTrustPolicy(store.PolicyOf(stored))
 	}
 
 	// spec: §7.3.1 / §1.4 — cap of N user-defined layers per identity
@@ -2115,7 +2150,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	e.emitLayerEvent(r, store.LayerConfig{}, cfg, "register", trustEventFields(prior, cfg))
 	e.afterTrustWrite(r, prior, exists, cfg)
 
-	resp := LayerRegisterResponse{Layer: wireLayer(cfg), Warnings: e.visibilityWarnings(cfg)}
+	resp := LayerRegisterResponse{Layer: wireLayer(cfg), Warnings: e.responseWarnings(r.Context(), cfg)}
 	if cfg.SourceType == "git" {
 		resp.WebhookURL = e.webhookURL(cfg.TenantID, cfg.ID)
 		resp.WebhookSecret = cfg.WebhookSecret
@@ -2335,7 +2370,10 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	for i, id := range req.Order {
 		l := byID[id]
 		l.Order = (i + 1) * 10
-		if err := e.store.PutLayerConfig(r.Context(), l); err != nil {
+		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes
+		// that keep the visibility) — the row was read above, so the write
+		// keeps the stored visibility members a cycle may have changed since.
+		if err := e.store.PutLayerConfigKeepingVisibility(r.Context(), l); err != nil {
 			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 			return
 		}

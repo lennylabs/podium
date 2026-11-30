@@ -28,7 +28,7 @@ var layerObjectMembers = []string{
 	"user_defined", "owner", "public", "organization", "groups", "users",
 	"git_provider", "last_ingested_ref", "created_at", "deleted_at",
 	// Spec: §4.7.11 — the trust policy members are carried on every layer.
-	"trust_mode", "trust_requirements", "trust_layer_root",
+	"trust_mode", "trust_requirements", "trust_require_types", "trust_layer_root",
 }
 
 // mustPut sends a PUT with a JSON body, which is the verb the update route
@@ -399,6 +399,9 @@ func TestLayerEndpoint_RequestAndResponseAgreeOnNames(t *testing.T) {
 		// Spec: §4.7.11 (Attestation record) — read-only members ingest writes.
 		"attestation_mark": true, "attested_commit": true, "attestation_status": true,
 		"attestation_details": true, "attestation_dropped": true, "attestation_checked_at": true,
+		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer) — read-only
+		// members a start and a cycle write.
+		"visibility_source": true, "visibility_pending": true,
 	}
 
 	req := jsonTagNames(reflect.TypeOf(server.LayerRegisterRequest{}))

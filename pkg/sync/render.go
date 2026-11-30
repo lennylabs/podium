@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 
 	"github.com/lennylabs/podium/pkg/adapter"
@@ -44,6 +46,10 @@ type RenderOptions struct {
 	HTTPClient *http.Client
 	// Delivery resolves the §4.7.10 delivery check of a server-source render.
 	Delivery DeliveryCheckFunc
+	// Attestation resolves the §4.7.11 consumer trust policy of the
+	// render, the policy of the podium sync process (§7.8 Author
+	// attestation).
+	Attestation AttestationFunc
 }
 
 // RenderResult describes one render. Changed reports whether the render produced
@@ -62,6 +68,9 @@ type RenderResult struct {
 	// §4.6 no-inheritance rule, or the §4.1 removed-type rule (§13.11.3). The render omits them; callers report
 	// each entry with its Code and Reason.
 	Dropped []layer.Drop
+	// Warnings are the §4.7.11 warning texts of the records the render
+	// rendered under warn, which callers write on standard error (§7.8).
+	Warnings []string
 }
 
 // ErrNoEmitter signals that a harness in the output's harness set has no §7.8
@@ -105,17 +114,28 @@ type assigned struct {
 //
 // spec: §7.8 (render pipeline), §4.6 (effective view), §7.5.1 (scope filters).
 func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
-	records, dropped, err := FetchRecords(Options{
+	view, err := fetchView(Options{
 		RegistryPath: opts.Registry,
 		Token:        opts.Token,
 		HTTPClient:   opts.HTTPClient,
 		Delivery:     opts.Delivery,
+		Attestation:  opts.Attestation,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("publish %q: fetch effective view: %w", opts.OutputID, err)
 	}
+	records := make([]Record, len(view.records))
+	for i, rec := range view.records {
+		records[i] = rec.export()
+	}
 
 	assignments := assignPlugins(records, opts.Plugins)
+	// Spec: §7.8 (Author attestation) — the check of every record a plugin
+	// selects decides the target before the render writes a file.
+	warnings, err := checkAssigned(ctx, view.records, assignments)
+	if err != nil {
+		return nil, fmt.Errorf("publish %q: %w", opts.OutputID, err)
+	}
 
 	// Resolve a distinct emitter per harness. The Claude surfaces collapse to
 	// one emitter keyed by its ID ("claude"), so a harness set naming more than
@@ -125,17 +145,96 @@ func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
 		return nil, err
 	}
 
-	rendered, err := renderAll(ctx, emitters, assignments, opts.OutputID)
+	rendered, units, err := renderAll(ctx, emitters, assignments, opts.OutputID)
 	if err != nil {
 		return nil, err
+	}
+	// Spec: §7.8 (Author attestation, Output units) — a contest over a unit
+	// and a unit at a reserved path or a manifest path fail the target
+	// before it writes, whatever the modes.
+	if err := contestRendered(rendered, units); err != nil {
+		return nil, fmt.Errorf("publish %q: %w", opts.OutputID, err)
 	}
 
 	res, err := reconcile(opts.Workdir, opts.OutputID, rendered)
 	if err != nil {
 		return nil, err
 	}
-	res.Dropped = dropped
+	res.Dropped = view.dropped
+	res.Warnings = append(view.warnings, warnings...)
 	return res, nil
+}
+
+// contestRendered fails a render whose component units contest each other,
+// or lie at a reserved path or at the path of a manifest file. In a render
+// every contest fails the target, two IDs of one rule included, whatever the
+// modes: a collision is a packaging error, and a skipped ID would lose its
+// published files at reconciliation. The merged manifests belong to no ID.
+// The emitters name a skill directory by the last ID segment, so team/pay
+// and finance/pay render to one skills/pay/, and the Gemini, Pi, and Hermes
+// formats have no plugin subtree, so two IDs of different plugins collide
+// there as well. The first failure in sorted order is returned, naming both
+// IDs, or the ID and the path.
+//
+// Spec: §7.8 (Author attestation, Output units), §6.6 (Contested units)
+func contestRendered(rendered []renderedFile, units map[string][]materialize.Unit) error {
+	manifests := map[string]bool{}
+	for _, rf := range rendered {
+		if rf.ownerID == manifestOwner {
+			manifests[materialize.FoldPath(rf.file.Path)] = true
+		}
+	}
+	parties := make([]materialize.Party, 0, len(units))
+	for _, id := range slices.Sorted(maps.Keys(units)) {
+		for _, u := range units[id] {
+			// A component can reach a reserved path: a well-formed resource
+			// such as .git/config lands at skills/<n>/.git/config. Such a
+			// record fails the render before anything is written.
+			err := materialize.CheckReservedUnit(u)
+			if err == nil && u.Kind == materialize.UnitFile && manifests[materialize.FoldPath(u.Path)] {
+				err = fmt.Errorf("%q is a manifest path of the output", u.Path)
+			}
+			if err != nil {
+				return &RecordRefusedError{ID: id, Err: reservedRefusal(id, u, err)}
+			}
+		}
+		parties = append(parties, materialize.Party{ID: id, Units: units[id]})
+	}
+	out := materialize.Compare(materialize.Comparison{Run: parties, Render: true})
+	if len(out.Failures) == 0 {
+		return nil
+	}
+	c := out.Failures[0]
+	return &RecordRefusedError{ID: c.ID, Err: c.Failure()}
+}
+
+// checkAssigned runs the §4.7.11 attestation check on each record a plugin
+// selected, once per ID. A record that the check refuses under require
+// fails the render, and a failure under warn is a warning. Records that no
+// plugin selects are not checked, so they cannot fail the render.
+//
+// Spec: §7.8 (Author attestation)
+func checkAssigned(ctx context.Context, all []materialRecord, assignments []assigned) ([]string, error) {
+	selected := make(map[string]bool, len(assignments))
+	for _, a := range assignments {
+		selected[a.record.ID] = true
+	}
+	var warnings []string
+	// Every record of a selected ID is checked, each copy apart, because
+	// every copy is rendered; fetchView already refuses a repeated ID.
+	for _, rec := range all {
+		if !selected[rec.ID] || rec.check == nil {
+			continue
+		}
+		r, err := rec.check(ctx)
+		if err != nil {
+			return nil, &RecordRefusedError{ID: rec.ID, Err: err}
+		}
+		for _, w := range r.Warnings {
+			warnings = append(warnings, w.WarningText(rec.ID))
+		}
+	}
+	return warnings, nil
 }
 
 // renderedFile pairs an emitted file with the canonical artifact ID that
@@ -204,7 +303,7 @@ func resolveEmitters(harnesses []string) (map[string]adapter.MarketplaceEmitter,
 // files (once per artifact) and each plugin's manifest entry (once per plugin),
 // so an N-artifact plugin yields one manifest entry rather than N duplicates
 // (§7.8). marketplaceName is the output identifier the manifest carries.
-func renderAll(ctx context.Context, emitters map[string]adapter.MarketplaceEmitter, assignments []assigned, marketplaceName string) ([]renderedFile, error) {
+func renderAll(ctx context.Context, emitters map[string]adapter.MarketplaceEmitter, assignments []assigned, marketplaceName string) ([]renderedFile, map[string][]materialize.Unit, error) {
 	// Emitter IDs in deterministic order so the merged file set is stable.
 	ids := make([]string, 0, len(emitters))
 	for id := range emitters {
@@ -213,23 +312,27 @@ func renderAll(ctx context.Context, emitters map[string]adapter.MarketplaceEmitt
 	sort.Strings(ids)
 
 	var all []renderedFile
+	units := map[string][]materialize.Unit{}
 	for _, id := range ids {
 		emitter := emitters[id]
-		files, err := renderEmitter(ctx, emitter, assignments, marketplaceName)
+		files, err := renderEmitter(ctx, emitter, assignments, marketplaceName, units)
+		// No built-in emitter returns an error; the guard keeps one that
+		// would from rendering a partial tree.
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		all = append(all, files...)
 	}
-	return all, nil
+	return all, units, nil
 }
 
 // renderEmitter renders one emitter's tree: each artifact's component files
 // under its plugin subtree, then each plugin's manifest entry once. The plugin
 // descriptor carries the emitter ID as the harness subtree prefix. Each emitted
 // file carries its owner: a component file is owned by its source artifact, and a
-// manifest fragment is the shared manifestOwner.
-func renderEmitter(ctx context.Context, emitter adapter.MarketplaceEmitter, assignments []assigned, marketplaceName string) ([]renderedFile, error) {
+// manifest fragment is the shared manifestOwner. The output units of each
+// component (§7.8 Output units) are added to units under the artifact's ID.
+func renderEmitter(ctx context.Context, emitter adapter.MarketplaceEmitter, assignments []assigned, marketplaceName string, units map[string][]materialize.Unit) ([]renderedFile, error) {
 	var files []renderedFile
 	seenPlugin := map[string]bool{}
 	// Components, one render per assigned artifact.
@@ -245,19 +348,21 @@ func renderEmitter(ctx context.Context, emitter adapter.MarketplaceEmitter, assi
 			return nil, fmt.Errorf("publish: emitter %q component for %s: %w", emitter.ID(), a.record.ID, err)
 		}
 		desc := adapter.PluginDescriptor{Name: a.plugin.Name, Description: a.plugin.Description, Prefix: emitter.ID()}
-		out, err := emitter.Component(ctx, adapter.Source{
+		src := adapter.Source{
 			ArtifactID:    a.record.ID,
 			ArtifactBytes: a.record.ArtifactBytes,
 			SkillBytes:    a.record.SkillBytes,
 			Resources:     a.record.Resources,
 			Plugin:        desc,
-		})
+		}
+		out, err := emitter.Component(ctx, src)
 		if err != nil {
 			return nil, fmt.Errorf("publish: emitter %q component for %s: %w", emitter.ID(), a.record.ID, err)
 		}
 		for _, f := range out {
 			files = append(files, renderedFile{file: f, ownerID: a.record.ID})
 		}
+		units[a.record.ID] = append(units[a.record.ID], materialize.OutputUnits(a.record.ID, out, emitter.Units(ctx, src, out))...)
 		seenPlugin[a.plugin.Name] = true
 	}
 	// Manifests, one render per plugin that contributed at least one artifact,

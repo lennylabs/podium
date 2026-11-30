@@ -93,7 +93,14 @@ func layerRoots(raw json.RawMessage) (map[string]string, error) {
 type bootstrapTrust struct {
 	file        bootstrapRequirements
 	defaultMode string
-	att         *ingest.AttestationConfig
+	// floorMode is the mode of the trust floor of the tenant the bootstrap
+	// layers are seeded into, which an empty trust_mode resolves to when it
+	// is stricter than the default.
+	floorMode string
+	att       *ingest.AttestationConfig
+	// audit receives the layer.config_changed event of a visibility that
+	// the start write or the startup ingest changes. Nil records none.
+	audit ingest.AuditEmitterFunc
 }
 
 // apply sets the trust policy of a bootstrap layer. With a requirements
@@ -113,12 +120,20 @@ func (b bootstrapTrust) apply(ctx context.Context, st store.Store, cfg store.Lay
 		cfg.TrustRequirements, cfg.TrustLayerRoot = b.file.reqs, b.file.roots[cfg.ID]
 		return cfg, nil
 	}
-	mode := layer.ResolveTrustMode(cfg.TrustMode, b.defaultMode)
+	mode := b.mode(cfg)
 	if mode != layer.TrustModeNone && len(cfg.TrustRequirements) == 0 {
 		return cfg, fmt.Errorf("config.invalid_layer_trust: layer %s resolves to trust mode %s and carries no requirement; set %s",
 			cfg.ID, mode, layerTrustRequirementsFileEnv)
 	}
 	return cfg, nil
+}
+
+// mode resolves the trust mode of the bootstrap layer cfg under the floor
+// and the trust default.
+//
+// Spec: §4.7.11 (Layer trust policy, Tenant trust floor)
+func (b bootstrapTrust) mode(cfg store.LayerConfig) string {
+	return layer.ResolveTrustMode(cfg.TrustMode, b.floorMode, b.defaultMode)
 }
 
 // publicGoodRefresh starts the refresh of the public-good trusted root once,
@@ -170,6 +185,13 @@ func (c *Config) ingestAttestation(ctx context.Context) (*ingest.AttestationConf
 		MaxBundleBytes: c.attestation.limits.MaxBytes,
 		MaxBundles:     c.attestation.limits.MaxBundles,
 		OnPublicGood:   refresh.trigger,
+		// Spec: §4.7.11 (Layer step), §13.12 — the bound of a key-signed
+		// candidate's signed time.
+		SignedTimeAllowance: c.attestation.allowance.value,
+		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer) — the
+		// deployment default a .layer-config that declares none resolves to
+		// in a cycle, as at the start.
+		DefaultVisibility: defaultBootstrapVisibility(c),
 	}
 	return att, refresh.stop
 }
@@ -187,8 +209,14 @@ func startRefreshForStoredPolicies(ctx context.Context, st store.Store, tenants 
 		if err != nil {
 			continue
 		}
+		// A floor that cannot be read is read as require, which can only
+		// start the refresh earlier than the first cycle would.
+		floor, err := att.Floors.Floor(ctx, tenant)
+		if err != nil {
+			floor.Mode = layer.TrustModeRequire
+		}
 		for _, lc := range layers {
-			if verifiesOnPublicGood(lc, att.DefaultMode) {
+			if verifiesOnPublicGood(lc, floor.Mode, att.DefaultMode) {
 				att.OnPublicGood()
 				return
 			}
@@ -199,13 +227,14 @@ func startRefreshForStoredPolicies(ctx context.Context, st store.Store, tenants 
 // verifiesOnPublicGood reports whether a cycle of lc verifies on the
 // public-good instance: its resolved mode is warn or require and a signer
 // names that instance, which an empty instance names.
-func verifiesOnPublicGood(lc store.LayerConfig, def string) bool {
-	if layer.ResolveTrustMode(lc.TrustMode, def) == layer.TrustModeNone {
+func verifiesOnPublicGood(lc store.LayerConfig, floorMode, def string) bool {
+	if layer.ResolveTrustMode(lc.TrustMode, floorMode, def) == layer.TrustModeNone {
 		return false
 	}
 	for _, req := range lc.TrustRequirements {
 		for _, s := range req.Signers {
-			if s.Instance == "" || s.Instance == sign.PublicGoodInstance {
+			// A key-based signer names no instance and starts no refresh.
+			if layer.SignerInstance(s) == sign.PublicGoodInstance {
 				return true
 			}
 		}

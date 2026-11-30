@@ -36,6 +36,13 @@ _VERIFY_VARIABLES = (
     "PODIUM_SIGNATURE_VERIFY_KEY",
     "PODIUM_SIGN_KEY_PATH",
     "PODIUM_VERIFY_SIGNATURES",
+    "PODIUM_ATTESTATION_POLICY",
+    "PODIUM_ATTESTATION_POLICY_FILE",
+    "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE",
+    "PODIUM_ATTESTATION_MAX_BYTES",
+    "PODIUM_ATTESTATION_FETCH_TIMEOUT",
+    "PODIUM_LOCK_STALE_AFTER",
+    "PODIUM_OVERLAY_PATH",
 )
 
 
@@ -53,6 +60,14 @@ def _isolate_verification(monkeypatch, tmp_path_factory):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
     monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
+
+
+@pytest.fixture(scope="session")
+def signing_key():
+    """An ECDSA P-256 key of a key-based signer (§4.7.11)."""
+    from attest_helpers import SigningKey
+
+    return SigningKey()
 
 
 def digest(body: bytes) -> str:

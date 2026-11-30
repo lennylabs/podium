@@ -79,6 +79,11 @@ type Tenant struct {
 	// backends an `active` column defaulting to true backs the value, so a
 	// tenant created without writing the column is active.
 	Active bool
+	// TrustFloor is the §4.7.11 tenant trust floor that the operator-only
+	// §7.3.3 endpoints set on a multi-tenant registry. A single-tenant
+	// registry takes the floor of its org from the deployment setting and
+	// leaves this value empty.
+	TrustFloor TrustFloor
 }
 
 // ScopePreviewEnabled resolves the §3.5 expose_scope_preview gate,
@@ -339,6 +344,15 @@ type LayerConfig struct {
 	Organization bool     `json:"organization"`
 	Groups       []string `json:"groups"`
 	Users        []string `json:"users"`
+	// VisibilitySource and VisibilityPending are the §4.7.11 members of a
+	// layer that --layer-path bootstraps: whether its visibility was last set
+	// from a declaration or from the deployment default, and a directory
+	// visibility a start or a cycle read and did not apply in full. Both are
+	// empty on every other layer, and the layer object reports them as
+	// read-only. Unlike the attestation record they are ordinary members of
+	// the row, which PutLayerConfig writes as given.
+	VisibilitySource  string           `json:"visibility_source,omitempty"`
+	VisibilityPending *LayerVisibility `json:"visibility_pending,omitempty"`
 	// WebhookSecret is the HMAC secret for a git source's inbound webhook
 	// (§7.3.1). spec §7.3.1 frames it as a credential returned once at
 	// registration ("podium layer register returns the webhook URL and HMAC
@@ -371,10 +385,12 @@ type LayerConfig struct {
 	// TrustMode is the §4.7.11 trust mode: "none", "warn", "require", or
 	// empty, which resolves to PODIUM_LAYER_TRUST_DEFAULT.
 	TrustMode string `json:"trust_mode"`
-	// TrustRequirements is the §4.7.11 requirement list, which holds at most
-	// one requirement in this release. A signer's derived source binding is
-	// stored here as the registry derived it.
+	// TrustRequirements is the §4.7.11 requirement list. A signer's derived
+	// source binding is stored here as the registry derived it.
 	TrustRequirements []TrustRequirement `json:"trust_requirements"`
+	// TrustRequireTypes lists the §4.7.11 artifact types whose failure drops
+	// the artifact under warn as under require. Nil lists none.
+	TrustRequireTypes []string `json:"trust_require_types"`
 	// TrustLayerRoot is the §4.7.11 root under which a local layer's content
 	// was signed. Empty expects the layer subject .podium/layer.
 	TrustLayerRoot string `json:"trust_layer_root"`
@@ -437,12 +453,21 @@ type Store interface {
 	// "*operator-list*" sentinel rather than a per-org org_id.
 	ListTenants(ctx context.Context) ([]Tenant, error)
 	// UpdateTenant writes a tenant's mutable configuration (Quota,
-	// ExposeScopePreview, and Active) and returns ErrTenantNotFound for an
+	// ExposeScopePreview, Active, and TrustFloor) and returns ErrTenantNotFound for an
 	// unknown ID. It changes neither the ID nor the name; any Name on the
 	// passed Tenant is ignored. It writes the whole mutable record, so the
 	// PATCH handler overlays the supplied fields onto the current row
 	// before calling it.
 	UpdateTenant(ctx context.Context, t Tenant) error
+	// UpdateTenantIf writes t's mutable record as UpdateTenant does, in one
+	// store write, only while the stored mutable record (quota, the
+	// scope-preview gate, the active state, and the trust floor) equals
+	// expect's. It returns ErrTenantChanged, writing nothing, when they
+	// differ, and ErrTenantNotFound for an unknown ID. The §7.3.3 PATCH
+	// writes through it, so a PATCH cannot write back a floor that another
+	// PATCH changed after the first one read the tenant. A floor that breaks
+	// TrustFloor.Validate is refused by every tenant write.
+	UpdateTenantIf(ctx context.Context, t Tenant, expect Tenant) error
 	// DeactivateTenant sets a tenant's Active flag false without deleting
 	// its data (§4.7.1 soft deactivation) and returns ErrTenantNotFound for
 	// an unknown ID.
@@ -521,6 +546,36 @@ type Store interface {
 
 	// Layer configs (§4.6 layer list, managed via the layer CLI).
 	PutLayerConfig(ctx context.Context, cfg LayerConfig) error
+	// PutLayerConfigKeepingVisibility writes cfg as PutLayerConfig does,
+	// except that a row the store holds, live or soft-deleted, keeps its
+	// visibility fields, VisibilitySource, and VisibilityPending, so a write
+	// built from a row read earlier does not put back a visibility another
+	// writer has changed since. A row the store does not hold is written as
+	// given. Reorder and an update that carries no visibility member use it
+	// (§4.7.11 Visibility of a path-bootstrapped layer).
+	PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error
+	// SetLayerVisibilityIf sets the visibility members of the layer row,
+	// live or soft-deleted, to next while they equal expect, and returns
+	// ErrVisibilityChanged, changing nothing, otherwise, and ErrNotFound for
+	// a row the store does not hold. Lists compare in their stored form.
+	SetLayerVisibilityIf(ctx context.Context, tenantID, layerID string, expect, next VisibilityState) error
+	// PutLayerConfigIf writes cfg as PutLayerConfig does, in one store
+	// write, only while the held row's visibility members equal expect. It
+	// returns ErrVisibilityChanged, writing nothing, when they differ, and
+	// ErrNotFound for a row the store does not hold. An update that carries
+	// a visibility member uses it, so a refused write leaves the whole row
+	// as it was (§7.3.1).
+	PutLayerConfigIf(ctx context.Context, cfg LayerConfig, expect VisibilityState) error
+	// PutLayerConfigIfTrust writes cfg in one store write only while the
+	// held row's trust requirements equal expect in their stored form, and
+	// returns ErrTrustRequirementsChanged, writing nothing, when they
+	// differ, and ErrNotFound for a row the store does not hold. With vis
+	// nil the write keeps the held visibility members, as
+	// PutLayerConfigKeepingVisibility does; with vis set it also applies
+	// only while they equal *vis, as PutLayerConfigIf does. An update that
+	// carries expected_trust_requirements uses it, so a requirement another
+	// writer stored after the update's read is not dropped (§7.3.1).
+	PutLayerConfigIfTrust(ctx context.Context, cfg LayerConfig, expect []TrustRequirement, vis *VisibilityState) error
 	GetLayerConfig(ctx context.Context, tenantID, id string) (LayerConfig, error)
 	ListLayerConfigs(ctx context.Context, tenantID string) ([]LayerConfig, error)
 	// DeleteLayerConfig soft-deletes a layer per §8.4: the layer config
@@ -577,6 +632,13 @@ type Store interface {
 	// the values the write read at its claim. It returns ErrIngestSuperseded,
 	// changing nothing, when either condition fails.
 	WriteLayerAttestation(ctx context.Context, tenantID, layerID, claim string, w AttestationWrite) error
+	// WriteLayerVisibility applies w to the live layer while it holds claim
+	// and its stored mark and commit equal mark and commit, the values the
+	// cycle's attestation record write stored. It returns
+	// ErrIngestSuperseded, changing nothing, when either condition fails.
+	// It is the second visibility write of a cycle that passed the layer
+	// step (§4.7.11 Visibility of a path-bootstrapped layer).
+	WriteLayerVisibility(ctx context.Context, tenantID, layerID, claim string, mark time.Time, commit string, w VisibilityWrite) error
 	// ClaimLayerIngestWithReset claims the live layer as ClaimLayerIngest
 	// does and, in the same write, applies the §4.7.11 mark reset: it clears
 	// the mark and sets the recorded commit to toCommit, empty for none. It

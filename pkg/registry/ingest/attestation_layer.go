@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/layer/source"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/sign"
@@ -22,11 +23,6 @@ const (
 	detailsSubjects = 20
 	detailsFields   = 5
 )
-
-// coveringRequirement is the position of the covering requirement, whose
-// signers attest the layer subject and every artifact. A policy holds one
-// requirement in this release.
-const coveringRequirement = 0
 
 // layerStepResult is a layer step that passed: the attested time and commit
 // of the layer bundle, and the evaluated bundles the artifact step reads.
@@ -46,6 +42,13 @@ func (a *AttestationCycle) layerStep(ctx context.Context, files fs.FS, all []fil
 	if f, err := a.checkRoots(ctx); f != nil || err != nil {
 		return nil, f, err
 	}
+	covering := layer.CoveringRequirement(a.layer.TrustRequirements)
+	if covering < 0 {
+		// Unreachable: the policy check (CheckPolicy) refuses a policy with
+		// no covering requirement before the snapshot is read. A cycle that
+		// skipped it fails rather than verify against no requirement.
+		return nil, nil, fmt.Errorf("ingest: the trust policy of layer %s has no covering requirement", a.layer.ID)
+	}
 	bundles, f, err := a.readBundles(files)
 	if f != nil || err != nil {
 		return nil, f, err
@@ -54,7 +57,7 @@ func (a *AttestationCycle) layerStep(ctx context.Context, files fs.FS, all []fil
 		return nil, f, nil
 	}
 	for _, b := range bundles {
-		if err := a.evaluate(ctx, b); err != nil {
+		if err := a.evaluate(ctx, b, covering); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -69,18 +72,20 @@ func (a *AttestationCycle) layerStep(ctx context.Context, files fs.FS, all []fil
 		return nil, nil, fmt.Errorf("ingest: layer digest: %w", err)
 	}
 	digest := attest.LayerDigest(input)
-	candidates, f := a.selectCandidates(bundles, name, digest, input, all)
+	candidates, f := a.selectCandidates(bundles, covering, name, digest, input, all)
 	if f != nil {
 		return nil, f, nil
 	}
-	layerBundle, f, err := a.passingCandidate(ctx, candidates)
+	// Spec: §4.7.11 (Layer step) — the registry reads its clock once in a
+	// cycle for the signed-time bound.
+	layerBundle, f, err := a.passingCandidate(ctx, candidates, a.clock.Now().UTC())
 	if f != nil || err != nil {
 		return nil, f, err
 	}
-	if f := completeness(bundles, input.Subjects); f != nil {
+	if f := completeness(bundles, covering, input.Subjects); f != nil {
 		return nil, f, nil
 	}
-	v := layerBundle.accepted[coveringRequirement]
+	v := layerBundle.covering
 	res := &layerStepResult{time: v.AttestedTime, bundles: bundles}
 	// A value longer than any commit name is no commit, and recording it
 	// would make every later lineage query of the layer invalid.
@@ -118,12 +123,13 @@ func (a *AttestationCycle) checkRoots(ctx context.Context) (*AttestationError, e
 	return nil, nil
 }
 
-// namesPublicGood reports whether a signer of the policy names the
-// public-good instance, which an empty instance names.
+// namesPublicGood reports whether a certificate signer of the policy names
+// the public-good instance, which an empty instance names. A key-based
+// signer names no instance.
 func (a *AttestationCycle) namesPublicGood() bool {
 	for _, req := range a.layer.TrustRequirements {
 		for _, s := range req.Signers {
-			if s.Instance == "" || s.Instance == sign.PublicGoodInstance {
+			if layer.SignerInstance(s) == sign.PublicGoodInstance {
 				return true
 			}
 		}
@@ -160,12 +166,13 @@ func subjectNameFailure(all []filesystem.ArtifactRecord) *AttestationError {
 }
 
 // selectCandidates applies layer step 3: among the bundles the covering
-// requirement accepts, those listing the layer subject name; among them, the
-// candidates, which list it with the snapshot's layer digest.
-func (a *AttestationCycle) selectCandidates(bundles []*snapshotBundle, name, digest string, input attest.Layer, all []filesystem.ArtifactRecord) ([]*snapshotBundle, *AttestationError) {
+// requirement, at position covering, accepts, those listing the layer
+// subject name; among them, the candidates, which list it with the
+// snapshot's layer digest.
+func (a *AttestationCycle) selectCandidates(bundles []*snapshotBundle, covering int, name, digest string, input attest.Layer, all []filesystem.ArtifactRecord) ([]*snapshotBundle, *AttestationError) {
 	var accepted, named, candidates []*snapshotBundle
 	for _, b := range bundles {
-		v := b.accepted[coveringRequirement]
+		v := b.covering
 		if v == nil {
 			continue
 		}
@@ -184,7 +191,7 @@ func (a *AttestationCycle) selectCandidates(bundles []*snapshotBundle, name, dig
 	case len(accepted) == 0:
 		return nil, attestFailure(CodeAttestationMissing, "no_accepted_bundle",
 			"no bundle of the attestation directory is accepted by a signer of the layer's covering requirement",
-			"bundles", refusedBundles(bundles, a.layer.TrustRequirements[coveringRequirement].Signers, a))
+			"bundles", refusedBundles(bundles, covering, a))
 	case len(named) == 0:
 		return nil, attestFailure(CodeAttestationMissing, "no_layer_subject",
 			"the accepted bundles list no layer subject named "+attest.ReportString(name), "layer_subject", attest.ReportString(name))
@@ -205,17 +212,21 @@ func namesSubject(v *sign.VerifiedAttestation, name string) bool {
 }
 
 // passingCandidate applies layer steps 4 and 5: a candidate passes when its
-// attested time is not earlier than the mark and, where the source answers
-// lineage queries and its certificate records a source commit, that commit
-// is in the lineage of the snapshot. It returns the passing candidate with
-// the latest attested time, or the failure of the candidate with the latest
-// attested time when none passes.
-func (a *AttestationCycle) passingCandidate(ctx context.Context, candidates []*snapshotBundle) (*snapshotBundle, *AttestationError, error) {
+// attested time is not earlier than the mark, a key-signed candidate's
+// signed time is not later than now plus the signed-time allowance, and,
+// where the source answers lineage queries and its certificate records a
+// source commit, that commit is in the lineage of the snapshot. It returns
+// the passing candidate with the latest attested time, or the failure of
+// the candidate with the latest attested time when none passes.
+//
+// Spec: §4.7.11 (Layer step, Key-based signers)
+func (a *AttestationCycle) passingCandidate(ctx context.Context, candidates []*snapshotBundle, now time.Time) (*snapshotBundle, *AttestationError, error) {
 	sortByAttestedTime(candidates)
 	mark := a.layer.Mark
+	bound := now.Add(a.signedTimeAllowance())
 	var pastMark []*snapshotBundle
 	for _, c := range candidates {
-		if mark == nil || !c.accepted[coveringRequirement].AttestedTime.Before(*mark) {
+		if (mark == nil || !c.covering.AttestedTime.Before(*mark)) && !signedTimeAhead(c, bound) {
 			pastMark = append(pastMark, c)
 		}
 	}
@@ -229,10 +240,17 @@ func (a *AttestationCycle) passingCandidate(ctx context.Context, candidates []*s
 		}
 	}
 	latest := candidates[0]
-	if mark != nil && latest.accepted[coveringRequirement].AttestedTime.Before(*mark) {
+	if signedTimeAhead(latest, bound) {
+		return nil, attestFailure(CodeAttestationStale, "signed_time_ahead",
+			"the signed time of the key-signed layer subject is later than the registry's clock plus PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE",
+			"signed_at", latest.covering.AttestedTime.UTC().Format(time.RFC3339Nano),
+			"registry_time", now.Format(time.RFC3339Nano), "allowance", a.signedTimeAllowance().String(),
+			"digest", latest.digest), nil
+	}
+	if mark != nil && latest.covering.AttestedTime.Before(*mark) {
 		return nil, attestFailure(CodeAttestationStale, "mark",
 			"the newest layer subject is older than the layer's attestation mark",
-			"attested_at", latest.accepted[coveringRequirement].AttestedTime.UTC().Format(time.RFC3339Nano),
+			"attested_at", latest.covering.AttestedTime.UTC().Format(time.RFC3339Nano),
 			"attestation_mark", mark.UTC().Format(time.RFC3339Nano), "digest", latest.digest), nil
 	}
 	commit := attestedCommit(latest)
@@ -242,12 +260,28 @@ func (a *AttestationCycle) passingCandidate(ctx context.Context, candidates []*s
 		"digest", latest.digest), nil
 }
 
+// signedTimeAhead reports whether c is a key-signed candidate whose signed
+// time is later than bound. A certificate-signed candidate's time comes from
+// its instance and is never bounded this way.
+func signedTimeAhead(c *snapshotBundle, bound time.Time) bool {
+	return c.covering.Key != "" && c.covering.AttestedTime.After(bound)
+}
+
+// signedTimeAllowance is PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE. A
+// configuration that sets none allows no time ahead, which fails closed.
+func (a *AttestationCycle) signedTimeAllowance() time.Duration {
+	if a.cfg.SignedTimeAllowance < 0 {
+		return 0
+	}
+	return a.cfg.SignedTimeAllowance
+}
+
 // sortByAttestedTime orders bundles by the attested time under the covering
 // requirement, latest first, and by ascending attestation digest on a tie.
 func sortByAttestedTime(bundles []*snapshotBundle) {
 	sort.SliceStable(bundles, func(i, j int) bool {
-		ti := bundles[i].accepted[coveringRequirement].AttestedTime
-		tj := bundles[j].accepted[coveringRequirement].AttestedTime
+		ti := bundles[i].covering.AttestedTime
+		tj := bundles[j].covering.AttestedTime
 		if !ti.Equal(tj) {
 			return ti.After(tj)
 		}
@@ -258,7 +292,7 @@ func sortByAttestedTime(bundles []*snapshotBundle) {
 // attestedCommit is the source commit the leaf certificate of a candidate
 // records, empty when it records none.
 func attestedCommit(b *snapshotBundle) string {
-	c := b.accepted[coveringRequirement].Certificate.SourceRepositoryDigest
+	c := b.covering.Certificate.SourceRepositoryDigest
 	if !c.Present {
 		return ""
 	}
@@ -313,11 +347,13 @@ func (a *AttestationCycle) lineageAnswers(ctx context.Context, candidates []*sna
 
 // completeness applies layer step 6: every artifact of the snapshot's
 // artifact list has a subject with its name and package digest in a bundle
-// the covering requirement accepts, whatever that bundle's attested time.
-func completeness(bundles []*snapshotBundle, subjects []attest.Subject) *AttestationError {
+// the covering requirement, at position covering, accepts, whatever that
+// bundle's attested time. An additional requirement is decided per artifact
+// by the artifact step, because a second signer can lag or decline.
+func completeness(bundles []*snapshotBundle, covering int, subjects []attest.Subject) *AttestationError {
 	var missing []string
 	for _, s := range subjects {
-		if !coveredBy(bundles, coveringRequirement, s.Name, s.Digest) {
+		if !coveredBy(bundles, covering, s.Name, s.Digest) {
 			missing = append(missing, s.Name)
 		}
 	}

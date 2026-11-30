@@ -22,14 +22,19 @@ type snapshotBundle struct {
 	digest string
 	// verified holds the verification under each instance the policy names
 	// that the bundle met, and refusal the reason of each that it did not.
+	// A key-based signer's verification is held under keyVerification of
+	// its key, which no instance name can equal.
 	verified map[string]*sign.VerifiedAttestation
 	refusal  map[string]sign.AttestationReason
 	// accepted holds, per requirement, the verification under which a signer
-	// of that requirement accepted the bundle, nil when none did.
+	// of that requirement accepted the bundle, nil when none did. covering
+	// is the entry of the covering requirement, which the layer step reads.
 	accepted []*sign.VerifiedAttestation
+	covering *sign.VerifiedAttestation
 	// reason is the refusal reason that comes last among the signers that
-	// refused the bundle.
-	reason sign.AttestationReason
+	// refused the bundle, and reasons the same per requirement.
+	reason  sign.AttestationReason
+	reasons []sign.AttestationReason
 }
 
 // acceptedByAny reports whether a requirement accepts the bundle.
@@ -125,19 +130,20 @@ func (a *AttestationCycle) limits() (maxBundles int, maxBytes int64) {
 
 // evaluate applies layer step 2 to b: it verifies the bundle under the
 // instance of each signer of each requirement, once per instance, and
-// records the requirements that accept it and the reason of each refusal. An
-// error other than a refusal of the bundle, such as a trusted root that
-// cannot be read, is returned.
+// records the requirements that accept it and the reason of each refusal,
+// for the bundle and for each requirement. An error other than a refusal of
+// the bundle, such as a trusted root that cannot be read, is returned.
 //
 // Spec: §4.7.11 (Layer step, Refusal reasons)
-func (a *AttestationCycle) evaluate(ctx context.Context, b *snapshotBundle) error {
+func (a *AttestationCycle) evaluate(ctx context.Context, b *snapshotBundle, covering int) error {
 	reqs := a.layer.TrustRequirements
 	b.verified = map[string]*sign.VerifiedAttestation{}
 	b.refusal = map[string]sign.AttestationReason{}
 	b.accepted = make([]*sign.VerifiedAttestation, len(reqs))
+	b.reasons = make([]sign.AttestationReason, len(reqs))
 	for r, req := range reqs {
 		for _, s := range req.Signers {
-			v, reason, err := a.verifyUnder(ctx, b, s.Instance)
+			v, reason, err := a.verifyFor(ctx, b, s)
 			if err != nil {
 				return err
 			}
@@ -151,10 +157,53 @@ func (a *AttestationCycle) evaluate(ctx context.Context, b *snapshotBundle) erro
 				continue
 			}
 			b.reason = sign.LaterAttestationReason(b.reason, reason)
+			b.reasons[r] = sign.LaterAttestationReason(b.reasons[r], reason)
 		}
 	}
+	b.covering = b.accepted[covering]
 	return nil
 }
+
+// verifyFor verifies b for the signer s once per verification: under the
+// signer's Sigstore instance for a certificate signer, and under its public
+// key for a key-based signer, which reads no trusted root.
+//
+// Spec: §4.7.11 (Layer step, Key-based signers)
+func (a *AttestationCycle) verifyFor(ctx context.Context, b *snapshotBundle, s store.TrustSigner) (*sign.VerifiedAttestation, sign.AttestationReason, error) {
+	if !layer.IsKeySigner(s) {
+		return a.verifyUnder(ctx, b, s.Instance)
+	}
+	key, err := sign.ParseAttestationPublicKey(s.PublicKey)
+	if err != nil {
+		// Unreachable through a cycle: the policy check refuses a key the
+		// rules refuse before the snapshot is read. A signer that reaches
+		// here with one accepts nothing.
+		return nil, sign.ReasonSignature, nil
+	}
+	name := keyVerification(key.ID())
+	if v, ok := b.verified[name]; ok {
+		return v, "", nil
+	}
+	if r, ok := b.refusal[name]; ok {
+		return nil, r, nil
+	}
+	v, err := sign.VerifyKeySignedAttestation(b.raw, key)
+	if err != nil {
+		reason, ok := sign.AttestationReasonOf(err)
+		if !ok {
+			return nil, "", err
+		}
+		b.refusal[name] = reason
+		return nil, reason, nil
+	}
+	b.verified[name] = v
+	return v, "", nil
+}
+
+// keyVerification is the name under which a snapshot bundle holds its
+// verification under a key: the key's identifier after a prefix with a
+// colon, which no instance name holds (§13.12).
+func keyVerification(id string) string { return "key:" + id }
 
 // verifyUnder verifies b under the instance name once and returns the
 // verification or the refusal reason.

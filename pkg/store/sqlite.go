@@ -75,7 +75,10 @@ func (s *SQLite) applySchema() error {
 			audit_volume_quota INTEGER NOT NULL DEFAULT 0,
 			max_user_layers INTEGER NOT NULL DEFAULT 0,
 			expose_scope_preview INTEGER,
-			active INTEGER NOT NULL DEFAULT 1
+			active INTEGER NOT NULL DEFAULT 1,
+			trust_floor_mode TEXT NOT NULL DEFAULT '',
+			trust_floor_require_types TEXT NOT NULL DEFAULT '',
+			trust_floor_signers TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE TABLE IF NOT EXISTS manifests (
 			tenant_id TEXT NOT NULL,
@@ -152,6 +155,7 @@ func (s *SQLite) applySchema() error {
 			ingest_claim TEXT,
 			trust_mode TEXT NOT NULL DEFAULT '',
 			trust_requirements TEXT NOT NULL DEFAULT '',
+			trust_require_types TEXT NOT NULL DEFAULT '',
 			trust_layer_root TEXT NOT NULL DEFAULT '',
 			attestation_mark TEXT,
 			attested_commit TEXT NOT NULL DEFAULT '',
@@ -159,6 +163,8 @@ func (s *SQLite) applySchema() error {
 			attestation_details TEXT NOT NULL DEFAULT '',
 			attestation_dropped INTEGER NOT NULL DEFAULT 0,
 			attestation_checked_at TEXT,
+			visibility_source TEXT NOT NULL DEFAULT '',
+			visibility_pending TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (tenant_id, id)
 		)`,
 		`CREATE TABLE IF NOT EXISTS vector_pending (
@@ -256,39 +262,38 @@ func (s *SQLite) applySchema() error {
 // CreateTenant inserts a new tenant. Inserting an existing tenant ID
 // is a no-op (matches Memory).
 func (s *SQLite) CreateTenant(ctx context.Context, t Tenant) error {
+	if err := checkTenantFloor(t); err != nil {
+		return err
+	}
+	fm, ft, fs := floorColumns(t.TrustFloor)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO tenants
-			(id, name, storage_quota, search_qps_quota, materialize_rate_quota, audit_volume_quota, max_user_layers, expose_scope_preview)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			(id, name, storage_quota, search_qps_quota, materialize_rate_quota, audit_volume_quota, max_user_layers, expose_scope_preview,
+			 trust_floor_mode, trust_floor_require_types, trust_floor_signers)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Name,
 		t.Quota.StorageBytes, t.Quota.SearchQPS,
 		t.Quota.MaterializeRate, t.Quota.AuditVolumePerDay, t.Quota.MaxUserLayers,
-		nullBoolFromPtr(t.ExposeScopePreview))
+		nullBoolFromPtr(t.ExposeScopePreview), fm, ft, fs)
 	return err
 }
 
 // GetTenant returns the tenant or ErrTenantNotFound.
 func (s *SQLite) GetTenant(ctx context.Context, id string) (Tenant, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, storage_quota, search_qps_quota, materialize_rate_quota, audit_volume_quota, max_user_layers, expose_scope_preview, active
+		SELECT `+tenantColumns+`
 		FROM tenants WHERE id = ?`, id)
-	var t Tenant
-	var exposeScopePreview sql.NullBool
-	err := row.Scan(&t.ID, &t.Name,
-		&t.Quota.StorageBytes, &t.Quota.SearchQPS,
-		&t.Quota.MaterializeRate, &t.Quota.AuditVolumePerDay, &t.Quota.MaxUserLayers,
-		&exposeScopePreview, &t.Active)
+	t, err := scanTenant(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Tenant{}, ErrTenantNotFound
 	}
-	t.ExposeScopePreview = ptrFromNullBool(exposeScopePreview)
 	return t, err
 }
 
 // ListTenants returns every provisioned tenant, ordered by ID.
 func (s *SQLite) ListTenants(ctx context.Context) ([]Tenant, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, name, storage_quota, search_qps_quota, materialize_rate_quota, audit_volume_quota, max_user_layers, expose_scope_preview, active
+		SELECT `+tenantColumns+`
 		FROM tenants ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -296,32 +301,88 @@ func (s *SQLite) ListTenants(ctx context.Context) ([]Tenant, error) {
 	defer func() { _ = rows.Close() }()
 	var out []Tenant
 	for rows.Next() {
-		var t Tenant
-		var exposeScopePreview sql.NullBool
-		if err := rows.Scan(&t.ID, &t.Name,
-			&t.Quota.StorageBytes, &t.Quota.SearchQPS,
-			&t.Quota.MaterializeRate, &t.Quota.AuditVolumePerDay, &t.Quota.MaxUserLayers,
-			&exposeScopePreview, &t.Active); err != nil {
+		t, err := scanTenant(rows)
+		if err != nil {
 			return nil, err
 		}
-		t.ExposeScopePreview = ptrFromNullBool(exposeScopePreview)
 		out = append(out, t)
 	}
 	return out, rows.Err()
 }
 
 // UpdateTenant writes a tenant's mutable configuration (Quota,
-// ExposeScopePreview, active), preserving the ID and name. An unknown ID
-// returns ErrTenantNotFound.
+// ExposeScopePreview, active, the trust floor), preserving the ID and name.
+// An unknown ID returns ErrTenantNotFound.
 func (s *SQLite) UpdateTenant(ctx context.Context, t Tenant) error {
-	res, err := s.db.ExecContext(ctx, `
+	return s.updateTenant(ctx, t, nil)
+}
+
+// UpdateTenantIf writes t only while the stored mutable record equals
+// expect's, in one conditional statement.
+//
+// Spec: §7.3.3
+func (s *SQLite) UpdateTenantIf(ctx context.Context, t Tenant, expect Tenant) error {
+	return s.updateTenant(ctx, t, &expect)
+}
+
+// updateTenant writes t's mutable record, conditional on expect's when it
+// is not nil. The condition compares decoded values, so a floor column that
+// decodes to the record the caller read matches whatever its stored text
+// (such as "[]" or spaced JSON from a hand edit): a no-op update takes the
+// write lock on the row, the row is read and decoded under it, and the
+// write follows in the same transaction. An absent tenant is
+// ErrTenantNotFound and a changed record ErrTenantChanged.
+func (s *SQLite) updateTenant(ctx context.Context, t Tenant, expect *Tenant) error {
+	if err := checkTenantFloor(t); err != nil {
+		return err
+	}
+	if expect == nil {
+		return sqliteWriteTenant(ctx, s.db, t)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE tenants SET id = id WHERE id = ?`, t.ID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrTenantNotFound
+	}
+	held, err := scanTenant(tx.QueryRowContext(ctx, `SELECT `+tenantColumns+` FROM tenants WHERE id = ?`, t.ID))
+	if err != nil {
+		return err
+	}
+	if !sameMutableTenant(held, *expect) {
+		return ErrTenantChanged
+	}
+	if err := sqliteWriteTenant(ctx, tx, t); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// sqliteWriteTenant writes t's mutable record through x, and answers
+// ErrTenantNotFound when no row holds t's ID.
+func sqliteWriteTenant(ctx context.Context, x interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}, t Tenant) error {
+	fm, ft, fs := floorColumns(t.TrustFloor)
+	res, err := x.ExecContext(ctx, `
 		UPDATE tenants SET
 			storage_quota = ?, search_qps_quota = ?, materialize_rate_quota = ?,
-			audit_volume_quota = ?, max_user_layers = ?, expose_scope_preview = ?, active = ?
+			audit_volume_quota = ?, max_user_layers = ?, expose_scope_preview = ?, active = ?,
+			trust_floor_mode = ?, trust_floor_require_types = ?, trust_floor_signers = ?
 		WHERE id = ?`,
 		t.Quota.StorageBytes, t.Quota.SearchQPS, t.Quota.MaterializeRate,
 		t.Quota.AuditVolumePerDay, t.Quota.MaxUserLayers, nullBoolFromPtr(t.ExposeScopePreview), t.Active,
-		t.ID)
+		fm, ft, fs, t.ID)
 	if err != nil {
 		return err
 	}
@@ -1093,8 +1154,20 @@ func (s *SQLite) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 	return sqlitePutLayer(ctx, s.db, cfg)
 }
 
+// PutLayerConfigKeepingVisibility writes cfg and keeps the visibility
+// members of a row the store holds.
+func (s *SQLite) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error {
+	return sqliteUpsertLayer(ctx, s.db, cfg, layerKeepVisibilityAssignments)
+}
+
 // sqlitePutLayer writes cfg through ex, a database or a transaction.
 func sqlitePutLayer(ctx context.Context, ex execContexter, cfg LayerConfig) error {
+	return sqliteUpsertLayer(ctx, ex, cfg, layerWriteAssignments)
+}
+
+// sqliteUpsertLayer writes cfg through ex, updating a held row with
+// assignments.
+func sqliteUpsertLayer(ctx context.Context, ex execContexter, cfg LayerConfig, assignments string) error {
 	// Spec: §7.3.1 (Repository credentials). The write rule runs before any
 	// statement, so a config it refuses writes nothing.
 	repo, userinfo, err := LayerRepoColumns(cfg)
@@ -1107,6 +1180,12 @@ func sqlitePutLayer(ctx context.Context, ex execContexter, cfg LayerConfig) erro
 	}
 	trustReqs, err := trustRequirementsColumn(cfg.TrustRequirements)
 	if err != nil {
+		return err
+	}
+	pending, err := pendingColumn(cfg.VisibilityPending)
+	if err != nil {
+		// pendingColumn fails only on a visibility that does not encode,
+		// which booleans and strings cannot produce.
 		return err
 	}
 	createdAt := cfg.CreatedAt
@@ -1122,16 +1201,16 @@ func sqlitePutLayer(ctx context.Context, ex execContexter, cfg LayerConfig) erro
 			(tenant_id, id, source_type, repo, ref, root, local_path, ord,
 			 user_defined, owner, public, organization, groups, users,
 			 webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-			 repo_userinfo, trust_mode, trust_requirements, trust_layer_root)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (tenant_id, id) DO UPDATE SET `+layerWriteAssignments,
+			 repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root, visibility_source, visibility_pending)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (tenant_id, id) DO UPDATE SET `+assignments,
 		cfg.TenantID, cfg.ID, cfg.SourceType, repo, cfg.Ref, cfg.Root, cfg.LocalPath,
 		cfg.Order, boolToInt(cfg.UserDefined), cfg.Owner,
 		boolToInt(cfg.Public), boolToInt(cfg.Organization),
 		groups, users,
 		cfg.WebhookSecret, cfg.LastIngestedRef, cfg.ForcePushPolicy, cfg.GitProvider,
 		createdAt.UTC().Format(time.RFC3339Nano), nullTimeText(cfg.DeletedAt), nullTimeText(cfg.LastIngestedAt),
-		userinfo, cfg.TrustMode, trustReqs, cfg.TrustLayerRoot)
+		userinfo, cfg.TrustMode, trustReqs, requireTypesColumn(cfg.TrustRequireTypes), cfg.TrustLayerRoot, cfg.VisibilitySource, pending)
 	return err
 }
 
@@ -1141,8 +1220,9 @@ func (s *SQLite) GetLayerConfig(ctx context.Context, tenantID, id string) (Layer
 		SELECT tenant_id, id, source_type, repo, ref, root, local_path, ord,
 		       user_defined, owner, public, organization, groups, users,
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-		       repo_userinfo, trust_mode, trust_requirements, trust_layer_root,
-		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at
+		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
+		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
+		       visibility_source, visibility_pending
 		FROM layer_configs
 		WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL`, tenantID, id)
 	cfg, err := scanLayerConfig(row)
@@ -1158,8 +1238,9 @@ func (s *SQLite) ListLayerConfigs(ctx context.Context, tenantID string) ([]Layer
 		SELECT tenant_id, id, source_type, repo, ref, root, local_path, ord,
 		       user_defined, owner, public, organization, groups, users,
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-		       repo_userinfo, trust_mode, trust_requirements, trust_layer_root,
-		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at
+		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
+		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
+		       visibility_source, visibility_pending
 		FROM layer_configs WHERE tenant_id = ? AND deleted_at IS NULL
 		ORDER BY ord ASC, id ASC`, tenantID)
 	if err != nil {
@@ -1239,8 +1320,9 @@ func (s *SQLite) ListDeletedLayerConfigs(ctx context.Context, tenantID string) (
 		SELECT tenant_id, id, source_type, repo, ref, root, local_path, ord,
 		       user_defined, owner, public, organization, groups, users,
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-		       repo_userinfo, trust_mode, trust_requirements, trust_layer_root,
-		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at
+		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
+		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
+		       visibility_source, visibility_pending
 		FROM layer_configs WHERE tenant_id = ? AND deleted_at IS NOT NULL
 		ORDER BY id ASC`, tenantID)
 	if err != nil {
@@ -1305,9 +1387,9 @@ func (s *SQLite) PurgeExpiredLayerDeletions(ctx context.Context, before time.Tim
 func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 	var cfg LayerConfig
 	var userDefined, public, org int
-	var repo, groups, users, createdAt, trustReqs string
+	var repo, groups, users, createdAt, trustReqs, requireTypes string
 	var deletedAt, lastIngestedAt, repoUserinfo, mark, checkedAt sql.NullString
-	var details string
+	var details, pending string
 	err := scanner.Scan(
 		&cfg.TenantID, &cfg.ID, &cfg.SourceType,
 		&repo, &cfg.Ref, &cfg.Root, &cfg.LocalPath,
@@ -1315,13 +1397,19 @@ func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 		&public, &org, &groups, &users,
 		&cfg.WebhookSecret, &cfg.LastIngestedRef, &cfg.ForcePushPolicy, &cfg.GitProvider,
 		&createdAt, &deletedAt, &lastIngestedAt, &repoUserinfo,
-		&cfg.TrustMode, &trustReqs, &cfg.TrustLayerRoot,
+		&cfg.TrustMode, &trustReqs, &requireTypes, &cfg.TrustLayerRoot,
 		&mark, &cfg.Commit, &cfg.Status, &details,
-		&cfg.Dropped, &checkedAt)
+		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending)
 	if err != nil {
 		return LayerConfig{}, err
 	}
+	if cfg.VisibilityPending, err = parsePending(pending); err != nil {
+		return LayerConfig{}, err
+	}
 	if cfg.TrustRequirements, err = parseTrustRequirements(trustReqs); err != nil {
+		return LayerConfig{}, err
+	}
+	if cfg.TrustRequireTypes, err = parseRequireTypes(requireTypes); err != nil {
 		return LayerConfig{}, err
 	}
 	if cfg.Details, err = parseAttestationDetails(details); err != nil {
