@@ -1479,13 +1479,7 @@ func run(ctx context.Context, stop func()) error {
 	// (§4.7.1).
 	var resolveGroup layer.DirectoryResolver
 	if scimHandler != nil && scimResolvesGroups(cfg.identityProvider) {
-		resolveGroup = func(ctx context.Context, tenant, g string) []string {
-			members, err := scimStore.MembersOf(ctx, tenant, g)
-			if err != nil {
-				return nil
-			}
-			return members
-		}
+		resolveGroup = scimDirectoryResolver(scimStore)
 		registry = registry.WithGroupResolver(resolveGroup)
 	}
 	if scimHandler != nil {

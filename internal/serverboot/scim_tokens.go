@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/scim"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -71,6 +72,21 @@ func buildSCIMHandler(st scim.Store, raw string, multiTenant bool, soleTenant st
 		}
 	}
 	return h, nil
+}
+
+// scimDirectoryResolver returns the §4.6 group expander over st: the members
+// of a group in the directory of the tenant the consumer resolved for the
+// request. A failed read yields no members, which denies.
+//
+// Spec: §4.7.1, §6.3.1
+func scimDirectoryResolver(st scim.Store) layer.DirectoryResolver {
+	return func(ctx context.Context, tenant, group string) []string {
+		members, err := st.MembersOf(ctx, tenant, group)
+		if err != nil {
+			return nil
+		}
+		return members
+	}
 }
 
 // scimLegacyTenant is the tenant a SCIM store record that names no tenant
