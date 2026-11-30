@@ -200,6 +200,7 @@ From 0.8.0, the SCIM receiver assigns each new user and group a random id, such 
 - A `userName` is compared without regard to letter case, both for uniqueness and in a `userName` list filter. A `POST /scim/v2/Users` whose `userName` differs from a stored one only in case returns HTTP 409 with the SCIM error type `uniqueness`.
 - A `PUT /scim/v2/Users/{id}` that gives a user the `userName` of another user, and a `PUT /scim/v2/Groups/{id}` that gives a group the `displayName` of another group, now return HTTP 409 with the SCIM error type `uniqueness`. A directory that 0.7.0 left holding two users whose `userName` values differ at most in letter case, or two groups with one `displayName`, refuses the next `PUT` that keeps the shared name on either resource. List the directory with `GET /scim/v2/Users` and `GET /scim/v2/Groups` before the upgrade, and delete the duplicate the identity provider no longer manages.
 - If the directory ever held two users under one id, a group that named the first user resolved to the second. Re-push the groups from the identity provider after the upgrade so their `members` name the intended users.
+- A rollback to 0.7.0 needs no step.
 
 ### `DOMAIN.md` files that do not parse
 
