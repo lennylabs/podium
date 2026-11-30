@@ -523,6 +523,16 @@ func TestOIDCVerifier_SameKidReplacementRejectedWhileFresh(t *testing.T) {
 	if _, err := f.v.Verify(raw); !errors.Is(err, ErrUntrustedToken) {
 		t.Errorf("token under a replaced kid while the set is fresh: err = %v, want ErrUntrustedToken", err)
 	}
+	// A refresh the request started is registered before Verify returns, so
+	// checking for it here does not depend on the fetch's timing; waitIdle
+	// then lets any such fetch reach the transport before the count.
+	f.v.mu.Lock()
+	started := f.v.refreshing != nil
+	f.v.mu.Unlock()
+	if started {
+		t.Error("a known kid in a fresh set started a refresh")
+	}
+	f.waitIdle()
 	if got := f.link.jwksHits.Load() - before; got != 0 {
 		t.Errorf("JWKS fetches for a known kid in a fresh set = %d, want 0", got)
 	}
