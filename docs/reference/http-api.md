@@ -1390,7 +1390,7 @@ Re-sequences the named layers.
 POST /v1/layers/reorder
 ```
 
-**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer.
+**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. The registry checks the named IDs in request order, and answers the first ID that names no layer, or a layer the caller cannot see, with `404 registry.not_found` before it writes anything.
 
 **Body.** `{ "order": ["layer-a", "layer-b", "layer-c"] }`. The `order` array re-sequences the named layers.
 
@@ -1401,7 +1401,8 @@ POST /v1/layers/reorder
 | Code | When |
 |:--|:--|
 | `auth.token_expired`, `auth.untrusted_token`, `auth.untrusted_runtime` | The caller's credential fails verification under the configured identity provider's rule. This is checked before either authorization arm is evaluated. |
-| `auth.forbidden` | The registry verified the caller and neither arm authorizes it, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
+| `auth.forbidden` | The registry verified the caller, the caller can see the layer, and neither arm authorizes it, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
+| `registry.not_found` | A named ID names no layer, or names a layer the caller cannot see. The message is `no such layer: <id>` in both cases. |
 
 ### Update a layer
 
@@ -1436,6 +1437,7 @@ PUT  /v1/layers/update?id={id}
 | `403 auth.forbidden` | Layer write authorization refuses the caller, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | The patch carries `local_path` and the caller does not hold the `admin` role. |
 | `404 registry.not_found` | The ID names no layer, or the caller cannot see the layer. The message is `no such layer: <id>` in both cases. |
+| `500 registry.unavailable` | The registry could not read the stored layer. |
 
 **Evaluation order.**
 
@@ -1563,7 +1565,7 @@ The response summarizes the cycle. Its `lint.semantic_overlap` advisories name o
 
 | Code | When |
 |:--|:--|
-| `401 ingest.webhook_invalid` | The registry does not accept the delivery: the signature does not verify under the layer's provider and secret, the ID names no layer, the layer is not a `git` source, or, on a multi-tenant registry, the tenant is not provisioned and active. Every such delivery gets the same message, which names no layer, tenant, source type, or provider, and the registry runs a signature check for each one. The delivery never reaches the content store. |
+| `401 ingest.webhook_invalid` | The registry does not accept the delivery: the signature does not verify under the layer's provider and secret, the ID names no layer, the layer is not a `git` source, or, on a multi-tenant registry, the tenant is not provisioned and active. Every such delivery gets the same message, which names no layer, tenant, source type, or provider, and the registry hashes the body of each one, so the time a refusal takes does not depend on its cause. The delivery never reaches the content store. |
 
 ---
 
