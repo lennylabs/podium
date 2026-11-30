@@ -154,13 +154,13 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 		return
 	}
-	created, err := h.Store.CreateUser(r.Context(), scimToUser(s))
+	// Spec: §6.3.1 — the receiver assigns the id (RFC 7643 §3.1), so an id
+	// the request body carries is dropped rather than stored.
+	u := scimToUser(s)
+	u.ID = ""
+	created, err := h.Store.CreateUser(r.Context(), u)
 	if err != nil {
-		if errors.Is(err, ErrConflict) {
-			writeSCIMError(w, http.StatusConflict, "uniqueness", err.Error())
-			return
-		}
-		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+		writeStoreError(w, err)
 		return
 	}
 	writeSCIMResponse(w, http.StatusCreated, userToSCIM(created))
@@ -201,11 +201,7 @@ func (h *Handler) replaceUser(w http.ResponseWriter, r *http.Request, id string)
 	}
 	updated, err := h.Store.ReplaceUser(r.Context(), id, scimToUser(s))
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeSCIMError(w, http.StatusNotFound, "", err.Error())
-			return
-		}
-		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+		writeStoreError(w, err)
 		return
 	}
 	writeSCIMResponse(w, http.StatusOK, userToSCIM(updated))
@@ -260,13 +256,12 @@ func (h *Handler) createGroup(w http.ResponseWriter, r *http.Request) {
 		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
 		return
 	}
-	created, err := h.Store.CreateGroup(r.Context(), scimToGroup(s))
+	// Spec: §6.3.1 — the receiver assigns the id (RFC 7643 §3.1).
+	g := scimToGroup(s)
+	g.ID = ""
+	created, err := h.Store.CreateGroup(r.Context(), g)
 	if err != nil {
-		if errors.Is(err, ErrConflict) {
-			writeSCIMError(w, http.StatusConflict, "uniqueness", err.Error())
-			return
-		}
-		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+		writeStoreError(w, err)
 		return
 	}
 	writeSCIMResponse(w, http.StatusCreated, groupToSCIM(created))
@@ -307,11 +302,7 @@ func (h *Handler) replaceGroup(w http.ResponseWriter, r *http.Request, id string
 	}
 	updated, err := h.Store.ReplaceGroup(r.Context(), id, scimToGroup(s))
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			writeSCIMError(w, http.StatusNotFound, "", err.Error())
-			return
-		}
-		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+		writeStoreError(w, err)
 		return
 	}
 	writeSCIMResponse(w, http.StatusOK, groupToSCIM(updated))
@@ -356,6 +347,23 @@ func parseFilter(input string) (Filter, error) {
 		return Filter{}, fmt.Errorf("%w: unsupported operator %q", ErrInvalidFilter, op)
 	}
 	return Filter{Attribute: attr, Operator: op, Value: value}, nil
+}
+
+// writeStoreError answers a refused create or replace with the RFC 7644 §3.12
+// status and error type the failure maps to: a missing resource is 404, a
+// uniqueness violation is 409 `uniqueness`, and any other refusal of the
+// request's content is 400 `invalidValue`.
+//
+// Spec: §6.3.1
+func writeStoreError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		writeSCIMError(w, http.StatusNotFound, "", err.Error())
+	case errors.Is(err, ErrConflict):
+		writeSCIMError(w, http.StatusConflict, "uniqueness", err.Error())
+	default:
+		writeSCIMError(w, http.StatusBadRequest, "invalidValue", err.Error())
+	}
 }
 
 func writeSCIMResponse(w http.ResponseWriter, status int, body any) {

@@ -26,6 +26,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Errors returned by Store implementations.
@@ -132,14 +134,20 @@ func contains(haystack, needle string) bool {
 // Memory is an in-memory Store. Used by tests and standalone
 // deployments that don't need SCIM persistence across restarts.
 type Memory struct {
+	// mu guards users and groups. Every uniqueness check and the write it
+	// admits run under one hold, so two concurrent creations cannot both
+	// pass the check.
 	mu     sync.Mutex
 	users  map[string]User
 	groups map[string]Group
+	// newID returns the opaque part of a generated resource id. Tests
+	// substitute it to force a collision; NewMemory installs newRandomID.
+	newID func() string
 }
 
 // NewMemory returns an empty in-memory SCIM store.
 func NewMemory() *Memory {
-	return &Memory{users: map[string]User{}, groups: map[string]Group{}}
+	return &Memory{users: map[string]User{}, groups: map[string]Group{}, newID: newRandomID}
 }
 
 // CreateUser stores u and returns the persisted form (with ID set).
@@ -149,19 +157,45 @@ func (m *Memory) CreateUser(_ context.Context, u User) (User, error) {
 	if u.UserName == "" {
 		return User{}, errUserNameRequired
 	}
-	for _, existing := range m.users {
-		if existing.UserName == u.UserName {
-			return User{}, ErrConflict
-		}
+	if m.userNameTaken(u.UserName, "") {
+		return User{}, ErrConflict
 	}
 	if u.ID == "" {
-		u.ID = "u-" + nextID()
+		u.ID = "u-" + m.newID()
+	}
+	// Spec: §6.3.1 — an id that already names a stored user refuses the
+	// creation. Overwriting it would hand the earlier user's group
+	// memberships, which name users by id, to the new user.
+	if _, taken := m.users[u.ID]; taken {
+		return User{}, ErrConflict
 	}
 	now := time.Now().UTC()
 	u.CreatedAt = now
 	u.UpdatedAt = now
 	m.users[u.ID] = u
 	return u, nil
+}
+
+// userNameTaken reports whether a stored user other than the one whose id is
+// except carries userName. The caller holds m.mu.
+func (m *Memory) userNameTaken(userName, except string) bool {
+	for id, existing := range m.users {
+		if id != except && existing.UserName == userName {
+			return true
+		}
+	}
+	return false
+}
+
+// displayNameTaken reports whether a stored group other than the one whose id
+// is except carries displayName. The caller holds m.mu.
+func (m *Memory) displayNameTaken(displayName, except string) bool {
+	for id, existing := range m.groups {
+		if id != except && existing.DisplayName == displayName {
+			return true
+		}
+	}
+	return false
 }
 
 // GetUser returns the user or ErrNotFound.
@@ -195,7 +229,9 @@ func (m *Memory) ListUsers(_ context.Context, filter Filter) ([]User, error) {
 // ReplaceUser overwrites the stored user with u (id from the path
 // wins). An empty userName is refused as CreateUser refuses it: the group
 // expansion returns each member's userName, so a stored empty one would reach
-// the §4.6 evaluator as an empty member name.
+// the §4.6 evaluator as an empty member name. A userName that another user
+// carries is refused with ErrConflict, because two users sharing one userName
+// would turn a group grant to either into a grant to both.
 //
 // Spec: §6.3.1
 func (m *Memory) ReplaceUser(_ context.Context, id string, u User) (User, error) {
@@ -207,6 +243,9 @@ func (m *Memory) ReplaceUser(_ context.Context, id string, u User) (User, error)
 	existing, ok := m.users[id]
 	if !ok {
 		return User{}, ErrNotFound
+	}
+	if m.userNameTaken(u.UserName, id) {
+		return User{}, ErrConflict
 	}
 	u.ID = id
 	u.CreatedAt = existing.CreatedAt
@@ -240,13 +279,16 @@ func (m *Memory) CreateGroup(_ context.Context, g Group) (Group, error) {
 	if g.DisplayName == "" {
 		return Group{}, errDisplayNameRequired
 	}
-	for _, existing := range m.groups {
-		if existing.DisplayName == g.DisplayName {
-			return Group{}, ErrConflict
-		}
+	if m.displayNameTaken(g.DisplayName, "") {
+		return Group{}, ErrConflict
 	}
 	if g.ID == "" {
-		g.ID = "g-" + nextID()
+		g.ID = "g-" + m.newID()
+	}
+	// Spec: §6.3.1 — an id that already names a stored group refuses the
+	// creation rather than replacing that group's membership.
+	if _, taken := m.groups[g.ID]; taken {
+		return Group{}, ErrConflict
 	}
 	now := time.Now().UTC()
 	g.CreatedAt = now
@@ -281,7 +323,9 @@ func (m *Memory) ListGroups(_ context.Context, filter Filter) ([]Group, error) {
 }
 
 // ReplaceGroup overwrites the stored group. An empty displayName is refused
-// as CreateGroup refuses it.
+// as CreateGroup refuses it, and a displayName that another group carries is
+// refused with ErrConflict, because a layer's `groups:` filter names a group
+// by its displayName.
 //
 // Spec: §6.3.1
 func (m *Memory) ReplaceGroup(_ context.Context, id string, g Group) (Group, error) {
@@ -293,6 +337,9 @@ func (m *Memory) ReplaceGroup(_ context.Context, id string, g Group) (Group, err
 	existing, ok := m.groups[id]
 	if !ok {
 		return Group{}, ErrNotFound
+	}
+	if m.displayNameTaken(g.DisplayName, id) {
+		return Group{}, ErrConflict
 	}
 	g.ID = id
 	g.CreatedAt = existing.CreatedAt
@@ -330,7 +377,11 @@ func (m *Memory) MembersOf(_ context.Context, groupName string) ([]string, error
 	return nil, nil
 }
 
-// nextID returns a short opaque identifier.
-func nextID() string {
-	return time.Now().UTC().Format("20060102T150405.000000000")
+// newRandomID returns a random (version 4) UUID. A clock reading is not
+// unique: two creations within one clock tick received the same id, and the
+// second overwrote the first.
+//
+// Spec: §6.3.1
+func newRandomID() string {
+	return uuid.NewString()
 }
