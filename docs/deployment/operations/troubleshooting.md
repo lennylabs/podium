@@ -39,6 +39,7 @@ This page indexes registry problems by symptom and by error code, and links each
 | `config.audit_anchor_key_unavailable` | [Audit and observability](observability#the-registry-refuses-to-start-with-configaudit_anchor_key_unavailable) |
 | `config.audit_anchor_key_shared` | [Audit and observability](observability#the-registry-refuses-to-start-with-configaudit_anchor_key_shared) |
 | `config.scim_store_unavailable` | [Startup refusals](#the-registry-refuses-to-start-with-configscim_store_unavailable) |
+| `config.scim_name_fold_collision` | [Startup refusals](#the-registry-refuses-to-start-with-configscim_name_fold_collision) |
 | `config.multitenant_no_verifier` | [Multi-tenant startup refusals](../modes/helm-chart#multi-tenant-startup-refusals) |
 | `config.identity_provider_removed` | [Removing an identity provider](../identity/#removing-an-identity-provider) |
 | `config.public_bind_refused` | [Running without a provider](../identity/#running-without-a-provider) for a registry with no identity provider, [External authentication](../identity/#external-authentication) for a registry with `PODIUM_IDENTITY_PROVIDER=external`, and [Public mode](../modes/single-node#public-mode) for a registry in public mode |
@@ -71,10 +72,15 @@ Startup refusals that belong to signing, the audit configuration, and the Helm c
 
 ### The registry refuses to start with `config.scim_store_unavailable`
 
-- **Cause.** `PODIUM_SCIM_STORE_PATH` names a SCIM directory file that an earlier release wrote, and the start cannot import it or set it aside. The error names the path and the cause: a path that holds something other than a regular file, a file that cannot be read or does not parse, a file record whose `id` the tenant's directory holds under another name, or a file the registry cannot rename.
-- **Fix.** Fix the permissions so the registry can read the file and rename it in its directory. For a conflict, the error names each conflicting record; remove the conflicting record from the file or from the directory. For a corrupt file, move it aside and unset `PODIUM_SCIM_STORE_PATH`, then trigger a full push from the identity provider's provisioning console to repopulate users and groups, as the SCIM entry under [Operational issues](#operational-issues) describes.
+- **Cause.** `PODIUM_SCIM_STORE_PATH` names a SCIM directory file that an earlier release wrote, and the start cannot import it or set it aside. The error names the path and the cause: a path that holds something other than a regular file, a file that cannot be read or does not parse, a file that holds two users with one `id` and different `userName` values or two groups with one `displayName`, or a file the registry cannot rename.
+- **Fix.** Fix the permissions so the registry can read the file and rename it in its directory. For a conflict inside the file, the error names each conflicting record; remove one of them from the file. For a corrupt file, move it aside and unset `PODIUM_SCIM_STORE_PATH`, then trigger a full push from the identity provider's provisioning console to repopulate users and groups, as the SCIM entry under [Operational issues](#operational-issues) describes.
 
 The directory lives in the metadata store, so a SCIM write that the store does not commit changes nothing and returns HTTP 500, and the identity provider retries it. The registry log names the cause.
+
+### The registry refuses to start with `config.scim_name_fold_collision`
+
+- **Cause.** The store keeps each SCIM `userName` in a case-folded form for the uniqueness check. The running release folds names under a newer Unicode version than the one the store recorded, and under it two users of one tenant fold to one form. The error names the tenant and the `id` and `userName` of each user, and the start changed no stored form.
+- **Fix.** Start the earlier release, delete or rename one of the named users through the identity provider or with `DELETE /scim/v2/Users/{id}`, and start the new release again.
 
 ## Public-mode misconfiguration
 
