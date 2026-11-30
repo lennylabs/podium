@@ -6,9 +6,10 @@ The block carries the protective policy of a user, so a form that the reader
 does not follow must refuse rather than read as no block. The file is parsed
 with PyYAML into a node graph, and the rules of ``pkg/sync``
 (``ReadAttestationBlock``, ``CheckRepeatedKeys``, ``CheckKnownKeys``) apply
-to it: a key repeated in any mapping of the document, a merge key included,
-refuses the file; merge keys and anchors are followed as YAML reads them;
-and a value must have the YAML type of its key. Plain scalars resolve by the
+to it: a YAML anchor or alias anywhere in the document refuses the file
+(``ANCHOR_REFUSAL``); a key repeated in any mapping of the document, a merge
+key included, refuses the file; merge keys of inline mappings are followed as
+YAML reads them; and a value must have the YAML type of its key. Plain scalars resolve by the
 YAML 1.2 core schema, as Go's ``gopkg.in/yaml.v3`` resolves them, so ``yes``
 is a string and not a boolean.
 """
@@ -203,28 +204,9 @@ def go_tag(value: str, timestamps: bool = True) -> str:
 # bounds it; a deeper document is refused rather than read recursively.
 MAX_DEPTH = 256
 
-
-class AliasRef:
-    """An alias occurrence in the node graph: ``target`` is the anchored node.
-
-    PyYAML's composer returns the anchored node itself for an alias, which
-    loses where the document used an alias. yaml.v3 keeps an alias node, and
-    its readers treat it apart (a key that is an alias is no scalar key, and
-    its value is the anchor name), so the loader keeps one as well.
-    """
-
-    __slots__ = ("target", "value")
-
-    def __init__(self, target, anchor: str) -> None:
-        self.target = target
-        self.value = anchor
-
-
-def deref(n):
-    """Follow an alias to the node it names (resolveAlias)."""
-    while isinstance(n, AliasRef):
-        n = n.target
-    return n
+# The refusal of a sync.yaml that holds a YAML anchor or alias, worded as Go's
+# pkg/sync.ErrYAMLAnchor.
+ANCHOR_REFUSAL = "YAML anchors and aliases are not accepted; write each value out in full"
 
 
 def _loader():
@@ -245,11 +227,13 @@ def _loader():
         ``MAX_DEPTH`` loads here exactly when it loads in Go.
 
         A plain scalar takes the tag that yaml.v3 resolves it to, a quoted or
-        block scalar is a string, and an explicit tag stays as written. An
-        alias stays an ``AliasRef``, an anchor may be defined again, the
-        double-quoted escapes are yaml.v3's (no slash escape), a %YAML
-        directive must name 1.1, and nesting deeper than ``MAX_DEPTH``
-        refuses.
+        block scalar is a string, and an explicit tag stays as written. The
+        first anchor or alias refuses the file before any node is built from
+        it (refuseAnchors), the double-quoted escapes are yaml.v3's (no slash
+        escape), a %YAML directive must name 1.1, and nesting deeper than
+        ``MAX_DEPTH`` refuses.
+
+        Spec: §7.5.2 (YAML anchors and aliases)
         """
 
         ESCAPE_REPLACEMENTS = {k: v for k, v in yaml.SafeLoader.ESCAPE_REPLACEMENTS.items() if k != "/"} | {"'": "'"}
@@ -262,22 +246,24 @@ def _loader():
             return result
 
         def compose_node(self, parent, index):
-            if self.check_event(AliasEvent):
-                event = self.get_event()
-                if event.anchor not in self.anchors:
-                    raise yaml.composer.ComposerError(None, None, f"unknown anchor {event.anchor!r} referenced", event.start_mark)
-                return AliasRef(self.anchors[event.anchor], event.anchor)
-            anchor = self.peek_event().anchor
+            event = self.peek_event()
+            line = event.start_mark.line + 1
+            # An alias names an anchor that precedes it, so the anchor is
+            # refused first; an alias of no anchor reaches this arm alone.
+            if isinstance(event, AliasEvent):
+                raise BlockError(f"line {line}: alias *{event.anchor}: {ANCHOR_REFUSAL}")
+            if event.anchor is not None:
+                raise BlockError(f"line {line}: anchor &{event.anchor}: {ANCHOR_REFUSAL}")
             self.depth += 1
             if self.depth > MAX_DEPTH:
                 raise yaml.composer.ComposerError(None, None, f"the document nests deeper than {MAX_DEPTH} levels", None)
             try:
                 if self.check_event(ScalarEvent):
-                    return self.compose_scalar_node(anchor)
+                    return self.compose_scalar_node(None)
                 if self.check_event(SequenceStartEvent):
-                    return self.compose_sequence_node(anchor)
+                    return self.compose_sequence_node(None)
                 if self.check_event(MappingStartEvent):
-                    return self.compose_mapping_node(anchor)
+                    return self.compose_mapping_node(None)
                 raise yaml.composer.ComposerError(None, None, "unexpected event", None)  # pragma: no cover
             finally:
                 self.depth -= 1
@@ -295,8 +281,6 @@ def _loader():
                     tag = go_tag(event.value)
             node = ScalarNode(tag, event.value, event.start_mark, event.end_mark, style=event.style)
             node.explicit = explicit
-            if anchor is not None:
-                self.anchors[anchor] = node
             return node
 
     Loader.yaml_implicit_resolvers = {}
@@ -359,57 +343,20 @@ def _children(n) -> list:
     return []
 
 
-def _check_acyclic(root) -> None:
-    """Refuse an alias that names a node that encloses it (checkAliasCycles).
-
-    The walk is iterative, so a long chain of aliases cannot exhaust the
-    interpreter's stack.
-    """
-    on_path: set[int] = set()
-    done: set[int] = set()
-    stack: list[tuple[object, bool]] = [(root, False)]
-    while stack:
-        node, leaving = stack.pop()
-        if leaving:
-            on_path.discard(id(node))
-            done.add(id(node))
-            continue
-        if node is None or id(node) in done:
-            continue
-        if isinstance(node, AliasRef):
-            if id(node.target) in on_path:
-                raise BlockError(f"alias *{node.value} names a node that encloses it")
-            stack.append((node.target, False))
-            continue
-        if id(node) in on_path:
-            continue
-        on_path.add(id(node))
-        stack.append((node, True))
-        for c in reversed(_children(node)):
-            stack.append((c, False))
-
-
 def _key_form(root) -> None:
-    """Refuse an alias key and a key tagged !!binary in any mapping (keyForm).
+    """Refuse a key tagged !!binary in any mapping (keyForm).
 
     The Go reader that walks the node graph reads such a key as written and
-    the one that decodes the schema reads it as the value it names or
-    decodes to, so the Go readers refuse it, and so does this one.
+    the one that decodes the schema reads it as its base64 decoding, so the
+    Go readers refuse it, and so does this one.
     """
-    seen: set[int] = set()
     stack = [root]
     while stack:
         n = stack.pop()
-        if n is None or id(n) in seen:
-            continue
-        seen.add(id(n))
-        if isinstance(n, AliasRef):
-            stack.append(n.target)
+        if n is None:
             continue
         if _is_mapping(n):
             for k, _ in n.value:
-                if isinstance(k, AliasRef):
-                    raise BlockError(f"key *{k.value} is an alias")
                 if _is_scalar(k) and k.tag == _TAG + "binary":
                     raise BlockError(f"key {k.value!r} is tagged !!binary")
         stack.extend(reversed(_children(n)))
@@ -417,15 +364,10 @@ def _key_form(root) -> None:
 
 def _repeated_key(root) -> str | None:
     """Return a scalar key that a mapping of the document gives twice (repeatedKey)."""
-    seen: set[int] = set()
     stack = [root]
     while stack:
         n = stack.pop()
-        if n is None or id(n) in seen:
-            continue
-        seen.add(id(n))
-        if isinstance(n, AliasRef):
-            stack.append(n.target)
+        if n is None:
             continue
         if _is_mapping(n):
             keys: set[str] = set()
@@ -438,23 +380,21 @@ def _repeated_key(root) -> str | None:
     return None
 
 
-def _find(m, key: str, seen: set[int] | None = None):
-    """Return the value of key in mapping m as YAML reads it (lookupMergedSeen)."""
-    seen = set() if seen is None else seen
-    if id(m) in seen:
-        return None
-    seen.add(id(m))
+def _find(m, key: str):
+    """Return the value of key in mapping m as YAML reads it (lookupMerged).
+
+    A merge source is an inline mapping, because the loader refuses an
+    alias, so the sources form a tree and the search ends.
+    """
     for k, v in m.value:
         if k.value == key:
             return v
     for k, v in m.value:
         if not (_is_scalar(k) and k.value == "<<" and k.tag == _MERGE):
             continue
-        v = deref(v)
         for src in v.value if _is_sequence(v) else [v]:
-            src = deref(src)
             if _is_mapping(src):
-                found = _find(src, key, seen)
+                found = _find(src, key)
                 if found is not None:
                     return found
     return None
@@ -474,8 +414,6 @@ def _check_known(top) -> None:
     for k, v in top.value:
         if k.value != "defaults":
             continue
-        if isinstance(v, AliasRef):
-            v = v.target
         if _is_mapping(v):
             for dk, _ in v.value:
                 if not _is_scalar(dk) or dk.value not in DEFAULTS_KEYS:
@@ -511,8 +449,7 @@ def _decode(path: str, node) -> Block:
     b = Block(path)
     seen: set[str] = set()
     for k, v in node.value:
-        key = k.value if _is_scalar(k) or isinstance(k, AliasRef) else ""
-        v = deref(v)
+        key = k.value if _is_scalar(k) else ""
         if key not in KEYS or key in seen:
             raise BlockError(f"defaults.attestation: key {key!r} is unknown or given twice")
         seen.add(key)
@@ -552,7 +489,6 @@ def _layer_roots(v, where: str) -> dict[str, str]:
         raise BlockError(f"{where}: want a mapping of layer IDs to roots")
     out: dict[str, str] = {}
     for k, r in v.value:
-        k, r = deref(k), deref(r)
         # A layer ID is a string, so a key that YAML reads as another type,
         # such as 123, true, or ~, is a value of another type (§7.5).
         if not _is_scalar(k) or k.tag != _STR or not _is_scalar(r) or r.tag != _STR:
@@ -580,7 +516,6 @@ def _read(path: str, user: bool) -> Block | None:
     if any(raw.startswith(m * 2) for m in _BOMS):
         raise BlockError("the file begins with a second byte order mark")
     doc = _compose(raw)
-    _check_acyclic(doc)
     _schema.decode(doc)
     key = _repeated_key(doc)
     if key is not None:
@@ -588,27 +523,25 @@ def _read(path: str, user: bool) -> Block | None:
     _key_form(doc)
     if user:
         _check_known(doc)
-    root = deref(doc)
-    if not _is_mapping(root):
+    if not _is_mapping(doc):
         return None
-    defaults = _find(root, "defaults")
-    defaults = deref(defaults)
+    defaults = _find(doc, "defaults")
     if defaults is None or not _is_mapping(defaults):
         return None
     node = _find(defaults, "attestation")
-    if _is_null(deref(node)):
+    if _is_null(node):
         return None
-    return _decode(os.path.abspath(path), deref(node))
+    return _decode(os.path.abspath(path), node)
 
 
 def read_attestation_block(path: str, user: bool = False) -> Block | None:
     """Return the ``defaults.attestation`` block of one sync.yaml, or None.
 
-    The file is read as Go's ``ReadAttestationBlock`` reads it: yaml.v3's
-    schema decode of the whole file runs first (``_sync_schema``), so a
-    file whose aliases expand beyond yaml.v3's limit, a scalar ``defaults``,
-    and a top-level sequence refuse; then an alias cycle, a key repeated in
-    any mapping of the document, a block that is not a mapping, a key of the
+    The file is read as Go's ``ReadAttestationBlock`` reads it: a YAML
+    anchor or alias anywhere in the file refuses it before any value is
+    read, and yaml.v3's schema decode of the whole file runs next
+    (``_sync_schema``), so a scalar ``defaults`` and a top-level sequence
+    refuse; then a key repeated in any mapping of the document, a block that is not a mapping, a key of the
     block of another name, and a value of another YAML type refuse. For the
     user's own file (``user``), a key the schema does not name at the top
     level or under ``defaults`` refuses as well. Every failure of the reader,

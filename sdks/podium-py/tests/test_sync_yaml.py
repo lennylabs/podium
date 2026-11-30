@@ -35,12 +35,9 @@ def _read(tmp_path, text: str | bytes, user: bool = False):
         "defaults: {attestation: {policy: require}}\n",
         "\ufeffdefaults:\n  attestation:\n    policy: require\n",
         '"defaults":\n  attestation:\n    policy: require\n',
-        "base: &b\n  attestation:\n    policy: require\ndefaults: *b\n",
-        "base: &b\n  attestation:\n    policy: require\ndefaults:\n  <<: *b\n",
         '{"defaults": {"attestation": {"policy": "require"}}}\n',
         "<<: {defaults: {attestation: {policy: require}}}\n",
         "defaults:\n  <<: [{attestation: {policy: require}}, {attestation: {policy: warn}}]\n",
-        "defaults:\n  attestation: &a\n    policy: require\nprofiles:\n  p: {x: *a}\n",
     ],
 )
 def test_forms_go_reads_as_require(tmp_path, text):
@@ -338,14 +335,40 @@ def test_alias_cycles_refuse(tmp_path, text):
             _read(tmp_path, text, user=user)
 
 
-# Spec: §7.5.2 (defaults.attestation) — the merge lookup ends on a cycle by itself.
-def test_merge_lookup_guards_cycles():
-    import yaml
+# Spec: §7.5.2 (YAML anchors and aliases) — an anchor or an alias anywhere
+# in the file refuses it, with the line of the first one, as Go refuses it;
+# an anchor or alias character inside a comment or a quoted scalar is text.
+@pytest.mark.parametrize(
+    "text, where",
+    [
+        ("defaults:\n  registry: &r x\n  attestation: {policy: warn}\n", "line 2: anchor &r: "),
+        ("defaults: &d\n  attestation: {policy: warn}\n", "line 1: anchor &d: "),
+        ("x: [a, *missing]\ndefaults: {attestation: {policy: warn}}\n", "line 1: alias *missing: "),
+        ("base: &b {attestation: {policy: warn}}\ndefaults:\n  <<: *b\n", "line 1: anchor &b: "),
+        ("profiles:\n  dev: {include: [&p a]}\ndefaults: {attestation: {policy: warn}}\n", "line 2: anchor &p: "),
+        ("targets:\n  - id: t\n    profile: &t dev\n", "line 3: anchor &t: "),
+        ("&k defaults: {attestation: {policy: warn}}\n", "line 1: anchor &k: "),
+        ("x: " + "[" * 200 + "&deep a" + "]" * 200 + "\n", "line 1: anchor &deep: "),
+    ],
+)
+def test_anchors_and_aliases_refuse(tmp_path, text, where):
+    for user in (False, True):
+        with pytest.raises(sy.BlockError) as exc:
+            _read(tmp_path, text, user=user)
+        assert str(exc.value).startswith(where) and str(exc.value).endswith(sy.ANCHOR_REFUSAL)
 
-    m = yaml.compose("x: 1\n")
-    merge = yaml.ScalarNode(sy._MERGE, "<<")
-    m.value.append((merge, m))
-    assert sy._find(m, "absent") is None
+
+# Spec: §7.5.2 (YAML anchors and aliases)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "# defaults: &d {attestation: *d}\ndefaults:\n  attestation: {policy: warn} # &a *b\n",
+        "defaults:\n  registry: \"&r\"\n  harness: '*h'\n  attestation: {policy: warn}\n",
+        "defaults:\n  registry: a&b*c\n  attestation: {policy: warn}\n",
+    ],
+)
+def test_anchor_characters_as_text_load(tmp_path, text):
+    assert _read(tmp_path, text).get("policy") == "warn"
 
 
 # Spec: §7.5.2 (defaults.attestation) — review round 2 of #273: yaml.v3 resolution.
@@ -392,13 +415,14 @@ def test_escapes_documents_and_directives(tmp_path):
     assert sy.go_tag("<<") == sy._STR and sy.go_tag("") == sy._NULL and sy.go_tag("~") == sy._NULL
 
 
-# Spec: §7.5.2 (defaults.attestation) — review round 3 of #273: yaml.v3's
-# schema decode runs first, with its excessive-aliasing rule.
+# Spec: §7.5.2 (defaults.attestation, YAML anchors and aliases) — review
+# round 3 of #273: yaml.v3's schema decode runs after the anchor refusal,
+# which refuses every aliased form.
 @pytest.mark.parametrize(
     "text, refused",
     [
         ("{LAUGHS}", True),
-        ("{CHAIN300}", False),
+        ("{CHAIN300}", True),
         ("{CHAIN500}", True),
         ("{CHAIN2000}", True),
         ("defaults: 3\n", True),
@@ -425,9 +449,9 @@ def test_escapes_documents_and_directives(tmp_path):
         ("listing_budgets: [anything, {at: all}]\nunknown: [1]\ndefaults: {attestation: {policy: warn}}\n", False),
         ("defaults:\n  registry: a\n  !!str registry: b\n  attestation: {policy: warn}\n", True),
         ("profiles: {? [a] : {include: [a]}}\ndefaults: {attestation: {policy: warn}}\n", True),
-        # An alias key refuses the file, as the Go readers read it apart.
         ("x: &k registry\ndefaults:\n  *k : a\n  attestation: {policy: warn}\n", True),
-        ("x: &k {a: 1}\ndefaults:\n  <<: [*k, *k]\n  attestation: {policy: warn}\n", False),
+        ("x: &k {a: 1}\ndefaults:\n  <<: [*k, *k]\n  attestation: {policy: warn}\n", True),
+        ("defaults:\n  <<: [{a: 1}, {b: 2}]\n  attestation: {policy: warn}\n", False),
     ],
 )
 def test_schema_decode(tmp_path, text, refused):
