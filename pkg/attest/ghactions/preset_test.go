@@ -92,7 +92,7 @@ func TestExplicitFlags(t *testing.T) {
 	if !strings.Contains(got, `--trust-signer 'https://i.example=it'\''s $(x)'`) {
 		t.Errorf("signer not quoted:\n%s", got)
 	}
-	if got := GenericFlags(Overrides{}); got != "--trust require \\\n    --trust-signer '<issuer>=<identity>' \\\n    --trust-source-repository <repository-url> \\\n    --trust-source-repository-ref refs/heads/<branch>" {
+	if got := GenericFlags(Overrides{}); got != "--trust require \\\n    --trust-signer '<issuer>=<identity>' \\\n    --trust-source-repository '<repository-url>' \\\n    --trust-source-repository-ref 'refs/heads/<branch>'" {
 		t.Errorf("generic flags = %s", got)
 	}
 }
@@ -130,10 +130,25 @@ func TestExplicitFlags_CarryTheOverrides(t *testing.T) {
 		"--trust warn",
 		"--trust-signer https://i.example=b",
 		`--trust-signer 'https://i.example=a'\''b'`,
-		"--trust-source-repository <repository-url>",
-		"--trust-source-repository-ref refs/heads/<branch>",
+		"--trust-source-repository '<repository-url>'",
+		"--trust-source-repository-ref 'refs/heads/<branch>'",
 	}, sep)
 	if got := GenericFlags(o); got != want {
 		t.Errorf("generic flags =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Spec: §7.3.1 (Layer CLI, Trust preset) — a --trust-signer splits at its
+// first "=", and one whose issuer or identity is empty is refused.
+func TestSplitSigner(t *testing.T) {
+	t.Parallel()
+	issuer, identity, err := SplitSigner("https://i.example=a=b")
+	if err != nil || issuer != "https://i.example" || identity != "a=b" {
+		t.Errorf("SplitSigner = %q, %q, %v", issuer, identity, err)
+	}
+	for _, bad := range []string{"nonsense", "", "=x", "i="} {
+		if _, _, err := SplitSigner(bad); err == nil || !strings.Contains(err.Error(), "is not <issuer>=<identity>") {
+			t.Errorf("SplitSigner(%q) = %v, want a refusal", bad, err)
+		}
 	}
 }

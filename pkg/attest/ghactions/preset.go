@@ -65,15 +65,29 @@ type Overrides struct {
 func Resolve(rec Record, o Overrides) (Preset, error) {
 	p := Preset{Ref: o.ref(), Mode: o.mode()}
 	for _, pair := range o.signers(Issuer + "=" + WorkflowIdentity(rec.FullName, rec.DefaultBranch)) {
-		issuer, identity, ok := strings.Cut(pair, "=")
-		if !ok || issuer == "" || identity == "" {
-			return Preset{}, fmt.Errorf("--trust-signer %q is not <issuer>=<identity>", pair)
+		issuer, identity, err := SplitSigner(pair)
+		if err != nil {
+			return Preset{}, err
 		}
 		s := bindings(rec)
 		s.Issuer, s.Identity = issuer, identity
 		p.Requirement.Signers = append(p.Requirement.Signers, s)
 	}
 	return p, nil
+}
+
+// SplitSigner splits a --trust-signer value at its first "=" into the
+// issuer and the identity, and returns an error when either is empty, which
+// covers a value with no "=". `podium layer register` and `update` read
+// every --trust-signer through it, with the preset and without.
+//
+// Spec: §7.3.1 (Layer CLI, Trust preset)
+func SplitSigner(pair string) (issuer, identity string, err error) {
+	issuer, identity, ok := strings.Cut(pair, "=")
+	if !ok || issuer == "" || identity == "" {
+		return "", "", fmt.Errorf("--trust-signer %q is not <issuer>=<identity>", pair)
+	}
+	return issuer, identity, nil
 }
 
 // bindings returns a signer with the source and ref binding of rec.
@@ -99,7 +113,10 @@ func GenericFlags(o Overrides) string {
 		flags = append(flags, "--ref "+ShellQuote(o.Ref))
 	}
 	flags = append(flags, policyFlags(o, "<issuer>=<identity>")...)
-	flags = append(flags, "--trust-source-repository <repository-url>", "--trust-source-repository-ref refs/heads/<branch>")
+	// The placeholders are quoted like every value, so a paste that keeps
+	// one reads it as text rather than as a shell redirection.
+	flags = append(flags, "--trust-source-repository "+ShellQuote("<repository-url>"),
+		"--trust-source-repository-ref "+ShellQuote("refs/heads/<branch>"))
 	return strings.Join(flags, " \\\n    ")
 }
 

@@ -114,8 +114,8 @@ func TestTrustPreset_RegistersTheResolvedPolicy(t *testing.T) {
 // preset registers trust_require_types as it does without the preset, the
 // registry's 400 for a type that the §4.7.11 rules refuse exits 1, the
 // rename refusal with --trust-require-type registers nothing and names the
-// current name, and --trust-requirements-file or --trust-public-key beside
-// the preset exits 2 before any request.
+// current name, and --trust-requirements-file, --trust-public-key, or a
+// malformed --trust-signer beside the preset exits 2 before any request.
 func TestTrustPreset_RequireTypes(t *testing.T) {
 	t.Parallel()
 	api := newE2EGitHub(t, map[string]string{
@@ -166,6 +166,13 @@ func TestTrustPreset_RequireTypes(t *testing.T) {
 	cliContains(t, res.Stderr, "sets --trust-public-key", "public key")
 	if n := api.requests.Load() - before; n != 0 {
 		t.Errorf("--trust-public-key beside the preset sent %d GitHub API requests, want none", n)
+	}
+	// A --trust-signer with no "=" is a usage error before the request.
+	res = register("refused", "--trust-signer", "nonsense")
+	cliWantExit(t, res, 2, "malformed signer")
+	cliContains(t, res.Stderr, `--trust-signer "nonsense" is not <issuer>=<identity>`, "malformed signer")
+	if n := api.requests.Load() - before; n != 0 {
+		t.Errorf("a malformed --trust-signer beside the preset sent %d GitHub API requests, want none", n)
 	}
 	list := runPodium(t, "", env, "layer", "list")
 	cliWantExit(t, list, 0, "layer list")

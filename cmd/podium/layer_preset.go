@@ -79,6 +79,8 @@ func resolveTrustPreset(ctx context.Context, req presetRequest, env presetEnv) (
 	}
 	p, err := ghactions.Resolve(rec, req.overrides())
 	if err != nil {
+		// Unreachable: Resolve fails only for a malformed --trust-signer,
+		// which checkPresetUsage refused before the request.
 		_, _ = fmt.Fprintf(env.stderr, "error: %v\n", err)
 		return nil, 2
 	}
@@ -153,6 +155,16 @@ func checkPresetUsage(req presetRequest, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "error: --trust-preset %s sets %s; register with the explicit trust flags in place of the preset to set them\n",
 			ghactions.PresetName, strings.Join(conflicts, ", "))
 		return 2
+	}
+	// Spec: §7.3.1 (Trust preset) — a malformed --trust-signer is a usage
+	// error that sends no request. Checked after the fetch, it would exit 2
+	// for a public repository only after the request, and a refusal would
+	// print it among flags that a rerun refuses.
+	for _, s := range req.trust.signers {
+		if _, _, err := ghactions.SplitSigner(s); err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 2
+		}
 	}
 	return -1
 }
