@@ -2124,7 +2124,7 @@ func (r *Registry) visibleManifests(ctx context.Context, id layer.Identity) ([]s
 	// per request rather than from a static boot-time slice.
 	resolved := r.resolveLayers(ctx)
 	if id.IsPublic || r.unfiltered(resolved) {
-		return applyReadScope(all, scopes), nil
+		return applyReadScope(adminPrecedence(all, resolved), scopes), nil
 	}
 	visible := layer.EffectiveLayersWith(resolved, id, r.resolveGroup)
 	allowed := map[string]bool{}
@@ -2137,7 +2137,7 @@ func (r *Registry) visibleManifests(ctx context.Context, id layer.Identity) ([]s
 			out = append(out, m)
 		}
 	}
-	return applyReadScope(out, scopes), nil
+	return applyReadScope(adminPrecedence(out, visible), scopes), nil
 }
 
 // adminVisibleManifests returns every manifest in the tenant for a §4.7.2
@@ -2162,7 +2162,8 @@ func (r *Registry) adminVisibleManifests(ctx context.Context, id layer.Identity,
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	return applyReadScope(r.servableRows(ctx, all), layer.ParseScopes(id.Scopes)), nil
+	rows := adminPrecedence(r.servableRows(ctx, all), r.resolveLayers(ctx))
+	return applyReadScope(rows, layer.ParseScopes(id.Scopes)), nil
 }
 
 // applyReadScope narrows a visible-manifest set to the records the

@@ -426,6 +426,16 @@ func (s *SQLite) DeactivateTenant(ctx context.Context, id string) error {
 // differing hash is the conflict (ErrImmutableViolation), an identical
 // hash is the idempotent retry.
 func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
+	return sqlitePlaceManifest(ctx, s.db, rec, nil)
+}
+
+// sqlitePlaceManifest is the put PutManifest, PutManifestWithVectorPending,
+// and TakeArtifact share, run on ex, which is the database or a transaction.
+// It inserts rec, restores a tombstoned row of rec's layer with rec's hash, or
+// classifies the row that holds the key. With pending set, it writes the
+// outbox row when it inserted or restored the manifest, and not on an
+// idempotent put, so an unchanged artifact is not queued again.
+func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pending *VectorPending) error {
 	ingestedAt := rec.IngestedAt
 	if ingestedAt.IsZero() {
 		ingestedAt = time.Now().UTC()
@@ -439,7 +449,7 @@ func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res, err := ex.ExecContext(ctx, `
 		INSERT INTO manifests
 			(tenant_id, artifact_id, version, content_hash, type, description,
 			 tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body, skill_raw,
@@ -464,25 +474,39 @@ func (s *SQLite) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if err != nil {
 		return err
 	}
-	if n > 0 {
-		return nil // inserted these bytes
+	written := n > 0
+	if !written {
+		if written, err = sqliteRevive(ctx, ex, rec, ingestedAt, resources, failure); err != nil {
+			return err
+		}
 	}
-	if revived, err := sqliteRevive(ctx, s.db, rec, ingestedAt, resources, failure); err != nil || revived {
-		return err
+	if !written {
+		// The row already existed (a prior ingest, or the winner of a
+		// concurrent race). Read the stored hash back to classify.
+		var existing, layer string
+		err = ex.QueryRowContext(ctx, `
+			SELECT content_hash, layer FROM manifests
+			WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
+			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer)
+		if err != nil {
+			return err
+		}
+		return classifyExistingManifest(rec, existing, layer)
 	}
-	// The row already existed (a prior ingest, or the winner of a
-	// concurrent race). Read the stored hash back to classify; immutable
-	// rows are never deleted, so the SELECT always finds it.
-	var existing, layer string
-	var deleted bool
-	err = s.db.QueryRowContext(ctx, `
-		SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
-	if err != nil {
-		return err
+	if pending == nil {
+		return nil
 	}
-	return classifyExistingManifest(rec, existing, layer, deleted)
+	_, err = ex.ExecContext(ctx, `
+		INSERT INTO vector_pending
+			(tenant_id, artifact_id, version, text, enqueued_at, attempts, next_retry_at, last_error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, '')
+		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
+			text = excluded.text, enqueued_at = excluded.enqueued_at,
+			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = ''`,
+		rec.TenantID, rec.ArtifactID, rec.Version, []byte(pending.Text),
+		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano), pending.Attempts,
+		pending.NextRetryAt.UTC().Format(time.RFC3339Nano))
+	return err
 }
 
 // sqliteRevive restores a tombstoned row of rec's (artifact_id, version) that
@@ -626,81 +650,12 @@ func softDeleteBatches(ctx context.Context, tx *sql.Tx, stamp, tenantID, layerID
 // the manifest no-op without re-queuing, and a differing hash rolls back with
 // ErrImmutableViolation.
 func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending) error {
-	ingestedAt := rec.IngestedAt
-	if ingestedAt.IsZero() {
-		ingestedAt = time.Now().UTC()
-	}
-	stampDeprecation(&rec)
-	resources, err := MarshalResources(rec.Resources)
-	if err != nil {
-		return fmt.Errorf("marshal resources: %w", err)
-	}
-	failure, err := failureColumn(rec.AttestationFailure)
-	if err != nil {
-		return err
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO manifests
-			(tenant_id, artifact_id, version, content_hash, type, description,
-			 tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body, skill_raw,
-			 signature, search_visibility, resources, deprecated_at, deleted_at, package_digest,
-			 attestation_outcome, attestation_failure, attestation_evaluated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (tenant_id, artifact_id, version) DO NOTHING`,
-		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash,
-		rec.Type, rec.Description,
-		strings.Join(rec.Tags, "\n"),
-		rec.Sensitivity, rec.Layer,
-		boolToInt(rec.Deprecated),
-		ingestedAt.UTC().Format(time.RFC3339Nano),
-		rec.Frontmatter, rec.Body, rec.SkillRaw,
-		rec.Signature, rec.SearchVisibility, resources,
-		nullTimeText(rec.DeprecatedAt), nullTimeText(rec.DeletedAt), rec.PackageDigest,
-		rec.AttestationOutcome, failure, nullTimeText(rec.AttestationEvaluatedAt))
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	revived := false
-	if n == 0 {
-		if revived, err = sqliteRevive(ctx, tx, rec, ingestedAt, resources, failure); err != nil {
-			return err
-		}
-	}
-	if n == 0 && !revived {
-		var existing, layer string
-		var deleted bool
-		err = tx.QueryRowContext(ctx, `
-			SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
-			WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
-		if err != nil {
-			return err
-		}
-		if err := classifyExistingManifest(rec, existing, layer, deleted); err != nil {
-			return err
-		}
-		return tx.Commit() // idempotent — same hash, no re-queue
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO vector_pending
-			(tenant_id, artifact_id, version, text, enqueued_at, attempts, next_retry_at, last_error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '')
-		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
-			text = excluded.text, enqueued_at = excluded.enqueued_at,
-			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = ''`,
-		rec.TenantID, rec.ArtifactID, rec.Version, []byte(pending.Text),
-		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano), pending.Attempts,
-		pending.NextRetryAt.UTC().Format(time.RFC3339Nano)); err != nil {
+	if err := sqlitePlaceManifest(ctx, tx, rec, &pending); err != nil {
 		return err
 	}
 	return tx.Commit()

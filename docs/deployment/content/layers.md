@@ -34,13 +34,28 @@ Every deployment mode applies the same rules. The deployment modes differ in whe
 
 ## Collisions
 
-Two registry-side layers that hold the same artifact ID collide, and Podium rejects the collision rather than resolving it silently.
+Two registry-side layers that hold the same artifact ID collide. The outcome depends on whether each layer is admin-defined or user-defined.
+
+Between two admin-defined layers, or between two user-defined layers, Podium rejects the collision rather than resolving it silently.
 
 - A server rejects the second contribution at ingest with `ingest.collision`. The rejection names the artifact and directs the author to rename it or to remove the other copy.
 - `podium lint` reports the same collision on a local catalog.
-- `podium sync` against a local catalog drops the higher-precedence copy, names it on standard error, materializes the rest, and exits 1. It therefore materializes the copy that a server started on the same directory serves.
+- `podium sync` against a local catalog drops the higher-precedence copy, names it on standard error, materializes the rest, and exits 1. It therefore materializes the copy that a server started on the same directory serves. A local catalog has no user-defined layers.
 
-Replacing an artifact that another layer contributes takes two explicit steps. First remove the lower-precedence copy or rename the higher-precedence one, and then ingest the replacement.
+Replacing an artifact that another layer of the same class contributes takes two explicit steps. First remove the lower-precedence copy or rename the higher-precedence one, and then ingest the replacement.
+
+### Admin-defined and user-defined layers
+
+Any authenticated user can register a user-defined layer, so an admin-defined layer takes an ID from a user-defined layer that holds it. A user who publishes an ID first cannot keep the tenant's own layers from publishing it.
+
+- An ingest of a user-defined layer rejects an artifact whose ID an admin-defined layer already holds with `ingest.collision`.
+- An ingest of an admin-defined layer stores its artifact even when a user-defined layer holds the ID. In the store transaction that stores the artifact, it deletes every version of the ID that user-defined layers hold, including versions of an unregistered layer and a version a concurrent ingest of a user-defined layer just stored. With those versions go the dependency edges recorded for the ID, their pending embeddings, their overlap records, and their attestation links, and after the transaction their vectors are deleted from the search index. When the registry refuses the admin-defined layer's artifact, for example at a same-version conflict, the transaction changes nothing and the user-defined versions stay.
+- The deletion is permanent, and restoring the user-defined layer does not bring those versions back. Each takeover records an [`artifact.taken`](../../reference/audit-events) audit event that names the artifact, both layers, and the deleted versions.
+- The user-defined layer's source still holds the package, so the layer's next ingest reports it with `ingest.collision`. Rename the artifact in the personal layer to keep it.
+
+After the takeover, the owner of the user-defined layer sees the admin-defined layer's artifact when the owner can see that layer, and no artifact of that ID otherwise. When copies from both classes are stored at once, for example because the two ingests ran concurrently, a caller who can see the admin-defined layer is served only its copy.
+
+The `ingest.collision` rejection is the same whichever layer holds the other copy and whether or not the caller can see that layer. It names no layer, version, or content hash of the other copy. Artifact IDs and versions are unique across the tenant, so a rejection still tells the owner of a personal layer that some layer of the tenant holds the ID.
 
 The workspace local overlay is the exception. It is merged on the client and replaces a registry-side artifact that carries the same ID, as the next section describes.
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -151,6 +152,10 @@ type sqlExec interface {
 // when it is set, which takes the row's write lock and refuses the write
 // when the layer no longer holds the claim or that policy.
 func (d attSQL) writeAttestations(ctx context.Context, tx *sql.Tx, tenantID, layerID, claim string, w AttestationWrites) (AttestationWriteResult, error) {
+	versions := sortedVersionWrites(w.Versions)
+	if err := d.serializeWithTakeover(ctx, tx, tenantID, claim, versions); err != nil {
+		return AttestationWriteResult{}, err
+	}
 	if claim != "" {
 		if err := d.checkClaim(ctx, tx, tenantID, layerID, claim, w.Policy); err != nil {
 			return AttestationWriteResult{}, err
@@ -162,7 +167,7 @@ func (d attSQL) writeAttestations(ctx context.Context, tx *sql.Tx, tenantID, lay
 		}
 	}
 	var res AttestationWriteResult
-	for _, v := range w.Versions {
+	for _, v := range versions {
 		owns, err := d.contributes(ctx, tx, tenantID, layerID, v)
 		if err != nil {
 			return AttestationWriteResult{}, err
@@ -189,6 +194,9 @@ func (d attSQL) contributes(ctx context.Context, tx *sql.Tx, tenantID, layerID s
 	if layerID == "" {
 		return true, nil
 	}
+	// serializeWithTakeover holds the write's artifact IDs against a §4.6
+	// takeover, so a takeover cannot commit between this read and the link
+	// insert and leave this layer's link on the admin-defined layer's version.
 	var owner string
 	err := tx.QueryRowContext(ctx, d.q(`SELECT layer FROM manifests WHERE tenant_id = ? AND artifact_id = ? AND version = ?`),
 		tenantID, v.ArtifactID, v.Version).Scan(&owner)
@@ -606,4 +614,46 @@ func pgSweepAttestations(ctx context.Context, tx sqlExec) error {
 		return nil
 	}
 	return runSweep(ctx, tx, pgSweepStmts)
+}
+
+// serializeWithTakeover makes a link write and a §4.6 takeover of the same
+// artifact ID run one after the other. On Postgres it takes the transaction
+// lock of each artifact ID the write covers, in ID order, which TakeArtifact
+// takes first as well; ordering the two by their row locks instead deadlocks
+// when the write covers two versions in the opposite order to the takeover's
+// deletion. On SQLite a write with no claim starts with a write statement, so
+// the transaction holds the write lock under the busy timeout from its start
+// rather than upgrading a read snapshot, which fails with SQLITE_BUSY once a
+// takeover committed; a write with a claim starts with the claim's update.
+//
+// Spec: §4.6 (Collisions), §4.7.11 (Link ownership)
+func (d attSQL) serializeWithTakeover(ctx context.Context, tx *sql.Tx, tenantID, claim string, versions []VersionAttestations) error {
+	if !d.pg {
+		if claim != "" {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM manifests WHERE 0`)
+		return err
+	}
+	var ids []string
+	for i, v := range versions {
+		if i == 0 || v.ArtifactID != versions[i-1].ArtifactID {
+			ids = append(ids, v.ArtifactID)
+		}
+	}
+	return lockArtifactIDs(ctx, tx, tenantID, ids...)
+}
+
+// sortedVersionWrites returns a copy of versions ordered by artifact ID and
+// version, so a write visits its rows in one order whatever order its caller
+// built them in.
+func sortedVersionWrites(versions []VersionAttestations) []VersionAttestations {
+	out := append([]VersionAttestations(nil), versions...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].ArtifactID != out[j].ArtifactID {
+			return out[i].ArtifactID < out[j].ArtifactID
+		}
+		return out[i].Version < out[j].Version
+	})
+	return out
 }

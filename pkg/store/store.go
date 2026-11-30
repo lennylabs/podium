@@ -300,6 +300,13 @@ type AdminGrant struct {
 	Granted time.Time
 }
 
+// TakenRow is one manifest row the §4.6 takeover deleted: the user-defined
+// layer that held it and its version.
+type TakenRow struct {
+	Layer   string
+	Version string
+}
+
 // LayerConfig is one entry in a tenant's ordered layer list (§4.6).
 // Admins manage admin-defined layers via the layer-config CLI; users
 // register personal layers (which get implicit visibility:
@@ -623,6 +630,21 @@ type Store interface {
 	// check even when artifactIDs is empty, which is how a cycle checks its
 	// claim before it stores. An empty claim tombstones unconditionally.
 	SoftDeleteArtifacts(ctx context.Context, tenantID, layerID string, artifactIDs []string, at time.Time, claim string) error
+	// TakeArtifact runs the §4.6 takeover of artifactID for an
+	// admin-defined layer's ingest cycle in one transaction. It deletes every
+	// manifest row of artifactID, served or soft-deleted, whose layer's
+	// stored record is user-defined when the transaction runs, with what the
+	// store keeps under those rows: their vector outbox entries, the overlap
+	// records that name them as a peer, the overlap records and computation
+	// entry of artifactID, the dependency edges from artifactID, and the
+	// attestation links and bundles no stored version holds afterwards. It
+	// deletes nothing when no such row exists. With put set, it then places
+	// put as PutManifest does, or as PutManifestWithVectorPending does when
+	// pending is set, and a put the store refuses, such as with
+	// ErrImmutableViolation, rolls the whole transaction back, so the
+	// user-defined rows stay. It returns the rows it deleted. The §8.4
+	// recovery window does not apply to them.
+	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending) ([]TakenRow, error)
 	// ClaimLayerIngest makes claim the live layer's ingest claim, superseding
 	// the claim of every earlier §7.3.1 ingest cycle of the layer, and returns
 	// the layer as stored and the claim it replaced, empty when the layer held
@@ -875,19 +897,18 @@ type VectorOutbox interface {
 
 // classifyExistingManifest decides a put that found rec's (tenant, artifact,
 // version) already stored and did not revive it. A different content hash is
-// an immutability violation. So is a tombstoned row another layer contributed:
-// §7.3.1 lets only the contributing layer restore a version the removed-artifact
-// rule tombstoned, and the key stays held until the purge, so a put from
-// another layer cannot take it. Reporting that put as idempotent would count
-// an artifact as stored that no read path serves. Anything else is the same
-// bytes put again, which is a no-op.
+// an immutability violation. So is any row another layer contributed, served
+// or tombstoned, whatever its hash: §7.3.1 lets only the contributing layer
+// restore a version the removed-artifact rule tombstoned, and the identical
+// bytes in another layer's served row are that layer's version, which the
+// put did not store. Reporting either put as idempotent would count an
+// artifact as stored for this layer that belongs to another, and would let a
+// §4.6 takeover round leave a user-defined row holding the version. The same
+// layer's identical bytes put again are a no-op.
 //
-// Spec: §7.3.1 (Removed artifacts)
-func classifyExistingManifest(rec ManifestRecord, hash, layer string, deleted bool) error {
-	if hash != rec.ContentHash {
-		return ErrImmutableViolation
-	}
-	if deleted && layer != rec.Layer {
+// Spec: §7.3.1 (Ingest cases, Removed artifacts), §4.6 (Collisions)
+func classifyExistingManifest(rec ManifestRecord, hash, layer string) error {
+	if hash != rec.ContentHash || layer != rec.Layer {
 		return ErrImmutableViolation
 	}
 	return nil

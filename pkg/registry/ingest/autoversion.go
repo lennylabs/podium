@@ -58,16 +58,18 @@ func listManifestRows(ctx context.Context, st store.Store, tenantID string) (map
 func retired(m store.ManifestRecord) bool { return manifest.RetiredRow(m.Frontmatter, m.Type) }
 
 // crossLayerRows returns the non-deleted, non-retired rows of rowsByID that a
-// layer other than layerID contributed, grouped by artifact ID. A soft-deleted
-// row and a row the §4.6 no-inheritance rule retires are served by no read
-// path, so neither is a §4.6 collision.
+// layer other than layerID and outside exempt contributed, grouped by artifact
+// ID. A soft-deleted row and a row the §4.6 no-inheritance rule retires are
+// served by no read path, so neither is a §4.6 collision. A row of an exempt
+// layer is no collision either: exempt holds the user-defined layers when
+// layerID is admin-defined (collisionExempt).
 //
 // Spec: §4.6
-func crossLayerRows(rowsByID map[string][]store.ManifestRecord, layerID string) map[string][]store.ManifestRecord {
+func crossLayerRows(rowsByID map[string][]store.ManifestRecord, layerID string, exempt map[string]bool) map[string][]store.ManifestRecord {
 	out := map[string][]store.ManifestRecord{}
 	for id, rows := range rowsByID {
 		for _, m := range rows {
-			if m.Layer != layerID && m.DeletedAt == nil && !retired(m) {
+			if m.Layer != layerID && !exempt[m.Layer] && m.DeletedAt == nil && !retired(m) {
 				out[id] = append(out[id], m)
 			}
 		}

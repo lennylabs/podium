@@ -574,6 +574,7 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 			Embedder:        collocatedVec.Embedder,
 			VectorPut:       collocatedVec.VectorPut,
 			DomainVectorPut: collocatedVec.DomainVectorPut,
+			VectorDelete:    collocatedVec.VectorDelete,
 			// §7.3.1: no SemanticOverlap. The startup ingest computes no
 			// overlap, so readiness never waits on it; the startup pass
 			// computes these artifacts once every bootstrap layer is in.
@@ -757,6 +758,7 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 				Embedder:        collocatedVec.Embedder,
 				VectorPut:       collocatedVec.VectorPut,
 				DomainVectorPut: collocatedVec.DomainVectorPut,
+				VectorDelete:    collocatedVec.VectorDelete,
 				// §7.3.1: no SemanticOverlap. The startup ingest computes no
 				// overlap; the startup pass computes these artifacts.
 			})
@@ -1339,6 +1341,9 @@ func run(ctx context.Context, stop func()) error {
 	// The bootstrap ingests below do not run the hook (startup computes no
 	// overlap), and the startup pass computes their artifacts.
 	collocatedVec.SemanticOverlap = buildSemanticOverlap(st, vecProvider, embedProvider, cfg.semanticOverlap, isManagedVectorBackend(cfg.vectorBackend))
+	// §4.6: a takeover deletes the vectors of the user-defined versions it
+	// deleted, on every vector backend.
+	collocatedVec.VectorDelete = buildVectorDelete(vecProvider)
 
 	// §4.6 declarative layers: the registry.yaml `layers:` list seeds an
 	// admin-defined layer per entry (lowest precedence first, in config
