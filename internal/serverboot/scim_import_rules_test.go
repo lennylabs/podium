@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -474,5 +475,51 @@ func TestMigrateLegacySCIMFile_UnreadablePaths(t *testing.T) {
 	f := writeLegacy(t, `{"users":[{"ID":"u-1","UserName":"alice@acme.com","Active":true},{"ID":"u-2","UserName":"","Active":true}]}`)
 	if err := importSCIMFile(ctx, st, "acme", f, false, failingWriter{}); err == nil {
 		t.Fatal("an import whose output failed reported success")
+	}
+}
+
+// lockedCopy writes body to a file in a directory the start cannot rename
+// inside, and restores the directory's permissions when the test ends.
+func lockedCopy(t *testing.T, body string) string {
+	t.Helper()
+	path := writeLegacy(t, body)
+	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o700) })
+	return path
+}
+
+// Spec: §6.3.1, §13.12 — a file that conflicts with itself refuses the start
+// naming each conflict, and a file the start cannot set aside, after it found
+// the file imported earlier or the directory populated, refuses the start
+// with the file in place. A command whose configuration does not load fails.
+func TestMigrateLegacySCIMFile_SetAsideAndConflictRefusals(t *testing.T) {
+	captureLog(t)
+	ctx := t.Context()
+	st := openTestSQLite(t)
+	dup := writeLegacy(t, `{"users":[{"ID":"u-1","UserName":"alice"},{"ID":"u-1","UserName":"bob"}]}`)
+	if err := migrateLegacySCIMFile(ctx, st, dup, false, "sole"); err == nil || !strings.Contains(err.Error(), "user u-1: the file holds two users with this id") {
+		t.Fatalf("in-file conflict: %v", err)
+	}
+	if err := migrateLegacySCIMFile(ctx, st, writeLegacy(t, legacyDirectory), false, "sole"); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"same content": lockedCopy(t, legacyDirectory),
+		"populated":    lockedCopy(t, `{"users":[{"ID":"u-7","UserName":"carol@acme.com"}]}`),
+	} {
+		err := migrateLegacySCIMFile(ctx, st, path, false, "sole")
+		if err == nil || !strings.HasPrefix(err.Error(), "config.scim_store_unavailable:") {
+			t.Errorf("%s, unrenamable: %v", name, err)
+		}
+		if _, statErr := os.Stat(path); statErr != nil {
+			t.Errorf("%s: moved: %v", name, statErr)
+		}
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PODIUM_CONFIG_FILE", filepath.Join(t.TempDir(), "missing.yaml"))
+	if err := RunSCIMImport(ctx, []string{"--org", "acme", writeLegacy(t, legacyDirectory)}, io.Discard); err == nil {
+		t.Fatal("an import whose configuration does not load succeeded")
 	}
 }

@@ -84,6 +84,13 @@ func TestSCIMSQL_EveryStatementFailureIsReported(t *testing.T) {
 		"group members": func(ex sqlExec) error { _, err := d.groupMembers(ctx, ex, "a", "eng"); return err },
 		"locked user":   func(ex sqlExec) error { _, err := d.lockedUpdateUser(ctx, ex, "a", "u1", keep); return err },
 		"locked group":  func(ex sqlExec) error { _, err := d.lockedUpdateGroup(ctx, ex, "a", "g1", keepG); return err },
+		"import": func(ex sqlExec) error {
+			return d.importDirectory(ctx, ex, SCIMImport{TenantID: "a", Marker: "scim-test:fault",
+				Users:      []SCIMUser{{TenantID: "a", ID: "u3", UserName: "carol", UserNameKey: "carol"}},
+				Groups:     []SCIMGroup{{TenantID: "a", ID: "g3", DisplayName: "ops", MemberIDs: []string{"u3"}}},
+				AddMembers: []SCIMMemberAdd{{GroupID: "g1", UserIDs: []string{"u3"}}}})
+		},
+		"rekey": func(ex sqlExec) error { return d.rekeyUsers(ctx, ex, "a", map[string]string{"u1": "alice-2"}) },
 	}
 	run := func(op func(sqlExec) error, failAt int) (int, error) {
 		tx, err := s.db.BeginTx(ctx, nil)

@@ -71,6 +71,11 @@ func scimImportPreconditions(t *testing.T, s store.Store) {
 	alice := scimUser(store.SCIMUser{TenantID: "a", ID: "u-1", UserName: "alice"})
 	doneErr := s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", Marker: "scim-test:done", Users: []store.SCIMUser{alice}})
 	missingErr := s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", Users: []store.SCIMUser{alice}, AddMembers: []store.SCIMMemberAdd{{GroupID: "nope", UserIDs: []string{"u-1"}}}})
+	keyErr := s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", Users: []store.SCIMUser{{TenantID: "a", ID: "u-9", UserName: "nokey"}}})
+	groupErr := s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", Groups: []store.SCIMGroup{{TenantID: "a", ID: "g-8", DisplayName: "dup"}, {TenantID: "a", ID: "g-9", DisplayName: "dup"}}})
+	if !errors.Is(keyErr, store.ErrSCIMKeyRequired) || !errors.Is(groupErr, store.ErrSCIMConflict) {
+		t.Fatalf("user without a key %v, two groups with one displayName %v", keyErr, groupErr)
+	}
 	scimMust(s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g-1", DisplayName: "eng"}))(t, "create eng")
 	emptyErr := s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", OnlyIntoEmpty: true, Users: []store.SCIMUser{alice}})
 	users := scimMust(s.ListSCIMUsers(ctx, "a"))(t, "list users")
@@ -130,6 +135,9 @@ func scimRekeyUsers(t *testing.T, s store.Store) {
 	b := scimMust(s.GetSCIMUser(ctx, "a", "u-2"))(t, "get bob")
 	if !errors.Is(collide, store.ErrSCIMConflict) || unchanged.UserNameKey != "k-1" || swap != nil || a.UserNameKey != "k-2" || b.UserNameKey != "k-1" {
 		t.Fatalf("collision %v (alice kept %q), swap %v (alice %q, bob %q)", collide, unchanged.UserNameKey, swap, a.UserNameKey, b.UserNameKey)
+	}
+	if err := s.RekeySCIMUsers(ctx, "a", map[string]string{"u-missing": "k-9"}); err != nil {
+		t.Fatalf("rekey of a missing user: %v", err)
 	}
 	if err := s.RekeySCIMUsers(ctx, "none", map[string]string{"u-1": "x"}); err != nil {
 		t.Fatalf("rekey of a tenant without a directory: %v", err)
