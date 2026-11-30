@@ -116,7 +116,7 @@ For inbound payments and AR, see `finance/ar/`.
 
 | Field | Type | Description |
 |:--|:--|:--|
-| `unlisted` | bool | When `true`, removes the folder and its subtree from `load_domain` enumeration. See [Unlisted folders](#unlisted-folders). Default `false`. |
+| `unlisted` | bool | When `true`, removes the folder and its subtree from `load_domain` enumeration. See [Unlisted folders](#unlisted-folders). Default `false`. Write the value as `true` or `false` without quotes: a quoted value, `yes`, `no`, a number, or an empty value makes the file unparseable. |
 | `description` | string | One-line summary, used wherever this domain appears as a child or sibling in another `load_domain` response. See [Descriptions](#descriptions). |
 | `discovery` | object | Per-domain overrides of the discovery rendering rules, plus `featured`, `deprioritize`, and `keywords`. See [Discovery rendering](#discovery-rendering). |
 | `include` | list of glob patterns or artifact IDs | Artifacts to import into this domain. Imported artifacts keep their canonical home and appear here as well. See [Imports](#imports). |
@@ -247,6 +247,19 @@ A typical use is a `_shared/` folder of reusable helpers. Mark it unlisted so it
 unlisted: true
 ---
 ```
+
+### A DOMAIN.md that does not parse
+
+The registry treats a `DOMAIN.md` whose frontmatter does not parse as one that sets `unlisted: true` and nothing else. A typo in a file that hides a folder therefore keeps the folder hidden rather than listing it. The file contributes no description, imports, exclusions, or discovery overrides, and under the cross-layer merge it hides the folder for every caller who can see its layer, whatever another layer's `DOMAIN.md` for the folder sets.
+
+A `DOMAIN.md` does not parse when any of these hold:
+
+- It has no frontmatter block.
+- The frontmatter is not valid YAML, or its top level is not a mapping.
+- A field holds a value of the wrong kind, such as a single string for `include`.
+- `unlisted` holds anything other than `true` or `false`, such as `"true"` in quotes, `yes`, `1`, or an empty value.
+
+Registry ingest stores the file and reports it as the warning `lint.domain_unparseable` among the reingest response's advisories, naming the folder and the parse error. `podium lint` reports the same warning. The warning does not block the ingest of any artifact. Fix the frontmatter and reingest to list the folder again. The workspace overlay is merged by the consumer and does not follow this rule.
 
 ---
 
