@@ -28,6 +28,11 @@ type storeRetention struct {
 	sink audit.Sink
 	// onDeferred counts a deferred layer purge; nil counts nothing.
 	onDeferred func()
+	// redact removes credentials from a vector backend error before the
+	// deferral's log line and audit event carry it, as the outbox does
+	// (§4.7). The zero value still removes URL userinfo, query strings, and
+	// connection-string passwords.
+	redact outboxRedactor
 	// now is the clock the cutoffs are computed from.
 	now func() time.Time
 
@@ -151,9 +156,11 @@ func (r storeRetention) purgeOne(ctx context.Context, tenant, layerID string, cu
 }
 
 // deleteLayerVectors deletes every vector of the layer: the rows that record
-// the layer, and, on a backend that reports rows written without a layer,
-// the rows keyed by the layer's versions and DOMAIN.md paths. A nil backend
-// has nothing to delete unless the configured backend did not open.
+// the layer, and, on a backend that deletes rows written without a layer by
+// key, the layerless rows keyed by the layer's versions and DOMAIN.md paths.
+// The key deletes run whether or not the backend can answer a layerless
+// check, so a collection without null-state indexing still purges. A nil
+// backend has nothing to delete unless the configured backend did not open.
 //
 // Spec: §8.4
 func (r storeRetention) deleteLayerVectors(ctx context.Context, tenant, layerID string) error {
@@ -166,20 +173,16 @@ func (r storeRetention) deleteLayerVectors(ctx context.Context, tenant, layerID 
 	if err := r.vec.DeleteLayer(ctx, tenant, layerID); err != nil {
 		return err
 	}
-	det, ok := r.vec.(vector.LayerlessDetector)
+	d, ok := r.vec.(vector.LayerlessDeleter)
 	if !ok {
 		return nil
 	}
-	has, err := det.HasRowsWithoutLayer(ctx, tenant)
-	if err != nil || !has {
-		return err
-	}
-	return r.deleteLayerlessKeys(ctx, tenant, layerID)
+	return r.deleteLayerlessKeys(ctx, d, tenant, layerID)
 }
 
 // deleteLayerlessKeys deletes the rows written without a layer under the key
 // of each version and each DOMAIN.md path of the layer.
-func (r storeRetention) deleteLayerlessKeys(ctx context.Context, tenant, layerID string) error {
+func (r storeRetention) deleteLayerlessKeys(ctx context.Context, d vector.LayerlessDeleter, tenant, layerID string) error {
 	manifests, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
 	if err != nil {
 		return fmt.Errorf("list manifests: %w", err)
@@ -188,7 +191,7 @@ func (r storeRetention) deleteLayerlessKeys(ctx context.Context, tenant, layerID
 		if m.Layer != layerID {
 			continue
 		}
-		if err := r.vec.Delete(ctx, tenant, "", m.ArtifactID, m.Version); err != nil {
+		if err := d.DeleteLayerless(ctx, tenant, m.ArtifactID, m.Version); err != nil {
 			return err
 		}
 	}
@@ -196,11 +199,11 @@ func (r storeRetention) deleteLayerlessKeys(ctx context.Context, tenant, layerID
 	if err != nil {
 		return fmt.Errorf("list domains: %w", err)
 	}
-	for _, d := range domains {
-		if d.Layer != layerID {
+	for _, dom := range domains {
+		if dom.Layer != layerID {
 			continue
 		}
-		if err := r.vec.Delete(ctx, tenant, "", d.Path, legacyDomainVersion); err != nil {
+		if err := d.DeleteLayerless(ctx, tenant, dom.Path, legacyDomainVersion); err != nil {
 			return err
 		}
 	}
@@ -212,7 +215,8 @@ func (r storeRetention) deleteLayerlessKeys(ctx context.Context, tenant, layerID
 //
 // Spec: §8.1, §8.4
 func (r storeRetention) deferPurge(ctx context.Context, tenant, layerID string, cause error) {
-	log.Printf("store retention: purge of layer %s in tenant %s deferred: %v", layerID, tenant, cause)
+	reason := r.redact.text(cause)
+	log.Printf("store retention: purge of layer %s in tenant %s deferred: %s", layerID, tenant, reason)
 	if r.onDeferred != nil {
 		r.onDeferred()
 	}
@@ -223,6 +227,7 @@ func (r storeRetention) deferPurge(ctx context.Context, tenant, layerID string, 
 		Type:    audit.EventLayerPurgeDeferred,
 		Caller:  "system",
 		Target:  layerID,
-		Context: map[string]string{"tenant": tenant, "layer": layerID, "reason": cause.Error()},
+		Tenant:  tenant,
+		Context: map[string]string{"tenant": tenant, "layer": layerID, "reason": reason},
 	})
 }

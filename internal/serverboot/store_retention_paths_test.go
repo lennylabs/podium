@@ -46,25 +46,20 @@ func (f retentionFaults) ListDomains(ctx context.Context, tenant string) ([]stor
 	return f.Store.ListDomains(ctx, tenant)
 }
 
-// layerlessFaults is a managed-like backend whose check or key deletes fail.
+// layerlessFaults is a managed-like backend whose layerless key deletes fail.
 type layerlessFaults struct {
 	*vector.Memory
 	fail string
 }
 
-func (l layerlessFaults) HasRowsWithoutLayer(context.Context, string) (bool, error) {
-	if l.fail == "check" {
-		return false, errRetentionFault
-	}
-	return true, nil
-}
-
-func (l layerlessFaults) Delete(ctx context.Context, tenant, layerID, id, version string) error {
+func (l layerlessFaults) DeleteLayerless(ctx context.Context, tenant, id, version string) error {
 	if l.fail == "delete-"+version {
 		return errRetentionFault
 	}
-	return l.Memory.Delete(ctx, tenant, layerID, id, version)
+	return l.DeleteRows(ctx, tenant, []vector.RowKey{{ArtifactID: id, Version: version}})
 }
+
+func (layerlessFaults) LayerlessKeySeparate() bool { return false }
 
 // Spec: §8.4 — every failure on the way to a layer's purge leaves that layer
 // unregistered and unpurged for the next sweep; a vector-side failure counts
@@ -77,7 +72,6 @@ func TestStoreRetention_FailurePathsKeepTheLayer(t *testing.T) {
 	}{
 		{"list unregistered layers", "deleted", "", 0},
 		{"purge write", "purge", "", 0},
-		{"layerless check", "", "check", 1},
 		{"list manifests", "manifests", "", 1},
 		{"artifact key delete", "", "delete-1.0.0", 1},
 		{"list domains", "domains", "", 1},

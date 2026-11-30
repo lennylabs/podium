@@ -2131,7 +2131,8 @@ func run(ctx context.Context, stop func()) error {
 	// 90-day window and hard-deletes soft-deleted layers past the 30-day
 	// recovery window.
 	if cfg.storeRetentionInterval > 0 {
-		retention := storeRetention{st: st, vec: vecProvider, vecOpenFailed: vectorOpenFailed, sink: auditSink}
+		retention := storeRetention{st: st, vec: vecProvider, vecOpenFailed: vectorOpenFailed, sink: auditSink,
+			redact: newOutboxRedactor(cfg.outboxSecrets()...)}
 		if mreg != nil {
 			retention.onDeferred = mreg.IncLayerPurgeDeferred
 		}

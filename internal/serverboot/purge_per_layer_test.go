@@ -72,7 +72,7 @@ func TestStoreRetention_FailingLayerDefersOnlyItself(t *testing.T) {
 	}
 	events := sink.all()
 	if len(events) != 3 || events[0].Type != audit.EventLayerPurgeDeferred || events[0].Context["layer"] != "b-stuck" ||
-		events[0].Context["tenant"] != "t" || events[0].Context["reason"] == "" {
+		events[0].Tenant != "t" || events[0].Context["tenant"] != "t" || events[0].Context["reason"] == "" {
 		t.Errorf("audit events = %+v, want three layer.purge_deferred for b-stuck", events)
 	}
 	if err := st.RestoreLayerConfig(ctx, "t", "a-erased"); err == nil {
@@ -163,8 +163,9 @@ func TestStoreRetention_OutboxRowsOfPurgedLayerNotWritten(t *testing.T) {
 			if got["live/a@1.0.0"] != "live" {
 				t.Errorf("the drain did not write live/a: %v", got)
 			}
-			if left, _ := ob.ListVectorPending(ctx, 10, now.Add(time.Hour)); len(left) != 0 {
-				t.Errorf("outbox rows after the drain = %+v, want none", left)
+			left, _ := ob.ListVectorPending(ctx, 10, now.Add(48*time.Hour))
+			if len(left) != 1 || left[0].ArtifactID != "unreg/a" {
+				t.Errorf("outbox rows after the drain = %+v, want unreg/a held for a restore", left)
 			}
 		})
 	}
@@ -178,6 +179,25 @@ func (l layerlessManaged) HasRowsWithoutLayer(ctx context.Context, tenant string
 	rows, err := l.RowsWithoutLayer(ctx, tenant)
 	return len(rows) > 0, err
 }
+
+// DeleteLayerless deletes the key's row when it records no layer, as the
+// managed backends do.
+func (l layerlessManaged) DeleteLayerless(ctx context.Context, tenant, id, version string) error {
+	rows, err := l.RowsWithoutLayer(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	key := vector.RowKey{ArtifactID: id, Version: version}
+	for _, r := range rows {
+		if r == key {
+			return l.DeleteRows(ctx, tenant, []vector.RowKey{key})
+		}
+	}
+	return nil
+}
+
+// LayerlessKeySeparate is false, as on Qdrant and Weaviate.
+func (layerlessManaged) LayerlessKeySeparate() bool { return false }
 
 // Spec: §8.4 — on a backend that reports vectors without a layer, the purge
 // also deletes the layerless vectors keyed by the layer's versions and

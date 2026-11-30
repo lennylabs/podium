@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // pineconeNoLayer is the metadata filter that matches a vector written with
@@ -233,3 +234,74 @@ func (w *Weaviate) createClass(ctx context.Context) error {
 	}
 	return nil
 }
+
+// DeleteLayerless deletes the vector an earlier release wrote under the
+// legacy `<id>@<version>` ID. Every vector written with a layer has an ID
+// prefixed with its tenant and layer, so that ID names only a layerless one.
+//
+// Spec: §4.7, §8.4
+func (p *Pinecone) DeleteLayerless(ctx context.Context, tenantID, artifactID, version string) error {
+	return p.Delete(ctx, tenantID, "", artifactID, version)
+}
+
+// LayerlessKeySeparate is true: a layerless vector has an ID of its own.
+func (*Pinecone) LayerlessKeySeparate() bool { return true }
+
+// DeleteLayerless deletes the key's point through a delete by filter that
+// also requires an empty or absent layer payload, so a point a layer owns
+// under the same ID is kept.
+//
+// Spec: §4.7, §8.4
+func (q *Qdrant) DeleteLayerless(ctx context.Context, tenantID, artifactID, version string) error {
+	body := map[string]any{"filter": map[string]any{"must": []map[string]any{
+		{"has_id": []uint64{q.pointID(tenantID, artifactID, version)}},
+		{"should": []map[string]any{
+			{"is_empty": map[string]any{"key": "layer"}},
+			{"key": "layer", "match": map[string]any{"value": ""}},
+		}},
+	}}}
+	_, err := q.doJSON(ctx, http.MethodPost,
+		fmt.Sprintf("/collections/%s/points/delete?wait=true", q.Collection), body)
+	return err
+}
+
+// LayerlessKeySeparate is false: the point ID ignores the layer.
+func (*Qdrant) LayerlessKeySeparate() bool { return false }
+
+// DeleteLayerless reads the key's object and deletes it when its layer
+// property is empty or absent. A filter on a missing property needs
+// null-state indexing, which a collection 0.7.0 created lacks, so the check
+// reads the object instead. A write between the read and the delete would
+// have to come from another layer writing the same artifact version, which
+// the registry does not do while the layer that held it is being purged.
+//
+// Spec: §4.7, §8.4
+func (w *Weaviate) DeleteLayerless(ctx context.Context, tenantID, artifactID, version string) error {
+	path := fmt.Sprintf("/v1/objects/%s/%s", w.Collection, w.objectID(tenantID, artifactID, version))
+	status, raw, err := w.doStatus(ctx, http.MethodGet, path, nil)
+	if status == http.StatusNotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var obj struct {
+		Properties struct {
+			Layer string `json:"layer"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return fmt.Errorf("weaviate: decode object: %w", err)
+	}
+	if obj.Properties.Layer != "" {
+		return nil
+	}
+	_, err = w.doJSON(ctx, http.MethodDelete, path, nil)
+	if err != nil && strings.Contains(err.Error(), "HTTP 404") {
+		return nil
+	}
+	return err
+}
+
+// LayerlessKeySeparate is false: the object ID ignores the layer.
+func (*Weaviate) LayerlessKeySeparate() bool { return false }

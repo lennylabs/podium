@@ -17,6 +17,13 @@ func (layerReadFails) GetLayerConfig(context.Context, string, string) (store.Lay
 	return store.LayerConfig{}, errors.New("db down")
 }
 
+// deletedLayersFail fails the read of the unregistered layers.
+type deletedLayersFail struct{ *store.Memory }
+
+func (deletedLayersFail) ListDeletedLayerConfigs(context.Context, string) ([]store.LayerConfig, error) {
+	return nil, errors.New("db down")
+}
+
 // manifestReadFails fails the manifest read.
 type manifestReadFails struct{ *store.Memory }
 
@@ -42,16 +49,20 @@ func TestVectorOutbox_RowLayerResolution(t *testing.T) {
 	}
 	w := &vectorDrainWorker{layers: st}
 	legacy := store.VectorPending{TenantID: "t", ArtifactID: "a", Version: "1.0.0"}
-	if l, keep, err := w.rowLayer(ctx, legacy); l != "pub" || !keep || err != nil {
-		t.Errorf("legacy row = %q, %v, %v; want written for pub", l, keep, err)
+	if l, action, err := w.rowLayer(ctx, legacy); l != "pub" || action != rowWrite || err != nil {
+		t.Errorf("legacy row = %q, %v, %v; want written for pub", l, action, err)
 	}
-	if _, keep, err := w.rowLayer(ctx, store.VectorPending{TenantID: "t", ArtifactID: "gone", Version: "1.0.0"}); keep || err != nil {
-		t.Errorf("row without a manifest: keep=%v err=%v; want dropped", keep, err)
+	if _, action, err := w.rowLayer(ctx, store.VectorPending{TenantID: "t", ArtifactID: "gone", Version: "1.0.0"}); action != rowDrop || err != nil {
+		t.Errorf("row without a manifest: action=%v err=%v; want dropped", action, err)
 	}
-	for name, ls := range map[string]outboxLayerStore{"layer": layerReadFails{st}, "manifest": manifestReadFails{st}} {
+	for name, ls := range map[string]outboxLayerStore{"layer": layerReadFails{st}, "manifest": manifestReadFails{st}, "deleted layers": deletedLayersFail{st}} {
 		w := &vectorDrainWorker{layers: ls}
-		if _, keep, err := w.rowLayer(ctx, legacy); keep || err == nil {
-			t.Errorf("%s read fails: keep=%v err=%v; want an error", name, keep, err)
+		row := legacy
+		if name == "deleted layers" {
+			row = store.VectorPending{TenantID: "t", ArtifactID: "a", Version: "1.0.0", Layer: "never"}
+		}
+		if _, action, err := w.rowLayer(ctx, row); action == rowWrite || err == nil {
+			t.Errorf("%s read fails: action=%v err=%v; want an error", name, action, err)
 		}
 	}
 

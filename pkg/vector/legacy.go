@@ -52,6 +52,21 @@ type LayerlessDetector interface {
 	HasRowsWithoutLayer(ctx context.Context, tenantID string) (bool, error)
 }
 
+// LayerlessDeleter is the optional capability of a managed backend that
+// deletes, by its (artifact, version) key, a row an earlier release wrote
+// without a layer (§4.7, §8.4). DeleteLayerless removes the row under the key
+// only when it records no layer, so it never removes a row a layer owns,
+// and it is a no-op when no such row exists. It needs no null-state index or
+// layerless check, so a purge and a re-embed can run it on any collection.
+type LayerlessDeleter interface {
+	DeleteLayerless(ctx context.Context, tenantID, artifactID, version string) error
+	// LayerlessKeySeparate reports whether such a row's key differs from the
+	// key of the row a write with a layer records. On Pinecone it does, so a
+	// write leaves the layerless row behind; on Qdrant and Weaviate the write
+	// replaces it.
+	LayerlessKeySeparate() bool
+}
+
 // Preparer is the optional capability of a backend that checks or creates its
 // schema at startup: the payload indexes a Qdrant collection filters on, or
 // the field-tokenized properties of a Weaviate collection. A returned error
