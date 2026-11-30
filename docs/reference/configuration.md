@@ -317,7 +317,7 @@ This variable bounds the vector backend reads of one search, on every vector bac
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` | integer | `300` | On Pinecone, Qdrant Cloud, and Weaviate Cloud, the interval at which the registry repeats a check for vectors written without a layer that could not answer. Search in the tenant reports degraded until the check answers. A value below 1 selects the default. |
+| `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` | integer | `300` | The interval at which the registry repeats a check for vectors written without a layer that could not answer, on Pinecone, Qdrant Cloud, and Weaviate Cloud, and a repair of such vectors that failed, on pgvector and sqlite-vec. Search in the tenant reports degraded until the check answers. A value below 1 selects the default. |
 | `PODIUM_VECTOR_SEARCH_MAX_ROWS` | integer | `1000` | The most vector rows one `search_artifacts` or `search_domains` call reads, across the requests it makes while it widens its window. A value below 1 selects the default. |
 
 ## Signing
