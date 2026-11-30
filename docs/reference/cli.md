@@ -1077,7 +1077,7 @@ podium layer register --id <id> --repo <git-url> [--ref <ref>] [--root <subpath>
 | `--public` | Public visibility. |
 | `--organization` | Organization-wide visibility. |
 | `--group <oidc-group>` | Grant visibility to an OIDC group. Repeatable. |
-| `--user <oidc-sub-or-email>` | Grant visibility to an OIDC subject or email. Repeatable. |
+| `--user <oidc-sub-or-email>` | Grant visibility to an OIDC subject or verified email. Repeatable. |
 | Trust flags | Set the layer's trust policy. See [Trust policy flags](#trust-policy-flags). |
 | `--trust-preset github-actions` | Resolve the trust policy from the repository's record on GitHub. See [Trust preset](#trust-preset). |
 
@@ -1173,7 +1173,7 @@ A `--repo` that carries a credential in its URL is refused with `details.constra
 Visibility flags set who can see the layer. They apply to an admin-defined layer. A user-defined layer takes the fixed visibility `users: [<owner>]` instead.
 
 - `--public` sets public visibility, and `--organization` sets organization-wide visibility.
-- `--group` grants visibility to an OIDC group, and `--user` grants visibility to an OIDC subject or email. Both are repeatable.
+- `--group` grants visibility to an OIDC group, and `--user` grants visibility to an OIDC subject or verified email. Both are repeatable.
 - On a registry that authenticates callers, `--public`, `--organization`, `--group`, and `--user` each require the per-tenant `admin` role.
 
 The registry reads `--owner`, `--public`, `--organization`, `--group`, and `--user` on a tenant admin's registration alone. This is the admin-only fields rule:
