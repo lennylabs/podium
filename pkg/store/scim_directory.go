@@ -82,6 +82,18 @@ type SCIMDirectoryStore interface {
 	// group whose displayName is displayName, in member order, for the §4.6
 	// groups: expansion. A missing group returns nil.
 	SCIMGroupMembers(ctx context.Context, tenantID, displayName string) ([]string, error)
+
+	// ImportSCIMDirectory applies imp in one transaction that holds the
+	// tenant's import lock and records imp.Marker, so the import applies
+	// whole or not at all and imports into one tenant run one at a time.
+	// A recorded marker is ErrSCIMImportDone, a directory that holds records
+	// under OnlyIntoEmpty is ErrSCIMNotEmpty, and a conflicting record is
+	// ErrSCIMConflict; each writes nothing.
+	ImportSCIMDirectory(ctx context.Context, imp SCIMImport) error
+	// RekeySCIMUsers replaces the userName keys of the tenant's users, by
+	// user id, in one transaction. Keys that give two users one key are
+	// ErrSCIMConflict and write nothing.
+	RekeySCIMUsers(ctx context.Context, tenantID string, keys map[string]string) error
 }
 
 // Errors of SCIMDirectoryStore. They describe a write the store refused and

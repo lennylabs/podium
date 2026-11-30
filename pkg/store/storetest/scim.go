@@ -22,6 +22,118 @@ func SCIMSuite(t *testing.T, factory Factory) {
 	t.Run("SCIMConcurrentGroupUpdates", func(t *testing.T) { scimConcurrentGroupUpdates(t, factory(t)) })
 	t.Run("SCIMUserNameKeyRequired", func(t *testing.T) { scimUserNameKeyRequired(t, factory(t)) })
 	t.Run("SCIMLockedUpdates", func(t *testing.T) { scimLockedUpdates(t, factory(t)) })
+	t.Run("SCIMImportIsAtomic", func(t *testing.T) { scimImportIsAtomic(t, factory(t)) })
+	t.Run("SCIMImportPreconditions", func(t *testing.T) { scimImportPreconditions(t, factory(t)) })
+	t.Run("SCIMConcurrentImportsOfOneFile", func(t *testing.T) { scimConcurrentImports(t, factory(t)) })
+	t.Run("SCIMRekeyUsers", func(t *testing.T) { scimRekeyUsers(t, factory(t)) })
+}
+
+// Spec: §6.3.1 — an import applies whole or not at all: a record that
+// conflicts with a stored one refuses the import, and nothing of it is
+// written, its marker included.
+func scimImportIsAtomic(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "a")
+	scimMust(s.CreateSCIMUser(ctx, scimUser(store.SCIMUser{TenantID: "a", ID: "u-stored", UserName: "bob"})))(t, "create bob")
+	scimMust(s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g-stored", DisplayName: "eng", MemberIDs: []string{"u-stored"}}))(t, "create eng")
+	err := s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", Marker: "scim-test:atomic",
+		Users:      []store.SCIMUser{scimUser(store.SCIMUser{TenantID: "a", ID: "u-1", UserName: "alice"}), scimUser(store.SCIMUser{TenantID: "a", ID: "u-2", UserName: "BOB"})},
+		AddMembers: []store.SCIMMemberAdd{{GroupID: "g-stored", UserIDs: []string{"u-1"}}}})
+	users := scimMust(s.ListSCIMUsers(ctx, "a"))(t, "list users")
+	g := scimMust(s.GetSCIMGroup(ctx, "a", "g-stored"))(t, "get eng")
+	done := scimMust(s.DataMigrationApplied(ctx, "scim-test:atomic"))(t, "marker")
+	if !errors.Is(err, store.ErrSCIMConflict) || len(users) != 1 || len(g.MemberIDs) != 1 || done {
+		t.Fatalf("err %v, users %d, eng members %v, marker %t; want a conflict and nothing written", err, len(users), g.MemberIDs, done)
+	}
+	err = s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", Marker: "scim-test:atomic",
+		Users:      []store.SCIMUser{scimUser(store.SCIMUser{TenantID: "a", ID: "u-1", UserName: "alice"})},
+		Groups:     []store.SCIMGroup{{TenantID: "a", ID: "g-1", DisplayName: "ops", MemberIDs: []string{"u-1"}}},
+		AddMembers: []store.SCIMMemberAdd{{GroupID: "g-stored", UserIDs: []string{"u-1", "u-stored"}}}})
+	g = scimMust(s.GetSCIMGroup(ctx, "a", "g-stored"))(t, "get eng")
+	ops := scimMust(s.GetSCIMGroup(ctx, "a", "g-1"))(t, "get ops")
+	done = scimMust(s.DataMigrationApplied(ctx, "scim-test:atomic"))(t, "marker")
+	if err != nil || len(g.MemberIDs) != 2 || len(ops.MemberIDs) != 1 || !done {
+		t.Fatalf("err %v, eng %v, ops %v, marker %t; want the import applied with its marker", err, g.MemberIDs, ops.MemberIDs, done)
+	}
+}
+
+// Spec: §6.3.1 — an import whose marker is recorded, or that requires an
+// empty directory that holds records, writes nothing; members added to a
+// missing group refuse the import.
+func scimImportPreconditions(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "a")
+	if err := s.SetDataMigrationApplied(ctx, "scim-test:done", true); err != nil {
+		t.Fatal(err)
+	}
+	alice := scimUser(store.SCIMUser{TenantID: "a", ID: "u-1", UserName: "alice"})
+	doneErr := s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", Marker: "scim-test:done", Users: []store.SCIMUser{alice}})
+	missingErr := s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", Users: []store.SCIMUser{alice}, AddMembers: []store.SCIMMemberAdd{{GroupID: "nope", UserIDs: []string{"u-1"}}}})
+	scimMust(s.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: "a", ID: "g-1", DisplayName: "eng"}))(t, "create eng")
+	emptyErr := s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", OnlyIntoEmpty: true, Users: []store.SCIMUser{alice}})
+	users := scimMust(s.ListSCIMUsers(ctx, "a"))(t, "list users")
+	if !errors.Is(doneErr, store.ErrSCIMImportDone) || !errors.Is(missingErr, store.ErrNotFound) || !errors.Is(emptyErr, store.ErrSCIMNotEmpty) || len(users) != 0 {
+		t.Fatalf("done %v, missing group %v, not empty %v, users %d; want each refused with nothing written", doneErr, missingErr, emptyErr, len(users))
+	}
+}
+
+// Spec: §6.3.1 — imports of one file into one tenant run one at a time, so
+// of several replicas that import it at once exactly one writes it and the
+// others find its marker recorded.
+func scimConcurrentImports(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "a")
+	const replicas = 8
+	errs := make(chan error, replicas)
+	var wg sync.WaitGroup
+	for range replicas {
+		wg.Go(func() {
+			errs <- s.ImportSCIMDirectory(ctx, store.SCIMImport{TenantID: "a", Marker: "scim-test:concurrent", OnlyIntoEmpty: true,
+				Users:  []store.SCIMUser{scimUser(store.SCIMUser{TenantID: "a", ID: "u-1", UserName: "alice"})},
+				Groups: []store.SCIMGroup{{TenantID: "a", ID: "g-1", DisplayName: "eng", MemberIDs: []string{"u-1"}}}})
+		})
+	}
+	wg.Wait()
+	close(errs)
+	imported, done := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			imported++
+		case errors.Is(err, store.ErrSCIMImportDone):
+			done++
+		default:
+			t.Errorf("concurrent import: %v", err)
+		}
+	}
+	if imported != 1 || done != replicas-1 {
+		t.Fatalf("%d imports and %d already done among %d; want 1 and %d", imported, done, replicas, replicas-1)
+	}
+}
+
+// Spec: §6.3.1 — the userName keys are rewritten in one transaction: keys
+// may trade places between users, and keys that give two users one key
+// write nothing.
+func scimRekeyUsers(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "a")
+	scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u-1", UserName: "alice", UserNameKey: "k-1"}))(t, "create alice")
+	scimMust(s.CreateSCIMUser(ctx, store.SCIMUser{TenantID: "a", ID: "u-2", UserName: "bob", UserNameKey: "k-2"}))(t, "create bob")
+	collide := s.RekeySCIMUsers(ctx, "a", map[string]string{"u-1": "k-same", "u-2": "k-same"})
+	unchanged := scimMust(s.GetSCIMUser(ctx, "a", "u-1"))(t, "get alice")
+	swap := s.RekeySCIMUsers(ctx, "a", map[string]string{"u-1": "k-2", "u-2": "k-1"})
+	a := scimMust(s.GetSCIMUser(ctx, "a", "u-1"))(t, "get alice")
+	b := scimMust(s.GetSCIMUser(ctx, "a", "u-2"))(t, "get bob")
+	if !errors.Is(collide, store.ErrSCIMConflict) || unchanged.UserNameKey != "k-1" || swap != nil || a.UserNameKey != "k-2" || b.UserNameKey != "k-1" {
+		t.Fatalf("collision %v (alice kept %q), swap %v (alice %q, bob %q)", collide, unchanged.UserNameKey, swap, a.UserNameKey, b.UserNameKey)
+	}
+	if err := s.RekeySCIMUsers(ctx, "none", map[string]string{"u-1": "x"}); err != nil {
+		t.Fatalf("rekey of a tenant without a directory: %v", err)
+	}
 }
 
 // scimRowLocker is the locked update a SQL store offers to the SCIM receiver.

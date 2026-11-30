@@ -77,7 +77,7 @@ func migrateLegacySCIMFileAt(ctx context.Context, st store.Store, path string, m
 		if err != nil {
 			return refuse(err)
 		}
-		log.Printf("WARNING: the SCIM directory file %s of an earlier release names no tenant, so this multi-tenant registry did not import it and moved it to %s. Import it into a tenant with `podium admin scim import --org <org> %s`, or run a full provisioning cycle from each tenant's identity provider", path, aside, aside)
+		log.Printf("WARNING: the SCIM directory file %s of an earlier release holds the records of every tenant and names no tenant, so this multi-tenant registry did not import it and moved it to %s. Run a full provisioning cycle from each tenant's identity provider to repopulate that tenant's directory. `podium admin scim import --org <org> --all-records-into-this-tenant %s` imports every record of the file into one tenant", path, aside, aside)
 		return nil
 	}
 	if err := importSoleTenantFile(ctx, st, path, data, f, soleTenant, now); err != nil {
@@ -87,8 +87,13 @@ func migrateLegacySCIMFileAt(ctx context.Context, st store.Store, path string, m
 }
 
 // importSoleTenantFile imports a single-tenant registry's directory file
-// under the merge rule, unless a file with the same content was imported
-// before, and sets the file aside as imported.
+// into an empty directory, in one store transaction that records the
+// file's marker. A file with the same content as one imported earlier is set
+// aside as imported; a directory that holds records gets nothing, because
+// the identity provider is the source of truth after the first import, and
+// the file is set aside as unimported with a warning naming the command.
+//
+// Spec: §6.3.1
 func importSoleTenantFile(ctx context.Context, st store.Store, path string, data []byte, f scim.LegacyFile, tenant string, now time.Time) error {
 	sum := sha256.Sum256(data)
 	marker := dataMigrationSCIMFilePrefix + hex.EncodeToString(sum[:])
@@ -96,27 +101,41 @@ func importSoleTenantFile(ctx context.Context, st store.Store, path string, data
 	if err != nil {
 		return err
 	}
-	if done {
-		aside, err := setAsideFile(path, "imported", now)
-		if err != nil {
-			return err
+	if !done {
+		rep, err := scim.ImportLegacy(ctx, st, tenant, f, scim.ImportOptions{OnlyIntoEmpty: true, Marker: marker})
+		switch {
+		case errors.Is(err, scim.ErrImportDone):
+		case errors.Is(err, scim.ErrDirectoryNotEmpty):
+			return setAsidePopulated(path, tenant, now)
+		case err != nil:
+			logImportNotes(path, rep)
+			return importError(err, rep)
+		default:
+			logImportNotes(path, rep)
+			aside, err := setAsideFile(path, "imported", now)
+			if err != nil {
+				return err
+			}
+			log.Printf("SCIM directory file %s imported into the metadata store: %s; the file moved to %s", path, importCounts(rep), aside)
+			return nil
 		}
-		log.Printf("SCIM directory file %s has the same content as a file an earlier start imported, so nothing was imported; the file moved to %s", path, aside)
-		return nil
-	}
-	rep, err := scim.ImportLegacy(ctx, st, tenant, f, true)
-	logImportNotes(path, rep)
-	if err != nil {
-		return importError(err, rep)
-	}
-	if err := st.SetDataMigrationApplied(ctx, marker, true); err != nil {
-		return err
 	}
 	aside, err := setAsideFile(path, "imported", now)
 	if err != nil {
 		return err
 	}
-	log.Printf("SCIM directory file %s imported into the metadata store: %s; the file moved to %s", path, importCounts(rep), aside)
+	log.Printf("SCIM directory file %s has the same content as a file an earlier start imported, so nothing was imported; the file moved to %s", path, aside)
+	return nil
+}
+
+// setAsidePopulated sets aside a file the start does not import because the
+// tenant's directory already holds records, and says how to import it.
+func setAsidePopulated(path, tenant string, now time.Time) error {
+	aside, err := setAsideFile(path, "unimported", now)
+	if err != nil {
+		return err
+	}
+	log.Printf("WARNING: the SCIM directory already holds users or groups, so the start did not import the directory file %s of an earlier release and moved it to %s. The identity provider is the source of truth for a populated directory. To add the file's records anyway, run `podium admin scim import --org %s --merge %s`, which only adds records and memberships", path, aside, tenant, aside)
 	return nil
 }
 
@@ -166,7 +185,7 @@ func importError(err error, rep scim.ImportReport) error {
 }
 
 // SCIMImportUsage is the usage text of `podium admin scim import`.
-const SCIMImportUsage = `usage: podium admin scim import --org <org> [--merge] <file>
+const SCIMImportUsage = `usage: podium admin scim import --org <org> [--merge] [--all-records-into-this-tenant] <file>
 
 Import a SCIM directory file of an earlier release into the named tenant's
 directory in the registry's metadata store. <org> is an org ID or an org
@@ -177,7 +196,13 @@ already holds are conflicts: the command then writes nothing, prints every
 conflict, and fails. With --merge, a file user whose userName the tenant
 holds is the stored user, a file group whose displayName the tenant holds
 adds its members to the stored group, and the command prints every such
-mapping. An id the tenant holds under another name is a conflict either way.
+mapping and every membership it adds. The merge only adds: it removes no
+member and deactivates no user. An id the tenant holds under another name is
+a conflict either way. The import is one transaction of the metadata store.
+
+On a multi-tenant registry the command needs --all-records-into-this-tenant:
+a file of an earlier release holds the records of every tenant and names no
+tenant, so the import gives the named tenant every record of the file.
 `
 
 // errSCIMImportUsage marks a usage error of `podium admin scim import`.
@@ -194,6 +219,7 @@ func RunSCIMImport(ctx context.Context, args []string, stdout io.Writer) error {
 	fs.SetOutput(io.Discard)
 	org := fs.String("org", "", "org ID or org name of the tenant to import into")
 	merge := fs.Bool("merge", false, "map records the tenant already holds onto the stored ones")
+	allRecords := fs.Bool("all-records-into-this-tenant", false, "on a multi-tenant registry, import every record of the file into the one tenant --org names")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return err
@@ -206,6 +232,9 @@ func RunSCIMImport(ctx context.Context, args []string, stdout io.Writer) error {
 	cfg, err := loadBootConfig()
 	if err != nil {
 		return err
+	}
+	if cfg.multiTenant && !*allRecords {
+		return errors.New("a SCIM directory file of an earlier release holds the records of every tenant and names no tenant, so importing it gives the tenant --org names every record of the file; run a full provisioning cycle from each tenant's identity provider instead, or pass --all-records-into-this-tenant to import every record into this tenant")
 	}
 	st, err := openStore(cfg)
 	if err != nil {
@@ -228,7 +257,7 @@ func importSCIMFile(ctx context.Context, st store.Store, org, path string, merge
 	if err != nil {
 		return err
 	}
-	rep, err := scim.ImportLegacy(ctx, st, tenant.ID, f, merge)
+	rep, err := scim.ImportLegacy(ctx, st, tenant.ID, f, scim.ImportOptions{Merge: merge})
 	if err != nil {
 		return importError(err, rep)
 	}

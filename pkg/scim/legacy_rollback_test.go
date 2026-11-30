@@ -4,39 +4,33 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/scim"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
-// importFaults is a directory store whose writes fail on demand, as when
-// another writer changes the directory while an import runs.
+// importFaults is a directory store whose import transaction fails on
+// demand or lets another writer run first, as when another writer changes the
+// directory after the import read it.
 type importFaults struct {
 	store.SCIMDirectoryStore
-	updates       atomic.Int32
-	failUpdateAt  int32
-	failDeletes   bool
+	importErr     error
+	before        func()
 	failListUsers bool
 	failListGroup bool
 }
 
 var errInjected = errors.New("injected")
 
-func (s *importFaults) UpdateSCIMGroup(ctx context.Context, g store.SCIMGroup) (store.SCIMGroup, error) {
-	if s.updates.Add(1) == s.failUpdateAt {
-		return store.SCIMGroup{}, errInjected
+func (s *importFaults) ImportSCIMDirectory(ctx context.Context, imp store.SCIMImport) error {
+	if s.before != nil {
+		s.before()
 	}
-	return s.SCIMDirectoryStore.UpdateSCIMGroup(ctx, g)
-}
-
-func (s *importFaults) DeleteSCIMUser(ctx context.Context, tenant, id string) error {
-	if s.failDeletes {
-		return errInjected
+	if s.importErr != nil {
+		return s.importErr
 	}
-	return s.SCIMDirectoryStore.DeleteSCIMUser(ctx, tenant, id)
+	return s.SCIMDirectoryStore.ImportSCIMDirectory(ctx, imp)
 }
 
 func (s *importFaults) ListSCIMUsers(ctx context.Context, tenant string) ([]store.SCIMUser, error) {
@@ -70,43 +64,62 @@ func seedTwoGroups(t *testing.T, mem *store.Memory) string {
 }
 
 var twoGroupFile = scim.LegacyFile{
-	Users:  []scim.LegacyUser{{ID: "u-1", UserName: "alice@acme.com", Active: true}},
+	Users:  []scim.LegacyUser{{ID: "u-1", UserName: "alice@acme.com", Active: true}, {ID: "u-2", UserName: "carol@acme.com", Active: true}},
 	Groups: []scim.LegacyGroup{{ID: "g-1", DisplayName: "eng", MemberIDs: []string{"u-1"}}, {ID: "g-2", DisplayName: "ops", MemberIDs: []string{"u-1"}}},
 }
 
-// Spec: §6.3.1 — an import that fails while it extends stored groups removes
-// the members it already added and the users it created, and reports the
-// failure.
-func TestImportLegacy_FailedExtensionRollsBack(t *testing.T) {
+// Spec: §6.3.1 — an import is one transaction. When another writer stores a
+// record the import conflicts with, after the import read the directory, the
+// import writes nothing, and the other writer's records and the memberships
+// it gave them stay as that writer left them.
+func TestImportLegacy_ConcurrentWriterKeepsItsRecords(t *testing.T) {
 	t.Parallel()
 	mem := store.NewMemory()
 	bob := seedTwoGroups(t, mem)
-	faults := &importFaults{SCIMDirectoryStore: mem, failUpdateAt: 2}
-	_, err := scim.ImportLegacy(t.Context(), faults, "acme", twoGroupFile, true)
-	if !errors.Is(err, scim.ErrPersist) || !strings.Contains(err.Error(), "removed") {
-		t.Fatalf("err = %v, want the injected failure and a rollback", err)
+	dir := scim.NewDirectory(mem)
+	var alice scim.User
+	faults := &importFaults{SCIMDirectoryStore: mem, before: func() {
+		var err error
+		if alice, err = dir.CreateUser(t.Context(), "acme", scim.User{UserName: "ALICE@acme.com", Active: true}); err != nil {
+			t.Error(err)
+		}
+		groups, _ := mem.ListSCIMGroups(t.Context(), "acme")
+		if _, err := dir.PatchGroup(t.Context(), "acme", groups[0].ID, func(g scim.Group) (scim.Group, error) {
+			g.MemberIDs = append(g.MemberIDs, alice.ID)
+			return g, nil
+		}); err != nil {
+			t.Error(err)
+		}
+	}}
+	_, err := scim.ImportLegacy(t.Context(), faults, "acme", twoGroupFile, scim.ImportOptions{Merge: true})
+	if !errors.Is(err, scim.ErrImportConflict) {
+		t.Fatalf("err = %v, want ErrImportConflict", err)
 	}
 	users, _ := mem.ListSCIMUsers(t.Context(), "acme")
 	groups, _ := mem.ListSCIMGroups(t.Context(), "acme")
-	for _, g := range groups {
-		if !slices.Equal(g.MemberIDs, []string{bob}) {
-			t.Errorf("group %s holds %v after the rollback, want only bob", g.DisplayName, g.MemberIDs)
-		}
-	}
-	if len(users) != 1 {
-		t.Errorf("users after the rollback = %d, want 1", len(users))
+	if len(users) != 2 || !slices.Contains(groups[0].MemberIDs, alice.ID) || !slices.Contains(groups[0].MemberIDs, bob) {
+		t.Fatalf("users %d, %s members %v; want bob and the other writer's alice, with alice's membership kept", len(users), groups[0].DisplayName, groups[0].MemberIDs)
 	}
 }
 
-// Spec: §6.3.1 — when undoing a failed import also fails, the error says so.
-func TestImportLegacy_FailedUndoIsReported(t *testing.T) {
+// Spec: §6.3.1 — an import whose transaction fails writes nothing, and the
+// failure of the store is reported as ErrPersist.
+func TestImportLegacy_FailedTransactionWritesNothing(t *testing.T) {
 	t.Parallel()
 	mem := store.NewMemory()
 	seedTwoGroups(t, mem)
-	faults := &importFaults{SCIMDirectoryStore: mem, failUpdateAt: 1, failDeletes: true}
-	_, err := scim.ImportLegacy(t.Context(), faults, "acme", twoGroupFile, true)
-	if err == nil || !strings.Contains(err.Error(), "undoing the partial import also failed") {
-		t.Fatalf("err = %v, want the failed undo named", err)
+	_, err := scim.ImportLegacy(t.Context(), &importFaults{SCIMDirectoryStore: mem, importErr: errInjected}, "acme", twoGroupFile, scim.ImportOptions{Merge: true})
+	users, _ := mem.ListSCIMUsers(t.Context(), "acme")
+	if !errors.Is(err, scim.ErrPersist) || len(users) != 1 {
+		t.Fatalf("err = %v, users %d; want ErrPersist and nothing written", err, len(users))
+	}
+	for want, injected := range map[error]error{scim.ErrImportDone: store.ErrSCIMImportDone, scim.ErrDirectoryNotEmpty: store.ErrSCIMNotEmpty} {
+		if _, err := scim.ImportLegacy(t.Context(), &importFaults{SCIMDirectoryStore: mem, importErr: injected}, "acme", twoGroupFile, scim.ImportOptions{Merge: true}); !errors.Is(err, want) {
+			t.Errorf("store %v: err = %v, want %v", injected, err, want)
+		}
+	}
+	if _, err := scim.ImportLegacy(t.Context(), mem, "acme", twoGroupFile, scim.ImportOptions{OnlyIntoEmpty: true}); !errors.Is(err, scim.ErrDirectoryNotEmpty) {
+		t.Errorf("into a populated directory: err = %v, want ErrDirectoryNotEmpty", err)
 	}
 }
 
@@ -118,7 +131,7 @@ func TestImportLegacy_UnreadableDirectory(t *testing.T) {
 		"users":  {SCIMDirectoryStore: store.NewMemory(), failListUsers: true},
 		"groups": {SCIMDirectoryStore: store.NewMemory(), failListGroup: true},
 	} {
-		if _, err := scim.ImportLegacy(t.Context(), faults, "acme", twoGroupFile, true); !errors.Is(err, scim.ErrPersist) {
+		if _, err := scim.ImportLegacy(t.Context(), faults, "acme", twoGroupFile, scim.ImportOptions{Merge: true}); !errors.Is(err, scim.ErrPersist) {
 			t.Errorf("%s: err = %v, want ErrPersist", name, err)
 		}
 	}
@@ -134,13 +147,13 @@ func TestImportLegacy_FileConflictsAndPreference(t *testing.T) {
 		Users:  []scim.LegacyUser{{ID: "u-1", UserName: "alice"}, {ID: "u-1", UserName: "bob"}},
 		Groups: []scim.LegacyGroup{{ID: "g-1", DisplayName: "eng"}, {ID: "g-2", DisplayName: "eng"}},
 	}
-	rep, err := scim.ImportLegacy(t.Context(), store.NewMemory(), "acme", f, true)
+	rep, err := scim.ImportLegacy(t.Context(), store.NewMemory(), "acme", f, scim.ImportOptions{Merge: true})
 	if !errors.Is(err, scim.ErrImportConflict) || len(rep.Conflicts) != 2 {
 		t.Fatalf("err %v, conflicts %q; want the id and displayName conflicts", err, rep.Conflicts)
 	}
 	mem := store.NewMemory()
 	f = scim.LegacyFile{Users: []scim.LegacyUser{{ID: "u-9", UserName: "carol"}, {ID: "u-3", UserName: "CAROL"}}}
-	if _, err := scim.ImportLegacy(t.Context(), mem, "acme", f, true); err != nil {
+	if _, err := scim.ImportLegacy(t.Context(), mem, "acme", f, scim.ImportOptions{Merge: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mem.GetSCIMUser(t.Context(), "acme", "u-3"); err != nil {

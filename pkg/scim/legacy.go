@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"time"
@@ -90,6 +91,26 @@ func (r *ImportReport) conflict(format string, args ...any) {
 	r.Conflicts = append(r.Conflicts, fmt.Sprintf(format, args...))
 }
 
+// ErrImportDone reports an import whose marker an earlier import recorded,
+// and ErrDirectoryNotEmpty an import that requires an empty directory into
+// one that holds records. Neither import wrote anything.
+var (
+	ErrImportDone        = errors.New("scim: a file with the same content was imported earlier")
+	ErrDirectoryNotEmpty = errors.New("scim: the directory already holds records")
+)
+
+// ImportOptions selects how ImportLegacy treats the tenant's directory.
+type ImportOptions struct {
+	// Merge maps file records onto the stored records they name. It only
+	// adds: it removes no member and changes no stored user.
+	Merge bool
+	// OnlyIntoEmpty imports only into a directory that holds no record.
+	OnlyIntoEmpty bool
+	// Marker is the data-migration marker the import records in its
+	// transaction; an import whose marker is recorded is ErrImportDone.
+	Marker string
+}
+
 // ImportLegacy imports f into tenant's directory, keeping each record's id,
 // names, external id, email, active state, members, and times, and never
 // dropping a membership without naming it in the report:
@@ -100,25 +121,29 @@ func (r *ImportReport) conflict(format string, args ...any) {
 //     kept one.
 //   - A record with an empty or control-character name is not imported, and
 //     neither is a member that names no imported user.
-//   - With merge, a file user whose folded userName a stored user carries is
+//   - With Merge, a file user whose folded userName a stored user carries is
 //     that stored user, and a file group whose displayName a stored group
-//     carries adds its members to the stored group. Without merge, a file
-//     record whose id, folded userName, or displayName the tenant holds is a
-//     conflict. An id that a stored record carries under another name is a
-//     conflict either way.
+//     carries adds its members to the stored group, with a note per added
+//     membership. Without Merge, a file record whose id, folded userName, or
+//     displayName the tenant holds is a conflict. An id that a stored record
+//     carries under another name is a conflict either way.
 //
 // A conflict refuses the import with ErrImportConflict before anything is
-// written. A write that fails after the import began removes the records the
-// import created and the members it added, and returns the failure.
+// written. The writes are one store transaction (store.ImportSCIMDirectory),
+// so a failure, such as a record another writer stored after the directory
+// was read, leaves the directory as it was.
 //
 // Spec: §6.3.1
-func ImportLegacy(ctx context.Context, db store.SCIMDirectoryStore, tenant string, f LegacyFile, merge bool) (ImportReport, error) {
+func ImportLegacy(ctx context.Context, db store.SCIMDirectoryStore, tenant string, f LegacyFile, opts ImportOptions) (ImportReport, error) {
 	var rep ImportReport
 	if tenant == "" {
 		return rep, errTenantRequired
 	}
-	p := importPlan{tenant: tenant, merge: merge, rep: &rep}
-	if err := p.load(ctx, db); err != nil {
+	p := importPlan{tenant: tenant, merge: opts.Merge, rep: &rep}
+	// An import that requires an empty directory plans against an empty one:
+	// its transaction checks the marker and then the emptiness, so a replica
+	// that imported the same file in the meantime reads as done.
+	if err := p.load(ctx, db, !opts.OnlyIntoEmpty); err != nil {
 		return rep, err
 	}
 	p.planUsers(f.Users)
@@ -126,7 +151,7 @@ func ImportLegacy(ctx context.Context, db store.SCIMDirectoryStore, tenant strin
 	if len(rep.Conflicts) > 0 {
 		return rep, fmt.Errorf("%w: %d conflicts; nothing was imported", ErrImportConflict, len(rep.Conflicts))
 	}
-	return rep, p.apply(ctx, db)
+	return rep, p.apply(ctx, db, opts)
 }
 
 // importPlan is the set of writes an import makes, computed before the first
@@ -147,20 +172,28 @@ type importPlan struct {
 	groups []store.SCIMGroup
 	// extend holds the members each stored group gains, by group id.
 	extend map[string][]string
+	// names holds the userName of every user a member may name after the
+	// import, by id, for the notes.
+	names map[string]string
 }
 
-func (p *importPlan) load(ctx context.Context, db store.SCIMDirectoryStore) error {
-	users, err := db.ListSCIMUsers(ctx, p.tenant)
-	if err != nil {
-		return storeErr(err)
+// load reads the tenant's directory when read is set, and starts the plan's
+// maps.
+func (p *importPlan) load(ctx context.Context, db store.SCIMDirectoryStore, read bool) error {
+	var users []store.SCIMUser
+	var groups []store.SCIMGroup
+	if read {
+		var err error
+		if users, err = db.ListSCIMUsers(ctx, p.tenant); err != nil {
+			return storeErr(err)
+		}
+		if groups, err = db.ListSCIMGroups(ctx, p.tenant); err != nil {
+			return storeErr(err)
+		}
 	}
-	groups, err := db.ListSCIMGroups(ctx, p.tenant)
-	if err != nil {
-		return storeErr(err)
-	}
-	p.storedUsers, p.storedKeys = map[string]store.SCIMUser{}, map[string]store.SCIMUser{}
+	p.storedUsers, p.storedKeys, p.names = map[string]store.SCIMUser{}, map[string]store.SCIMUser{}, map[string]string{}
 	for _, u := range users {
-		p.storedUsers[u.ID], p.storedKeys[u.UserNameKey] = u, u
+		p.storedUsers[u.ID], p.storedKeys[u.UserNameKey], p.names[u.ID] = u, u, u.UserName
 	}
 	p.storedGroups, p.storedNames = map[string]store.SCIMGroup{}, map[string]store.SCIMGroup{}
 	for _, g := range groups {
@@ -235,7 +268,7 @@ func (p *importPlan) planUsers(users []LegacyUser) {
 		case idTaken && stored.UserNameKey != key:
 			p.rep.conflict("user %s (%q): the tenant holds this id for userName %q", u.ID, u.UserName, stored.UserName)
 		case !idTaken && p.storedKeys[key].ID == "":
-			p.target[u.ID] = u.ID
+			p.target[u.ID], p.names[u.ID] = u.ID, u.UserName
 			p.users = append(p.users, store.SCIMUser{TenantID: p.tenant, ID: u.ID, ExternalID: u.ExternalID, UserName: u.UserName,
 				UserNameKey: key, Email: u.Email, Active: u.Active, CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt})
 		case !p.merge:
@@ -289,6 +322,9 @@ func (p *importPlan) planGroups(groups []LegacyGroup) {
 			p.extend[named.ID] = added
 			p.rep.MergedGroups++
 			p.rep.note("group %s (%q) is the stored group %s; %d members added", g.ID, g.DisplayName, named.ID, len(added))
+			for _, id := range added {
+				p.rep.note("added user %s (%q) to group %s (%q)", id, p.names[id], named.ID, named.DisplayName)
+			}
 		}
 	}
 }
@@ -311,69 +347,24 @@ func (p *importPlan) members(g LegacyGroup) []string {
 	return out
 }
 
-// apply makes the planned writes. A failure removes what the import created
-// and the members it added before it returns.
-func (p *importPlan) apply(ctx context.Context, db store.SCIMDirectoryStore) error {
-	var created []store.SCIMUser
-	var createdGroups []string
-	extended := map[string][]string{}
-	fail := func(err error) error {
-		return p.rollback(ctx, db, created, createdGroups, extended, err)
-	}
-	for _, u := range p.users {
-		if _, err := db.CreateSCIMUser(ctx, u); err != nil {
-			return fail(fmt.Errorf("scim: import user %s: %w", u.ID, err))
+// apply makes the planned writes in one store transaction and counts them.
+func (p *importPlan) apply(ctx context.Context, db store.SCIMDirectoryStore, opts ImportOptions) error {
+	imp := store.SCIMImport{TenantID: p.tenant, Marker: opts.Marker, OnlyIntoEmpty: opts.OnlyIntoEmpty, Users: p.users, Groups: p.groups}
+	for _, id := range slices.Sorted(maps.Keys(p.extend)) {
+		if add := p.extend[id]; len(add) > 0 {
+			imp.AddMembers = append(imp.AddMembers, store.SCIMMemberAdd{GroupID: id, UserIDs: add})
 		}
-		created = append(created, u)
-		p.rep.CreatedUsers++
 	}
-	for _, g := range p.groups {
-		if _, err := db.CreateSCIMGroup(ctx, g); err != nil {
-			return fail(fmt.Errorf("scim: import group %s: %w", g.ID, err))
-		}
-		createdGroups = append(createdGroups, g.ID)
-		p.rep.CreatedGroups++
+	switch err := db.ImportSCIMDirectory(ctx, imp); {
+	case errors.Is(err, store.ErrSCIMImportDone):
+		return ErrImportDone
+	case errors.Is(err, store.ErrSCIMNotEmpty):
+		return ErrDirectoryNotEmpty
+	case errors.Is(err, store.ErrSCIMConflict), errors.Is(err, store.ErrNotFound):
+		return fmt.Errorf("%w: another writer changed the directory after the import read it, and nothing was imported; run the import again", ErrImportConflict)
+	case err != nil:
+		return storeErr(err)
 	}
-	dir := NewDirectory(db)
-	for id, add := range p.extend {
-		if len(add) == 0 {
-			continue
-		}
-		var added []string
-		_, err := dir.PatchGroup(ctx, p.tenant, id, func(g Group) (Group, error) {
-			added = slices.DeleteFunc(slices.Clone(add), func(m string) bool { return slices.Contains(g.MemberIDs, m) })
-			g.MemberIDs = append(g.MemberIDs, added...)
-			return g, nil
-		})
-		if err != nil {
-			return fail(fmt.Errorf("scim: import members into group %s: %w", id, err))
-		}
-		extended[id] = added
-	}
+	p.rep.CreatedUsers, p.rep.CreatedGroups = len(p.users), len(p.groups)
 	return nil
-}
-
-// rollback undoes an import that failed after it began writing, and returns
-// cause together with any step of the undo that failed.
-func (p *importPlan) rollback(ctx context.Context, db store.SCIMDirectoryStore, users []store.SCIMUser, groups []string, extended map[string][]string, cause error) error {
-	var errs []error
-	dir := NewDirectory(db)
-	for id, added := range extended {
-		_, err := dir.PatchGroup(ctx, p.tenant, id, func(g Group) (Group, error) {
-			g.MemberIDs = slices.DeleteFunc(g.MemberIDs, func(m string) bool { return slices.Contains(added, m) })
-			return g, nil
-		})
-		errs = append(errs, err)
-	}
-	for _, id := range groups {
-		errs = append(errs, db.DeleteSCIMGroup(ctx, p.tenant, id))
-	}
-	for _, u := range users {
-		errs = append(errs, db.DeleteSCIMUser(ctx, p.tenant, u.ID))
-	}
-	p.rep.CreatedUsers, p.rep.CreatedGroups = 0, 0
-	if err := errors.Join(errs...); err != nil {
-		return fmt.Errorf("%w; undoing the partial import also failed: %v", cause, err)
-	}
-	return fmt.Errorf("%w; the records the import wrote were removed", cause)
 }

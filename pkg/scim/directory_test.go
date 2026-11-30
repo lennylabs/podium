@@ -179,21 +179,21 @@ func TestImportLegacy(t *testing.T) {
 	// An id the tenant holds under another displayName refuses the import,
 	// with merge or without, and nothing is written.
 	held := withCarol(store.SCIMGroup{TenantID: "acme", ID: "g-2", DisplayName: "ops-new"})
-	rep, err := scim.ImportLegacy(ctx, held, "acme", f, true)
+	rep, err := scim.ImportLegacy(ctx, held, "acme", f, scim.ImportOptions{Merge: true})
 	users, _ := held.ListSCIMUsers(ctx, "acme")
 	if !errors.Is(err, scim.ErrImportConflict) || len(rep.Conflicts) != 1 || !strings.Contains(rep.Conflicts[0], "g-2") || len(users) != 1 {
 		t.Fatalf("id conflict: err %v, conflicts %q, users %d", err, rep.Conflicts, len(users))
 	}
 
 	// Without merge, a userName the tenant holds is a conflict.
-	if rep, err := scim.ImportLegacy(ctx, withCarol(), "acme", f, false); !errors.Is(err, scim.ErrImportConflict) || len(rep.Conflicts) != 1 || !strings.Contains(rep.Conflicts[0], "u-4") {
+	if rep, err := scim.ImportLegacy(ctx, withCarol(), "acme", f, scim.ImportOptions{}); !errors.Is(err, scim.ErrImportConflict) || len(rep.Conflicts) != 1 || !strings.Contains(rep.Conflicts[0], "u-4") {
 		t.Fatalf("userName conflict without merge: err %v, conflicts %q", err, rep.Conflicts)
 	}
 
 	// With merge, CAROL is the stored carol, and the records without a name
 	// are named and not imported.
 	mem := withCarol()
-	rep, err = scim.ImportLegacy(ctx, mem, "acme", f, true)
+	rep, err = scim.ImportLegacy(ctx, mem, "acme", f, scim.ImportOptions{Merge: true})
 	if err != nil {
 		t.Fatalf("ImportLegacy: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestImportLegacy(t *testing.T) {
 	if got := members(t, dir, "finance"); !slices.Equal(got, []string{"alice@acme.com"}) {
 		t.Errorf("finance = %v, want [alice@acme.com] (bob is inactive)", got)
 	}
-	if _, err := scim.ImportLegacy(ctx, mem, "", f, true); err == nil {
+	if _, err := scim.ImportLegacy(ctx, mem, "", f, scim.ImportOptions{Merge: true}); err == nil {
 		t.Error("import with no tenant succeeded")
 	}
 	for name, body := range map[string]string{"empty": "", "bad": "{not json"} {

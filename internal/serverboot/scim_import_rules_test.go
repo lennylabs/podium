@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,13 +85,12 @@ func TestMigrateLegacySCIMFile_FoldsDuplicatesInsideTheFile(t *testing.T) {
 	}
 }
 
-// Spec: §6.3.1 — the start import applies the merge rule against the tenant's
-// directory: a file user whose userName folds to a stored user's key is the
-// stored user, and a file group whose displayName names a stored group adds
-// its members to it. Before the fix both file records were skipped, so the
-// stored finance group never gained carol.
-func TestMigrateLegacySCIMFile_MergesWithTheStoredDirectory(t *testing.T) {
-	captureLog(t)
+// Spec: §6.3.1 — a start imports a file only into an empty directory. A
+// directory that already holds records keeps them unchanged, and the file is
+// set aside as unimported with a warning that names the import command. Before
+// the fix the start merged the file into the stored directory.
+func TestMigrateLegacySCIMFile_StartImportsOnlyIntoAnEmptyDirectory(t *testing.T) {
+	buf := captureLog(t)
 	ctx := t.Context()
 	st := openTestSQLite(t)
 	dir := scim.NewDirectory(st)
@@ -107,18 +107,17 @@ func TestMigrateLegacySCIMFile_MergesWithTheStoredDirectory(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	members, _ := st.SCIMGroupMembers(ctx, "sole", "finance")
-	sort.Strings(members)
-	if _, err := st.GetSCIMUser(ctx, "sole", "u-1"); !errors.Is(err, store.ErrNotFound) || !slices.Equal(members, []string{"bob@acme.com", "carol@acme.com"}) {
-		t.Fatalf("u-1 lookup %v, finance members %v; want u-1 mapped onto the stored bob and carol added", err, members)
+	users, _ := st.ListSCIMUsers(ctx, "sole")
+	if !slices.Equal(members, []string{"bob@acme.com"}) || len(users) != 1 || len(setAside(t, path, "unimported")) != 1 ||
+		!strings.Contains(buf.String(), "podium admin scim import --org sole") {
+		t.Fatalf("finance %v, users %d; want the directory unchanged and the file set aside with a warning\n%s", members, len(users), buf)
 	}
 }
 
 // Spec: §6.3.1, §13.12 — every replica's file is imported or set aside. A
 // start whose file has the digest of a file an earlier start imported sets
-// it aside as imported and says so; a start whose file differs imports it
-// under the merge rule. Before the fix the marker covered any file, so the
-// second replica's identical file stayed in place and a different file was
-// never imported.
+// it aside as imported and says so; a start whose file differs finds the
+// directory populated and sets the file aside as unimported.
 func TestMigrateLegacySCIMFile_EachReplicaFileIsImportedOrSetAside(t *testing.T) {
 	buf := captureLog(t)
 	ctx := t.Context()
@@ -140,8 +139,8 @@ func TestMigrateLegacySCIMFile_EachReplicaFileIsImportedOrSetAside(t *testing.T)
 	}
 	members, _ := st.SCIMGroupMembers(ctx, "sole", "finance")
 	sort.Strings(members)
-	if !slices.Equal(members, []string{"alice@acme.com", "bob@acme.com", "carol@acme.com"}) || len(setAside(t, other, "imported")) != 1 {
-		t.Fatalf("a different file was not imported under the merge rule: finance %v", members)
+	if !slices.Equal(members, []string{"alice@acme.com", "bob@acme.com"}) || len(setAside(t, other, "unimported")) != 1 {
+		t.Fatalf("a different file into a populated directory: finance %v; want it set aside unimported", members)
 	}
 }
 
@@ -188,44 +187,96 @@ func TestMigrateLegacySCIMFile_MultiTenantChecksTheFile(t *testing.T) {
 	}
 }
 
-// groupWriteFails is a store whose group writes fail after the import began
-// writing, as when another writer stores a conflicting group meanwhile.
-type groupWriteFails struct {
+// racingReplica is a store on which another replica runs its whole start,
+// with its own copy of a directory file, right after this start found the
+// file's marker unrecorded and before it writes, as two replicas that start
+// together do.
+type racingReplica struct {
 	store.Store
+	other func()
+	once  sync.Once
 }
 
-func (groupWriteFails) CreateSCIMGroup(context.Context, store.SCIMGroup) (store.SCIMGroup, error) {
-	return store.SCIMGroup{}, store.ErrSCIMConflict
+func (r *racingReplica) DataMigrationApplied(ctx context.Context, name string) (bool, error) {
+	done, err := r.Store.DataMigrationApplied(ctx, name)
+	r.once.Do(r.other)
+	return done, err
 }
 
-// Spec: §6.3.1 — an import that fails after it began writing removes the
-// records it created and restores the members of each group it extended.
-// Before the fix the users it created stayed in the directory.
-func TestMigrateLegacySCIMFile_FailedImportRollsBack(t *testing.T) {
-	captureLog(t)
+// Spec: §6.3.1 — two replicas that start together with the same file end
+// with one import and one "imported earlier" log, and neither start is
+// refused. The other replica imports after this start found the marker
+// unrecorded and before it writes.
+func TestMigrateLegacySCIMFile_ReplicaImportsBetweenReadAndWrite(t *testing.T) {
+	buf := captureLog(t)
 	ctx := t.Context()
 	st := openTestSQLite(t)
-	dir := scim.NewDirectory(st)
-	bob, err := dir.CreateUser(ctx, "sole", scim.User{UserName: "bob@acme.com", Active: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	eng, err := dir.CreateGroup(ctx, "sole", scim.Group{DisplayName: "eng", MemberIDs: []string{bob.ID}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := writeLegacy(t, `{"users":[{"ID":"u-1","UserName":"alice@acme.com","Active":true}],
-"groups":[{"ID":"g-1","DisplayName":"eng","MemberIDs":["u-1"]},{"ID":"g-2","DisplayName":"finance","MemberIDs":["u-1"]}]}`)
-	if err := migrateLegacySCIMFile(ctx, groupWriteFails{st}, path, false, "sole"); err == nil {
-		t.Fatal("an import whose group write failed succeeded")
+	mine, theirs := writeLegacy(t, legacyDirectory), writeLegacy(t, legacyDirectory)
+	race := &racingReplica{Store: st, other: func() {
+		if err := migrateLegacySCIMFile(ctx, st, theirs, false, "sole"); err != nil {
+			t.Errorf("other replica: %v", err)
+		}
+	}}
+	if err := migrateLegacySCIMFile(ctx, race, mine, false, "sole"); err != nil {
+		t.Fatalf("this replica's start was refused: %v\n%s", err, buf)
 	}
 	users, _ := st.ListSCIMUsers(ctx, "sole")
-	g, _ := st.GetSCIMGroup(ctx, "sole", eng.ID)
-	if len(users) != 1 || !slices.Equal(g.MemberIDs, []string{bob.ID}) {
-		t.Fatalf("after the failed import: users %d, eng members %v; want only bob and eng restored", len(users), g.MemberIDs)
+	if len(users) != 2 || len(setAside(t, mine, "imported")) != 1 || len(setAside(t, theirs, "imported")) != 1 ||
+		strings.Count(buf.String(), "same content") != 1 || strings.Count(buf.String(), "imported into the metadata store") != 1 {
+		t.Fatalf("users %d; want one import and one already-imported log:\n%s", len(users), buf)
 	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("file moved after a failed import: %v", err)
+}
+
+// Spec: §6.3.1 — a replica whose different file finds the directory populated
+// by another replica that imported after this start read it imports nothing
+// and sets its file aside as unimported. Before the fix both files were
+// imported into one directory.
+func TestMigrateLegacySCIMFile_ReplicaWithAnotherFileImportsFirst(t *testing.T) {
+	buf := captureLog(t)
+	ctx := t.Context()
+	st := openTestSQLite(t)
+	mine := writeLegacy(t, `{"users":[{"ID":"u-7","UserName":"carol@acme.com","Active":true}]}`)
+	theirs := writeLegacy(t, legacyDirectory)
+	race := &racingReplica{Store: st, other: func() {
+		if err := migrateLegacySCIMFile(ctx, st, theirs, false, "sole"); err != nil {
+			t.Errorf("other replica: %v", err)
+		}
+	}}
+	if err := migrateLegacySCIMFile(ctx, race, mine, false, "sole"); err != nil {
+		t.Fatalf("this replica's start was refused: %v", err)
+	}
+	if _, err := st.GetSCIMUser(ctx, "sole", "u-7"); !errors.Is(err, store.ErrNotFound) || len(setAside(t, mine, "unimported")) != 1 {
+		t.Fatalf("u-7 lookup %v; want this replica's file set aside unimported\n%s", err, buf)
+	}
+}
+
+// Spec: §6.3.1 — replicas that start at once on one SQLite database with
+// identical files import once between them, and none is refused.
+func TestMigrateLegacySCIMFile_ConcurrentReplicaStarts(t *testing.T) {
+	buf := captureLog(t)
+	ctx := t.Context()
+	db := filepath.Join(t.TempDir(), "podium.db")
+	const replicas = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, replicas)
+	for range replicas {
+		st, err := store.OpenSQLite(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		path := writeLegacy(t, legacyDirectory)
+		wg.Go(func() { errs <- migrateLegacySCIMFile(ctx, st, path, false, "sole") })
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("a replica's start was refused: %v", err)
+		}
+	}
+	if n := strings.Count(buf.String(), "imported into the metadata store"); n != 1 {
+		t.Fatalf("%d imports among %d replicas, want 1:\n%s", n, replicas, buf)
 	}
 }
 
@@ -284,6 +335,46 @@ func TestRunSCIMImport_ConflictsAndMerge(t *testing.T) {
 	if code != 0 || !strings.Contains(out.String(), "u-1") || !strings.Contains(out.String(), bob.ID) || !slices.Equal(members(), []string{"bob@acme.com", "carol@acme.com"}) {
 		t.Fatalf("with --merge: exit %d, stdout %q, stderr %q, finance %v", code, out.String(), stderr.String(), members())
 	}
+	if !strings.Contains(out.String(), `added user u-2 ("carol@acme.com") to group `) {
+		t.Fatalf("with --merge the added membership is not printed: %q", out.String())
+	}
+}
+
+// Spec: §6.3.1, §13.12 — on a multi-tenant registry the import command
+// refuses without --all-records-into-this-tenant, because a file of an
+// earlier release holds every tenant's records, and imports with it. Before
+// the fix the command imported without the flag and refused the flag.
+func TestRunSCIMImport_MultiTenantNeedsTheConfirmation(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db := filepath.Join(dir, "podium.db")
+	t.Setenv("HOME", dir)
+	t.Setenv("PODIUM_REGISTRY_STORE", "sqlite")
+	t.Setenv("PODIUM_SQLITE_PATH", db)
+	t.Setenv("PODIUM_CONFIG_FILE", "")
+	t.Setenv("PODIUM_MULTI_TENANT", "true")
+	t.Setenv("PODIUM_IDENTITY_PROVIDER", "trusted-headers")
+	t.Setenv("PODIUM_TRUSTED_PROXY_SECRET", "a-proxy-secret-for-the-test")
+	acme := orgIDForName("acme")
+	st, err := store.OpenSQLite(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateTenant(ctx, store.Tenant{ID: acme, Name: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	file := writeLegacy(t, legacyDirectory)
+	var out, stderr bytes.Buffer
+	code := SCIMImportExitCode(&stderr, RunSCIMImport(ctx, []string{"--org", "acme", file}, &out))
+	if code != 1 || !strings.Contains(stderr.String(), "--all-records-into-this-tenant") {
+		t.Fatalf("without the flag: exit %d, stdout %q, stderr %q; want exit 1 naming the flag", code, out.String(), stderr.String())
+	}
+	stderr.Reset()
+	code = SCIMImportExitCode(&stderr, RunSCIMImport(ctx, []string{"--org", "acme", "--all-records-into-this-tenant", file}, &out))
+	if code != 0 {
+		t.Fatalf("with the flag: exit %d, stderr %q", code, stderr.String())
+	}
 }
 
 // markerFaults is a store whose data-migration marker reads or writes fail.
@@ -306,9 +397,8 @@ func (m markerFaults) SetDataMigrationApplied(ctx context.Context, name string, 
 	return m.Store.SetDataMigrationApplied(ctx, name, applied)
 }
 
-// Spec: §6.3.1, §13.4 — a start that cannot read or record the import's
-// marker, or whose import conflicts, refuses with config.scim_store_unavailable
-// naming each conflict, and the file stays in place.
+// Spec: §6.3.1, §13.4 — a start that cannot read the import's marker refuses
+// with config.scim_store_unavailable, and the file stays in place.
 func TestMigrateLegacySCIMFile_MarkerAndConflictRefusals(t *testing.T) {
 	captureLog(t)
 	ctx := t.Context()
@@ -321,9 +411,7 @@ func TestMigrateLegacySCIMFile_MarkerAndConflictRefusals(t *testing.T) {
 		st   store.Store
 		want string
 	}{
-		"marker read":  {markerFaults{Store: st, readErr: broken}, "store unavailable"},
-		"marker write": {markerFaults{Store: openTestSQLite(t), writeErr: broken}, "store unavailable"},
-		"conflict":     {st, `user u-1 ("alice@acme.com"): the tenant holds this id for userName "mallory@acme.com"`},
+		"marker read": {markerFaults{Store: st, readErr: broken}, "store unavailable"},
 	} {
 		path := writeLegacy(t, legacyDirectory)
 		err := migrateLegacySCIMFile(ctx, c.st, path, false, "sole")
