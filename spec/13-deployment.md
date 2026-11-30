@@ -128,7 +128,9 @@ Scale guidance:
 
 ## 13.7 CDN
 
-Presigned URLs are CDN-friendly. Recommend CloudFront / Fastly / Cloudflare in front of object storage for hot artifacts. Cache headers safe because content_hash keys are immutable.
+Presigned URLs are CDN-friendly. Recommend CloudFront / Fastly / Cloudflare in front of object storage for hot artifacts. The S3 backend stores each object with `Cache-Control: public, max-age=31536000, immutable`, which is safe because content_hash keys are immutable and a presigned URL is self-validating: any holder of the URL can fetch the bytes until it expires, whether a CDN serves them or the bucket does.
+
+A CDN in front of the registry itself does not cache its responses. Every control-plane response, and every response of the filesystem backend's authenticated `/objects/{content_hash}` route, depends on the caller's identity and carries the `private` cache directive (§7.2 *Response caching*), so a shared cache does not store it.
 
 ## 13.8 Observability
 
@@ -473,7 +475,7 @@ Selected via `PODIUM_OBJECT_STORE` (`s3` | `filesystem`).
 **URL mechanism by backend.** Both backends return `large_resources[*].presigned_url` values that the consumer follows to fetch bytes; the URL's authentication mechanism differs:
 
 - **S3 backend.** URLs are presigned with AWS Signature V4. The URL is self-validating: any caller that holds the URL can fetch until the signature expires (`PODIUM_PRESIGN_TTL_SECONDS`). Consumers do not send credentials when following the URL.
-- **Filesystem backend.** URLs point at the registry's authenticated `/objects/{content_hash}` route. There is no embedded signature or expiry; the consumer sends the same session token it used for `load_artifact`. The registry validates the token, confirms that the caller can see an artifact that owns the content hash, and serves the bytes. A bundled resource is owned by each artifact that bundles it. A §6.6 presigned manifest document is owned by each artifact that serves it through that channel. For a skill that document is its `SKILL.md`, and for every other type it is its stored `ARTIFACT.md`. A key the caller can see no owner of is answered exactly as a key that does not exist. The URL has no useful TTL of its own — it is bound to the caller's session, not to a clock.
+- **Filesystem backend.** URLs point at the registry's authenticated `/objects/{content_hash}` route. There is no embedded signature or expiry; the consumer sends the same session token it used for `load_artifact`. The registry validates the token, confirms that the caller can see an artifact that owns the content hash, and serves the bytes. A bundled resource is owned by each artifact that bundles it. A §6.6 presigned manifest document is owned by each artifact that serves it through that channel. For a skill that document is its `SKILL.md`, and for every other type it is its stored `ARTIFACT.md`. A key the caller can see no owner of is answered exactly as a key that does not exist. The URL has no useful TTL of its own — it is bound to the caller's session, not to a clock. The route answers with `Cache-Control: private, max-age=31536000, immutable` (§7.2 *Response caching*), so a shared cache in front of the registry never serves the bytes to another caller.
 
 The choice of backend is transparent to the response shape: both produce `{presigned_url, content_hash, size, content_type}` records and the consumer verifies `sha256(bytes) == content_hash` after fetch in both cases. Hosts that share a `large_resources` URL with another caller cannot grant access to bytes the other caller is not entitled to read on either backend.
 
