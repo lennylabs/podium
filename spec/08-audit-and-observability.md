@@ -24,7 +24,7 @@ Every significant event, each carrying a trace ID (W3C Trace Context):
 | `layer.attestation_mark_reset` | A §4.7.11 mark reset was applied: the previous mark, the previous attested commit, the commit the reset named, and the caller | Registry |
 | `layer.attestation_links_downgraded` | A §4.7.11 re-evaluation changed links of the layer to `unverified`: the cause, which is `cycle`, `policy_change`, or `start`, and the attestation digests of the links whose change applied | Registry |
 | `admin.granted`                | An admin grant was added or revoked                                | Registry |
-| `visibility.denied`            | A call was rejected because the requested resource was not visible | Registry |
+| `visibility.denied`            | A `load_artifact` request, or an item of a bulk load, was answered as not found, whether the ID does not exist or the resource is not visible to the caller. The event carries no field that tells the two apart (§13.8); an admin tells them apart with the diagnostic visibility override (§4.7.2) | Registry |
 | `freeze.break_glass`           | An admin used break-glass during a freeze window                   | Registry |
 | `user.erased`                  | Admin invoked the GDPR erasure command                             | Registry |
 | `registry.read_only_entered`   | Registry entered read-only mode (Postgres primary unreachable)     | Registry |

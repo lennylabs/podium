@@ -1015,8 +1015,8 @@ func TestHTTPAPI_EventsHeartbeat(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); ct != "application/x-ndjson" {
 		t.Fatalf("Content-Type=%q, want application/x-ndjson", ct)
 	}
-	if resp.Header.Get("Cache-Control") != "no-cache" {
-		t.Fatalf("missing Cache-Control: no-cache")
+	if got := resp.Header.Get("Cache-Control"); got != "private, no-cache" {
+		t.Fatalf("Cache-Control = %q, want private, no-cache", got)
 	}
 	if resp.Header.Get("X-Accel-Buffering") != "no" {
 		t.Fatalf("missing X-Accel-Buffering: no")

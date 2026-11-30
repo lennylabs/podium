@@ -116,7 +116,7 @@ A layer is the unit the registry ingests, orders, and removes. These commands ta
 |:--|:--|
 | `podium layer reingest <id>` | Pulls a fresh snapshot of the layer's source and ingests it. Standard error lists each conflicted or rejected artifact with its error code, and the command exits 1 when the cycle dropped an artifact. Standard output lists each artifact the cycle [removed](#remove-an-artifact). |
 | `podium layer reorder <id> [<id> ...]` | Sets precedence, lowest to highest. A layer declared in `registry.yaml` returns to its configured position at the next restart, so change its position in the file to make the order durable. |
-| `podium layer unregister <id>` | Soft-deletes the layer and the artifacts ingested from it. |
+| `podium layer unregister <id>` | Soft-deletes the layer and the artifacts ingested from it. An update or a reorder sent at the same time does not register the layer again: it is answered `registry.not_found` for that layer. |
 | `podium layer list --deleted` | Lists the unregistered layers that are still restorable. |
 | `podium layer restore <id>` | Restores an unregistered layer, and the artifacts the unregister removed, within the recovery window, `PODIUM_LAYER_RECOVERY_DAYS` days, 30 by default. An artifact an ingest removed before the unregister stays removed. A sweep purges the layer after the window. |
 
