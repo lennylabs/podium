@@ -12,6 +12,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/materialize"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
@@ -271,7 +272,7 @@ func setSkillMetadataVersion(src []byte, version string) ([]byte, error) {
 		return nil, fmt.Errorf("has no frontmatter block (%w)", err)
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(header, &doc); err != nil {
+	if err := yamlsafe.Unmarshal(header, &doc); err != nil {
 		return nil, fmt.Errorf("parse frontmatter: %w", err)
 	}
 	root, err := headerMapping(&doc)

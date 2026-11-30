@@ -1,0 +1,217 @@
+---
+title: Layer trust policy
+nav_order: 2
+description: "Require author attestations on a layer: register the layer's signers, adopt under warn before require, add a second requirement or required types, use a key-based signer, check bundles against the policy, and the rules a policy follows."
+---
+
+# Layer trust policy
+
+This page is for the registry operator who decides which signatures a layer's content needs before the registry ingests it. It shows how to give a layer a trust policy, adopt it under `warn`, and enforce it under `require`, and then covers the variants: a second signer, required types, and key-based signers. When it is finished, every ingest of the layer verifies the layer's bundles against the policy, as [Ingest verification](ingest) describes. The page assumes the terms of [How Podium uses them](../in-podium), and the example layer `finance` from `acme/finance-skills`.
+
+---
+
+## Require attestations on a layer
+
+### 1. Register the layer with its signers
+
+For a public repository on GitHub whose author ran `podium attest init`, the preset resolves the whole policy from the repository's record. Start under `warn`:
+
+```bash
+podium layer register --id finance --repo https://github.com/acme/finance-skills --root skills \
+  --trust-preset github-actions --trust warn
+```
+
+[Sign on GitHub Actions](../authors/github-actions#the-registration-preset) lists the policy the preset resolves. For any other signer, name it with the [trust policy flags](../../reference/cli#trust-policy-flags). A signer is an OIDC issuer and a certificate identity, split at the first `=`, with the source repository and the branch the certificate must record:
+
+```bash
+podium layer register --id finance --repo https://github.com/acme/finance-skills --ref podium/signed --root skills \
+  --trust warn \
+  --trust-signer 'https://token.actions.githubusercontent.com=https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main' \
+  --trust-source-repository-id 123456 --trust-source-owner-id 7890 \
+  --trust-source-repository-ref refs/heads/main
+```
+
+`podium layer update` takes the same trust flags apart from `--trust-preset`, so a layer that is already registered gets its policy from an update.
+
+### 2. Check the stored policy
+
+```bash
+podium layer show finance
+```
+
+The printed layer object carries `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root`, with the binding members the registry derived. After the next ingest it also carries the attestation record, with `"attestation_status": "ok"` once the bundles meet the policy. [Ingest verification](ingest) describes the record.
+
+### 3. Enforce it
+
+Once the status stays `ok`, switch the mode. The update keeps the stored requirements:
+
+```bash
+podium layer update --id finance --trust require
+```
+
+Under `require`, an ingest whose bundles fail the policy is refused, and the registry keeps serving the versions it already holds.
+
+---
+
+## The policy
+
+A layer's trust policy has these members, which the layer object reports and `podium layer show <id>` prints:
+
+| Member | Meaning |
+|:--|:--|
+| `trust_mode` | `none`, `warn`, or `require`. An empty value takes the stricter of the [tenant trust floor](tenant-floor)'s mode and `PODIUM_LAYER_TRUST_DEFAULT`, which defaults to `none`. |
+| `trust_requirements` | A list of requirements. A requirement has `signers`, an optional `predicate_type`, an optional `covers_layer`, and an optional `optional`. An artifact is verified when it meets every requirement that is not optional. |
+| `trust_require_types` | A list of artifact types, such as `hook` and `mcp-server`, whose failure drops the artifact under `warn` as under `require`. |
+| `trust_layer_root` | For a `local` layer, the `root` under which its content was signed. A `git` layer takes it from its `root`. |
+
+A signer has an OIDC `issuer` and a certificate `identity`, which are compared byte for byte with the signing certificate. It also has source binding members (`source_repository`, `source_repository_owner`, `source_repository_id`, and `source_repository_owner_id`, or `any_source: true`), a ref binding (`source_repository_ref`, or `any_ref: true`), and an optional `instance`, which names a Sigstore instance of `sigstore.instances` and defaults to `public-good`.
+
+- A signer whose identity is a URI, such as a workflow identity, names a source binding or `any_source`. A shared workflow's identity is issued to every repository that calls it, and the binding names the repository whose content counts.
+- A signer with a source binding also names `source_repository_ref` or `any_ref`. A caller on another branch of the bound repository obtains the same workflow identity, and the ref binding refuses it.
+- The identifier members hold the host's numeric identifiers. A repository or owner name can be registered again by another party after a rename or a deletion, and an identifier is not assigned twice, so the identifier members are the stronger binding.
+
+A layer registered at runtime takes the policy from the [trust policy flags](../../reference/cli#trust-policy-flags) of `podium layer register` and `podium layer update`, or from the `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root` members of the [layer endpoints](../../reference/http-api#layer-management).
+
+---
+
+## Variants
+
+### A layer declared in `registry.yaml`
+
+A layer declared in `registry.yaml` carries the policy in the keys of the same names. The registry applies the declaration at each start, and the layer endpoints refuse a trust change for it, so the declaration is the place to change it:
+
+```yaml
+registry:
+  layers:
+    - id: finance
+      source:
+        git:
+          repo: https://github.com/acme/finance-skills
+          ref: podium/signed
+          root: skills
+      trust_mode: require
+      trust_requirements:
+        - signers:
+            - issuer: https://token.actions.githubusercontent.com
+              identity: https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main
+              source_repository_id: "123456"
+              source_repository_owner_id: "7890"
+              source_repository_ref: refs/heads/main
+```
+
+### Several requirements
+
+A layer requires attestations from more than one signer by listing several requirements, such as a build attestation from the signing workflow and a scan attestation from a scanner with an identity of its own. Exactly one requirement sets `covers_layer: true`. Its signers attest the layer subject, and its statements list every artifact of the layer, so a state that no run of that signer produced is refused as a whole. Each other requirement is decided for each artifact, because a second signer can lag behind the first or decline an artifact:
+
+- Under `require`, an artifact that an additional requirement does not cover is dropped and reported with its code and the position of the requirement. An unchanged artifact keeps serving its stored version.
+- Under `warn`, such an artifact is stored with the outcome `failed`, which names the requirement.
+- A requirement with `optional: true` fails nothing. The registry verifies and links its bundles, so a consumer whose own policy trusts that signer finds them, and an artifact it does not cover is neither dropped nor reported. The covering requirement cannot be optional.
+
+```yaml
+      trust_mode: warn
+      trust_require_types: [hook, mcp-server]
+      trust_requirements:
+        - covers_layer: true
+          predicate_type: https://slsa.dev/provenance/v1
+          signers:
+            - issuer: https://token.actions.githubusercontent.com
+              identity: https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main
+              source_repository_id: "123456"
+              source_repository_ref: refs/heads/main
+        - predicate_type: https://acme.com/scan/v1
+          signers:
+            - issuer: https://accounts.acme.com
+              identity: scanner@acme.com
+        - optional: true
+          predicate_type: https://acme.com/review/v1
+          signers:
+            - issuer: https://accounts.acme.com
+              identity: review-bot@acme.com
+```
+
+A layer registered at runtime takes such a policy from a requirements file. `podium layer show <id> --requirements` writes the current requirements in that format, and `podium layer update --trust-requirements-file` sends the edited file:
+
+```bash
+podium layer show finance --requirements > requirements.json
+podium layer update --id finance --trust-requirements-file requirements.json --trust-require-type hook
+```
+
+A requirement states that one of its signers signed a statement of its predicate type over the artifact's bytes, and nothing about what the statement records. A scanner or a review signer that a requirement lists therefore signs only on a passing result.
+
+A party who serves the tracked ref can remove a second signer's bundle from a signed state. The changed artifacts that need it are then dropped, the unchanged ones keep their versions, and the removals of the signed state apply, which is also the state a lagging second signer produces. `attestation_dropped` and the output of `podium layer reingest` report the dropped artifacts. A layer that must apply a signed state whole or not at all uses the covering requirement alone.
+
+### Required types
+
+`trust_require_types` lets a layer run `warn` while its riskiest types are enforced. An artifact of a listed type that fails a requirement is dropped under `warn` as under `require`. When the layer step fails under `warn`, every artifact of a listed type is withheld: the cycle stores no version of it, reports it with the layer step's code, counts it in `attestation_dropped`, and removes no stored version of a listed type, so an unsigned or replayed state can neither change nor remove a hook. Each entry is a type the registry knows, a policy that lists one needs a requirement, and its `trust_mode` is not `none`. An artifact counts as a listed type when its manifest declares one or when the version the registry serves for its ID is of one, so a snapshot that declares a stored hook an `agent` is held to the hook's rule.
+
+> [!WARNING]
+> `trust_require_types` enforces nothing while the layer's mode resolves to `none`, which runs no attestation step. A layer with an empty `trust_mode` takes `PODIUM_LAYER_TRUST_DEFAULT`, so its list applies only while the default is `warn` or `require`. A registration or an update that leaves a layer in that state answers with a warning.
+
+### Key-based signers
+
+A signer can name a public key in place of an issuer and an identity. A key-based signer serves a private repository whose host offers no private Sigstore instance, such as a private GitHub repository outside GitHub Enterprise Cloud, and an air-gapped deployment. [Sign in other environments](../authors/other-environments#sign-with-a-key) gives the signing recipe.
+
+A key-based signer has the member `public_key` alone, a string that holds one PEM block of type `PUBLIC KEY`, as `cosign generate-key-pair` writes it to `cosign.pub`. The key is ECDSA on the P-256 curve, and a key of another algorithm or curve, a second block, and other text around the block are refused. In JSON the line breaks of the block are written as `\n`, and in `registry.yaml` the value is a block scalar:
+
+```yaml
+      trust_mode: require
+      trust_requirements:
+        - signers:
+            - public_key: |
+                -----BEGIN PUBLIC KEY-----
+                MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...
+                -----END PUBLIC KEY-----
+```
+
+`podium layer register --trust-public-key cosign.pub` and `podium layer update --trust-public-key cosign.pub` read the block from the file. The flag is repeatable and can stand beside `--trust-signer` in one requirement.
+
+A key-signed bundle carries its time inside the signed statement, in the signed-time subject that `podium attest --signed-time` adds. The registry reads no timestamp of a key-signed bundle, because any holder of the bundle can replace a timestamp, which lies outside the signed bytes. The layer step accepts a key-signed layer subject only while its signed time is not later than the registry's clock plus `PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE`, which defaults to `5m`. A later one is refused with `ingest.attestation_stale` and the constraint `signed_time_ahead`, so a signing machine whose clock runs ahead of the registry's by more than the allowance fails closed.
+
+The bundle's public key hint and the `keyid` of its signature lie outside the signed bytes, and the registry reads neither: it verifies each bundle under the key of each key-based signer of the policy. The served `signer` of a key-signed link holds an empty `instance` and `issuer` and the key's identifier as `identity`, which is `sha256:` and the SHA-256 digest of the key's DER encoding.
+
+- Two keys that sign one predicate type have separate links, so a rotation lists the old and the new key until every artifact is signed with the new one.
+- A key carries no proof of the time at which it signed, so a policy trusts a key for as long as it lists the key, and the signatures of a removed key stop counting at once.
+- A [tenant trust floor](tenant-floor) entry names an issuer, so it matches no key-based signer, and a layer under a floor with a signer list cannot name one.
+- A cycle under `none` links no key-signed bundle.
+
+### Checking bundles against the policy
+
+`podium layer show <id> --requirements` writes a registered layer's requirements, with the binding members the registry derived, as a requirements file. `podium attest check --requirements` reads the file and verifies each bundle in the layer's attestation directory against those signers, so a signing workflow or a pull-request check finds a bundle the policy would refuse before the content reaches the registry. The check reads the layer subject and the packages from the covering requirement's bundles, and it also fails for each package that an additional requirement that is not optional does not cover:
+
+```bash
+podium layer show finance --requirements > requirements.json
+podium attest check --root skills --requirements requirements.json
+```
+
+[`podium attest check`](../../reference/cli#podium-attest-check) describes the check.
+
+---
+
+## Details
+
+### Derived source binding
+
+A workflow in the layer's own repository needs no explicit binding. When a signer of a `git` layer has a URI identity that begins with the layer's repository URL followed by `/.github/workflows/`, and names no source binding and no `any_source`, the registry sets `source_repository` to the repository URL. When the signer also names no ref binding, the registry sets `source_repository_ref` to the part of the identity after its last `@`. The stored policy holds the derived members, and `podium layer show` prints them.
+
+The registry derives the binding only from a repository URL of the form `https://<host>/<owner>/<repo>`, optionally followed by `.git` or `/` but not both, with no user information, port or empty port, query, fragment, or percent-escape, and with a host that does not end with a dot. The host is a sequence of dot-separated labels, each of ASCII letters, digits, and `-` that neither begins nor ends with `-`. The owner and repository names hold only ASCII letters, digits, `.`, `_`, and `-`, and neither is `.` or `..`. The `.git` suffix is matched in lower case alone, so a URL ending in `.GIT` derives nothing. An SSH URL or an scp-like address derives nothing, so a signer of such a layer names its binding. A URL whose letter case differs from the repository's name on the host derives a binding that matches no certificate.
+
+### Policy rules
+
+A registration or an update whose policy breaks one of these rules is refused with `registry.invalid_argument`, and a declared layer whose policy breaks one refuses the registry start with `config.invalid_layer_trust`:
+
+- A `trust_mode` of `warn` or `require` needs a requirement, and a requirement needs at least one signer. At the layer endpoints an empty `trust_mode` counts as `PODIUM_LAYER_TRUST_DEFAULT`, so while the default is `warn` or `require`, a registration or an update that leaves a layer with no mode and no requirement is refused. A declared layer in that state starts, and the start log names it.
+- A policy with several requirements sets `covers_layer: true` on exactly one of them, and that requirement does not set `optional: true`.
+- Each entry of `trust_require_types` names an artifact type the registry knows, no entry is listed twice, and a policy that lists a type has a requirement and a `trust_mode` other than `none`.
+- A signer names an `issuer` and an `identity`, and the binding rules above hold after the derivation. A [key-based signer](#key-based-signers) names a `public_key` that holds one PEM block of an ECDSA P-256 key and no other member, an `instance` included.
+- A signer that sets `any_source` names no source binding member, and one that sets `any_ref` names no `source_repository_ref`.
+- A certificate signer's `instance` is one the registry configures.
+- A `git` layer sets no `trust_layer_root`. A `trust_layer_root` neither begins nor ends with `/` and holds no empty, `.`, or `..` segment, and is valid UTF-8 with no white space, control character, or backslash.
+- A requirement or a signer holds no member of another name, including one reached through a YAML alias.
+- A request body or a `registry.yaml` layer entry holds no member that reads as a trust member and is none, such as `trust_mod` or `trust-mode`: a member whose name, with letters folded to lower case and each `-` read as `_`, begins with `trust`. In a layer entry this includes a key taken through a YAML merge key (`<<`), and an entry whose merge keys nest more than 16 deep is refused. A request body matches `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root` without regard to letter case and refuses one carried twice, and `trust_mode` and `trust_layer_root` refuse `null`.
+- The layer endpoints refuse a trust change for a layer declared in `registry.yaml`, whose declaration sets its policy at each start. A request that restates the stored policy, such as a layer object returned as read, is admitted. A registration under a declared ID without trust members keeps the declared policy, is checked against its source type, and is refused when it changes the layer's source while the declaration holds a requirement.
+
+An update that changes no trust member does not re-check the stored policy, so a policy whose instance was later removed from `registry.yaml` does not block an unrelated update. A layer whose empty mode `PODIUM_LAYER_TRUST_DEFAULT` resolves to `warn` or `require` and that has no requirement is logged as a warning at each start.
+
+### Who can change the policy
+
+Changing the policy of an admin-defined layer requires the tenant `admin` role, and the owner of a user-defined layer changes its own. A change is recorded on the layer's audit event with the previous and the new policy. [Trust policy updates](../../reference/cli#trust-policy-updates) in the CLI reference states how `podium layer update` replaces or keeps each member.

@@ -45,13 +45,12 @@ import (
 	"syscall"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"github.com/lennylabs/podium/internal/buildinfo"
 	"github.com/lennylabs/podium/internal/revmark"
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
@@ -2407,7 +2406,7 @@ func manifestContext(frontmatter string) map[string]any {
 		return nil
 	}
 	var m map[string]any
-	if err := yaml.Unmarshal(fm, &m); err != nil {
+	if err := yamlsafe.Unmarshal(fm, &m); err != nil {
 		return nil
 	}
 	return m

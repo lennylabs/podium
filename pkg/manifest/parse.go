@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // Common parser errors. Tests assert against these sentinels via errors.Is.
@@ -83,7 +85,7 @@ func FrontmatterFields(src []byte, names []string) map[string]string {
 		return nil
 	}
 	var all map[string]yaml.Node
-	if err := yaml.Unmarshal(fm, &all); err != nil {
+	if err := yamlsafe.Unmarshal(fm, &all); err != nil {
 		return nil
 	}
 	out := make(map[string]string, len(names))
@@ -113,8 +115,8 @@ func ParseArtifact(src []byte) (*Artifact, error) {
 		return nil, err
 	}
 	a := &Artifact{}
-	if err := yaml.Unmarshal(fm, a); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidYAML, err)
+	if err := yamlsafe.Unmarshal(fm, a); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidYAML, err)
 	}
 	a.Body = string(body)
 	return a, nil
@@ -130,8 +132,8 @@ func ParseSkill(src []byte) (*Skill, error) {
 		return nil, err
 	}
 	s := &Skill{}
-	if err := yaml.Unmarshal(fm, s); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidYAML, err)
+	if err := yamlsafe.Unmarshal(fm, s); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidYAML, err)
 	}
 	s.Body = string(body)
 	return s, nil
@@ -159,7 +161,7 @@ func (s *SchemaRef) UnmarshalYAML(node *yaml.Node) error {
 		var aux struct {
 			Ref string `yaml:"$ref"`
 		}
-		if err := node.Decode(&aux); err != nil {
+		if err := yamlsafe.Decode(node, &aux); err != nil {
 			return err
 		}
 		s.Ref = aux.Ref
@@ -177,8 +179,8 @@ func ParseDomain(src []byte) (*Domain, error) {
 		return nil, err
 	}
 	d := &Domain{}
-	if err := yaml.Unmarshal(fm, d); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidYAML, err)
+	if err := yamlsafe.Unmarshal(fm, d); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidYAML, err)
 	}
 	d.Body = string(body)
 	return d, nil

@@ -6,6 +6,8 @@ import (
 	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // nonStringValueMaxRunes caps NonStringMetadata.Value. A nested value can be
@@ -35,7 +37,7 @@ func (s *Skill) UnmarshalYAML(value *yaml.Node) error {
 		Metadata    yaml.Node `yaml:"metadata"`
 		WhenToUse   yaml.Node `yaml:"when_to_use"`
 	}
-	if err := value.Decode(&aux); err != nil {
+	if err := yamlsafe.Decode(value, &aux); err != nil {
 		return err
 	}
 	md, nested, err := decodeSkillMetadataNode(&aux.Metadata)
@@ -62,7 +64,7 @@ func (s *Skill) decodeTopLevelWhenToUse(n *yaml.Node) error {
 		s.WhenToUseNonString = &NonStringMetadata{Key: "when_to_use", Kind: nodeKindName(v), Value: flowValue(v)}
 		return nil
 	}
-	return n.Decode(&s.WhenToUse)
+	return yamlsafe.Decode(n, &s.WhenToUse)
 }
 
 // decodeSkillMetadataNode splits the metadata node n into the string-valued
@@ -81,7 +83,7 @@ func decodeSkillMetadataNode(n *yaml.Node) (map[string]string, []NonStringMetada
 		}}
 	}
 	var values map[string]yaml.Node
-	if err := n.Decode(&values); err != nil {
+	if err := yamlsafe.Decode(n, &values); err != nil {
 		return nil, nil, err
 	}
 	md := make(map[string]string, len(values))
@@ -101,7 +103,7 @@ func decodeSkillMetadataNode(n *yaml.Node) (map[string]string, []NonStringMetada
 		vn := resolveAlias(&v)
 		if vn.Kind == yaml.ScalarNode {
 			var str string
-			if err := v.Decode(&str); err != nil {
+			if err := yamlsafe.Decode(&v, &str); err != nil {
 				return nil, nil, err
 			}
 			md[key] = str

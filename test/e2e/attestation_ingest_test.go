@@ -1,6 +1,7 @@
 package e2e
 
-// End-to-end coverage for §4.7.11 ingest verification through the compiled
+// End-to-end tests for docs/signing-and-attestation/registry/ingest.md
+// (D-attest-ingest): §4.7.11 ingest verification through the compiled
 // binary: a startup ingest that the layer step refuses under require, which
 // does not abort the start; the attestation record that `podium layer show`
 // prints with its next step; the exit status and envelope of `podium layer

@@ -6,8 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"gopkg.in/yaml.v3"
-
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/layer"
 )
 
@@ -59,7 +58,7 @@ func readLayerVisibility(dir string) (Visibility, bool, error) {
 // each caller applies on its own terms.
 func ParseLayerVisibility(data []byte) (Visibility, error) {
 	var cfg layerConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	if err := yamlsafe.Unmarshal(data, &cfg); err != nil {
 		return Visibility{}, fmt.Errorf("%w: %s: %v", ErrConfigInvalid, layerConfigFileName, err)
 	}
 	return cfg.Visibility, nil
