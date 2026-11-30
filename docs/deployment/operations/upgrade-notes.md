@@ -174,6 +174,14 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 - White space around an entry is kept and matched as written, as in 0.7.0.
 - A rollback to 0.7.0 needs no step.
 
+### Users entry of a user-defined layer
+
+From 0.8.0, the registry matches the implicit `users` entry of a user-defined layer against a caller's subject only. The entry holds the registrant's verified subject. 0.7.0 also matched it against the caller's email, so a caller whose email claim equaled the registrant's subject saw the registrant's layer in search, in `load_artifact`, on the layer list, and on the change-event stream.
+
+- The registrant keeps access to its own layers, because its subject equals the entry.
+- A `users` entry of an admin-defined layer still matches a caller's subject or email. Review each admin-defined layer's `users` entries when the identity provider lets an account choose its subject or set its email, because an entry that equals one account's subject and another account's email admits both.
+- A rollback to 0.7.0 needs no step.
+
 ### Skills whose `SKILL.md` is missing or does not parse
 
 From 0.8.0, an artifact whose `ARTIFACT.md` declares `type: skill` and whose directory holds no `SKILL.md` is refused on its own under the unparseable-manifest rule, as an artifact whose `SKILL.md` does not parse already was. 0.7.0 failed the whole layer instead.
