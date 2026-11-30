@@ -7,32 +7,16 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 )
 
-// MarkLegacyVectors records that the vector backend holds vectors of tenant
-// that record no layer, which no search query matches (§4.7). Every search of
-// the tenant then reports Degraded until a full re-embed completes.
+// hasLegacyVectors reports whether the tenant may hold vectors written without
+// a layer, which no search matches (§4.7). The mark lives in the metadata
+// store, so every replica reads the same answer. A mark that cannot be read
+// counts as set: search then reports degraded rather than a result it cannot
+// vouch for.
 //
 // Spec: §4.7
-func (r *Registry) MarkLegacyVectors(tenant string) {
-	r.legacyMu.Lock()
-	defer r.legacyMu.Unlock()
-	if r.legacyVectors == nil {
-		r.legacyVectors = map[string]bool{}
-	}
-	r.legacyVectors[tenant] = true
-}
-
-// clearLegacyVectors drops the tenant's layerless-vector mark.
-func (r *Registry) clearLegacyVectors(tenant string) {
-	r.legacyMu.Lock()
-	defer r.legacyMu.Unlock()
-	delete(r.legacyVectors, tenant)
-}
-
-// hasLegacyVectors reports whether the tenant is marked by MarkLegacyVectors.
-func (r *Registry) hasLegacyVectors(tenant string) bool {
-	r.legacyMu.Lock()
-	defer r.legacyMu.Unlock()
-	return r.legacyVectors[tenant]
+func (r *Registry) hasLegacyVectors(ctx context.Context, tenant string) bool {
+	marked, err := r.store.VectorLayerMark(ctx, tenant)
+	return marked || err != nil
 }
 
 // ReembedDomains re-embeds every DOMAIN.md of the tenant in ctx into the

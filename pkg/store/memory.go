@@ -24,6 +24,9 @@ type Memory struct {
 	// vectorPending is the §4.7.2 transactional vector outbox, keyed like
 	// manifests (tenant/artifact@version).
 	vectorPending map[string]VectorPending
+	// vectorLayerMarks names the tenants marked as possibly holding vectors
+	// without a layer (§4.7).
+	vectorLayerMarks map[string]bool
 	// migrations holds the §13.4 data-migration markers, keyed by name. It
 	// is store-wide rather than per tenant, and mu guards it like every
 	// other map here.

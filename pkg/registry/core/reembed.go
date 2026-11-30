@@ -191,7 +191,9 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	// clears the tenant's layerless-vector warning, and search stops
 	// reporting degraded.
 	if len(res.Failed) == 0 && !opts.OnlyIfMissing && opts.Since.IsZero() {
-		r.clearLegacyVectors(r.TenantFor(ctx))
+		if err := r.store.SetVectorLayerMark(ctx, r.TenantFor(ctx), false); err != nil {
+			log.Printf("reembed: clear the layerless-vector mark of tenant %s: %v", r.TenantFor(ctx), err)
+		}
 	}
 	// Spec: §7.3.1 — a full pass computes the overlap records of every
 	// artifact it re-embedded, so records of a replaced model are recomputed

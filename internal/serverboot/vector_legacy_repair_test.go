@@ -82,7 +82,7 @@ func TestRepairLegacyVectors_BackfillsCollocatedStores(t *testing.T) {
 			reg := core.New(st, "t", []layer.Layer{{ID: "live", Precedence: 1, Visibility: layer.Visibility{Public: true}}}).
 				WithVectorSearch(vec, topicEmbedder{})
 
-			repairLegacyVectors(ctx, st, vec, reg, []string{"live", "declared"})
+			repairLegacyVectors(ctx, legacyRepair{st: st, vec: vec, reg: reg, staticLayers: []string{"live", "declared"}})
 
 			want := map[string]string{"live/a@1.0.0": "live", "unreg/a@1.0.0": "unreg", "declared/a@1.0.0": "declared"}
 			deadline := time.Now().Add(5 * time.Second)
@@ -138,7 +138,7 @@ type detectOnly struct {
 
 // Spec: §4.7 — on a backend that can only detect layerless vectors, the
 // registry prepares the backend, and a tenant that holds such vectors reports
-// its searches as degraded; a failed check marks nothing.
+// its searches as degraded.
 func TestRepairLegacyVectors_DetectsOnManagedBackends(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemory()
@@ -152,7 +152,8 @@ func TestRepairLegacyVectors_DetectsOnManagedBackends(t *testing.T) {
 	vec := detectOnly{Provider: mem, legacyDetector: det}
 	reg := core.New(st, "t", []layer.Layer{{ID: "pub", Precedence: 1, Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(vec, topicEmbedder{})
-	repairLegacyVectors(ctx, st, vec, reg, nil)
+	prepareVectorBackend(ctx, vec)
+	repairLegacyVectors(ctx, legacyRepair{st: st, vec: vec, reg: reg})
 	if !det.prepared {
 		t.Errorf("Prepare was not called at startup")
 	}
@@ -167,12 +168,6 @@ func TestRepairLegacyVectors_DetectsOnManagedBackends(t *testing.T) {
 		t.Errorf("degraded: t=%v u=%v, want only t", degraded("t"), degraded("u"))
 	}
 
-	failing := &legacyDetector{err: errors.New("unreachable")}
-	reg2 := core.New(st, "t", nil).WithVectorSearch(detectOnly{Provider: mem, legacyDetector: failing}, topicEmbedder{})
-	repairLegacyVectors(ctx, st, detectOnly{Provider: mem, legacyDetector: failing}, reg2, nil)
-	if res, _ := reg2.SearchArtifacts(ctx, publicIdentity, core.SearchArtifactsOptions{Query: "x"}); res.Degraded {
-		t.Errorf("a failed check marked the tenant degraded")
-	}
 }
 
 var publicIdentity = layer.Identity{IsPublic: true}
@@ -188,16 +183,16 @@ func TestRepairLegacyVectors_StoreErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := core.New(store.NewMemory(), "t", nil).WithVectorSearch(mem, topicEmbedder{})
-	repairLegacyVectors(ctx, tenantListFails{store.NewMemory()}, mem, reg, nil)
+	repairLegacyVectors(ctx, legacyRepair{st: tenantListFails{store.NewMemory()}, vec: mem, reg: reg})
 	st := layerListFails{store.NewMemory()}
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	repairLegacyVectors(ctx, st, mem, reg, nil)
+	repairLegacyVectors(ctx, legacyRepair{st: st, vec: mem, reg: reg})
 	if rows, _ := mem.RowsWithoutLayer(ctx, "t"); len(rows) != 1 {
 		t.Errorf("rows without a layer after failed repairs = %v, want the row unchanged", rows)
 	}
-	if _, err := backfillVectorLayers(ctx, manifestListFails{store.NewMemory()}, mem, mem, "t", nil); err == nil {
+	if _, err := backfillVectorLayers(ctx, manifestListFails{store.NewMemory()}, mem, "t", layerlessRows(t, mem, "t"), nil); err == nil {
 		t.Errorf("backfill with a failing manifest listing returned no error")
 	}
 }

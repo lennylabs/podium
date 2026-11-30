@@ -67,7 +67,7 @@ func (q *Qdrant) HasRowsWithoutLayer(ctx context.Context, tenantID string) (bool
 			{"key": "tenant_id", "match": map[string]any{"value": tenantID}},
 			{"is_empty": map[string]any{"key": "layer"}},
 		}},
-		"exact": false,
+		"exact": true,
 	}
 	raw, err := q.doJSON(ctx, http.MethodPost, fmt.Sprintf("/collections/%s/points/count", q.Collection), body)
 	if err != nil {

@@ -55,7 +55,9 @@ func TestSearch_LegacyVectorsReportDegradedUntilFullReembed(t *testing.T) {
 	}
 	reg := core.New(st, "t", []layer.Layer{{ID: "pub", Precedence: 1, Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(v, scriptedEmbedder{dim: dim, vecs: map[string][]float32{"zebra": q}})
-	reg.MarkLegacyVectors("t")
+	if err := st.SetVectorLayerMark(ctx, "t", true); err != nil {
+		t.Fatal(err)
+	}
 	arts, err := reg.SearchArtifacts(ctx, publicID, core.SearchArtifactsOptions{Query: "zebra", TopK: 5})
 	if err != nil || !arts.Degraded || len(arts.Results) != 1 {
 		t.Fatalf("search_artifacts while marked = %+v, %v; want degraded with the vector match", arts, err)

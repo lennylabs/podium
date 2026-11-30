@@ -1439,8 +1439,15 @@ func run(ctx context.Context, stop func()) error {
 			// separate embedding provider is wired.
 			log.Printf("hybrid search: vector=%s self-embedding=%s", vecProvider.ID(), cfg.vectorInferenceModel)
 		}
-		// Spec: §4.7 — repair or report the vectors that record no layer.
-		repairLegacyVectors(ctx, st, vecProvider, registry, layerIDs(bootLayers))
+		// Spec: §4.7 — prepare the backend's schema, then repair or report
+		// the vectors that record no layer in the background, so startup is
+		// not held per tenant. The tenant's mark in the metadata store keeps
+		// its searches degraded until the repair or the check finishes.
+		prepareVectorBackend(ctx, vecProvider)
+		go repairLegacyVectors(ctx, legacyRepair{
+			st: st, vec: vecProvider, reg: registry, staticLayers: layerIDs(bootLayers),
+			retry: time.Duration(cfg.vectorLayerCheckInterval) * time.Second,
+		})
 	} else {
 		// §13.10 / §13.12: no vector backend is wired, so the registry serves
 		// BM25-only keyword search. This is the --no-embeddings / empty
@@ -2570,6 +2577,10 @@ type Config struct {
 	// §4.7 / §13.12 PODIUM_VECTOR_SEARCH_MAX_ROWS: the most vector rows one
 	// search reads while it widens its window (default 1000).
 	vectorSearchMaxRows int
+	// §4.7 / §13.12 PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS: the interval
+	// at which a layerless-vector check that could not answer runs again
+	// (default 300).
+	vectorLayerCheckInterval int
 	// §13.10 standalone bootstrap layer path. When non-empty,
 	// Run() opens the filesystem registry at the path, ingests
 	// every resolved layer, and persists a store.LayerConfig per
@@ -2868,6 +2879,9 @@ func LoadConfig() *Config {
 		vectorOutboxLagDepth: envInt("PODIUM_VECTOR_OUTBOX_LAG_DEPTH", 100),
 		vectorOutboxLagAge:   envInt("PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS", 300),
 		vectorSearchMaxRows:  envInt("PODIUM_VECTOR_SEARCH_MAX_ROWS", core.DefaultVectorSearchMaxRows),
+
+		vectorLayerCheckInterval: envInt("PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS", defaultVectorLayerCheckSeconds),
+
 		// §13.10 standalone bootstrap layer path.
 		layerPath: os.Getenv("PODIUM_LAYER_PATH"),
 		// §13.1.1 evaluation-stack bootstrap admins.

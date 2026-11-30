@@ -186,6 +186,8 @@ var orgTableStmts = append([]string{
 		search_hits BIGINT NOT NULL DEFAULT 0,
 		PRIMARY KEY (tenant_id, day, layer, artifact_id, client_kind, harness)
 	)`,
+	// Spec: §4.7 — the layerless-vector mark of the tenant.
+	vectorLayerMarksTable,
 }, attestationTableStmts("BYTEA", "TIMESTAMPTZ")...) // Spec: §4.7.11 (Attestation storage)
 
 // orgIndexStmts create the per-org indexes after the org tables and the

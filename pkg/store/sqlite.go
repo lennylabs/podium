@@ -238,6 +238,8 @@ func (s *SQLite) applySchema() error {
 			ON vector_pending(next_retry_at)`,
 	}
 	// Spec: §4.7.11 (Attestation storage, Root record).
+	// Spec: §4.7 — the layerless-vector mark of a tenant.
+	tableStmts = append(tableStmts, vectorLayerMarksTable)
 	tableStmts = append(tableStmts, attestationTableStmts("BLOB", "TEXT")...)
 	tableStmts = append(tableStmts, rootRecordTableStmt("attestation_roots", "TEXT"))
 	for _, sql := range tableStmts {

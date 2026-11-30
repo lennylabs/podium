@@ -30,5 +30,12 @@ func TestLayerBackfiller_ReportsUnreadableStore(t *testing.T) {
 		if _, err := b.RowsWithoutLayer(ctx, "t"); !errors.Is(err, vector.ErrUnreachable) {
 			t.Errorf("%s: RowsWithoutLayer on a closed store = %v, want ErrUnreachable", name, err)
 		}
+		row := vector.RowKey{ArtifactID: "a", Version: "1.0.0"}
+		if err := b.SetLayers(ctx, "t", []vector.LayerAssignment{{Row: row, Layer: "l"}}); err == nil {
+			t.Errorf("%s: SetLayers on a closed store returned no error", name)
+		}
+		if err := b.DeleteRows(ctx, "t", []vector.RowKey{row}); err == nil {
+			t.Errorf("%s: DeleteRows on a closed store returned no error", name)
+		}
 	}
 }
