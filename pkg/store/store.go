@@ -545,36 +545,50 @@ type Store interface {
 	ListAdminGrants(ctx context.Context, orgID string) ([]AdminGrant, error)
 
 	// Layer configs (§4.6 layer list, managed via the layer CLI).
+	//
+	// PutLayerConfig is the registration write. It inserts cfg, or replaces
+	// the row the store holds for the layer, live or soft-deleted, with cfg,
+	// DeletedAt included, so a registration under the ID of an unregistered
+	// layer registers it again. Besides DeleteLayerConfig,
+	// RestoreLayerConfig, and MigrateLayerConfig it is the only layer write
+	// that changes DeletedAt. A register and a registry start that seeds a
+	// layer use it; a write built from a row read earlier uses one of the
+	// writes below, which act on a live row only (§7.3.1 Writes on an
+	// unregistered layer).
 	PutLayerConfig(ctx context.Context, cfg LayerConfig) error
-	// PutLayerConfigKeepingVisibility writes cfg as PutLayerConfig does,
-	// except that a row the store holds, live or soft-deleted, keeps its
-	// visibility fields, VisibilitySource, and VisibilityPending, so a write
-	// built from a row read earlier does not put back a visibility another
-	// writer has changed since. A row the store does not hold is written as
-	// given. Reorder and an update that carries no visibility member use it
-	// (§4.7.11 Visibility of a path-bootstrapped layer).
+	// PutLayerConfigKeepingVisibility writes cfg over the live row of the
+	// layer, except that the row keeps its visibility fields,
+	// VisibilitySource, and VisibilityPending, so a write built from a row
+	// read earlier does not put back a visibility another writer has changed
+	// since. It keeps the row live whatever DeletedAt cfg carries, and it
+	// returns ErrNotFound, writing nothing, when the store holds no live row
+	// for the layer, absent or soft-deleted. Reorder and an update that
+	// carries no visibility member use it (§4.7.11 Visibility of a
+	// path-bootstrapped layer, §7.3.1 Writes on an unregistered layer).
 	PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error
 	// SetLayerVisibilityIf sets the visibility members of the layer row,
 	// live or soft-deleted, to next while they equal expect, and returns
 	// ErrVisibilityChanged, changing nothing, otherwise, and ErrNotFound for
 	// a row the store does not hold. Lists compare in their stored form.
 	SetLayerVisibilityIf(ctx context.Context, tenantID, layerID string, expect, next VisibilityState) error
-	// PutLayerConfigIf writes cfg as PutLayerConfig does, in one store
-	// write, only while the held row's visibility members equal expect. It
-	// returns ErrVisibilityChanged, writing nothing, when they differ, and
-	// ErrNotFound for a row the store does not hold. An update that carries
-	// a visibility member uses it, so a refused write leaves the whole row
-	// as it was (§7.3.1).
+	// PutLayerConfigIf writes cfg over the live row of the layer, in one
+	// store write, only while the row's visibility members equal expect. It
+	// keeps the row live whatever DeletedAt cfg carries. It returns
+	// ErrVisibilityChanged, writing nothing, when they differ, and
+	// ErrNotFound, writing nothing, when the store holds no live row for the
+	// layer. An update that carries a visibility member uses it, so a
+	// refused write leaves the whole row as it was (§7.3.1).
 	PutLayerConfigIf(ctx context.Context, cfg LayerConfig, expect VisibilityState) error
-	// PutLayerConfigIfTrust writes cfg in one store write only while the
-	// held row's trust requirements equal expect in their stored form, and
-	// returns ErrTrustRequirementsChanged, writing nothing, when they
-	// differ, and ErrNotFound for a row the store does not hold. With vis
-	// nil the write keeps the held visibility members, as
-	// PutLayerConfigKeepingVisibility does; with vis set it also applies
-	// only while they equal *vis, as PutLayerConfigIf does. An update that
-	// carries expected_trust_requirements uses it, so a requirement another
-	// writer stored after the update's read is not dropped (§7.3.1).
+	// PutLayerConfigIfTrust writes cfg over the live row of the layer, in
+	// one store write, only while the row's trust requirements equal expect
+	// in their stored form, and returns ErrTrustRequirementsChanged, writing
+	// nothing, when they differ, and ErrNotFound, writing nothing, when the
+	// store holds no live row for the layer. With vis nil the write keeps the
+	// held visibility members, as PutLayerConfigKeepingVisibility does; with
+	// vis set it also applies only while they equal *vis, as
+	// PutLayerConfigIf does. An update that carries
+	// expected_trust_requirements uses it, so a requirement another writer
+	// stored after the update's read is not dropped (§7.3.1).
 	PutLayerConfigIfTrust(ctx context.Context, cfg LayerConfig, expect []TrustRequirement, vis *VisibilityState) error
 	GetLayerConfig(ctx context.Context, tenantID, id string) (LayerConfig, error)
 	ListLayerConfigs(ctx context.Context, tenantID string) ([]LayerConfig, error)

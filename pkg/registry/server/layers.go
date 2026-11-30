@@ -1872,6 +1872,13 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// landed after the read above stays in force.
 	stored, prior, err := e.writeUpdatedLayer(r.Context(), before, cfg, vis, trustConditional)
 	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// Spec: §7.3.1 (Writes on an unregistered layer) — an unregister
+		// that landed after the read above leaves the layer unregistered;
+		// the update stores nothing and is answered as for a layer that is
+		// not registered.
+		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
+		return
 	case errors.Is(err, store.ErrTrustRequirementsChanged):
 		writeErrorDetails(w, http.StatusBadRequest, "registry.invalid_argument", trustRequirementsChangedMessage(cfg.ID), trustRequirementsChangedDetails())
 		return
@@ -2457,13 +2464,20 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var unregistered []string
 	for i, id := range req.Order {
 		l := byID[id]
 		l.Order = (i + 1) * 10
 		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes
 		// that keep the visibility) — the row was read above, so the write
 		// keeps the stored visibility members a cycle may have changed since.
-		if err := e.store.PutLayerConfigKeepingVisibility(r.Context(), l); err != nil {
+		// Spec: §7.3.1 (Writes on an unregistered layer) — a layer
+		// unregistered since the read stays unregistered, and the reorder
+		// writes the order of every other layer it names.
+		switch err := e.store.PutLayerConfigKeepingVisibility(r.Context(), l); {
+		case errors.Is(err, store.ErrNotFound):
+			unregistered = append(unregistered, id)
+		case err != nil:
 			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 			return
 		}
@@ -2477,7 +2491,11 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	// renumbers every named layer to (i + 1) * 10 whatever the result, so a
 	// tenant whose orders were seeded otherwise would report a change on a
 	// reorder that changed no precedence.
-	if !slices.Equal(precedenceSequence(layers), precedenceSequence(updated)) {
+	//
+	// A layer unregistered during the reorder leaves both sequences out of
+	// the comparison, so the unregister alone records no reorder event.
+	held := slices.DeleteFunc(slices.Clone(layers), func(l store.LayerConfig) bool { return slices.Contains(unregistered, l.ID) })
+	if !slices.Equal(precedenceSequence(held), precedenceSequence(updated)) {
 		e.emitAudit(r, audit.EventLayerConfigChanged,
 			strings.Join(req.Order, ","), map[string]string{"action": "reorder"})
 		// Spec: §7.6 — the scope names every reordered layer, in request
@@ -2485,6 +2503,10 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 		// see at least one of them and rewrites `layer` to that subset.
 		scope := core.EventScope{TenantID: tenantID, Layers: req.Order}
 		e.publishConfigChanged(r.Context(), scope, strings.Join(req.Order, ","), "reorder")
+	}
+	if len(unregistered) > 0 {
+		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+unregistered[0])
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, caller, updated)})
 }

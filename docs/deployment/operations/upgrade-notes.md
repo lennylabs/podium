@@ -227,6 +227,18 @@ From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII let
 - A trust region that the `claude-code` adapter writes escapes its `source` attribute, and a `</untrusted-data` closing tag inside the prose of a region is written as `&lt;/untrusted-data`, so the prose cannot end the region early.
 - A rollback to 0.7.0 needs no step for the quoted TOML keys and the double-quoted scalars, which 0.7.0 reads. 0.7.0 reads an escaped marker line of a body as content.
 
+### Writes on an unregistered layer
+
+From 0.8.0, a layer update and a layer reorder write a layer only while it is registered. In 0.7.0, an update or a reorder that read a layer before an unregister of it landed wrote the layer back as registered, and the next ingest of the layer served the artifacts the unregister removed.
+
+- An update whose layer is unregistered after the update read it stores nothing and is answered `404 registry.not_found`.
+- A reorder that names such a layer writes the order of every other layer it names and is answered `404 registry.not_found` with a message naming the unregistered layer. A client that treated every reorder response other than `200` as a failure of the whole reorder reads the list again before it retries.
+- An update or a reorder whose layer is unregistered and registered again under the same ID after it read the layer is answered `404 registry.not_found` as well, and writes nothing over the new registration. The registry tells the two registrations apart by `created_at`.
+- A start that bootstraps a `--layer-path` layer keeps the layer's `created_at` when the layer is registered, where 0.7.0 set it to the start time. When the layer is unregistered while the start runs, the start registers it again.
+- A layer that 0.7.0 resurrected this way stays registered. Unregister it again if it should not be served.
+- A restore, a registration under the layer's ID, and a registry start that seeds the layer from `registry.yaml` or `--layer-path` register an unregistered layer again, as in 0.7.0.
+- A rollback to 0.7.0 needs no step.
+
 ### Visibility entries that are empty or hold a control character
 
 From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that contain no control character, such as a line feed, a carriage return, or a tab. 0.7.0 accepted any string, and the SQLite and Postgres stores read an entry containing a line feed back as several entries.
