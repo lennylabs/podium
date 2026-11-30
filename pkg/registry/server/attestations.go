@@ -23,8 +23,13 @@ func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 		s.writeCoreError(w, err)
 		return
 	}
-	// The bytes of a digest never change, and the response depends on the
-	// caller's visibility, so only the caller's own cache keeps it.
-	w.Header().Set("Cache-Control", privateImmutableCacheControl)
+	// Spec: §7.3.5, §7.2 (Response caching) — LoadAttestation ran the
+	// visibility check, so a revalidation that names this digest is answered
+	// 304 only for a caller who sees a linking version.
+	w.Header().Set("Cache-Control", privateRevalidateCacheControl)
+	if writeContentTag(w, r, `"`+r.PathValue("digest")+`"`) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	writeJSON(w, http.StatusOK, AttestationResponse{Bundle: base64.StdEncoding.EncodeToString(raw)})
 }

@@ -72,15 +72,28 @@ func TestResponseCaching_IdentityDependentResponsesArePrivate(t *testing.T) {
 		t.Fatalf("large resource URL %q is not the /objects route: %s", objURL, body)
 	}
 
+	// Spec: §7.2 (Response caching) — the object's entity tag names its
+	// content hash, and a revalidation is answered 304 only after the
+	// visibility check, so bob's copy of alice's tag earns him a 404.
+	objETag := `"sha256:` + objURL[strings.LastIndex(objURL, "/")+1:] + `"`
+	withTag := func(h map[string]string) map[string]string {
+		out := map[string]string{"If-None-Match": objETag}
+		for k, v := range h {
+			out[k] = v
+		}
+		return out
+	}
 	checks := []struct {
 		name, method, url string
 		hdr               map[string]string
 		status            int
 		want              string
 	}{
-		{"alice GET object", http.MethodGet, objURL, alice, 200, "private, max-age=31536000, immutable"},
-		{"alice HEAD object", http.MethodHead, objURL, alice, 200, "private, max-age=31536000, immutable"},
+		{"alice GET object", http.MethodGet, objURL, alice, 200, "private, no-cache"},
+		{"alice HEAD object", http.MethodHead, objURL, alice, 200, "private, no-cache"},
+		{"alice revalidates object", http.MethodGet, objURL, withTag(alice), 304, "private, no-cache"},
 		{"bob GET object", http.MethodGet, objURL, bob, 404, "private, no-cache"},
+		{"bob revalidates object", http.MethodGet, objURL, withTag(bob), 404, "private, no-cache"},
 		{"alice load_artifact", http.MethodGet, srv.BaseURL + "/v1/load_artifact?id=bigplan", alice, 200, "private, no-cache"},
 		{"bob load_artifact", http.MethodGet, srv.BaseURL + "/v1/load_artifact?id=bigplan", bob, 404, "private, no-cache"},
 		{"alice search", http.MethodGet, srv.BaseURL + "/v1/search_artifacts?query=plan", alice, 200, "private, no-cache"},

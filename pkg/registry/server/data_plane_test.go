@@ -194,25 +194,44 @@ func TestDataPlane_ObjectsHeadReportsSizeWithoutBody(t *testing.T) {
 	}
 }
 
-// Spec: §7.2 (Response caching), §13.12 — content-addressed object reads carry
-// an immutable Cache-Control header, because the key is the content hash and
-// the bytes can never change, and the private directive, because the route
-// checks the caller's visibility on every fetch and a shared cache must not
-// serve the bytes to another caller. Covers both the GET stream and the HEAD
-// probe the filesystem backend serves through /objects/{key}.
-func TestDataPlane_ObjectsImmutableCacheControl(t *testing.T) {
+// Spec: §7.2 (Response caching), §13.12 — object reads carry private,
+// no-cache and a strong entity tag naming the content hash, so neither a
+// shared cache nor the caller's own cache serves the bytes without the route's
+// visibility check. A request whose If-None-Match matches the tag is answered
+// 304 with no body, on the GET stream and on the HEAD probe alike, and a
+// non-matching tag gets the bytes.
+func TestDataPlane_ObjectsRevalidateCacheControl(t *testing.T) {
 	t.Parallel()
 	ts, _, key := dataPlaneFixture(t)
+	etag := `"sha256:` + key + `"`
 
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
-		req, _ := http.NewRequest(method, ts.URL+"/objects/"+key, nil)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("%s: %v", method, err)
-		}
-		_ = resp.Body.Close()
-		if got, want := resp.Header.Get("Cache-Control"), "private, max-age=31536000, immutable"; got != want {
-			t.Errorf("%s Cache-Control = %q, want %q", method, got, want)
+		for _, c := range []struct {
+			ifNoneMatch string
+			want        int
+		}{{"", http.StatusOK}, {etag, http.StatusNotModified}, {`"sha256:other"`, http.StatusOK}} {
+			req, _ := http.NewRequest(method, ts.URL+"/objects/"+key, nil)
+			if c.ifNoneMatch != "" {
+				req.Header.Set("If-None-Match", c.ifNoneMatch)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s: %v", method, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != c.want {
+				t.Errorf("%s If-None-Match %q: status %d, want %d", method, c.ifNoneMatch, resp.StatusCode, c.want)
+			}
+			if c.want == http.StatusNotModified && len(body) != 0 {
+				t.Errorf("%s 304 carried %d body bytes", method, len(body))
+			}
+			if got := resp.Header.Get("Cache-Control"); got != "private, no-cache" {
+				t.Errorf("%s Cache-Control = %q, want private, no-cache", method, got)
+			}
+			if got := resp.Header.Get("ETag"); got != etag {
+				t.Errorf("%s ETag = %q, want %q", method, got, etag)
+			}
 		}
 	}
 }

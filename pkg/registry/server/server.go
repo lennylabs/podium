@@ -1558,6 +1558,13 @@ func (s *Server) handleObjectsRoute(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no such object")
 		return
 	}
+	// Spec: §7.2 (Response caching) — after the visibility check, a
+	// revalidation whose tag names this content is answered 304 with no
+	// body, so a browser that holds the bytes re-reads none of them.
+	if writeContentTag(w, r, `"sha256:`+key+`"`) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 
 	// HEAD reports size without reading the body (§7.2: the control plane
 	// never streams large bytes it does not have to).
@@ -1597,13 +1604,13 @@ func (s *Server) writeObjectHeaders(w http.ResponseWriter, key string, info obje
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
 	w.Header().Set("X-Content-Hash", "sha256:"+key)
-	// Spec: §7.2 (Response caching), §13.12 — the object key is the content
-	// hash, so these bytes never change and the caller's own cache keeps them.
-	// The route re-checks visibility on every fetch, so the response is private:
-	// a shared cache in front of the registry would otherwise serve the bytes to
-	// a caller this route refuses. The public header stays on the S3 backend,
-	// whose presigned URL any holder can follow anyway.
-	w.Header().Set("Cache-Control", privateImmutableCacheControl)
+	// Spec: §7.2 (Response caching), §13.12 — the route re-checks visibility
+	// on every fetch, so the response is private and revalidated: a shared
+	// cache would otherwise serve the bytes to a caller this route refuses,
+	// and the caller's own cache to a caller who has since lost access. The
+	// public header stays on the S3 backend, whose presigned URL any holder
+	// can follow anyway.
+	w.Header().Set("Cache-Control", privateRevalidateCacheControl)
 }
 
 // writeObjectStoreError maps an object-store read error to the §6.10

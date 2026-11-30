@@ -15,13 +15,20 @@ import (
 // Spec: §7.2 (Response caching)
 const privateRevalidateCacheControl = "private, no-cache"
 
-// privateImmutableCacheControl is the cache policy of a content-addressed read
-// that is still visibility-checked: the bytes under the key never change, so
-// the caller's own cache keeps them for a year, and private keeps a shared
-// cache from serving them to a caller the registry would refuse.
+// writeContentTag sets the entity tag of a content-addressed, visibility-checked
+// read (an object or an attestation bundle) and reports whether the request's
+// If-None-Match matches it, in which case the caller answers 304. The caller
+// runs its visibility check first, so a 304 is never an answer to a caller the
+// route refuses. The read keeps the default private, no-cache policy rather
+// than a long lifetime: the bytes never change, but a caller's access does, and
+// a browser that kept them for a year would serve them after sign-out or after
+// the caller lost access without the registry being asked.
 //
-// Spec: §7.2 (Response caching), §13.12 (Filesystem backend)
-const privateImmutableCacheControl = "private, max-age=31536000, immutable"
+// Spec: §7.2 (Response caching), §7.3.5, §13.12 (Filesystem backend)
+func writeContentTag(w http.ResponseWriter, r *http.Request, etag string) bool {
+	w.Header().Set("ETag", etag)
+	return ifNoneMatchHit(r.Header.Get("If-None-Match"), etag)
+}
 
 // privateCachePrefixes names the routes whose responses depend on the caller's
 // identity. /healthz, /readyz, /metrics, and the static web UI assets are
