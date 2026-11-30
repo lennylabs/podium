@@ -169,10 +169,13 @@ From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII let
 From 0.8.0, an ingest checks its claim on the layer in the store write of each artifact version, and an unregister clears that claim. In 0.7.0, an ingest that was running when its layer was unregistered could store versions after the unregister, and those versions stayed served.
 
 - An ingest whose layer is unregistered while it runs stops at its next version and reports `superseded: true`. `podium layer reingest` prints the superseded line and exits as before.
-- No read serves a version of an unregistered layer, also on a registry in public mode or with no identity provider. A version that 0.7.0 left live on an unregistered layer is therefore hidden from the upgrade on, and a restore of the layer serves it again.
+- No read serves a version of an unregistered layer, also on a registry in public mode or with no identity provider.
+- The first start of 0.8.0 soft-deletes, once, the versions 0.7.0 left live behind an unregister. A version of a layer that is unregistered when the upgrade runs takes the layer's unregister time, so a restore of the layer serves it again. A version of a layer the store no longer holds, because the purge removed the layer, takes the start's time, and the purge deletes it at the end of the recovery window. The start logs the two counts in a line that begins `unserved manifests:`, and records that it ran, so no later start runs it again.
+- A registration under an ID whose layer is unregistered, or that the store does not hold, soft-deletes every version still served under that ID before it registers the layer, so a layer registered again serves none of the earlier registration's versions.
+- The dependency edges an ingest records name their layer and follow it: an unregister hides them from `dependents_of` and the dependency ranking, a restore brings them back, and the purge deletes them. An edge that 0.7.0 recorded names no layer and stays as it is.
 - The purge at the end of the recovery window deletes every version stored under the layer's ID, a live one included.
-- A version that 0.7.0 left live on a layer that was then purged stays stored, because no later purge finds a layer row for it. A registry in public mode or with no identity provider serves such a version, and so does a layer later registered under its ID. Find such rows with `SELECT tenant_id, layer, artifact_id, version FROM manifests WHERE (tenant_id, layer) NOT IN (SELECT tenant_id, id FROM layer_configs)` against the metadata store, run in each tenant schema on Postgres, and delete them.
-- A rollback to 0.7.0 needs no step.
+- The first start adds a `layer` and a `deleted_at` column to the `dependencies` table of the SQLite and Postgres stores.
+- A rollback to 0.7.0 needs no step. 0.7.0 ignores the new columns, and it serves the versions 0.8.0 soft-deleted as it serves any soft-deleted version, which is not at all.
 
 ### Writes on an unregistered layer
 
