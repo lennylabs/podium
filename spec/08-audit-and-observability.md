@@ -127,6 +127,8 @@ Defaults, configurable per deployment:
 
 A purge of a version deletes its §4.7.11 attestation links, and the purge then deletes each stored bundle that no version links.
 
+The purge of an unregistered layer at the end of its recovery window also deletes every vector the vector store holds for that layer (§4.7, "Visibility in the vector query"): the embeddings of its artifacts and the embeddings of its `DOMAIN.md` files. The registry deletes the vectors before it purges the layer's records. When the vector store does not confirm the deletion, the registry purges no layer in that sweep and retries both on the next one, so the purge never leaves the vectors of a purged layer behind. A layer restored while the sweep runs, after its vectors were deleted and before its records were purged, keeps its records, and a full `podium admin reembed` writes its vectors again. A vector that records no layer (§4.7) is not deleted by the purge.
+
 Retention rewrites only the file destination (§8.3). The receiving system of a stdout, HTTP, or OTLP destination owns the retention of the records it received.
 
 Optional sampling for high-volume low-sensitivity events (e.g., `domain.loaded` at 10% sample) reduces storage cost.
