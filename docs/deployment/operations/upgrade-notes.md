@@ -141,7 +141,9 @@ From 0.8.0, Podium refuses a `.git` path segment, and a segment that a filesyste
 
 From 0.8.0, every registry response under `/v1/`, under `/scim/v2/`, and on the filesystem backend's `/objects/` route carries the `private` cache directive. The `/objects/` route sent `Cache-Control: public, max-age=31536000, immutable` in 0.7.0, so a CDN or a caching proxy in front of the registry could serve resource bytes to a caller the registry refuses, and the JSON responses carried no `Cache-Control` header.
 
-- The `/objects/` route and the attestation bundle read send `private, max-age=31536000, immutable`. Every other response sends `private, no-cache`, an error response included. The event stream sends `private, no-cache` where 0.7.0 sent `no-cache`.
+- Every such response sends `private, no-cache`, an error response included. The event stream sends `private, no-cache` where 0.7.0 sent `no-cache`.
+- The `/objects/` route and the attestation bundle read also send an `ETag` and answer a matching `If-None-Match` with `304` after the visibility check, where 0.7.0 let a cache keep the bytes for a year. A client that fetches the same object again pays one round trip and no body.
+- Web UI sign-out sends `Clear-Site-Data: "cache"`, so the browser discards what it cached for the registry.
 - A CDN or a caching proxy in front of the registry stops storing these responses. A cache rule that overrides the origin's `Cache-Control` for `/objects/` or `/v1/` serves one caller's response to another; remove such a rule before the upgrade.
 - Objects fetched through presigned S3 URLs keep `public, max-age=31536000, immutable`, so a CDN in front of the bucket is unaffected.
 - A rollback to 0.7.0 needs no step.

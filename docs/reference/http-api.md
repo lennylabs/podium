@@ -80,7 +80,7 @@ Every response the callback emits clears `__Host-podium_auth`, which makes the t
 
 #### `POST /v1/ui/auth/sign-out`
 
-Clears both cookies on every request it serves.
+Clears both cookies on every request it serves. The response carries `Clear-Site-Data: "cache"`, so the browser discards the responses it cached for the registry and the next person to use the browser reads none of them.
 
 #### Browser-origin gate
 
@@ -203,11 +203,16 @@ Every response under `/v1/`, under `/scim/v2/`, and on the [`/objects/{key}` rou
 
 | Response | `Cache-Control` |
 |:--|:--|
-| `GET /objects/{key}`, `HEAD /objects/{key}`, and a served [attestation bundle](#get-an-attestation) | `private, max-age=31536000, immutable` |
-| Every other response under `/v1/`, under `/scim/v2/`, and on `/objects/` | `private, no-cache` |
+| Every response under `/v1/`, under `/scim/v2/`, and on `/objects/` | `private, no-cache` |
 | `/healthz`, `/readyz`, `/metrics`, and the web UI assets under `/app/` | None from this rule |
 
-Under `no-cache`, a cache that belongs to the caller keeps a response only to revalidate it, and the registry evaluates the caller's visibility again before it answers `304`. An object fetched through a presigned S3 URL comes from the bucket and carries `public, max-age=31536000, immutable`, because any holder of the URL can fetch it until it expires.
+Under `no-cache`, a cache that belongs to the caller keeps a response only to revalidate it, and the registry evaluates the caller's visibility again before it answers `304`. A browser that kept a response therefore receives it again only while the caller is still entitled to it.
+
+`GET` and `HEAD` on `/objects/{key}` and a served [attestation bundle](#get-an-attestation) also carry an `ETag` that names their content: `"sha256:<key>"` for an object, and `"<digest>"` for a bundle. A request whose `If-None-Match` matches the tag is answered with `304` and no body after the visibility check, and with the route's not-found response when the caller fails it.
+
+[Sign-out](#post-v1uiauthsign-out) answers with `Clear-Site-Data: "cache"`, so the browser discards the responses it cached for the registry.
+
+An object fetched through a presigned S3 URL comes from the bucket and carries `public, max-age=31536000, immutable`, because any holder of the URL can fetch it until it expires.
 
 ---
 
@@ -637,7 +642,7 @@ GET /v1/attestations/{digest}
 {"bundle": "eyJtZWRpYVR5cGUiOiJhcHBsaWNhdGlvbi92bmQuZGV2LnNpZ3N0b3JlLmJ1bmRsZS52MC4zK2pzb24iLC4uLn0="}
 ```
 
-The response carries `Cache-Control: private, max-age=31536000, immutable`, because the bytes of a digest never change. Apply your own size limit to the response.
+The response carries `Cache-Control: private, no-cache` and the `ETag` `"<digest>"`. A request whose `If-None-Match` matches the tag is answered with `304` only for a caller who sees a version that links the bundle. Apply your own size limit to the response.
 
 **Errors.** `404 registry.not_found` for a caller who sees no linked version, for a digest the registry does not store, and for a `{digest}` that is not in the form above, so a caller who sees no linked version cannot tell whether the bundle exists.
 
@@ -1706,7 +1711,7 @@ HEAD /objects/{key}
 |:--|:--|
 | `key` | A content hash. |
 
-**Response.** `GET` streams the bytes. `HEAD` reports the size without streaming the body. Both carry `Cache-Control: private, max-age=31536000, immutable`, so only the caller's own cache keeps the bytes (see [Response caching](#response-caching)).
+**Response.** `GET` streams the bytes. `HEAD` reports the size without streaming the body. Both carry `Cache-Control: private, no-cache` and `ETag: "sha256:<key>"`. A request whose `If-None-Match` matches the tag is answered with `304` and no body after the visibility check, so a cached copy is reused only while the caller can still read it (see [Response caching](#response-caching)).
 
 **Notes.**
 
