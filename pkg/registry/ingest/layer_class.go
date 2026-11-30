@@ -11,8 +11,8 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 )
 
-// userDefinedLayers reads the tenant's layer rows, live and soft-deleted, and
-// returns the IDs of the user-defined ones. A soft-deleted layer is included
+// layerClasses reads the tenant's layer rows, live and soft-deleted, and
+// returns the IDs of the user-defined ones and of every stored one. A soft-deleted layer is included
 // because its rows still hold their versions and a restore would serve them
 // again. A layer with no stored row, such as one a test ingests without
 // registering it, is in neither class here and is treated as admin-defined by
@@ -21,22 +21,23 @@ import (
 // the takeover can be evaluated without it.
 //
 // Spec: §4.6 (Collisions)
-func userDefinedLayers(ctx context.Context, st store.Store, tenantID string) (map[string]bool, error) {
+func layerClasses(ctx context.Context, st store.Store, tenantID string) (user, stored map[string]bool, err error) {
 	live, err := st.ListLayerConfigs(ctx, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("ingest: list layers: %w", err)
+		return nil, nil, fmt.Errorf("ingest: list layers: %w", err)
 	}
 	deleted, err := st.ListDeletedLayerConfigs(ctx, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("ingest: list unregistered layers: %w", err)
+		return nil, nil, fmt.Errorf("ingest: list unregistered layers: %w", err)
 	}
-	out := map[string]bool{}
+	user, stored = map[string]bool{}, map[string]bool{}
 	for _, cfg := range append(live, deleted...) {
+		stored[cfg.ID] = true
 		if cfg.UserDefined {
-			out[cfg.ID] = true
+			user[cfg.ID] = true
 		}
 	}
-	return out, nil
+	return user, stored, nil
 }
 
 // collisionExempt returns the layers whose rows are no §4.6 collision for a
@@ -97,4 +98,27 @@ func recordTakeover(ctx context.Context, req Request, id string, taken []store.T
 			log.Printf("ingest: tenant %s: delete the vector of %s@%s after the takeover: %v", req.TenantID, id, r.Version, err)
 		}
 	}
+}
+
+// otherLayerHold reports the layer whose row makes the placed artifact a §4.6
+// collision, and whether there is one: a served row of the ID in crossLayer,
+// or, for an authored version, any row of the ID in rows at that version that
+// another layer holds, served, soft-deleted, or retired. A row of an exempt
+// layer holds nothing, because the takeover deletes it. A registry-assigned
+// version is chosen above every stored one, so no row holds it.
+//
+// Spec: §4.6 (Collisions), §7.3.1 (A version another layer holds)
+func otherLayerHold(crossLayer, rows []store.ManifestRecord, assigned bool, version, layerID string, exempt map[string]bool) (string, bool) {
+	if len(crossLayer) > 0 {
+		return crossLayer[0].Layer, true
+	}
+	if assigned {
+		return "", false
+	}
+	for _, r := range rows {
+		if r.Version == version && r.Layer != layerID && !exempt[r.Layer] {
+			return r.Layer, true
+		}
+	}
+	return "", false
 }

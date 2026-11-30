@@ -569,23 +569,28 @@ func TestIngest_TwoLayerIDsAfterRetirement(t *testing.T) {
 		"ops/z/ARTIFACT.md": erTwoLayerFiles.z,
 		"ops/s/SKILL.md":    erTwoLayerFiles.s,
 	}
+	// Spec: §7.3.1 (A version another layer holds, Ingest cases) — before the
+	// purge, ops/z@1.0.0 is held by the unregistered layer's row and is a
+	// collision, and ops/s carries bytes only another layer's row holds, which
+	// is no duplicate, so it is stored under a fresh registry-assigned version.
 	early := erIngest(t, st, "other2", reregistered)
-	rj := erRejection(t, early, "ops/s")
-	wantDup := map[string]any{"constraint": "auto_version_duplicate_content"}
-	if rj.Code != layer.InvalidArtifactCode || !reflect.DeepEqual(rj.Details, wantDup) {
-		t.Errorf("pre-purge ops/s rejection = %+v, want %s with details %v", rj, layer.InvalidArtifactCode, wantDup)
+	if rj := erRejection(t, early, "ops/z"); rj.Code != layer.CollisionCode {
+		t.Errorf("pre-purge ops/z rejection = %+v, want %s", rj, layer.CollisionCode)
+	}
+	if early.Accepted != 1 || len(early.Rejected) != 1 {
+		t.Errorf("pre-purge ingest = %+v, want ops/s accepted and ops/z rejected", early)
 	}
 	erAssertUnserved(t, reg, "ops/z")
-	erAssertUnserved(t, reg, "ops/s")
+	erAssertServes(t, reg, "ops/s", "", "0.0.0-auto.1")
 
 	if _, err := st.PurgeExpiredLayerDeletions(ctx, time.Now().Add(time.Minute)); err != nil {
 		t.Fatalf("PurgeExpiredLayerDeletions: %v", err)
 	}
 	late := erIngest(t, st, "other2", reregistered)
-	if late.Accepted != 2 || len(late.Rejected) != 0 {
-		t.Fatalf("post-purge ingest = %+v, want both accepted", late)
+	if late.Accepted != 1 || late.Idempotent != 1 || len(late.Rejected) != 0 {
+		t.Fatalf("post-purge ingest = %+v, want ops/z accepted and ops/s unchanged", late)
 	}
 	erAssertServes(t, reg, "ops/z", "", "1.0.0")
-	erAssertServes(t, reg, "ops/s", "", "0.0.0-auto.0")
+	erAssertServes(t, reg, "ops/s", "", "0.0.0-auto.1")
 	erAssertServes(t, reg, "ops/y", "", "1.0.0")
 }
