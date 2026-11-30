@@ -59,7 +59,7 @@ A pull request that fixes a defect adds a test that pins the fixed behavior. Cov
 ## How to apply when editing
 
 1. Identify the level the change reaches and add or extend a test there.
-2. For a fix, write the test that reproduces the defect first, confirm that its assertion fails against the pre-fix code, then confirm that it passes with the fix.
+2. For a fix, write the test that reproduces the defect first, confirm that its assertion fails against the pre-fix code, then confirm that it passes with the fix. A fix to a test uses the check that *Tests for fixed behavior* gives for its kind.
 3. Run the cross-package coverage profile over the packages you changed and confirm the new lines reach 85%.
 4. For a boot-path or CLI change, add or extend an end-to-end test under `test/e2e/` and assert the observable result.
 5. For a branch that needs external infrastructure such as a live database or a real identity provider, cover it in the live or nightly suite and make the default run skip it cleanly.
