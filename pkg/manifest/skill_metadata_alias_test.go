@@ -128,11 +128,14 @@ func TestFlowCopy_StopsAtTheCap(t *testing.T) {
 }
 
 // Spec: §4.3.4 — a SKILL.md whose metadata keys alias one large shared node
-// parses with allocations linear in the document: doubling the keys and the
-// shared sequence together less than triples the allocations of ParseSkill,
-// where a rendering of the whole shared value per key quadruples them. The
-// rendered values are the capped flow form. AllocsPerRun counts the
-// process's allocations, so the test does not run in parallel.
+// parses with allocations linear in the document: quadrupling the keys and
+// the shared sequence together multiplies the allocations of ParseSkill by
+// about 4, below the bound of 8, where a rendering of the whole shared value
+// per key multiplies them by about 16. flowValue itself renders a 10,000-item
+// sequence with no more allocations than a 1,000-item one, which pins the
+// budget it passes to the copy. The rendered values are the capped flow form.
+// AllocsPerRun counts the process's allocations, so the test does not run in
+// parallel.
 func TestParseSkill_SharedAliasedMetadataAllocationsAreLinear(t *testing.T) {
 	allocs := func(n int) float64 {
 		src := sharedAliasSkill(n)
@@ -142,9 +145,20 @@ func TestParseSkill_SharedAliasedMetadataAllocationsAreLinear(t *testing.T) {
 			}
 		})
 	}
-	small, large := allocs(2000), allocs(4000)
-	if ratio := large / small; ratio >= 3 {
-		t.Errorf("allocations at 4,000 keys = %.0f, at 2,000 keys = %.0f, a ratio of %.2f; want below 3", large, small, ratio)
+	small, large := allocs(1000), allocs(4000)
+	if ratio := large / small; ratio >= 8 {
+		t.Errorf("allocations at 4,000 keys = %.0f, at 1,000 keys = %.0f, a ratio of %.2f; want below 8", large, small, ratio)
+	}
+	seq := func(n int) *yaml.Node {
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte("v: ["+strings.TrimSuffix(strings.Repeat("x, ", n), ", ")+"]\n"), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Content[0].Content[1]
+	}
+	short, long := seq(1000), seq(10000)
+	if a, b := testing.AllocsPerRun(2, func() { flowValue(short) }), testing.AllocsPerRun(2, func() { flowValue(long) }); b > a {
+		t.Errorf("flowValue allocates %.0f times for 10,000 items and %.0f for 1,000; want no more for the longer sequence", b, a)
 	}
 
 	const n = 300
