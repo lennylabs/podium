@@ -24,14 +24,19 @@ func TestIngest_EmbedsDomainProjection(t *testing.T) {
 		"finance/ap/pay/ARTIFACT.md":   &fstest.MapFile{Data: []byte(agentArtifact("pay"))},
 	}
 	embedded := map[string]bool{}
+	deleted := map[string]bool{}
 	if _, err := ingest.Ingest(context.Background(), st, ingest.Request{
 		TenantID: "t", LayerID: "L", Files: fsys,
 		Embedder: func(_ context.Context, text string) ([]float32, error) {
 			return []float32{1, 0}, nil
 		},
-		DomainVectorPut: func(_ context.Context, tenantID, layerID, path string, _ []float32) error {
+		DomainVectorPut: func(_ context.Context, tenantID, layerID, path string, v []float32) error {
 			if layerID != "L" {
 				t.Errorf("DOMAIN.md %s embedded for layer %q, want L", path, layerID)
+			}
+			if v == nil {
+				deleted[path] = true
+				return nil
 			}
 			embedded[path] = true
 			return nil
@@ -44,6 +49,11 @@ func TestIngest_EmbedsDomainProjection(t *testing.T) {
 	}
 	if embedded["finance/ap/imports"] {
 		t.Errorf("include-only DOMAIN.md should not be embedded (empty projection): %v", embedded)
+	}
+	// Spec: §4.7 — the include-only DOMAIN.md has its layer's row deleted, so
+	// an earlier embedding of the path does not keep ranking it.
+	if !deleted["finance/ap/imports"] || deleted["finance/ap"] {
+		t.Errorf("domain rows deleted = %v, want only finance/ap/imports", deleted)
 	}
 }
 
