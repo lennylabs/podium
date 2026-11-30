@@ -131,9 +131,10 @@ type Filter struct {
 	Value     string
 }
 
-// Match reports whether s passes the filter. A userName comparison ignores
-// letter case, as the uniqueness check does (RFC 7643 §4.1.1 caseExact
-// false), so a lookup finds the user a creation would collide with.
+// Match reports whether s passes the filter. A userName comparison uses
+// store.SCIMNameFold, the key of the store's uniqueness index (RFC 7643
+// §4.1.1 caseExact false), so a lookup finds the user a creation would
+// collide with.
 //
 // Spec: §6.3.1
 func (f Filter) Match(attr, value string) bool {
@@ -145,7 +146,7 @@ func (f Filter) Match(attr, value string) bool {
 	}
 	want := f.Value
 	if attr == "userName" {
-		value, want = strings.ToLower(value), strings.ToLower(want)
+		value, want = store.SCIMNameFold(value), store.SCIMNameFold(want)
 	}
 	switch f.Operator {
 	case "eq":
