@@ -10,9 +10,6 @@ import (
 	"strings"
 )
 
-// patchOpSchema is the RFC 7644 §3.5.2 PatchOp message schema.
-const patchOpSchema = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
-
 // patchError is a refusal of a PATCH request that maps to HTTP 400 and the
 // RFC 7644 §3.12 scimType it carries.
 type patchError struct {
@@ -26,9 +23,10 @@ func errPatch(scimType, format string, args ...any) error {
 	return &patchError{scimType: scimType, detail: fmt.Sprintf(format, args...)}
 }
 
-// patchRequest is the RFC 7644 §3.5.2 PatchOp body.
+// patchRequest is the RFC 7644 §3.5.2 PatchOp body. The `schemas` member is
+// not checked: an IdP that omits it or spells it differently still sends a
+// body whose operations decide the change.
 type patchRequest struct {
-	Schemas    []string         `json:"schemas"`
 	Operations []patchOperation `json:"Operations"`
 }
 
