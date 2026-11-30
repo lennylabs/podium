@@ -1695,17 +1695,7 @@ func run(ctx context.Context, stop func()) error {
 			if err := oidcJWTConfigGuard(cfg.identityProvider, cfg.oauthIssuer, cfg.oauthAudiences); err != nil {
 				return err
 			}
-			// §6.3.3: an empty claim name leaves the default in place, so the
-			// verifier reads "sub" and "groups" unless the deployment names
-			// other claims.
-			verifier := identity.NewOIDCVerifier(
-				cfg.oauthIssuer,
-				cfg.oauthAudiences,
-				time.Duration(cfg.oauthJWKSCacheTTLSeconds)*time.Second,
-				identity.WithSubjectClaim(cfg.oauthSubjectClaim),
-				identity.WithClaimOptions(identity.AcceptUnverifiedEmail(cfg.acceptUnverifiedEmail)),
-				identity.WithGroupsClaim(cfg.oauthGroupsClaim),
-			)
+			verifier := oidcVerifierFromConfig(cfg)
 			// §6.3.3: fail to start if the IdP discovery document or JWKS is
 			// unreachable at boot, rather than serve an unverifiable registry.
 			if err := verifier.Prime(); err != nil {
