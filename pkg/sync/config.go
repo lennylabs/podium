@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/materialize"
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -155,7 +156,7 @@ func (c *SyncConfig) listingBudgets() (map[string]ListingBudget, error) {
 		return nil, nil
 	}
 	var block yamlNode
-	if err := c.ListingBudgets.Decode(&block); err != nil {
+	if err := yamlsafe.Decode(&c.ListingBudgets, &block); err != nil {
 		return nil, err
 	}
 	if block.n == nil {
@@ -165,7 +166,7 @@ func (c *SyncConfig) listingBudgets() (map[string]ListingBudget, error) {
 		return nil, fmt.Errorf("want a mapping keyed by adapter name, got %s", yamlTypeName(block.n))
 	}
 	var entries map[adapterKey]yamlNode
-	if err := block.n.Decode(&entries); err != nil {
+	if err := yamlsafe.Decode(block.n, &entries); err != nil {
 		return nil, err
 	}
 	out := make(map[string]ListingBudget, len(entries))
@@ -234,7 +235,7 @@ func decodeListingBudget(adapterID string, n *yaml.Node) (ListingBudget, error) 
 		return lb, fmt.Errorf("%s: want a mapping, got %s", adapterID, yamlTypeName(n))
 	}
 	var fields map[entryKey]yamlNode
-	if err := n.Decode(&fields); err != nil {
+	if err := yamlsafe.Decode(n, &fields); err != nil {
 		return lb, fmt.Errorf("%s: %w", adapterID, err)
 	}
 	var err error
@@ -268,7 +269,7 @@ func yamlInt(n *yaml.Node) (*int, error) {
 		return nil, fmt.Errorf("want an integer, got %s", yamlTypeName(n))
 	}
 	var i int
-	if err := n.Decode(&i); err != nil {
+	if err := yamlsafe.Decode(n, &i); err != nil {
 		return nil, fmt.Errorf("integer %s is out of range", n.Value)
 	}
 	return &i, nil

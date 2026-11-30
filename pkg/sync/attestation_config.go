@@ -9,6 +9,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/duration"
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/attest"
 )
 
@@ -60,6 +62,9 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 	if err != nil {
 		return nil, blockError(path, "cannot read the file: %v", err)
 	}
+	if err := checkStream(raw); err != nil {
+		return nil, blockError(path, "%v", err)
+	}
 	// Spec: §7.5.2 — the anchor refusal and the schema decode that
 	// podium-mcp runs (ReadConfigFile) run here first, so a file they refuse
 	// loads for no consumer.
@@ -84,10 +89,16 @@ func ReadAttestationBlock(path string) (*AttestationBlock, error) {
 // check on every sync.yaml they read, so a file loads for all of them or
 // for none (§7.5.2).
 //
+// It also refuses the streams and the keys that the Go readers would read
+// apart, as checkStream and keyForm state.
+//
 // Spec: §7.5.2 (defaults.attestation)
 func CheckRepeatedKeys(data []byte) error {
+	if err := checkStream(data); err != nil {
+		return err
+	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := yamlsafe.Unmarshal(data, &doc); err != nil {
 		return nil
 	}
 	return checkRepeatedKeys(&doc)
@@ -103,7 +114,7 @@ func checkRepeatedKeys(doc *yaml.Node) error {
 	if key, ok := repeatedKey(doc, map[*yaml.Node]bool{}); ok {
 		return fmt.Errorf("key %q is given twice in one mapping", key)
 	}
-	return nil
+	return keyForm(doc, map[*yaml.Node]bool{})
 }
 
 // repeatedKey returns a scalar key that a mapping of the document gives
@@ -274,7 +285,7 @@ func (b *AttestationBlock) set(key string, val *yaml.Node) error {
 		if val.Kind != yaml.ScalarNode || val.Tag != "!!bool" {
 			return errors.New("want a boolean")
 		}
-		return val.Decode(&b.PinSigners)
+		return yamlsafe.Decode(val, &b.PinSigners)
 	}
 	if val.Kind != yaml.ScalarNode || val.Tag != "!!str" {
 		return errors.New("want a string")
@@ -300,7 +311,7 @@ func (b *AttestationBlock) set(key string, val *yaml.Node) error {
 		}
 		b.TrustedRootFile = p
 	case "root_max_age":
-		d, err := time.ParseDuration(val.Value)
+		d, err := duration.Parse(val.Value)
 		if err != nil || d < 0 {
 			return fmt.Errorf("want a duration of zero or more, got %q", val.Value)
 		}

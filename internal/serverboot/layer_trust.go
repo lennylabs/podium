@@ -9,6 +9,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
@@ -165,7 +166,7 @@ func declaredTrustRequirements(node yaml.Node) ([]store.TrustRequirement, error)
 		}
 	}
 	var decoded []yamlTrustRequirement
-	if err := n.Decode(&decoded); err != nil {
+	if err := yamlsafe.Decode(n, &decoded); err != nil {
 		return nil, fmt.Errorf("trust_requirements: %w", err)
 	}
 	out := make([]store.TrustRequirement, 0, len(decoded))

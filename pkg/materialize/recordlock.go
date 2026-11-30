@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lennylabs/podium/internal/duration"
 )
 
 // This file holds the lock of the output record (§6.6.2 Locking). Several
@@ -65,7 +67,7 @@ func ReadLockStaleAfter(getenv func(string) string) (time.Duration, error) {
 	if raw == "" {
 		return DefaultLockStaleAfter, nil
 	}
-	d, err := time.ParseDuration(raw)
+	d, err := duration.Parse(raw)
 	if err != nil || d < DefaultLockStaleAfter {
 		return 0, fmt.Errorf("config.invalid: %s must be a duration of at least %s, got %q", LockStaleAfterSetting, DefaultLockStaleAfter, raw)
 	}

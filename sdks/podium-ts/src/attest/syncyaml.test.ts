@@ -154,6 +154,100 @@ describe("the forms of review round 1 of #274", () => {
     expect(["12", "-0x1f", "0o17", "1_000"].map(tag)).toEqual(["int", "int", "int", "int"]);
     expect(["1.5", ".inf", "1e3", "2024-01-02", "require"].map(tag)).toEqual(["float", "float", "float", "timestamp", "str"]);
     expect(tagOf({ kind: "scalar", value: "12", quoted: true })).toBe("str");
+    expect(tag("<<")).toBe("merge");
+  });
+});
+
+// The schema decode of Go and the rules of its scanner that a fuzz of the
+// readers found the reader departing from; each outcome is Go's
+// (pkg/sync.ReadAttestationBlock). Go reads a nested field of the schema by
+// its type, also through a merge key, and takes a merge key's value only as
+// a mapping or a sequence of mappings.
+//
+// Spec: §7.5.2 (defaults.attestation), §7.6.3
+describe("yaml.v3 parity", () => {
+  const flow = "defaults: {attestation: {policy: require}}\n";
+  const cases: Array<[string, string]> = [
+    ["profiles:\n  <<: {p: {include: [a]}}\n" + flow, "require"],
+    ["profiles:\n  <<: {p: {include: {a: b}}}\n" + flow, "refused"],
+    ["profiles:\n  p: {<<: [{target: [a]}]}\n" + flow, "refused"],
+    ["targets:\n  - id: t\n    <<: ~\n" + flow, "refused"],
+    ["targets:\n  - id: t\n    <<: []\n" + flow, "require"],
+    ["targets:\n  - id: t\n    plugins: [{name: a, include: [x]}]\n    git: {remote: r, branch: main}\n" + flow, "require"],
+    [
+      "targets:\n  - id: t\n    workflow: {prepare: [{run: [git], timeout: 30s, continue_on_error: false, skip_if_no_changes: 'no'}]}\n" + flow,
+      "require",
+    ],
+    ["targets:\n  - id: t\n    workflow: {prepare: [{timeout: [1]}]}\n" + flow, "refused"],
+    ["targets:\n  - id: t\n    workflow: {prepare: [{skip_if_no_changes: 1}]}\n" + flow, "refused"],
+    ["targets:\n  - id: t\n    workflow: {prepare: x}\n" + flow, "refused"],
+    ["targets:\n  - id: t\n    workflow: [x]\n" + flow, "refused"],
+    ["defaults: {attestation: {policy: require, policy_file: -}}\n", "require"],
+    ["defaults: {attestation: {policy: require, policy_file: a{}}\n", "refused"],
+    ["defaults:\n  registry: ]\n  attestation: {policy: require}\n", "refused"],
+    ["defaults:\n  registry: :\n  attestation: {policy: require}\n", "refused"],
+    ["defaults:\n  registry: :x\n  attestation: {policy: require}\n", "require"],
+    ["defaults:\n  registry: -x\n  attestation: {policy: require}\n", "require"],
+    ["defaults:\n  -\tx: 1\n  attestation: {policy: require}\n", "refused"],
+    ['defaults:\n  attestation: {policy: require, overlay: "al\nlow"}\n', "refused"],
+    ["defaults:\n  attestation: {policy: require, # c\n    overlay: allow}\n", "require"],
+    ["defaults:\n  attestation: {policy: require,\n# c\n    overlay: allow}\n", "require"],
+    ["defaults:\n  attestation: {policy: require\n    }\n", "require"],
+    ["defaults:\n  attestation: {policy: require, layer_roots: {<<: x}}\n", "refused"],
+    ["defaults:\n  attestation:\n    policy: require\n    layer_roots: {team: <<}\n", "refused"],
+    ["defaults:\n  attestation:\n    policy: require\n    pin_signers: <<\n", "refused"],
+  ];
+  for (const [text, want] of cases) {
+    it(JSON.stringify(text), () => {
+      expect(outcome(text, false)).toBe(want);
+    });
+  }
+
+  // Review of #282: the forms the second review found the reader departing
+  // from Go on, each outcome Go's.
+  const block = "defaults:\n  attestation:\n    policy: require\n";
+  it("refuses a tab after a sequence entry, also at the end of the line", () => {
+    for (const entry of ["- \t", "-\t", "- - \t", "- \t# c", "- \tx"]) {
+      expect(outcome(`targets:\n${entry}\n${block}`, false), entry).toBe("refused");
+    }
+    expect(outcome(`listing_budgets:\n- x\t\n${block}`, false)).toBe("require");
+  });
+  it("refuses a # that begins a token of a flow collection", () => {
+    for (const flow of ["{#x: 1}", "[a,#b]", "{a: b,#: c}", '{a: "b"#c\n}']) {
+      expect(outcome(`listing_budgets: ${flow}\n${block}`, false), flow).toBe("refused");
+    }
+    expect(outcome(`listing_budgets: {a: b#c}\n${block}`, false)).toBe("require");
+  });
+  it("resolves the integer, float, and timestamp forms of yaml.v3", () => {
+    const tag = (v: string) => tagOf({ kind: "scalar", value: v, quoted: false });
+    expect(["0X1", "0B1", "0O7", "+_1", "-_1", "0x_1", "1__0", "-0B1"].map(tag)).toEqual(Array(8).fill("int"));
+    expect(["08", "99999999999999999999", "1.", "+.5e3"].map(tag)).toEqual(Array(4).fill("float"));
+    expect(["_1", "0b2", "1e400", ".٣", "0X", "+-1"].map(tag)).toEqual(Array(6).fill("str"));
+    expect(["0000-01-01", "0000-02-29", "2000-02-29", "2001-1-1T1:2:3Z", "2001-01-01 23:59:59.5"].map(tag)).toEqual(Array(5).fill("timestamp"));
+    expect(["1900-02-29", "2001-13-01", "2001-01-01 24:00:00", "2001-02-30"].map(tag)).toEqual(Array(4).fill("str"));
+  });
+  it("refuses a key longer than 1024 characters", () => {
+    expect(outcome(`${"k".repeat(1024)}: 1\n${block}`, false)).toBe("require");
+    expect(outcome(`${"k".repeat(1025)}: 1\n${block}`, false)).toBe("refused");
+    expect(outcome(`"${"k".repeat(1023)}": 1\n${block}`, false)).toBe("refused");
+    expect(outcome(`x: {${"k".repeat(1025)}: 1}\n${block}`, false)).toBe("refused");
+  });
+  it("decodes the bytes of a file as UTF-8 and refuses bytes that are no UTF-8", () => {
+    const bytes = (...parts: Array<string | number[]>) =>
+      new Uint8Array(parts.flatMap((p) => (typeof p === "string" ? [...new TextEncoder().encode(p)] : p)));
+    const read = (b: Uint8Array) => {
+      try {
+        return readAttestationBlock(b, "sync.yaml", false)?.policy ?? "unset";
+      } catch (e) {
+        expect((e as { code?: string }).code).toBe("config.attestation_policy_unavailable");
+        return "refused";
+      }
+    };
+    expect(read(bytes(block))).toBe("require");
+    expect(read(bytes([0xef, 0xbb, 0xbf], block))).toBe("require");
+    for (const bad of [[0xff], [0xc0, 0xaf], [0xe0, 0x80, 0xaf], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0xe2, 0x82]]) {
+      expect(read(bytes("# ", bad, "\n", block)), JSON.stringify(bad)).toBe("refused");
+    }
   });
 });
 
@@ -203,13 +297,22 @@ describe("deep nesting", () => {
 describe("sync_yaml_block vectors", () => {
   const consumer = JSON.parse(readFileSync(new URL("../../../../test/vectors/attestation-consumer.json", import.meta.url), "utf-8"));
   // The cases Go reads through a construct this reader refuses because it
-  // carries no YAML library (§7.6.3), which fails closed. yaml.v3 skips a
-  // second byte order mark at the start of the stream and then misreads the
-  // columns after it, so the reader refuses a second mark.
+  // carries no YAML library (§7.6.3), which fails closed. The reader refuses
+  // no case that Go refuses.
   const subsetRefused: Record<string, string> = {
     "accepted-layer-root-tagged-str-key": "a tag",
-    "bom-two-at-start": "a second byte order mark at the start",
-    "bom-three-at-start": "a second byte order mark at the start",
+    "block-scalar-tab-after-header": "a block scalar",
+    "comment-tab-line-after-document-start": "a tab in indentation",
+    "comment-tab-line-between-comments": "a tab in indentation",
+    "directive-tab-before-comment": "a directive",
+    "document-second-bad": "a document marker after content",
+    "document-second-marker": "a second document",
+    "flow-hash-layer-roots": "a comment inside a flow collection",
+    "key-tagged-seq-profile": "a tag",
+    "flow-value-spans-lines-ls": "a scalar that spans lines",
+    "tag-handle-not-closed": "a tag",
+    "tag-tab-after": "a tag",
+    "value-binary-timeout": "a tag",
   };
   for (const c of consumer.sync_yaml_block) {
     it(c.name, () => {

@@ -7,8 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
+	"github.com/lennylabs/podium/internal/yamlsafe"
 	"github.com/lennylabs/podium/pkg/manifest"
 )
 
@@ -336,7 +335,7 @@ func parseFrontmatterObject(fm string) map[string]any {
 		src = inner
 	}
 	var obj map[string]any
-	if err := yaml.Unmarshal(src, &obj); err != nil || obj == nil {
+	if err := yamlsafe.Unmarshal(src, &obj); err != nil || obj == nil {
 		return map[string]any{}
 	}
 	return obj

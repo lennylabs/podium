@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // yamlKeys returns the YAML member names of a struct type, read from its
@@ -32,7 +34,7 @@ func yamlKeys(t reflect.Type) []string {
 // Spec: §4.7.11 (User sources of the MCP server, Known keys), §7.5.2
 func CheckKnownKeys(data []byte) error {
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
+	if err := yamlsafe.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
 		return nil
 	}
 	if err := refuseAnchors(&doc); err != nil {

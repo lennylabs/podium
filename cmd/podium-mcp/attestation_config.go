@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/internal/buildinfo"
+	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/sign"
 	synccfg "github.com/lennylabs/podium/pkg/sync"
@@ -181,7 +182,7 @@ func readFetchTimeout(getenv func(string) string) (time.Duration, error) {
 	if raw == "" {
 		return attest.DefaultBundleFetchTimeout, nil
 	}
-	d, err := time.ParseDuration(raw)
+	d, err := duration.Parse(raw)
 	if err != nil || d <= 0 {
 		return 0, policyRefusal("%s must be a duration above zero, such as 30s, got %q", envFetchTimeout, raw)
 	}
@@ -210,7 +211,7 @@ func readRepoRootSettings(getenv func(string) string) (repoRootSettings, error) 
 		if raw == "" {
 			continue
 		}
-		v, err := time.ParseDuration(raw)
+		v, err := duration.Parse(raw)
 		if err != nil || v < 0 || v == 0 && !d.allowZero {
 			return s, policyRefusal("%s must be a duration above zero, got %q", d.name, raw)
 		}

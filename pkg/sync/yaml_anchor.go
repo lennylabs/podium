@@ -6,6 +6,8 @@ import (
 	"slices"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // ErrYAMLAnchor reports a sync.yaml or sync.lock that holds a YAML anchor or
@@ -28,7 +30,7 @@ var ErrYAMLAnchor = errors.New("YAML anchors and aliases are not accepted; write
 // Spec: §7.5.2 (YAML anchors and aliases), §7.5.3
 func parseStateYAML(data []byte) (*yaml.Node, error) {
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := yamlsafe.Unmarshal(data, &doc); err != nil {
 		return nil, err
 	}
 	if err := refuseAnchors(&doc); err != nil {
@@ -54,7 +56,7 @@ func decodeDocument(doc *yaml.Node, out any) error {
 	if doc.Kind == 0 {
 		return nil
 	}
-	return doc.Decode(out)
+	return yamlsafe.Decode(doc, out)
 }
 
 // refuseAnchors returns an error that wraps ErrYAMLAnchor for the first node,

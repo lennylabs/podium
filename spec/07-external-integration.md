@@ -596,7 +596,7 @@ Path-scoped sync is the recommended way to keep a harness's working set small en
 | Project-shared | `<workspace>/.podium/sync.yaml`       | per-project settings committed to git (typical: registry, profile)                 |
 | Project-local  | `<workspace>/.podium/sync.local.yaml` | per-developer overrides on top of the project file; gitignored                     |
 
-The schema is identical at every scope: every field that's valid at user-global is valid at project-shared and project-local. Placement is convention rather than enforcement: a project that wants to pin harness and target across teammates does so by putting those fields in the project-shared file.
+The schema is identical at every scope: every field that's valid at user-global is valid at project-shared and project-local. A `sync.yaml` does not parse when it is not valid YAML or when the YAML decoder cannot process it. Placement is convention rather than enforcement: a project that wants to pin harness and target across teammates does so by putting those fields in the project-shared file.
 
 **Workspace discovery.** Project-shared and project-local files are discovered by walking up from CWD until a `.podium/` directory is found, mirroring how `git` finds `.git`. The discovered `.podium/` directory is also the home for `overlay/` (workspace local overlay, §6.4) and `sync.lock` (§7.5.3).
 

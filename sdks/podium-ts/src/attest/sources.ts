@@ -122,8 +122,9 @@ interface SyncFile {
   class: SourceClass;
   // workspace is the workspace directory of a repository-source file.
   workspace?: string;
-  // text is the file's content, read once.
-  text: string;
+  // content is the file's bytes, read once; readAttestationBlock decodes
+  // them, refusing bytes that are no UTF-8.
+  content: Uint8Array;
 }
 
 type Fs = typeof import("node:fs/promises");
@@ -132,13 +133,13 @@ type Path = typeof import("node:path");
 async function readSyncFiles(fs: Fs, path: Path, cwd: string, home: string | undefined): Promise<SyncFile[]> {
   const out: SyncFile[] = [];
   const read = async (file: string, cls: SourceClass, workspace?: string) => {
-    let text: string;
+    let content: Uint8Array;
     try {
-      text = await fs.readFile(file, "utf-8");
+      content = await fs.readFile(file);
     } catch {
       return;
     }
-    out.push({ path: file, class: cls, workspace, text });
+    out.push({ path: file, class: cls, workspace, content });
   };
   const workspace = await discoverWorkspace(cwd);
   const user = home ? path.join(home, ".podium", "sync.yaml") : "";
@@ -271,7 +272,7 @@ export async function resolveAttestation(
   sources.push(envSource);
   let overlay: AttestationSettings["overlay"] = "";
   const sourceOf = async (sync: SyncFile): Promise<{ src: Source; overlay: AttestationSettings["overlay"] }> => {
-    const k = readAttestationBlock(sync.text, sync.path, sync.class === "user") ?? {};
+    const k = readAttestationBlock(sync.content, sync.path, sync.class === "user") ?? {};
     const dir = path.dirname(sync.path);
     const src: Source = { class: sync.class, name: sync.path, defaultMode: "", files: [] };
     if (k.policy) src.defaultMode = modeOf(k.policy, `defaults.attestation.policy in ${sync.path}`);
