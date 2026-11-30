@@ -189,6 +189,25 @@ func parsePositional(fs *flag.FlagSet, args []string) (pos string, n int, err er
 	return ops[0], len(ops), nil
 }
 
+// parseNoOperands parses args into fs for a command that takes no
+// positional argument, and returns the exit code of a parse failure or of a
+// leftover argument, having written the reason, or -1 when the parse
+// succeeds. flag.Parse stops at the first argument that is neither a flag
+// nor a flag's value, so without the check a pasted value that a shell
+// split in two would drop every flag after the split without an error.
+//
+// Spec: §7.3.1 (Layer CLI)
+func parseNoOperands(fs *flag.FlagSet, args []string) int {
+	if err := fs.Parse(args); err != nil {
+		return parseExit(err)
+	}
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(fs.Output(), "error: unexpected argument %q; %s takes no positional argument, so the flags after it were not read\n", fs.Arg(0), fs.Name())
+		return 2
+	}
+	return -1
+}
+
 const usage = `usage: podium <command> [flags]
 
 Commands:
