@@ -2048,7 +2048,7 @@ Every method that returns a receiver returns the same object, with lower snake_c
 | `secret` | string | The HMAC secret on the creating response, and `***` on the list, the single read, and the update. |
 | `event_filter` | array | The event names the receiver matches. `null` when the receiver matches every event. |
 | `disabled` | boolean | Whether delivery is suspended. |
-| `failure_count` | number | Consecutive delivery failures. |
+| `failure_count` | number | Consecutive delivery failures. A delivery that a registry shutdown cancels counts as neither a failure nor a success and changes none of `failure_count`, `last_delivery`, and `last_failure`. |
 | `last_delivery` | string | RFC 3339 timestamp in UTC of the last delivery attempt. |
 | `last_failure` | string | RFC 3339 timestamp in UTC of the last failed delivery. |
 | `created_at` | string | RFC 3339 timestamp in UTC of the receiver's registration. |
