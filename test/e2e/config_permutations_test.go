@@ -364,8 +364,8 @@ func TestConfigPrecedence_FullChainThroughConfigShow(t *testing.T) {
 	}
 	// vector_backend: yaml-only field, the yaml value used and attributed to the
 	// config file (yaml beats default).
-	if v, src := settingRow(t, table, "vector_backend"); v != "pgvector" || src != "registry.yaml" {
-		t.Errorf("vector_backend = %q (src %q), want pgvector from registry.yaml (yaml beats default)", v, src)
+	if v, src := settingRow(t, table, "vector_backend"); v != "pgvector" || src != "registry.yaml:vector_backend.type" {
+		t.Errorf("vector_backend = %q (src %q), want pgvector from registry.yaml:vector_backend.type (yaml beats default)", v, src)
 	}
 	// object_store.type: neither env nor yaml set it, so the hardcoded default
 	// (filesystem) sits at the bottom of the chain sourced "default".

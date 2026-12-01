@@ -22,9 +22,9 @@ func TestResolveGitFetchTimeout(t *testing.T) {
 	}{
 		{name: "default", want: 10 * time.Minute, wantSource: "default"},
 		{name: "env", env: "90s", want: 90 * time.Second, wantSource: "PODIUM_GIT_FETCH_TIMEOUT"},
-		{name: "file", file: " 2m ", want: 2 * time.Minute, wantSource: "registry.yaml"},
+		{name: "file", file: " 2m ", want: 2 * time.Minute, wantSource: "registry.yaml:git_fetch_timeout"},
 		{name: "env beats file", env: "30s", file: "2m", want: 30 * time.Second, wantSource: "PODIUM_GIT_FETCH_TIMEOUT"},
-		{name: "blank env falls back to file", env: "  ", file: "2m", want: 2 * time.Minute, wantSource: "registry.yaml"},
+		{name: "blank env falls back to file", env: "  ", file: "2m", want: 2 * time.Minute, wantSource: "registry.yaml:git_fetch_timeout"},
 		// The effective value alone is validated, as for the other settings
 		// that a variable and a registry.yaml key both set.
 		{name: "env shadows an invalid file value", env: "30s", file: "ten minutes", want: 30 * time.Second, wantSource: "PODIUM_GIT_FETCH_TIMEOUT"},
@@ -70,7 +70,7 @@ func TestLoadConfig_GitFetchTimeout(t *testing.T) {
 		if c.gitFetch.timeout != 45*time.Second || c.gitFetch.err != nil {
 			t.Fatalf("gitFetch = %+v, want 45s and no error", c.gitFetch)
 		}
-		if !hasSetting(c.Settings(), Setting{"git_fetch_timeout", "45s", "registry.yaml"}) {
+		if !hasSetting(c.Settings(), Setting{"git_fetch_timeout", "45s", "registry.yaml:git_fetch_timeout"}) {
 			t.Errorf("Settings() does not report git_fetch_timeout=45s from registry.yaml: %v", c.Settings())
 		}
 	})

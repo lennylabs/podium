@@ -80,17 +80,21 @@ func TestSettings_OAuthClaimNamesSourceEnv(t *testing.T) {
 	}
 }
 
-// Spec: §13.12 — with the env vars unset, both rows report registry.yaml as
-// the source, because each key is also a config-file key.
+// Spec: §13.12 — with the env vars unset, a value registry.yaml sets reports
+// its config-file key as the source, and an unset value reports default.
 func TestSettings_OAuthClaimNamesSourceYAMLWhenEnvUnset(t *testing.T) {
 	t.Setenv("PODIUM_OAUTH_SUBJECT_CLAIM", "")
 	t.Setenv("PODIUM_OAUTH_GROUPS_CLAIM", "")
-	c := &Config{oauthSubjectClaim: "idsub", oauthGroupsClaim: "groups"}
+	c := &Config{}
+	applyYAML(c, &yamlConfig{Identity: yamlIdentityCfg{SubjectClaim: "idsub", GroupsClaim: "groups"}})
 
-	if got := setting(t, c, "identity_provider.subject_claim").Source; got != "registry.yaml" {
-		t.Errorf("subject_claim source = %q, want registry.yaml", got)
+	if got := setting(t, c, "identity_provider.subject_claim").Source; got != "registry.yaml:identity_provider.subject_claim" {
+		t.Errorf("subject_claim source = %q, want registry.yaml:identity_provider.subject_claim", got)
 	}
-	if got := setting(t, c, "identity_provider.groups_claim").Source; got != "registry.yaml" {
-		t.Errorf("groups_claim source = %q, want registry.yaml", got)
+	if got := setting(t, c, "identity_provider.groups_claim").Source; got != "registry.yaml:identity_provider.groups_claim" {
+		t.Errorf("groups_claim source = %q, want registry.yaml:identity_provider.groups_claim", got)
+	}
+	if got := setting(t, &Config{}, "identity_provider.groups_claim").Source; got != "default" {
+		t.Errorf("unset groups_claim source = %q, want default", got)
 	}
 }

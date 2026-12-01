@@ -420,7 +420,7 @@ func (c *Config) AttestationInstances() map[string]sign.AttestationInstance {
 // attestationSettings are the §13.12 rows `podium config show --server`
 // prints: the configured instances, each file-backed instance, and the four
 // environment settings.
-func (c *Config) attestationSettings(envOrSrc func(env, src string) string) []Setting {
+func (c *Config) attestationSettings(source func(name string, envs ...string) string) []Setting {
 	a := c.attestation
 	names := []string{sign.PublicGoodInstance}
 	src := "default"
@@ -428,7 +428,7 @@ func (c *Config) attestationSettings(envOrSrc func(env, src string) string) []Se
 	for _, fi := range a.files {
 		if fi.fromConfig {
 			names = append(names, fi.name)
-			src = "registry.yaml"
+			src = fileSource(sigstoreInstancesKey)
 		}
 		rows = append(rows, Setting{
 			Name:   sigstoreInstancesKey + "." + fi.name,
@@ -439,20 +439,20 @@ func (c *Config) attestationSettings(envOrSrc func(env, src string) string) []Se
 	out := []Setting{{Name: sigstoreInstancesKey, Value: strings.Join(names, ","), Source: src}}
 	out = append(out, rows...)
 	return append(out,
-		Setting{"attestation.trusted_root_file", a.rootFile, envOrSrc(attestationRootFileEnv, "")},
+		Setting{"attestation.trusted_root_file", a.rootFile, source("attestation.trusted_root_file", attestationRootFileEnv)},
 		Setting{"sigstore.root_refresh", a.refresh.display(), a.refresh.source},
 		Setting{"sigstore.root_refresh_timeout", a.timeout.display(), a.timeout.source},
 		Setting{"sigstore.root_max_age", a.maxAge.display(), a.maxAge.source},
 		Setting{"attestation.signed_time_allowance", a.allowance.display(), a.allowance.source},
-		Setting{"attestation.max_bytes", fmt.Sprint(a.limits.MaxBytes), envOrSrc(attest.MaxBytesSetting, "")},
-		Setting{"attestation.max_bundles", fmt.Sprint(a.limits.MaxBundles), envOrSrc(attest.MaxBundlesSetting, "")},
+		Setting{"attestation.max_bytes", fmt.Sprint(a.limits.MaxBytes), source("attestation.max_bytes", attest.MaxBytesSetting)},
+		Setting{"attestation.max_bundles", fmt.Sprint(a.limits.MaxBundles), source("attestation.max_bundles", attest.MaxBundlesSetting)},
 	)
 }
 
 // instanceSource names where a file-backed instance came from.
 func instanceSource(fi fileInstance) string {
 	if fi.fromConfig {
-		return "registry.yaml"
+		return fileSource(sigstoreInstancesKey)
 	}
 	return attestationRootFileEnv
 }

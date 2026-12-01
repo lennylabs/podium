@@ -24,9 +24,9 @@ func TestResolveGitFetchDepth(t *testing.T) {
 		{name: "env", env: "64", want: 64, wantSource: "PODIUM_GIT_FETCH_DEPTH"},
 		{name: "env one", env: "1", want: 1, wantSource: "PODIUM_GIT_FETCH_DEPTH"},
 		{name: "env largest", env: "2147483646", want: 2147483646, wantSource: "PODIUM_GIT_FETCH_DEPTH"},
-		{name: "file", file: " 32 ", want: 32, wantSource: "registry.yaml"},
+		{name: "file", file: " 32 ", want: 32, wantSource: "registry.yaml:git_fetch_depth"},
 		{name: "env beats file", env: "8", file: "32", want: 8, wantSource: "PODIUM_GIT_FETCH_DEPTH"},
-		{name: "blank env falls back to file", env: "  ", file: "32", want: 32, wantSource: "registry.yaml"},
+		{name: "blank env falls back to file", env: "  ", file: "32", want: 32, wantSource: "registry.yaml:git_fetch_depth"},
 		{name: "env shadows an invalid file value", env: "8", file: "deep", want: 8, wantSource: "PODIUM_GIT_FETCH_DEPTH"},
 		{name: "env zero", env: "0", wantErr: `config.invalid: PODIUM_GIT_FETCH_DEPTH must be an integer from 1 to 2147483646, such as 16, got "0"`},
 		{name: "env negative", env: "-1", wantErr: "config.invalid: PODIUM_GIT_FETCH_DEPTH"},
@@ -71,7 +71,7 @@ func TestLoadConfig_GitFetchDepth(t *testing.T) {
 		if c.gitFetchDepth.depth != 48 || c.gitFetchDepth.err != nil {
 			t.Fatalf("gitFetchDepth = %+v, want 48 and no error", c.gitFetchDepth)
 		}
-		if !hasSetting(c.Settings(), Setting{"git_fetch_depth", "48", "registry.yaml"}) {
+		if !hasSetting(c.Settings(), Setting{"git_fetch_depth", "48", "registry.yaml:git_fetch_depth"}) {
 			t.Errorf("Settings() does not report git_fetch_depth=48 from registry.yaml: %v", c.Settings())
 		}
 		if errs := c.SettingErrors(); errs != nil {

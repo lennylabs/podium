@@ -206,8 +206,8 @@ func TestRegistryConfig_OAuthClaimNamesFromConfigFile(t *testing.T) {
 			t.Errorf("config show --server has no %s row", tc.name)
 			continue
 		}
-		if value != tc.wantValue || source != "registry.yaml" {
-			t.Errorf("%s = (%q, %q), want (%q, %q)", tc.name, value, source, tc.wantValue, "registry.yaml")
+		if value != tc.wantValue || source != "registry.yaml:"+tc.name {
+			t.Errorf("%s = (%q, %q), want (%q, %q)", tc.name, value, source, tc.wantValue, "registry.yaml:"+tc.name)
 		}
 	}
 }

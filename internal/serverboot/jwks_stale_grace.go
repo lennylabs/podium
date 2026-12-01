@@ -56,7 +56,7 @@ func resolveJWKSStaleGrace(envValue, fileValue string) jwksStaleGraceConfig {
 		return parseJWKSStaleGrace(raw, jwksStaleGraceEnv, jwksStaleGraceEnv)
 	}
 	if raw := strings.TrimSpace(fileValue); raw != "" {
-		return parseJWKSStaleGrace(raw, "registry.yaml "+jwksStaleGraceKey, "registry.yaml")
+		return parseJWKSStaleGrace(raw, "registry.yaml "+jwksStaleGraceKey, fileSource(jwksStaleGraceKey))
 	}
 	return jwksStaleGraceConfig{grace: identity.DefaultJWKSStaleGrace, source: "default"}
 }

@@ -49,7 +49,7 @@ func resolveGitFetchDepth(envValue, fileValue string) gitFetchDepthConfig {
 		return parseGitFetchDepth(raw, source.FetchDepthSetting, source.FetchDepthSetting)
 	}
 	if raw := strings.TrimSpace(fileValue); raw != "" {
-		return parseGitFetchDepth(raw, "registry.yaml "+gitFetchDepthKey, "registry.yaml")
+		return parseGitFetchDepth(raw, "registry.yaml "+gitFetchDepthKey, fileSource(gitFetchDepthKey))
 	}
 	return gitFetchDepthConfig{depth: source.DefaultFetchDepth, source: "default"}
 }

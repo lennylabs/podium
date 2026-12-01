@@ -48,7 +48,7 @@ func resolveGitFetchTimeout(envValue, fileValue string) gitFetchConfig {
 		return parseGitFetchTimeout(raw, source.FetchTimeoutSetting, source.FetchTimeoutSetting)
 	}
 	if raw := strings.TrimSpace(fileValue); raw != "" {
-		return parseGitFetchTimeout(raw, "registry.yaml "+gitFetchTimeoutKey, "registry.yaml")
+		return parseGitFetchTimeout(raw, "registry.yaml "+gitFetchTimeoutKey, fileSource(gitFetchTimeoutKey))
 	}
 	return gitFetchConfig{timeout: source.DefaultFetchTimeout, source: "default"}
 }
