@@ -216,9 +216,11 @@ a valid signature.
 - The MCP server keeps at most 64 marks per registry and artifact ID. Recording
   a mark for a new account beyond that deletes the least recently used mark of
   an opaque token first, and a JWT account's mark only when no opaque token's
-  mark remains. A mark is used when a load is compared with it or advances it,
-  and when the MCP server delivers a cached record under its account after a
-  revalidation, so an account that keeps loading the artifact keeps its mark. An account whose mark was deleted has its next first `latest`
+  mark remains. A mark is used when the MCP server accepts a `latest` load
+  under its account, from a full response or from a cached record after a
+  revalidation, and it records a use at most once a minute. An account that
+  keeps loading the artifact keeps its mark unless every other mark of the
+  artifact was written or used within the minute before its recorded use. An account whose mark was deleted has its next first `latest`
   load of the artifact accepted without comparison.
 - The marks give no protection against a party that can write
   `PODIUM_CACHE_DIR`, because such a party can also roll back the cache or
