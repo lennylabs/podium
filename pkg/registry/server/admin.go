@@ -128,7 +128,7 @@ func (s *Server) requireAdmin(r *http.Request) error {
 		if errors.Is(err, core.ErrForbidden) {
 			return err
 		}
-		log.Printf("admin authorization for %q in tenant %q: %v", id.Sub, s.core.TenantFor(r.Context()), err)
+		log.Printf("admin authorization for %q in tenant %q: %q", id.Sub, s.core.TenantFor(r.Context()), err.Error())
 		return errAdminUnevaluable
 	}
 	return nil

@@ -120,7 +120,7 @@ func (s *Server) requireOperator(r *http.Request) error {
 		if errors.Is(err, core.ErrForbidden) {
 			return err
 		}
-		log.Printf("operator authorization for %q: %v", id.Sub, err)
+		log.Printf("operator authorization for %q: %q", id.Sub, err.Error())
 		return errOperatorUnevaluable
 	}
 	return nil

@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -274,7 +275,7 @@ func (e *LayerEndpoint) WithAdminAuth(fn func(*http.Request) error) *LayerEndpoi
 	e.authAdmin = func(r *http.Request) error {
 		err := fn(r)
 		if errors.Is(err, core.ErrUnavailable) {
-			log.Printf("layer admin authorization: %v", err)
+			log.Printf("layer admin authorization: %s", strconv.Quote(err.Error()))
 			return errAdminUnevaluable
 		}
 		return err
@@ -2809,12 +2810,17 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 	// rejecting rule defines them, as the manifest_unparseable,
 	// extends_removed, type_removed, and auto_version_duplicate_content
 	// constraints are.
+	//
+	// Spec: §6.10 (Internal failures) — a reason that holds a dependency's
+	// error is replaced by its fixed text and logged under the trace ID the
+	// body then carries.
+	var traceID string
 	rejected := make([]map[string]any, 0, len(res.Rejected))
 	for _, rj := range res.Rejected {
 		entry := map[string]any{
 			"artifact_id": rj.ArtifactID,
 			"code":        rj.Code,
-			"reason":      rj.Reason,
+			"reason":      publicReason(r, &traceID, rj.ArtifactID, rj.Reason, rj.PublicReason),
 		}
 		if len(rj.Details) > 0 {
 			entry["details"] = rj.Details
@@ -2828,10 +2834,10 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 		embeddingFailures = append(embeddingFailures, map[string]string{
 			"artifact_id": ef.ArtifactID,
 			"version":     ef.Version,
-			"reason":      ef.Reason,
+			"reason":      publicReason(r, &traceID, ef.ArtifactID+"@"+ef.Version, ef.Reason, ef.PublicReason),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"queued":             cfg.ID,
 		"queued_at":          time.Now().UTC().Format(time.RFC3339),
 		"layer":              cfg.ID,
@@ -2850,7 +2856,11 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 		// layer claimed it and this cycle stopped at a check, so a caller can
 		// tell that outcome from an ingest that found nothing to change.
 		"superseded": res.Superseded,
-	})
+	}
+	if traceID != "" {
+		body["trace_id"] = traceID
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // conflictMessage is the ingest.immutable_violation message for one conflict.

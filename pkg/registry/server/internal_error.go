@@ -67,7 +67,8 @@ func requestTraceID(r *http.Request) string {
 //
 // Spec: §6.10 (Internal failures)
 func internalFailure(traceID, where, code, msg string, err error) *ErrorResponse {
-	log.Printf("registry: %s: %s (trace_id=%s): %v", where, code, traceID, err)
+	// The error is quoted, so a newline in it cannot forge a second line.
+	log.Printf("registry: %s: %s (trace_id=%s): %s", where, code, traceID, strconv.Quote(err.Error()))
 	e := &ErrorResponse{Code: code, Message: msg, TraceID: traceID}
 	enrichEnvelope(e)
 	return e
@@ -112,6 +113,25 @@ func writeUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 func writeInternalFailure(w http.ResponseWriter, r *http.Request, status int, code, msg string, err error) {
 	e := internalFailure(requestTraceID(r), r.Method+" "+quoteForLog(r.URL.Path), code, msg, err)
 	writeJSON(w, status, e)
+}
+
+// publicReason returns the reason a successful response carries for one
+// failure entry: reason itself when public is empty, because it describes the
+// caller's own content, and otherwise public, the fixed text of the failure's
+// kind, after logging reason under the request's trace ID. traceID is set on
+// the first replacement so every entry of one response shares it and the
+// caller adds it to the body.
+//
+// Spec: §6.10 (Internal failures)
+func publicReason(r *http.Request, traceID *string, subject, reason, public string) string {
+	if public == "" {
+		return reason
+	}
+	if *traceID == "" {
+		*traceID = requestTraceID(r)
+	}
+	log.Printf("registry: %s %s: %s (trace_id=%s): %s", r.Method, quoteForLog(r.URL.Path), quoteForLog(subject), *traceID, strconv.Quote(reason))
+	return public
 }
 
 // quoteForLog quotes a caller-supplied value for a log line, so a value with

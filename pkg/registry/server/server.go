@@ -1105,7 +1105,29 @@ func (s *Server) handleReembed(w http.ResponseWriter, r *http.Request) {
 		writeReembedError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, publicReembedResult(r, res))
+}
+
+// reembedResponse is the wire form of a re-embed pass: the result, with each
+// failure's reason replaced by its fixed text, and the trace ID the failures'
+// errors are logged under, present when the pass has a failure.
+type reembedResponse struct {
+	*core.ReembedResult
+	TraceID string `json:"trace_id,omitempty"`
+}
+
+// publicReembedResult replaces each failure's reason, which holds the
+// embedding provider's, the vector backend's, or the metadata store's error,
+// with ingest.ReasonEmbedFailed, and logs the error under the request's trace
+// ID.
+//
+// Spec: §6.10 (Internal failures), §4.7
+func publicReembedResult(r *http.Request, res *core.ReembedResult) reembedResponse {
+	out := reembedResponse{ReembedResult: res}
+	for i, f := range res.Failed {
+		res.Failed[i].Reason = publicReason(r, &out.TraceID, f.ArtifactID+"@"+f.Version, f.Reason, ingest.ReasonEmbedFailed)
+	}
+	return out
 }
 
 // writeReembedError answers a failed re-embed. A registry with no vector
