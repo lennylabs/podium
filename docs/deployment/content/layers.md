@@ -154,6 +154,16 @@ A server-backed deployment registers each layer with its own source. Declare lay
 
 Authoring rights stay with the source. Whoever can merge to a layer's tracked Git ref, or write to a `local` layer's path, publishes there. [Registration rights](layer-sources#registration-rights) states who may register a layer and who may name a host path.
 
+### Layers declared in `registry.yaml`
+
+The registry applies the `registry.layers` list at every start. The start rewrites each declared layer's source (`repo` and its credential, `ref`, `root`, or `local_path`), its `git_provider` and `force_push_policy`, its visibility, its trust policy, and its position in the list, and it writes the layer with no owner. `registry.yaml` is therefore where those change:
+
+- An update that would change one of those members, and a registration under the layer's ID that would change one, are refused with `registry.invalid_argument`. The message names the members. Edit the entry in `registry.yaml` and restart the registry.
+- A start writes a declared layer the order 10, 20, 30, and so on, by its place in the list, the scale on which a reorder writes orders. A reorder that names a declared layer and would write it another order is refused with `registry.invalid_argument`, and the message names that layer. Change the order of the entries in `registry.yaml`. A reorder that names no declared layer is never refused for this reason. Such a reorder leaves each declared layer's order as it is, but it can write another layer the same order as a declared layer, and the two layers then tie. A start does not change such a tie. `podium layer list` shows the stored orders.
+- An unregister of a declared layer is refused with `registry.invalid_argument`.
+- A request that restates the stored values, such as a layer object a client read and sends back, is accepted. A webhook-secret rotation is accepted, and the next start removes the secret, as [Keeping layers current](layer-sources#keeping-layers-current) describes.
+- To remove a declared layer, delete its entry from `registry.yaml` and restart the registry. The layer stays registered as an admin-defined layer with its stored visibility and source. Each start logs a warning that names it, until it is unregistered with `podium layer unregister <id>` or registered again under its ID with `podium layer register`. A registration under the ID while the entry is still in `registry.yaml` keeps the layer marked as declared.
+
 ---
 
 ## Layer trust policy
@@ -175,7 +185,7 @@ podium layer reorder alice-scratch alice-personal
 - A deployment with no identity provider has no authenticated callers, so the local operator reorders any layer.
 - A deployment in public mode reorders a layer only for a request that carries `PODIUM_OPERATOR_TOKEN`, as [Public mode](../modes/single-node#public-mode) describes.
 
-A layer declared in the `registry.layers` list of `registry.yaml` is re-seeded from that file in list order at every restart, so a reorder of it reverts. Change its position in `registry.yaml` to make a new order durable.
+A layer declared in the `registry.layers` list of `registry.yaml` takes its position from that file at every start, so a reorder that names it and would write it another order is refused with `registry.invalid_argument`. Change its position in `registry.yaml`.
 
 ---
 
