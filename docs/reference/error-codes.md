@@ -366,7 +366,7 @@ A language SDK returns a batch item that fails the check with `status: "error"` 
 
 The load stops before anything is cached or written.
 
-- **Reference value.** The `reference_revision` detail is the value the answer was compared with: the first revision accepted in the same session, or the revision mark. The comparison is per registry and artifact.
+- **Reference value.** The `reference_revision` detail is the value the answer was compared with: the first revision accepted in the same session, or the revision mark. The comparison is per artifact and per account: the registry, the `PODIUM_TENANT_ID` value, and the account of the load's credential, which is a JWT's claims without those that change at a refresh or a new login, and the credential itself otherwise.
 - **Scope.** A request that names a version, a range, or a content hash is never compared with the revision mark.
 - **Retry.** The error is not retryable, and a retry in the same session repeats it.
 - **Lagging replica or pinned session.** When the refusal came from a lagging replica while the registry was in read-only mode, or from a session pinned to an older version, start a new session. It loads the current `latest` once the registry is out of read-only mode. Pass a new `session_id`, or restart `podium-mcp` when the load passes none.

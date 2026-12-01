@@ -60,29 +60,56 @@ func Bucket() []byte {
 	return []byte(bucketName)
 }
 
-// Key identifies one revision mark: a normalized registry URL and an
-// artifact ID. The key carries no tenant, because the registry selects the
-// tenant from the authenticated identity and podium-mcp holds no value that
-// names it.
+// MaxMarksPerArtifact is the most revision marks podium-mcp keeps for one
+// registry and artifact ID across every scope.
+//
+// Spec: §6.5 (Revision marks)
+const MaxMarksPerArtifact = 64
+
+// Key identifies one revision mark: a normalized registry URL, an artifact
+// ID, and the credential scope of the answers it records. The scope names the
+// registry, the tenant header, and the account of the credential a registry
+// call sent, so one end user's accepted `latest` never decides another's load
+// over a shared cache directory, and a rotation of the same end user's JWT
+// keeps the mark.
+//
+// Spec: §6.5 (Revision marks)
 type Key struct {
+	Scope      string
 	Registry   string
 	ArtifactID string
 }
 
-// Encode returns the stored form of k: the registry and the artifact ID
-// joined by NUL. Neither component contains NUL, so the split is unambiguous.
+// Encode returns the stored form of k: the registry, the artifact ID, and the
+// scope joined by NUL. No component contains NUL, so the split is
+// unambiguous, and the marks of one registry and artifact share the prefix
+// ArtifactPrefix returns. A mark a release before scoped marks stored is the
+// registry and the artifact ID joined by one NUL; it lacks the trailing NUL
+// of that prefix, so no scoped lookup or prefix scan reads it, and Reset
+// still matches it by its artifact ID.
 func (k Key) Encode() []byte {
-	return []byte(k.Registry + "\x00" + k.ArtifactID)
+	return append(k.ArtifactPrefix(), k.Scope...)
 }
 
-// artifactIDOf returns the artifact-ID component of an encoded key, and false
-// when the key holds no separator.
+// ArtifactPrefix returns the prefix every scoped mark of k's registry and
+// artifact ID carries.
+func (k Key) ArtifactPrefix() []byte {
+	return []byte(k.Registry + "\x00" + k.ArtifactID + "\x00")
+}
+
+// artifactIDOf returns the artifact-ID component of an encoded key, the one
+// after the first NUL, and false when the key holds no separator. It reads a
+// scoped key and the unscoped key of an earlier release alike.
 func artifactIDOf(encoded []byte) (string, bool) {
-	i := bytes.LastIndexByte(encoded, 0)
+	i := bytes.IndexByte(encoded, 0)
 	if i < 0 {
 		return "", false
 	}
-	return string(encoded[i+1:]), true
+	rest := encoded[i+1:]
+	if j := bytes.IndexByte(rest, 0); j >= 0 {
+		rest = rest[:j]
+	}
+	return string(rest), true
 }
 
 // NormalizeRegistry returns the canonical form of a registry URL for a mark
@@ -127,7 +154,8 @@ func ParseRevision(s string) (uint64, error) {
 }
 
 // Reset deletes the revision marks under cacheDir whose artifact ID is in
-// ids, or every mark when ids is empty. found reports whether the bucket held
+// ids, or every mark when ids is empty, under every scope and registry and in
+// the unscoped form an earlier release stored. found reports whether the bucket held
 // at least one mark before the call, and deleted counts the marks removed.
 //
 // Reset creates nothing: an absent index file, an absent bucket (an index DB
