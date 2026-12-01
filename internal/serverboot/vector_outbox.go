@@ -102,7 +102,7 @@ func (w *vectorDrainWorker) rowLayer(ctx context.Context, p store.VectorPending)
 	}
 	_, err := w.layers.GetLayerConfig(ctx, p.TenantID, layerID)
 	if err == nil {
-		return layerID, rowWrite, nil
+		return w.servedRow(ctx, p, layerID)
 	}
 	if !errors.Is(err, store.ErrNotFound) {
 		return "", rowHold, err
@@ -129,6 +129,23 @@ func (w *vectorDrainWorker) hold(ctx context.Context, p store.VectorPending, lay
 	msg := fmt.Sprintf("layer %q is unregistered; the row waits for a restore or the purge", layerID)
 	_ = w.outbox.MarkVectorPendingHeld(ctx, p.TenantID, p.ArtifactID, p.Version, now.Add(backoff), msg)
 	log.Printf("vector outbox: held %s@%s: %s; next check in %s", p.ArtifactID, p.Version, msg, backoff)
+}
+
+// servedRow writes a row of a registered layer only when the store serves its
+// version: a registration over the layer's ID or a §7.3.1 removal may have
+// soft-deleted the version after the row was queued, and writing it would put
+// a vector of content no longer served under a key a later version can take.
+//
+// Spec: §4.7, §8.4
+func (w *vectorDrainWorker) servedRow(ctx context.Context, p store.VectorPending, layerID string) (string, rowAction, error) {
+	_, err := w.layers.GetManifest(ctx, p.TenantID, p.ArtifactID, p.Version)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return "", rowDrop, nil
+	case err != nil:
+		return "", rowHold, err
+	}
+	return layerID, rowWrite, nil
 }
 
 // outboxWrite is one outbox row a pass wrote to the backend: the row, and

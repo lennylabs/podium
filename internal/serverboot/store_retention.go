@@ -99,11 +99,7 @@ func (r storeRetention) runOnce(ctx context.Context) {
 	}
 	cutoff := now.Add(-r.layerWindow)
 	r.purgeExpiredLayers(ctx, cutoff)
-	if n, err := r.st.PurgeExpiredArtifactRemovals(ctx, cutoff); err != nil {
-		logRetentionErr("purge removed artifacts", err)
-	} else if n > 0 {
-		log.Printf("store retention: purged %d removed artifact version(s)", n)
-	}
+	r.purgeExpiredRemovals(ctx, cutoff)
 }
 
 // logRetentionErr logs a sweep failure other than a cancelled context.
