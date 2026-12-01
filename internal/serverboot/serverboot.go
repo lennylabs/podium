@@ -535,8 +535,10 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 		// write) — under warn and require a file that admits fewer callers
 		// applies here, before the startup ingest stores anything, and one
 		// that admits more waits for a cycle that passes the layer step.
-		resetUnheldLayerVectors(ctx, st, collocatedVec.LayerReset, tenantID, cfg.ID)
-		_, rowCreated, err := startVisibility(ctx, st, cfg, trust.mode(cfg), dir, vis, trust.audit)
+		// Spec: §8.4 — a start that registers the layer over a row the store
+		// does not hold live resets the layer's vectors after its write.
+		startSt := startRegistrationStore{Store: st, reset: collocatedVec.LayerReset}
+		_, rowCreated, err := startVisibility(ctx, startSt, cfg, trust.mode(cfg), dir, vis, trust.audit)
 		if err != nil {
 			return nil, err
 		}
@@ -732,8 +734,7 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 		if err != nil {
 			return nil, err
 		}
-		resetUnheldLayerVectors(ctx, st, collocatedVec.LayerReset, tenantID, lc.ID)
-		if err := st.PutLayerConfig(ctx, lc); err != nil {
+		if err := registerAndReset(ctx, st, collocatedVec.LayerReset, lc); err != nil {
 			return nil, fmt.Errorf("persist layer config %s: %w", lc.ID, err)
 		}
 		switch lc.SourceType {

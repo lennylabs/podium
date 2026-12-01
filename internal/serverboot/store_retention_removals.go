@@ -30,7 +30,7 @@ func (r storeRetention) purgeExpiredRemovals(ctx context.Context, cutoff time.Ti
 	}
 	purged := 0
 	for _, t := range tenants {
-		due, err := r.expiredRemovals(ctx, t.ID, cutoff)
+		due, err := store.SelectExpiredRemovals(ctx, r.st, t.ID, cutoff)
 		if err != nil {
 			logRetentionErr("purge removed artifacts of tenant "+t.ID, err)
 			continue
@@ -39,7 +39,8 @@ func (r storeRetention) purgeExpiredRemovals(ctx context.Context, cutoff time.Ti
 			r.deferPurge(ctx, purgeOfRemovedVersions, t.ID, layerID, err)
 			continue
 		}
-		n, err := r.st.PurgeExpiredArtifactRemovals(ctx, t.ID, cutoff)
+		// The purge acts on exactly the rows whose vectors were deleted.
+		n, err := r.st.PurgeExpiredArtifactRemovals(ctx, t.ID, due)
 		if err != nil {
 			logRetentionErr("purge removed artifacts of tenant "+t.ID, err)
 			continue
@@ -51,68 +52,24 @@ func (r storeRetention) purgeExpiredRemovals(ctx context.Context, cutoff time.Ti
 	}
 }
 
-// expiredRows are the tenant's rows PurgeExpiredArtifactRemovals purges at a
-// cutoff whose vectors the sweep deletes first: versions and DOMAIN.md
-// records soft-deleted before it, in a layer that is not soft-deleted.
-type expiredRows struct {
-	versions []store.ManifestRecord
-	domains  []store.StoredDomain
-}
-
-// expiredRemovals returns the tenant's rows that PurgeExpiredArtifactRemovals
-// purges at cutoff.
-func (r storeRetention) expiredRemovals(ctx context.Context, tenant string, cutoff time.Time) (expiredRows, error) {
-	var due expiredRows
-	unregistered, err := r.st.ListDeletedLayerConfigs(ctx, tenant)
-	if err != nil {
-		return due, fmt.Errorf("list unregistered layers: %w", err)
-	}
-	skip := make(map[string]bool, len(unregistered))
-	for _, cfg := range unregistered {
-		skip[cfg.ID] = true
-	}
-	expired := func(deletedAt *time.Time, layerID string) bool {
-		return deletedAt != nil && deletedAt.Before(cutoff) && !skip[layerID]
-	}
-	manifests, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
-	if err != nil {
-		return due, fmt.Errorf("list versions: %w", err)
-	}
-	for _, m := range manifests {
-		if expired(m.DeletedAt, m.Layer) {
-			due.versions = append(due.versions, m)
-		}
-	}
-	domains, err := r.st.ListDomainsIncludingDeleted(ctx, tenant)
-	if err != nil {
-		return due, fmt.Errorf("list DOMAIN.md records: %w", err)
-	}
-	for _, d := range domains {
-		if expired(d.DeletedAt, d.Layer) {
-			due.domains = append(due.domains, d)
-		}
-	}
-	return due, nil
-}
-
 // deleteRemovalVectors deletes the vector of each version, under the layer
 // the version names, the domain embedding of each DOMAIN.md record, under the
 // layer the record names, and, on a backend that keeps them apart, the vector
 // written without a layer under each key. It returns the layer of the row
 // whose deletion failed, for the deferral report. A nil backend has nothing
 // to delete unless the configured backend did not open.
-func (r storeRetention) deleteRemovalVectors(ctx context.Context, tenant string, due expiredRows) (string, error) {
-	if len(due.versions) == 0 && len(due.domains) == 0 {
+func (r storeRetention) deleteRemovalVectors(ctx context.Context, tenant string, due store.RemovedRows) (string, error) {
+	if len(due.Versions) == 0 && len(due.Domains) == 0 {
 		return "", nil
 	}
 	if r.vec == nil {
 		if !r.vecOpenFailed {
 			return "", nil
 		}
-		if len(due.versions) > 0 {
-			return due.versions[0].Layer, errVectorBackendUnavailable
+		if len(due.Versions) > 0 {
+			return due.Versions[0].Layer, errVectorBackendUnavailable
 		}
-		return due.domains[0].Layer, errVectorBackendUnavailable
+		return due.Domains[0].Layer, errVectorBackendUnavailable
 	}
 	layerless, _ := r.vec.(vector.LayerlessDeleter)
 	del := func(layerID, key, version, legacyVersion string) error {
@@ -127,15 +84,52 @@ func (r storeRetention) deleteRemovalVectors(ctx context.Context, tenant string,
 		}
 		return nil
 	}
-	for _, m := range due.versions {
+	for _, m := range due.Versions {
 		if err := del(m.Layer, m.ArtifactID, m.Version, m.Version); err != nil {
 			return m.Layer, err
 		}
 	}
-	for _, d := range due.domains {
+	for _, d := range due.Domains {
 		if err := del(d.Layer, d.Path, core.DomainVectorVersion(d.Layer), legacyDomainVersion); err != nil {
 			return d.Layer, err
 		}
 	}
 	return "", nil
+}
+
+// retryPendingDomainEmbeddingDeletes deletes, in every tenant, each DOMAIN.md
+// embedding marked as pending deletion and clears its mark once the vector
+// store confirms the deletion. An ingest marks an embedding before it stores
+// a new, changed, or revived record on a backend whose ingest embeds no
+// DOMAIN.md; a deletion that failed there is retried here and by the layer's
+// next ingest, so the mark never outlives a working backend. search_domains
+// reads no marked embedding in the meantime.
+//
+// Spec: §4.7 (Domain embeddings)
+func (r storeRetention) retryPendingDomainEmbeddingDeletes(ctx context.Context) {
+	if r.vec == nil {
+		return
+	}
+	tenants, err := r.st.ListTenants(ctx)
+	if err != nil {
+		logRetentionErr("retry pending DOMAIN.md embedding deletions: list tenants", err)
+		return
+	}
+	for _, t := range tenants {
+		pending, err := r.st.ListDomainEmbeddingsPending(ctx, t.ID)
+		if err != nil {
+			logRetentionErr("retry pending DOMAIN.md embedding deletions of tenant "+t.ID, err)
+			continue
+		}
+		for _, k := range pending {
+			err := r.vec.Delete(ctx, t.ID, k.Layer, k.Path, core.DomainVectorVersion(k.Layer))
+			if err == nil {
+				err = r.st.SetDomainEmbeddingPending(ctx, t.ID, k, false)
+			}
+			if err != nil {
+				log.Printf("store retention: delete the DOMAIN.md embedding of %s in layer %s of tenant %s: %s; it stays pending",
+					k.Path, k.Layer, t.ID, r.redact.text(err))
+			}
+		}
+	}
 }

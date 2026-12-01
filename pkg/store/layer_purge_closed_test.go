@@ -19,7 +19,7 @@ func TestPurgeExpiredLayer_ReportsClosedStore(t *testing.T) {
 	if ok, err := s.PurgeExpiredLayer(ctx, "t", "gone", time.Now()); ok || err == nil {
 		t.Errorf("PurgeExpiredLayer on a closed store = %v, %v; want an error", ok, err)
 	}
-	if _, err := s.PurgeExpiredArtifactRemovals(ctx, "t", time.Now()); err == nil {
+	if _, err := s.PurgeExpiredArtifactRemovals(ctx, "t", RemovedRows{EdgesBefore: time.Now()}); err == nil {
 		t.Errorf("PurgeExpiredArtifactRemovals on a closed store returned no error")
 	}
 }

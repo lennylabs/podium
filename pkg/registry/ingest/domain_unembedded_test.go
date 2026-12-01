@@ -71,6 +71,19 @@ func TestIngest_UnembeddedDomainDeletesStaleEmbedding(t *testing.T) {
 		!strings.Contains(res.EmbeddingFailures[0].Reason, "vector delete: index down") {
 		t.Errorf("embedding failures = %+v, want a's failed deletion", res.EmbeddingFailures)
 	}
+	// The failed deletion stays marked, and the next cycle retries it although
+	// the record did not change.
+	if pending, _ := st.ListDomainEmbeddingsPending(ctx, "t"); len(pending) != 1 || pending[0].Path != "a" {
+		t.Errorf("pending after a failed deletion = %+v, want a", pending)
+	}
+	failDelete = nil
+	cycle(fstest.MapFS{"a/DOMAIN.md": domain("alpha again")})
+	if strings.Join(deleted, ",") != "t/L/a" {
+		t.Errorf("unchanged cycle after a failed deletion deleted %v, want a's retry", deleted)
+	}
+	if pending, _ := st.ListDomainEmbeddingsPending(ctx, "t"); len(pending) != 0 {
+		t.Errorf("pending after the retried deletion = %+v, want none", pending)
+	}
 
 	// A cycle that embeds DOMAIN.md files writes the embedding instead.
 	failDelete = nil

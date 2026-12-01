@@ -30,6 +30,9 @@ type Memory struct {
 	// vectorLayerRepaired names the tenants whose layerless repair completed
 	// (§4.7).
 	vectorLayerRepaired map[string]bool
+	// domainEmbeddingsPending names the DOMAIN.md embeddings whose deletion
+	// is pending (§4.7).
+	domainEmbeddingsPending map[domainKey]bool
 	// migrations holds the §13.4 data-migration markers, keyed by name. It
 	// is store-wide rather than per tenant, and mu guards it like every
 	// other map here.
@@ -681,6 +684,19 @@ func layerKey(tenantID, id string) string { return tenantID + "/" + id }
 //
 // Spec: §7.3.1 (Repository credentials)
 func (s *Memory) PutLayerConfig(_ context.Context, cfg LayerConfig) error {
+	return s.putLayerConfig(cfg, false)
+}
+
+// PutLayerConfigUnlessLive is PutLayerConfig that writes nothing and returns
+// ErrLayerLive when the store holds the row live.
+//
+// Spec: §8.4
+func (s *Memory) PutLayerConfigUnlessLive(_ context.Context, cfg LayerConfig) error {
+	return s.putLayerConfig(cfg, true)
+}
+
+// putLayerConfig is the registration write; unlessLive refuses a live row.
+func (s *Memory) putLayerConfig(cfg LayerConfig, unlessLive bool) error {
 	cfg, err := storedLayerForm(cfg)
 	if err != nil {
 		return err
@@ -696,6 +712,8 @@ func (s *Memory) PutLayerConfig(_ context.Context, cfg LayerConfig) error {
 	// Spec: §8.4 — a registration over a layer the store holds no live row
 	// for first tombstones the rows still live under the ID.
 	switch held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]; {
+	case unlessLive && ok && held.DeletedAt == nil:
+		return ErrLayerLive
 	case !ok:
 		s.tombstoneLayerRowsLocked(cfg.TenantID, cfg.ID, time.Now().UTC())
 	case held.DeletedAt != nil:

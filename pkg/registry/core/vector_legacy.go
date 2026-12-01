@@ -47,6 +47,11 @@ func (r *Registry) reembedDomainRecords(ctx context.Context, recs []store.Domain
 		if err == nil {
 			err = r.deleteLayerlessKey(ctx, dr.TenantID, dr.Path, LegacyDomainVectorVersion, true)
 		}
+		if err == nil {
+			// Spec: §4.7 (Domain embeddings) — the embedding now holds the
+			// record's text, so its pending deletion is cleared.
+			err = r.store.SetDomainEmbeddingPending(ctx, dr.TenantID, store.DomainKey{Layer: dr.Layer, Path: dr.Path}, false)
+		}
 		if err != nil {
 			res.Failed = append(res.Failed, ReembedFailure{ArtifactID: dr.Path, Version: DomainVectorVersion(dr.Layer), Reason: err.Error()})
 			continue

@@ -209,6 +209,24 @@ func (r *Registry) SearchDomains(ctx context.Context, id layer.Identity, opts Se
 //
 // Spec: §4.7
 func (r *Registry) domainVectorRanks(ctx context.Context, query string, byPath map[string]domainCandidate, sources map[domainSource]bool, topK int) ([]string, error) {
+	// Spec: §4.7 (Domain embeddings) — an embedding whose deletion is
+	// pending may hold an earlier registration's or an earlier source's
+	// text, so no source ranks by it; a mark that cannot be read leaves the
+	// search on text alone and degraded.
+	pending, err := r.store.ListDomainEmbeddingsPending(ctx, r.TenantFor(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("list pending DOMAIN.md embedding deletions: %w", err)
+	}
+	if len(pending) > 0 {
+		kept := make(map[domainSource]bool, len(sources))
+		for s := range sources {
+			kept[s] = true
+		}
+		for _, k := range pending {
+			delete(kept, domainSource{layer: k.Layer, path: k.Path})
+		}
+		sources = kept
+	}
 	var layers []string
 	seenLayer := map[string]bool{}
 	for s := range sources {

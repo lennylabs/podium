@@ -49,8 +49,8 @@ const DefaultMaxUserLayers = 3
 // implicitly visible only to the registrant.
 type LayerEndpoint struct {
 	store store.Store
-	// vectorReset deletes a layer ID's vectors before a registration over a
-	// row the store does not hold live (§8.4); nil deletes nothing.
+	// vectorReset deletes a layer ID's vectors after a registration over a
+	// row the store did not hold live (§8.4); nil deletes nothing.
 	vectorReset LayerVectorResetFunc
 	// recovery bounds restore to the §8.4 recovery window.
 	recovery recoveryWindow
@@ -2266,8 +2266,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		cfg.WebhookSecret = secret
 	}
 
-	e.resetLayerVectors(r.Context(), tenantID, cfg.ID, stored, exists)
-	if err := e.store.PutLayerConfig(r.Context(), cfg); err != nil {
+	if err := e.writeRegistration(r.Context(), cfg, stored, exists); err != nil {
 		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 		return
 	}

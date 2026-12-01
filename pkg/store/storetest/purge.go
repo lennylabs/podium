@@ -38,7 +38,11 @@ func PurgeExpired(ctx context.Context, s store.Store, before time.Time) (int, er
 		}
 	}
 	for _, t := range tenants {
-		if _, err := s.PurgeExpiredArtifactRemovals(ctx, t.ID, before); err != nil {
+		rows, err := store.SelectExpiredRemovals(ctx, s, t.ID, before)
+		if err == nil {
+			_, err = s.PurgeExpiredArtifactRemovals(ctx, t.ID, rows)
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}

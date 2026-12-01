@@ -635,7 +635,7 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	// §8.1: a DOMAIN.md that is newly added or whose source changed since
 	// the previous ingest emits domain.published. Compare against the
 	// stored record so an unchanged re-ingest stays quiet.
-	domainAdvisories, removedDomains, changedDomains, err := persistDomains(ctx, st, req, domainRecs)
+	domainAdvisories, removedDomains, err := persistDomains(ctx, st, req, domainRecs)
 	if errors.Is(err, store.ErrIngestSuperseded) {
 		return supersededResult(true, nil)
 	}
@@ -688,8 +688,8 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 				})
 			}
 		}
-	} else if req.DomainVectorDelete != nil {
-		res.EmbeddingFailures = append(res.EmbeddingFailures, deleteStaleDomainVectors(ctx, req, changedDomains)...)
+	} else if marksDomainEmbeddings(req) {
+		res.EmbeddingFailures = append(res.EmbeddingFailures, deleteStaleDomainVectors(ctx, st, req)...)
 	}
 
 	// spec: §4.6 — two layers contributing the same canonical ID is a
@@ -1552,18 +1552,31 @@ func embedDomain(ctx context.Context, req Request, dr store.DomainRecord) error 
 	return nil
 }
 
-// deleteStaleDomainVectors deletes, on a cycle that embeds no DOMAIN.md, the
-// layer's embedding of each path whose record the cycle stored new, changed,
-// or revived from a soft-deleted record, and reports the deletions that
-// failed. An embedding a re-embed wrote for the record's earlier text, or for
-// an earlier registration of the layer's ID, would otherwise rank the path.
+// deleteStaleDomainVectors deletes, on a cycle that embeds no DOMAIN.md, each
+// of the layer's DOMAIN.md embeddings marked as pending deletion: those this
+// cycle marked and those an earlier cycle could not delete. It clears a mark
+// once the deletion succeeds and reports the deletions that failed, whose
+// marks stay for the next cycle and the retention sweep. An embedding a
+// re-embed wrote for the record's earlier text, or for an earlier
+// registration of the layer's ID, would otherwise rank the path.
 //
 // Spec: §4.7 (Domain embeddings), §8.4
-func deleteStaleDomainVectors(ctx context.Context, req Request, paths []string) []EmbeddingFailure {
+func deleteStaleDomainVectors(ctx context.Context, st store.Store, req Request) []EmbeddingFailure {
+	pending, err := st.ListDomainEmbeddingsPending(ctx, req.TenantID)
+	if err != nil {
+		return []EmbeddingFailure{{ArtifactID: req.LayerID, Reason: fmt.Sprintf("list pending DOMAIN.md embedding deletions: %v", err)}}
+	}
 	var failed []EmbeddingFailure
-	for _, p := range paths {
-		if err := req.DomainVectorDelete(ctx, req.TenantID, req.LayerID, p); err != nil {
-			failed = append(failed, EmbeddingFailure{ArtifactID: p, Reason: fmt.Sprintf("vector delete: %v", err)})
+	for _, k := range pending {
+		if k.Layer != req.LayerID {
+			continue
+		}
+		err := req.DomainVectorDelete(ctx, req.TenantID, k.Layer, k.Path)
+		if err == nil {
+			err = st.SetDomainEmbeddingPending(ctx, req.TenantID, k, false)
+		}
+		if err != nil {
+			failed = append(failed, EmbeddingFailure{ArtifactID: k.Path, Reason: fmt.Sprintf("vector delete: %v", err)})
 		}
 	}
 	return failed

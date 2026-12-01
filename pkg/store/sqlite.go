@@ -244,7 +244,7 @@ func (s *SQLite) applySchema() error {
 	}
 	// Spec: §4.7.11 (Attestation storage, Root record).
 	// Spec: §4.7 — the layerless-vector mark of a tenant.
-	tableStmts = append(tableStmts, vectorLayerMarksTable, vectorLayerRepairsTable)
+	tableStmts = append(tableStmts, vectorLayerMarksTable, vectorLayerRepairsTable, domainEmbeddingsPendingTable)
 	tableStmts = append(tableStmts, attestationTableStmts("BLOB", "TEXT")...)
 	tableStmts = append(tableStmts, rootRecordTableStmt("attestation_roots", "TEXT"))
 	for _, sql := range tableStmts {
@@ -743,9 +743,9 @@ func (s *SQLite) ListVectorPending(ctx context.Context, limit int, now time.Time
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error
 		FROM vector_pending
-		WHERE next_retry_at <= ?
-		ORDER BY enqueued_at ASC
-		LIMIT ?`, now.UTC().Format(time.RFC3339Nano), limit)
+		WHERE `+timeKey(`?`, "next_retry_at")+` <= ?
+		ORDER BY `+timeKey(`?`, "enqueued_at")+` ASC
+		LIMIT ?`, timeBound(`?`, now), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1005,8 +1005,8 @@ func (s *SQLite) PurgeDeprecatedManifests(ctx context.Context, before time.Time)
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `
 		DELETE FROM manifests
-		WHERE deprecated = 1 AND deprecated_at IS NOT NULL AND deprecated_at < ?`,
-		before.UTC().Format(time.RFC3339Nano))
+		WHERE deprecated = 1 AND deprecated_at IS NOT NULL AND `+timeKey(`?`, "deprecated_at")+` < ?`,
+		timeBound(`?`, before))
 	if err != nil {
 		return 0, err
 	}
@@ -1265,6 +1265,19 @@ func (s *SQLite) IsOperator(ctx context.Context, identity string) (bool, error) 
 //
 // Spec: §8.4
 func (s *SQLite) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
+	return s.putLayerConfig(ctx, cfg, false)
+}
+
+// PutLayerConfigUnlessLive is PutLayerConfig that writes nothing and returns
+// ErrLayerLive when the store holds the row live, in the same transaction.
+//
+// Spec: §8.4
+func (s *SQLite) PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error {
+	return s.putLayerConfig(ctx, cfg, true)
+}
+
+// putLayerConfig is the registration write; unlessLive refuses a live row.
+func (s *SQLite) putLayerConfig(ctx context.Context, cfg LayerConfig, unlessLive bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1277,6 +1290,9 @@ func (s *SQLite) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 		deleted = sql.NullString{String: time.Now().UTC().Format(time.RFC3339Nano), Valid: true}
 	case err != nil:
 		return err
+	}
+	if unlessLive && !deleted.Valid {
+		return ErrLayerLive
 	}
 	if deleted.Valid {
 		if err := sqliteTombstoneLayerRows(ctx, tx, cfg.TenantID, cfg.ID, deleted.String); err != nil {

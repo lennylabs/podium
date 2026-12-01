@@ -87,6 +87,7 @@ func (r storeRetention) runOnce(ctx context.Context) {
 	if err := tombstoneUnservedRows(ctx, r.st, now, log.Printf); err != nil {
 		logRetentionErr("tombstone unserved rows", err)
 	}
+	r.retryPendingDomainEmbeddingDeletes(ctx)
 	if r.deprecatedWindow > 0 {
 		if n, err := r.st.PurgeDeprecatedManifests(ctx, now.Add(-r.deprecatedWindow)); err != nil {
 			logRetentionErr("purge deprecated versions", err)

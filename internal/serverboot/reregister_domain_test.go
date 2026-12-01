@@ -156,12 +156,28 @@ func TestRegistrationVectorReset_DeferralAndLiveRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	reset := registrationVectorReset(storeRetention{st: st, vec: mem})
-	resetUnheldLayerVectors(ctx, st, reset, "t", "live")
-	resetUnheldLayerVectors(ctx, st, reset, "t", "unheld")
-	resetUnheldLayerVectors(ctx, st, nil, "t", "unheld")
+	for _, l := range []string{"live", "unheld"} {
+		if err := registerAndReset(ctx, st, reset, store.LayerConfig{TenantID: "t", ID: l, SourceType: "local", LocalPath: "/y"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	got := layersOfRows(t, mem)
 	if got["live/a@1.0.0"] != "live" || len(got) != 1 {
-		t.Errorf("vectors after the start resets = %v, want live's only", got)
+		t.Errorf("vectors after the start registrations = %v, want live's only", got)
+	}
+	// The --layer-path start writes through startRegistrationStore.
+	if err := mem.Put(ctx, "t", "path", "path/a", "1.0.0", v); err != nil {
+		t.Fatal(err)
+	}
+	if err := (startRegistrationStore{Store: st, reset: reset}).PutLayerConfig(ctx,
+		store.LayerConfig{TenantID: "t", ID: "path", SourceType: "local", LocalPath: "/z"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := layersOfRows(t, mem)["path/a@1.0.0"]; ok {
+		t.Errorf("the --layer-path start registration left the earlier vectors of path")
+	}
+	if err := registerAndReset(ctx, st, nil, store.LayerConfig{TenantID: "t", ID: "fresh", SourceType: "local", LocalPath: "/f"}); err != nil {
+		t.Fatal(err)
 	}
 }
 

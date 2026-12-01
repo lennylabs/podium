@@ -721,14 +721,24 @@ type Store interface {
 	// layer after the layer's vectors are deleted, so a layer whose vector
 	// deletion fails is deferred alone.
 	PurgeExpiredLayer(ctx context.Context, tenantID, layerID string, before time.Time) (bool, error)
-	// PurgeExpiredArtifactRemovals hard-deletes, in one tenant, the rows of
-	// the layer row tables soft-deleted before `before` whose layer is not
-	// soft-deleted: the §7.3.1 removed artifacts of live layers and the rows a
-	// registration or the §8.4 unserved-row pass soft-deleted, which end their
-	// window on their own clock. The §8.4 sweep calls it per tenant after the
-	// versions' vectors are deleted, so a tenant whose deletion fails is
-	// deferred alone. Returns the number of versions removed.
-	PurgeExpiredArtifactRemovals(ctx context.Context, tenantID string, before time.Time) (int, error)
+	// PurgeExpiredArtifactRemovals hard-deletes, in one tenant, the versions
+	// and DOMAIN.md records rows lists that are still soft-deleted in a layer
+	// the store does not hold soft-deleted, and the dependency edges
+	// tombstoned before rows.EdgesBefore in such a layer. The §8.4 sweep
+	// selects the rows with SelectExpiredRemovals and deletes their vectors
+	// first, so the purge acts on exactly the rows whose vectors it deleted.
+	// Returns the number of versions removed.
+	PurgeExpiredArtifactRemovals(ctx context.Context, tenantID string, rows RemovedRows) (int, error)
+	// SetDomainEmbeddingPending marks or clears the pending deletion of one
+	// layer's DOMAIN.md embedding at a path (§4.7).
+	SetDomainEmbeddingPending(ctx context.Context, tenantID string, key DomainKey, pending bool) error
+	// ListDomainEmbeddingsPending returns the tenant's marked embeddings.
+	ListDomainEmbeddingsPending(ctx context.Context, tenantID string) ([]DomainKey, error)
+	// PutLayerConfigUnlessLive is PutLayerConfig for a registration over a
+	// row the store does not hold live: it writes cfg only while the row is
+	// absent or soft-deleted, in one store write, and returns ErrLayerLive,
+	// writing nothing, when the row is live (§8.4).
+	PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error
 	// SetVectorLayerMark marks the tenant as possibly holding vectors written
 	// without a layer, or clears the mark (§4.7). Every replica reads the
 	// same mark, so a full re-embed on one replica clears it for all.

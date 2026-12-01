@@ -46,23 +46,25 @@ func checkClaim(ctx context.Context, st store.Store, req Request, now time.Time)
 }
 
 // persistDomains stores every DOMAIN.md record of the snapshot and returns
-// the newly-unlisted advisories, sorted, the paths of the layer's live
-// records whose DOMAIN.md the snapshot no longer contains, and the paths of
-// the records it stored that the layer did not serve or whose source
-// changed. A DOMAIN.md that is
+// the newly-unlisted advisories and, sorted, the paths of the layer's live
+// records whose DOMAIN.md the snapshot no longer contains. On a cycle that
+// embeds no DOMAIN.md it marks, before it stores a record the layer did not
+// serve or whose source changed, the layer's embedding for the path as
+// pending deletion (§4.7), so no search ranks by the embedding of earlier
+// text while the record is stored and the deletion runs. A DOMAIN.md that is
 // newly added, or whose source changed since the previous ingest, emits
 // domain.published. Each record is stored only while the layer holds the
 // cycle's claim, so a superseded cycle gets store.ErrIngestSuperseded and
 // stores no further record.
 //
 // Spec: §4.5.1, §7.3.1 (Removed artifacts), §8.1, §12
-func persistDomains(ctx context.Context, st store.Store, req Request, domainRecs []store.DomainRecord) ([]lint.Diagnostic, []string, []string, error) {
+func persistDomains(ctx context.Context, st store.Store, req Request, domainRecs []store.DomainRecord) ([]lint.Diagnostic, []string, error) {
 	existing, err := st.ListDomains(ctx, req.TenantID)
 	if err != nil {
 		// Spec: §7.3.1 (Removed artifacts) — the removal of a DOMAIN.md
 		// reads the stored records, so a failed read fails the cycle
 		// rather than keeping a record the source no longer holds.
-		return nil, nil, nil, fmt.Errorf("ingest: list domains: %w", err)
+		return nil, nil, fmt.Errorf("ingest: list domains: %w", err)
 	}
 	prevDomains := map[string]string{}
 	for _, d := range existing {
@@ -71,16 +73,20 @@ func persistDomains(ctx context.Context, st store.Store, req Request, domainRecs
 		}
 	}
 	var domainAdvisories []lint.Diagnostic
-	var changed []string
+	markStale := marksDomainEmbeddings(req)
 	inSnapshot := make(map[string]bool, len(domainRecs))
 	for _, dr := range domainRecs {
 		inSnapshot[dr.Path] = true
 		prev, seen := prevDomains[dr.Path]
+		if markStale && (!seen || prev != string(dr.Raw)) {
+			if err := st.SetDomainEmbeddingPending(ctx, dr.TenantID, store.DomainKey{Layer: dr.Layer, Path: dr.Path}, true); err != nil {
+				return nil, nil, fmt.Errorf("ingest: mark the DOMAIN.md embedding of %s pending deletion: %w", dr.Path, err)
+			}
+		}
 		if err := st.PutDomain(ctx, dr, req.IngestClaim); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		if !seen || prev != string(dr.Raw) {
-			changed = append(changed, dr.Path)
 			// §7.3.2 outbound webhook + §8.1 audit: a DOMAIN.md that was
 			// added or whose source changed emits domain.published. Both
 			// the change-event seam and the audit sink fire so receivers
@@ -115,7 +121,13 @@ func persistDomains(ctx context.Context, st store.Store, req Request, domainRecs
 		}
 	}
 	slices.Sort(removed)
-	return domainAdvisories, removed, changed, nil
+	return domainAdvisories, removed, nil
+}
+
+// marksDomainEmbeddings reports whether the cycle marks and deletes stale
+// DOMAIN.md embeddings: it embeds no DOMAIN.md and can delete an embedding.
+func marksDomainEmbeddings(req Request) bool {
+	return req.DomainVectorDelete != nil && (req.Embedder == nil || req.DomainVectorPut == nil)
 }
 
 // removeDomains soft-deletes the layer's DOMAIN.md records that a completed

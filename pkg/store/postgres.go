@@ -193,6 +193,7 @@ var orgTableStmts = append([]string{
 	// Spec: §4.7 — the layerless-vector mark of the tenant.
 	vectorLayerMarksTable,
 	vectorLayerRepairsTable,
+	domainEmbeddingsPendingTable,
 }, attestationTableStmts("BYTEA", "TIMESTAMPTZ")...) // Spec: §4.7.11 (Attestation storage)
 
 // orgIndexStmts create the per-org indexes after the org tables and the
@@ -1697,6 +1698,19 @@ func (p *Postgres) RevokeAdmin(ctx context.Context, userID, orgID string) error 
 //
 // Spec: §8.4
 func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
+	return p.putLayerConfig(ctx, cfg, false)
+}
+
+// PutLayerConfigUnlessLive is PutLayerConfig that writes nothing and returns
+// ErrLayerLive when the store holds the row live, under the same lock.
+//
+// Spec: §8.4
+func (p *Postgres) PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error {
+	return p.putLayerConfig(ctx, cfg, true)
+}
+
+// putLayerConfig is the registration write; unlessLive refuses a live row.
+func (p *Postgres) putLayerConfig(ctx context.Context, cfg LayerConfig, unlessLive bool) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
 		return err
@@ -1717,6 +1731,9 @@ func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 		deleted = sql.NullTime{Time: time.Now().UTC(), Valid: true}
 	case err != nil:
 		return err
+	}
+	if unlessLive && !deleted.Valid {
+		return ErrLayerLive
 	}
 	if deleted.Valid {
 		if err := pgTombstoneLayerRows(ctx, tx, cfg.TenantID, cfg.ID, deleted.Time); err != nil {

@@ -67,7 +67,11 @@ func TestPurgeExpiredLayer_PerLayer(t *testing.T) {
 
 			ok, err := s.PurgeExpiredLayer(ctx, tenant, "gone", cutoff)
 			miss, merr := s.PurgeExpiredLayer(ctx, tenant, "live", cutoff)
-			removed, rerr := s.PurgeExpiredArtifactRemovals(ctx, tenant, cutoff)
+			due, serr := SelectExpiredRemovals(ctx, s, tenant, cutoff)
+			if serr != nil {
+				t.Fatal(serr)
+			}
+			removed, rerr := s.PurgeExpiredArtifactRemovals(ctx, tenant, due)
 			deleted, _ := s.ListDeletedLayerConfigs(ctx, tenant)
 			pending, _ := ob.ListVectorPending(ctx, 10, now.Add(time.Hour))
 			rows, _ := s.ListManifestsIncludingDeleted(ctx, tenant)
