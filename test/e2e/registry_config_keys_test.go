@@ -151,9 +151,8 @@ func TestRegistryConfig_OAuthClaimNamesFromEnv(t *testing.T) {
 	}
 }
 
-// T-registry-config-6: with both env vars unset, the rows report an empty
-// value, which is the §13.12 default that leaves the verifier on sub and
-// groups.
+// T-registry-config-6: with both env vars unset, the rows report the claims
+// the verifier reads by default, sub and groups (§6.3.3, §13.12).
 func TestRegistryConfig_OAuthClaimNamesUnsetByDefault(t *testing.T) {
 	t.Parallel()
 	env := []string{
@@ -161,14 +160,14 @@ func TestRegistryConfig_OAuthClaimNamesUnsetByDefault(t *testing.T) {
 		"PODIUM_OAUTH_GROUPS_CLAIM=",
 		"PODIUM_REGISTRY=",
 	}
-	for _, name := range []string{"identity_provider.subject_claim", "identity_provider.groups_claim"} {
-		value, _, found := rcShowSetting(t, env, name)
+	for name, want := range map[string]string{"identity_provider.subject_claim": "sub", "identity_provider.groups_claim": "groups"} {
+		value, source, found := rcShowSetting(t, env, name)
 		if !found {
 			t.Errorf("config show --server has no %s row", name)
 			continue
 		}
-		if value != "" {
-			t.Errorf("%s value = %q, want empty", name, value)
+		if value != want || source != "default" {
+			t.Errorf("%s = (%q, %q), want (%q, default)", name, value, source, want)
 		}
 	}
 }
@@ -206,8 +205,8 @@ func TestRegistryConfig_OAuthClaimNamesFromConfigFile(t *testing.T) {
 			t.Errorf("config show --server has no %s row", tc.name)
 			continue
 		}
-		if value != tc.wantValue || source != "registry.yaml" {
-			t.Errorf("%s = (%q, %q), want (%q, %q)", tc.name, value, source, tc.wantValue, "registry.yaml")
+		if value != tc.wantValue || source != "registry.yaml:"+tc.name {
+			t.Errorf("%s = (%q, %q), want (%q, %q)", tc.name, value, source, tc.wantValue, "registry.yaml:"+tc.name)
 		}
 	}
 }

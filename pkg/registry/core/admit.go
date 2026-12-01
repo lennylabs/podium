@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/sign"
@@ -51,7 +52,9 @@ func (r *Registry) admit(ctx context.Context, rec store.ManifestRecord) (store.M
 		err = r.admitSignature(ctx, rec)
 	}
 	if err != nil {
-		log.Printf("admission: refused %s/%s@%s: %v", rec.TenantID, rec.ArtifactID, rec.Version, err)
+		// Spec: §6.10 (Internal failures) — the error is quoted so a newline in
+		// it cannot forge a line, and the trace ID matches the response's.
+		log.Printf("admission: refused %s/%s@%s (trace_id=%s): %q", rec.TenantID, rec.ArtifactID, rec.Version, audit.TraceIDFromContext(ctx), err.Error())
 		return store.ManifestRecord{}, fmt.Errorf("%w: %s", sentinelOf(err), rec.ArtifactID)
 	}
 	return withAdmittedFields(rec, a), nil

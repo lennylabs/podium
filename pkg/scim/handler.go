@@ -58,6 +58,24 @@ const DefaultMaxBodyBytes int64 = 1 << 20
 // answered with 413.
 var errBodyTooLarge = errors.New("scim: request body exceeds the receiver's limit")
 
+// errRead is the detail of a read the metadata store failed. It is fixed
+// because the store's error can name the database host or a schema.
+var errRead = errors.New("scim: the directory could not be read")
+
+// writeReadError answers a failed read of a user, a group, or a list of
+// either: a missing resource is 404, and any other failure is 500 with no
+// error type and a detail that does not describe the store. The Directory
+// has already logged the store's error.
+//
+// Spec: §6.3.1, §6.10 (Internal failures)
+func writeReadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrNotFound) {
+		writeSCIMError(w, http.StatusNotFound, "", ErrNotFound.Error())
+		return
+	}
+	writeSCIMError(w, http.StatusInternalServerError, "", errRead.Error())
+}
+
 // decodeBody decodes the request body into v. A body over the limit
 // ServeHTTP installed is reported as errBodyTooLarge.
 func decodeBody(r *http.Request, v any) error {
@@ -295,7 +313,7 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, tenant stri
 func (h *Handler) getUser(w http.ResponseWriter, r *http.Request, tenant, id string) {
 	u, err := h.Store.GetUser(r.Context(), tenant, id)
 	if err != nil {
-		writeSCIMError(w, http.StatusNotFound, "", err.Error())
+		writeReadError(w, err)
 		return
 	}
 	writeSCIMResponse(w, http.StatusOK, userToSCIM(u))
@@ -309,7 +327,7 @@ func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request, tenant strin
 	}
 	users, err := h.Store.ListUsers(r.Context(), tenant, filter)
 	if err != nil {
-		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
+		writeReadError(w, err)
 		return
 	}
 	out := make([]scimUser, len(users))
@@ -426,7 +444,7 @@ func (h *Handler) createGroup(w http.ResponseWriter, r *http.Request, tenant str
 func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request, tenant, id string) {
 	g, err := h.Store.GetGroup(r.Context(), tenant, id)
 	if err != nil {
-		writeSCIMError(w, http.StatusNotFound, "", err.Error())
+		writeReadError(w, err)
 		return
 	}
 	writeSCIMResponse(w, http.StatusOK, groupToSCIM(g))
@@ -440,7 +458,7 @@ func (h *Handler) listGroups(w http.ResponseWriter, r *http.Request, tenant stri
 	}
 	groups, err := h.Store.ListGroups(r.Context(), tenant, filter)
 	if err != nil {
-		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
+		writeReadError(w, err)
 		return
 	}
 	out := make([]scimGroup, len(groups))

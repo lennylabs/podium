@@ -185,10 +185,10 @@ func (p *importPlan) load(ctx context.Context, db store.SCIMDirectoryStore, read
 	if read {
 		var err error
 		if users, err = db.ListSCIMUsers(ctx, p.tenant); err != nil {
-			return storeErr(err)
+			return storeErr(ctx, err)
 		}
 		if groups, err = db.ListSCIMGroups(ctx, p.tenant); err != nil {
-			return storeErr(err)
+			return storeErr(ctx, err)
 		}
 	}
 	p.storedUsers, p.storedKeys, p.names = map[string]store.SCIMUser{}, map[string]store.SCIMUser{}, map[string]string{}
@@ -372,7 +372,7 @@ func (p *importPlan) apply(ctx context.Context, db store.SCIMDirectoryStore, opt
 	case errors.Is(err, store.ErrSCIMConflict), errors.Is(err, store.ErrNotFound):
 		return fmt.Errorf("%w: another writer changed the directory after the import read it, and nothing was imported; run the import again", ErrImportConflict)
 	case err != nil:
-		return storeErr(err)
+		return storeErr(ctx, err)
 	}
 	p.rep.CreatedUsers, p.rep.CreatedGroups = len(p.users), len(p.groups)
 	return nil

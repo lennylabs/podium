@@ -79,6 +79,18 @@ var errJWKSFetch = errors.New("jwks fetch failed")
 // key set keeps verifying tokens while every refresh fails (§6.3.3).
 const DefaultJWKSStaleGrace = 300 * time.Second
 
+// DefaultJWKSCacheTTL is the §13.12 default of
+// PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS, which a non-positive value selects.
+const DefaultJWKSCacheTTL = 300 * time.Second
+
+// DefaultSubjectClaim and DefaultGroupsClaim are the §6.3.3 claims a token's
+// subject and group membership are read from when no claim name is
+// configured.
+const (
+	DefaultSubjectClaim = "sub"
+	DefaultGroupsClaim  = "groups"
+)
+
 // untrustedToken builds an *UntrustedTokenError for issuer with reason.
 func untrustedToken(issuer, reason string) error {
 	return &UntrustedTokenError{Issuer: issuer, Reason: reason}
@@ -262,7 +274,7 @@ func NormalizeAudiences(in []string) []string {
 // closed at request time on a set that resolves to no entry.
 func NewOIDCVerifier(issuer string, audiences []string, cacheTTL time.Duration, opts ...OIDCOption) *OIDCVerifier {
 	if cacheTTL <= 0 {
-		cacheTTL = 300 * time.Second
+		cacheTTL = DefaultJWKSCacheTTL
 	}
 	v := &OIDCVerifier{
 		issuer:     strings.TrimRight(issuer, "/"),

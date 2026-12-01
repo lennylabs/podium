@@ -23,6 +23,20 @@ From 0.8.0, the layer write routes and the inbound webhook route disclose no lay
 - The registry drops a group value that holds a control character, from a token's groups claim and from `X-Podium-User-Groups`. No `groups:` visibility entry can name such a value, so no layer's visibility changes.
 - A rollback to 0.7.0 needs no step.
 
+### Messages of failures inside the registry
+
+From 0.8.0, no response carries the text of an error from the metadata store, its database driver, the object store, or another dependency of the registry. In 0.7.0 such responses, including those to anonymous requests, returned that text, which named the database host and port, schemas that carry tenant IDs, and SQL statements.
+
+- A request that fails inside the registry is answered with the same status and code as before, a fixed message for the code, and a new `trace_id` member. The registry log records the underlying error on a line that carries the same `trace_id`. A script or alert that matched error text such as `connection refused` in a response now searches the registry log for the reported `trace_id`. [Failures inside the registry](../../reference/error-codes#failures-inside-the-registry) describes the envelope.
+- The same holds for each `error` item of an `artifacts:batchLoad` response, and `podium-mcp` passes `trace_id` through to the host.
+- A `200` reingest response, from `podium layer reingest` or an inbound webhook, reports an artifact that the signing provider, the object store, the embedding provider, or the vector backend failed with a fixed `reason`, such as `the registry could not embed the artifact`, and carries `trace_id`. A `podium admin reembed` response reports each failure with the fixed `reason` `the registry could not embed the artifact` and carries `trace_id`. In 0.7.0 these reasons carried the dependency's error, which could name an embedding provider's internal URL or an object store's bucket and endpoint. A reason about the layer's own content is unchanged.
+- A `trace_id` is the request's trace ID, which a caller sets with a valid `traceparent` or `X-Podium-Trace-Id` header, so several requests can share one. The registry log quotes the underlying error on its line, so an error with a newline stays on one line.
+- The `403 auth.forbidden` refusal of an operator or layer admin check that the registry cannot evaluate carries a fixed message, `operator authorization could not be evaluated` or `admin authorization could not be evaluated`, and the cause is logged.
+- A SCIM read of a user, a group, or a list that the metadata store fails is answered `500` with the detail `scim: the directory could not be read`. In 0.7.0 a failed read of one user or group answered `404`. An identity provider retries the `500`.
+- A webhook receiver lookup that fails answers `404 registry.not_found` with the message `no such webhook`.
+- `ingest.source_unreachable` keeps its message, which describes the failure to read the layer's own source to the caller that requested the ingest.
+- A rollback to 0.7.0 needs no step.
+
 ### Protected metrics endpoint
 
 From 0.8.0, the registry serves `/metrics` without a credential only on a loopback bind. In 0.7.0 it served `/metrics` to anyone who could reach the API, and `podium_visibility_denied_total` moved only when a caller loaded an ID that exists in a layer hidden from them, so any caller could test whether a hidden ID exists.
@@ -552,6 +566,13 @@ From 0.8.0, the store retention sweep deletes an unregistered layer's search vec
 - The outbox drain writes a row with the layer of its artifact, and drops, without writing, a row whose layer has no record, purged or never registered, and a row whose version is no longer served, such as a version a registration over the layer's ID soft-deleted. A row whose layer is unregistered stays queued until the layer is restored, when the drain writes its vector, or purged, when the purge deletes the row. While it waits, it is left out of `podium_vector_outbox_depth` and of the depth and age that raise `vector.outbox_lagging`. The `vector_pending` table gains a `held` column through the additive schema migration.
 - `podium layer restore` and `podium layer list --deleted` stop at the recovery window. A restore of a layer unregistered more than `PODIUM_LAYER_RECOVERY_DAYS` days ago fails with `registry.not_found`, because the sweep can already have deleted its vectors.
 - A rollback to 0.7.0 needs no step. 0.7.0 does not read the prefixed Pinecone IDs that 0.8.0 writes, so run a full re-embed under 0.7.0 on Pinecone.
+
+### Sources in `podium config show --server`
+
+From 0.8.0, the source column of `podium config show --server` names the file key of a value that `registry.yaml` sets, as in `registry.yaml:store.type`, and reads `default` for every value that neither the environment nor the file sets. 0.7.0 printed `default` for some values the file set, among them `bind`, `store.type`, `object_store.type`, and `layers.default_visibility`. It printed `registry.yaml` for some values the file did not set, and an empty source for an unset setting that only the environment sets, such as `operator_token`. A setting whose zero or empty value selects a default now shows the value in effect, such as 300 for `identity_provider.jwks_cache_ttl_seconds` and 3 for `layers.max_user_layers`, where 0.7.0 showed 0.
+
+- Change a script that matches the source `registry.yaml` exactly to match the prefix `registry.yaml:`.
+- The registry reads its configuration as before. Only the printed source and the printed value of those settings change.
 
 ## 0.7.0
 

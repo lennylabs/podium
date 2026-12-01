@@ -111,7 +111,7 @@ func TestRegistryConfig_IdentityAudienceSequence(t *testing.T) {
 		"PODIUM_CONFIG_FILE=" + cfgFile,
 		"PODIUM_IDENTITY_PROVIDER=", "PODIUM_OAUTH_AUDIENCE=", "PODIUM_OAUTH_ISSUER=",
 	})
-	if v, src := settingRow(t, table, "oauth_audience"); v != "https://podium.acme.com,https://podium.acme.com/mcp" || src != "registry.yaml" {
+	if v, src := settingRow(t, table, "oauth_audience"); v != "https://podium.acme.com,https://podium.acme.com/mcp" || src != "registry.yaml:identity_provider.audience" {
 		t.Errorf("oauth_audience = (%q, %q), want the joined sequence sourced from registry.yaml\n%s", v, src, table)
 	}
 }

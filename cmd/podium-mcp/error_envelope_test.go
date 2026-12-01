@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -195,6 +196,35 @@ func TestProxyGet_DecodesRegistryEnvelopeEndToEnd(t *testing.T) {
 	// The human-readable summary remains a string for host display.
 	if _, ok := m["error"].(string); !ok {
 		t.Errorf("error summary missing/!string: %v", m["error"])
+	}
+}
+
+// Spec: §6.10 (Internal failures) — a registry failure the registry answers
+// with a fixed message and a trace ID reaches the host with both unchanged,
+// so the user can quote the ID the registry log records the failure under.
+func TestProxyGet_ForwardsTheTraceIDOfAnInternalFailure(t *testing.T) {
+	t.Parallel()
+	const envBody = `{"code":"registry.unavailable",` +
+		`"message":"The registry could not complete the request because of an internal failure.",` +
+		`"retryable":true,` +
+		`"suggested_action":"Retry the request; if the condition persists, check the registry's health endpoint and logs.",` +
+		`"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(envBody))
+	}))
+	t.Cleanup(ts.Close)
+
+	srv := &mcpServer{cfg: &config{registry: ts.URL}, http: &http.Client{}}
+	m, ok := srv.proxyGet("/v1/load_domain", map[string]any{"path": "finance"}, nil).(map[string]any)
+	if !ok {
+		t.Fatal("proxyGet result is not a map")
+	}
+	got := fmt.Sprintf("%v %v %v %v", m["code"], m["message"], m["retryable"], m["trace_id"])
+	want := "registry.unavailable The registry could not complete the request because of an internal failure. true 4bf92f3577b34da6a3ce929d0e0e4736"
+	if got != want {
+		t.Errorf("result = %s, want %s", got, want)
 	}
 }
 

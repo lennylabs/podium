@@ -162,6 +162,20 @@ func (s trustFloorSetting) display() string {
 	return s.source
 }
 
+// origin is the source `podium config show` prints for the floor: the
+// variable or the registry.yaml key that set it, or default when neither did.
+//
+// Spec: §13.12
+func (s trustFloorSetting) origin() string {
+	switch {
+	case s.source == "":
+		return "default"
+	case strings.HasPrefix(s.source, layerTrustFloorFileEnv+" "):
+		return layerTrustFloorFileEnv
+	}
+	return fileSource(trustFloorKey)
+}
+
 // trustFloors returns the §4.7.11 floor source of the registry: the tenant
 // object's floor on a multi-tenant registry, read from st on each call, and
 // the floor setting of the process on a single-tenant one. A tenant the
