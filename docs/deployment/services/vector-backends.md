@@ -20,7 +20,7 @@ A filesystem-source registry has no registry-side vector search, because no regi
 
 ### Layer filtering
 
-Every vector the registry writes records the layer of the artifact or `DOMAIN.md` it embeds. On Pinecone, Weaviate Cloud, and Qdrant Cloud an ingest embeds no `DOMAIN.md`: it deletes a layer's embedding of a `DOMAIN.md` it stores new or changed, and `podium admin reembed` writes the embeddings. A search asks the backend only for vectors of the layers the caller can see, and the backend applies that restriction before it selects the nearest vectors, so vectors of layers the caller cannot see do not change the caller's results. Each backend stores the layer as follows:
+Every vector the registry writes records the layer of the artifact or `DOMAIN.md` it embeds. On Pinecone, Weaviate Cloud, and Qdrant Cloud an ingest embeds no `DOMAIN.md`: it deletes a layer's embedding of a `DOMAIN.md` it stores new or changed, and `podium admin reembed` writes the embeddings. Until the deletion succeeds, the embedding is marked as pending deletion and `search_domains` does not read it; later ingests and the store retention sweep retry the deletion. A search asks the backend only for vectors of the layers the caller can see, and the backend applies that restriction before it selects the nearest vectors, so vectors of layers the caller cannot see do not change the caller's results. Each backend stores the layer as follows:
 
 | Backend | Where the layer is stored |
 |:--|:--|
