@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -24,7 +26,7 @@ func TestErrorEnvelopeFor_MapsCoreErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			env := errorEnvelopeFor(c.err)
+			env := errorEnvelopeFor(context.Background(), "ops/item", c.err)
 			if env == nil || env.Code != c.want {
 				t.Errorf("got %+v, want code=%s", env, c.want)
 			}
@@ -34,7 +36,7 @@ func TestErrorEnvelopeFor_MapsCoreErrors(t *testing.T) {
 
 func TestErrorEnvelopeFor_UnavailableMarksRetryable(t *testing.T) {
 	t.Parallel()
-	env := errorEnvelopeFor(core.ErrUnavailable)
+	env := errorEnvelopeFor(context.Background(), "ops/item", core.ErrUnavailable)
 	if !env.Retryable {
 		t.Errorf("Retryable = false; want true for ErrUnavailable")
 	}
@@ -159,7 +161,7 @@ func TestEnrichEnvelope_PreservesCallerValues(t *testing.T) {
 // carries the remediation hint for retryable conditions.
 func TestErrorEnvelopeFor_AssignsSuggestedAction(t *testing.T) {
 	t.Parallel()
-	if env := errorEnvelopeFor(core.ErrUnavailable); env.SuggestedAction == "" {
+	if env := errorEnvelopeFor(context.Background(), "ops/item", core.ErrUnavailable); env.SuggestedAction == "" {
 		t.Errorf("ErrUnavailable envelope missing suggested_action: %+v", env)
 	}
 }
@@ -170,7 +172,7 @@ func TestErrorEnvelopeFor_AssignsSuggestedAction(t *testing.T) {
 func TestWriteCoreError_DefaultBranchRetryable(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
-	(&Server{}).writeCoreError(rec, errors.New("backend exploded"))
+	(&Server{}).writeCoreError(rec, httptest.NewRequest(http.MethodGet, "/v1/search_artifacts", nil), errors.New("backend exploded"))
 	var got ErrorResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -198,7 +200,7 @@ func TestAdmissionRefusal_EnvelopeCarriesTheRepair(t *testing.T) {
 			if e.Retryable || e.SuggestedAction == "" {
 				t.Errorf("single-load envelope = %+v, want retryable=false and a suggested_action", e)
 			}
-			env := errorEnvelopeFor(&wrapErr{err: sentinel})
+			env := errorEnvelopeFor(context.Background(), "ops/item", &wrapErr{err: sentinel})
 			if env == nil || env.Code != code || env.Retryable || env.SuggestedAction == "" {
 				t.Errorf("batch envelope = %+v, want code %s, retryable=false, and a suggested_action", env, code)
 			}

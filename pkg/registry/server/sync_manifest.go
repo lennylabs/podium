@@ -19,7 +19,7 @@ func (s *Server) handleSyncManifest(w http.ResponseWriter, r *http.Request) {
 	}
 	view, err := s.core.EffectiveView(r.Context(), s.identity(r))
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"artifacts": view})

@@ -38,7 +38,7 @@ func (e *FoldCollisionError) Error() string {
 func RefoldUserNames(ctx context.Context, db store.SCIMDirectoryStore, tenant string) (int, error) {
 	users, err := db.ListSCIMUsers(ctx, tenant)
 	if err != nil {
-		return 0, storeErr(err)
+		return 0, storeErr(ctx, err)
 	}
 	byKey := map[string][]store.SCIMUser{}
 	keys := map[string]string{}
@@ -56,7 +56,7 @@ func RefoldUserNames(ctx context.Context, db store.SCIMDirectoryStore, tenant st
 		return 0, nil
 	}
 	if err := db.RekeySCIMUsers(ctx, tenant, keys); err != nil {
-		return 0, storeErr(err)
+		return 0, storeErr(ctx, err)
 	}
 	return len(keys), nil
 }
@@ -103,7 +103,7 @@ func ResolveFoldHold(ctx context.Context, db store.SCIMDirectoryStore, tenant, i
 	var res FoldResolution
 	users, err := db.ListSCIMUsers(ctx, tenant)
 	if err != nil {
-		return res, storeErr(err)
+		return res, storeErr(ctx, err)
 	}
 	byKey := map[string][]store.SCIMUser{}
 	keys := map[string]string{}
@@ -125,7 +125,7 @@ func ResolveFoldHold(ctx context.Context, db store.SCIMDirectoryStore, tenant, i
 		r.Release, r.Keys = true, keys
 	}
 	if err := db.ResolveSCIMFoldHold(ctx, r); err != nil {
-		return FoldResolution{}, storeErr(err)
+		return FoldResolution{}, storeErr(ctx, err)
 	}
 	res.Released, res.Rekeyed = r.Release, len(r.Keys)
 	return res, nil

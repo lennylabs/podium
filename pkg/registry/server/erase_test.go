@@ -287,8 +287,9 @@ func TestErase_NoFileDestinationRecordsUserErased(t *testing.T) {
 	}
 }
 
-// Spec: §8.5 — with no file destination, an audit.Sink whose Append fails
-// while recording user.erased is reported as 500 registry.unavailable.
+// Spec: §8.5, §6.10 — with no file destination, an audit.Sink whose Append
+// fails while recording user.erased is reported as 500 registry.unavailable
+// with the fixed message and a trace ID, and the sink's error stays in the log.
 func TestErase_NoFileDestinationAppendFailure(t *testing.T) {
 	t.Parallel()
 	hooks := 0
@@ -298,8 +299,8 @@ func TestErase_NoFileDestinationAppendFailure(t *testing.T) {
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", resp.StatusCode)
 	}
-	if env := decodeEnvelope(t, resp); env.Code != "registry.unavailable" || !strings.Contains(env.Message, "user.erased") {
-		t.Errorf("envelope = %s %q, want registry.unavailable naming user.erased", env.Code, env.Message)
+	if env := decodeEnvelope(t, resp); env.Code != "registry.unavailable" || strings.Contains(env.Message, "user.erased") || env.TraceID == "" {
+		t.Errorf("envelope = %s %q trace %q, want registry.unavailable with the fixed message and a trace ID", env.Code, env.Message, env.TraceID)
 	}
 }
 
