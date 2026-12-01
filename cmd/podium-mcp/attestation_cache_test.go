@@ -273,6 +273,41 @@ func TestScopedBundles_UnreadableCredentialMisses(t *testing.T) {
 	}
 }
 
+// Spec: §6.5 (Attestation cache) — the write scope is the credential the fetch
+// sent, not the one the lookup read. When the credential changes from alice to
+// bob between the lookup and the fetch, the registry answers bob, and the
+// bundle is recorded under bob's scope and not under alice's.
+func TestScopedBundles_RotationBeforeFetchRecordsUnderSentCredential(t *testing.T) {
+	t.Parallel()
+	bundle := []byte("bundle served to bob only")
+	digest := attest.AttestationDigest(bundle)
+	alice := scopeTestToken(t, map[string]any{"iss": "https://idp.acme.com", "sub": "alice"})
+	bob := scopeTestToken(t, map[string]any{"iss": "https://idp.acme.com", "sub": "bob"})
+	s := newTestServer(t, &config{registry: "https://reg.acme.com"})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"bundle":"` + base64.StdEncoding.EncodeToString(bundle) + `"}`))
+	}))
+	t.Cleanup(ts.Close)
+	store := memoryBundleStore{m: &attest.MemoryCache{}}
+	sb := scopedBundles{
+		store: store,
+		source: attest.HTTPBundleSource{BaseURL: ts.URL, Prepare: func(r *http.Request) {
+			r.Header.Set("Authorization", "Bearer "+bob)
+		}},
+		lookupScope: func() (string, bool) { return s.scopeForCredential(alice), true },
+		scopeOf:     s.scopeForCredential,
+	}
+	if _, err := sb.Bundle(t.Context(), digest); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.get(s.scopeForCredential(alice), digest); ok {
+		t.Error("a bundle the registry served bob was recorded under alice's scope")
+	}
+	if _, ok := store.get(s.scopeForCredential(bob), digest); !ok {
+		t.Error("the bundle was not recorded under bob's scope")
+	}
+}
+
 // Spec: §6.5 (Attestation cache) — a put that no fetch preceded records
 // nothing, because the view holds no write scope to record it under.
 func TestScopedBundleView_PutWithoutFetchRecordsNothing(t *testing.T) {
