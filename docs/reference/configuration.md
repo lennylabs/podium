@@ -445,10 +445,14 @@ These settings are environment variables only. They bound the `latest` versions 
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_SESSION_PIN_LIMIT` | integer | `100000` | Most session pins the registry keeps for one tenant. Recording one more evicts the tenant's least recently used pin. |
-| `PODIUM_SESSION_PIN_IDLE_TIMEOUT` | duration | `24h` | How long the registry keeps a session pin that no load uses. |
+| `PODIUM_SESSION_PIN_LIMIT` | integer | `100000` | Most session pins one registry process keeps for one tenant. A pin is one caller, `session_id`, and artifact, so a session that loads 50 artifacts holds 50 pins. Recording one more evicts the tenant's least recently used pin. |
+| `PODIUM_SESSION_PIN_IDLE_TIMEOUT` | duration | `24h` | How long a registry process reuses a session pin that no load uses. An idle pin is dropped at the next load in any tenant. |
 
-A session whose pin was evicted or dropped resolves `latest` again on its next load and keeps that answer, so it can see a newer version than its earlier loads did. The pins live in the registry's memory, and a restart drops them.
+A session whose pin was evicted or dropped resolves `latest` again on its next load and keeps that answer, so it can see a newer version than its earlier loads did. The pins live in the memory of each registry process, and a restart drops them. Each replica keeps its own pins and applies the limit to them, so a deployment of three replicas holds up to three times the limit per tenant. A session keeps one snapshot only while its loads reach one replica; route requests by the `session_id` query parameter or body member at the load balancer to keep a session on one replica.
+
+A `session_id` is at most 256 bytes. A longer one is refused with `400 registry.invalid_argument` by `search_artifacts`, `load_artifact`, and the bulk load.
+
+The callers of a tenant share the limit. A caller that records pins up to the limit can evict other callers' pins, and it can tell from its own evicted pin that other callers loaded artifacts in the meantime. It learns a count of loads and nothing about which artifacts or versions they were.
 
 ## Shutdown
 
