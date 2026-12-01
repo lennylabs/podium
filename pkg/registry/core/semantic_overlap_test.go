@@ -65,7 +65,7 @@ type failingIndex struct {
 	onQuery func()
 }
 
-func (f *failingIndex) QueryModel(ctx context.Context, tenant string, vec []float32, k int, model string) ([]vector.Match, error) {
+func (f *failingIndex) QueryModel(ctx context.Context, tenant string, vec []float32, k int, model string, filter vector.Filter) ([]vector.Match, error) {
 	f.ks = append(f.ks, k)
 	if f.onQuery != nil {
 		f.onQuery()
@@ -73,7 +73,7 @@ func (f *failingIndex) QueryModel(ctx context.Context, tenant string, vec []floa
 	if f.fail {
 		return nil, errors.New("index unreachable")
 	}
-	return f.Memory.QueryModel(ctx, tenant, vec, k, model)
+	return f.Memory.QueryModel(ctx, tenant, vec, k, model, filter)
 }
 
 type overlapFixture struct {
@@ -208,7 +208,7 @@ func TestComputeOverlap_FailureKeepsRecords(t *testing.T) {
 	res, _ := f.reg.ComputeOverlap(f.ctx, key)
 	f.idx.fail = false
 	noVec, _ := f.reg.ComputeOverlap(f.ctx, []vector.RowKey{{ArtifactID: "n", Version: "1.0.0"}})
-	if err := f.idx.PutModel(f.ctx, "t", "a", "1.0.0", overlapVectors["alpha"], "m0"); err != nil {
+	if err := f.idx.PutModel(f.ctx, "t", "L", "a", "1.0.0", overlapVectors["alpha"], "m0"); err != nil {
 		t.Fatalf("PutModel: %v", err)
 	}
 	stale, _ := f.reg.ComputeOverlap(f.ctx, key)
@@ -228,10 +228,10 @@ func (m managedRows) firstK(k int) []vector.Match { return m.matches[:min(k, len
 
 func (managedRows) ID() string      { return "pinecone" }
 func (managedRows) Dimensions() int { return 4 }
-func (managedRows) Put(context.Context, string, string, string, []float32) error {
+func (managedRows) Put(context.Context, string, string, string, string, []float32) error {
 	return nil
 }
-func (m managedRows) Query(_ context.Context, _ string, _ []float32, k int) ([]vector.Match, error) {
+func (m managedRows) Query(_ context.Context, _ string, _ []float32, k int, _ vector.Filter) ([]vector.Match, error) {
 	return m.firstK(k), nil
 }
 func (managedRows) Delete(context.Context, string, string, string) error { return nil }
@@ -262,10 +262,10 @@ type hostedIndex struct {
 
 func (*hostedIndex) SelfEmbeds() bool    { return true }
 func (*hostedIndex) HostedModel() string { return "hosted-1" }
-func (*hostedIndex) PutText(context.Context, string, string, string, string) error {
+func (*hostedIndex) PutText(context.Context, string, string, string, string, string) error {
 	return nil
 }
-func (h *hostedIndex) QueryText(_ context.Context, _, text string, k int) ([]vector.Match, error) {
+func (h *hostedIndex) QueryText(_ context.Context, _, text string, k int, _ vector.Filter) ([]vector.Match, error) {
 	h.queried = append(h.queried, text)
 	h.ks = append(h.ks, k)
 	return h.firstK(k), nil

@@ -64,7 +64,7 @@ func (f *flakyVector) Delete(ctx context.Context, tenantID, id, ver string) erro
 	return f.inner.Delete(ctx, tenantID, id, ver)
 }
 
-func (f *flakyVector) Put(ctx context.Context, tenantID, id, ver string, vec []float32) error {
+func (f *flakyVector) Put(ctx context.Context, tenantID, layerID, id, ver string, vec []float32) error {
 	f.mu.Lock()
 	f.putCalls++
 	if f.failPuts > 0 {
@@ -73,7 +73,7 @@ func (f *flakyVector) Put(ctx context.Context, tenantID, id, ver string, vec []f
 		return vector.ErrUnreachable
 	}
 	f.mu.Unlock()
-	if err := f.inner.Put(ctx, tenantID, id, ver, vec); err != nil {
+	if err := f.inner.Put(ctx, tenantID, layerID, id, ver, vec); err != nil {
 		return err
 	}
 	f.mu.Lock()
@@ -82,8 +82,8 @@ func (f *flakyVector) Put(ctx context.Context, tenantID, id, ver string, vec []f
 	return nil
 }
 
-func (f *flakyVector) Query(ctx context.Context, tenantID string, vec []float32, topK int) ([]vector.Match, error) {
-	return f.inner.Query(ctx, tenantID, vec, topK)
+func (f *flakyVector) Query(ctx context.Context, tenantID string, vec []float32, topK int, filter vector.Filter) ([]vector.Match, error) {
+	return f.inner.Query(ctx, tenantID, vec, topK, filter)
 }
 
 // landedCount returns how many vectors reached the backend.
@@ -148,7 +148,7 @@ func drainOneRow(ctx context.Context, vec vector.Provider, emb embedding.Provide
 	if err != nil {
 		return err
 	}
-	return vec.Put(ctx, p.TenantID, p.ArtifactID, p.Version, vecs[0])
+	return vec.Put(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version, vecs[0])
 }
 
 // backoffFor returns base doubled `attempts` times, capped at one hour, the same
@@ -203,14 +203,14 @@ func TestVectorOutbox_RetriesTransientFailureToConsistentState(t *testing.T) {
 		LayerID:  "L",
 		Files:    vectorOutboxFixture(),
 		Embedder: embedOne,
-		VectorPut: func(c context.Context, tid, id, ver string, v []float32) error {
-			return vec.Put(c, tid, id, ver, v)
+		VectorPut: func(c context.Context, tid, layerID, id, ver string, v []float32) error {
+			return vec.Put(c, tid, layerID, id, ver, v)
 		},
 		DomainVectorPut: func(c context.Context, tid, layerID, path string, v []float32) error {
 			if v == nil {
 				return vec.Delete(c, tid, path, core.DomainVectorVersion(layerID))
 			}
-			return vec.Put(c, tid, path, core.DomainVectorVersion(layerID), v)
+			return vec.Put(c, tid, layerID, path, core.DomainVectorVersion(layerID), v)
 		},
 		UseVectorOutbox: true,
 	})

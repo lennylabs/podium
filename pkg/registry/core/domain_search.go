@@ -8,6 +8,7 @@ import (
 
 	domainpkg "github.com/lennylabs/podium/pkg/domain"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/vector"
 )
 
 // domainVectorVersionPrefix starts every reserved version under which a
@@ -161,8 +162,11 @@ func (r *Registry) SearchDomains(ctx context.Context, id layer.Identity, opts Se
 	// vector ranks with the lexical ranks via RRF. RRFFuse unions both
 	// lists, so a vector-only domain (semantically related, no lexical
 	// overlap) surfaces — every fused path maps back through byPath.
-	degraded := !r.vectorSearchActive()
-	if !degraded && opts.Query != "" {
+	// Spec: §4.7 — a tenant whose backend holds vectors without a layer
+	// reports degraded until a full re-embed completes.
+	active := r.vectorSearchActive()
+	degraded := !active || r.hasLegacyVectors(ctx, r.TenantFor(ctx))
+	if active && opts.Query != "" {
 		vecRanks, vecErr := r.domainVectorRanks(ctx, opts.Query, byPath, sources, opts.TopK)
 		if vecErr != nil {
 			degraded = true
@@ -199,32 +203,33 @@ func (r *Registry) SearchDomains(ctx context.Context, id layer.Identity, opts Se
 // merged into a candidate (byPath). The embedding of a DOMAIN.md the caller
 // cannot see therefore neither surfaces a path nor ranks one. A path whose
 // DOMAIN.md several visible layers contribute ranks by its nearest row.
+// The query itself is restricted to the layers of the visible sources, so a
+// hidden layer's rows do not take the place of a visible match in the window.
 // Mirrors vectorRanks for §3.2 Layer 1.
 //
 // Spec: §4.7
 func (r *Registry) domainVectorRanks(ctx context.Context, query string, byPath map[string]domainCandidate, sources map[domainSource]bool, topK int) ([]string, error) {
-	matches, err := r.queryVector(ctx, query, topK*4)
-	if err != nil {
-		return nil, fmt.Errorf("vector: %w", err)
+	var layers []string
+	seenLayer := map[string]bool{}
+	for s := range sources {
+		if !seenLayer[s.layer] {
+			seenLayer[s.layer] = true
+			layers = append(layers, s.layer)
+		}
 	}
-	out := make([]string, 0, len(matches))
-	seen := map[string]bool{}
-	for _, m := range matches {
+	sort.Strings(layers)
+	return r.nearestKeys(ctx, query, vector.Layers(layers...), min(topK, len(byPath)), func(m vector.Match) (string, bool) {
 		layerID, ok := domainVectorLayer(m.Version)
 		if !ok {
-			continue
+			return "", false
 		}
 		// The domain projection is stored with the path as the key, so a
 		// match's ArtifactID is the domain path.
 		path := m.ArtifactID
-		if !sources[domainSource{layer: layerID, path: path}] || seen[path] {
-			continue
+		if !sources[domainSource{layer: layerID, path: path}] {
+			return "", false
 		}
-		if _, ok := byPath[path]; !ok {
-			continue
-		}
-		seen[path] = true
-		out = append(out, path)
-	}
-	return out, nil
+		_, ok = byPath[path]
+		return path, ok
+	})
 }

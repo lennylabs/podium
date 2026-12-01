@@ -487,6 +487,13 @@ Selected via `PODIUM_VECTOR_BACKEND` (`pgvector` | `sqlite-vec` | `pinecone` | `
 
 `pgvector` and `sqlite-vec` reuse the metadata-store connection. No additional config.
 
+Every backend:
+
+| Var                             | Description                                                                                                                                                                                  | Default |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `PODIUM_VECTOR_SEARCH_MAX_ROWS` | The most vector rows one `search_artifacts` or `search_domains` call reads from the vector backend, across every request it makes while it widens its window (§4.7). A positive integer. | `1000`  |
+| `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` | Interval at which the registry repeats a check for vectors without a layer that could not answer on Pinecone, Qdrant Cloud, and Weaviate Cloud, and a repair of such vectors that failed on pgvector and sqlite-vec (§4.7). A positive integer. | `300` |
+
 `pinecone`:
 
 | Var                               | Description                                                                      | Default                                                   |
@@ -507,6 +514,8 @@ Selected via `PODIUM_VECTOR_BACKEND` (`pgvector` | `sqlite-vec` | `pinecone` | `
 | `PODIUM_WEAVIATE_GRPC_URL`   | gRPC endpoint. Reserved and not currently read; the Weaviate backend uses the REST data plane.                                                                                        | (derived from REST URL)                                   |
 | `PODIUM_WEAVIATE_VECTORIZER` | Vectorizer module name (e.g., `text2vec-openai`, `text2vec-weaviate`); set to enable self-embedding | (unset → storage-only mode; `EmbeddingProvider` required) |
 
+At startup the registry creates the collection, when it is absent, and the `tenantId` and `layer` properties, when they are absent, with `field` tokenization, so a filter on either matches the whole value. A collection whose `layer` property uses another tokenization matches a layer filter by word token, so a filter on a layer whose identifier shares a token with another layer also reads the other layer's vectors. The registry logs a warning at startup for such a collection; the operator re-creates the collection and runs a full re-embed.
+
 `qdrant-cloud`:
 
 | Var                             | Description                                                      | Default                                                   |
@@ -516,6 +525,8 @@ Selected via `PODIUM_VECTOR_BACKEND` (`pgvector` | `sqlite-vec` | `pinecone` | `
 | `PODIUM_QDRANT_COLLECTION`      | Collection name                                                  | required                                                |
 | `PODIUM_QDRANT_GRPC_PORT`       | gRPC port. Reserved and not currently read; the Qdrant backend uses the REST data plane.                                                        | `6334`                                                    |
 | `PODIUM_QDRANT_INFERENCE_MODEL` | Hosted Cloud Inference model name; set to enable self-embedding  | (unset → storage-only mode; `EmbeddingProvider` required) |
+
+At startup the registry creates keyword payload indexes on `tenant_id` and `layer`, which a filtered query needs.
 
 ### Embedding provider
 

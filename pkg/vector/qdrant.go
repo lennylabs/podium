@@ -127,45 +127,63 @@ func (q *Qdrant) pointID(tenantID, artifactID, version string) uint64 {
 	return fnv64(tenantID + "/" + artifactID + "@" + version)
 }
 
-// ensureTenantIndex creates the tenant_id keyword payload index once per
-// process. Qdrant rejects a filtered Cloud Inference query when the filtered
-// field has no payload index ("Index required but not found for tenant_id"),
-// and the index also speeds the storage-only tenant filter at scale. The PUT is
-// idempotent: Qdrant treats a re-create of an existing index as a completed
-// no-op. The success latch is set only after a nil-error create, so a transient
-// outage during the first write retries on the next write rather than
-// permanently disabling indexing. It runs on the write path (Put/PutText) so a
-// read-only constructor stays network-free.
-func (q *Qdrant) ensureTenantIndex(ctx context.Context) {
+// ensureTenantIndex creates the tenant_id and layer keyword payload indexes
+// once per process. Qdrant rejects a filtered Cloud Inference query when a
+// filtered field has no payload index ("Index required but not found for
+// tenant_id"), and the indexes also speed the storage-only filters at scale.
+// The PUT is idempotent: Qdrant treats a re-create of an existing index as a
+// completed no-op. The success latch is set only after both creates return
+// no error, so a transient outage retries on the next call rather than
+// permanently disabling indexing. Prepare runs it at startup, and the writes
+// and the filtered reads run it again until it has succeeded, so the
+// constructor stays network-free.
+func (q *Qdrant) ensureTenantIndex(ctx context.Context) error {
 	q.tenantIndexMu.Lock()
 	defer q.tenantIndexMu.Unlock()
 	if q.tenantIndexDone {
-		return
+		return nil
 	}
-	body := map[string]any{"field_name": "tenant_id", "field_schema": "keyword"}
-	if _, err := q.doJSON(ctx, http.MethodPut,
-		fmt.Sprintf("/collections/%s/index?wait=true", q.Collection), body); err == nil {
-		q.tenantIndexDone = true
+	for _, field := range []string{"tenant_id", "layer"} {
+		body := map[string]any{"field_name": field, "field_schema": "keyword"}
+		if _, err := q.doJSON(ctx, http.MethodPut,
+			fmt.Sprintf("/collections/%s/index?wait=true", q.Collection), body); err != nil {
+			return fmt.Errorf("qdrant: create %s payload index: %w", field, err)
+		}
 	}
+	q.tenantIndexDone = true
+	return nil
 }
 
-// Put upserts via PUT /collections/<col>/points with a single point.
-func (q *Qdrant) Put(ctx context.Context, tenantID, artifactID, version string, vec []float32) error {
+// Prepare creates the tenant_id and layer payload indexes at startup (§13.12).
+//
+// Spec: §13.12
+func (q *Qdrant) Prepare(ctx context.Context) error { return q.ensureTenantIndex(ctx) }
+
+// Put upserts via PUT /collections/<col>/points with a single point whose
+// payload carries the row's layer.
+func (q *Qdrant) Put(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
 	if err := validateDim(vec, q.Dim); err != nil {
 		return err
 	}
-	q.ensureTenantIndex(ctx)
+	return q.upsertPoint(ctx, tenantID, layerID, artifactID, version, vec)
+}
+
+// upsertPoint writes one point: vector is a []float32 for the storage-only
+// path or a {text, model} document for Cloud Inference.
+func (q *Qdrant) upsertPoint(ctx context.Context, tenantID, layerID, artifactID, version string, vector any) error {
+	_ = q.ensureTenantIndex(ctx)
 	body := map[string]any{
 		"points": []map[string]any{{
 			"id":     q.pointID(tenantID, artifactID, version),
-			"vector": vec,
+			"vector": vector,
 			"payload": map[string]string{
 				"tenant_id":   tenantID,
 				"artifact_id": artifactID,
 				"version":     version,
+				"layer":       layerID,
 			},
 		}},
 	}
@@ -174,23 +192,68 @@ func (q *Qdrant) Put(ctx context.Context, tenantID, artifactID, version string, 
 	return err
 }
 
-// Query runs /points/search with a tenant_id filter.
-func (q *Qdrant) Query(ctx context.Context, tenantID string, vec []float32, topK int) ([]Match, error) {
+// qdrantFilter returns the payload filter of a query: the tenant, and the
+// layers filter names unless it is AnyLayer. Qdrant applies the filter during
+// the search, so the top K come from the rows the filter admits.
+//
+// Spec: §4.7.1, §4.7
+func qdrantFilter(tenantID string, filter Filter) map[string]any {
+	must := []map[string]any{{
+		"key":   "tenant_id",
+		"match": map[string]any{"value": tenantID},
+	}}
+	if ids, restricted := filter.LayerIDs(); restricted {
+		must = append(must, map[string]any{
+			"key":   "layer",
+			"match": map[string]any{"any": ids},
+		})
+	}
+	return map[string]any{"must": must}
+}
+
+// qdrantPoint is one scored point of a Qdrant search or query response.
+type qdrantPoint struct {
+	Score   float64 `json:"score"`
+	Payload struct {
+		ArtifactID string `json:"artifact_id"`
+		Version    string `json:"version"`
+		Layer      string `json:"layer"`
+	} `json:"payload"`
+}
+
+// qdrantMatches converts scored points to Match records. Qdrant returns cosine
+// *similarity* in [-1, 1]; it is converted to cosine distance for SPI
+// consistency.
+func qdrantMatches(points []qdrantPoint) []Match {
+	out := make([]Match, 0, len(points))
+	for _, r := range points {
+		out = append(out, Match{
+			ArtifactID: r.Payload.ArtifactID,
+			Version:    r.Payload.Version,
+			Layer:      r.Payload.Layer,
+			Distance:   float32(1 - r.Score),
+		})
+	}
+	return out
+}
+
+// Query runs /points/search with the tenant and layer filter.
+func (q *Qdrant) Query(ctx context.Context, tenantID string, vec []float32, topK int, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
 	if err := validateQueryDim(vec, q.Dim); err != nil {
 		return nil, err
 	}
+	if filter.MatchesNone() {
+		return nil, nil
+	}
+	// A filtered query needs the payload indexes; see ensureTenantIndex.
+	_ = q.ensureTenantIndex(ctx)
 	body := map[string]any{
-		"vector": vec,
-		"limit":  topK,
-		"filter": map[string]any{
-			"must": []map[string]any{{
-				"key":   "tenant_id",
-				"match": map[string]any{"value": tenantID},
-			}},
-		},
+		"vector":       vec,
+		"limit":        topK,
+		"filter":       qdrantFilter(tenantID, filter),
 		"with_payload": true,
 	}
 	respBody, err := q.doJSON(ctx, http.MethodPost,
@@ -199,69 +262,41 @@ func (q *Qdrant) Query(ctx context.Context, tenantID string, vec []float32, topK
 		return nil, err
 	}
 	var parsed struct {
-		Result []struct {
-			Score   float64 `json:"score"`
-			Payload struct {
-				ArtifactID string `json:"artifact_id"`
-				Version    string `json:"version"`
-			} `json:"payload"`
-		} `json:"result"`
+		Result []qdrantPoint `json:"result"`
 	}
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
 		return nil, fmt.Errorf("qdrant: decode: %w", err)
 	}
-	out := make([]Match, 0, len(parsed.Result))
-	for _, r := range parsed.Result {
-		// Qdrant returns cosine *similarity* in [-1, 1]; convert
-		// to cosine distance for SPI consistency.
-		out = append(out, Match{
-			ArtifactID: r.Payload.ArtifactID,
-			Version:    r.Payload.Version,
-			Distance:   float32(1 - r.Score),
-		})
-	}
-	return out, nil
+	return qdrantMatches(parsed.Result), nil
 }
 
 // PutText upserts a point whose vector is a {text, model} document, so
 // Qdrant Cloud Inference embeds it server-side. spec: §13.12
 // PODIUM_QDRANT_INFERENCE_MODEL.
-func (q *Qdrant) PutText(ctx context.Context, tenantID, artifactID, version, text string) error {
+func (q *Qdrant) PutText(ctx context.Context, tenantID, layerID, artifactID, version, text string) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
-	q.ensureTenantIndex(ctx)
-	body := map[string]any{
-		"points": []map[string]any{{
-			"id":     q.pointID(tenantID, artifactID, version),
-			"vector": map[string]any{"text": text, "model": q.InferenceModel},
-			"payload": map[string]string{
-				"tenant_id":   tenantID,
-				"artifact_id": artifactID,
-				"version":     version,
-			},
-		}},
-	}
-	_, err := q.doJSON(ctx, http.MethodPut,
-		fmt.Sprintf("/collections/%s/points?wait=true", q.Collection), body)
-	return err
+	return q.upsertPoint(ctx, tenantID, layerID, artifactID, version,
+		map[string]any{"text": text, "model": q.InferenceModel})
 }
 
 // QueryText runs the Query API with a {text, model} document so Qdrant
-// embeds the query server-side. spec: §13.12.
-func (q *Qdrant) QueryText(ctx context.Context, tenantID, text string, topK int) ([]Match, error) {
+// embeds the query server-side, with the tenant and layer filter. spec:
+// §13.12.
+func (q *Qdrant) QueryText(ctx context.Context, tenantID, text string, topK int, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
+	if filter.MatchesNone() {
+		return nil, nil
+	}
+	// A filtered query needs the payload indexes; see ensureTenantIndex.
+	_ = q.ensureTenantIndex(ctx)
 	body := map[string]any{
-		"query": map[string]any{"text": text, "model": q.InferenceModel},
-		"limit": topK,
-		"filter": map[string]any{
-			"must": []map[string]any{{
-				"key":   "tenant_id",
-				"match": map[string]any{"value": tenantID},
-			}},
-		},
+		"query":        map[string]any{"text": text, "model": q.InferenceModel},
+		"limit":        topK,
+		"filter":       qdrantFilter(tenantID, filter),
 		"with_payload": true,
 	}
 	respBody, err := q.doJSON(ctx, http.MethodPost,
@@ -271,27 +306,13 @@ func (q *Qdrant) QueryText(ctx context.Context, tenantID, text string, topK int)
 	}
 	var parsed struct {
 		Result struct {
-			Points []struct {
-				Score   float64 `json:"score"`
-				Payload struct {
-					ArtifactID string `json:"artifact_id"`
-					Version    string `json:"version"`
-				} `json:"payload"`
-			} `json:"points"`
+			Points []qdrantPoint `json:"points"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
 		return nil, fmt.Errorf("qdrant: decode: %w", err)
 	}
-	out := make([]Match, 0, len(parsed.Result.Points))
-	for _, r := range parsed.Result.Points {
-		out = append(out, Match{
-			ArtifactID: r.Payload.ArtifactID,
-			Version:    r.Payload.Version,
-			Distance:   float32(1 - r.Score),
-		})
-	}
-	return out, nil
+	return qdrantMatches(parsed.Result.Points), nil
 }
 
 // Delete removes the point.

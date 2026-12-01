@@ -716,6 +716,19 @@ type Store interface {
 	// removed-artifact ingest tombstoned the row, ending the §8.4 recovery
 	// window. Returns the number of layers removed.
 	PurgeExpiredLayerDeletions(ctx context.Context, before time.Time) (int, error)
+	// SetVectorLayerMark marks the tenant as possibly holding vectors written
+	// without a layer, or clears the mark (§4.7). Every replica reads the
+	// same mark, so a full re-embed on one replica clears it for all.
+	SetVectorLayerMark(ctx context.Context, tenantID string, marked bool) error
+	// VectorLayerMark reports whether the tenant is marked.
+	VectorLayerMark(ctx context.Context, tenantID string) (bool, error)
+	// SetVectorLayerRepaired records that the tenant's layerless repair
+	// completed or its check found no layerless vector, or drops the record
+	// (§4.7). A start marks only a tenant without the record before its
+	// check.
+	SetVectorLayerRepaired(ctx context.Context, tenantID string, repaired bool) error
+	// VectorLayerRepaired reports whether the tenant holds that record.
+	VectorLayerRepaired(ctx context.Context, tenantID string) (bool, error)
 	// SoftDeleteArtifacts tombstones, at the given time, every live manifest
 	// row of tenantID that layerID contributed for one of artifactIDs: the
 	// §7.3.1 removed-artifact case. Rows of other layers and rows already
@@ -946,6 +959,12 @@ type VectorPending struct {
 	TenantID   string
 	ArtifactID string
 	Version    string
+	// Layer is the layer of the manifest the row was queued with. The drain
+	// worker records it on the vector row, which the §4.7 vector query
+	// filters on. The store writes the manifest's layer whatever the value
+	// the caller passes. A row queued by a release that kept no layer reads
+	// back empty.
+	Layer string
 	// Text is the composed embedding text the drain worker embeds and puts to
 	// the external backend.
 	Text string

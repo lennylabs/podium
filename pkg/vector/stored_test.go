@@ -46,7 +46,7 @@ func checkStoredAndCosine(t *testing.T, b collocatedScorer) {
 	far := []float32{10, 3, 0, 0}
 	near := []float32{0.6, 0.6, 0, 0}
 	for id, v := range map[string][]float32{"a": a, "far": far, "near": near} {
-		if err := b.PutModel(ctx, "t", id, "1", v, "m1"); err != nil {
+		if err := b.PutModel(ctx, "t", "L", id, "1", v, "m1"); err != nil {
 			t.Fatalf("PutModel %s: %v", id, err)
 		}
 	}
@@ -93,7 +93,7 @@ func TestSQLiteVec_CosineDiffersFromL2Distance(t *testing.T) {
 	checkStoredAndCosine(t, v)
 
 	ctx := context.Background()
-	matches, err := v.QueryModel(ctx, "t", []float32{1, 0, 0, 0}, 3, "m1")
+	matches, err := v.QueryModel(ctx, "t", []float32{1, 0, 0, 0}, 3, "m1", vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryModel: %v", err)
 	}
@@ -275,11 +275,11 @@ func TestManaged_SelfEmbeddingStoredVectorQuery(t *testing.T) {
 			if err != nil || len(vec) != 5 {
 				t.Fatalf("%s (named=%v) StoredVector = %v, %v; want the 5-dimension hosted vector", name, named, vec, err)
 			}
-			matches, err := b.Query(context.Background(), "t", vec, 3)
+			matches, err := b.Query(context.Background(), "t", vec, 3, vector.AnyLayer())
 			if err != nil || len(matches) != 1 || matches[0].ArtifactID != "b" || math.Abs(float64(matches[0].Distance)-0.25) > 1e-6 {
 				t.Errorf("%s Query with the stored vector = %+v, %v; want b at distance 0.25", name, matches, err)
 			}
-			if _, err := b.Query(context.Background(), "t", nil, 3); !errors.Is(err, vector.ErrDimensionMismatch) {
+			if _, err := b.Query(context.Background(), "t", nil, 3, vector.AnyLayer()); !errors.Is(err, vector.ErrDimensionMismatch) {
 				t.Errorf("%s Query with an empty vector = %v, want ErrDimensionMismatch", name, err)
 			}
 		}

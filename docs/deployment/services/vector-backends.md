@@ -18,6 +18,22 @@ The MCP server opens a vector backend of its own only for the workspace-local ov
 
 A filesystem-source registry has no registry-side vector search, because no registry process runs to answer a query.
 
+### Layer filtering
+
+Every vector the registry writes records the layer of the artifact or `DOMAIN.md` it embeds. A search asks the backend only for vectors of the layers the caller can see, and the backend applies that restriction before it selects the nearest vectors, so vectors of layers the caller cannot see do not change the caller's results. Each backend stores the layer as follows:
+
+| Backend | Where the layer is stored |
+|:--|:--|
+| pgvector | The `layer` column of `vec_artifacts`, indexed with `tenant_id`. |
+| sqlite-vec | The `layer` column of `vec_index`. |
+| Pinecone | The `layer` metadata field, which the query filters with `$in`. |
+| Weaviate Cloud | The `layer` text property of each object, with `field` tokenization. |
+| Qdrant Cloud | The `layer` payload field. The registry creates keyword payload indexes on `tenant_id` and `layer` at startup. |
+
+A search reads at most `PODIUM_VECTOR_SEARCH_MAX_ROWS` vectors, 1000 by default, across the requests it makes when the first request returns too few usable matches. The [configuration reference](../../reference/configuration) lists the variable.
+
+A vector written before the registry recorded layers matches no search. After startup, in the background, pgvector and sqlite-vec give such a vector the layer of the manifest it embeds, delete it when its manifest or layer is gone, and delete every domain embedding written without a layer, after which the registry re-embeds that tenant's `DOMAIN.md` files; search in the tenant reports degraded from the start until the repair completes, and a repair that fails runs again every `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS`. Once a tenant's repair or check has completed, a later start does not report it degraded while it checks again. Pinecone, Weaviate Cloud, and Qdrant Cloud report such vectors with a startup warning, and search in the tenant reports degraded until `podium admin reembed` with no flags completes there. A check that cannot answer also marks the tenant degraded, and the registry repeats it every `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` (300 by default) until it answers. The mark is stored in the metadata store, so every replica reports it and a re-embed on any replica clears it. The [upgrade notes](../operations/upgrade-notes) give the steps.
+
 ---
 
 ## Choosing a backend
@@ -186,6 +202,8 @@ Set these variables in the registry's environment:
 | `PODIUM_WEAVIATE_COLLECTION` | Collection name. | required |
 | `PODIUM_WEAVIATE_GRPC_URL` | gRPC endpoint. Reserved and not currently read; the Weaviate backend uses the REST data plane. | derived from the REST URL |
 | `PODIUM_WEAVIATE_VECTORIZER` | Vectorizer module (`text2vec-openai`, `text2vec-weaviate`, and similar) to enable self-embedding. | unset (storage-only mode) |
+
+At startup the registry creates the collection when it does not exist, with the `tenantId`, `artifactId`, `version`, and `layer` properties as `text` with `field` tokenization, a `content` property for the vectorizer, and null-state indexing. It adds a missing `tenantId` or `layer` property to an existing collection with `field` tokenization. A filter on a property with `word` tokenization matches any value that shares a word, so the registry logs a startup warning that names such a property. Weaviate cannot change the tokenization of an existing property: delete the collection and let the registry create it at the next start, or create it with the properties above, and then run `podium admin reembed` with no flags in every tenant.
 
 ### Single node with Weaviate Cloud
 

@@ -369,8 +369,9 @@ type EventEmitter func(ctx context.Context, scope core.EventScope, eventType str
 type EmbedderFunc func(ctx context.Context, text string) ([]float32, error)
 
 // VectorPutFunc persists the embedding for one (tenant, id,
-// version) tuple. Atomic per row.
-type VectorPutFunc func(ctx context.Context, tenantID, artifactID, version string, vec []float32) error
+// version) tuple and records the layer that contributed it, which the
+// §4.7 vector query filters on. Atomic per row.
+type VectorPutFunc func(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error
 
 // VectorDeleteFunc removes the vector of one (tenant, id, version) from the
 // search index.
@@ -1504,7 +1505,7 @@ func embedAndStore(ctx context.Context, req Request, mr store.ManifestRecord) er
 	if err != nil {
 		return fmt.Errorf("embed: %w", err)
 	}
-	if err := req.VectorPut(ctx, mr.TenantID, mr.ArtifactID, mr.Version, vec); err != nil {
+	if err := req.VectorPut(ctx, mr.TenantID, mr.Layer, mr.ArtifactID, mr.Version, vec); err != nil {
 		return fmt.Errorf("vector put: %w", err)
 	}
 	return nil

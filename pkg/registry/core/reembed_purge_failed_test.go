@@ -52,13 +52,13 @@ func TestReembed_FailedArtifactKeepsItsPreviousModelRow(t *testing.T) {
 	mem := vector.NewMemory(dim)
 	// pub/gone has no manifest: only the stale-model purge removes its row.
 	for _, id := range []string{"pub/ok", "pub/bad", "pub/gone"} {
-		if err := mem.PutModel(ctx, "t", id, "1.0.0", basis(dim, 1), "m1"); err != nil {
+		if err := mem.PutModel(ctx, "t", "pub", id, "1.0.0", basis(dim, 1), "m1"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	rows := func() map[string]bool {
 		t.Helper()
-		got, err := mem.Query(ctx, "t", basis(dim, 1), 10)
+		got, err := mem.Query(ctx, "t", basis(dim, 1), 10, vector.AnyLayer())
 		if err != nil {
 			t.Fatal(err)
 		}

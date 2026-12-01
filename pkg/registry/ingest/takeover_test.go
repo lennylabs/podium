@@ -259,7 +259,7 @@ func TestTakeover_DeletesTheUserLayersVectors(t *testing.T) {
 				text = t
 				return []float32{1}, nil
 			}
-			req.VectorPut = func(_ context.Context, _, id, version string, _ []float32) error {
+			req.VectorPut = func(_ context.Context, _, _, id, version string, _ []float32) error {
 				index[id+"@"+version] = text
 				return nil
 			}

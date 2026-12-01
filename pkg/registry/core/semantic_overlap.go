@@ -154,7 +154,9 @@ func (r *Registry) neighborSourceFor(ctx context.Context, rec store.ManifestReco
 		}
 		text := projection.Artifact(r.withProjectionFields(rec))
 		return neighborSource{
-			query: func(ctx context.Context, k int) ([]vector.Match, error) { return tv.QueryText(ctx, tenant, text, k) },
+			query: func(ctx context.Context, k int) ([]vector.Match, error) {
+				return tv.QueryText(ctx, tenant, text, k, vector.AnyLayer())
+			},
 			score: scoreByDistance,
 		}, nil
 	}
@@ -173,10 +175,12 @@ func (r *Registry) vectorNeighborSource(tenant string, vec []float32) neighborSo
 	if mv, ok := vector.ModelVersionedOf(r.vector); ok && r.embedder != nil {
 		model := r.embedder.Model()
 		src.query = func(ctx context.Context, k int) ([]vector.Match, error) {
-			return mv.QueryModel(ctx, tenant, vec, k, model)
+			return mv.QueryModel(ctx, tenant, vec, k, model, vector.AnyLayer())
 		}
 	} else {
-		src.query = func(ctx context.Context, k int) ([]vector.Match, error) { return r.vector.Query(ctx, tenant, vec, k) }
+		src.query = func(ctx context.Context, k int) ([]vector.Match, error) {
+			return r.vector.Query(ctx, tenant, vec, k, vector.AnyLayer())
+		}
 	}
 	if scorer, ok := r.vector.(vector.CosineScorer); ok {
 		src.score = func(ctx context.Context, matches []vector.Match) ([]overlapNeighbor, error) {

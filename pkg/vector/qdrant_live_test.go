@@ -103,14 +103,14 @@ func TestQdrant_Live_StorageOnly(t *testing.T) {
 		}
 	})
 	for _, a := range corpus {
-		if err := q.Put(ctx, tenant, a.id, a.version, emb.embed(a.text)); err != nil {
+		if err := q.Put(ctx, tenant, "L", a.id, a.version, emb.embed(a.text)); err != nil {
 			t.Fatalf("Put %s: %v", a.id, err)
 		}
 	}
 	if err := waitUntilQueryable(t, q, tenant, emb.embed(queryFor("alice/payments")), "alice/payments"); err != nil {
 		t.Fatalf("ingest never became queryable: %v", err)
 	}
-	matches, err := q.Query(ctx, tenant, emb.embed(queryFor("alice/payments")), 3)
+	matches, err := q.Query(ctx, tenant, emb.embed(queryFor("alice/payments")), 3, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestQdrant_Live_StorageOnly(t *testing.T) {
 	}
 
 	// Upsert replaces: re-Put alice/payments with the shipping vector.
-	if err := q.Put(ctx, tenant, "alice/payments", "1.0.0", emb.embed(queryFor("alice/shipping"))); err != nil {
+	if err := q.Put(ctx, tenant, "L", "alice/payments", "1.0.0", emb.embed(queryFor("alice/shipping"))); err != nil {
 		t.Fatalf("upsert Put: %v", err)
 	}
 	if err := waitUntilQueryable(t, q, tenant, emb.embed(queryFor("alice/shipping")), "alice/payments"); err != nil {
@@ -158,10 +158,10 @@ func TestQdrant_Live_TenantIsolation(t *testing.T) {
 		_ = q.Delete(ctx, tenantA, artA.id, artA.version)
 		_ = q.Delete(ctx, tenantB, artB.id, artB.version)
 	})
-	if err := q.Put(ctx, tenantA, artA.id, artA.version, emb.embed(artA.text)); err != nil {
+	if err := q.Put(ctx, tenantA, "L", artA.id, artA.version, emb.embed(artA.text)); err != nil {
 		t.Fatalf("Put A: %v", err)
 	}
-	if err := q.Put(ctx, tenantB, artB.id, artB.version, emb.embed(artB.text)); err != nil {
+	if err := q.Put(ctx, tenantB, "L", artB.id, artB.version, emb.embed(artB.text)); err != nil {
 		t.Fatalf("Put B: %v", err)
 	}
 	if err := waitUntilQueryable(t, q, tenantA, emb.embed(artA.text), artA.id); err != nil {
@@ -170,14 +170,14 @@ func TestQdrant_Live_TenantIsolation(t *testing.T) {
 	if err := waitUntilQueryable(t, q, tenantB, emb.embed(artB.text), artB.id); err != nil {
 		t.Fatalf("tenant B never became queryable: %v", err)
 	}
-	gotA, err := q.Query(ctx, tenantA, emb.embed(artA.text), 20)
+	gotA, err := q.Query(ctx, tenantA, emb.embed(artA.text), 20, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query A: %v", err)
 	}
 	if containsArtifact(gotA, artB.id) {
 		t.Fatalf("tenant A query leaked tenant B row %q: %+v", artB.id, gotA)
 	}
-	gotB, err := q.Query(ctx, tenantB, emb.embed(artB.text), 20)
+	gotB, err := q.Query(ctx, tenantB, emb.embed(artB.text), 20, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query B: %v", err)
 	}
@@ -202,14 +202,14 @@ func TestQdrant_Live_SelfEmbedding(t *testing.T) {
 		}
 	})
 	for _, a := range corpus {
-		if err := q.PutText(ctx, tenant, a.id, a.version, a.text); err != nil {
+		if err := q.PutText(ctx, tenant, "L", a.id, a.version, a.text); err != nil {
 			t.Fatalf("PutText %s: %v", a.id, err)
 		}
 	}
 	if err := waitUntilTextQueryable(t, q, tenant, queryFor("alice/payments"), "alice/payments"); err != nil {
 		t.Fatalf("self-embed ingest never became queryable: %v", err)
 	}
-	matches, err := q.QueryText(ctx, tenant, queryFor("alice/payments"), 3)
+	matches, err := q.QueryText(ctx, tenant, queryFor("alice/payments"), 3, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryText: %v", err)
 	}

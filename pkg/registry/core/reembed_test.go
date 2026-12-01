@@ -73,7 +73,7 @@ func TestReembed_OnlyMissingSkipsExisting(t *testing.T) {
 	t.Parallel()
 	reg, _, v := newReembedHarness(t)
 	// Pre-seed a vector for artifact "a" so the missing check skips it.
-	_ = v.Put(context.Background(), "t", "a", "1.0.0", make([]float32, 8))
+	_ = v.Put(context.Background(), "t", "L", "a", "1.0.0", make([]float32, 8))
 	res, err := reg.Reembed(context.Background(), core.ReembedOptions{OnlyIfMissing: true})
 	if err != nil {
 		t.Fatalf("Reembed: %v", err)
@@ -162,7 +162,7 @@ func TestReembed_SinceFiltersByIngestedAt(t *testing.T) {
 	}
 	probe := make([]float32, 8)
 	probe[0] = 1
-	matches, _ := v.Query(context.Background(), "t", probe, 10)
+	matches, _ := v.Query(context.Background(), "t", probe, 10, vector.AnyLayer())
 	for _, m := range matches {
 		if m.ArtifactID == "old" {
 			t.Errorf("artifact ingested before --since was re-embedded")

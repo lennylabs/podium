@@ -7,6 +7,8 @@ package vectortest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/vector"
@@ -27,16 +29,88 @@ func Suite(t *testing.T, dim int, f Factory) {
 	t.Run("DimensionMismatchRejected", func(t *testing.T) { dimensionMismatchRejected(t, f(t), dim) })
 	t.Run("EmptyTenantRejected", func(t *testing.T) { emptyTenantRejected(t, f(t), dim) })
 	t.Run("TopKBoundedByStoreSize", func(t *testing.T) { topKBoundedByStoreSize(t, f(t), dim) })
+	t.Run("FilterSelectsTopKAmongItsLayers", func(t *testing.T) { filterSelectsTopKAmongItsLayers(t, f(t), dim) })
+	t.Run("ZeroFilterMatchesNoRow", func(t *testing.T) { zeroFilterMatchesNoRow(t, f(t), dim) })
+	t.Run("UpsertReplacesLayer", func(t *testing.T) { upsertReplacesLayer(t, f(t), dim) })
+}
+
+// Spec: §4.7 — a layer filter is applied before the top K are selected: rows
+// of other layers nearer the query never take the place of a row of the
+// filter's layers, and each match reports its layer.
+func filterSelectsTopKAmongItsLayers(t *testing.T, p vector.Provider, dim int) {
+	t.Helper()
+	ctx := context.Background()
+	near := unit(dim, 0)
+	partial := make([]float32, dim)
+	partial[0], partial[1] = 1, 1
+	var err error
+	for i := 0; i < 5; i++ {
+		err = errors.Join(err, p.Put(ctx, "t1", "hidden", artifactID(i), "1.0.0", near))
+	}
+	err = errors.Join(err, p.Put(ctx, "t1", "visible", "v", "1.0.0", partial))
+	visible, qerr := p.Query(ctx, "t1", near, 1, vector.Layers("visible"))
+	both, qerr2 := p.Query(ctx, "t1", near, 1, vector.Layers("visible", "hidden"))
+	got := fmt.Sprintf("%v|%s|%d:%s", errors.Join(err, qerr, qerr2), describe(visible), len(both), layersOf(both))
+	if want := "<nil>|v@visible|1:hidden"; got != want {
+		t.Errorf("errors|Layers(visible) top 1|Layers(visible, hidden) top 1 = %q, want %q", got, want)
+	}
+}
+
+// Spec: §4.7 — the zero Filter, and Layers with no names, match no row.
+func zeroFilterMatchesNoRow(t *testing.T, p vector.Provider, dim int) {
+	t.Helper()
+	ctx := context.Background()
+	v := unit(dim, 0)
+	err := p.Put(ctx, "t1", "L", "a", "1.0.0", v)
+	zero, zerr := p.Query(ctx, "t1", v, 5, vector.Filter{})
+	none, nerr := p.Query(ctx, "t1", v, 5, vector.Layers())
+	got := fmt.Sprintf("%v|%d|%d", errors.Join(err, zerr, nerr), len(zero), len(none))
+	if want := "<nil>|0|0"; got != want {
+		t.Errorf("errors|rows of the zero Filter|rows of Layers() = %q, want %q", got, want)
+	}
+}
+
+// Spec: §4.7 — re-putting a row records the new layer, so the row leaves the
+// old layer's results.
+func upsertReplacesLayer(t *testing.T, p vector.Provider, dim int) {
+	t.Helper()
+	ctx := context.Background()
+	v := unit(dim, 0)
+	err := errors.Join(p.Put(ctx, "t1", "old", "a", "1.0.0", v), p.Put(ctx, "t1", "new", "a", "1.0.0", v))
+	old, oerr := p.Query(ctx, "t1", v, 5, vector.Layers("old"))
+	cur, cerr := p.Query(ctx, "t1", v, 5, vector.Layers("new"))
+	got := fmt.Sprintf("%v|%s|%s", errors.Join(err, oerr, cerr), describe(old), describe(cur))
+	if want := "<nil>||a@new"; got != want {
+		t.Errorf("errors|Layers(old)|Layers(new) = %q, want %q", got, want)
+	}
+}
+
+// describe renders matches as id@layer, comma-separated, in rank order.
+func describe(ms []vector.Match) string {
+	parts := make([]string, len(ms))
+	for i, m := range ms {
+		parts[i] = m.ArtifactID + "@" + m.Layer
+	}
+	return strings.Join(parts, ",")
+}
+
+// layersOf renders the layers of matches, comma-separated, in rank order.
+func layersOf(ms []vector.Match) string {
+	parts := make([]string, len(ms))
+	for i, m := range ms {
+		parts[i] = m.Layer
+	}
+	return strings.Join(parts, ",")
 }
 
 func putQueryRoundTrip(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	ctx := context.Background()
 	v1 := unit(dim, 0)
-	if err := p.Put(ctx, "t1", "a", "1.0.0", v1); err != nil {
+	if err := p.Put(ctx, "t1", "L", "a", "1.0.0", v1); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	matches, err := p.Query(ctx, "t1", v1, 5)
+	matches, err := p.Query(ctx, "t1", v1, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -52,9 +126,9 @@ func queryRespectsTenantBoundary(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	ctx := context.Background()
 	v := unit(dim, 0)
-	_ = p.Put(ctx, "t1", "a", "1.0.0", v)
-	_ = p.Put(ctx, "t2", "b", "1.0.0", v)
-	got, err := p.Query(ctx, "t1", v, 5)
+	_ = p.Put(ctx, "t1", "L", "a", "1.0.0", v)
+	_ = p.Put(ctx, "t2", "L", "b", "1.0.0", v)
+	got, err := p.Query(ctx, "t1", v, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -69,13 +143,13 @@ func upsertReplacesPriorVector(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	ctx := context.Background()
 	v1, v2 := unit(dim, 0), unit(dim, 1)
-	if err := p.Put(ctx, "t1", "a", "1.0.0", v1); err != nil {
+	if err := p.Put(ctx, "t1", "L", "a", "1.0.0", v1); err != nil {
 		t.Fatalf("Put #1: %v", err)
 	}
-	if err := p.Put(ctx, "t1", "a", "1.0.0", v2); err != nil {
+	if err := p.Put(ctx, "t1", "L", "a", "1.0.0", v2); err != nil {
 		t.Fatalf("Put #2 (upsert): %v", err)
 	}
-	matches, err := p.Query(ctx, "t1", v2, 5)
+	matches, err := p.Query(ctx, "t1", v2, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -93,11 +167,11 @@ func deleteRemovesVector(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	ctx := context.Background()
 	v := unit(dim, 0)
-	_ = p.Put(ctx, "t1", "a", "1.0.0", v)
+	_ = p.Put(ctx, "t1", "L", "a", "1.0.0", v)
 	if err := p.Delete(ctx, "t1", "a", "1.0.0"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	matches, _ := p.Query(ctx, "t1", v, 5)
+	matches, _ := p.Query(ctx, "t1", v, 5, vector.AnyLayer())
 	for _, m := range matches {
 		if m.ArtifactID == "a" && m.Version == "1.0.0" {
 			t.Errorf("Delete did not remove vector: %v", m)
@@ -108,11 +182,11 @@ func deleteRemovesVector(t *testing.T, p vector.Provider, dim int) {
 func dimensionMismatchRejected(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	wrong := make([]float32, dim+1)
-	err := p.Put(context.Background(), "t1", "a", "1.0.0", wrong)
+	err := p.Put(context.Background(), "t1", "L", "a", "1.0.0", wrong)
 	if !errors.Is(err, vector.ErrDimensionMismatch) {
 		t.Errorf("Put got %v, want ErrDimensionMismatch", err)
 	}
-	_, err = p.Query(context.Background(), "t1", wrong, 5)
+	_, err = p.Query(context.Background(), "t1", wrong, 5, vector.AnyLayer())
 	if !errors.Is(err, vector.ErrDimensionMismatch) {
 		t.Errorf("Query got %v, want ErrDimensionMismatch", err)
 	}
@@ -121,7 +195,7 @@ func dimensionMismatchRejected(t *testing.T, p vector.Provider, dim int) {
 func emptyTenantRejected(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	v := unit(dim, 0)
-	if err := p.Put(context.Background(), "", "a", "1.0.0", v); !errors.Is(err, vector.ErrInvalidArgument) {
+	if err := p.Put(context.Background(), "", "L", "a", "1.0.0", v); !errors.Is(err, vector.ErrInvalidArgument) {
 		t.Errorf("Put got %v, want ErrInvalidArgument", err)
 	}
 }
@@ -130,9 +204,9 @@ func topKBoundedByStoreSize(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
-		_ = p.Put(ctx, "t1", artifactID(i), "1.0.0", unit(dim, i))
+		_ = p.Put(ctx, "t1", "L", artifactID(i), "1.0.0", unit(dim, i))
 	}
-	matches, err := p.Query(ctx, "t1", unit(dim, 0), 100)
+	matches, err := p.Query(ctx, "t1", unit(dim, 0), 100, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}

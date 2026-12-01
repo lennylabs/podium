@@ -99,6 +99,9 @@ type Registry struct {
 	// the reduced fidelity.
 	vector   vector.Provider
 	embedder embedding.Provider
+	// vectorSearchMaxRows bounds the vector rows one search reads (§13.12
+	// PODIUM_VECTOR_SEARCH_MAX_ROWS); below 1 selects the default.
+	vectorSearchMaxRows int
 	// directory expands a layer's `groups:` filter via the §6.3.1
 	// SCIM membership store. Nil disables expansion: visibility falls
 	// back to JWT-claim group matching only.
@@ -321,36 +324,16 @@ func (r *Registry) vectorSearchActive() bool {
 	return r.vector != nil && (r.embedder != nil || vector.SelfEmbeds(r.vector))
 }
 
-// queryVector returns the top-K nearest matches for the query string. With a
-// self-embedding backend (§13.12) it sends the raw text via
-// QueryText; otherwise it embeds the query locally and queries by vector.
-func (r *Registry) queryVector(ctx context.Context, query string, topK int) ([]vector.Match, error) {
-	if r.embedder == nil && vector.SelfEmbeds(r.vector) {
-		return r.vector.(vector.TextVectorizer).QueryText(ctx, r.TenantFor(ctx), query, topK)
-	}
-	vecs, err := r.embedder.Embed(ctx, []string{query})
-	if err != nil || len(vecs) == 0 {
-		return nil, fmt.Errorf("embed: %w", err)
-	}
-	// §4.7 model versioning: on a model-versioned backend, restrict results to
-	// the currently-configured model so a transient mixed-model state during a
-	// re-embed never scores the stale model's vectors.
-	if mv, ok := vector.ModelVersionedOf(r.vector); ok {
-		return mv.QueryModel(ctx, r.TenantFor(ctx), vecs[0], topK, r.embedder.Model())
-	}
-	return r.vector.Query(ctx, r.TenantFor(ctx), vecs[0], topK)
-}
-
-// upsertVector persists the embedding for one (tenant, id, version) row from
-// its composed text. With a self-embedding backend it sends the text via
-// PutText; otherwise it embeds locally and upserts the vector. An empty text
-// is a no-op. spec: §4.7 / §13.12.
-func (r *Registry) upsertVector(ctx context.Context, tenantID, artifactID, version, text string) error {
+// upsertVector persists the embedding for one (tenant, id, version) row of
+// layerID from its composed text. With a self-embedding backend it sends the
+// text via PutText; otherwise it embeds locally and upserts the vector. An
+// empty text is a no-op. spec: §4.7 / §13.12.
+func (r *Registry) upsertVector(ctx context.Context, tenantID, layerID, artifactID, version, text string) error {
 	if text == "" {
 		return nil
 	}
 	if r.embedder == nil && vector.SelfEmbeds(r.vector) {
-		if err := r.vector.(vector.TextVectorizer).PutText(ctx, tenantID, artifactID, version, text); err != nil {
+		if err := r.vector.(vector.TextVectorizer).PutText(ctx, tenantID, layerID, artifactID, version, text); err != nil {
 			return fmt.Errorf("vector put: %w", err)
 		}
 		return nil
@@ -365,12 +348,12 @@ func (r *Registry) upsertVector(ctx context.Context, tenantID, artifactID, versi
 	// §4.7 model versioning: tag the row with the embedding model so a query
 	// during a later model switch can restrict to the current model.
 	if mv, ok := vector.ModelVersionedOf(r.vector); ok {
-		if err := mv.PutModel(ctx, tenantID, artifactID, version, vecs[0], r.embedder.Model()); err != nil {
+		if err := mv.PutModel(ctx, tenantID, layerID, artifactID, version, vecs[0], r.embedder.Model()); err != nil {
 			return fmt.Errorf("vector put: %w", err)
 		}
 		return nil
 	}
-	if err := r.vector.Put(ctx, tenantID, artifactID, version, vecs[0]); err != nil {
+	if err := r.vector.Put(ctx, tenantID, layerID, artifactID, version, vecs[0]); err != nil {
 		return fmt.Errorf("vector put: %w", err)
 	}
 	return nil
@@ -1352,8 +1335,11 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 	// embedding, fetch top-K nearest by cosine, and RRF-fuse with the
 	// BM25 ranks. Failures degrade to BM25-only without erroring. The
 	// embedder may be nil when the backend self-embeds (§13.12).
-	degraded := !r.vectorSearchActive()
-	if !degraded && opts.Query != "" {
+	// Spec: §4.7 — a tenant whose backend holds vectors without a layer
+	// reports degraded until a full re-embed completes.
+	active := r.vectorSearchActive()
+	degraded := !active || r.hasLegacyVectors(ctx, r.TenantFor(ctx))
+	if active && opts.Query != "" {
 		vecRanks, vecErr := r.vectorRanks(ctx, opts.Query, filtered, visible, opts.TopK)
 		if vecErr != nil {
 			degraded = true
@@ -1469,37 +1455,37 @@ func (r *Registry) recordSearchUsage(ctx context.Context, ev *AuditEvent, query 
 // which the index still holds, never returns or ranks its ID. The vector of an
 // older servable version still surfaces its ID.
 //
-// Spec: §4.1, §4.6
+// The query itself is restricted to the layers the candidates belong to, so
+// the backend selects the nearest rows among the layers the caller can see,
+// and a row of a hidden layer neither surfaces nor takes the place of a
+// visible match in the window (§4.7).
+//
+// Spec: §4.1, §4.6, §4.7
 func (r *Registry) vectorRanks(ctx context.Context, query string, candidates, servable []store.ManifestRecord, topK int) ([]string, error) {
-	matches, err := r.queryVector(ctx, query, topK*4)
-	if err != nil {
-		return nil, fmt.Errorf("vector: %w", err)
-	}
 	candidateIDs := map[string]bool{}
+	var layers []string
+	seenLayer := map[string]bool{}
 	for _, c := range candidates {
 		candidateIDs[c.ArtifactID] = true
+		if !seenLayer[c.Layer] {
+			seenLayer[c.Layer] = true
+			layers = append(layers, c.Layer)
+		}
 	}
 	type rowKey struct{ id, version string }
 	servableKeys := make(map[rowKey]bool, len(servable))
 	for _, m := range servable {
 		servableKeys[rowKey{m.ArtifactID, m.Version}] = true
 	}
-	out := make([]string, 0, len(matches))
-	seen := map[string]bool{}
-	for _, m := range matches {
+	return r.nearestKeys(ctx, query, vector.Layers(layers...), min(topK, len(candidateIDs)), func(m vector.Match) (string, bool) {
 		// §3.2: domain projection vectors share this index under a
 		// reserved version (DomainVectorVersion). Skip them so an
 		// artifact search never returns a domain.
 		if IsDomainVectorVersion(m.Version) {
-			continue
+			return "", false
 		}
-		if !candidateIDs[m.ArtifactID] || !servableKeys[rowKey{m.ArtifactID, m.Version}] || seen[m.ArtifactID] {
-			continue
-		}
-		seen[m.ArtifactID] = true
-		out = append(out, m.ArtifactID)
-	}
-	return out, nil
+		return m.ArtifactID, candidateIDs[m.ArtifactID] && servableKeys[rowKey{m.ArtifactID, m.Version}]
+	})
 }
 
 // scoredIDs flattens a BM25 score list to artifact IDs in rank order.

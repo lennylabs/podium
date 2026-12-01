@@ -30,16 +30,16 @@ func (selfEmbedVector) SelfEmbeds() bool { return true }
 func (selfEmbedVector) Delete(context.Context, string, string, string) error {
 	return nil
 }
-func (selfEmbedVector) Put(context.Context, string, string, string, []float32) error {
+func (selfEmbedVector) Put(context.Context, string, string, string, string, []float32) error {
 	return nil
 }
-func (selfEmbedVector) Query(context.Context, string, []float32, int) ([]vector.Match, error) {
+func (selfEmbedVector) Query(context.Context, string, []float32, int, vector.Filter) ([]vector.Match, error) {
 	return nil, nil
 }
-func (selfEmbedVector) QueryText(context.Context, string, string, int) ([]vector.Match, error) {
+func (selfEmbedVector) QueryText(context.Context, string, string, int, vector.Filter) ([]vector.Match, error) {
 	return nil, nil
 }
-func (v *selfEmbedVector) PutText(_ context.Context, tenantID, artifactID, version, text string) error {
+func (v *selfEmbedVector) PutText(_ context.Context, tenantID, _, artifactID, version, text string) error {
 	if v.putErr != nil {
 		return v.putErr
 	}

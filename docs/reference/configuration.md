@@ -318,6 +318,13 @@ These variables tune the outbox through which a managed backend receives vectors
 | `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the registry records `vector.outbox_lagging`. |
 | `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the registry records `vector.outbox_lagging`. |
 
+This variable bounds the vector backend reads of one search, on every vector backend. It is an environment variable only.
+
+| Variable | Type | Default | Description |
+|:--|:--|:--|:--|
+| `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` | integer | `300` | The interval at which the registry repeats a check for vectors written without a layer that could not answer, on Pinecone, Qdrant Cloud, and Weaviate Cloud, and a repair of such vectors that failed, on pgvector and sqlite-vec. Search in the tenant reports degraded until the check answers. A value below 1 selects the default. |
+| `PODIUM_VECTOR_SEARCH_MAX_ROWS` | integer | `1000` | The most vector rows one `search_artifacts` or `search_domains` call reads, across the requests it makes while it widens its window. A value below 1 selects the default. |
+
 ## Signing
 
 These settings are environment variables only. [Delivery signing keys](../signing-and-attestation/registry/delivery-keys) covers generating, distributing, and rotating the key.

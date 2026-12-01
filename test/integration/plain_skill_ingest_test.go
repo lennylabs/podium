@@ -486,7 +486,7 @@ func TestPlainSkillIngest_MetadataFieldsReachColumns(t *testing.T) {
 					embedded = append(embedded, text)
 					return []float32{1}, nil
 				},
-				VectorPut: func(context.Context, string, string, string, []float32) error { return nil },
+				VectorPut: func(context.Context, string, string, string, string, []float32) error { return nil },
 			})
 			if err != nil {
 				t.Fatalf("Ingest: %v", err)

@@ -41,14 +41,14 @@ func TestReembed_KeptPreviousModelRowServesOnlyARollback(t *testing.T) {
 	const dim = 8
 	mem := vector.NewMemory(dim)
 	// The m1 row sits exactly on the query vector of either embedder.
-	if err := mem.PutModel(ctx, "t", "pub/bad", "1.0.0", basis(dim, 0), "m1"); err != nil {
+	if err := mem.PutModel(ctx, "t", "pub", "pub/bad", "1.0.0", basis(dim, 0), "m1"); err != nil {
 		t.Fatal(err)
 	}
 	current := core.New(st, "t", pubLayer).WithVectorSearch(mem, failingFor{dim: dim, fail: true})
 	if _, err := current.Reembed(ctx, core.ReembedOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if kept, _ := mem.Query(ctx, "t", basis(dim, 0), 10); len(kept) != 1 {
+	if kept, _ := mem.Query(ctx, "t", basis(dim, 0), 10, vector.AnyLayer()); len(kept) != 1 {
 		t.Fatalf("rows after the failed pass = %+v, want the m1 row kept", kept)
 	}
 	found := func(reg *core.Registry) bool {

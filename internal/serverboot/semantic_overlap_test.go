@@ -110,20 +110,20 @@ func (*hostedIndex) Dimensions() int     { return 0 }
 func (*hostedIndex) Close() error        { return nil }
 func (*hostedIndex) SelfEmbeds() bool    { return true }
 func (*hostedIndex) HostedModel() string { return "hosted-1" }
-func (h *hostedIndex) Put(ctx context.Context, t, id, ver string, v []float32) error {
-	return h.mem.Put(ctx, t, id, ver, v)
+func (h *hostedIndex) Put(ctx context.Context, t, layerID, id, ver string, v []float32) error {
+	return h.mem.Put(ctx, t, layerID, id, ver, v)
 }
-func (h *hostedIndex) Query(ctx context.Context, t string, v []float32, k int) ([]vector.Match, error) {
-	return h.mem.Query(ctx, t, v, k)
+func (h *hostedIndex) Query(ctx context.Context, t string, v []float32, k int, f vector.Filter) ([]vector.Match, error) {
+	return h.mem.Query(ctx, t, v, k, f)
 }
 func (h *hostedIndex) Delete(ctx context.Context, t, id, ver string) error {
 	return h.mem.Delete(ctx, t, id, ver)
 }
-func (h *hostedIndex) PutText(ctx context.Context, t, id, ver, text string) error {
-	return h.mem.Put(ctx, t, id, ver, h.embed(text))
+func (h *hostedIndex) PutText(ctx context.Context, t, layerID, id, ver, text string) error {
+	return h.mem.Put(ctx, t, layerID, id, ver, h.embed(text))
 }
-func (h *hostedIndex) QueryText(ctx context.Context, t, text string, k int) ([]vector.Match, error) {
-	return h.mem.Query(ctx, t, h.embed(text), k)
+func (h *hostedIndex) QueryText(ctx context.Context, t, text string, k int, f vector.Filter) ([]vector.Match, error) {
+	return h.mem.Query(ctx, t, h.embed(text), k, f)
 }
 
 // Spec: §7.3.1 — on a managed backend the ingest cycle computes nothing, and

@@ -92,17 +92,17 @@ func (r *recoverableVector) Close() error    { return r.inner.Close() }
 func (r *recoverableVector) Delete(ctx context.Context, t, id, v string) error {
 	return r.inner.Delete(ctx, t, id, v)
 }
-func (r *recoverableVector) Query(ctx context.Context, t string, v []float32, k int) ([]vector.Match, error) {
-	return r.inner.Query(ctx, t, v, k)
+func (r *recoverableVector) Query(ctx context.Context, t string, v []float32, k int, f vector.Filter) ([]vector.Match, error) {
+	return r.inner.Query(ctx, t, v, k, f)
 }
-func (r *recoverableVector) Put(ctx context.Context, t, id, ver string, v []float32) error {
+func (r *recoverableVector) Put(ctx context.Context, t, layerID, id, ver string, v []float32) error {
 	r.mu.Lock()
 	if r.broken {
 		r.mu.Unlock()
 		return vector.ErrUnreachable
 	}
 	r.mu.Unlock()
-	if err := r.inner.Put(ctx, t, id, ver, v); err != nil {
+	if err := r.inner.Put(ctx, t, layerID, id, ver, v); err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -183,16 +183,18 @@ func TestVectorOutbox_LagSignalUnderBurstThenDrains(t *testing.T) {
 		return vs[0], nil
 	}
 	res, err := ingest.Ingest(ctx, st, ingest.Request{
-		TenantID:  "default",
-		LayerID:   "L",
-		Files:     burstFixture(burst),
-		Embedder:  embedOne,
-		VectorPut: func(c context.Context, tid, id, ver string, v []float32) error { return vec.Put(c, tid, id, ver, v) },
+		TenantID: "default",
+		LayerID:  "L",
+		Files:    burstFixture(burst),
+		Embedder: embedOne,
+		VectorPut: func(c context.Context, tid, layerID, id, ver string, v []float32) error {
+			return vec.Put(c, tid, layerID, id, ver, v)
+		},
 		DomainVectorPut: func(c context.Context, tid, layerID, p string, v []float32) error {
 			if v == nil {
 				return vec.Delete(c, tid, p, core.DomainVectorVersion(layerID))
 			}
-			return vec.Put(c, tid, p, core.DomainVectorVersion(layerID), v)
+			return vec.Put(c, tid, layerID, p, core.DomainVectorVersion(layerID), v)
 		},
 		UseVectorOutbox: true,
 	})

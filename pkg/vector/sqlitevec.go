@@ -102,6 +102,7 @@ func (v *SQLiteVec) applySchema() error {
 			version TEXT NOT NULL,
 			rowid INTEGER NOT NULL,
 			model_id TEXT NOT NULL DEFAULT '',
+			layer TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (tenant_id, artifact_id, version)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_vec_index_rowid
@@ -112,12 +113,16 @@ func (v *SQLiteVec) applySchema() error {
 			return fmt.Errorf("sqlite-vec schema: %w (statement: %s)", err, s)
 		}
 	}
-	// §4.7 model versioning: add model_id to a vec_index created before this
-	// column existed. SQLite has no ADD COLUMN IF NOT EXISTS, so ignore the
-	// duplicate-column error on an already-migrated database.
-	if _, err := v.db.Exec(`ALTER TABLE vec_index ADD COLUMN model_id TEXT NOT NULL DEFAULT ''`); err != nil &&
-		!strings.Contains(err.Error(), "duplicate column name") {
-		return fmt.Errorf("sqlite-vec schema: add model_id: %w", err)
+	// §4.7 model versioning adds model_id, and the §4.7 layer filter adds
+	// layer, to a vec_index created before the column existed. SQLite has no
+	// ADD COLUMN IF NOT EXISTS, so ignore the duplicate-column error on an
+	// already-migrated database. A row written before layer existed keeps the
+	// empty layer, which no layer filter matches.
+	for _, col := range []string{"model_id", "layer"} {
+		if _, err := v.db.Exec(`ALTER TABLE vec_index ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil &&
+			!strings.Contains(err.Error(), "duplicate column name") {
+			return fmt.Errorf("sqlite-vec schema: add %s: %w", col, err)
+		}
 	}
 	return nil
 }
@@ -138,119 +143,18 @@ func (*SQLiteVec) MaxQueryRows() int { return sqliteVecMaxK }
 // Dimensions returns the configured dimension.
 func (v *SQLiteVec) Dimensions() int { return v.dim }
 
-// Put upserts the embedding. The implementation is a transaction:
-// look up an existing rowid for the (tenant, id, version) tuple, and
-// UPDATE the vec0 row in place; otherwise INSERT a fresh row and
-// record the assigned rowid. Atomic per artifact.
-func (v *SQLiteVec) Put(ctx context.Context, tenantID, artifactID, version string, vec []float32) error {
-	if tenantID == "" || artifactID == "" || version == "" {
-		return ErrInvalidArgument
-	}
-	if err := validateDim(vec, v.dim); err != nil {
-		return err
-	}
-	blob := serialize(vec)
-
-	tx, err := v.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	row := tx.QueryRowContext(ctx, `
-		SELECT rowid FROM vec_index
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		tenantID, artifactID, version)
-	var rowid int64
-	switch err := row.Scan(&rowid); err {
-	case nil:
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE vec_artifacts SET embedding = ? WHERE rowid = ?`,
-			blob, rowid); err != nil {
-			return err
-		}
-	case sql.ErrNoRows:
-		res, err := tx.ExecContext(ctx, `
-			INSERT INTO vec_artifacts (embedding) VALUES (?)`, blob)
-		if err != nil {
-			return err
-		}
-		newRowid, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO vec_index (tenant_id, artifact_id, version, rowid)
-			VALUES (?, ?, ?, ?)`,
-			tenantID, artifactID, version, newRowid); err != nil {
-			return err
-		}
-	default:
-		return err
-	}
-	return tx.Commit()
+// Put upserts the embedding and records the row's layer. The model tag of
+// an existing row is left as it is. Atomic per artifact.
+func (v *SQLiteVec) Put(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
+	return v.upsert(ctx, tenantID, layerID, artifactID, version, vec, nil)
 }
 
-// knnJoin returns the KNN query over vec_artifacts, which takes the query
-// vector as its first argument, joined to vec_index and filtered to the
-// tenant named by its second argument; the caller appends any further filter,
-// the ORDER BY, and the LIMIT. The KNN runs in a MATERIALIZED common table
-// expression because SQLite otherwise flattens a FROM-clause subquery into the
-// join, puts vec_index in the outer loop, and runs a full KNN scan once per
-// tenant row: with a few thousand vectors one query then takes seconds where
-// the materialized KNN takes milliseconds.
-func knnJoin(overK int) string {
-	return fmt.Sprintf(`
-		WITH va AS MATERIALIZED (
-			SELECT rowid, distance FROM vec_artifacts
-			WHERE embedding MATCH ? AND k = %d
-		)
-		SELECT vi.artifact_id, vi.version, va.distance
-		FROM va
-		JOIN vec_index vi ON vi.rowid = va.rowid
-		WHERE vi.tenant_id = ?`, overK)
-}
-
-// Query joins vec_index with vec_artifacts and ORDER BY distance.
-// sqlite-vec's MATCH operator + `k=` parameter does the top-K
-// selection; we filter by tenant in the join.
-func (v *SQLiteVec) Query(ctx context.Context, tenantID string, vec []float32, topK int) ([]Match, error) {
-	if tenantID == "" || topK < 1 {
-		return nil, ErrInvalidArgument
-	}
-	if err := validateDim(vec, v.dim); err != nil {
-		return nil, err
-	}
-	blob := serialize(vec)
-
-	// The KNN result carries no tenant, so the query asks for a generous
-	// over-K, 10x topK clamped to sqliteVecMaxK, and filters it to the
-	// tenant through vec_index.
-	overK := min(topK*10, sqliteVecMaxK)
-	rows, err := v.db.QueryContext(ctx, knnJoin(overK)+`
-		ORDER BY va.distance ASC
-		LIMIT ?`, blob, tenantID, topK)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []Match
-	for rows.Next() {
-		var m Match
-		var dist float64
-		if err := rows.Scan(&m.ArtifactID, &m.Version, &dist); err != nil {
-			return nil, err
-		}
-		m.Distance = float32(dist)
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-// PutModel upserts the embedding and tags the index row with modelID (§4.7
-// model versioning). The fixed vec0 dimension is enforced as for Put; a genuine
-// dimension change still requires a full reembed into a fresh store.
-func (v *SQLiteVec) PutModel(ctx context.Context, tenantID, artifactID, version string, vec []float32, modelID string) error {
+// upsert writes one row in a transaction: it looks up an existing rowid for
+// the (tenant, id, version) tuple and updates the vec0 row and the index row
+// in place, or inserts a fresh vec0 row and records the assigned rowid. A nil
+// modelID leaves the model tag of an existing row unchanged and writes the
+// empty tag on a new one.
+func (v *SQLiteVec) upsert(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32, modelID *string) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
@@ -274,7 +178,9 @@ func (v *SQLiteVec) PutModel(ctx context.Context, tenantID, artifactID, version 
 		if _, err := tx.ExecContext(ctx, `UPDATE vec_artifacts SET embedding = ? WHERE rowid = ?`, blob, rowid); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE vec_index SET model_id = ? WHERE rowid = ?`, modelID, rowid); err != nil {
+		// A NULL model argument keeps the row's model tag.
+		if _, err := tx.ExecContext(ctx, `UPDATE vec_index SET layer = ?, model_id = COALESCE(?, model_id) WHERE rowid = ?`,
+			layerID, modelID, rowid); err != nil {
 			return err
 		}
 	case sql.ErrNoRows:
@@ -286,10 +192,14 @@ func (v *SQLiteVec) PutModel(ctx context.Context, tenantID, artifactID, version 
 		if err != nil {
 			return err
 		}
+		model := ""
+		if modelID != nil {
+			model = *modelID
+		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO vec_index (tenant_id, artifact_id, version, rowid, model_id)
-			VALUES (?, ?, ?, ?, ?)`,
-			tenantID, artifactID, version, newRowid, modelID); err != nil {
+			INSERT INTO vec_index (tenant_id, artifact_id, version, rowid, model_id, layer)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			tenantID, artifactID, version, newRowid, model, layerID); err != nil {
 			return err
 		}
 	default:
@@ -298,26 +208,83 @@ func (v *SQLiteVec) PutModel(ctx context.Context, tenantID, artifactID, version 
 	return tx.Commit()
 }
 
-// QueryModel runs the KNN query restricted to rows whose model_id is modelID or
-// empty, so a query during a model switch never scores the stale model's rows.
-func (v *SQLiteVec) QueryModel(ctx context.Context, tenantID string, vec []float32, topK int, modelID string) ([]Match, error) {
+// knnQuery returns the KNN query over vec_artifacts, which takes the query
+// vector as its first argument and the tenant as its second, followed by the
+// arguments of where, a further condition on vec_index columns. The candidate
+// rows are named to the vec0 table through `rowid IN (...)`, so sqlite-vec
+// selects the k nearest among the tenant's rows that pass the condition rather
+// than among every row of the table: a row of another tenant or of a layer
+// outside the filter never takes the place of a row the caller may read.
+//
+// The KNN runs in a MATERIALIZED common table expression because SQLite
+// otherwise flattens a FROM-clause subquery into the join, puts vec_index in
+// the outer loop, and runs a full KNN scan once per tenant row: with a few
+// thousand vectors one query then takes seconds where the materialized KNN
+// takes milliseconds.
+//
+// Spec: §4.7
+func knnQuery(k int, where string) string {
+	return fmt.Sprintf(`
+		WITH va AS MATERIALIZED (
+			SELECT rowid, distance FROM vec_artifacts
+			WHERE embedding MATCH ? AND k = %d
+			  AND rowid IN (SELECT rowid FROM vec_index WHERE tenant_id = ?%s)
+		)
+		SELECT vi.artifact_id, vi.version, vi.layer, va.distance
+		FROM va
+		JOIN vec_index vi ON vi.rowid = va.rowid
+		ORDER BY va.distance ASC`, k, where)
+}
+
+// layerCondition returns the vec_index condition and its arguments for
+// filter: none for AnyLayer, and `layer IN (...)` otherwise.
+func layerCondition(filter Filter) (string, []any) {
+	ids, restricted := filter.LayerIDs()
+	if !restricted {
+		return "", nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return ` AND layer IN (?` + strings.Repeat(`, ?`, len(ids)-1) + `)`, args
+}
+
+// Query returns the topK nearest rows of the tenant that filter matches.
+// sqlite-vec's MATCH operator with its `k` parameter selects the top K among
+// the rows the tenant and filter admit.
+func (v *SQLiteVec) Query(ctx context.Context, tenantID string, vec []float32, topK int, filter Filter) ([]Match, error) {
+	return v.QueryModel(ctx, tenantID, vec, topK, "", filter)
+}
+
+// PutModel upserts the embedding and tags the index row with modelID (§4.7
+// model versioning). The fixed vec0 dimension is enforced as for Put; a genuine
+// dimension change still requires a full reembed into a fresh store.
+func (v *SQLiteVec) PutModel(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32, modelID string) error {
+	return v.upsert(ctx, tenantID, layerID, artifactID, version, vec, &modelID)
+}
+
+// QueryModel runs the KNN query restricted to the rows filter matches whose
+// model_id is modelID or empty, so a query during a model switch never scores
+// the stale model's rows. An empty modelID places no model restriction. A topK
+// above sqliteVecMaxK returns at most sqliteVecMaxK rows.
+func (v *SQLiteVec) QueryModel(ctx context.Context, tenantID string, vec []float32, topK int, modelID string, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
 	if err := validateDim(vec, v.dim); err != nil {
 		return nil, err
 	}
-	blob := serialize(vec)
-	overK := min(topK*10, sqliteVecMaxK)
-	q := knnJoin(overK)
-	args := []any{blob, tenantID}
+	if filter.MatchesNone() {
+		return nil, nil
+	}
+	where, args := layerCondition(filter)
+	args = append([]any{serialize(vec), tenantID}, args...)
 	if modelID != "" {
-		q += ` AND (vi.model_id = ? OR vi.model_id = '')`
+		where += ` AND (model_id = ? OR model_id = '')`
 		args = append(args, modelID)
 	}
-	q += ` ORDER BY va.distance ASC LIMIT ?`
-	args = append(args, topK)
-	rows, err := v.db.QueryContext(ctx, q, args...)
+	rows, err := v.db.QueryContext(ctx, knnQuery(min(topK, sqliteVecMaxK), where), args...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
@@ -326,7 +293,7 @@ func (v *SQLiteVec) QueryModel(ctx context.Context, tenantID string, vec []float
 	for rows.Next() {
 		var m Match
 		var dist float64
-		if err := rows.Scan(&m.ArtifactID, &m.Version, &dist); err != nil {
+		if err := rows.Scan(&m.ArtifactID, &m.Version, &m.Layer, &dist); err != nil {
 			return nil, err
 		}
 		m.Distance = float32(dist)

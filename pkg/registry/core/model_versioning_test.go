@@ -61,26 +61,26 @@ func TestReembed_ModelVersioningTagsRestrictsAndPurges(t *testing.T) {
 	}
 
 	q := func() []float32 { x := make([]float32, dim); x[0] = 1; return x }()
-	if got, _ := v.QueryModel(ctx, "t", q, 5, "v1"); len(got) == 0 {
+	if got, _ := v.QueryModel(ctx, "t", q, 5, "v1", vector.AnyLayer()); len(got) == 0 {
 		t.Error("alpha not found under model v1 after reembed")
 	}
-	if got, _ := v.QueryModel(ctx, "t", q, 5, "v2"); len(got) != 0 {
+	if got, _ := v.QueryModel(ctx, "t", q, 5, "v2", vector.AnyLayer()); len(got) != 0 {
 		t.Errorf("v1-tagged alpha leaked into a model-v2 query: %v", got)
 	}
 
 	// A stale row from the old model, with no live manifest, must be purged on
 	// the next full pass under the new model.
-	if err := v.PutModel(ctx, "t", "ghost", "1.0.0", q, "v1"); err != nil {
+	if err := v.PutModel(ctx, "t", "L", "ghost", "1.0.0", q, "v1"); err != nil {
 		t.Fatalf("seed ghost: %v", err)
 	}
 	reg = reg.WithVectorSearch(v, modelEmbedder{dim: dim, model: "v2"})
 	if _, err := reg.Reembed(ctx, core.ReembedOptions{}); err != nil {
 		t.Fatalf("reembed v2: %v", err)
 	}
-	if got, _ := v.QueryModel(ctx, "t", q, 5, ""); idsHas(got, "ghost") {
+	if got, _ := v.QueryModel(ctx, "t", q, 5, "", vector.AnyLayer()); idsHas(got, "ghost") {
 		t.Error("stale model-v1 ghost row survived the v2 reembed purge")
 	}
-	if got, _ := v.QueryModel(ctx, "t", q, 5, "v2"); !idsHas(got, "alpha") {
+	if got, _ := v.QueryModel(ctx, "t", q, 5, "v2", vector.AnyLayer()); !idsHas(got, "alpha") {
 		t.Error("alpha not re-tagged to v2 after the second reembed")
 	}
 }

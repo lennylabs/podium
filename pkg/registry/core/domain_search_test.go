@@ -270,10 +270,10 @@ func TestSearchDomains_HybridSurfacesVectorOnlyDomain(t *testing.T) {
 	// ops/widgets has no lexical overlap with "reconciliation" but its
 	// stored projection vector equals the query embedding (semantic match);
 	// finance/ap matches lexically via its keyword.
-	if err := v.Put(ctx, "t", "ops/widgets", core.DomainVectorVersion("pub"), basis(dim, 2)); err != nil {
+	if err := v.Put(ctx, "t", "pub", "ops/widgets", core.DomainVectorVersion("pub"), basis(dim, 2)); err != nil {
 		t.Fatalf("Put ops/widgets: %v", err)
 	}
-	if err := v.Put(ctx, "t", "finance/ap", core.DomainVectorVersion("pub"), basis(dim, 0)); err != nil {
+	if err := v.Put(ctx, "t", "pub", "finance/ap", core.DomainVectorVersion("pub"), basis(dim, 0)); err != nil {
 		t.Fatalf("Put finance/ap: %v", err)
 	}
 	e := scriptedEmbedder{dim: dim, vecs: map[string][]float32{"reconciliation": basis(dim, 2)}}
@@ -335,7 +335,7 @@ func TestReembed_EmbedsDomains(t *testing.T) {
 	if res.Total != 2 || res.Succeeded != 2 || len(res.Failed) != 0 {
 		t.Fatalf("Reembed result = %+v, want 2 domains embedded", res)
 	}
-	matches, err := v.Query(ctx, "t", basis(dim, 0), 100)
+	matches, err := v.Query(ctx, "t", basis(dim, 0), 100, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("vector Query: %v", err)
 	}
@@ -377,9 +377,9 @@ func TestSearchArtifacts_VectorOnlyMatchSurfaces(t *testing.T) {
 	// gamma's stored vector equals the query embedding (the semantic
 	// neighbor); alpha and beta sit on orthogonal axes. gamma shares no
 	// query term, so BM25 never scores it.
-	_ = v.Put(ctx, "t", "gamma", "1.0.0", basis(dim, 2))
-	_ = v.Put(ctx, "t", "alpha", "1.0.0", basis(dim, 0))
-	_ = v.Put(ctx, "t", "beta", "1.0.0", basis(dim, 1))
+	_ = v.Put(ctx, "t", "L", "gamma", "1.0.0", basis(dim, 2))
+	_ = v.Put(ctx, "t", "L", "alpha", "1.0.0", basis(dim, 0))
+	_ = v.Put(ctx, "t", "L", "beta", "1.0.0", basis(dim, 1))
 	e := scriptedEmbedder{dim: dim, vecs: map[string][]float32{"alpha skill": basis(dim, 2)}}
 	reg := core.New(st, "t", []layer.Layer{{ID: "L", Visibility: layer.Visibility{Public: true}}}).
 		WithVectorSearch(v, e)

@@ -68,14 +68,14 @@ func newPlainVec() *plainVec { return &plainVec{puts: map[string][]float32{}} }
 
 func (*plainVec) ID() string      { return "plain" }
 func (*plainVec) Dimensions() int { return 0 }
-func (p *plainVec) Put(_ context.Context, _, id, ver string, vec []float32) error {
+func (p *plainVec) Put(_ context.Context, _, _, id, ver string, vec []float32) error {
 	if p.err != nil {
 		return p.err
 	}
 	p.puts[id+"@"+ver] = vec
 	return nil
 }
-func (*plainVec) Query(context.Context, string, []float32, int) ([]vector.Match, error) {
+func (*plainVec) Query(context.Context, string, []float32, int, vector.Filter) ([]vector.Match, error) {
 	return nil, nil
 }
 func (*plainVec) Delete(context.Context, string, string, string) error { return nil }
@@ -95,20 +95,20 @@ func newGapSelfEmbed() *gapSelfEmbed { return &gapSelfEmbed{texts: map[string]st
 func (*gapSelfEmbed) ID() string       { return "qdrant" }
 func (*gapSelfEmbed) Dimensions() int  { return 0 }
 func (*gapSelfEmbed) SelfEmbeds() bool { return true }
-func (s *gapSelfEmbed) PutText(_ context.Context, _, id, ver, text string) error {
+func (s *gapSelfEmbed) PutText(_ context.Context, _, _, id, ver, text string) error {
 	if s.err != nil {
 		return s.err
 	}
 	s.texts[id+"@"+ver] = text
 	return nil
 }
-func (*gapSelfEmbed) QueryText(context.Context, string, string, int) ([]vector.Match, error) {
+func (*gapSelfEmbed) QueryText(context.Context, string, string, int, vector.Filter) ([]vector.Match, error) {
 	return nil, nil
 }
-func (*gapSelfEmbed) Put(context.Context, string, string, string, []float32) error {
+func (*gapSelfEmbed) Put(context.Context, string, string, string, string, []float32) error {
 	panic("Put called on a self-embedding backend; expected PutText")
 }
-func (*gapSelfEmbed) Query(context.Context, string, []float32, int) ([]vector.Match, error) {
+func (*gapSelfEmbed) Query(context.Context, string, []float32, int, vector.Filter) ([]vector.Match, error) {
 	panic("Query called on a self-embedding backend; expected QueryText")
 }
 func (*gapSelfEmbed) Delete(context.Context, string, string, string) error { return nil }
@@ -463,7 +463,7 @@ func TestUpsertVector_EmptyTextIsNoOp(t *testing.T) {
 	pv := newPlainVec()
 	e := &gapEmbedder{dim: 8}
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(pv, e)
-	if err := reg.upsertVector(context.Background(), "t", "a", "1.0.0", ""); err != nil {
+	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", ""); err != nil {
 		t.Fatalf("upsertVector: %v", err)
 	}
 	if e.calls != 0 {
@@ -480,7 +480,7 @@ func TestUpsertVector_SelfEmbedRoutesText(t *testing.T) {
 	t.Parallel()
 	se := newGapSelfEmbed()
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(se, nil)
-	if err := reg.upsertVector(context.Background(), "t", "a", "1.0.0", "raw text"); err != nil {
+	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "raw text"); err != nil {
 		t.Fatalf("upsertVector: %v", err)
 	}
 	if se.texts["a@1.0.0"] != "raw text" {
@@ -494,7 +494,7 @@ func TestUpsertVector_SelfEmbedErrorPropagates(t *testing.T) {
 	se := newGapSelfEmbed()
 	se.err = errors.New("inference down")
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(se, nil)
-	if err := reg.upsertVector(context.Background(), "t", "a", "1.0.0", "x"); err == nil {
+	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "x"); err == nil {
 		t.Error("expected error when PutText fails")
 	}
 }
@@ -506,7 +506,7 @@ func TestUpsertVector_PrecomputedPutBranch(t *testing.T) {
 	pv := newPlainVec()
 	e := &gapEmbedder{dim: 8}
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(pv, e)
-	if err := reg.upsertVector(context.Background(), "t", "a", "1.0.0", "text"); err != nil {
+	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "text"); err != nil {
 		t.Fatalf("upsertVector: %v", err)
 	}
 	if _, ok := pv.puts["a@1.0.0"]; !ok {
@@ -524,14 +524,14 @@ func TestUpsertVector_ModelVersionedPutBranch(t *testing.T) {
 	v := vector.NewMemory(8)
 	e := &gapEmbedder{dim: 8}
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(v, e)
-	if err := reg.upsertVector(context.Background(), "t", "a", "1.0.0", "text"); err != nil {
+	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "text"); err != nil {
 		t.Fatalf("upsertVector: %v", err)
 	}
 	probe := make([]float32, 8)
 	probe[0] = 1
 	// The model-versioned query restricted to the embedder's model must find
 	// the row, confirming PutModel tagged it.
-	matches, err := v.QueryModel(context.Background(), "t", probe, 5, e.Model())
+	matches, err := v.QueryModel(context.Background(), "t", probe, 5, e.Model(), vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryModel: %v", err)
 	}
@@ -551,7 +551,7 @@ func TestUpsertVector_EmbedErrorPropagates(t *testing.T) {
 	t.Parallel()
 	e := &gapEmbedder{dim: 8, err: errors.New("embedder unavailable")}
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(newPlainVec(), e)
-	if err := reg.upsertVector(context.Background(), "t", "a", "1.0.0", "text"); err == nil {
+	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "text"); err == nil {
 		t.Error("expected error when embedder fails")
 	}
 }
@@ -563,7 +563,7 @@ func TestUpsertVector_WrongVectorCountRejected(t *testing.T) {
 	e := &gapEmbedder{dim: 8, count: 2} // returns 2 vectors for 1 text
 	pv := newPlainVec()
 	reg := New(store.NewMemory(), "t", nil).WithVectorSearch(pv, e)
-	if err := reg.upsertVector(context.Background(), "t", "a", "1.0.0", "text"); err == nil {
+	if err := reg.upsertVector(context.Background(), "t", "L", "a", "1.0.0", "text"); err == nil {
 		t.Error("expected error when embedder returns the wrong vector count")
 	}
 	if len(pv.puts) != 0 {

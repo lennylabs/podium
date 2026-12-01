@@ -144,14 +144,14 @@ func TestPinecone_Live_StorageOnly(t *testing.T) {
 		}
 	})
 	for _, a := range corpus {
-		if err := p.Put(ctx, tenant, a.id, a.version, emb.embed(a.text)); err != nil {
+		if err := p.Put(ctx, tenant, "L", a.id, a.version, emb.embed(a.text)); err != nil {
 			t.Fatalf("Put %s: %v", a.id, err)
 		}
 	}
 	if err := waitUntilQueryable(t, p, tenant, emb.embed(queryFor("alice/payments")), "alice/payments"); err != nil {
 		t.Fatalf("ingest never became queryable: %v", err)
 	}
-	matches, err := p.Query(ctx, tenant, emb.embed(queryFor("alice/payments")), 3)
+	matches, err := p.Query(ctx, tenant, emb.embed(queryFor("alice/payments")), 3, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestPinecone_Live_StorageOnly(t *testing.T) {
 
 	// Upsert replaces: re-Put alice/payments with the shipping vector; a
 	// shipping-text query must now return alice/payments at the top.
-	if err := p.Put(ctx, tenant, "alice/payments", "1.0.0", emb.embed(queryFor("alice/shipping"))); err != nil {
+	if err := p.Put(ctx, tenant, "L", "alice/payments", "1.0.0", emb.embed(queryFor("alice/shipping"))); err != nil {
 		t.Fatalf("upsert Put: %v", err)
 	}
 	if err := waitUntilQueryable(t, p, tenant, emb.embed(queryFor("alice/shipping")), "alice/payments"); err != nil {
@@ -195,10 +195,10 @@ func TestPinecone_Live_TenantIsolation(t *testing.T) {
 		_ = p.Delete(ctx, tenantA, shared.id, shared.version)
 		_ = p.Delete(ctx, tenantB, shared.id, shared.version)
 	})
-	if err := p.Put(ctx, tenantA, shared.id, shared.version, emb.embed(shared.text)); err != nil {
+	if err := p.Put(ctx, tenantA, "L", shared.id, shared.version, emb.embed(shared.text)); err != nil {
 		t.Fatalf("Put A: %v", err)
 	}
-	if err := p.Put(ctx, tenantB, shared.id, shared.version, emb.embed(shared.text)); err != nil {
+	if err := p.Put(ctx, tenantB, "L", shared.id, shared.version, emb.embed(shared.text)); err != nil {
 		t.Fatalf("Put B: %v", err)
 	}
 	if err := waitUntilQueryable(t, p, tenantA, emb.embed(shared.text), shared.id); err != nil {
@@ -207,7 +207,7 @@ func TestPinecone_Live_TenantIsolation(t *testing.T) {
 	// A query in tenant A returns A's row; tenant B's identical key never
 	// crosses the namespace boundary (asserted via the version tag, which is
 	// the only per-tenant-distinguishable field once ids match).
-	got, err := p.Query(ctx, tenantA, emb.embed(shared.text), 10)
+	got, err := p.Query(ctx, tenantA, emb.embed(shared.text), 10, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query A: %v", err)
 	}
@@ -245,14 +245,14 @@ func TestPinecone_Live_SelfEmbedding(t *testing.T) {
 		}
 	})
 	for _, a := range corpus {
-		if err := p.PutText(ctx, tenant, a.id, a.version, a.text); err != nil {
+		if err := p.PutText(ctx, tenant, "L", a.id, a.version, a.text); err != nil {
 			t.Fatalf("PutText %s: %v", a.id, err)
 		}
 	}
 	if err := waitUntilTextQueryable(t, p, tenant, queryFor("alice/weather"), "alice/weather"); err != nil {
 		t.Fatalf("self-embed ingest never became queryable: %v", err)
 	}
-	matches, err := p.QueryText(ctx, tenant, queryFor("alice/weather"), 3)
+	matches, err := p.QueryText(ctx, tenant, queryFor("alice/weather"), 3, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryText: %v", err)
 	}
