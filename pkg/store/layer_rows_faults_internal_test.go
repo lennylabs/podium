@@ -52,7 +52,7 @@ func runLayerRowFaults(t *testing.T, fresh func(t *testing.T) (Store, func(strin
 	c.note("register-new", s.PutLayerConfig(ctx, LayerConfig{TenantID: "t", ID: "N", SourceType: "local", LocalPath: "/n"}))
 	c.note("delete", s.DeleteLayerConfig(ctx, "t", "L"))
 	c.note("restore", s.RestoreLayerConfig(ctx, "t", "L"))
-	_, err = s.PurgeExpiredLayerDeletions(ctx, at.Add(time.Hour))
+	_, err = purgeExpiredForTest(ctx, s, at.Add(time.Hour))
 	c.note("purge", err)
 	_, err = s.DependentsOf(ctx, "t", "b")
 	c.note("dependents", err)
@@ -78,7 +78,7 @@ func runLayerRowFaults(t *testing.T, fresh func(t *testing.T) (Store, func(strin
 		t.Fatal(err)
 	}
 	c.note("register-read", s.PutLayerConfig(ctx, LayerConfig{TenantID: "t", ID: "N", SourceType: "local", LocalPath: "/n"}))
-	_, err = s.PurgeExpiredLayerDeletions(ctx, at.Add(time.Hour))
+	_, err = purgeExpiredForTest(ctx, s, at.Add(time.Hour))
 	c.note("purge-layers", err)
 	return strings.Join(c.got, "\n")
 }

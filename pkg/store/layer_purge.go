@@ -23,11 +23,7 @@ func (s *Memory) PurgeExpiredLayer(_ context.Context, tenantID, layerID string, 
 		return false, nil
 	}
 	delete(s.layers, key)
-	for mk, rec := range s.manifests {
-		if rec.TenantID == tenantID && rec.Layer == layerID && rec.DeletedAt != nil {
-			delete(s.manifests, mk)
-		}
-	}
+	s.purgeLayerRowsLocked(tenantID, layerID)
 	for pk, p := range s.vectorPending {
 		if p.TenantID == tenantID && p.Layer == layerID {
 			delete(s.vectorPending, pk)
@@ -38,23 +34,35 @@ func (s *Memory) PurgeExpiredLayer(_ context.Context, tenantID, layerID string, 
 	return true, nil
 }
 
-// PurgeExpiredArtifactRemovals hard-deletes the memory store's manifest rows
-// tombstoned before the cutoff whose layer is not soft-deleted.
+// PurgeExpiredArtifactRemovals hard-deletes the memory store's rows (versions
+// and dependency edges) tombstoned before the cutoff whose layer is not
+// soft-deleted: a soft-deleted layer's rows go with the layer's own purge, after
+// its vectors. It returns the number of versions removed.
 //
 // Spec: §7.3.1 (Removed artifacts), §8.4
 func (s *Memory) PurgeExpiredArtifactRemovals(_ context.Context, before time.Time) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unregistered := func(tenantID, layerID string) bool {
+		cfg, ok := s.layers[layerKey(tenantID, layerID)]
+		return ok && cfg.DeletedAt != nil
+	}
 	n := 0
 	for mk, rec := range s.manifests {
-		if rec.DeletedAt == nil || !rec.DeletedAt.Before(before) {
-			continue
-		}
-		if cfg, ok := s.layers[layerKey(rec.TenantID, rec.Layer)]; ok && cfg.DeletedAt != nil {
+		if rec.DeletedAt == nil || !rec.DeletedAt.Before(before) || unregistered(rec.TenantID, rec.Layer) {
 			continue
 		}
 		delete(s.manifests, mk)
 		n++
+	}
+	for tenant, edges := range s.deps {
+		kept := edges[:0]
+		for _, e := range edges {
+			if e.deletedAt == nil || !e.deletedAt.Before(before) || unregistered(tenant, e.edge.Layer) {
+				kept = append(kept, e)
+			}
+		}
+		s.deps[tenant] = kept
 	}
 	s.sweepAttestationsLocked()
 	return n, nil
@@ -154,7 +162,8 @@ func (p *Postgres) PurgeExpiredArtifactRemovals(ctx context.Context, before time
 	return total, err
 }
 
-// purgeRemovalsInSchema runs the removed-artifact purge in one schema.
+// purgeRemovalsInSchema runs the removed-artifact purge in one schema. A
+// schema another process is still creating holds no row to purge.
 func (p *Postgres) purgeRemovalsInSchema(ctx context.Context, ident string, cutoff time.Time) (int, error) {
 	conn, err := p.db.Conn(ctx)
 	if err != nil {
@@ -162,6 +171,9 @@ func (p *Postgres) purgeRemovalsInSchema(ctx context.Context, ident string, cuto
 	}
 	defer func() { _ = conn.Close() }()
 	if _, err := conn.ExecContext(ctx, `SET search_path TO `+ident+`, public`); err != nil {
+		return 0, err
+	}
+	if ok, err := pgSchemaHolds(ctx, conn, ident, append([]string{"layer_configs"}, layerRowTables...)...); err != nil || !ok {
 		return 0, err
 	}
 	return purgeRemovals(ctx, conn, `$`, cutoff)
@@ -182,9 +194,17 @@ func placeholders(dialect string, n int) []string {
 }
 
 // purgeLayerTx deletes one layer that was soft-deleted before cutoff, with
-// its soft-deleted manifest rows, its usage counts, and its vector outbox
-// rows, and reports whether it found such a layer.
+// every row it contributed, live or soft-deleted (layerRowTables), its usage
+// counts, and its vector outbox rows, and reports whether it found such a
+// layer. On Postgres it takes the per-tenant lock before it reads the layer
+// row, the order §8.4 fixes, so a restore or a registration of the layer
+// that commits first is seen and the layer is not purged.
 func purgeLayerTx(ctx context.Context, tx *sql.Tx, dialect, tenantID, layerID string, cutoff any) (bool, error) {
+	if dialect == `$` {
+		if err := pgLockTenantLayers(ctx, tx); err != nil {
+			return false, err
+		}
+	}
 	ph := placeholders(dialect, 3)
 	var one int
 	err := tx.QueryRowContext(ctx, `SELECT 1 FROM layer_configs
@@ -197,13 +217,15 @@ func purgeLayerTx(ctx context.Context, tx *sql.Tx, dialect, tenantID, layerID st
 		return false, err
 	}
 	ph = placeholders(dialect, 2)
-	stmts := []string{
-		`DELETE FROM manifests WHERE tenant_id = ` + ph[0] + ` AND layer = ` + ph[1] + ` AND deleted_at IS NOT NULL`,
-		`DELETE FROM vector_pending WHERE tenant_id = ` + ph[0] + ` AND layer = ` + ph[1],
-		`DELETE FROM layer_configs WHERE tenant_id = ` + ph[0] + ` AND id = ` + ph[1],
+	var stmts []string
+	for _, table := range layerRowTables {
+		stmts = append(stmts, `DELETE FROM `+table+` WHERE tenant_id = `+ph[0]+` AND layer = `+ph[1])
 	}
+	stmts = append(stmts,
+		`DELETE FROM vector_pending WHERE tenant_id = `+ph[0]+` AND layer = `+ph[1],
+		`DELETE FROM layer_configs WHERE tenant_id = `+ph[0]+` AND id = `+ph[1])
 	// A Postgres organization schema created before the §8.7 usage table
-	// existed has none; purgeExpiredLayerUsage makes the same check.
+	// existed has none, so the purge checks for it first.
 	usage := true
 	if dialect == `$` {
 		if err := tx.QueryRowContext(ctx, `SELECT to_regclass('usage_daily') IS NOT NULL`).Scan(&usage); err != nil {
@@ -221,20 +243,28 @@ func purgeLayerTx(ctx context.Context, tx *sql.Tx, dialect, tenantID, layerID st
 	return true, nil
 }
 
-// purgeRemovalsTx deletes the manifest rows tombstoned before cutoff whose
-// layer has no soft-deleted layer row.
+// purgeRemovalsTx deletes the rows of layerRowTables tombstoned before cutoff
+// whose layer has no soft-deleted layer row, and returns the number of
+// versions it deleted.
 func purgeRemovalsTx(ctx context.Context, tx *sql.Tx, dialect string, cutoff any) (int, error) {
 	ph := placeholders(dialect, 1)
-	res, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE deleted_at IS NOT NULL AND deleted_at < `+ph[0]+`
-		  AND NOT EXISTS (
-			SELECT 1 FROM layer_configs lc
-			WHERE lc.tenant_id = manifests.tenant_id AND lc.id = manifests.layer
-			  AND lc.deleted_at IS NOT NULL)`, cutoff)
-	if err != nil {
-		return 0, err
+	n := 0
+	for _, table := range layerRowTables {
+		res, err := tx.ExecContext(ctx, `
+			DELETE FROM `+table+`
+			WHERE deleted_at IS NOT NULL AND deleted_at < `+ph[0]+`
+			  AND `+layerNotUnregistered(table), cutoff)
+		if err != nil {
+			return 0, err
+		}
+		if table != "manifests" {
+			continue
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		n = int(rows)
 	}
-	n, err := res.RowsAffected()
-	return int(n), err
+	return n, nil
 }

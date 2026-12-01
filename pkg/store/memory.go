@@ -828,26 +828,6 @@ func (s *Memory) ListDeletedLayerConfigs(_ context.Context, tenantID string) ([]
 	return out, nil
 }
 
-// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers, their
-// artifacts, and their §8.7 usage counts whose DeletedAt predates `before`
-// (§8.4 30-day window end).
-func (s *Memory) PurgeExpiredLayerDeletions(_ context.Context, before time.Time) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for key, cfg := range s.layers {
-		if cfg.DeletedAt != nil && cfg.DeletedAt.Before(before) {
-			delete(s.layers, key)
-			n++
-			s.purgeLayerRowsLocked(cfg.TenantID, cfg.ID)
-			s.deleteLayerUsageLocked(cfg.TenantID, cfg.ID)
-		}
-	}
-	s.purgeExpiredRowsLocked(before)
-	s.sweepAttestationsLocked()
-	return n, nil
-}
-
 // SoftDeleteArtifacts tombstones the live rows layerID contributed for each
 // of artifactIDs (§7.3.1 removed artifacts). With a claim, it checks under
 // the store lock that the live layer holds it.

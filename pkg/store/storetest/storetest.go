@@ -1147,7 +1147,7 @@ func layerDeletionPurgedAfterWindow(t *testing.T, s store.Store) {
 	}
 
 	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
-	n, err := s.PurgeExpiredLayerDeletions(ctx, cutoff)
+	n, err := PurgeExpired(ctx, s, cutoff)
 	if err != nil {
 		t.Fatalf("PurgeExpiredLayerDeletions: %v", err)
 	}
@@ -1209,7 +1209,7 @@ func removedArtifactLifecycle(t *testing.T, s store.Store) {
 
 	old := time.Now().UTC().Add(-40 * 24 * time.Hour)
 	must(t, s.SoftDeleteArtifacts(ctx, "t", "L", []string{"ops/kept"}, old, ""))
-	_, err := s.PurgeExpiredLayerDeletions(ctx, time.Now().UTC().Add(-30*24*time.Hour))
+	_, err := PurgeExpired(ctx, s, time.Now().UTC().Add(-30*24*time.Hour))
 	must(t, err)
 	_, keptErr := s.GetManifest(ctx, "t", "ops/kept", "1.0.0")
 	got = append(got, fmt.Sprint(errors.Is(keptErr, store.ErrNotFound)), fmt.Sprint(s.PutManifest(ctx, manifestRec("t", "ops/kept", "1.0.0", "fresh"))))
@@ -1353,7 +1353,7 @@ func layerRestoreKeepsRemovedArtifacts(t *testing.T, s store.Store) {
 	must(t, s.SoftDeleteArtifacts(ctx, "t", "L", []string{"ops/gone"}, removedAt, ""))
 	must(t, s.DeleteLayerConfig(ctx, "t", "L"))
 	must(t, s.RestoreLayerConfig(ctx, "t", "L"))
-	_, err := s.PurgeExpiredLayerDeletions(ctx, time.Now().UTC().Add(-30*24*time.Hour))
+	_, err := PurgeExpired(ctx, s, time.Now().UTC().Add(-30*24*time.Hour))
 	must(t, err)
 	all, err := s.ListManifestsIncludingDeleted(ctx, "t")
 	must(t, err)

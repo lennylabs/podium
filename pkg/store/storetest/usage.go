@@ -165,7 +165,7 @@ func usageCountsPurgedWithLayer(t *testing.T, s store.Store) {
 			usageRow("2026-11-02", "live", "x", "mcp", "none", 3, 0, 0),
 		}))
 	}
-	_, err := s.PurgeExpiredLayerDeletions(ctx, now.Add(-30*24*time.Hour))
+	_, err := PurgeExpired(ctx, s, now.Add(-30*24*time.Hour))
 	must(t, err)
 	got := usageSummary(t, s, "a", "2026-11-01", "2026-11-03") + " ; " + usageSummary(t, s, "b", "2026-11-01", "2026-11-03")
 	want := "a|2026-11-02|live|x|mcp|none=3/0/0 a|2026-11-02|recent|x|mcp|none=2/0/0 ; " +

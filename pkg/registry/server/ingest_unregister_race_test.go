@@ -16,6 +16,7 @@ import (
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/store/storetest"
 )
 
 // raceSkill is a SKILL.md whose body a leak would carry.
@@ -100,7 +101,7 @@ func TestIngest_UnregisterRacingCycleLeavesNoLiveRow(t *testing.T) {
 				t.Fatalf("racing cycle: %v", err)
 			}
 			live := liveRowsOf(t, st, "notes")
-			if _, err := st.PurgeExpiredLayerDeletions(ctx, time.Now().Add(time.Hour)); err != nil {
+			if _, err := storetest.PurgeExpired(ctx, st, time.Now().Add(time.Hour)); err != nil {
 				t.Fatal(err)
 			}
 			afterPurge, err := st.ListManifestsIncludingDeleted(ctx, "t")
@@ -170,7 +171,7 @@ func TestIngest_UnregisterRacingCycleStress(t *testing.T) {
 				if live := liveRowsOf(t, st, id); len(live) > 0 {
 					leaks = append(leaks, fmt.Sprintf("%s:%d", id, len(live)))
 				}
-				if _, err := st.PurgeExpiredLayerDeletions(context.Background(), time.Now().Add(time.Hour)); err != nil {
+				if _, err := storetest.PurgeExpired(context.Background(), st, time.Now().Add(time.Hour)); err != nil {
 					t.Fatal(err)
 				}
 			}

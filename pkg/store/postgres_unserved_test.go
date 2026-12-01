@@ -41,7 +41,7 @@ func TestPostgres_PassAndPurgeSkipAHalfMadeSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, passErr := p.TombstoneUnservedRows(ctx, UnservedManifestRows, time.Now())
-	_, purgeErr := p.PurgeExpiredLayerDeletions(ctx, time.Now().Add(time.Hour))
+	_, purgeErr := purgeExpiredForTest(ctx, p, time.Now().Add(time.Hour))
 	_, getErr := p.GetManifest(ctx, "t", "gone/a", "1.0.0")
 	got := fmt.Sprintf("pass=%v %+v purge=%v hidden=%v", passErr, n, purgeErr, getErr != nil)
 	if got != "pass=<nil> {OnUnregisteredLayer:0 WithoutLayer:1} purge=<nil> hidden=true" {

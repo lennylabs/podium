@@ -90,3 +90,66 @@ func TestPurgeExpiredLayer_PerLayer(t *testing.T) {
 		})
 	}
 }
+
+// Spec: §8.4 — the per-layer purge deletes every row the layer contributed,
+// a live one included, and its dependency edges, so a layer later registered
+// under the ID is served none of them; the removals purge deletes the edges
+// a live layer's removal tombstoned. Before the reconciliation with the
+// layer-row lifecycle the per-layer purge deleted only tombstoned versions
+// and no edge.
+func TestPurgeExpiredLayer_DeletesEveryRowOfTheLayer(t *testing.T) {
+	tenant := fmt.Sprintf("purgeall-%d", time.Now().UnixNano())
+	for name, s := range purgeStores(t, tenant) {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			for _, l := range []string{"gone", "live"} {
+				if err := s.PutLayerConfig(ctx, LayerConfig{TenantID: tenant, ID: l, SourceType: "local", LocalPath: "/x/" + l}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.PutManifest(ctx, ManifestRecord{TenantID: tenant, ArtifactID: l + "/a", Version: "1.0.0",
+					ContentHash: "sha256:" + l, Type: "agent", Description: "d", Layer: l}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.PutDependency(ctx, tenant, DependencyEdge{From: l + "/a", To: "shared/b", Kind: "delegates_to", Layer: l}, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.DeleteLayerConfig(ctx, tenant, "gone"); err != nil {
+				t.Fatal(err)
+			}
+			// A replica of an earlier release writes a live row under the
+			// unregistered layer after its unregister.
+			if err := s.PutManifest(ctx, ManifestRecord{TenantID: tenant, ArtifactID: "gone/late", Version: "1.0.0",
+				ContentHash: "sha256:late", Type: "agent", Description: "d", Layer: "gone"}); err != nil {
+				t.Fatal(err)
+			}
+			cutoff := time.Now().UTC().Add(time.Second)
+			if ok, err := s.PurgeExpiredLayer(ctx, tenant, "gone", cutoff); !ok || err != nil {
+				t.Fatalf("PurgeExpiredLayer(gone) = %v, %v", ok, err)
+			}
+			rows, _ := s.ListManifestsIncludingDeleted(ctx, tenant)
+			for _, m := range rows {
+				if m.Layer == "gone" {
+					t.Errorf("row %s@%s of the purged layer survived", m.ArtifactID, m.Version)
+				}
+			}
+			// Re-register gone: no row or edge of the earlier registration
+			// is served.
+			if err := s.PutLayerConfig(ctx, LayerConfig{TenantID: tenant, ID: "gone", SourceType: "local", LocalPath: "/x/gone"}); err != nil {
+				t.Fatal(err)
+			}
+			edges, err := s.DependentsOf(ctx, tenant, "shared/b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range edges {
+				if e.Layer == "gone" {
+					t.Errorf("edge %+v of the purged layer is served after the ID is registered again", e)
+				}
+			}
+			if len(edges) != 1 {
+				t.Errorf("edges into shared/b = %+v, want live's edge only", edges)
+			}
+		})
+	}
+}

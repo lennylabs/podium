@@ -132,7 +132,7 @@ func TestPostgres_PurgeExpiredLayerDeletionsSkipsSchemaWithoutUsage(t *testing.T
 	if _, err := db.ExecContext(ctx, `DROP TABLE org_b.usage_daily`); err != nil {
 		t.Fatalf("drop org_b.usage_daily: %v", err)
 	}
-	n, err := s.PurgeExpiredLayerDeletions(ctx, time.Now().UTC().Add(-30*24*time.Hour))
+	n, err := storetest.PurgeExpired(ctx, s, time.Now().UTC().Add(-30*24*time.Hour))
 	rows, listErr := s.ListUsageCounts(ctx, "a", "2026-09-01", "2026-11-01")
 	if err != nil || n != 2 || listErr != nil || len(rows) != 0 {
 		t.Errorf("purge = %d, %v; org a usage rows %v (%v); want both layers purged, org a's rows gone, and no error for org b", n, err, rows, listErr)

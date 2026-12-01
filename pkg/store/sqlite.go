@@ -1476,62 +1476,6 @@ func (s *SQLite) ListDeletedLayerConfigs(ctx context.Context, tenantID string) (
 	return out, rows.Err()
 }
 
-// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers, their
-// artifacts, and their §8.7 usage counts whose deleted_at predates `before`
-// (§8.4 30-day window end).
-func (s *SQLite) PurgeExpiredLayerDeletions(ctx context.Context, before time.Time) (int, error) {
-	cutoff := before.UTC().Format(time.RFC3339Nano)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	// Spec: §8.4 — every row of a purged layer goes, a live one included, so
-	// no later holder of the ID is served it, and a row tombstoned in a live
-	// layer ends its window on its own clock.
-	for _, table := range layerRowTables {
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM `+table+`
-			WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff); err != nil {
-			return 0, err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM `+table+`
-			WHERE (tenant_id, layer) IN (
-				SELECT tenant_id, id FROM layer_configs
-				WHERE deleted_at IS NOT NULL AND deleted_at < ?)`, cutoff); err != nil {
-			return 0, err
-		}
-	}
-	// Spec: §8.7 — the counts are keyed by layer identifier, so they go with
-	// the layer; left behind, they would report to a later layer that
-	// reuses the identifier.
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM usage_daily
-		WHERE (tenant_id, layer) IN (
-			SELECT tenant_id, id FROM layer_configs
-			WHERE deleted_at IS NOT NULL AND deleted_at < ?)`, cutoff); err != nil {
-		return 0, err
-	}
-	res, err := tx.ExecContext(ctx, `
-		DELETE FROM layer_configs
-		WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if err := sweepAttestations(ctx, tx); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return int(n), nil
-}
-
 // parseCreatedAtText reads the created_at column of a SQLite layer row, the
 // way every layer read does, so a live write compares the value a read
 // returned. A value that does not parse reads as the zero time.

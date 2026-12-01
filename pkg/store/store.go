@@ -658,25 +658,20 @@ type Store interface {
 	// same endpoints, kind, and layer is stored, in one transaction (§8.4).
 	// A tenant that holds no such edge by then is left unchanged.
 	RebuildLegacyEdges(ctx context.Context, tenantID string, edges []VersionEdge) (LegacyEdgeRebuild, error)
-	// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers whose
-	// DeletedAt predates `before` with every manifest row of those layers,
-	// live or soft-deleted, and every soft-deleted manifest row whose
-	// DeletedAt predates it, whether a layer unregistration or a §7.3.1
-	// removed-artifact ingest tombstoned the row, ending the §8.4 recovery
-	// window. Returns the number of layers removed.
-	PurgeExpiredLayerDeletions(ctx context.Context, before time.Time) (int, error)
 	// PurgeExpiredLayer hard-deletes one layer soft-deleted before `before`:
-	// its layer row, its soft-deleted manifest rows, its §8.7 usage counts,
-	// and its §4.7.2 vector outbox rows, and then the attestation bundles no
-	// version links. It reports false, changing nothing, when the layer is not
-	// soft-deleted before the cutoff. The §8.4 sweep calls it per layer after
-	// the layer's vectors are deleted, so a layer whose vector deletion fails
-	// is deferred alone.
+	// its layer row, every row it contributed to the layer row tables (its
+	// versions and dependency edges, live or soft-deleted), its §8.7 usage
+	// counts, and its §4.7.2 vector outbox rows, and then the attestation
+	// bundles no version links. It reports false, changing nothing, when the
+	// layer is not soft-deleted before the cutoff. The §8.4 sweep calls it per
+	// layer after the layer's vectors are deleted, so a layer whose vector
+	// deletion fails is deferred alone.
 	PurgeExpiredLayer(ctx context.Context, tenantID, layerID string, before time.Time) (bool, error)
-	// PurgeExpiredArtifactRemovals hard-deletes every manifest row of every
-	// tenant soft-deleted before `before` whose layer is not soft-deleted:
-	// the §7.3.1 removed artifacts of live layers, which end their window on
-	// their own clock. Returns the number of rows removed.
+	// PurgeExpiredArtifactRemovals hard-deletes, in every tenant, the rows of
+	// the layer row tables soft-deleted before `before` whose layer is not
+	// soft-deleted: the §7.3.1 removed artifacts of live layers and the rows a
+	// registration or the §8.4 unserved-row pass soft-deleted, which end their
+	// window on their own clock. Returns the number of versions removed.
 	PurgeExpiredArtifactRemovals(ctx context.Context, before time.Time) (int, error)
 	// SetVectorLayerMark marks the tenant as possibly holding vectors written
 	// without a layer, or clears the mark (§4.7). Every replica reads the

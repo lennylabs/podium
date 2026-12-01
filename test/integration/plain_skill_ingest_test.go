@@ -338,7 +338,7 @@ func TestPlainSkillIngest_SoftDeletedCrossLayerRowAndPurge(t *testing.T) {
 			})
 			t.Run("a purge releases N", func(t *testing.T) {
 				e := setup(t)
-				if _, err := e.st.PurgeExpiredLayerDeletions(context.Background(), time.Now().Add(time.Hour)); err != nil {
+				if _, err := storetest.PurgeExpired(context.Background(), e.st, time.Now().Add(time.Hour)); err != nil {
 					t.Fatalf("PurgeExpiredLayerDeletions: %v", err)
 				}
 				wantAccepted(t, e.ingest(t, "M", psFS("x", held, "")), "x", "0.0.0-auto.0")
