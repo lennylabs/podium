@@ -90,6 +90,8 @@ type Registry struct {
 	// whatever the cause. Nil observes nothing.
 	notFoundObserver func()
 
+	// sessionsMu guards sessions, the §4.7.6 latest pins keyed by tenant,
+	// caller, session, and artifact. Entries are never evicted.
 	sessionsMu sync.Mutex
 	sessions   map[sessionKey]string
 	// vector and embedder enable §4.7 hybrid retrieval. When both are
@@ -174,13 +176,37 @@ type DiscoveryDefaults struct {
 // pkg/notification (Webhook, LogProvider, MultiProvider).
 type NotificationFunc func(ctx context.Context, severity, title, body string, tags map[string]string)
 
-// sessionKey identifies one (session, artifact) latest-resolution
-// memo entry. §4.7.6: "the first latest lookup within a session is
-// recorded and reused for all subsequent same-id lookups in that
-// session".
+// sessionKey identifies one latest-resolution memo entry. §4.7.6: "the
+// first latest lookup within a session is recorded and reused for all
+// subsequent same-id lookups in that session", and a session belongs to one
+// tenant and one caller. The host chooses the session_id, so a key without the
+// tenant and the caller would serve another identity that presents the same
+// value the version this caller resolved, and that answer would tell it the
+// version exists.
+//
+// Spec: §4.7.6
 type sessionKey struct {
-	session string
-	id      string
+	tenant string
+	// authenticated separates an authenticated caller from the single
+	// anonymous caller, so no subject string can name the anonymous one.
+	authenticated bool
+	subject       string
+	session       string
+	id            string
+}
+
+// sessionKeyFor returns the memo key of artifactID under session for the
+// caller in the request's tenant. Every unauthenticated caller, a public-mode
+// caller included, is the one anonymous caller.
+//
+// Spec: §4.7.6
+func (r *Registry) sessionKeyFor(ctx context.Context, caller layer.Identity, session, artifactID string) sessionKey {
+	k := sessionKey{tenant: r.TenantFor(ctx), session: session, id: artifactID}
+	if caller.IsAuthenticated {
+		k.authenticated = true
+		k.subject = caller.Sub
+	}
+	return k
 }
 
 // AuditEmitter records audit events for every meta-tool call per §8.
@@ -1782,8 +1808,12 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	// §4.7.6 session-consistent latest: the first latest lookup within
 	// a session pins, subsequent same-id lookups in the session
 	// resolve to the same version regardless of newer ingests.
+	// The pin is keyed by tenant and caller as well, and it is served only
+	// when byVersion, the caller's current view, still holds it; assemble
+	// then applies the scope and bridge checks to it as to any resolution.
+	sessionPin := r.sessionKeyFor(ctx, id, opts.SessionID, artifactID)
 	if pin.Kind == version.PinLatest && opts.SessionID != "" {
-		if pinned, ok := r.lookupSessionPin(opts.SessionID, artifactID); ok {
+		if pinned, ok := r.lookupSessionPin(sessionPin); ok {
 			if rec, ok := byVersion[pinned]; ok {
 				return assemble(rec)
 			}
@@ -1822,32 +1852,29 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	// ID that does not exist, so it leaves no session pin; a later ingest of
 	// another type is then the session's latest.
 	if pin.Kind == version.PinLatest && opts.SessionID != "" && !bridgeRefuses(ctx, rec) {
-		r.recordSessionPin(opts.SessionID, artifactID, resolved)
+		r.recordSessionPin(sessionPin, resolved)
 	}
 	return assemble(rec)
 }
 
-// lookupSessionPin returns the version a session previously resolved
-// to for artifactID, if any.
-func (r *Registry) lookupSessionPin(session, id string) (string, bool) {
+// lookupSessionPin returns the version the caller's session previously
+// resolved to for the artifact k names, if any.
+func (r *Registry) lookupSessionPin(k sessionKey) (string, bool) {
 	r.sessionsMu.Lock()
 	defer r.sessionsMu.Unlock()
-	if r.sessions == nil {
-		return "", false
-	}
-	v, ok := r.sessions[sessionKey{session: session, id: id}]
+	v, ok := r.sessions[k]
 	return v, ok
 }
 
-// recordSessionPin remembers the version this session resolved to so
-// later calls see the same answer (§4.7.6).
-func (r *Registry) recordSessionPin(session, id, ver string) {
+// recordSessionPin remembers the version the caller's session resolved to
+// so later calls see the same answer (§4.7.6).
+func (r *Registry) recordSessionPin(k sessionKey, ver string) {
 	r.sessionsMu.Lock()
 	defer r.sessionsMu.Unlock()
 	if r.sessions == nil {
 		r.sessions = map[sessionKey]string{}
 	}
-	r.sessions[sessionKey{session: session, id: id}] = ver
+	r.sessions[k] = ver
 }
 
 // assembleResult turns one manifest record into a LoadArtifactResult. It
