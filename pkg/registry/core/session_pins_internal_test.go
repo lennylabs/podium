@@ -161,6 +161,36 @@ func TestSessionPins_QuietTenantSweptByAnotherTenantsLookup(t *testing.T) {
 	}
 }
 
+// Spec: §4.7.6 — one lookup drops at most maxSweepPerCall idle pins, so the
+// time it holds the memo's lock is bounded, and the idle pins leave memory
+// over the lookups that follow. An idle pin the sweep has not reached yet is
+// still never reused. Before the bound, one lookup dropped every idle pin.
+func TestSessionPins_SweepBoundedPerCall(t *testing.T) {
+	t.Parallel()
+	c := clock.NewFrozen(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	p := newSessionPins(SessionPinBounds{Limit: 100_000, IdleTimeout: time.Hour, Clock: c})
+	const idle = 3*maxSweepPerCall + 10
+	for i := range idle {
+		p.record(pinKey("acme", fmt.Sprint("s", i)), "1.0.0")
+	}
+	c.Advance(2 * time.Hour)
+	p.lookup(pinKey("globex", "probe"))
+	if n := p.count("acme"); n != idle-maxSweepPerCall {
+		t.Fatalf("after one lookup acme holds %d pins, want %d (one bounded sweep)", n, idle-maxSweepPerCall)
+	}
+	// The newest acme pin is idle but beyond this sweep's reach; the lookup
+	// of it drops it rather than reusing it.
+	if _, ok := p.lookup(pinKey("acme", fmt.Sprint("s", idle-1))); ok {
+		t.Error("an idle pin the sweep had not reached was reused")
+	}
+	for range 3 {
+		p.lookup(pinKey("globex", "probe"))
+	}
+	if n := p.count("acme"); n != 0 {
+		t.Errorf("after four lookups acme holds %d idle pins, want 0", n)
+	}
+}
+
 // Spec: §4.7.6 — a pin keys a fixed-size digest of the caller and the
 // session_id. Callers and sessions that differ hash apart, including the
 // anonymous caller and an authenticated caller with an empty subject, and a

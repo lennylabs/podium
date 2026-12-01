@@ -25,6 +25,11 @@ const DefaultSessionPinLimit = 100_000
 // Spec: §4.7.6, §13.12
 const DefaultSessionPinIdleTimeout = 24 * time.Hour
 
+// maxSweepPerCall is the most idle pins one lookup or record drops.
+//
+// Spec: §4.7.6
+const maxSweepPerCall = 1024
+
 // MaxSessionIDBytes is the longest session_id a request may carry.
 //
 // Spec: §4.7.6
@@ -155,9 +160,9 @@ func newSessionPins(b SessionPinBounds) *sessionPins {
 }
 
 // lookup returns the pinned version for k and marks the pin used. It first
-// drops every pin of every tenant idle for longer than the idle timeout, so a
-// quiet tenant's pins leave the memo at the next lookup anywhere, and an idle
-// pin of k is reported absent and the lookup resolves `latest` afresh.
+// drops up to maxSweepPerCall idle pins of any tenant, so a quiet tenant's
+// pins leave the memo over the lookups that follow, and an idle pin of k is
+// reported absent and the lookup resolves `latest` afresh.
 //
 // Spec: §4.7.6
 func (p *sessionPins) lookup(k sessionKey) (string, bool) {
@@ -174,11 +179,22 @@ func (p *sessionPins) lookup(k sessionKey) (string, bool) {
 		return "", false
 	}
 	e := el.Value.(*pinEntry)
+	if p.idle(e, now) {
+		// The sweep stops at its per-call bound, so an idle pin it has not
+		// reached yet is dropped here rather than reused.
+		p.removeLocked(t, el)
+		return "", false
+	}
 	p.touchLocked(t, el, now)
 	return e.version, true
 }
 
-// record pins k to ver, drops every idle pin, and evicts the least recently
+// idle reports whether e went unused for longer than the idle timeout at now.
+func (p *sessionPins) idle(e *pinEntry, now time.Time) bool {
+	return now.Sub(e.used) > p.bounds.IdleTimeout
+}
+
+// record pins k to ver, drops idle pins up to the sweep bound, and evicts the least recently
 // used pins of k's tenant beyond the limit.
 //
 // Spec: §4.7.6
@@ -214,14 +230,22 @@ func (p *sessionPins) touchLocked(t *tenantPins, el *list.Element, now time.Time
 	p.all.MoveToFront(e.global)
 }
 
-// sweepLocked drops every pin idle for longer than the idle timeout at now.
-// The list of every tenant is ordered by last use, so the sweep stops at the
-// first pin still within the timeout and costs one step per pin it drops.
-// The caller holds p.mu.
+// sweepLocked drops up to maxSweepPerCall pins idle for longer than the idle
+// timeout at now, least recently used first, so the time one request holds
+// p.mu stays bounded however many pins went idle together. The list of every
+// tenant is ordered by last use, so the sweep stops at the first pin still
+// within the timeout and costs one step per pin it drops. The caller holds
+// p.mu.
+//
+// Spec: §4.7.6
 func (p *sessionPins) sweepLocked(now time.Time) {
-	for back := p.all.Back(); back != nil; back = p.all.Back() {
+	for range maxSweepPerCall {
+		back := p.all.Back()
+		if back == nil {
+			return
+		}
 		e := back.Value.(*pinEntry)
-		if now.Sub(e.used) <= p.bounds.IdleTimeout {
+		if !p.idle(e, now) {
 			return
 		}
 		t := p.tenants[e.key.tenant]
