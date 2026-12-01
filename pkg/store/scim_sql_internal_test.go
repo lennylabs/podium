@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -79,29 +78,5 @@ func TestSCIMConflictMapping(t *testing.T) {
 		if (got == ErrSCIMConflict) != want || (!want && got != err) {
 			t.Errorf("conflictOr(%v) = %v, want conflict %t", err, got, want)
 		}
-	}
-}
-
-// Spec: §4.7.1, §6.3.1 — the SCIM path retries the org provisioning on the
-// errors that a CREATE ... IF NOT EXISTS racing another session raises, and
-// on no other error.
-func TestIsProvisioningRace(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		err  *pq.Error
-		want bool
-	}{
-		{&pq.Error{Code: "23505"}, true},
-		{&pq.Error{Code: "42P06"}, true},
-		{&pq.Error{Code: "42P07"}, true},
-		{&pq.Error{Code: "42710"}, true},
-		{&pq.Error{Code: "42601"}, false},
-	} {
-		if got := isProvisioningRace(fmt.Errorf("provision: %w", c.err)); got != c.want {
-			t.Errorf("code %s: %t, want %t", c.err.Code, got, c.want)
-		}
-	}
-	if isProvisioningRace(errors.New("plain")) {
-		t.Error("a non-Postgres error read as a provisioning race")
 	}
 }

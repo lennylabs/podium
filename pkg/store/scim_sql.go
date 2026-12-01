@@ -489,57 +489,12 @@ func (s *SQLite) SCIMGroupMembers(ctx context.Context, tenantID, displayName str
 // pgSCIMDo runs fn on a connection pinned to the tenant's org schema, so
 // every SCIM row of a tenant lives in its own schema (§4.7.1).
 func (p *Postgres) pgSCIMDo(ctx context.Context, tenantID string, fn func(conn *sql.Conn) error) error {
-	conn, release, err := p.orgTolerant(ctx, tenantID)
+	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
 	return fn(conn)
-}
-
-// isProvisioningRace reports whether err is what Postgres answers to a
-// CREATE ... IF NOT EXISTS that raced another session creating the same
-// object: a unique violation on the system catalog (23505), or a duplicate
-// schema (42P06), table (42P07), or other object (42710).
-func isProvisioningRace(err error) bool {
-	var pqErr *pq.Error
-	if !errors.As(err, &pqErr) {
-		return false
-	}
-	switch pqErr.Code {
-	case "23505", "42P06", "42P07", "42710":
-		return true
-	}
-	return false
-}
-
-// orgTolerant is org for the SCIM directory, retried when another process
-// provisions the tenant's schema at the same moment: CREATE SCHEMA and CREATE
-// TABLE IF NOT EXISTS from two sessions can both pass the existence check and
-// one then fails on the system catalog. The retry
-// finds the schema the other process created. Replicas that start together on
-// a database without the tenant's schema reach this through the SCIM start
-// steps.
-//
-// Remove this retry, and call org directly, once Group L's #307 merges: #307
-// provisions the org schema in one transaction under a session lock, so the
-// race cannot occur, and keeping the retry would hide a regression of that
-// fix. #307 carries its own race test.
-//
-// Spec: §4.7.1, §6.3.1
-func (p *Postgres) orgTolerant(ctx context.Context, tenantID string) (*sql.Conn, func(), error) {
-	const attempts = 5
-	for attempt := 1; ; attempt++ {
-		conn, release, err := p.org(ctx, tenantID)
-		if err == nil || !isProvisioningRace(err) || attempt == attempts {
-			return conn, release, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		case <-time.After(time.Duration(attempt*10) * time.Millisecond):
-		}
-	}
 }
 
 // CreateSCIMUser implements SCIMDirectoryStore.
