@@ -171,6 +171,10 @@ func (s *Server) withAuditMetaMiddleware(next http.Handler) http.Handler {
 		m := auditMetaFrom(r, s.identity(r))
 		m.Tenant = auditTenant(r.Context(), s.multiTenant, s.core.TenantFor(r.Context()))
 		ctx := withAuditMeta(r.Context(), m)
+		// Spec: §6.10 (Internal failures) — a log line written below the HTTP
+		// boundary, such as a stored-row admission refusal or a SCIM store
+		// failure, names the trace ID the response reports.
+		ctx = audit.ContextWithTraceID(ctx, m.TraceID)
 		// §8.7 usage counts record the request's client name, harness, and
 		// purpose from the same advisory value.
 		if m.Client != nil {

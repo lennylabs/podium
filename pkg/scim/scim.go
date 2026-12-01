@@ -34,6 +34,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
@@ -236,8 +237,12 @@ const maxWriteAttempts = 8
 
 // storeErr maps a metadata-store error onto the errors the handler answers:
 // a uniqueness violation is ErrConflict, a missing row ErrNotFound, and any
-// other failure ErrPersist, whose response does not describe the store.
-func storeErr(err error) error {
+// other failure ErrPersist, whose response does not describe the store. The
+// store's error is logged quoted, so a newline in it cannot forge a line, with
+// the request's trace ID when ctx carries one.
+//
+// Spec: §6.3.1, §6.10 (Internal failures)
+func storeErr(ctx context.Context, err error) error {
 	switch {
 	case err == nil:
 		return nil
@@ -248,7 +253,7 @@ func storeErr(err error) error {
 	case errors.Is(err, store.ErrSCIMStale):
 		return err
 	}
-	log.Printf("scim: metadata store: %v", err)
+	log.Printf("scim: metadata store (trace_id=%s): %q", audit.TraceIDFromContext(ctx), err.Error())
 	return fmt.Errorf("%w: %v", ErrPersist, err)
 }
 
@@ -284,7 +289,7 @@ func (m *Directory) CreateUser(ctx context.Context, tenant string, u User) (User
 	row, err := m.db.CreateSCIMUser(ctx, store.SCIMUser{TenantID: tenant, ID: u.ID, ExternalID: u.ExternalID,
 		UserName: u.UserName, UserNameKey: NameFold(u.UserName), Email: u.Email, Active: u.Active})
 	if err != nil {
-		return User{}, storeErr(err)
+		return User{}, storeErr(ctx, err)
 	}
 	return userFromRow(row), nil
 }
@@ -294,7 +299,7 @@ func (m *Directory) CreateUser(ctx context.Context, tenant string, u User) (User
 func (m *Directory) GetUser(ctx context.Context, tenant, id string) (User, error) {
 	row, err := m.db.GetSCIMUser(ctx, tenant, id)
 	if err != nil {
-		return User{}, storeErr(err)
+		return User{}, storeErr(ctx, err)
 	}
 	return userFromRow(row), nil
 }
@@ -303,7 +308,7 @@ func (m *Directory) GetUser(ctx context.Context, tenant, id string) (User, error
 func (m *Directory) ListUsers(ctx context.Context, tenant string, filter Filter) ([]User, error) {
 	rows, err := m.db.ListSCIMUsers(ctx, tenant)
 	if err != nil {
-		return nil, storeErr(err)
+		return nil, storeErr(ctx, err)
 	}
 	out := make([]User, 0, len(rows))
 	for _, r := range rows {
@@ -364,7 +369,7 @@ func (m *Directory) PatchUser(ctx context.Context, tenant, id string, apply func
 		}
 		if !errors.Is(err, store.ErrSCIMStale) {
 			if err != nil {
-				return User{}, storeErr(err)
+				return User{}, storeErr(ctx, err)
 			}
 			return userFromRow(out), nil
 		}
@@ -396,7 +401,7 @@ func (m *Directory) updateUser(ctx context.Context, tenant, id string, step func
 // DeleteUser removes the user from tenant's directory and from that
 // directory's groups; a missing id is a no-op.
 func (m *Directory) DeleteUser(ctx context.Context, tenant, id string) error {
-	return storeErr(m.db.DeleteSCIMUser(ctx, tenant, id))
+	return storeErr(ctx, m.db.DeleteSCIMUser(ctx, tenant, id))
 }
 
 // CreateGroup persists g in tenant's directory and returns its committed
@@ -415,7 +420,7 @@ func (m *Directory) CreateGroup(ctx context.Context, tenant string, g Group) (Gr
 	}
 	row, err := m.db.CreateSCIMGroup(ctx, store.SCIMGroup{TenantID: tenant, ID: g.ID, DisplayName: g.DisplayName, MemberIDs: g.MemberIDs})
 	if err != nil {
-		return Group{}, storeErr(err)
+		return Group{}, storeErr(ctx, err)
 	}
 	return groupFromRow(row), nil
 }
@@ -424,7 +429,7 @@ func (m *Directory) CreateGroup(ctx context.Context, tenant string, g Group) (Gr
 func (m *Directory) GetGroup(ctx context.Context, tenant, id string) (Group, error) {
 	row, err := m.db.GetSCIMGroup(ctx, tenant, id)
 	if err != nil {
-		return Group{}, storeErr(err)
+		return Group{}, storeErr(ctx, err)
 	}
 	return groupFromRow(row), nil
 }
@@ -433,7 +438,7 @@ func (m *Directory) GetGroup(ctx context.Context, tenant, id string) (Group, err
 func (m *Directory) ListGroups(ctx context.Context, tenant string, filter Filter) ([]Group, error) {
 	rows, err := m.db.ListSCIMGroups(ctx, tenant)
 	if err != nil {
-		return nil, storeErr(err)
+		return nil, storeErr(ctx, err)
 	}
 	out := make([]Group, 0, len(rows))
 	for _, r := range rows {
@@ -481,7 +486,7 @@ func (m *Directory) PatchGroup(ctx context.Context, tenant, id string, apply fun
 		}
 		if !errors.Is(err, store.ErrSCIMStale) {
 			if err != nil {
-				return Group{}, storeErr(err)
+				return Group{}, storeErr(ctx, err)
 			}
 			return groupFromRow(out), nil
 		}
@@ -564,7 +569,7 @@ func (r *resourceLocks) lock(key string) func() {
 // DeleteGroup removes the group from tenant's directory; a missing id is a
 // no-op.
 func (m *Directory) DeleteGroup(ctx context.Context, tenant, id string) error {
-	return storeErr(m.db.DeleteSCIMGroup(ctx, tenant, id))
+	return storeErr(ctx, m.db.DeleteSCIMGroup(ctx, tenant, id))
 }
 
 // MembersOf returns userName values for every active user in the named group
@@ -576,7 +581,7 @@ func (m *Directory) DeleteGroup(ctx context.Context, tenant, id string) error {
 // Spec: §4.7.1, §6.3.1
 func (m *Directory) MembersOf(ctx context.Context, tenant, groupName string) ([]string, error) {
 	out, err := m.db.SCIMGroupMembers(ctx, tenant, groupName)
-	return out, storeErr(err)
+	return out, storeErr(ctx, err)
 }
 
 // errControlCharacter refuses a stored string that holds a control
@@ -627,7 +632,7 @@ func (m *Directory) writable(ctx context.Context, tenant string) error {
 	}
 	held, err := mm.DataMigrationApplied(ctx, FoldHoldMarker(tenant))
 	if err != nil {
-		return storeErr(err)
+		return storeErr(ctx, err)
 	}
 	if held {
 		return ErrFoldHeld

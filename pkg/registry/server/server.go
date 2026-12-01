@@ -1118,14 +1118,19 @@ type reembedResponse struct {
 
 // publicReembedResult replaces each failure's reason, which holds the
 // embedding provider's, the vector backend's, or the metadata store's error,
-// with ingest.ReasonEmbedFailed, and logs the error under the request's trace
-// ID.
+// with the fixed text ingest uses for the same failure, ReasonDomainEmbedFailed
+// for a DOMAIN.md row and ReasonEmbedFailed for an artifact, and logs the
+// error under the request's trace ID.
 //
 // Spec: §6.10 (Internal failures), §4.7
 func publicReembedResult(r *http.Request, res *core.ReembedResult) reembedResponse {
 	out := reembedResponse{ReembedResult: res}
 	for i, f := range res.Failed {
-		res.Failed[i].Reason = publicReason(r, &out.TraceID, f.ArtifactID+"@"+f.Version, f.Reason, ingest.ReasonEmbedFailed)
+		public := ingest.ReasonEmbedFailed
+		if core.IsDomainVectorVersion(f.Version) {
+			public = ingest.ReasonDomainEmbedFailed
+		}
+		res.Failed[i].Reason = publicReason(r, &out.TraceID, f.ArtifactID+"@"+f.Version, f.Reason, public)
 	}
 	return out
 }

@@ -55,10 +55,9 @@ func TestInternalFailure_ObjectStoreErrorStaysInTheLog(t *testing.T) {
 
 	traceID := regexp.MustCompile(`^[0-9a-f]{32}$`)
 	// The object route logs the object store's error under the trace ID. The
-	// load's stored-row admission logs the object store's error on its own
-	// line and returns an error that names the artifact, which the registry
-	// logs under the trace ID.
-	for u, logged := range map[string]string{srv.BaseURL + objURL[i:]: "permission denied", loadURL: "finance/big"} {
+	// load's stored-row admission logs the object store's error under the
+	// same trace ID, on its own line.
+	for u, logged := range map[string]string{srv.BaseURL + objURL[i:]: "registry: GET", loadURL: "admission: refused"} {
 		status, raw := getRaw(t, u)
 		if status != 500 {
 			t.Errorf("GET %s = %d %s, want 500", u, status, raw)
@@ -81,7 +80,7 @@ func TestInternalFailure_ObjectStoreErrorStaysInTheLog(t *testing.T) {
 			t.Errorf("GET %s envelope = %+v, want registry.unavailable, the fixed message, and a trace ID", u, env)
 			continue
 		}
-		if !logLineWith(srv.log(), "trace_id="+env.TraceID, logged) {
+		if !logLineWith(srv.log(), "trace_id="+env.TraceID, logged, "permission denied") {
 			t.Errorf("GET %s: no server log line carries trace_id=%s and %q:\n%s", u, env.TraceID, logged, srv.log())
 		}
 	}
