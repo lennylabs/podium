@@ -204,16 +204,15 @@ func TestSettings_ProviderKeysNameTheSelectedRow(t *testing.T) {
 	}
 }
 
-// Spec: §13.12 — the source names what set the value shown. A variable whose
-// value leaves its field at the zero value is replaced by the file value, so
-// the row names the file key; a variable that wins names itself.
+// Spec: §13.12 — the source names what set the value shown. A variable that
+// holds a value wins over the file, a 0 included, and names itself.
 func TestSettings_SourceFollowsTheValueShown(t *testing.T) {
 	unsetServerEnv(t)
 	t.Setenv("PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", "0")
 	t.Setenv("PODIUM_BIND", "127.0.0.1:7070")
 	got := loadWithFile(t, "registry:\n  bind: 127.0.0.1:9191\n  identity_provider:\n    jwks_cache_ttl_seconds: 120\n")
-	if s := got["identity_provider.jwks_cache_ttl_seconds"]; s.Value != "120" || s.Source != "registry.yaml:identity_provider.jwks_cache_ttl_seconds" {
-		t.Errorf("jwks_cache_ttl_seconds = %+v, want 120 from registry.yaml:identity_provider.jwks_cache_ttl_seconds", s)
+	if s := got["identity_provider.jwks_cache_ttl_seconds"]; s.Value != "300" || s.Source != "PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS" {
+		t.Errorf("jwks_cache_ttl_seconds = %+v, want the default 300 from PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", s)
 	}
 	if s := got["bind"]; s.Value != "127.0.0.1:7070" || s.Source != "PODIUM_BIND" {
 		t.Errorf("bind = %+v, want 127.0.0.1:7070 from PODIUM_BIND", s)
@@ -342,14 +341,13 @@ func TestSettings_SelfEmbeddingBackendShowsItsModel(t *testing.T) {
 	}
 }
 
-// Spec: §13.12 — a negative or non-integer PODIUM_MAX_USER_LAYERS is treated
-// as 0. The row shows the cap that applies marked invalid, and the value is
-// reported as a warning. The row showed 3 sourced from the variable with no
-// sign that the value was dropped.
+// Spec: §13.12 — a PODIUM_MAX_USER_LAYERS that is not an integer of 0 or
+// more refuses the start. The row shows the value marked invalid, and
+// SettingErrors reports the refusal that config show prints as a warning.
 func TestSettings_InvalidMaxUserLayersIsMarked(t *testing.T) {
 	for raw, want := range map[string]string{
-		"-2":  `3 (invalid "-2" treated as 0)`,
-		"abc": `3 (invalid "abc" treated as 0)`,
+		"-2":  "-2 (invalid)",
+		"abc": "abc (invalid)",
 		"5":   "5",
 	} {
 		unsetServerEnv(t)
@@ -359,9 +357,12 @@ func TestSettings_InvalidMaxUserLayersIsMarked(t *testing.T) {
 		if s := settingsByName(c.Settings())["layers.max_user_layers"]; s.Value != want || s.Source != "PODIUM_MAX_USER_LAYERS" {
 			t.Errorf("%q: layers.max_user_layers = %+v, want %q from PODIUM_MAX_USER_LAYERS", raw, s, want)
 		}
-		warnings := c.SettingWarnings()
-		if wantWarn := raw != "5"; wantWarn != (len(warnings) == 1) {
-			t.Errorf("%q: warnings = %q", raw, warnings)
+		refused := false
+		for _, err := range c.SettingErrors() {
+			refused = refused || strings.HasPrefix(err.Error(), "config.invalid: PODIUM_MAX_USER_LAYERS must be an integer of 0 or more")
+		}
+		if refused != (raw != "5") {
+			t.Errorf("%q: SettingErrors = %v", raw, c.SettingErrors())
 		}
 	}
 }

@@ -49,7 +49,7 @@ func TestLoadConfig_BindFromYAMLWhenEnvUnset(t *testing.T) {
 // Spec: §13.12 — PODIUM_S3_ACCESS_KEY_ID / PODIUM_S3_SECRET_ACCESS_KEY
 // / PODIUM_PRESIGN_TTL_SECONDS are valid config-file keys under object_store.
 func TestApplyYAML_ObjectStoreCredentialsAndPresign(t *testing.T) {
-	t.Setenv("PODIUM_PRESIGN_TTL_SECONDS", "") // ensure the env guard sees unset
+	clearOverlayEnv(t)
 	c := &Config{objectStore: "s3"}
 	applyYAML(c, &yamlConfig{ObjectStore: yamlObjectCfg{
 		AccessKeyID:       "AKIAEXAMPLE",
@@ -85,6 +85,7 @@ func TestLoadConfig_PresignTTLEnvBeatsYAML(t *testing.T) {
 // Spec: §13.12 — vector_backend.host (Pinecone) and vector_backend.url
 // (Weaviate / Qdrant) are valid config-file keys routed to the selected backend.
 func TestApplyVectorYAML_HostAndURLKeys(t *testing.T) {
+	clearOverlayEnv(t)
 	cp := &Config{vectorBackend: "pinecone"}
 	applyVectorYAML(cp, yamlVectorCfg{Host: "https://acme-idx.svc.pinecone.io"})
 	if cp.pineconeHost != "https://acme-idx.svc.pinecone.io" {

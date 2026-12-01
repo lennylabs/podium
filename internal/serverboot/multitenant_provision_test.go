@@ -72,7 +72,9 @@ func TestTenantResolver(t *testing.T) {
 }
 
 func TestApplyYAML_GatewayIdentityKeys(t *testing.T) {
-	t.Parallel()
+	for _, k := range []string{"PODIUM_IDENTITY_PROVIDER", "PODIUM_OAUTH_ISSUER", "PODIUM_OAUTH_TOKEN_HEADER", "PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS"} {
+		t.Setenv(k, "")
+	}
 	c := &Config{}
 	y := &yamlConfig{Identity: yamlIdentityCfg{
 		Type:                "oidc-jwt",
@@ -95,7 +97,8 @@ func TestApplyYAML_GatewayIdentityKeys(t *testing.T) {
 		t.Errorf("oauthJWKSCacheTTLSeconds = %d", c.oauthJWKSCacheTTLSeconds)
 	}
 
-	// Env wins: a value already set on the Config is not overwritten by YAML.
+	// Env wins: a variable that holds a value keeps the file key from applying.
+	t.Setenv("PODIUM_OAUTH_ISSUER", "https://env.example")
 	c2 := &Config{oauthIssuer: "https://env.example"}
 	applyYAML(c2, y)
 	if c2.oauthIssuer != "https://env.example" {

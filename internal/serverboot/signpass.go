@@ -224,7 +224,7 @@ func loadSignPassSigner(cfg *Config) (sign.RegistryManagedKey, bool, error) {
 	if err := refuseUnpersistedSigningKey(cfg); err != nil {
 		return sign.RegistryManagedKey{}, false, err
 	}
-	keyEnv := os.Getenv("PODIUM_SIGN_KEY_PATH")
+	keyEnv := envValue("PODIUM_SIGN_KEY_PATH")
 	key, err := loadRegistrySigner(keyEnv, false)
 	if err != nil {
 		return sign.RegistryManagedKey{}, false, err

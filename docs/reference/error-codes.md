@@ -192,6 +192,8 @@ The registry refuses to start with `config.invalid` when `PODIUM_OAUTH_JWKS_STAL
 
 The registry refuses to start with `config.invalid` when `PODIUM_EXPECTED_ORGANIZATION`, or the `registry.yaml` key `identity_provider.expected_organization`, is set on a multi-tenant registry (`PODIUM_MULTI_TENANT`). A multi-tenant registry selects each request's tenant from the caller's organization, so one expected value has no meaning there. The message names the setting. Unset it, or unset `PODIUM_MULTI_TENANT` ([Organization visibility](../deployment/content/access-control#organization-visibility)).
 
+The registry refuses to start with `config.invalid` when an integer or duration variable is set to a value that does not parse or lies outside its range, such as `abc` or `-1` for `PODIUM_MAX_USER_LAYERS`, and when a security setting such as `PODIUM_IDENTITY_PROVIDER` or `PODIUM_METRICS_TOKEN` is set to white space alone. The message names the variable, and `podium config show --server` prints the refusal as a warning. [Precedence](configuration#precedence) lists the security settings.
+
 The registry refuses to start with `config.invalid` when `PODIUM_SCIM_MAX_BODY_BYTES` is set to a value that is not a positive integer, such as `0`, `-1`, or `1MiB`. The message names the variable and the value, and `podium config show --server` reports the value as invalid ([Configuration](configuration)).
 
 The registry refuses to start with `config.invalid` when `PODIUM_SHUTDOWN_TIMEOUT` is set to a value that is not a duration of at least `1s`, such as `500ms` or `soon`. The message names the variable and the value, and `podium config show --server` prints the value marked `(invalid)` with the same message as a warning.

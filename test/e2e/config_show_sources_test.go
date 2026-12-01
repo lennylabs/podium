@@ -67,8 +67,9 @@ func TestConfigShowServer_FileValuesNameTheirKey(t *testing.T) {
 	}
 }
 
-// Spec: §13.12 — `podium config show --server` warns about a
-// PODIUM_MAX_USER_LAYERS the registry treats as 0 and still exits 0.
+// Spec: §13.12 — `podium config show --server` prints the refusal of a
+// PODIUM_MAX_USER_LAYERS that is not an integer of 0 or more as a warning,
+// marks the row invalid, and still exits 0.
 func TestConfigShowServer_WarnsOnInvalidMaxUserLayers(t *testing.T) {
 	t.Parallel()
 	res := runPodium(t, "", []string{
@@ -79,10 +80,10 @@ func TestConfigShowServer_WarnsOnInvalidMaxUserLayers(t *testing.T) {
 	if res.Exit != 0 {
 		t.Fatalf("config show exit=%d stderr=%s", res.Exit, res.Stderr)
 	}
-	if !strings.Contains(res.Stderr, `warning: PODIUM_MAX_USER_LAYERS="-2" is not a non-negative integer`) {
+	if !strings.Contains(res.Stderr, `warning: config.invalid: PODIUM_MAX_USER_LAYERS must be an integer of 0 or more, got "-2"`) {
 		t.Errorf("stderr lacks the warning:\n%s", res.Stderr)
 	}
-	if !strings.Contains(res.Stdout, `3 (invalid "-2" treated as 0)`) {
+	if !strings.Contains(res.Stdout, `-2 (invalid)`) {
 		t.Errorf("stdout lacks the marked row:\n%s", res.Stdout)
 	}
 }

@@ -26,7 +26,7 @@ func standaloneStartup(cfg *Config) error {
 	// Zero-flag: no registry.yaml, no PODIUM_CONFIG_FILE, no --standalone, no
 	// --layer-path, no server PODIUM_* env. §13.10: --strict / PODIUM_NO_AUTOSTANDALONE
 	// makes a missing config a hard error rather than a cue to auto-bootstrap.
-	if isTrue(os.Getenv("PODIUM_NO_AUTOSTANDALONE")) {
+	if isTrue(envValue("PODIUM_NO_AUTOSTANDALONE")) {
 		return fmt.Errorf("no server configuration found at ~/.podium/registry.yaml and no PODIUM_* server settings are set; --strict (or PODIUM_NO_AUTOSTANDALONE) requires explicit setup. Run `podium serve` without --strict to auto-bootstrap a standalone deployment, or pass --config / --layer-path")
 	}
 	fmt.Fprintf(os.Stderr,
@@ -40,7 +40,7 @@ func standaloneStartup(cfg *Config) error {
 // configuration explicitly, so the §13.10 zero-flag auto-bootstrap should not
 // engage (and the first-run notice should be suppressed).
 func hasExplicitServerConfig() bool {
-	if os.Getenv("PODIUM_CONFIG_FILE") != "" || isTrue(os.Getenv("PODIUM_STANDALONE")) {
+	if envValue("PODIUM_CONFIG_FILE") != "" || isTrue(envValue("PODIUM_STANDALONE")) {
 		return true
 	}
 	if registryYAMLExists() {
@@ -52,7 +52,7 @@ func hasExplicitServerConfig() bool {
 		"PODIUM_S3_BUCKET", "PODIUM_S3_ENDPOINT", "PODIUM_VECTOR_BACKEND",
 		"PODIUM_IDENTITY_PROVIDER", "PODIUM_PUBLIC_MODE", "PODIUM_LAYER_PATH",
 	} {
-		if os.Getenv(k) != "" {
+		if envValue(k) != "" {
 			return true
 		}
 	}
@@ -87,10 +87,10 @@ func registryYAMLExists() bool {
 //
 // spec: §13.10 (lines 116, 223), §14.3 step 1, §14.10 step 1.
 func bootstrapStandaloneFiles(cfg *Config) {
-	if isTrue(os.Getenv("PODIUM_NO_AUTOSTANDALONE")) {
+	if isTrue(envValue("PODIUM_NO_AUTOSTANDALONE")) {
 		return
 	}
-	if os.Getenv("PODIUM_CONFIG_FILE") != "" {
+	if envValue("PODIUM_CONFIG_FILE") != "" {
 		return
 	}
 	// SQLite is the standalone default; a Postgres deployment is standard and

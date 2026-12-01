@@ -11,23 +11,75 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Spec: §13.12 — `${ENV_VAR}` interpolation resolves the brace
-// form only; an unset variable expands to empty; a bare `$` survives; a
-// substituted value is not searched for further references.
+// Spec: §13.12 — `${ENV_VAR}` interpolation resolves the brace form only; a
+// variable that holds no value is reported missing unless the reference
+// carries a `:-` default; a bare `$` survives; a substituted value is not
+// searched for further references.
 func TestExpandEnvVars(t *testing.T) {
 	t.Setenv("PODIUM_TEST_DSN", "postgres://u:p@h/db")
 	t.Setenv("PODIUM_TEST_NESTED", "${PODIUM_TEST_DSN}")
-	cases := []struct{ in, want string }{
-		{"${PODIUM_TEST_DSN}", "postgres://u:p@h/db"},
-		{"${PODIUM_TEST_UNSET_XYZ}", ""}, // unset → empty
-		{"p$ssw0rd", "p$ssw0rd"},         // bare $ is not the brace form
-		{"${PODIUM_TEST_DSN}/${PODIUM_TEST_DSN}", "postgres://u:p@h/db/postgres://u:p@h/db"},
-		{"${PODIUM_TEST_NESTED}", "${PODIUM_TEST_DSN}"}, // single pass
+	t.Setenv("PODIUM_TEST_BLANK", " \t ")
+	cases := []struct {
+		in, want string
+		missing  []string
+	}{
+		{"${PODIUM_TEST_DSN}", "postgres://u:p@h/db", nil},
+		{"${PODIUM_TEST_UNSET_XYZ}", "", []string{"PODIUM_TEST_UNSET_XYZ"}},
+		{"${PODIUM_TEST_BLANK}", "", []string{"PODIUM_TEST_BLANK"}},
+		{"${PODIUM_TEST_UNSET_XYZ:-fallback}", "fallback", nil},
+		{"${PODIUM_TEST_BLANK:-}", "", nil},
+		{"${PODIUM_TEST_DSN:-fallback}", "postgres://u:p@h/db", nil},
+		{"p$ssw0rd", "p$ssw0rd", nil}, // bare $ is not the brace form
+		{"${PODIUM_TEST_DSN}/${PODIUM_TEST_DSN}", "postgres://u:p@h/db/postgres://u:p@h/db", nil},
+		{"${PODIUM_TEST_NESTED}", "${PODIUM_TEST_DSN}", nil}, // single pass
+		{"$${PODIUM_TEST_DSN}", "${PODIUM_TEST_DSN}", nil},   // escaped
+		{"a$${b", "a${b", nil},                               // escaped, no }
+		{"${PODIUM_TEST_DSN}?q=$${X}", "postgres://u:p@h/db?q=${X}", nil},
+		{"}{", "}{", nil}, // braces without a reference are text
 	}
 	for _, c := range cases {
-		if got := expandEnvVars(c.in); got != c.want {
-			t.Errorf("expandEnvVars(%q) = %q, want %q", c.in, got, c.want)
+		got, missing, err := expandEnvVars(c.in)
+		if err != nil || got != c.want || strings.Join(missing, ",") != strings.Join(c.missing, ",") {
+			t.Errorf("expandEnvVars(%q) = (%q, %v, %v), want (%q, %v)", c.in, got, missing, err, c.want, c.missing)
 		}
+	}
+}
+
+// Spec: §13.12 — a `${` that is not `${NAME}`, `${NAME:-default}`, or the
+// `$${` escape is a syntax error, and so is a `}` outside a reference in a
+// value that holds one. A nested default such as `${A:-${B}}` yielded the
+// literal `${B` and a stray `}`, and `${X:-a}b}` yielded `ab}`, both
+// accepted.
+func TestExpandEnvVars_RefusesUnsupportedForms(t *testing.T) {
+	t.Setenv("PODIUM_TEST_B", "b-value")
+	for _, in := range []string{
+		"${PODIUM_TEST_A:-${PODIUM_TEST_B}}",
+		"${PODIUM_TEST_A:-a}b}",
+		"${PODIUM_TEST_A-def}",
+		"${PODIUM_TEST_A:=def}",
+		"${ PODIUM_TEST_A }",
+		"${}",
+		"${1A}",
+		"${PODIUM_TEST_A",
+		"prefix ${PODIUM_TEST_A:-x",
+	} {
+		if got, _, err := expandEnvVars(in); err == nil {
+			t.Errorf("expandEnvVars(%q) = %q, want a syntax error", in, got)
+		}
+	}
+}
+
+// Spec: §13.12 — readYAMLConfig refuses an unsupported reference with
+// config.invalid naming the file and the line, and quotes no part of the
+// value.
+func TestReadYAMLConfig_UnsupportedReferenceRefuses(t *testing.T) {
+	path := writeConfigFile(t, "registry:\n  store:\n    dsn: \"postgres://s3cret@${PODIUM_TEST_A:=db}\"\n")
+	_, err := readYAMLConfig()
+	if err == nil || !strings.HasPrefix(err.Error(), "config.invalid: registry configuration "+path+" line 3: ") {
+		t.Fatalf("readYAMLConfig = %v, want the line-3 refusal", err)
+	}
+	if strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("the refusal quotes the value: %v", err)
 	}
 }
 
@@ -83,7 +135,7 @@ func TestReadYAMLConfig_InterpolationKeepsTheFileStructure(t *testing.T) {
 
 // Spec: §13.12 — a reference inside a larger value is replaced in place, a
 // reference in a mapping key is left as written, an unquoted value takes the
-// type its substituted text resolves to, and an unset variable makes an
+// type its substituted text resolves to, and an empty `:-` default makes an
 // unquoted value null and a quoted one empty.
 func TestReadYAMLConfig_InterpolationTypesAndKeys(t *testing.T) {
 	t.Setenv("PODIUM_TEST_HOST", "db.acme.com")
@@ -115,16 +167,47 @@ func TestReadYAMLConfig_InterpolationTypesAndKeys(t *testing.T) {
 		t.Errorf("endpoint = %q, want empty: a reference in a key is not replaced", y.Endpoint)
 	}
 
-	g := interpolationLayer(t, "token: ${PODIUM_TEST_UNSET_TOKEN}")
+	g := interpolationLayer(t, "token: ${PODIUM_TEST_UNSET_TOKEN:-}")
 	if g.Token.Kind != yaml.ScalarNode || g.Token.ShortTag() != "!!null" {
 		t.Errorf("unquoted unset token = kind %v tag %s, want a null scalar", g.Token.Kind, g.Token.ShortTag())
 	}
-	g = interpolationLayer(t, "token: '${PODIUM_TEST_UNSET_TOKEN}'")
+	g = interpolationLayer(t, "token: '${PODIUM_TEST_UNSET_TOKEN:-}'")
 	if g.Token.ShortTag() != "!!str" || g.Token.Value != "" {
 		t.Errorf("quoted unset token = tag %s value %q, want an empty string", g.Token.ShortTag(), g.Token.Value)
 	}
 	if _, err := declaredToken("team", &g); err == nil {
-		t.Error("declaredToken accepted the empty token an unset variable yields")
+		t.Error("declaredToken accepted the empty token an empty default yields")
+	}
+}
+
+// Spec: §13.12 — a `${NAME}` reference whose variable is unset, empty, or
+// white space alone refuses the file with config.invalid naming the line and
+// the variable, in any key. It expanded to the empty string, so an unset
+// IDP_TYPE behind identity_provider.type started a registry with no identity
+// provider.
+func TestReadYAMLConfig_UnsetReferenceRefuses(t *testing.T) {
+	for _, value := range []string{"", " \t "} {
+		t.Setenv("PODIUM_TEST_IDP_TYPE", value)
+		if value == "" {
+			if err := os.Unsetenv("PODIUM_TEST_IDP_TYPE"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeConfigFile(t, "registry:\n  bind: 127.0.0.1:9191\n  identity_provider:\n    type: \"${PODIUM_TEST_IDP_TYPE}\"\n")
+		_, err := readYAMLConfig()
+		if err == nil || !strings.HasPrefix(err.Error(), "config.invalid: registry configuration ") ||
+			!strings.Contains(err.Error(), "line 4 references ${PODIUM_TEST_IDP_TYPE}, which holds no value") {
+			t.Errorf("value %q: readYAMLConfig = %v, want the unset-reference refusal", value, err)
+		}
+		c := LoadConfig()
+		if err := c.validate(); err == nil || !strings.Contains(err.Error(), "${PODIUM_TEST_IDP_TYPE}") {
+			t.Errorf("value %q: validate = %v, want the refusal", value, err)
+		}
+	}
+	t.Setenv("PODIUM_TEST_IDP_TYPE", "oidc-jwt")
+	writeConfigFile(t, "registry:\n  identity_provider:\n    type: \"${PODIUM_TEST_IDP_TYPE}\"\n")
+	if y, err := readYAMLConfig(); err != nil || y.Identity.Type != "oidc-jwt" {
+		t.Errorf("set variable: readYAMLConfig = (%+v, %v), want oidc-jwt", y, err)
 	}
 }
 
@@ -166,6 +249,7 @@ func TestReadYAMLConfig_EmptyFile(t *testing.T) {
 // sub-keys, and the identity_provider object all reach the resolved Config.
 func TestReadYAMLConfig_SpecExampleNestedBlock(t *testing.T) {
 	// Interpolated secret + precedence guards (env unset → yaml is the source).
+	clearOverlayEnv(t)
 	t.Setenv("PODIUM_TEST_PG_DSN", "postgres://alice:pw@db/podium")
 	t.Setenv("PINECONE_API_KEY", "pcn-secret")
 	for _, k := range []string{
@@ -176,6 +260,11 @@ func TestReadYAMLConfig_SpecExampleNestedBlock(t *testing.T) {
 		"PODIUM_PUBLIC_URL",
 	} {
 		t.Setenv(k, "")
+	}
+	// §13.12: an empty PODIUM_VECTOR_BACKEND selects no backend over the
+	// file, so the variable is unset for the file's type to apply.
+	if err := os.Unsetenv("PODIUM_VECTOR_BACKEND"); err != nil {
+		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "registry.yaml")
@@ -255,12 +344,14 @@ func TestReadYAMLConfig_SpecExampleNestedBlock(t *testing.T) {
 // Spec: §13.12 — embedding_provider.api_key routes to the selected
 // provider's key field.
 func TestApplyEmbeddingYAML_RoutesAPIKey(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("VOYAGE_API_KEY", "from-env")
 	c := &Config{embeddingProvider: "openai"}
 	applyEmbeddingYAML(c, yamlEmbedCfg{Type: "openai", APIKey: "sk-from-yaml"})
 	if c.openaiAPIKey != "sk-from-yaml" {
 		t.Errorf("openaiAPIKey = %q, want sk-from-yaml", c.openaiAPIKey)
 	}
-	// Env-set key keeps precedence (non-empty target is not overwritten).
+	// An env-set key keeps precedence over the file key.
 	c2 := &Config{embeddingProvider: "voyage", voyageAPIKey: "from-env"}
 	applyEmbeddingYAML(c2, yamlEmbedCfg{APIKey: "from-yaml"})
 	if c2.voyageAPIKey != "from-env" {

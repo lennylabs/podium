@@ -426,9 +426,9 @@ func TestDeclarativeLayers_RepoCredentialRefusesStart(t *testing.T) {
 			secrets: []string{"alice-user", "s3cr3tpw", "tok-e2e-fixture"},
 		},
 		{
-			name:    "token from an unset variable",
+			name:    "token from an empty default",
 			repo:    "https://git.acme.com/acme/finance.git",
-			keys:    []string{"username: alice-user", "token: '${PODIUM_E2E_UNSET_TOKEN}'"},
+			keys:    []string{"username: alice-user", "token: '${PODIUM_E2E_UNSET_TOKEN:-}'"},
 			want:    "source.git.token",
 			secrets: []string{"alice-user"},
 		},
