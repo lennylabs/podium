@@ -136,17 +136,23 @@ func gwClaims(iss, sub string, groups []string) jwt.MapClaims {
 // engineering-group layer, behind the given identity verifier.
 func gatewayServer(t *testing.T, verify func(*http.Request) (layer.Identity, error)) *httptest.Server {
 	t.Helper()
+	return layeredServer(t, verify, []layer.Layer{
+		{ID: "pub", Precedence: 1, Visibility: layer.Visibility{Public: true}},
+		{ID: "eng", Precedence: 2, Visibility: layer.Visibility{Groups: []string{"engineering"}}},
+	}, map[string]string{"pub/welcome": "pub", "eng/secret": "eng"})
+}
+
+// layeredServer stands up a registry over the given layers, with one 1.0.0
+// manifest per entry of rows (artifact ID to layer ID), behind the given
+// identity verifier.
+func layeredServer(t *testing.T, verify func(*http.Request) (layer.Identity, error), layers []layer.Layer, rows map[string]string) *httptest.Server {
+	t.Helper()
 	st := store.NewMemory()
 	const tenant = "gw-tenant"
 	if err := st.CreateTenant(t.Context(), store.Tenant{ID: tenant, Name: tenant}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	layers := []layer.Layer{
-		{ID: "pub", Precedence: 1, Visibility: layer.Visibility{Public: true}},
-		{ID: "eng", Precedence: 2, Visibility: layer.Visibility{Groups: []string{"engineering"}}},
-	}
-	put := func(artifactID, layerID string) {
-		t.Helper()
+	for artifactID, layerID := range rows {
 		if err := st.PutManifest(t.Context(), storetest.Seal(t, store.ManifestRecord{
 			TenantID: tenant, ArtifactID: artifactID, Version: "1.0.0",
 			ContentHash: "sha256:" + artifactID, Type: "agent",
@@ -156,8 +162,6 @@ func gatewayServer(t *testing.T, verify func(*http.Request) (layer.Identity, err
 			t.Fatalf("PutManifest(%s): %v", artifactID, err)
 		}
 	}
-	put("pub/welcome", "pub")
-	put("eng/secret", "eng")
 
 	reg := core.New(st, tenant, layers)
 	srv := server.New(reg, server.WithIdentityVerifier(verify))
