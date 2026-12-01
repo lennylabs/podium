@@ -2,6 +2,8 @@ package webhook
 
 import (
 	"context"
+	"log"
+	"sort"
 	"sync"
 	"time"
 )
@@ -30,6 +32,9 @@ type debounceBuffer struct {
 
 	mu      sync.Mutex
 	windows map[string]*debounceWindow // receiver ID → open window
+	// closed is set by FlushWindows: the registry is stopping, so an event
+	// that arrives after it is delivered at once rather than held.
+	closed bool
 }
 
 // debounceWindow is the open trailing window for one receiver. It holds the
@@ -100,7 +105,7 @@ func (w *Worker) Enqueue(ctx context.Context, receiver Receiver, eventType, trac
 	w.debounce().enqueue(ctx, receiver, eventType, traceID, actor, data)
 }
 
-func (b *debounceBuffer) enqueue(_ context.Context, receiver Receiver, eventType, traceID string, actor, data map[string]any) {
+func (b *debounceBuffer) enqueue(ctx context.Context, receiver Receiver, eventType, traceID string, actor, data map[string]any) {
 	if receiver.Disabled || receiver.Debounce <= 0 || !receiver.Matches(eventType) {
 		// A disabled receiver matches no event, and a windowless receiver
 		// (zero Debounce) is delivered the unchanged single-event body inline by
@@ -122,6 +127,14 @@ func (b *debounceBuffer) enqueue(_ context.Context, receiver Receiver, eventType
 	dk := dedupKey{eventType: eventType, key: dedupValue(eventType, data)}
 
 	b.mu.Lock()
+	if b.closed {
+		// Spec: §7.3.2, §13.12 — the registry is stopping, so no window
+		// opens; the event is delivered at once as a batch of one, within
+		// the delivery that matched it.
+		b.mu.Unlock()
+		_ = b.worker.DeliverBatch(ctx, receiver, traceID, ev.Timestamp, []BatchEvent{ev})
+		return
+	}
 	win, open := b.windows[receiver.ID]
 	if !open {
 		win = &debounceWindow{
@@ -195,6 +208,8 @@ func (b *debounceBuffer) fire(receiverID string) {
 
 	ctx := b.worker.lifecycle()
 	if ctx.Err() != nil {
+		log.Printf("webhook: delivery of a batch of %d events (trace %s) to receiver %s not started: the registry stopped",
+			len(events), win.traceID, win.receiver.ID)
 		return
 	}
 	deliver := func() { _ = b.worker.DeliverBatch(ctx, win.receiver, win.traceID, win.start, events) }
@@ -202,7 +217,35 @@ func (b *debounceBuffer) fire(receiverID string) {
 		deliver()
 		return
 	}
-	b.worker.Go("webhook batch delivery", deliver)
+	if !b.worker.Go("webhook batch delivery", deliver) {
+		log.Printf("webhook: delivery of a batch of %d events (trace %s) to receiver %s not started: the registry stopped",
+			len(events), win.traceID, win.receiver.ID)
+	}
+}
+
+// FlushWindows delivers the batch of every open debounce window now and
+// makes the buffer deliver each later event at once instead of holding it.
+// The registry calls it when its shutdown begins to wait for its background
+// work, so a graceful shutdown loses no held event; the deliveries then run
+// until the shutdown deadline (§13.12).
+//
+// Spec: §7.3.2, §13.12
+func (w *Worker) FlushWindows() {
+	b := w.debounce()
+	b.mu.Lock()
+	b.closed = true
+	ids := make([]string, 0, len(b.windows))
+	for id, win := range b.windows {
+		if win.timer != nil {
+			win.timer.Stop()
+		}
+		ids = append(ids, id)
+	}
+	b.mu.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids {
+		b.fire(id)
+	}
 }
 
 // Flush fires the open debounce window for receiverID immediately, bypassing

@@ -37,9 +37,13 @@ const (
 // start with it.
 type usageConfig struct {
 	flushInterval time.Duration
-	retentionDays int
-	maxClientKeys int
-	err           error
+	// retentionEvery is how often the retention pass runs after the one at
+	// startup; zero is usageRetentionEvery, the interval §8.7 fixes. A test
+	// sets it to run the periodic pass without waiting a day.
+	retentionEvery time.Duration
+	retentionDays  int
+	maxClientKeys  int
+	err            error
 }
 
 // usageConfigFromEnv reads the §13.12 usage settings through getenv. An unset
@@ -91,8 +95,12 @@ func startUsageCounts(ctx context.Context, cfg usageConfig, st store.Store, coun
 			}
 		})
 	})
+	every := cfg.retentionEvery
+	if every <= 0 {
+		every = usageRetentionEvery
+	}
 	writers.Go("usage retention", func() {
-		usageLoop(ctx, usageRetentionEvery, func(ctx context.Context) { runUsageRetention(ctx, st, cfg.retentionDays, c) })
+		usageLoop(ctx, every, func(ctx context.Context) { runUsageRetention(ctx, st, cfg.retentionDays, c) })
 	})
 	runUsageRetention(ctx, st, cfg.retentionDays, c)
 	return func() {

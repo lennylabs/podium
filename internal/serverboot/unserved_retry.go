@@ -17,6 +17,9 @@ import (
 //
 // Spec: §8.4
 type unservedRetry struct {
+	// pass runs the unserved-row pass once; tombstoneUnservedRows in
+	// production.
+	pass   func(context.Context, store.Store, time.Time, func(string, ...any)) error
 	clock  clock.Clock
 	sleep  func(context.Context, time.Duration) error
 	jitter func(time.Duration) time.Duration
@@ -29,6 +32,7 @@ type unservedRetry struct {
 // defaultUnservedRetry is the §8.4 schedule: one second doubling to thirty,
 // for five minutes, then every minute.
 var defaultUnservedRetry = unservedRetry{
+	pass:   tombstoneUnservedRows,
 	clock:  clock.Real{},
 	sleep:  sleepContext,
 	jitter: fullJitter,
@@ -79,7 +83,7 @@ func startUnservedPass(ctx context.Context, st store.Store, logf func(string, ..
 // Spec: §8.4, §13.12
 func (r unservedRetry) run(ctx context.Context, st store.Store, logf func(string, ...any), writers *backgroundWriters) {
 	start := r.clock.Now()
-	err := tombstoneUnservedRows(ctx, st, start, logf)
+	err := r.pass(ctx, st, start, logf)
 	for delay := r.first; err != nil; delay = min(delay*2, r.max) {
 		wait := r.jitter(delay)
 		if r.clock.Now().Add(wait).Sub(start) > r.budget {
@@ -89,7 +93,7 @@ func (r unservedRetry) run(ctx context.Context, st store.Store, logf func(string
 		if r.sleep(ctx, wait) != nil {
 			return
 		}
-		err = tombstoneUnservedRows(ctx, st, r.clock.Now(), logf)
+		err = r.pass(ctx, st, r.clock.Now(), logf)
 	}
 	// A pass the stopping process cancelled says nothing about the rows, so
 	// it logs no error and schedules no retry.
@@ -108,7 +112,7 @@ func (r unservedRetry) retryEvery(ctx context.Context, st store.Store, logf func
 		if r.sleep(ctx, r.every) != nil {
 			return
 		}
-		err := tombstoneUnservedRows(ctx, st, r.clock.Now(), logf)
+		err := r.pass(ctx, st, r.clock.Now(), logf)
 		if err == nil {
 			logf("unserved-row pass succeeded after the start")
 			return

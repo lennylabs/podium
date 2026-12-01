@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -121,17 +122,19 @@ type Worker struct {
 
 	// Ctx bounds the deliveries the worker runs in the background: those
 	// DeliverAsync starts and the batch deliveries of the debounce windows.
-	// The registry passes a context that ends when it stops, so a delivery
-	// in flight stops retrying and records nothing, and a debounce window
-	// that closes after that is dropped (§7.3.2). Nil is
+	// The registry passes a context that ends at its shutdown deadline, not
+	// at the shutdown signal, so a delivery runs until the deadline while
+	// the registry drains and waits; one still running then stops retrying,
+	// records nothing, and is logged (§7.3.2, §13.12). Nil is
 	// context.Background().
 	Ctx context.Context
-	// Go starts each background delivery under a name. The registry passes
-	// the start function of its background writers, so its shutdown waits
-	// for a delivery in flight before it stops (§13.12). Nil starts a plain
+	// Go starts each background delivery under a name and reports whether
+	// it started it. The registry passes the start function of its
+	// background writers, so its shutdown waits for a delivery in flight
+	// (§13.12); a delivery Go does not start is logged. Nil starts a plain
 	// goroutine for DeliverAsync and runs a batch delivery in the goroutine
 	// of the window's timer.
-	Go func(name string, fn func())
+	Go func(name string, fn func()) bool
 
 	// newTimer overrides the debounce window timer for tests. A test
 	// injects a manual timer that never fires on the wall clock and drives
@@ -165,14 +168,49 @@ func (w *Worker) lifecycle() context.Context {
 
 // DeliverAsync runs Deliver in the background under the worker's lifecycle
 // context, started through w.Go, so a slow receiver never blocks the caller
-// and the registry's shutdown waits for the delivery (§7.3.2, §13.12).
+// and the registry's shutdown waits for the delivery (§7.3.2, §13.12). A
+// delivery that Go does not start, because the registry has stopped, is
+// logged for each receiver it would have reached.
 func (w *Worker) DeliverAsync(tenantID, eventType, traceID string, actor, body map[string]any) {
 	deliver := func() { _ = w.Deliver(w.lifecycle(), tenantID, eventType, traceID, actor, body) }
 	if w.Go == nil {
 		go deliver()
 		return
 	}
-	w.Go("webhook delivery", deliver)
+	if !w.Go("webhook delivery", deliver) {
+		w.logNotStarted(tenantID, eventType, traceID)
+	}
+}
+
+// logNotStarted logs, for each receiver of tenantID that matches eventType,
+// that the event's delivery was not started because the registry stopped. A
+// receiver store that cannot list the receivers is logged once for the
+// event. The lines carry the event type, the trace ID, and the receiver ID,
+// and no URL or secret.
+func (w *Worker) logNotStarted(tenantID, eventType, traceID string) {
+	if tenantID == "" {
+		return
+	}
+	receivers, err := w.Store.List(context.Background(), tenantID)
+	if err != nil {
+		log.Printf("webhook: delivery of %s (trace %s) in tenant %s not started: the registry stopped; the receivers could not be listed: %v",
+			eventType, traceID, tenantID, err)
+		return
+	}
+	for _, r := range receivers {
+		if r.Disabled || !r.Matches(eventType) {
+			continue
+		}
+		log.Printf("webhook: delivery of %s (trace %s) to receiver %s not started: the registry stopped", eventType, traceID, r.ID)
+	}
+}
+
+// logCancelled logs a delivery the shutdown deadline cancelled before it
+// finished. It carries the event, the trace ID, and the receiver ID, and no
+// URL or secret.
+func logCancelled(what, traceID string, r Receiver) {
+	log.Printf("webhook: delivery of %s (trace %s) to receiver %s stopped at the shutdown deadline before it finished; it is not retried",
+		what, traceID, r.ID)
 }
 
 // semaphore lazily builds and returns the delivery concurrency limiter,
@@ -267,6 +305,9 @@ func (w *Worker) Deliver(ctx context.Context, tenantID, eventType, traceID strin
 			sem <- struct{}{}
 			deliverErr := w.deliverWithRetry(ctx, r, payload)
 			<-sem
+			if deliverErr != nil && ctx.Err() != nil {
+				logCancelled(eventType, traceID, r)
+			}
 			w.recordResult(ctx, tenantID, r, deliverErr, now, maxFailures)
 		}()
 	}
@@ -368,6 +409,9 @@ func (w *Worker) DeliverBatch(ctx context.Context, receiver Receiver, traceID st
 	sem <- struct{}{}
 	deliverErr := w.deliverWithRetry(ctx, receiver, payload)
 	<-sem
+	if deliverErr != nil && ctx.Err() != nil {
+		logCancelled(fmt.Sprintf("a batch of %d events", len(events)), traceID, receiver)
+	}
 	w.recordResult(ctx, receiver.TenantID, receiver, deliverErr, now, maxFailures)
 	return nil
 }

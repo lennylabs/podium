@@ -1,6 +1,7 @@
 package serverboot
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sort"
@@ -78,29 +79,40 @@ type backgroundWriters struct {
 	// default.
 	timeout time.Duration
 	// mu guards running, the number of goroutines of each name that have
-	// started and not returned, stopping, and end. Go adds to wg under mu,
-	// and wait sets stopping under mu before it waits, so no goroutine is
-	// added to wg while wait waits on it with nothing running.
+	// started and not returned, stopping, stopped, phase, endPhase, and end.
+	// Go adds to wg under mu, and once wait has begun it adds only while a
+	// counted goroutine is running, so wg's counter is above zero whenever
+	// Go adds to it during the wait.
 	mu      sync.Mutex
 	running map[string]int
-	// stopping is set once wait has begun; Go then starts nothing.
-	stopping bool
+	// stopping is set once wait has begun, and stopped once it has
+	// returned; Go then starts nothing.
+	stopping, stopped bool
+	// phase is the context deliveryContext returns, and endPhase ends it
+	// when wait returns.
+	phase    context.Context
+	endPhase context.CancelFunc
 	// end is the absolute end of the writers' shutdown phase, zero until the
 	// first call of deadline fixes it.
 	end time.Time
 }
 
-// Go runs fn in a goroutine counted under name. Once the shutdown's wait has
-// begun it starts nothing and logs the work it did not start: the store
-// closes after the wait, so work started then would write a closed store.
-// The work that can still ask to start then, such as a webhook delivery that
-// an event during the shutdown publishes, is cancelled by then anyway.
-func (b *backgroundWriters) Go(name string, fn func()) {
+// bootWritersHook, when set, receives the background writers of each run as
+// soon as run creates them. It is a test seam: the boot tests read which
+// writers a running registry counts. Production leaves it nil.
+var bootWritersHook func(*backgroundWriters)
+
+// Go runs fn in a goroutine counted under name and reports whether it started
+// it. During the shutdown's wait it starts fn only while another counted
+// goroutine runs, such as a background writer that publishes an event whose
+// webhook delivery it starts, because the wait has not returned then; once
+// nothing runs, or once the wait has returned and the stores are about to
+// close, it starts nothing. A caller whose work was not started logs it.
+func (b *backgroundWriters) Go(name string, fn func()) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.stopping {
-		log.Printf("shutdown: did not start %s: the registry is stopping", name)
-		return
+	if b.stopped || (b.stopping && len(b.running) == 0) {
+		return false
 	}
 	if b.running == nil {
 		b.running = map[string]int{}
@@ -112,6 +124,35 @@ func (b *backgroundWriters) Go(name string, fn func()) {
 		defer b.done(name)
 		fn()
 	}()
+	return true
+}
+
+// deliveryContext returns a context that ends when the writers' shutdown
+// phase does: at the deadline, or when wait returns because every counted
+// goroutine returned. Unlike writersCtx, it does not end at the shutdown
+// signal, so work that §13.12 lets run until the deadline, the webhook
+// deliveries, keeps running while the registry drains its requests and
+// waits.
+//
+// Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT), §7.3.2
+func (b *backgroundWriters) deliveryContext() context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.phase == nil {
+		b.phase, b.endPhase = context.WithCancel(context.Background())
+	}
+	return b.phase
+}
+
+// finish ends the shutdown phase: Go starts nothing more, and the context
+// deliveryContext returned ends, which cancels a delivery still running.
+func (b *backgroundWriters) finish() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stopped = true
+	if b.endPhase != nil {
+		b.endPhase()
+	}
 }
 
 // done records that one goroutine of name returned.
@@ -171,6 +212,7 @@ func (b *backgroundWriters) wait() bool {
 	b.mu.Lock()
 	b.stopping = true
 	b.mu.Unlock()
+	defer b.finish()
 	end := b.deadline()
 	done := make(chan struct{})
 	go func() {
