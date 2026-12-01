@@ -90,10 +90,9 @@ type Registry struct {
 	// whatever the cause. Nil observes nothing.
 	notFoundObserver func()
 
-	// sessionsMu guards sessions, the §4.7.6 latest pins keyed by tenant,
-	// caller, session, and artifact. Entries are never evicted.
-	sessionsMu sync.Mutex
-	sessions   map[sessionKey]string
+	// sessions holds the §4.7.6 latest pins keyed by tenant, caller,
+	// session, and artifact, bounded per tenant (session_pins.go).
+	sessions *sessionPins
 	// vector and embedder enable §4.7 hybrid retrieval. When both are
 	// set, SearchArtifacts blends BM25 with vector cosine via RRF.
 	// When either is nil, search degrades to BM25-only and the
@@ -176,39 +175,6 @@ type DiscoveryDefaults struct {
 // pkg/notification (Webhook, LogProvider, MultiProvider).
 type NotificationFunc func(ctx context.Context, severity, title, body string, tags map[string]string)
 
-// sessionKey identifies one latest-resolution memo entry. §4.7.6: "the
-// first latest lookup within a session is recorded and reused for all
-// subsequent same-id lookups in that session", and a session belongs to one
-// tenant and one caller. The host chooses the session_id, so a key without the
-// tenant and the caller would serve another identity that presents the same
-// value the version this caller resolved, and that answer would tell it the
-// version exists.
-//
-// Spec: §4.7.6
-type sessionKey struct {
-	tenant string
-	// authenticated separates an authenticated caller from the single
-	// anonymous caller, so no subject string can name the anonymous one.
-	authenticated bool
-	subject       string
-	session       string
-	id            string
-}
-
-// sessionKeyFor returns the memo key of artifactID under session for the
-// caller in the request's tenant. Every unauthenticated caller, a public-mode
-// caller included, is the one anonymous caller.
-//
-// Spec: §4.7.6
-func (r *Registry) sessionKeyFor(ctx context.Context, caller layer.Identity, session, artifactID string) sessionKey {
-	k := sessionKey{tenant: r.TenantFor(ctx), session: session, id: artifactID}
-	if caller.IsAuthenticated {
-		k.authenticated = true
-		k.subject = caller.Sub
-	}
-	return k
-}
-
 // AuditEmitter records audit events for every meta-tool call per §8.
 // The default is a no-op; callers wire pkg/audit.Sink to persist.
 type AuditEmitter func(ctx context.Context, e AuditEvent)
@@ -250,7 +216,18 @@ func New(s store.Store, tenantID string, layers []layer.Layer) *Registry {
 	// §4.5.5: per-domain discovery overrides are allowed unless a tenant
 	// opts out via discovery.allow_per_domain_overrides: false.
 	return &Registry{store: s, tenantID: tenantID, layers: layers, allowPerDomainOverrides: true, importCache: newImportCache(),
-		projection: &projectionFieldCache{}}
+		projection: &projectionFieldCache{}, sessions: newSessionPins(SessionPinBounds{})}
+}
+
+// WithSessionPinBounds replaces the §4.7.6 session pins with an empty memo
+// bounded by b (§13.12 PODIUM_SESSION_PIN_LIMIT and
+// PODIUM_SESSION_PIN_IDLE_TIMEOUT). A zero field selects its default. It is
+// called once, before the registry serves a request.
+//
+// Spec: §4.7.6, §13.12
+func (r *Registry) WithSessionPinBounds(b SessionPinBounds) *Registry {
+	r.sessions = newSessionPins(b)
+	return r
 }
 
 // tenantCtxKey carries the per-request tenant a multi-tenant registry resolves
@@ -1276,6 +1253,10 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 		ResolvedLayers: r.effectiveLayerComposition(ctx, id),
 	}
 	defer func() { r.emit(ctx, ev) }()
+	// Spec: §4.7.6 — an over-long session_id is refused.
+	if err := CheckSessionID(opts.SessionID); err != nil {
+		return nil, err
+	}
 	if opts.TopK > 50 {
 		return nil, fmt.Errorf("%w: top_k > 50", ErrInvalidArgument)
 	}
@@ -1689,6 +1670,11 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		}
 		r.emit(ctx, ev)
 	}()
+	// Spec: §4.7.6 — an over-long session_id is refused before anything is
+	// resolved or recorded.
+	if err := CheckSessionID(opts.SessionID); err != nil {
+		return nil, err
+	}
 	// spec: §4.7.2 — an admin diagnostic load overrides per-layer
 	// visibility (the override is itself audited inside the helper);
 	// otherwise the read sees only the caller's effective view.
@@ -1860,21 +1846,13 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 // lookupSessionPin returns the version the caller's session previously
 // resolved to for the artifact k names, if any.
 func (r *Registry) lookupSessionPin(k sessionKey) (string, bool) {
-	r.sessionsMu.Lock()
-	defer r.sessionsMu.Unlock()
-	v, ok := r.sessions[k]
-	return v, ok
+	return r.sessions.lookup(k)
 }
 
 // recordSessionPin remembers the version the caller's session resolved to
 // so later calls see the same answer (§4.7.6).
 func (r *Registry) recordSessionPin(k sessionKey, ver string) {
-	r.sessionsMu.Lock()
-	defer r.sessionsMu.Unlock()
-	if r.sessions == nil {
-		r.sessions = map[sessionKey]string{}
-	}
-	r.sessions[k] = ver
+	r.sessions.record(k, ver)
 }
 
 // assembleResult turns one manifest record into a LoadArtifactResult. It
