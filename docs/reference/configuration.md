@@ -446,7 +446,7 @@ These settings are environment variables only. They bound the `latest` versions 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
 | `PODIUM_SESSION_PIN_LIMIT` | integer | `100000` | Most session pins one registry process keeps for one tenant. A pin is one caller, `session_id`, and artifact, so a session that loads 50 artifacts holds 50 pins. Recording one more evicts the tenant's least recently used pin. |
-| `PODIUM_SESSION_PIN_IDLE_TIMEOUT` | duration | `24h` | How long a registry process reuses a session pin that no load uses. An idle pin is dropped at the next load in any tenant. |
+| `PODIUM_SESSION_PIN_IDLE_TIMEOUT` | duration | `24h` | How long a registry process reuses a session pin that no load uses. An idle pin is never reused, and each load in any tenant drops up to 1024 idle pins, least recently used first. |
 
 A session whose pin was evicted or dropped resolves `latest` again on its next load and keeps that answer, so it can see a newer version than its earlier loads did. The pins live in the memory of each registry process, and a restart drops them. Each replica keeps its own pins and applies the limit to them, so a deployment of three replicas holds up to three times the limit per tenant. A session keeps one snapshot only while its loads reach one replica; route requests by the `session_id` query parameter or body member at the load balancer to keep a session on one replica.
 
