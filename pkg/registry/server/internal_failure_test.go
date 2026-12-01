@@ -14,12 +14,17 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/store/storetest"
+	"github.com/lennylabs/podium/pkg/vector"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
@@ -184,6 +189,13 @@ func TestInternalFailure_MetaToolReadsHideTheStore(t *testing.T) {
 		{http.MethodGet, "/v1/load_domain?path=team", "", http.StatusInternalServerError, fixedUnavailable},
 		{http.MethodGet, "/v1/load_artifact?id=team/a", "", http.StatusInternalServerError, fixedUnavailable},
 		{http.MethodGet, "/v1/quota", "", http.StatusServiceUnavailable, "the registry could not read the tenant's usage"},
+		{http.MethodGet, "/v1/catalog", "", http.StatusInternalServerError, fixedUnavailable},
+		{http.MethodGet, "/v1/dependents?id=team/a", "", http.StatusInternalServerError, fixedUnavailable},
+		{http.MethodGet, "/v1/domain/analyze?path=team", "", http.StatusInternalServerError, fixedUnavailable},
+		{http.MethodGet, "/v1/scope/preview", "", http.StatusInternalServerError, fixedUnavailable},
+		{http.MethodGet, "/v1/sync/manifest", "", http.StatusInternalServerError, fixedUnavailable},
+		{http.MethodGet, "/v1/overlap", "", http.StatusInternalServerError, fixedUnavailable},
+		{http.MethodGet, "/v1/usage", "", http.StatusInternalServerError, fixedUnavailable},
 	} {
 		label := c.method + " " + c.path
 		status, raw := call(t, c.method, ts.URL+c.path, c.body, nil)
@@ -362,4 +374,265 @@ func TestInternalFailure_AdminAndWebhookRoutesHideTheStore(t *testing.T) {
 		t.Errorf("%s: status = %d, want 404: %s", label, status, raw)
 	}
 	assertNoLeak(t, label, raw)
+}
+
+// failStore fails the store methods named in fail with errDriver and forwards
+// every other call, so a test reaches the failure of one step of a route
+// whose earlier steps read the store successfully.
+type failStore struct {
+	store.Store
+	fail map[string]bool
+}
+
+func (s failStore) ListLayerConfigs(ctx context.Context, tenantID string) ([]store.LayerConfig, error) {
+	if s.fail["ListLayerConfigs"] {
+		return nil, errDriver
+	}
+	return s.Store.ListLayerConfigs(ctx, tenantID)
+}
+
+func (s failStore) DeleteLayerConfig(ctx context.Context, tenantID, id string) error {
+	if s.fail["DeleteLayerConfig"] {
+		return errDriver
+	}
+	return s.Store.DeleteLayerConfig(ctx, tenantID, id)
+}
+
+func (s failStore) PutLayerConfig(ctx context.Context, cfg store.LayerConfig) error {
+	if s.fail["PutLayerConfig"] {
+		return errDriver
+	}
+	return s.Store.PutLayerConfig(ctx, cfg)
+}
+
+func (s failStore) PutLayerConfigUnlessLive(ctx context.Context, cfg store.LayerConfig) error {
+	if s.fail["PutLayerConfig"] {
+		return errDriver
+	}
+	return s.Store.PutLayerConfigUnlessLive(ctx, cfg)
+}
+
+func (s failStore) PutLayerConfigKeepingVisibility(ctx context.Context, cfg store.LayerConfig) error {
+	if s.fail["PutLayerConfig"] {
+		return errDriver
+	}
+	return s.Store.PutLayerConfigKeepingVisibility(ctx, cfg)
+}
+
+// assertOpaque checks one failure response of a route: the status, no store
+// text, and the fixed message with a trace ID that a log line carries with
+// the store's error.
+func assertOpaque(t *testing.T, label string, status, wantStatus int, raw []byte, logs *lockedBuffer, logged string) {
+	t.Helper()
+	if status != wantStatus {
+		t.Errorf("%s: status = %d, want %d: %s", label, status, wantStatus, raw)
+	}
+	assertNoLeak(t, label, raw)
+	assertInternalFailure(t, label, decodeError(t, label, raw), "registry.unavailable", fixedUnavailable, logs, logged)
+}
+
+// layerMux mounts an endpoint's layer routes and its erase route.
+func layerMux(ep *server.LayerEndpoint) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.Handle("/v1/layers", ep.Handler())
+	mux.Handle("/v1/layers/", ep.Handler())
+	mux.Handle("/v1/admin/erase", ep.EraseHandler())
+	return httptest.NewServer(mux)
+}
+
+// Spec: §6.10 (Internal failures), §7.3.1, §8.5 — every layer write answers a
+// store failure at any of its steps with the fixed message and a trace ID:
+// erase, restore, and reorder on a closed store, and erase's delete,
+// unregister's delete, registration's write, and reorder's write on a store
+// that fails that step alone.
+func TestInternalFailure_LayerWritesHideTheStore(t *testing.T) {
+	logs := captureLog(t)
+	ts := layerMux(server.NewLayerEndpoint(closedSQLite(t), "t", nil))
+	t.Cleanup(ts.Close)
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/v1/admin/erase", `{"user_id":"bob@acme.com","salt":"s"}`},
+		{http.MethodPost, "/v1/layers/restore?id=team", ""},
+		{http.MethodPost, "/v1/layers/reorder", `{"order":["team"]}`},
+	} {
+		status, raw := call(t, c.method, ts.URL+c.path, c.body, nil)
+		assertOpaque(t, c.method+" "+c.path+" (closed store)", status, http.StatusInternalServerError, raw, logs, "database is closed")
+	}
+
+	for _, c := range []struct {
+		fail, method, path, body string
+	}{
+		{"DeleteLayerConfig", http.MethodPost, "/v1/admin/erase", `{"user_id":"bob@acme.com","salt":"s"}`},
+		{"DeleteLayerConfig", http.MethodDelete, "/v1/layers?id=team", ""},
+		{"PutLayerConfig", http.MethodPost, "/v1/layers", `{"id":"fresh","source_type":"local","local_path":"/srv/fresh"}`},
+		{"PutLayerConfig", http.MethodPost, "/v1/layers/reorder", `{"order":["team"]}`},
+	} {
+		mem := store.NewMemory()
+		ctx := context.Background()
+		if err := mem.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := mem.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "team", SourceType: "local", LocalPath: "/srv/team", Public: true, UserDefined: true, Owner: "bob@acme.com"}); err != nil {
+			t.Fatal(err)
+		}
+		ts := layerMux(server.NewLayerEndpoint(failStore{Store: mem, fail: map[string]bool{c.fail: true}}, "t", nil))
+		status, raw := call(t, c.method, ts.URL+c.path, c.body, nil)
+		ts.Close()
+		assertOpaque(t, c.method+" "+c.path+" ("+c.fail+" fails)", status, http.StatusInternalServerError, raw, logs, "127.0.0.1:55440")
+	}
+}
+
+// writeFailWebhookStore holds its receivers in memory and fails every write
+// with errDriver.
+type writeFailWebhookStore struct{ *webhook.MemoryStore }
+
+func (writeFailWebhookStore) Put(context.Context, webhook.Receiver) error { return errDriver }
+
+func (writeFailWebhookStore) Delete(context.Context, string, string) error { return errDriver }
+
+// Spec: §6.10 (Internal failures), §7.3.2 — a webhook receiver write the
+// store fails answers the fixed message and a trace ID.
+func TestInternalFailure_WebhookWritesHideTheStore(t *testing.T) {
+	logs := captureLog(t)
+	mem := webhook.NewMemoryStore()
+	if err := mem.Put(context.Background(), webhook.Receiver{ID: "wh-1", TenantID: "default", URL: "https://hooks.acme.com/a", Secret: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	_, ts := bootWebhookRegistry(t, server.WithWebhooks(&webhook.Worker{Store: writeFailWebhookStore{mem}, HTTPClient: http.DefaultClient}))
+	t.Cleanup(ts.Close)
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/v1/webhooks", `{"url":"https://hooks.acme.com/b"}`},
+		{http.MethodPut, "/v1/webhooks/wh-1", `{"disabled":true}`},
+		{http.MethodDelete, "/v1/webhooks/wh-1", ""},
+	} {
+		status, raw := call(t, c.method, ts.URL+c.path, c.body, nil)
+		assertOpaque(t, c.method+" "+c.path, status, http.StatusInternalServerError, raw, logs, "127.0.0.1:55440")
+	}
+}
+
+// Spec: §6.10 (Internal failures), §4.7 — a single-artifact re-embed the
+// store fails answers the fixed message and a trace ID.
+func TestInternalFailure_ReembedOneHidesTheStore(t *testing.T) {
+	logs := captureLog(t)
+	reg := core.New(closedSQLite(t), "t", nil).WithVectorSearch(vector.NewMemory(8), leakingEmbedder{})
+	ts := httptest.NewServer(server.New(reg, server.WithUnauthenticatedReembed()).Handler())
+	t.Cleanup(ts.Close)
+	status, raw := call(t, http.MethodPost, ts.URL+"/v1/admin/reembed?artifact=team/a&version=1.0.0", "", nil)
+	assertOpaque(t, "POST /v1/admin/reembed?artifact", status, http.StatusInternalServerError, raw, logs, "database is closed")
+}
+
+// brokenObjects is an object store whose presign, stat, and streaming read
+// fail with errDriver once broken is set. Get keeps working, so the stored-row
+// admission that reads the bytes still admits the row.
+type brokenObjects struct {
+	objectstore.Provider
+	broken atomic.Bool
+}
+
+func (b *brokenObjects) Presign(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	if b.broken.Load() {
+		return "", errDriver
+	}
+	return b.Provider.Presign(ctx, key, ttl)
+}
+
+func (b *brokenObjects) Stat(ctx context.Context, key string) (objectstore.ObjectInfo, error) {
+	if b.broken.Load() {
+		return objectstore.ObjectInfo{}, errDriver
+	}
+	return b.Provider.Stat(ctx, key)
+}
+
+func (b *brokenObjects) GetStream(ctx context.Context, key string) (io.ReadCloser, objectstore.ObjectInfo, error) {
+	if b.broken.Load() {
+		return nil, objectstore.ObjectInfo{}, errDriver
+	}
+	return b.Provider.GetStream(ctx, key)
+}
+
+// Spec: §6.10 (Internal failures), §7.2, §7.6.2 — an object store that fails
+// after ingest is answered with the fixed message and a trace ID on the
+// object route (HEAD and GET), on a load whose resource or manifest body
+// cannot be presigned, and on a bulk-load item.
+func TestInternalFailure_ObjectStoreHidesItsError(t *testing.T) {
+	logs := captureLog(t)
+	big := strings.Repeat("z", int(objectstore.InlineCutoff)+2048)
+	reg := t.TempDir()
+	writeTree(t, reg, map[string]string{
+		"finance/big/ARTIFACT.md":     "---\ntype: agent\nversion: 1.0.0\ndescription: An artifact with a large bundled resource.\n---\n\nBody.\n",
+		"finance/big/scripts/big.txt": big,
+	})
+	fs, err := objectstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// WithObjectStore sets the base URL only on a store it recognizes as the
+	// filesystem store, so the wrapped one carries its own.
+	fs.BaseURL = "http://objects.test"
+	objects := &brokenObjects{Provider: fs}
+	srv, err := server.NewFromFilesystem(reg, server.WithObjectStore(objects, "http://objects.test", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	status, raw := call(t, http.MethodGet, ts.URL+"/v1/load_artifact?id=finance/big", "", nil)
+	var load struct {
+		LargeResources map[string]struct {
+			URL string `json:"presigned_url"`
+		} `json:"large_resources"`
+	}
+	if err := json.Unmarshal(raw, &load); err != nil || status != http.StatusOK {
+		t.Fatalf("load before the failure = %d %s (%v)\n%s", status, raw, err, logs.String())
+	}
+	objURL := load.LargeResources["scripts/big.txt"].URL
+	objPath := objURL[strings.Index(objURL, "/objects/"):]
+	objects.broken.Store(true)
+
+	if status, _ := call(t, http.MethodHead, ts.URL+objPath, "", nil); status != http.StatusInternalServerError {
+		t.Errorf("HEAD %s: status = %d, want 500", objPath, status)
+	}
+	for _, path := range []string{objPath, "/v1/load_artifact?id=finance/big"} {
+		status, raw := call(t, http.MethodGet, ts.URL+path, "", nil)
+		assertOpaque(t, "GET "+path, status, http.StatusInternalServerError, raw, logs, "127.0.0.1:55440")
+	}
+
+	label := "POST /v1/artifacts:batchLoad (presign fails)"
+	status, raw = call(t, http.MethodPost, ts.URL+"/v1/artifacts:batchLoad", `{"ids":["finance/big"]}`, nil)
+	if status != http.StatusOK {
+		t.Fatalf("%s: status = %d: %s", label, status, raw)
+	}
+	assertNoLeak(t, label, raw)
+	var items []struct {
+		Error *wireEnvelope `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) != 1 || items[0].Error == nil {
+		t.Fatalf("%s: body %s, want one error item (%v)", label, raw, err)
+	}
+	assertInternalFailure(t, label, *items[0].Error, "registry.unknown",
+		"The registry could not complete this item because of an internal failure.", logs, "127.0.0.1:55440")
+
+	// A manifest body above the inline cutoff travels through the object
+	// store, and a store that cannot be read answers the load.
+	st := store.NewMemory()
+	if err := st.CreateTenant(t.Context(), store.Tenant{ID: "default"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutManifest(t.Context(), storetest.Seal(t, store.ManifestRecord{
+		TenantID: "default", Layer: "L", ArtifactID: "finance/glossary", Version: "1.0.0", ContentHash: "sha256:c",
+		Type: "agent", Frontmatter: mbLargeAgentDoc(), Body: []byte("glossary line\n"),
+	}, nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	bodyFS, err := objectstore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyFS.BaseURL = "http://objects.test"
+	bodyObjects := &brokenObjects{Provider: bodyFS}
+	bodyObjects.broken.Store(true)
+	bodyReg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
+	bodyTS := httptest.NewServer(server.New(bodyReg, server.WithObjectStore(bodyObjects, "http://objects.test", time.Hour)).Handler())
+	t.Cleanup(bodyTS.Close)
+	status, raw = call(t, http.MethodGet, bodyTS.URL+"/v1/load_artifact?id=finance/glossary", "", nil)
+	assertOpaque(t, "GET /v1/load_artifact (manifest body)", status, http.StatusInternalServerError, raw, logs, "127.0.0.1:55440")
 }
