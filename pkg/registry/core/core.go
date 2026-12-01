@@ -175,39 +175,6 @@ type DiscoveryDefaults struct {
 // pkg/notification (Webhook, LogProvider, MultiProvider).
 type NotificationFunc func(ctx context.Context, severity, title, body string, tags map[string]string)
 
-// sessionKey identifies one latest-resolution memo entry. §4.7.6: "the
-// first latest lookup within a session is recorded and reused for all
-// subsequent same-id lookups in that session", and a session belongs to one
-// tenant and one caller. The host chooses the session_id, so a key without the
-// tenant and the caller would serve another identity that presents the same
-// value the version this caller resolved, and that answer would tell it the
-// version exists.
-//
-// Spec: §4.7.6
-type sessionKey struct {
-	tenant string
-	// authenticated separates an authenticated caller from the single
-	// anonymous caller, so no subject string can name the anonymous one.
-	authenticated bool
-	subject       string
-	session       string
-	id            string
-}
-
-// sessionKeyFor returns the memo key of artifactID under session for the
-// caller in the request's tenant. Every unauthenticated caller, a public-mode
-// caller included, is the one anonymous caller.
-//
-// Spec: §4.7.6
-func (r *Registry) sessionKeyFor(ctx context.Context, caller layer.Identity, session, artifactID string) sessionKey {
-	k := sessionKey{tenant: r.TenantFor(ctx), session: session, id: artifactID}
-	if caller.IsAuthenticated {
-		k.authenticated = true
-		k.subject = caller.Sub
-	}
-	return k
-}
-
 // AuditEmitter records audit events for every meta-tool call per §8.
 // The default is a no-op; callers wire pkg/audit.Sink to persist.
 type AuditEmitter func(ctx context.Context, e AuditEvent)
@@ -1286,6 +1253,10 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 		ResolvedLayers: r.effectiveLayerComposition(ctx, id),
 	}
 	defer func() { r.emit(ctx, ev) }()
+	// Spec: §4.7.6 — an over-long session_id is refused.
+	if err := CheckSessionID(opts.SessionID); err != nil {
+		return nil, err
+	}
 	if opts.TopK > 50 {
 		return nil, fmt.Errorf("%w: top_k > 50", ErrInvalidArgument)
 	}
@@ -1699,6 +1670,11 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		}
 		r.emit(ctx, ev)
 	}()
+	// Spec: §4.7.6 — an over-long session_id is refused before anything is
+	// resolved or recorded.
+	if err := CheckSessionID(opts.SessionID); err != nil {
+		return nil, err
+	}
 	// spec: §4.7.2 — an admin diagnostic load overrides per-layer
 	// visibility (the override is itself audited inside the helper);
 	// otherwise the read sees only the caller's effective view.

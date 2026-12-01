@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,7 +18,7 @@ import (
 // pinKey is the memo key of artifact x under session for an anonymous caller
 // in tenant.
 func pinKey(tenant, session string) sessionKey {
-	return sessionKey{tenant: tenant, session: session, id: "x"}
+	return sessionKey{tenant: tenant, caller: callerDigest(false, "", session), id: "x"}
 }
 
 // Spec: §4.7.6 — the memo keeps at most the limit of pins per tenant. Each
@@ -122,6 +124,77 @@ func TestSessionPins_ConcurrentStaysWithinLimit(t *testing.T) {
 		if n := p.count(tenant); n != 8 {
 			t.Errorf("%s holds %d pins, want 8", tenant, n)
 		}
+	}
+}
+
+// Spec: §4.7.6 — a pin idle past the timeout is dropped at the next lookup in
+// any tenant, so a tenant that stops loading does not keep its pins. Before
+// the sweep, a tenant's idle pins left the memo only at that tenant's next
+// record.
+func TestSessionPins_QuietTenantSweptByAnotherTenantsLookup(t *testing.T) {
+	t.Parallel()
+	c := clock.NewFrozen(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	p := newSessionPins(SessionPinBounds{Limit: 100_000, IdleTimeout: time.Hour, Clock: c})
+	for i := range 500 {
+		p.record(pinKey("acme", fmt.Sprint("s", i)), "1.0.0")
+	}
+	p.record(pinKey("globex", "g"), "1.0.0")
+	c.Advance(30 * time.Minute)
+	if _, ok := p.lookup(pinKey("globex", "g")); !ok {
+		t.Fatal("globex's pin within the timeout was dropped")
+	}
+	c.Advance(45 * time.Minute)
+	if _, ok := p.lookup(pinKey("globex", "missing")); ok {
+		t.Fatal("a lookup of a key never recorded hit")
+	}
+	if n := p.count("acme"); n != 0 {
+		t.Errorf("acme holds %d idle pins after a lookup in globex, want 0", n)
+	}
+	if _, ok := p.tenants["acme"]; ok {
+		t.Error("acme stays in the memo with no pin")
+	}
+	if n := p.count("globex"); n != 1 {
+		t.Errorf("globex holds %d pins, want its used pin kept", n)
+	}
+	if p.all.Len() != 1 {
+		t.Errorf("the list of every tenant holds %d pins, want 1", p.all.Len())
+	}
+}
+
+// Spec: §4.7.6 — a pin keys a fixed-size digest of the caller and the
+// session_id. Callers and sessions that differ hash apart, including the
+// anonymous caller and an authenticated caller with an empty subject, and a
+// subject and a session_id that trade bytes.
+func TestCallerDigest_SeparatesCallersAndSessions(t *testing.T) {
+	t.Parallel()
+	digests := map[[32]byte]string{}
+	for name, d := range map[string][32]byte{
+		"anonymous s":         callerDigest(false, "", "s"),
+		"authenticated '' s":  callerDigest(true, "", "s"),
+		"alice s":             callerDigest(true, "alice", "s"),
+		"alice t":             callerDigest(true, "alice", "t"),
+		"bob s":               callerDigest(true, "bob", "s"),
+		"ab c":                callerDigest(true, "ab", "c"),
+		"a bc":                callerDigest(true, "a", "bc"),
+		"anonymous long sess": callerDigest(false, "", strings.Repeat("x", MaxSessionIDBytes)),
+	} {
+		if other, ok := digests[d]; ok {
+			t.Errorf("%s and %s share a digest", name, other)
+		}
+		digests[d] = name
+	}
+}
+
+// Spec: §4.7.6 — a session_id of up to 256 bytes is accepted, and a longer
+// one is refused with registry.invalid_argument before anything is resolved
+// or recorded.
+func TestCheckSessionID(t *testing.T) {
+	t.Parallel()
+	if err := CheckSessionID(strings.Repeat("s", MaxSessionIDBytes)); err != nil {
+		t.Errorf("256 bytes: %v", err)
+	}
+	if err := CheckSessionID(strings.Repeat("s", MaxSessionIDBytes+1)); !errors.Is(err, ErrInvalidArgument) {
+		t.Errorf("257 bytes: %v, want ErrInvalidArgument", err)
 	}
 }
 
