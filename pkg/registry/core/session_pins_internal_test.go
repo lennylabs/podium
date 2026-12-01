@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,6 +88,40 @@ func TestSessionPins_IdleTimeout(t *testing.T) {
 	p.record(pinKey("acme", "c"), "1.0.0")
 	if n := p.count("acme"); n != 1 {
 		t.Errorf("acme holds %d pins after a record, want 1 (idle b dropped)", n)
+	}
+
+	// A tenant whose last pin is dropped leaves the memo.
+	p.record(pinKey("globex", "g"), "1.0.0")
+	c.Advance(2 * time.Hour)
+	if _, ok := p.lookup(pinKey("globex", "g")); ok {
+		t.Error("globex's idle pin was reused")
+	}
+	if _, ok := p.tenants["globex"]; ok || p.count("globex") != 0 {
+		t.Error("a tenant with no pin left stays in the memo")
+	}
+}
+
+// Spec: §4.7.6 — run under -race: concurrent records and lookups in two
+// tenants keep each tenant within the limit.
+func TestSessionPins_ConcurrentStaysWithinLimit(t *testing.T) {
+	t.Parallel()
+	p := newSessionPins(SessionPinBounds{Limit: 8, IdleTimeout: time.Hour})
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Go(func() {
+			tenant := []string{"acme", "globex"}[g%2]
+			for i := range 200 {
+				k := pinKey(tenant, fmt.Sprint(g, "-", i))
+				p.record(k, "1.0.0")
+				p.lookup(k)
+			}
+		})
+	}
+	wg.Wait()
+	for _, tenant := range []string{"acme", "globex"} {
+		if n := p.count(tenant); n != 8 {
+			t.Errorf("%s holds %d pins, want 8", tenant, n)
+		}
 	}
 }
 
