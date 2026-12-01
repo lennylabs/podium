@@ -17,7 +17,7 @@ const gitFetchTimeoutKey = "git_fetch_timeout"
 // returns when the value is not a duration above zero.
 type gitFetchConfig struct {
 	timeout time.Duration
-	// source is the environment variable, "registry.yaml", or "default",
+	// source is the environment variable, "registry.yaml:<key>", or "default",
 	// for `podium config show`.
 	source string
 	// raw is the value as set, kept so `podium config show` reports an

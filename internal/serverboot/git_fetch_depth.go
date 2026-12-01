@@ -17,7 +17,7 @@ const gitFetchDepthKey = "git_fetch_depth"
 // source.MaxFetchDepth.
 type gitFetchDepthConfig struct {
 	depth int
-	// source is the environment variable, "registry.yaml", or "default",
+	// source is the environment variable, "registry.yaml:<key>", or "default",
 	// for `podium config show`.
 	source string
 	// raw is the value as set, kept so `podium config show` reports an

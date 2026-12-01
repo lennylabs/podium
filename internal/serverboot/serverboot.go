@@ -2740,7 +2740,7 @@ type Setting struct {
 
 // Settings returns a deterministic view of the resolved configuration with
 // the source of each value: the environment variable that set it,
-// "registry.yaml <key>" when the file set it, or "default". Secrets are
+// "registry.yaml:<key>" when the file set it, or "default". Secrets are
 // redacted.
 //
 // Spec: §13.12
@@ -2761,10 +2761,10 @@ func (c *Config) Settings() []Setting {
 		{"oauth_audience", strings.Join(c.oauthAudiences, ","), source("oauth_audience", "PODIUM_OAUTH_AUDIENCE")},
 		{"identity_provider.authorization_endpoint", c.oauthAuthorizationEndpoint, source("identity_provider.authorization_endpoint", "PODIUM_OAUTH_AUTHORIZATION_ENDPOINT")},
 		{"identity_provider.issuer", c.oauthIssuer, source("identity_provider.issuer", "PODIUM_OAUTH_ISSUER")},
-		{"identity_provider.token_header", c.oauthTokenHeader, source("identity_provider.token_header", "PODIUM_OAUTH_TOKEN_HEADER")},
-		{"identity_provider.subject_claim", c.oauthSubjectClaim, source("identity_provider.subject_claim", "PODIUM_OAUTH_SUBJECT_CLAIM")},
-		{"identity_provider.groups_claim", c.oauthGroupsClaim, source("identity_provider.groups_claim", "PODIUM_OAUTH_GROUPS_CLAIM")},
-		{"identity_provider.jwks_cache_ttl_seconds", intStr(c.oauthJWKSCacheTTLSeconds), source("identity_provider.jwks_cache_ttl_seconds", "PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS")},
+		{"identity_provider.token_header", orDefault(c.oauthTokenHeader, defaultTokenHeader), source("identity_provider.token_header", "PODIUM_OAUTH_TOKEN_HEADER")},
+		{"identity_provider.subject_claim", orDefault(c.oauthSubjectClaim, identity.DefaultSubjectClaim), source("identity_provider.subject_claim", "PODIUM_OAUTH_SUBJECT_CLAIM")},
+		{"identity_provider.groups_claim", orDefault(c.oauthGroupsClaim, identity.DefaultGroupsClaim), source("identity_provider.groups_claim", "PODIUM_OAUTH_GROUPS_CLAIM")},
+		{"identity_provider.jwks_cache_ttl_seconds", intStr(c.effectiveJWKSCacheTTLSeconds()), source("identity_provider.jwks_cache_ttl_seconds", "PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS")},
 		{jwksStaleGraceKey, c.jwksStaleGrace.display(), c.jwksStaleGrace.source},
 		{"trusted_proxy_secret", redact(c.trustedProxySecret), source("trusted_proxy_secret", "PODIUM_TRUSTED_PROXY_SECRET")},
 		{"operator_token", redact(c.operatorToken), source("operator_token", "PODIUM_OPERATOR_TOKEN")},
@@ -2788,9 +2788,9 @@ func (c *Config) Settings() []Setting {
 		{"vector_backend.namespace", c.pineconeNS, source("vector_backend.namespace", "PODIUM_PINECONE_NAMESPACE")},
 		{"vector_backend.inference_model", c.vectorInferenceModel, source("vector_backend.inference_model", "PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL")},
 		{"embedding_provider", c.embeddingProvider, c.embeddingSource("embedding_provider", "PODIUM_EMBEDDING_PROVIDER")},
-		{"embedding_model", c.embeddingModel, source("embedding_model", "PODIUM_EMBEDDING_MODEL")},
+		{"embedding_model", c.effectiveEmbeddingModel(), c.embeddingModelSource()},
 		{"layers.default_visibility", c.defaultLayerVisibility, source("layers.default_visibility", "PODIUM_DEFAULT_LAYER_VISIBILITY")},
-		{"layers.max_user_layers", intStr(c.maxUserLayers), source("layers.max_user_layers", "PODIUM_MAX_USER_LAYERS")},
+		{"layers.max_user_layers", c.maxUserLayersDisplay(), source("layers.max_user_layers", "PODIUM_MAX_USER_LAYERS")},
 		{"sandbox_profile.enforced", boolStr(c.enforceSandboxProfile), source("sandbox_profile.enforced", "PODIUM_ENFORCE_SANDBOX_PROFILE")},
 		{"sandbox_profile.host_sandboxes", strings.Join(c.hostSandboxes, ","), source("sandbox_profile.host_sandboxes", "PODIUM_HOST_SANDBOXES")},
 		{"layers.path", c.layerPath, source("layers.path", "PODIUM_LAYER_PATH")},
@@ -2848,6 +2848,76 @@ func (c *Config) embeddingSource(name, env string) string {
 		}
 	}
 	return c.settingSource(name, env)
+}
+
+// orDefault is s, or def when s is empty: the value a setting whose empty
+// value selects a default takes effect with.
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+// effectiveJWKSCacheTTLSeconds is the §13.12 JWKS cache TTL the oidc-jwt
+// verifier uses: a non-positive setting selects the default.
+func (c *Config) effectiveJWKSCacheTTLSeconds() int {
+	if c.oauthJWKSCacheTTLSeconds <= 0 {
+		return int(identity.DefaultJWKSCacheTTL / time.Second)
+	}
+	return c.oauthJWKSCacheTTLSeconds
+}
+
+// maxUserLayersDisplay is the §7.3.1 deployment default cap on user-defined
+// layers as it takes effect: 0 selects server.DefaultMaxUserLayers. envInt
+// reads a negative value as 0, so the setting is never negative.
+func (c *Config) maxUserLayersDisplay() string {
+	if c.maxUserLayers == 0 {
+		return intStr(server.DefaultMaxUserLayers)
+	}
+	return intStr(c.maxUserLayers)
+}
+
+// builtinModelEnv names the per-provider model variable of each built-in
+// embedding provider, which openEmbedder reads ahead of embedding_model.
+var builtinModelEnv = map[string]string{
+	"openai": "PODIUM_OPENAI_MODEL",
+	"voyage": "PODIUM_VOYAGE_MODEL",
+	"cohere": "PODIUM_COHERE_MODEL",
+	"ollama": "PODIUM_OLLAMA_MODEL",
+}
+
+// effectiveEmbeddingModel is the model the selected built-in provider embeds
+// with: its per-provider variable, else embedding_model, else the
+// provider's own default. Another provider shows embedding_model as set.
+//
+// Spec: §13.12
+func (c *Config) effectiveEmbeddingModel() string {
+	env, ok := builtinModelEnv[c.embeddingProvider]
+	if !ok {
+		return c.embeddingModel
+	}
+	m := c.embeddingModelFor(env)
+	switch c.embeddingProvider {
+	case "openai":
+		return embedding.OpenAI{Model_: m}.Model()
+	case "voyage":
+		return embedding.Voyage{Model_: m}.Model()
+	case "cohere":
+		return embedding.Cohere{Model_: m}.Model()
+	}
+	return embedding.Ollama{Model_: m}.Model()
+}
+
+// embeddingModelSource is the source of effectiveEmbeddingModel: the
+// per-provider variable when it is set, because it wins over the file key.
+//
+// Spec: §13.12
+func (c *Config) embeddingModelSource() string {
+	if env, ok := builtinModelEnv[c.embeddingProvider]; ok && os.Getenv(env) != "" {
+		return env
+	}
+	return c.settingSource("embedding_model", "PODIUM_EMBEDDING_MODEL")
 }
 
 func boolStr(b bool) string {

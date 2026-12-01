@@ -257,3 +257,53 @@ func TestSettings_EmbeddingSources(t *testing.T) {
 		t.Errorf("vector_backend = %+v, want sqlite-vec from default", s)
 	}
 }
+
+// Spec: §6.3.3, §7.3.1, §13.12 — a setting whose zero or empty value selects
+// a default shows the value that takes effect. The JWKS cache TTL and the
+// user-defined-layer cap showed 0, and the claim names, the token header,
+// and the embedding model showed nothing.
+func TestSettings_ValuesShowTheEffectiveDefault(t *testing.T) {
+	unsetServerEnv(t)
+	t.Setenv("PODIUM_CONFIG_FILE", "")
+	t.Setenv("PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", "0")
+	got := settingsByName(LoadConfig().Settings())
+	for name, want := range map[string]Setting{
+		"identity_provider.jwks_cache_ttl_seconds": {Value: "300", Source: "PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS"},
+		"layers.max_user_layers":                   {Value: "3", Source: "default"},
+		"identity_provider.subject_claim":          {Value: "sub", Source: "default"},
+		"identity_provider.groups_claim":           {Value: "groups", Source: "default"},
+		"identity_provider.token_header":           {Value: "Authorization", Source: "default"},
+		"embedding_model":                          {Value: "nomic-embed-text", Source: "default"},
+	} {
+		if s := got[name]; s.Value != want.Value || s.Source != want.Source {
+			t.Errorf("%s = (%q, %q), want (%q, %q)", name, s.Value, s.Source, want.Value, want.Source)
+		}
+	}
+}
+
+// Spec: §13.12 — the embedding model row shows the model the selected
+// provider uses: its per-provider variable over embedding_provider.model,
+// and the file key over the provider's default.
+func TestSettings_EmbeddingModelFollowsTheProvider(t *testing.T) {
+	unsetServerEnv(t)
+	got := loadWithFile(t, "registry:\n  embedding_provider:\n    type: openai\n    model: text-embedding-3-large\n")
+	if s := got["embedding_model"]; s.Value != "text-embedding-3-large" || s.Source != "registry.yaml:embedding_provider.model" {
+		t.Errorf("embedding_model = %+v, want the file model", s)
+	}
+	t.Setenv("PODIUM_OPENAI_MODEL", "text-embedding-ada-002")
+	got = loadWithFile(t, "registry:\n  embedding_provider:\n    type: openai\n    model: text-embedding-3-large\n")
+	if s := got["embedding_model"]; s.Value != "text-embedding-ada-002" || s.Source != "PODIUM_OPENAI_MODEL" {
+		t.Errorf("embedding_model = %+v, want text-embedding-ada-002 from PODIUM_OPENAI_MODEL", s)
+	}
+	for provider, model := range map[string]string{"voyage": "voyage-3", "cohere": "embed-v4"} {
+		got = loadWithFile(t, "registry:\n  embedding_provider:\n    type: "+provider+"\n")
+		if s := got["embedding_model"]; s.Value != model || s.Source != "default" {
+			t.Errorf("%s embedding_model = %+v, want %s from default", provider, s, model)
+		}
+	}
+	t.Setenv("PODIUM_EMBEDDING_PROVIDER", "none")
+	got = loadWithFile(t, "registry:\n  bind: 127.0.0.1:9191\n")
+	if s := got["embedding_model"]; s.Value != "" {
+		t.Errorf("embedding_model under none = %+v, want empty", s)
+	}
+}

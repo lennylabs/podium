@@ -26,7 +26,7 @@ const (
 // maxJWKSStaleGraceSeconds.
 type jwksStaleGraceConfig struct {
 	grace time.Duration
-	// source is the environment variable, "registry.yaml", or "default",
+	// source is the environment variable, "registry.yaml:<key>", or "default",
 	// for `podium config show`.
 	source string
 	// raw is the value as set, kept so `podium config show` reports an
