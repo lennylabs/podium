@@ -547,6 +547,7 @@ func applyYAML(c *Config, y *yamlConfig) {
 	// PODIUM_BIND (cmd/podium/serve.go), so the flag still wins over the file.
 	if os.Getenv("PODIUM_BIND") == "" && y.Bind != "" {
 		c.bind = y.Bind
+		c.setFromFile("bind", "bind")
 	}
 	// §13.12 endpoint: the advertised public URL (PODIUM_PUBLIC_URL). It is
 	// defaulted to http://<bind> later in LoadConfig only when still empty.
@@ -555,103 +556,36 @@ func applyYAML(c *Config, y *yamlConfig) {
 	}
 	if y.PublicMode != nil && os.Getenv("PODIUM_PUBLIC_MODE") == "" {
 		c.publicMode = *y.PublicMode
+		c.setFromFile("public_mode", "public_mode")
 	}
-	// §13.12 identity_provider object: type / audience / authorization_endpoint.
-	if c.identityProvider == "" && y.Identity.Type != "" {
-		c.identityProvider = y.Identity.Type
-	}
-	if len(c.oauthAudiences) == 0 && len(y.Identity.Audience) > 0 {
-		c.oauthAudiences = y.Identity.Audience
-	}
-	if c.oauthAuthorizationEndpoint == "" && y.Identity.AuthorizationEndpoint != "" {
-		c.oauthAuthorizationEndpoint = y.Identity.AuthorizationEndpoint
-	}
-	// §6.3.3 / §13.12 oidc-jwt keys (env wins; PODIUM_TRUSTED_PROXY_SECRET has no
-	// config-file equivalent and is read from the environment only).
-	if c.oauthIssuer == "" && y.Identity.Issuer != "" {
-		c.oauthIssuer = y.Identity.Issuer
-	}
-	if c.oauthTokenHeader == "" && y.Identity.TokenHeader != "" {
-		c.oauthTokenHeader = y.Identity.TokenHeader
-	}
-	if c.oauthSubjectClaim == "" && y.Identity.SubjectClaim != "" {
-		c.oauthSubjectClaim = y.Identity.SubjectClaim
-	}
-	if c.oauthGroupsClaim == "" && y.Identity.GroupsClaim != "" {
-		c.oauthGroupsClaim = y.Identity.GroupsClaim
-	}
-	if y.Identity.AcceptUnverifiedEmail != nil && os.Getenv("PODIUM_ACCEPT_UNVERIFIED_EMAIL") == "" {
-		c.acceptUnverifiedEmail = *y.Identity.AcceptUnverifiedEmail
-	}
-	if org := strings.TrimSpace(y.Identity.ExpectedOrganization); c.expectedOrganization == "" && org != "" {
-		c.expectedOrganization = org
-	}
-	if c.oauthJWKSCacheTTLSeconds == 0 && y.Identity.JWKSCacheTTLSeconds != 0 {
-		c.oauthJWKSCacheTTLSeconds = y.Identity.JWKSCacheTTLSeconds
-	}
+	applyIdentityYAML(c, y.Identity)
 	// §13.12: the environment value wins, and resolveJWKSStaleGrace carries
 	// an invalid file value as a refusal naming the key.
 	if y.Identity.JWKSStaleGraceSeconds != "" {
 		c.jwksStaleGrace = resolveJWKSStaleGrace(os.Getenv(jwksStaleGraceEnv), y.Identity.JWKSStaleGraceSeconds)
 	}
-	if c.storeType == "sqlite" && y.Store.Type != "" && os.Getenv("PODIUM_REGISTRY_STORE") == "" {
-		c.storeType = y.Store.Type
-	}
-	if c.sqlitePath == "" && y.Store.SQLitePath != "" {
-		c.sqlitePath = y.Store.SQLitePath
-	}
-	if c.postgresDSN == "" && y.Store.DSN != "" {
-		c.postgresDSN = y.Store.DSN
-	}
-	if c.objectStore == "filesystem" && y.ObjectStore.Type != "" && os.Getenv("PODIUM_OBJECT_STORE") == "" {
-		c.objectStore = y.ObjectStore.Type
-	}
-	if c.filesystemRoot == "" && y.ObjectStore.FilesystemRoot != "" {
-		c.filesystemRoot = y.ObjectStore.FilesystemRoot
-	}
-	if c.s3Endpoint == "" && y.ObjectStore.Endpoint != "" {
-		c.s3Endpoint = y.ObjectStore.Endpoint
-	}
-	if c.s3Bucket == "" && y.ObjectStore.Bucket != "" {
-		c.s3Bucket = y.ObjectStore.Bucket
-	}
-	if y.ObjectStore.Region != "" && os.Getenv("PODIUM_S3_REGION") == "" {
-		c.s3Region = y.ObjectStore.Region
-	}
-	if !c.s3ForcePathStyle && y.ObjectStore.ForcePathStyle && os.Getenv("PODIUM_S3_FORCE_PATH_STYLE") == "" {
-		c.s3ForcePathStyle = true
-	}
-	// §13.12: static S3 credentials. The env-derived fields are
-	// empty when PODIUM_S3_ACCESS_KEY_ID / PODIUM_S3_SECRET_ACCESS_KEY are
-	// unset, so a non-empty target already encodes env precedence.
-	if c.s3AccessKey == "" && y.ObjectStore.AccessKeyID != "" {
-		c.s3AccessKey = y.ObjectStore.AccessKeyID
-	}
-	if c.s3SecretKey == "" && y.ObjectStore.SecretAccessKey != "" {
-		c.s3SecretKey = y.ObjectStore.SecretAccessKey
-	}
-	// §13.12: presigned-URL TTL. LoadConfig reads the env var and
-	// applies the package default after applyYAML, so set the duration here only
-	// when the env var is unset; the later env read still overrides a file value.
-	if os.Getenv("PODIUM_PRESIGN_TTL_SECONDS") == "" && y.ObjectStore.PresignTTLSeconds > 0 {
-		c.presignTTL = time.Duration(y.ObjectStore.PresignTTLSeconds) * time.Second
-	}
+	applyStoreYAML(c, y.Store, y.ObjectStore)
 	if c.vectorBackend == "" && y.Vector.Type != "" {
 		c.vectorBackend = y.Vector.Type
+		c.setFromFile("vector_backend", "vector_backend.type")
 	}
 	applyVectorYAML(c, y.Vector)
 	if c.embeddingProvider == "" && y.Embedding.Type != "" {
 		c.embeddingProvider = y.Embedding.Type
+		c.setFromFile("embedding_provider", "embedding_provider.type")
 	}
 	if c.embeddingModel == "" && y.Embedding.Model != "" {
 		c.embeddingModel = y.Embedding.Model
+		c.setFromFile("embedding_model", "embedding_provider.model")
 	}
 	applyEmbeddingYAML(c, y.Embedding)
 	if c.defaultLayerVisibility == "" && y.DefaultLayerVisibility != "" {
 		c.defaultLayerVisibility = y.DefaultLayerVisibility
+		c.setFromFile("layers.default_visibility", "default_layer_visibility")
 	}
 	if c.layerPath == "" && y.LayerPath != "" {
 		c.layerPath = y.LayerPath
+		c.setFromFile("layers.path", "layer_path")
 	}
 	// §4.6 declarative layer list is config-file-only (no env equivalent),
 	// so it overlays directly when present.
@@ -667,12 +601,14 @@ func applyYAML(c *Config, y *yamlConfig) {
 	// yaml value fills in only when the env var left it unset.
 	if c.exposeScopePreview == nil && y.Tenant.ExposeScopePreview != nil {
 		c.exposeScopePreview = y.Tenant.ExposeScopePreview
+		c.setFromFile("tenant.expose_scope_preview", "tenant.expose_scope_preview")
 	}
 	// §8.2 pii_redaction: env PODIUM_PII_REDACTION wins for the enable
 	// toggle; the yaml value fills it in only when the env left it unset.
 	// Custom patterns are config-file-only, so they overlay directly.
 	if c.piiRedaction.Enabled == nil && y.PIIRedaction.Enabled != nil {
 		c.piiRedaction.Enabled = y.PIIRedaction.Enabled
+		c.setFromFile("pii_redaction.enabled", "pii_redaction.enabled")
 	}
 	if len(y.PIIRedaction.Patterns) > 0 {
 		c.piiRedaction.Patterns = y.PIIRedaction.Patterns
@@ -683,13 +619,144 @@ func applyYAML(c *Config, y *yamlConfig) {
 	// is applied later in LoadConfig.
 	if c.readOnlyProbeFailures < 0 && y.ReadOnly.ProbeFailures > 0 {
 		c.readOnlyProbeFailures = y.ReadOnly.ProbeFailures
+		c.setFromFile("read_only.probe_failures", "read_only.probe_failures")
 	}
 	if c.readOnlyProbeInterval <= 0 && y.ReadOnly.ProbeInterval > 0 {
 		c.readOnlyProbeInterval = y.ReadOnly.ProbeInterval
+		c.setFromFile("read_only.probe_interval_seconds", "read_only.probe_interval_seconds")
 	}
 	// §4.7.2 freeze windows are config-file-only, so they overlay directly.
 	if len(y.FreezeWindows) > 0 {
 		c.freezeWindows = freezeWindowsFromYAML(y.FreezeWindows)
+	}
+}
+
+// setFromFile records that applyYAML set the value of the setting that
+// `podium config show --server` prints as name from the registry.yaml key, so
+// the row names the key as the value's source. A record is needed because
+// the overlay cannot be read back from the value: an environment value such
+// as PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS=0 leaves the field at its zero
+// value, and the file value then replaces it. The record is keyed by the
+// printed name because one key can feed several rows, as
+// embedding_provider.api_key feeds the selected provider's key alone.
+//
+// Spec: §13.12
+func (c *Config) setFromFile(name, key string) {
+	if c.fileKeys == nil {
+		c.fileKeys = map[string]string{}
+	}
+	c.fileKeys[name] = key
+}
+
+// fileSource is the source `podium config show --server` reports for a value
+// registry.yaml set: the file and the dotted key, joined by a colon so the
+// source stays one word in the printed table, as a variable name is.
+//
+// Spec: §13.12
+func fileSource(key string) string {
+	return "registry.yaml:" + key
+}
+
+// applyIdentityYAML overlays the §13.12 `identity_provider:` keys. Env values
+// keep precedence; PODIUM_TRUSTED_PROXY_SECRET has no config-file equivalent
+// and is read from the environment only.
+func applyIdentityYAML(c *Config, id yamlIdentityCfg) {
+	if c.identityProvider == "" && id.Type != "" {
+		c.identityProvider = id.Type
+		c.setFromFile("identity_provider", "identity_provider.type")
+	}
+	if len(c.oauthAudiences) == 0 && len(id.Audience) > 0 {
+		c.oauthAudiences = id.Audience
+		c.setFromFile("oauth_audience", "identity_provider.audience")
+	}
+	if c.oauthAuthorizationEndpoint == "" && id.AuthorizationEndpoint != "" {
+		c.oauthAuthorizationEndpoint = id.AuthorizationEndpoint
+		c.setFromFile("identity_provider.authorization_endpoint", "identity_provider.authorization_endpoint")
+	}
+	// §6.3.3 / §13.12 oidc-jwt keys.
+	if c.oauthIssuer == "" && id.Issuer != "" {
+		c.oauthIssuer = id.Issuer
+		c.setFromFile("identity_provider.issuer", "identity_provider.issuer")
+	}
+	if c.oauthTokenHeader == "" && id.TokenHeader != "" {
+		c.oauthTokenHeader = id.TokenHeader
+		c.setFromFile("identity_provider.token_header", "identity_provider.token_header")
+	}
+	if c.oauthSubjectClaim == "" && id.SubjectClaim != "" {
+		c.oauthSubjectClaim = id.SubjectClaim
+		c.setFromFile("identity_provider.subject_claim", "identity_provider.subject_claim")
+	}
+	if c.oauthGroupsClaim == "" && id.GroupsClaim != "" {
+		c.oauthGroupsClaim = id.GroupsClaim
+		c.setFromFile("identity_provider.groups_claim", "identity_provider.groups_claim")
+	}
+	if id.AcceptUnverifiedEmail != nil && os.Getenv("PODIUM_ACCEPT_UNVERIFIED_EMAIL") == "" {
+		c.acceptUnverifiedEmail = *id.AcceptUnverifiedEmail
+		c.setFromFile("identity_provider.accept_unverified_email", "identity_provider.accept_unverified_email")
+	}
+	if org := strings.TrimSpace(id.ExpectedOrganization); c.expectedOrganization == "" && org != "" {
+		c.expectedOrganization = org
+		c.setFromFile("identity_provider.expected_organization", "identity_provider.expected_organization")
+	}
+	if c.oauthJWKSCacheTTLSeconds == 0 && id.JWKSCacheTTLSeconds != 0 {
+		c.oauthJWKSCacheTTLSeconds = id.JWKSCacheTTLSeconds
+		c.setFromFile("identity_provider.jwks_cache_ttl_seconds", "identity_provider.jwks_cache_ttl_seconds")
+	}
+}
+
+// applyStoreYAML overlays the §13.12 `store:` and `object_store:` keys. Env
+// values keep precedence.
+func applyStoreYAML(c *Config, st yamlStoreCfg, obj yamlObjectCfg) {
+	if c.storeType == "sqlite" && st.Type != "" && os.Getenv("PODIUM_REGISTRY_STORE") == "" {
+		c.storeType = st.Type
+		c.setFromFile("store.type", "store.type")
+	}
+	if c.sqlitePath == "" && st.SQLitePath != "" {
+		c.sqlitePath = st.SQLitePath
+		c.setFromFile("store.sqlite_path", "store.sqlite_path")
+	}
+	if c.postgresDSN == "" && st.DSN != "" {
+		c.postgresDSN = st.DSN
+		c.setFromFile("store.postgres_dsn", "store.dsn")
+	}
+	if c.objectStore == "filesystem" && obj.Type != "" && os.Getenv("PODIUM_OBJECT_STORE") == "" {
+		c.objectStore = obj.Type
+		c.setFromFile("object_store.type", "object_store.type")
+	}
+	if c.filesystemRoot == "" && obj.FilesystemRoot != "" {
+		c.filesystemRoot = obj.FilesystemRoot
+		c.setFromFile("object_store.filesystem_root", "object_store.filesystem_root")
+	}
+	if c.s3Endpoint == "" && obj.Endpoint != "" {
+		c.s3Endpoint = obj.Endpoint
+		c.setFromFile("object_store.s3_endpoint", "object_store.endpoint")
+	}
+	if c.s3Bucket == "" && obj.Bucket != "" {
+		c.s3Bucket = obj.Bucket
+		c.setFromFile("object_store.s3_bucket", "object_store.bucket")
+	}
+	if obj.Region != "" && os.Getenv("PODIUM_S3_REGION") == "" {
+		c.s3Region = obj.Region
+		c.setFromFile("object_store.s3_region", "object_store.region")
+	}
+	if !c.s3ForcePathStyle && obj.ForcePathStyle && os.Getenv("PODIUM_S3_FORCE_PATH_STYLE") == "" {
+		c.s3ForcePathStyle = true
+		c.setFromFile("object_store.s3_force_path_style", "object_store.force_path_style")
+	}
+	// §13.12: static S3 credentials. The env-derived fields are
+	// empty when PODIUM_S3_ACCESS_KEY_ID / PODIUM_S3_SECRET_ACCESS_KEY are
+	// unset, so a non-empty target already encodes env precedence.
+	if c.s3AccessKey == "" && obj.AccessKeyID != "" {
+		c.s3AccessKey = obj.AccessKeyID
+	}
+	if c.s3SecretKey == "" && obj.SecretAccessKey != "" {
+		c.s3SecretKey = obj.SecretAccessKey
+	}
+	// §13.12: presigned-URL TTL. LoadConfig reads the env var and
+	// applies the package default after applyYAML, so set the duration here only
+	// when the env var is unset; the later env read still overrides a file value.
+	if os.Getenv("PODIUM_PRESIGN_TTL_SECONDS") == "" && obj.PresignTTLSeconds > 0 {
+		c.presignTTL = time.Duration(obj.PresignTTLSeconds) * time.Second
 	}
 }
 
@@ -726,9 +793,11 @@ func applyVectorYAML(c *Config, v yamlVectorCfg) {
 		}
 		if c.pineconeIndex == "" && v.Index != "" {
 			c.pineconeIndex = v.Index
+			c.setFromFile("vector_backend.index", "vector_backend.index")
 		}
 		if c.pineconeNS == "" && v.Namespace != "" {
 			c.pineconeNS = v.Namespace
+			c.setFromFile("vector_backend.namespace", "vector_backend.namespace")
 		}
 		// §13.12: PODIUM_PINECONE_HOST as a config-file key.
 		if c.pineconeHost == "" && v.Host != "" {
@@ -760,6 +829,7 @@ func applyVectorYAML(c *Config, v yamlVectorCfg) {
 	}
 	if c.vectorInferenceModel == "" && v.InferenceModel != "" {
 		c.vectorInferenceModel = v.InferenceModel
+		c.setFromFile("vector_backend.inference_model", "vector_backend.inference_model")
 	}
 }
 
@@ -773,6 +843,7 @@ func applyEmbeddingYAML(c *Config, e yamlEmbedCfg) {
 	case "openai":
 		if c.openaiAPIKey == "" && e.APIKey != "" {
 			c.openaiAPIKey = e.APIKey
+			c.setFromFile("openai_api_key", "embedding_provider.api_key")
 		}
 		if c.openaiBaseURL == "" && e.BaseURL != "" {
 			c.openaiBaseURL = e.BaseURL
@@ -783,14 +854,17 @@ func applyEmbeddingYAML(c *Config, e yamlEmbedCfg) {
 	case "voyage":
 		if c.voyageAPIKey == "" && e.APIKey != "" {
 			c.voyageAPIKey = e.APIKey
+			c.setFromFile("voyage_api_key", "embedding_provider.api_key")
 		}
 	case "cohere":
 		if c.cohereAPIKey == "" && e.APIKey != "" {
 			c.cohereAPIKey = e.APIKey
+			c.setFromFile("cohere_api_key", "embedding_provider.api_key")
 		}
 	case "ollama":
 		if os.Getenv("PODIUM_OLLAMA_URL") == "" && e.URL != "" {
 			c.ollamaURL = e.URL
+			c.setFromFile("ollama_url", "embedding_provider.url")
 		}
 	}
 }

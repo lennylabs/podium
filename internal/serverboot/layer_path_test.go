@@ -347,13 +347,16 @@ func TestSettings_IncludesLayerPath(t *testing.T) {
 	}
 }
 
+// Spec: §13.12 — a layer path registry.yaml sets reports the layer_path key
+// as its source.
 func TestSettings_LayerPathSourceYAMLWhenEnvUnset(t *testing.T) {
 	t.Setenv("PODIUM_LAYER_PATH", "")
-	c := &Config{layerPath: "/from/yaml"}
+	c := &Config{}
+	applyYAML(c, &yamlConfig{LayerPath: "/from/yaml"})
 	for _, s := range c.Settings() {
 		if s.Name == "layers.path" {
-			if s.Source != "registry.yaml" {
-				t.Errorf("source = %q, want registry.yaml", s.Source)
+			if s.Value != "/from/yaml" || s.Source != "registry.yaml:layer_path" {
+				t.Errorf("layers.path = (%q, %q), want (/from/yaml, registry.yaml:layer_path)", s.Value, s.Source)
 			}
 			return
 		}

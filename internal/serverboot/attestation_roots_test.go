@@ -248,7 +248,7 @@ func TestLoadConfig_SigstoreInstances(t *testing.T) {
 	for _, s := range c.Settings() {
 		settings[s.Name] = s
 	}
-	if s := settings[sigstoreInstancesKey]; s.Value != "public-good,github" || s.Source != "registry.yaml" {
+	if s := settings[sigstoreInstancesKey]; s.Value != "public-good,github" || s.Source != "registry.yaml:sigstore.instances" {
 		t.Errorf("%s = %+v", sigstoreInstancesKey, s)
 	}
 	if s := settings["sigstore.instances.github"]; !strings.Contains(s.Value, filepath.Join(dir, "github.json")) || !strings.Contains(s.Value, "transparency_log=false") {
