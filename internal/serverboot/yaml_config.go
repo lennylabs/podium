@@ -110,12 +110,17 @@ type yamlIdentityCfg struct {
 	Type                  string       `yaml:"type,omitempty"`
 	Audience              audienceList `yaml:"audience,omitempty"`
 	AuthorizationEndpoint string       `yaml:"authorization_endpoint,omitempty"`
+	ExpectedOrganization  string       `yaml:"expected_organization,omitempty"` // §6.3.3 single-tenant organization restriction
 	// §6.3.3 / §13.12 oidc-jwt keys.
 	Issuer              string `yaml:"issuer,omitempty"`
 	TokenHeader         string `yaml:"token_header,omitempty"`
 	SubjectClaim        string `yaml:"subject_claim,omitempty"`
 	GroupsClaim         string `yaml:"groups_claim,omitempty"`
 	JWKSCacheTTLSeconds int    `yaml:"jwks_cache_ttl_seconds,omitempty"`
+	// JWKSStaleGraceSeconds is read as text and resolved by
+	// resolveJWKSStaleGrace, so a value such as 5m is refused with a
+	// config.invalid that names the key, and an explicit 0 survives.
+	JWKSStaleGraceSeconds string `yaml:"jwks_stale_grace_seconds,omitempty"`
 }
 
 // audienceList is the §13.12 identity_provider.audience value, resolved into
@@ -578,8 +583,16 @@ func applyYAML(c *Config, y *yamlConfig) {
 	if y.Identity.AcceptUnverifiedEmail != nil && os.Getenv("PODIUM_ACCEPT_UNVERIFIED_EMAIL") == "" {
 		c.acceptUnverifiedEmail = *y.Identity.AcceptUnverifiedEmail
 	}
+	if org := strings.TrimSpace(y.Identity.ExpectedOrganization); c.expectedOrganization == "" && org != "" {
+		c.expectedOrganization = org
+	}
 	if c.oauthJWKSCacheTTLSeconds == 0 && y.Identity.JWKSCacheTTLSeconds != 0 {
 		c.oauthJWKSCacheTTLSeconds = y.Identity.JWKSCacheTTLSeconds
+	}
+	// §13.12: the environment value wins, and resolveJWKSStaleGrace carries
+	// an invalid file value as a refusal naming the key.
+	if y.Identity.JWKSStaleGraceSeconds != "" {
+		c.jwksStaleGrace = resolveJWKSStaleGrace(os.Getenv(jwksStaleGraceEnv), y.Identity.JWKSStaleGraceSeconds)
 	}
 	if c.storeType == "sqlite" && y.Store.Type != "" && os.Getenv("PODIUM_REGISTRY_STORE") == "" {
 		c.storeType = y.Store.Type

@@ -1,7 +1,7 @@
 ---
 title: Upgrade notes
 nav_order: 5
-description: "Release-specific upgrade steps, newest release first: the 0.8.0 layer write and webhook refusals, the protected metrics endpoint, the storage usage in the quota read, the private cache headers on registry responses, the attestation bundles that name another layer's versions, the resolution cache of podium-mcp per identity, the Git snapshot deadline and bounded Git fetch, the email_verified requirement for email matching, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
+description: "Release-specific upgrade steps, newest release first: the 0.8.0 layer write and webhook refusals, the protected metrics endpoint, the storage usage in the quota read, the private cache headers on registry responses, the attestation bundles that name another layer's versions, the resolution cache of podium-mcp per identity, the Git snapshot deadline and bounded Git fetch, the bounded trust of a cached JWKS during an issuer outage, the email_verified requirement for email matching, the expected organization of a single-tenant registry, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
 ---
 
 # Upgrade notes
@@ -380,6 +380,16 @@ From 0.8.0, a filesystem-source `podium sync`, `podium lint`, and the podium-mcp
 - A workspace whose overlay path is a symbolic link starts serving the overlay's artifacts and domains after the upgrade. Remove the link to keep the overlay empty.
 - A rollback to 0.7.0 needs no step.
 
+### Cached JWKS during an issuer outage
+
+From 0.8.0, a registry under `oidc-jwt` stops trusting its cached JWKS once the set is older than `jwks_cache_ttl_seconds` plus `jwks_stale_grace_seconds` (default 300 seconds) and every refresh has failed. Requests that carry a token are then anonymous and see public visibility only, until a refresh succeeds. 0.7.0 kept verifying against the cached set for as long as the issuer stayed unreachable, so a key the IdP had withdrawn kept verifying tokens.
+
+- With the defaults, authenticated callers become anonymous at most 10 minutes after the registry's last successful JWKS fetch while the IdP stays unreachable, and they are authenticated again on the first successful refresh. A deployment that needs a longer window sets `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` or `identity_provider.jwks_stale_grace_seconds`. A longer window also keeps a withdrawn key trusted for longer.
+- The setting takes an integer number of seconds from 0 to 86400. Any other value, such as `60s`, refuses startup with `config.invalid`.
+- The registry refreshes the JWKS in the background, so a request no longer waits for a refresh during an IdP outage. A request past the grace is anonymous at once. With a grace of 0, every token-bearing request is anonymous from each `jwks_cache_ttl_seconds` expiry until the refresh that the first such request starts completes; set a grace of at least a few seconds to avoid it.
+- An IdP that replaces key material under an unchanged `kid` has its new tokens rejected with `auth.untrusted_token` until the cached set reaches the TTL and the following refresh completes. 0.7.0 refreshed on the first request after the TTL before it verified the token.
+- After a failed JWKS fetch, the registry waits 2 to 4 seconds before it fetches again.
+
 ### Email matching requires `email_verified`
 
 From 0.8.0, under `oidc-jwt` and `injected-session-token`, the registry records a token's `email` claim only when the token's `email_verified` claim is `true` (the JSON boolean or the string `"true"`). A `users:` entry and a SCIM `userName` that hold an email address match only that verified email. 0.7.0 matched the `email` claim whatever `email_verified` held, so a caller whose identity provider let them set an unverified address could claim another user's layer. `trusted-headers` is unchanged: the registry treats `X-Podium-User-Email` as verified.
@@ -390,6 +400,15 @@ From 0.8.0, under `oidc-jwt` and `injected-session-token`, the registry records 
 - `PODIUM_ACCEPT_UNVERIFIED_EMAIL=true`, or `identity_provider.accept_unverified_email: true`, restores the 0.7.0 matching. Set it only when the identity provider issues no unverified address.
 - The audit record and the `GET /v1/ui/session` response carry the verified email only, so they carry no email for a token without `email_verified: true`.
 - A rollback to 0.7.0 needs no step. 0.7.0 ignores the setting.
+
+### Organization visibility on a single-tenant registry
+
+0.8.0 adds `PODIUM_EXPECTED_ORGANIZATION` (`identity_provider.expected_organization`). A single-tenant registry admits through `organization: true` every caller its identity provider authenticates, whatever organization the caller's token or gateway header names, in 0.7.0 and in 0.8.0 alike. A registry whose identity provider also authenticates users of other organizations sets the variable to its own organization value, and callers of other organizations then see public layers only.
+
+- The setting is unset by default, so the upgrade changes no visibility.
+- Before setting it, confirm that the tokens or gateway identities of operators, administrators, and service accounts carry the expected organization value. A caller without it is anonymous and loses its admin and instance-operator roles.
+- A multi-tenant registry with the setting refuses to start with `config.invalid`.
+- A rollback to 0.7.0 needs no step. 0.7.0 ignores the setting, so it admits callers of every organization again.
 
 ### Identity provider values the registry does not recognize
 
@@ -434,6 +453,13 @@ From 0.8.0, `podium sign --provider sigstore-keyless` prints a Sigstore bundle o
 - `podium verify` reads `PODIUM_SIGSTORE_TRUSTED_ROOT_FILE` with `sigstore-go`. When the file lists a certificate transparency log, the certificate must carry a signed certificate timestamp, which certificates from the public-good and staging Fulcio instances carry. A file whose `tlogs` entry has no `validFor.start`, or whose `tlogs` or `ctlogs` entry carries a key type the library does not read, no longer loads. The `trusted_root.json` that the Sigstore TUF repository publishes loads.
 - The certificate checks are narrower. The subject alternative name holds exactly one email address or URI, which `PODIUM_SIGSTORE_CERT_IDENTITY` lists; the issuer comes from the Issuer (V2) extension alone; and the key is an ECDSA P-256 key. The certificates Fulcio issues to `podium sign` meet these rules.
 - A rollback to 0.7.0 needs a step for each bundle that 0.8.0 printed and 0.7.0 must verify: 0.7.0 refuses the bundle, so sign the content hash again under 0.7.0.
+
+### Domain embeddings per layer
+
+From 0.8.0, the vector index holds one `DOMAIN.md` embedding per layer and path, and `search_domains` ranks a domain only by the embeddings of the layers the caller can see. 0.7.0 held one embedding per path, written by the layer that ingested last, so a `DOMAIN.md` in a layer the caller could not see could rank a domain the caller could see.
+
+- 0.8.0 does not read the domain embeddings that 0.7.0 wrote. Until each layer is ingested again or a full re-embed runs, `search_domains` ranks domains by their text alone. Run `podium admin reembed` with no flags in each tenant after the upgrade to rebuild the domain embeddings. The domain embeddings that 0.7.0 wrote stay in the vector index and are not read.
+- A rollback to 0.7.0 needs no step. 0.7.0 does not read the embeddings that 0.8.0 writes, and it reads the domain embeddings it wrote before the upgrade, which miss a `DOMAIN.md` change made under 0.8.0 until 0.7.0 ingests the layer again.
 
 ## 0.7.0
 

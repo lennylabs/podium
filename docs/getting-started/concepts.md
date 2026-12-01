@@ -234,7 +234,7 @@ Each layer declares its visibility independently:
 | Field | Effect |
 |:--|:--|
 | `public: true` | Anyone, including unauthenticated callers. |
-| `organization: true` | Any authenticated user in the tenant org. |
+| `organization: true` | Any authenticated caller in the layer's tenant. On a single-tenant registry, any caller the identity provider authenticates. |
 | `groups: [<oidc-group>, ...]` | Members of the listed OIDC groups. |
 | `users: [<user-id>, ...]` | Listed user identifiers, by OIDC subject or verified email. A user-defined layer matches its owner's subject only. |
 

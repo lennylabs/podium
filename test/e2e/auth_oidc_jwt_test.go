@@ -326,6 +326,39 @@ func TestOIDCJWT_UnreachableIssuerRefusesBoot(t *testing.T) {
 	)
 }
 
+// Spec: §6.3.3, §13.12 — the spawned registry reads the JWKS cache TTL and the
+// stale grace from the environment, and once the issuer becomes unreachable
+// it stops trusting the cached key set when the set's age passes the TTL plus
+// the grace. The member's token then resolves an anonymous caller, so the
+// engineering layer is hidden while the public layer still serves.
+func TestOIDCJWT_StaleJWKSPastGraceIsAnonymous(t *testing.T) {
+	requireCustomTrustStore(t)
+	idp := startOIDCTestIdP(t, "")
+	srv := gwOIDCServer(t, idp, []string{oidcAudience},
+		"PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS=1",
+		"PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS=0",
+	)
+	member := idp.token(t, jwt.MapClaims{
+		"iss":    idp.srv.URL,
+		"aud":    oidcAudience,
+		"sub":    "alice@acme.com",
+		"groups": []string{"engineering"},
+		"exp":    time.Now().Add(time.Hour).Unix(),
+	})
+	if st, body := gwHeaderGet(t, srv.BaseURL+"/v1/load_artifact?id=secret", bearer(member)); st != 200 {
+		t.Fatalf("member load engineering secret with the issuer reachable = %d, want 200\nbody: %s\nlog:\n%s", st, body, srv.log())
+	}
+
+	idp.srv.Close()
+	time.Sleep(1500 * time.Millisecond)
+	if st, body := gwHeaderGet(t, srv.BaseURL+"/v1/load_artifact?id=secret", bearer(member)); st != 404 {
+		t.Errorf("member load engineering secret past TTL+grace with the issuer unreachable = %d, want 404\nbody: %s\nlog:\n%s", st, body, srv.log())
+	}
+	if st, body := gwHeaderGet(t, srv.BaseURL+"/v1/load_artifact?id=welcome", bearer(member)); st != 200 {
+		t.Errorf("member load public welcome past TTL+grace = %d, want 200\nbody: %s", st, body)
+	}
+}
+
 // Spec: §6.3.3, §6.10, §7.3.1 — the §7.3.1 layer read refuses a credential
 // the registry's request-time verifier could not verify, with the §6.10
 // envelope that failure already carries, and it does so in the spawned
