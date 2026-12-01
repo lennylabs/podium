@@ -1214,6 +1214,17 @@ async function readBody(resp: Response, limit: number): Promise<{ body: Uint8Arr
 const BUNDLE_CACHE_MAX_ENTRIES = 256;
 const BUNDLE_CACHE_MAX_BYTES = 64 << 20;
 
+// bundleCacheKey is the bundle-cache key of a digest fetched under a
+// credential: the token, taken from a bare token or from the Authorization
+// value "Bearer <token>", joined to the digest by a NUL byte, which neither
+// holds. No credential is the empty token.
+//
+// Spec: §4.7.11 (Attestation check, step 8)
+function bundleCacheKey(credential: string, digest: string): string {
+  const token = credential.startsWith("Bearer ") ? credential.slice("Bearer ".length) : credential;
+  return `${token}\u0000${digest}`;
+}
+
 // checkedRecordOf is the record the §4.7.11 checks read from a verified
 // delivery record.
 function checkedRecordOf(rec: ParsedLoad["served"]["record"]): CheckedRecord {
@@ -1252,8 +1263,11 @@ export class Client {
   private readonly lockStaleAfterMs: number;
   private readonly maxBundleBytes: number;
   private readonly fetchTimeoutMs: number;
-  // bundleCache keeps fetched bundles by attestation digest, so the client
-  // fetches a bundle at most once per digest (§4.7.11 step 8).
+  // bundleCache keeps fetched bundles by the credential that fetched them and
+  // the attestation digest, so the client fetches a bundle at most once per
+  // digest and credential (§4.7.11 step 8). The registry decides per caller
+  // whether it serves a bundle (§7.3.5), so a bundle fetched under one token
+  // never answers a check after finishLogin() replaces it with another.
   private readonly bundleCache = new Map<string, Uint8Array>();
   private bundleCacheBytes = 0;
 
@@ -1340,13 +1354,15 @@ export class Client {
   }
 
   // bundleSource fetches bundles from GET /v1/attestations/{digest} with the
-  // client's credential and keeps each one it fetched.
+  // client's credential and keeps each one it fetched under the credential
+  // the fetch sent. A lookup reads only the bundles kept under the client's
+  // current credential.
   //
   // Spec: §4.7.11 (Attestation check, step 8), §7.3.5
   private bundleSource(): BundleSource {
     return {
       bundle: async (digest: string): Promise<Uint8Array> => {
-        const cached = this.bundleCache.get(digest);
+        const cached = this.bundleCache.get(bundleCacheKey(this.token, digest));
         if (cached) return cached;
         // PODIUM_ATTESTATION_FETCH_TIMEOUT is one wall-clock deadline over the
         // request and the read of its body together.
@@ -1359,8 +1375,8 @@ export class Client {
           }, this.fetchTimeoutMs);
         });
         try {
-          const bundle = await Promise.race([this.fetchBundle(digest, controller.signal), deadline]);
-          await this.keepBundle(digest, bundle);
+          const { bundle, credential } = await Promise.race([this.fetchBundle(digest, controller.signal), deadline]);
+          await this.keepBundle(credential, digest, bundle);
           return bundle;
         } finally {
           clearTimeout(timer);
@@ -1371,14 +1387,17 @@ export class Client {
 
   // fetchBundle sends GET /v1/attestations/{digest} and reads the bundle of
   // its answer, at most the base64 length of a bundle at the size limit
-  // and 1 KiB more.
+  // and 1 KiB more. It returns the bundle with the credential the request
+  // sent, "" for none, which the bundle is kept under.
   //
   // Spec: §4.7.11 (Attestation check, step 8), §7.3.5
-  private async fetchBundle(digest: string, signal: AbortSignal): Promise<Uint8Array> {
+  private async fetchBundle(digest: string, signal: AbortSignal): Promise<{ bundle: Uint8Array; credential: string }> {
+    const headers = await this.apiHeaders();
+    const credential = headers.Authorization ?? "";
     let resp: Response;
     try {
       resp = await this.fetcher(`${this.registry}/v1/attestations/${encodeURIComponent(digest)}`, {
-        headers: await this.apiHeaders(),
+        headers,
         signal,
       });
     } catch {
@@ -1399,23 +1418,24 @@ export class Client {
       const m = decodeJsonText(read.body);
       const b64 = m instanceof Map ? m.get("bundle") : undefined;
       if (typeof b64 !== "string") throw new Error("no bundle string");
-      return decodeBase64(b64);
+      return { bundle: decodeBase64(b64), credential };
     } catch {
       throw fail(CODE_ATTESTATION_INVALID, C.fetch, "the bundle response is not a JSON object with a canonical base64 bundle");
     }
   }
 
-  // keepBundle keeps a bundle once it passed the step 8 checks of size and
-  // digest, so one bad answer is not replayed to later loads. The cache is
-  // bounded by its count and its total bytes, and reaching a bound empties
-  // it.
-  private async keepBundle(digest: string, bundle: Uint8Array): Promise<void> {
+  // keepBundle keeps a bundle under the credential that fetched it once it
+  // passed the step 8 checks of size and digest, so one bad answer is not
+  // replayed to later loads. credential is the Authorization value the fetch
+  // sent, or a bare token; both name the same key. The cache is bounded by its
+  // count and its total bytes, and reaching a bound empties it.
+  private async keepBundle(credential: string, digest: string, bundle: Uint8Array): Promise<void> {
     if (bundle.length > this.maxBundleBytes || (await fileDigest(bundle)) !== digest) return;
     if (this.bundleCache.size >= BUNDLE_CACHE_MAX_ENTRIES || this.bundleCacheBytes + bundle.length > BUNDLE_CACHE_MAX_BYTES) {
       this.bundleCache.clear();
       this.bundleCacheBytes = 0;
     }
-    this.bundleCache.set(digest, bundle);
+    this.bundleCache.set(bundleCacheKey(credential, digest), bundle);
     this.bundleCacheBytes += bundle.length;
   }
 
