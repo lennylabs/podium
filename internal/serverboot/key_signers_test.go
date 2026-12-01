@@ -112,7 +112,7 @@ func TestResolveAttestation_SignedTimeAllowance(t *testing.T) {
 		t.Errorf("ingest allowance %s", att.SignedTimeAllowance)
 	}
 	found := false
-	for _, s := range c.attestationSettings(func(env, src string) string { return env }) {
+	for _, s := range c.attestationSettings(func(name string, envs ...string) string { return envs[0] }) {
 		if s.Name == "attestation.signed_time_allowance" {
 			found = s.Value == "2m0s" && s.Source == signedTimeAllowanceEnv
 		}

@@ -309,6 +309,10 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 - White space around an entry is kept and matched as written, as in 0.7.0.
 - A rollback to 0.7.0 needs no step.
 
+### Tenant creation during a rolling upgrade
+
+On a multi-tenant registry with a Postgres metadata store, create tenants before a rolling upgrade from 0.7.0 starts or after every replica runs 0.8.0. A tenant creation, `podium admin tenant create` or `POST /v1/admin/tenants`, creates the tenant's schema in the metadata store before it records the tenant. A 0.8.0 replica creates the schema under a lock and in one transaction, and a 0.7.0 replica takes no lock. When the same tenant is created on a 0.7.0 replica and on a 0.8.0 replica at the same moment, one of the two requests fails with HTTP 500 and the error code `registry.unavailable`, on either version, and the other creates the tenant. Repeating the failed request returns HTTP 200 with the tenant. Every other request reads the tenant's record, which exists only after its schema, so it is unaffected, and so is a creation that does not overlap another creation of the same tenant.
+
 ### SCIM resource ids and name uniqueness
 
 From 0.8.0, the SCIM receiver assigns each new user and group a random id, such as `u-3f2b9c1e-7a4d-4c55-9e1a-0b6f2d8c4e7a`. 0.7.0 derived the id from the clock, so two creations within one clock tick received the same id and the second replaced the first, and it stored an id that a `POST` body carried. In both cases a group that listed the first user listed the second one instead.
@@ -557,6 +561,13 @@ From 0.8.0, the store retention sweep deletes an unregistered layer's search vec
 - The outbox drain writes a row with the layer of its artifact, and drops, without writing, a row whose layer has no record, purged or never registered, and a row whose version is no longer served, such as a version a registration over the layer's ID soft-deleted. A row whose layer is unregistered stays queued until the layer is restored, when the drain writes its vector, or purged, when the purge deletes the row. While it waits, it is left out of `podium_vector_outbox_depth` and of the depth and age that raise `vector.outbox_lagging`. The `vector_pending` table gains a `held` column through the additive schema migration.
 - `podium layer restore` and `podium layer list --deleted` stop at the recovery window. A restore of a layer unregistered more than `PODIUM_LAYER_RECOVERY_DAYS` days ago fails with `registry.not_found`, because the sweep can already have deleted its vectors.
 - A rollback to 0.7.0 needs no step. 0.7.0 does not read the prefixed Pinecone IDs that 0.8.0 writes, so run a full re-embed under 0.7.0 on Pinecone.
+
+### Sources in `podium config show --server`
+
+From 0.8.0, the source column of `podium config show --server` names the file key of a value that `registry.yaml` sets, as in `registry.yaml:store.type`, and reads `default` for every value that neither the environment nor the file sets. 0.7.0 printed `default` for some values the file set, among them `bind`, `store.type`, `object_store.type`, and `layers.default_visibility`. It printed `registry.yaml` for some values the file did not set, and an empty source for an unset setting that only the environment sets, such as `operator_token`. A setting whose zero or empty value selects a default now shows the value in effect, such as 300 for `identity_provider.jwks_cache_ttl_seconds` and 3 for `layers.max_user_layers`, where 0.7.0 showed 0.
+
+- Change a script that matches the source `registry.yaml` exactly to match the prefix `registry.yaml:`.
+- The registry reads its configuration as before. Only the printed source and the printed value of those settings change.
 
 ## 0.7.0
 
