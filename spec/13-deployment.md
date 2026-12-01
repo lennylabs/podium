@@ -641,7 +641,7 @@ A value of either variable that does not parse, or that is outside its range, re
 
 | Var | Description | Default |
 | --- | --- | --- |
-| `PODIUM_SHUTDOWN_TIMEOUT` | The registry's shutdown deadline, as a duration of at least `1s`. A registry that stops drains its in-flight requests, waits for the ingest cycles that trust policy changes requested (§4.7.11), and waits for the §8.4 store retention sweep and the §4.7 repair of the vectors that record no layer, each for at most this long, and logs what was still running when it stops waiting. Read by the registry only | `15s` |
+| `PODIUM_SHUTDOWN_TIMEOUT` | The registry's shutdown deadline, as a duration of at least `1s`. A registry that stops drains its in-flight requests, waits for the ingest cycles that trust policy changes requested (§4.7.11), and waits for the §8.4 store retention sweep and the §4.7 repair of the vectors that record no layer, each for at most this long, and logs what was still running when it stops waiting. The wait for the sweep and the repair ends at one absolute time, fixed when the shutdown begins, and the work the sweep does after the shutdown cancelled it ends no later than that time, so the registry does not close its stores under such work while it is within its time; a call still running when they close fails, as any call after a shutdown does. Read by the registry only | `15s` |
 
 A value that does not parse, or that is shorter than `1s`, refuses startup with `config.invalid` and a message that names the variable.
 
