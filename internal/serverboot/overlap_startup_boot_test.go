@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/embedding"
+	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
@@ -33,7 +35,33 @@ var (
 	// fresh one before it boots.
 	queryGate atomic.Pointer[chan struct{}]
 	putGate   atomic.Pointer[chan struct{}]
+	// putHold, when set, holds every vector write until its release closes,
+	// ignoring the call's context, as a backend call that does not honor
+	// cancellation would.
+	putHold atomic.Pointer[heldCall]
+	// queryHold, when set, holds every neighbour query the same way.
+	queryHold atomic.Pointer[heldCall]
+	// sharedVectors, when set, is the memory index every open of the gated
+	// backend uses, so the vectors one boot writes are there at the next.
+	sharedVectors atomic.Pointer[vector.Memory]
 )
+
+// heldCall holds the calls that reach it until release closes; entered
+// closes when the first call arrives.
+type heldCall struct {
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func newHeldCall() *heldCall {
+	return &heldCall{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+// wait records the arrival and blocks until release closes.
+func (h *heldCall) wait() {
+	h.once.Do(func() { close(h.entered) })
+	<-h.release
+}
 
 // gatedVector is a managed vector backend over the memory backend whose
 // neighbour queries wait until the current queryGate closes, so a test can
@@ -59,6 +87,9 @@ func waitGate(ctx context.Context, gate *atomic.Pointer[chan struct{}]) error {
 }
 
 func (g gatedVector) Put(ctx context.Context, tenant, layerID, id, version string, vec []float32) error {
+	if h := putHold.Load(); h != nil {
+		h.wait()
+	}
 	if err := waitGate(ctx, &putGate); err != nil {
 		return err
 	}
@@ -66,6 +97,9 @@ func (g gatedVector) Put(ctx context.Context, tenant, layerID, id, version strin
 }
 
 func (g gatedVector) Query(ctx context.Context, tenant string, vec []float32, k int, f vector.Filter) ([]vector.Match, error) {
+	if h := queryHold.Load(); h != nil {
+		h.wait()
+	}
 	if err := waitGate(ctx, &queryGate); err != nil {
 		return nil, err
 	}
@@ -73,6 +107,9 @@ func (g gatedVector) Query(ctx context.Context, tenant string, vec []float32, k 
 }
 
 func (g gatedVector) QueryModel(ctx context.Context, tenant string, vec []float32, k int, model string, f vector.Filter) ([]vector.Match, error) {
+	if h := queryHold.Load(); h != nil {
+		h.wait()
+	}
 	if err := waitGate(ctx, &queryGate); err != nil {
 		return nil, err
 	}
@@ -90,6 +127,9 @@ func registerOverlapProviders(t *testing.T) {
 			t.Fatalf("register embedder: %v", err)
 		}
 		if err := vector.Default.Register(gatedVectorID, func(_ map[string]string, dim int) (vector.Provider, error) {
+			if m := sharedVectors.Load(); m != nil {
+				return gatedVector{m}, nil
+			}
 			return gatedVector{vector.NewMemory(dim)}, nil
 		}); err != nil {
 			t.Fatalf("register vector backend: %v", err)
@@ -350,5 +390,161 @@ func TestRun_ManagedBootSkipsUnwrittenVectors(t *testing.T) {
 	}
 	if strings.Join(semantic, ",") != "fin/invoices,fin/payables" {
 		t.Errorf("semantic diagnostics name %v, want fin/invoices and fin/payables", semantic)
+	}
+}
+
+// Spec: §4.7.2, §7.3.1, §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — a stopping
+// registry waits for the vector outbox drain, whose passes write the store and
+// compute semantic overlap, before it closes the store. With a vector write
+// that ignores its context held in flight and a one-second deadline, the
+// shutdown waits until the deadline and logs the drain as still running. A
+// registry that did not count the drain among its background writers returned
+// at once with no such line, and the held pass then wrote to the closed store
+// and logged into whatever captured the log next.
+func TestRun_ShutdownWaitsForTheOutboxDrain(t *testing.T) {
+	held := newHeldCall()
+	putHold.Store(held)
+	t.Cleanup(func() { putHold.Store(nil) })
+	f := overlapBootFixture(t, gatedVectorID, "0")
+	t.Setenv("PODIUM_SHUTDOWN_TIMEOUT", "1s")
+	logs, err := f.bootWith(t, func() {
+		select {
+		case <-held.entered:
+		case <-time.After(10 * time.Second):
+			t.Error("the outbox drain did not reach its vector write")
+		}
+	})
+	// The held write returns only once released, after run has returned.
+	// Capture the log while it finishes, so its late lines stay in this test.
+	late := &syncBuffer{}
+	prev := log.Writer()
+	log.SetOutput(late)
+	defer log.SetOutput(prev)
+	close(held.release)
+	waitNoGoroutine(t, "serverboot.startVectorOutboxWorker")
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, logs)
+	}
+	stopped := "shutdown: stopped waiting at the PODIUM_SHUTDOWN_TIMEOUT deadline for background store writers still running: "
+	i := strings.Index(logs, stopped)
+	if i < 0 {
+		t.Fatalf("the shutdown did not wait for the held outbox drain\n%s", logs)
+	}
+	if line, _, _ := strings.Cut(logs[i+len(stopped):], "\n"); !strings.Contains(line, "vector outbox drain") {
+		t.Errorf("the stopped wait names %q, want the vector outbox drain", line)
+	}
+}
+
+// Spec: §7.3.1, §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — a stopping registry waits
+// for the semantic overlap startup pass before it closes the store. A first
+// boot writes every vector through the outbox and computes overlap; with the
+// computation entries removed between the boots, the second boot's startup
+// pass computes the three artifacts again from the stored vectors, and no
+// outbox row is pending, so the pass is the only computation. With its
+// neighbour query held, ignoring its context, and a one-second deadline, the
+// shutdown waits until the deadline and logs the sweep as still running. A
+// registry that started the pass outside its background writers returned at
+// once with no such line, and the held pass then wrote to the closed store
+// and logged into whatever captured the log next.
+func TestRun_ShutdownWaitsForTheStartupPass(t *testing.T) {
+	sharedVectors.Store(vector.NewMemory(4))
+	t.Cleanup(func() { sharedVectors.Store(nil) })
+	f := overlapBootFixture(t, gatedVectorID, "0")
+	var first overlapState
+	logs, err := f.bootWith(t, func() { first, _ = waitComplete(t, f.addr) })
+	if err != nil {
+		t.Fatalf("first boot: %v\n%s", err, logs)
+	}
+	if first.Computed == nil || first.Total == nil || *first.Computed != 3 || *first.Total != 3 {
+		t.Fatalf("first boot: computed/total = %v/%v, want 3/3\n%s", first.Computed, first.Total, logs)
+	}
+	forgetOverlapComputations(t, f)
+
+	held := newHeldCall()
+	queryHold.Store(held)
+	t.Cleanup(func() { queryHold.Store(nil) })
+	t.Setenv("PODIUM_SHUTDOWN_TIMEOUT", "1s")
+	logs, err = f.bootWith(t, func() {
+		select {
+		case <-held.entered:
+		case <-time.After(10 * time.Second):
+			t.Error("the startup pass did not reach its neighbour query")
+		}
+	})
+	// The held query returns only once released, after run has returned.
+	// Capture the log while the pass finishes, so its late lines stay here.
+	late := &syncBuffer{}
+	prev := log.Writer()
+	log.SetOutput(late)
+	defer log.SetOutput(prev)
+	close(held.release)
+	waitNoGoroutine(t, "serverboot.startOverlapSweep")
+	if err != nil {
+		t.Fatalf("second boot: %v\n%s", err, logs)
+	}
+	stopped := "shutdown: stopped waiting at the PODIUM_SHUTDOWN_TIMEOUT deadline for background store writers still running: "
+	i := strings.Index(logs, stopped)
+	if i < 0 {
+		t.Fatalf("the shutdown did not wait for the held startup pass\n%s", logs)
+	}
+	if line, _, _ := strings.Cut(logs[i+len(stopped):], "\n"); !strings.Contains(line, "semantic overlap sweep") {
+		t.Errorf("the stopped wait names %q, want the semantic overlap sweep", line)
+	}
+}
+
+// forgetOverlapComputations deletes the overlap records and computation
+// entries of every artifact in every tenant of f's store, while no boot holds
+// it, so the next start's startup pass computes them again.
+func forgetOverlapComputations(t *testing.T, f *bootFixture) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.OpenSQLite(f.sqlitePath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	tenants, err := st.ListTenants(ctx)
+	if err != nil {
+		t.Fatalf("list tenants: %v", err)
+	}
+	forgot := 0
+	for _, tn := range tenants {
+		runs, err := st.ListOverlapComputations(ctx, tn.ID)
+		if err != nil {
+			t.Fatalf("list overlap computations: %v", err)
+		}
+		ids := make([]string, 0, len(runs))
+		for _, r := range runs {
+			ids = append(ids, r.ArtifactID)
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		if err := st.DeleteOverlapArtifacts(ctx, tn.ID, ids); err != nil {
+			t.Fatalf("delete overlap computations: %v", err)
+		}
+		forgot += len(ids)
+	}
+	if forgot != 3 {
+		t.Fatalf("forgot %d overlap computations, want 3", forgot)
+	}
+}
+
+// waitNoGoroutine waits until no goroutine holds a frame of fn, the
+// package-qualified function name, and fails the test when one still does
+// after ten seconds.
+func waitNoGoroutine(t *testing.T, fn string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		if !strings.Contains(string(buf[:n]), fn) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a goroutine running %s outlived the test", fn)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

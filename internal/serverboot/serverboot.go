@@ -227,6 +227,13 @@ func webhookURLPolicy(raw string) (*webhook.URLPolicy, error) {
 	return p, nil
 }
 
+// newWebhookWorker builds the §7.3.2 delivery worker over st, with its
+// deliveries counted among writers and bounded by the writers' shutdown
+// phase rather than by the shutdown signal (§13.12).
+func newWebhookWorker(st webhook.Store, writers *backgroundWriters) *webhook.Worker {
+	return &webhook.Worker{Store: st, Ctx: writers.deliveryContext(), Go: writers.Go}
+}
+
 // adaptNotifier turns a notification.Provider into the
 // core.NotificationFunc shape, swallowing errors (the registry
 // keeps running on outage; the audit log records what happened).
@@ -1324,6 +1331,9 @@ func run(ctx context.Context, stop func()) error {
 	// context cannot hold the shutdown.
 	writersCtx, stopWriters := context.WithCancel(ctx)
 	writers := &backgroundWriters{timeout: cfg.shutdown.deadline()}
+	if bootWritersHook != nil {
+		bootWritersHook(writers)
+	}
 	defer func() {
 		stopWriters()
 		writers.wait()
@@ -1409,7 +1419,7 @@ func run(ctx context.Context, stop func()) error {
 		// few minutes before the start serves, then every minute in the
 		// background; it does not stop the start, because it can be confined
 		// to a tenant schema another process is creating.
-		startUnservedPass(ctx, st, log.Printf)
+		startUnservedPass(writersCtx, st, log.Printf, writers)
 	}
 	bootLayers := append(declared, pathLayers...)
 	// §6.3.1: a multi-tenant registry binds to a no-data tenant; every request
@@ -1582,7 +1592,15 @@ func run(ctx context.Context, stop func()) error {
 			log.Printf("webhook receivers persisted at %s", path)
 		}
 	}
-	webhookWorker := &webhook.Worker{Store: webhookStore}
+	// The deliveries write the receivers' failure state, so they run as
+	// background writers the shutdown waits for. Their context ends at the
+	// shutdown deadline rather than at the signal, so a delivery in flight,
+	// and one an event published while the registry drains starts, runs
+	// until the deadline; the open debounce windows are delivered when the
+	// wait begins (§13.12, §7.3.2). This defer runs before the writers'
+	// wait, which run deferred earlier.
+	webhookWorker := newWebhookWorker(webhookStore, writers)
+	defer webhookWorker.FlushWindows()
 	// §7.3.2 auto-disable threshold: a receiver auto-disables after this many
 	// consecutive delivery failures (default 32, applied by the worker when the
 	// field is zero). PODIUM_WEBHOOK_MAX_FAILURES tunes it, matching the pattern
@@ -2121,15 +2139,19 @@ func run(ctx context.Context, stop func()) error {
 	// (external vector backend), start the drain worker that embeds and writes
 	// pending rows to the backend, publishes the outbox-depth gauge, and emits
 	// vector.outbox_lagging when the backend falls behind.
+	// The drain writes the store and the vector backend, so it runs as a
+	// background writer the shutdown waits for (§13.12).
 	if useVectorOutbox {
-		startVectorOutboxWorker(ctx, cfg, st, vecProvider, embedProvider, mreg, auditSink, tenantID, overlapOutboxHook(registry))
+		startVectorOutboxWorker(writersCtx, cfg, st, vecProvider, embedProvider, mreg, auditSink, tenantID, overlapOutboxHook(registry), writers)
 	}
 	// §7.3.1: the startup pass computes the artifacts the startup ingest
 	// stored, in the background and at once, and the periodic sweep then
 	// computes artifacts with missing or stale overlap records on every
-	// replica. This is the one call, after every bootstrap layer.
-	startOverlapSweep(ctx, cfg.semanticOverlap, st, registry)
-	finalUsageFlush := startUsageCounts(ctx, cfg.usage, st, usageCounter, clock.Real{})
+	// replica. This is the one call, after every bootstrap layer. The passes
+	// write overlap records, so the shutdown waits for them before it closes
+	// the store (§13.12).
+	startOverlapSweep(writersCtx, cfg.semanticOverlap, st, registry, writers)
+	finalUsageFlush := startUsageCounts(writersCtx, cfg.usage, st, usageCounter, clock.Real{}, writers)
 	defer finalUsageFlush()
 
 	// §8.6 local chain-head anchoring: with PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS

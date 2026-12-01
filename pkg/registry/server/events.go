@@ -265,11 +265,11 @@ func (s *Server) PublishEvent(ctx context.Context, scope core.EventScope, eventT
 		// (scope.TenantID), delivering the
 		// single-event body to a windowless receiver and routing a
 		// debounced receiver into its trailing window for one batch
-		// delivery (§7.3.2). A background context detaches the delivery
-		// from the request's cancellation.
-		go func() {
-			_ = s.webhooks.Deliver(context.Background(), scope.TenantID, eventType, traceID, actor, data)
-		}()
+		// delivery (§7.3.2). The worker's lifecycle context, rather than
+		// the request's, bounds the delivery, and the worker starts it
+		// through the registry's background writers, so the shutdown waits
+		// for it (§13.12).
+		s.webhooks.DeliverAsync(scope.TenantID, eventType, traceID, actor, data)
 	}
 	s.events.publish(registryEvent{
 		Event:     eventType,
