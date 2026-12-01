@@ -145,14 +145,17 @@ func (b *backgroundWriters) deliveryContext() context.Context {
 }
 
 // finish ends the shutdown phase: Go starts nothing more, and the context
-// deliveryContext returned ends, which cancels a delivery still running.
+// deliveryContext returns ends, which cancels a delivery still running. It
+// creates that context when deliveryContext has not, so a first call of
+// deliveryContext after finish returns a context that has already ended.
 func (b *backgroundWriters) finish() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.stopped = true
-	if b.endPhase != nil {
-		b.endPhase()
+	if b.phase == nil {
+		b.phase, b.endPhase = context.WithCancel(context.Background())
 	}
+	b.endPhase()
 }
 
 // done records that one goroutine of name returned.
