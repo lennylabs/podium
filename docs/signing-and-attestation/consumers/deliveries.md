@@ -169,12 +169,14 @@ a valid signature.
   `artifact_revision` of a `latest` load it accepted for that account. The
   account is named by the registry, the `PODIUM_TENANT_ID` value, and the
   credential the registry call sent. For a JWT, the credential part is the
-  token's claims without those that change at a refresh or a new login (`exp`,
-  `iat`, `jti`, `sid`, `session_state`, `acr`, `amr`, and the like), so a token
-  the identity provider refreshes or issues at a new login keeps the user's
-  marks. Every other claim counts, including whichever claim the registry reads
-  as the subject, so two users the registry tells apart never share marks. For
-  any other credential it is the credential itself. The registry is
+  token's claims without these, which describe one token, one sign-in, or one
+  request rather than the user: `exp`, `iat`, `nbf`, `jti`, `auth_time`, `nonce`, `at_hash`, `c_hash`, `uti`, `rh`, `aio`, `sid`, `session_state`, `acr`, `amr`, `event_id`, `origin_jti`, `signin_state`, `ipaddr`, and `authmethod`. A
+  token the identity provider refreshes or issues at a new login keeps the
+  user's marks when only these claims change; an identity provider that stamps
+  another claim with a new value at each sign-in or request gives each such
+  token a new account. Every other claim counts, including whichever claim the
+  registry reads as the subject, so two users the registry tells apart never
+  share marks. For any other credential it is the credential itself. The registry is
   identified by its `PODIUM_REGISTRY` URL, with the scheme and host lowercased
   and a default port and a trailing slash removed. The marks live in the index
   database under `PODIUM_CACHE_DIR`.
@@ -212,9 +214,11 @@ a valid signature.
   MCP server and the registry can serve an older, validly signed record for the
   first `latest` load of each artifact. Use a JWT where this matters.
 - The MCP server keeps at most 64 marks per registry and artifact ID. Recording
-  a mark for a new account beyond that deletes the least recently written mark
-  of an opaque token first, and a JWT account's mark only when no opaque token's
-  mark remains. An account whose mark was deleted has its next first `latest`
+  a mark for a new account beyond that deletes the least recently used mark of
+  an opaque token first, and a JWT account's mark only when no opaque token's
+  mark remains. A mark is used when a load is compared with it or advances it,
+  and when the MCP server delivers a cached record under its account after a
+  revalidation, so an account that keeps loading the artifact keeps its mark. An account whose mark was deleted has its next first `latest`
   load of the artifact accepted without comparison.
 - The marks give no protection against a party that can write
   `PODIUM_CACHE_DIR`, because such a party can also roll back the cache or
