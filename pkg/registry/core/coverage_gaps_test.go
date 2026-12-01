@@ -343,7 +343,7 @@ func TestDependencyRanking_OrdersByInDegreeTiesById(t *testing.T) {
 		{From: "c1", To: "mid-b", Kind: "delegates_to"},
 	}
 	for _, e := range edges {
-		if err := st.PutDependency(context.Background(), "t", e); err != nil {
+		if err := st.PutDependency(context.Background(), "t", e, ""); err != nil {
 			t.Fatalf("PutDependency: %v", err)
 		}
 	}
@@ -365,7 +365,7 @@ func TestDependencyRanking_RespectsAllowedSet(t *testing.T) {
 		{From: "c1", To: "visible", Kind: "delegates_to"},
 		{From: "c1", To: "hidden", Kind: "delegates_to"},
 	} {
-		if err := st.PutDependency(context.Background(), "t", e); err != nil {
+		if err := st.PutDependency(context.Background(), "t", e, ""); err != nil {
 			t.Fatalf("PutDependency: %v", err)
 		}
 	}
@@ -392,7 +392,7 @@ func TestDependencyRanking_AllowedExcludesEverythingReturnsNil(t *testing.T) {
 	st := gapMemStore(t)
 	if err := st.PutDependency(context.Background(), "t", store.DependencyEdge{
 		From: "c1", To: "only", Kind: "delegates_to",
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatalf("PutDependency: %v", err)
 	}
 	reg := New(st, "t", nil)

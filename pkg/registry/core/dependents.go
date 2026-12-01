@@ -30,9 +30,14 @@ type DependentsEdge struct {
 // has already dropped those rows. The store
 // returns no edge of a kind §4.7.3 does not define. The query is filtered
 // rather than refused: an invisible target yields the same empty list as a
-// target that does not exist, and no visibility.denied event is emitted.
+// target that does not exist, and no visibility.denied event is emitted. An
+// edge survives only when the layer it names serves its From to the caller,
+// and an edge that names no layer only when a version that names no layer
+// does, so the edge of a removed artifact, or one an earlier release stored
+// with no layer, is not attributed to another layer that later publishes the
+// same ID.
 //
-// Spec: §4.7.3, §4.1, §4.6
+// Spec: §4.7.3, §4.1, §4.6, §8.4
 func (r *Registry) DependentsOf(ctx context.Context, id layer.Identity, artifactID string) ([]DependentsEdge, error) {
 	r.emit(ctx, AuditEvent{
 		Type:   "artifacts.dependents_of",
@@ -48,11 +53,16 @@ func (r *Registry) DependentsOf(ctx context.Context, id layer.Identity, artifact
 		return nil, err
 	}
 	ids := make(map[string]bool, len(visible))
+	servedBy := make(map[string]bool, len(visible))
 	for _, m := range visible {
 		ids[m.ArtifactID] = true
+		servedBy[m.Layer+"\x00"+m.ArtifactID] = true
 	}
 	out := make([]DependentsEdge, 0, len(edges))
 	for _, e := range edges {
+		if !servedBy[e.Layer+"\x00"+e.From] {
+			continue
+		}
 		if ids[e.From] && ids[e.To] {
 			out = append(out, DependentsEdge{From: e.From, To: e.To, Kind: e.Kind})
 		}

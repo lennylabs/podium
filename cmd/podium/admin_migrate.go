@@ -286,6 +286,10 @@ type migrationPlan struct {
 	// so the target refuses a start that drops the identity provider the
 	// source ran with.
 	identityVerified bool
+	// layerOrderScaled is whether the source recorded the §7.3.1 order
+	// rescale, copied to the target so the target's start multiplies the
+	// copied orders exactly when the source's start would have.
+	layerOrderScaled bool
 }
 
 // planMigration opens the SQLite source and reads every tenant it holds,
@@ -311,6 +315,9 @@ func planMigration(ctx context.Context, sqlitePath string) (*migrationPlan, erro
 	plan := &migrationPlan{}
 	if plan.identityVerified, err = src.DataMigrationApplied(ctx, store.DeploymentMarkerVerifiedIdentity); err != nil {
 		return nil, fmt.Errorf("read verified-identity record: %w", err)
+	}
+	if plan.layerOrderScaled, err = src.DataMigrationApplied(ctx, store.DataMigrationLayerOrderScale); err != nil {
+		return nil, fmt.Errorf("read layer order scale record: %w", err)
 	}
 	for _, t := range tenants {
 		manifests, err := src.ListManifests(ctx, t.ID)
@@ -400,6 +407,12 @@ func pumpStore(ctx context.Context, plan *migrationPlan, target store.Store) err
 		if err := target.SetDataMigrationApplied(ctx, store.DeploymentMarkerVerifiedIdentity, true); err != nil {
 			return fmt.Errorf("copy verified-identity record: %w", err)
 		}
+	}
+	// §7.3.1: the copied orders are on the source's scale, so the target
+	// holds the source's record of the rescale, set or cleared, before the
+	// first row.
+	if err := target.SetDataMigrationApplied(ctx, store.DataMigrationLayerOrderScale, plan.layerOrderScaled); err != nil {
+		return fmt.Errorf("copy layer order scale record: %w", err)
 	}
 	for _, tp := range plan.tenants {
 		if err := pumpTenant(ctx, tp, target); err != nil {

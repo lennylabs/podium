@@ -92,6 +92,10 @@ func TestWakesWatchers_EveryField(t *testing.T) {
 		// record, so a difference in it is no change of the layer and wakes
 		// no watcher.
 		{"AttestationRecord", func(c *store.LayerConfig) { c.Status = "ok" }, false},
+		// Spec: §7.3.1 (Declared layers) — only a registration writes the
+		// declared marker, which records how the row was written and changes
+		// nothing a re-resolve reads.
+		{"Declared", func(c *store.LayerConfig) { c.Declared = true }, false},
 	}
 
 	tabled := map[string]bool{}
@@ -101,9 +105,9 @@ func TestWakesWatchers_EveryField(t *testing.T) {
 			before := baseLayerConfig()
 			after := baseLayerConfig()
 			tc.mutate(&after)
-			if tc.field == "AttestationRecord" {
+			if tc.field == "AttestationRecord" || tc.field == "Declared" {
 				if !layerConfigEqual(before, after) {
-					t.Errorf("layerConfigEqual compares the attestation record, which no layer write carries")
+					t.Errorf("layerConfigEqual compares %s, which no update or reorder write carries", tc.field)
 				}
 			} else if layerConfigEqual(before, after) {
 				t.Fatalf("%s: the case mutated nothing, so it tests nothing", tc.field)
