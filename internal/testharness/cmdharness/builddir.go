@@ -3,6 +3,7 @@ package cmdharness
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -121,7 +122,7 @@ func (r *buildRoot) release() {
 	if r.dir == "" {
 		return
 	}
-	if err := os.RemoveAll(r.dir); err != nil {
+	if err := removeBuildDir(r.dir); err != nil {
 		log.Printf("cmdharness: remove the build directory %s: %v", r.dir, err)
 	}
 	if r.lock != nil {
@@ -135,6 +136,7 @@ func (r *buildRoot) release() {
 // lock file always finds it locked while the owner runs. A platform without
 // advisory locks gets no lock file, and the sweep leaves its directories alone.
 func holdLock(dir string) (*os.File, error) {
+	// canLock is a constant, so this arm runs only in a build without flock.
 	if !canLock {
 		return nil, nil
 	}
@@ -142,6 +144,9 @@ func holdLock(dir string) (*os.File, error) {
 	f, err := os.Create(tmp)
 	if err != nil {
 		return nil, err
+	}
+	if afterLockCreate != nil {
+		afterLockCreate(dir)
 	}
 	if err := lockFile(f); err != nil {
 		_ = f.Close()
@@ -162,6 +167,8 @@ func holdLock(dir string) (*os.File, error) {
 // being set up by its owner or was written by a harness version that took no
 // lock, whose owner cannot be told apart from a running one.
 func sweepAbandoned(tmp string) {
+	// canLock is a constant, so this arm runs only in a build without flock,
+	// where an abandoned directory cannot be told from a live one.
 	if !canLock {
 		return
 	}
@@ -186,14 +193,57 @@ func removeIfAbandoned(dir string) {
 	if lockFile(f) != nil {
 		return
 	}
-	held, err := f.Stat()
-	if err != nil {
+	if afterSweepLock != nil {
+		afterSweepLock(dir)
+	}
+	// Stat of the open descriptor fails only on an I/O error, which takes the
+	// same skip as a replaced lock file.
+	held, heldErr := f.Stat()
+	cur, curErr := os.Stat(path)
+	if heldErr != nil || curErr != nil || !os.SameFile(held, cur) {
 		return
 	}
-	if cur, err := os.Stat(path); err != nil || !os.SameFile(held, cur) {
-		return
-	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := removeBuildDir(dir); err != nil {
 		log.Printf("cmdharness: remove the abandoned build directory %s: %v", dir, err)
 	}
 }
+
+// removeBuildDir removes dir and removes its lock file last. A process killed
+// partway through therefore leaves the lock file beside whatever remains, and a
+// later sweep still recognizes the directory and removes the rest. A plain
+// os.RemoveAll deletes entries in directory order and can strand a binary in
+// a directory whose lock file is already gone. A missing dir is not an error,
+// because a concurrent sweep may have removed it first.
+func removeBuildDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		if e.Name() == lockName {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return os.RemoveAll(dir)
+}
+
+// Test hooks that force the interleavings the lock protocol guards against.
+// Both are nil outside the package's tests.
+var (
+	// afterLockCreate runs in holdLock after the lock file exists and before it
+	// is locked, where a sweep must not take the directory for abandoned.
+	afterLockCreate func(dir string)
+	// afterSweepLock runs in removeIfAbandoned after the sweep locks a lock file
+	// and before it checks that the file is still the one at the lock path.
+	afterSweepLock func(dir string)
+)
