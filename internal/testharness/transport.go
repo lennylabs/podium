@@ -49,26 +49,21 @@ func CloseIdleDuringBodilessResponse(t testing.TB, tr *http.Transport) error {
 		w.WriteHeader(http.StatusNotModified)
 	}))
 	defer srv.Close()
+	return closeIdleDuring(tr, srv.URL, closeIdleHoldLimit)
+}
+
+// closeIdleDuring sends one GET to target through tr, closes tr's idle
+// connections from the PutIdleConn hook, and holds the read loop until the
+// request returns or holdLimit passes. It returns the request's error, or an
+// error when the answer is not a 304.
+func closeIdleDuring(tr *http.Transport, target string, holdLimit time.Duration) error {
 	returned := make(chan struct{})
 	defer close(returned)
-	trace := &httptrace.ClientTrace{PutIdleConn: func(err error) {
-		if err != nil {
-			// The connection did not enter the pool, as with keep-alives
-			// off, so there is no window to close it in.
-			return
-		}
-		tr.CloseIdleConnections()
-		timer := time.NewTimer(closeIdleHoldLimit)
-		defer timer.Stop()
-		select {
-		case <-returned:
-		case <-timer.C:
-		}
-	}}
+	trace := &httptrace.ClientTrace{PutIdleConn: closeIdleHook(tr, returned, holdLimit)}
 	ctx := httptrace.WithClientTrace(context.Background(), trace)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("build the request: %w", err)
 	}
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
@@ -79,4 +74,31 @@ func CloseIdleDuringBodilessResponse(t testing.TB, tr *http.Transport) error {
 		return fmt.Errorf("status %d, want %d", resp.StatusCode, http.StatusNotModified)
 	}
 	return nil
+}
+
+// closeIdleHook returns the PutIdleConn hook closeIdleDuring installs. For a
+// connection that entered the idle pool it closes tr's idle connections and
+// holds the read loop until returned closes or holdLimit passes. For one
+// that did not, which net/http reports with the pool's error, such as a full
+// pool for the host, there is no window, and the hook returns at once
+// without closing anything. With keep-alives off net/http does not call the
+// hook at all.
+func closeIdleHook(tr *http.Transport, returned <-chan struct{}, holdLimit time.Duration) func(error) {
+	return func(err error) {
+		if err != nil {
+			return
+		}
+		tr.CloseIdleConnections()
+		holdUntil(returned, holdLimit)
+	}
+}
+
+// holdUntil blocks until done closes or limit passes.
+func holdUntil(done <-chan struct{}, limit time.Duration) {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
