@@ -187,13 +187,14 @@ func compileBinary(binary, out string, tagged bool, lock *os.File) (string, erro
 	cmd := exec.Command("go", args...)
 	cmd.Dir = repo
 	// GOTMPDIR keeps the go command's work directory inside the build
-	// directory, so a build cut short by a killed test process leaves its work
+	// directory, and TMPDIR does the same for the temp directory the linker
+	// creates, so a build cut short by a killed test process leaves its work
 	// files where the sweep removes them. The lock is passed to the go command
 	// as an extra descriptor, so the directory stays locked while a build
 	// outlives a killed test process. Without it a sweep could remove the
 	// directory under the orphaned build, which then writes its binary into a
 	// recreated directory with no lock file that no sweep removes.
-	cmd.Env = append(os.Environ(), "GOTMPDIR="+filepath.Dir(out))
+	cmd.Env = append(os.Environ(), "GOTMPDIR="+filepath.Dir(out), "TMPDIR="+filepath.Dir(out))
 	if lock != nil {
 		cmd.ExtraFiles = []*os.File{lock}
 	}

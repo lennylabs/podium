@@ -10,7 +10,7 @@ import (
 // goShimEnv names the directory the go shim records into and waits on.
 const goShimEnv = "PODIUM_CMDHARNESS_GO_SHIM"
 
-// goShimScript stands in for `go build`. It records its GOTMPDIR, signals that
+// goShimScript stands in for `go build`. It records its GOTMPDIR and TMPDIR, signals that
 // it started, waits for the test to open its gate, and then writes the -o
 // output, creating the output's directory as go build does. Its own output goes
 // to /dev/null, as a Linux build prints nothing, so a killed parent's closed
@@ -19,6 +19,7 @@ const goShimEnv = "PODIUM_CMDHARNESS_GO_SHIM"
 const goShimScript = `#!/bin/sh
 exec >/dev/null 2>&1
 printf '%s' "$GOTMPDIR" > "$` + goShimEnv + `/gotmpdir"
+printf '%s' "$TMPDIR" > "$` + goShimEnv + `/tmpdir"
 : > "$` + goShimEnv + `/started"
 i=0
 while [ ! -e "$` + goShimEnv + `/gate" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
@@ -115,10 +116,10 @@ func TestCompileBinary_OrphanedBuildKeepsItsDirectoryLocked(t *testing.T) {
 	}
 }
 
-// TestCompileBinary_WorkDirInsideTheBuildDirectory pins GOTMPDIR: the go
-// command's work directory lands inside the build directory, so a build cut
-// short leaves its go-build work files where the sweep removes them rather than
-// in the shared temp dir.
+// TestCompileBinary_WorkDirInsideTheBuildDirectory pins GOTMPDIR and TMPDIR:
+// the go command's go-build work directory and the linker's go-link temp
+// directory land inside the build directory, so a build cut short leaves its
+// work files where the sweep removes them rather than in the shared temp dir.
 func TestCompileBinary_WorkDirInsideTheBuildDirectory(t *testing.T) {
 	tmp := t.TempDir()
 	shim := newGoShim(t)
@@ -136,8 +137,16 @@ func TestCompileBinary_WorkDirInsideTheBuildDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Dir(bins[0]); string(got) != want {
+	want := filepath.Dir(bins[0])
+	if string(got) != want {
 		t.Fatalf("go build ran with GOTMPDIR=%q, want the build directory %q", got, want)
+	}
+	got, err = os.ReadFile(filepath.Join(shim.dir, "tmpdir"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatalf("go build ran with TMPDIR=%q, want the build directory %q", got, want)
 	}
 }
 
