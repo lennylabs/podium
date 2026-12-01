@@ -194,9 +194,16 @@ def http_bundle_fetcher(
     """
     limit = (max_bytes + 2) // 3 * 4 + _RESPONSE_SLACK
 
-    def fetch(digest: str) -> bytes:
+    def fetch(digest: str, credential: str | None = None) -> bytes:
         url = base_url.rstrip("/") + "/v1/attestations/" + urllib.parse.quote(digest, safe=":")
-        req = urllib.request.Request(url, headers=headers())
+        h = headers()
+        if credential is not None:
+            # The checker names the credential it keeps the bundle under, so
+            # the request sends exactly that one and no other.
+            h.pop("Authorization", None)
+            if credential:
+                h["Authorization"] = f"Bearer {credential}"
+        req = urllib.request.Request(url, headers=h)
         held: dict[str, object] = {}
 
         def run() -> None:
@@ -246,20 +253,33 @@ class Checker:
 
     ``fetch`` returns a bundle's bytes by digest. Verification results are
     memoized by the bundle's digest and the root digest or key identifier,
-    and bundles by digest, for the life of the client. It is safe for
-    concurrent use.
+    and bundles by digest and credential, for the life of the client. When
+    ``credential`` is set, it returns the client's current token, and
+    ``fetch`` takes that token as a second argument and sends it: a bundle is
+    kept under the token that fetched it and read only under that token,
+    because the registry decides per caller whether it serves a bundle
+    (§7.3.5). It is safe for concurrent use.
     """
 
     _MAX_MEMO = 1024
 
-    def __init__(self, pol: policy.Policy, fetch: Callable[[str], bytes] | None, max_bytes: int = DEFAULT_MAX_BYTES) -> None:
+    def __init__(
+        self,
+        pol: policy.Policy,
+        fetch: Callable[..., bytes] | None,
+        max_bytes: int = DEFAULT_MAX_BYTES,
+        credential: Callable[[], str] | None = None,
+    ) -> None:
         self.policy = pol
         self.fetch_bundle = fetch
         self.max_bytes = max_bytes
+        self._credential = credential
         # _lock guards _memo and _bundles.
         self._lock = threading.Lock()
         self._memo: dict[str, tuple[bundles.Verified | None, bundles.BundleRefusal | None]] = {}
-        self._bundles: dict[str, bytes] = {}
+        # _bundles keys each bundle by the credential that fetched it and its
+        # digest (§4.7.11 step 8).
+        self._bundles: dict[tuple[str, str], bytes] = {}
 
     def verify(self, requested_id: str, pin: str, rec: Mapping[str, Any], members: Mapping[str, Any]) -> Result:
         """Run the procedure on one record and return its result.
@@ -348,11 +368,24 @@ class Checker:
         raise fail(CODE_ATTESTATION_MISSING, "", "no referenced bundle can be read")
 
     def _bundle(self, digest: str) -> bytes:
+        """Return the bundle of digest under the client's current credential.
+
+        The credential is read once, the lookup and the fetch both use it, and
+        a fetched bundle is kept under it, so a token that changes during the
+        fetch does not move one identity's bundle to another.
+
+        Spec: §4.7.11 (Attestation check step 8), §7.3.5
+        """
+        cred = self._credential() if self._credential is not None else ""
+        key = (cred, digest)
         with self._lock:
-            cached = self._bundles.get(digest)
+            cached = self._bundles.get(key)
         if cached is not None:
             return cached
-        raw = self.fetch_bundle(digest)  # type: ignore[misc]
+        if self._credential is not None:
+            raw = self.fetch_bundle(digest, cred)  # type: ignore[misc]
+        else:
+            raw = self.fetch_bundle(digest)  # type: ignore[misc]
         if attestation_digest(raw) == digest and len(raw) <= self.max_bytes:
             with self._lock:
                 # The cache holds at most 256 bundles and 16 bundles of the
@@ -360,7 +393,7 @@ class Checker:
                 total = sum(len(b) for b in self._bundles.values())
                 if len(self._bundles) >= 256 or total + len(raw) > 16 * self.max_bytes:
                     self._bundles.clear()
-                self._bundles[digest] = raw
+                self._bundles[key] = raw
         return raw
 
     def _apply_rule(self, m: policy.RuleMatch, fetched: list[tuple[str, bytes]], res: Result) -> None:
