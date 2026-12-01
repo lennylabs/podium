@@ -18,18 +18,18 @@ type takeoverFaultStore struct {
 
 var errTakeoverFault = errors.New("store unavailable")
 
-func (s *takeoverFaultStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending) ([]store.TakenRow, error) {
+func (s *takeoverFaultStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending, claim store.LayerClaim) ([]store.TakenRow, error) {
 	if put == nil && s.failUnchangedTake {
 		return nil, errTakeoverFault
 	}
-	return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending)
+	return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending, claim)
 }
 
-func (s *takeoverFaultStore) PutDependency(ctx context.Context, tenantID string, edge store.DependencyEdge) error {
+func (s *takeoverFaultStore) PutDependency(ctx context.Context, tenantID string, edge store.DependencyEdge, claim string) error {
 	if s.failEdges {
 		return errTakeoverFault
 	}
-	return s.Store.PutDependency(ctx, tenantID, edge)
+	return s.Store.PutDependency(ctx, tenantID, edge, claim)
 }
 
 // seedBobRow stores a row of ops/x that bob's user-defined layer holds beside
@@ -57,7 +57,6 @@ func TestTakeover_StoreFaultsFailTheCycle(t *testing.T) {
 		priorOrg bool
 	}{
 		"takeover of an unchanged version": {fault: takeoverFaultStore{failUnchangedTake: true}, priorOrg: true},
-		"edges of an unchanged version":    {fault: takeoverFaultStore{failEdges: true}, priorOrg: true},
 		"edges of a stored version":        {fault: takeoverFaultStore{failEdges: true}},
 	} {
 		t.Run(name, func(t *testing.T) {

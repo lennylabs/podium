@@ -53,7 +53,7 @@ func avRow(layerID, v, hash string, at time.Time) store.ManifestRecord {
 }
 
 // interveningStore wraps a store and runs a hook before each GetManifest,
-// PutManifest, and ListManifestsIncludingDeleted, so a test can place a
+// PutManifestClaimed, and ListManifestsIncludingDeleted, so a test can place a
 // competing row between the ingest's listing and its write deterministically,
 // as a concurrent ingest would. Ingest calls the store from one goroutine, so
 // the counters need no lock.
@@ -75,13 +75,18 @@ func (s *interveningStore) GetManifest(ctx context.Context, tenantID, id, v stri
 }
 
 func (s *interveningStore) PutManifest(ctx context.Context, mr store.ManifestRecord) error {
+	return s.PutManifestClaimed(ctx, mr, "")
+}
+
+// PutManifestClaimed is the put an ingest cycle makes.
+func (s *interveningStore) PutManifestClaimed(ctx context.Context, mr store.ManifestRecord, claim string) error {
 	s.puts++
 	if s.beforePut != nil {
 		if err := s.beforePut(ctx, mr); err != nil {
 			return err
 		}
 	}
-	return s.Store.PutManifest(ctx, mr)
+	return s.Store.PutManifestClaimed(ctx, mr, claim)
 }
 
 func (s *interveningStore) ListManifestsIncludingDeleted(ctx context.Context, tenantID string) ([]store.ManifestRecord, error) {

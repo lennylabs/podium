@@ -59,12 +59,19 @@ func (s *attStore) ListManifests(ctx context.Context, tenant string) ([]store.Ma
 }
 
 // attFixture stores a verified version of a public layer with one link.
-func attFixture(t *testing.T) (*attStore, string) {
+func attFixture(t *testing.T, layers ...store.LayerConfig) (*attStore, string) {
 	t.Helper()
 	ctx := context.Background()
 	st := store.NewMemory()
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatal(err)
+	}
+	// A layer the case registers is registered before its version is stored,
+	// as an ingest requires (§8.4).
+	for _, lc := range layers {
+		if err := st.PutLayerConfig(ctx, lc); err != nil {
+			t.Fatal(err)
+		}
 	}
 	at := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	m := storetest.Seal(t, store.ManifestRecord{TenantID: "t", ArtifactID: "a/x", Version: "1.0.0", Type: "agent", Layer: "L",

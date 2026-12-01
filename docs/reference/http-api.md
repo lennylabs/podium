@@ -723,7 +723,7 @@ GET /v1/dependents?id={id}
 **Notes.**
 
 - A stored edge of any other kind is never returned and never counts toward the search ranking signal.
-- An edge is returned only when the caller can see both of its endpoints: the artifact that declared the relation and the artifact it names.
+- An edge is returned only when the caller can see both of its endpoints: the artifact that declared the relation and the artifact it names. The layer whose version recorded the edge must serve the declaring artifact to the caller, so an edge of a removed artifact, or of an unregistered layer, is not returned for another layer that publishes the same ID.
 - A query against an artifact the caller cannot see answers `200 {"edges":[]}`. That is the same response as a query against an artifact that does not exist or that nothing depends on. The endpoint filters rather than refuses, so it returns no `visibility.denied` error.
 - The search ranking signal counts dependents across the tenant and is not filtered.
 

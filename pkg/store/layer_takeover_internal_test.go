@@ -35,14 +35,15 @@ func TestTakeArtifact_StatementFailureChangesNothing(t *testing.T) {
 				t.Fatalf("drop %s: %v", table, err)
 			}
 			put := ManifestRecord{TenantID: "t", ArtifactID: "x", Version: "2.0.0", Layer: "org", ContentHash: "sha256:org"}
-			if _, err := s.TakeArtifact(ctx, "t", "x", &put, nil); err == nil {
+			if _, err := s.TakeArtifact(ctx, "t", "x", &put, nil, LayerClaim{}); err == nil {
 				t.Fatalf("takeover without %s: got nil, want an error", table)
 			}
-			if got, err := s.GetManifest(ctx, "t", "x", "1.0.0"); err != nil || got.Layer != "bob" {
-				t.Errorf("bob's row = %+v, %v; want it kept", got, err)
-			}
-			if _, err := s.GetManifest(ctx, "t", "x", "2.0.0"); err == nil {
-				t.Errorf("org's version was stored by a failed takeover")
+			// The rows are read directly: the served read joins the layer
+			// table, which one case drops (§8.4).
+			var layers string
+			if err := s.db.QueryRowContext(ctx, `SELECT group_concat(version || '@' || layer) FROM manifests
+				WHERE tenant_id = 't' AND artifact_id = 'x' AND deleted_at IS NULL`).Scan(&layers); err != nil || layers != "1.0.0@bob" {
+				t.Errorf("rows of x after a failed takeover = %q, %v; want bob's row alone", layers, err)
 			}
 		})
 	}
