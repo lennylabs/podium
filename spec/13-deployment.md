@@ -446,6 +446,8 @@ For **client-side** configuration (`sync.yaml`, `defaults.registry`, profiles, s
 
 Backend selections and their per-backend config values can be set as environment variables, command-line flags, or entries in `registry.yaml`. **Server-side precedence: CLI flag > env var > config file.** All env vars below are also valid config-file keys (snake-cased under the relevant section); a complete YAML example follows the per-backend tables. (Client-side precedence is similar but adds project and project-local config files between env vars and the user-level file; see §7.5.2.)
 
+An env var that holds a value takes precedence over its config-file key whatever the value, including a value such as `0` that selects the setting's default, so the file key applies only while the variable holds no value. A variable set to the empty string, or to white space alone, holds no value and counts as unset, so the config-file key applies, except for `PODIUM_EMBEDDING_PROVIDER` and `PODIUM_VECTOR_BACKEND`. For those two, the empty string is a value: it selects no embedding provider and no vector backend, and the config-file `embedding_provider.type` and `vector_backend.type` do not apply.
+
 `podium config show --server` prints each resolved setting with the source of its value. The source is the name of the environment variable that set the value, `registry.yaml:` followed by the dotted config-file key when the file set it, such as `registry.yaml:store.dsn` for the setting shown as `store.postgres_dsn`, and `default` when neither did. The source names what set the value shown, so `PODIUM_NO_EMBEDDINGS` is the source of the vector backend and the embedding provider whenever it sets them to `none`. Each value shown is the value in effect: a setting whose zero or empty value selects a default, such as `PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS`, `PODIUM_MAX_USER_LAYERS`, or the claim names of §6.3.3, shows that default, and the embedding model shows the model the selected provider uses.
 
 The same values apply on the MCP server when it's configured to use `LocalSearchProvider` against an external backend (§6.4.1); the workspace-side process reads the same env-var names.
@@ -485,7 +487,7 @@ The choice of backend is transparent to the response shape: both produce `{presi
 
 ### Vector backend
 
-Selected via `PODIUM_VECTOR_BACKEND` (`pgvector` | `sqlite-vec` | `pinecone` | `weaviate-cloud` | `qdrant-cloud`).
+Selected via `PODIUM_VECTOR_BACKEND` (`pgvector` | `sqlite-vec` | `pinecone` | `weaviate-cloud` | `qdrant-cloud`). Setting it to the empty string selects no vector backend; search is BM25-only.
 
 `pgvector` and `sqlite-vec` reuse the metadata-store connection. No additional config.
 
