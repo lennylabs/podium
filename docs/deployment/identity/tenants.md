@@ -10,7 +10,7 @@ The tenant boundary is the org. Each org has its own layer list, admin grants, a
 
 ## Single-tenant and multi-tenant
 
-A single-tenant registry is a single-node or clustered registry started without `PODIUM_MULTI_TENANT`. It binds every request to the `default` org and does not consult the caller's organization value. It rejects every tenant-management request with `registry.tenant_management_unavailable`, so it holds no other tenant.
+A single-tenant registry is a single-node or clustered registry started without `PODIUM_MULTI_TENANT`. It binds every request to the `default` org and does not route by the caller's organization value, so `organization: true` admits every caller the identity provider authenticates. `PODIUM_EXPECTED_ORGANIZATION` restricts such a registry to one organization, as [Organization visibility](../content/access-control#organization-visibility) describes. It rejects every tenant-management request with `registry.tenant_management_unavailable`, so it holds no other tenant.
 
 A multi-tenant registry routes each request to the tenant its caller's organization names. Enable multi-tenant mode with `PODIUM_MULTI_TENANT=true`. The registry always provisions the `default` org, and an instance operator provisions every other tenant at runtime.
 

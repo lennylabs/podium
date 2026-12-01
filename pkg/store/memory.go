@@ -14,7 +14,7 @@ type Memory struct {
 	mu        sync.Mutex
 	tenants   map[string]Tenant
 	manifests map[string]ManifestRecord
-	deps      map[string][]DependencyEdge
+	deps      map[string][]storedEdge
 	admins    map[string]AdminGrant // key: userID + "/" + orgID
 	// operators holds instance-level operator grants (§4.7.1 Operator
 	// role), keyed by identity with no org scope.
@@ -48,7 +48,7 @@ func NewMemory() *Memory {
 	return &Memory{
 		tenants:       map[string]Tenant{},
 		manifests:     map[string]ManifestRecord{},
-		deps:          map[string][]DependencyEdge{},
+		deps:          map[string][]storedEdge{},
 		admins:        map[string]AdminGrant{},
 		operators:     map[string]bool{},
 		layers:        map[string]LayerConfig{},
@@ -175,49 +175,78 @@ func (s *Memory) DeactivateTenant(_ context.Context, id string) error {
 
 // PutManifest enforces the immutability invariant: the same
 // (tenant, id, version) with a different content hash is rejected.
-func (s *Memory) PutManifest(_ context.Context, rec ManifestRecord) error {
+func (s *Memory) PutManifest(ctx context.Context, rec ManifestRecord) error {
+	return s.PutManifestClaimed(ctx, rec, "")
+}
+
+// PutManifestClaimed puts rec as PutManifest does while the live layer
+// rec.Layer holds claim, checked under the store lock. An empty claim puts
+// unconditionally.
+//
+// Spec: §7.3.1 (Removed artifacts)
+func (s *Memory) PutManifestClaimed(_ context.Context, rec ManifestRecord, claim string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if claim != "" && !s.holdsClaimLocked(rec.TenantID, rec.Layer, claim) {
+		return ErrIngestSuperseded
+	}
+	return s.placeManifestLocked(rec, nil)
+}
+
+// placeManifestLocked is the put PutManifest, PutManifestWithVectorPending,
+// and TakeArtifact share, under the store lock. It stores rec, restores a
+// tombstoned row of rec's layer with rec's hash, or classifies the row that
+// holds the key. With pending set, it writes the outbox row when it stored or
+// restored the manifest, and not on an idempotent put.
+func (s *Memory) placeManifestLocked(rec ManifestRecord, pending *VectorPending) error {
+	write, err := s.putDecisionLocked(rec)
+	if err != nil || !write {
+		return err
+	}
+	s.writeManifestLocked(rec, pending)
+	return nil
+}
+
+// putDecisionLocked classifies a put of rec against the row that holds its
+// key: write is true for a free key and for a tombstoned row of rec's layer
+// with rec's hash, which the put restores, and false for the same bytes put
+// again on a live row, an idempotent no-op whose outbox row stands. A
+// refused put returns the classification's error.
+func (s *Memory) putDecisionLocked(rec ManifestRecord) (write bool, err error) {
+	existing, ok := s.manifests[mkey(rec.TenantID, rec.ArtifactID, rec.Version)]
+	if !ok {
+		return true, nil
+	}
+	if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer); err != nil {
+		return false, err
+	}
+	// Spec: §7.3.1 (Removed artifacts) — the same bytes put again by the
+	// layer that contributed a tombstoned row restore it as this put states
+	// it, and a restored row is queued again, as a new one is.
+	return existing.DeletedAt != nil, nil
+}
+
+// writeManifestLocked stores rec, and pending when it is set, under rec's key.
+func (s *Memory) writeManifestLocked(rec ManifestRecord, pending *VectorPending) {
 	stampDeprecation(&rec)
 	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
-	if existing, ok := s.manifests[key]; ok {
-		if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer, existing.DeletedAt != nil); err != nil {
-			return err
-		}
-		// Spec: §7.3.1 (Removed artifacts) — the same bytes put again by the
-		// layer that contributed a tombstoned row restore it as this put
-		// states it.
-		if existing.DeletedAt != nil {
-			s.manifests[key] = rec
-		}
-		// Same content hash on a live row is a no-op (idempotent ingest).
-		return nil
-	}
 	s.manifests[key] = rec
-	return nil
+	if pending != nil {
+		s.vectorPending[key] = *pending
+	}
 }
 
 // PutManifestWithVectorPending commits the manifest and the §4.7.2 outbox row
 // atomically (under the single store lock). The pending row is written only
 // when the manifest is newly inserted, so an idempotent re-ingest does not
 // re-queue an unchanged artifact.
-func (s *Memory) PutManifestWithVectorPending(_ context.Context, rec ManifestRecord, pending VectorPending) error {
+func (s *Memory) PutManifestWithVectorPending(_ context.Context, rec ManifestRecord, pending VectorPending, claim string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	stampDeprecation(&rec)
-	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
-	if existing, ok := s.manifests[key]; ok {
-		if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer, existing.DeletedAt != nil); err != nil {
-			return err
-		}
-		if existing.DeletedAt == nil {
-			return nil // idempotent; an existing pending row stands
-		}
-		// A restored row is queued again, as a new one is.
+	if claim != "" && !s.holdsClaimLocked(rec.TenantID, rec.Layer, claim) {
+		return ErrIngestSuperseded
 	}
-	s.manifests[key] = rec
-	s.vectorPending[key] = pending
-	return nil
+	return s.placeManifestLocked(rec, &pending)
 }
 
 // ListVectorPending returns up to limit eligible outbox rows, oldest first.
@@ -292,11 +321,22 @@ func (s *Memory) GetManifest(_ context.Context, tenantID, artifactID, version st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.manifests[mkey(tenantID, artifactID, version)]
-	if !ok || rec.DeletedAt != nil {
-		// A soft-deleted manifest is hidden from normal reads (§8.4).
+	if !ok || rec.DeletedAt != nil || s.layerUnregisteredLocked(tenantID, rec.Layer) {
+		// A soft-deleted manifest, and one of an unregistered layer, is
+		// hidden from normal reads (§8.4).
 		return ManifestRecord{}, ErrNotFound
 	}
 	return rec, nil
+}
+
+// layerUnregisteredLocked reports whether the store holds layerID's row
+// soft-deleted. The caller holds s.mu.
+//
+// Spec: §8.4 — no read serves a row of an unregistered layer, whatever the
+// state of the row itself.
+func (s *Memory) layerUnregisteredLocked(tenantID, layerID string) bool {
+	cfg, ok := s.layers[layerKey(tenantID, layerID)]
+	return ok && cfg.DeletedAt != nil
 }
 
 // RehashManifest rewrites one row's content hash and signature under the
@@ -376,7 +416,7 @@ func (s *Memory) listManifests(tenantID string, includeDeleted bool) ([]Manifest
 	defer s.mu.Unlock()
 	var out []ManifestRecord
 	for _, rec := range s.manifests {
-		if rec.TenantID == tenantID && (includeDeleted || rec.DeletedAt == nil) {
+		if rec.TenantID == tenantID && (includeDeleted || (rec.DeletedAt == nil && !s.layerUnregisteredLocked(tenantID, rec.Layer))) {
 			out = append(out, rec)
 		}
 	}
@@ -437,12 +477,31 @@ func (s *Memory) ListDomains(_ context.Context, tenantID string) ([]DomainRecord
 	return out, nil
 }
 
-// PutDependency records a dependency edge.
-func (s *Memory) PutDependency(_ context.Context, tenantID string, edge DependencyEdge) error {
+// PutDependency records a dependency edge while the live layer edge.Layer
+// holds claim, checked under the store lock. An empty claim records it
+// unconditionally.
+func (s *Memory) PutDependency(_ context.Context, tenantID string, edge DependencyEdge, claim string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.deps[tenantID] = append(s.deps[tenantID], edge)
+	if claim != "" && !s.holdsClaimLocked(tenantID, edge.Layer, claim) {
+		return ErrIngestSuperseded
+	}
+	s.deps[tenantID] = append(s.deps[tenantID], storedEdge{edge: edge})
 	return nil
+}
+
+// servedEdgesLocked returns the tenant's edges that are not tombstoned and
+// whose layer is not soft-deleted. The caller holds s.mu.
+//
+// Spec: §8.4, §4.7.3
+func (s *Memory) servedEdgesLocked(tenantID string) []DependencyEdge {
+	var out []DependencyEdge
+	for _, e := range s.deps[tenantID] {
+		if e.deletedAt == nil && !s.layerUnregisteredLocked(tenantID, e.edge.Layer) {
+			out = append(out, e.edge)
+		}
+	}
+	return out
 }
 
 // DependentsOf returns every §4.7.3 edge ending at artifactID.
@@ -450,7 +509,7 @@ func (s *Memory) DependentsOf(_ context.Context, tenantID, artifactID string) ([
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []DependencyEdge
-	for _, e := range s.deps[tenantID] {
+	for _, e := range s.servedEdgesLocked(tenantID) {
 		if e.To == artifactID && isIndexedEdgeKind(e.Kind) {
 			out = append(out, e)
 		}
@@ -466,7 +525,7 @@ func (s *Memory) DependencyInDegree(_ context.Context, tenantID string) (map[str
 	// that both delegates to a target and names it under mcpServers counts
 	// once. An edge of a kind §4.7.3 does not define is not read.
 	sources := map[string]map[string]struct{}{}
-	for _, e := range s.deps[tenantID] {
+	for _, e := range s.servedEdgesLocked(tenantID) {
 		if e.To == "" || e.From == "" || !isIndexedEdgeKind(e.Kind) {
 			continue
 		}
@@ -543,8 +602,9 @@ func (s *Memory) IsOperator(_ context.Context, identity string) (bool, error) {
 
 func layerKey(tenantID, id string) string { return tenantID + "/" + id }
 
-// PutLayerConfig inserts or replaces a layer config. The map holds the
-// registered bytes in Repo and no RegisteredRepo. The memory store has no
+// PutLayerConfig is the registration write: it inserts the row, or replaces
+// the held row, live or soft-deleted, with cfg, its tombstone included. The
+// map holds the registered bytes in Repo and no RegisteredRepo. The memory store has no
 // repo_userinfo slot and nothing reads its map but this file, so it does not
 // take the two-column form the SQL stores write.
 //
@@ -554,8 +614,22 @@ func (s *Memory) PutLayerConfig(_ context.Context, cfg LayerConfig) error {
 	if err != nil {
 		return err
 	}
+	// Spec: §7.3.1 (Writes on an unregistered layer) — a registration stamps
+	// created_at, as the SQL stores do, so a write built from a row of an
+	// earlier registration of the ID never matches it.
+	if cfg.CreatedAt.IsZero() {
+		cfg.CreatedAt = time.Now().UTC()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Spec: §8.4 — a registration over a layer the store holds no live row
+	// for first tombstones the rows still live under the ID.
+	switch held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]; {
+	case !ok:
+		s.tombstoneLayerRowsLocked(cfg.TenantID, cfg.ID, time.Now().UTC())
+	case held.DeletedAt != nil:
+		s.tombstoneLayerRowsLocked(cfg.TenantID, cfg.ID, *held.DeletedAt)
+	}
 	s.putLayerLocked(cfg)
 	return nil
 }
@@ -577,7 +651,8 @@ func storedLayerForm(cfg LayerConfig) (LayerConfig, error) {
 	return cfg, nil
 }
 
-// putLayerLocked stores cfg. The caller holds s.mu.
+// putLayerLocked stores cfg, its tombstone included: the registration write.
+// The caller holds s.mu.
 //
 // Spec: §4.7.11 (Attestation record) — the write keeps the stored record, of
 // a live row or a soft-deleted one, whatever the caller passes.
@@ -585,6 +660,37 @@ func (s *Memory) putLayerLocked(cfg LayerConfig) {
 	key := layerKey(cfg.TenantID, cfg.ID)
 	cfg.AttestationRecord = s.layers[key].AttestationRecord
 	s.layers[key] = cfg
+}
+
+// liveLayerLocked returns the live row of cfg's layer and whether one exists
+// for the registration cfg was read from, which created_at tells apart. The
+// caller holds s.mu.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (s *Memory) liveLayerLocked(cfg LayerConfig) (LayerConfig, bool) {
+	held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]
+	return held, ok && held.DeletedAt == nil && sameRegistration(held.CreatedAt, cfg.CreatedAt)
+}
+
+// sameRegistration reports whether a held row and a row a writer read belong
+// to one registration of the layer ID. A registration stamps created_at, and
+// every other layer write carries the value it read, so an unregister followed
+// by a registration under the same ID changes it.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func sameRegistration(held, read time.Time) bool {
+	return held.Equal(read)
+}
+
+// putLiveLayerLocked stores cfg over a live row and keeps that row live,
+// whatever tombstone cfg carries: only an unregister, a restore, and a
+// registration change it. The caller holds s.mu and has checked that the row
+// is live.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (s *Memory) putLiveLayerLocked(cfg LayerConfig) {
+	cfg.DeletedAt = nil
+	s.putLayerLocked(cfg)
 }
 
 // GetLayerConfig returns the layer or ErrNotFound.
@@ -648,12 +754,7 @@ func (s *Memory) DeleteLayerConfig(_ context.Context, tenantID, id string) error
 	cfg.DeletedAt = &now
 	s.layers[layerKey(tenantID, id)] = cfg
 	delete(s.ingestClaims, layerKey(tenantID, id))
-	for key, rec := range s.manifests {
-		if rec.TenantID == tenantID && rec.Layer == id && rec.DeletedAt == nil {
-			rec.DeletedAt = &now
-			s.manifests[key] = rec
-		}
-	}
+	s.tombstoneLayerRowsLocked(tenantID, id, now)
 	return nil
 }
 
@@ -673,12 +774,7 @@ func (s *Memory) RestoreLayerConfig(_ context.Context, tenantID, id string) erro
 	unregisteredAt := *cfg.DeletedAt
 	cfg.DeletedAt = nil
 	s.layers[layerKey(tenantID, id)] = cfg
-	for key, rec := range s.manifests {
-		if rec.TenantID == tenantID && rec.Layer == id && rec.DeletedAt != nil && rec.DeletedAt.Equal(unregisteredAt) {
-			rec.DeletedAt = nil
-			s.manifests[key] = rec
-		}
-	}
+	s.restoreLayerRowsLocked(tenantID, id, unregisteredAt)
 	return nil
 }
 
@@ -707,21 +803,11 @@ func (s *Memory) PurgeExpiredLayerDeletions(_ context.Context, before time.Time)
 		if cfg.DeletedAt != nil && cfg.DeletedAt.Before(before) {
 			delete(s.layers, key)
 			n++
-			for mk, rec := range s.manifests {
-				if rec.TenantID == cfg.TenantID && rec.Layer == cfg.ID && rec.DeletedAt != nil {
-					delete(s.manifests, mk)
-				}
-			}
+			s.purgeLayerRowsLocked(cfg.TenantID, cfg.ID)
 			s.deleteLayerUsageLocked(cfg.TenantID, cfg.ID)
 		}
 	}
-	// Spec: §7.3.1 (Removed artifacts), §8.4 — a row tombstoned in a live
-	// layer ends its window on its own clock.
-	for mk, rec := range s.manifests {
-		if rec.DeletedAt != nil && rec.DeletedAt.Before(before) {
-			delete(s.manifests, mk)
-		}
-	}
+	s.purgeExpiredRowsLocked(before)
 	s.sweepAttestationsLocked()
 	return n, nil
 }
@@ -745,6 +831,14 @@ func (s *Memory) SoftDeleteArtifacts(_ context.Context, tenantID, layerID string
 			stamp := at
 			rec.DeletedAt = &stamp
 			s.manifests[key] = rec
+		}
+	}
+	// Spec: §7.3.1 (Removed artifacts) — the edges the removed versions
+	// recorded take the same time.
+	for i, e := range s.deps[tenantID] {
+		if e.edge.Layer == layerID && e.deletedAt == nil && ids[e.edge.From] {
+			stamp := at
+			s.deps[tenantID][i].deletedAt = &stamp
 		}
 	}
 	return nil

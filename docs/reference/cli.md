@@ -108,7 +108,7 @@ podium config show [--explain <key>] [--server] [--json]
 | Flag | Effect |
 |:--|:--|
 | `--explain <key>` | Print one key with its full resolution chain. |
-| `--server` | Print the resolved server configuration instead of the client `sync.yaml`. Each value shows its source: an environment variable, `registry.yaml`, or the default. API keys and DSNs are redacted. |
+| `--server` | Print the resolved server configuration instead of the client `sync.yaml`. Each value shows its source: an environment variable, `registry.yaml`, or the default. API keys and DSNs are redacted. A value the registry would refuse to start with, such as a `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` of `60s`, is shown as set and marked `(invalid)`, and its `config.invalid` refusal is printed on stderr as a warning; the command still exits 0. |
 | `--json` | Emit the output as JSON. |
 
 The command displays each `defaults` key that a scope sets, in the order `registry`, `harness`, `target`, `profile`, `verify_signatures`, and `on_unparseable`. It does not display `listing_budgets`. A `listing_budgets` value of the wrong YAML type fails the `sync.yaml` load in `podium sync` (see [Listing budget](#listing-budget)), and `podium config show` still displays the file's other keys and exits 0. A `sync.yaml` scope that cannot be read, does not parse, or holds a YAML anchor or alias makes the command print the error, with the file and, for an anchor, its line, and exit 1.
@@ -1959,6 +1959,8 @@ podium quota [--registry <url>]
 `--registry` defaults to `PODIUM_REGISTRY` and is required.
 
 The search QPS, materialization rate, and audit volume limits are the values the registry enforces against the caller's tenant, after the deployment default replaces a zero tenant value.
+
+The storage usage covers the whole tenant only for a tenant admin. For every other caller it covers the artifacts that caller can see, and the output's `usage.scope` reads `visible`. See [Quota](http-api#quota).
 
 ---
 

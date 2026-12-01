@@ -86,8 +86,8 @@ func NewFaultVectorStore(inner interface {
 	return &FaultVectorStore{FaultStore: NewFaultStore(inner), outbox: inner}
 }
 
-func (f *FaultVectorStore) PutManifestWithVectorPending(ctx context.Context, rec store.ManifestRecord, pending store.VectorPending) error {
-	return f.outbox.PutManifestWithVectorPending(ctx, rec, pending)
+func (f *FaultVectorStore) PutManifestWithVectorPending(ctx context.Context, rec store.ManifestRecord, pending store.VectorPending, claim string) error {
+	return f.outbox.PutManifestWithVectorPending(ctx, rec, pending, claim)
 }
 
 func (f *FaultVectorStore) ListVectorPending(ctx context.Context, limit int, now time.Time) ([]store.VectorPending, error) {

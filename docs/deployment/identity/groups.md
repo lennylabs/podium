@@ -22,7 +22,7 @@ A registry with no identity provider, or in public mode, admits every caller to 
 
 ## OIDC group claims with IdpGroupMapping
 
-Under `oidc-jwt`, the registry reads group membership from the token's `groups` claim, or from the claim that `PODIUM_OAUTH_GROUPS_CLAIM` (`identity_provider.groups_claim`) names. Under `injected-session-token` it reads the `groups` claim.
+Under `oidc-jwt`, the registry reads group membership from the token's `groups` claim, or from the claim that `PODIUM_OAUTH_GROUPS_CLAIM` (`identity_provider.groups_claim`) names. Under `injected-session-token` it reads the `groups` claim. Under every provider, the registry drops a group value that holds a control character, because no `groups:` visibility entry can name one.
 
 - The claim value is a JSON array of strings, or a single string when the IdP emits one group. A single string yields one group whose name is the whole value, and the registry does not split it on any separator.
 - Membership reflects the token as the IdP issued it. A membership change applies once the caller presents a newly issued token, after the next login or token refresh.

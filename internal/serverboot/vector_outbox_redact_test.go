@@ -60,7 +60,7 @@ func TestVectorOutbox_ErrorTextCarriesNoCredential(t *testing.T) {
 	}
 	rec := store.ManifestRecord{TenantID: "default", ArtifactID: "fin/a", Version: "1.0.0", ContentHash: "sha256:a", Type: "agent", Description: "d"}
 	pending := store.VectorPending{TenantID: "default", ArtifactID: "fin/a", Version: "1.0.0", Text: "d", EnqueuedAt: time.Now().UTC(), NextRetryAt: time.Now().UTC()}
-	if err := st.PutManifestWithVectorPending(ctx, rec, pending); err != nil {
+	if err := st.PutManifestWithVectorPending(ctx, rec, pending, ""); err != nil {
 		t.Fatalf("PutManifestWithVectorPending: %v", err)
 	}
 	cfg := &Config{

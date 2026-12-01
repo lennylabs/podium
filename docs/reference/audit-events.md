@@ -49,7 +49,7 @@ The client reports `caller.client` itself, and the registry does not verify it. 
 
 Read events and the events of write and administrative requests, including `user.erased`, carry `caller.client` when the request named its client. The following events carry none:
 
-- The events the ingest pipeline raises: `artifact.published`, `artifact.deprecated`, `artifact.signed`, `domain.published`, `layer.ingested`, `layer.history_rewritten`, `layer.attestation_verified`, `layer.attestation_failed`, `layer.attestation_mark_reset`, `layer.attestation_links_downgraded` when an ingest cycle records it, and `freeze.break_glass`. They carry no `caller.client` even when a reingest or webhook request triggered the ingest.
+- The events the ingest pipeline raises: `artifact.published`, `artifact.deprecated`, `artifact.signed`, `artifact.taken`, `domain.published`, `layer.ingested`, `layer.history_rewritten`, `layer.attestation_verified`, `layer.attestation_failed`, `layer.attestation_mark_reset`, `layer.attestation_links_downgraded` when an ingest cycle records it, and `freeze.break_glass`. They carry no `caller.client` even when a reingest or webhook request triggered the ingest.
 - Events raised without a request, such as the `user.erased` that `podium admin erase --local` writes.
 - Events about the registry as a whole, such as `audit.anchored`. This includes the `audit.anchored` the registry appends after an erasure while it serves the erase request.
 
@@ -72,6 +72,7 @@ The registry stream records the following events. Each carries the trace ID of t
 | `artifact.published` | A new `(artifact_id, version)` was ingested. |
 | `artifact.deprecated` | An ingested manifest set `deprecated: true`, or, for a skill, the `deprecated` value that its `SKILL.md` `metadata` and `ARTIFACT.md` resolve to is `true`. |
 | `artifact.signed` | An artifact version was signed. |
+| `artifact.taken` | An admin-defined layer's ingest took an artifact ID from a user-defined layer and permanently deleted that layer's versions of the ID. `target` is the artifact. The context carries the admin-defined layer in `layer`, the user-defined layer in `from_layer`, and the deleted versions, comma-separated, in `versions`. |
 | `domain.published` | A `DOMAIN.md` was added or changed. |
 | `layer.ingested` | A layer completed an ingest cycle. |
 | `layer.history_rewritten` | A force-push or history rewrite was detected on a `git`-source layer. |
@@ -84,7 +85,7 @@ The registry stream records the following events. Each carries the trace ID of t
 | `admin.granted` | An admin grant was added or revoked. |
 | `admin.visibility_override` | An admin read a layer's contents with a visibility override for diagnostics. |
 | `tenant.managed` | An operator created, updated, or deactivated a tenant. |
-| `visibility.denied` | A call was rejected because the requested resource was not visible. |
+| `visibility.denied` | A `load_artifact` request or a bulk-load item was answered as not found, whether the ID does not exist or is not visible to the caller. The record does not tell the two apart. |
 | `freeze.break_glass` | An admin used break-glass during a freeze window. |
 | `user.erased` | An admin ran the erasure command. |
 | `registry.read_only_entered` | The registry entered read-only mode because the Postgres primary was unreachable. |
