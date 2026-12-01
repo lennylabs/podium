@@ -17,15 +17,18 @@ import (
 // newAttestationChecker builds the §4.7.11 checker of the server: the
 // consumer policy, and the bundles of the registry's bundle endpoint
 // behind the attestation cache, under ${PODIUM_CACHE_DIR}/attestations/
-// or in memory when the content cache is disabled. Under offline-only a
-// bundle that is not cached is missing rather than fetched.
+// or in memory when the content cache is disabled. The cache keeps each
+// bundle under the scope of the credential that fetched it, so a bundle the
+// registry served one identity never answers another identity's check. Under
+// offline-only a bundle that is not cached under the caller's scope is
+// missing rather than fetched.
 //
-// Spec: §4.7.11 (Attestation check), §6.5
+// Spec: §4.7.11 (Attestation check), §6.5 (Attestation cache)
 func (s *mcpServer) newAttestationChecker() *attest.Checker {
 	a := s.consumer()
-	var cache attest.BundleCache = &attest.MemoryCache{}
+	var store bundleStore = memoryBundleStore{m: &attest.MemoryCache{}}
 	if s.cfg.cacheDir != "" {
-		cache = attest.DirCache{Dir: filepath.Join(s.cfg.cacheDir, "attestations"), MaxBytes: a.maxBytes}
+		store = dirBundleStore{dir: filepath.Join(s.cfg.cacheDir, "attestations"), maxBytes: a.maxBytes}
 	}
 	// The bundle fetch uses the transport of the registry client, so it
 	// carries the same tracing, bounded by PODIUM_ATTESTATION_FETCH_TIMEOUT.
@@ -40,13 +43,15 @@ func (s *mcpServer) newAttestationChecker() *attest.Checker {
 	return &attest.Checker{
 		Policy:   a.policy,
 		MaxBytes: a.maxBytes,
-		Bundles: attest.CachedBundles{
-			Cache: cache,
-			Source: attest.HTTPBundleSource{
+		Bundles: scopedBundles{
+			store: store,
+			source: attest.HTTPBundleSource{
 				BaseURL: s.cfg.registry, Client: client, MaxBytes: a.maxBytes,
 				Prepare: s.prepareBundleRequest,
 			},
-			OfflineOnly: s.cfg.cacheMode == "offline-only",
+			offlineOnly: s.cfg.cacheMode == "offline-only",
+			lookupScope: s.lookupScope,
+			scopeOf:     s.scopeForCredential,
 		},
 	}
 }

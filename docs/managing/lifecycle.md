@@ -39,7 +39,7 @@ A reference in `delegates_to:` or `mcpServers:` names its target in one of these
 
 The `version` argument of `load_artifact` and `podium artifact show --version` take the same forms after the `@`, and `latest` applies when the argument is absent.
 
-`latest` is the most recently ingested non-deprecated version visible to the caller at resolution time. It orders by ingest time, so a backported fix ingested after a newer release line becomes `latest`. A host that passes a `session_id` gets the same `latest` for an ID on every load within the session. [Versioning](../getting-started/how-it-works#versioning) summarizes the model, and [Skill versions](../authoring/frontmatter-reference#skill-versions) covers registry-assigned versions.
+`latest` is the most recently ingested non-deprecated version visible to the caller at resolution time. It orders by ingest time, so a backported fix ingested after a newer release line becomes `latest`. A host that passes a `session_id` gets the same `latest` for an ID on every load within the session. The session belongs to the tenant and the caller that started it, so another caller that sends the same `session_id` resolves `latest` on its own. [Versioning](../getting-started/how-it-works#versioning) summarizes the model, and [Skill versions](../authoring/frontmatter-reference#skill-versions) covers registry-assigned versions.
 
 ## Check dependents before a change
 

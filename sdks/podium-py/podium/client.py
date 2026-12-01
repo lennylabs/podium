@@ -898,6 +898,10 @@ class Client:
                 self.registry, self._api_headers, self._attestation.max_bytes, self._attestation.fetch_timeout
             ),
             self._attestation.max_bytes,
+            # Spec: §4.7.11 step 8 — bundles are kept per token, so a bundle
+            # fetched before finish_login() or an assignment to ``token``
+            # replaced the token does not answer a later check.
+            credential=lambda: self.token,
         )
 
     @classmethod
