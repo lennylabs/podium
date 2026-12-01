@@ -116,6 +116,10 @@ func TestIngest_DroppedUnchangedVersionTakesTheFailedOutcome(t *testing.T) {
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatal(err)
 	}
+	// The layer is registered before its first ingest stores a version (§8.4).
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: dir}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Ingest(ctx, st, Request{TenantID: "t", LayerID: "L", Files: source.ConfinedFS(dir)}); err != nil {
 		t.Fatal(err)
 	}

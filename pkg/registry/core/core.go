@@ -86,6 +86,10 @@ type Registry struct {
 	// resolve to, for the rows a SQL store returns without them.
 	projection *projectionFieldCache
 	audit      AuditEmitter
+	// notFoundObserver fires once per load_artifact answered as not found,
+	// whatever the cause. Nil observes nothing.
+	notFoundObserver func()
+
 	sessionsMu sync.Mutex
 	sessions   map[sessionKey]string
 	// vector and embedder enable §4.7 hybrid retrieval. When both are
@@ -283,6 +287,20 @@ func (r *Registry) WithCacheObserver(observe func(hit bool)) *Registry {
 	if r.importCache != nil {
 		r.importCache.observe = observe
 	}
+	return r
+}
+
+// WithNotFoundObserver attaches a callback that fires once per LoadArtifact
+// answered with ErrNotFound. It feeds the §13.8 visibility-denial counter
+// without giving the core a metrics dependency. It fires alike for an ID that
+// does not exist and for one the caller cannot see, because a counter that
+// moved only for the second would tell a reader of the metrics that the ID
+// exists in a layer hidden from them. nil disables it. Returns the registry
+// for chaining.
+//
+// Spec: §13.8 (Metric content)
+func (r *Registry) WithNotFoundObserver(observe func()) *Registry {
+	r.notFoundObserver = observe
 	return r
 }
 
@@ -1618,6 +1636,19 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 			// and not-found calls do not inflate it.
 			r.usageCounts.recordLoad(ctx, r.TenantFor(ctx), res.Layer, res.ID)
 		}
+		// Spec: §13.8 (Metric content), §8.1 — every not-found answer is
+		// observed and audited alike, whether the ID is missing, hidden,
+		// out of scope, retired, or refused to the bridge: one
+		// visibility.denied record with no field that tells the cases apart.
+		// Emitting it only for an ID that exists would add a record, and so
+		// move the audit delivery series and the audit volume, exactly when
+		// a hidden ID exists.
+		if errors.Is(err, ErrNotFound) {
+			if r.notFoundObserver != nil {
+				r.notFoundObserver()
+			}
+			r.emit(ctx, AuditEvent{Type: "visibility.denied", Caller: callerOf(id), Target: artifactID})
+		}
 		r.emit(ctx, ev)
 	}()
 	// spec: §4.7.2 — an admin diagnostic load overrides per-layer
@@ -1639,17 +1670,6 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		}
 	}
 	if len(candidates) == 0 {
-		// §8.1 visibility.denied: the artifact ID exists in the
-		// store but its layer is not in the caller's effective
-		// view. Emitting before the not-found return lets SIEM
-		// pipelines tell "missing" from "filtered."
-		if r.artifactExistsAnywhere(ctx, artifactID) {
-			r.emit(ctx, AuditEvent{
-				Type:   "visibility.denied",
-				Caller: callerOf(id),
-				Target: artifactID,
-			})
-		}
 		return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 	}
 	// §6.3.1 fine-grained scopes: a load grant (with any "@version" pin)
@@ -1678,13 +1698,6 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 		}
 		if scopes.Active() && !scopes.AllowsLoad(artifactID, rec.Version) {
-			if r.artifactExistsAnywhere(ctx, artifactID) {
-				r.emit(ctx, AuditEvent{
-					Type:   "visibility.denied",
-					Caller: callerOf(id),
-					Target: artifactID,
-				})
-			}
 			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 		}
 		// §8.2 manifest-declared redaction + §4.7.5 read-event context:
@@ -1735,20 +1748,17 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidArgument, err)
 	}
+	if pin.Kind == version.PinContentHash {
+		if c, ok := contentPinMatch(candidates, "sha256:"+pin.Hash); ok {
+			return assemble(c)
+		}
+		return nil, fmt.Errorf("%w: no version with content hash sha256:%s", ErrNotFound, pin.Hash)
+	}
 	versions := make([]string, 0, len(candidates))
 	byVersion := map[string]store.ManifestRecord{}
 	for _, c := range candidates {
-		if pin.Kind == version.PinContentHash {
-			if c.ContentHash == "sha256:"+pin.Hash {
-				return assemble(c)
-			}
-			continue
-		}
 		versions = append(versions, c.Version)
 		byVersion[c.Version] = c
-	}
-	if pin.Kind == version.PinContentHash {
-		return nil, fmt.Errorf("%w: no version with content hash sha256:%s", ErrNotFound, pin.Hash)
 	}
 	if pin.Kind == version.PinLatest {
 		newestDeprecated = newestIfDeprecated(versions, byVersion)
@@ -2080,23 +2090,6 @@ func withDeprecationWarning(r *LoadArtifactResult) *LoadArtifactResult {
 
 // ----- Visibility ---------------------------------------------------------
 
-// artifactExistsAnywhere reports whether artifactID has at least
-// one manifest in the tenant store regardless of layer
-// visibility. Used by visibility.denied emission to distinguish
-// filtered records from genuine misses.
-func (r *Registry) artifactExistsAnywhere(ctx context.Context, artifactID string) bool {
-	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
-	if err != nil {
-		return false
-	}
-	for _, m := range r.servableRows(ctx, all) {
-		if m.ArtifactID == artifactID {
-			return true
-		}
-	}
-	return false
-}
-
 // visibleManifests returns every servable manifest from the tenant whose
 // originating layer is visible to id. In standalone / filesystem
 // modes (id.IsPublic), every servable manifest is returned.
@@ -2114,7 +2107,7 @@ func (r *Registry) visibleManifests(ctx context.Context, id layer.Identity) ([]s
 	// per request rather than from a static boot-time slice.
 	resolved := r.resolveLayers(ctx)
 	if id.IsPublic || r.unfiltered(resolved) {
-		return applyReadScope(all, scopes), nil
+		return applyReadScope(adminPrecedence(all, resolved), scopes), nil
 	}
 	visible := layer.EffectiveLayersWith(resolved, id, r.resolveGroup)
 	allowed := map[string]bool{}
@@ -2127,7 +2120,7 @@ func (r *Registry) visibleManifests(ctx context.Context, id layer.Identity) ([]s
 			out = append(out, m)
 		}
 	}
-	return applyReadScope(out, scopes), nil
+	return applyReadScope(adminPrecedence(out, visible), scopes), nil
 }
 
 // adminVisibleManifests returns every manifest in the tenant for a §4.7.2
@@ -2152,7 +2145,8 @@ func (r *Registry) adminVisibleManifests(ctx context.Context, id layer.Identity,
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	return applyReadScope(r.servableRows(ctx, all), layer.ParseScopes(id.Scopes)), nil
+	rows := adminPrecedence(r.servableRows(ctx, all), r.resolveLayers(ctx))
+	return applyReadScope(rows, layer.ParseScopes(id.Scopes)), nil
 }
 
 // applyReadScope narrows a visible-manifest set to the records the
@@ -2494,4 +2488,40 @@ func naturalLog(x float64) float64 {
 	// Simple wrapper over math.Log; abstracted so callers can read the
 	// dependency surface without diving into stdlib.
 	return logImpl(x)
+}
+
+// contentPinMatch returns the candidate a sha256: pin selects: the most
+// recently ingested candidate that carries hash, and the higher version on a
+// tie. Rows of two layers can carry one hash under two registry-assigned
+// versions, because the duplicate-content check reads only the ingesting
+// layer's rows, so the pick does not depend on the listing's order.
+//
+// Spec: §4.7.6
+func contentPinMatch(candidates []store.ManifestRecord, hash string) (store.ManifestRecord, bool) {
+	var best store.ManifestRecord
+	found := false
+	for _, c := range candidates {
+		if c.ContentHash != hash {
+			continue
+		}
+		if !found || c.IngestedAt.After(best.IngestedAt) || (c.IngestedAt.Equal(best.IngestedAt) && higherVersion(c.Version, best.Version)) {
+			best, found = c, true
+		}
+	}
+	return best, found
+}
+
+// higherVersion reports whether a orders above b by semver precedence, with
+// a version that does not parse ordering below every one that does.
+func higherVersion(a, b string) bool {
+	_, errA := version.Compare(a, a)
+	_, errB := version.Compare(b, b)
+	switch {
+	case errA != nil:
+		return false
+	case errB != nil:
+		return true
+	}
+	cmp, _ := version.Compare(a, b)
+	return cmp > 0
 }

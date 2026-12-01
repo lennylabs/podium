@@ -159,6 +159,10 @@ func (e *BrowserAuthEndpoint) SignOutHandler() http.Handler {
 		}
 		http.SetCookie(w, clearedHostCookie(CookieSession))
 		http.SetCookie(w, clearedHostCookie(CookieAuthTransaction))
+		// Spec: §7.3.4, §7.2 (Response caching) — the browser discards what
+		// it cached for the registry's origin, so the next person to use it
+		// reads no response the signed-out caller received.
+		w.Header().Set("Clear-Site-Data", `"cache"`)
 		w.WriteHeader(http.StatusNoContent)
 	})
 }

@@ -41,7 +41,9 @@ type Layer struct {
 	Precedence int
 	// UserDefined marks a §7.3.1 user-defined layer. Its implicit users
 	// entry is the registrant's verified subject, so the evaluator matches
-	// that entry against the caller's subject alone (§4.6).
+	// that entry against the caller's subject alone (§4.6). A row of an ID
+	// that a visible admin-defined layer also contributes is not served from
+	// it (§4.6 Collisions, Read-time precedence).
 	UserDefined bool
 }
 

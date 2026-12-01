@@ -27,7 +27,9 @@ func (r *Registry) AdminAuthorize(ctx context.Context, id layer.Identity) error 
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	if !ok {
-		return fmt.Errorf("%w: %s is not an admin in %s", ErrForbidden, id.Sub, r.TenantFor(ctx))
+		// Spec: §7.3.1 — the refusal names no tenant identifier; the caller
+		// knows its own subject, and the tenant is the one the request routed to.
+		return fmt.Errorf("%w: %s holds no admin grant in this tenant", ErrForbidden, id.Sub)
 	}
 	return nil
 }

@@ -83,6 +83,12 @@ var additiveColumns = []additiveColumn{
 	// domains
 	{"domains", "raw BLOB", "raw BYTEA"},
 
+	// dependencies
+	// Spec: §8.4 — the layer that contributed an edge, and its tombstone. An
+	// edge an earlier release stored names no layer.
+	{"dependencies", "layer TEXT NOT NULL DEFAULT ''", "layer TEXT NOT NULL DEFAULT ''"},
+	{"dependencies", "deleted_at TEXT", "deleted_at TIMESTAMPTZ"},
+
 	// layer_configs
 	{"layer_configs", "repo TEXT NOT NULL DEFAULT ''", "repo TEXT NOT NULL DEFAULT ''"},
 	{"layer_configs", "ref TEXT NOT NULL DEFAULT ''", "ref TEXT NOT NULL DEFAULT ''"},

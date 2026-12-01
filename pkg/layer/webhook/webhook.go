@@ -8,7 +8,6 @@ package webhook
 
 import (
 	"crypto/hmac"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -36,36 +35,61 @@ type Provider interface {
 	Verify(body []byte, signature, secret string) error
 }
 
+// ConstantWork is implemented by a Provider whose Verify computes exactly one
+// HMAC-SHA256 over the whole body on every call, whatever the signature and
+// the secret hold, and no other hash of the body. The algorithm is part of the
+// contract: the registry's own placeholder hashes are HMAC-SHA256, so a check
+// that used another algorithm would take a different time. The registry relies on it to give every inbound delivery the
+// same hashing cost (§7.3.1 Inbound webhook refusals): a provider that does not
+// declare it is followed by a hash of the registry's own.
+type ConstantWork interface {
+	ConstantWork()
+}
+
+// newBodyMAC builds the keyed hash every built-in provider computes over a
+// body. A test swaps it to count the hashes.
+var newBodyMAC = func(h func() hash.Hash, key []byte) hash.Hash { return hmac.New(h, key) }
+
+// bodyMAC returns the keyed hash h of body under key.
+func bodyMAC(body, key []byte, h func() hash.Hash) []byte {
+	m := newBodyMAC(h, key)
+	_, _ = m.Write(body)
+	return m.Sum(nil)
+}
+
+// equalHex reports whether expectedHex decodes to sum, in constant time.
+func equalHex(sum []byte, expectedHex string) bool {
+	got, err := hex.DecodeString(expectedHex)
+	return err == nil && hmac.Equal(sum, got)
+}
+
 // GitHub verifies GitHub-style webhook signatures. The signature is
 // passed in the X-Hub-Signature-256 header in the form "sha256=<hex>".
-// Older webhooks use X-Hub-Signature with "sha1=<hex>"; that form is
-// supported as a fallback.
+// The legacy X-Hub-Signature "sha1=<hex>" form is not accepted.
 type GitHub struct{}
 
 // ID returns "github".
 func (GitHub) ID() string { return "github" }
 
-// Verify expects signature in the form "sha256=<hex>" or
-// "sha1=<hex>". The body is the raw request body bytes.
+// ConstantWork declares that Verify hashes the body exactly once.
+func (GitHub) ConstantWork() {}
+
+// Verify expects signature in the form "sha256=<hex>", which GitHub sends
+// in X-Hub-Signature-256 on every delivery. The legacy "sha1=<hex>" form is
+// refused as an unsupported scheme, so the check always hashes with
+// HMAC-SHA256, as the registry's placeholder hashes do (§7.3.1 Inbound
+// webhook refusals). The body is hashed once before any check, so a missing
+// secret or a malformed signature costs the same hashing as a wrong one.
 func (GitHub) Verify(body []byte, signature, secret string) error {
+	scheme, digest, split := strings.Cut(signature, "=")
+	sum := bodyMAC(body, []byte(secret), sha256.New)
 	if signature == "" || secret == "" {
 		return ErrInvalidSignature
 	}
-	parts := strings.SplitN(signature, "=", 2)
-	if len(parts) != 2 {
+	if !split || scheme != "sha256" {
 		return ErrUnsupportedScheme
 	}
-	scheme, hex := parts[0], parts[1]
-	var h func() hash.Hash
-	switch scheme {
-	case "sha256":
-		h = sha256.New
-	case "sha1":
-		h = sha1.New
-	default:
-		return ErrUnsupportedScheme
-	}
-	if !verifyHMAC(body, []byte(secret), hex, h) {
+	if !equalHex(sum, digest) {
 		return ErrInvalidSignature
 	}
 	return nil
@@ -80,8 +104,14 @@ type GitLab struct{}
 // ID returns "gitlab".
 func (GitLab) ID() string { return "gitlab" }
 
-// Verify compares signature to secret in constant time.
-func (GitLab) Verify(_ []byte, signature, secret string) error {
+// ConstantWork declares that Verify hashes the body exactly once.
+func (GitLab) ConstantWork() {}
+
+// Verify compares signature to secret in constant time. It also hashes the
+// body once and discards the result, so a GitLab layer's check costs the same
+// hashing as an HMAC provider's (§7.3.1 Inbound webhook refusals).
+func (GitLab) Verify(body []byte, signature, secret string) error {
+	_ = bodyMAC(body, []byte(secret), sha256.New)
 	if signature == "" || secret == "" {
 		return ErrInvalidSignature
 	}
@@ -99,29 +129,20 @@ type Bitbucket struct{}
 // ID returns "bitbucket".
 func (Bitbucket) ID() string { return "bitbucket" }
 
+// ConstantWork declares that Verify hashes the body exactly once.
+func (Bitbucket) ConstantWork() {}
+
 // Verify computes HMAC-SHA256(body, secret) and constant-time-compares
-// against the received hex digest.
+// against the received hex digest. The body is hashed before any check.
 func (Bitbucket) Verify(body []byte, signature, secret string) error {
+	sum := bodyMAC(body, []byte(secret), sha256.New)
 	if signature == "" || secret == "" {
 		return ErrInvalidSignature
 	}
-	if !verifyHMAC(body, []byte(secret), signature, sha256.New) {
+	if !equalHex(sum, signature) {
 		return ErrInvalidSignature
 	}
 	return nil
-}
-
-// verifyHMAC computes hash(body, key) and constant-time-compares
-// against expectedHex.
-func verifyHMAC(body, key []byte, expectedHex string, h func() hash.Hash) bool {
-	mac := hmac.New(h, key)
-	_, _ = mac.Write(body)
-	want := mac.Sum(nil)
-	got, err := hex.DecodeString(expectedHex)
-	if err != nil {
-		return false
-	}
-	return hmac.Equal(want, got)
 }
 
 // Sign produces a signature for body under secret using the named
