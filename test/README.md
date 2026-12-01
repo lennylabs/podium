@@ -64,7 +64,24 @@ them are documented in
 - `internal/testharness/cmdharness` builds a Podium binary once per test process
   and runs it as a subprocess. It points `HOME` and the working directory at a
   per-test temporary directory so a developer's real `~/.podium` cannot leak into
-  a test.
+  a test. A package that builds binaries through it calls
+  `cmdharness.RunMain(m)` from its `TestMain`, or `cmdharness.Setup` when the
+  `TestMain` composes other wrappers, and the first build in a package without
+  either fails with a message naming `RunMain`. The harness builds into one
+  `podium-cmdharness-*` directory under the OS temp dir and removes it when the
+  tests return. A test process that dies first, through a panic, a timeout, or a
+  signal, leaves its directory behind, and the first build of a later test
+  process removes it once no running process holds the directory's lock file.
+  The harness passes the lock to each `go build` it starts, so a build that
+  outlives a killed test process keeps the directory until the build ends. It
+  also sets `GOTMPDIR` and `TMPDIR` to the build directory, so the go command's
+  `go-build*` work directory and the linker's `go-link-*` directory are created
+  inside it and removed with it. The sweep removes only real directories, so it
+  leaves a `podium-cmdharness-*` symlink and the files it points to alone. On a platform without `flock`, Windows among them, directories
+  carry no lock file and no sweep runs, so a directory a dead test process left
+  stays until it is deleted by hand. Directories left by a harness version that
+  took no lock are never removed automatically. Delete them by hand while no
+  test run is active.
 - `internal/testenv` loads `test.env` so a live suite picks up credentials
   without a per-test flag.
 - `pkg/store/storetest` holds the `RegistryStore` conformance suite and a

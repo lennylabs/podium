@@ -8,6 +8,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/testenv"
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 )
 
 // TestMain loads the optional test.env (see internal/testenv) before the e2e
@@ -16,7 +17,8 @@ import (
 // each live test still self-skips on its own env gate.
 //
 // It also creates the directory msSigningKeyPath writes the shared
-// standard-stack signing key into, and removes it once the suite returns.
+// standard-stack signing key into, and removes it once the suite returns, and
+// it sets up cmdharness so the binaries the suite builds are removed then too.
 //
 // It disables HTTP keep-alives on the shared default transport. The suite's
 // tests run in parallel, and httpClient, http.Get, and http.DefaultClient all
@@ -38,7 +40,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	msSigningKeyDir = dir
-	code := m.Run()
+	code := cmdharness.RunMain(m)
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }

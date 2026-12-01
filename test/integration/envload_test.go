@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/internal/testenv"
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 	"github.com/lennylabs/podium/internal/testpg"
 )
 
@@ -16,10 +17,14 @@ import (
 // runs the suite in a private Postgres database (see internal/testpg) so a global
 // reset here cannot collide with another package's test binary running
 // concurrently under `go test ./...`. The pgGlobalResetMu below still serializes
-// the resets within this binary.
+// the resets within this binary. cmdharness.Setup makes the harness remove the
+// binaries the suite builds once the suite returns.
 func TestMain(m *testing.M) {
 	testenv.Load()
-	os.Exit(testpg.RunMain(m))
+	cleanup := cmdharness.Setup()
+	code := testpg.RunMain(m)
+	cleanup()
+	os.Exit(code)
 }
 
 // pgGlobalResetMu serializes the integration tests that call

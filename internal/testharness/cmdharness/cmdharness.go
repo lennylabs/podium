@@ -2,10 +2,12 @@
 // integration and end-to-end tests exercise the real CLI rather than the
 // internal library APIs.
 //
-// The harness compiles each binary once per `go test` invocation (cached
-// via sync.OnceFunc) into the OS temp dir; subsequent calls reuse the
-// build. Tests get a small Run helper that captures stdout, stderr, and
-// exit code from a single subprocess invocation.
+// The harness compiles each binary once per test process into a build
+// directory under the OS temp dir; subsequent calls reuse the build. A package
+// that builds binaries calls RunMain (or Setup) from its TestMain, which
+// removes the build directory when the tests end. Tests get a small Run helper
+// that captures stdout, stderr, and exit code from a single subprocess
+// invocation.
 package cmdharness
 
 import (
@@ -130,16 +132,23 @@ func buildBinary(t testing.TB, binary string) string {
 }
 
 // buildBinaryTagged builds binary once per test process for each value of
-// tagged, which selects TestBuildTag.
+// tagged, which selects TestBuildTag. It fails the test when the package's
+// TestMain did not set the harness up, because nothing would remove the build.
 func buildBinaryTagged(t testing.TB, binary string, tagged bool) string {
 	t.Helper()
+	dir, lock, err := root.path()
+	if err != nil {
+		t.Fatalf("cmdharness: %v", err)
+	}
 	key := binary
+	out := filepath.Join(dir, binary)
 	if !tagged {
 		key += " (release)"
+		out += "-release"
 	}
 	once, _ := buildOnce.LoadOrStore(key, &sync.Once{})
 	once.(*sync.Once).Do(func() {
-		path, err := compileBinary(binary, tagged)
+		path, err := compileBinary(binary, out, tagged, lock)
 		if err != nil {
 			t.Fatalf("compile %s: %v", binary, err)
 		}
@@ -152,16 +161,13 @@ func buildBinaryTagged(t testing.TB, binary string, tagged bool) string {
 	return v.(string)
 }
 
-func compileBinary(binary string, tagged bool) (string, error) {
-	root, err := repoRoot()
+// compileBinary builds ./cmd/<binary> into out, inside the build directory
+// whose held lock file is lock.
+func compileBinary(binary, out string, tagged bool, lock *os.File) (string, error) {
+	repo, err := repoRoot()
 	if err != nil {
 		return "", err
 	}
-	tmp, err := os.MkdirTemp("", "podium-cmdharness-")
-	if err != nil {
-		return "", err
-	}
-	out := filepath.Join(tmp, binary)
 	pkg := "./cmd/" + binary
 	args := []string{"build"}
 	if tagged {
@@ -179,7 +185,19 @@ func compileBinary(binary string, tagged bool) (string, error) {
 	}
 	args = append(args, "-o", out, pkg)
 	cmd := exec.Command("go", args...)
-	cmd.Dir = root
+	cmd.Dir = repo
+	// GOTMPDIR keeps the go command's work directory inside the build
+	// directory, and TMPDIR does the same for the temp directory the linker
+	// creates, so a build cut short by a killed test process leaves its work
+	// files where the sweep removes them. The lock is passed to the go command
+	// as an extra descriptor, so the directory stays locked while a build
+	// outlives a killed test process. Without it a sweep could remove the
+	// directory under the orphaned build, which then writes its binary into a
+	// recreated directory with no lock file that no sweep removes.
+	cmd.Env = append(os.Environ(), "GOTMPDIR="+filepath.Dir(out), "TMPDIR="+filepath.Dir(out))
+	if lock != nil {
+		cmd.ExtraFiles = []*os.File{lock}
+	}
 	if buf, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build %s: %v\n%s", binary, err, buf)
 	}
