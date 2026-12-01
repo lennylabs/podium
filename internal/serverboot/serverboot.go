@@ -2787,7 +2787,7 @@ func (c *Config) Settings() []Setting {
 		{"vector_backend.index", c.pineconeIndex, source("vector_backend.index", "PODIUM_PINECONE_INDEX")},
 		{"vector_backend.namespace", c.pineconeNS, source("vector_backend.namespace", "PODIUM_PINECONE_NAMESPACE")},
 		{"vector_backend.inference_model", c.vectorInferenceModel, source("vector_backend.inference_model", "PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL")},
-		{"embedding_provider", c.embeddingProvider, c.embeddingSource("embedding_provider", "PODIUM_EMBEDDING_PROVIDER")},
+		{"embedding_provider", c.embeddingProviderDisplay(), c.embeddingSource("embedding_provider", "PODIUM_EMBEDDING_PROVIDER")},
 		{"embedding_model", c.effectiveEmbeddingModel(), c.embeddingModelSource()},
 		{"layers.default_visibility", c.defaultLayerVisibility, source("layers.default_visibility", "PODIUM_DEFAULT_LAYER_VISIBILITY")},
 		{"layers.max_user_layers", c.maxUserLayersDisplay(), source("layers.max_user_layers", "PODIUM_MAX_USER_LAYERS")},
@@ -2869,13 +2869,67 @@ func (c *Config) effectiveJWKSCacheTTLSeconds() int {
 }
 
 // maxUserLayersDisplay is the §7.3.1 deployment default cap on user-defined
-// layers as it takes effect: 0 selects server.DefaultMaxUserLayers. envInt
-// reads a negative value as 0, so the setting is never negative.
+// layers as it takes effect: 0 selects server.DefaultMaxUserLayers. §13.12
+// treats a negative or non-integer PODIUM_MAX_USER_LAYERS as 0, so such a
+// value is shown with the cap that applies and marked invalid, and
+// SettingWarnings names it.
+//
+// Spec: §13.12
 func (c *Config) maxUserLayersDisplay() string {
+	effective := intStr(c.maxUserLayers)
 	if c.maxUserLayers == 0 {
-		return intStr(server.DefaultMaxUserLayers)
+		effective = intStr(server.DefaultMaxUserLayers)
 	}
-	return intStr(c.maxUserLayers)
+	if raw, bad := invalidMaxUserLayers(); bad {
+		return fmt.Sprintf("%s (invalid %q treated as 0)", effective, raw)
+	}
+	return effective
+}
+
+// invalidMaxUserLayers reports a PODIUM_MAX_USER_LAYERS that holds a value
+// envInt reads as 0: one that is not an integer or is negative.
+func invalidMaxUserLayers() (string, bool) {
+	raw := os.Getenv("PODIUM_MAX_USER_LAYERS")
+	if strings.TrimSpace(raw) == "" {
+		return raw, false
+	}
+	n, err := strconv.Atoi(raw)
+	return raw, err != nil || n < 0
+}
+
+// SettingWarnings are the settings `podium config show --server` prints a
+// warning for: values the registry starts with but does not apply as
+// written, because §13.12 reads them as another value.
+//
+// Spec: §13.12
+func (c *Config) SettingWarnings() []string {
+	var out []string
+	if raw, bad := invalidMaxUserLayers(); bad {
+		out = append(out, fmt.Sprintf("PODIUM_MAX_USER_LAYERS=%q is not a non-negative integer; the registry treats it as 0, which selects %d user-defined layers per identity", raw, server.DefaultMaxUserLayers))
+	}
+	return out
+}
+
+// backendEmbeds reports whether the vector backend embeds the text itself:
+// it self-embeds and no explicit embedding provider overrides it, so
+// openVectorAndEmbedder builds no embedder.
+//
+// Spec: §9.1, §13.12
+func (c *Config) backendEmbeds() bool {
+	if !c.vectorSelfEmbeds() {
+		return false
+	}
+	return !c.embeddingProviderExplicit || c.embeddingProvider == "" || c.embeddingProvider == "none"
+}
+
+// embeddingProviderDisplay is the embedding provider in effect. On a backend
+// that embeds itself no provider is built, so the row says so instead of
+// naming the per-mode default.
+func (c *Config) embeddingProviderDisplay() string {
+	if c.backendEmbeds() {
+		return "none (vector backend embeds)"
+	}
+	return c.embeddingProvider
 }
 
 // builtinModelEnv names the per-provider model variable of each built-in
@@ -2887,12 +2941,16 @@ var builtinModelEnv = map[string]string{
 	"ollama": "PODIUM_OLLAMA_MODEL",
 }
 
-// effectiveEmbeddingModel is the model the selected built-in provider embeds
-// with: its per-provider variable, else embedding_model, else the
+// effectiveEmbeddingModel is the model the registry embeds with: the
+// backend's inference model when the backend embeds, else the selected
+// built-in provider's per-provider variable, embedding_model, or the
 // provider's own default. Another provider shows embedding_model as set.
 //
 // Spec: §13.12
 func (c *Config) effectiveEmbeddingModel() string {
+	if c.backendEmbeds() {
+		return c.vectorInferenceModel
+	}
 	env, ok := builtinModelEnv[c.embeddingProvider]
 	if !ok {
 		return c.embeddingModel
@@ -2914,6 +2972,9 @@ func (c *Config) effectiveEmbeddingModel() string {
 //
 // Spec: §13.12
 func (c *Config) embeddingModelSource() string {
+	if c.backendEmbeds() {
+		return c.settingSource("vector_backend.inference_model", "PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL")
+	}
 	if env, ok := builtinModelEnv[c.embeddingProvider]; ok && os.Getenv(env) != "" {
 		return env
 	}

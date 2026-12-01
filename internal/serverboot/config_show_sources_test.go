@@ -306,3 +306,61 @@ func TestSettings_EmbeddingModelFollowsTheProvider(t *testing.T) {
 		t.Errorf("embedding_model under none = %+v, want empty", s)
 	}
 }
+
+// Spec: §9.1, §13.12 — on a backend that embeds itself with no explicit
+// provider, the registry builds no embedder, so the provider row says so and
+// the model row shows the backend's inference model. The rows named the
+// per-mode default provider and its model.
+func TestSettings_SelfEmbeddingBackendShowsItsModel(t *testing.T) {
+	unsetServerEnv(t)
+	got := loadWithFile(t, "registry:\n  vector_backend:\n    type: pinecone\n    inference_model: multilingual-e5-large\n")
+	if s := got["embedding_provider"]; s.Value != "none (vector backend embeds)" || s.Source != "default" {
+		t.Errorf("embedding_provider = %+v, want none (vector backend embeds) from default", s)
+	}
+	if s := got["embedding_model"]; s.Value != "multilingual-e5-large" || s.Source != "registry.yaml:vector_backend.inference_model" {
+		t.Errorf("embedding_model = %+v, want the backend's model from registry.yaml:vector_backend.inference_model", s)
+	}
+
+	unsetServerEnv(t)
+	t.Setenv("PODIUM_VECTOR_BACKEND", "weaviate-cloud")
+	t.Setenv("PODIUM_WEAVIATE_VECTORIZER", "text2vec-weaviate")
+	got = settingsByName(LoadConfig().Settings())
+	if s := got["embedding_model"]; s.Value != "text2vec-weaviate" || s.Source != "PODIUM_WEAVIATE_VECTORIZER" {
+		t.Errorf("embedding_model = %+v, want text2vec-weaviate from PODIUM_WEAVIATE_VECTORIZER", s)
+	}
+
+	// An explicit provider overrides the backend's model, so it is built.
+	unsetServerEnv(t)
+	t.Setenv("PODIUM_EMBEDDING_PROVIDER", "openai")
+	got = loadWithFile(t, "registry:\n  vector_backend:\n    type: qdrant-cloud\n    inference_model: qdrant-model\n")
+	if s := got["embedding_provider"]; s.Value != "openai" || s.Source != "PODIUM_EMBEDDING_PROVIDER" {
+		t.Errorf("embedding_provider = %+v, want openai from PODIUM_EMBEDDING_PROVIDER", s)
+	}
+	if s := got["embedding_model"]; s.Value != "text-embedding-3-small" {
+		t.Errorf("embedding_model = %+v, want the openai default", s)
+	}
+}
+
+// Spec: §13.12 — a negative or non-integer PODIUM_MAX_USER_LAYERS is treated
+// as 0. The row shows the cap that applies marked invalid, and the value is
+// reported as a warning. The row showed 3 sourced from the variable with no
+// sign that the value was dropped.
+func TestSettings_InvalidMaxUserLayersIsMarked(t *testing.T) {
+	for raw, want := range map[string]string{
+		"-2":  `3 (invalid "-2" treated as 0)`,
+		"abc": `3 (invalid "abc" treated as 0)`,
+		"5":   "5",
+	} {
+		unsetServerEnv(t)
+		t.Setenv("PODIUM_CONFIG_FILE", "")
+		t.Setenv("PODIUM_MAX_USER_LAYERS", raw)
+		c := LoadConfig()
+		if s := settingsByName(c.Settings())["layers.max_user_layers"]; s.Value != want || s.Source != "PODIUM_MAX_USER_LAYERS" {
+			t.Errorf("%q: layers.max_user_layers = %+v, want %q from PODIUM_MAX_USER_LAYERS", raw, s, want)
+		}
+		warnings := c.SettingWarnings()
+		if wantWarn := raw != "5"; wantWarn != (len(warnings) == 1) {
+			t.Errorf("%q: warnings = %q", raw, warnings)
+		}
+	}
+}
