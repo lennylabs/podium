@@ -60,22 +60,24 @@ func fullJitter(d time.Duration) time.Duration {
 }
 
 // startUnservedPass runs the pass at a start, retrying a failure on the
-// default schedule before the start serves.
+// default schedule before the start serves. A retry after the start runs as
+// one of writers, so the shutdown waits for a pass in flight before it closes
+// the store (§13.12).
 //
-// Spec: §8.4
-func startUnservedPass(ctx context.Context, st store.Store, logf func(string, ...any)) {
-	defaultUnservedRetry.run(ctx, st, logf)
+// Spec: §8.4, §13.12
+func startUnservedPass(ctx context.Context, st store.Store, logf func(string, ...any), writers *backgroundWriters) {
+	defaultUnservedRetry.run(ctx, st, logf, writers)
 }
 
 // run runs the pass and, while it fails, runs it again with jittered backoff
 // until the budget is spent. A pass that still fails is logged as an error,
 // because the rows an earlier release left stay served until a pass
 // succeeds, and is retried every r.every on a goroutine that ends with ctx or
-// with the first pass that succeeds; the store retention sweeps retry it as
-// well. run returns once the start may serve.
+// with the first pass that succeeds and that writers counts; the store
+// retention sweeps retry it as well. run returns once the start may serve.
 //
-// Spec: §8.4
-func (r unservedRetry) run(ctx context.Context, st store.Store, logf func(string, ...any)) {
+// Spec: §8.4, §13.12
+func (r unservedRetry) run(ctx context.Context, st store.Store, logf func(string, ...any), writers *backgroundWriters) {
 	start := r.clock.Now()
 	err := tombstoneUnservedRows(ctx, st, start, logf)
 	for delay := r.first; err != nil; delay = min(delay*2, r.max) {
@@ -95,7 +97,7 @@ func (r unservedRetry) run(ctx context.Context, st store.Store, logf func(string
 		return
 	}
 	logf("error: %v; rows an earlier release left may stay served until an unserved-row pass succeeds; retrying every %s", err, r.every)
-	go r.retryEvery(ctx, st, logf)
+	writers.Go("unserved-row retry", func() { r.retryEvery(ctx, st, logf) })
 }
 
 // retryEvery runs the pass every r.every until one succeeds or ctx ends.

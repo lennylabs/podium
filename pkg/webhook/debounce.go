@@ -175,7 +175,10 @@ func (b *debounceBuffer) arm(receiverID string, d time.Duration) stopper {
 // fire closes the window for receiverID and delivers the coalesced events as
 // one batch. It removes the window under the buffer lock, then runs
 // DeliverBatch outside the lock so the delivery (and its retry budget) never
-// blocks an Enqueue for another receiver.
+// blocks an Enqueue for another receiver. Once the worker's lifecycle context
+// has ended, the registry is stopping, and fire drops the window without a
+// delivery, as a restart mid-window does (§7.3.2). The delivery runs through
+// the worker's Go when it is set, so the shutdown waits for it (§13.12).
 func (b *debounceBuffer) fire(receiverID string) {
 	b.mu.Lock()
 	win, open := b.windows[receiverID]
@@ -190,7 +193,16 @@ func (b *debounceBuffer) fire(receiverID string) {
 	}
 	b.mu.Unlock()
 
-	_ = b.worker.DeliverBatch(context.Background(), win.receiver, win.traceID, win.start, events)
+	ctx := b.worker.lifecycle()
+	if ctx.Err() != nil {
+		return
+	}
+	deliver := func() { _ = b.worker.DeliverBatch(ctx, win.receiver, win.traceID, win.start, events) }
+	if b.worker.Go == nil {
+		deliver()
+		return
+	}
+	b.worker.Go("webhook batch delivery", deliver)
 }
 
 // Flush fires the open debounce window for receiverID immediately, bypassing

@@ -1409,7 +1409,7 @@ func run(ctx context.Context, stop func()) error {
 		// few minutes before the start serves, then every minute in the
 		// background; it does not stop the start, because it can be confined
 		// to a tenant schema another process is creating.
-		startUnservedPass(ctx, st, log.Printf)
+		startUnservedPass(writersCtx, st, log.Printf, writers)
 	}
 	bootLayers := append(declared, pathLayers...)
 	// §6.3.1: a multi-tenant registry binds to a no-data tenant; every request
@@ -1579,7 +1579,9 @@ func run(ctx context.Context, stop func()) error {
 			log.Printf("webhook receivers persisted at %s", path)
 		}
 	}
-	webhookWorker := &webhook.Worker{Store: webhookStore}
+	// The deliveries write the receivers' failure state, so they run as
+	// background writers the shutdown waits for (§13.12).
+	webhookWorker := &webhook.Worker{Store: webhookStore, Ctx: writersCtx, Go: writers.Go}
 	// §7.3.2 auto-disable threshold: a receiver auto-disables after this many
 	// consecutive delivery failures (default 32, applied by the worker when the
 	// field is zero). PODIUM_WEBHOOK_MAX_FAILURES tunes it, matching the pattern
@@ -2130,7 +2132,7 @@ func run(ctx context.Context, stop func()) error {
 	// write overlap records, so the shutdown waits for them before it closes
 	// the store (§13.12).
 	startOverlapSweep(writersCtx, cfg.semanticOverlap, st, registry, writers)
-	finalUsageFlush := startUsageCounts(ctx, cfg.usage, st, usageCounter, clock.Real{})
+	finalUsageFlush := startUsageCounts(writersCtx, cfg.usage, st, usageCounter, clock.Real{}, writers)
 	defer finalUsageFlush()
 
 	// §8.6 local chain-head anchoring: with PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS

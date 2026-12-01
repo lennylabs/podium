@@ -119,6 +119,20 @@ type Worker struct {
 	// policy the worker enforces.
 	URLPolicy *URLPolicy
 
+	// Ctx bounds the deliveries the worker runs in the background: those
+	// DeliverAsync starts and the batch deliveries of the debounce windows.
+	// The registry passes a context that ends when it stops, so a delivery
+	// in flight stops retrying and records nothing, and a debounce window
+	// that closes after that is dropped (§7.3.2). Nil is
+	// context.Background().
+	Ctx context.Context
+	// Go starts each background delivery under a name. The registry passes
+	// the start function of its background writers, so its shutdown waits
+	// for a delivery in flight before it stops (§13.12). Nil starts a plain
+	// goroutine for DeliverAsync and runs a batch delivery in the goroutine
+	// of the window's timer.
+	Go func(name string, fn func())
+
 	// newTimer overrides the debounce window timer for tests. A test
 	// injects a manual timer that never fires on the wall clock and drives
 	// the trailing window through Worker.Flush, so the batch delivery is
@@ -138,6 +152,27 @@ type Worker struct {
 	// independent of mu (§7.3.2).
 	debounceBuf  *debounceBuffer
 	debounceOnce sync.Once
+}
+
+// lifecycle returns the context that bounds the worker's background
+// deliveries.
+func (w *Worker) lifecycle() context.Context {
+	if w.Ctx == nil {
+		return context.Background()
+	}
+	return w.Ctx
+}
+
+// DeliverAsync runs Deliver in the background under the worker's lifecycle
+// context, started through w.Go, so a slow receiver never blocks the caller
+// and the registry's shutdown waits for the delivery (§7.3.2, §13.12).
+func (w *Worker) DeliverAsync(tenantID, eventType, traceID string, actor, body map[string]any) {
+	deliver := func() { _ = w.Deliver(w.lifecycle(), tenantID, eventType, traceID, actor, body) }
+	if w.Go == nil {
+		go deliver()
+		return
+	}
+	w.Go("webhook delivery", deliver)
 }
 
 // semaphore lazily builds and returns the delivery concurrency limiter,
@@ -343,6 +378,12 @@ func (w *Worker) DeliverBatch(ctx context.Context, receiver Receiver, traceID st
 // and no increment is lost. The HTTP delivery itself runs
 // outside the lock so a slow receiver never blocks another's update.
 func (w *Worker) recordResult(ctx context.Context, tenantID string, r Receiver, deliverErr error, now func() time.Time, maxFailures int) {
+	if ctx.Err() != nil {
+		// Spec: §7.3.2 — a delivery that the registry's shutdown cancelled
+		// says nothing about the receiver, so it counts as neither a success
+		// nor a failure and writes nothing after the shutdown began.
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	cur, err := w.Store.Get(ctx, tenantID, r.ID)

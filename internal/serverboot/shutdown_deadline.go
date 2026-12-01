@@ -67,37 +67,51 @@ func (c shutdownConfig) display() string {
 	return c.deadline().String()
 }
 
-// backgroundWriters counts the goroutines that write the store and the vector
-// backend in the background, by name, so a shutdown waits for them within its
-// deadline before it closes either and names the ones still running when it
-// stops waiting. The zero value is ready to use and waits for the default
-// deadline.
+// backgroundWriters counts the goroutines that write the store, the vector
+// backend, or the webhook receiver store in the background, by name, so a
+// shutdown waits for them within its deadline before it closes them and names
+// the ones still running when it stops waiting. The zero value is ready to
+// use and waits for the default deadline.
 type backgroundWriters struct {
 	wg sync.WaitGroup
 	// timeout is the length of the writers' shutdown phase; zero selects the
 	// default.
 	timeout time.Duration
 	// mu guards running, the number of goroutines of each name that have
-	// started and not returned, and end.
+	// started and not returned, stopping, and end. Go adds to wg under mu,
+	// and wait sets stopping under mu before it waits, so no goroutine is
+	// added to wg while wait waits on it with nothing running.
 	mu      sync.Mutex
 	running map[string]int
+	// stopping is set once wait has begun; Go then starts nothing.
+	stopping bool
 	// end is the absolute end of the writers' shutdown phase, zero until the
 	// first call of deadline fixes it.
 	end time.Time
 }
 
-// Go runs fn in a goroutine counted under name.
+// Go runs fn in a goroutine counted under name. Once the shutdown's wait has
+// begun it starts nothing and logs the work it did not start: the store
+// closes after the wait, so work started then would write a closed store.
+// The work that can still ask to start then, such as a webhook delivery that
+// an event during the shutdown publishes, is cancelled by then anyway.
 func (b *backgroundWriters) Go(name string, fn func()) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopping {
+		log.Printf("shutdown: did not start %s: the registry is stopping", name)
+		return
+	}
 	if b.running == nil {
 		b.running = map[string]int{}
 	}
 	b.running[name]++
-	b.mu.Unlock()
-	b.wg.Go(func() {
+	b.wg.Add(1)
+	go func() {
+		defer b.wg.Done()
 		defer b.done(name)
 		fn()
-	})
+	}()
 }
 
 // done records that one goroutine of name returned.
@@ -154,6 +168,9 @@ func (b *backgroundWriters) deadline() time.Time {
 //
 // Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT)
 func (b *backgroundWriters) wait() bool {
+	b.mu.Lock()
+	b.stopping = true
+	b.mu.Unlock()
 	end := b.deadline()
 	done := make(chan struct{})
 	go func() {
