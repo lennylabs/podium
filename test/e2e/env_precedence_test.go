@@ -75,13 +75,53 @@ func TestServe_UnparsableIntegerVariableRefusesStart(t *testing.T) {
 		"PODIUM_CONFIG_FILE="+cfgFile, "PODIUM_READONLY_PROBE_INTERVAL=abc")
 }
 
-// Spec: §13.12 — a variable of white space alone is no value. A
-// PODIUM_DEFAULT_LAYER_VISIBILITY of white space refused the start without a
-// registry.yaml key; the registry now starts on the default.
+// Spec: §13.12 — a variable of white space alone outside the security class
+// is no value. A PODIUM_OBJECT_STORE of white space named no object store
+// and refused the start; the registry now starts on the default.
 func TestServe_WhiteSpaceVariableIsUnset(t *testing.T) {
 	t.Parallel()
-	srv := startServerArgs(t, vbServerEnv(t, "PODIUM_DEFAULT_LAYER_VISIBILITY=  "), "serve", "--standalone", "--layer-path", vbReg(t))
+	srv := startServerArgs(t, vbServerEnv(t, "PODIUM_OBJECT_STORE=  "), "serve", "--standalone", "--layer-path", vbReg(t))
 	if st := getStatus(t, srv.BaseURL+"/healthz"); st != http.StatusOK {
 		t.Fatalf("healthz = %d, want 200", st)
 	}
+}
+
+// Spec: §13.12 — every security variable set to white space alone refuses
+// the start with config.invalid naming it. The registry read such a value as
+// unset and started with the setting relaxed: no identity provider, an open
+// /metrics, an operator token or a trusted proxy secret that no longer
+// gated anything.
+func TestServe_WhiteSpaceSecurityVariableRefusesStart(t *testing.T) {
+	t.Parallel()
+	reg := vbReg(t)
+	for _, name := range []string{
+		"PODIUM_IDENTITY_PROVIDER", "PODIUM_OAUTH_ISSUER", "PODIUM_OAUTH_AUDIENCE",
+		"PODIUM_OAUTH_TOKEN_HEADER", "PODIUM_OAUTH_SUBJECT_CLAIM", "PODIUM_OAUTH_GROUPS_CLAIM",
+		"PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", "PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS",
+		"PODIUM_EXPECTED_ORGANIZATION", "PODIUM_ACCEPT_UNVERIFIED_EMAIL", "PODIUM_IDP_GROUP_MAPPING_STRICT",
+		"PODIUM_RUNTIME_KEYS_PATH", "PODIUM_TRUSTED_PROXY_SECRET", "PODIUM_MULTI_TENANT",
+		"PODIUM_SCIM_TOKENS", "PODIUM_OPERATOR_TOKEN", "PODIUM_METRICS", "PODIUM_METRICS_TOKEN",
+		"PODIUM_METRICS_ADDR", "PODIUM_PUBLIC_MODE", "PODIUM_ALLOW_PUBLIC_BIND",
+		"PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL", "PODIUM_WEB_UI_AUTH", "PODIUM_WEB_UI_ALLOW_PUBLIC_BIND",
+		"PODIUM_WEB_UI_OAUTH_CLIENT_SECRET", "PODIUM_WEB_UI_REDIRECT_URI", "PODIUM_DEFAULT_LAYER_VISIBILITY",
+		"PODIUM_EXPOSE_SCOPE_PREVIEW", "PODIUM_ENFORCE_SANDBOX_PROFILE", "PODIUM_HOST_SANDBOXES",
+		"PODIUM_SIGN", "PODIUM_SIGN_KEY_PATH", "PODIUM_LAYER_TRUST_DEFAULT", "PODIUM_LAYER_TRUST_FLOOR_FILE",
+		"PODIUM_LAYER_TRUST_REQUIREMENTS_FILE", "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE",
+		"PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE", "PODIUM_ATTESTATION_MAX_BYTES",
+		"PODIUM_ATTESTATION_MAX_BUNDLES", "PODIUM_SIGSTORE_ROOT_REFRESH", "PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT",
+		"PODIUM_SIGSTORE_ROOT_MAX_AGE", "PODIUM_NOTIFICATION_WEBHOOK_SECRET", "PODIUM_WEBHOOK_ALLOWED_TARGETS",
+		"PODIUM_AUDIT_SIGNING_KEY_PATH", "PODIUM_AUDIT_TLS_CA_FILE", "PODIUM_AUDIT_TLS_CERT_FILE",
+		"PODIUM_AUDIT_TLS_KEY_FILE", "PODIUM_PII_REDACTION",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vbExpectRefuseToStart(t, reg, name+" is set to white space alone", name+"= \t ")
+		})
+	}
+	// PODIUM_IDP_GROUP_MAPPING refuses a white-space table through its own
+	// parse, with its own code.
+	t.Run("PODIUM_IDP_GROUP_MAPPING", func(t *testing.T) {
+		t.Parallel()
+		vbExpectRefuseToStart(t, reg, "config.invalid_idp_group_mapping", "PODIUM_IDP_GROUP_MAPPING=   ")
+	})
 }

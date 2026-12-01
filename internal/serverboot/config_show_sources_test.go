@@ -341,14 +341,13 @@ func TestSettings_SelfEmbeddingBackendShowsItsModel(t *testing.T) {
 	}
 }
 
-// Spec: §13.12 — a negative or non-integer PODIUM_MAX_USER_LAYERS is treated
-// as 0. The row shows the cap that applies marked invalid, and the value is
-// reported as a warning. The row showed 3 sourced from the variable with no
-// sign that the value was dropped.
+// Spec: §13.12 — a PODIUM_MAX_USER_LAYERS that is not an integer of 0 or
+// more refuses the start. The row shows the value marked invalid, and
+// SettingErrors reports the refusal that config show prints as a warning.
 func TestSettings_InvalidMaxUserLayersIsMarked(t *testing.T) {
 	for raw, want := range map[string]string{
-		"-2":  `3 (invalid "-2" treated as 0)`,
-		"abc": `3 (invalid "abc" treated as 0)`,
+		"-2":  "-2 (invalid)",
+		"abc": "abc (invalid)",
 		"5":   "5",
 	} {
 		unsetServerEnv(t)
@@ -358,9 +357,12 @@ func TestSettings_InvalidMaxUserLayersIsMarked(t *testing.T) {
 		if s := settingsByName(c.Settings())["layers.max_user_layers"]; s.Value != want || s.Source != "PODIUM_MAX_USER_LAYERS" {
 			t.Errorf("%q: layers.max_user_layers = %+v, want %q from PODIUM_MAX_USER_LAYERS", raw, s, want)
 		}
-		warnings := c.SettingWarnings()
-		if wantWarn := raw != "5"; wantWarn != (len(warnings) == 1) {
-			t.Errorf("%q: warnings = %q", raw, warnings)
+		refused := false
+		for _, err := range c.SettingErrors() {
+			refused = refused || strings.HasPrefix(err.Error(), "config.invalid: PODIUM_MAX_USER_LAYERS must be an integer of 0 or more")
+		}
+		if refused != (raw != "5") {
+			t.Errorf("%q: SettingErrors = %v", raw, c.SettingErrors())
 		}
 	}
 }

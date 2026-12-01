@@ -174,14 +174,14 @@ func clearOverlayEnv(t *testing.T) {
 	}
 }
 
-// Spec: §13.12 — a value of white space alone is no value for every server
-// setting, with or without a config-file key. Without a file key,
-// PODIUM_BIND and PODIUM_OAUTH_ISSUER kept the white space, and
-// PODIUM_DEFAULT_LAYER_VISIBILITY refused the start.
+// Spec: §13.12 — a value of white space alone is no value for a server
+// setting outside the security class, with or without a config-file key.
+// Without a file key, PODIUM_BIND and PODIUM_REGISTRY_STORE kept the white
+// space.
 func TestEnvValue_WhiteSpaceIsUnsetWithoutAFile(t *testing.T) {
 	unsetServerEnv(t)
 	t.Setenv("PODIUM_CONFIG_FILE", "")
-	for _, name := range []string{"PODIUM_BIND", "PODIUM_OAUTH_ISSUER", "PODIUM_DEFAULT_LAYER_VISIBILITY", "PODIUM_PUBLIC_MODE", "PODIUM_REGISTRY_STORE", "PODIUM_TRUSTED_PROXY_SECRET"} {
+	for _, name := range []string{"PODIUM_BIND", "PODIUM_REGISTRY_STORE", "PODIUM_OBJECT_STORE", "PODIUM_OLLAMA_URL"} {
 		t.Setenv(name, " \t ")
 	}
 	c := LoadConfig()
@@ -189,16 +189,13 @@ func TestEnvValue_WhiteSpaceIsUnsetWithoutAFile(t *testing.T) {
 		t.Fatalf("validate = %v, want the start a configuration without the variables makes", err)
 	}
 	for name, got := range map[string]string{
-		"bind":                     c.bind,
-		"issuer":                   c.oauthIssuer,
-		"default layer visibility": c.defaultLayerVisibility,
-		"public mode":              boolStr(c.publicMode),
-		"store":                    c.storeType,
-		"trusted proxy secret":     c.trustedProxySecret,
+		"bind":       c.bind,
+		"store":      c.storeType,
+		"object":     c.objectStore,
+		"ollama url": c.ollamaURL,
 	} {
 		want := map[string]string{
-			"bind": "127.0.0.1:8080", "issuer": "", "default layer visibility": "public",
-			"public mode": "false", "store": "sqlite", "trusted proxy secret": "",
+			"bind": "127.0.0.1:8080", "store": "sqlite", "object": "filesystem", "ollama url": "http://localhost:11434",
 		}[name]
 		if got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
@@ -213,37 +210,86 @@ func TestEnvValue_WhiteSpaceIsUnsetWithoutAFile(t *testing.T) {
 	}
 }
 
-// Spec: §13.12 — a file-backed integer variable whose value is not an
-// integer of 0 or more refuses the start with config.invalid naming the
-// variable. It replaced the file key with the setting's default.
-func TestLoadConfig_UnparsableIntegerRefusesStart(t *testing.T) {
+// Spec: §13.12 — an integer or duration server variable that does not parse
+// or lies outside its range refuses the start with config.invalid naming the
+// variable. Such a value took the setting's default, or was treated as 0.
+func TestLoadConfig_InvalidNumberRefusesStart(t *testing.T) {
 	rows := map[string]string{
 		"PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS": "identity_provider.jwks_cache_ttl_seconds",
 		"PODIUM_READONLY_PROBE_FAILURES":      "read_only.probe_failures",
 		"PODIUM_READONLY_PROBE_INTERVAL":      "read_only.probe_interval_seconds",
-		"PODIUM_PRESIGN_TTL_SECONDS":          "",
+		"PODIUM_MAX_USER_LAYERS":              "layers.max_user_layers",
 	}
-	for _, name := range fileBackedIntEnvs {
+	type invalid struct{ name, raw string }
+	var cases []invalid
+	for _, e := range intEnvs {
 		for _, raw := range []string{"abc", "-1", "1.5"} {
-			unsetServerEnv(t)
-			t.Setenv(name, raw)
-			c := loadPrecedence(t, "identity_provider:\n    jwks_cache_ttl_seconds: 600\n  read_only:\n    probe_failures: 7\n    probe_interval_seconds: 10\n  object_store:\n    presign_ttl_seconds: 600")
-			want := "config.invalid: " + name + " must be an integer of 0 or more"
-			if err := c.validate(); err == nil || !strings.HasPrefix(err.Error(), want) {
-				t.Errorf("%s=%q: validate = %v, want %q", name, raw, err, want)
-			}
-			found := false
-			for _, err := range c.SettingErrors() {
-				found = found || strings.HasPrefix(err.Error(), want)
-			}
-			if !found {
-				t.Errorf("%s=%q: SettingErrors lacks the refusal", name, raw)
-			}
-			if row := rows[name]; row != "" {
-				if s := settingsByName(c.Settings())[row]; s.Value != raw+" (invalid)" || s.Source != name {
-					t.Errorf("%s=%q: %s = %+v, want the value marked invalid from %s", name, raw, row, s, name)
-				}
+			cases = append(cases, invalid{e.name, raw})
+		}
+	}
+	cases = append(cases, invalid{"PODIUM_NOTIFICATION_SMTP_PORT", "65536"})
+	for _, name := range durationEnvs {
+		cases = append(cases, invalid{name, "soon"}, invalid{name, "0s"})
+	}
+	cases = append(cases, invalid{"PODIUM_WEBHOOK_RETRY_BACKOFF", "1s,soon"}, invalid{"PODIUM_WEBHOOK_RETRY_BACKOFF", "-1s"})
+	for _, tc := range cases {
+		unsetServerEnv(t)
+		t.Setenv(tc.name, tc.raw)
+		c := loadPrecedence(t, "identity_provider:\n    jwks_cache_ttl_seconds: 600\n  read_only:\n    probe_failures: 7\n    probe_interval_seconds: 10\n  object_store:\n    presign_ttl_seconds: 600")
+		want := "config.invalid: " + tc.name + " "
+		if err := c.validate(); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s=%q: validate = %v, want %q", tc.name, tc.raw, err, want)
+		}
+		found := false
+		for _, err := range c.SettingErrors() {
+			found = found || strings.HasPrefix(err.Error(), want)
+		}
+		if !found {
+			t.Errorf("%s=%q: SettingErrors lacks the refusal", tc.name, tc.raw)
+		}
+		if row := rows[tc.name]; row != "" {
+			if s := settingsByName(c.Settings())[row]; s.Value != tc.raw+" (invalid)" || s.Source != tc.name {
+				t.Errorf("%s=%q: %s = %+v, want the value marked invalid from %s", tc.name, tc.raw, row, s, tc.name)
 			}
 		}
+	}
+	// A value in range starts.
+	unsetServerEnv(t)
+	t.Setenv("PODIUM_CONFIG_FILE", "")
+	t.Setenv("PODIUM_NOTIFICATION_SMTP_PORT", "587")
+	t.Setenv("PODIUM_WEBHOOK_RETRY_BACKOFF", "0s,5s")
+	if err := LoadConfig().validate(); err != nil {
+		t.Errorf("validate = %v, want nil for values in range", err)
+	}
+}
+
+// Spec: §13.12 — a security variable set to white space alone refuses the
+// start with config.invalid naming it, because reading it as unset would
+// relax the setting: PODIUM_IDENTITY_PROVIDER=" " started with no identity
+// provider and PODIUM_METRICS_TOKEN=" " served /metrics without a token.
+func TestLoadConfig_WhiteSpaceSecurityVariableRefusesStart(t *testing.T) {
+	for _, name := range securityEnvs {
+		unsetServerEnv(t)
+		t.Setenv("PODIUM_CONFIG_FILE", "")
+		t.Setenv(name, " \t ")
+		c := LoadConfig()
+		want := "config.invalid: " + name + " is set to white space alone"
+		if err := c.validate(); err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s: validate = %v, want %q", name, err, want)
+		}
+		found := false
+		for _, err := range c.SettingErrors() {
+			found = found || strings.HasPrefix(err.Error(), want)
+		}
+		if !found {
+			t.Errorf("%s: SettingErrors lacks the refusal", name)
+		}
+	}
+	// The empty string is still unset.
+	unsetServerEnv(t)
+	t.Setenv("PODIUM_CONFIG_FILE", "")
+	t.Setenv("PODIUM_IDENTITY_PROVIDER", "")
+	if err := LoadConfig().validate(); err != nil {
+		t.Errorf("validate with an empty PODIUM_IDENTITY_PROVIDER = %v, want nil", err)
 	}
 }

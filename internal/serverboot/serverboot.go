@@ -2869,10 +2869,9 @@ func (c *Config) effectiveJWKSCacheTTLSeconds() int {
 }
 
 // maxUserLayersDisplay is the §7.3.1 deployment default cap on user-defined
-// layers as it takes effect: 0 selects server.DefaultMaxUserLayers. §13.12
-// treats a negative or non-integer PODIUM_MAX_USER_LAYERS as 0, so such a
-// value is shown with the cap that applies and marked invalid, and
-// SettingWarnings names it.
+// layers as it takes effect: 0 selects server.DefaultMaxUserLayers. A value
+// that is not an integer of 0 or more refuses the start (§13.12), and the row
+// shows it marked invalid.
 //
 // Spec: §13.12
 func (c *Config) maxUserLayersDisplay() string {
@@ -2880,34 +2879,7 @@ func (c *Config) maxUserLayersDisplay() string {
 	if c.maxUserLayers == 0 {
 		effective = intStr(server.DefaultMaxUserLayers)
 	}
-	if raw, bad := invalidMaxUserLayers(); bad {
-		return fmt.Sprintf("%s (invalid %q treated as 0)", effective, raw)
-	}
-	return effective
-}
-
-// invalidMaxUserLayers reports a PODIUM_MAX_USER_LAYERS that holds a value
-// envInt reads as 0: one that is not an integer or is negative.
-func invalidMaxUserLayers() (string, bool) {
-	raw := envValue("PODIUM_MAX_USER_LAYERS")
-	if strings.TrimSpace(raw) == "" {
-		return raw, false
-	}
-	n, err := strconv.Atoi(raw)
-	return raw, err != nil || n < 0
-}
-
-// SettingWarnings are the settings `podium config show --server` prints a
-// warning for: values the registry starts with but does not apply as
-// written, because §13.12 reads them as another value.
-//
-// Spec: §13.12
-func (c *Config) SettingWarnings() []string {
-	var out []string
-	if raw, bad := invalidMaxUserLayers(); bad {
-		out = append(out, fmt.Sprintf("PODIUM_MAX_USER_LAYERS=%q is not a non-negative integer; the registry treats it as 0, which selects %d user-defined layers per identity", raw, server.DefaultMaxUserLayers))
-	}
-	return out
+	return intDisplay("PODIUM_MAX_USER_LAYERS", effective)
 }
 
 // backendEmbeds reports whether the vector backend embeds the text itself:
@@ -3335,7 +3307,8 @@ func (c *Config) SettingErrors() []error {
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, intEnvErrors()...)
+	errs = append(errs, whiteSpaceErrors()...)
+	errs = append(errs, numericEnvErrors()...)
 	if c.layerTrust.err != nil {
 		errs = append(errs, c.layerTrust.err)
 	}
@@ -3407,6 +3380,11 @@ func (c *Config) validate() error {
 	// may have been meant to come from it.
 	if c.configFileErr != nil {
 		return c.configFileErr
+	}
+	// §13.12: a security variable of white space alone refuses the start
+	// before any check reads it as unset, which would relax the setting.
+	if errs := whiteSpaceErrors(); len(errs) > 0 {
+		return errs[0]
 	}
 	// §6.3 / §13.10: an unrecognized PODIUM_IDENTITY_PROVIDER refuses the
 	// start ahead of the identity and bind checks below, each of which would
@@ -3506,9 +3484,9 @@ func (c *Config) validate() error {
 	if c.scimMaxBody.err != nil {
 		return c.scimMaxBody.err
 	}
-	// §13.12: an integer variable that does not parse refuses the start
-	// rather than replacing the registry.yaml key with the default.
-	if errs := intEnvErrors(); len(errs) > 0 {
+	// §13.12: an integer or duration variable that does not parse, or lies
+	// outside its range, refuses the start rather than taking the default.
+	if errs := numericEnvErrors(); len(errs) > 0 {
 		return errs[0]
 	}
 	// §4.7.11: an unreadable root file, an invalid sigstore.instances entry,

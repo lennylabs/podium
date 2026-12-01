@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -75,9 +76,14 @@ func newProvider(exp sdktrace.SpanExporter, service string) *sdktrace.TracerProv
 //   - PODIUM_TRACING=stdout writes spans to stdout (debugging and tests).
 //   - PODIUM_TRACING=otlp, or a set OTEL_EXPORTER_OTLP[_TRACES]_ENDPOINT, uses
 //     the OTLP/HTTP exporter, which honors the standard OTEL_ environment.
-//   - unset / off / none / false leaves tracing disabled.
+//   - unset / off / none / false leaves tracing disabled. A value of white
+//     space alone counts as unset, as it does for every server variable
+//     (§13.12).
 func newExporter(ctx context.Context) (sdktrace.SpanExporter, error) {
 	mode := os.Getenv("PODIUM_TRACING")
+	if strings.TrimSpace(mode) == "" {
+		mode = ""
+	}
 	otlpSet := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" ||
 		os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") != ""
 	switch {

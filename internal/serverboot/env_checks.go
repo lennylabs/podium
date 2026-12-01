@@ -1,0 +1,205 @@
+package serverboot
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/lennylabs/podium/internal/duration"
+)
+
+// securityEnvs are the server variables whose unset state is less safe than
+// a refusal: the identity provider and what verifies it, the tokens and
+// secrets that gate a route, the modes that bypass authentication or widen
+// a bind, the signing and attestation settings, the webhook secret and
+// target allowlist, the audit integrity settings, and the defaults that
+// decide what a caller sees. envValue reads a value of white space alone as
+// no value, so for these a white-space value would silently relax the
+// setting; whiteSpaceErrors refuses it instead. PODIUM_IDP_GROUP_MAPPING
+// belongs to the class too, and its own parse refuses a white-space table
+// with config.invalid_idp_group_mapping, so it is not listed here.
+//
+// Spec: §13.12
+var securityEnvs = []string{
+	"PODIUM_IDENTITY_PROVIDER",
+	"PODIUM_OAUTH_ISSUER",
+	"PODIUM_OAUTH_AUDIENCE",
+	"PODIUM_OAUTH_TOKEN_HEADER",
+	"PODIUM_OAUTH_SUBJECT_CLAIM",
+	"PODIUM_OAUTH_GROUPS_CLAIM",
+	"PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS",
+	"PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS",
+	"PODIUM_EXPECTED_ORGANIZATION",
+	"PODIUM_ACCEPT_UNVERIFIED_EMAIL",
+	"PODIUM_IDP_GROUP_MAPPING_STRICT",
+	"PODIUM_RUNTIME_KEYS_PATH",
+	"PODIUM_TRUSTED_PROXY_SECRET",
+	"PODIUM_MULTI_TENANT",
+	"PODIUM_SCIM_TOKENS",
+	"PODIUM_OPERATOR_TOKEN",
+	"PODIUM_METRICS",
+	"PODIUM_METRICS_TOKEN",
+	"PODIUM_METRICS_ADDR",
+	"PODIUM_PUBLIC_MODE",
+	"PODIUM_ALLOW_PUBLIC_BIND",
+	"PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL",
+	"PODIUM_WEB_UI_AUTH",
+	"PODIUM_WEB_UI_ALLOW_PUBLIC_BIND",
+	"PODIUM_WEB_UI_OAUTH_CLIENT_SECRET",
+	"PODIUM_WEB_UI_REDIRECT_URI",
+	"PODIUM_DEFAULT_LAYER_VISIBILITY",
+	"PODIUM_EXPOSE_SCOPE_PREVIEW",
+	"PODIUM_ENFORCE_SANDBOX_PROFILE",
+	"PODIUM_HOST_SANDBOXES",
+	"PODIUM_SIGN",
+	"PODIUM_SIGN_KEY_PATH",
+	"PODIUM_LAYER_TRUST_DEFAULT",
+	"PODIUM_LAYER_TRUST_FLOOR_FILE",
+	"PODIUM_LAYER_TRUST_REQUIREMENTS_FILE",
+	"PODIUM_ATTESTATION_TRUSTED_ROOT_FILE",
+	"PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE",
+	"PODIUM_ATTESTATION_MAX_BYTES",
+	"PODIUM_ATTESTATION_MAX_BUNDLES",
+	"PODIUM_SIGSTORE_ROOT_REFRESH",
+	"PODIUM_SIGSTORE_ROOT_REFRESH_TIMEOUT",
+	"PODIUM_SIGSTORE_ROOT_MAX_AGE",
+	"PODIUM_NOTIFICATION_WEBHOOK_SECRET",
+	"PODIUM_WEBHOOK_ALLOWED_TARGETS",
+	"PODIUM_AUDIT_SIGNING_KEY_PATH",
+	"PODIUM_AUDIT_TLS_CA_FILE",
+	"PODIUM_AUDIT_TLS_CERT_FILE",
+	"PODIUM_AUDIT_TLS_KEY_FILE",
+	"PODIUM_PII_REDACTION",
+}
+
+// whiteSpaceErrors are the config.invalid refusals of the security
+// variables set to white space alone. It reads the raw value, because
+// envValue already reads such a value as unset.
+//
+// Spec: §13.12
+func whiteSpaceErrors() []error {
+	var errs []error
+	for _, name := range securityEnvs {
+		if raw := os.Getenv(name); raw != "" && strings.TrimSpace(raw) == "" {
+			errs = append(errs, fmt.Errorf("config.invalid: %s is set to white space alone; it is a security setting, so set a value or unset the variable", name))
+		}
+	}
+	return errs
+}
+
+// intEnv is an integer server setting and the range it accepts.
+type intEnv struct {
+	name     string
+	min, max int64
+}
+
+// intEnvs are the integer server settings that envInt and envInt64 read.
+// Each accepts the range envInt has always applied, from 0 up, apart from
+// the SMTP port, which is a port number. A value outside the range or that
+// does not parse refuses the start rather than taking the default.
+//
+// Spec: §13.12
+var intEnvs = []intEnv{
+	{"PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", 0, math.MaxInt32},
+	{"PODIUM_READONLY_PROBE_FAILURES", 0, math.MaxInt32},
+	{"PODIUM_READONLY_PROBE_INTERVAL", 0, math.MaxInt32},
+	{"PODIUM_PRESIGN_TTL_SECONDS", 0, math.MaxInt32},
+	{"PODIUM_MAX_USER_LAYERS", 0, math.MaxInt32},
+	{"PODIUM_QUOTA_SEARCH_QPS", 0, math.MaxInt32},
+	{"PODIUM_QUOTA_MATERIALIZE_RATE", 0, math.MaxInt32},
+	{"PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY", 0, math.MaxInt64},
+	{"PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS", 0, math.MaxInt32},
+	{"PODIUM_AUDIT_VERIFY_INTERVAL_SECONDS", 0, math.MaxInt32},
+	{"PODIUM_AUDIT_RETENTION_INTERVAL_SECONDS", 0, math.MaxInt32},
+	{"PODIUM_AUDIT_RETENTION_MAX_AGE_DAYS", 0, math.MaxInt32},
+	{"PODIUM_STORE_RETENTION_INTERVAL_SECONDS", 0, math.MaxInt32},
+	{"PODIUM_DEPRECATED_RETENTION_DAYS", 0, math.MaxInt32},
+	{"PODIUM_LAYER_RECOVERY_DAYS", 0, math.MaxInt32},
+	{"PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS", 0, math.MaxInt32},
+	{"PODIUM_VECTOR_OUTBOX_BATCH", 0, math.MaxInt32},
+	{"PODIUM_VECTOR_OUTBOX_LAG_DEPTH", 0, math.MaxInt32},
+	{"PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS", 0, math.MaxInt32},
+	{"PODIUM_VECTOR_SEARCH_MAX_ROWS", 0, math.MaxInt32},
+	{"PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS", 0, math.MaxInt32},
+	{"PODIUM_WEBHOOK_MAX_FAILURES", 0, math.MaxInt32},
+	{"PODIUM_NOTIFICATION_SMTP_PORT", 0, 65535},
+}
+
+// durationEnvs are the duration server settings that envPositiveDuration
+// reads. Each takes a Go duration above zero.
+//
+// Spec: §13.12
+var durationEnvs = []string{
+	"PODIUM_MIGRATION_OBJECT_READ_TIMEOUT",
+	"PODIUM_WEB_UI_AUTH_TRANSACTION_TTL",
+	"PODIUM_WEB_UI_OAUTH_EXCHANGE_TIMEOUT",
+}
+
+// intEnvError is the config.invalid refusal of an integer setting whose
+// value does not parse, as written, or lies outside its range, or nil.
+//
+// Spec: §13.12
+func intEnvError(e intEnv) error {
+	raw := envValue(e.name)
+	if raw == "" {
+		return nil
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err != nil || n < e.min || n > e.max {
+		if e.max == math.MaxInt32 || e.max == math.MaxInt64 {
+			return fmt.Errorf("config.invalid: %s must be an integer of %d or more, got %q", e.name, e.min, raw)
+		}
+		return fmt.Errorf("config.invalid: %s must be an integer from %d to %d, got %q", e.name, e.min, e.max, raw)
+	}
+	return nil
+}
+
+// numericEnvErrors are the refusals of every integer and duration server
+// setting that envInt, envInt64, and envPositiveDuration read, and of the
+// webhook retry schedule. The settings with their own resolvers, such as
+// PODIUM_GIT_FETCH_TIMEOUT, refuse through those.
+//
+// Spec: §13.12
+func numericEnvErrors() []error {
+	var errs []error
+	for _, e := range intEnvs {
+		if err := intEnvError(e); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, name := range durationEnvs {
+		if raw := envValue(name); raw != "" {
+			if d, err := duration.Parse(raw); err != nil || d <= 0 {
+				errs = append(errs, fmt.Errorf("config.invalid: %s must be a duration above zero, such as 10s, got %q", name, raw))
+			}
+		}
+	}
+	if err := retryBackoffError(envValue("PODIUM_WEBHOOK_RETRY_BACKOFF")); err != nil {
+		errs = append(errs, err)
+	}
+	return errs
+}
+
+// retryBackoffError refuses a PODIUM_WEBHOOK_RETRY_BACKOFF entry that is not
+// a duration of zero or more, which parseDurationList would drop.
+func retryBackoffError(raw string) error {
+	for _, p := range splitCSVTrim(raw) {
+		if d, err := duration.Parse(p); err != nil || d < 0 {
+			return fmt.Errorf("config.invalid: PODIUM_WEBHOOK_RETRY_BACKOFF entries must be durations of zero or more, such as 1s,5s,30s, got %q", raw)
+		}
+	}
+	return nil
+}
+
+// intDisplay is the value `podium config show --server` prints for an
+// integer setting: the value in effect, or the value as set marked invalid
+// when the registry refuses to start with it.
+func intDisplay(name, effective string) string {
+	for _, e := range intEnvs {
+		if e.name == name && intEnvError(e) != nil {
+			return envValue(name) + " (invalid)"
+		}
+	}
+	return effective
+}
