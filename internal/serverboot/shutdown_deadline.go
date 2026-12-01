@@ -11,6 +11,9 @@ import (
 	"github.com/lennylabs/podium/internal/duration"
 )
 
+// shutdownTimeoutEnv names the §13.12 shutdown deadline variable.
+const shutdownTimeoutEnv = "PODIUM_SHUTDOWN_TIMEOUT"
+
 // defaultShutdownTimeout is the §13.12 PODIUM_SHUTDOWN_TIMEOUT default.
 const defaultShutdownTimeout = 15 * time.Second
 
@@ -20,10 +23,13 @@ const minShutdownTimeout = time.Second
 
 // shutdownConfig is the §13.12 shutdown deadline from PODIUM_SHUTDOWN_TIMEOUT.
 // err holds a value that does not parse or is out of range; validate refuses
-// the start with it.
+// the start with it, and `podium config show --server` reports it.
 type shutdownConfig struct {
 	timeout time.Duration
-	err     error
+	// raw is the value as set and source where it came from, for config
+	// show.
+	raw, source string
+	err         error
 }
 
 // shutdownConfigFromEnv reads PODIUM_SHUTDOWN_TIMEOUT through getenv. An
@@ -31,19 +37,20 @@ type shutdownConfig struct {
 //
 // Spec: §13.12
 func shutdownConfigFromEnv(getenv func(string) string) shutdownConfig {
-	raw := strings.TrimSpace(getenv("PODIUM_SHUTDOWN_TIMEOUT"))
+	raw := strings.TrimSpace(getenv(shutdownTimeoutEnv))
 	if raw == "" {
-		return shutdownConfig{timeout: defaultShutdownTimeout}
+		return shutdownConfig{timeout: defaultShutdownTimeout, source: "default"}
 	}
 	d, err := duration.Parse(raw)
 	if err != nil || d < minShutdownTimeout {
-		return shutdownConfig{err: fmt.Errorf("config.invalid: PODIUM_SHUTDOWN_TIMEOUT must be a duration of at least 1s, got %q", raw)}
+		return shutdownConfig{raw: raw, source: shutdownTimeoutEnv,
+			err: fmt.Errorf("config.invalid: %s must be a duration of at least 1s, got %q", shutdownTimeoutEnv, raw)}
 	}
-	return shutdownConfig{timeout: d}
+	return shutdownConfig{timeout: d, raw: raw, source: shutdownTimeoutEnv}
 }
 
-// deadline is the shutdown deadline, the default for a zero configuration
-// such as a Config a test builds directly.
+// deadline is the shutdown deadline, the default for a zero or invalid
+// configuration such as a Config a test builds directly.
 func (c shutdownConfig) deadline() time.Duration {
 	if c.timeout <= 0 {
 		return defaultShutdownTimeout
@@ -51,16 +58,32 @@ func (c shutdownConfig) deadline() time.Duration {
 	return c.timeout
 }
 
+// display is the value `podium config show` prints: the deadline, or the
+// value as set marked invalid when validate would refuse the start with it.
+func (c shutdownConfig) display() string {
+	if c.err != nil {
+		return c.raw + " (invalid)"
+	}
+	return c.deadline().String()
+}
+
 // backgroundWriters counts the goroutines that write the store and the vector
 // backend in the background, by name, so a shutdown waits for them within its
 // deadline before it closes either and names the ones still running when it
-// stops waiting. The zero value is ready to use.
+// stops waiting. The zero value is ready to use and waits for the default
+// deadline.
 type backgroundWriters struct {
 	wg sync.WaitGroup
+	// timeout is the length of the writers' shutdown phase; zero selects the
+	// default.
+	timeout time.Duration
 	// mu guards running, the number of goroutines of each name that have
-	// started and not returned.
+	// started and not returned, and end.
 	mu      sync.Mutex
 	running map[string]int
+	// end is the absolute end of the writers' shutdown phase, zero until the
+	// first call of deadline fixes it.
+	end time.Time
 }
 
 // Go runs fn in a goroutine counted under name.
@@ -101,24 +124,49 @@ func (b *backgroundWriters) still() []string {
 	return out
 }
 
-// wait waits for every counted goroutine for at most timeout, and reports
-// whether all of them returned. When it stops waiting it logs the ones still
-// running, so a backend call that ignores its context holds a shutdown for
-// the deadline at most.
+// deadline returns the absolute end of the writers' shutdown phase. The first
+// call fixes it one timeout after that call, whether the caller is run's wait
+// or a writer that saw the shutdown's cancellation first, and every later
+// call returns the same time. A writer that runs detached work after the
+// cancellation bounds it by this time, so the work ends no later than the
+// wait does and the store does not close under a writer still within its
+// time.
+func (b *backgroundWriters) deadline() time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.end.IsZero() {
+		timeout := b.timeout
+		if timeout <= 0 {
+			timeout = defaultShutdownTimeout
+		}
+		b.end = time.Now().Add(timeout)
+	}
+	return b.end
+}
+
+// wait waits for every counted goroutine until the writers' deadline, and
+// reports whether all of them returned. When it stops waiting it logs the
+// ones still running, so a backend call that ignores its context holds a
+// shutdown until the deadline at most. Such a writer's later store and
+// vector calls fail with the closed handle's error, as any call after a
+// shutdown does.
 //
 // Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT)
-func (b *backgroundWriters) wait(timeout time.Duration) bool {
+func (b *backgroundWriters) wait() bool {
+	end := b.deadline()
 	done := make(chan struct{})
 	go func() {
 		b.wg.Wait()
 		close(done)
 	}()
+	timer := time.NewTimer(time.Until(end))
+	defer timer.Stop()
 	select {
 	case <-done:
 		return true
-	case <-time.After(timeout):
-		log.Printf("shutdown: stopped waiting after %s for background store writers still running: %s",
-			timeout, strings.Join(b.still(), ", "))
+	case <-timer.C:
+		log.Printf("shutdown: stopped waiting at the %s deadline for background store writers still running: %s",
+			shutdownTimeoutEnv, strings.Join(b.still(), ", "))
 		return false
 	}
 }

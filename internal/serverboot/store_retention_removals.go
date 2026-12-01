@@ -80,8 +80,9 @@ type servedVectorWriter interface {
 // the store serves: an ingest that stored the row between the selection and
 // the purge can have written its vector before the sweep deleted it, and the
 // purge keeps a served row. After a shutdown cancelled ctx it writes on a
-// context detached from the cancellation and bounded by the shutdown
-// deadline. Each row it cannot write is logged and stays without a vector
+// context detached from the cancellation whose deadline is the end of the
+// writers' shutdown phase, the time the shutdown stops waiting for the sweep.
+// Each row it cannot write is logged and stays without a vector
 // until a re-embed, as after an ingest whose embedding failed.
 //
 // Spec: §8.4
@@ -90,12 +91,12 @@ func (r storeRetention) rewriteServedVectors(ctx context.Context, tenant string,
 		return
 	}
 	if ctx.Err() != nil {
-		bound := r.shutdownTimeout
-		if bound <= 0 {
-			bound = defaultShutdownTimeout
+		end := time.Now().Add(defaultShutdownTimeout)
+		if r.shutdownDeadline != nil {
+			end = r.shutdownDeadline()
 		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), bound)
+		ctx, cancel = context.WithDeadline(context.WithoutCancel(ctx), end)
 		defer cancel()
 	}
 	for _, f := range r.rewrite.RewriteServedVectors(ctx, tenant, deleted) {

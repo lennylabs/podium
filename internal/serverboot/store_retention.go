@@ -38,9 +38,12 @@ type storeRetention struct {
 	// rewrite writes again the vectors of the removed rows a purge kept
 	// because an ingest stored them again during the sweep; nil writes none.
 	rewrite servedVectorWriter
-	// shutdownTimeout bounds the rewrite that runs after a shutdown cancelled
-	// the sweep (PODIUM_SHUTDOWN_TIMEOUT); zero selects the default.
-	shutdownTimeout time.Duration
+	// shutdownDeadline returns the absolute end of the shutdown phase of the
+	// background writers (PODIUM_SHUTDOWN_TIMEOUT), which bounds the rewrite
+	// that runs after a shutdown cancelled the sweep, so the rewrite ends no
+	// later than the shutdown's wait for the sweep. nil bounds it by the
+	// default deadline from the rewrite's start.
+	shutdownDeadline func() time.Time
 
 	deprecatedWindow, layerWindow time.Duration
 }

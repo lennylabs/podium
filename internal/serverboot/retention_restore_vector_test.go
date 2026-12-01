@@ -217,7 +217,7 @@ func TestStoreRetention_RewritesOnEveryPurgeOutcome(t *testing.T) {
 				st = purgeFails{st}
 			}
 			reg := core.New(st, "t", nil).WithVectorSearch(vec, fakeEmbedder{dim: 8})
-			r := storeRetention{st: st, vec: vec, rewrite: reg, layerWindow: 30 * 24 * time.Hour, shutdownTimeout: 5 * time.Second}
+			r := storeRetention{st: st, vec: vec, rewrite: reg, layerWindow: 30 * 24 * time.Hour, shutdownDeadline: (&backgroundWriters{timeout: 5 * time.Second}).deadline}
 			r.purgeExpiredRemovals(ctx, time.Now().UTC().Add(-30*24*time.Hour))
 
 			if _, err := st.GetManifest(bg, "t", "live/a", "1.0.0"); err != nil {

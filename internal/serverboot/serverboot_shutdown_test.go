@@ -109,7 +109,7 @@ func TestStartStoreRetentionScheduler_StopsOnContextCancel(t *testing.T) {
 	writers := &backgroundWriters{}
 	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, deprecatedRetentionDays: 90, layerRecoveryDays: 30}, storeRetention{st: store.NewMemory()}, writers)
 	cancel()
-	writers.wait(defaultShutdownTimeout)
+	writers.wait()
 }
 
 // tenantsBlock holds ListTenants until release is closed, whatever its
@@ -136,13 +136,13 @@ func (s *tenantsBlock) ListTenants(ctx context.Context) ([]store.Tenant, error) 
 func TestStartStoreRetentionScheduler_ShutdownWaitsForTheSweepInProgress(t *testing.T) {
 	st := &tenantsBlock{Store: store.NewMemory(), entered: make(chan struct{}, 1), release: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
-	writers := &backgroundWriters{}
+	writers := &backgroundWriters{timeout: time.Minute}
 	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, layerRecoveryDays: 30}, storeRetention{st: st}, writers)
 	<-st.entered
 	cancel()
 	done := make(chan struct{})
 	go func() {
-		writers.wait(time.Minute)
+		writers.wait()
 		close(done)
 	}()
 	select {

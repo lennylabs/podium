@@ -1323,10 +1323,10 @@ func run(ctx context.Context, stop func()) error {
 	// lasts the shutdown deadline at most, so a backend call that ignores its
 	// context cannot hold the shutdown.
 	writersCtx, stopWriters := context.WithCancel(ctx)
-	writers := &backgroundWriters{}
+	writers := &backgroundWriters{timeout: cfg.shutdown.deadline()}
 	defer func() {
 		stopWriters()
-		writers.wait(cfg.shutdown.deadline())
+		writers.wait()
 	}()
 	// §4.7: ingest-time embedding closures for a collocated backend. The zero
 	// value (managed/outbox backend, self-embedding backend, or no vector
@@ -2171,7 +2171,7 @@ func run(ctx context.Context, stop func()) error {
 	// recovery window.
 	if cfg.storeRetentionInterval > 0 {
 		purgeReport.rewrite = registry
-		purgeReport.shutdownTimeout = cfg.shutdown.deadline()
+		purgeReport.shutdownDeadline = writers.deadline
 		startStoreRetentionScheduler(writersCtx, cfg, purgeReport, writers)
 	}
 
@@ -2810,6 +2810,7 @@ func (c *Config) Settings() []Setting {
 		{"layers.trust_floor", c.trustFloor.display(), envOrSrc(layerTrustFloorFileEnv, yamlSrc)},
 		{gitFetchDepthKey, c.gitFetchDepth.display(), c.gitFetchDepth.source},
 		{"scim.max_body_bytes", c.scimMaxBody.display(), c.scimMaxBody.source},
+		{"shutdown.timeout", c.shutdown.display(), c.shutdown.source},
 		{"tenant.expose_scope_preview", boolStr(c.exposeScopePreview == nil || *c.exposeScopePreview), envOrSrc("PODIUM_EXPOSE_SCOPE_PREVIEW", yamlSrc)},
 		{"read_only.probe_failures", intStr(c.readOnlyProbeFailures), envOrSrc("PODIUM_READONLY_PROBE_FAILURES", defaultSrc)},
 		{"read_only.probe_interval_seconds", intStr(c.readOnlyProbeInterval), envOrSrc("PODIUM_READONLY_PROBE_INTERVAL", defaultSrc)},
@@ -3170,7 +3171,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.shutdown.err} {
 		if err != nil {
 			errs = append(errs, err)
 		}

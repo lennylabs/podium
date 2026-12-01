@@ -441,11 +441,11 @@ These settings are environment variables only.
 
 ## Shutdown
 
-This setting is an environment variable only. A value that does not parse, or that is shorter than `1s`, refuses startup with `config.invalid`.
+This setting is an environment variable only. A value that does not parse, or that is shorter than `1s`, refuses startup with `config.invalid`. `podium config show --server` reports it as `shutdown.timeout`, and an invalid value as set, marked `(invalid)`, with the refusal as a warning.
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_SHUTDOWN_TIMEOUT` | duration | `15s` | Longest a stopping registry drains the requests in flight, waits for the ingest cycles that trust policy changes requested, and waits for the store retention sweep and the vector layer repair it runs in the background, each in turn. When the wait for the background work ends at the deadline, the registry logs a line that starts with `shutdown: stopped waiting` and names what was still running. |
+| `PODIUM_SHUTDOWN_TIMEOUT` | duration | `15s` | Longest a stopping registry drains the requests in flight, waits for the ingest cycles that trust policy changes requested, and waits for the store retention sweep and the vector layer repair it runs in the background, each in turn. The wait for the background work ends at one time fixed when the shutdown begins, and the work the retention sweep does after the shutdown stopped it ends by the same time. When that wait ends at the deadline, the registry logs a line that starts with `shutdown: stopped waiting` and names what was still running, and the calls such work still makes fail once the registry closes its stores. |
 
 ## Quotas
 
