@@ -1215,14 +1215,14 @@ const BUNDLE_CACHE_MAX_ENTRIES = 256;
 const BUNDLE_CACHE_MAX_BYTES = 64 << 20;
 
 // bundleCacheKey is the bundle-cache key of a digest fetched under a
-// credential: the token, taken from a bare token or from the Authorization
-// value "Bearer <token>", joined to the digest by a NUL byte, which neither
-// holds. No credential is the empty token.
+// credential: the SHA-256 digest of the exact Authorization value the fetch
+// sent, "" for none, followed by the bundle's digest. The exact value keeps
+// the token "X" apart from the token "Bearer X", and the hash keeps the token
+// itself out of the cache's keys.
 //
 // Spec: §4.7.11 (Attestation check, step 8)
-function bundleCacheKey(credential: string, digest: string): string {
-  const token = credential.startsWith("Bearer ") ? credential.slice("Bearer ".length) : credential;
-  return `${token}\u0000${digest}`;
+async function bundleCacheKey(authorization: string, digest: string): Promise<string> {
+  return `${await fileDigest(new TextEncoder().encode(authorization))} ${digest}`;
 }
 
 // checkedRecordOf is the record the §4.7.11 checks read from a verified
@@ -1362,7 +1362,7 @@ export class Client {
   private bundleSource(): BundleSource {
     return {
       bundle: async (digest: string): Promise<Uint8Array> => {
-        const cached = this.bundleCache.get(bundleCacheKey(this.token, digest));
+        const cached = this.bundleCache.get(await bundleCacheKey(this.headers().Authorization ?? "", digest));
         if (cached) return cached;
         // PODIUM_ATTESTATION_FETCH_TIMEOUT is one wall-clock deadline over the
         // request and the read of its body together.
@@ -1426,16 +1426,16 @@ export class Client {
 
   // keepBundle keeps a bundle under the credential that fetched it once it
   // passed the step 8 checks of size and digest, so one bad answer is not
-  // replayed to later loads. credential is the Authorization value the fetch
-  // sent, or a bare token; both name the same key. The cache is bounded by its
-  // count and its total bytes, and reaching a bound empties it.
+  // replayed to later loads. credential is the exact Authorization value the
+  // fetch sent, "" for none. The cache is bounded by its count and its total
+  // bytes, and reaching a bound empties it.
   private async keepBundle(credential: string, digest: string, bundle: Uint8Array): Promise<void> {
     if (bundle.length > this.maxBundleBytes || (await fileDigest(bundle)) !== digest) return;
     if (this.bundleCache.size >= BUNDLE_CACHE_MAX_ENTRIES || this.bundleCacheBytes + bundle.length > BUNDLE_CACHE_MAX_BYTES) {
       this.bundleCache.clear();
       this.bundleCacheBytes = 0;
     }
-    this.bundleCache.set(bundleCacheKey(credential, digest), bundle);
+    this.bundleCache.set(await bundleCacheKey(credential, digest), bundle);
     this.bundleCacheBytes += bundle.length;
   }
 

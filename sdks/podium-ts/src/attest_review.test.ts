@@ -266,24 +266,39 @@ describe("the bundle cache is kept per credential", () => {
   });
 
   // Spec: §4.7.11 (Attestation check, step 8) — a bundle is kept under the
-  // credential the fetch sent, which keepBundle receives as the Authorization
-  // value, and read under the client's bare token.
-  it("keys a kept bundle by the token, read from a bare token or an Authorization value", async () => {
-    const c = new Client({ registry: REGISTRY, token: "token-A" });
-    const internals = c as unknown as {
+  // exact Authorization value the fetch sent, hashed, and read under the
+  // value the client would send. The token "X" and the token "Bearer X" send
+  // different values and do not share a bundle, and no cache key holds a
+  // token.
+  it("keys a kept bundle by the hashed exact Authorization value", async () => {
+    type Internals = {
       keepBundle(cred: string, d: string, b: Uint8Array): Promise<void>;
       bundleSource(): { bundle(d: string): Promise<Uint8Array> };
-      token: string;
+      bundleCache: Map<string, Uint8Array>;
     };
+    const withheld = async () => new Response("{}", { status: 404 });
     const b = enc("bundle bytes");
     const d = `sha256:${sha(b)}`;
-    await internals.keepBundle("Bearer token-A", d, b);
-    expect(await internals.bundleSource().bundle(d)).toEqual(b);
-    internals.token = "";
-    const anon = new Client({ registry: REGISTRY, fetcher: async () => new Response("{}", { status: 404 }) });
-    const anonInternals = anon as unknown as typeof internals;
-    await anonInternals.keepBundle("Bearer token-A", d, b);
-    await expect(anonInternals.bundleSource().bundle(d)).rejects.toBeInstanceOf(BundleNotFound);
+
+    const x = new Client({ registry: REGISTRY, token: "X", fetcher: withheld }) as unknown as Internals;
+    await x.keepBundle("Bearer X", d, b);
+    expect(await x.bundleSource().bundle(d)).toEqual(b);
+    for (const k of x.bundleCache.keys()) {
+      expect(k).not.toContain("X");
+      expect(k).toBe(`sha256:${sha("Bearer X")} ${d}`);
+    }
+
+    const bearerX = new Client({ registry: REGISTRY, token: "Bearer X", fetcher: withheld }) as unknown as Internals;
+    await bearerX.keepBundle("Bearer X", d, b);
+    await expect(bearerX.bundleSource().bundle(d)).rejects.toBeInstanceOf(BundleNotFound);
+    await bearerX.keepBundle("Bearer Bearer X", d, b);
+    expect(await bearerX.bundleSource().bundle(d)).toEqual(b);
+
+    const anon = new Client({ registry: REGISTRY, fetcher: withheld }) as unknown as Internals;
+    await anon.keepBundle("Bearer X", d, b);
+    await expect(anon.bundleSource().bundle(d)).rejects.toBeInstanceOf(BundleNotFound);
+    await anon.keepBundle("", d, b);
+    expect(await anon.bundleSource().bundle(d)).toEqual(b);
   });
 });
 
