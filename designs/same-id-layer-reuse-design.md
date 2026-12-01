@@ -31,7 +31,7 @@ Revision 11 addresses the review of revision 10 and changes no behavior.
 
 ## Changes in revision 10
 
-Revision 10 addresses the review of revision 9. The decision of 2026-12-01 stands, and the rollback keeps its 6 steps and the return its 3.
+Revision 10 addresses the review of revision 9. Revision 11 replaced R2's statement that a running break-glass reingest is not displaced with both orders of that reingest against the reset. The decision of 2026-12-01 stands, and the rollback keeps its 6 steps and the return its 3.
 
 - **R1 and R2, the claim.** PR 12's update stores the policy, the cleared mark, and the recorded commit in one write and takes no ingest claim. The requested cycle claims the layer the ordinary way, so no claim is handed between the update and the cycle (R1), and a break-glass reingest that runs during a freeze window is not displaced (R2). The compare in `WriteLayerAttestation`, which advances the mark only while the stored mark and commit equal what the cycle read at its claim, keeps an earlier cycle from writing its mark over the restored commit. §4.7.11 states that the content such a cycle already wrote stays, and the return procedure still holds, because no cycle can be running during it. The in-progress-cycle test asserts that the restored commit survives through the compare, and a test covers a break-glass reingest during a freeze. A claim is not needed: it would add nothing to the mark that the compare does not already protect, and it is what opened R1 and R2.
 - **Nit.** PR 12 states that `Ingest` checks a freeze window for every cycle before it claims, and that the reingest handler carries the break-glass override.
