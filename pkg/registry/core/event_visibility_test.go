@@ -129,7 +129,7 @@ type switchResolver struct {
 	calls   int
 }
 
-func (g *switchResolver) resolve(string) []string {
+func (g *switchResolver) resolve(context.Context, string, string) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.calls++
@@ -294,7 +294,7 @@ func TestEventAudience_StoreErrorCachedCancellationNot(t *testing.T) {
 // Spec: §7.6
 func TestEventAudience_Concurrent(t *testing.T) {
 	r, cs := newEventRegistry(t, nil)
-	r.WithGroupResolver(func(string) []string { return []string{"bob"} })
+	r.WithGroupResolver(func(context.Context, string, string) []string { return []string{"bob"} })
 	a := r.NewEventAudience(core.EventScope{TenantID: "t", Layers: []string{"eng"}})
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {

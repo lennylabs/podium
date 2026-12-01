@@ -71,29 +71,6 @@ func envFirst(keys ...string) string {
 	return ""
 }
 
-// buildSCIMHandler returns a SCIM handler when at least one
-// bearer token is configured via PODIUM_SCIM_TOKENS (comma-
-// separated). Returns nil otherwise; the registry then runs
-// without an IdP push interface and the visibility evaluator
-// matches groups via JWT claims only.
-func buildSCIMHandler(store scim.Store) *scim.Handler {
-	raw := os.Getenv("PODIUM_SCIM_TOKENS")
-	if raw == "" {
-		return nil
-	}
-	tokens := map[string]bool{}
-	for _, t := range strings.Split(raw, ",") {
-		t = strings.TrimSpace(t)
-		if t != "" {
-			tokens[t] = true
-		}
-	}
-	if len(tokens) == 0 {
-		return nil
-	}
-	return &scim.Handler{Store: store, Tokens: tokens}
-}
-
 // scimResolvesGroups reports whether a layer's §4.6 `groups:` filter expands
 // against the §6.3.1 SCIM directory under the configured identity provider.
 //
@@ -995,26 +972,6 @@ func declaredToken(id string, g *yamlGitSource) (string, error) {
 	return tok.Value, nil
 }
 
-// openSCIMStore returns the §6.3.1 SCIM directory store. An empty path
-// keeps the directory in memory. A set path that scim.LoadFileStore
-// cannot read, parse, or write refuses startup with
-// config.scim_store_unavailable rather than falling back to memory,
-// because a fallback would silently discard every record the IdP pushes
-// and the operator would learn of it only after the next restart.
-//
-// Spec: §6.3.1, §13.12
-func openSCIMStore(path string) (scim.Store, error) {
-	if path == "" {
-		return scim.NewMemory(), nil
-	}
-	fs, err := scim.LoadFileStore(path)
-	if err != nil {
-		return nil, fmt.Errorf("config.scim_store_unavailable: PODIUM_SCIM_STORE_PATH=%q cannot hold the SCIM directory: %w; fix the file or its directory, or unset PODIUM_SCIM_STORE_PATH to keep the directory in memory", path, err)
-	}
-	log.Printf("SCIM directory persisted at %s", path)
-	return fs, nil
-}
-
 // Run loads configuration, opens the configured backends, mounts every
 // endpoint, and serves until a SIGINT or SIGTERM triggers a graceful shutdown.
 // It installs the signal handler, then delegates to run with the resulting
@@ -1552,22 +1509,35 @@ func run(ctx context.Context, stop func()) error {
 	// §6.3.1 SCIM 2.0: when at least one bearer token is configured,
 	// the SCIM IdP receiver is mounted at /scim/v2/. Under an identity
 	// provider that resolves the caller from a verified credential, the
-	// store feeds the §4.6 visibility evaluator's `groups:` expander so
-	// layer filters resolve against IdP-pushed group membership. When
-	// PODIUM_SCIM_STORE_PATH is set, the directory persists to that file,
-	// and a path the registry cannot read, parse, or write refuses the
-	// start with config.scim_store_unavailable rather than falling back
-	// to memory. The store opens here, after the bootstrap ingest, as the
-	// config.runtime_keys_unavailable refusal does; opening it earlier
-	// would let the writability probe create the SCIM directory on a
-	// start that a later refusal rejects.
+	// directory feeds the §4.6 visibility evaluator's `groups:` expander so
+	// layer filters resolve against IdP-pushed group membership. The
+	// directory lives in the metadata store, so every replica on the store
+	// serves it. A directory file of an earlier release at
+	// PODIUM_SCIM_STORE_PATH is imported (single-tenant) or moved aside
+	// (multi-tenant) here, after the bootstrap ingest, as the
+	// config.runtime_keys_unavailable refusal runs; a file the start cannot
+	// handle refuses it with config.scim_store_unavailable.
 	//
-	// Spec: §6.3.1, §13.12
-	scimStore, err := openSCIMStore(os.Getenv("PODIUM_SCIM_STORE_PATH"))
+	// The folded userName keys are first recomputed when the running
+	// binary's Unicode version differs from the one the store recorded.
+	//
+	// Spec: §6.3.1, §13.4, §13.12
+	if err := refoldSCIMUserNames(ctx, st, tenantID); err != nil {
+		return err
+	}
+	if err := migrateLegacySCIMFile(ctx, st, os.Getenv("PODIUM_SCIM_STORE_PATH"), cfg.multiTenant, tenantID); err != nil {
+		return err
+	}
+	scimStore := scim.NewDirectory(st)
+	// §4.7.1, §6.3.1: each token acts on one tenant's directory. A
+	// single-tenant registry binds every token to its sole tenant; a
+	// multi-tenant registry reads the tenant from each entry and resolves it
+	// per request.
+	scimHandler, err := buildSCIMHandler(ctx, scimStore, os.Getenv("PODIUM_SCIM_TOKENS"), cfg.multiTenant, tenantID, tenantResolver(st),
+		cfg.scimMaxBody.bytes)
 	if err != nil {
 		return err
 	}
-	scimHandler := buildSCIMHandler(scimStore)
 	// The expander is held here so the §7.3.1 layer read filters against the
 	// same IdP-pushed membership the composed catalog does. A nil value is the
 	// claim-only path both consumers already contract for, and it is what every
@@ -1576,15 +1546,12 @@ func run(ctx context.Context, stop func()) error {
 	// gateway's `X-Podium-User-Groups` is the whole of the caller's group
 	// membership (§6.3.3), so a directory entry naming the caller's unverified
 	// sub or email header value grants nothing.
-	var resolveGroup layer.GroupResolver
+	// The expander takes the tenant each consumer resolves for the request,
+	// so a group in one tenant's directory grants no layer of another
+	// (§4.7.1).
+	var resolveGroup layer.DirectoryResolver
 	if scimHandler != nil && scimResolvesGroups(cfg.identityProvider) {
-		resolveGroup = func(g string) []string {
-			members, err := scimStore.MembersOf(context.Background(), g)
-			if err != nil {
-				return nil
-			}
-			return members
-		}
+		resolveGroup = scimDirectoryResolver(scimStore)
 		registry = registry.WithGroupResolver(resolveGroup)
 	}
 	if scimHandler != nil {
@@ -2607,6 +2574,9 @@ type Config struct {
 	// each call of the Git source (§7.3.1 Git fetch), from the environment or
 	// the registry.yaml git_fetch_depth key.
 	gitFetchDepth gitFetchDepthConfig
+	// scimMaxBody is the §13.12 PODIUM_SCIM_MAX_BODY_BYTES body limit of the
+	// §6.3.1 SCIM receiver.
+	scimMaxBody scimBodyLimit
 	// attestation is the §4.7.11 Sigstore instance configuration: the
 	// sigstore.instances key, PODIUM_ATTESTATION_TRUSTED_ROOT_FILE, and the
 	// refresh settings of the public-good root, with the root files read.
@@ -2839,6 +2809,7 @@ func (c *Config) Settings() []Setting {
 		{"layers.trust_requirements_file", c.bootstrapReqs.path, envOrSrc(layerTrustRequirementsFileEnv, "")},
 		{"layers.trust_floor", c.trustFloor.display(), envOrSrc(layerTrustFloorFileEnv, yamlSrc)},
 		{gitFetchDepthKey, c.gitFetchDepth.display(), c.gitFetchDepth.source},
+		{"scim.max_body_bytes", c.scimMaxBody.display(), c.scimMaxBody.source},
 		{"tenant.expose_scope_preview", boolStr(c.exposeScopePreview == nil || *c.exposeScopePreview), envOrSrc("PODIUM_EXPOSE_SCOPE_PREVIEW", yamlSrc)},
 		{"read_only.probe_failures", intStr(c.readOnlyProbeFailures), envOrSrc("PODIUM_READONLY_PROBE_FAILURES", defaultSrc)},
 		{"read_only.probe_interval_seconds", intStr(c.readOnlyProbeInterval), envOrSrc("PODIUM_READONLY_PROBE_INTERVAL", defaultSrc)},
@@ -3039,6 +3010,7 @@ func LoadConfig() *Config {
 	c.gitFetch = resolveGitFetchTimeout(os.Getenv(source.FetchTimeoutSetting), fileGitFetchTimeout)
 	c.layerTrust = resolveLayerTrustDefault(os.Getenv(layerTrustDefaultEnv))
 	c.gitFetchDepth = resolveGitFetchDepth(os.Getenv(source.FetchDepthSetting), fileGitFetchDepth)
+	c.scimMaxBody = resolveSCIMMaxBody(os.Getenv(scimMaxBodyEnv))
 	// §4.7.11: the Sigstore instances and their root files, read now so a
 	// root file that cannot be read refuses the start before any ingest. A
 	// relative trusted_root resolves beside registry.yaml.
@@ -3197,7 +3169,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3365,6 +3337,9 @@ func (c *Config) validate() error {
 	// widen how long a withdrawn signing key keeps verifying.
 	if c.jwksStaleGrace.err != nil {
 		return c.jwksStaleGrace.err
+	}
+	if c.scimMaxBody.err != nil {
+		return c.scimMaxBody.err
 	}
 	// §4.7.11: an unreadable root file, an invalid sigstore.instances entry,
 	// and a refresh setting §13.12 does not admit refuse the start.

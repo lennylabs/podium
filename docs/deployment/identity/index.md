@@ -119,7 +119,8 @@ The registry fails closed on an identity misconfiguration, so it does not serve 
 | `config.runtime_keys_unavailable` | A `PODIUM_RUNTIME_KEYS_PATH` file the registry cannot read or parse, or `injected-session-token` with no runtime key. |
 | `config.web_ui_auth_unconfigured` | The browser flow enabled without the settings it requires. |
 | `config.invalid_idp_group_mapping` | A non-empty `PODIUM_IDP_GROUP_MAPPING` that does not parse to a mapping table, or a `PODIUM_IDP_GROUP_MAPPING_STRICT` value that is not a boolean or is true without a mapping table. |
-| `config.scim_store_unavailable` | A `PODIUM_SCIM_STORE_PATH` that the registry cannot read, parse, or write. |
+| `config.scim_store_unavailable` | A SCIM directory file of an earlier release at `PODIUM_SCIM_STORE_PATH` that the registry cannot read, parse, import, or rename. |
+| `config.scim_name_fold_collision` | Two SCIM users of one tenant whose `userName` values fold to one form under the running release's Unicode version. The start holds that tenant, and its SCIM user creations and `userName` changes answer HTTP 503 until `podium admin scim users --delete` resolves the collision. Other writes, revocations included, apply. |
 
 Under `oidc-jwt`, the registry also fetches the issuer's discovery document and JWKS at startup, and refuses to start when either fetch fails. That error begins `oidc-jwt: issuer "<issuer>" is unreachable at startup, refusing to start`.
 

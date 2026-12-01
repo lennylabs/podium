@@ -32,6 +32,7 @@ A multi-tenant registry selects each request's tenant from the verified identity
 
 - A registry started with `PODIUM_MULTI_TENANT=true` and no identity provider, `external`, or public mode fails to start with `config.multitenant_no_verifier`.
 - A multi-tenant `trusted-headers` registry with no `PODIUM_TRUSTED_PROXY_SECRET` fails to start with `config.trusted_headers_multitenant_no_secret`, as [Bind restriction](trusted-headers#bind-restriction) describes.
+- A multi-tenant registry whose `PODIUM_SCIM_TOKENS` carries an entry that binds no tenant fails to start with `config.invalid_scim_tokens`, as [Tokens on a multi-tenant registry](groups#tokens-on-a-multi-tenant-registry) describes.
 
 On the Helm chart, the combination of `config.publicMode`, `config.identityProvider.type`, and `config.allowPublicBind` decides which code a refused start reports, as [Multi-tenant startup refusals](../modes/helm-chart#multi-tenant-startup-refusals) lists.
 

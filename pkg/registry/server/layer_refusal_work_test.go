@@ -49,7 +49,7 @@ func TestLayerWrites_MissingIDCostsTheLookupsOfAHiddenLayer(t *testing.T) {
 			return layer.Identity{Sub: "bob", IsAuthenticated: true}, nil
 		}).
 		WithAdminAuth(func(*http.Request) error { admin.Add(1); return ErrAdminRequired }).
-		WithGroupResolver(func(string) []string { groups.Add(1); return nil })
+		WithGroupResolver(func(context.Context, string, string) []string { groups.Add(1); return nil })
 	h := e.Handler()
 	type route struct {
 		name, method string
@@ -244,7 +244,7 @@ func TestLayerWrites_PlaceholderIgnoresTheCallersGroups(t *testing.T) {
 			return layer.Identity{Sub: "bob", IsAuthenticated: true, Groups: []string{placeholderGroup}}, nil
 		}).
 		WithAdminAuth(func(*http.Request) error { return ErrAdminRequired }).
-		WithGroupResolver(func(string) []string { groups.Add(1); return nil })
+		WithGroupResolver(func(context.Context, string, string) []string { groups.Add(1); return nil })
 	h := e.Handler()
 	lookups := func(id string) (int, int32) {
 		groups.Store(0)

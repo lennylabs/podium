@@ -24,7 +24,7 @@ func TestRegistry_WithGroupResolver_ExpandsGroupMembership(t *testing.T) {
 		ContentHash: "sha256:a", Type: "agent", Layer: "team",
 	})
 
-	resolver := func(g string) []string {
+	resolver := func(_ context.Context, _, g string) []string {
 		if g == "engineering" {
 			return []string{"alice", "bob"}
 		}

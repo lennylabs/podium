@@ -17,7 +17,7 @@ Take a periodic snapshot of `~/.podium/standalone/`. It holds the SQLite file, t
 - `registry-signing.key`, which the first run writes unless signing is off (`--sign none` or `PODIUM_SIGN=none`).
 - `audit.key`, when audit anchoring is enabled. `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` enables anchoring, and `PODIUM_AUDIT_SIGNING_KEY_PATH` moves `audit.key`.
 
-Include the file named by `PODIUM_SCIM_STORE_PATH` when SCIM persistence is configured. Include `~/.podium/audit.log` in the same snapshot, because the audit stream sits outside the standalone directory unless `PODIUM_AUDIT_LOG_PATH` moves it.
+The SCIM directory lives in the metadata store, so the store's backup includes it. Include `~/.podium/audit.log` in the same snapshot, because the audit stream sits outside the standalone directory unless `PODIUM_AUDIT_LOG_PATH` moves it.
 
 Keep the anchor keypair distinct from the registry signing key at `PODIUM_SIGN_KEY_PATH`. While anchoring is enabled and signing is on, a shared key refuses startup with `config.audit_anchor_key_shared`.
 

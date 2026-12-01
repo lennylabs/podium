@@ -252,11 +252,14 @@ func (s *SQLite) applySchema() error {
 			ON vector_pending(` + timeKey(`?`, "next_retry_at") + `)`,
 		`DROP INDEX IF EXISTS idx_vector_pending_next_retry`,
 	}
+	indexStmts = append(indexStmts, scimIndexStmts...)
 	// Spec: §4.7.11 (Attestation storage, Root record).
 	// Spec: §4.7 — the layerless-vector mark of a tenant.
 	tableStmts = append(tableStmts, vectorLayerMarksTable, vectorLayerRepairsTable, domainEmbeddingsPendingTable)
 	tableStmts = append(tableStmts, attestationTableStmts("BLOB", "TEXT")...)
 	tableStmts = append(tableStmts, rootRecordTableStmt("attestation_roots", "TEXT"))
+	// Spec: §6.3.1 — the SCIM directory of each tenant.
+	tableStmts = append(tableStmts, scimTableStmts("INTEGER", "TEXT")...)
 	for _, sql := range tableStmts {
 		if _, err := s.db.Exec(sql); err != nil {
 			return fmt.Errorf("schema: %w (statement: %s)", err, sql)

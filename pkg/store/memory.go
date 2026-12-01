@@ -50,6 +50,9 @@ type Memory struct {
 	ingestClaims map[string]string
 	// att holds the §4.7.11 bundles, links, and root records.
 	att *memoryAttestations
+	// scim holds the §6.3.1 SCIM directory of each tenant, with its own
+	// per-tenant locks.
+	scim memSCIM
 }
 
 // NewMemory returns a fresh in-memory Store.
@@ -68,6 +71,7 @@ func NewMemory() *Memory {
 		overlapRuns:   map[string]map[string]OverlapComputation{},
 		usage:         map[string]map[usageKey]UsageCount{},
 		ingestClaims:  map[string]string{},
+		scim:          memSCIM{dirs: map[string]*memSCIMDir{}},
 	}
 }
 

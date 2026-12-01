@@ -89,11 +89,13 @@ type LayerEndpoint struct {
 	// authentication error of their own read it through caller.
 	// Defaults to an anonymous caller.
 	identify func(*http.Request) (layer.Identity, error)
-	// resolveGroup expands a layer's `groups:` filter into member subjects
-	// for the §4.6 predicate the layer read evaluates. serverboot wires the
-	// SCIM group expander here, the same one the registry reads. Nil leaves
-	// group membership to the caller's own JWT claims.
-	resolveGroup layer.GroupResolver
+	// directory expands a layer's `groups:` filter into member subjects for
+	// the §4.6 predicate the layer read and the write refusals evaluate,
+	// against the directory of the tenant the request is routed to (§4.7.1,
+	// §6.3.1). serverboot wires the SCIM directory here, the same one the
+	// registry reads. Nil leaves group membership to the caller's own JWT
+	// claims.
+	directory layer.DirectoryResolver
 	// webhookMAC hashes every inbound webhook body under the placeholder
 	// secret (§7.3.1 Inbound webhook refusals). It is placeholderMAC; a test
 	// wraps it to count the work a delivery does.
@@ -353,12 +355,15 @@ func (e *LayerEndpoint) WithIdentityResolver(fn func(*http.Request) (layer.Ident
 }
 
 // WithGroupResolver installs the §4.6 group expander the layer read evaluates
-// its `groups:` filters through. serverboot passes the same SCIM expander it
-// gives the registry, so a group-scoped layer resolves identically on the
-// layer list and in the composed view. Without it, group membership is read
-// from the caller's own claims alone.
-func (e *LayerEndpoint) WithGroupResolver(fn layer.GroupResolver) *LayerEndpoint {
-	e.resolveGroup = fn
+// its `groups:` filters through, against the directory of the tenant the read
+// serves. serverboot passes the same SCIM expander it gives the registry, so
+// a group-scoped layer resolves identically on the layer list and in the
+// composed view. Without it, group membership is read from the caller's own
+// claims alone.
+//
+// Spec: §4.7.1, §6.3.1
+func (e *LayerEndpoint) WithGroupResolver(fn layer.DirectoryResolver) *LayerEndpoint {
+	e.directory = fn
 	return e
 }
 
@@ -399,11 +404,11 @@ func (e *LayerEndpoint) WithGroupResolver(fn layer.GroupResolver) *LayerEndpoint
 // fail-closed value and would drop the credential of an unsplit one.
 //
 // Spec: §4.6, §7.3.1
-func (e *LayerEndpoint) readableBy(r *http.Request, caller layer.Identity, configs []store.LayerConfig) []LayerObject {
+func (e *LayerEndpoint) readableBy(r *http.Request, tenantID string, caller layer.Identity, configs []store.LayerConfig) []LayerObject {
 	out := make([]LayerObject, 0, len(configs))
 	whole := e.readsWholeList(r)
 	for _, c := range configs {
-		if whole || e.callerSees(caller, c) {
+		if whole || e.callerSees(r.Context(), tenantID, caller, c) {
 			out = append(out, wireLayer(c))
 		}
 	}
@@ -422,17 +427,18 @@ func (e *LayerEndpoint) readsWholeList(r *http.Request) bool {
 
 // callerSees reports whether a caller who does not read the whole list sees
 // cfg: it must resolve a verified subject, and the layer must be visible to it
-// under §4.6.
+// under §4.6, with its `groups:` filter expanded against the directory of
+// tenantID, the tenant the request is routed to.
 //
-// Spec: §4.6, §7.3.1 (Layer read visibility)
-func (e *LayerEndpoint) callerSees(caller layer.Identity, cfg store.LayerConfig) bool {
+// Spec: §4.6, §4.7.1, §6.3.1, §7.3.1 (Layer read visibility)
+func (e *LayerEndpoint) callerSees(ctx context.Context, tenantID string, caller layer.Identity, cfg store.LayerConfig) bool {
 	if !caller.IsAuthenticated || caller.Sub == "" {
 		return false
 	}
 	// VisibleWith takes a layer.Layer and reads its Visibility field.
 	// Precedence is unused on this read, so it stays at its zero value.
 	l := layer.Layer{ID: cfg.ID, Visibility: core.VisibilityOf(cfg), UserDefined: cfg.UserDefined}
-	return layer.VisibleWith(l, caller, e.resolveGroup)
+	return layer.VisibleWith(l, caller, e.directory.For(ctx, tenantID))
 }
 
 // placeholderGroup names the one group of placeholderLayer. A visibility
@@ -457,8 +463,8 @@ func placeholderLayer(id string) store.LayerConfig {
 // caller that a layer it cannot list exists.
 //
 // Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
-func (e *LayerEndpoint) hiddenFromWriter(r *http.Request, cfg store.LayerConfig) bool {
-	return !e.readsWholeList(r) && !e.callerSees(e.caller(r), cfg)
+func (e *LayerEndpoint) hiddenFromWriter(r *http.Request, tenantID string, cfg store.LayerConfig) bool {
+	return !e.readsWholeList(r) && !e.callerSees(r.Context(), tenantID, e.caller(r), cfg)
 }
 
 // evaluateMissing runs the withheld-layer rule for an ID that names no layer
@@ -468,13 +474,13 @@ func (e *LayerEndpoint) hiddenFromWriter(r *http.Request, cfg store.LayerConfig)
 // match it without the group resolution a withheld layer costs.
 //
 // Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
-func (e *LayerEndpoint) evaluateMissing(r *http.Request, id string) {
+func (e *LayerEndpoint) evaluateMissing(r *http.Request, tenantID, id string) {
 	if e.readsWholeList(r) {
 		return
 	}
 	caller := e.caller(r)
 	caller.Groups = nil
-	_ = e.callerSees(caller, placeholderLayer(id))
+	_ = e.callerSees(r.Context(), tenantID, caller, placeholderLayer(id))
 }
 
 // reportedRepo returns the repo a response reports for cfg. It redacts the
@@ -636,11 +642,11 @@ func (e *LayerEndpoint) writableLayer(w http.ResponseWriter, r *http.Request, te
 	}
 	if err != nil {
 		// The rule runs for a missing ID too, so both cost the same lookups.
-		e.evaluateMissing(r, id)
+		e.evaluateMissing(r, tenantID, id)
 		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
 		return store.LayerConfig{}, false
 	}
-	if e.hiddenFromWriter(r, cfg) {
+	if e.hiddenFromWriter(r, tenantID, cfg) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
 		return store.LayerConfig{}, false
 	}
@@ -2326,7 +2332,7 @@ func (e *LayerEndpoint) list(w http.ResponseWriter, r *http.Request) {
 		// restorable, so only they are listed.
 		layers = e.recovery.withinWindow(layers)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, caller, layers)})
+	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, tenantID, caller, layers)})
 }
 
 // restore handles POST /v1/layers/restore?id=ID. It clears the §8.4
@@ -2374,9 +2380,9 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 	// Spec: §7.3.1 (Write refusals for a layer the caller cannot see) — a
 	// tombstoned layer the soft-deleted list arm withholds reads as absent.
 	if !found {
-		e.evaluateMissing(r, id)
+		e.evaluateMissing(r, tenantID, id)
 	}
-	if !found || e.hiddenFromWriter(r, cfg) {
+	if !found || e.hiddenFromWriter(r, tenantID, cfg) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no recoverable layer: "+id)
 		return
 	}
@@ -2506,9 +2512,9 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 		// Spec: §7.3.1 (Write refusals for a layer the caller cannot see) —
 		// the rule runs for a missing ID too, so both cost the same lookups.
 		if !ok {
-			e.evaluateMissing(r, id)
+			e.evaluateMissing(r, tenantID, id)
 		}
-		if !ok || e.hiddenFromWriter(r, l) {
+		if !ok || e.hiddenFromWriter(r, tenantID, l) {
 			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
 			return
 		}
@@ -2570,7 +2576,7 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+unregistered[0])
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, caller, updated)})
+	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, tenantID, caller, updated)})
 }
 
 // reingestRequest is the optional POST /v1/layers/reingest body. The §7.3.1

@@ -300,7 +300,7 @@ func TestShowEffective_DirectoryGrantReportedSeparately(t *testing.T) {
 	}
 	target := layer.Identity{Sub: "alice", IsAuthenticated: true}
 
-	withDirectory := New(st, "t", layers).WithGroupResolver(func(group string) []string {
+	withDirectory := New(st, "t", layers).WithGroupResolver(func(_ context.Context, _, group string) []string {
 		if group == "engineering" {
 			return []string{"alice"}
 		}

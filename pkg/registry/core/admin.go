@@ -66,14 +66,15 @@ func (r *Registry) ShowEffective(ctx context.Context, target layer.Identity) ([]
 	// spec: §4.6 / §4.7.2 — resolve the layer list per request so the admin
 	// diagnostic reflects runtime-registered layers too.
 	resolved := r.resolveLayers(ctx)
+	groups := r.groupsFor(ctx)
 	out := make([]EffectiveLayer, 0, len(resolved))
 	for _, l := range resolved {
-		visible := layer.VisibleWith(l, target, r.resolveGroup)
+		visible := layer.VisibleWith(l, target, groups)
 		// A caller the expander admits and the claim-only evaluation refuses was
 		// admitted through the §6.3.1 directory rather than on the groups the
 		// caller's credential carries. The re-evaluation runs on an admin
 		// diagnostic over the tenant's layer list and is not on a read path.
-		viaDirectory := visible && r.resolveGroup != nil && !layer.VisibleWith(l, target, nil)
+		viaDirectory := visible && groups != nil && !layer.VisibleWith(l, target, nil)
 		out = append(out, EffectiveLayer{
 			LayerID: l.ID,
 			Visible: visible,
