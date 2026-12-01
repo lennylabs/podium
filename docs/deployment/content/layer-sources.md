@@ -75,7 +75,7 @@ registry:
 
 A document that starts at `layers:` parses to an empty config, and the registry ignores it without reporting an error.
 
-The registry re-seeds every declared layer from `registry.yaml` at each start, in list order. The declaration is authoritative for the fields it carries, so a change made over the CLI or the API to a declared layer reverts at the next start. A declared `git` layer is seeded without an ingest. Run `podium layer reingest <id>` after the first start, or use one of the mechanisms under [Keeping layers current](#keeping-layers-current).
+The registry re-seeds every declared layer from `registry.yaml` at each start, in list order. The declaration is authoritative for the fields it carries, so the CLI and the API refuse a change to them on a declared layer with `registry.invalid_argument`, as [Layers declared in `registry.yaml`](layers#layers-declared-in-registryyaml) describes. A declared `git` layer is seeded without an ingest. Run `podium layer reingest <id>` after the first start, or use one of the mechanisms under [Keeping layers current](#keeping-layers-current).
 
 A declared layer never holds a webhook secret, so a Git host cannot push to it. [Webhooks](#webhooks) states the consequence and the alternatives.
 
@@ -253,17 +253,19 @@ The webhook URL has one of these forms:
 | Single-tenant | `/v1/ingest/webhook/<layer-id>` |
 | Multi-tenant | `/v1/ingest/webhook/<tenant-id>/<layer-id>` |
 
-On a multi-tenant registry, the URL carries the tenant ID because a delivery carries no caller organization from which the registry could select the tenant. A delivery that names a tenant that is not provisioned and active is answered `404 registry.not_found`, as is a delivery that names no layer.
+On a multi-tenant registry, the URL carries the tenant ID because a delivery carries no caller organization from which the registry could select the tenant. A delivery that names a tenant that is not provisioned and active is refused as a delivery that names no layer, with `401 ingest.webhook_invalid`.
 
 Each Git host sends the secret in its own way. The layer's `git_provider` selects which header the registry reads:
 
 | Git host | `git_provider` | Secret field at the host | What the registry checks |
 |:--|:--|:--|:--|
-| GitHub | `github` (default) | Secret | The HMAC signature in `X-Hub-Signature-256` (`sha256=`), or in `X-Hub-Signature` (`sha1=`) |
+| GitHub | `github` (default) | Secret | The HMAC-SHA256 signature in `X-Hub-Signature-256` (`sha256=`). The legacy `X-Hub-Signature` (`sha1=`) header is not read. |
 | GitLab | `gitlab` | Secret token | That `X-Gitlab-Token` equals the secret |
 | Bitbucket | `bitbucket` | Secret | The HMAC-SHA256 hex digest in `X-Hub-Signature` |
 
-A delivery whose signature does not verify is answered `401 ingest.webhook_invalid` and never reaches the content store. The registry does not read the event type or the payload. Each verified delivery runs one ingest of the tracked ref, so a webhook limited to push events avoids ingests that find no change.
+A layer whose `git_provider` names a custom provider plugin receives the signature from `X-Hub-Signature-256` alone. The registry does not read `X-Hub-Signature` for such a layer.
+
+A delivery whose signature does not verify is answered `401 ingest.webhook_invalid` and never reaches the content store. Every refused delivery receives that same answer, whatever the cause. The registry does not read the event type or the payload. Each verified delivery runs one ingest of the tracked ref, so a webhook limited to push events avoids ingests that find no change.
 
 `podium layer update --id <id> --rotate-webhook-secret` issues a new secret and prints it. Register the new value at the Git host in place of the old one. Re-registering a layer's ID also issues a new secret.
 

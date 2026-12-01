@@ -47,14 +47,15 @@ func TestJWTVerifier_AcceptsRegisteredKey(t *testing.T) {
 	}
 	verify := reg.JWTVerifier([]string{"https://podium.acme.com"}, nil)
 	signed := signJWT(t, priv, jwt.SigningMethodRS256, jwt.MapClaims{
-		"iss":    "managed-runtime-1",
-		"aud":    "https://podium.acme.com",
-		"sub":    "joan",
-		"org_id": "acme",
-		"email":  "joan@acme.com",
-		"groups": []string{"finance", "engineering"},
-		"act":    "managed-runtime-1",
-		"exp":    time.Now().Add(5 * time.Minute).Unix(),
+		"iss":            "managed-runtime-1",
+		"aud":            "https://podium.acme.com",
+		"sub":            "joan",
+		"org_id":         "acme",
+		"email":          "joan@acme.com",
+		"email_verified": true,
+		"groups":         []string{"finance", "engineering"},
+		"act":            "managed-runtime-1",
+		"exp":            time.Now().Add(5 * time.Minute).Unix(),
 	})
 
 	id, err := verify(signed)

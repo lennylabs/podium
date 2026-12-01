@@ -82,7 +82,7 @@ func TestAttestationServing_ShowEndpointAndPolicyChange(t *testing.T) {
 		Bundle string `json:"bundle"`
 	}
 	got, _ := base64.StdEncoding.DecodeString(func() string { _ = json.Unmarshal(raw, &body); return body.Bundle }())
-	if resp.StatusCode != http.StatusOK || string(got) != string(want) || resp.Header.Get("Cache-Control") != "private, max-age=31536000, immutable" {
+	if resp.StatusCode != http.StatusOK || string(got) != string(want) || resp.Header.Get("Cache-Control") != "private, no-cache" || resp.Header.Get("ETag") != `"`+digest+`"` {
 		t.Fatalf("GET bundle = %d %q: %s", resp.StatusCode, resp.Header.Get("Cache-Control"), raw)
 	}
 

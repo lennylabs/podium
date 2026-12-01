@@ -46,19 +46,15 @@ func TestGitHub_RejectsTamperedBody(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.1 — sha1 fallback works for legacy webhooks.
-func TestGitHub_AcceptsSha1Fallback(t *testing.T) {
+// Spec: §7.3.1 (Inbound webhook refusals) — the github provider accepts only
+// the sha256 signature, so a correct legacy sha1 signature is refused.
+func TestGitHub_RefusesSha1(t *testing.T) {
 	t.Parallel()
-	// Hand-build a sha1 signature so we can test the fallback.
 	body := []byte("hello")
 	secret := "a-secret"
-	// sha1 signature for ("hello", "a-secret"):
-	// can be computed via the package's own helper... we don't expose
-	// sha1 sign, so cross-check via Verify-on-correct-input:
-	correct := computeHMACSHA1(body, secret)
-	sig := "sha1=" + correct
-	if err := (webhook.GitHub{}).Verify(body, sig, secret); err != nil {
-		t.Errorf("Verify sha1: %v", err)
+	sig := "sha1=" + computeHMACSHA1(body, secret)
+	if err := (webhook.GitHub{}).Verify(body, sig, secret); err == nil {
+		t.Error("Verify accepted a correct sha1 signature")
 	}
 }
 

@@ -47,6 +47,12 @@ func startStoreRetentionScheduler(ctx context.Context, cfg *Config, st store.Sto
 
 func runStoreRetentionOnce(ctx context.Context, st store.Store, deprecatedWindow, layerWindow time.Duration) {
 	now := time.Now().UTC()
+	// Spec: §8.4 — each sweep applies the unserved-row rules again, so a row
+	// a replica of an earlier release left served during a rolling upgrade,
+	// or after a rollback, is soft-deleted before the purge reads it.
+	if err := tombstoneUnservedRows(ctx, st, now, log.Printf); err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("store retention: %v", err)
+	}
 	if deprecatedWindow > 0 {
 		if n, err := st.PurgeDeprecatedManifests(ctx, now.Add(-deprecatedWindow)); err != nil {
 			if !errors.Is(err, context.Canceled) {

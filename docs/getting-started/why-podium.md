@@ -94,8 +94,9 @@ and [Browsing the catalog](../consuming/browsing-the-catalog).
 
 One catalog can be assembled from several independent sources, called layers.
 The layers compose in a declared order with deterministic merge and explicit
-precedence. Two layers that contribute the same artifact ID are a collision,
-which Podium rejects.
+precedence. Two layers that contribute the same artifact ID are a collision.
+Podium rejects it, except that an administrator's layer takes the ID from a
+user's personal layer.
 
 The sources available depend on the deployment mode:
 

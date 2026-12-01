@@ -132,14 +132,85 @@ func TestWebhook_CustomRegisteredProvider(t *testing.T) {
 	}
 }
 
-// spec: §4.6 — a non-git layer cannot receive a git webhook.
+// Spec: §7.3.1 (Inbound webhook refusals) — a non-git layer cannot receive a
+// git webhook, and the refusal is the one every unaccepted delivery receives,
+// so it discloses neither that the layer exists nor its source type.
 func TestWebhook_NonGitLayer(t *testing.T) {
 	e, _ := newWebhookEndpoint(t, store.LayerConfig{ID: "local-layer", SourceType: "local"})
 	req := httptest.NewRequest(http.MethodPost, "/v1/ingest/webhook/local-layer", strings.NewReader("x"))
 	rec := httptest.NewRecorder()
 	e.WebhookHandler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400", rec.Code)
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "ingest.webhook_invalid") {
+		t.Errorf("status = %d %s, want 401 ingest.webhook_invalid", rec.Code, rec.Body.String())
+	}
+}
+
+// Spec: §7.3.1 (Inbound webhook refusals) — a delivery naming no layer, one
+// naming a non-git layer, one with a bad signature, one with no signature, and
+// one whose signature verifies under another layer's secret all receive the
+// same status and the same body, so the route is no oracle for layer IDs,
+// source types, or providers.
+func TestWebhook_RefusalsAreIndistinguishable(t *testing.T) {
+	t.Parallel()
+	st := store.NewMemory()
+	if err := st.CreateTenant(context.Background(), store.Tenant{ID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfg := range []store.LayerConfig{
+		{TenantID: "t", ID: "gh", SourceType: "git", GitProvider: "github", WebhookSecret: "gh-secret"},
+		{TenantID: "t", ID: "gl", SourceType: "git", GitProvider: "gitlab", WebhookSecret: "gl-secret"},
+		{TenantID: "t", ID: "loc", SourceType: "local", LocalPath: "/tmp/x"},
+	} {
+		if err := st.PutLayerConfig(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := NewLayerEndpoint(st, "t", NewModeTracker()).WebhookHandler()
+	deliver := func(id string, header, value string) (int, string) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/ingest/webhook/"+id, strings.NewReader(`{"ref":"refs/heads/main"}`))
+		if header != "" {
+			req.Header.Set(header, value)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	sig, err := webhook.Sign("github", []byte(`{"ref":"refs/heads/main"}`), "gh-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string][2]string{
+		"missing layer":           {"missing", "X-Hub-Signature-256"},
+		"local layer":             {"loc", "X-Hub-Signature-256"},
+		"github bad signature":    {"gh", "X-Hub-Signature-256"},
+		"gitlab bad token":        {"gl", "X-Gitlab-Token"},
+		"github no signature":     {"gh", ""},
+		"other layer's signature": {"gl", "X-Hub-Signature-256"},
+	}
+	var wantBody string
+	for name, c := range cases {
+		value := "sha256=00"
+		if name == "other layer's signature" || name == "missing layer" || name == "local layer" {
+			value = sig
+		}
+		status, body := deliver(c[0], c[1], value)
+		if status != http.StatusUnauthorized {
+			t.Errorf("%s: status %d, want 401: %s", name, status, body)
+		}
+		if wantBody == "" {
+			wantBody = body
+		}
+		if body != wantBody {
+			t.Errorf("%s: body %s differs from %s", name, body, wantBody)
+		}
+		for _, leak := range []string{c[0], "local", "gitlab", "github", "git source"} {
+			if strings.Contains(body, leak) {
+				t.Errorf("%s: body names %q: %s", name, leak, body)
+			}
+		}
+	}
+	if status, body := deliver("gh", "X-Hub-Signature-256", sig); status != http.StatusOK {
+		t.Errorf("valid delivery: %d %s", status, body)
 	}
 }
 
@@ -186,8 +257,8 @@ func trWebhookPath(t *testing.T, raw string) string {
 
 // Spec: §7.3.1 — Case 9: on a multi-tenant registry the advertised webhook
 // URL names the layer's tenant ID, a delivery is resolved in the tenant its
-// path names, an unknown, inactive, or wrong tenant answers 404
-// registry.not_found, the one-segment route is not served, an ingest failure
+// path names, an unknown, inactive, or wrong tenant answers the one webhook
+// refusal, 401 ingest.webhook_invalid (Inbound webhook refusals), the one-segment route is not served, an ingest failure
 // is notified under the layer's tenant, and a rotated secret is advertised
 // on the same tenant-qualified URL and verifies a delivery to the B layer.
 func TestWebhook_TenantQualifiedRoute(t *testing.T) {
@@ -208,8 +279,8 @@ func TestWebhook_TenantQualifiedRoute(t *testing.T) {
 	}
 	for _, seg := range []string{trTenantA, trUnknownOrg, trTenantC} {
 		path := "/v1/ingest/webhook/" + seg + "/" + url.PathEscape(trHookID)
-		if status, body := f.deliver(t, path, "c-secret"); status != http.StatusNotFound || trErrCode(body) != "registry.not_found" {
-			t.Errorf("tenant segment %s: %d %s, want 404 registry.not_found", seg, status, body)
+		if status, body := f.deliver(t, path, "c-secret"); status != http.StatusUnauthorized || trErrCode(body) != "ingest.webhook_invalid" {
+			t.Errorf("tenant segment %s: %d %s, want 401 ingest.webhook_invalid", seg, status, body)
 		}
 	}
 	if status, _ := f.deliver(t, "/v1/ingest/webhook/"+url.PathEscape(trHookID), reg.WebhookSecret); status != http.StatusNotFound {

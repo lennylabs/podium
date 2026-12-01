@@ -113,7 +113,7 @@ Expected result: a member of the `engineering` group sees the layer, and a non-m
 
 For most Keycloak deployments, the OIDC `groups` claim is sufficient, and group changes apply on the user's next login.
 
-Keycloak does not ship a built-in SCIM server, but extensions exist, for example `keycloak-scim-server`. When one is installed, configure it to push user and group records to the registry's SCIM endpoint at `https://podium.acme.com/scim/v2`. Authenticate with one of the bearer tokens listed in the registry's `PODIUM_SCIM_TOKENS` environment variable.
+Keycloak does not ship a built-in SCIM server, but extensions exist, for example `keycloak-scim-server`. When one is installed, configure it to push user and group records to the registry's SCIM endpoint at `https://podium.acme.com/scim/v2`. Authenticate with one of the bearer tokens listed in the registry's `PODIUM_SCIM_TOKENS` environment variable. Push each user's Keycloak user ID as the SCIM `userName`, because a Keycloak access token carries it as `sub`. A `userName` that holds the email address matches only when the access token carries `email` with `email_verified: true`, which Keycloak sets only for an address it has verified.
 
 On the registry, enable the receiver as [Enable the receiver](../groups#enable-the-receiver) describes. The receiver accepts `POST`, `PUT`, `PATCH`, and `DELETE`, as [Endpoints](../groups#endpoints) describes.
 
