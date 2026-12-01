@@ -637,6 +637,14 @@ An audit configuration that cannot be used refuses startup with `config.audit_si
 
 A value of either variable that does not parse, or that is outside its range, refuses startup with `config.invalid` and a message that names the variable.
 
+### Shutdown
+
+| Var | Description | Default |
+| --- | --- | --- |
+| `PODIUM_SHUTDOWN_TIMEOUT` | The registry's shutdown deadline, as a duration of at least `1s`. A registry that stops drains its in-flight requests, waits for the ingest cycles that trust policy changes requested (§4.7.11), and waits for the §8.4 store retention sweep and the §4.7 repair of the vectors that record no layer, each for at most this long, and logs what was still running when it stops waiting. Read by the registry only | `15s` |
+
+A value that does not parse, or that is shorter than `1s`, refuses startup with `config.invalid` and a message that names the variable.
+
 ### Layers
 
 Layer-list bootstrap and visibility default for the §13.10 standalone deployment, the default layer trust mode (§4.7.11), and the starting depth and the deadline of each call of a `git` source (§7.3.1).
