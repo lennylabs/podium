@@ -85,29 +85,30 @@ func (r *buildRoot) activate() {
 	r.active = true
 }
 
-// path returns the build directory, creating it on the first call after
-// activate. It returns errNoSetup when the root is not active.
-func (r *buildRoot) path() (string, error) {
+// path returns the build directory and its held lock file, creating both on
+// the first call after activate. The lock is nil on a platform without advisory
+// locks. It returns errNoSetup when the root is not active.
+func (r *buildRoot) path() (string, *os.File, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.active {
-		return "", errNoSetup
+		return "", nil, errNoSetup
 	}
 	if r.dir != "" {
-		return r.dir, nil
+		return r.dir, r.lock, nil
 	}
 	sweepAbandoned(os.TempDir())
 	dir, err := os.MkdirTemp("", buildDirPrefix)
 	if err != nil {
-		return "", fmt.Errorf("create the build directory: %w", err)
+		return "", nil, fmt.Errorf("create the build directory: %w", err)
 	}
 	lock, err := holdLock(dir)
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return "", fmt.Errorf("lock the build directory %s: %w", dir, err)
+		return "", nil, fmt.Errorf("lock the build directory %s: %w", dir, err)
 	}
 	r.dir, r.lock = dir, lock
-	return dir, nil
+	return dir, lock, nil
 }
 
 // release removes the build directory and deactivates the root. The lock is

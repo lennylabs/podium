@@ -136,7 +136,7 @@ func buildBinary(t testing.TB, binary string) string {
 // TestMain did not set the harness up, because nothing would remove the build.
 func buildBinaryTagged(t testing.TB, binary string, tagged bool) string {
 	t.Helper()
-	dir, err := root.path()
+	dir, lock, err := root.path()
 	if err != nil {
 		t.Fatalf("cmdharness: %v", err)
 	}
@@ -148,7 +148,7 @@ func buildBinaryTagged(t testing.TB, binary string, tagged bool) string {
 	}
 	once, _ := buildOnce.LoadOrStore(key, &sync.Once{})
 	once.(*sync.Once).Do(func() {
-		path, err := compileBinary(binary, out, tagged)
+		path, err := compileBinary(binary, out, tagged, lock)
 		if err != nil {
 			t.Fatalf("compile %s: %v", binary, err)
 		}
@@ -161,8 +161,9 @@ func buildBinaryTagged(t testing.TB, binary string, tagged bool) string {
 	return v.(string)
 }
 
-// compileBinary builds ./cmd/<binary> into out.
-func compileBinary(binary, out string, tagged bool) (string, error) {
+// compileBinary builds ./cmd/<binary> into out, inside the build directory
+// whose held lock file is lock.
+func compileBinary(binary, out string, tagged bool, lock *os.File) (string, error) {
 	repo, err := repoRoot()
 	if err != nil {
 		return "", err
@@ -185,6 +186,17 @@ func compileBinary(binary, out string, tagged bool) (string, error) {
 	args = append(args, "-o", out, pkg)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = repo
+	// GOTMPDIR keeps the go command's work directory inside the build
+	// directory, so a build cut short by a killed test process leaves its work
+	// files where the sweep removes them. The lock is passed to the go command
+	// as an extra descriptor, so the directory stays locked while a build
+	// outlives a killed test process. Without it a sweep could remove the
+	// directory under the orphaned build, which then writes its binary into a
+	// recreated directory with no lock file that no sweep removes.
+	cmd.Env = append(os.Environ(), "GOTMPDIR="+filepath.Dir(out))
+	if lock != nil {
+		cmd.ExtraFiles = []*os.File{lock}
+	}
 	if buf, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build %s: %v\n%s", binary, err, buf)
 	}

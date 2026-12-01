@@ -16,10 +16,11 @@ import (
 const helperEnv = "PODIUM_CMDHARNESS_HELPER"
 
 const (
-	helperBuild   = "build"
-	helperCrash   = "crash"
-	helperSweep   = "sweep"
-	helperNoSetup = "no-setup"
+	helperBuild     = "build"
+	helperBuildOnce = "build-once"
+	helperCrash     = "crash"
+	helperSweep     = "sweep"
+	helperNoSetup   = "no-setup"
 )
 
 // TestRunMain_RemovesTheBuildDirectory runs a harness-using test process that
@@ -109,7 +110,7 @@ func TestBuildRoot_Lifecycle(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	var r buildRoot
-	if _, err := r.path(); !errors.Is(err, errNoSetup) {
+	if _, _, err := r.path(); !errors.Is(err, errNoSetup) {
 		t.Fatalf("path before activate: err = %v, want errNoSetup", err)
 	}
 	r.activate()
@@ -117,7 +118,7 @@ func TestBuildRoot_Lifecycle(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range dirs {
 		wg.Go(func() {
-			d, err := r.path()
+			d, _, err := r.path()
 			if err != nil {
 				t.Errorf("path: %v", err)
 			}
@@ -143,7 +144,7 @@ func TestBuildRoot_Lifecycle(t *testing.T) {
 	if left := buildDirs(t, tmp); len(left) != 0 {
 		t.Fatalf("build directories after release: %v", left)
 	}
-	if _, err := r.path(); !errors.Is(err, errNoSetup) {
+	if _, _, err := r.path(); !errors.Is(err, errNoSetup) {
 		t.Fatalf("path after release: err = %v, want errNoSetup", err)
 	}
 	r.release()
@@ -157,7 +158,7 @@ func TestSetup_CleanupRemovesTheBuildAndItsCache(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	cleanup := Setup()
 	defer root.activate()
-	dir, err := root.path()
+	dir, _, err := root.path()
 	if err != nil {
 		t.Fatalf("path: %v", err)
 	}
@@ -182,7 +183,7 @@ func TestBuildRoot_ReportsCreationFailures(t *testing.T) {
 		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
 		var r buildRoot
 		r.activate()
-		if _, err := r.path(); err == nil || !strings.Contains(err.Error(), "create the build directory") {
+		if _, _, err := r.path(); err == nil || !strings.Contains(err.Error(), "create the build directory") {
 			t.Fatalf("path: err = %v, want a create failure", err)
 		}
 	})
@@ -264,13 +265,15 @@ func TestHelperProcess(t *testing.T) {
 				fmt.Printf("BIN=%s\n", bin)
 			})
 		}
+	case helperBuildOnce:
+		fmt.Printf("BIN=%s\n", Bin(t, "podium"))
 	case helperCrash:
 		// The build of a missing command fails after the build directory exists,
 		// and the exit skips RunMain's cleanup as a crash would.
 		t.Run("build", func(t *testing.T) { Bin(t, "does-not-exist") })
 		os.Exit(3)
 	case helperSweep:
-		dir, err := root.path()
+		dir, _, err := root.path()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -284,9 +287,7 @@ func TestHelperProcess(t *testing.T) {
 // TMPDIR pointed at tmp so the test can count the build directories it leaves.
 func runHelper(t *testing.T, tmp, mode string, args ...string) (string, int) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestHelperProcess$", "-test.v"}, args...)...)
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, helperEnv+"="+mode)
-	out, err := cmd.CombinedOutput()
+	out, err := helperCommand(tmp, mode, nil, args...).CombinedOutput()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return string(out), exitErr.ExitCode()
@@ -295,6 +296,14 @@ func runHelper(t *testing.T, tmp, mode string, args ...string) (string, int) {
 		t.Fatalf("run the helper process: %v", err)
 	}
 	return string(out), 0
+}
+
+// helperCommand returns the command runHelper runs, with env appended to the
+// helper's environment.
+func helperCommand(tmp, mode string, env []string, args ...string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestHelperProcess$", "-test.v"}, args...)...)
+	cmd.Env = append(append(os.Environ(), "TMPDIR="+tmp, helperEnv+"="+mode), env...)
+	return cmd
 }
 
 // buildDirs lists the build directories under tmp, sorted.
@@ -316,6 +325,14 @@ func outputValues(out, prefix string) []string {
 		}
 	}
 	return vals
+}
+
+// requireLocks skips a test of the sweep on a platform without flock.
+func requireLocks(t *testing.T) {
+	t.Helper()
+	if !canLock {
+		t.Skip("no advisory file locks on this platform, so the sweep is disabled")
+	}
 }
 
 func mustMkdir(t *testing.T, dir string) {
