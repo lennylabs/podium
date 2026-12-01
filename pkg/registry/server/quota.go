@@ -2,7 +2,7 @@ package server
 
 import (
 	"errors"
-	"log"
+	"fmt"
 	"net/http"
 
 	"github.com/lennylabs/podium/pkg/layer"
@@ -17,7 +17,7 @@ import (
 // move when content lands in a layer the caller cannot see, and a scoped token
 // learns nothing outside its scope. An admin check that cannot be evaluated
 // reports the caller's own view. A usage read that fails answers 503
-// registry.unavailable with a fixed message; the store error is logged rather
+// registry.unavailable with a fixed message and the trace ID; the store error is logged rather
 // than returned, because it can name the database host to an anonymous caller.
 //
 // The search QPS, materialization rate, and audit volume limits are the ones
@@ -36,12 +36,12 @@ func (s *Server) handleQuota(w http.ResponseWriter, r *http.Request) {
 	tenantWide := !layer.ParseScopes(id.Scopes).Active() && s.requireAdmin(r) == nil
 	info, err := s.core.Quota(r.Context(), id, tenantWide)
 	if errors.Is(err, core.ErrUnavailable) {
-		log.Printf("quota: tenant %q: %v", s.core.TenantFor(r.Context()), err)
-		writeError(w, http.StatusServiceUnavailable, "registry.unavailable", "the registry could not read the tenant's usage")
+		writeInternalFailure(w, r, http.StatusServiceUnavailable, "registry.unavailable", "the registry could not read the tenant's usage",
+			fmt.Errorf("quota: tenant %q: %w", s.core.TenantFor(r.Context()), err))
 		return
 	}
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	limits := info.Limits

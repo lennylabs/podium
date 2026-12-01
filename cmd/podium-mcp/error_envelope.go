@@ -25,6 +25,9 @@ type registryError struct {
 	Details         map[string]any
 	Retryable       bool
 	SuggestedAction string
+	// TraceID is the trace ID the registry sets on the envelope of a failure
+	// inside it, under which its log records the underlying error.
+	TraceID string
 }
 
 func (e *registryError) Error() string {
@@ -45,6 +48,7 @@ func parseRegistryError(status int, body []byte) error {
 		Details         map[string]any `json:"details"`
 		Retryable       bool           `json:"retryable"`
 		SuggestedAction string         `json:"suggested_action"`
+		TraceID         string         `json:"trace_id"`
 	}
 	if err := json.Unmarshal(body, &env); err == nil && env.Code != "" {
 		return &registryError{
@@ -58,6 +62,7 @@ func parseRegistryError(status int, body []byte) error {
 			Details:         env.Details,
 			Retryable:       env.Retryable,
 			SuggestedAction: env.SuggestedAction,
+			TraceID:         env.TraceID,
 		}
 	}
 	return &registryError{Status: status, Message: fmt.Sprintf("HTTP %d: %s", status, body)}
@@ -93,11 +98,19 @@ func materializeFailure(err error) map[string]any {
 
 // errorResultFrom converts an error into the §6.10 structured result. A
 // *registryError carries the registry-set envelope fields through
-// unchanged; any other error falls back to errorResult on its message.
+// unchanged, trace_id included, so the host can quote the ID an operator
+// finds the registry's log line under; any other error falls back to
+// errorResult on its message.
+//
+// Spec: §6.10 (Internal failures)
 func errorResultFrom(err error) map[string]any {
 	var re *registryError
 	if errors.As(err, &re) && re.Code != "" {
-		return errorEnvelope(re.Code, re.Message, re.Details, re.Retryable, re.SuggestedAction)
+		m := errorEnvelope(re.Code, re.Message, re.Details, re.Retryable, re.SuggestedAction)
+		if re.TraceID != "" {
+			m["trace_id"] = re.TraceID
+		}
+		return m
 	}
 	return errorResult(err.Error())
 }

@@ -269,7 +269,9 @@ func TestAdminReembed_FailureEntryMemberNames(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("bulk reembed = %d, body=%s", code, body)
 	}
-	want := []string{"failed", "succeeded", "total"}
+	// Spec: §6.10 (Internal failures) — a pass with a failure carries the
+	// trace ID its failures' errors are logged under.
+	want := []string{"failed", "succeeded", "total", "trace_id"}
 	if got := memberNames(t, body); !reflect.DeepEqual(got, want) {
 		t.Errorf("bulk envelope = %v, want %v", got, want)
 	}
