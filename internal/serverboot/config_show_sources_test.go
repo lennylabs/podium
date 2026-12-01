@@ -204,16 +204,15 @@ func TestSettings_ProviderKeysNameTheSelectedRow(t *testing.T) {
 	}
 }
 
-// Spec: §13.12 — the source names what set the value shown. A variable whose
-// value leaves its field at the zero value is replaced by the file value, so
-// the row names the file key; a variable that wins names itself.
+// Spec: §13.12 — the source names what set the value shown. A variable that
+// holds a value wins over the file, a 0 included, and names itself.
 func TestSettings_SourceFollowsTheValueShown(t *testing.T) {
 	unsetServerEnv(t)
 	t.Setenv("PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", "0")
 	t.Setenv("PODIUM_BIND", "127.0.0.1:7070")
 	got := loadWithFile(t, "registry:\n  bind: 127.0.0.1:9191\n  identity_provider:\n    jwks_cache_ttl_seconds: 120\n")
-	if s := got["identity_provider.jwks_cache_ttl_seconds"]; s.Value != "120" || s.Source != "registry.yaml:identity_provider.jwks_cache_ttl_seconds" {
-		t.Errorf("jwks_cache_ttl_seconds = %+v, want 120 from registry.yaml:identity_provider.jwks_cache_ttl_seconds", s)
+	if s := got["identity_provider.jwks_cache_ttl_seconds"]; s.Value != "300" || s.Source != "PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS" {
+		t.Errorf("jwks_cache_ttl_seconds = %+v, want the default 300 from PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", s)
 	}
 	if s := got["bind"]; s.Value != "127.0.0.1:7070" || s.Source != "PODIUM_BIND" {
 		t.Errorf("bind = %+v, want 127.0.0.1:7070 from PODIUM_BIND", s)

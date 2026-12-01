@@ -13,6 +13,10 @@ import (
 // Spec: §13.10 — registry.yaml supplies deployment defaults that env
 // vars override. Phase 10 wires the new layers / read_only fields.
 func TestApplyYAML_FillsMissingDefaults(t *testing.T) {
+	for _, k := range []string{"PODIUM_BIND", "PODIUM_REGISTRY_STORE", "PODIUM_POSTGRES_DSN", "PODIUM_READONLY_PROBE_FAILURES", "PODIUM_READONLY_PROBE_INTERVAL"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("PODIUM_DEFAULT_LAYER_VISIBILITY", "private")
 	c := &Config{
 		// Mimic loadConfig's hardcoded defaults so applyYAML acts. The
 		// §13.2.1 probe fields use -1 as the "env unset" sentinel so the
@@ -148,8 +152,8 @@ func TestApplyYAML_ExposeScopePreviewEnvWins(t *testing.T) {
 	if c.exposeScopePreview != nil {
 		t.Fatalf("precondition: env unset should yield nil, got %v", *c.exposeScopePreview)
 	}
-	yesEnv := true
-	c.exposeScopePreview = &yesEnv // simulate env-derived true
+	t.Setenv("PODIUM_EXPOSE_SCOPE_PREVIEW", "true")
+	c.exposeScopePreview = envBoolPtr("PODIUM_EXPOSE_SCOPE_PREVIEW")
 	applyYAML(c, &yamlConfig{Tenant: yamlTenant{ExposeScopePreview: boolPtr(false)}})
 	if c.exposeScopePreview == nil || !*c.exposeScopePreview {
 		t.Errorf("exposeScopePreview = %v, want env true to win over yaml false", c.exposeScopePreview)
@@ -270,9 +274,11 @@ func roundTripIdentityGuards(t *testing.T, guards []identityKeyGuard) {
 
 // Spec: §13.12 — PODIUM_OAUTH_SUBJECT_CLAIM and
 // PODIUM_OAUTH_GROUPS_CLAIM beat the registry.yaml keys, matching the standard
-// env-beats-yaml precedence. loadConfig fills both fields from the environment
-// before applyYAML runs, so a non-empty field already carries the env value.
+// env-beats-yaml precedence. applyYAML leaves a setting whose variable holds a
+// value to the environment.
 func TestApplyYAML_IdentityClaimNamesEnvWins(t *testing.T) {
+	t.Setenv("PODIUM_OAUTH_SUBJECT_CLAIM", "upn")
+	t.Setenv("PODIUM_OAUTH_GROUPS_CLAIM", "roles")
 	c := &Config{oauthSubjectClaim: "upn", oauthGroupsClaim: "roles"}
 	applyYAML(c, &yamlConfig{Identity: yamlIdentityCfg{
 		SubjectClaim: "email",

@@ -53,7 +53,10 @@ func TestRegistryConfig_SpecExampleNestedInterpolation(t *testing.T) {
 		"PODIUM_TEST_PG_DSN=postgres://alice:pw@db/podium",
 		"PODIUM_TEST_PCN_KEY=pcn-secret",
 		"PODIUM_TEST_NS=tenant-acme",
-		"PODIUM_REGISTRY_STORE=", "PODIUM_OBJECT_STORE=", "PODIUM_VECTOR_BACKEND=",
+		// PODIUM_VECTOR_BACKEND is left unset: set to the empty string it
+		// selects no backend over the file (§13.12). mergeEnv drops an
+		// ambient value.
+		"PODIUM_REGISTRY_STORE=", "PODIUM_OBJECT_STORE=",
 		"PODIUM_S3_BUCKET=", "PODIUM_S3_REGION=", "PODIUM_PINECONE_INDEX=",
 		"PODIUM_PINECONE_NAMESPACE=", "PODIUM_IDENTITY_PROVIDER=", "PODIUM_OAUTH_AUDIENCE=",
 		"PODIUM_OAUTH_ISSUER=",

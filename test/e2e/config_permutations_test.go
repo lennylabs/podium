@@ -348,8 +348,9 @@ func TestConfigPrecedence_FullChainThroughConfigShow(t *testing.T) {
 		// yaml sets.
 		"PODIUM_REGISTRY_STORE=postgres",
 		"PODIUM_BIND=127.0.0.1:7001",
-		// Ensure the yaml-only and default fields are not shadowed by ambient env.
-		"PODIUM_VECTOR_BACKEND=",
+		// Ensure the default field is not shadowed by ambient env. mergeEnv
+		// drops an ambient PODIUM_VECTOR_BACKEND, whose empty value would keep
+		// the file's type from applying.
 		"PODIUM_OBJECT_STORE=",
 		"PODIUM_REGISTRY=",
 	})

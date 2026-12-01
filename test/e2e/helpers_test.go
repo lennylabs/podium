@@ -82,6 +82,14 @@ func mergeEnv(extra ...string) []string {
 		// TestVectorBackend_OpenAIMissingAPIKey). A test that needs a key passes
 		// it explicitly in `extra`, so this scrub only removes ambient, unrequested
 		// keys.
+		// Do not inherit an ambient vector backend or embedding provider. Set
+		// to the empty string, either one is a value that keeps a registry.yaml
+		// type from applying (§13.12), so a test that clears it to reach the
+		// file cannot pass it empty; it relies on this scrub instead.
+		if strings.HasPrefix(kv, "PODIUM_VECTOR_BACKEND=") ||
+			strings.HasPrefix(kv, "PODIUM_EMBEDDING_PROVIDER=") {
+			continue
+		}
 		if strings.HasPrefix(kv, "OPENAI_API_KEY=") ||
 			strings.HasPrefix(kv, "VOYAGE_API_KEY=") ||
 			strings.HasPrefix(kv, "COHERE_API_KEY=") {

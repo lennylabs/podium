@@ -285,6 +285,7 @@ func TestLoadConfig_ReadsLayerPathFromEnv(t *testing.T) {
 // Spec: §13.12 — env beats YAML. PODIUM_LAYER_PATH wins when both
 // are set.
 func TestApplyYAML_LayerPathEnvWins(t *testing.T) {
+	t.Setenv("PODIUM_LAYER_PATH", "/from/env")
 	c := &Config{layerPath: "/from/env"}
 	applyYAML(c, &yamlConfig{LayerPath: "/from/yaml"})
 	if c.layerPath != "/from/env" {

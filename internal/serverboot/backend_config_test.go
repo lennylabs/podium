@@ -177,6 +177,11 @@ func TestReadYAMLConfig_SpecExampleNestedBlock(t *testing.T) {
 	} {
 		t.Setenv(k, "")
 	}
+	// §13.12: an empty PODIUM_VECTOR_BACKEND selects no backend over the
+	// file, so the variable is unset for the file's type to apply.
+	if err := os.Unsetenv("PODIUM_VECTOR_BACKEND"); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "registry.yaml")
 	body := []byte(`registry:
@@ -255,12 +260,14 @@ func TestReadYAMLConfig_SpecExampleNestedBlock(t *testing.T) {
 // Spec: §13.12 — embedding_provider.api_key routes to the selected
 // provider's key field.
 func TestApplyEmbeddingYAML_RoutesAPIKey(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("VOYAGE_API_KEY", "from-env")
 	c := &Config{embeddingProvider: "openai"}
 	applyEmbeddingYAML(c, yamlEmbedCfg{Type: "openai", APIKey: "sk-from-yaml"})
 	if c.openaiAPIKey != "sk-from-yaml" {
 		t.Errorf("openaiAPIKey = %q, want sk-from-yaml", c.openaiAPIKey)
 	}
-	// Env-set key keeps precedence (non-empty target is not overwritten).
+	// An env-set key keeps precedence over the file key.
 	c2 := &Config{embeddingProvider: "voyage", voyageAPIKey: "from-env"}
 	applyEmbeddingYAML(c2, yamlEmbedCfg{APIKey: "from-yaml"})
 	if c2.voyageAPIKey != "from-env" {
