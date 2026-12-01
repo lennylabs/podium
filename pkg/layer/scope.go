@@ -77,8 +77,9 @@ const layerQualifierPrefix = "layer:"
 // accepting such a scope would grant its resource in every layer the caller
 // can see to a token its issuer meant to confine to one layer. A pin that
 // holds a second "@" is ambiguous with the reference form
-// "<id>@layer:<layer-ref>@<pin>", whose pin follows a second "@". Every other non-empty pin keeps its meaning, including
-// the "1" and "*" forms ScopeMatchesVersion accepts.
+// "<id>@layer:<layer-ref>@<pin>", whose pin follows a second "@". Every
+// other non-empty pin keeps its meaning, including the "1" and "*" forms
+// ScopeMatchesVersion accepts.
 //
 // Spec: §6.3.1
 func validScopeVersion(ver string) bool {
