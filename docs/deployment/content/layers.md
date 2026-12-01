@@ -34,13 +34,28 @@ Every deployment mode applies the same rules. The deployment modes differ in whe
 
 ## Collisions
 
-Two registry-side layers that hold the same artifact ID collide, and Podium rejects the collision rather than resolving it silently.
+Two registry-side layers that hold the same artifact ID collide. The outcome depends on whether each layer is admin-defined or user-defined.
+
+Between two admin-defined layers, or between two user-defined layers, Podium rejects the collision rather than resolving it silently.
 
 - A server rejects the second contribution at ingest with `ingest.collision`. The rejection names the artifact and directs the author to rename it or to remove the other copy.
 - `podium lint` reports the same collision on a local catalog.
-- `podium sync` against a local catalog drops the higher-precedence copy, names it on standard error, materializes the rest, and exits 1. It therefore materializes the copy that a server started on the same directory serves.
+- `podium sync` against a local catalog drops the higher-precedence copy, names it on standard error, materializes the rest, and exits 1. It therefore materializes the copy that a server started on the same directory serves. A local catalog has no user-defined layers.
 
-Replacing an artifact that another layer contributes takes two explicit steps. First remove the lower-precedence copy or rename the higher-precedence one, and then ingest the replacement.
+Replacing an artifact that another layer of the same class contributes takes two explicit steps. First remove the lower-precedence copy or rename the higher-precedence one, and then ingest the replacement.
+
+### Admin-defined and user-defined layers
+
+Any authenticated user can register a user-defined layer, so an admin-defined layer takes an ID from a user-defined layer that holds it. A user who publishes an ID first cannot keep the tenant's own layers from publishing it.
+
+- An ingest of a user-defined layer rejects an artifact whose ID an admin-defined layer already holds with `ingest.collision`.
+- An ingest of an admin-defined layer stores its artifact even when a user-defined layer holds the ID. In the store transaction that stores the artifact, it deletes every version of the ID that user-defined layers hold, including versions of an unregistered layer and a version a concurrent ingest of a user-defined layer just stored. With those versions go the dependency edges they recorded, their pending embeddings, their overlap records, and their attestation links, and after the transaction their vectors are deleted from the search index. When the registry refuses the admin-defined layer's artifact, for example at a same-version conflict, or the admin-defined layer was unregistered during the ingest, the transaction changes nothing and the user-defined versions stay. The admin-defined layer's own dependency edges for the ID stay as well.
+- The deletion is permanent, and restoring the user-defined layer does not bring those versions back. Each takeover records an [`artifact.taken`](../../reference/audit-events) audit event that names the artifact, both layers, and the deleted versions.
+- The user-defined layer's source still holds the package, so the layer's next ingest reports it with `ingest.collision`. Rename the artifact in the personal layer to keep it.
+
+After the takeover, the owner of the user-defined layer sees the admin-defined layer's artifact when the owner can see that layer, and no artifact of that ID otherwise. When copies from both classes are stored at once, for example because the two ingests ran concurrently, a caller who can see the admin-defined layer is served only its copy.
+
+The `ingest.collision` rejection is the same whichever layer holds the other copy and whether or not the caller can see that layer. It names no layer, version, or content hash of the other copy. Artifact IDs and versions are unique across the tenant, so a rejection still tells the owner of a personal layer that some layer of the tenant holds the ID.
 
 The workspace local overlay is the exception. It is merged on the client and replaces a registry-side artifact that carries the same ID, as the next section describes.
 
@@ -139,6 +154,16 @@ A server-backed deployment registers each layer with its own source. Declare lay
 
 Authoring rights stay with the source. Whoever can merge to a layer's tracked Git ref, or write to a `local` layer's path, publishes there. [Registration rights](layer-sources#registration-rights) states who may register a layer and who may name a host path.
 
+### Layers declared in `registry.yaml`
+
+The registry applies the `registry.layers` list at every start. The start rewrites each declared layer's source (`repo` and its credential, `ref`, `root`, or `local_path`), its `git_provider` and `force_push_policy`, its visibility, its trust policy, and its position in the list, and it writes the layer with no owner. `registry.yaml` is therefore where those change:
+
+- An update that would change one of those members, and a registration under the layer's ID that would change one, are refused with `registry.invalid_argument`. The message names the members. Edit the entry in `registry.yaml` and restart the registry.
+- A start writes a declared layer the order 10, 20, 30, and so on, by its place in the list, the scale on which a reorder writes orders. A reorder that names a declared layer and would write it another order is refused with `registry.invalid_argument`, and the message names that layer. Change the order of the entries in `registry.yaml`. A reorder that names no declared layer is never refused for this reason. Such a reorder leaves each declared layer's order as it is, but it can write another layer the same order as a declared layer, and the two layers then tie. A start does not change such a tie. `podium layer list` shows the stored orders.
+- An unregister of a declared layer is refused with `registry.invalid_argument`.
+- A request that restates the stored values, such as a layer object a client read and sends back, is accepted. A webhook-secret rotation is accepted, and the next start removes the secret, as [Keeping layers current](layer-sources#keeping-layers-current) describes.
+- To remove a declared layer, delete its entry from `registry.yaml` and restart the registry. The layer stays registered as an admin-defined layer with its stored visibility and source. Each start logs a warning that names it, until it is unregistered with `podium layer unregister <id>` or registered again under its ID with `podium layer register`. A registration under the ID while the entry is still in `registry.yaml` keeps the layer marked as declared.
+
 ---
 
 ## Layer trust policy
@@ -160,7 +185,7 @@ podium layer reorder alice-scratch alice-personal
 - A deployment with no identity provider has no authenticated callers, so the local operator reorders any layer.
 - A deployment in public mode reorders a layer only for a request that carries `PODIUM_OPERATOR_TOKEN`, as [Public mode](../modes/single-node#public-mode) describes.
 
-A layer declared in the `registry.layers` list of `registry.yaml` is re-seeded from that file in list order at every restart, so a reorder of it reverts. Change its position in `registry.yaml` to make a new order durable.
+A layer declared in the `registry.layers` list of `registry.yaml` takes its position from that file at every start, so a reorder that names it and would write it another order is refused with `registry.invalid_argument`. Change its position in `registry.yaml`.
 
 ---
 

@@ -113,9 +113,27 @@ func resolveKnobs(opts LoadDomainOptions, dom *manifest.Domain, td DiscoveryDefa
 //
 // Spec: §4.5.1 (A DOMAIN.md that does not parse), §4.5.3, §4.5.4
 func (r *Registry) mergedDomains(ctx context.Context, id layer.Identity) (map[string]*manifest.Domain, error) {
+	merged, _, err := r.mergedDomainsWithSources(ctx, id)
+	return merged, err
+}
+
+// domainSource names one layer's DOMAIN.md at one path. search_domains ranks
+// a path by the vector of a source the caller can see (§4.7).
+type domainSource struct {
+	layer string
+	path  string
+}
+
+// mergedDomainsWithSources is mergedDomains that also returns the visible
+// sources it merged: the (layer, path) of every DOMAIN.md record that is
+// visible to id and parses. A record that does not parse contributes nothing
+// to the merge, so it is not a source either.
+//
+// Spec: §4.5.4, §4.6, §4.7
+func (r *Registry) mergedDomainsWithSources(ctx context.Context, id layer.Identity) (map[string]*manifest.Domain, map[domainSource]bool, error) {
 	recs, err := r.store.ListDomains(ctx, r.TenantFor(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	// spec: §4.6 — resolve the caller's layer list (admin + runtime-registered)
 	// per request so load_domain composes user-defined layers too.
@@ -133,6 +151,7 @@ func (r *Registry) mergedDomains(ctx context.Context, id layer.Identity) (map[st
 		byPath[rec.Path] = append(byPath[rec.Path], rec)
 	}
 	out := make(map[string]*manifest.Domain, len(byPath))
+	sources := map[domainSource]bool{}
 	for path, group := range byPath {
 		sort.SliceStable(group, func(i, j int) bool {
 			return prec[group[i].Layer] < prec[group[j].Layer]
@@ -144,12 +163,13 @@ func (r *Registry) mergedDomains(ctx context.Context, id layer.Identity) (map[st
 				d = &manifest.Domain{Unlisted: true}
 			}
 			cands = append(cands, d)
+			sources[domainSource{layer: rec.Layer, path: path}] = true
 		}
 		if len(cands) > 0 {
 			out[path] = domainpkg.MergeAcrossLayers(cands)
 		}
 	}
-	return out, nil
+	return out, sources, nil
 }
 
 // allowedLayers returns the set of layer IDs from resolved that id may see,

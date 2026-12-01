@@ -84,11 +84,14 @@ registry:
     type: oidc-jwt
     issuer: https://login.microsoftonline.com/<tenant-id>/v2.0   # must be https
     audience: api://podium
+    subject_claim: oid   # the user's object ID; sub is pairwise per application
 ```
 
 The registry verifies each presented token against the issuer's JWKS and requires its `aud` claim to carry `api://podium`.
 
-Entra carries the user principal name in the `preferred_username` claim, which the registry does not read. The registry takes the caller's email from the `email` claim alone. When layer visibility lists callers by email address, add `email` under **Token configuration → Add optional claim → Access token**.
+Entra carries the user principal name in the `preferred_username` claim, which the registry does not read. The registry takes the caller's email from the `email` claim alone, and records it only when the token's `email_verified` claim is `true`. Entra ID access tokens carry no `email_verified` claim, so the registry records no email for an Entra caller, and a `users:` entry or SCIM `userName` that holds an email address matches no Entra caller.
+
+The `sub` claim of an Entra access token is a pairwise identifier, unique to the application that requested the token, so an administrator cannot look it up or provision it. `subject_claim: oid` makes the registry record the `oid` claim, the user's object ID, as the subject. The object ID is the same for every application in the tenant and appears on the user's page in the Entra admin center. List callers by object ID in `users:` entries, in `PODIUM_OPERATOR_ADMINS`, and in `PODIUM_BOOTSTRAP_ADMINS`, as [Subject claim](index#subject-claim) describes. [Verified email](../../content/access-control#verified-email) describes `PODIUM_ACCEPT_UNVERIFIED_EMAIL` and its risk.
 
 The `IdpGroupMapping` adapter resolves the group claim to group names (Option A in step 2). Restart the registry.
 
@@ -141,10 +144,10 @@ Entra pushes user and group records to the registry's SCIM endpoint through the 
 3. Set **Tenant URL** to the registry's SCIM endpoint, `https://podium.acme.com/scim/v2`.
 4. Set **Secret Token** to one of the bearer tokens listed in the registry's `PODIUM_SCIM_TOKENS` environment variable.
 5. Select **Test connection**, then save and enable provisioning.
-6. Configure attribute mappings so each provisioned user's SCIM `userName` matches the `sub` or `email` claim its token carries.
+6. Configure attribute mappings so each provisioned user's SCIM `userName` is the user's `objectId`, which the `oid` claim carries and `subject_claim: oid` records as the subject.
 7. Configure attribute mappings so each group's `displayName` matches the name used in the layer's `groups:` filter.
 
-On the registry, enable the receiver with `PODIUM_SCIM_TOKENS` and `PODIUM_SCIM_STORE_PATH`, as [Enable the receiver](../groups#enable-the-receiver) describes. The registry compares each group member's `userName` against the caller's `sub` and `email`, as [Matching users and groups](../groups#matching-users-and-groups) describes.
+On the registry, enable the receiver with `PODIUM_SCIM_TOKENS` and `PODIUM_SCIM_STORE_PATH`, as [Enable the receiver](../groups#enable-the-receiver) describes. The registry compares each group member's `userName` against the caller's subject, which is the `oid` claim under `subject_claim: oid`, and against the verified email, as [Matching users and groups](../groups#matching-users-and-groups) describes.
 
 Entra's provisioning service sends updates, including group-membership changes and deactivations with `active` set to the string `"False"`, as `PATCH` requests, which the receiver applies as [PATCH requests](../groups#patch-requests) describes. A deactivated user keeps its group memberships in the directory and is granted nothing through them until Entra reactivates it.
 

@@ -61,8 +61,8 @@ func TestMemory_DependencyIndex(t *testing.T) {
 	t.Parallel()
 	s := NewMemory()
 	ctx := context.Background()
-	_ = s.PutDependency(ctx, "a", DependencyEdge{From: "child", To: "parent", Kind: "extends"})
-	_ = s.PutDependency(ctx, "a", DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"})
+	_ = s.PutDependency(ctx, "a", DependencyEdge{From: "child", To: "parent", Kind: "extends"}, "")
+	_ = s.PutDependency(ctx, "a", DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}, "")
 
 	got, err := s.DependentsOf(ctx, "a", "parent")
 	if err != nil {

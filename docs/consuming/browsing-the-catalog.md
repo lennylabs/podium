@@ -168,6 +168,12 @@ The following cases keep a domain out of the results:
 - Visibility filtering applies. A domain whose `DOMAIN.md` lives only in a layer
   the caller cannot see does not surface.
 
+The registry embeds each layer's `DOMAIN.md` separately. A domain ranks only by
+the `DOMAIN.md` files of the layers the caller can see, so a `DOMAIN.md` that a
+hidden layer contributes at the same path does not change where the domain
+ranks for that caller. When a layer's `DOMAIN.md` has no text to embed, or its embedding fails,
+the registry deletes that layer's embedding for the domain.
+
 ---
 
 ## `search_artifacts`

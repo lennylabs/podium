@@ -85,8 +85,8 @@ func TestBootstrapLayerPath_SingleLayerMode(t *testing.T) {
 	if len(layers) != 1 {
 		t.Fatalf("layers = %v, want 1", layers)
 	}
-	if layers[0].Precedence != 1 {
-		t.Errorf("Precedence = %d, want 1", layers[0].Precedence)
+	if layers[0].Precedence != store.LayerOrderStep {
+		t.Errorf("Precedence = %d, want %d", layers[0].Precedence, store.LayerOrderStep)
 	}
 	if !layers[0].Visibility.Public {
 		t.Errorf("Visibility.Public = false, want true (§13.10 standalone default)")
@@ -107,8 +107,8 @@ func TestBootstrapLayerPath_SingleLayerMode(t *testing.T) {
 	if got.LocalPath != wantPath {
 		t.Errorf("LocalPath = %q, want %q", got.LocalPath, wantPath)
 	}
-	if got.Order != 1 {
-		t.Errorf("Order = %d, want 1", got.Order)
+	if got.Order != store.LayerOrderStep {
+		t.Errorf("Order = %d, want %d", got.Order, store.LayerOrderStep)
 	}
 	if !got.Public {
 		t.Errorf("Public = false, want true")
@@ -172,8 +172,8 @@ func TestBootstrapLayerPath_MultiLayerMode(t *testing.T) {
 		if l.ID != wantIDs[i] {
 			t.Errorf("layers[%d].ID = %q, want %q", i, l.ID, wantIDs[i])
 		}
-		if l.Precedence != i+1 {
-			t.Errorf("layers[%d].Precedence = %d, want %d", i, l.Precedence, i+1)
+		if l.Precedence != (i+1)*store.LayerOrderStep {
+			t.Errorf("layers[%d].Precedence = %d, want %d", i, l.Precedence, (i+1)*store.LayerOrderStep)
 		}
 	}
 

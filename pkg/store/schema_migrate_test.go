@@ -326,6 +326,8 @@ func TestPostgres_AdditiveMigration(t *testing.T) {
 		PRIMARY KEY (tenant_id, layer, path))`)
 	exec(`CREATE TABLE layer_configs (tenant_id TEXT NOT NULL, id TEXT NOT NULL,
 		source_type TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (tenant_id, id))`)
+	exec(`CREATE TABLE dependencies (tenant_id TEXT NOT NULL, from_artifact TEXT NOT NULL,
+		to_artifact TEXT NOT NULL, kind TEXT NOT NULL)`)
 	exec(`CREATE TABLE vector_pending (tenant_id TEXT NOT NULL, artifact_id TEXT NOT NULL,
 		version TEXT NOT NULL, text BYTEA NOT NULL, enqueued_at TIMESTAMPTZ NOT NULL,
 		next_retry_at TIMESTAMPTZ NOT NULL, PRIMARY KEY (tenant_id, artifact_id, version))`)

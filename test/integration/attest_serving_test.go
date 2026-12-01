@@ -144,11 +144,20 @@ func newServingFixtureWith(t *testing.T, st store.Store, p servingPolicy) *servi
 // body.
 func (f *servingFixture) do(t *testing.T, method, path, user string, body []byte) (int, http.Header, []byte) {
 	t.Helper()
+	return f.doIfNoneMatch(t, method, path, user, body, "")
+}
+
+// doIfNoneMatch is do with an If-None-Match header, sent when etag is set.
+func (f *servingFixture) doIfNoneMatch(t *testing.T, method, path, user string, body []byte, etag string) (int, http.Header, []byte) {
+	t.Helper()
 	req, err := http.NewRequest(method, f.ts.URL+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set(asUserHeader, user)
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -240,8 +249,18 @@ func TestAttestServing_BundleEndpointChecksVisibility(t *testing.T) {
 				t.Fatalf("alice = %d: %s", status, raw)
 			}
 			got, err := base64.StdEncoding.DecodeString(body.Bundle)
-			if err != nil || !bytes.Equal(got, f.bundle) || hdr.Get("Cache-Control") != "private, max-age=31536000, immutable" {
-				t.Errorf("bundle mismatch (%v), cache control %q", err, hdr.Get("Cache-Control"))
+			if err != nil || !bytes.Equal(got, f.bundle) || hdr.Get("Cache-Control") != "private, no-cache" || hdr.Get("ETag") != `"`+digest+`"` {
+				t.Errorf("bundle mismatch (%v), cache control %q, etag %q", err, hdr.Get("Cache-Control"), hdr.Get("ETag"))
+			}
+			// Spec: §7.2 (Response caching), §7.3.5 — a revalidation is
+			// answered 304 only after the visibility check: alice, who sees a
+			// linking version, gets 304 with no body, and bob, who sees none,
+			// gets the not-found envelope with the same tag.
+			if status, _, raw := f.doIfNoneMatch(t, http.MethodGet, "/v1/attestations/"+digest, "alice", nil, `"`+digest+`"`); status != http.StatusNotModified || len(raw) != 0 {
+				t.Errorf("alice revalidation = %d %s, want 304 with no body", status, raw)
+			}
+			if status, _, raw := f.doIfNoneMatch(t, http.MethodGet, "/v1/attestations/"+digest, "bob", nil, `"`+digest+`"`); status != http.StatusNotFound {
+				t.Errorf("bob revalidation = %d %s, want 404", status, raw)
 			}
 			unknown := "sha256:" + strings.Repeat("0", 64)
 			for _, tc := range []struct{ user, digest string }{
@@ -252,7 +271,8 @@ func TestAttestServing_BundleEndpointChecksVisibility(t *testing.T) {
 					Code string `json:"code"`
 				}
 				_ = json.Unmarshal(raw, &env)
-				if status != http.StatusNotFound || env.Code != "registry.not_found" || hdr.Get("Cache-Control") != "" {
+				// Spec: §7.2 (Response caching) — a refusal is private too.
+				if status != http.StatusNotFound || env.Code != "registry.not_found" || hdr.Get("Cache-Control") != "private, no-cache" {
 					t.Errorf("%q %s = %d %s %q", tc.user, tc.digest, status, raw, hdr.Get("Cache-Control"))
 				}
 			}

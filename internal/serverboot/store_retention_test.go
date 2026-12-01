@@ -2,6 +2,7 @@ package serverboot
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -17,6 +18,11 @@ func TestRunStoreRetentionOnce_PurgesExpiredRecords(t *testing.T) {
 	st := store.NewMemory()
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t", Name: "t"}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
+	}
+	// The versions' layer is registered: the sweep soft-deletes a version
+	// whose layer the store does not hold (§8.4).
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "team", SourceType: "local", LocalPath: "/team"}); err != nil {
+		t.Fatalf("PutLayerConfig: %v", err)
 	}
 
 	// A deprecated version stamped 100 days ago (purgeable at 90d).
@@ -56,5 +62,26 @@ func TestRunStoreRetentionOnce_PurgesExpiredRecords(t *testing.T) {
 	deleted, _ := st.ListDeletedLayerConfigs(ctx, "t")
 	if len(deleted) != 0 {
 		t.Errorf("expired soft-deleted layer survived: %+v", deleted)
+	}
+}
+
+// TestRunStoreRetentionOnce_PassFailureKeepsPurging pins that a sweep whose
+// unserved-row pass the store fails still runs the purges, and the next
+// sweep retries the pass.
+//
+// Spec: §8.4
+func TestRunStoreRetentionOnce_PassFailureKeepsPurging(t *testing.T) {
+	ctx := context.Background()
+	inner := store.NewMemory()
+	if err := inner.CreateTenant(ctx, store.Tenant{ID: "t", Name: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	deletedAt := time.Now().UTC().Add(-40 * 24 * time.Hour)
+	if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "gone", SourceType: "local", LocalPath: "/x", DeletedAt: &deletedAt}); err != nil {
+		t.Fatal(err)
+	}
+	runStoreRetentionOnce(ctx, passFault{Store: inner, err: errors.New("store down")}, 0, 30*24*time.Hour)
+	if deleted, _ := inner.ListDeletedLayerConfigs(ctx, "t"); len(deleted) != 0 {
+		t.Errorf("a failed pass stopped the purge: %+v", deleted)
 	}
 }

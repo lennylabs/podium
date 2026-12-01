@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -21,9 +22,10 @@ import (
 // narrowing). A verification failure is returned verbatim so the server
 // maps identity.ErrUntrustedRuntime / identity.ErrTokenExpired (and the
 // typed *identity.UntrustedRuntimeError carrying the issuer) to the §6.10
-// envelope.
-func injectedTokenVerifier(keys identity.RuntimeKeyVerifierStore, audiences []string, groups *identity.IdpGroupMapping) func(*http.Request) (layer.Identity, error) {
-	verify := keys.JWTVerifier(audiences, nil)
+// envelope. claimOpts set the claim-recording rules, such as the §4.6
+// unverified-email opt-out.
+func injectedTokenVerifier(keys identity.RuntimeKeyVerifierStore, audiences []string, groups *identity.IdpGroupMapping, claimOpts ...identity.ClaimOption) func(*http.Request) (layer.Identity, error) {
+	verify := keys.JWTVerifier(audiences, nil, claimOpts...)
 	return func(r *http.Request) (layer.Identity, error) {
 		id, err := verify(bearerToken(r))
 		if err != nil {
@@ -277,6 +279,27 @@ func bearerTokenFromHeader(r *http.Request, headerName string) string {
 		return strings.TrimSpace(h[len(prefix):])
 	}
 	return ""
+}
+
+// oidcVerifierFromConfig builds the §6.3.3 oidc-jwt token verifier from the
+// resolved configuration: the issuer, the accepted audiences, the JWKS cache
+// TTL, the claim names, and the §4.6 unverified-email opt-out. run calls it
+// after oidcJWTConfigGuard and primes the result; it is a function of its own
+// so a test pins each setting's wiring without booting a registry against an
+// https issuer. An empty claim name leaves the default in place, so the
+// verifier reads "sub" and "groups" unless the deployment names other claims.
+//
+// Spec: §6.3.3
+func oidcVerifierFromConfig(cfg *Config) *identity.OIDCVerifier {
+	return identity.NewOIDCVerifier(
+		cfg.oauthIssuer,
+		cfg.oauthAudiences,
+		time.Duration(cfg.oauthJWKSCacheTTLSeconds)*time.Second,
+		identity.WithJWKSStaleGrace(cfg.oauthJWKSStaleGrace()),
+		identity.WithSubjectClaim(cfg.oauthSubjectClaim),
+		identity.WithClaimOptions(identity.AcceptUnverifiedEmail(cfg.acceptUnverifiedEmail)),
+		identity.WithGroupsClaim(cfg.oauthGroupsClaim),
+	)
 }
 
 // oidcJWTVerifier builds the §6.3.3 request-time verifier for the oidc-jwt

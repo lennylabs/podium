@@ -36,7 +36,7 @@ func sdRegistry(t *testing.T, layers []layer.Layer, artifacts, domains map[strin
 		layerID, path, _ := strings.Cut(key, "\x00")
 		if err := st.PutDomain(context.Background(), store.DomainRecord{
 			TenantID: "t", Layer: layerID, Path: path, Raw: []byte(raw),
-		}); err != nil {
+		}, ""); err != nil {
 			t.Fatalf("PutDomain %s: %v", key, err)
 		}
 	}
@@ -270,10 +270,10 @@ func TestSearchDomains_HybridSurfacesVectorOnlyDomain(t *testing.T) {
 	// ops/widgets has no lexical overlap with "reconciliation" but its
 	// stored projection vector equals the query embedding (semantic match);
 	// finance/ap matches lexically via its keyword.
-	if err := v.Put(ctx, "t", "ops/widgets", core.DomainVectorVersion, basis(dim, 2)); err != nil {
+	if err := v.Put(ctx, "t", "ops/widgets", core.DomainVectorVersion("pub"), basis(dim, 2)); err != nil {
 		t.Fatalf("Put ops/widgets: %v", err)
 	}
-	if err := v.Put(ctx, "t", "finance/ap", core.DomainVectorVersion, basis(dim, 0)); err != nil {
+	if err := v.Put(ctx, "t", "finance/ap", core.DomainVectorVersion("pub"), basis(dim, 0)); err != nil {
 		t.Fatalf("Put finance/ap: %v", err)
 	}
 	e := scriptedEmbedder{dim: dim, vecs: map[string][]float32{"reconciliation": basis(dim, 2)}}
@@ -341,7 +341,7 @@ func TestReembed_EmbedsDomains(t *testing.T) {
 	}
 	got := map[string]bool{}
 	for _, m := range matches {
-		if m.Version == core.DomainVectorVersion {
+		if m.Version == core.DomainVectorVersion("pub") {
 			got[m.ArtifactID] = true
 		}
 	}

@@ -132,15 +132,16 @@ func (i *testIdP) sign(t *testing.T, kid string, claims jwt.MapClaims) string {
 // validClaims returns a well-formed claim set for the given issuer/audience.
 func validClaims(iss, aud string) jwt.MapClaims {
 	return jwt.MapClaims{
-		"iss":    iss,
-		"aud":    aud,
-		"sub":    "alice@acme.com",
-		"email":  "alice@acme.com",
-		"org_id": "acme",
-		"groups": []any{"engineering", "finance"},
-		"scope":  "podium:read:finance/*",
-		"exp":    time.Now().Add(time.Hour).Unix(),
-		"iat":    time.Now().Unix(),
+		"iss":            iss,
+		"aud":            aud,
+		"sub":            "alice@acme.com",
+		"email":          "alice@acme.com",
+		"email_verified": true,
+		"org_id":         "acme",
+		"groups":         []any{"engineering", "finance"},
+		"scope":          "podium:read:finance/*",
+		"exp":            time.Now().Add(time.Hour).Unix(),
+		"iat":            time.Now().Unix(),
 	}
 }
 
@@ -315,8 +316,21 @@ func TestOIDCVerifier_CacheTTLRefetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Spec: §6.3.3 — the first request past the TTL starts a background
+	// refresh and is answered from the cached set, which still holds the
+	// replaced key, so it is rejected. The requests after the fetch verify.
+	if _, err := v.Verify(raw); !errors.Is(err, ErrUntrustedToken) {
+		t.Fatalf("verify answered from the cached set: err = %v, want ErrUntrustedToken", err)
+	}
+	v.mu.Lock()
+	r := v.refreshing
+	v.mu.Unlock()
+	if r == nil {
+		t.Fatal("the request past the TTL started no background refresh")
+	}
+	<-r.done
 	if _, err := v.Verify(raw); err != nil {
-		t.Fatalf("verify after TTL: %v (stale cache should have refetched)", err)
+		t.Fatalf("verify after the background refresh: %v (stale cache should have refetched)", err)
 	}
 }
 

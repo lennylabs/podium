@@ -16,7 +16,7 @@ type retiredKey struct {
 // servableRows drops every retired row: a row whose type the §4.1
 // removed-type rule names, or whose stored ARTIFACT.md declares extends:,
 // which the §4.6 no-inheritance rule retires. The core listing choke points
-// (visibleManifests, adminVisibleManifests, and artifactExistsAnywhere) call
+// (visibleManifests and adminVisibleManifests) call
 // it on the ListManifests result, so every read path that excludes a
 // soft-deleted row also excludes a retired one, and no retired row reaches
 // version resolution, admission, or the revalidation bypass. The verdict is

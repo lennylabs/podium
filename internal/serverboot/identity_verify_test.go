@@ -51,10 +51,11 @@ func TestInjectedTokenVerifier_MapsClaims(t *testing.T) {
 
 	raw := signRuntimeJWT(t, priv, jwt.MapClaims{
 		"iss": "rt", "aud": "https://podium.acme.com", "sub": "alice", "act": "rt",
-		"email":  "alice@acme.com",
-		"groups": []string{"00gFinanceOID", "already-named"},
-		"scope":  "podium:read:finance/*",
-		"exp":    time.Now().Add(5 * time.Minute).Unix(),
+		"email":          "alice@acme.com",
+		"email_verified": true,
+		"groups":         []string{"00gFinanceOID", "already-named"},
+		"scope":          "podium:read:finance/*",
+		"exp":            time.Now().Add(5 * time.Minute).Unix(),
 	})
 	req, _ := http.NewRequest(http.MethodGet, "http://x/v1/search_artifacts", nil)
 	req.Header.Set("Authorization", "Bearer "+raw)

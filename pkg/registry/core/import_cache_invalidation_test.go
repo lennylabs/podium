@@ -34,7 +34,7 @@ func TestLoadDomain_IncludeCacheInvalidatesOnIngest(t *testing.T) {
 	if err := st.PutDomain(ctx, store.DomainRecord{
 		TenantID: "t", Layer: "L1", Path: "finance/hub",
 		Raw: []byte("---\nname: hub\ninclude:\n  - _shared/regex/**\n---\n"),
-	}); err != nil {
+	}, ""); err != nil {
 		t.Fatalf("PutDomain: %v", err)
 	}
 

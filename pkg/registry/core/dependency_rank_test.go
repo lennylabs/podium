@@ -67,7 +67,7 @@ func depPublicLayers() []layer.Layer {
 
 func putDep(t *testing.T, st *store.Memory, e store.DependencyEdge) {
 	t.Helper()
-	if err := st.PutDependency(context.Background(), tenant, e); err != nil {
+	if err := st.PutDependency(context.Background(), tenant, e, ""); err != nil {
 		t.Fatalf("PutDependency: %v", err)
 	}
 }

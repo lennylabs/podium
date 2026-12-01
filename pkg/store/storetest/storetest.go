@@ -72,7 +72,16 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("LayerBootstrapVisibility", func(t *testing.T) { layerBootstrapVisibility(t, factory(t)) })
 	t.Run("LayerVisibilityKeptAndConditional", func(t *testing.T) { layerVisibilityKeptAndConditional(t, factory(t)) })
 	t.Run("LayerWriteConditionalOnVisibility", func(t *testing.T) { layerWriteConditionalOnVisibility(t, factory(t)) })
+	t.Run("LayerLiveWritesKeepUnregistered", func(t *testing.T) { layerLiveWritesKeepUnregistered(t, factory(t)) })
+	t.Run("LayerOrderScaleRunsOnce", func(t *testing.T) { layerOrderScaleRunsOnce(t, factory(t)) })
+	t.Run("ManifestPutsFollowTheClaim", func(t *testing.T) { manifestPutsFollowTheClaim(t, factory(t)) })
+	t.Run("RegistrationTombstonesEarlierRows", func(t *testing.T) { registrationTombstonesEarlierRows(t, factory(t)) })
+	t.Run("DomainRecordLifecycle", func(t *testing.T) { domainRecordLifecycle(t, factory(t)) })
+	t.Run("DomainRecordsAnEarlierReleaseLeft", func(t *testing.T) { domainRecordsAnEarlierReleaseLeft(t, factory(t)) })
+	t.Run("EdgesFollowTheirArtifact", func(t *testing.T) { edgesFollowTheirArtifact(t, factory(t)) })
 	t.Run("AttestationStorage", func(t *testing.T) { attestationStorage(t, factory(t)) })
+	t.Run("TakeArtifact", func(t *testing.T) { takeArtifact(t, factory(t)) })
+	t.Run("TakeoverFollowsTheClaim", func(t *testing.T) { takeoverFollowsTheClaim(t, factory(t)) })
 	t.Run("AttestationLinksBoundToLayerRows", func(t *testing.T) { attestationLinksBoundToLayerRows(t, factory(t)) })
 	t.Run("LayerConfigDelete", func(t *testing.T) { layerConfigDelete(t, factory(t)) })
 	t.Run("LayerVisibilityEntries", func(t *testing.T) { layerVisibilityEntries(t, factory(t)) })
@@ -161,7 +170,7 @@ func domainPutReplacesPerLayer(t *testing.T, s store.Store) {
 
 func mustPutDomain(t *testing.T, s store.Store, rec store.DomainRecord) {
 	t.Helper()
-	if err := s.PutDomain(context.Background(), rec); err != nil {
+	if err := s.PutDomain(context.Background(), rec, ""); err != nil {
 		t.Fatalf("PutDomain %s/%s: %v", rec.Layer, rec.Path, err)
 	}
 }
@@ -645,10 +654,10 @@ func dependencyEdges(t *testing.T, s store.Store) {
 	t.Helper()
 	mustCreateTenant(t, s, "a")
 	ctx := context.Background()
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "child", To: "parent", Kind: "extends"}))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "skill", To: "parent", Kind: "mcpServers"}))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "other", To: "elsewhere", Kind: "delegates_to"}))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "child", To: "parent", Kind: "extends"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "skill", To: "parent", Kind: "mcpServers"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "other", To: "elsewhere", Kind: "delegates_to"}, ""))
 
 	got, err := s.DependentsOf(ctx, "a", "parent")
 	if err != nil {
@@ -671,12 +680,12 @@ func dependencyInDegree(t *testing.T, s store.Store) {
 	// parent has one counted dependent (agent1): the child edge is a legacy
 	// extends edge, and the third edge is a second kind from agent1 that must
 	// not double-count.
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "child", To: "parent", Kind: "extends"}))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "mcpServers"}))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "child", To: "parent", Kind: "extends"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "mcpServers"}, ""))
 	// lonely has a single dependent; another tenant's edge must not leak in.
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "lonely", Kind: "delegates_to"}))
-	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "parent", Kind: "delegates_to"}))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "lonely", Kind: "delegates_to"}, ""))
+	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "parent", Kind: "delegates_to"}, ""))
 
 	got, err := s.DependencyInDegree(ctx, "a")
 	if err != nil {
@@ -699,8 +708,8 @@ func dependentsScopedToTenant(t *testing.T, s store.Store) {
 	mustCreateTenant(t, s, "a")
 	mustCreateTenant(t, s, "b")
 	ctx := context.Background()
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "p", Kind: "delegates_to"}))
-	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "p", Kind: "delegates_to"}))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "p", Kind: "delegates_to"}, ""))
+	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "p", Kind: "delegates_to"}, ""))
 
 	got, err := s.DependentsOf(ctx, "a", "p")
 	if err != nil {
@@ -1789,7 +1798,8 @@ func layerWriteIfTrust(t *testing.T, s store.Store) {
 	mustCreateTenant(t, s, "t")
 	alice := []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "i", Identity: "alice@acme.com", AnySource: true, AnyRef: true}}}}
 	bob := []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "i", Identity: "bob@acme.com", AnySource: true, AnyRef: true}}}}
-	base := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, TrustMode: "warn", TrustRequirements: alice}
+	base := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, TrustMode: "warn", TrustRequirements: alice,
+		CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
 	must(t, s.PutLayerConfig(ctx, base))
 	held, err := s.GetLayerConfig(ctx, "t", "L")
 	must(t, err)
