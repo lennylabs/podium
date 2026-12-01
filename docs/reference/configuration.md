@@ -63,6 +63,8 @@ A setting resolves in this order, highest first:
 3. The `registry.yaml` key.
 4. The default.
 
+A variable that holds a value wins over its key whatever the value, including `0` for a setting where `0` selects the default. A variable set to the empty string, or to white space alone, counts as unset, so the key applies. `PODIUM_VECTOR_BACKEND` and `PODIUM_EMBEDDING_PROVIDER` are the exception: set to the empty string, each selects no backend or provider, and the file's `vector_backend.type` or `embedding_provider.type` does not apply.
+
 A key with no environment variable is set in the file alone, and a variable with no key is set in the environment alone. The tables below mark both cases. `podium config show --server` prints each resolved value with its source and redacts API keys and DSNs. The source is the environment variable that set the value, `registry.yaml:` followed by the file key when the file set it, or `default` when neither did. `PODIUM_NO_EMBEDDINGS` is the source of the vector backend and the embedding provider when it sets them to `none`. A setting whose zero or empty value selects a default shows the value in effect, such as `300` for `identity_provider.jwks_cache_ttl_seconds`, `sub` for `identity_provider.subject_claim`, and the selected provider's model for `embedding_model`. The names it prints are display names, and some differ from the file keys, such as `store.postgres_dsn` for `store.dsn`, whose source reads `registry.yaml:store.dsn`.
 
 ### Process configuration and tenant configuration
@@ -290,7 +292,7 @@ An unset or empty variable keeps the default. A value that does not parse, or th
 
 | Key | Variable | Type | Default | Description |
 |:--|:--|:--|:--|:--|
-| `vector_backend.type` | `PODIUM_VECTOR_BACKEND` | string | `sqlite-vec` on SQLite, `pgvector` on Postgres | `sqlite-vec`, `pgvector`, `pinecone`, `weaviate-cloud`, `qdrant-cloud`, or `none`. |
+| `vector_backend.type` | `PODIUM_VECTOR_BACKEND` | string | `sqlite-vec` on SQLite, `pgvector` on Postgres | `sqlite-vec`, `pgvector`, `pinecone`, `weaviate-cloud`, `qdrant-cloud`, or `none`. The empty string in the variable also selects no backend, over the file key. |
 | (none) | `PODIUM_PGVECTOR_DSN` | string | `PODIUM_POSTGRES_DSN` | Connection string of `pgvector`. It falls back to the `PODIUM_POSTGRES_DSN` variable and does not read `store.dsn`, so a deployment that sets the DSN in the file alone sets one of the variables as well. |
 | `vector_backend.api_key` | `PODIUM_PINECONE_API_KEY`, `PODIUM_WEAVIATE_API_KEY`, `PODIUM_QDRANT_API_KEY` | string | (none) | API key of the selected managed backend. Required. |
 | `vector_backend.index` | `PODIUM_PINECONE_INDEX` | string | (none) | Pinecone index. Required unless the host is set. |
@@ -299,7 +301,7 @@ An unset or empty variable keeps the default. A value that does not parse, or th
 | `vector_backend.url` | `PODIUM_WEAVIATE_URL`, `PODIUM_QDRANT_URL` | string | (none) | Cluster URL of Weaviate Cloud or Qdrant Cloud. Required. |
 | `vector_backend.collection` | `PODIUM_WEAVIATE_COLLECTION`, `PODIUM_QDRANT_COLLECTION` | string | (none) | Collection of Weaviate Cloud or Qdrant Cloud. Required. |
 | `vector_backend.inference_model` | `PODIUM_PINECONE_INFERENCE_MODEL`, `PODIUM_WEAVIATE_VECTORIZER`, `PODIUM_QDRANT_INFERENCE_MODEL` | string | (none) | Hosted model that makes a managed backend embed the submitted text itself. Unset, the backend stores vectors the embedding provider computes. |
-| `embedding_provider.type` | `PODIUM_EMBEDDING_PROVIDER` | string | `ollama` on SQLite, `openai` on Postgres | `openai`, `voyage`, `cohere`, `ollama`, or `none`. The empty string in the variable also disables embeddings. |
+| `embedding_provider.type` | `PODIUM_EMBEDDING_PROVIDER` | string | `ollama` on SQLite, `openai` on Postgres | `openai`, `voyage`, `cohere`, `ollama`, or `none`. The empty string in the variable also disables embeddings, over the file key. |
 | `embedding_provider.model` | `PODIUM_EMBEDDING_MODEL` | string | per provider | Model for any provider. A per-provider variable takes precedence: `PODIUM_OPENAI_MODEL` (default `text-embedding-3-small`), `PODIUM_VOYAGE_MODEL` (`voyage-3`), `PODIUM_COHERE_MODEL` (`embed-v4`), or `PODIUM_OLLAMA_MODEL` (`nomic-embed-text`). |
 | `embedding_provider.api_key` | `OPENAI_API_KEY`, `VOYAGE_API_KEY`, `COHERE_API_KEY` | string | (none) | API key of the selected provider. Required for `openai`, `voyage`, and `cohere`. |
 | `embedding_provider.base_url` | `PODIUM_OPENAI_BASE_URL` | string | `https://api.openai.com/v1` | OpenAI API base URL, for Azure OpenAI or a proxy. |

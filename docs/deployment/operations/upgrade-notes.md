@@ -539,6 +539,15 @@ From 0.8.0, the store retention sweep deletes an unregistered layer's search vec
 - `podium layer restore` and `podium layer list --deleted` stop at the recovery window. A restore of a layer unregistered more than `PODIUM_LAYER_RECOVERY_DAYS` days ago fails with `registry.not_found`, because the sweep can already have deleted its vectors.
 - A rollback to 0.7.0 needs no step. 0.7.0 does not read the prefixed Pinecone IDs that 0.8.0 writes, so run a full re-embed under 0.7.0 on Pinecone.
 
+### Environment values over `registry.yaml`
+
+From 0.8.0, an environment variable that holds a value wins over its `registry.yaml` key whatever the value. 0.7.0 let the file key replace a variable whose value left the setting at its zero value, and treated `PODIUM_VECTOR_BACKEND` and `PODIUM_EMBEDDING_PROVIDER` set to the empty string as unset.
+
+- `PODIUM_EMBEDDING_PROVIDER=` (the empty string) now disables embeddings even when `registry.yaml` names an `embedding_provider.type`. Under 0.7.0 the file's provider was used, so manifest and query text reached that provider although the variable disabled it. `PODIUM_VECTOR_BACKEND=` likewise selects no vector backend over `vector_backend.type`.
+- A variable set to `0` now wins over the file, as `PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS=0` (the 300-second default) does over `jwks_cache_ttl_seconds: 600`, and `PODIUM_READONLY_PROBE_INTERVAL=0` (the 5-second default) over `probe_interval_seconds: 10`.
+- A variable set to the empty string, or to white space alone, counts as unset for every other setting, so the file key applies. Under 0.7.0 a value of white space alone replaced the file key for most settings.
+- Before the upgrade, check the environment of each replica for these two variables set to the empty string and for variables set to `0` alongside a `registry.yaml` value. Unset a variable whose file value should apply. `podium config show --server` names the source of each value.
+
 ### Sources in `podium config show --server`
 
 From 0.8.0, the source column of `podium config show --server` names the file key of a value that `registry.yaml` sets, as in `registry.yaml:store.type`, and reads `default` for every value that neither the environment nor the file sets. 0.7.0 printed `default` for some values the file set, among them `bind`, `store.type`, `object_store.type`, and `layers.default_visibility`. It printed `registry.yaml` for some values the file did not set, and an empty source for an unset setting that only the environment sets, such as `operator_token`. A setting whose zero or empty value selects a default now shows the value in effect, such as 300 for `identity_provider.jwks_cache_ttl_seconds` and 3 for `layers.max_user_layers`, where 0.7.0 showed 0.
