@@ -40,12 +40,25 @@ type AttestationRecord struct {
 	CheckedAt *time.Time `json:"attestation_checked_at,omitempty"`
 }
 
-// layerWriteAssignments is the update arm of the SQL layer upsert: every
-// column a layer write carries. The ingest claim and the attestation record
-// are absent, so a write keeps them as stored.
+// layerWriteAssignments is the update arm of the registration write
+// (PutLayerConfig and MigrateLayerConfig): every column a layer write carries,
+// the soft-delete tombstone and the declared marker included, so a
+// registration under the ID of an unregistered layer registers it again and a
+// registration through the layer endpoints clears the marker a start set. The ingest claim and the attestation
+// record are absent, so a write keeps them as stored.
 //
-// Spec: §7.3.1 (Removed artifacts), §4.7.11 (Attestation record)
-const layerWriteAssignments = layerKeepVisibilityAssignments + `,
+// Spec: §7.3.1 (Removed artifacts, Writes on an unregistered layer), §4.7.11 (Attestation record)
+const layerWriteAssignments = layerLiveWriteAssignments + `,
+			deleted_at = excluded.deleted_at,
+			declared = excluded.declared`
+
+// layerLiveWriteAssignments is the update arm of a conditional write of a
+// live row that carries the visibility members (PutLayerConfigIf, and
+// PutLayerConfigIfTrust with an expected visibility). It leaves deleted_at
+// as stored: only an unregister, a restore, and a registration change it.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+const layerLiveWriteAssignments = layerKeepVisibilityAssignments + `,
 			public = excluded.public,
 			organization = excluded.organization,
 			groups = excluded.groups,
@@ -55,6 +68,7 @@ const layerWriteAssignments = layerKeepVisibilityAssignments + `,
 
 // layerKeepVisibilityAssignments is the update arm of a layer write that
 // keeps the stored visibility members as well (PutLayerConfigKeepingVisibility).
+// Like layerLiveWriteAssignments it leaves deleted_at as stored.
 //
 // Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes that keep the visibility)
 const layerKeepVisibilityAssignments = `source_type = excluded.source_type,
@@ -70,7 +84,6 @@ const layerKeepVisibilityAssignments = `source_type = excluded.source_type,
 			force_push_policy = excluded.force_push_policy,
 			git_provider = excluded.git_provider,
 			created_at = excluded.created_at,
-			deleted_at = excluded.deleted_at,
 			last_ingested_at = excluded.last_ingested_at,
 			repo_userinfo = excluded.repo_userinfo,
 			trust_mode = excluded.trust_mode,

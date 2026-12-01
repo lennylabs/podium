@@ -10,14 +10,39 @@ import (
 	"github.com/lennylabs/podium/pkg/layer"
 )
 
-// DomainVectorVersion is the reserved version sentinel under which a
-// domain's §4.7 projection embedding is stored in the shared vector
-// index. Artifact versions are semver, so this value cannot collide with
-// one: search_artifacts skips it (vectorRanks) and search_domains keeps
-// only it (domainVectorRanks), partitioning the two indexes within one
-// vector.Provider per §4.7 ("The same EmbeddingProvider and storage
-// backend serve both artifact and domain indexes").
-const DomainVectorVersion = "@domain"
+// domainVectorVersionPrefix starts every reserved version under which a
+// domain's §4.7 projection embedding is stored in the shared vector index.
+// Artifact versions are semver, so a version with this prefix cannot collide
+// with one: search_artifacts skips these rows (vectorRanks) and
+// search_domains keeps only them (domainVectorRanks), partitioning the two
+// indexes within one vector.Provider per §4.7 ("The same EmbeddingProvider
+// and storage backend serve both artifact and domain indexes").
+const domainVectorVersionPrefix = "@domain:"
+
+// DomainVectorVersion returns the reserved version under which the
+// projection embedding of layerID's DOMAIN.md at a path is stored; the
+// path is the row's artifact identifier. The layer is part of the row key,
+// so two layers that both contribute a DOMAIN.md at one path hold two rows,
+// and search_domains ranks a path only by the rows of layers the caller can
+// see.
+//
+// Spec: §4.7
+func DomainVectorVersion(layerID string) string {
+	return domainVectorVersionPrefix + layerID
+}
+
+// IsDomainVectorVersion reports whether version names a domain-index row.
+//
+// Spec: §4.7
+func IsDomainVectorVersion(version string) bool {
+	return strings.HasPrefix(version, domainVectorVersionPrefix)
+}
+
+// domainVectorLayer returns the layer a domain-index row was embedded for,
+// and false for a version that names no domain-index row.
+func domainVectorLayer(version string) (string, bool) {
+	return strings.CutPrefix(version, domainVectorVersionPrefix)
+}
 
 // SearchDomainsOptions captures the §5 search_domains arguments.
 type SearchDomainsOptions struct {
@@ -70,7 +95,7 @@ func (r *Registry) SearchDomains(ctx context.Context, id layer.Identity, opts Se
 		opts.TopK = 10
 	}
 
-	merged, err := r.mergedDomains(ctx, id)
+	merged, sources, err := r.mergedDomainsWithSources(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +163,7 @@ func (r *Registry) SearchDomains(ctx context.Context, id layer.Identity, opts Se
 	// overlap) surfaces — every fused path maps back through byPath.
 	degraded := !r.vectorSearchActive()
 	if !degraded && opts.Query != "" {
-		vecRanks, vecErr := r.domainVectorRanks(ctx, opts.Query, byPath, opts.TopK)
+		vecRanks, vecErr := r.domainVectorRanks(ctx, opts.Query, byPath, sources, opts.TopK)
 		if vecErr != nil {
 			degraded = true
 		} else if len(vecRanks) > 0 {
@@ -168,11 +193,16 @@ func (r *Registry) SearchDomains(ctx context.Context, id layer.Identity, opts Se
 }
 
 // domainVectorRanks embeds the query and returns the nearest domain paths
-// from the shared vector index, restricted to the domain partition
-// (Version == DomainVectorVersion) and to the visible candidate set
-// (byPath) so an artifact vector or a domain the caller cannot see never
-// surfaces. Mirrors vectorRanks for §3.2 Layer 1.
-func (r *Registry) domainVectorRanks(ctx context.Context, query string, byPath map[string]domainCandidate, topK int) ([]string, error) {
+// from the shared vector index, restricted to the domain partition and to
+// the rows of visible sources: a row counts only when the caller can see the
+// layer it was embedded for and that layer's DOMAIN.md at the path is still
+// merged into a candidate (byPath). The embedding of a DOMAIN.md the caller
+// cannot see therefore neither surfaces a path nor ranks one. A path whose
+// DOMAIN.md several visible layers contribute ranks by its nearest row.
+// Mirrors vectorRanks for §3.2 Layer 1.
+//
+// Spec: §4.7
+func (r *Registry) domainVectorRanks(ctx context.Context, query string, byPath map[string]domainCandidate, sources map[domainSource]bool, topK int) ([]string, error) {
 	matches, err := r.queryVector(ctx, query, topK*4)
 	if err != nil {
 		return nil, fmt.Errorf("vector: %w", err)
@@ -180,16 +210,21 @@ func (r *Registry) domainVectorRanks(ctx context.Context, query string, byPath m
 	out := make([]string, 0, len(matches))
 	seen := map[string]bool{}
 	for _, m := range matches {
-		if m.Version != DomainVectorVersion {
+		layerID, ok := domainVectorLayer(m.Version)
+		if !ok {
 			continue
 		}
 		// The domain projection is stored with the path as the key, so a
 		// match's ArtifactID is the domain path.
-		if _, ok := byPath[m.ArtifactID]; !ok || seen[m.ArtifactID] {
+		path := m.ArtifactID
+		if !sources[domainSource{layer: layerID, path: path}] || seen[path] {
 			continue
 		}
-		seen[m.ArtifactID] = true
-		out = append(out, m.ArtifactID)
+		if _, ok := byPath[path]; !ok {
+			continue
+		}
+		seen[path] = true
+		out = append(out, path)
 	}
 	return out, nil
 }

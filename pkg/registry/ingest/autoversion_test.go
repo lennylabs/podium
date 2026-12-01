@@ -53,7 +53,7 @@ func avRow(layerID, v, hash string, at time.Time) store.ManifestRecord {
 }
 
 // interveningStore wraps a store and runs a hook before each GetManifest,
-// PutManifest, and ListManifestsIncludingDeleted, so a test can place a
+// PutManifestClaimed, and ListManifestsIncludingDeleted, so a test can place a
 // competing row between the ingest's listing and its write deterministically,
 // as a concurrent ingest would. Ingest calls the store from one goroutine, so
 // the counters need no lock.
@@ -75,13 +75,18 @@ func (s *interveningStore) GetManifest(ctx context.Context, tenantID, id, v stri
 }
 
 func (s *interveningStore) PutManifest(ctx context.Context, mr store.ManifestRecord) error {
+	return s.PutManifestClaimed(ctx, mr, "")
+}
+
+// PutManifestClaimed is the put an ingest cycle makes.
+func (s *interveningStore) PutManifestClaimed(ctx context.Context, mr store.ManifestRecord, claim string) error {
 	s.puts++
 	if s.beforePut != nil {
 		if err := s.beforePut(ctx, mr); err != nil {
 			return err
 		}
 	}
-	return s.Store.PutManifest(ctx, mr)
+	return s.Store.PutManifestClaimed(ctx, mr, claim)
 }
 
 func (s *interveningStore) ListManifestsIncludingDeleted(ctx context.Context, tenantID string) ([]store.ManifestRecord, error) {
@@ -318,9 +323,10 @@ func TestIngest_AutoVersionListingErrorAborts(t *testing.T) {
 	}
 }
 
-// (f) A duplicate that only the re-read listing reveals is rejected rather
-// than committed: the competing ingest stored another layer's row carrying
-// the incoming bytes.
+// (f) Another layer's row that carries the incoming bytes, which only the
+// re-read listing shows, is no duplicate: the skill is stored under a fresh
+// registry-assigned version above the competing rows, so the answer confirms
+// nothing about another layer's bytes.
 // Spec: §7.3.1, §4.7.6
 func TestIngest_AutoVersionDuplicateRevealedByReread(t *testing.T) {
 	t.Parallel()
@@ -334,14 +340,17 @@ func TestIngest_AutoVersionDuplicateRevealedByReread(t *testing.T) {
 		}
 	}
 
-	assertDuplicateRejection(t, avIngest(t, st, "L", avPlainFS(skill)))
+	res := avIngest(t, st, "L", avPlainFS(skill))
+	if res.Accepted != 1 || len(res.Rejected) != 0 || res.Ingested[0].Version != "0.0.0-auto.2" {
+		t.Fatalf("result = %+v, want x@0.0.0-auto.2 accepted", res)
+	}
 	rows, err := st.Store.ListManifestsIncludingDeleted(context.Background(), avTenant)
 	if err != nil {
 		t.Fatalf("ListManifestsIncludingDeleted: %v", err)
 	}
 	for _, r := range rows {
-		if r.Layer == "L" {
-			t.Errorf("row %s@%s stored for L, want none", r.ArtifactID, r.Version)
+		if r.Layer == "L" && r.Version != "0.0.0-auto.2" {
+			t.Errorf("row %s@%s stored for L, want only 0.0.0-auto.2", r.ArtifactID, r.Version)
 		}
 	}
 }
@@ -403,9 +412,10 @@ func TestAssignVersion(t *testing.T) {
 			layerID: "L", hash: h1, duplicate: true,
 		},
 		{
+			// Spec: §7.3.1 (Ingest cases) — another layer's row is no match.
 			name:    "soft-deleted row of another layer carries the hash",
 			rows:    []store.ManifestRecord{tomb(avRow("M", "0.0.0-auto.0", h1, t0))},
-			layerID: "L", hash: h1, duplicate: true,
+			layerID: "L", hash: h1, want: "0.0.0-auto.1",
 		},
 		{
 			name:    "soft-deleted row of another layer holds the maximum N",
@@ -415,7 +425,7 @@ func TestAssignVersion(t *testing.T) {
 		{
 			name:    "non-deleted row of another layer carries the hash",
 			rows:    []store.ManifestRecord{avRow("M", "0.0.0-auto.0", h1, t0)},
-			layerID: "L", hash: h1, duplicate: true,
+			layerID: "L", hash: h1, want: "0.0.0-auto.1",
 		},
 		{name: "two layers, base reuses", rows: twoLayers, layerID: "base", hash: h1, want: "0.0.0-auto.0"},
 		{name: "two layers, team reuses", rows: twoLayers, layerID: "team", hash: h2, want: "0.0.0-auto.1"},
