@@ -644,7 +644,7 @@ A value of either variable that does not parse, or that is outside its range, re
 | Var | Description | Default |
 | --- | --- | --- |
 | `PODIUM_SESSION_PIN_LIMIT` | The most §4.7.6 session pins one registry process keeps for one tenant, as a positive integer. A pin recorded beyond it evicts the tenant's least recently used pin. Each replica applies the limit to its own pins, so a deployment holds up to the number of replicas times this value per tenant. Read by the registry only | `100000` |
-| `PODIUM_SESSION_PIN_IDLE_TIMEOUT` | How long a registry process reuses a §4.7.6 session pin that no lookup uses, as a duration of at least `1s`. A pin idle for longer is dropped at the next lookup in any tenant. Read by the registry only | `24h` |
+| `PODIUM_SESSION_PIN_IDLE_TIMEOUT` | How long a registry process reuses a §4.7.6 session pin that no lookup uses, as a duration of at least `1s`. A pin idle for longer is not reused, and each lookup in any tenant drops up to 1024 such pins. Read by the registry only | `24h` |
 
 A limit that is not a positive integer, and an idle timeout that does not parse or is shorter than `1s`, refuse startup with `config.invalid` and a message that names the variable.
 
