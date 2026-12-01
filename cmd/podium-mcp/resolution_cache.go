@@ -32,9 +32,10 @@ import (
 // a stale `latest` resolution as a miss and fall through to the registry.
 //
 // A second bucket, revmark.Bucket(), holds the §6.5 revision marks: per
-// registry and artifact ID, the highest artifact_revision accepted for a
-// `latest` load, stored as decimal Unix microseconds. The marks are
-// consumer-side state, so the §7.2.1 timestamp encoding does not govern them.
+// credential scope, registry, and artifact ID (revmark.Key), the highest
+// artifact_revision accepted for a `latest` load under that scope, stored as
+// decimal Unix microseconds. The marks are consumer-side state, so the §7.2.1
+// timestamp encoding does not govern them.
 type resolutionCache struct {
 	// mu serializes every bucket access and both maps below. A mark is read
 	// and advanced in one critical section, so two concurrent loads cannot

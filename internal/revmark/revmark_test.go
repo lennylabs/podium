@@ -48,15 +48,25 @@ func TestNormalizeRegistry(t *testing.T) {
 	}
 }
 
-// Spec: §6.5 — the registry and artifact ID are joined by NUL.
+// Spec: §6.5 (Revision marks) — the credential scope, the registry, and the
+// artifact ID are joined by NUL. Two scopes never share a key, and a mark an
+// earlier release stored without a scope is never the key of a scoped mark.
 func TestKeyEncode(t *testing.T) {
 	t.Parallel()
-	k := Key{Registry: "https://r", ArtifactID: "team/x"}
-	if got := string(k.Encode()); got != "https://r\x00team/x" {
+	k := Key{Scope: "s1", Registry: "https://r", ArtifactID: "team/x"}
+	if got := string(k.Encode()); got != "s1\x00https://r\x00team/x" {
 		t.Errorf("Encode = %q", got)
 	}
 	if id, ok := artifactIDOf(k.Encode()); !ok || id != "team/x" {
 		t.Errorf("artifactIDOf = %q, %v", id, ok)
+	}
+	other := Key{Scope: "s2", Registry: "https://r", ArtifactID: "team/x"}
+	unscoped := Key{Registry: "https://r", ArtifactID: "team/x"}
+	legacy := "https://r\x00team/x"
+	for _, enc := range []string{string(other.Encode()), string(unscoped.Encode())} {
+		if enc == string(k.Encode()) || enc == legacy {
+			t.Errorf("key %q collides with another scope or the unscoped form", enc)
+		}
 	}
 	if _, ok := artifactIDOf([]byte("no-separator")); ok {
 		t.Error("artifactIDOf accepted a key without a separator")
@@ -193,11 +203,15 @@ func TestReset_ByIDAcrossRegistriesAndAll(t *testing.T) {
 	a1 := string(Key{Registry: "https://r1", ArtifactID: "team/a"}.Encode())
 	a2 := string(Key{Registry: "https://r2", ArtifactID: "team/a"}.Encode())
 	b1 := string(Key{Registry: "https://r1", ArtifactID: "team/b"}.Encode())
-	writeIndex(t, dir, []string{"revisions"}, map[string]string{a1: "1", a2: "2", b1: "3", "stray": "4"})
+	// A mark under another credential scope, and one an earlier release stored
+	// without a scope, match by artifact ID as well.
+	a3 := string(Key{Scope: "s1", Registry: "https://r1", ArtifactID: "team/a"}.Encode())
+	legacy := "https://r1\x00team/a"
+	writeIndex(t, dir, []string{"revisions"}, map[string]string{a1: "1", a2: "2", a3: "5", legacy: "6", b1: "3", "stray": "4"})
 
 	n, found, err := Reset(context.Background(), dir, []string{"team/a"})
-	if err != nil || n != 2 || !found {
-		t.Fatalf("Reset(team/a) = %d, %v, %v; want 2, true, nil", n, found, err)
+	if err != nil || n != 4 || !found {
+		t.Fatalf("Reset(team/a) = %d, %v, %v; want 4, true, nil", n, found, err)
 	}
 	if got := remaining(t, dir); len(got) != 2 || !got[b1] || !got["stray"] {
 		t.Errorf("remaining after Reset(team/a) = %v", got)

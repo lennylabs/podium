@@ -1988,9 +1988,9 @@ func (s *mcpServer) writeResolution(w *resolutionWrite, resp loadArtifactRespons
 			s.noteCachedSession(w, resp)
 		}
 	case w.Version == "" && w.Scoped:
-		s.resolutions.PutLatestAdvancingIn(w.Scope, s.markKey(resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
+		s.resolutions.PutLatestAdvancingIn(w.Scope, s.markKey(w.Scope, resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
 	case w.Version == "":
-		s.resolutions.PutLatestAdvancing(s.markKey(resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
+		s.resolutions.PutLatestAdvancing(s.markKey(w.Scope, resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
 	case w.Scoped:
 		s.resolutions.putVersionIn(w.Scope, w.ID, w.Version, resp.ContentHash, w.Now)
 	default:
@@ -2012,12 +2012,15 @@ func (s *mcpServer) noteCachedSession(w *resolutionWrite, resp loadArtifactRespo
 	if err != nil {
 		return
 	}
-	s.resolutions.NoteSession(s.markKey(resp.ID), w.Session, rev)
+	s.resolutions.NoteSession(s.markKey(w.Scope, resp.ID), w.Session, rev)
 }
 
 // checkFreshness compares the ingest time served on a fresh `latest` answer
-// with the reference for its artifact: the session's first accepted answer
-// in this process when one exists, otherwise the persisted revision mark. It
+// with the reference for its artifact under scope, the credential scope of the
+// registry call that produced the answer: the session's first accepted answer
+// in this process when one exists, otherwise the persisted revision mark. Only
+// values recorded under the same scope take part, so another identity's
+// accepted answer neither refuses this one nor appears in the refusal. It
 // returns the parsed served revision and a nil envelope when the answer is
 // admitted. An absent or non-canonical artifact_revision, or one below the
 // reference, is refused with materialize.stale_resolution. Equality is
@@ -2025,9 +2028,9 @@ func (s *mcpServer) noteCachedSession(w *resolutionWrite, resp loadArtifactRespo
 // X-Podium-Read-Only is checked like any other.
 //
 // Spec: §6.5, §4.7.10
-func (s *mcpServer) checkFreshness(resp loadArtifactResponse, session string) (uint64, map[string]any) {
+func (s *mcpServer) checkFreshness(resp loadArtifactResponse, scope, session string) (uint64, map[string]any) {
 	served, perr := revmark.ParseRevision(resp.ArtifactRevision)
-	ref, hasRef := s.resolutions.Reference(s.markKey(resp.ID), session)
+	ref, hasRef := s.resolutions.Reference(s.markKey(scope, resp.ID), session)
 	if perr == nil && (!hasRef || served >= ref) {
 		return served, nil
 	}
@@ -2063,9 +2066,14 @@ func (s *mcpServer) effectiveSessionID(args map[string]any) string {
 }
 
 // markKey returns the §6.5 revision-mark key for id under the configured
-// registry. The key carries no tenant (§6.5).
-func (s *mcpServer) markKey(id string) revmark.Key {
-	return revmark.Key{Registry: revmark.NormalizeRegistry(s.cfg.registry), ArtifactID: id}
+// registry and scope, the credential scope of the registry call whose answer
+// is compared or recorded. The scope comes from the credential attached to
+// that call (writeScope), never from one read again afterwards, so it is
+// always known and a rotation during the call does not move the answer.
+//
+// Spec: §6.5 (Revision marks)
+func (s *mcpServer) markKey(scope, id string) revmark.Key {
+	return revmark.Key{Scope: scope, Registry: revmark.NormalizeRegistry(s.cfg.registry), ArtifactID: id}
 }
 
 // cacheVerifiedRecord writes a verified record to the §6.5 content cache: the
@@ -2180,7 +2188,7 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 	// §6.5: a fresh `latest` answer is compared with the session reference or
 	// the revision mark before the audit event, the gates, or any write.
 	if w := o.resolution; w != nil && !w.RefreshOnly && w.Version == "" {
-		rev, env := s.checkFreshness(resp, w.Session)
+		rev, env := s.checkFreshness(resp, w.Scope, w.Session)
 		if env != nil {
 			return env
 		}

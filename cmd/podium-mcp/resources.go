@@ -101,7 +101,9 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 		return verifyFailureResult(err, id)
 	}
 	loadArgs := map[string]any{"id": id}
-	body, err := s.fetchJSON("/v1/load_artifact", loadArgs)
+	// The scope of the credential this request sends keys the §6.5
+	// comparison below. No validator is sent, so the answer is never a 304.
+	body, _, _, scope, err := s.fetchJSONConditional("/v1/load_artifact", loadArgs, "")
 	if err != nil {
 		return errorResultFrom(err)
 	}
@@ -132,11 +134,11 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	// like a fresh load_artifact answer. A pass records the session reference
 	// the registry's pin implies and never advances the revision mark.
 	session := s.effectiveSessionID(loadArgs)
-	rev, env := s.checkFreshness(resp, session)
+	rev, env := s.checkFreshness(resp, scope, session)
 	if env != nil {
 		return env
 	}
-	s.resolutions.NoteSession(s.markKey(resp.ID), session, rev)
+	s.resolutions.NoteSession(s.markKey(scope, resp.ID), session, rev)
 	result := map[string]any{
 		"contents": []map[string]any{
 			{

@@ -60,19 +60,28 @@ func Bucket() []byte {
 	return []byte(bucketName)
 }
 
-// Key identifies one revision mark: a normalized registry URL and an
-// artifact ID. The key carries no tenant, because the registry selects the
-// tenant from the authenticated identity and podium-mcp holds no value that
-// names it.
+// Key identifies one revision mark: the credential scope of the answers it
+// records, a normalized registry URL, and an artifact ID. The scope is the
+// podium-mcp resolution-cache scope of the registry call that produced an
+// answer (the registry, the tenant header, and the identity of the credential
+// sent), so one identity's accepted `latest` never decides another identity's
+// load over a shared cache directory or across a credential rotation.
+//
+// Spec: §6.5 (Revision marks)
 type Key struct {
+	Scope      string
 	Registry   string
 	ArtifactID string
 }
 
-// Encode returns the stored form of k: the registry and the artifact ID
-// joined by NUL. Neither component contains NUL, so the split is unambiguous.
+// Encode returns the stored form of k: the scope, the registry, and the
+// artifact ID joined by NUL. No component contains NUL, so the split is
+// unambiguous. A mark a release before scoped marks stored is the registry
+// and the artifact ID joined by one NUL; it holds one separator where every
+// key Encode returns holds two, so no scoped lookup reads it, and Reset still
+// matches it by its artifact ID.
 func (k Key) Encode() []byte {
-	return []byte(k.Registry + "\x00" + k.ArtifactID)
+	return []byte(k.Scope + "\x00" + k.Registry + "\x00" + k.ArtifactID)
 }
 
 // artifactIDOf returns the artifact-ID component of an encoded key, and false
@@ -127,7 +136,8 @@ func ParseRevision(s string) (uint64, error) {
 }
 
 // Reset deletes the revision marks under cacheDir whose artifact ID is in
-// ids, or every mark when ids is empty. found reports whether the bucket held
+// ids, or every mark when ids is empty, under every scope and registry and in
+// the unscoped form an earlier release stored. found reports whether the bucket held
 // at least one mark before the call, and deleted counts the marks removed.
 //
 // Reset creates nothing: an absent index file, an absent bucket (an index DB

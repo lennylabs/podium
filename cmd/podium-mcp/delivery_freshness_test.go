@@ -50,16 +50,16 @@ func TestCheckFreshness_ComparesWithSessionReferenceOrMark(t *testing.T) {
 	s := freshnessServer(t)
 	resp := loadArtifactResponse{ID: "team/x", Version: "1.0.0", ArtifactRevision: rev(100)}
 
-	if got, env := s.checkFreshness(resp, "s1"); env != nil || got != 100 {
+	if got, env := s.checkFreshness(resp, "", "s1"); env != nil || got != 100 {
 		t.Fatalf("no reference: got (%d, %v), want (100, nil)", got, env)
 	}
-	s.resolutions.PutLatestAdvancing(s.markKey("team/x"), "s1", "team/x", "2.0.0", "sha256:a", 200, time.Now())
+	s.resolutions.PutLatestAdvancing(s.markKey("", "team/x"), "s1", "team/x", "2.0.0", "sha256:a", 200, time.Now())
 
-	if _, env := s.checkFreshness(loadArtifactResponse{ID: "team/x", ArtifactRevision: rev(200)}, "s2"); env != nil {
+	if _, env := s.checkFreshness(loadArtifactResponse{ID: "team/x", ArtifactRevision: rev(200)}, "", "s2"); env != nil {
 		t.Fatalf("equal to the mark: refused with %v", env)
 	}
 	for name, session := range map[string]string{"session reference": "s1", "mark": "s2"} {
-		_, env := s.checkFreshness(resp, session)
+		_, env := s.checkFreshness(resp, "", session)
 		if env == nil {
 			t.Fatalf("%s: revision 100 below 200 was admitted", name)
 		}
@@ -73,7 +73,7 @@ func TestCheckFreshness_ComparesWithSessionReferenceOrMark(t *testing.T) {
 		}
 	}
 
-	_, env := freshnessServer(t).checkFreshness(loadArtifactResponse{ID: "team/x", ArtifactRevision: "2026-01-01"}, "s1")
+	_, env := freshnessServer(t).checkFreshness(loadArtifactResponse{ID: "team/x", ArtifactRevision: "2026-01-01"}, "", "s1")
 	if env == nil {
 		t.Fatal("non-canonical revision was admitted")
 	}
@@ -124,11 +124,11 @@ func TestNoteCachedSession_RecordsReferenceWithoutAdvancingMark(t *testing.T) {
 	s.noteCachedSession(&resolutionWrite{ID: "team/x", Session: "bad"}, loadArtifactResponse{ID: "team/x", ArtifactRevision: "x"})
 	s.noteCachedSession(&resolutionWrite{ID: "team/x", Session: "s1"}, loadArtifactResponse{ID: "team/x", ArtifactRevision: rev(300)})
 
-	if ref, ok := s.resolutions.Reference(s.markKey("team/x"), "s1"); !ok || ref != 300 {
+	if ref, ok := s.resolutions.Reference(s.markKey("", "team/x"), "s1"); !ok || ref != 300 {
 		t.Errorf("session reference = (%d, %v), want (300, true)", ref, ok)
 	}
 	for _, session := range []string{"bad", "other"} {
-		if ref, ok := s.resolutions.Reference(s.markKey("team/x"), session); ok {
+		if ref, ok := s.resolutions.Reference(s.markKey("", "team/x"), session); ok {
 			t.Errorf("session %s: reference %d recorded, want none (no mark advanced)", session, ref)
 		}
 	}
@@ -148,14 +148,14 @@ func TestWriteResolution_KeysMarkOnServedID(t *testing.T) {
 	s.writeResolution(&resolutionWrite{ID: "team/a", Session: "s2", RefreshOnly: true, Now: time.Now()}, resp)
 
 	for _, session := range []string{"s1", "s2", "other"} {
-		if ref, ok := s.resolutions.Reference(s.markKey("team/b"), session); !ok || ref != 500 {
+		if ref, ok := s.resolutions.Reference(s.markKey("", "team/b"), session); !ok || ref != 500 {
 			t.Errorf("team/b session %s: reference = (%d, %v), want (500, true)", session, ref, ok)
 		}
-		if ref, ok := s.resolutions.Reference(s.markKey("team/a"), session); ok {
+		if ref, ok := s.resolutions.Reference(s.markKey("", "team/a"), session); ok {
 			t.Errorf("team/a session %s: reference %d recorded, want none", session, ref)
 		}
 	}
-	if _, env := s.checkFreshness(loadArtifactResponse{ID: "team/b", ArtifactRevision: rev(400)}, "other"); env == nil {
+	if _, env := s.checkFreshness(loadArtifactResponse{ID: "team/b", ArtifactRevision: rev(400)}, "", "other"); env == nil {
 		t.Error("team/b revision below its advanced mark was admitted")
 	}
 }
@@ -309,7 +309,7 @@ func wantStale(t *testing.T, out any, ref int64) map[string]any {
 // wantMark fails unless the persisted or in-memory mark for id is n.
 func wantMark(t *testing.T, s *mcpServer, id string, n uint64) {
 	t.Helper()
-	if got, ok := s.resolutions.Reference(s.markKey(id), noSession); !ok || got != n {
+	if got, ok := s.resolutions.Reference(s.markKey("", id), noSession); !ok || got != n {
 		t.Errorf("mark for %s = (%d, %v), want %d", id, got, ok, n)
 	}
 }
@@ -319,7 +319,7 @@ func hasSessionRef(s *mcpServer, id, session string) bool {
 	r := s.resolutions
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, ok := r.sessions[sessionMarkKey{mark: string(s.markKey(id).Encode()), session: session}]
+	_, ok := r.sessions[sessionMarkKey{mark: string(s.markKey("", id).Encode()), session: session}]
 	return ok
 }
 
@@ -328,7 +328,7 @@ func hasSessionRef(s *mcpServer, id, session string) bool {
 func seedMark(t *testing.T, s *mcpServer, id string, n uint64) {
 	t.Helper()
 	if err := s.resolutions.db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket(revmark.Bucket()).Put(s.markKey(id).Encode(), []byte(strconv.FormatUint(n, 10)))
+		return tx.Bucket(revmark.Bucket()).Put(s.markKey("", id).Encode(), []byte(strconv.FormatUint(n, 10)))
 	}); err != nil {
 		t.Fatalf("seed mark: %v", err)
 	}
@@ -627,7 +627,7 @@ func TestFreshness_ResourcesMirror(t *testing.T) {
 		t.Fatalf("resources/read = %v, want contents", out)
 	}
 	wantMark(t, s, "team/x", 200)
-	if ref, ok := s.resolutions.Reference(s.markKey("team/x"), s.sessionID); !ok || ref != 300 || !hasSessionRef(s, "team/x", s.sessionID) {
+	if ref, ok := s.resolutions.Reference(s.markKey("", "team/x"), s.sessionID); !ok || ref != 300 || !hasSessionRef(s, "team/x", s.sessionID) {
 		t.Errorf("bridge session reference = (%d, %v), want 300", ref, ok)
 	}
 }
