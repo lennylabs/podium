@@ -61,6 +61,8 @@ The examples on this page use the Python SDK. The TypeScript SDK exposes the sam
 | `client.subscribe(event_types)` | `client.subscribe(eventTypes)` |
 | `client.start_login()` and `client.finish_login(pending)` | `client.startLogin()` and `client.finishLogin(pending)` |
 
+A `session_id` is at most 256 bytes. The registry refuses a longer one with `registry.invalid_argument`, which the client raises.
+
 ---
 
 ## Create a client

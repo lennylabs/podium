@@ -346,7 +346,7 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
 | `tags` | A comma-separated tag filter. |
 | `scope` | A domain path that restricts the search to a subtree. |
 | `top_k` | The number of results. Defaults to 10. The maximum is 50. |
-| `session_id` | The session identifier. |
+| `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
 | `as_admin` | `1` or `true` requests the admin diagnostic visibility override, which searches across every layer regardless of the caller's visibility. |
 
 **Response.**
@@ -397,7 +397,7 @@ GET /v1/load_artifact?id={id}&version={v}&session_id={uuid}&as_admin={bool}
 |:--|:--|:--|
 | `id` | Yes | The artifact ID. |
 | `version` | No | The version to load. Defaults to `latest`. |
-| `session_id` | No | The session identifier. The first `latest` lookup within a session is recorded and reused for subsequent same-id lookups in the session, so the host sees a consistent snapshot. The registry records the lookup under the caller's tenant, the caller's subject (or one anonymous caller for every unauthenticated request), and the `session_id`, so another caller that sends the same `session_id` does not reuse it. A recorded version is served only while it is visible to the caller. |
+| `session_id` | No | The session identifier, at most 256 bytes; a longer one is refused with `400 registry.invalid_argument`. The first `latest` lookup within a session is recorded and reused for subsequent same-id lookups in the session, so the host sees a consistent snapshot. The registry records the lookup under the caller's tenant, the caller's subject (or one anonymous caller for every unauthenticated request), and the `session_id`, so another caller that sends the same `session_id` does not reuse it. A recorded version is served only while it is visible to the caller. The registry keeps a bounded number of these records per tenant and drops one no load has used for a while, as `PODIUM_SESSION_PIN_LIMIT` and `PODIUM_SESSION_PIN_IDLE_TIMEOUT` set; a session whose record was dropped resolves `latest` again on its next load. |
 | `as_admin` | No | `1` or `true` requests the admin diagnostic visibility override. |
 
 **Revalidation.** A `HEAD` request revalidates the consumer's resolution cache. The registry returns the resolved content hash in the `X-Podium-Content-Hash` header and the version in `X-Podium-Version`, with no body. A `GET` that carries a matching `If-None-Match` is answered `304 Not Modified`. The entity tag is the content-hash entity tag, `"<content_hash>"`, for a version that carries no attestation member, and `"<content_hash>+<fingerprint>"` for one that does, where the fingerprint is opaque. It is the same on a full response, a `HEAD`, and a `304`. Send back the entity tag the registry returned: a content-hash entity tag for a version that carries attestation members is answered with the full response. A load that returns a deprecation warning is the exception: its `HEAD` also carries the warning in the `X-Podium-Deprecation-Warning` header, and its `GET` is answered with the full response even when `If-None-Match` matches. The warning can change while the content hash stays the same, when a newer version is deprecated, so a cached copy cannot carry it.
@@ -578,7 +578,7 @@ POST /v1/artifacts:batchLoad
 | Field | Description |
 |:--|:--|
 | `ids` | The artifact IDs to load. Hard cap: 50 IDs per batch. |
-| `session_id` | The session identifier. |
+| `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
 | `version_pins` | A map of artifact ID to the version to load. |
 
 **Response.** An array of per-item envelopes. Each item has its own `status` (`ok` or `error`) and either the manifest payload or an error envelope.
