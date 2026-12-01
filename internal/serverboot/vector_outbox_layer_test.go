@@ -40,7 +40,7 @@ func TestVectorOutbox_DrainRecordsManifestLayer(t *testing.T) {
 				ContentHash: "sha256:x", Type: "agent", Description: "d", Layer: "pub"}
 			p := store.VectorPending{TenantID: "default", ArtifactID: "a/x", Version: "1.0.0", Layer: "other",
 				Text: "embed a/x", EnqueuedAt: now, NextRetryAt: now}
-			if err := st.PutManifestWithVectorPending(ctx, rec, p); err != nil {
+			if err := st.PutManifestWithVectorPending(ctx, rec, p, ""); err != nil {
 				t.Fatalf("PutManifestWithVectorPending: %v", err)
 			}
 			rows, err := st.ListVectorPending(ctx, 10, now)

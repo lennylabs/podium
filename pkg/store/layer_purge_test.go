@@ -49,7 +49,7 @@ func TestPurgeExpiredLayer_PerLayer(t *testing.T) {
 				}
 				rec := ManifestRecord{TenantID: tenant, ArtifactID: l + "/a", Version: "1.0.0", ContentHash: "sha256:" + l, Type: "agent", Description: "d", Layer: l}
 				if err := ob.PutManifestWithVectorPending(ctx, rec, VectorPending{TenantID: tenant, ArtifactID: l + "/a", Version: "1.0.0",
-					Text: "embed", EnqueuedAt: now, NextRetryAt: now}); err != nil {
+					Text: "embed", EnqueuedAt: now, NextRetryAt: now}, ""); err != nil {
 					t.Fatal(err)
 				}
 			}

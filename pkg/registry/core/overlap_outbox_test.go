@@ -99,7 +99,7 @@ func TestRefreshOverlap_SkipsUnwrittenVectors(t *testing.T) {
 			Type: "agent", Description: desc, Layer: "L", IngestedAt: overlapNow,
 			Frontmatter: []byte("---\ntype: agent\nversion: " + ver + "\ndescription: " + desc + "\n---\n")}
 		p := store.VectorPending{TenantID: "t", ArtifactID: id, Version: ver, Text: desc, EnqueuedAt: overlapNow, NextRetryAt: overlapNow.Add(time.Hour)}
-		if err := f.st.PutManifestWithVectorPending(f.ctx, m, p); err != nil {
+		if err := f.st.PutManifestWithVectorPending(f.ctx, m, p, ""); err != nil {
 			t.Fatalf("PutManifestWithVectorPending %s: %v", id, err)
 		}
 	}

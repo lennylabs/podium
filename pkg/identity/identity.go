@@ -32,7 +32,13 @@ var (
 // Identity is the OAuth-attested caller identity attached to every
 // registry call (§6.3.1).
 type Identity struct {
-	Sub    string
+	Sub string
+	// Email is the caller's verified email (§4.6), the one users: entries
+	// and SCIM member names are matched against. The JWT verifiers set it
+	// only when the token's email_verified claim is true, unless the operator
+	// accepts unverified emails; trusted-headers sets it from the gateway's
+	// header, which the gateway vouches for. An unverified email is never
+	// recorded here, so every consumer of the field sees the verified value.
 	Email  string
 	OrgID  string
 	Groups []string

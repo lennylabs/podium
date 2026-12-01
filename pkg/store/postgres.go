@@ -105,7 +105,9 @@ var orgTableStmts = append([]string{
 		tenant_id TEXT NOT NULL,
 		from_artifact TEXT NOT NULL,
 		to_artifact TEXT NOT NULL,
-		kind TEXT NOT NULL
+		kind TEXT NOT NULL,
+		layer TEXT NOT NULL DEFAULT '',
+		deleted_at TIMESTAMPTZ
 	)`,
 	`CREATE TABLE IF NOT EXISTS admin_grants (
 		user_id TEXT NOT NULL,
@@ -419,18 +421,23 @@ func (p *Postgres) ensureOrg(ctx context.Context, orgID string) (string, error) 
 		return "", err
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS `+ident); err != nil {
+	// A session lock keyed on the schema serializes two processes that
+	// provision it at once, through the additive columns and the indexes,
+	// which run outside the transaction; the second finds everything in
+	// place.
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('podium.provision'), hashtext($1))`, ident); err != nil {
 		return "", fmt.Errorf("provision org schema %s: %w", ident, err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('podium.provision'), hashtext($1))`, ident)
+	}()
+	if err := provisionOrgSchema(ctx, conn, ident); err != nil {
+		return "", err
 	}
 	// Org tables resolve to the org schema (first on the path); shared tables
 	// referenced by the additive migration resolve to public.
 	if _, err := conn.ExecContext(ctx, `SET search_path TO `+ident+`, public`); err != nil {
 		return "", err
-	}
-	for _, stmt := range orgTableStmts {
-		if _, err := conn.ExecContext(ctx, stmt); err != nil {
-			return "", fmt.Errorf("provision org table: %w (statement: %s)", err, stmt)
-		}
 	}
 	if err := applyAdditivePostgresCtx(ctx, conn); err != nil {
 		return "", err
@@ -442,6 +449,30 @@ func (p *Postgres) ensureOrg(ctx context.Context, orgID string) (string, error) 
 	}
 	p.provisioned[orgID] = true
 	return ident, nil
+}
+
+// provisionOrgSchema creates the org schema and its tables in one
+// transaction, so no other process sees the schema without its tables.
+//
+// Spec: §8.4
+func provisionOrgSchema(ctx context.Context, conn *sql.Conn, ident string) error {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS `+ident); err != nil {
+		return fmt.Errorf("provision org schema %s: %w", ident, err)
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL search_path TO `+ident+`, public`); err != nil {
+		return err
+	}
+	for _, stmt := range orgTableStmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("provision org table: %w (statement: %s)", err, stmt)
+		}
+	}
+	return tx.Commit()
 }
 
 // org returns a pooled connection pinned to the org's schema for the duration
@@ -786,6 +817,45 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 		return err
 	}
 	defer release()
+	return postgresPlaceManifest(ctx, conn, rec, nil)
+}
+
+// PutManifestClaimed puts rec as PutManifest does, in one transaction that
+// first reads the live layer row rec.Layer FOR UPDATE where it holds claim,
+// so an unregister, which clears the claim, cannot commit between the check
+// and the put. An empty claim puts unconditionally.
+//
+// Spec: §7.3.1 (Removed artifacts)
+func (p *Postgres) PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string) error {
+	if claim == "" {
+		return p.PutManifest(ctx, rec)
+	}
+	conn, release, err := p.org(ctx, rec.TenantID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := postgresHoldsClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+		return err
+	}
+	if err := postgresPlaceManifest(ctx, tx, rec, nil); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// postgresPlaceManifest is the put PutManifest, PutManifestWithVectorPending,
+// and TakeArtifact share, run on ex, a connection or a transaction whose
+// search path is the tenant's schema. It inserts rec, restores a tombstoned
+// row of rec's layer with rec's hash, or classifies the row that holds the
+// key. With pending set, it writes the public outbox row when it inserted or
+// restored the manifest, and not on an idempotent put.
+func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pending *VectorPending) error {
 	ingestedAt := rec.IngestedAt
 	if ingestedAt.IsZero() {
 		ingestedAt = time.Now().UTC()
@@ -799,7 +869,7 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if err != nil {
 		return err
 	}
-	res, err := conn.ExecContext(ctx, `
+	res, err := ex.ExecContext(ctx, `
 		INSERT INTO manifests
 			(tenant_id, artifact_id, version, content_hash, type, description,
 			 tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body,
@@ -823,25 +893,38 @@ func (p *Postgres) PutManifest(ctx context.Context, rec ManifestRecord) error {
 	if err != nil {
 		return err
 	}
-	if n > 0 {
-		return nil // inserted these bytes
+	written := n > 0
+	if !written {
+		if written, err = postgresRevive(ctx, ex, rec, ingestedAt, resources, failure); err != nil {
+			return err
+		}
 	}
-	if revived, err := postgresRevive(ctx, conn, rec, ingestedAt, resources, failure); err != nil || revived {
-		return err
+	if !written {
+		// The row already existed (a prior ingest, or the winner of a
+		// concurrent race). Read the stored hash back to classify.
+		var existing, layer string
+		err = ex.QueryRowContext(ctx, `
+			SELECT content_hash, layer FROM manifests
+			WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
+			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer)
+		if err != nil {
+			return err
+		}
+		return classifyExistingManifest(rec, existing, layer)
 	}
-	// The row already existed (a prior ingest, or the winner of a
-	// concurrent race). Read the stored hash back to classify; immutable
-	// rows are never deleted, so the SELECT always finds it.
-	var existing, layer string
-	var deleted bool
-	err = conn.QueryRowContext(ctx, `
-		SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
-		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-		rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
-	if err != nil {
-		return err
+	if pending == nil {
+		return nil
 	}
-	return classifyExistingManifest(rec, existing, layer, deleted)
+	_, err = ex.ExecContext(ctx, `
+		INSERT INTO public.vector_pending
+			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '')
+		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
+			layer = EXCLUDED.layer, text = EXCLUDED.text, enqueued_at = EXCLUDED.enqueued_at,
+			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = '', held = FALSE`,
+		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
+		pending.EnqueuedAt.UTC(), pending.Attempts, pending.NextRetryAt.UTC())
+	return err
 }
 
 // postgresRevive restores a tombstoned row of rec's (artifact_id, version)
@@ -901,11 +984,15 @@ func (p *Postgres) SoftDeleteArtifacts(ctx context.Context, tenantID, layerID st
 			args = append(args, id)
 			marks[i] = fmt.Sprintf("$%d", len(args))
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE manifests SET deleted_at = $1
-			WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL
-				AND artifact_id IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
-			return err
+		// Spec: §7.3.1 (Removed artifacts) — the versions and the edges they
+		// recorded take one time in one transaction.
+		for _, rows := range removedArtifactRows {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE `+rows.table+` SET deleted_at = $1
+				WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL
+					AND `+rows.artifactColumn+` IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -998,20 +1085,7 @@ func (p *Postgres) RecordLayerIngest(ctx context.Context, tenantID, layerID, cla
 // without re-queuing, and a differing hash rolls back with
 // ErrImmutableViolation. The manifest lands in the org schema; the outbox row
 // in the cross-org public.vector_pending, both within the one transaction.
-func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending) error {
-	ingestedAt := rec.IngestedAt
-	if ingestedAt.IsZero() {
-		ingestedAt = time.Now().UTC()
-	}
-	stampDeprecation(&rec)
-	resources, err := MarshalResources(rec.Resources)
-	if err != nil {
-		return fmt.Errorf("marshal resources: %w", err)
-	}
-	failure, err := failureColumn(rec.AttestationFailure)
-	if err != nil {
-		return err
-	}
+func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string) error {
 	conn, release, err := p.org(ctx, rec.TenantID)
 	if err != nil {
 		return err
@@ -1022,61 +1096,12 @@ func (p *Postgres) PutManifestWithVectorPending(ctx context.Context, rec Manifes
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO manifests
-			(tenant_id, artifact_id, version, content_hash, type, description,
-			 tags, sensitivity, layer, deprecated, ingested_at, frontmatter, body,
-			 signature, search_visibility, resources, deprecated_at, deleted_at, skill_raw, package_digest,
-			 attestation_outcome, attestation_failure, attestation_evaluated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
-		ON CONFLICT (tenant_id, artifact_id, version) DO NOTHING`,
-		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash,
-		rec.Type, rec.Description,
-		strings.Join(rec.Tags, "\n"),
-		rec.Sensitivity, rec.Layer,
-		rec.Deprecated, ingestedAt.UTC(),
-		rec.Frontmatter, rec.Body,
-		rec.Signature, rec.SearchVisibility, resources,
-		nullTimePG(rec.DeprecatedAt), nullTimePG(rec.DeletedAt), rec.SkillRaw, rec.PackageDigest,
-		rec.AttestationOutcome, failure, nullTimePG(rec.AttestationEvaluatedAt))
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	revived := false
-	if n == 0 {
-		if revived, err = postgresRevive(ctx, tx, rec, ingestedAt, resources, failure); err != nil {
+	if claim != "" {
+		if err := postgresHoldsClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
 			return err
 		}
 	}
-	if n == 0 && !revived {
-		var existing, layer string
-		var deleted bool
-		err = tx.QueryRowContext(ctx, `
-			SELECT content_hash, layer, deleted_at IS NOT NULL FROM manifests
-			WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer, &deleted)
-		if err != nil {
-			return err
-		}
-		if err := classifyExistingManifest(rec, existing, layer, deleted); err != nil {
-			return err
-		}
-		return tx.Commit() // idempotent — same hash, no re-queue
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO public.vector_pending
-			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '')
-		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
-			layer = EXCLUDED.layer, text = EXCLUDED.text, enqueued_at = EXCLUDED.enqueued_at,
-			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = '', held = FALSE`,
-		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
-		pending.EnqueuedAt.UTC(), pending.Attempts, pending.NextRetryAt.UTC()); err != nil {
+	if err := postgresPlaceManifest(ctx, tx, rec, &pending); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1187,7 +1212,7 @@ func (p *Postgres) GetManifest(ctx context.Context, tenantID, artifactID, versio
 		       signature, search_visibility, resources, deprecated_at, deleted_at, skill_raw, package_digest,
 		       attestation_outcome, attestation_failure, attestation_evaluated_at
 		FROM manifests
-		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3 AND deleted_at IS NULL`,
+		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3 AND deleted_at IS NULL AND `+manifestLayerLive,
 		tenantID, artifactID, version)
 	rec, err := scanManifestPG(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1324,7 +1349,7 @@ func (p *Postgres) listManifests(ctx context.Context, tenantID string, includeDe
 		return nil, err
 	}
 	defer release()
-	tombstone := "AND deleted_at IS NULL"
+	tombstone := "AND deleted_at IS NULL AND " + manifestLayerLive
 	if includeDeleted {
 		tombstone = ""
 	}
@@ -1447,17 +1472,29 @@ func (p *Postgres) ListDomains(ctx context.Context, tenantID string) ([]DomainRe
 }
 
 // PutDependency records a dependency edge.
-func (p *Postgres) PutDependency(ctx context.Context, tenantID string, edge DependencyEdge) error {
+func (p *Postgres) PutDependency(ctx context.Context, tenantID string, edge DependencyEdge, claim string) error {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	_, err = conn.ExecContext(ctx, `
-		INSERT INTO dependencies (tenant_id, from_artifact, to_artifact, kind)
-		VALUES ($1, $2, $3, $4)`,
-		tenantID, edge.From, edge.To, edge.Kind)
-	return err
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if claim != "" {
+		if err := postgresHoldsClaim(ctx, tx, tenantID, edge.Layer, claim); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO dependencies (tenant_id, from_artifact, to_artifact, kind, layer)
+		VALUES ($1, $2, $3, $4, $5)`,
+		tenantID, edge.From, edge.To, edge.Kind, edge.Layer); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DependentsOf returns every §4.7.3 edge whose To matches artifactID.
@@ -1468,9 +1505,9 @@ func (p *Postgres) DependentsOf(ctx context.Context, tenantID, artifactID string
 	}
 	defer release()
 	rows, err := conn.QueryContext(ctx, `
-		SELECT from_artifact, to_artifact, kind
+		SELECT from_artifact, to_artifact, kind, layer
 		FROM dependencies
-		WHERE tenant_id = $1 AND to_artifact = $2 AND `+indexedEdgeKindsSQL+`
+		WHERE tenant_id = $1 AND to_artifact = $2 AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL+`
 		ORDER BY from_artifact, kind`,
 		tenantID, artifactID)
 	if err != nil {
@@ -1480,7 +1517,7 @@ func (p *Postgres) DependentsOf(ctx context.Context, tenantID, artifactID string
 	var out []DependencyEdge
 	for rows.Next() {
 		var e DependencyEdge
-		if err := rows.Scan(&e.From, &e.To, &e.Kind); err != nil {
+		if err := rows.Scan(&e.From, &e.To, &e.Kind, &e.Layer); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -1498,7 +1535,7 @@ func (p *Postgres) DependencyInDegree(ctx context.Context, tenantID string) (map
 	rows, err := conn.QueryContext(ctx, `
 		SELECT to_artifact, COUNT(DISTINCT from_artifact)
 		FROM dependencies
-		WHERE tenant_id = $1 AND `+indexedEdgeKindsSQL+`
+		WHERE tenant_id = $1 AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL+`
 		GROUP BY to_artifact`,
 		tenantID)
 	if err != nil {
@@ -1595,25 +1632,93 @@ func (p *Postgres) RevokeAdmin(ctx context.Context, userID, orgID string) error 
 	return err
 }
 
-// PutLayerConfig inserts or replaces a layer config.
+// PutLayerConfig is the registration write: it inserts the row, or replaces
+// the held row, live or soft-deleted, with cfg, its tombstone included. In the
+// same transaction, a registration over a layer the store holds no live row
+// for first tombstones every row still live under the ID, with the held
+// layer's unregister time or, for an absent layer, the current time.
+//
+// Spec: §8.4
 func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return pgPutLayer(ctx, conn, cfg)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := pgLockTenantLayers(ctx, tx); err != nil {
+		return err
+	}
+	var deleted sql.NullTime
+	switch err := tx.QueryRowContext(ctx, `
+		SELECT deleted_at FROM layer_configs WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&deleted); {
+	case errors.Is(err, sql.ErrNoRows):
+		deleted = sql.NullTime{Time: time.Now().UTC(), Valid: true}
+	case err != nil:
+		return err
+	}
+	if deleted.Valid {
+		if err := pgTombstoneLayerRows(ctx, tx, cfg.TenantID, cfg.ID, deleted.Time); err != nil {
+			return err
+		}
+	}
+	if err := pgPutLayer(ctx, tx, cfg); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// PutLayerConfigKeepingVisibility writes cfg and keeps the visibility
-// members of a row the store holds.
+// PutLayerConfigKeepingVisibility writes cfg over the live row and keeps its
+// visibility members.
 func (p *Postgres) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error {
+	return p.writeLiveLayer(ctx, cfg, layerKeepVisibilityAssignments, nil)
+}
+
+// writeLiveLayer writes cfg over the live row of its layer with assignments,
+// in one transaction that locks the row, after check accepts it; a nil check
+// accepts every live row of cfg's registration. A layer with no live row,
+// absent or soft-deleted, and a live row of another registration, whose
+// created_at differs from cfg's, return ErrNotFound and write nothing, so a
+// write built from a row read earlier never registers an unregistered layer
+// again and never writes over a later registration of the ID.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (p *Postgres) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	return pgUpsertLayer(ctx, conn, cfg, layerKeepVisibilityAssignments)
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var created time.Time
+	switch err := tx.QueryRowContext(ctx, `
+		SELECT created_at FROM layer_configs
+		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&created); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrNotFound
+	case err != nil:
+		return err
+	}
+	if !sameRegistration(created, cfg.CreatedAt) {
+		return ErrNotFound
+	}
+	if check != nil {
+		if err := check(tx); err != nil {
+			return err
+		}
+	}
+	if err := pgUpsertLayer(ctx, tx, cfg, assignments); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // pgPutLayer writes cfg through ex, an org connection or a transaction on
@@ -1736,17 +1841,71 @@ func (p *Postgres) DeleteLayerConfig(ctx context.Context, tenantID, id string) e
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := pgLockTenantLayers(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE layer_configs SET deleted_at = $1, ingest_claim = NULL
 		WHERE tenant_id = $2 AND id = $3 AND deleted_at IS NULL`, now, tenantID, id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE manifests SET deleted_at = $1
-		WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL`, now, tenantID, id); err != nil {
+	if err := pgTombstoneLayerRows(ctx, tx, tenantID, id, now); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// pgLockTenantLayers takes the per-tenant transaction lock that the
+// unserved-row pass over a tenant schema, a registration, an unregister, and
+// a restore of a layer in it take first, keyed on the schema the connection's
+// search_path names. A pass statement then reads the layer state its writes
+// apply to: a registration that starts while the pass runs waits for it, and
+// a pass that starts while a registration runs reads the registration's
+// result.
+//
+// Spec: §8.4
+func pgLockTenantLayers(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('podium.layer-rows'), hashtext(current_schema()))`)
+	return err
+}
+
+// pgLockTenantLayersShared takes pgLockTenantLayers' lock in shared mode,
+// which a §4.6 takeover takes, so takeovers of one tenant run beside one
+// another and after a registration, an unregister, a restore, or a pass.
+//
+// Spec: §8.4
+func pgLockTenantLayersShared(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtext('podium.layer-rows'), hashtext(current_schema()))`)
+	return err
+}
+
+// pgSchemaHolds reports whether the schema ident names holds every table. A
+// schema an earlier release is still creating can lack them.
+//
+// Spec: §8.4
+func pgSchemaHolds(ctx context.Context, q queryRower, ident string, tables ...string) (bool, error) {
+	for _, table := range tables {
+		var ok bool
+		if err := q.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, ident+"."+table).Scan(&ok); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// pgTombstoneLayerRows stamps every live row the layer contributed to the
+// layerRowTables with stamp, in tx.
+//
+// Spec: §8.4
+func pgTombstoneLayerRows(ctx context.Context, tx *sql.Tx, tenantID, layerID string, stamp time.Time) error {
+	for _, table := range layerRowTables {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+table+` SET deleted_at = $1
+			WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL`, stamp, tenantID, layerID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RestoreLayerConfig clears the soft-delete tombstone on a layer and on the
@@ -1767,11 +1926,16 @@ func (p *Postgres) RestoreLayerConfig(ctx context.Context, tenantID, id string) 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE manifests SET deleted_at = NULL
-		WHERE tenant_id = $1 AND layer = $2 AND deleted_at = (
-			SELECT deleted_at FROM layer_configs WHERE tenant_id = $1 AND id = $2)`, tenantID, id); err != nil {
+	if err := pgLockTenantLayers(ctx, tx); err != nil {
 		return err
+	}
+	for _, table := range layerRowTables {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE `+table+` SET deleted_at = NULL
+			WHERE tenant_id = $1 AND layer = $2 AND deleted_at = (
+				SELECT deleted_at FROM layer_configs WHERE tenant_id = $1 AND id = $2)`, tenantID, id); err != nil {
+			return err
+		}
 	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE layer_configs SET deleted_at = NULL
@@ -1827,14 +1991,18 @@ func (p *Postgres) PurgeExpiredLayerDeletions(ctx context.Context, before time.T
 		return 0, err
 	}
 	total := 0
+	var errs []error
 	for _, ident := range idents {
 		n, err := p.purgeExpiredLayersInSchema(ctx, ident, before)
 		if err != nil {
-			return total, err
+			// Spec: §8.4 — a failure in one schema leaves the others
+			// purged; the next sweep retries it.
+			errs = append(errs, fmt.Errorf("schema %s: %w", ident, err))
+			continue
 		}
 		total += n
 	}
-	return total, nil
+	return total, errors.Join(errs...)
 }
 
 func (p *Postgres) purgeExpiredLayersInSchema(ctx context.Context, ident string, before time.Time) (int, error) {
@@ -1847,15 +2015,32 @@ func (p *Postgres) purgeExpiredLayersInSchema(ctx context.Context, ident string,
 	if _, err := conn.ExecContext(ctx, `SET search_path TO `+ident+`, public`); err != nil {
 		return 0, err
 	}
+	// Spec: §8.4 — a schema another process is still creating holds no
+	// row to purge.
+	if ok, err := pgSchemaHolds(ctx, conn, ident, append([]string{"layer_configs"}, layerRowTables...)...); err != nil || !ok {
+		return 0, err
+	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE deleted_at IS NOT NULL AND deleted_at < $1`, cutoff); err != nil {
-		return 0, err
+	// Spec: §8.4 — every row of a purged layer goes, a live one included, so
+	// no later holder of the ID is served it, and a row tombstoned in a live
+	// layer ends its window on its own clock.
+	for _, table := range layerRowTables {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM `+table+`
+			WHERE deleted_at IS NOT NULL AND deleted_at < $1`, cutoff); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM `+table+`
+			WHERE (tenant_id, layer) IN (
+				SELECT tenant_id, id FROM layer_configs
+				WHERE deleted_at IS NOT NULL AND deleted_at < $1)`, cutoff); err != nil {
+			return 0, err
+		}
 	}
 	if err := purgeExpiredLayerUsage(ctx, tx, cutoff); err != nil {
 		return 0, err

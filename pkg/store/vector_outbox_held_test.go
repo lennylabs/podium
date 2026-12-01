@@ -36,7 +36,7 @@ func checkHeldRows(t *testing.T, ob heldOutbox, tenant string, checkOldest bool)
 		rec := ManifestRecord{TenantID: tenant, ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id,
 			Type: "agent", Description: "d", Layer: "team"}
 		if err := ob.PutManifestWithVectorPending(ctx, rec, VectorPending{TenantID: tenant, ArtifactID: id,
-			Version: "1.0.0", Layer: "team", Text: "t", EnqueuedAt: at, NextRetryAt: at}); err != nil {
+			Version: "1.0.0", Layer: "team", Text: "t", EnqueuedAt: at, NextRetryAt: at}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

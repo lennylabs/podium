@@ -214,7 +214,7 @@ func drainFixture(t *testing.T, now time.Time) *store.Memory {
 	rec := store.ManifestRecord{TenantID: "t", ArtifactID: "team/a", Version: "1.0.0",
 		ContentHash: "sha256:x", Type: "agent", Description: "d", Layer: "team"}
 	if err := st.PutManifestWithVectorPending(ctx, rec, store.VectorPending{TenantID: "t", ArtifactID: "team/a",
-		Version: "1.0.0", Layer: "team", Text: "embed", EnqueuedAt: now, NextRetryAt: now}); err != nil {
+		Version: "1.0.0", Layer: "team", Text: "embed", EnqueuedAt: now, NextRetryAt: now}, ""); err != nil {
 		t.Fatal(err)
 	}
 	return st
@@ -261,7 +261,7 @@ func TestVectorOutbox_DropsRowOfUnknownLayer(t *testing.T) {
 	if err := st.PutManifestWithVectorPending(ctx, store.ManifestRecord{TenantID: "t", ArtifactID: "ghost/a", Version: "1.0.0",
 		ContentHash: "sha256:g", Type: "agent", Description: "d", Layer: "ghost"},
 		store.VectorPending{TenantID: "t", ArtifactID: "ghost/a", Version: "1.0.0", Layer: "ghost", Text: "embed",
-			EnqueuedAt: now, NextRetryAt: now}); err != nil {
+			EnqueuedAt: now, NextRetryAt: now}, ""); err != nil {
 		t.Fatal(err)
 	}
 	vec := vector.NewMemory(8)
@@ -325,7 +325,7 @@ func TestVectorOutbox_LaterBacklogRaisesLagBesideHeldRow(t *testing.T) {
 		if err := st.PutManifestWithVectorPending(ctx, store.ManifestRecord{TenantID: "t", ArtifactID: id, Version: "1.0.0",
 			ContentHash: "sha256:" + id, Type: "agent", Description: "d", Layer: "live"},
 			store.VectorPending{TenantID: "t", ArtifactID: id, Version: "1.0.0", Layer: "live", Text: "embed",
-				EnqueuedAt: later, NextRetryAt: later}); err != nil {
+				EnqueuedAt: later, NextRetryAt: later}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

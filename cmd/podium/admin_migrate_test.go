@@ -123,17 +123,19 @@ func TestAdminMigrateToStandard_PumpsMetadataAndObjects(t *testing.T) {
 	if err := src.CreateTenant(context.Background(), store.Tenant{ID: "default", Name: "default"}); err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if err := src.PutManifest(context.Background(), store.ManifestRecord{
-		TenantID: "default", ArtifactID: "alpha/skill-1", Version: "1.0.0",
-		ContentHash: "sha256:abc", Type: "skill", Layer: "team-shared",
-	}); err != nil {
-		t.Fatalf("PutManifest: %v", err)
-	}
 	if err := src.PutLayerConfig(context.Background(), store.LayerConfig{
 		TenantID: "default", ID: "team-shared", SourceType: "git",
 		Repo: "git@example/team.git", Ref: "main",
 	}); err != nil {
 		t.Fatalf("PutLayerConfig: %v", err)
+	}
+	// The layer is registered before its version is stored, as an ingest
+	// requires (§8.4).
+	if err := src.PutManifest(context.Background(), store.ManifestRecord{
+		TenantID: "default", ArtifactID: "alpha/skill-1", Version: "1.0.0",
+		ContentHash: "sha256:abc", Type: "skill", Layer: "team-shared",
+	}); err != nil {
+		t.Fatalf("PutManifest: %v", err)
 	}
 	// Spec: §7.3.1 (Repository credentials) — a second layer whose repo carries
 	// a URL credential, which the source store splits on read.

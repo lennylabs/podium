@@ -196,9 +196,11 @@ A typical setup has these layers, from lowest to highest precedence:
 
 When a caller asks for an artifact, Podium composes the caller's
 **effective view** from every visible layer, in precedence order. Two
-registry-side layers cannot contribute the same canonical ID. Ingest rejects
-the second contribution with `ingest.collision`, and no artifact inherits from
-another (see [Layered composition](../deployment/content/layers#inheritance)).
+registry-side layers cannot both serve the same canonical ID. Between two
+layers of one class, ingest rejects the second contribution with
+`ingest.collision`. An admin-defined layer takes an ID from a user-defined
+layer that holds it (see [Layered composition](../deployment/content/layers#admin-defined-and-user-defined-layers)).
+No artifact inherits from another (see [Layered composition](../deployment/content/layers#inheritance)).
 
 ![Layer composition and precedence: an ordered layer stack on the left (lowest precedence at the bottom) composes into a single effective view for one caller identity on the right.](../assets/diagrams/layer-composition.svg)
 
@@ -232,9 +234,9 @@ Each layer declares its visibility independently:
 | Field | Effect |
 |:--|:--|
 | `public: true` | Anyone, including unauthenticated callers. |
-| `organization: true` | Any authenticated user in the tenant org. |
+| `organization: true` | Any authenticated caller in the layer's tenant. On a single-tenant registry, any caller the identity provider authenticates. |
 | `groups: [<oidc-group>, ...]` | Members of the listed OIDC groups. |
-| `users: [<user-id>, ...]` | Listed user identifiers, by OIDC subject or email. A user-defined layer matches its owner's subject only. |
+| `users: [<user-id>, ...]` | Listed user identifiers, by OIDC subject or verified email. A user-defined layer matches its owner's subject only. |
 
 Multiple fields combine as a union. The registry enforces visibility on every
 call. It does not consult Git permissions or other source-side controls at

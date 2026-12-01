@@ -70,7 +70,7 @@ func TestVectorOutbox_RowLayerResolution(t *testing.T) {
 	now := time.Now().UTC()
 	if err := st.PutManifestWithVectorPending(ctx, store.ManifestRecord{TenantID: "t", ArtifactID: "b", Version: "1.0.0",
 		ContentHash: "sha256:b", Type: "agent", Description: "d", Layer: "pub"},
-		store.VectorPending{TenantID: "t", ArtifactID: "b", Version: "1.0.0", Text: "x", EnqueuedAt: now, NextRetryAt: now}); err != nil {
+		store.VectorPending{TenantID: "t", ArtifactID: "b", Version: "1.0.0", Text: "x", EnqueuedAt: now, NextRetryAt: now}, ""); err != nil {
 		t.Fatal(err)
 	}
 	dw := &vectorDrainWorker{outbox: st, vec: vector.NewMemory(8), embedder: fakeEmbedder{dim: 8}, interval: time.Second, batch: 10, layers: layerReadFails{st}}

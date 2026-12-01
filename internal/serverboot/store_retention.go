@@ -81,6 +81,12 @@ func (r storeRetention) runOnce(ctx context.Context) {
 	if r.now != nil {
 		now = r.now()
 	}
+	// Spec: §8.4 — each sweep applies the unserved-row rules again, so a row
+	// a replica of an earlier release left served during a rolling upgrade,
+	// or after a rollback, is soft-deleted before the purge reads it.
+	if err := tombstoneUnservedRows(ctx, r.st, now, log.Printf); err != nil {
+		logRetentionErr("tombstone unserved rows", err)
+	}
 	if r.deprecatedWindow > 0 {
 		if n, err := r.st.PurgeDeprecatedManifests(ctx, now.Add(-r.deprecatedWindow)); err != nil {
 			logRetentionErr("purge deprecated versions", err)

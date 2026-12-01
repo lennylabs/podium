@@ -35,11 +35,14 @@ type EventType string
 // EventType values for the events listed in the §8.1 table. Additional
 // types can be added as long as they remain stable across releases.
 const (
-	EventDomainLoaded          EventType = "domain.loaded"
-	EventDomainsSearched       EventType = "domains.searched"
-	EventArtifactsSearched     EventType = "artifacts.searched"
-	EventArtifactLoaded        EventType = "artifact.loaded"
-	EventArtifactPublished     EventType = "artifact.published"
+	EventDomainLoaded      EventType = "domain.loaded"
+	EventDomainsSearched   EventType = "domains.searched"
+	EventArtifactsSearched EventType = "artifacts.searched"
+	EventArtifactLoaded    EventType = "artifact.loaded"
+	EventArtifactPublished EventType = "artifact.published"
+	// EventArtifactTaken records a §4.6 takeover: an admin-defined layer's
+	// ingest cycle deleted a user-defined layer's rows of an artifact ID.
+	EventArtifactTaken         EventType = "artifact.taken"
 	EventArtifactDeprecated    EventType = "artifact.deprecated"
 	EventArtifactSigned        EventType = "artifact.signed"
 	EventDomainPublished       EventType = "domain.published"
@@ -107,6 +110,7 @@ func AllEventTypes() []EventType {
 		EventArtifactsSearched,
 		EventArtifactLoaded,
 		EventArtifactPublished,
+		EventArtifactTaken,
 		EventArtifactDeprecated,
 		EventArtifactSigned,
 		EventDomainPublished,

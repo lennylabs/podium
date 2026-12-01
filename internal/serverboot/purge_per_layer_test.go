@@ -132,7 +132,7 @@ func TestStoreRetention_OutboxRowsOfPurgedLayerNotWritten(t *testing.T) {
 				}
 				rec := store.ManifestRecord{TenantID: "t", ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id, Type: "agent", Description: "d", Layer: layerID}
 				if err := ob.PutManifestWithVectorPending(ctx, rec, store.VectorPending{TenantID: "t", ArtifactID: id, Version: "1.0.0",
-					Text: "embed", EnqueuedAt: now, NextRetryAt: now}); err != nil {
+					Text: "embed", EnqueuedAt: now, NextRetryAt: now}, ""); err != nil {
 					t.Fatal(err)
 				}
 			}
