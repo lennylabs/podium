@@ -119,6 +119,11 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 			"ids exceeds the batch cap of 50")
 		return
 	}
+	// Spec: §4.7.6 — an over-long session_id refuses the whole request.
+	if err := core.CheckSessionID(req.SessionID); err != nil {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		return
+	}
 	id := s.identity(r)
 	admitted := admitPrefix(len(req.IDs), func() bool { return s.allowMaterialize(r.Context()) })
 	out := make([]BatchLoadEnvelope, 0, len(req.IDs))

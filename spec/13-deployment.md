@@ -2,7 +2,7 @@
 
 ## 13.1 Reference Topology
 
-- **Stateless front-end:** 3+ replicas behind a load balancer (HTTP). Each replica chains and delivers its own audit records (§8.3).
+- **Stateless front-end:** 3+ replicas behind a load balancer (HTTP). Each replica chains and delivers its own audit records (§8.3). Each replica also keeps its own §4.7.6 session pins in memory, so a session keeps one `latest` snapshot only while its lookups reach one replica; a load balancer that routes by `session_id` keeps them there.
 - **Postgres:** managed (RDS, Cloud SQL, Aurora) or self-run; primary + read replicas. Holds manifest metadata, layer config, and admin grants; also holds embeddings when the default vector backend (pgvector) is in use.
 - **Vector backend:** `pgvector` by default, collocated in the Postgres deployment with no separate service to run. The default binary also ships built-ins for `pinecone`, `weaviate-cloud`, and `qdrant-cloud`, selectable via `PODIUM_VECTOR_BACKEND` (each takes its own endpoint + API key env vars). Custom backends register through the `RegistrySearchProvider` SPI (§9.1, §9.2).
 - **Embedding provider:** `openai` by default in standard deployments. Text projection from manifest frontmatter (§4.7 _Embedding generation_) is sent to OpenAI's embeddings API. The default binary also ships `voyage`, `cohere`, and `ollama`, selectable via `PODIUM_EMBEDDING_PROVIDER`. Optional when the configured vector backend self-embeds (Pinecone Integrated Inference, Weaviate Cloud vectorizer, Qdrant Cloud Inference).
@@ -638,6 +638,15 @@ An audit configuration that cannot be used refuses startup with `config.audit_si
 | `PODIUM_USAGE_MAX_CLIENT_KEYS` | Most distinct §8.7 clients, and most distinct harnesses, one tenant records per UTC day, not counting `unknown` and `other`, as an integer from 1 to 1000. A call that would add a value beyond it is recorded under `other` for that value. A value outside the range refuses startup with `config.invalid`. | `32` |
 
 A value of either variable that does not parse, or that is outside its range, refuses startup with `config.invalid` and a message that names the variable.
+
+### Session pins
+
+| Var | Description | Default |
+| --- | --- | --- |
+| `PODIUM_SESSION_PIN_LIMIT` | The most §4.7.6 session pins one registry process keeps for one tenant, as a positive integer. A pin recorded beyond it evicts the tenant's least recently used pin. Each replica applies the limit to its own pins, so a deployment holds up to the number of replicas times this value per tenant. Read by the registry only | `100000` |
+| `PODIUM_SESSION_PIN_IDLE_TIMEOUT` | How long a registry process reuses a §4.7.6 session pin that no lookup uses, as a duration of at least `1s`. A pin idle for longer is not reused, and each lookup in any tenant drops up to 1024 such pins. Read by the registry only | `24h` |
+
+A limit that is not a positive integer, and an idle timeout that does not parse or is shorter than `1s`, refuse startup with `config.invalid` and a message that names the variable.
 
 ### Shutdown
 
