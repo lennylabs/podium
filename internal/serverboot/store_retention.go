@@ -224,6 +224,9 @@ const (
 	// purgeOfRemovedVersions is the purge of a tenant's expired versions that
 	// were soft-deleted while their layer stayed registered.
 	purgeOfRemovedVersions purgeKind = "removed_versions"
+	// purgeOfRegistration is the deletion of a layer ID's vectors that a
+	// registration over a row the store does not hold live runs first.
+	purgeOfRegistration purgeKind = "registration"
 )
 
 // deferPurge logs, counts, and audits a purge deferred because vectors could
@@ -233,9 +236,12 @@ const (
 // Spec: §8.1, §8.4
 func (r storeRetention) deferPurge(ctx context.Context, kind purgeKind, tenant, layerID string, cause error) {
 	reason := r.redact.text(cause)
-	if kind == purgeOfRemovedVersions {
+	switch kind {
+	case purgeOfRemovedVersions:
 		log.Printf("store retention: purge of the removed versions of tenant %s deferred (a version of layer %s kept its vector): %s", tenant, layerID, reason)
-	} else {
+	case purgeOfRegistration:
+		log.Printf("store retention: deletion of the vectors of layer %s in tenant %s before its registration deferred: %s", layerID, tenant, reason)
+	default:
 		log.Printf("store retention: purge of layer %s in tenant %s deferred: %s", layerID, tenant, reason)
 	}
 	if r.onDeferred != nil {

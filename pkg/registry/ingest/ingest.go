@@ -233,6 +233,13 @@ type Request struct {
 	// leaves search_domains BM25-only. The wiring closure supplies the
 	// reserved domain version, so ingest stays unaware of it.
 	DomainVectorPut DomainVectorPutFunc
+	// DomainVectorDelete deletes one layer's DOMAIN.md embedding for a path.
+	// A cycle that embeds no DOMAIN.md (no Embedder or no DomainVectorPut, as
+	// on the managed backends) calls it for each DOMAIN.md record it stores
+	// that the layer did not serve or whose source changed, so no earlier
+	// text, such as an earlier registration's record it revives, ranks the
+	// path. Nil deletes nothing.
+	DomainVectorDelete DomainVectorDeleteFunc
 	// PublishEvent fires §7.6 change events as artifacts ingest.
 	// Optional: when nil, ingest stays silent. Per-artifact:
 	//   - artifact.published with {id, version, content_hash, layer, tenant}
@@ -378,6 +385,10 @@ type VectorPutFunc func(ctx context.Context, tenantID, layerID, artifactID, vers
 // from the search index. The layer is the one the vector was written for,
 // which a backend that keys its vectors by layer (Pinecone) needs.
 type VectorDeleteFunc func(ctx context.Context, tenantID, layerID, artifactID, version string) error
+
+// DomainVectorDeleteFunc deletes the embedding of one layer's DOMAIN.md at a
+// path from the domain index.
+type DomainVectorDeleteFunc func(ctx context.Context, tenantID, layerID, domainPath string) error
 
 // DomainVectorPutFunc persists the embedding for one layer's DOMAIN.md
 // projection, keyed by (tenant, layer, domain path). The §4.7 domain index
@@ -624,7 +635,7 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	// §8.1: a DOMAIN.md that is newly added or whose source changed since
 	// the previous ingest emits domain.published. Compare against the
 	// stored record so an unchanged re-ingest stays quiet.
-	domainAdvisories, removedDomains, err := persistDomains(ctx, st, req, domainRecs)
+	domainAdvisories, removedDomains, changedDomains, err := persistDomains(ctx, st, req, domainRecs)
 	if errors.Is(err, store.ErrIngestSuperseded) {
 		return supersededResult(true, nil)
 	}
@@ -677,6 +688,8 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 				})
 			}
 		}
+	} else if req.DomainVectorDelete != nil {
+		res.EmbeddingFailures = append(res.EmbeddingFailures, deleteStaleDomainVectors(ctx, req, changedDomains)...)
 	}
 
 	// spec: §4.6 — two layers contributing the same canonical ID is a
@@ -1537,6 +1550,23 @@ func embedDomain(ctx context.Context, req Request, dr store.DomainRecord) error 
 		return deleteDomainVector(ctx, req, dr, fmt.Errorf("vector put: %w", err))
 	}
 	return nil
+}
+
+// deleteStaleDomainVectors deletes, on a cycle that embeds no DOMAIN.md, the
+// layer's embedding of each path whose record the cycle stored new, changed,
+// or revived from a soft-deleted record, and reports the deletions that
+// failed. An embedding a re-embed wrote for the record's earlier text, or for
+// an earlier registration of the layer's ID, would otherwise rank the path.
+//
+// Spec: §4.7 (Domain embeddings), §8.4
+func deleteStaleDomainVectors(ctx context.Context, req Request, paths []string) []EmbeddingFailure {
+	var failed []EmbeddingFailure
+	for _, p := range paths {
+		if err := req.DomainVectorDelete(ctx, req.TenantID, req.LayerID, p); err != nil {
+			failed = append(failed, EmbeddingFailure{ArtifactID: p, Reason: fmt.Sprintf("vector delete: %v", err)})
+		}
+	}
+	return failed
 }
 
 // deleteDomainVector deletes the layer's domain row for dr's path through

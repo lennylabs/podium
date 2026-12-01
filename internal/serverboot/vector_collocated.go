@@ -29,6 +29,13 @@ type collocatedVectorIngest struct {
 	// every vector backend, collocated or managed, because the takeover's
 	// deletion applies whichever path wrote the vector.
 	VectorDelete ingest.VectorDeleteFunc
+	// DomainVectorDelete deletes a layer's stale DOMAIN.md embedding on a
+	// cycle that embeds no DOMAIN.md. Run sets it for every vector backend.
+	DomainVectorDelete ingest.DomainVectorDeleteFunc
+	// LayerReset deletes a layer ID's vectors before a start registers the
+	// layer over a row the store does not hold live (§8.4). Run sets it for
+	// every vector backend; nil deletes nothing.
+	LayerReset func(ctx context.Context, tenantID, layerID string)
 	// SemanticOverlap is the §7.3.1 overlap computation each reingest path
 	// runs after its writes on a collocated backend. Run sets it after
 	// buildCollocatedVectorIngest returns, from the check's configuration; it
@@ -83,6 +90,19 @@ func buildCollocatedVectorIngest(vec vector.Provider, emb embedding.Provider, us
 			}
 			return vec.Put(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID), v)
 		},
+	}
+}
+
+// buildDomainVectorDelete returns the deletion of one layer's DOMAIN.md
+// embedding for vec, and nil when the registry has no vector backend.
+//
+// Spec: §4.7 (Domain embeddings)
+func buildDomainVectorDelete(vec vector.Provider) ingest.DomainVectorDeleteFunc {
+	if vec == nil {
+		return nil
+	}
+	return func(ctx context.Context, tenantID, layerID, path string) error {
+		return vec.Delete(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID))
 	}
 }
 

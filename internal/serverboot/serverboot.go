@@ -535,6 +535,7 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 		// write) — under warn and require a file that admits fewer callers
 		// applies here, before the startup ingest stores anything, and one
 		// that admits more waits for a cycle that passes the layer step.
+		resetUnheldLayerVectors(ctx, st, collocatedVec.LayerReset, tenantID, cfg.ID)
 		_, rowCreated, err := startVisibility(ctx, st, cfg, trust.mode(cfg), dir, vis, trust.audit)
 		if err != nil {
 			return nil, err
@@ -582,10 +583,11 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 			// each artifact and domain vector in the same ingest transaction so
 			// the catalogue is semantically searchable at boot, not BM25-only
 			// until a reembed. Nil for the outbox / self-embed / no-vector cases.
-			Embedder:        collocatedVec.Embedder,
-			VectorPut:       collocatedVec.VectorPut,
-			DomainVectorPut: collocatedVec.DomainVectorPut,
-			VectorDelete:    collocatedVec.VectorDelete,
+			Embedder:           collocatedVec.Embedder,
+			VectorPut:          collocatedVec.VectorPut,
+			DomainVectorPut:    collocatedVec.DomainVectorPut,
+			VectorDelete:       collocatedVec.VectorDelete,
+			DomainVectorDelete: collocatedVec.DomainVectorDelete,
 			// §7.3.1: no SemanticOverlap. The startup ingest computes no
 			// overlap, so readiness never waits on it; the startup pass
 			// computes these artifacts once every bootstrap layer is in.
@@ -730,6 +732,7 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 		if err != nil {
 			return nil, err
 		}
+		resetUnheldLayerVectors(ctx, st, collocatedVec.LayerReset, tenantID, lc.ID)
 		if err := st.PutLayerConfig(ctx, lc); err != nil {
 			return nil, fmt.Errorf("persist layer config %s: %w", lc.ID, err)
 		}
@@ -770,10 +773,11 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 				// §4.7 collocated backend: embed and store each artifact and
 				// domain vector in the same ingest transaction. Nil for the
 				// outbox / self-embed / no-vector cases.
-				Embedder:        collocatedVec.Embedder,
-				VectorPut:       collocatedVec.VectorPut,
-				DomainVectorPut: collocatedVec.DomainVectorPut,
-				VectorDelete:    collocatedVec.VectorDelete,
+				Embedder:           collocatedVec.Embedder,
+				VectorPut:          collocatedVec.VectorPut,
+				DomainVectorPut:    collocatedVec.DomainVectorPut,
+				VectorDelete:       collocatedVec.VectorDelete,
+				DomainVectorDelete: collocatedVec.DomainVectorDelete,
 				// §7.3.1: no SemanticOverlap. The startup ingest computes no
 				// overlap; the startup pass computes these artifacts.
 			})
@@ -1366,6 +1370,18 @@ func run(ctx context.Context, stop func()) error {
 	// §4.6: a takeover deletes the vectors of the user-defined versions it
 	// deleted, on every vector backend.
 	collocatedVec.VectorDelete = buildVectorDelete(vecProvider)
+	// §4.7: a cycle that embeds no DOMAIN.md deletes the stale embedding of
+	// each DOMAIN.md it stores new, changed, or revived.
+	collocatedVec.DomainVectorDelete = buildDomainVectorDelete(vecProvider)
+	// §8.4: the purge-deferral reporter the retention sweep and a
+	// registration over a layer ID share.
+	purgeReport := storeRetention{st: st, vec: vecProvider, vecOpenFailed: vectorOpenFailed, sink: auditSink,
+		redact: newOutboxRedactor(cfg.outboxSecrets()...)}
+	if mreg != nil {
+		purgeReport.onDeferred = mreg.IncLayerPurgeDeferred
+	}
+	// §8.4: a registration over a layer ID clears its vectors first.
+	collocatedVec.LayerReset = registrationVectorReset(purgeReport)
 
 	// §4.6 declarative layers: the registry.yaml `layers:` list seeds an
 	// admin-defined layer per entry (lowest precedence first, in config
@@ -1876,6 +1892,8 @@ func run(ctx context.Context, stop func()) error {
 	// Spec: §8.4 — restore stops at the recovery window the retention sweep
 	// purges at.
 	layers = layers.WithRecoveryWindow(time.Duration(cfg.layerRecoveryDays)*24*time.Hour, nil)
+	// Spec: §8.4 — a registration over a layer ID clears its vectors first.
+	layers = layers.WithLayerVectorReset(collocatedVec.LayerReset)
 	if cfg.multiTenant {
 		// §7.3.1 Tenant selection: a multi-tenant endpoint serves the tenant
 		// §6.3.1 routes each request to, and refuses an unrouted write.
@@ -2168,12 +2186,7 @@ func run(ctx context.Context, stop func()) error {
 	// 90-day window and hard-deletes soft-deleted layers past the 30-day
 	// recovery window.
 	if cfg.storeRetentionInterval > 0 {
-		retention := storeRetention{st: st, vec: vecProvider, vecOpenFailed: vectorOpenFailed, sink: auditSink,
-			redact: newOutboxRedactor(cfg.outboxSecrets()...)}
-		if mreg != nil {
-			retention.onDeferred = mreg.IncLayerPurgeDeferred
-		}
-		startStoreRetentionScheduler(ctx, cfg, retention)
+		startStoreRetentionScheduler(ctx, cfg, purgeReport)
 	}
 
 	// §13.2.1 read-only probe: ping the metadata store on a tick
