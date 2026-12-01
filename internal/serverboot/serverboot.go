@@ -2712,6 +2712,10 @@ type Config struct {
 	// 403 config.scope_preview_disabled. Sourced from PODIUM_EXPOSE_SCOPE_PREVIEW
 	// or registry.yaml's tenant.expose_scope_preview.
 	exposeScopePreview *bool
+	// fileKeys maps the name `podium config show --server` prints for a
+	// setting to the registry.yaml key whose value applyYAML applied to it.
+	// Settings reports such a value's source as that key. Spec: §13.12.
+	fileKeys map[string]string
 }
 
 // discoveryDefaults converts the parsed registry.yaml discovery block
@@ -2740,28 +2744,14 @@ type Setting struct {
 	Source string
 }
 
-// Settings returns a deterministic view of the resolved
-// configuration with the source of each value (env var, yaml
-// file, or hardcoded default). Secrets are redacted.
+// Settings returns a deterministic view of the resolved configuration with
+// the source of each value: the environment variable that set it,
+// "registry.yaml:<key>" when the file set it, or "default". Secrets are
+// redacted.
+//
+// Spec: §13.12
 func (c *Config) Settings() []Setting {
-	const yamlSrc = "registry.yaml"
-	const defaultSrc = "default"
-	envOrSrc := func(env, src string) string {
-		if os.Getenv(env) != "" {
-			return env
-		}
-		return src
-	}
-	// envFirstOrSrc reports the first set env var among keys (for a value that
-	// has more than one env source), else the fallback source.
-	envFirstOrSrc := func(src string, keys ...string) string {
-		for _, k := range keys {
-			if os.Getenv(k) != "" {
-				return k
-			}
-		}
-		return src
-	}
+	source := c.settingSource
 	redact := func(s string) string {
 		if s == "" {
 			return ""
@@ -2769,65 +2759,234 @@ func (c *Config) Settings() []Setting {
 		return "<redacted>"
 	}
 	return append([]Setting{
-		{"bind", c.bind, envOrSrc("PODIUM_BIND", defaultSrc)},
-		{"public_mode", boolStr(c.publicMode), envOrSrc("PODIUM_PUBLIC_MODE", defaultSrc)},
-		{"allow_public_bind", boolStr(c.allowPublicBind), envOrSrc("PODIUM_ALLOW_PUBLIC_BIND", defaultSrc)},
-		{"allow_identity_provider_removal", boolStr(c.allowIdentityProviderRemoval), envOrSrc("PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL", defaultSrc)},
-		{"identity_provider", c.identityProvider, envOrSrc("PODIUM_IDENTITY_PROVIDER", yamlSrc)},
-		{"oauth_audience", strings.Join(c.oauthAudiences, ","), envOrSrc("PODIUM_OAUTH_AUDIENCE", yamlSrc)},
-		{"identity_provider.authorization_endpoint", c.oauthAuthorizationEndpoint, envOrSrc("PODIUM_OAUTH_AUTHORIZATION_ENDPOINT", yamlSrc)},
-		{"identity_provider.issuer", c.oauthIssuer, envOrSrc("PODIUM_OAUTH_ISSUER", yamlSrc)},
-		{"identity_provider.token_header", c.oauthTokenHeader, envOrSrc("PODIUM_OAUTH_TOKEN_HEADER", yamlSrc)},
-		{"identity_provider.subject_claim", c.oauthSubjectClaim, envOrSrc("PODIUM_OAUTH_SUBJECT_CLAIM", yamlSrc)},
-		{"identity_provider.groups_claim", c.oauthGroupsClaim, envOrSrc("PODIUM_OAUTH_GROUPS_CLAIM", yamlSrc)},
-		{"identity_provider.jwks_cache_ttl_seconds", intStr(c.oauthJWKSCacheTTLSeconds), envOrSrc("PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", yamlSrc)},
+		{"bind", c.bind, source("bind", "PODIUM_BIND")},
+		{"public_mode", boolStr(c.publicMode), source("public_mode", "PODIUM_PUBLIC_MODE")},
+		{"allow_public_bind", boolStr(c.allowPublicBind), source("allow_public_bind", "PODIUM_ALLOW_PUBLIC_BIND")},
+		{"allow_identity_provider_removal", boolStr(c.allowIdentityProviderRemoval), source("allow_identity_provider_removal", "PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL")},
+		{"identity_provider", c.identityProvider, source("identity_provider", "PODIUM_IDENTITY_PROVIDER")},
+		{"oauth_audience", strings.Join(c.oauthAudiences, ","), source("oauth_audience", "PODIUM_OAUTH_AUDIENCE")},
+		{"identity_provider.authorization_endpoint", c.oauthAuthorizationEndpoint, source("identity_provider.authorization_endpoint", "PODIUM_OAUTH_AUTHORIZATION_ENDPOINT")},
+		{"identity_provider.issuer", c.oauthIssuer, source("identity_provider.issuer", "PODIUM_OAUTH_ISSUER")},
+		{"identity_provider.token_header", orDefault(c.oauthTokenHeader, defaultTokenHeader), source("identity_provider.token_header", "PODIUM_OAUTH_TOKEN_HEADER")},
+		{"identity_provider.subject_claim", orDefault(c.oauthSubjectClaim, identity.DefaultSubjectClaim), source("identity_provider.subject_claim", "PODIUM_OAUTH_SUBJECT_CLAIM")},
+		{"identity_provider.groups_claim", orDefault(c.oauthGroupsClaim, identity.DefaultGroupsClaim), source("identity_provider.groups_claim", "PODIUM_OAUTH_GROUPS_CLAIM")},
+		{"identity_provider.jwks_cache_ttl_seconds", intStr(c.effectiveJWKSCacheTTLSeconds()), source("identity_provider.jwks_cache_ttl_seconds", "PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS")},
 		{jwksStaleGraceKey, c.jwksStaleGrace.display(), c.jwksStaleGrace.source},
-		{"trusted_proxy_secret", redact(c.trustedProxySecret), envOrSrc("PODIUM_TRUSTED_PROXY_SECRET", "")},
-		{"operator_token", redact(c.operatorToken), envOrSrc("PODIUM_OPERATOR_TOKEN", "")},
-		{"multi_tenant", boolStr(c.multiTenant), envOrSrc("PODIUM_MULTI_TENANT", defaultSrc)},
-		{"operator_admins", strings.Join(c.operatorAdmins, ","), envOrSrc("PODIUM_OPERATOR_ADMINS", defaultSrc)},
-		{"idp_group_mapping", idpGroupMappingStr(c.idpGroupMapping), envOrSrc("PODIUM_IDP_GROUP_MAPPING", defaultSrc)},
-		{"identity_provider.accept_unverified_email", boolStr(c.acceptUnverifiedEmail), envOrSrc("PODIUM_ACCEPT_UNVERIFIED_EMAIL", yamlSrc)},
-		{"identity_provider.expected_organization", c.expectedOrganization, envOrSrc("PODIUM_EXPECTED_ORGANIZATION", yamlSrc)},
-		{"idp_group_mapping_strict", boolStr(c.idpGroupMappingStrict), envOrSrc("PODIUM_IDP_GROUP_MAPPING_STRICT", defaultSrc)},
-		{"store.type", c.storeType, envOrSrc("PODIUM_REGISTRY_STORE", defaultSrc)},
-		{"store.sqlite_path", c.sqlitePath, envOrSrc("PODIUM_SQLITE_PATH", defaultSrc)},
-		{"store.postgres_dsn", redact(c.postgresDSN), envOrSrc("PODIUM_POSTGRES_DSN", yamlSrc)},
-		{"object_store.type", c.objectStore, envOrSrc("PODIUM_OBJECT_STORE", defaultSrc)},
-		{"object_store.filesystem_root", c.filesystemRoot, envOrSrc("PODIUM_FILESYSTEM_ROOT", defaultSrc)},
-		{"object_store.s3_endpoint", c.s3Endpoint, envOrSrc("PODIUM_S3_ENDPOINT", yamlSrc)},
-		{"object_store.s3_bucket", c.s3Bucket, envOrSrc("PODIUM_S3_BUCKET", yamlSrc)},
-		{"object_store.s3_region", c.s3Region, envOrSrc("PODIUM_S3_REGION", defaultSrc)},
-		{"object_store.s3_force_path_style", boolStr(c.s3ForcePathStyle), envOrSrc("PODIUM_S3_FORCE_PATH_STYLE", defaultSrc)},
-		{"vector_backend", c.vectorBackend, envOrSrc("PODIUM_VECTOR_BACKEND", yamlSrc)},
-		{"vector_backend.index", c.pineconeIndex, envOrSrc("PODIUM_PINECONE_INDEX", yamlSrc)},
-		{"vector_backend.namespace", c.pineconeNS, envOrSrc("PODIUM_PINECONE_NAMESPACE", yamlSrc)},
-		{"vector_backend.inference_model", c.vectorInferenceModel, envFirstOrSrc(yamlSrc, "PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL")},
-		{"embedding_provider", c.embeddingProvider, envOrSrc("PODIUM_EMBEDDING_PROVIDER", yamlSrc)},
-		{"embedding_model", c.embeddingModel, envOrSrc("PODIUM_EMBEDDING_MODEL", yamlSrc)},
-		{"layers.default_visibility", c.defaultLayerVisibility, envOrSrc("PODIUM_DEFAULT_LAYER_VISIBILITY", defaultSrc)},
-		{"layers.max_user_layers", intStr(c.maxUserLayers), envOrSrc("PODIUM_MAX_USER_LAYERS", defaultSrc)},
-		{"sandbox_profile.enforced", boolStr(c.enforceSandboxProfile), envOrSrc("PODIUM_ENFORCE_SANDBOX_PROFILE", defaultSrc)},
-		{"sandbox_profile.host_sandboxes", strings.Join(c.hostSandboxes, ","), envOrSrc("PODIUM_HOST_SANDBOXES", defaultSrc)},
-		{"layers.path", c.layerPath, envOrSrc("PODIUM_LAYER_PATH", yamlSrc)},
+		{"trusted_proxy_secret", redact(c.trustedProxySecret), source("trusted_proxy_secret", "PODIUM_TRUSTED_PROXY_SECRET")},
+		{"operator_token", redact(c.operatorToken), source("operator_token", "PODIUM_OPERATOR_TOKEN")},
+		{"multi_tenant", boolStr(c.multiTenant), source("multi_tenant", "PODIUM_MULTI_TENANT")},
+		{"operator_admins", strings.Join(c.operatorAdmins, ","), source("operator_admins", "PODIUM_OPERATOR_ADMINS")},
+		{"idp_group_mapping", idpGroupMappingStr(c.idpGroupMapping), source("idp_group_mapping", "PODIUM_IDP_GROUP_MAPPING")},
+		{"identity_provider.accept_unverified_email", boolStr(c.acceptUnverifiedEmail), source("identity_provider.accept_unverified_email", "PODIUM_ACCEPT_UNVERIFIED_EMAIL")},
+		{"identity_provider.expected_organization", c.expectedOrganization, source("identity_provider.expected_organization", "PODIUM_EXPECTED_ORGANIZATION")},
+		{"idp_group_mapping_strict", boolStr(c.idpGroupMappingStrict), source("idp_group_mapping_strict", "PODIUM_IDP_GROUP_MAPPING_STRICT")},
+		{"store.type", c.storeType, source("store.type", "PODIUM_REGISTRY_STORE")},
+		{"store.sqlite_path", c.sqlitePath, source("store.sqlite_path", "PODIUM_SQLITE_PATH")},
+		{"store.postgres_dsn", redact(c.postgresDSN), source("store.postgres_dsn", "PODIUM_POSTGRES_DSN")},
+		{"object_store.type", c.objectStore, source("object_store.type", "PODIUM_OBJECT_STORE")},
+		{"object_store.filesystem_root", c.filesystemRoot, source("object_store.filesystem_root", "PODIUM_FILESYSTEM_ROOT")},
+		{"object_store.s3_endpoint", c.s3Endpoint, source("object_store.s3_endpoint", "PODIUM_S3_ENDPOINT")},
+		{"object_store.s3_bucket", c.s3Bucket, source("object_store.s3_bucket", "PODIUM_S3_BUCKET")},
+		{"object_store.s3_region", c.s3Region, source("object_store.s3_region", "PODIUM_S3_REGION")},
+		{"object_store.s3_force_path_style", boolStr(c.s3ForcePathStyle), source("object_store.s3_force_path_style", "PODIUM_S3_FORCE_PATH_STYLE")},
+		{"vector_backend", c.vectorBackend, c.embeddingSource("vector_backend", "PODIUM_VECTOR_BACKEND")},
+		{"vector_backend.index", c.pineconeIndex, source("vector_backend.index", "PODIUM_PINECONE_INDEX")},
+		{"vector_backend.namespace", c.pineconeNS, source("vector_backend.namespace", "PODIUM_PINECONE_NAMESPACE")},
+		{"vector_backend.inference_model", c.vectorInferenceModel, source("vector_backend.inference_model", "PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL")},
+		{"embedding_provider", c.embeddingProviderDisplay(), c.embeddingSource("embedding_provider", "PODIUM_EMBEDDING_PROVIDER")},
+		{"embedding_model", c.effectiveEmbeddingModel(), c.embeddingModelSource()},
+		{"layers.default_visibility", c.defaultLayerVisibility, source("layers.default_visibility", "PODIUM_DEFAULT_LAYER_VISIBILITY")},
+		{"layers.max_user_layers", c.maxUserLayersDisplay(), source("layers.max_user_layers", "PODIUM_MAX_USER_LAYERS")},
+		{"sandbox_profile.enforced", boolStr(c.enforceSandboxProfile), source("sandbox_profile.enforced", "PODIUM_ENFORCE_SANDBOX_PROFILE")},
+		{"sandbox_profile.host_sandboxes", strings.Join(c.hostSandboxes, ","), source("sandbox_profile.host_sandboxes", "PODIUM_HOST_SANDBOXES")},
+		{"layers.path", c.layerPath, source("layers.path", "PODIUM_LAYER_PATH")},
 		{gitFetchTimeoutKey, c.gitFetch.display(), c.gitFetch.source},
 		{"layers.trust_default", c.layerTrust.display(), c.layerTrust.source},
-		{"layers.trust_requirements_file", c.bootstrapReqs.path, envOrSrc(layerTrustRequirementsFileEnv, "")},
-		{"layers.trust_floor", c.trustFloor.display(), envOrSrc(layerTrustFloorFileEnv, yamlSrc)},
+		{"layers.trust_requirements_file", c.bootstrapReqs.path, source("layers.trust_requirements_file", layerTrustRequirementsFileEnv)},
+		{"layers.trust_floor", c.trustFloor.display(), c.trustFloor.origin()},
 		{gitFetchDepthKey, c.gitFetchDepth.display(), c.gitFetchDepth.source},
 		{"scim.max_body_bytes", c.scimMaxBody.display(), c.scimMaxBody.source},
 		{"shutdown.timeout", c.shutdown.display(), c.shutdown.source},
 		{"session_pins.limit", c.sessionPins.limitDisplay(), c.sessionPins.limitSource},
 		{"session_pins.idle_timeout", c.sessionPins.idleDisplay(), c.sessionPins.idleSource},
-		{"tenant.expose_scope_preview", boolStr(c.exposeScopePreview == nil || *c.exposeScopePreview), envOrSrc("PODIUM_EXPOSE_SCOPE_PREVIEW", yamlSrc)},
-		{"read_only.probe_failures", intStr(c.readOnlyProbeFailures), envOrSrc("PODIUM_READONLY_PROBE_FAILURES", defaultSrc)},
-		{"read_only.probe_interval_seconds", intStr(c.readOnlyProbeInterval), envOrSrc("PODIUM_READONLY_PROBE_INTERVAL", defaultSrc)},
-		{"openai_api_key", redact(c.openaiAPIKey), envOrSrc("OPENAI_API_KEY", "")},
-		{"voyage_api_key", redact(c.voyageAPIKey), envOrSrc("VOYAGE_API_KEY", "")},
-		{"cohere_api_key", redact(c.cohereAPIKey), envOrSrc("COHERE_API_KEY", "")},
-		{"ollama_url", c.ollamaURL, envOrSrc("PODIUM_OLLAMA_URL", defaultSrc)},
-		{"pii_redaction.enabled", boolStr(c.piiRedaction.Active()), envOrSrc("PODIUM_PII_REDACTION", yamlSrc)},
-	}, c.attestationSettings(envOrSrc)...)
+		{"tenant.expose_scope_preview", boolStr(c.exposeScopePreview == nil || *c.exposeScopePreview), source("tenant.expose_scope_preview", "PODIUM_EXPOSE_SCOPE_PREVIEW")},
+		{"read_only.probe_failures", intStr(c.readOnlyProbeFailures), source("read_only.probe_failures", "PODIUM_READONLY_PROBE_FAILURES")},
+		{"read_only.probe_interval_seconds", intStr(c.readOnlyProbeInterval), source("read_only.probe_interval_seconds", "PODIUM_READONLY_PROBE_INTERVAL")},
+		{"openai_api_key", redact(c.openaiAPIKey), source("openai_api_key", "OPENAI_API_KEY")},
+		{"voyage_api_key", redact(c.voyageAPIKey), source("voyage_api_key", "VOYAGE_API_KEY")},
+		{"cohere_api_key", redact(c.cohereAPIKey), source("cohere_api_key", "COHERE_API_KEY")},
+		{"ollama_url", c.ollamaURL, source("ollama_url", "PODIUM_OLLAMA_URL")},
+		{"pii_redaction.enabled", boolStr(c.piiRedaction.Active()), source("pii_redaction.enabled", "PODIUM_PII_REDACTION")},
+	}, c.attestationSettings(source)...)
+}
+
+// settingSource is the source `podium config show --server` prints for the
+// setting it names: the registry.yaml key applyYAML applied to it, else the
+// first of envs set to a non-empty value, else default. The file key is
+// checked first because applyYAML replaces an environment value that left
+// its field at the zero value, such as PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS=0,
+// and the value shown is then the file's.
+//
+// Spec: §13.12
+func (c *Config) settingSource(name string, envs ...string) string {
+	if key, ok := c.fileKeys[name]; ok {
+		return fileSource(key)
+	}
+	for _, env := range envs {
+		if os.Getenv(env) != "" {
+			return env
+		}
+	}
+	return "default"
+}
+
+// embeddingSource is the source of the vector backend and the embedding
+// provider. PODIUM_NO_EMBEDDINGS sets both to none over every other source,
+// and their variable set to the empty string is an explicit choice that
+// keeps the per-mode default away, so it is the source of the empty value.
+//
+// Spec: §9.1, §13.12
+func (c *Config) embeddingSource(name, env string) string {
+	if isTrue(os.Getenv("PODIUM_NO_EMBEDDINGS")) {
+		return "PODIUM_NO_EMBEDDINGS"
+	}
+	if _, fromFile := c.fileKeys[name]; !fromFile {
+		if _, set := os.LookupEnv(env); set {
+			return env
+		}
+	}
+	return c.settingSource(name, env)
+}
+
+// orDefault is s, or def when s is empty: the value a setting whose empty
+// value selects a default takes effect with.
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+// effectiveJWKSCacheTTLSeconds is the §13.12 JWKS cache TTL the oidc-jwt
+// verifier uses: a non-positive setting selects the default.
+func (c *Config) effectiveJWKSCacheTTLSeconds() int {
+	if c.oauthJWKSCacheTTLSeconds <= 0 {
+		return int(identity.DefaultJWKSCacheTTL / time.Second)
+	}
+	return c.oauthJWKSCacheTTLSeconds
+}
+
+// maxUserLayersDisplay is the §7.3.1 deployment default cap on user-defined
+// layers as it takes effect: 0 selects server.DefaultMaxUserLayers. §13.12
+// treats a negative or non-integer PODIUM_MAX_USER_LAYERS as 0, so such a
+// value is shown with the cap that applies and marked invalid, and
+// SettingWarnings names it.
+//
+// Spec: §13.12
+func (c *Config) maxUserLayersDisplay() string {
+	effective := intStr(c.maxUserLayers)
+	if c.maxUserLayers == 0 {
+		effective = intStr(server.DefaultMaxUserLayers)
+	}
+	if raw, bad := invalidMaxUserLayers(); bad {
+		return fmt.Sprintf("%s (invalid %q treated as 0)", effective, raw)
+	}
+	return effective
+}
+
+// invalidMaxUserLayers reports a PODIUM_MAX_USER_LAYERS that holds a value
+// envInt reads as 0: one that is not an integer or is negative.
+func invalidMaxUserLayers() (string, bool) {
+	raw := os.Getenv("PODIUM_MAX_USER_LAYERS")
+	if strings.TrimSpace(raw) == "" {
+		return raw, false
+	}
+	n, err := strconv.Atoi(raw)
+	return raw, err != nil || n < 0
+}
+
+// SettingWarnings are the settings `podium config show --server` prints a
+// warning for: values the registry starts with but does not apply as
+// written, because §13.12 reads them as another value.
+//
+// Spec: §13.12
+func (c *Config) SettingWarnings() []string {
+	var out []string
+	if raw, bad := invalidMaxUserLayers(); bad {
+		out = append(out, fmt.Sprintf("PODIUM_MAX_USER_LAYERS=%q is not a non-negative integer; the registry treats it as 0, which selects %d user-defined layers per identity", raw, server.DefaultMaxUserLayers))
+	}
+	return out
+}
+
+// backendEmbeds reports whether the vector backend embeds the text itself:
+// it self-embeds and no explicit embedding provider overrides it, so
+// openVectorAndEmbedder builds no embedder.
+//
+// Spec: §9.1, §13.12
+func (c *Config) backendEmbeds() bool {
+	if !c.vectorSelfEmbeds() {
+		return false
+	}
+	return !c.embeddingProviderExplicit || c.embeddingProvider == "" || c.embeddingProvider == "none"
+}
+
+// embeddingProviderDisplay is the embedding provider in effect. On a backend
+// that embeds itself no provider is built, so the row says so instead of
+// naming the per-mode default.
+func (c *Config) embeddingProviderDisplay() string {
+	if c.backendEmbeds() {
+		return "none (vector backend embeds)"
+	}
+	return c.embeddingProvider
+}
+
+// builtinModelEnv names the per-provider model variable of each built-in
+// embedding provider, which openEmbedder reads ahead of embedding_model.
+var builtinModelEnv = map[string]string{
+	"openai": "PODIUM_OPENAI_MODEL",
+	"voyage": "PODIUM_VOYAGE_MODEL",
+	"cohere": "PODIUM_COHERE_MODEL",
+	"ollama": "PODIUM_OLLAMA_MODEL",
+}
+
+// effectiveEmbeddingModel is the model the registry embeds with: the
+// backend's inference model when the backend embeds, else the selected
+// built-in provider's per-provider variable, embedding_model, or the
+// provider's own default. Another provider shows embedding_model as set.
+//
+// Spec: §13.12
+func (c *Config) effectiveEmbeddingModel() string {
+	if c.backendEmbeds() {
+		return c.vectorInferenceModel
+	}
+	env, ok := builtinModelEnv[c.embeddingProvider]
+	if !ok {
+		return c.embeddingModel
+	}
+	m := c.embeddingModelFor(env)
+	switch c.embeddingProvider {
+	case "openai":
+		return embedding.OpenAI{Model_: m}.Model()
+	case "voyage":
+		return embedding.Voyage{Model_: m}.Model()
+	case "cohere":
+		return embedding.Cohere{Model_: m}.Model()
+	}
+	return embedding.Ollama{Model_: m}.Model()
+}
+
+// embeddingModelSource is the source of effectiveEmbeddingModel: the
+// per-provider variable when it is set, because it wins over the file key.
+//
+// Spec: §13.12
+func (c *Config) embeddingModelSource() string {
+	if c.backendEmbeds() {
+		return c.settingSource("vector_backend.inference_model", "PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL")
+	}
+	if env, ok := builtinModelEnv[c.embeddingProvider]; ok && os.Getenv(env) != "" {
+		return env
+	}
+	return c.settingSource("embedding_model", "PODIUM_EMBEDDING_MODEL")
 }
 
 func boolStr(b bool) string {

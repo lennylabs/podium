@@ -263,6 +263,10 @@ func bearerToken(r *http.Request) string {
 	return bearerTokenFromHeader(r, "Authorization")
 }
 
+// defaultTokenHeader is the §6.3.3 header an oidc-jwt bearer token is read
+// from when PODIUM_OAUTH_TOKEN_HEADER names none.
+const defaultTokenHeader = "Authorization"
+
 // bearerTokenFromHeader returns the bearer credential from the named header,
 // or "" when the header is absent or not a bearer credential. The registry
 // parses the named header's value as "Bearer <token>" regardless of the header
@@ -271,7 +275,7 @@ func bearerToken(r *http.Request) string {
 // Authorization.
 func bearerTokenFromHeader(r *http.Request, headerName string) string {
 	if headerName == "" {
-		headerName = "Authorization"
+		headerName = defaultTokenHeader
 	}
 	const prefix = "Bearer "
 	h := r.Header.Get(headerName)
