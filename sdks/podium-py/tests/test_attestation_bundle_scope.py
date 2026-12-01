@@ -6,6 +6,7 @@ Spec: §4.7.11 (Attestation check step 8), §7.3.5
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.server
 import json
 import threading
@@ -146,7 +147,7 @@ def test_the_checker_keeps_a_bundle_under_the_credential_it_sent():
     checker = ac.Checker(None, fetch, credential=lambda: current["token"])  # type: ignore[arg-type]
     assert checker._bundle(d) == raw
     assert sent == ["token-A"]
-    assert set(checker._bundles) == {("token-A", d)}
+    assert set(checker._bundles) == {(hashlib.sha256(b"token-A").hexdigest(), d)}
     # token-B has no bundle and fetches its own.
     assert checker._bundle(d) == raw
     assert sent == ["token-A", "token-B"]
@@ -181,3 +182,26 @@ def test_the_http_fetcher_sends_the_named_credential():
     finally:
         server.shutdown()
     assert seen == ["Bearer token-A", "Bearer token-B", ""]
+
+
+# Spec: §4.7.11 (Attestation check step 8) — the token "X" and the token
+# "Bearer X" are different credentials and keep different bundles, and no
+# cache key holds a token.
+def test_bundle_keys_hold_no_token_and_keep_bearer_prefixed_tokens_apart():
+    raw = b"bundle bytes"
+    d = digest(raw)
+    current = {"token": "X"}
+    sent: list[str | None] = []
+
+    def fetch(dg: str, credential: str | None = None) -> bytes:
+        sent.append(credential)
+        return raw
+
+    checker = ac.Checker(None, fetch, credential=lambda: current["token"])  # type: ignore[arg-type]
+    checker._bundle(d)
+    current["token"] = "Bearer X"
+    checker._bundle(d)
+    assert sent == ["X", "Bearer X"]
+    assert len(checker._bundles) == 2
+    for token_key, _ in checker._bundles:
+        assert "X" not in token_key

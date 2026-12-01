@@ -277,8 +277,8 @@ class Checker:
         # _lock guards _memo and _bundles.
         self._lock = threading.Lock()
         self._memo: dict[str, tuple[bundles.Verified | None, bundles.BundleRefusal | None]] = {}
-        # _bundles keys each bundle by the credential that fetched it and its
-        # digest (§4.7.11 step 8).
+        # _bundles keys each bundle by the SHA-256 digest of the credential
+        # that fetched it and by its own digest (§4.7.11 step 8).
         self._bundles: dict[tuple[str, str], bytes] = {}
 
     def verify(self, requested_id: str, pin: str, rec: Mapping[str, Any], members: Mapping[str, Any]) -> Result:
@@ -377,7 +377,9 @@ class Checker:
         Spec: §4.7.11 (Attestation check step 8), §7.3.5
         """
         cred = self._credential() if self._credential is not None else ""
-        key = (cred, digest)
+        # The key holds the token's SHA-256 digest rather than the token, so
+        # the cache keeps no copy of a credential.
+        key = (hashlib.sha256(cred.encode("utf-8")).hexdigest(), digest)
         with self._lock:
             cached = self._bundles.get(key)
         if cached is not None:
