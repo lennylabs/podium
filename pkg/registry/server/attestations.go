@@ -20,7 +20,7 @@ type AttestationResponse struct {
 func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 	raw, err := s.core.LoadAttestation(r.Context(), s.identity(r), r.PathValue("digest"))
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	// Spec: §7.3.5, §7.2 (Response caching) — LoadAttestation ran the

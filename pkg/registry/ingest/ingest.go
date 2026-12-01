@@ -484,8 +484,27 @@ type IngestedArtifact struct {
 type EmbeddingFailure struct {
 	ArtifactID string
 	Version    string
-	Reason     string
+	// Reason is the dependency's error, for the registry's own log.
+	Reason string
+	// PublicReason is the fixed text a response carries in place of Reason,
+	// which holds the embedding provider's, the vector backend's, or the
+	// metadata store's error.
+	//
+	// Spec: §6.10 (Internal failures)
+	PublicReason string
 }
+
+// The fixed reasons a response carries for a failure inside the registry,
+// one per kind of failure. The dependency's own error stays in Reason.
+//
+// Spec: §6.10 (Internal failures)
+const (
+	ReasonSignFailed         = "the registry could not sign the artifact"
+	ReasonResourcesNotStored = "the registry could not store the artifact's bundled resources"
+	ReasonEmbedFailed        = "the registry could not embed the artifact"
+	ReasonDomainEmbedFailed  = "the registry could not embed the DOMAIN.md"
+	ReasonDomainVectorsKept  = "the registry could not delete a stale DOMAIN.md embedding"
+)
 
 // ConflictReport names a (id, version) that already has different bytes, or
 // that a soft-deleted row holds.
@@ -515,7 +534,14 @@ type ConflictReport struct {
 type RejectedArtifact struct {
 	ArtifactID string
 	Reason     string
-	Code       string // §6.10 namespaced code
+	// PublicReason is the fixed text a response carries in place of Reason
+	// when Reason holds a dependency's error, the signing provider's or the
+	// object store's. It is empty when Reason describes the artifact's own
+	// content, which a response carries as it is.
+	//
+	// Spec: §6.10 (Internal failures)
+	PublicReason string
+	Code         string // §6.10 namespaced code
 	// Details carries the structured detail the rejecting rule defines: the
 	// constraint of the §4.1 unparseable-manifest rule
 	// (manifest_unparseable), of the §4.6 no-inheritance rule
@@ -687,8 +713,9 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 		for _, dr := range domainRecs {
 			if err := embedDomain(ctx, req, dr); err != nil {
 				res.EmbeddingFailures = append(res.EmbeddingFailures, EmbeddingFailure{
-					ArtifactID: dr.Path,
-					Reason:     err.Error(),
+					ArtifactID:   dr.Path,
+					Reason:       err.Error(),
+					PublicReason: ReasonDomainEmbedFailed,
 				})
 			}
 		}
@@ -980,9 +1007,10 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 		if req.Embedder != nil && req.VectorPut != nil && !req.UseVectorOutbox {
 			if err := embedAndStore(ctx, req, mr); err != nil {
 				res.EmbeddingFailures = append(res.EmbeddingFailures, EmbeddingFailure{
-					ArtifactID: mr.ArtifactID,
-					Version:    mr.Version,
-					Reason:     err.Error(),
+					ArtifactID:   mr.ArtifactID,
+					Version:      mr.Version,
+					Reason:       err.Error(),
+					PublicReason: ReasonEmbedFailed,
 				})
 			}
 		}
@@ -1434,9 +1462,10 @@ func (p *manifestPlacer) prepare(ctx context.Context) (*RejectedArtifact, error)
 		env, err := p.req.Signer(ctx, mr.ContentHash)
 		if err != nil {
 			return &RejectedArtifact{
-				ArtifactID: mr.ArtifactID,
-				Reason:     fmt.Sprintf("sign: %v", err),
-				Code:       "ingest.sign_failed",
+				ArtifactID:   mr.ArtifactID,
+				Reason:       fmt.Sprintf("sign: %v", err),
+				PublicReason: ReasonSignFailed,
+				Code:         "ingest.sign_failed",
 			}, nil
 		}
 		mr.Signature = env
@@ -1448,9 +1477,10 @@ func (p *manifestPlacer) prepare(ctx context.Context) (*RejectedArtifact, error)
 	// storage and drop their inline bytes; small ones stay inline.
 	if err := persistResources(ctx, p.req.ResourcePut, mr.Resources); err != nil {
 		return &RejectedArtifact{
-			ArtifactID: mr.ArtifactID,
-			Reason:     fmt.Sprintf("persist resources: %v", err),
-			Code:       "ingest.resource_store_failed",
+			ArtifactID:   mr.ArtifactID,
+			Reason:       fmt.Sprintf("persist resources: %v", err),
+			PublicReason: ReasonResourcesNotStored,
+			Code:         "ingest.resource_store_failed",
 		}, nil
 	}
 	return nil, nil
@@ -1568,7 +1598,7 @@ func embedDomain(ctx context.Context, req Request, dr store.DomainRecord) error 
 func deleteStaleDomainVectors(ctx context.Context, st store.Store, req Request) []EmbeddingFailure {
 	pending, err := st.ListDomainEmbeddingsPending(ctx, req.TenantID)
 	if err != nil {
-		return []EmbeddingFailure{{ArtifactID: req.LayerID, Reason: fmt.Sprintf("list pending DOMAIN.md embedding deletions: %v", err)}}
+		return []EmbeddingFailure{{ArtifactID: req.LayerID, Reason: fmt.Sprintf("list pending DOMAIN.md embedding deletions: %v", err), PublicReason: ReasonDomainVectorsKept}}
 	}
 	var failed []EmbeddingFailure
 	for _, k := range pending {
@@ -1580,7 +1610,7 @@ func deleteStaleDomainVectors(ctx context.Context, st store.Store, req Request) 
 			err = st.SetDomainEmbeddingPending(ctx, req.TenantID, k, false)
 		}
 		if err != nil {
-			failed = append(failed, EmbeddingFailure{ArtifactID: k.Path, Reason: fmt.Sprintf("vector delete: %v", err)})
+			failed = append(failed, EmbeddingFailure{ArtifactID: k.Path, Reason: fmt.Sprintf("vector delete: %v", err), PublicReason: ReasonDomainVectorsKept})
 		}
 	}
 	return failed
