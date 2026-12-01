@@ -290,6 +290,16 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 - White space around an entry is kept and matched as written, as in 0.7.0.
 - A rollback to 0.7.0 needs no step.
 
+### SCIM resource ids and name uniqueness
+
+From 0.8.0, the SCIM receiver assigns each new user and group a random id, such as `u-3f2b9c1e-7a4d-4c55-9e1a-0b6f2d8c4e7a`. 0.7.0 derived the id from the clock, so two creations within one clock tick received the same id and the second replaced the first, and it stored an id that a `POST` body carried. In both cases a group that listed the first user listed the second one instead.
+
+- Users and groups that 0.7.0 created keep their ids, and a group's `members` that name them keep resolving.
+- A `userName` is compared without regard to letter case, both for uniqueness and in a `userName` list filter. A `POST /scim/v2/Users` whose `userName` differs from a stored one only in case returns HTTP 409 with the SCIM error type `uniqueness`.
+- A `PUT /scim/v2/Users/{id}` that gives a user the `userName` of another user, and a `PUT /scim/v2/Groups/{id}` that gives a group the `displayName` of another group, now return HTTP 409 with the SCIM error type `uniqueness`. A directory that 0.7.0 left holding two users whose `userName` values differ at most in letter case, or two groups with one `displayName`, refuses the next `PUT` that keeps the shared name on either resource. List the directory with `GET /scim/v2/Users` and `GET /scim/v2/Groups` before the upgrade, and delete the duplicate the identity provider no longer manages.
+- If the directory ever held two users under one id, a group that named the first user resolved to the second. Re-push the groups from the identity provider after the upgrade so their `members` name the intended users.
+- A rollback to 0.7.0 needs no step.
+
 ### Admin-defined layers take an ID from user-defined layers
 
 From 0.8.0, an artifact ID that a user-defined layer holds no longer keeps an admin-defined layer from publishing it. 0.7.0 rejected the admin-defined layer's artifact with `ingest.collision` when a user-defined layer had ingested the ID first.
