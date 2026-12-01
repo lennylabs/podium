@@ -145,11 +145,12 @@ func (b *backgroundWriters) deadline() time.Time {
 }
 
 // wait waits for every counted goroutine until the writers' deadline, and
-// reports whether all of them returned. When it stops waiting it logs the
-// ones still running, so a backend call that ignores its context holds a
-// shutdown until the deadline at most. Such a writer's later store and
-// vector calls fail with the closed handle's error, as any call after a
-// shutdown does.
+// reports whether all of them returned. When it stops waiting with some
+// still running it logs them, so a backend call that ignores its context
+// holds a shutdown until the deadline at most. Such a writer's later calls
+// fail with the closed connection's error on the database/sql stores and
+// backends (SQLite, Postgres, sqlite-vec, pgvector); a managed backend has
+// nothing to close, so its call runs to its own deadline or the process exit.
 //
 // Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT)
 func (b *backgroundWriters) wait() bool {
@@ -165,8 +166,15 @@ func (b *backgroundWriters) wait() bool {
 	case <-done:
 		return true
 	case <-timer.C:
+		// A writer that returned right at the deadline has left the
+		// running set before the wait group counts it done, so nothing
+		// is still running and there is nothing to report.
+		running := b.still()
+		if len(running) == 0 {
+			return true
+		}
 		log.Printf("shutdown: stopped waiting at the %s deadline for background store writers still running: %s",
-			shutdownTimeoutEnv, strings.Join(b.still(), ", "))
+			shutdownTimeoutEnv, strings.Join(running, ", "))
 		return false
 	}
 }

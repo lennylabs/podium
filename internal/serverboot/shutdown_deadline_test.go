@@ -96,6 +96,26 @@ func TestBackgroundWriters_WaitIsBoundedAndNamesTheRunning(t *testing.T) {
 	}
 }
 
+// Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — the registry logs the stopped wait
+// only when a writer is still running. A writer that returns right at the
+// deadline has left the running set before the wait group counts it done;
+// the wait holds that state here, and reports every writer returned with no
+// "still running" line.
+func TestBackgroundWriters_NoStoppedLineWhenNothingIsRunning(t *testing.T) {
+	logs := captureLog(t)
+	w := &backgroundWriters{timeout: 30 * time.Millisecond}
+	// Counted in the wait group, absent from the running set: the moment
+	// between a writer's done and the group's Done.
+	w.wg.Add(1)
+	defer w.wg.Done()
+	if !w.wait() {
+		t.Error("wait reported a writer still running while none was")
+	}
+	if strings.Contains(logs.String(), "stopped waiting") {
+		t.Errorf("logged a stopped wait with nothing running:\n%s", logs.String())
+	}
+}
+
 // Spec: §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — writers that return before the
 // deadline end the wait at once.
 func TestBackgroundWriters_WaitReturnsWhenTheWritersDo(t *testing.T) {
