@@ -178,11 +178,11 @@ describe("F3: the bundle cache keeps only a checked bundle", () => {
 
   it("bounds the cache by its total bytes", async () => {
     const c = new Client({ registry: REGISTRY });
-    const internals = c as unknown as { keepBundle(d: string, b: Uint8Array): Promise<void>; bundleCache: Map<string, Uint8Array> };
+    const internals = c as unknown as { keepBundle(cred: string, d: string, b: Uint8Array): Promise<void>; bundleCache: Map<string, Uint8Array> };
     for (let i = 0; i < 65; i++) {
       const b = new Uint8Array(1 << 20);
       b[0] = i;
-      await internals.keepBundle(`sha256:${sha(b)}`, b);
+      await internals.keepBundle("", `sha256:${sha(b)}`, b);
     }
     expect(internals.bundleCache.size).toBe(1);
   });
@@ -203,6 +203,102 @@ describe("F3: the bundle cache keeps only a checked bundle", () => {
     const c = new Client({ registry: REGISTRY, fetcher, attestationPolicyFile: file });
     expect(await codeOf(c.loadArtifact("team/rule"))).toBe("network.registry_unreachable");
     expect(Date.now() - started).toBeLessThan(3_000);
+  });
+});
+
+describe("the bundle cache is kept per credential", () => {
+  // Spec: §4.7.11 (Attestation check, step 8), §7.3.5 — the registry serves a
+  // bundle only to a caller it admits, so a bundle fetched under one token
+  // does not answer a check after finishLogin() installs another. The client
+  // fetches the bundle again under the new token, the registry withholds it,
+  // and the load is refused as a fresh client under that token is.
+  it("does not verify a load under a new token from the previous token's bundle", async () => {
+    const key = newTestKey();
+    const body = ruleBody("team/rule");
+    const rec: CheckedRecord = {
+      id: "team/rule", version: "1.0.0", type: "rule", content_hash: "", sensitivity: "internal",
+      frontmatter: body.frontmatter as string, manifest_body: body.manifest_body as string, skill_raw: "",
+      resources: new Map([["notes.txt", "sha256:" + sha("hello\n")]]),
+    };
+    const [digest] = await packageDigestCandidates(rec, { deprecated: false, replacedBy: "" });
+    const bundle = keySignedBundle(key, statementOf([{ name: "team/rule@1.0.0", digest: { sha256: digest.slice(7) } }]));
+    const hex = sha(bundle);
+    const file = join(iso.home, "p.json");
+    await writeFile(file, JSON.stringify({ version: 1, rules: [{ ids: ["**"], mode: "require", requirements: [{ signers: [{ public_key: key.pem }] }] }] }));
+    const stub = stubRegistry({ "/v1/load_artifact": await served({ ...body, attestations: [{ digest: `sha256:${hex}` }] }) });
+    const bundleAuth: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
+      if (url.endsWith("/.well-known/oauth-authorization-server")) {
+        return new Response(JSON.stringify({ device_authorization_endpoint: "http://idp/device", token_endpoint: "http://idp/token" }));
+      }
+      if (url === "http://idp/device") {
+        return new Response(JSON.stringify({ device_code: "dev-1", user_code: "WXYZ-1234", verification_uri: "http://idp/activate", interval: 0, expires_in: 600 }));
+      }
+      if (url === "http://idp/token") return new Response(JSON.stringify({ access_token: "token-B", token_type: "Bearer" }));
+      if (url.includes("/v1/attestations/")) {
+        bundleAuth.push(auth);
+        if (auth !== "Bearer token-A") return new Response(JSON.stringify({ code: "registry.not_found" }), { status: 404 });
+        return new Response(JSON.stringify({ bundle: Buffer.from(bundle).toString("base64") }));
+      }
+      return stub.fetcher(input, init);
+    };
+
+    const c = new Client({ registry: REGISTRY, fetcher, token: "token-A", attestationPolicyFile: file });
+    expect(await codeOf(c.loadArtifact("team/rule"))).toBe("accepted");
+    expect(bundleAuth).toEqual(["Bearer token-A"]);
+
+    const pending = await c.startLogin();
+    await c.finishLogin(pending, { timeoutMs: 10_000 });
+    expect(await codeOf(c.loadArtifact("team/rule"))).toBe("materialize.attestation_missing");
+    expect(bundleAuth).toEqual(["Bearer token-A", "Bearer token-B"]);
+
+    const fresh = new Client({ registry: REGISTRY, fetcher, token: "token-B", attestationPolicyFile: file });
+    expect(await codeOf(fresh.loadArtifact("team/rule"))).toBe("materialize.attestation_missing");
+
+    // The first token's bundle is still kept under it.
+    const back = c as unknown as { token: string };
+    back.token = "token-A";
+    const fetches = bundleAuth.length;
+    expect(await codeOf(c.loadArtifact("team/rule"))).toBe("accepted");
+    expect(bundleAuth.length).toBe(fetches);
+  });
+
+  // Spec: §4.7.11 (Attestation check, step 8) — a bundle is kept under the
+  // exact Authorization value the fetch sent, hashed, and read under the
+  // value the client would send. The token "X" and the token "Bearer X" send
+  // different values and do not share a bundle, and no cache key holds a
+  // token.
+  it("keys a kept bundle by the hashed exact Authorization value", async () => {
+    type Internals = {
+      keepBundle(cred: string, d: string, b: Uint8Array): Promise<void>;
+      bundleSource(): { bundle(d: string): Promise<Uint8Array> };
+      bundleCache: Map<string, Uint8Array>;
+    };
+    const withheld = async () => new Response("{}", { status: 404 });
+    const b = enc("bundle bytes");
+    const d = `sha256:${sha(b)}`;
+
+    const x = new Client({ registry: REGISTRY, token: "X", fetcher: withheld }) as unknown as Internals;
+    await x.keepBundle("Bearer X", d, b);
+    expect(await x.bundleSource().bundle(d)).toEqual(b);
+    for (const k of x.bundleCache.keys()) {
+      expect(k).not.toContain("X");
+      expect(k).toBe(`sha256:${sha("Bearer X")} ${d}`);
+    }
+
+    const bearerX = new Client({ registry: REGISTRY, token: "Bearer X", fetcher: withheld }) as unknown as Internals;
+    await bearerX.keepBundle("Bearer X", d, b);
+    await expect(bearerX.bundleSource().bundle(d)).rejects.toBeInstanceOf(BundleNotFound);
+    await bearerX.keepBundle("Bearer Bearer X", d, b);
+    expect(await bearerX.bundleSource().bundle(d)).toEqual(b);
+
+    const anon = new Client({ registry: REGISTRY, fetcher: withheld }) as unknown as Internals;
+    await anon.keepBundle("Bearer X", d, b);
+    await expect(anon.bundleSource().bundle(d)).rejects.toBeInstanceOf(BundleNotFound);
+    await anon.keepBundle("", d, b);
+    expect(await anon.bundleSource().bundle(d)).toEqual(b);
   });
 });
 

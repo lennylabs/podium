@@ -434,11 +434,11 @@ func TestConsumerAttestation_FetchTimeoutAndRefreshFloor(t *testing.T) {
 	e.env[envFetchTimeout] = " 5s "
 	a := e.mustLoad(t)
 	s := newTestServer(t, &config{attestation: a})
-	src := s.newAttestationChecker().Bundles.(attest.CachedBundles).Source.(attest.HTTPBundleSource)
+	src := s.newAttestationChecker().Bundles.(scopedBundles).source
 	if src.Client.Timeout != 5*time.Second {
 		t.Errorf("fetch timeout = %s", src.Client.Timeout)
 	}
-	if d := newTestServer(t, &config{}).newAttestationChecker().Bundles.(attest.CachedBundles).Source.(attest.HTTPBundleSource); d.Client.Timeout != attest.DefaultBundleFetchTimeout {
+	if d := newTestServer(t, &config{}).newAttestationChecker().Bundles.(scopedBundles).source; d.Client.Timeout != attest.DefaultBundleFetchTimeout {
 		t.Errorf("default fetch timeout = %s", d.Client.Timeout)
 	}
 	for _, env := range []map[string]string{
