@@ -31,13 +31,37 @@ func (l *idpLink) RoundTrip(r *http.Request) (*http.Response, error) {
 		l.jwksHits.Add(1)
 		if l.gate != nil {
 			l.entered <- struct{}{}
-			<-l.gate
+			if err := l.waitGate(r); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if l.down.Load() {
 		return nil, errors.New("idp unreachable")
 	}
 	return l.base.RoundTrip(r)
+}
+
+// gateHoldLimit bounds how long the gate holds a fetch.
+const gateHoldLimit = 10 * time.Second
+
+// waitGate holds a fetch until the gate closes. It returns early with an
+// error when the request's context ends or the hold lasts gateHoldLimit.
+// Without the early return, a regression in which a request waits for the
+// fetch the test holds would hang the test until the go test timeout, because
+// http.Client does not return while a RoundTripper ignores the request's
+// context. With it, such a regression fails within the hold limit.
+func (l *idpLink) waitGate(r *http.Request) error {
+	timer := time.NewTimer(gateHoldLimit)
+	defer timer.Stop()
+	select {
+	case <-l.gate:
+		return nil
+	case <-r.Context().Done():
+		return r.Context().Err()
+	case <-timer.C:
+		return errors.New("idpLink: the gate held the JWKS fetch past its limit")
+	}
 }
 
 // staleFixture is a primed verifier on a controllable clock and IdP link,

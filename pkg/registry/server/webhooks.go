@@ -95,7 +95,7 @@ func (s *Server) handleWebhooksList(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		rs, err := s.webhooks.Store.List(r.Context(), tenant)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		// Strip secrets from the response so listing does not leak
@@ -150,7 +150,7 @@ func (s *Server) handleWebhooksList(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:   time.Now().UTC(),
 		}
 		if err := s.webhooks.Store.Put(r.Context(), rec); err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		// Return the secret on creation so the operator can record it;
@@ -190,7 +190,7 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		rec, err := s.webhooks.Store.Get(r.Context(), tenant, id)
 		if err != nil {
-			writeError(w, http.StatusNotFound, "registry.not_found", err.Error())
+			writeError(w, http.StatusNotFound, "registry.not_found", "no such webhook")
 			return
 		}
 		rec.Secret = maskedSecret
@@ -203,7 +203,7 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 		}
 		current, err := s.webhooks.Store.Get(r.Context(), tenant, id)
 		if err != nil {
-			writeError(w, http.StatusNotFound, "registry.not_found", err.Error())
+			writeError(w, http.StatusNotFound, "registry.not_found", "no such webhook")
 			return
 		}
 		var body struct {
@@ -248,7 +248,7 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := s.webhooks.Store.Put(r.Context(), current); err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		current.Secret = maskedSecret
@@ -260,7 +260,7 @@ func (s *Server) handleWebhookOne(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.webhooks.Store.Delete(r.Context(), tenant, id); err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

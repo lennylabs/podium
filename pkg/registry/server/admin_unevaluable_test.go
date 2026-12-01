@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -59,7 +60,9 @@ func TestRequireAdmin_UnevaluableCheckHidesStoreDetail(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "schema isolation") || strings.Contains(rec.Body.String(), "podium:unrouted") {
 		t.Errorf("response leaks the store error: %s", rec.Body.String())
 	}
-	if !strings.Contains(logs.String(), adminFaultDetail) || !strings.Contains(logs.String(), "alice@acme.com") {
+	// The log quotes the error, so a newline in it cannot forge a line.
+	quoted := strconv.Quote(adminFaultDetail)
+	if !strings.Contains(logs.String(), quoted[1:len(quoted)-1]) || !strings.Contains(logs.String(), "alice@acme.com") {
 		t.Errorf("log = %q; want the store error and the caller", logs.String())
 	}
 }

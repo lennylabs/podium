@@ -199,6 +199,8 @@ X-Podium-Trace-Id: 4bf92f3577b34da6a3ce929d0e0e4736
 
 The header names an audit trace ID and carries no trace context. It neither starts nor parents a span, and it has no effect on the registry's sampling decision. `podium-mcp` sends it on the registry requests of a meta-tool call when its trace export is off, so its local audit records and the registry's share the ID.
 
+The error envelope of a failure inside the registry carries the request's trace ID in `trace_id`, and the registry log records the underlying error on a line with the same value. [Failures inside the registry](error-codes#failures-inside-the-registry) describes the envelope.
+
 ## Response caching
 
 Every response under `/v1/`, under `/scim/v2/`, and on the [`/objects/{key}` route](#object-bytes) depends on the caller's identity, because the registry filters it by the caller's visibility. Each such response, an error response included, carries the `private` cache directive, so a CDN or a proxy in front of the registry does not store it and serve it to another caller.
@@ -614,7 +616,10 @@ Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revi
 | `visibility.denied` | The caller cannot see the artifact. The response does not reveal whether the artifact exists in some hidden layer. |
 | `quota.materialize_rate_exceeded` | The materialization rate refused the item. The item carries `retryable: true`. |
 | `materialize.signature_invalid`, `materialize.signature_missing`, `materialize.content_hash_mismatch` | The registry's [stored-row admission check](error-codes#stored-row-admission-refusals) refused the row. The item carries `retryable: false`. |
+| `registry.unavailable` | A dependency of the registry, such as the metadata store, failed while loading the item. The item carries `retryable: true`. |
 | `registry.unknown` | The item failed for a reason that maps to no more specific code. |
+
+An item that failed inside the registry, with `registry.unavailable`, `registry.unknown`, or an admission code, carries a fixed message and the `trace_id` of the batch request, under which the registry log records the cause.
 
 A request rejected as a whole, such as one with more than 50 IDs or with an empty `ids`, returns `400 registry.invalid_argument`.
 
@@ -1382,6 +1387,8 @@ POST /v1/layers/reingest?id={id}
 | `rejected` | Each artifact the cycle dropped for a reason other than a lint failure or a same-version content conflict. Each entry carries `artifact_id`, `code`, and `reason`, and a `details` object when the rule that rejected it defines one. |
 | `conflicts` | Same-version conflicts with a version the reingested layer itself holds. Each entry carries `artifact_id`, `version`, `new_hash`, and `code`, which is `ingest.immutable_violation`. It carries `old_hash`, the hash of the layer's row that holds the version, when the registry can read that row. A version that another layer holds, served, removed, or retired, is reported in `rejected` with `ingest.collision` and no hash; two cases are reported here without `old_hash` and without `removed`: a registry-assigned version that a concurrent ingest of another layer took, and, for an admin-defined layer, a version that a concurrent ingest of a user-defined layer still holds after the takeover's retries, which the layer's next ingest takes. Such an entry carries `concurrent: true`, and the error message, like the `podium layer reingest` line, says that the layer's next ingest stores the artifact rather than asking for a new version. It carries `removed: true` when the layer removed that version, which the layer serves again only with the same content until the purge, whatever the new content hash is. |
 | `lint_failures` | The count of lint failures. Lint failures are reported only as this count. |
+| `embedding_failures` | Each artifact or `DOMAIN.md` the cycle stored and could not embed, so search finds it by keyword only until `podium admin reembed` runs. Each entry carries `artifact_id`, `version`, and `reason`. |
+| `trace_id` | Present when an entry of `rejected` or `embedding_failures` reports a failure inside the registry. Such an entry carries a fixed `reason` for the kind of failure, such as `the registry could not sign the artifact`, `the registry could not store the artifact's bundled resources`, or `the registry could not embed the artifact`, and the registry log records its underlying error under this value. A `reason` about the layer's own content is returned as it is. |
 | `removed` | The identifiers of the artifacts the cycle soft-deleted because the snapshot no longer contains their package. An empty array when none. A removed artifact stays restorable within the recovery window: put its package back and reingest. |
 | `superseded` | `true` when a later ingest cycle of the layer claimed it before this cycle finished: at the check before the cycle's writes, at its removal check, or when it would record its reference. The cycle stopped at that point and recorded no `last_ingested_ref`, and `removed` lists any artifact it removed before then; the later cycle ingests the source. `false` otherwise. [Remove an artifact](../managing/lifecycle#remove-an-artifact) describes the ordering. |
 | `advisories` | The cycle's non-blocking advisories, such as the catalog advisories over the ingested layer and, on a collocated vector backend with the semantic check on, `lint.semantic_overlap`. Each entry carries `artifact_id`, `code`, `severity`, and `message`. An advisory does not stop the artifact from being ingested. |
@@ -1675,7 +1682,7 @@ GET /v1/quota
 | Code | When |
 |:--|:--|
 | `404 registry.not_found` | The request's tenant does not exist. |
-| `503 registry.unavailable` | The registry could not read the tenant record or the stored usage. The message carries no detail of the failing store. |
+| `503 registry.unavailable` | The registry could not read the tenant record or the stored usage. The message carries no detail of the failing store, and the envelope carries the `trace_id` under which the registry log records it. |
 
 **Notes.**
 
@@ -1805,6 +1812,8 @@ POST /v1/admin/reembed?artifact={id}&version={v}&only_missing={bool}&since={rfc3
 | `version` | The artifact version. Required with `artifact`. |
 | `only_missing` | `true` limits the run to artifacts without a current embedding. |
 | `since` | Limits the run to artifacts ingested at or after an RFC 3339 timestamp. |
+
+**Response.** A run over every artifact returns `total`, `succeeded`, and `failed`, the artifacts whose embedding failed. Each `failed` entry carries `artifact_id`, `version`, and the fixed `reason` `the registry could not embed the artifact`. When `failed` is not empty, the response also carries `trace_id`, under which the registry log records each failure's underlying error.
 
 **Errors.**
 

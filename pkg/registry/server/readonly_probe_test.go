@@ -181,3 +181,65 @@ func TestReadOnlyProbe_NoOpWhenUnconfigured(t *testing.T) {
 		t.Errorf("Run: %v, want nil for unconfigured probe", err)
 	}
 }
+
+// hungStore is a metadata store whose GetTenant never answers: it blocks
+// until the call's context ends, as a primary that accepts the connection and
+// then hangs does. unbounded counts the calls whose context carried no
+// deadline.
+type hungStore struct {
+	*store.Memory
+	calls, unbounded atomic.Int64
+}
+
+func (h *hungStore) GetTenant(ctx context.Context, _ string) (store.Tenant, error) {
+	h.calls.Add(1)
+	if _, ok := ctx.Deadline(); !ok {
+		h.unbounded.Add(1)
+	}
+	<-ctx.Done()
+	return store.Tenant{}, ctx.Err()
+}
+
+// Spec: §13.2.1 — a health call that hangs counts as a failure: the probe
+// bounds each call by its interval, so a primary that never answers flips
+// the registry to read_only after Failures ticks rather than holding the
+// probe on one call. Without the per-call deadline the first call would
+// block until the probe stops, and the mode would stay ready.
+func TestReadOnlyProbe_HungHealthCallTimesOutAsAFailure(t *testing.T) {
+	t.Parallel()
+	st := &hungStore{Memory: store.NewMemory()}
+	tracker := server.NewModeTracker()
+	entered := make(chan struct{})
+	probe := &server.ReadOnlyProbe{
+		Store:    st,
+		Tracker:  tracker,
+		TenantID: "default",
+		Interval: 20 * time.Millisecond,
+		Failures: 2,
+		OnEnter:  func() { close(entered) },
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	returned := make(chan struct{})
+	go func() {
+		_ = probe.Run(ctx)
+		close(returned)
+	}()
+	defer func() {
+		cancel()
+		<-returned
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("mode = %s after %d hung health calls, want read_only", tracker.Get(), st.calls.Load())
+	}
+	if tracker.Get() != server.ModeReadOnly {
+		t.Errorf("mode = %s, want read_only", tracker.Get())
+	}
+	if calls := st.calls.Load(); calls < 2 {
+		t.Errorf("health calls = %d, want at least 2", calls)
+	}
+	if n := st.unbounded.Load(); n != 0 {
+		t.Errorf("%d health calls carried no deadline, want each bounded by the interval", n)
+	}
+}

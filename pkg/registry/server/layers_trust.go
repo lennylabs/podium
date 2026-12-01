@@ -56,8 +56,7 @@ func (e *LayerEndpoint) WithTrustFloors(fn layer.TrustFloors) *LayerEndpoint {
 func (e *LayerEndpoint) meetsTrustFloor(w http.ResponseWriter, r *http.Request, cfg store.LayerConfig) bool {
 	floor, err := e.trustFloors.Floor(r.Context(), cfg.TenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable",
-			fmt.Sprintf("read the trust floor of the tenant: %v", err))
+		writeUnavailable(w, r, fmt.Errorf("read the trust floor of the tenant: %w", err))
 		return false
 	}
 	if refusal := layer.CheckFloor(cfg, floor, e.trustDefault); refusal != nil {
