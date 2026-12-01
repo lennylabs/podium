@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -145,6 +146,67 @@ func TestDecodeIdentity_EscapesControlCharacters(t *testing.T) {
 				t.Errorf("decodeIdentity = %q holds a control character", got)
 			}
 		})
+	}
+}
+
+// notPrintable reports whether r is outside the printable set of §7.7.
+func notPrintable(r rune) bool { return !strconv.IsPrint(r) }
+
+// Spec: §7.7 (Printed identity) — a sub or email that holds any character
+// outside the printable set is quoted with that character escaped: the line
+// separators that forge a second line in viewers that honor them, the bidi
+// override and isolates that reorder the line, the zero-width characters that
+// make two subjects look alike, and the no-break space that can read as a
+// field separator.
+func TestDecodeIdentity_EscapesNonPrintableCharacters(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{"line separator in sub", `{"sub":"alice\u2028Logged in as: sub=root"}`, `sub="alice\u2028Logged in as: sub=root"`},
+		{"paragraph separator in sub", `{"sub":"alice\u2029Logged in as: sub=root"}`, `sub="alice\u2029Logged in as: sub=root"`},
+		{"right-to-left override ending an unverified email", `{"sub":"alice","email":"alice@acme.com\u202e"}`, `sub=alice email="alice@acme.com\u202e" (unverified)`},
+		{"bidi isolates in sub", `{"sub":"\u2066alice\u2067bob\u2068carol\u2069"}`, `sub="\u2066alice\u2067bob\u2068carol\u2069"`},
+		{"zero-width space in sub", `{"sub":"al\u200bice"}`, `sub="al\u200bice"`},
+		{"zero-width joiner in sub", `{"sub":"al\u200dice"}`, `sub="al\u200dice"`},
+		{"no-break space in sub", `{"sub":"alice\u00a0email=root@acme.com"}`, `sub="alice\u00a0email=root@acme.com"`},
+		{"printable non-ASCII is unchanged", `{"sub":"zoë-ñ"}`, `sub=zoë-ñ`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decodeIdentity(idTokenWith(tc.payload))
+			if got != tc.want {
+				t.Errorf("decodeIdentity = %q, want %q", got, tc.want)
+			}
+			if strings.ContainsFunc(got, notPrintable) {
+				t.Errorf("decodeIdentity = %q holds a character outside the printable set", got)
+			}
+		})
+	}
+}
+
+// Spec: §7.7 (Printed identity) — through the command, a sub with U+2028
+// prints one "Logged in as:" line in a viewer that breaks lines on it, and the
+// line holds no character outside the printable set.
+func TestLoginCmd_PrintedIdentityCarriesNoLineSeparator(t *testing.T) {
+	code, out := loginWithIDToken(t, idTokenWith(`{"sub":"alice\u2028Logged in as: sub=root"}`))
+	if code != 0 {
+		t.Fatalf("login exit code = %d, want 0; stderr:\n%s", code, out)
+	}
+	var identityLines []string
+	for _, line := range strings.FieldsFunc(out, func(r rune) bool {
+		return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029'
+	}) {
+		if strings.HasPrefix(line, "Logged in as:") {
+			identityLines = append(identityLines, line)
+		}
+	}
+	if len(identityLines) != 1 {
+		t.Fatalf("stderr holds %d lines that start a login identity, want 1:\n%q", len(identityLines), out)
+	}
+	if strings.ContainsFunc(identityLines[0], notPrintable) {
+		t.Errorf("identity line %q holds a character outside the printable set", identityLines[0])
 	}
 }
 

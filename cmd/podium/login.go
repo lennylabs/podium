@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/sync"
@@ -360,36 +359,27 @@ func decodeIdentity(idToken string) string {
 	return b.String()
 }
 
-// printableClaim returns a claim value for the identity line. A value that
-// holds a control character (Unicode category Cc) is returned as a
-// double-quoted string in which each control character, the backslash, and
-// the double quote are escaped, so a token cannot write a terminal escape
-// sequence or a line break into the output and forge another line. The
-// registry records such a sub or email as it is, so the value is escaped
-// rather than dropped; any other value is returned unchanged.
+// printableClaim returns a claim value for the identity line. A value whose
+// every rune is printable (strconv.IsPrint: a letter, mark, number,
+// punctuation character, or symbol, or the ASCII space) is returned
+// unchanged. Any other value is returned as strconv.Quote writes it, a
+// double-quoted string that escapes each non-printable rune, the backslash,
+// and the double quote. That keeps out of the output a control character,
+// which can write a terminal escape sequence or a line break, U+2028 and
+// U+2029, which some viewers break the line on, the bidi overrides and
+// isolates, which reorder the line, the zero-width characters, which make two
+// subjects look alike, and spaces such as U+00A0, which can read as a field
+// separator. The registry records such a sub or email as it is, so the value
+// is escaped rather than dropped.
 //
 // Spec: §7.7 (Printed identity)
 func printableClaim(v string) string {
-	if strings.IndexFunc(v, unicode.IsControl) < 0 {
-		return v
-	}
-	var b strings.Builder
-	b.WriteByte('"')
 	for _, r := range v {
-		switch {
-		case r == '\\' || r == '"':
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case unicode.IsControl(r):
-			// QuoteRune writes the Go escape of r between single quotes.
-			q := strconv.QuoteRune(r)
-			b.WriteString(q[1 : len(q)-1])
-		default:
-			b.WriteRune(r)
+		if !strconv.IsPrint(r) {
+			return strconv.Quote(v)
 		}
 	}
-	b.WriteByte('"')
-	return b.String()
+	return v
 }
 
 // logoutCmd removes the cached tokens for the resolved registry from the
