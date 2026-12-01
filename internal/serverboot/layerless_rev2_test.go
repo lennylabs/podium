@@ -152,7 +152,7 @@ func TestReembed_DeletesLayerlessDomainKey(t *testing.T) {
 	ctx := core.ContextWithTenant(context.Background(), "t")
 	st := reembedFixture(t)
 	if err := st.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: "pub", Path: "pub",
-		Raw: []byte("---\ndescription: d\n---\n")}); err != nil {
+		Raw: []byte("---\ndescription: d\n---\n")}, ""); err != nil {
 		t.Fatal(err)
 	}
 	vec := newIDKeyed(8)

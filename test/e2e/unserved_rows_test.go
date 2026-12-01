@@ -52,15 +52,22 @@ func TestUnservedRows_EarlierReleaseStoreAtStart(t *testing.T) {
 		st, _ := getRaw(t, srv.BaseURL+"/v1/load_artifact?id="+id)
 		return st
 	}
+	// A DOMAIN.md is served when load_domain returns its description.
+	domain := func(path, secret string) bool {
+		_, body := getRaw(t, srv.BaseURL+"/v1/load_domain?path="+path)
+		return strings.Contains(string(body), secret)
+	}
 	var got []string
 	got = append(got, fmt.Sprintf("purged-layer=%d kept=%d logged=%v", load("gone/late"), load("kept/tool"),
 		strings.Contains(srv.log(), "1 row(s) of a layer the store does not hold")))
+	got = append(got, fmt.Sprintf("purged-domain=%v unregistered-domain=%v kept-domain=%v",
+		domain("gone", "GONE-DOMAIN-SECRET"), domain("notes", "NOTES-DOMAIN-SECRET"), domain("kept", "kept domain")))
 	st, body := apiDo(t, http.MethodPost, srv.BaseURL+"/v1/layers", map[string]any{
 		"id": "notes", "source_type": "git", "repo": "https://example.invalid/acme/handbook.git", "ref": "main", "public": true,
 	})
 	apiWantStatus(t, st, 201, "register notes again", body)
-	got = append(got, fmt.Sprintf("re-registered=%d", load("notes/plan")))
-	want := "purged-layer=404 kept=200 logged=true\nre-registered=404"
+	got = append(got, fmt.Sprintf("re-registered=%d domain=%v", load("notes/plan"), domain("notes", "NOTES-DOMAIN-SECRET")))
+	want := "purged-layer=404 kept=200 logged=true\npurged-domain=false unregistered-domain=false kept-domain=true\nre-registered=404 domain=false"
 	if s := strings.Join(got, "\n"); s != want {
 		t.Errorf("a store an earlier release wrote:\n%s\nwant:\n%s\nlog:\n%s", s, want, srv.log())
 	}

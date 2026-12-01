@@ -130,7 +130,7 @@ func TestReembed_DeletesStaleDomainEmbedding(t *testing.T) {
 			// The stored board DOMAIN.md now holds no embeddable text, as a
 			// record written while the vector backend was unavailable would.
 			if err := st.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: "board", Path: "finance",
-				Raw: []byte("---\nunlisted: false\n---\n")}); err != nil {
+				Raw: []byte("---\nunlisted: false\n---\n")}, ""); err != nil {
 				t.Fatal(err)
 			}
 			reg := core.New(st, "t", []layer.Layer{{ID: "pub", Precedence: 1, Visibility: layer.Visibility{Public: true}}}).

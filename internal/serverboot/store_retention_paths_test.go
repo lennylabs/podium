@@ -90,7 +90,7 @@ func TestStoreRetention_FailurePathsKeepTheLayer(t *testing.T) {
 				ContentHash: "sha256:a", Type: "agent", Description: "d", Layer: "gone"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := mem.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: "gone", Path: "gone", Raw: []byte("---\ndescription: d\n---\n")}); err != nil {
+			if err := mem.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: "gone", Path: "gone", Raw: []byte("---\ndescription: d\n---\n")}, ""); err != nil {
 				t.Fatal(err)
 			}
 			if err := mem.DeleteLayerConfig(ctx, "t", "gone"); err != nil {

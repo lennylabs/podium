@@ -55,6 +55,11 @@ func (s *Memory) PurgeExpiredArtifactRemovals(_ context.Context, tenantID string
 		delete(s.manifests, mk)
 		n++
 	}
+	for key, d := range s.domains {
+		if key.tenantID == tenantID && d.deletedAt != nil && d.deletedAt.Before(before) && !unregistered(tenantID, key.layer) {
+			delete(s.domains, key)
+		}
+	}
 	kept := s.deps[tenantID][:0]
 	for _, e := range s.deps[tenantID] {
 		if e.deletedAt == nil || !e.deletedAt.Before(before) || unregistered(tenantID, e.edge.Layer) {

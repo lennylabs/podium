@@ -115,6 +115,48 @@ func TestTombstoneUnservedRows_EarlierReleaseDatabase(t *testing.T) {
 	}
 }
 
+// servedDomains lists the layer and path of each DOMAIN.md record
+// ListDomains serves.
+func servedDomains(t *testing.T, s Store) string {
+	t.Helper()
+	recs, err := s.ListDomains(context.Background(), legacyTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, r := range recs {
+		out = append(out, r.Layer+":"+r.Path)
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+// TestTombstoneUnservedRows_EarlierReleaseDomains runs the DOMAIN.md pass over
+// the database an earlier release wrote, which never tombstoned a DOMAIN.md
+// record: the record of the unregistered layer takes the layer's unregister
+// time, so a restore serves it again, the record of the purged layer takes
+// the pass's time, and the live layer's record stays served.
+//
+// Spec: §8.4
+func TestTombstoneUnservedRows_EarlierReleaseDomains(t *testing.T) {
+	ctx := context.Background()
+	s := openLegacyFixture(t)
+	before := servedDomains(t, s)
+	n, err := s.TombstoneUnservedRows(ctx, UnservedDomainRows, time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := servedDomains(t, s)
+	if err := s.RestoreLayerConfig(ctx, legacyTenant, "notes"); err != nil {
+		t.Fatal(err)
+	}
+	got := fmt.Sprintf("before=%s counts=%+v after=%s restored=%s", before, n, after, servedDomains(t, s))
+	want := "before=gone:gone,kept:kept counts={OnUnregisteredLayer:1 WithoutLayer:1} after=kept:kept restored=kept:kept,notes:notes"
+	if got != want {
+		t.Errorf("DOMAIN.md pass over an earlier release's database:\n got %s\nwant %s", got, want)
+	}
+}
+
 // TestTombstoneUnservedRows_UnknownKind pins the refusal of a row kind the
 // pass does not know, which keeps any other string out of its statements.
 func TestTombstoneUnservedRows_UnknownKind(t *testing.T) {

@@ -111,6 +111,7 @@ func (s *SQLite) applySchema() error {
 			layer TEXT NOT NULL,
 			path TEXT NOT NULL,
 			raw BLOB,
+			deleted_at TEXT,
 			PRIMARY KEY (tenant_id, layer, path)
 		)`,
 		`CREATE TABLE IF NOT EXISTS dependencies (
@@ -167,6 +168,7 @@ func (s *SQLite) applySchema() error {
 			attestation_checked_at TEXT,
 			visibility_source TEXT NOT NULL DEFAULT '',
 			visibility_pending TEXT NOT NULL DEFAULT '',
+			declared INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant_id, id)
 		)`,
 		`CREATE TABLE IF NOT EXISTS vector_pending (
@@ -591,6 +593,11 @@ func sqliteRevive(ctx context.Context, ex execContexter, rec ManifestRecord, ing
 // Spec: §8.4
 var manifestLayerLive = layerNotUnregistered("manifests")
 
+// domainLayerLive is manifestLayerLive for the DOMAIN.md records.
+//
+// Spec: §8.4
+var domainLayerLive = layerNotUnregistered("domains")
+
 // rowsChanged reports whether a statement changed any row, passing its error
 // through. Both SQL stores' restore updates read it.
 func rowsChanged(res sql.Result, err error) (bool, error) {
@@ -1014,12 +1021,64 @@ func (s *SQLite) PurgeDeprecatedManifests(ctx context.Context, before time.Time)
 }
 
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).
-func (s *SQLite) PutDomain(ctx context.Context, rec DomainRecord) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT OR REPLACE INTO domains (tenant_id, layer, path, raw)
-		VALUES (?, ?, ?, ?)`,
+func (s *SQLite) PutDomain(ctx context.Context, rec DomainRecord, claim string) error {
+	if claim == "" {
+		return sqlitePutDomain(ctx, s.db, rec)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := sqliteLockClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+		return err
+	}
+	if err := sqlitePutDomain(ctx, tx, rec); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// sqlitePutDomain upserts rec as a live record through ex.
+func sqlitePutDomain(ctx context.Context, ex execContexter, rec DomainRecord) error {
+	_, err := ex.ExecContext(ctx, `
+		INSERT INTO domains (tenant_id, layer, path, raw, deleted_at)
+		VALUES (?, ?, ?, ?, NULL)
+		ON CONFLICT (tenant_id, layer, path) DO UPDATE SET raw = excluded.raw, deleted_at = NULL`,
 		rec.TenantID, rec.Layer, rec.Path, rec.Raw)
 	return err
+}
+
+// SoftDeleteDomains tombstones the live DOMAIN.md records layerID holds at
+// paths, in one transaction that first checks claim with the write lock
+// taken (§7.3.1 removed artifacts).
+func (s *SQLite) SoftDeleteDomains(ctx context.Context, tenantID, layerID string, paths []string, at time.Time, claim string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if claim != "" {
+		if err := sqliteLockClaim(ctx, tx, tenantID, layerID, claim); err != nil {
+			return err
+		}
+	}
+	stamp := at.UTC().Format(time.RFC3339Nano)
+	for _, batch := range idBatches(paths, softDeleteBatchSize) {
+		args := []any{stamp, tenantID, layerID}
+		marks := make([]string, len(batch))
+		for i, p := range batch {
+			marks[i] = "?"
+			args = append(args, p)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE domains SET deleted_at = ?
+			WHERE tenant_id = ? AND layer = ? AND deleted_at IS NULL
+				AND path IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ListDomains returns every domain record for the tenant, ordered by
@@ -1028,7 +1087,7 @@ func (s *SQLite) ListDomains(ctx context.Context, tenantID string) ([]DomainReco
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT tenant_id, layer, path, raw
 		FROM domains
-		WHERE tenant_id = ?
+		WHERE tenant_id = ? AND deleted_at IS NULL AND `+domainLayerLive+`
 		ORDER BY path ASC, layer ASC`, tenantID)
 	if err != nil {
 		return nil, err
@@ -1322,8 +1381,9 @@ func sqliteUpsertLayer(ctx context.Context, ex execContexter, cfg LayerConfig, a
 			(tenant_id, id, source_type, repo, ref, root, local_path, ord,
 			 user_defined, owner, public, organization, groups, users,
 			 webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-			 repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root, visibility_source, visibility_pending)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root, visibility_source, visibility_pending,
+			 declared)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (tenant_id, id) DO UPDATE SET `+assignments,
 		cfg.TenantID, cfg.ID, cfg.SourceType, repo, cfg.Ref, cfg.Root, cfg.LocalPath,
 		cfg.Order, boolToInt(cfg.UserDefined), cfg.Owner,
@@ -1331,7 +1391,8 @@ func sqliteUpsertLayer(ctx context.Context, ex execContexter, cfg LayerConfig, a
 		groups, users,
 		cfg.WebhookSecret, cfg.LastIngestedRef, cfg.ForcePushPolicy, cfg.GitProvider,
 		createdAt.UTC().Format(time.RFC3339Nano), nullTimeText(cfg.DeletedAt), nullTimeText(cfg.LastIngestedAt),
-		userinfo, cfg.TrustMode, trustReqs, requireTypesColumn(cfg.TrustRequireTypes), cfg.TrustLayerRoot, cfg.VisibilitySource, pending)
+		userinfo, cfg.TrustMode, trustReqs, requireTypesColumn(cfg.TrustRequireTypes), cfg.TrustLayerRoot, cfg.VisibilitySource, pending,
+		boolToInt(cfg.Declared))
 	return err
 }
 
@@ -1343,7 +1404,7 @@ func (s *SQLite) GetLayerConfig(ctx context.Context, tenantID, id string) (Layer
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending
+		       visibility_source, visibility_pending, declared
 		FROM layer_configs
 		WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL`, tenantID, id)
 	cfg, err := scanLayerConfig(row)
@@ -1361,7 +1422,7 @@ func (s *SQLite) ListLayerConfigs(ctx context.Context, tenantID string) ([]Layer
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending
+		       visibility_source, visibility_pending, declared
 		FROM layer_configs WHERE tenant_id = ? AND deleted_at IS NULL
 		ORDER BY ord ASC, id ASC`, tenantID)
 	if err != nil {
@@ -1458,7 +1519,7 @@ func (s *SQLite) ListDeletedLayerConfigs(ctx context.Context, tenantID string) (
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending
+		       visibility_source, visibility_pending, declared
 		FROM layer_configs WHERE tenant_id = ? AND deleted_at IS NOT NULL
 		ORDER BY id ASC`, tenantID)
 	if err != nil {
@@ -1490,6 +1551,7 @@ func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 	var repo, groups, users, createdAt, trustReqs, requireTypes string
 	var deletedAt, lastIngestedAt, repoUserinfo, mark, checkedAt sql.NullString
 	var details, pending string
+	var declared int
 	err := scanner.Scan(
 		&cfg.TenantID, &cfg.ID, &cfg.SourceType,
 		&repo, &cfg.Ref, &cfg.Root, &cfg.LocalPath,
@@ -1499,10 +1561,11 @@ func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 		&createdAt, &deletedAt, &lastIngestedAt, &repoUserinfo,
 		&cfg.TrustMode, &trustReqs, &requireTypes, &cfg.TrustLayerRoot,
 		&mark, &cfg.Commit, &cfg.Status, &details,
-		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending)
+		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending, &declared)
 	if err != nil {
 		return LayerConfig{}, err
 	}
+	cfg.Declared = declared != 0
 	if cfg.VisibilityPending, err = parsePending(pending); err != nil {
 		return LayerConfig{}, err
 	}

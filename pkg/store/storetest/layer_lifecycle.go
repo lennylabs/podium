@@ -12,6 +12,133 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 )
 
+// domainRecordsAnEarlierReleaseLeft covers the DOMAIN.md records an earlier
+// release kept live behind an unregister: a registration over the
+// unregistered layer hides them, and the one-time pass hides a record of an
+// unregistered layer with that layer's unregister time and one of an absent
+// layer with its own time, and leaves a record that names no layer served.
+//
+// Spec: §8.4
+func domainRecordsAnEarlierReleaseLeft(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	dom := func(layerID, path string) store.DomainRecord {
+		return store.DomainRecord{TenantID: "t", Layer: layerID, Path: path, Raw: []byte(layerID + "/" + path)}
+	}
+	list := func() string {
+		recs, err := s.ListDomains(ctx, "t")
+		must(t, err)
+		var parts []string
+		for _, r := range recs {
+			parts = append(parts, r.Layer+":"+r.Path)
+		}
+		return strings.Join(parts, ",")
+	}
+	var got []string
+	// A record put without a claim after the unregister, as 0.7.0 left
+	// every record of an unregistered layer live.
+	for _, id := range []string{"old", "gone"} {
+		must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: id, SourceType: "local", LocalPath: "/" + id}))
+		must(t, s.DeleteLayerConfig(ctx, "t", id))
+		must(t, s.PutDomain(ctx, dom(id, id), ""))
+	}
+	must(t, s.PutDomain(ctx, dom("absent", "absent"), ""))
+	must(t, s.PutDomain(ctx, dom("", "nolayer"), ""))
+	got = append(got, "before="+list())
+	must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "old", SourceType: "local", LocalPath: "/old2"}))
+	got = append(got, "after-registration="+list())
+	n, err := s.TombstoneUnservedRows(ctx, store.UnservedDomainRows, time.Now())
+	must(t, err)
+	got = append(got, fmt.Sprintf("pass=%+v after=%s", n, list()))
+	must(t, s.RestoreLayerConfig(ctx, "t", "gone"))
+	got = append(got, "restored="+list())
+	want := strings.Join([]string{
+		"before=absent:absent,:nolayer",
+		"after-registration=absent:absent,:nolayer",
+		"pass={OnUnregisteredLayer:1 WithoutLayer:1} after=:nolayer",
+		"restored=gone:gone,:nolayer",
+	}, "\n")
+	if strings.Join(got, "\n") != want {
+		t.Errorf("DOMAIN.md records an earlier release left:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
+	}
+}
+
+// domainRecordLifecycle covers the DOMAIN.md record lifecycle: a claimed put,
+// the removal of a record whose file left the source, an unregister that
+// hides every record of the layer, a restore that serves again the records
+// the unregister hid and leaves the removed one hidden, and the purge. Two
+// layers whose IDs and paths join to the same string keep separate records.
+//
+// Spec: §7.3.1 (Removed artifacts), §8.4, §4.5
+func domainRecordLifecycle(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	for _, id := range []string{"L", "notes", "notes/x"} {
+		must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: id, SourceType: "local", LocalPath: "/x"}))
+	}
+	_, _, err := s.ClaimLayerIngest(ctx, "t", "L", "c1")
+	must(t, err)
+	dom := func(layerID, path, raw string) store.DomainRecord {
+		return store.DomainRecord{TenantID: "t", Layer: layerID, Path: path, Raw: []byte(raw)}
+	}
+	var got []string
+	list := func(step string) {
+		recs, err := s.ListDomains(ctx, "t")
+		must(t, err)
+		var parts []string
+		for _, r := range recs {
+			parts = append(parts, r.Layer+":"+r.Path+"="+string(r.Raw))
+		}
+		got = append(got, step+" "+strings.Join(parts, ","))
+	}
+	must(t, s.PutDomain(ctx, dom("L", "a", "A"), "c1"))
+	must(t, s.PutDomain(ctx, dom("L", "b", "B"), "c1"))
+	err = s.PutDomain(ctx, dom("L", "c", "C"), "c0")
+	got = append(got, fmt.Sprintf("other-claim superseded=%v", errors.Is(err, store.ErrIngestSuperseded)))
+	must(t, s.PutDomain(ctx, dom("notes/x", "y", "first"), ""))
+	must(t, s.PutDomain(ctx, dom("notes", "x/y", "second"), ""))
+	list("put")
+	err = s.SoftDeleteDomains(ctx, "t", "L", []string{"b"}, time.Now(), "c0")
+	got = append(got, fmt.Sprintf("remove-other-claim superseded=%v", errors.Is(err, store.ErrIngestSuperseded)))
+	must(t, s.SoftDeleteDomains(ctx, "t", "L", []string{"b"}, time.Now().Add(-time.Minute), "c1"))
+	list("removed")
+	must(t, s.DeleteLayerConfig(ctx, "t", "L"))
+	list("unregistered")
+	must(t, s.RestoreLayerConfig(ctx, "t", "L"))
+	list("restored")
+	_, _, err = s.ClaimLayerIngest(ctx, "t", "L", "c2")
+	must(t, err)
+	must(t, s.PutDomain(ctx, dom("L", "b", "B2"), "c2"))
+	list("returned")
+	must(t, s.SoftDeleteDomains(ctx, "t", "L", []string{"b"}, time.Now().Add(-2*time.Hour), "c2"))
+	must(t, s.DeleteLayerConfig(ctx, "t", "notes"))
+	_, err = PurgeExpired(ctx, s, time.Now().Add(-time.Hour))
+	must(t, err)
+	must(t, s.RestoreLayerConfig(ctx, "t", "notes"))
+	list("purged-own-clock")
+	must(t, s.DeleteLayerConfig(ctx, "t", "L"))
+	_, err = PurgeExpired(ctx, s, time.Now().Add(time.Hour))
+	must(t, err)
+	must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/y"}))
+	list("purged-layer")
+	want := strings.Join([]string{
+		"other-claim superseded=true",
+		"put L:a=A,L:b=B,notes:x/y=second,notes/x:y=first",
+		"remove-other-claim superseded=true",
+		"removed L:a=A,notes:x/y=second,notes/x:y=first",
+		"unregistered notes:x/y=second,notes/x:y=first",
+		"restored L:a=A,notes:x/y=second,notes/x:y=first",
+		"returned L:a=A,L:b=B2,notes:x/y=second,notes/x:y=first",
+		"purged-own-clock L:a=A,notes:x/y=second,notes/x:y=first",
+		"purged-layer notes:x/y=second,notes/x:y=first",
+	}, "\n")
+	if strings.Join(got, "\n") != want {
+		t.Errorf("DOMAIN.md record lifecycle:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
+	}
+}
+
 // registrationTombstonesEarlierRows covers the second line of defence against
 // rows an earlier registration left served: a registration over an
 // unregistered layer tombstones the rows still live under the ID with that

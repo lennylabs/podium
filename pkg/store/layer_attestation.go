@@ -42,13 +42,15 @@ type AttestationRecord struct {
 
 // layerWriteAssignments is the update arm of the registration write
 // (PutLayerConfig and MigrateLayerConfig): every column a layer write carries,
-// the soft-delete tombstone included, so a registration under the ID of an
-// unregistered layer registers it again. The ingest claim and the attestation
+// the soft-delete tombstone and the declared marker included, so a
+// registration under the ID of an unregistered layer registers it again and a
+// registration through the layer endpoints clears the marker a start set. The ingest claim and the attestation
 // record are absent, so a write keeps them as stored.
 //
 // Spec: §7.3.1 (Removed artifacts, Writes on an unregistered layer), §4.7.11 (Attestation record)
 const layerWriteAssignments = layerLiveWriteAssignments + `,
-			deleted_at = excluded.deleted_at`
+			deleted_at = excluded.deleted_at,
+			declared = excluded.declared`
 
 // layerLiveWriteAssignments is the update arm of a conditional write of a
 // live row that carries the visibility members (PutLayerConfigIf, and

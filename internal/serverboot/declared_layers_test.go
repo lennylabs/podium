@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -49,8 +50,8 @@ func TestBootstrapDeclaredLayers_LocalIngestsAndSeeds(t *testing.T) {
 	if len(layers) != 1 {
 		t.Fatalf("layers = %v, want 1", layers)
 	}
-	if layers[0].ID != "org-defaults" || layers[0].Precedence != 1 {
-		t.Errorf("layer = %+v, want id=org-defaults precedence=1", layers[0])
+	if layers[0].ID != "org-defaults" || layers[0].Precedence != store.LayerOrderStep {
+		t.Errorf("layer = %+v, want id=org-defaults precedence=%d", layers[0], store.LayerOrderStep)
 	}
 	if !layers[0].Visibility.Organization || layers[0].Visibility.Public {
 		t.Errorf("Visibility = %+v, want organization-only", layers[0].Visibility)
@@ -151,9 +152,45 @@ func TestBootstrapDeclaredLayers_OrdersByListPosition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bootstrapDeclaredLayers: %v", err)
 	}
-	if len(layers) != 2 || layers[0].ID != "first" || layers[0].Precedence != 1 ||
-		layers[1].ID != "second" || layers[1].Precedence != 2 {
-		t.Errorf("layers = %+v, want first@1 then second@2", layers)
+	// Spec: §7.3.1 (Declared layers) — declared orders are on the reorder's
+	// scale.
+	if len(layers) != 2 || layers[0].ID != "first" || layers[0].Precedence != 10 ||
+		layers[1].ID != "second" || layers[1].Precedence != 20 {
+		t.Errorf("layers = %+v, want first@10 then second@20", layers)
+	}
+}
+
+// TestBootstrapDeclaredLayers_RewritesEarlierOrders pins the data path from
+// an earlier release, which seeded declared orders 1..N: the next start
+// rewrites them on the reorder's scale, so a reorder of other layers no
+// longer writes a declared layer's order value.
+//
+// Spec: §7.3.1 (Declared layers)
+func TestBootstrapDeclaredLayers_RewritesEarlierOrders(t *testing.T) {
+	ctx := context.Background()
+	st := newMemoryStoreWithTenant(t)
+	cfg := &Config{declaredLayers: []yamlLayerEntry{
+		{ID: "first", Source: yamlLayerSource{Local: &yamlLocalSource{Path: declaredLocalTree(t, "a")}}},
+		{ID: "second", Source: yamlLayerSource{Local: &yamlLocalSource{Path: declaredLocalTree(t, "b")}}},
+	}}
+	for i, id := range []string{"first", "second"} {
+		if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "default", ID: id, SourceType: "local", LocalPath: "/x", Order: i + 1, Declared: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := bootstrapDeclaredLayers(st, "default", cfg, nil, nil, false, collocatedVectorIngest{}); err != nil {
+		t.Fatal(err)
+	}
+	var orders []int
+	for _, id := range []string{"first", "second"} {
+		lc, err := st.GetLayerConfig(ctx, "default", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orders = append(orders, lc.Order)
+	}
+	if fmt.Sprint(orders) != "[10 20]" {
+		t.Errorf("declared orders after the start = %v, want [10 20]", orders)
 	}
 }
 

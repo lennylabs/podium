@@ -57,7 +57,7 @@ func TestReembed_DeletesLayerlessKeysOnManagedBackends(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: "pub", Path: "pub",
-		Raw: []byte("---\ndescription: quokka domain\n---\n")}); err != nil {
+		Raw: []byte("---\ndescription: quokka domain\n---\n")}, ""); err != nil {
 		t.Fatal(err)
 	}
 	const dim = 8

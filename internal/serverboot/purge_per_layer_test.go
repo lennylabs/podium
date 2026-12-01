@@ -221,7 +221,7 @@ func TestStoreRetention_PurgeDeletesLayerlessKeysOfTheLayer(t *testing.T) {
 			ContentHash: "sha256:" + id, Type: "agent", Description: "d", Layer: id}); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: id, Path: id, Raw: []byte("---\ndescription: d\n---\n")}); err != nil {
+		if err := st.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: id, Path: id, Raw: []byte("---\ndescription: d\n---\n")}, ""); err != nil {
 			t.Fatal(err)
 		}
 		_ = mem.Put(ctx, "t", "", id+"/a", "1.0.0", v)

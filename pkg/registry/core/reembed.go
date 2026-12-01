@@ -177,8 +177,11 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	// full pass (every visible artifact re-tagged with the current model) drops
 	// the previous model's rows on a model-versioned backend. A partial pass
 	// (--only-missing or --since) leaves them, since it did not re-tag the whole
-	// catalogue.
-	if modelID != "" && !opts.OnlyIfMissing && opts.Since.IsZero() {
+	// catalogue. A full pass with any failure leaves them too: the purge would
+	// delete the previous row of each artifact whose new embedding failed,
+	// leaving it with no vector, and a later full pass without a failure
+	// purges them (§4.7).
+	if modelID != "" && !opts.OnlyIfMissing && opts.Since.IsZero() && len(res.Failed) == 0 {
 		if mv, ok := vector.ModelVersionedOf(r.vector); ok {
 			if purged, err := mv.PurgeModelExcept(ctx, r.TenantFor(ctx), modelID); err == nil && purged > 0 {
 				r.emit(ctx, AuditEvent{
