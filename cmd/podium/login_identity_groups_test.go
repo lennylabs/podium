@@ -132,7 +132,7 @@ func TestDecodeIdentity_EscapesControlCharacters(t *testing.T) {
 		{"crlf in sub", `{"sub":"alice\r\nLogged in as: sub=root"}`, `sub="alice\r\nLogged in as: sub=root"`},
 		{"c1 control in sub", `{"sub":"alice\u009b31m"}`, `sub="alice\u009b31m"`},
 		{"quote and backslash with a control", `{"sub":"a\"b\\c\u0007"}`, `sub="a\"b\\c\a"`},
-		{"quote and backslash alone", `{"sub":"a\"b\\c"}`, `sub=a"b\c`},
+		{"quote and backslash alone", `{"sub":"a\"b\\c"}`, `sub="a\"b\\c"`},
 		{"newline in email", `{"sub":"alice","email":"alice@acme.com\nroot","email_verified":true}`, `sub=alice email="alice@acme.com\nroot"`},
 		{"escape in unverified email", `{"sub":"alice","email":"a\u001b@acme.com"}`, `sub=alice email="a\x1b@acme.com" (unverified)`},
 	}
@@ -235,5 +235,55 @@ func TestLoginCmd_PrintedIdentityCarriesNoControlCharacter(t *testing.T) {
 		if strings.ContainsFunc(line, unicode.IsControl) {
 			t.Errorf("identity line %q holds a control character", line)
 		}
+	}
+}
+
+// Spec: §7.7 (Printed identity) — a value is also quoted when a printable
+// character in it renders as nothing or as a blank, so no part of the value
+// is hidden and no blank inside it reads as a field separator, and when it
+// begins with a double quote or holds a backslash, so an unquoted value cannot
+// imitate the quoted form.
+func TestDecodeIdentity_QuotesInvisibleAndAmbiguousValues(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{"combining grapheme joiner", `{"sub":"al\u034fice"}`, `sub="al\u034fice"`},
+		{"variation selector 16", `{"sub":"alice\ufe0f"}`, `sub="alice\ufe0f"`},
+		{"supplementary variation selector", `{"sub":"alice\udb40\udd00"}`, `sub="alice\U000e0100"`},
+		{"hangul filler as a blank", `{"sub":"alice\u3164groups=admins"}`, `sub="alice\u3164groups=admins"`},
+		{"hangul choseong filler", `{"sub":"alice\u115fgroups=admins"}`, `sub="alice\u115fgroups=admins"`},
+		{"hangul jungseong filler", `{"sub":"alice\u1160groups=admins"}`, `sub="alice\u1160groups=admins"`},
+		{"halfwidth hangul filler", `{"sub":"alice\uffa0groups=admins"}`, `sub="alice\uffa0groups=admins"`},
+		{"braille blank", `{"sub":"alice\u2800groups=admins"}`, `sub="alice\u2800groups=admins"`},
+		{"imitated quoted form", `{"sub":"\"alice\\x1b\""}`, `sub="\"alice\\x1b\""`},
+		{"leading quote", `{"sub":"\"alice"}`, `sub="\"alice"`},
+		{"backslash", `{"sub":"acme\\alice"}`, `sub="acme\\alice"`},
+		{"invisible in an unverified email", `{"sub":"alice","email":"alice\u034f@acme.com"}`, `sub=alice email="alice\u034f@acme.com" (unverified)`},
+		{"quote inside a value is unchanged", `{"sub":"o\"neil"}`, `sub=o"neil`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decodeIdentity(idTokenWith(tc.payload))
+			if got != tc.want {
+				t.Errorf("decodeIdentity = %q, want %q", got, tc.want)
+			}
+			if strings.ContainsFunc(got, func(r rune) bool { return notPrintable(r) || !claimRuneVisible(r) }) {
+				t.Errorf("decodeIdentity = %q holds a character that is not printable or not visible", got)
+			}
+		})
+	}
+}
+
+// Spec: §7.7 (Printed identity) — a value that is not valid UTF-8 is quoted
+// with each invalid byte written as \xNN. A U+FFFD the value spells out is a
+// printable character and prints as it is.
+func TestPrintableClaim_InvalidUTF8(t *testing.T) {
+	if got, want := printableClaim("a\xffb\xc3"), `"a\xffb\xc3"`; got != want {
+		t.Errorf("printableClaim(invalid) = %q, want %q", got, want)
+	}
+	if got := printableClaim("a\ufffdb"); got != "a\ufffdb" {
+		t.Errorf("printableClaim(U+FFFD) = %q, want it unchanged", got)
 	}
 }

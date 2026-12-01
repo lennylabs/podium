@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/sync"
@@ -359,27 +361,82 @@ func decodeIdentity(idToken string) string {
 	return b.String()
 }
 
-// printableClaim returns a claim value for the identity line. A value whose
-// every rune is printable (strconv.IsPrint: a letter, mark, number,
-// punctuation character, or symbol, or the ASCII space) is returned
-// unchanged. Any other value is returned as strconv.Quote writes it, a
-// double-quoted string that escapes each non-printable rune, the backslash,
-// and the double quote. That keeps out of the output a control character,
-// which can write a terminal escape sequence or a line break, U+2028 and
-// U+2029, which some viewers break the line on, the bidi overrides and
-// isolates, which reorder the line, the zero-width characters, which make two
-// subjects look alike, and spaces such as U+00A0, which can read as a field
-// separator. The registry records such a sub or email as it is, so the value
-// is escaped rather than dropped.
+// printableClaim returns a claim value for the identity line. A value is
+// returned unchanged when it is valid UTF-8, does not begin with a double
+// quote, holds no backslash, and every rune is printable (strconv.IsPrint) and
+// visible (claimRuneVisible). Any other value is returned double-quoted, with
+// each rune that is not printable or not visible written as a backslash
+// escape, each invalid byte as \xNN, and the backslash and the double quote
+// escaped. An unquoted value therefore cannot imitate a quoted one.
+//
+// The quoting keeps out of the output a control character, which can write a
+// terminal escape sequence or a line break, U+2028 and U+2029, which some
+// viewers break the line on, the bidi overrides and isolates, which reorder
+// the line, and the characters that render as nothing or as a blank, which
+// can hide part of a value or make part of it read as another field. It does
+// not keep look-alike letters of another script from making two values look
+// the same. The registry records such a sub or email as it is, so the value is
+// escaped rather than dropped.
 //
 // Spec: §7.7 (Printed identity)
 func printableClaim(v string) string {
+	if claimPrintsAsIs(v) {
+		return v
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(v); {
+		r, size := utf8.DecodeRuneInString(v[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, `\x%02x`, v[i])
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case !strconv.IsPrint(r):
+			// QuoteRune writes the Go escape of r between single quotes.
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+		case !claimRuneVisible(r):
+			if r <= 0xFFFF {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				fmt.Fprintf(&b, `\U%08x`, r)
+			}
+		default:
+			b.WriteRune(r)
+		}
+		i += size
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// claimPrintsAsIs reports whether printableClaim returns v unchanged.
+func claimPrintsAsIs(v string) bool {
+	if !utf8.ValidString(v) || strings.HasPrefix(v, `"`) || strings.ContainsRune(v, '\\') {
+		return false
+	}
 	for _, r := range v {
-		if !strconv.IsPrint(r) {
-			return strconv.Quote(v)
+		if !strconv.IsPrint(r) || !claimRuneVisible(r) {
+			return false
 		}
 	}
-	return v
+	return true
+}
+
+// claimRuneVisible reports whether a printable rune renders as a visible
+// glyph. A default-ignorable code point, such as U+034F or the Hangul fillers
+// U+115F, U+1160, U+3164, and U+FFA0, a variation selector, such as U+FE0F
+// and U+E0100, and U+2800 BRAILLE PATTERN BLANK render as nothing or as a
+// blank. Every other default-ignorable code point is a format character,
+// which strconv.IsPrint already rejects.
+//
+// Spec: §7.7 (Printed identity)
+func claimRuneVisible(r rune) bool {
+	return r != '\u2800' &&
+		!unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) &&
+		!unicode.Is(unicode.Variation_Selector, r)
 }
 
 // logoutCmd removes the cached tokens for the resolved registry from the
