@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sync"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/audit"
@@ -39,6 +38,9 @@ type storeRetention struct {
 	// rewrite writes again the vectors of the removed rows a purge kept
 	// because an ingest stored them again during the sweep; nil writes none.
 	rewrite servedVectorWriter
+	// shutdownTimeout bounds the rewrite that runs after a shutdown cancelled
+	// the sweep (PODIUM_SHUTDOWN_TIMEOUT); zero selects the default.
+	shutdownTimeout time.Duration
 
 	deprecatedWindow, layerWindow time.Duration
 }
@@ -54,7 +56,7 @@ type storeRetention struct {
 // next tick retries. Disabled when the interval is non-positive. Its
 // goroutine is counted in writers, so the caller can wait for the sweep in
 // progress after it cancels ctx.
-func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeRetention, writers *sync.WaitGroup) {
+func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeRetention, writers *backgroundWriters) {
 	if r.st == nil {
 		return
 	}
@@ -64,7 +66,7 @@ func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeReten
 	}
 	r.deprecatedWindow = time.Duration(cfg.deprecatedRetentionDays) * 24 * time.Hour
 	r.layerWindow = time.Duration(cfg.layerRecoveryDays) * 24 * time.Hour
-	writers.Go(func() {
+	writers.Go("store retention sweep", func() {
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		// An immediate pass, then one per tick, until ctx is cancelled.

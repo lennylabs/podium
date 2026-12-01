@@ -439,6 +439,14 @@ These settings are environment variables only.
 | `PODIUM_DEPRECATED_RETENTION_DAYS` | integer | `90` | Days after an artifact version is deprecated before a sweep purges it. |
 | `PODIUM_LAYER_RECOVERY_DAYS` | integer | `30` | Days an unregistered layer stays restorable with `podium layer restore`, and an artifact removed from its layer's source stays restorable by putting its folder back and reingesting, before a sweep purges it. |
 
+## Shutdown
+
+This setting is an environment variable only. A value that does not parse, or that is shorter than `1s`, refuses startup with `config.invalid`.
+
+| Variable | Type | Default | Description |
+|:--|:--|:--|:--|
+| `PODIUM_SHUTDOWN_TIMEOUT` | duration | `15s` | Longest a stopping registry drains the requests in flight, waits for the ingest cycles that trust policy changes requested, and waits for the store retention sweep and the vector layer repair it runs in the background, each in turn. When the wait for the background work ends at the deadline, the registry logs a line that starts with `shutdown: stopped waiting` and names what was still running. |
+
 ## Quotas
 
 These settings are environment variables only. `podium admin tenant` sets the per-tenant values.

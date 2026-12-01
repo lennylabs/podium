@@ -134,3 +134,106 @@ func TestStoreRetention_LogsAVectorItCannotWriteAgain(t *testing.T) {
 		t.Errorf("the log line carries a credential:\n%s", out)
 	}
 }
+
+// outcomeVec stores live/a again, with its vector, just before the sweep's
+// first deletion, and then fails the deletion of live/b's vector: with a
+// backend error, or by cancelling the sweep as a shutdown does.
+type outcomeVec struct {
+	*vector.Memory
+	restore  func()
+	failB    bool
+	shutdown context.CancelFunc
+}
+
+func (v *outcomeVec) Delete(ctx context.Context, tenant, layerID, id, version string) error {
+	if f := v.restore; f != nil {
+		v.restore = nil
+		f()
+	}
+	if id == "live/b" && v.failB {
+		if v.shutdown != nil {
+			v.shutdown()
+			return ctx.Err()
+		}
+		return vector.ErrUnreachable
+	}
+	return v.Memory.Delete(ctx, tenant, layerID, id, version)
+}
+
+// purgeFails fails the purge of removed rows.
+type purgeFails struct{ store.Store }
+
+func (purgeFails) PurgeExpiredArtifactRemovals(context.Context, string, store.RemovedRows) (int, error) {
+	return 0, errors.New("store down")
+}
+
+// Spec: §8.4 — the sweep writes again the vector of a version stored again
+// mid-sweep on every outcome of the tenant's purge: after a deferral, after a
+// purge that fails, and after a shutdown that cancels the sweep. No later
+// sweep selects a served version, so a skipped write would leave it without
+// a vector until a re-embed.
+func TestStoreRetention_RewritesOnEveryPurgeOutcome(t *testing.T) {
+	cases := map[string]struct {
+		failB, shutdown, purgeFails bool
+	}{
+		"deferral":    {failB: true},
+		"purge error": {purgeFails: true},
+		"shutdown":    {failB: true, shutdown: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			bg := context.Background()
+			var st store.Store = store.NewMemory()
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			must(st.CreateTenant(bg, store.Tenant{ID: "t"}))
+			must(st.PutLayerConfig(bg, store.LayerConfig{TenantID: "t", ID: "live", SourceType: "local", LocalPath: "/x"}))
+			unit := make([]float32, 8)
+			unit[0] = 1
+			vec := &outcomeVec{Memory: vector.NewMemory(8), failB: tc.failB}
+			if tc.shutdown {
+				vec.shutdown = cancel
+			}
+			recs := map[string]store.ManifestRecord{}
+			for _, id := range []string{"live/a", "live/b"} {
+				rec := store.ManifestRecord{TenantID: "t", ArtifactID: id, Version: "1.0.0", ContentHash: "sha256:" + id,
+					Type: "agent", Description: "d", Layer: "live"}
+				recs[id] = rec
+				must(st.PutManifest(bg, rec))
+				must(vec.Put(bg, "t", "live", id, "1.0.0", unit))
+			}
+			must(st.SoftDeleteArtifacts(bg, "t", "live", []string{"live/a", "live/b"}, time.Now().UTC().Add(-40*24*time.Hour), ""))
+			vec.restore = func() {
+				must(st.PutManifest(bg, recs["live/a"]))
+				must(vec.Put(bg, "t", "live", "live/a", "1.0.0", unit))
+			}
+			if tc.purgeFails {
+				st = purgeFails{st}
+			}
+			reg := core.New(st, "t", nil).WithVectorSearch(vec, fakeEmbedder{dim: 8})
+			r := storeRetention{st: st, vec: vec, rewrite: reg, layerWindow: 30 * 24 * time.Hour, shutdownTimeout: 5 * time.Second}
+			r.purgeExpiredRemovals(ctx, time.Now().UTC().Add(-30*24*time.Hour))
+
+			if _, err := st.GetManifest(bg, "t", "live/a", "1.0.0"); err != nil {
+				t.Fatalf("control: live/a is not served: %v", err)
+			}
+			got, err := vec.Query(bg, "t", unit, 10, vector.Layers("live"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, m := range got {
+				found = found || m.ArtifactID == "live/a"
+			}
+			if !found {
+				t.Errorf("live/a@1.0.0 is served again but has no vector after the %s; vectors = %v", name, got)
+			}
+		})
+	}
+}

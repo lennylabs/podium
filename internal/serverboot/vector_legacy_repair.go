@@ -66,7 +66,7 @@ type legacyRepair struct {
 	retry time.Duration
 	// writers counts the retry goroutines so the registry's shutdown waits
 	// for them; nil counts none.
-	writers *sync.WaitGroup
+	writers *backgroundWriters
 }
 
 // repairLegacyVectors runs the §4.7 repair of the vectors that record no
@@ -224,7 +224,7 @@ func (r legacyRepair) spawn(fn func()) {
 		go fn()
 		return
 	}
-	r.writers.Go(fn)
+	r.writers.Go("vector layer repair retry", fn)
 }
 
 // setMark records the tenant's layerless-vector mark, logging a failure.

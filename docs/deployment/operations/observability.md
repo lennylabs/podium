@@ -260,7 +260,7 @@ Dropped records are also logged, whether or not metrics are enabled, in at most 
 
 A process flushes its HTTP and OTLP queues once while it ends. The flush sends the queued records in chain order for up to 5 seconds and drops the rest with reason `shutdown`.
 
-- **Registry.** The first SIGINT or SIGTERM stops new connections, drains requests in flight for up to 15 seconds, and then flushes. A second SIGINT or SIGTERM ends the process at once, and the records still queued are lost without being counted.
+- **Registry.** The first SIGINT or SIGTERM stops new connections, drains requests in flight for up to `PODIUM_SHUTDOWN_TIMEOUT`, 15 seconds by default, and then flushes. A second SIGINT or SIGTERM ends the process at once, and the records still queued are lost without being counted.
 - **`podium-mcp`.** The server flushes when its standard input closes and when it receives SIGINT or SIGTERM, and then exits with status 0.
 
 SIGKILL, a crash, and other forced terminations skip the flush. [Shutdown](../../reference/audit-events#shutdown) gives the complete rules.

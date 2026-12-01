@@ -25,7 +25,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -1320,12 +1319,14 @@ func run(ctx context.Context, stop func()) error {
 	// have, and before the deferred closes above run, so no write of theirs
 	// outlives run on a closed handle or holds a SQLite write lock that the
 	// next process to open the file would meet. writersCtx ends with run, so a
-	// start that fails after they start does not wait for a tick.
+	// start that fails after they start does not wait for a tick. The wait
+	// lasts the shutdown deadline at most, so a backend call that ignores its
+	// context cannot hold the shutdown.
 	writersCtx, stopWriters := context.WithCancel(ctx)
-	var writers sync.WaitGroup
+	writers := &backgroundWriters{}
 	defer func() {
 		stopWriters()
-		writers.Wait()
+		writers.wait(cfg.shutdown.deadline())
 	}()
 	// §4.7: ingest-time embedding closures for a collocated backend. The zero
 	// value (managed/outbox backend, self-embedding backend, or no vector
@@ -1480,9 +1481,9 @@ func run(ctx context.Context, stop func()) error {
 		repair := legacyRepair{
 			st: st, vec: vecProvider, reg: registry, staticLayers: layerIDs(bootLayers),
 			retry:   time.Duration(cfg.vectorLayerCheckInterval) * time.Second,
-			writers: &writers,
+			writers: writers,
 		}
-		writers.Go(func() { repairLegacyVectors(writersCtx, repair) })
+		writers.Go("vector layer repair", func() { repairLegacyVectors(writersCtx, repair) })
 	} else {
 		// §13.10 / §13.12: no vector backend is wired, so the registry serves
 		// BM25-only keyword search. This is the --no-embeddings / empty
@@ -2102,7 +2103,7 @@ func run(ctx context.Context, stop func()) error {
 	})
 	// The requested cycles end with ctx; the shutdown waits for them within
 	// the drain deadline, before the store closes.
-	defer requested.wait(shutdownDrainTimeout)
+	defer requested.wait(cfg.shutdown.deadline())
 	layers.WithTrustPolicyChange(trustPolicyChangeHook(st, cfg.ingestAttest, auditSink, scrubber, requested.request))
 
 	// §9: fire a §9.1 operational notification when the reingest path above fails
@@ -2170,7 +2171,8 @@ func run(ctx context.Context, stop func()) error {
 	// recovery window.
 	if cfg.storeRetentionInterval > 0 {
 		purgeReport.rewrite = registry
-		startStoreRetentionScheduler(writersCtx, cfg, purgeReport, &writers)
+		purgeReport.shutdownTimeout = cfg.shutdown.deadline()
+		startStoreRetentionScheduler(writersCtx, cfg, purgeReport, writers)
 	}
 
 	// §13.2.1 read-only probe: ping the metadata store on a tick
@@ -2269,12 +2271,8 @@ func run(ctx context.Context, stop func()) error {
 	// above, so this line reports an ephemeral port rather than the zero the
 	// operator configured.
 	log.Printf("podium-server listening on %s (mode=%s)", cfg.bind, cfg.modeBanner())
-	return serveUntilShutdown(ctx, stop, httpServer, ln)
+	return serveUntilShutdown(ctx, stop, httpServer, ln, cfg.shutdown.deadline())
 }
-
-// shutdownDrainTimeout bounds the drain of in-flight requests at shutdown,
-// and the wait for the ingest cycles that trust policy changes requested.
-const shutdownDrainTimeout = 15 * time.Second
 
 // serveUntilShutdown runs srv until ctx is cancelled, then stops accepting
 // connections and drains the in-flight requests. The background daemons share
@@ -2283,7 +2281,7 @@ const shutdownDrainTimeout = 15 * time.Second
 // nil on a clean drain, srv.Shutdown's error if the drain times out, or
 // srv.Serve's error when the accept loop stops on its own. The caller opens
 // the listener, so a bind failure is reported before this runs.
-func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln net.Listener) error {
+func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, drain time.Duration) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 	select {
@@ -2292,7 +2290,7 @@ func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln n
 	case <-ctx.Done():
 		stop()
 		log.Printf("podium-server shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownDrainTimeout)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), drain)
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
 	}
@@ -2563,6 +2561,8 @@ type Config struct {
 	// PODIUM_USAGE_FLUSH_INTERVAL, PODIUM_USAGE_RETENTION_DAYS, and
 	// PODIUM_USAGE_MAX_CLIENT_KEYS.
 	usage usageConfig
+	// shutdown is the §13.12 PODIUM_SHUTDOWN_TIMEOUT shutdown deadline.
+	shutdown shutdownConfig
 	// gitFetch is the §13.12 PODIUM_GIT_FETCH_TIMEOUT deadline of one Git
 	// snapshot (§7.3.1), from the environment or the registry.yaml
 	// git_fetch_timeout key.
@@ -2926,6 +2926,7 @@ func LoadConfig() *Config {
 		// warning naming the variable, as the other PODIUM_LINT_* values do.
 		semanticOverlap: lint.SemanticConfigFromEnv(os.Getenv, log.Printf),
 		usage:           usageConfigFromEnv(os.Getenv),
+		shutdown:        shutdownConfigFromEnv(os.Getenv),
 		// §13.12 self-embedding model (parsed/surfaced).
 		vectorInferenceModel: envFirst("PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL"),
 		// §4.6 + §13.2.1. The default visibility is resolved after applyYAML
@@ -3322,6 +3323,9 @@ func (c *Config) validate() error {
 		if err := metricsSettingsError(c.metricsToken, c.metricsAddr); err != nil {
 			return err
 		}
+	}
+	if c.shutdown.err != nil {
+		return c.shutdown.err
 	}
 	if c.usage.err != nil {
 		return c.usage.err
