@@ -165,11 +165,18 @@ a valid signature.
 
 - Each response carries `artifact_revision`, the time the registry stored the
   served version.
-- The MCP server keeps a mark per registry and artifact ID: the highest
-  `artifact_revision` of a `latest` load it accepted. The marks live in the index
-  database under `PODIUM_CACHE_DIR`. The registry is identified by its
-  `PODIUM_REGISTRY` URL, with the scheme and host lowercased and a default port
-  and a trailing slash removed.
+- The MCP server keeps a mark per identity and artifact ID: the highest
+  `artifact_revision` of a `latest` load it accepted for that identity. The
+  identity is the one the resolution cache uses: the registry, the
+  `PODIUM_TENANT_ID` value, and the credential the registry call sent. The
+  registry is identified by its `PODIUM_REGISTRY` URL, with the scheme and host
+  lowercased and a default port and a trailing slash removed. The marks live in
+  the index database under `PODIUM_CACHE_DIR`.
+- A load is compared only with marks and session references of the identity
+  whose credential the load sent. A token that rotates to another user, and
+  another MCP server that shares the cache directory as another user, keep
+  marks of their own, so one user's newer `latest` never refuses another user's
+  load or appears in its error.
 - A later `latest` load whose `artifact_revision` is lower than the reference
   fails with `materialize.stale_resolution`. An equal value is accepted.
 - Within one session, the reference is the first `latest` load of the artifact
@@ -189,9 +196,6 @@ a valid signature.
 
 ### Limits
 
-- The marks are not kept per organization. Identities in different
-  organizations that use one registry URL should use separate cache
-  directories.
 - When the MCP server cannot open the index database, for example because
   another MCP server holds it, it keeps its marks in memory for the life of the
   process and logs a warning.
@@ -214,8 +218,6 @@ the marks after any of them:
   [no-inheritance rule](../../deployment/content/layers#inheritance) or the
   [removed-type rule](../../deployment/content/layers#removed-types), or leaves the
   caller's view.
-- An identity in another organization, using the same registry URL and cache
-  directory, loads an artifact with the same ID.
 
 To reset, stop every MCP server that uses the cache directory, then run
 `podium cache reset-revisions`, optionally followed by the artifact IDs to

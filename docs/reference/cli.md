@@ -1972,7 +1972,7 @@ podium cache reset-revisions [--dir <path>] [<artifact-id>...]
 | Flag or argument | Effect |
 |:--|:--|
 | `--dir <path>` | Cache directory. Defaults to `PODIUM_CACHE_DIR`, then `~/.podium/cache`. |
-| `<artifact-id>...` | Delete only the marks for these artifact IDs, under every registry. With no IDs, delete every mark. |
+| `<artifact-id>...` | Delete only the marks for these artifact IDs, under every registry and identity. With no IDs, delete every mark. |
 
 | Condition | Output | Exit code |
 |:--|:--|:--|
@@ -1984,6 +1984,7 @@ Notes:
 
 - When the command exits 1, stop every MCP server that uses the cache directory and run it again.
 - A `podium-mcp` that could not open the index holds its marks in memory, and they are cleared when that process exits.
+- The command also deletes the marks a `podium-mcp` before 0.8.0 stored without an identity, which later releases do not read.
 - `podium cache prune` does not touch revision marks.
 
 ### `podium quota`
