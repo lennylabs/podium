@@ -319,15 +319,15 @@ func decodeIdentity(idToken string) string {
 			return ""
 		}
 	}
-	var claims struct {
-		Sub           string   `json:"sub"`
-		Email         string   `json:"email"`
-		EmailVerified any      `json:"email_verified"`
-		Groups        []string `json:"groups"`
-	}
+	// Spec: §7.7 — the claims are read as the registry reads them, so a claim
+	// of an unexpected type leaves that field out rather than suppressing the
+	// whole identity line.
+	var claims map[string]any
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return ""
 	}
+	sub, _ := claims["sub"].(string)
+	email, _ := claims["email"].(string)
 	var b strings.Builder
 	add := func(s string) {
 		if s == "" {
@@ -338,21 +338,21 @@ func decodeIdentity(idToken string) string {
 		}
 		b.WriteString(s)
 	}
-	if claims.Sub != "" {
-		add("sub=" + claims.Sub)
+	if sub != "" {
+		add("sub=" + sub)
 	}
-	if claims.Email != "" {
+	if email != "" {
 		// §4.6: the registry matches only an email the identity provider
 		// marked verified, so an unverified one is shown as such rather
 		// than as part of the identity the registry will use.
-		if identity.EmailVerified(claims.EmailVerified) {
-			add("email=" + claims.Email)
+		if identity.EmailVerified(claims["email_verified"]) {
+			add("email=" + email)
 		} else {
-			add("email=" + claims.Email + " (unverified)")
+			add("email=" + email + " (unverified)")
 		}
 	}
-	if len(claims.Groups) > 0 {
-		add("groups=" + strings.Join(claims.Groups, ","))
+	if groups := identity.GroupsFromClaim(claims["groups"]); len(groups) > 0 {
+		add("groups=" + strings.Join(groups, ","))
 	}
 	return b.String()
 }
