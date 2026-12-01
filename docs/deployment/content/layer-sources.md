@@ -191,7 +191,7 @@ Startup aborts with an error that names the layer and the key in these cases:
 - `username` or `token` is set together with userinfo in `source.git.repo`.
 - `username` or `token` is set on a `source.git.repo` that takes no credential, such as an `ssh://` or scp-like remote.
 - `username` is set without a token.
-- The token is empty, which is what an unset variable yields.
+- The token is empty, as `${NAME:-}` with no default text makes it. A plain `${NAME}` whose variable is unset or blank refuses startup earlier, naming the variable.
 - Either key holds a character the HTTP API refuses in `repo_username` or `repo_token`.
 
 The declaration is the place to set, rotate, or remove a declared layer's credential. Each start writes the credential the declaration carries, or none where it carries none, so a credential set or removed with `podium layer update` reverts at the next start.
