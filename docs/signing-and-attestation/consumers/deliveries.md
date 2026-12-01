@@ -165,14 +165,17 @@ a valid signature.
 
 - Each response carries `artifact_revision`, the time the registry stored the
   served version.
-- The MCP server keeps a mark per identity and artifact ID: the highest
-  `artifact_revision` of a `latest` load it accepted for that identity. The
-  identity is the one the resolution cache uses: the registry, the
-  `PODIUM_TENANT_ID` value, and the credential the registry call sent. The
-  registry is identified by its `PODIUM_REGISTRY` URL, with the scheme and host
-  lowercased and a default port and a trailing slash removed. The marks live in
-  the index database under `PODIUM_CACHE_DIR`.
-- A load is compared only with marks and session references of the identity
+- The MCP server keeps a mark per account and artifact ID: the highest
+  `artifact_revision` of a `latest` load it accepted for that account. The
+  account is named by the registry, the `PODIUM_TENANT_ID` value, and the
+  credential the registry call sent. For a JWT that carries the `iss` and `sub`
+  claims, the credential part is that issuer and subject, so a token the
+  identity provider refreshes or issues at a new login keeps the user's marks.
+  For any other credential it is the credential itself. The registry is
+  identified by its `PODIUM_REGISTRY` URL, with the scheme and host lowercased
+  and a default port and a trailing slash removed. The marks live in the index
+  database under `PODIUM_CACHE_DIR`.
+- A load is compared only with marks and session references of the account
   whose credential the load sent. A token that rotates to another user, and
   another MCP server that shares the cache directory as another user, keep
   marks of their own, so one user's newer `latest` never refuses another user's
@@ -191,8 +194,8 @@ a valid signature.
   neither is a load served from the cache.
 - A backport ingested after a newer version, and a new deprecated version, leave
   every honest `latest` load at or above the mark.
-- The first `latest` load under a cache directory with no mark is accepted. A
-  load that a later gate refuses leaves the mark unchanged.
+- The first `latest` load of an artifact under an account with no mark is
+  accepted. A load that a later gate refuses leaves the mark unchanged.
 
 ### Limits
 
@@ -200,6 +203,19 @@ a valid signature.
   another MCP server holds it, it keeps its marks in memory for the life of the
   process and logs a warning.
 - A stored mark that cannot be read is deleted with a warning.
+- An opaque token, and a JWT without both `iss` and `sub`, name no user the MCP
+  server can read, so each new value starts an account with no marks. After
+  such a token rotates, a party between the MCP server and the registry can
+  serve an older, validly signed record for the first `latest` load of each
+  artifact. Use a JWT with `iss` and `sub` where this matters.
+- All tokens of one user share that user's marks, whatever their groups or read
+  scope. A token with a narrower view can be refused against a mark a broader
+  token of the same user set; reset the marks as after a version leaves the
+  caller's view.
+- The MCP server keeps at most 64 marks per registry and artifact ID. Recording
+  a mark for a new account beyond that deletes the lowest one, and that
+  account's next first `latest` load of the artifact is accepted without
+  comparison.
 - The marks give no protection against a party that can write
   `PODIUM_CACHE_DIR`, because such a party can also roll back the cache or
   delete a mark.
