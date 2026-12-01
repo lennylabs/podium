@@ -81,7 +81,9 @@ func TestAttestMCP_RequireDeliversAndCachesBundles(t *testing.T) {
 	if _, warned := m["attestation_warning"]; warned {
 		t.Errorf("a passing load carries a warning: %v", m)
 	}
-	cached := filepath.Join(cacheDir, "attestations", strings.TrimPrefix(attest.AttestationDigest(r.bundle), "sha256:"))
+	// The server sends no credential, so the bundle is kept under the
+	// anonymous scope of this registry (§6.5 Attestation cache).
+	cached := filepath.Join(cacheDir, "attestations", s.scopeForCredential(""), strings.TrimPrefix(attest.AttestationDigest(r.bundle), "sha256:"))
 	if _, err := os.Stat(cached); err != nil {
 		t.Fatalf("the bundle is not in the attestation cache: %v", err)
 	}
