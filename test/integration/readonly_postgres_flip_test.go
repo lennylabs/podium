@@ -125,7 +125,7 @@ func TestConfigReadOnlyFlip_PostgresPrimaryOutage(t *testing.T) {
 	// fast tick. OnEnter/OnExit append the same audit events serverboot's
 	// callbacks do (registry.read_only_entered / registry.read_only_exited).
 	probe := &server.ReadOnlyProbe{
-		Store:      fault,
+		Store:      unboundedHealth{fault},
 		Tracker:    mode,
 		TenantID:   roflipTenant,
 		Interval:   25 * time.Millisecond,
@@ -208,14 +208,8 @@ func TestConfigReadOnlyFlip_PostgresPrimaryOutage(t *testing.T) {
 
 	// Sever the primary: the probe's GetTenant health call now fails. The real
 	// probe must flip the tracker to read_only after the failure threshold, with
-	// no ModeTracker.Set call anywhere in the test.
-	//
-	// The probe bounds each health call by its interval, so on a loaded runner a
-	// healthy Postgres GetTenant can exceed the fast test tick and register as a
-	// failure before the sever. Count transitions from a baseline taken in ready
-	// mode so such a cycle does not read as a second entry caused by the outage.
-	roflipWaitMode(t, ts.URL, "ready")
-	enteredBefore := roflipCountEvents(sink, audit.EventReadOnlyEntered)
+	// no ModeTracker.Set call anywhere in the test. Every health call before the
+	// sever succeeded (unboundedHealth), so no transition happened yet.
 	fault.Sever()
 	roflipWaitMode(t, ts.URL, "read_only")
 
@@ -251,12 +245,11 @@ func TestConfigReadOnlyFlip_PostgresPrimaryOutage(t *testing.T) {
 		t.Errorf("read-only admin grant code = %q, want registry.read_only", got)
 	}
 	// The outage must have recorded exactly one read_only_entered event.
-	if n := roflipCountEvents(sink, audit.EventReadOnlyEntered) - enteredBefore; n != 1 {
-		t.Errorf("read_only_entered events since the sever = %d, want 1", n)
+	if n := roflipCountEvents(sink, audit.EventReadOnlyEntered); n != 1 {
+		t.Errorf("read_only_entered events = %d, want 1", n)
 	}
 
 	// ---- 4. Restore the primary: the probe recovers, writes resume ----
-	exitedBefore := roflipCountEvents(sink, audit.EventReadOnlyExited)
 	fault.Restore()
 	roflipWaitMode(t, ts.URL, "ready")
 
@@ -266,8 +259,11 @@ func TestConfigReadOnlyFlip_PostgresPrimaryOutage(t *testing.T) {
 	if code, _ := roflipGrant(t, ts.URL, "dave@acme.com"); code != http.StatusCreated {
 		t.Errorf("recovered admin grant = %d, want 201", code)
 	}
-	if n := roflipCountEvents(sink, audit.EventReadOnlyExited) - exitedBefore; n != 1 {
-		t.Errorf("read_only_exited events since the restore = %d, want 1", n)
+	if n := roflipCountEvents(sink, audit.EventReadOnlyExited); n != 1 {
+		t.Errorf("read_only_exited events = %d, want 1", n)
+	}
+	if n := roflipCountEvents(sink, audit.EventReadOnlyEntered); n != 1 {
+		t.Errorf("read_only_entered events after the recovery = %d, want 1", n)
 	}
 
 	close(stopReaders)
@@ -282,6 +278,23 @@ func TestConfigReadOnlyFlip_PostgresPrimaryOutage(t *testing.T) {
 }
 
 // ---- helpers -------------------------------------------------------------
+
+// unboundedHealth is the probe's view of the fault store: it passes each
+// health call on without the probe's per-call deadline. The probe bounds a
+// call by its interval, and the test's 25ms tick is shorter than a Postgres
+// round trip on a loaded runner, such as one with the race detector on, so a
+// healthy GetTenant could time out and count as a failure. Two in a row
+// flipped the registry to read_only before the sever, and the initial write
+// was refused with 503 (CI run 33822942152); one during the recovery reset
+// its run of successes. Without the deadline a healthy call succeeds however
+// long it takes and only the sever fails it, so the transitions follow the
+// test's Sever and Restore alone.
+type unboundedHealth struct{ *storetest.FaultStore }
+
+// GetTenant forwards to the fault store with the probe's deadline removed.
+func (u unboundedHealth) GetTenant(ctx context.Context, id string) (store.Tenant, error) {
+	return u.FaultStore.GetTenant(context.WithoutCancel(ctx), id)
+}
 
 func roflipLoadStatus(t *testing.T, baseURL, id string) int {
 	t.Helper()
