@@ -9,7 +9,7 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 )
 
-// Spec: §8.4 — runStoreRetentionOnce purges deprecated artifact versions
+// Spec: §8.4 — the store retention sweep purges deprecated artifact versions
 // past the deprecated-version window and hard-deletes soft-deleted layers
 // past the recovery window, leaving fresher records intact.
 func TestRunStoreRetentionOnce_PurgesExpiredRecords(t *testing.T) {
@@ -51,7 +51,7 @@ func TestRunStoreRetentionOnce_PurgesExpiredRecords(t *testing.T) {
 		t.Fatalf("PutLayerConfig: %v", err)
 	}
 
-	runStoreRetentionOnce(ctx, st, 90*24*time.Hour, 30*24*time.Hour)
+	storeRetention{st: st, vec: nil, deprecatedWindow: 90 * 24 * time.Hour, layerWindow: 30 * 24 * time.Hour}.runOnce(ctx)
 
 	if _, err := st.GetManifest(ctx, "t", "skill/x", "1.0.0"); err == nil {
 		t.Errorf("old deprecated version survived store retention")
@@ -80,7 +80,7 @@ func TestRunStoreRetentionOnce_PassFailureKeepsPurging(t *testing.T) {
 	if err := inner.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "gone", SourceType: "local", LocalPath: "/x", DeletedAt: &deletedAt}); err != nil {
 		t.Fatal(err)
 	}
-	runStoreRetentionOnce(ctx, passFault{Store: inner, err: errors.New("store down")}, 0, 30*24*time.Hour)
+	storeRetention{st: passFault{Store: inner, err: errors.New("store down")}, layerWindow: 30 * 24 * time.Hour}.runOnce(ctx)
 	if deleted, _ := inner.ListDeletedLayerConfigs(ctx, "t"); len(deleted) != 0 {
 		t.Errorf("a failed pass stopped the purge: %+v", deleted)
 	}

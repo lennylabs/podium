@@ -145,7 +145,11 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 		if opts.OnlyIfMissing && present[m.ArtifactID+"@"+m.Version] {
 			continue
 		}
-		if err := r.embedAndUpsert(ctx, m); err != nil {
+		err := r.embedAndUpsert(ctx, m)
+		if err == nil {
+			err = r.deleteLayerlessKey(ctx, m.TenantID, m.ArtifactID, m.Version, false)
+		}
+		if err != nil {
 			res.Failed = append(res.Failed, ReembedFailure{
 				ArtifactID: m.ArtifactID,
 				Version:    m.Version,
@@ -239,6 +243,60 @@ func (r *Registry) ReembedOne(ctx context.Context, artifactID, version string) e
 	return r.embedAndUpsert(ctx, m)
 }
 
+// RewriteServedVectors writes again, in tenantID, the vector of each version
+// in rows and the domain embedding of each DOMAIN.md record in rows that the
+// store serves in the layer the row names, and skips the others. The §8.4
+// removals sweep calls it after its purge with the rows it selected: the
+// sweep deleted every selected row's vector first, and an ingest can have
+// stored a selected row again, with its vector, before that deletion, so the
+// purge kept the row without the vector. It returns each row it could not
+// write; such a version is served without a vector until a re-embed, as
+// after an ingest whose embedding failed. With no vector search configured it
+// writes nothing.
+//
+// Spec: §8.4
+func (r *Registry) RewriteServedVectors(ctx context.Context, tenantID string, rows store.RemovedRows) []ReembedFailure {
+	if !r.vectorSearchActive() {
+		return nil
+	}
+	var failed []ReembedFailure
+	for _, v := range rows.Versions {
+		m, err := r.store.GetManifest(ctx, tenantID, v.ArtifactID, v.Version)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && m.Layer != v.Layer) {
+			continue
+		}
+		if err == nil {
+			err = r.embedAndUpsert(ctx, m)
+		}
+		if err != nil {
+			failed = append(failed, ReembedFailure{ArtifactID: v.ArtifactID, Version: v.Version, Reason: err.Error()})
+		}
+	}
+	if len(rows.Domains) == 0 {
+		return failed
+	}
+	recs, err := r.store.ListDomains(ctx, tenantID)
+	if err != nil {
+		for _, d := range rows.Domains {
+			failed = append(failed, ReembedFailure{ArtifactID: d.Path, Version: DomainVectorVersion(d.Layer), Reason: err.Error()})
+		}
+		return failed
+	}
+	selected := make(map[store.DomainKey]bool, len(rows.Domains))
+	for _, d := range rows.Domains {
+		selected[store.DomainKey{Layer: d.Layer, Path: d.Path}] = true
+	}
+	var served []store.DomainRecord
+	for _, dr := range recs {
+		if selected[store.DomainKey{Layer: dr.Layer, Path: dr.Path}] {
+			served = append(served, dr)
+		}
+	}
+	res := &ReembedResult{}
+	r.reembedDomainRecords(ctx, served, res)
+	return append(failed, res.Failed...)
+}
+
 // embedAndUpsert takes the §4.7 embedding text projection and upserts the row, routing
 // through upsertVector so a self-embedding backend (§13.12)
 // receives raw text. Mirrors ingest's embedAndStore but operates on a
@@ -268,7 +326,7 @@ func (r *Registry) embedAndUpsertDomain(ctx context.Context, dr store.DomainReco
 			return nil
 		}
 	}
-	if err := r.vector.Delete(ctx, dr.TenantID, dr.Path, DomainVectorVersion(dr.Layer)); err != nil {
+	if err := r.vector.Delete(ctx, dr.TenantID, dr.Layer, dr.Path, DomainVectorVersion(dr.Layer)); err != nil {
 		return errors.Join(cause, fmt.Errorf("vector delete: %w", err))
 	}
 	return cause

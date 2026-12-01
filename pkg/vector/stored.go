@@ -27,8 +27,9 @@ type VectorReader interface {
 	// StoredVector returns the stored vector of the (tenant, id, version) row
 	// and the embedding model the row is tagged with. modelID is empty on a
 	// backend that records no model per row (§4.7 model versioning). A
-	// missing row returns ErrNotFound.
-	StoredVector(ctx context.Context, tenantID, artifactID, version string) (vec []float32, modelID string, err error)
+	// missing row returns ErrNotFound. layerID is the layer the row was
+	// written for, as for Provider.Delete.
+	StoredVector(ctx context.Context, tenantID, layerID, artifactID, version string) (vec []float32, modelID string, err error)
 }
 
 // CosineScorer is the optional capability of a collocated backend (memory,
@@ -76,7 +77,7 @@ func cosineSimilarity(a, b []float32) float64 {
 }
 
 // StoredVector returns a copy of the stored vector for (tenant, id, version).
-func (m *Memory) StoredVector(_ context.Context, tenantID, artifactID, version string) ([]float32, string, error) {
+func (m *Memory) StoredVector(_ context.Context, tenantID, _, artifactID, version string) ([]float32, string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	row, ok := m.rows[tenantID][memKey(artifactID, version)]

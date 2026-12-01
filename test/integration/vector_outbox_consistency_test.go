@@ -60,8 +60,11 @@ func newFlakyVector(dim, failPuts int) *flakyVector {
 func (f *flakyVector) ID() string      { return "flaky-memory" }
 func (f *flakyVector) Dimensions() int { return f.inner.Dimensions() }
 func (f *flakyVector) Close() error    { return f.inner.Close() }
-func (f *flakyVector) Delete(ctx context.Context, tenantID, id, ver string) error {
-	return f.inner.Delete(ctx, tenantID, id, ver)
+func (f *flakyVector) Delete(ctx context.Context, tenantID, layerID, id, ver string) error {
+	return f.inner.Delete(ctx, tenantID, layerID, id, ver)
+}
+func (f *flakyVector) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	return f.inner.DeleteLayer(ctx, tenantID, layerID)
 }
 
 func (f *flakyVector) Put(ctx context.Context, tenantID, layerID, id, ver string, vec []float32) error {
@@ -208,7 +211,7 @@ func TestVectorOutbox_RetriesTransientFailureToConsistentState(t *testing.T) {
 		},
 		DomainVectorPut: func(c context.Context, tid, layerID, path string, v []float32) error {
 			if v == nil {
-				return vec.Delete(c, tid, path, core.DomainVectorVersion(layerID))
+				return vec.Delete(c, tid, "L", path, core.DomainVectorVersion(layerID))
 			}
 			return vec.Put(c, tid, layerID, path, core.DomainVectorVersion(layerID), v)
 		},

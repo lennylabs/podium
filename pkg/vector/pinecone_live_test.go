@@ -140,7 +140,7 @@ func TestPinecone_Live_StorageOnly(t *testing.T) {
 	corpus := liveCorpus()
 	t.Cleanup(func() {
 		for _, a := range corpus {
-			_ = p.Delete(ctx, tenant, a.id, a.version)
+			_ = p.Delete(ctx, tenant, "L", a.id, a.version)
 		}
 	})
 	for _, a := range corpus {
@@ -170,7 +170,7 @@ func TestPinecone_Live_StorageOnly(t *testing.T) {
 	}
 
 	// Delete removes alice/weather; a weather query must not return it.
-	if err := p.Delete(ctx, tenant, "alice/weather", "1.0.0"); err != nil {
+	if err := p.Delete(ctx, tenant, "L", "alice/weather", "1.0.0"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if err := waitUntilAbsent(t, p, tenant, emb.embed(queryFor("alice/weather")), "alice/weather"); err != nil {
@@ -192,8 +192,8 @@ func TestPinecone_Live_TenantIsolation(t *testing.T) {
 	tenantB := liveTenantPrefix + "_bob"
 	shared := liveCorpus()[0] // same (id, version), one per tenant
 	t.Cleanup(func() {
-		_ = p.Delete(ctx, tenantA, shared.id, shared.version)
-		_ = p.Delete(ctx, tenantB, shared.id, shared.version)
+		_ = p.Delete(ctx, tenantA, "L", shared.id, shared.version)
+		_ = p.Delete(ctx, tenantB, "L", shared.id, shared.version)
 	})
 	if err := p.Put(ctx, tenantA, "L", shared.id, shared.version, emb.embed(shared.text)); err != nil {
 		t.Fatalf("Put A: %v", err)
@@ -216,7 +216,7 @@ func TestPinecone_Live_TenantIsolation(t *testing.T) {
 	}
 	// Delete A's row, then a tenant-A query must return nothing for that id
 	// even though tenant B still holds the identical key.
-	if err := p.Delete(ctx, tenantA, shared.id, shared.version); err != nil {
+	if err := p.Delete(ctx, tenantA, "L", shared.id, shared.version); err != nil {
 		t.Fatalf("Delete A: %v", err)
 	}
 	if err := waitUntilAbsent(t, p, tenantA, emb.embed(shared.text), shared.id); err != nil {
@@ -241,7 +241,7 @@ func TestPinecone_Live_SelfEmbedding(t *testing.T) {
 	corpus := liveCorpus()
 	t.Cleanup(func() {
 		for _, a := range corpus {
-			_ = p.Delete(ctx, tenant, a.id, a.version)
+			_ = p.Delete(ctx, tenant, "L", a.id, a.version)
 		}
 	})
 	for _, a := range corpus {

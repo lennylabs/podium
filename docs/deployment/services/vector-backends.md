@@ -20,7 +20,7 @@ A filesystem-source registry has no registry-side vector search, because no regi
 
 ### Layer filtering
 
-Every vector the registry writes records the layer of the artifact or `DOMAIN.md` it embeds. A search asks the backend only for vectors of the layers the caller can see, and the backend applies that restriction before it selects the nearest vectors, so vectors of layers the caller cannot see do not change the caller's results. Each backend stores the layer as follows:
+Every vector the registry writes records the layer of the artifact or `DOMAIN.md` it embeds. On Pinecone, Weaviate Cloud, and Qdrant Cloud an ingest embeds no `DOMAIN.md`: it deletes a layer's embedding of a `DOMAIN.md` it stores new or changed, and `podium admin reembed` writes the embeddings. Until the deletion succeeds, the embedding is marked as pending deletion and `search_domains` does not read it; later ingests and the store retention sweep retry the deletion. A search asks the backend only for vectors of the layers the caller can see, and the backend applies that restriction before it selects the nearest vectors, so vectors of layers the caller cannot see do not change the caller's results. Each backend stores the layer as follows:
 
 | Backend | Where the layer is stored |
 |:--|:--|
@@ -29,6 +29,8 @@ Every vector the registry writes records the layer of the artifact or `DOMAIN.md
 | Pinecone | The `layer` metadata field, which the query filters with `$in`. |
 | Weaviate Cloud | The `layer` text property of each object, with `field` tokenization. |
 | Qdrant Cloud | The `layer` payload field. The registry creates keyword payload indexes on `tenant_id` and `layer` at startup. |
+
+When the store retention sweep purges an unregistered layer at the end of its recovery window, it deletes that layer's vectors from the backend first, and purges the layer's records only after the deletion succeeds: a `DELETE` by layer on pgvector and sqlite-vec, a list of the vector IDs under the layer's prefix and a delete by ID on Pinecone (an index that does not list by prefix gets a delete by metadata filter), a delete by payload filter on Qdrant Cloud, and a batch delete on Weaviate Cloud. Weaviate Cloud deletes by layer only from a collection whose `layer` property has `field` tokenization. A layer whose deletion fails is deferred alone and retried on the next run; the other layers purge.
 
 A search reads at most `PODIUM_VECTOR_SEARCH_MAX_ROWS` vectors, 1000 by default, across the requests it makes when the first request returns too few usable matches. The [configuration reference](../../reference/configuration) lists the variable.
 

@@ -94,7 +94,7 @@ func recordTakeover(ctx context.Context, req Request, id string, taken []store.T
 		return
 	}
 	for _, r := range taken {
-		if err := req.VectorDelete(ctx, req.TenantID, id, r.Version); err != nil {
+		if err := req.VectorDelete(ctx, req.TenantID, r.Layer, id, r.Version); err != nil {
 			log.Printf("ingest: tenant %s: delete the vector of %s@%s after the takeover: %v", req.TenantID, id, r.Version, err)
 		}
 	}

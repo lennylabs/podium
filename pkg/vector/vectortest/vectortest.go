@@ -32,6 +32,30 @@ func Suite(t *testing.T, dim int, f Factory) {
 	t.Run("FilterSelectsTopKAmongItsLayers", func(t *testing.T) { filterSelectsTopKAmongItsLayers(t, f(t), dim) })
 	t.Run("ZeroFilterMatchesNoRow", func(t *testing.T) { zeroFilterMatchesNoRow(t, f(t), dim) })
 	t.Run("UpsertReplacesLayer", func(t *testing.T) { upsertReplacesLayer(t, f(t), dim) })
+	t.Run("DeleteLayerRemovesOnlyThatLayer", func(t *testing.T) { deleteLayerRemovesOnlyThatLayer(t, f(t), dim) })
+}
+
+// Spec: §8.4 — DeleteLayer removes every row of the tenant written for the
+// layer, and no row of another layer or another tenant. An empty layer is
+// rejected, so the rows that record no layer are never removed by it.
+func deleteLayerRemovesOnlyThatLayer(t *testing.T, p vector.Provider, dim int) {
+	t.Helper()
+	ctx := context.Background()
+	v := unit(dim, 0)
+	var err error
+	for _, r := range []struct{ tenant, layer, id string }{
+		{"t1", "gone", "a"}, {"t1", "gone", "b"}, {"t1", "kept", "c"}, {"t2", "gone", "d"},
+	} {
+		err = errors.Join(err, p.Put(ctx, r.tenant, r.layer, r.id, "1.0.0", v))
+	}
+	err = errors.Join(err, p.DeleteLayer(ctx, "t1", "gone"))
+	t1, e1 := p.Query(ctx, "t1", v, 10, vector.AnyLayer())
+	t2, e2 := p.Query(ctx, "t2", v, 10, vector.AnyLayer())
+	empty := p.DeleteLayer(ctx, "t1", "")
+	got := fmt.Sprintf("%v|%s|%s|%v", errors.Join(err, e1, e2), describe(t1), describe(t2), errors.Is(empty, vector.ErrInvalidArgument))
+	if want := "<nil>|c@kept|d@gone|true"; got != want {
+		t.Errorf("errors|t1 rows|t2 rows|empty layer refused = %q, want %q", got, want)
+	}
 }
 
 // Spec: §4.7 — a layer filter is applied before the top K are selected: rows
@@ -168,7 +192,7 @@ func deleteRemovesVector(t *testing.T, p vector.Provider, dim int) {
 	ctx := context.Background()
 	v := unit(dim, 0)
 	_ = p.Put(ctx, "t1", "L", "a", "1.0.0", v)
-	if err := p.Delete(ctx, "t1", "a", "1.0.0"); err != nil {
+	if err := p.Delete(ctx, "t1", "L", "a", "1.0.0"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	matches, _ := p.Query(ctx, "t1", v, 5, vector.AnyLayer())

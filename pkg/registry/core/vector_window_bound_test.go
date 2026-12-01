@@ -116,7 +116,7 @@ func TestReembed_OnlyMissingRewritesLayerlessRows(t *testing.T) {
 	if rr.Succeeded != 1 {
 		t.Errorf("--only-missing re-embedded %d artifact(s), want the layerless one", rr.Succeeded)
 	}
-	stored, _, err := v.StoredVector(ctx, "t", "pub/x", "1.0.0")
+	stored, _, err := v.StoredVector(ctx, "t", "L", "pub/x", "1.0.0")
 	if err != nil || len(stored) != dim {
 		t.Fatalf("StoredVector after the re-embed: %v", err)
 	}

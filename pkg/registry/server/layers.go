@@ -49,6 +49,11 @@ const DefaultMaxUserLayers = 3
 // implicitly visible only to the registrant.
 type LayerEndpoint struct {
 	store store.Store
+	// vectorReset deletes a layer ID's vectors after a registration over a
+	// row the store did not hold live (§8.4); nil deletes nothing.
+	vectorReset LayerVectorResetFunc
+	// recovery bounds restore to the §8.4 recovery window.
+	recovery recoveryWindow
 	// tenantID is the tenant a single-tenant endpoint serves. A multi-tenant
 	// endpoint never reads it, because the tenant there is the one §6.3.1
 	// routes each request to; tenant is its only reader.
@@ -2267,7 +2272,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		cfg.WebhookSecret = secret
 	}
 
-	if err := e.store.PutLayerConfig(r.Context(), cfg); err != nil {
+	if err := e.writeRegistration(r.Context(), cfg, stored, exists); err != nil {
 		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 		return
 	}
@@ -2322,6 +2327,11 @@ func (e *LayerEndpoint) list(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 		return
 	}
+	if r.URL.Query().Get("deleted") == "true" {
+		// Spec: §8.4 — only layers still within the recovery window are
+		// restorable, so only they are listed.
+		layers = e.recovery.withinWindow(layers)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, tenantID, caller, layers)})
 }
 
@@ -2374,6 +2384,12 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found || e.hiddenFromWriter(r, tenantID, cfg) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no recoverable layer: "+id)
+		return
+	}
+	// Spec: §8.4 — a layer past its recovery window is not restorable: the
+	// store retention sweep can already have deleted its vectors.
+	if !e.recovery.recoverable(cfg) {
+		writeError(w, http.StatusNotFound, "registry.not_found", "no recoverable layer: "+id+": its recovery window has ended")
 		return
 	}
 	// spec: §7.3.1 — the layer-write authorization rule, evaluated against

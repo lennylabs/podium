@@ -266,7 +266,7 @@ func attestationStorage(t *testing.T, s store.Store) {
 	// A purge deletes the links of the versions it removes and then each
 	// bundle no version links.
 	must(t, s.SoftDeleteArtifacts(ctx, "t", "L", []string{"b"}, at, ""))
-	_, err = s.PurgeExpiredLayerDeletions(ctx, at.Add(time.Hour))
+	_, err = PurgeExpired(ctx, s, at.Add(time.Hour))
 	must(t, err)
 	left, err := s.ListAttestations(ctx, "t")
 	must(t, err)

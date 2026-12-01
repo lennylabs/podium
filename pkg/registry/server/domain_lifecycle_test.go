@@ -14,6 +14,7 @@ import (
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/store/storetest"
 )
 
 // writeTree writes each file of files, by slash-separated path, under root.
@@ -99,7 +100,7 @@ func TestDomain_RecordsGoWithAnUnregisteredLayer(t *testing.T) {
 			if code, body := lifecycleCall(t, http.MethodDelete, base+"/v1/layers?id=notes", "alice", false, nil); code != http.StatusOK {
 				t.Fatalf("unregister: %d %s", code, body)
 			}
-			if _, err := st.PurgeExpiredLayerDeletions(ctx, time.Now().Add(time.Hour)); err != nil {
+			if _, err := storetest.PurgeExpired(ctx, st, time.Now().Add(time.Hour)); err != nil {
 				t.Fatal(err)
 			}
 			registerGitLayer(t, base, "bob", "notes")

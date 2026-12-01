@@ -50,6 +50,9 @@ const (
 	EventLayerHistoryRewritten EventType = "layer.history_rewritten"
 	EventLayerConfigChanged    EventType = "layer.config_changed"
 	EventLayerUserRegistered   EventType = "layer.user_registered"
+	// EventLayerPurgeDeferred records a §8.4 sweep that deferred the purge of an
+	// expired unregistered layer because its vectors could not be deleted.
+	EventLayerPurgeDeferred EventType = "layer.purge_deferred"
 	// The §4.7.11 attestation events of an ingest cycle and of a mark reset.
 	EventLayerAttestationVerified  EventType = "layer.attestation_verified"
 	EventLayerAttestationFailed    EventType = "layer.attestation_failed"
@@ -115,6 +118,7 @@ func AllEventTypes() []EventType {
 		EventLayerHistoryRewritten,
 		EventLayerConfigChanged,
 		EventLayerUserRegistered,
+		EventLayerPurgeDeferred,
 		EventLayerAttestationVerified,
 		EventLayerAttestationFailed,
 		EventLayerAttestationMarkReset,

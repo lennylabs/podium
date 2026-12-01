@@ -11,7 +11,7 @@ import (
 
 // StoredVector reads the embedding of the (tenant, id, version) row and the
 // model it is tagged with.
-func (p *PgVector) StoredVector(ctx context.Context, tenantID, artifactID, version string) ([]float32, string, error) {
+func (p *PgVector) StoredVector(ctx context.Context, tenantID, _, artifactID, version string) ([]float32, string, error) {
 	var literal, model string
 	err := p.db.QueryRowContext(ctx, `
 		SELECT embedding::text, model_id

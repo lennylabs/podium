@@ -22,7 +22,7 @@ func TestBuildVectorDelete(t *testing.T) {
 			t.Fatalf("Put: %v", err)
 		}
 	}
-	if err := buildVectorDelete(vec)(ctx, "t", "ops/x", "1.0.0"); err != nil {
+	if err := buildVectorDelete(vec)(ctx, "t", "ops", "ops/x", "1.0.0"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	matches, err := vec.Query(ctx, "t", []float32{1, 0}, 10, vector.AnyLayer())

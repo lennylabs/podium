@@ -1790,7 +1790,7 @@ podium admin erase <user-id> --salt <salt> --local --operator <admin-id> [--audi
 
 | Mode | Effect |
 |:--|:--|
-| Registry (default) | Calls `/v1/admin/erase`. Requires `--registry`. The registry unregisters and purges the user's owned layers. When the registry's audit list names a file destination, it also redacts the user identity in the audit records of the tenant the request acts in. The authenticated session identifies the invoking admin. |
+| Registry (default) | Calls `/v1/admin/erase`. Requires `--registry`. The registry unregisters and purges the user's owned layers. The store retention sweep deletes the layers' search vectors before it purges their records; while the vector backend cannot delete them, the purge is deferred and retried at each sweep, and each deferral increments `podium_layer_purge_deferred_total` and records a `layer.purge_deferred` event in the tenant's audit stream. When the registry's audit list names a file destination, it also redacts the user identity in the audit records of the tenant the request acts in. The authenticated session identifies the invoking admin. |
 | Local (`--local` or `--audit-path`) | Rewrites an audit log file directly. Requires `--operator`. Every tombstone uses the one `--salt` supplied. |
 
 Registry form:

@@ -49,6 +49,9 @@ type SourceIngestOptions struct {
 	Embedder        EmbedderFunc
 	VectorPut       VectorPutFunc
 	DomainVectorPut DomainVectorPutFunc
+	// DomainVectorDelete deletes a layer's stale DOMAIN.md embedding. See
+	// ingest.Request.DomainVectorDelete.
+	DomainVectorDelete DomainVectorDeleteFunc
 	// VectorDelete removes the vectors of the versions the §4.6 takeover
 	// deleted. See ingest.Request.VectorDelete.
 	VectorDelete VectorDeleteFunc
@@ -277,6 +280,7 @@ func runClaimedCycle(ctx context.Context, st store.Store, provider source.Provid
 		VectorPut:                  opts.VectorPut,
 		VectorDelete:               opts.VectorDelete,
 		DomainVectorPut:            opts.DomainVectorPut,
+		DomainVectorDelete:         opts.DomainVectorDelete,
 		PublishEvent:               opts.PublishEvent,
 		AuditEmit:                  opts.AuditEmit,
 		CallerID:                   opts.CallerID,

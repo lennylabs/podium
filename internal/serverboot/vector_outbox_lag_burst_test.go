@@ -89,8 +89,11 @@ func newRecoverableVector(dim int) *recoverableVector {
 func (r *recoverableVector) ID() string      { return "recoverable-memory" }
 func (r *recoverableVector) Dimensions() int { return r.inner.Dimensions() }
 func (r *recoverableVector) Close() error    { return r.inner.Close() }
-func (r *recoverableVector) Delete(ctx context.Context, t, id, v string) error {
-	return r.inner.Delete(ctx, t, id, v)
+func (r *recoverableVector) Delete(ctx context.Context, t, layerID, id, v string) error {
+	return r.inner.Delete(ctx, t, layerID, id, v)
+}
+func (r *recoverableVector) DeleteLayer(ctx context.Context, t, layerID string) error {
+	return r.inner.DeleteLayer(ctx, t, layerID)
 }
 func (r *recoverableVector) Query(ctx context.Context, t string, v []float32, k int, f vector.Filter) ([]vector.Match, error) {
 	return r.inner.Query(ctx, t, v, k, f)
@@ -192,7 +195,7 @@ func TestVectorOutbox_LagSignalUnderBurstThenDrains(t *testing.T) {
 		},
 		DomainVectorPut: func(c context.Context, tid, layerID, p string, v []float32) error {
 			if v == nil {
-				return vec.Delete(c, tid, p, core.DomainVectorVersion(layerID))
+				return vec.Delete(c, tid, "L", p, core.DomainVectorVersion(layerID))
 			}
 			return vec.Put(c, tid, layerID, p, core.DomainVectorVersion(layerID), v)
 		},

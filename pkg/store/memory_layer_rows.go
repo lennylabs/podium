@@ -89,33 +89,6 @@ func (s *Memory) purgeLayerRowsLocked(tenantID, layerID string) {
 	s.deps[tenantID] = kept
 }
 
-// purgeExpiredRowsLocked deletes every row tombstoned before before, which
-// ends the window of a row tombstoned in a live layer on its own clock. The
-// caller holds s.mu.
-//
-// Spec: §7.3.1 (Removed artifacts), §8.4
-func (s *Memory) purgeExpiredRowsLocked(before time.Time) {
-	for key, rec := range s.manifests {
-		if rec.DeletedAt != nil && rec.DeletedAt.Before(before) {
-			delete(s.manifests, key)
-		}
-	}
-	for key, d := range s.domains {
-		if d.deletedAt != nil && d.deletedAt.Before(before) {
-			delete(s.domains, key)
-		}
-	}
-	for tenant, edges := range s.deps {
-		kept := edges[:0]
-		for _, e := range edges {
-			if e.deletedAt == nil || !e.deletedAt.Before(before) {
-				kept = append(kept, e)
-			}
-		}
-		s.deps[tenant] = kept
-	}
-}
-
 // TombstoneUnservedRows tombstones the live rows of rows, across every
 // tenant, that a layer the store holds soft-deleted contributed, with that
 // layer's unregister time, and those of a layer the store does not hold,

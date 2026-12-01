@@ -68,6 +68,17 @@ func OpenSQLiteVec(cfg SQLiteVecConfig) (*SQLiteVec, error) {
 	if dsn == "" {
 		dsn = ":memory:"
 	}
+	// The backend shares its file with the SQLite metadata store, and its
+	// transactions read before they write, so each starts with BEGIN
+	// IMMEDIATE and waits for the store's writer under the busy timeout
+	// rather than failing its lock upgrade at once.
+	if dsn != ":memory:" {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		dsn += sep + "_txlock=immediate"
+	}
 	db, err := sql.Open("sqlite3-with-vec", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -345,7 +356,7 @@ func (v *SQLiteVec) PurgeModelExcept(ctx context.Context, tenantID, modelID stri
 
 // Delete removes the (tenant, id, version) row from both the index
 // and the vec0 table.
-func (v *SQLiteVec) Delete(ctx context.Context, tenantID, artifactID, version string) error {
+func (v *SQLiteVec) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
 	tx, err := v.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -367,6 +378,33 @@ func (v *SQLiteVec) Delete(ctx context.Context, tenantID, artifactID, version st
 	}
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM vec_index WHERE rowid = ?`, rowid); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// DeleteLayer removes every index row of the tenant written for layerID and
+// its vec0 row, in one transaction.
+//
+// Spec: §8.4
+func (v *SQLiteVec) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	tx, err := v.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM vec_artifacts WHERE rowid IN (
+			SELECT rowid FROM vec_index WHERE tenant_id = ? AND layer = ?)`,
+		tenantID, layerID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM vec_index WHERE tenant_id = ? AND layer = ?`,
+		tenantID, layerID); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -1,0 +1,193 @@
+package serverboot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/lennylabs/podium/pkg/registry/core"
+	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/vector"
+)
+
+// purgeExpiredRemovals purges, tenant by tenant, the versions and DOMAIN.md
+// records soft-deleted before cutoff while their layer stays registered,
+// after it deletes their vectors. A row that a §7.3.1 removal, a registration
+// over its layer's ID, or the unserved-row pass soft-deleted keeps its vector
+// until this purge, and no search reads it in the meantime; deleting the
+// vector before the row means no row stored again later under the same key
+// is ranked by a vector of earlier content. A tenant whose deletion fails, or whose purge meets a
+// backend that did not open, is deferred alone and reported as a deferred
+// layer purge; the next sweep retries it.
+//
+// Spec: §8.4
+func (r storeRetention) purgeExpiredRemovals(ctx context.Context, cutoff time.Time) {
+	tenants, err := r.st.ListTenants(ctx)
+	if err != nil {
+		logRetentionErr("purge removed artifacts: list tenants", err)
+		return
+	}
+	purged := 0
+	for _, t := range tenants {
+		// A shutdown that cancels the sweep stops it between tenants.
+		if ctx.Err() != nil {
+			return
+		}
+		due, err := store.SelectExpiredRemovals(ctx, r.st, t.ID, cutoff)
+		if err != nil {
+			logRetentionErr("purge removed artifacts of tenant "+t.ID, err)
+			continue
+		}
+		purged += r.purgeTenantRemovals(ctx, t.ID, due)
+	}
+	if purged > 0 {
+		log.Printf("store retention: purged %d removed artifact version(s)", purged)
+	}
+}
+
+// purgeTenantRemovals deletes the vectors of one tenant's selected rows,
+// purges exactly those rows, and returns the number of versions it purged.
+// Whatever the outcome (a purge, a deferral, a purge error, or a shutdown that
+// cancelled ctx), it then writes again the vectors of the rows whose vectors
+// it deleted and that the store serves, because no later sweep selects a
+// served row.
+//
+// Spec: §8.4
+func (r storeRetention) purgeTenantRemovals(ctx context.Context, tenant string, due store.RemovedRows) int {
+	deleted, layerID, err := r.deleteRemovalVectors(ctx, tenant, due)
+	defer r.rewriteServedVectors(ctx, tenant, deleted)
+	if err != nil {
+		r.deferPurge(ctx, purgeOfRemovedVersions, tenant, layerID, err)
+		return 0
+	}
+	n, err := r.st.PurgeExpiredArtifactRemovals(ctx, tenant, due)
+	if err != nil {
+		logRetentionErr("purge removed artifacts of tenant "+tenant, err)
+		return 0
+	}
+	return n
+}
+
+// servedVectorWriter writes again the vectors of the rows the store serves
+// among the ones it is given. The registry implements it.
+type servedVectorWriter interface {
+	RewriteServedVectors(ctx context.Context, tenantID string, rows store.RemovedRows) []core.ReembedFailure
+}
+
+// rewriteServedVectors writes again the vector of each row in deleted that
+// the store serves: an ingest that stored the row between the selection and
+// the purge can have written its vector before the sweep deleted it, and the
+// purge keeps a served row. After a shutdown cancelled ctx it writes on a
+// context detached from the cancellation whose deadline is the end of the
+// writers' shutdown phase, the time the shutdown stops waiting for the sweep.
+// Each row it cannot write is logged and stays without a vector
+// until a re-embed, as after an ingest whose embedding failed.
+//
+// Spec: §8.4
+func (r storeRetention) rewriteServedVectors(ctx context.Context, tenant string, deleted store.RemovedRows) {
+	if r.rewrite == nil || r.vec == nil || (len(deleted.Versions) == 0 && len(deleted.Domains) == 0) {
+		return
+	}
+	if ctx.Err() != nil {
+		end := time.Now().Add(defaultShutdownTimeout)
+		if r.shutdownDeadline != nil {
+			end = r.shutdownDeadline()
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(context.WithoutCancel(ctx), end)
+		defer cancel()
+	}
+	for _, f := range r.rewrite.RewriteServedVectors(ctx, tenant, deleted) {
+		log.Printf("store retention: write the vector of %s@%s in tenant %s again: %s; it is served without a vector until `podium admin reembed` writes it",
+			f.ArtifactID, f.Version, tenant, r.redact.text(errors.New(f.Reason)))
+	}
+}
+
+// deleteRemovalVectors deletes the vector of each version, under the layer
+// the version names, the domain embedding of each DOMAIN.md record, under the
+// layer the record names, and, on a backend that keeps them apart, the vector
+// written without a layer under each key. It returns the rows whose
+// deletion it started, the failing one included, because a deletion that
+// failed can have removed part of what it deletes, and the layer of the row
+// whose deletion failed, for the deferral report. A nil backend has nothing
+// to delete unless the configured backend did not open.
+func (r storeRetention) deleteRemovalVectors(ctx context.Context, tenant string, due store.RemovedRows) (store.RemovedRows, string, error) {
+	var deleted store.RemovedRows
+	if len(due.Versions) == 0 && len(due.Domains) == 0 {
+		return deleted, "", nil
+	}
+	if r.vec == nil {
+		if !r.vecOpenFailed {
+			return deleted, "", nil
+		}
+		if len(due.Versions) > 0 {
+			return deleted, due.Versions[0].Layer, errVectorBackendUnavailable
+		}
+		return deleted, due.Domains[0].Layer, errVectorBackendUnavailable
+	}
+	layerless, _ := r.vec.(vector.LayerlessDeleter)
+	del := func(layerID, key, version, legacyVersion string) error {
+		if err := r.vec.Delete(ctx, tenant, layerID, key, version); err != nil {
+			return fmt.Errorf("delete the vector of %s@%s: %w", key, version, err)
+		}
+		if layerless == nil {
+			return nil
+		}
+		if err := layerless.DeleteLayerless(ctx, tenant, key, legacyVersion); err != nil {
+			return fmt.Errorf("delete the layerless vector of %s@%s: %w", key, legacyVersion, err)
+		}
+		return nil
+	}
+	for _, m := range due.Versions {
+		deleted.Versions = append(deleted.Versions, m)
+		if err := del(m.Layer, m.ArtifactID, m.Version, m.Version); err != nil {
+			return deleted, m.Layer, err
+		}
+	}
+	for _, d := range due.Domains {
+		deleted.Domains = append(deleted.Domains, d)
+		if err := del(d.Layer, d.Path, core.DomainVectorVersion(d.Layer), legacyDomainVersion); err != nil {
+			return deleted, d.Layer, err
+		}
+	}
+	return deleted, "", nil
+}
+
+// retryPendingDomainEmbeddingDeletes deletes, in every tenant, each DOMAIN.md
+// embedding marked as pending deletion and clears its mark once the vector
+// store confirms the deletion. An ingest marks an embedding before it stores
+// a new, changed, or revived record on a backend whose ingest embeds no
+// DOMAIN.md; a deletion that failed there is retried here and by the layer's
+// next ingest, so the mark never outlives a working backend. search_domains
+// reads no marked embedding in the meantime.
+//
+// Spec: §4.7 (Domain embeddings)
+func (r storeRetention) retryPendingDomainEmbeddingDeletes(ctx context.Context) {
+	if r.vec == nil {
+		return
+	}
+	tenants, err := r.st.ListTenants(ctx)
+	if err != nil {
+		logRetentionErr("retry pending DOMAIN.md embedding deletions: list tenants", err)
+		return
+	}
+	for _, t := range tenants {
+		pending, err := r.st.ListDomainEmbeddingsPending(ctx, t.ID)
+		if err != nil {
+			logRetentionErr("retry pending DOMAIN.md embedding deletions of tenant "+t.ID, err)
+			continue
+		}
+		for _, k := range pending {
+			err := r.vec.Delete(ctx, t.ID, k.Layer, k.Path, core.DomainVectorVersion(k.Layer))
+			if err == nil {
+				err = r.st.SetDomainEmbeddingPending(ctx, t.ID, k, false)
+			}
+			if err != nil {
+				log.Printf("store retention: delete the DOMAIN.md embedding of %s in layer %s of tenant %s: %s; it stays pending",
+					k.Path, k.Layer, t.ID, r.redact.text(err))
+			}
+		}
+	}
+}

@@ -165,11 +165,28 @@ func (m *Memory) PurgeModelExcept(_ context.Context, tenantID, modelID string) (
 
 // Delete removes the vector for (tenant, id, version). Missing key
 // is a no-op.
-func (m *Memory) Delete(_ context.Context, tenantID, artifactID, version string) error {
+func (m *Memory) Delete(_ context.Context, tenantID, _, artifactID, version string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if bucket, ok := m.rows[tenantID]; ok {
 		delete(bucket, memKey(artifactID, version))
+	}
+	return nil
+}
+
+// DeleteLayer removes every row of the tenant written for layerID.
+//
+// Spec: §8.4
+func (m *Memory) DeleteLayer(_ context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, row := range m.rows[tenantID] {
+		if row.layer == layerID {
+			delete(m.rows[tenantID], k)
+		}
 	}
 	return nil
 }

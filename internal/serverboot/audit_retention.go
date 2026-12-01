@@ -98,6 +98,7 @@ var operationalEventTypes = []audit.EventType{
 	audit.EventLayerHistoryRewritten,
 	audit.EventLayerConfigChanged,
 	audit.EventLayerUserRegistered,
+	audit.EventLayerPurgeDeferred,
 	audit.EventLayerAttestationVerified,
 	audit.EventLayerAttestationFailed,
 	audit.EventLayerAttestationMarkReset,

@@ -23,10 +23,16 @@ type SQLite struct {
 // ":memory:" for an in-memory database. The schema is applied on every
 // open; existing schemas are unchanged thanks to IF NOT EXISTS.
 func OpenSQLite(path string) (*SQLite, error) {
-	dsn := path + "?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=ON"
+	// Every transaction the store opens writes, and most read a row before
+	// they write it. _txlock=immediate starts each with BEGIN IMMEDIATE,
+	// which takes the write lock up front under the busy timeout. A deferred
+	// transaction takes it at its first write instead, and SQLite fails that
+	// upgrade at once with "database is locked", without the busy timeout,
+	// while another connection or process writes the file.
+	dsn := path + "?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=ON&_txlock=immediate"
 	memory := path == ":memory:"
 	if memory {
-		dsn = "file::memory:?cache=shared&_busy_timeout=5000"
+		dsn = "file::memory:?cache=shared&_busy_timeout=5000&_txlock=immediate"
 	}
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
@@ -181,6 +187,7 @@ func (s *SQLite) applySchema() error {
 			next_retry_at TEXT NOT NULL,
 			last_error TEXT NOT NULL DEFAULT '',
 			layer TEXT NOT NULL DEFAULT '',
+			held INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant_id, artifact_id, version)
 		)`,
 		`CREATE TABLE IF NOT EXISTS data_migrations (
@@ -238,13 +245,17 @@ func (s *SQLite) applySchema() error {
 			ON domains(tenant_id, path)`,
 		`CREATE INDEX IF NOT EXISTS idx_deps_to
 			ON dependencies(tenant_id, to_artifact)`,
-		`CREATE INDEX IF NOT EXISTS idx_vector_pending_next_retry
-			ON vector_pending(next_retry_at)`,
+		// The drain reads due rows by the fixed-width form of next_retry_at
+		// (timeKey), which an index on the bare column cannot serve, so the
+		// index is on that expression and the bare-column one goes.
+		`CREATE INDEX IF NOT EXISTS idx_vector_pending_due
+			ON vector_pending(` + timeKey(`?`, "next_retry_at") + `)`,
+		`DROP INDEX IF EXISTS idx_vector_pending_next_retry`,
 	}
 	indexStmts = append(indexStmts, scimIndexStmts...)
 	// Spec: §4.7.11 (Attestation storage, Root record).
 	// Spec: §4.7 — the layerless-vector mark of a tenant.
-	tableStmts = append(tableStmts, vectorLayerMarksTable, vectorLayerRepairsTable)
+	tableStmts = append(tableStmts, vectorLayerMarksTable, vectorLayerRepairsTable, domainEmbeddingsPendingTable)
 	tableStmts = append(tableStmts, attestationTableStmts("BLOB", "TEXT")...)
 	tableStmts = append(tableStmts, rootRecordTableStmt("attestation_roots", "TEXT"))
 	// Spec: §6.3.1 — the SCIM directory of each tenant.
@@ -556,7 +567,7 @@ func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pe
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '')
 		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
 			layer = excluded.layer, text = excluded.text, enqueued_at = excluded.enqueued_at,
-			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = ''`,
+			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = '', held = 0`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
 		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano), pending.Attempts,
 		pending.NextRetryAt.UTC().Format(time.RFC3339Nano))
@@ -737,17 +748,23 @@ func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestR
 	return tx.Commit()
 }
 
+// sqliteDueVectorPending reads the outbox rows due at a bound, oldest first.
+// It compares the fixed-width form of next_retry_at, which
+// idx_vector_pending_due indexes, so a drain pass reads the due rows rather
+// than the whole table.
+var sqliteDueVectorPending = `
+		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error
+		FROM vector_pending
+		WHERE ` + timeKey(`?`, "next_retry_at") + ` <= ?
+		ORDER BY ` + timeKey(`?`, "enqueued_at") + ` ASC
+		LIMIT ?`
+
 // ListVectorPending returns up to limit eligible outbox rows, oldest first.
 func (s *SQLite) ListVectorPending(ctx context.Context, limit int, now time.Time) ([]VectorPending, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error
-		FROM vector_pending
-		WHERE next_retry_at <= ?
-		ORDER BY enqueued_at ASC
-		LIMIT ?`, now.UTC().Format(time.RFC3339Nano), limit)
+	rows, err := s.db.QueryContext(ctx, sqliteDueVectorPending, timeBound(`?`, now), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -807,9 +824,22 @@ func (s *SQLite) MarkVectorPendingDone(ctx context.Context, tenantID, artifactID
 func (s *SQLite) MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
 	_, err := s.db.ExecContext(ctx, `
 		UPDATE vector_pending
-		SET attempts = attempts + 1, next_retry_at = ?, last_error = ?
+		SET attempts = attempts + 1, next_retry_at = ?, last_error = ?, held = 0
 		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
 		nextRetryAt.UTC().Format(time.RFC3339Nano), errMsg, tenantID, artifactID, version)
+	return err
+}
+
+// MarkVectorPendingHeld records that the drain held the row for an
+// unregistered layer.
+//
+// Spec: §4.7
+func (s *SQLite) MarkVectorPendingHeld(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE vector_pending
+		SET attempts = attempts + 1, next_retry_at = ?, last_error = ?, held = 1
+		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
+		nextRetryAt.UTC().Format(time.RFC3339Nano), reason, tenantID, artifactID, version)
 	return err
 }
 
@@ -818,7 +848,7 @@ func (s *SQLite) VectorOutboxStats(ctx context.Context) (int, time.Time, error) 
 	var depth int
 	var oldest sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*), MIN(enqueued_at) FROM vector_pending`).Scan(&depth, &oldest)
+		SELECT COUNT(*), MIN(enqueued_at) FROM vector_pending WHERE held = 0`).Scan(&depth, &oldest)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -994,8 +1024,8 @@ func (s *SQLite) PurgeDeprecatedManifests(ctx context.Context, before time.Time)
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `
 		DELETE FROM manifests
-		WHERE deprecated = 1 AND deprecated_at IS NOT NULL AND deprecated_at < ?`,
-		before.UTC().Format(time.RFC3339Nano))
+		WHERE deprecated = 1 AND deprecated_at IS NOT NULL AND `+timeKey(`?`, "deprecated_at")+` < ?`,
+		timeBound(`?`, before))
 	if err != nil {
 		return 0, err
 	}
@@ -1254,6 +1284,19 @@ func (s *SQLite) IsOperator(ctx context.Context, identity string) (bool, error) 
 //
 // Spec: §8.4
 func (s *SQLite) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
+	return s.putLayerConfig(ctx, cfg, false)
+}
+
+// PutLayerConfigUnlessLive is PutLayerConfig that writes nothing and returns
+// ErrLayerLive when the store holds the row live, in the same transaction.
+//
+// Spec: §8.4
+func (s *SQLite) PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error {
+	return s.putLayerConfig(ctx, cfg, true)
+}
+
+// putLayerConfig is the registration write; unlessLive refuses a live row.
+func (s *SQLite) putLayerConfig(ctx context.Context, cfg LayerConfig, unlessLive bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1266,6 +1309,9 @@ func (s *SQLite) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 		deleted = sql.NullString{String: time.Now().UTC().Format(time.RFC3339Nano), Valid: true}
 	case err != nil:
 		return err
+	}
+	if unlessLive && !deleted.Valid {
+		return ErrLayerLive
 	}
 	if deleted.Valid {
 		if err := sqliteTombstoneLayerRows(ctx, tx, cfg.TenantID, cfg.ID, deleted.String); err != nil {
@@ -1524,62 +1570,6 @@ func (s *SQLite) ListDeletedLayerConfigs(ctx context.Context, tenantID string) (
 		out = append(out, cfg)
 	}
 	return out, rows.Err()
-}
-
-// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers, their
-// artifacts, and their §8.7 usage counts whose deleted_at predates `before`
-// (§8.4 30-day window end).
-func (s *SQLite) PurgeExpiredLayerDeletions(ctx context.Context, before time.Time) (int, error) {
-	cutoff := before.UTC().Format(time.RFC3339Nano)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	// Spec: §8.4 — every row of a purged layer goes, a live one included, so
-	// no later holder of the ID is served it, and a row tombstoned in a live
-	// layer ends its window on its own clock.
-	for _, table := range layerRowTables {
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM `+table+`
-			WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff); err != nil {
-			return 0, err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM `+table+`
-			WHERE (tenant_id, layer) IN (
-				SELECT tenant_id, id FROM layer_configs
-				WHERE deleted_at IS NOT NULL AND deleted_at < ?)`, cutoff); err != nil {
-			return 0, err
-		}
-	}
-	// Spec: §8.7 — the counts are keyed by layer identifier, so they go with
-	// the layer; left behind, they would report to a later layer that
-	// reuses the identifier.
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM usage_daily
-		WHERE (tenant_id, layer) IN (
-			SELECT tenant_id, id FROM layer_configs
-			WHERE deleted_at IS NOT NULL AND deleted_at < ?)`, cutoff); err != nil {
-		return 0, err
-	}
-	res, err := tx.ExecContext(ctx, `
-		DELETE FROM layer_configs
-		WHERE deleted_at IS NOT NULL AND deleted_at < ?`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if err := sweepAttestations(ctx, tx); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return int(n), nil
 }
 
 // parseCreatedAtText reads the created_at column of a SQLite layer row, the

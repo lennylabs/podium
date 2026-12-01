@@ -315,8 +315,8 @@ These variables tune the outbox through which a managed backend receives vectors
 |:--|:--|:--|:--|
 | `PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS` | integer | `5` | Interval between drain passes. |
 | `PODIUM_VECTOR_OUTBOX_BATCH` | integer | `50` | Rows drained per pass. |
-| `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the registry records `vector.outbox_lagging`. |
-| `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the registry records `vector.outbox_lagging`. |
+| `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
+| `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
 
 This variable bounds the vector backend reads of one search, on every vector backend. It is an environment variable only.
 
@@ -438,6 +438,14 @@ These settings are environment variables only.
 | `PODIUM_STORE_RETENTION_INTERVAL_SECONDS` | integer | `86400` | Interval between store retention sweeps. `0` disables the sweeps. |
 | `PODIUM_DEPRECATED_RETENTION_DAYS` | integer | `90` | Days after an artifact version is deprecated before a sweep purges it. |
 | `PODIUM_LAYER_RECOVERY_DAYS` | integer | `30` | Days an unregistered layer stays restorable with `podium layer restore`, and an artifact removed from its layer's source stays restorable by putting its folder back and reingesting, before a sweep purges it. |
+
+## Shutdown
+
+This setting is an environment variable only. A value that does not parse, or that is shorter than `1s`, refuses startup with `config.invalid`. `podium config show --server` reports it as `shutdown.timeout`, and an invalid value as set, marked `(invalid)`, with the refusal as a warning.
+
+| Variable | Type | Default | Description |
+|:--|:--|:--|:--|
+| `PODIUM_SHUTDOWN_TIMEOUT` | duration | `15s` | Longest a stopping registry drains the requests in flight, waits for the ingest cycles that trust policy changes requested, and waits for the store retention sweep and the vector layer repair it runs in the background, each in turn. The wait for the background work ends one deadline after the earlier of the start of that wait and the first work the retention sweep does after the shutdown stopped it, and that work ends by the same time. When the wait ends at the deadline with work still running, the registry logs a line that starts with `shutdown: stopped waiting` and names it. A call that work still makes fails once the registry closes its stores on SQLite, Postgres, sqlite-vec, and pgvector; on Pinecone, Weaviate Cloud, and Qdrant Cloud it continues until its own deadline or until the process exits. |
 
 ## Quotas
 

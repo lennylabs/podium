@@ -585,9 +585,10 @@ type Store interface {
 	// Domains (§4.5 DOMAIN.md composition). A DOMAIN.md record follows the
 	// lifecycle of the manifest rows of its layer (§7.3.1 Removed artifacts,
 	// §8.4): DeleteLayerConfig tombstones the layer's records with the
-	// layer, RestoreLayerConfig clears the tombstones the unregister set, and
-	// PurgeExpiredLayerDeletions deletes every record of a purged layer and
-	// every record tombstoned before its cutoff.
+	// layer, RestoreLayerConfig clears the tombstones the unregister set,
+	// PurgeExpiredLayer deletes every record of a purged layer, and
+	// PurgeExpiredArtifactRemovals every record of a registered layer
+	// tombstoned before its cutoff.
 	//
 	// PutDomain upserts the record for a (tenant, layer, path) as a live
 	// record. With a non-empty claim it applies only while the live layer
@@ -605,6 +606,11 @@ type Store interface {
 	// tombstoned record and every record of a layer the store holds
 	// soft-deleted.
 	ListDomains(ctx context.Context, tenantID string) ([]DomainRecord, error)
+	// ListDomainsIncludingDeleted returns every DOMAIN.md record of the
+	// tenant, live or tombstoned, with its tombstone, whatever its layer's
+	// state: the §8.4 retention sweep reads it to delete the embeddings of the
+	// records it purges.
+	ListDomainsIncludingDeleted(ctx context.Context, tenantID string) ([]StoredDomain, error)
 
 	// Dependencies
 	//
@@ -709,13 +715,33 @@ type Store interface {
 	// same endpoints, kind, and layer is stored, in one transaction (§8.4).
 	// A tenant that holds no such edge by then is left unchanged.
 	RebuildLegacyEdges(ctx context.Context, tenantID string, edges []VersionEdge) (LegacyEdgeRebuild, error)
-	// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers whose
-	// DeletedAt predates `before` with every manifest row of those layers,
-	// live or soft-deleted, and every soft-deleted manifest row whose
-	// DeletedAt predates it, whether a layer unregistration or a §7.3.1
-	// removed-artifact ingest tombstoned the row, ending the §8.4 recovery
-	// window. Returns the number of layers removed.
-	PurgeExpiredLayerDeletions(ctx context.Context, before time.Time) (int, error)
+	// PurgeExpiredLayer hard-deletes one layer soft-deleted before `before`:
+	// its layer row, every row it contributed to the layer row tables (its
+	// versions and dependency edges, live or soft-deleted), its §8.7 usage
+	// counts, and its §4.7.2 vector outbox rows, and then the attestation
+	// bundles no version links. It reports false, changing nothing, when the
+	// layer is not soft-deleted before the cutoff. The §8.4 sweep calls it per
+	// layer after the layer's vectors are deleted, so a layer whose vector
+	// deletion fails is deferred alone.
+	PurgeExpiredLayer(ctx context.Context, tenantID, layerID string, before time.Time) (bool, error)
+	// PurgeExpiredArtifactRemovals hard-deletes, in one tenant, the versions
+	// and DOMAIN.md records rows lists that are still soft-deleted in a layer
+	// the store does not hold soft-deleted, and the dependency edges
+	// tombstoned before rows.EdgesBefore in such a layer. The §8.4 sweep
+	// selects the rows with SelectExpiredRemovals and deletes their vectors
+	// first, so the purge acts on exactly the rows whose vectors it deleted.
+	// Returns the number of versions removed.
+	PurgeExpiredArtifactRemovals(ctx context.Context, tenantID string, rows RemovedRows) (int, error)
+	// SetDomainEmbeddingPending marks or clears the pending deletion of one
+	// layer's DOMAIN.md embedding at a path (§4.7).
+	SetDomainEmbeddingPending(ctx context.Context, tenantID string, key DomainKey, pending bool) error
+	// ListDomainEmbeddingsPending returns the tenant's marked embeddings.
+	ListDomainEmbeddingsPending(ctx context.Context, tenantID string) ([]DomainKey, error)
+	// PutLayerConfigUnlessLive is PutLayerConfig for a registration over a
+	// row the store does not hold live: it writes cfg only while the row is
+	// absent or soft-deleted, in one store write, and returns ErrLayerLive,
+	// writing nothing, when the row is live (§8.4).
+	PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error
 	// SetVectorLayerMark marks the tenant as possibly holding vectors written
 	// without a layer, or clears the mark (§4.7). Every replica reads the
 	// same mark, so a full re-embed on one replica clears it for all.
@@ -980,6 +1006,10 @@ type VectorPending struct {
 	NextRetryAt time.Time
 	// LastError is the most recent drain failure, retained for diagnostics.
 	LastError string
+	// Held marks a row the drain worker keeps for a layer that is
+	// unregistered but not purged (§4.7). VectorOutboxStats leaves held rows
+	// out, so they never raise vector.outbox_lagging.
+	Held bool
 }
 
 // VectorPendingKey identifies one row of a tenant's §4.7.2 vector outbox by
@@ -1019,9 +1049,15 @@ type VectorOutbox interface {
 	// MarkVectorPendingRetry records a failed attempt: it increments Attempts,
 	// sets NextRetryAt, and stores the error.
 	MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error
+	// MarkVectorPendingHeld records that the drain held the row for an
+	// unregistered layer: it increments Attempts, sets NextRetryAt, stores
+	// the reason, and sets Held. MarkVectorPendingRetry and a new enqueue of
+	// the row clear Held (§4.7).
+	MarkVectorPendingHeld(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error
 	// VectorOutboxStats returns the current outbox depth and the oldest
-	// EnqueuedAt across pending rows (zero time when the outbox is empty), for
-	// the §13.8 depth gauge and the vector.outbox_lagging threshold.
+	// EnqueuedAt across pending rows that are not held (zero time when there
+	// are none), for the §13.8 depth gauge and the vector.outbox_lagging
+	// threshold.
 	VectorOutboxStats(ctx context.Context) (depth int, oldest time.Time, err error)
 }
 

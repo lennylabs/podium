@@ -47,7 +47,11 @@ func checkClaim(ctx context.Context, st store.Store, req Request, now time.Time)
 
 // persistDomains stores every DOMAIN.md record of the snapshot and returns
 // the newly-unlisted advisories and, sorted, the paths of the layer's live
-// records whose DOMAIN.md the snapshot no longer contains. A DOMAIN.md that is
+// records whose DOMAIN.md the snapshot no longer contains. On a cycle that
+// embeds no DOMAIN.md it marks, before it stores a record the layer did not
+// serve or whose source changed, the layer's embedding for the path as
+// pending deletion (§4.7), so no search ranks by the embedding of earlier
+// text while the record is stored and the deletion runs. A DOMAIN.md that is
 // newly added, or whose source changed since the previous ingest, emits
 // domain.published. Each record is stored only while the layer holds the
 // cycle's claim, so a superseded cycle gets store.ErrIngestSuperseded and
@@ -69,10 +73,16 @@ func persistDomains(ctx context.Context, st store.Store, req Request, domainRecs
 		}
 	}
 	var domainAdvisories []lint.Diagnostic
+	markStale := marksDomainEmbeddings(req)
 	inSnapshot := make(map[string]bool, len(domainRecs))
 	for _, dr := range domainRecs {
 		inSnapshot[dr.Path] = true
 		prev, seen := prevDomains[dr.Path]
+		if markStale && (!seen || prev != string(dr.Raw)) {
+			if err := st.SetDomainEmbeddingPending(ctx, dr.TenantID, store.DomainKey{Layer: dr.Layer, Path: dr.Path}, true); err != nil {
+				return nil, nil, fmt.Errorf("ingest: mark the DOMAIN.md embedding of %s pending deletion: %w", dr.Path, err)
+			}
+		}
 		if err := st.PutDomain(ctx, dr, req.IngestClaim); err != nil {
 			return nil, nil, err
 		}
@@ -112,6 +122,12 @@ func persistDomains(ctx context.Context, st store.Store, req Request, domainRecs
 	}
 	slices.Sort(removed)
 	return domainAdvisories, removed, nil
+}
+
+// marksDomainEmbeddings reports whether the cycle marks and deletes stale
+// DOMAIN.md embeddings: it embeds no DOMAIN.md and can delete an embedding.
+func marksDomainEmbeddings(req Request) bool {
+	return req.DomainVectorDelete != nil && (req.Embedder == nil || req.DomainVectorPut == nil)
 }
 
 // removeDomains soft-deletes the layer's DOMAIN.md records that a completed

@@ -82,7 +82,7 @@ func TestUnservedRows_SweepHandlesRowsAfterTheFirstPass(t *testing.T) {
 	if _, err := ingest.Ingest(ctx, st, ingest.Request{TenantID: "default", LayerID: "gone", Files: os.DirFS(dir), Linter: &lint.Linter{}}); err != nil {
 		t.Fatal(err)
 	}
-	runStoreRetentionOnce(ctx, st, 0, 30*24*time.Hour)
+	storeRetention{st: st, layerWindow: 30 * 24 * time.Hour}.runOnce(ctx)
 	reg, err := core.New(st, "default", nil).WithLayerRows(ctx, "default")
 	if err != nil {
 		t.Fatal(err)

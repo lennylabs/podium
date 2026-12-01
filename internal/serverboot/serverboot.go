@@ -512,7 +512,10 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 		// write) — under warn and require a file that admits fewer callers
 		// applies here, before the startup ingest stores anything, and one
 		// that admits more waits for a cycle that passes the layer step.
-		_, rowCreated, err := startVisibility(ctx, st, cfg, trust.mode(cfg), dir, vis, trust.audit)
+		// Spec: §8.4 — a start that registers the layer over a row the store
+		// does not hold live resets the layer's vectors after its write.
+		startSt := startRegistrationStore{Store: st, reset: collocatedVec.LayerReset}
+		_, rowCreated, err := startVisibility(ctx, startSt, cfg, trust.mode(cfg), dir, vis, trust.audit)
 		if err != nil {
 			return nil, err
 		}
@@ -559,10 +562,11 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 			// each artifact and domain vector in the same ingest transaction so
 			// the catalogue is semantically searchable at boot, not BM25-only
 			// until a reembed. Nil for the outbox / self-embed / no-vector cases.
-			Embedder:        collocatedVec.Embedder,
-			VectorPut:       collocatedVec.VectorPut,
-			DomainVectorPut: collocatedVec.DomainVectorPut,
-			VectorDelete:    collocatedVec.VectorDelete,
+			Embedder:           collocatedVec.Embedder,
+			VectorPut:          collocatedVec.VectorPut,
+			DomainVectorPut:    collocatedVec.DomainVectorPut,
+			VectorDelete:       collocatedVec.VectorDelete,
+			DomainVectorDelete: collocatedVec.DomainVectorDelete,
 			// §7.3.1: no SemanticOverlap. The startup ingest computes no
 			// overlap, so readiness never waits on it; the startup pass
 			// computes these artifacts once every bootstrap layer is in.
@@ -707,7 +711,7 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 		if err != nil {
 			return nil, err
 		}
-		if err := st.PutLayerConfig(ctx, lc); err != nil {
+		if err := registerAndReset(ctx, st, collocatedVec.LayerReset, lc); err != nil {
 			return nil, fmt.Errorf("persist layer config %s: %w", lc.ID, err)
 		}
 		switch lc.SourceType {
@@ -747,10 +751,11 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 				// §4.7 collocated backend: embed and store each artifact and
 				// domain vector in the same ingest transaction. Nil for the
 				// outbox / self-embed / no-vector cases.
-				Embedder:        collocatedVec.Embedder,
-				VectorPut:       collocatedVec.VectorPut,
-				DomainVectorPut: collocatedVec.DomainVectorPut,
-				VectorDelete:    collocatedVec.VectorDelete,
+				Embedder:           collocatedVec.Embedder,
+				VectorPut:          collocatedVec.VectorPut,
+				DomainVectorPut:    collocatedVec.DomainVectorPut,
+				VectorDelete:       collocatedVec.VectorDelete,
+				DomainVectorDelete: collocatedVec.DomainVectorDelete,
 				// §7.3.1: no SemanticOverlap. The startup ingest computes no
 				// overlap; the startup pass computes these artifacts.
 			})
@@ -1294,8 +1299,12 @@ func run(ctx context.Context, stop func()) error {
 	// and leaves the closures nil so ingest writes no vector inline.
 	var vecProvider vector.Provider
 	var embedProvider embedding.Provider
+	// vectorOpenFailed records a configured vector backend that did not open;
+	// the §8.4 layer purge defers rather than leave that backend's vectors.
+	vectorOpenFailed := false
 	if v, e, verr := openVectorAndEmbedder(cfg); verr != nil {
 		log.Printf("warning: vector search disabled: %v", verr)
+		vectorOpenFailed = true
 	} else {
 		vecProvider, embedProvider = v, e
 	}
@@ -1305,6 +1314,20 @@ func run(ctx context.Context, stop func()) error {
 	if closer, ok := vecProvider.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
+	// The store retention sweep and the legacy vector repair write the store
+	// and the vector backend in the background. run returns only after they
+	// have, and before the deferred closes above run, so no write of theirs
+	// outlives run on a closed handle or holds a SQLite write lock that the
+	// next process to open the file would meet. writersCtx ends with run, so a
+	// start that fails after they start does not wait for a tick. The wait
+	// lasts the shutdown deadline at most, so a backend call that ignores its
+	// context cannot hold the shutdown.
+	writersCtx, stopWriters := context.WithCancel(ctx)
+	writers := &backgroundWriters{timeout: cfg.shutdown.deadline()}
+	defer func() {
+		stopWriters()
+		writers.wait()
+	}()
 	// §4.7: ingest-time embedding closures for a collocated backend. The zero
 	// value (managed/outbox backend, self-embedding backend, or no vector
 	// backend) writes no vector inline; the outbox or self-embed path handles
@@ -1319,6 +1342,18 @@ func run(ctx context.Context, stop func()) error {
 	// §4.6: a takeover deletes the vectors of the user-defined versions it
 	// deleted, on every vector backend.
 	collocatedVec.VectorDelete = buildVectorDelete(vecProvider)
+	// §4.7: a cycle that embeds no DOMAIN.md deletes the stale embedding of
+	// each DOMAIN.md it stores new, changed, or revived.
+	collocatedVec.DomainVectorDelete = buildDomainVectorDelete(vecProvider)
+	// §8.4: the purge-deferral reporter the retention sweep and a
+	// registration over a layer ID share.
+	purgeReport := storeRetention{st: st, vec: vecProvider, vecOpenFailed: vectorOpenFailed, sink: auditSink,
+		redact: newOutboxRedactor(cfg.outboxSecrets()...)}
+	if mreg != nil {
+		purgeReport.onDeferred = mreg.IncLayerPurgeDeferred
+	}
+	// §8.4: a registration over a layer ID clears its vectors first.
+	collocatedVec.LayerReset = registrationVectorReset(purgeReport)
 
 	// §4.6 declarative layers: the registry.yaml `layers:` list seeds an
 	// admin-defined layer per entry (lowest precedence first, in config
@@ -1443,10 +1478,12 @@ func run(ctx context.Context, stop func()) error {
 		// not held per tenant. The tenant's mark in the metadata store keeps
 		// its searches degraded until the repair or the check finishes.
 		prepareVectorBackend(ctx, vecProvider)
-		go repairLegacyVectors(ctx, legacyRepair{
+		repair := legacyRepair{
 			st: st, vec: vecProvider, reg: registry, staticLayers: layerIDs(bootLayers),
-			retry: time.Duration(cfg.vectorLayerCheckInterval) * time.Second,
-		})
+			retry:   time.Duration(cfg.vectorLayerCheckInterval) * time.Second,
+			writers: writers,
+		}
+		writers.Go("vector layer repair", func() { repairLegacyVectors(writersCtx, repair) })
 	} else {
 		// §13.10 / §13.12: no vector backend is wired, so the registry serves
 		// BM25-only keyword search. This is the --no-embeddings / empty
@@ -1836,6 +1873,11 @@ func run(ctx context.Context, stop func()) error {
 	// anonymous caller.
 	layerIdentity := gate.identity
 	layers := server.NewLayerEndpoint(st, tenantID, mode)
+	// Spec: §8.4 — restore stops at the recovery window the retention sweep
+	// purges at.
+	layers = layers.WithRecoveryWindow(time.Duration(cfg.layerRecoveryDays)*24*time.Hour, nil)
+	// Spec: §8.4 — a registration over a layer ID clears its vectors first.
+	layers = layers.WithLayerVectorReset(collocatedVec.LayerReset)
 	if cfg.multiTenant {
 		// §7.3.1 Tenant selection: a multi-tenant endpoint serves the tenant
 		// §6.3.1 routes each request to, and refuses an unrouted write.
@@ -2061,7 +2103,7 @@ func run(ctx context.Context, stop func()) error {
 	})
 	// The requested cycles end with ctx; the shutdown waits for them within
 	// the drain deadline, before the store closes.
-	defer requested.wait(shutdownDrainTimeout)
+	defer requested.wait(cfg.shutdown.deadline())
 	layers.WithTrustPolicyChange(trustPolicyChangeHook(st, cfg.ingestAttest, auditSink, scrubber, requested.request))
 
 	// §9: fire a §9.1 operational notification when the reingest path above fails
@@ -2128,7 +2170,9 @@ func run(ctx context.Context, stop func()) error {
 	// 90-day window and hard-deletes soft-deleted layers past the 30-day
 	// recovery window.
 	if cfg.storeRetentionInterval > 0 {
-		startStoreRetentionScheduler(ctx, cfg, st)
+		purgeReport.rewrite = registry
+		purgeReport.shutdownDeadline = writers.deadline
+		startStoreRetentionScheduler(writersCtx, cfg, purgeReport, writers)
 	}
 
 	// §13.2.1 read-only probe: ping the metadata store on a tick
@@ -2227,12 +2271,8 @@ func run(ctx context.Context, stop func()) error {
 	// above, so this line reports an ephemeral port rather than the zero the
 	// operator configured.
 	log.Printf("podium-server listening on %s (mode=%s)", cfg.bind, cfg.modeBanner())
-	return serveUntilShutdown(ctx, stop, httpServer, ln)
+	return serveUntilShutdown(ctx, stop, httpServer, ln, cfg.shutdown.deadline())
 }
-
-// shutdownDrainTimeout bounds the drain of in-flight requests at shutdown,
-// and the wait for the ingest cycles that trust policy changes requested.
-const shutdownDrainTimeout = 15 * time.Second
 
 // serveUntilShutdown runs srv until ctx is cancelled, then stops accepting
 // connections and drains the in-flight requests. The background daemons share
@@ -2241,7 +2281,7 @@ const shutdownDrainTimeout = 15 * time.Second
 // nil on a clean drain, srv.Shutdown's error if the drain times out, or
 // srv.Serve's error when the accept loop stops on its own. The caller opens
 // the listener, so a bind failure is reported before this runs.
-func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln net.Listener) error {
+func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln net.Listener, drain time.Duration) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 	select {
@@ -2250,7 +2290,7 @@ func serveUntilShutdown(ctx context.Context, stop func(), srv *http.Server, ln n
 	case <-ctx.Done():
 		stop()
 		log.Printf("podium-server shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownDrainTimeout)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), drain)
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
 	}
@@ -2521,6 +2561,8 @@ type Config struct {
 	// PODIUM_USAGE_FLUSH_INTERVAL, PODIUM_USAGE_RETENTION_DAYS, and
 	// PODIUM_USAGE_MAX_CLIENT_KEYS.
 	usage usageConfig
+	// shutdown is the §13.12 PODIUM_SHUTDOWN_TIMEOUT shutdown deadline.
+	shutdown shutdownConfig
 	// gitFetch is the §13.12 PODIUM_GIT_FETCH_TIMEOUT deadline of one Git
 	// snapshot (§7.3.1), from the environment or the registry.yaml
 	// git_fetch_timeout key.
@@ -2768,6 +2810,7 @@ func (c *Config) Settings() []Setting {
 		{"layers.trust_floor", c.trustFloor.display(), envOrSrc(layerTrustFloorFileEnv, yamlSrc)},
 		{gitFetchDepthKey, c.gitFetchDepth.display(), c.gitFetchDepth.source},
 		{"scim.max_body_bytes", c.scimMaxBody.display(), c.scimMaxBody.source},
+		{"shutdown.timeout", c.shutdown.display(), c.shutdown.source},
 		{"tenant.expose_scope_preview", boolStr(c.exposeScopePreview == nil || *c.exposeScopePreview), envOrSrc("PODIUM_EXPOSE_SCOPE_PREVIEW", yamlSrc)},
 		{"read_only.probe_failures", intStr(c.readOnlyProbeFailures), envOrSrc("PODIUM_READONLY_PROBE_FAILURES", defaultSrc)},
 		{"read_only.probe_interval_seconds", intStr(c.readOnlyProbeInterval), envOrSrc("PODIUM_READONLY_PROBE_INTERVAL", defaultSrc)},
@@ -2884,6 +2927,7 @@ func LoadConfig() *Config {
 		// warning naming the variable, as the other PODIUM_LINT_* values do.
 		semanticOverlap: lint.SemanticConfigFromEnv(os.Getenv, log.Printf),
 		usage:           usageConfigFromEnv(os.Getenv),
+		shutdown:        shutdownConfigFromEnv(os.Getenv),
 		// §13.12 self-embedding model (parsed/surfaced).
 		vectorInferenceModel: envFirst("PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL"),
 		// §4.6 + §13.2.1. The default visibility is resolved after applyYAML
@@ -3127,7 +3171,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.shutdown.err} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3280,6 +3324,9 @@ func (c *Config) validate() error {
 		if err := metricsSettingsError(c.metricsToken, c.metricsAddr); err != nil {
 			return err
 		}
+	}
+	if c.shutdown.err != nil {
+		return c.shutdown.err
 	}
 	if c.usage.err != nil {
 		return c.usage.err

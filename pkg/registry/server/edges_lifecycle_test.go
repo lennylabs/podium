@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/store/storetest"
 )
 
 // TestIngest_DependencyEdgesFollowTheLayer ingests an agent that delegates to
@@ -62,7 +63,7 @@ func TestIngest_DependencyEdgesFollowTheLayer(t *testing.T) {
 			if code, body := lifecycleCall(t, http.MethodDelete, base+"/v1/layers?id=notes", "alice", false, nil); code != http.StatusOK {
 				t.Fatalf("unregister: %d %s", code, body)
 			}
-			if _, err := st.PurgeExpiredLayerDeletions(ctx, time.Now().Add(time.Hour)); err != nil {
+			if _, err := storetest.PurgeExpired(ctx, st, time.Now().Add(time.Hour)); err != nil {
 				t.Fatal(err)
 			}
 			registerGitLayer(t, base, "bob", "notes")

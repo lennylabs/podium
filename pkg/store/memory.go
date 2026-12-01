@@ -30,6 +30,9 @@ type Memory struct {
 	// vectorLayerRepaired names the tenants whose layerless repair completed
 	// (§4.7).
 	vectorLayerRepaired map[string]bool
+	// domainEmbeddingsPending names the DOMAIN.md embeddings whose deletion
+	// is pending (§4.7).
+	domainEmbeddingsPending map[domainKey]bool
 	// migrations holds the §13.4 data-migration markers, keyed by name. It
 	// is store-wide rather than per tenant, and mu guards it like every
 	// other map here.
@@ -244,6 +247,7 @@ func (s *Memory) writeManifestLocked(rec ManifestRecord, pending *VectorPending)
 	if pending != nil {
 		p := *pending
 		p.Layer = rec.Layer
+		p.Held = false
 		s.vectorPending[key] = p
 	}
 }
@@ -311,21 +315,48 @@ func (s *Memory) MarkVectorPendingRetry(_ context.Context, tenantID, artifactID,
 	p.Attempts++
 	p.NextRetryAt = nextRetryAt
 	p.LastError = errMsg
+	p.Held = false
 	s.vectorPending[key] = p
 	return nil
 }
 
-// VectorOutboxStats returns the outbox depth and the oldest enqueue time.
+// MarkVectorPendingHeld records that the drain held the row for an
+// unregistered layer.
+//
+// Spec: §4.7
+func (s *Memory) MarkVectorPendingHeld(_ context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := mkey(tenantID, artifactID, version)
+	p, ok := s.vectorPending[key]
+	if !ok {
+		return nil
+	}
+	p.Attempts++
+	p.NextRetryAt = nextRetryAt
+	p.LastError = reason
+	p.Held = true
+	s.vectorPending[key] = p
+	return nil
+}
+
+// VectorOutboxStats returns the depth and the oldest enqueue time of the
+// outbox rows that are not held.
 func (s *Memory) VectorOutboxStats(_ context.Context) (int, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var oldest time.Time
+	depth := 0
 	for _, p := range s.vectorPending {
+		if p.Held {
+			continue
+		}
+		depth++
 		if oldest.IsZero() || p.EnqueuedAt.Before(oldest) {
 			oldest = p.EnqueuedAt
 		}
 	}
-	return len(s.vectorPending), oldest, nil
+	return depth, oldest, nil
 }
 
 // GetManifest returns the manifest or ErrNotFound.
@@ -657,6 +688,19 @@ func layerKey(tenantID, id string) string { return tenantID + "/" + id }
 //
 // Spec: §7.3.1 (Repository credentials)
 func (s *Memory) PutLayerConfig(_ context.Context, cfg LayerConfig) error {
+	return s.putLayerConfig(cfg, false)
+}
+
+// PutLayerConfigUnlessLive is PutLayerConfig that writes nothing and returns
+// ErrLayerLive when the store holds the row live.
+//
+// Spec: §8.4
+func (s *Memory) PutLayerConfigUnlessLive(_ context.Context, cfg LayerConfig) error {
+	return s.putLayerConfig(cfg, true)
+}
+
+// putLayerConfig is the registration write; unlessLive refuses a live row.
+func (s *Memory) putLayerConfig(cfg LayerConfig, unlessLive bool) error {
 	cfg, err := storedLayerForm(cfg)
 	if err != nil {
 		return err
@@ -672,6 +716,8 @@ func (s *Memory) PutLayerConfig(_ context.Context, cfg LayerConfig) error {
 	// Spec: §8.4 — a registration over a layer the store holds no live row
 	// for first tombstones the rows still live under the ID.
 	switch held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]; {
+	case unlessLive && ok && held.DeletedAt == nil:
+		return ErrLayerLive
 	case !ok:
 		s.tombstoneLayerRowsLocked(cfg.TenantID, cfg.ID, time.Now().UTC())
 	case held.DeletedAt != nil:
@@ -840,26 +886,6 @@ func (s *Memory) ListDeletedLayerConfigs(_ context.Context, tenantID string) ([]
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
-}
-
-// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers, their
-// artifacts, and their §8.7 usage counts whose DeletedAt predates `before`
-// (§8.4 30-day window end).
-func (s *Memory) PurgeExpiredLayerDeletions(_ context.Context, before time.Time) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for key, cfg := range s.layers {
-		if cfg.DeletedAt != nil && cfg.DeletedAt.Before(before) {
-			delete(s.layers, key)
-			n++
-			s.purgeLayerRowsLocked(cfg.TenantID, cfg.ID)
-			s.deleteLayerUsageLocked(cfg.TenantID, cfg.ID)
-		}
-	}
-	s.purgeExpiredRowsLocked(before)
-	s.sweepAttestationsLocked()
-	return n, nil
 }
 
 // SoftDeleteArtifacts tombstones the live rows layerID contributed for each

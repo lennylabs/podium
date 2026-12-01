@@ -11,7 +11,7 @@ import (
 
 // StoredVector reads the vec0 embedding of the (tenant, id, version) row and
 // the model it is tagged with.
-func (v *SQLiteVec) StoredVector(ctx context.Context, tenantID, artifactID, version string) ([]float32, string, error) {
+func (v *SQLiteVec) StoredVector(ctx context.Context, tenantID, _, artifactID, version string) ([]float32, string, error) {
 	var (
 		blob  []byte
 		model string

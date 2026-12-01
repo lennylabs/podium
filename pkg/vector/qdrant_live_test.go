@@ -99,7 +99,7 @@ func TestQdrant_Live_StorageOnly(t *testing.T) {
 	corpus := liveCorpus()
 	t.Cleanup(func() {
 		for _, a := range corpus {
-			_ = q.Delete(ctx, tenant, a.id, a.version)
+			_ = q.Delete(ctx, tenant, "L", a.id, a.version)
 		}
 	})
 	for _, a := range corpus {
@@ -128,7 +128,7 @@ func TestQdrant_Live_StorageOnly(t *testing.T) {
 	}
 
 	// Delete removes alice/weather.
-	if err := q.Delete(ctx, tenant, "alice/weather", "1.0.0"); err != nil {
+	if err := q.Delete(ctx, tenant, "L", "alice/weather", "1.0.0"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if err := waitUntilAbsent(t, q, tenant, emb.embed(queryFor("alice/weather")), "alice/weather"); err != nil {
@@ -155,8 +155,8 @@ func TestQdrant_Live_TenantIsolation(t *testing.T) {
 	artA := liveArtifact{id: "alice/onlyA", version: "1.0.0", text: liveCorpus()[0].text}
 	artB := liveArtifact{id: "bob/onlyB", version: "1.0.0", text: liveCorpus()[0].text}
 	t.Cleanup(func() {
-		_ = q.Delete(ctx, tenantA, artA.id, artA.version)
-		_ = q.Delete(ctx, tenantB, artB.id, artB.version)
+		_ = q.Delete(ctx, tenantA, "L", artA.id, artA.version)
+		_ = q.Delete(ctx, tenantB, "L", artB.id, artB.version)
 	})
 	if err := q.Put(ctx, tenantA, "L", artA.id, artA.version, emb.embed(artA.text)); err != nil {
 		t.Fatalf("Put A: %v", err)
@@ -198,7 +198,7 @@ func TestQdrant_Live_SelfEmbedding(t *testing.T) {
 	corpus := liveCorpus()
 	t.Cleanup(func() {
 		for _, a := range corpus {
-			_ = q.Delete(ctx, tenant, a.id, a.version)
+			_ = q.Delete(ctx, tenant, "L", a.id, a.version)
 		}
 	})
 	for _, a := range corpus {

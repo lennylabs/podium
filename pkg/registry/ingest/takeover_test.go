@@ -242,9 +242,10 @@ func TestTakeover_DeletesOutboxAndOverlapEntries(t *testing.T) {
 }
 
 // Spec: §4.6 (Collisions), §4.7 — the takeover deletes the vectors of the
-// deleted versions, so a failed embedding of the admin version leaves no
-// vector of the user-defined layer's text under the key, and no older
-// user-layer vector stays in the index.
+// deleted versions under the user-defined layer they were written for, so a
+// failed embedding of the admin version leaves no vector of the user-defined
+// layer's text under the key, and no older user-layer vector stays in the
+// index. The index keys each vector by its layer, as Pinecone does.
 func TestTakeover_DeletesTheUserLayersVectors(t *testing.T) {
 	t.Parallel()
 	st := tkStore(t)
@@ -259,12 +260,12 @@ func TestTakeover_DeletesTheUserLayersVectors(t *testing.T) {
 				text = t
 				return []float32{1}, nil
 			}
-			req.VectorPut = func(_ context.Context, _, _, id, version string, _ []float32) error {
-				index[id+"@"+version] = text
+			req.VectorPut = func(_ context.Context, _, layerID, id, version string, _ []float32) error {
+				index[layerID+"|"+id+"@"+version] = text
 				return nil
 			}
-			req.VectorDelete = func(_ context.Context, _, id, version string) error {
-				delete(index, id+"@"+version)
+			req.VectorDelete = func(_ context.Context, _, layerID, id, version string) error {
+				delete(index, layerID+"|"+id+"@"+version)
 				return nil
 			}
 		}

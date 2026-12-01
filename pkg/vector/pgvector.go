@@ -217,7 +217,7 @@ func (p *PgVector) PurgeModelExcept(ctx context.Context, tenantID, modelID strin
 
 // Delete removes the (tenant, id, version) vector. Missing key is a
 // no-op.
-func (p *PgVector) Delete(ctx context.Context, tenantID, artifactID, version string) error {
+func (p *PgVector) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
 	_, err := p.db.ExecContext(ctx, `
 		DELETE FROM vec_artifacts
 		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
@@ -226,6 +226,19 @@ func (p *PgVector) Delete(ctx context.Context, tenantID, artifactID, version str
 		return err
 	}
 	return nil
+}
+
+// DeleteLayer removes every row of the tenant written for layerID.
+//
+// Spec: §8.4
+func (p *PgVector) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	_, err := p.db.ExecContext(ctx, `
+		DELETE FROM vec_artifacts WHERE tenant_id = $1 AND layer = $2`,
+		tenantID, layerID)
+	return err
 }
 
 // Close releases the connection pool.

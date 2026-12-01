@@ -583,8 +583,8 @@ func TestIngest_TwoLayerIDsAfterRetirement(t *testing.T) {
 	erAssertUnserved(t, reg, "ops/z")
 	erAssertServes(t, reg, "ops/s", "", "0.0.0-auto.1")
 
-	if _, err := st.PurgeExpiredLayerDeletions(ctx, time.Now().Add(time.Minute)); err != nil {
-		t.Fatalf("PurgeExpiredLayerDeletions: %v", err)
+	if _, err := storetest.PurgeExpired(ctx, st, time.Now().Add(time.Minute)); err != nil {
+		t.Fatalf("PurgeExpired: %v", err)
 	}
 	late := erIngest(t, st, "other2", reregistered)
 	if late.Accepted != 1 || late.Idempotent != 1 || len(late.Rejected) != 0 {

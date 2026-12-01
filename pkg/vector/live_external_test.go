@@ -129,8 +129,11 @@ func (n *nsProvider) Put(ctx context.Context, tenantID, layerID, artifactID, ver
 func (n *nsProvider) Query(ctx context.Context, tenantID string, vec []float32, topK int, filter vector.Filter) ([]vector.Match, error) {
 	return n.inner.Query(ctx, n.tenant(tenantID), vec, topK, filter)
 }
-func (n *nsProvider) Delete(ctx context.Context, tenantID, artifactID, version string) error {
-	return n.inner.Delete(ctx, n.tenant(tenantID), artifactID, version)
+func (n *nsProvider) Delete(ctx context.Context, tenantID, layerID, artifactID, version string) error {
+	return n.inner.Delete(ctx, n.tenant(tenantID), "L", artifactID, version)
+}
+func (n *nsProvider) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	return n.inner.DeleteLayer(ctx, n.tenant(tenantID), layerID)
 }
 
 // charEmbedder is a deterministic storage-only embedder for the live

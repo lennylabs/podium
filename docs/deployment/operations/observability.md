@@ -260,7 +260,7 @@ Dropped records are also logged, whether or not metrics are enabled, in at most 
 
 A process flushes its HTTP and OTLP queues once while it ends. The flush sends the queued records in chain order for up to 5 seconds and drops the rest with reason `shutdown`.
 
-- **Registry.** The first SIGINT or SIGTERM stops new connections, drains requests in flight for up to 15 seconds, and then flushes. A second SIGINT or SIGTERM ends the process at once, and the records still queued are lost without being counted.
+- **Registry.** The first SIGINT or SIGTERM stops new connections, drains requests in flight for up to `PODIUM_SHUTDOWN_TIMEOUT`, 15 seconds by default, and then flushes. A second SIGINT or SIGTERM ends the process at once, and the records still queued are lost without being counted.
 - **`podium-mcp`.** The server flushes when its standard input closes and when it receives SIGINT or SIGTERM, and then exits with status 0.
 
 SIGKILL, a crash, and other forced terminations skip the flush. [Shutdown](../../reference/audit-events#shutdown) gives the complete rules.
@@ -314,7 +314,8 @@ To scrape a separate listener instead, set `PODIUM_METRICS_ADDR` and point the t
 | `podium_visibility_denied_total` | Counter | `load_artifact` requests and bulk-load items answered as not found, whether the ID does not exist, is held only in layers the caller cannot see, or is outside the caller's read scope. |
 | `podium_cache_hits_total`, `podium_cache_misses_total` | Counter | Hits and misses on the cache of `DOMAIN.md` import-glob expansions. |
 | `podium_ingest_success_total`, `podium_ingest_failure_total` | Counter | Ingest attempts that succeeded or failed. |
-| `podium_vector_outbox_depth` | Gauge | Pending rows in the external-vector-backend outbox. |
+| `podium_layer_purge_deferred_total` | Counter | Purges the retention sweep deferred because vectors could not be deleted: the purge of an expired unregistered layer, the purge of a tenant's expired removed versions, such as erased versions under a layer ID registered again, or the deletion of a layer ID's vectors that a registration over an unregistered ID runs first. It carries no labels; the `layer.purge_deferred` audit event names the tenant and the layer, and its `purge` field says which purge was deferred. |
+| `podium_vector_outbox_depth` | Gauge | Pending rows in the external-vector-backend outbox. A row held for an unregistered layer, which waits for a restore or the purge, is not counted. |
 | `podium_audit_queue_depth{destination}` | Gauge | Audit records queued for the `http` or `otlp` destination. |
 | `podium_audit_dropped_total{destination,reason}` | Counter | Audit records dropped for the `file`, `stdout`, `http`, or `otlp` destination. |
 
@@ -332,7 +333,7 @@ Read the metrics as follows:
 - **Visibility denials.** The counter is informational. It moves alike for an ID that does not exist and for one the caller cannot see, so it carries no sign of hidden content. A sudden spike usually means a layer configuration error or a client requesting stale IDs. The `visibility.denied` audit event is recorded for both cases alike as well. To tell them apart, load the ID as a tenant admin with `as_admin=1`. That load tells whether the ID resolves now, not whether it resolved when the event was written.
 - **Cache hit ratio.** The cache key combines the include and exclude patterns with a fingerprint of the caller's visible artifact-ID set. The ratio falls when ingest changes that set frequently, when callers see different subsets of the catalog, or when a domain's globs vary from request to request.
 - **Ingest failures.** Flag a recent rise in `podium_ingest_failure_total`.
-- **Vector outbox.** A rising depth means the drain worker is falling behind. The gauge reads 0 on a collocated backend, which uses no outbox.
+- **Vector outbox.** A rising depth means the drain worker is falling behind. The gauge reads 0 on a collocated backend, which uses no outbox. A row of an unregistered layer waits in the outbox for a restore or the purge; it is left out of the gauge and of `vector.outbox_lagging`, so a backlog of other rows still raises the event while it waits.
 - **Audit queue.** A depth that keeps rising means the receiver is refusing or not answering. `queue_full` drops follow once the queue reaches `PODIUM_AUDIT_QUEUE_MAX_BYTES`.
 
 Both audit series export no series until a destination first reports a queued or dropped record. A registry whose list names only a file destination never exports `podium_audit_queue_depth`, and exports `podium_audit_dropped_total` only after a file write fails.

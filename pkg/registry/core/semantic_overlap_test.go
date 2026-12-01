@@ -234,8 +234,9 @@ func (managedRows) Put(context.Context, string, string, string, string, []float3
 func (m managedRows) Query(_ context.Context, _ string, _ []float32, k int, _ vector.Filter) ([]vector.Match, error) {
 	return m.firstK(k), nil
 }
-func (managedRows) Delete(context.Context, string, string, string) error { return nil }
-func (managedRows) Close() error                                         { return nil }
+func (managedRows) Delete(context.Context, string, string, string, string) error { return nil }
+func (managedRows) DeleteLayer(context.Context, string, string) error            { return nil }
+func (managedRows) Close() error                                                 { return nil }
 
 // managedIndex is a storage-only managed backend fake: managedRows that also
 // returns stored vectors.
@@ -247,7 +248,7 @@ func newManagedIndex(matches []vector.Match) managedIndex {
 	return managedIndex{managedRows{matches: matches}}
 }
 
-func (managedIndex) StoredVector(context.Context, string, string, string) ([]float32, string, error) {
+func (managedIndex) StoredVector(context.Context, string, string, string, string) ([]float32, string, error) {
 	return []float32{1, 0, 0, 0}, "", nil
 }
 

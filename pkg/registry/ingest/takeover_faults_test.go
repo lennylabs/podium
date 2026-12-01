@@ -84,7 +84,7 @@ func TestTakeover_FailedVectorDeleteIsLogged(t *testing.T) {
 	st := tkStore(t)
 	seedBobRow(t, st)
 	res := tkIngest(t, st, "org", map[string]string{"ops/x": tkArtifact("1.0.0", "org", "")}, func(req *ingest.Request) {
-		req.VectorDelete = func(context.Context, string, string, string) error { return errTakeoverFault }
+		req.VectorDelete = func(context.Context, string, string, string, string) error { return errTakeoverFault }
 	})
 	if res.Accepted != 1 {
 		t.Errorf("org cycle = %+v, want ops/x accepted", res)

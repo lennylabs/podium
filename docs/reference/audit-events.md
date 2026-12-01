@@ -82,6 +82,7 @@ The registry stream records the following events. Each carries the trace ID of t
 | `layer.attestation_links_downgraded` | A re-evaluation changed attestation links of the layer to `unverified`, because no requirement of the layer's trust policy accepts their bundles any more. The context carries the cause, `cycle` for the re-evaluation an ingest cycle runs, `policy_change` for the one a register or an update that changed the policy runs, and `start` for the one a registry start runs, and the attestation digests of the links whose change applied as a JSON array. The event of a policy change names the caller who made the change. |
 | `layer.config_changed` | An admin-defined layer was added, removed, restored, or patched, the tenant's layer order changed, or a start or an ingest cycle changed the visibility of a `--layer-path` layer. The visibility change carries `action: visibility`, `cause` (`start` or `cycle`), and `visibility`, `visibility_source`, and `visibility_pending` with their earlier values under the same names suffixed `_before`. |
 | `layer.user_registered` | A personal layer was registered, unregistered, patched, restored, or erased. |
+| `layer.purge_deferred` | The store retention sweep deferred the purge of an expired unregistered layer, or of a tenant's expired removed versions, because the vector backend could not delete their vectors. The `purge` field is `layer`, `removed_versions`, or `registration`, the last for the deletion of a layer ID's vectors that a registration over an unregistered ID runs first. The event belongs to the tenant's audit stream and names the tenant, the layer, and the reason. The reason is the backend's error with credentials removed. |
 | `admin.granted` | An admin grant was added or revoked. |
 | `admin.visibility_override` | An admin read a layer's contents with a visibility override for diagnostics. |
 | `tenant.managed` | An operator created, updated, or deactivated a tenant. |
@@ -90,7 +91,7 @@ The registry stream records the following events. Each carries the trace ID of t
 | `user.erased` | An admin ran the erasure command. |
 | `registry.read_only_entered` | The registry entered read-only mode because the Postgres primary was unreachable. |
 | `registry.read_only_exited` | The registry left read-only mode because the Postgres primary was restored. |
-| `vector.outbox_lagging` | The external-vector-backend outbox fell behind. |
+| `vector.outbox_lagging` | The external-vector-backend outbox fell behind: its depth or the age of its oldest row reached the configured threshold. Rows held for an unregistered layer, which wait for a restore or the purge, are not counted. |
 | `audit.anchored` | The registry signed the chain head with the anchor key. |
 | `audit.anchor_failed` | A periodic anchor attempt failed. |
 | `audit.gap_detected` | The scheduled verification found a hash-chain gap in the file destination. |
@@ -218,7 +219,7 @@ An abnormal exit is a crash, a signal that ends the process by its default actio
 
 Each process handles signals as follows:
 
-- **Registry.** The first SIGINT or SIGTERM starts the shutdown: the registry stops accepting connections, drains the requests in flight for up to 15 seconds, and then flushes. A second SIGINT or SIGTERM ends the process by the signal's default action, which is an abnormal exit.
+- **Registry.** The first SIGINT or SIGTERM starts the shutdown: the registry stops accepting connections, drains the requests in flight for up to `PODIUM_SHUTDOWN_TIMEOUT`, 15 seconds by default, and then flushes. A second SIGINT or SIGTERM ends the process by the signal's default action, which is an abnormal exit.
 - **`podium-mcp`.** The host ends the MCP server by closing its standard input or by sending SIGINT or SIGTERM. Once the server has finished starting, which it does before it reads its first request, it ends when its standard input reaches end-of-file and when it receives SIGINT or SIGTERM. A SIGINT or SIGTERM that arrives while the server is starting ends it by the signal's default action, before it has dispatched any request or written any audit record. On either signal after startup it dispatches no further request and does not wait for a tool call in progress. In each case it then flushes its local audit stream, when `PODIUM_AUDIT_SINK` enables one, and exits with status 0. A SIGINT or SIGTERM that arrives during the flush does not shorten it. SIGKILL and other forced terminations end the server without the flush. On Windows, a host that closes standard input and waits for the server to exit gets the flush, because a `TerminateProcess` call skips it.
 - **`podium-server sign-stored-rows` and the offline `podium admin` forms.** These commands handle no signal, so SIGINT or SIGTERM ends them by the default action, which is an abnormal exit.
 

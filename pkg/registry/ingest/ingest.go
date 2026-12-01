@@ -222,8 +222,9 @@ type Request struct {
 	// means search continues to return the prior vector until the
 	// new one lands.
 	VectorPut VectorPutFunc
-	// VectorDelete removes the vector of one (tenant, id, version) from the
-	// search index. The §4.6 takeover calls it for each version it deleted.
+	// VectorDelete removes the vector of one (tenant, layer, id, version)
+	// from the search index. The §4.6 takeover calls it for each version it
+	// deleted, with the layer the version belonged to.
 	// Nil deletes no vector, which a registry with no vector backend passes.
 	VectorDelete VectorDeleteFunc
 	// DomainVectorPut persists a DOMAIN.md projection embedding (§4.7
@@ -232,6 +233,13 @@ type Request struct {
 	// leaves search_domains BM25-only. The wiring closure supplies the
 	// reserved domain version, so ingest stays unaware of it.
 	DomainVectorPut DomainVectorPutFunc
+	// DomainVectorDelete deletes one layer's DOMAIN.md embedding for a path.
+	// A cycle that embeds no DOMAIN.md (no Embedder or no DomainVectorPut, as
+	// on the managed backends) calls it for each DOMAIN.md record it stores
+	// that the layer did not serve or whose source changed, so no earlier
+	// text, such as an earlier registration's record it revives, ranks the
+	// path. Nil deletes nothing.
+	DomainVectorDelete DomainVectorDeleteFunc
 	// PublishEvent fires §7.6 change events as artifacts ingest.
 	// Optional: when nil, ingest stays silent. Per-artifact:
 	//   - artifact.published with {id, version, content_hash, layer, tenant}
@@ -373,9 +381,14 @@ type EmbedderFunc func(ctx context.Context, text string) ([]float32, error)
 // §4.7 vector query filters on. Atomic per row.
 type VectorPutFunc func(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error
 
-// VectorDeleteFunc removes the vector of one (tenant, id, version) from the
-// search index.
-type VectorDeleteFunc func(ctx context.Context, tenantID, artifactID, version string) error
+// VectorDeleteFunc removes the vector of one (tenant, layer, id, version)
+// from the search index. The layer is the one the vector was written for,
+// which a backend that keys its vectors by layer (Pinecone) needs.
+type VectorDeleteFunc func(ctx context.Context, tenantID, layerID, artifactID, version string) error
+
+// DomainVectorDeleteFunc deletes the embedding of one layer's DOMAIN.md at a
+// path from the domain index.
+type DomainVectorDeleteFunc func(ctx context.Context, tenantID, layerID, domainPath string) error
 
 // DomainVectorPutFunc persists the embedding for one layer's DOMAIN.md
 // projection, keyed by (tenant, layer, domain path). The §4.7 domain index
@@ -675,6 +688,8 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 				})
 			}
 		}
+	} else if marksDomainEmbeddings(req) {
+		res.EmbeddingFailures = append(res.EmbeddingFailures, deleteStaleDomainVectors(ctx, st, req)...)
 	}
 
 	// spec: §4.6 — two layers contributing the same canonical ID is a
@@ -1535,6 +1550,36 @@ func embedDomain(ctx context.Context, req Request, dr store.DomainRecord) error 
 		return deleteDomainVector(ctx, req, dr, fmt.Errorf("vector put: %w", err))
 	}
 	return nil
+}
+
+// deleteStaleDomainVectors deletes, on a cycle that embeds no DOMAIN.md, each
+// of the layer's DOMAIN.md embeddings marked as pending deletion: those this
+// cycle marked and those an earlier cycle could not delete. It clears a mark
+// once the deletion succeeds and reports the deletions that failed, whose
+// marks stay for the next cycle and the retention sweep. An embedding a
+// re-embed wrote for the record's earlier text, or for an earlier
+// registration of the layer's ID, would otherwise rank the path.
+//
+// Spec: §4.7 (Domain embeddings), §8.4
+func deleteStaleDomainVectors(ctx context.Context, st store.Store, req Request) []EmbeddingFailure {
+	pending, err := st.ListDomainEmbeddingsPending(ctx, req.TenantID)
+	if err != nil {
+		return []EmbeddingFailure{{ArtifactID: req.LayerID, Reason: fmt.Sprintf("list pending DOMAIN.md embedding deletions: %v", err)}}
+	}
+	var failed []EmbeddingFailure
+	for _, k := range pending {
+		if k.Layer != req.LayerID {
+			continue
+		}
+		err := req.DomainVectorDelete(ctx, req.TenantID, k.Layer, k.Path)
+		if err == nil {
+			err = st.SetDomainEmbeddingPending(ctx, req.TenantID, k, false)
+		}
+		if err != nil {
+			failed = append(failed, EmbeddingFailure{ArtifactID: k.Path, Reason: fmt.Sprintf("vector delete: %v", err)})
+		}
+	}
+	return failed
 }
 
 // deleteDomainVector deletes the layer's domain row for dr's path through

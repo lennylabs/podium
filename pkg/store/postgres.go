@@ -193,6 +193,7 @@ var orgTableStmts = append([]string{
 	// Spec: §4.7 — the layerless-vector mark of the tenant.
 	vectorLayerMarksTable,
 	vectorLayerRepairsTable,
+	domainEmbeddingsPendingTable,
 }, append(attestationTableStmts("BYTEA", "TIMESTAMPTZ"), // Spec: §4.7.11 (Attestation storage)
 	scimTableStmts("BOOLEAN", "TIMESTAMPTZ")...)...) // Spec: §6.3.1
 
@@ -243,6 +244,7 @@ var sharedTableStmts = append([]string{
 		next_retry_at TIMESTAMPTZ NOT NULL,
 		last_error TEXT NOT NULL DEFAULT '',
 		layer TEXT NOT NULL DEFAULT '',
+		held BOOLEAN NOT NULL DEFAULT FALSE,
 		PRIMARY KEY (tenant_id, artifact_id, version)
 	)`,
 	`CREATE TABLE IF NOT EXISTS public.operator_grants (
@@ -923,7 +925,7 @@ func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, 
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '')
 		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
 			layer = EXCLUDED.layer, text = EXCLUDED.text, enqueued_at = EXCLUDED.enqueued_at,
-			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = ''`,
+			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = '', held = FALSE`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
 		pending.EnqueuedAt.UTC(), pending.Attempts, pending.NextRetryAt.UTC())
 	return err
@@ -1166,9 +1168,22 @@ func (p *Postgres) MarkVectorPendingDone(ctx context.Context, tenantID, artifact
 func (p *Postgres) MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
 	_, err := p.db.ExecContext(ctx, `
 		UPDATE public.vector_pending
-		SET attempts = attempts + 1, next_retry_at = $1, last_error = $2
+		SET attempts = attempts + 1, next_retry_at = $1, last_error = $2, held = FALSE
 		WHERE tenant_id = $3 AND artifact_id = $4 AND version = $5`,
 		nextRetryAt.UTC(), errMsg, tenantID, artifactID, version)
+	return err
+}
+
+// MarkVectorPendingHeld records that the drain held the row for an
+// unregistered layer.
+//
+// Spec: §4.7
+func (p *Postgres) MarkVectorPendingHeld(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error {
+	_, err := p.db.ExecContext(ctx, `
+		UPDATE public.vector_pending
+		SET attempts = attempts + 1, next_retry_at = $1, last_error = $2, held = TRUE
+		WHERE tenant_id = $3 AND artifact_id = $4 AND version = $5`,
+		nextRetryAt.UTC(), reason, tenantID, artifactID, version)
 	return err
 }
 
@@ -1177,7 +1192,7 @@ func (p *Postgres) VectorOutboxStats(ctx context.Context) (int, time.Time, error
 	var depth int
 	var oldest sql.NullTime
 	err := p.db.QueryRowContext(ctx, `
-		SELECT COUNT(*), MIN(enqueued_at) FROM public.vector_pending`).Scan(&depth, &oldest)
+		SELECT COUNT(*), MIN(enqueued_at) FROM public.vector_pending WHERE NOT held`).Scan(&depth, &oldest)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -1684,6 +1699,19 @@ func (p *Postgres) RevokeAdmin(ctx context.Context, userID, orgID string) error 
 //
 // Spec: §8.4
 func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
+	return p.putLayerConfig(ctx, cfg, false)
+}
+
+// PutLayerConfigUnlessLive is PutLayerConfig that writes nothing and returns
+// ErrLayerLive when the store holds the row live, under the same lock.
+//
+// Spec: §8.4
+func (p *Postgres) PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error {
+	return p.putLayerConfig(ctx, cfg, true)
+}
+
+// putLayerConfig is the registration write; unlessLive refuses a live row.
+func (p *Postgres) putLayerConfig(ctx context.Context, cfg LayerConfig, unlessLive bool) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
 		return err
@@ -1704,6 +1732,9 @@ func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
 		deleted = sql.NullTime{Time: time.Now().UTC(), Valid: true}
 	case err != nil:
 		return err
+	}
+	if unlessLive && !deleted.Valid {
+		return ErrLayerLive
 	}
 	if deleted.Valid {
 		if err := pgTombstoneLayerRows(ctx, tx, cfg.TenantID, cfg.ID, deleted.Time); err != nil {
@@ -2025,113 +2056,6 @@ func (p *Postgres) ListDeletedLayerConfigs(ctx context.Context, tenantID string)
 		out = append(out, cfg)
 	}
 	return out, rows.Err()
-}
-
-// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers, their
-// artifacts, and their §8.7 usage counts whose deleted_at predates `before`
-// (§8.4 30-day window end). It is a cross-org maintenance scan, so it
-// iterates every provisioned org schema.
-func (p *Postgres) PurgeExpiredLayerDeletions(ctx context.Context, before time.Time) (int, error) {
-	idents, err := p.listOrgSchemas(ctx)
-	if err != nil {
-		return 0, err
-	}
-	total := 0
-	var errs []error
-	for _, ident := range idents {
-		n, err := p.purgeExpiredLayersInSchema(ctx, ident, before)
-		if err != nil {
-			// Spec: §8.4 — a failure in one schema leaves the others
-			// purged; the next sweep retries it.
-			errs = append(errs, fmt.Errorf("schema %s: %w", ident, err))
-			continue
-		}
-		total += n
-	}
-	return total, errors.Join(errs...)
-}
-
-func (p *Postgres) purgeExpiredLayersInSchema(ctx context.Context, ident string, before time.Time) (int, error) {
-	cutoff := before.UTC()
-	conn, err := p.db.Conn(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `SET search_path TO `+ident+`, public`); err != nil {
-		return 0, err
-	}
-	// Spec: §8.4 — a schema another process is still creating holds no
-	// row to purge.
-	if ok, err := pgSchemaHolds(ctx, conn, ident, append([]string{"layer_configs"}, layerRowTables...)...); err != nil || !ok {
-		return 0, err
-	}
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	// Spec: §8.4 — every row of a purged layer goes, a live one included, so
-	// no later holder of the ID is served it, and a row tombstoned in a live
-	// layer ends its window on its own clock.
-	for _, table := range layerRowTables {
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM `+table+`
-			WHERE deleted_at IS NOT NULL AND deleted_at < $1`, cutoff); err != nil {
-			return 0, err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM `+table+`
-			WHERE (tenant_id, layer) IN (
-				SELECT tenant_id, id FROM layer_configs
-				WHERE deleted_at IS NOT NULL AND deleted_at < $1)`, cutoff); err != nil {
-			return 0, err
-		}
-	}
-	if err := purgeExpiredLayerUsage(ctx, tx, cutoff); err != nil {
-		return 0, err
-	}
-	res, err := tx.ExecContext(ctx, `
-		DELETE FROM layer_configs
-		WHERE deleted_at IS NOT NULL AND deleted_at < $1`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if err := pgSweepAttestations(ctx, tx); err != nil {
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return int(n), nil
-}
-
-// purgeExpiredLayerUsage deletes the §8.7 usage counts of the layers the
-// purge removes, inside its transaction. An org schema an earlier release
-// created gets usage_daily on its first request (ensureOrg), so the purge
-// can meet a schema without the table; to_regclass resolves through the
-// transaction's search_path and reports that case as NULL rather than an
-// error that would abort the transaction.
-//
-// Spec: §8.7
-func purgeExpiredLayerUsage(ctx context.Context, tx *sql.Tx, cutoff time.Time) error {
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('usage_daily') IS NOT NULL`).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, `
-		DELETE FROM usage_daily
-		WHERE (tenant_id, layer) IN (
-			SELECT tenant_id, id FROM layer_configs
-			WHERE deleted_at IS NOT NULL AND deleted_at < $1)`, cutoff)
-	return err
 }
 
 // scanManifestPG scans a manifest row from Postgres. Differs from
