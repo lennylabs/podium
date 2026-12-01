@@ -376,7 +376,9 @@ class Checker:
 
         Spec: §4.7.11 (Attestation check step 8), §7.3.5
         """
-        cred = self._credential() if self._credential is not None else ""
+        # A falsy token, None included, is no credential, as the client
+        # sends no Authorization for it.
+        cred = (self._credential() if self._credential is not None else "") or ""
         # The key holds the token's SHA-256 digest rather than the token, so
         # the cache keeps no copy of a credential.
         key = (hashlib.sha256(cred.encode("utf-8")).hexdigest(), digest)

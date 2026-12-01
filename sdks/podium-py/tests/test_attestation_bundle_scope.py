@@ -205,3 +205,26 @@ def test_bundle_keys_hold_no_token_and_keep_bearer_prefixed_tokens_apart():
     assert len(checker._bundles) == 2
     for token_key, _ in checker._bundles:
         assert "X" not in token_key
+
+
+# Spec: §4.7.11 (Attestation check step 8) — a token set to None is no
+# credential, as the client treats any falsy token: the check fetches the
+# bundle without an Authorization header, the registry withholds it, and the
+# load is refused rather than raising AttributeError.
+def test_a_none_token_is_no_credential(registry, signing_key, tmp_path):
+    policy = tmp_path / "policy.json"
+    policy.write_text(key_policy_text(signing_key.pem), encoding="utf-8")
+    client = _client(registry, str(policy), "token-A")
+    client.token = None  # type: ignore[assignment]
+    assert _code(lambda: client.load_artifact("team/apply")) == "materialize.attestation_missing"
+    assert registry.bundle_auth == [""]
+
+    sent: list[str | None] = []
+
+    def fetch(dg: str, credential: str | None = None) -> bytes:
+        sent.append(credential)
+        return b"raw"
+
+    checker = ac.Checker(None, fetch, credential=lambda: None)  # type: ignore[arg-type,return-value]
+    checker._bundle(digest(b"raw"))
+    assert sent == [""]
