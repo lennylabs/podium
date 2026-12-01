@@ -2,6 +2,7 @@ package serverboot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -46,9 +47,34 @@ func (r storeRetention) purgeExpiredRemovals(ctx context.Context, cutoff time.Ti
 			continue
 		}
 		purged += n
+		r.rewriteServedVectors(ctx, t.ID, due)
 	}
 	if purged > 0 {
 		log.Printf("store retention: purged %d removed artifact version(s)", purged)
+	}
+}
+
+// servedVectorWriter writes again the vectors of the rows the store serves
+// among the ones it is given. The registry implements it.
+type servedVectorWriter interface {
+	RewriteServedVectors(ctx context.Context, tenantID string, rows store.RemovedRows) []core.ReembedFailure
+}
+
+// rewriteServedVectors writes again, after the purge, the vector of each
+// selected row the store serves again: an ingest that stored the row between
+// the selection and the purge can have written its vector before the sweep
+// deleted it, and the purge keeps a served row. Each row it cannot write is
+// logged and stays without a vector until a re-embed, as after an ingest
+// whose embedding failed.
+//
+// Spec: §8.4
+func (r storeRetention) rewriteServedVectors(ctx context.Context, tenant string, due store.RemovedRows) {
+	if r.rewrite == nil || r.vec == nil || (len(due.Versions) == 0 && len(due.Domains) == 0) {
+		return
+	}
+	for _, f := range r.rewrite.RewriteServedVectors(ctx, tenant, due) {
+		log.Printf("store retention: write the vector of %s@%s in tenant %s again: %s; it is served without a vector until `podium admin reembed` writes it",
+			f.ArtifactID, f.Version, tenant, r.redact.text(errors.New(f.Reason)))
 	}
 }
 

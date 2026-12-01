@@ -23,10 +23,16 @@ type SQLite struct {
 // ":memory:" for an in-memory database. The schema is applied on every
 // open; existing schemas are unchanged thanks to IF NOT EXISTS.
 func OpenSQLite(path string) (*SQLite, error) {
-	dsn := path + "?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=ON"
+	// Every transaction the store opens writes, and most read a row before
+	// they write it. _txlock=immediate starts each with BEGIN IMMEDIATE,
+	// which takes the write lock up front under the busy timeout. A deferred
+	// transaction takes it at its first write instead, and SQLite fails that
+	// upgrade at once with "database is locked", without the busy timeout,
+	// while another connection or process writes the file.
+	dsn := path + "?_busy_timeout=5000&_journal_mode=WAL&_foreign_keys=ON&_txlock=immediate"
 	memory := path == ":memory:"
 	if memory {
-		dsn = "file::memory:?cache=shared&_busy_timeout=5000"
+		dsn = "file::memory:?cache=shared&_busy_timeout=5000&_txlock=immediate"
 	}
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
@@ -239,8 +245,12 @@ func (s *SQLite) applySchema() error {
 			ON domains(tenant_id, path)`,
 		`CREATE INDEX IF NOT EXISTS idx_deps_to
 			ON dependencies(tenant_id, to_artifact)`,
-		`CREATE INDEX IF NOT EXISTS idx_vector_pending_next_retry
-			ON vector_pending(next_retry_at)`,
+		// The drain reads due rows by the fixed-width form of next_retry_at
+		// (timeKey), which an index on the bare column cannot serve, so the
+		// index is on that expression and the bare-column one goes.
+		`CREATE INDEX IF NOT EXISTS idx_vector_pending_due
+			ON vector_pending(` + timeKey(`?`, "next_retry_at") + `)`,
+		`DROP INDEX IF EXISTS idx_vector_pending_next_retry`,
 	}
 	// Spec: §4.7.11 (Attestation storage, Root record).
 	// Spec: §4.7 — the layerless-vector mark of a tenant.
@@ -735,17 +745,23 @@ func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestR
 	return tx.Commit()
 }
 
+// sqliteDueVectorPending reads the outbox rows due at a bound, oldest first.
+// It compares the fixed-width form of next_retry_at, which
+// idx_vector_pending_due indexes, so a drain pass reads the due rows rather
+// than the whole table.
+var sqliteDueVectorPending = `
+		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error
+		FROM vector_pending
+		WHERE ` + timeKey(`?`, "next_retry_at") + ` <= ?
+		ORDER BY ` + timeKey(`?`, "enqueued_at") + ` ASC
+		LIMIT ?`
+
 // ListVectorPending returns up to limit eligible outbox rows, oldest first.
 func (s *SQLite) ListVectorPending(ctx context.Context, limit int, now time.Time) ([]VectorPending, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error
-		FROM vector_pending
-		WHERE `+timeKey(`?`, "next_retry_at")+` <= ?
-		ORDER BY `+timeKey(`?`, "enqueued_at")+` ASC
-		LIMIT ?`, timeBound(`?`, now), limit)
+	rows, err := s.db.QueryContext(ctx, sqliteDueVectorPending, timeBound(`?`, now), limit)
 	if err != nil {
 		return nil, err
 	}

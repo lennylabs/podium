@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,8 +107,56 @@ func TestStartRetentionScheduler_StopsOnContextCancel(t *testing.T) {
 func TestStartStoreRetentionScheduler_StopsOnContextCancel(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, deprecatedRetentionDays: 90, layerRecoveryDays: 30}, storeRetention{st: store.NewMemory()})
+	var writers sync.WaitGroup
+	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, deprecatedRetentionDays: 90, layerRecoveryDays: 30}, storeRetention{st: store.NewMemory()}, &writers)
 	cancel()
+	writers.Wait()
+}
+
+// tenantsBlock holds ListTenants until release is closed, whatever its
+// context, as a store write in progress that the cancellation does not stop.
+type tenantsBlock struct {
+	store.Store
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *tenantsBlock) ListTenants(ctx context.Context) ([]store.Tenant, error) {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	<-s.release
+	return s.Store.ListTenants(ctx)
+}
+
+// Spec: §8.4 — the registry's shutdown waits for the store retention sweep in
+// progress, so no write of the sweep outlives run and meets the next process
+// that opens the store: the scheduler's goroutine is counted in the wait
+// group run waits on before it closes the store.
+func TestStartStoreRetentionScheduler_ShutdownWaitsForTheSweepInProgress(t *testing.T) {
+	st := &tenantsBlock{Store: store.NewMemory(), entered: make(chan struct{}, 1), release: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	var writers sync.WaitGroup
+	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, layerRecoveryDays: 30}, storeRetention{st: st}, &writers)
+	<-st.entered
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		writers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("the wait returned while the sweep was still reading the store")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(st.release)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait did not return after the sweep did")
+	}
 }
 
 // dialOK reports whether addr accepts a TCP connection within the deadline.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/audit"
@@ -35,6 +36,9 @@ type storeRetention struct {
 	redact outboxRedactor
 	// now is the clock the cutoffs are computed from.
 	now func() time.Time
+	// rewrite writes again the vectors of the removed rows a purge kept
+	// because an ingest stored them again during the sweep; nil writes none.
+	rewrite servedVectorWriter
 
 	deprecatedWindow, layerWindow time.Duration
 }
@@ -47,8 +51,10 @@ type storeRetention struct {
 // soft-deleted, recoverable via admin)").
 //
 // The scheduler is best-effort: a sweep failure logs a warning and the
-// next tick retries. Disabled when the interval is non-positive.
-func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeRetention) {
+// next tick retries. Disabled when the interval is non-positive. Its
+// goroutine is counted in writers, so the caller can wait for the sweep in
+// progress after it cancels ctx.
+func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeRetention, writers *sync.WaitGroup) {
 	if r.st == nil {
 		return
 	}
@@ -58,7 +64,7 @@ func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeReten
 	}
 	r.deprecatedWindow = time.Duration(cfg.deprecatedRetentionDays) * 24 * time.Hour
 	r.layerWindow = time.Duration(cfg.layerRecoveryDays) * 24 * time.Hour
-	go func() {
+	writers.Go(func() {
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		// An immediate pass, then one per tick, until ctx is cancelled.
@@ -70,7 +76,7 @@ func startStoreRetentionScheduler(ctx context.Context, cfg *Config, r storeReten
 			case <-t.C:
 			}
 		}
-	}()
+	})
 	log.Printf("store retention scheduler running (interval=%ds, deprecated=%dd, layer recovery=%dd)",
 		cfg.storeRetentionInterval, cfg.deprecatedRetentionDays, cfg.layerRecoveryDays)
 }

@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -1357,6 +1358,18 @@ func run(ctx context.Context, stop func()) error {
 	if closer, ok := vecProvider.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
+	// The store retention sweep and the legacy vector repair write the store
+	// and the vector backend in the background. run returns only after they
+	// have, and before the deferred closes above run, so no write of theirs
+	// outlives run on a closed handle or holds a SQLite write lock that the
+	// next process to open the file would meet. writersCtx ends with run, so a
+	// start that fails after they start does not wait for a tick.
+	writersCtx, stopWriters := context.WithCancel(ctx)
+	var writers sync.WaitGroup
+	defer func() {
+		stopWriters()
+		writers.Wait()
+	}()
 	// §4.7: ingest-time embedding closures for a collocated backend. The zero
 	// value (managed/outbox backend, self-embedding backend, or no vector
 	// backend) writes no vector inline; the outbox or self-embed path handles
@@ -1507,10 +1520,12 @@ func run(ctx context.Context, stop func()) error {
 		// not held per tenant. The tenant's mark in the metadata store keeps
 		// its searches degraded until the repair or the check finishes.
 		prepareVectorBackend(ctx, vecProvider)
-		go repairLegacyVectors(ctx, legacyRepair{
+		repair := legacyRepair{
 			st: st, vec: vecProvider, reg: registry, staticLayers: layerIDs(bootLayers),
-			retry: time.Duration(cfg.vectorLayerCheckInterval) * time.Second,
-		})
+			retry:   time.Duration(cfg.vectorLayerCheckInterval) * time.Second,
+			writers: &writers,
+		}
+		writers.Go(func() { repairLegacyVectors(writersCtx, repair) })
 	} else {
 		// §13.10 / §13.12: no vector backend is wired, so the registry serves
 		// BM25-only keyword search. This is the --no-embeddings / empty
@@ -2187,7 +2202,8 @@ func run(ctx context.Context, stop func()) error {
 	// 90-day window and hard-deletes soft-deleted layers past the 30-day
 	// recovery window.
 	if cfg.storeRetentionInterval > 0 {
-		startStoreRetentionScheduler(ctx, cfg, purgeReport)
+		purgeReport.rewrite = registry
+		startStoreRetentionScheduler(writersCtx, cfg, purgeReport, &writers)
 	}
 
 	// §13.2.1 read-only probe: ping the metadata store on a tick

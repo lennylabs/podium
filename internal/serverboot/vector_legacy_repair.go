@@ -64,6 +64,9 @@ type legacyRepair struct {
 	// again (PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS). Zero selects the
 	// default.
 	retry time.Duration
+	// writers counts the retry goroutines so the registry's shutdown waits
+	// for them; nil counts none.
+	writers *sync.WaitGroup
 }
 
 // repairLegacyVectors runs the §4.7 repair of the vectors that record no
@@ -100,7 +103,7 @@ func repairLegacyVectors(ctx context.Context, r legacyRepair) {
 		for _, t := range tenants {
 			pass := func() bool { return r.backfillTenant(ctx, bf, t.ID) }
 			if !pass() {
-				go r.retryUntil(ctx, pass)
+				r.spawn(func() { r.retryUntil(ctx, pass) })
 			}
 		}
 		return
@@ -112,7 +115,7 @@ func repairLegacyVectors(ctx context.Context, r legacyRepair) {
 			defer wg.Done()
 			pass := func() bool { return r.checkTenant(ctx, det, tenant) }
 			if !pass() {
-				go r.retryUntil(ctx, pass)
+				r.spawn(func() { r.retryUntil(ctx, pass) })
 			}
 		}(t.ID)
 	}
@@ -213,6 +216,15 @@ func (r legacyRepair) retryUntil(ctx context.Context, pass func() bool) {
 			}
 		}
 	}
+}
+
+// spawn runs fn in a goroutine that writers counts, when set.
+func (r legacyRepair) spawn(fn func()) {
+	if r.writers == nil {
+		go fn()
+		return
+	}
+	r.writers.Go(fn)
 }
 
 // setMark records the tenant's layerless-vector mark, logging a failure.

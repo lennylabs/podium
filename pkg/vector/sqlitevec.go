@@ -68,6 +68,17 @@ func OpenSQLiteVec(cfg SQLiteVecConfig) (*SQLiteVec, error) {
 	if dsn == "" {
 		dsn = ":memory:"
 	}
+	// The backend shares its file with the SQLite metadata store, and its
+	// transactions read before they write, so each starts with BEGIN
+	// IMMEDIATE and waits for the store's writer under the busy timeout
+	// rather than failing its lock upgrade at once.
+	if dsn != ":memory:" {
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		dsn += sep + "_txlock=immediate"
+	}
 	db, err := sql.Open("sqlite3-with-vec", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
