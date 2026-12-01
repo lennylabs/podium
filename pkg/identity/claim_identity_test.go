@@ -189,3 +189,33 @@ func TestClaimIdentity_DropsControlCharacterGroups(t *testing.T) {
 		t.Errorf("string form: groups %q, err %v; want none", id.Groups, err)
 	}
 }
+
+// Spec: §6.3.1, §6.3.3, §7.7 — GroupsFromClaim is the group reading that
+// claimIdentity applies, so a client that shows a decoded token through it,
+// such as `podium login`, prints the groups the registry records.
+func TestGroupsFromClaim_MatchesClaimIdentity(t *testing.T) {
+	t.Parallel()
+	values := []any{
+		nil,
+		"engineering",
+		"eng,finance",
+		"",
+		"bad\x1bname",
+		[]any{"engineering", 7.0, nil, "", "bad\x07name", "finance"},
+		[]any{},
+		7.0,
+		map[string]any{"a": "b"},
+	}
+	for _, v := range values {
+		id, err := claimIdentity(jwt.MapClaims{"sub": "alice", "groups": v}, claimNames{})
+		if err != nil {
+			t.Fatalf("claimIdentity(%#v): %v", v, err)
+		}
+		if got := GroupsFromClaim(v); !slices.Equal(got, id.Groups) {
+			t.Errorf("GroupsFromClaim(%#v) = %q, claimIdentity groups = %q", v, got, id.Groups)
+		}
+	}
+	if got := GroupsFromClaim([]any{"engineering", 7.0, "finance"}); !slices.Equal(got, []string{"engineering", "finance"}) {
+		t.Errorf("GroupsFromClaim mixed array = %q, want [engineering finance]", got)
+	}
+}
