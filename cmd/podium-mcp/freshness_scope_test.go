@@ -24,11 +24,21 @@ import (
 type subjectStub struct {
 	mu      sync.Mutex
 	records map[string]loadArtifactResponse
+	// claim names the token claim the stub reads as the caller, sub unless
+	// newClaimStub names another.
+	claim string
 }
 
 func newSubjectStub(t *testing.T) (*subjectStub, *httptest.Server) {
 	t.Helper()
-	stub := &subjectStub{records: map[string]loadArtifactResponse{}}
+	return newClaimStub(t, "sub")
+}
+
+// newClaimStub starts a subjectStub that reads the caller from claim, as a
+// registry with PODIUM_OAUTH_SUBJECT_CLAIM set does.
+func newClaimStub(t *testing.T, claim string) (*subjectStub, *httptest.Server) {
+	t.Helper()
+	stub := &subjectStub{records: map[string]loadArtifactResponse{}, claim: claim}
 	ts := httptest.NewServer(stub)
 	t.Cleanup(ts.Close)
 	return stub, ts
@@ -44,13 +54,12 @@ func (f *subjectStub) set(sub string, rec loadArtifactResponse) {
 func (f *subjectStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var claims struct {
-		Sub string `json:"sub"`
-	}
+	var claims map[string]any
 	if payload, ok := decodeJWTPayload(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); ok {
 		_ = json.Unmarshal(payload, &claims)
 	}
-	rec, ok := f.records[claims.Sub]
+	caller, _ := claims[f.claim].(string)
+	rec, ok := f.records[caller]
 	if !ok || rec.ID != r.URL.Query().Get("id") {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"code":"registry.not_found","message":"not found"}`))

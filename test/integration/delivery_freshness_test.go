@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -237,7 +238,9 @@ func dfIndex(t *testing.T, cacheDir, registry string) (latest string, mark strin
 				if !bytes.HasPrefix(k, prefix) {
 					continue
 				}
-				micros, err := strconv.ParseInt(string(bytes.TrimSpace(raw)), 10, 64)
+				// The value is the revision, then the write time.
+				rev, _, _ := strings.Cut(string(bytes.TrimSpace(raw)), " ")
+				micros, err := strconv.ParseInt(rev, 10, 64)
 				if err != nil {
 					return err
 				}

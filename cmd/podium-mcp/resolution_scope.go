@@ -72,51 +72,79 @@ func (s *mcpServer) scopeForCredential(tok string) string {
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
+// loginVolatileClaims are the JWT claims that change when the same end user
+// logs in again. The revision-mark account leaves them out beside
+// refreshVolatileClaims, so a token from a new login keeps the user's marks.
+//
+// Spec: §6.5 (Revision marks)
+var loginVolatileClaims = []string{"sid", "session_state", "acr", "amr"}
+
 // markAccount names the account tok presents for the §6.5 revision marks. A
-// JWT whose payload carries `iss` and `sub` as non-empty strings is that pair,
-// which OpenID Connect makes unique per end user and which survives a refresh
-// and a new login, so a rotation of the same end user's token keeps its marks.
-// Any other credential is its credentialScope, so every value of an opaque
-// credential is a new account. The claims are read without verification: a
-// credential naming another end user reaches that user's marks only through an
-// MCP server whose configuration and cache directory the party controls.
+// JWT is named by the digest of its claims without refreshVolatileClaims and
+// loginVolatileClaims, read without verification. Every other claim enters
+// the digest, so the account covers whichever claim the registry reads as the
+// caller's subject, `sub` or the claim PODIUM_OAUTH_SUBJECT_CLAIM names, which
+// the MCP server cannot know; two callers the registry tells apart therefore
+// never share marks. Any other credential is its credentialScope. A
+// credential copying another end user's claims reaches that user's marks only
+// through an MCP server whose configuration and cache directory the party
+// controls.
 //
 // Spec: §6.5 (Revision marks)
 func markAccount(tok string) string {
 	if payload, ok := decodeJWTPayload(tok); ok {
-		var claims struct {
-			Iss any `json:"iss"`
-			Sub any `json:"sub"`
-		}
-		if json.Unmarshal(payload, &claims) == nil {
-			iss, issOK := claims.Iss.(string)
-			sub, subOK := claims.Sub.(string)
-			if issOK && subOK && iss != "" && sub != "" {
-				// json.Marshal of the pair frames both strings, so no
-				// issuer and subject can trade bytes.
-				pair, err := json.Marshal([2]string{iss, sub})
-				if err == nil {
-					sum := sha256.Sum256(pair)
-					return "account\x00" + hex.EncodeToString(sum[:])
-				}
+		var claims map[string]any
+		if json.Unmarshal(payload, &claims) == nil && claims != nil {
+			for _, c := range refreshVolatileClaims {
+				delete(claims, c)
+			}
+			for _, c := range loginVolatileClaims {
+				delete(claims, c)
+			}
+			// json.Marshal writes map keys in sorted order at every level,
+			// so the encoding is canonical for a given claim set.
+			canonical, err := json.Marshal(claims)
+			if err == nil {
+				sum := sha256.Sum256(canonical)
+				return "account\x00" + hex.EncodeToString(sum[:])
 			}
 		}
 	}
 	return credentialScope(tok)
 }
 
+// opaqueScopePrefix and accountScopePrefix lead a revision-mark scope, so
+// the cap can delete the marks of opaque credentials first.
+const (
+	opaqueScopePrefix  = "o"
+	accountScopePrefix = "a"
+)
+
+// opaqueMarkScope reports whether scope is the revision-mark scope of an
+// opaque credential.
+func opaqueMarkScope(scope string) bool {
+	return strings.HasPrefix(scope, opaqueScopePrefix)
+}
+
 // markScopeForCredential returns the §6.5 revision-mark scope of a call that
-// presents tok: a digest of the normalized registry URL, the PODIUM_TENANT_ID
-// header the bridge sends, and markAccount(tok).
+// presents tok: opaqueScopePrefix for an opaque credential, whose every value
+// is a new account, and accountScopePrefix otherwise, followed by a digest of
+// the normalized registry URL, the PODIUM_TENANT_ID header the bridge sends,
+// and markAccount(tok).
 //
 // Spec: §6.5 (Revision marks)
 func (s *mcpServer) markScopeForCredential(tok string) string {
+	account := markAccount(tok)
+	kind := accountScopePrefix
+	if strings.HasPrefix(account, "opaque\x00") {
+		kind = opaqueScopePrefix
+	}
 	h := sha256.New()
-	for _, part := range []string{revmark.NormalizeRegistry(s.cfg.registry), s.cfg.tenantID, markAccount(tok)} {
+	for _, part := range []string{revmark.NormalizeRegistry(s.cfg.registry), s.cfg.tenantID, account} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
+	return kind + hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // callScope is the pair of §6.5 scopes of one registry call, both computed

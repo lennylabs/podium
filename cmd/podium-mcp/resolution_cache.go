@@ -48,7 +48,7 @@ type resolutionCache struct {
 	// nil: the cache directory is unset, or the index DB could not be opened
 	// (another podium-mcp holds its lock). The marks then last for this
 	// process only.
-	mem map[string]uint64
+	mem map[string]storedMark
 	// sessions holds the session references: per mark key and effective
 	// session_id, the revision of the first `latest` answer this process
 	// accepted in that session. They are always in memory, because a session
@@ -72,6 +72,9 @@ type resolutionCache struct {
 	// registry call sent, so a credential that rotates during the call does
 	// not move the answer to another identity's scope. nil scopes nothing.
 	scopeOf func(credential string) string
+	// deleteMark deletes one mark when the cap makes room. nil deletes it from
+	// the bucket; a test sets it to inject a storage failure.
+	deleteMark func(b *bolt.Bucket, key []byte) error
 	// markScopeOf returns the §6.5 revision-mark scope of a call from the
 	// credential it sent. nil scopes nothing.
 	markScopeOf func(credential string) string
@@ -128,7 +131,7 @@ type resolutionEntry struct {
 }
 
 func newResolutionCache(cacheDir string) *resolutionCache {
-	r := &resolutionCache{mem: map[string]uint64{}, sessions: map[sessionMarkKey]uint64{}}
+	r := &resolutionCache{mem: map[string]storedMark{}, sessions: map[sessionMarkKey]uint64{}}
 	if cacheDir == "" {
 		return r
 	}
@@ -264,7 +267,7 @@ func (r *resolutionCache) Reference(k revmark.Key, session string) (uint64, bool
 func (r *resolutionCache) readMarkLocked(key []byte) (uint64, bool) {
 	if r.db == nil {
 		mark, ok := r.mem[string(key)]
-		return mark, ok
+		return mark.revision, ok
 	}
 	var mark uint64
 	found := false
@@ -288,13 +291,47 @@ func readMark(b *bolt.Bucket, key []byte) (uint64, bool) {
 	if v == nil {
 		return 0, false
 	}
-	mark, err := strconv.ParseUint(string(v), 10, 63)
+	mark, err := parseMark(v)
 	if err != nil {
 		log.Printf("warning: podium-mcp: deleting unparseable revision mark %q", key)
 		_ = b.Delete(key)
 		return 0, false
 	}
-	return mark, true
+	return mark.revision, true
+}
+
+// storedMark is one revision mark: the revision it holds and when the MCP
+// server last wrote it, both in Unix microseconds. The write time orders the
+// cap's evictions (§6.5).
+type storedMark struct {
+	revision uint64
+	written  uint64
+}
+
+// encode writes m as the stored value: the revision, a space, and the write
+// time, each in decimal.
+func (m storedMark) encode() []byte {
+	return []byte(strconv.FormatUint(m.revision, 10) + " " + strconv.FormatUint(m.written, 10))
+}
+
+// parseMark reads a stored value. A value that holds the revision alone, as
+// marks written before the write time was recorded hold it, has write time 0,
+// so the cap evicts it before any mark that records one. Each number is a
+// decimal within the int64 range.
+func parseMark(v []byte) (storedMark, error) {
+	rev, written, _ := strings.Cut(string(v), " ")
+	if written == "" {
+		written = "0"
+	}
+	r, err := strconv.ParseUint(rev, 10, 63)
+	if err != nil {
+		return storedMark{}, err
+	}
+	w, err := strconv.ParseUint(written, 10, 63)
+	if err != nil {
+		return storedMark{}, err
+	}
+	return storedMark{revision: r, written: w}, nil
 }
 
 // NoteSession records revision as the session reference for (k, session) when
@@ -364,18 +401,19 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 	defer r.mu.Unlock()
 	r.noteSessionLocked(k, session, revision)
 	key := k.Encode()
+	stored := storedMark{revision: revision, written: uint64(max(now.UnixMicro(), 0))}
 	if r.db == nil {
 		mark, ok := r.mem[string(key)]
-		if ok && revision < mark {
+		if ok && revision < mark.revision {
 			return
 		}
 		if r.mem == nil {
-			r.mem = map[string]uint64{}
+			r.mem = map[string]storedMark{}
 		}
 		if !ok {
 			capMemMarks(r.mem, k.ArtifactPrefix())
 		}
-		r.mem[string(key)] = revision
+		r.mem[string(key)] = stored
 		return
 	}
 	entries, err := latestEntries(scope, id, version, contentHash, now)
@@ -396,11 +434,11 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 			return nil
 		}
 		if !ok {
-			if err := capMarks(marks, k.ArtifactPrefix()); err != nil {
+			if err := capMarks(marks, k.ArtifactPrefix(), r.deleteMark); err != nil {
 				return err
 			}
 		}
-		if err := marks.Put(key, []byte(strconv.FormatUint(revision, 10))); err != nil {
+		if err := marks.Put(key, stored.encode()); err != nil {
 			return err
 		}
 		for k, body := range entries {
@@ -412,35 +450,59 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 	})
 }
 
-// capMarks makes room for one more mark under prefix, the marks of one
-// registry and artifact ID: while the bucket holds MaxMarksPerArtifact or more
-// of them, it deletes the one with the lowest ingest time. A mark that does not
-// parse counts as the lowest. The keys are collected before any deletion
-// because bbolt forbids mutating a bucket under a cursor walk.
+// heldMark is one mark the cap weighs: its key and when it was last written.
+type heldMark struct {
+	key     string
+	written uint64
+}
+
+// evictionVictim returns the index of the mark the cap deletes first among
+// held, the marks of one registry and artifact ID under prefix: the least
+// recently written mark of an opaque credential, and when none remains the
+// least recently written mark of an account. Ties go to the lower key, so the
+// choice is deterministic.
 //
 // Spec: §6.5 (Revision marks)
-func capMarks(b *bolt.Bucket, prefix []byte) error {
-	type entry struct {
-		key  []byte
-		mark uint64
+func evictionVictim(held []heldMark, prefix string) int {
+	victim := 0
+	for i, m := range held {
+		mo, vo := opaqueMarkScope(m.key[len(prefix):]), opaqueMarkScope(held[victim].key[len(prefix):])
+		switch {
+		case mo != vo:
+			if mo {
+				victim = i
+			}
+		case m.written < held[victim].written || (m.written == held[victim].written && m.key < held[victim].key):
+			victim = i
+		}
 	}
-	var held []entry
+	return victim
+}
+
+// capMarks makes room for one more mark under prefix, the marks of one
+// registry and artifact ID: while the bucket holds MaxMarksPerArtifact or more
+// of them, it deletes evictionVictim through del, nil meaning the bucket's own
+// Delete. A mark that does not parse counts as written at time 0. The keys are
+// collected before any deletion because bbolt forbids mutating a bucket under
+// a cursor walk.
+//
+// Spec: §6.5 (Revision marks)
+func capMarks(b *bolt.Bucket, prefix []byte, del func(*bolt.Bucket, []byte) error) error {
+	if del == nil {
+		del = (*bolt.Bucket).Delete
+	}
+	var held []heldMark
 	c := b.Cursor()
 	for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
-		mark, _ := strconv.ParseUint(string(v), 10, 63)
-		held = append(held, entry{key: append([]byte(nil), k...), mark: mark})
+		m, _ := parseMark(v)
+		held = append(held, heldMark{key: string(k), written: m.written})
 	}
 	for len(held) >= revmark.MaxMarksPerArtifact {
-		low := 0
-		for i := range held {
-			if held[i].mark < held[low].mark {
-				low = i
-			}
-		}
-		if err := b.Delete(held[low].key); err != nil {
+		i := evictionVictim(held, string(prefix))
+		if err := del(b, []byte(held[i].key)); err != nil {
 			return err
 		}
-		held = append(held[:low], held[low+1:]...)
+		held = append(held[:i], held[i+1:]...)
 	}
 	return nil
 }
@@ -449,22 +511,17 @@ func capMarks(b *bolt.Bucket, prefix []byte) error {
 // open the index DB.
 //
 // Spec: §6.5 (Revision marks)
-func capMemMarks(mem map[string]uint64, prefix []byte) {
-	for {
-		n, low, lowMark := 0, "", uint64(0)
-		for k, mark := range mem {
-			if !strings.HasPrefix(k, string(prefix)) {
-				continue
-			}
-			if n == 0 || mark < lowMark || (mark == lowMark && k < low) {
-				low, lowMark = k, mark
-			}
-			n++
+func capMemMarks(mem map[string]storedMark, prefix []byte) {
+	var held []heldMark
+	for k, m := range mem {
+		if strings.HasPrefix(k, string(prefix)) {
+			held = append(held, heldMark{key: k, written: m.written})
 		}
-		if n < revmark.MaxMarksPerArtifact {
-			return
-		}
-		delete(mem, low)
+	}
+	for len(held) >= revmark.MaxMarksPerArtifact {
+		i := evictionVictim(held, string(prefix))
+		delete(mem, held[i].key)
+		held = append(held[:i], held[i+1:]...)
 	}
 }
 

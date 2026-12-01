@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -88,23 +89,28 @@ func TestFreshness_OpaqueRotationStartsANewScope(t *testing.T) {
 	wantStale(t, s.loadArtifact(loadArgs("team/x", "")), 100)
 }
 
-// Spec: §6.5 (Revision marks) — the account of a JWT is its issuer and
-// subject when both are non-empty strings, whatever its other claims, and two
-// pairs that differ never share it; any other credential falls back to its
-// resolution-cache identity.
+// Spec: §6.5 (Revision marks) — the account of a JWT is the digest of its
+// claims without the refresh and login claims: two tokens that differ only in
+// those share it, two that differ in any other claim, such as the subject the
+// registry reads from a claim other than sub, or the groups, do not, and an
+// opaque or absent credential keeps its own identity.
 func TestMarkAccount(t *testing.T) {
 	t.Parallel()
 	tok := func(claims map[string]any) string { return scopeTestToken(t, claims) }
-	base := markAccount(tok(map[string]any{"iss": "i", "sub": "alice", "sid": "1", "groups": []string{"a"}}))
-	if got := markAccount(tok(map[string]any{"iss": "i", "sub": "alice", "sid": "2", "groups": []string{"b"}, "scope": "podium:read"})); got != base {
-		t.Error("a token of the same issuer and subject has another account")
+	base := markAccount(tok(map[string]any{"iss": "i", "sub": "alice", "groups": []string{"a"}, "sid": "1", "exp": 1, "iat": 1}))
+	if got := markAccount(tok(map[string]any{"iss": "i", "sub": "alice", "groups": []string{"a"}, "sid": "2", "session_state": "s", "acr": "1", "amr": []string{"pwd"}, "exp": 2, "iat": 2, "jti": "j"})); got != base {
+		t.Error("a token that differs only in refresh and login claims has another account")
 	}
-	seen := map[string]string{base: "i alice"}
+	seen := map[string]string{base: "base"}
 	for name, claims := range map[string]map[string]any{
-		"i bob":     {"iss": "i", "sub": "bob"},
-		"j alice":   {"iss": "j", "sub": "alice"},
-		"ia lice":   {"iss": "ia", "sub": "lice"},
-		"i\" alice": {"iss": "i\"", "sub": "alice"},
+		"i bob":         {"iss": "i", "sub": "bob", "groups": []string{"a"}},
+		"j alice":       {"iss": "j", "sub": "alice", "groups": []string{"a"}},
+		"other groups":  {"iss": "i", "sub": "alice", "groups": []string{"b"}},
+		"uid alice":     {"iss": "i", "sub": "svc-agent-runtime", "uid": "alice"},
+		"uid bob":       {"iss": "i", "sub": "svc-agent-runtime", "uid": "bob"},
+		"no subject":    {"iss": "i"},
+		"email only":    {"email": "alice@acme.com"},
+		"numeric sub 7": {"iss": "i", "sub": 7},
 	} {
 		got := markAccount(tok(claims))
 		if other, ok := seen[got]; ok {
@@ -112,19 +118,135 @@ func TestMarkAccount(t *testing.T) {
 		}
 		seen[got] = name
 	}
-	for name, claims := range map[string]map[string]any{
-		"no iss":      {"sub": "alice"},
-		"empty sub":   {"iss": "i", "sub": ""},
-		"numeric sub": {"iss": "i", "sub": 7},
-		"email only":  {"email": "alice@acme.com"},
-	} {
-		raw := tok(claims)
-		if got := markAccount(raw); got != credentialScope(raw) {
-			t.Errorf("%s: account %q, want the credential identity", name, got)
-		}
-	}
 	if markAccount("opaque") != credentialScope("opaque") || markAccount("") != anonymousScope {
 		t.Error("an opaque or absent credential does not fall back to its identity")
+	}
+}
+
+// Spec: §6.5 (Revision marks) — a registry that reads the subject from a
+// claim other than sub, as PODIUM_OAUTH_SUBJECT_CLAIM=uid configures, tells
+// apart two callers whose tokens share sub. Their marks stay apart over one
+// cache directory: alice is accepted at revision 200, and bob's own `latest`
+// at revision 100 is delivered. Before the fix the account was iss and sub,
+// so bob was refused against alice's revision.
+func TestFreshness_SubjectClaimOtherThanSubKeepsCallersApart(t *testing.T) {
+	t.Setenv("PODIUM_SESSION_TOKEN", "")
+	t.Setenv("PODIUM_SESSION_TOKEN_ENV", "")
+	stub, ts := newClaimStub(t, "uid")
+	dir := t.TempDir()
+	tokens := t.TempDir()
+	claims := func(uid string) map[string]any {
+		return map[string]any{"iss": "https://idp.acme.com", "sub": "svc-agent-runtime", "uid": uid, "exp": 4102444800}
+	}
+	aliceFile, bobFile := filepath.Join(tokens, "alice"), filepath.Join(tokens, "bob")
+	writeToken(t, aliceFile, scopeTestToken(t, claims("alice")))
+	writeToken(t, bobFile, scopeTestToken(t, claims("bob")))
+
+	a := tokenFileBridge(t, ts.URL, dir, aliceFile)
+	stub.set("alice", revRecord("team/x", "2.0.0", 200))
+	wantServed(t, a.loadArtifact(loadArgs("team/x", "")), "body 2.0.0\n")
+	_ = a.resolutions.Close()
+
+	b := tokenFileBridge(t, ts.URL, dir, bobFile)
+	stub.set("bob", revRecord("team/x", "1.0.0", 100))
+	wantServed(t, b.loadArtifact(loadArgs("team/x", "")), "body 1.0.0\n")
+}
+
+// Spec: §6.5 (Revision marks) — the cap deletes the marks of opaque
+// credentials before an account's. alice's JWT account is accepted at
+// revision 100; another process over the same cache directory then rotates an
+// opaque token 64 times, each loading team/x at revision 200; a replay of
+// revision 50 to alice is still refused against her mark. Before the fix the
+// cap deleted the lowest revision, alice's, and the replay was delivered.
+func TestFreshness_CapKeepsALiveAccountAcrossOpaqueChurn(t *testing.T) {
+	t.Setenv("PODIUM_SESSION_TOKEN", "")
+	t.Setenv("PODIUM_SESSION_TOKEN_ENV", "")
+	stub, ts := newSubjectStub(t)
+	dir := t.TempDir()
+	tokens := t.TempDir()
+	aliceFile, churnFile := filepath.Join(tokens, "alice"), filepath.Join(tokens, "churn")
+	writeToken(t, aliceFile, jwtFor(t, "https://idp.acme.com", "alice", "l"))
+
+	a := tokenFileBridge(t, ts.URL, dir, aliceFile)
+	stub.set("alice", revRecord("team/x", "1.0.0", 100))
+	wantServed(t, a.loadArtifact(loadArgs("team/x", "")), "body 1.0.0\n")
+	_ = a.resolutions.Close()
+
+	c := tokenFileBridge(t, ts.URL, dir, churnFile)
+	stub.set("", revRecord("team/x", "2.0.0", 200))
+	for i := range revmark.MaxMarksPerArtifact {
+		writeToken(t, churnFile, fmt.Sprint("opaque-token-", i))
+		wantServed(t, c.loadArtifact(loadArgs("team/x", "")), "body 2.0.0\n")
+	}
+	_ = c.resolutions.Close()
+
+	a2 := tokenFileBridge(t, ts.URL, dir, aliceFile)
+	stub.set("alice", revRecord("team/x", "0.5.0", 50))
+	wantStale(t, a2.loadArtifact(loadArgs("team/x", "")), 100)
+}
+
+// Spec: §6.5 (Revision marks) — the cap deletes the least recently written
+// mark: an account written again survives older ones, and among accounts
+// alone the oldest write goes first.
+func TestEvictionVictim(t *testing.T) {
+	t.Parallel()
+	const prefix = "r\x00team/x\x00"
+	held := []heldMark{
+		{key: prefix + "a1", written: 1},
+		{key: prefix + "o1", written: 9},
+		{key: prefix + "o2", written: 5},
+		{key: prefix + "a2", written: 0},
+	}
+	if got := held[evictionVictim(held, prefix)].key; got != prefix+"o2" {
+		t.Errorf("victim = %q, want the older opaque mark o2", got)
+	}
+	accounts := []heldMark{{key: prefix + "a1", written: 3}, {key: prefix + "a3", written: 2}, {key: prefix + "a2", written: 2}}
+	if got := accounts[evictionVictim(accounts, prefix)].key; got != prefix+"a2" {
+		t.Errorf("victim = %q, want a2 (oldest write, lower key on a tie)", got)
+	}
+}
+
+// Spec: §6.5 (Revision marks) — when the cap cannot delete a mark, the index
+// transaction fails as a whole: no new mark is recorded and the latest entry
+// is unchanged.
+func TestResolutionCache_CapFailureRecordsNothing(t *testing.T) {
+	t.Parallel()
+	r := newResolutionCache(t.TempDir())
+	t.Cleanup(func() { _ = r.Close() })
+	key := func(scope string) revmark.Key {
+		return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x"}
+	}
+	for i := range revmark.MaxMarksPerArtifact {
+		r.PutLatestAdvancingIn("", key(fmt.Sprint("a", i)), "", "team/x", "1.0.0", "sha256:x", 100, time.UnixMicro(int64(i)))
+	}
+	r.deleteMark = func(*bolt.Bucket, []byte) error { return errors.New("injected delete failure") }
+	r.PutLatestAdvancingIn("", key("a-new"), "", "team/x", "9.9.9", "sha256:y", 900, time.UnixMicro(1000))
+	if _, ok := r.Reference(key("a-new"), ""); ok {
+		t.Error("a mark was recorded although the cap failed")
+	}
+	if got := latestVersion(t, r, "team/x"); got != "1.0.0" {
+		t.Errorf("latest entry = %q after a failed cap, want 1.0.0", got)
+	}
+	if n := markCount(t, r, "https://r"); n != revmark.MaxMarksPerArtifact {
+		t.Errorf("marks = %d, want %d", n, revmark.MaxMarksPerArtifact)
+	}
+}
+
+// Spec: §6.5 (Revision marks) — a stored mark holds the revision and the
+// write time; a value with the revision alone reads with write time 0, and a
+// value whose write time does not parse is unreadable.
+func TestParseMark(t *testing.T) {
+	t.Parallel()
+	if m, err := parseMark(storedMark{revision: 7, written: 9}.encode()); err != nil || m != (storedMark{revision: 7, written: 9}) {
+		t.Errorf("round trip = %+v, %v", m, err)
+	}
+	if m, err := parseMark([]byte("7")); err != nil || m != (storedMark{revision: 7}) {
+		t.Errorf("revision alone = %+v, %v", m, err)
+	}
+	for _, bad := range []string{"x", "7 x", "-1 2"} {
+		if _, err := parseMark([]byte(bad)); err == nil {
+			t.Errorf("parseMark(%q) accepted", bad)
+		}
 	}
 }
 
