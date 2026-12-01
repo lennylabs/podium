@@ -362,21 +362,22 @@ func decodeIdentity(idToken string) string {
 }
 
 // printableClaim returns a claim value for the identity line. A value is
-// returned unchanged when it is valid UTF-8, does not begin with a double
-// quote, holds no backslash, and every rune is printable (strconv.IsPrint) and
-// visible (claimRuneVisible). Any other value is returned double-quoted, with
-// each rune that is not printable or not visible written as a backslash
-// escape, each invalid byte as \xNN, and the backslash and the double quote
-// escaped. An unquoted value therefore cannot imitate a quoted one.
+// returned unchanged when it is valid UTF-8 and holds no rune for which
+// claimRuneForcesQuote reports true. Any other value is returned
+// double-quoted: the double quote and the backslash are escaped with a
+// backslash, an invalid byte is written as \xNN, every other listed rune
+// except the ASCII space is written as a backslash escape, and the ASCII space
+// and every unlisted rune are written as they are. An unquoted value thus
+// holds no space, double quote, or backslash, so it reads as one field and
+// cannot imitate a quoted value or another field such as "groups=admins".
 //
-// The quoting keeps out of the output a control character, which can write a
-// terminal escape sequence or a line break, U+2028 and U+2029, which some
-// viewers break the line on, the bidi overrides and isolates, which reorder
-// the line, and the characters that render as nothing or as a blank, which
-// can hide part of a value or make part of it read as another field. It does
-// not keep look-alike letters of another script from making two values look
-// the same. The registry records such a sub or email as it is, so the value is
-// escaped rather than dropped.
+// The list is a fixed set of characters, categories, and properties rather
+// than a test of how a terminal renders a rune, because rendering depends on
+// the font: some characters that render blank in some fonts, such as U+1D159
+// and U+16FE4, are not listed and print as they are. Quoting does not keep
+// look-alike letters of another script from making two values look the same.
+// The registry records such a sub or email as it is, so the value is escaped
+// rather than dropped.
 //
 // Spec: §7.7 (Printed identity)
 func printableClaim(v string) string {
@@ -393,18 +394,16 @@ func printableClaim(v string) string {
 		case r == '"' || r == '\\':
 			b.WriteByte('\\')
 			b.WriteRune(r)
+		case r == ' ' || !claimRuneForcesQuote(r):
+			b.WriteRune(r)
 		case !strconv.IsPrint(r):
 			// QuoteRune writes the Go escape of r between single quotes.
 			q := strconv.QuoteRune(r)
 			b.WriteString(q[1 : len(q)-1])
-		case !claimRuneVisible(r):
-			if r <= 0xFFFF {
-				fmt.Fprintf(&b, `\u%04x`, r)
-			} else {
-				fmt.Fprintf(&b, `\U%08x`, r)
-			}
+		case r <= 0xFFFF:
+			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
-			b.WriteRune(r)
+			fmt.Fprintf(&b, `\U%08x`, r)
 		}
 		i += size
 	}
@@ -414,29 +413,29 @@ func printableClaim(v string) string {
 
 // claimPrintsAsIs reports whether printableClaim returns v unchanged.
 func claimPrintsAsIs(v string) bool {
-	if !utf8.ValidString(v) || strings.HasPrefix(v, `"`) || strings.ContainsRune(v, '\\') {
+	if !utf8.ValidString(v) {
 		return false
 	}
-	for _, r := range v {
-		if !strconv.IsPrint(r) || !claimRuneVisible(r) {
-			return false
-		}
-	}
-	return true
+	return strings.IndexFunc(v, claimRuneForcesQuote) < 0
 }
 
-// claimRuneVisible reports whether a printable rune renders as a visible
-// glyph. A default-ignorable code point, such as U+034F or the Hangul fillers
-// U+115F, U+1160, U+3164, and U+FFA0, a variation selector, such as U+FE0F
-// and U+E0100, and U+2800 BRAILLE PATTERN BLANK render as nothing or as a
-// blank. Every other default-ignorable code point is a format character,
-// which strconv.IsPrint already rejects.
+// claimRuneForcesQuote reports whether r makes a printed sub or email
+// quoted: the ASCII space, the double quote, the backslash, a rune outside
+// the general categories L, M, N, P, and S (control, format, separator,
+// space, private-use, and unassigned), a rune with the property
+// Other_Default_Ignorable_Code_Point (such as U+034F and the Hangul fillers
+// U+115F, U+1160, U+3164, and U+FFA0) or Variation_Selector (such as U+FE0F
+// and U+E0100), and U+2800 BRAILLE PATTERN BLANK.
 //
 // Spec: §7.7 (Printed identity)
-func claimRuneVisible(r rune) bool {
-	return r != '\u2800' &&
-		!unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) &&
-		!unicode.Is(unicode.Variation_Selector, r)
+func claimRuneForcesQuote(r rune) bool {
+	switch r {
+	case ' ', '"', '\\', '\u2800':
+		return true
+	}
+	return !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S) ||
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) ||
+		unicode.Is(unicode.Variation_Selector, r)
 }
 
 // logoutCmd removes the cached tokens for the resolved registry from the

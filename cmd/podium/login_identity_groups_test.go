@@ -261,7 +261,7 @@ func TestDecodeIdentity_QuotesInvisibleAndAmbiguousValues(t *testing.T) {
 		{"leading quote", `{"sub":"\"alice"}`, `sub="\"alice"`},
 		{"backslash", `{"sub":"acme\\alice"}`, `sub="acme\\alice"`},
 		{"invisible in an unverified email", `{"sub":"alice","email":"alice\u034f@acme.com"}`, `sub=alice email="alice\u034f@acme.com" (unverified)`},
-		{"quote inside a value is unchanged", `{"sub":"o\"neil"}`, `sub=o"neil`},
+		{"quote inside a value", `{"sub":"o\"neil"}`, `sub="o\"neil"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -269,8 +269,8 @@ func TestDecodeIdentity_QuotesInvisibleAndAmbiguousValues(t *testing.T) {
 			if got != tc.want {
 				t.Errorf("decodeIdentity = %q, want %q", got, tc.want)
 			}
-			if strings.ContainsFunc(got, func(r rune) bool { return notPrintable(r) || !claimRuneVisible(r) }) {
-				t.Errorf("decodeIdentity = %q holds a character that is not printable or not visible", got)
+			if strings.ContainsFunc(got, func(r rune) bool { return r != ' ' && r != '"' && r != '\\' && claimRuneForcesQuote(r) }) {
+				t.Errorf("decodeIdentity = %q holds a listed character other than the space, quote, and backslash", got)
 			}
 		})
 	}
@@ -285,5 +285,29 @@ func TestPrintableClaim_InvalidUTF8(t *testing.T) {
 	}
 	if got := printableClaim("a\ufffdb"); got != "a\ufffdb" {
 		t.Errorf("printableClaim(U+FFFD) = %q, want it unchanged", got)
+	}
+}
+
+// Spec: §7.7 (Printed identity) — a value that holds an ASCII space or a
+// double quote anywhere is quoted, so a space cannot make part of the value
+// read as another field and an inner quote cannot imitate a quoted field.
+// Inside the quotes the space is written as it is.
+func TestDecodeIdentity_QuotesSpacesAndInnerQuotes(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{"space forging a groups field", `{"sub":"alice groups=admins"}`, `sub="alice groups=admins"`},
+		{"inner quote imitating a quoted email", `{"sub":"alice\" email=\"bob@acme.com"}`, `sub="alice\" email=\"bob@acme.com"`},
+		{"space in an unverified email", `{"sub":"alice","email":"alice@acme.com groups=admins"}`, `sub=alice email="alice@acme.com groups=admins" (unverified)`},
+		{"unlisted blank-rendering characters print as they are", `{"sub":"alice\ud834\udd59\ud81b\udfe4"}`, "sub=alice\U0001d159\U00016fe4"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := decodeIdentity(idTokenWith(tc.payload)); got != tc.want {
+				t.Errorf("decodeIdentity = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
