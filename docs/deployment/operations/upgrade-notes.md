@@ -23,6 +23,18 @@ From 0.8.0, the layer write routes and the inbound webhook route disclose no lay
 - The registry drops a group value that holds a control character, from a token's groups claim and from `X-Podium-User-Groups`. No `groups:` visibility entry can name such a value, so no layer's visibility changes.
 - A rollback to 0.7.0 needs no step.
 
+### Messages of failures inside the registry
+
+From 0.8.0, no error response carries the text of an error from the metadata store, its database driver, the object store, or another dependency of the registry. In 0.7.0 such responses, including those to anonymous requests, returned that text, which named the database host and port, schemas that carry tenant IDs, and SQL statements.
+
+- A request that fails inside the registry is answered with the same status and code as before, a fixed message for the code, and a new `trace_id` member. The registry log records the underlying error on a line that carries the same `trace_id`. A script or alert that matched error text such as `connection refused` in a response now searches the registry log for the reported `trace_id`. [Failures inside the registry](../../reference/error-codes#failures-inside-the-registry) describes the envelope.
+- The same holds for each `error` item of an `artifacts:batchLoad` response, and `podium-mcp` passes `trace_id` through to the host.
+- The `403 auth.forbidden` refusal of an operator or layer admin check that the registry cannot evaluate carries a fixed message, `operator authorization could not be evaluated` or `admin authorization could not be evaluated`, and the cause is logged.
+- A SCIM read of a user, a group, or a list that the metadata store fails is answered `500` with the detail `scim: the directory could not be read`. In 0.7.0 a failed read of one user or group answered `404`. An identity provider retries the `500`.
+- A webhook receiver lookup that fails answers `404 registry.not_found` with the message `no such webhook`.
+- `ingest.source_unreachable` keeps its message, which describes the failure to read the layer's own source to the caller that requested the ingest.
+- A rollback to 0.7.0 needs no step.
+
 ### Protected metrics endpoint
 
 From 0.8.0, the registry serves `/metrics` without a credential only on a loopback bind. In 0.7.0 it served `/metrics` to anyone who could reach the API, and `podium_visibility_denied_total` moved only when a caller loaded an ID that exists in a layer hidden from them, so any caller could test whether a hidden ID exists.

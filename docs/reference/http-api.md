@@ -199,6 +199,8 @@ X-Podium-Trace-Id: 4bf92f3577b34da6a3ce929d0e0e4736
 
 The header names an audit trace ID and carries no trace context. It neither starts nor parents a span, and it has no effect on the registry's sampling decision. `podium-mcp` sends it on the registry requests of a meta-tool call when its trace export is off, so its local audit records and the registry's share the ID.
 
+The error envelope of a failure inside the registry carries the request's trace ID in `trace_id`, and the registry log records the underlying error on a line with the same value. [Failures inside the registry](error-codes#failures-inside-the-registry) describes the envelope.
+
 ## Response caching
 
 Every response under `/v1/`, under `/scim/v2/`, and on the [`/objects/{key}` route](#object-bytes) depends on the caller's identity, because the registry filters it by the caller's visibility. Each such response, an error response included, carries the `private` cache directive, so a CDN or a proxy in front of the registry does not store it and serve it to another caller.
@@ -614,7 +616,10 @@ Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revi
 | `visibility.denied` | The caller cannot see the artifact. The response does not reveal whether the artifact exists in some hidden layer. |
 | `quota.materialize_rate_exceeded` | The materialization rate refused the item. The item carries `retryable: true`. |
 | `materialize.signature_invalid`, `materialize.signature_missing`, `materialize.content_hash_mismatch` | The registry's [stored-row admission check](error-codes#stored-row-admission-refusals) refused the row. The item carries `retryable: false`. |
+| `registry.unavailable` | A dependency of the registry, such as the metadata store, failed while loading the item. The item carries `retryable: true`. |
 | `registry.unknown` | The item failed for a reason that maps to no more specific code. |
+
+An item that failed inside the registry, with `registry.unavailable`, `registry.unknown`, or an admission code, carries a fixed message and the `trace_id` of the batch request, under which the registry log records the cause.
 
 A request rejected as a whole, such as one with more than 50 IDs or with an empty `ids`, returns `400 registry.invalid_argument`.
 
@@ -1675,7 +1680,7 @@ GET /v1/quota
 | Code | When |
 |:--|:--|
 | `404 registry.not_found` | The request's tenant does not exist. |
-| `503 registry.unavailable` | The registry could not read the tenant record or the stored usage. The message carries no detail of the failing store. |
+| `503 registry.unavailable` | The registry could not read the tenant record or the stored usage. The message carries no detail of the failing store, and the envelope carries the `trace_id` under which the registry log records it. |
 
 **Notes.**
 

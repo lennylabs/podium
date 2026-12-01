@@ -31,10 +31,31 @@ Every Podium error is a structured envelope:
 | `details` | Per-code structured context (caller, layer, artifact, etc.). |
 | `retryable` | Whether retrying the same call may succeed. |
 | `suggested_action` | A concrete next step where one applies. |
+| `trace_id` | Present on a failure inside the registry. The trace ID under which the registry log records the underlying error. |
+
+### Failures inside the registry
+
+A request that fails because a dependency of the registry failed, such as the metadata store, its database driver, the object store, the vector backend, the embedding provider, the signing provider, or the identity provider, is answered with a `5xx` status and a fixed message for its code. The message names no host, port, schema, table, or statement. The envelope carries `trace_id`, and the registry log records the underlying error on a line that carries the same value:
+
+```json
+{
+  "code": "registry.unavailable",
+  "message": "The registry could not complete the request because of an internal failure.",
+  "retryable": true,
+  "suggested_action": "Retry the request; if the condition persists, check the registry's health endpoint and logs.",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736"
+}
+```
+
+```text
+registry: GET "/v1/search_artifacts": registry.unavailable (trace_id=4bf92f3577b34da6a3ce929d0e0e4736): <underlying error>
+```
+
+To find the cause of a reported failure, search the registry log for its `trace_id`. The value is the request's trace ID, which the registry takes from the request's `traceparent` or `X-Podium-Trace-Id` header when one is valid, as described in [Trace ID header](http-api#trace-id-header). The same rule applies to each `error` item of an `artifacts:batchLoad` response, whose `trace_id` is the trace ID of the batch request. A `4xx` envelope describes the request it refuses and carries no `trace_id`.
 
 The envelope reaches each consumer as follows:
 
-- A harness that consumes Podium through the MCP server receives the code as an MCP error payload, mapped per the MCP specification.
+- A harness that consumes Podium through the MCP server receives the code as an MCP error payload, mapped per the MCP specification. The payload carries the registry's `trace_id` when the registry set one.
 - An SDK client raises a typed exception whose message and details mirror the envelope.
 
 ---
@@ -352,7 +373,7 @@ The registry runs a stored-row admission check before it serves a row. When the 
 - On `load_artifact`, with HTTP 500.
 - On each `artifacts:batchLoad` item, as the item's error envelope (`status: "error"`, `retryable: false`) inside the batch's 200 response.
 
-The refusal is not retryable on either path, and its message names only the requested artifact.
+The refusal is not retryable on either path. Its message is fixed for the code, and the envelope carries a `trace_id` under which the registry log records the row's detail, such as the resource path or object key that failed the check.
 
 | Code | Row the check refuses |
 |:--|:--|
@@ -399,7 +420,7 @@ For `quota.search_qps_exceeded`, `quota.materialize_rate_exceeded`, and `quota.a
 | `registry.method_not_allowed` | `load_artifact` was called with a method other than `GET` or `HEAD`. |
 | `registry.not_found` | The named artifact, layer, webhook receiver, object, or tenant quota record does not exist, or the caller cannot see it. Returned as `404`. |
 | `registry.tenant_not_found` | A tenant lookup or write named an ID that is not provisioned. Returned as `404` by `PATCH` and `DELETE /v1/admin/tenants/{id}`. |
-| `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. Returned as `500`, and as `503` by the quota read and by a layer update whose conditional write kept losing to another writer. |
+| `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. The message is fixed, and the envelope carries the `trace_id` under which the registry log records the cause (see [Failures inside the registry](#failures-inside-the-registry)). Returned as `500`, and as `503` by the quota read and by a layer update whose conditional write kept losing to another writer. |
 | `registry.unknown` | A batch-load item failed for a reason that maps to no more specific code. Carried in that item's error envelope. The batch itself stays `200`. |
 
 ### visibility.*
