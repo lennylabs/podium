@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -130,7 +131,7 @@ func publicLoads(t *testing.T, st store.Store) bool {
 func TestUnservedRetry_RecoversBeforeServing(t *testing.T) {
 	h := newRetryHarness()
 	st := &flakyPass{Store: storeWithOrphan(t), failures: 2}
-	h.schedule().run(context.Background(), st, h.logf)
+	h.schedule().run(context.Background(), st, h.logf, &backgroundWriters{})
 	got := fmt.Sprintf("sleeps=%v warnings=%d loads=%v", h.sleeps, countPrefix(h.lines, "warning: unserved manifests: connection reset; retrying"), publicLoads(t, st))
 	if got != "sleeps=[1s 2s] warnings=2 loads=false" {
 		t.Errorf("start retry: %s %q", got, h.lines)
@@ -150,7 +151,12 @@ func TestUnservedRetry_ServesAfterTheBudgetAndRetriesEveryMinute(t *testing.T) {
 	st := &flakyPass{Store: storeWithOrphan(t), failures: 15}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h.schedule().run(ctx, st, h.logf)
+	writers := &backgroundWriters{}
+	h.schedule().run(ctx, st, h.logf, writers)
+	// Spec: §13.12 — the background retry runs as a background writer.
+	if got := writers.still(); !slices.Equal(got, []string{"unserved-row retry"}) {
+		t.Errorf("background writers running at serve = %v, want the unserved-row retry", got)
+	}
 	h.mu.Lock()
 	atServe := fmt.Sprintf("sleeps=%v error=%v", h.sleeps, countPrefix(h.lines, "error: unserved manifests: connection reset; rows an earlier release left may stay served") == 1)
 	h.mu.Unlock()
@@ -180,7 +186,7 @@ func TestUnservedRetry_StopsWithTheContext(t *testing.T) {
 	h := newRetryHarness()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	h.schedule().run(ctx, &flakyPass{Store: newMemoryStoreWithTenant(t), failures: 100}, h.logf)
+	h.schedule().run(ctx, &flakyPass{Store: newMemoryStoreWithTenant(t), failures: 100}, h.logf, &backgroundWriters{})
 	r := h.schedule()
 	r.retryEvery(ctx, newMemoryStoreWithTenant(t), h.logf)
 	if countPrefix(h.lines, "error:") != 0 || len(h.sleeps) != 0 {

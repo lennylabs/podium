@@ -79,10 +79,13 @@ func overlapOutboxHook(reg *core.Registry) func(context.Context, []outboxWrite) 
 // and after a restart only those whose computation is missing or stale. When
 // PODIUM_LINT_SEMANTIC_REFRESH_INTERVAL is not zero, a pass then runs every
 // interval, offset on each replica by a random delay of up to a tenth of the
-// interval (firstSweepDelay). The goroutine exits when ctx is cancelled.
+// interval (firstSweepDelay). The goroutine exits when ctx is cancelled. It
+// runs as one of writers, because a pass writes overlap records: a shutdown
+// cancels it and waits for the pass in flight before it closes the store, so
+// no pass writes to a closed store or logs after run returns.
 //
 // Spec: §7.3.1, §13.12
-func startOverlapSweep(ctx context.Context, sem lint.SemanticConfig, st store.Store, reg *core.Registry) bool {
+func startOverlapSweep(ctx context.Context, sem lint.SemanticConfig, st store.Store, reg *core.Registry, writers *backgroundWriters) bool {
 	if !sem.Enabled {
 		return false
 	}
@@ -97,7 +100,9 @@ func startOverlapSweep(ctx context.Context, sem lint.SemanticConfig, st store.St
 	} else {
 		log.Printf("%s: startup pass running; periodic sweep off", lint.SemanticOverlapCode)
 	}
-	go sweepLoop(ctx, sem.RefreshInterval, offset, func(ctx context.Context, label string) { runOverlapSweep(ctx, st, reg, label) })
+	writers.Go("semantic overlap sweep", func() {
+		sweepLoop(ctx, sem.RefreshInterval, offset, func(ctx context.Context, label string) { runOverlapSweep(ctx, st, reg, label) })
+	})
 	return true
 }
 

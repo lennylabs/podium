@@ -42,7 +42,7 @@ func TestUnservedRetry_ShutdownLogsNoError(t *testing.T) {
 	r.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 	ctx, cancel := context.WithCancel(context.Background())
-	r.run(ctx, cancelOnPass{Store: newMemoryStoreWithTenant(t), cancel: cancel}, logf)
+	r.run(ctx, cancelOnPass{Store: newMemoryStoreWithTenant(t), cancel: cancel}, logf, &backgroundWriters{})
 
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	r.retryEvery(ctx2, cancelOnPass{Store: newMemoryStoreWithTenant(t), cancel: cancel2}, logf)

@@ -73,7 +73,8 @@ func TestStartUsageCounts_RetentionAndFlush(t *testing.T) {
 	now := clock.NewFrozen(time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC))
 	counter := core.NewUsageCounter(now)
 	reg := core.New(st, "t", nil).WithUsageCounts(counter)
-	final := startUsageCounts(ctx, usageConfig{flushInterval: 10 * time.Millisecond, retentionDays: 10}, st, counter, now)
+	writers := &backgroundWriters{}
+	final := startUsageCounts(ctx, usageConfig{flushInterval: 10 * time.Millisecond, retentionDays: 10}, st, counter, now, writers)
 	rows, _ := st.ListUsageCounts(ctx, "t", "2026-01-01", "2026-12-31")
 	if len(rows) != 2 || rows[0].Day != "2026-11-09" {
 		t.Fatalf("rows after retention = %+v, want 2026-11-09 and 2026-11-18", rows)
@@ -97,7 +98,9 @@ func TestStartUsageCounts_RetentionAndFlush(t *testing.T) {
 	load()
 	waitFor(t, func() bool { return loads() == 2 })
 	cancel()
-	time.Sleep(30 * time.Millisecond)
+	if !writers.wait() {
+		t.Fatalf("the usage loops still ran at the shutdown deadline: %v", writers.still())
+	}
 	load()
 	final()
 	if n := loads(); n != 3 {

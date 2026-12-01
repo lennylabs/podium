@@ -37,9 +37,13 @@ const (
 // start with it.
 type usageConfig struct {
 	flushInterval time.Duration
-	retentionDays int
-	maxClientKeys int
-	err           error
+	// retentionEvery is how often the retention pass runs after the one at
+	// startup; zero is usageRetentionEvery, the interval §8.7 fixes. A test
+	// sets it to run the periodic pass without waiting a day.
+	retentionEvery time.Duration
+	retentionDays  int
+	maxClientKeys  int
+	err            error
 }
 
 // usageConfigFromEnv reads the §13.12 usage settings through getenv. An unset
@@ -76,17 +80,28 @@ func usageConfigFromEnv(getenv func(string) string) usageConfig {
 }
 
 // startUsageCounts runs the §8.7 flush loop and retention pass until ctx is
-// cancelled. The returned function flushes once more, for the graceful
-// shutdown, under its own deadline because ctx is already cancelled then.
+// cancelled. Both loops write the store, so they run as background writers:
+// the shutdown waits for a flush or a retention pass in flight before it
+// closes the store (§13.12). The returned function flushes once more, for the
+// graceful shutdown, under its own deadline because ctx is already cancelled
+// then.
 //
-// Spec: §8.7
-func startUsageCounts(ctx context.Context, cfg usageConfig, st store.Store, counter *core.UsageCounter, c clock.Clock) (finalFlush func()) {
-	go usageLoop(ctx, cfg.flushInterval, func(ctx context.Context) {
-		if err := counter.Flush(ctx, st); err != nil {
-			log.Printf("usage: flush failed; the counts stay buffered for the next flush: %v", err)
-		}
+// Spec: §8.7, §13.12
+func startUsageCounts(ctx context.Context, cfg usageConfig, st store.Store, counter *core.UsageCounter, c clock.Clock, writers *backgroundWriters) (finalFlush func()) {
+	writers.Go("usage flush", func() {
+		usageLoop(ctx, cfg.flushInterval, func(ctx context.Context) {
+			if err := counter.Flush(ctx, st); err != nil {
+				log.Printf("usage: flush failed; the counts stay buffered for the next flush: %v", err)
+			}
+		})
 	})
-	go usageLoop(ctx, usageRetentionEvery, func(ctx context.Context) { runUsageRetention(ctx, st, cfg.retentionDays, c) })
+	every := cfg.retentionEvery
+	if every <= 0 {
+		every = usageRetentionEvery
+	}
+	writers.Go("usage retention", func() {
+		usageLoop(ctx, every, func(ctx context.Context) { runUsageRetention(ctx, st, cfg.retentionDays, c) })
+	})
 	runUsageRetention(ctx, st, cfg.retentionDays, c)
 	return func() {
 		fctx, cancel := context.WithTimeout(context.Background(), usageFinalFlushTimeout)
