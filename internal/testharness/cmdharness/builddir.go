@@ -184,6 +184,11 @@ func sweepAbandoned(tmp string) {
 // have removed dir after this one opened the file, and a name MkdirTemp reuses
 // then belongs to a new owner.
 func removeIfAbandoned(dir string) {
+	// MkdirTemp makes a real directory, so an entry of another kind, such as a
+	// symlink, is not one of the harness's and is left alone.
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return
+	}
 	path := filepath.Join(dir, lockName)
 	f, err := os.Open(path)
 	if err != nil {
@@ -214,12 +219,62 @@ func removeIfAbandoned(dir string) {
 // os.RemoveAll deletes entries in directory order and can strand a binary in
 // a directory whose lock file is already gone. A missing dir is not an error,
 // because a concurrent sweep may have removed it first.
+//
+// The temp dir can be shared with other users, who can replace a name with a
+// symlink at any moment. dir is removed only when it is a real directory, and
+// its entries are removed through an os.Root opened on it and checked to be
+// that directory, so a symlink swapped in at dir cannot redirect the removal
+// to the directory it points to.
 func removeBuildDir(dir string) error {
-	entries, err := os.ReadDir(dir)
+	info, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory, so it is not a build directory", dir)
+	}
+	if beforeBuildDirOpen != nil {
+		beforeBuildDirOpen(dir)
+	}
+	r, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = r.Close() }()
+	if opened, err := r.Stat("."); err != nil || !os.SameFile(info, opened) {
+		return fmt.Errorf("%s was replaced while being removed", dir)
+	}
+	if err := removeEntriesExceptLock(r); err != nil {
+		return err
+	}
+	if err := r.Remove(lockName); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if beforeBuildDirUnlink != nil {
+		beforeBuildDirUnlink(dir)
+	}
+	// The directory is empty now and is removed by name, so the name is checked
+	// against the same directory again. A name swapped in after this check loses
+	// at most an empty directory or a symlink, never the target's contents.
+	if cur, err := os.Lstat(dir); err != nil || !os.SameFile(info, cur) {
+		return nil
+	}
+	return os.Remove(dir)
+}
+
+// removeEntriesExceptLock removes every entry of the build directory r except
+// the lock file. Root.RemoveAll removes a symlink entry without following it.
+func removeEntriesExceptLock(r *os.Root) error {
+	entries, err := fs.ReadDir(r.FS(), ".")
+	if err != nil {
+		// OpenRoot already opened the directory for reading, so this runs only
+		// when its permissions change after that.
 		return err
 	}
 	var errs []error
@@ -227,18 +282,15 @@ func removeBuildDir(dir string) error {
 		if e.Name() == lockName {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+		if err := r.RemoveAll(e.Name()); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
-	}
-	return os.RemoveAll(dir)
+	return errors.Join(errs...)
 }
 
 // Test hooks that force the interleavings the lock protocol guards against.
-// Both are nil outside the package's tests.
+// They are nil outside the package's tests.
 var (
 	// afterLockCreate runs in holdLock after the lock file exists and before it
 	// is locked, where a sweep must not take the directory for abandoned.
@@ -246,4 +298,11 @@ var (
 	// afterSweepLock runs in removeIfAbandoned after the sweep locks a lock file
 	// and before it checks that the file is still the one at the lock path.
 	afterSweepLock func(dir string)
+	// beforeBuildDirOpen runs in removeBuildDir after it checks that dir is a
+	// real directory and before it opens it, where a swapped-in symlink must
+	// not redirect the removal. release runs it while it still holds the lock.
+	beforeBuildDirOpen func(dir string)
+	// beforeBuildDirUnlink runs in removeBuildDir after the directory is emptied
+	// and before its name is removed.
+	beforeBuildDirUnlink func(dir string)
 )
