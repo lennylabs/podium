@@ -135,6 +135,7 @@ A boolean environment variable reads `true`, `1`, `yes`, and `on` as true, ignor
 | (none) | `PODIUM_IDP_GROUP_MAPPING_STRICT` | boolean | `false` | Drop a group claim value that has no `PODIUM_IDP_GROUP_MAPPING` entry instead of passing it through. A value other than `true`, `1`, `yes`, `on`, `false`, `0`, `no`, or `off`, and a true value without a mapping table, refuse startup with `config.invalid_idp_group_mapping`. [Groups](../deployment/identity/groups) describes it. |
 | (none) | `PODIUM_RUNTIME_KEYS_PATH` | string | (none) | JSON file of trusted runtime signing keys, written with `podium admin runtime register --keys-file`. See the notes below the table. |
 | (none) | `PODIUM_SCIM_TOKENS` | string | (none) | Comma-separated bearer tokens the SCIM 2.0 receiver at `/scim/v2/` accepts. Each entry is trimmed, and blank entries are dropped. With no token listed, the registry mounts no receiver. Whether the pushed directory feeds layer `groups:` filters depends on the identity provider, as [Groups](../deployment/identity/groups) states. |
+| (none) | `PODIUM_SCIM_MAX_BODY_BYTES` | integer | 1048576 | Largest request body, in bytes, that the SCIM receiver reads. A larger `POST`, `PUT`, or `PATCH` body returns HTTP 413. A value that is not a positive integer refuses startup with `config.invalid`. |
 | (none) | `PODIUM_SCIM_STORE_PATH` | string | (none) | JSON file that persists the SCIM directory across restarts. Unset, the directory is held in memory and lost on restart. See the notes below the table. |
 
 `PODIUM_RUNTIME_KEYS_PATH` notes:

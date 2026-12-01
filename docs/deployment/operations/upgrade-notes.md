@@ -300,6 +300,17 @@ From 0.8.0, the SCIM receiver assigns each new user and group a random id, such 
 - If the directory ever held two users under one id, a group that named the first user resolved to the second. Re-push the groups from the identity provider after the upgrade so their `members` name the intended users.
 - A rollback to 0.7.0 needs no step.
 
+### SCIM deactivation and PATCH
+
+From 0.8.0, a SCIM user whose `active` is `false` grants nothing through a group, and the SCIM receiver applies `PATCH` requests to `/scim/v2/Users/{id}` and `/scim/v2/Groups/{id}`. 0.7.0 granted a deactivated user every group it belonged to and answered `PATCH` with HTTP 405, so the membership removals and deactivations that Okta and Entra ID send as `PATCH` never reached the directory.
+
+- A user stored with `active` set to `false` loses its group grants at the upgrade. 0.7.0 stored `false` for a user created or replaced without an `active` attribute. 0.8.0 stores `true` for a creation without one, and a replacement without one keeps the stored value. Before the upgrade, list the directory with `GET /scim/v2/Users`, or read the store file that `PODIUM_SCIM_STORE_PATH` names, and note each user whose `active` is `false`. After the upgrade, reactivate each such user that should keep its grants, from the identity provider or with a `PUT` that sets `active` to `true`.
+- The directory holds the memberships that 0.7.0 accepted. A membership the identity provider removed with a `PATCH` that 0.7.0 refused is still stored. After the upgrade, run a full provisioning cycle from the identity provider, such as **Restart provisioning** in Entra ID, or pushing each group again from the **Push Groups** tab in Okta, so the directory matches the identity provider.
+- A `PATCH` path for an attribute the directory does not hold, such as Entra ID's `phoneNumbers[type eq "work"].value`, is ignored, so the rest of the request applies.
+- A SCIM request body over 1 MiB returns HTTP 413. Raise `PODIUM_SCIM_MAX_BODY_BYTES` if an identity provider pushes larger groups in one request.
+- With `PODIUM_SCIM_STORE_PATH` set, a write the registry cannot save to the file returns HTTP 500 and is undone. 0.7.0 returned 400 and kept the change in memory until the next restart.
+- A rollback to 0.7.0 needs no step, and 0.7.0 again grants deactivated users their groups.
+
 ### Admin-defined layers take an ID from user-defined layers
 
 From 0.8.0, an artifact ID that a user-defined layer holds no longer keeps an admin-defined layer from publishing it. 0.7.0 rejected the admin-defined layer's artifact with `ingest.collision` when a user-defined layer had ingested the ID first.
