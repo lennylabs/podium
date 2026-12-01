@@ -26,7 +26,7 @@ const (
 // maxJWKSStaleGraceSeconds.
 type jwksStaleGraceConfig struct {
 	grace time.Duration
-	// source is the environment variable, "registry.yaml", or "default",
+	// source is the environment variable, "registry.yaml:<key>", or "default",
 	// for `podium config show`.
 	source string
 	// raw is the value as set, kept so `podium config show` reports an
@@ -56,7 +56,7 @@ func resolveJWKSStaleGrace(envValue, fileValue string) jwksStaleGraceConfig {
 		return parseJWKSStaleGrace(raw, jwksStaleGraceEnv, jwksStaleGraceEnv)
 	}
 	if raw := strings.TrimSpace(fileValue); raw != "" {
-		return parseJWKSStaleGrace(raw, "registry.yaml "+jwksStaleGraceKey, "registry.yaml")
+		return parseJWKSStaleGrace(raw, "registry.yaml "+jwksStaleGraceKey, fileSource(jwksStaleGraceKey))
 	}
 	return jwksStaleGraceConfig{grace: identity.DefaultJWKSStaleGrace, source: "default"}
 }

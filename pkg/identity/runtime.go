@@ -287,7 +287,7 @@ func EmailVerified(v any) bool {
 // wraps it in its provider-specific untrusted error (auth.untrusted_runtime or
 // auth.untrusted_token).
 func claimIdentity(claims jwt.MapClaims, names claimNames) (Identity, error) {
-	subKey := "sub"
+	subKey := DefaultSubjectClaim
 	if names.Subject != "" {
 		subKey = names.Subject
 	}
@@ -305,7 +305,7 @@ func claimIdentity(claims jwt.MapClaims, names claimNames) (Identity, error) {
 	if org, ok := claims["org_id"].(string); ok {
 		id.OrgID = org
 	}
-	groupsKey := "groups"
+	groupsKey := DefaultGroupsClaim
 	if names.Groups != "" {
 		groupsKey = names.Groups
 	}

@@ -17,7 +17,7 @@ const gitFetchDepthKey = "git_fetch_depth"
 // source.MaxFetchDepth.
 type gitFetchDepthConfig struct {
 	depth int
-	// source is the environment variable, "registry.yaml", or "default",
+	// source is the environment variable, "registry.yaml:<key>", or "default",
 	// for `podium config show`.
 	source string
 	// raw is the value as set, kept so `podium config show` reports an
@@ -49,7 +49,7 @@ func resolveGitFetchDepth(envValue, fileValue string) gitFetchDepthConfig {
 		return parseGitFetchDepth(raw, source.FetchDepthSetting, source.FetchDepthSetting)
 	}
 	if raw := strings.TrimSpace(fileValue); raw != "" {
-		return parseGitFetchDepth(raw, "registry.yaml "+gitFetchDepthKey, "registry.yaml")
+		return parseGitFetchDepth(raw, "registry.yaml "+gitFetchDepthKey, fileSource(gitFetchDepthKey))
 	}
 	return gitFetchDepthConfig{depth: source.DefaultFetchDepth, source: "default"}
 }

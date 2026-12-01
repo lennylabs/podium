@@ -70,6 +70,10 @@ func configServerShow(asJSON bool) int {
 	for _, err := range cfg.SettingErrors() {
 		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 	}
+	// A value the registry starts with but reads as another value.
+	for _, w := range cfg.SettingWarnings() {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
 	settings := cfg.Settings()
 	if asJSON {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"settings": settings})
