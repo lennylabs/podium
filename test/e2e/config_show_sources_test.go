@@ -3,6 +3,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,5 +64,25 @@ func TestConfigShowServer_FileValuesNameTheirKey(t *testing.T) {
 		if v, src := settingRow(t, table, tc.name); v != tc.value || src != tc.source {
 			t.Errorf("%s = (%q, %q), want (%q, %q)\n%s", tc.name, v, src, tc.value, tc.source, table)
 		}
+	}
+}
+
+// Spec: §13.12 — `podium config show --server` warns about a
+// PODIUM_MAX_USER_LAYERS the registry treats as 0 and still exits 0.
+func TestConfigShowServer_WarnsOnInvalidMaxUserLayers(t *testing.T) {
+	t.Parallel()
+	res := runPodium(t, "", []string{
+		"HOME=" + t.TempDir(),
+		"PODIUM_CONFIG_FILE=" + filepath.Join(t.TempDir(), "absent.yaml"),
+		"PODIUM_MAX_USER_LAYERS=-2",
+	}, "config", "show", "--server")
+	if res.Exit != 0 {
+		t.Fatalf("config show exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	if !strings.Contains(res.Stderr, `warning: PODIUM_MAX_USER_LAYERS="-2" is not a non-negative integer`) {
+		t.Errorf("stderr lacks the warning:\n%s", res.Stderr)
+	}
+	if !strings.Contains(res.Stdout, `3 (invalid "-2" treated as 0)`) {
+		t.Errorf("stdout lacks the marked row:\n%s", res.Stdout)
 	}
 }
