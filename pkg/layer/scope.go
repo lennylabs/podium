@@ -72,11 +72,12 @@ const layerQualifierPrefix = "layer:"
 // scope's resource, is a version pin a grant can carry.
 //
 // An empty pin would match every version, which widens the grant its issuer
-// meant to pin. A pin that begins with "layer:" in any letter case, or that
-// holds a second "@", reads as a layer qualifier, which scopes do not have.
-// AllowsRead ignores the pin, so accepting such a scope would grant its
-// resource in every layer the caller can see to a token its issuer meant to
-// confine to one layer. Every other non-empty pin keeps its meaning, including
+// meant to pin. A pin that begins with "layer:" in any letter case reads as a
+// layer qualifier, which scopes do not have. AllowsRead ignores the pin, so
+// accepting such a scope would grant its resource in every layer the caller
+// can see to a token its issuer meant to confine to one layer. A pin that
+// holds a second "@" is ambiguous with the reference form
+// "<id>@layer:<layer-ref>@<pin>", whose pin follows a second "@". Every other non-empty pin keeps its meaning, including
 // the "1" and "*" forms ScopeMatchesVersion accepts.
 //
 // Spec: §6.3.1
