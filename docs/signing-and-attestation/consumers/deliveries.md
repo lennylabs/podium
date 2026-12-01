@@ -165,11 +165,26 @@ a valid signature.
 
 - Each response carries `artifact_revision`, the time the registry stored the
   served version.
-- The MCP server keeps a mark per registry and artifact ID: the highest
-  `artifact_revision` of a `latest` load it accepted. The marks live in the index
-  database under `PODIUM_CACHE_DIR`. The registry is identified by its
-  `PODIUM_REGISTRY` URL, with the scheme and host lowercased and a default port
-  and a trailing slash removed.
+- The MCP server keeps a mark per account and artifact ID: the highest
+  `artifact_revision` of a `latest` load it accepted for that account. The
+  account is named by the registry, the `PODIUM_TENANT_ID` value, and the
+  credential the registry call sent. For a JWT, the credential part is the
+  token's claims without these, which describe one token, one sign-in, or one
+  request rather than the user: `exp`, `iat`, `nbf`, `jti`, `auth_time`, `nonce`, `at_hash`, `c_hash`, `uti`, `rh`, `aio`, `sid`, `session_state`, `acr`, `amr`, `event_id`, `origin_jti`, `signin_state`, `ipaddr`, and `authmethod`. A
+  token the identity provider refreshes or issues at a new login keeps the
+  user's marks when only these claims change; an identity provider that stamps
+  another claim with a new value at each sign-in or request gives each such
+  token a new account. Every other claim counts, including whichever claim the
+  registry reads as the subject, so two users the registry tells apart never
+  share marks. For any other credential it is the credential itself. The registry is
+  identified by its `PODIUM_REGISTRY` URL, with the scheme and host lowercased
+  and a default port and a trailing slash removed. The marks live in the index
+  database under `PODIUM_CACHE_DIR`.
+- A load is compared only with marks and session references of the account
+  whose credential the load sent. A token that rotates to another user, and
+  another MCP server that shares the cache directory as another user, keep
+  marks of their own, so one user's newer `latest` never refuses another user's
+  load or appears in its error.
 - A later `latest` load whose `artifact_revision` is lower than the reference
   fails with `materialize.stale_resolution`. An equal value is accepted.
 - Within one session, the reference is the first `latest` load of the artifact
@@ -184,18 +199,32 @@ a valid signature.
   neither is a load served from the cache.
 - A backport ingested after a newer version, and a new deprecated version, leave
   every honest `latest` load at or above the mark.
-- The first `latest` load under a cache directory with no mark is accepted. A
-  load that a later gate refuses leaves the mark unchanged.
+- The first `latest` load of an artifact under an account with no mark is
+  accepted. A load that a later gate refuses leaves the mark unchanged.
 
 ### Limits
 
-- The marks are not kept per organization. Identities in different
-  organizations that use one registry URL should use separate cache
-  directories.
 - When the MCP server cannot open the index database, for example because
   another MCP server holds it, it keeps its marks in memory for the life of the
   process and logs a warning.
 - A stored mark that cannot be read is deleted with a warning.
+- An opaque token names no user the MCP server can read, so each new value
+  starts an account with no marks, and so does a JWT whose other claims change,
+  such as its groups or read scope. After such a change, a party between the
+  MCP server and the registry can serve an older, validly signed record for the
+  first `latest` load of each artifact. Use a JWT where this matters.
+- The MCP server keeps at most 64 marks per registry and artifact ID. Recording
+  a mark for a new account beyond that deletes the least recently used mark of
+  an opaque token first, and a JWT account's mark only when no opaque token's
+  mark remains. A mark is used when the MCP server accepts a `latest` load
+  under its account, from a full response or from a cached record after a
+  revalidation, and it records a use at most once a minute, so the recorded
+  use can lag the real one by up to a minute. An account that keeps loading
+  the artifact keeps its mark unless every other mark of the artifact was
+  written or used within the minute before its recorded use: a burst of 64
+  new accounts loading the artifact within that minute evicts the mark of a
+  user who is still loading it. An account whose mark was deleted has its next first `latest`
+  load of the artifact accepted without comparison.
 - The marks give no protection against a party that can write
   `PODIUM_CACHE_DIR`, because such a party can also roll back the cache or
   delete a mark.
@@ -214,8 +243,6 @@ the marks after any of them:
   [no-inheritance rule](../../deployment/content/layers#inheritance) or the
   [removed-type rule](../../deployment/content/layers#removed-types), or leaves the
   caller's view.
-- An identity in another organization, using the same registry URL and cache
-  directory, loads an artifact with the same ID.
 
 To reset, stop every MCP server that uses the cache directory, then run
 `podium cache reset-revisions`, optionally followed by the artifact IDs to

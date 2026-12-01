@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -208,7 +209,6 @@ func dfIndex(t *testing.T, cacheDir, registry string) (latest string, mark strin
 		t.Fatalf("open index: %v", err)
 	}
 	defer func() { _ = db.Close() }()
-	key := revmark.Key{Registry: revmark.NormalizeRegistry(registry), ArtifactID: dfArtifact}.Encode()
 	err = db.View(func(tx *bolt.Tx) error {
 		if b := tx.Bucket([]byte("resolutions")); b != nil {
 			var e struct {
@@ -228,9 +228,19 @@ func dfIndex(t *testing.T, cacheDir, registry string) (latest string, mark strin
 			}
 			latest = e.ResolvedVersion
 		}
+		// The mark key carries the credential scope as well (§6.5), so the test
+		// reads the one mark of the artifact under this registry, whichever
+		// scope its single identity has.
+		prefix := revmark.Key{Registry: revmark.NormalizeRegistry(registry), ArtifactID: dfArtifact}.ArtifactPrefix()
 		if b := tx.Bucket(revmark.Bucket()); b != nil {
-			if raw := b.Get(key); raw != nil {
-				micros, err := strconv.ParseInt(string(bytes.TrimSpace(raw)), 10, 64)
+			c := b.Cursor()
+			for k, raw := c.First(); k != nil; k, raw = c.Next() {
+				if !bytes.HasPrefix(k, prefix) {
+					continue
+				}
+				// The value is the revision, then the write time.
+				rev, _, _ := strings.Cut(string(bytes.TrimSpace(raw)), " ")
+				micros, err := strconv.ParseInt(rev, 10, 64)
 				if err != nil {
 					return err
 				}

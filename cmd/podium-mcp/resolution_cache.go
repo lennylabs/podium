@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,9 +33,10 @@ import (
 // a stale `latest` resolution as a miss and fall through to the registry.
 //
 // A second bucket, revmark.Bucket(), holds the §6.5 revision marks: per
-// registry and artifact ID, the highest artifact_revision accepted for a
-// `latest` load, stored as decimal Unix microseconds. The marks are
-// consumer-side state, so the §7.2.1 timestamp encoding does not govern them.
+// credential scope, registry, and artifact ID (revmark.Key), the highest
+// artifact_revision accepted for a `latest` load under that scope, stored as
+// decimal Unix microseconds. The marks are consumer-side state, so the §7.2.1
+// timestamp encoding does not govern them.
 type resolutionCache struct {
 	// mu serializes every bucket access and both maps below. A mark is read
 	// and advanced in one critical section, so two concurrent loads cannot
@@ -46,7 +48,7 @@ type resolutionCache struct {
 	// nil: the cache directory is unset, or the index DB could not be opened
 	// (another podium-mcp holds its lock). The marks then last for this
 	// process only.
-	mem map[string]uint64
+	mem map[string]storedMark
 	// sessions holds the session references: per mark key and effective
 	// session_id, the revision of the first `latest` answer this process
 	// accepted in that session. They are always in memory, because a session
@@ -70,6 +72,26 @@ type resolutionCache struct {
 	// registry call sent, so a credential that rotates during the call does
 	// not move the answer to another identity's scope. nil scopes nothing.
 	scopeOf func(credential string) string
+	// touchGap is the least time between two recorded uses of one mark,
+	// markUseInterval unless a test sets another.
+	touchGap time.Duration
+	// deleteMark deletes one mark when the cap makes room. nil deletes it from
+	// the bucket; a test sets it to inject a storage failure.
+	deleteMark func(b *bolt.Bucket, key []byte) error
+	// markScopeOf returns the §6.5 revision-mark scope of a call from the
+	// credential it sent. nil scopes nothing.
+	markScopeOf func(credential string) string
+}
+
+// markScope returns the revision-mark scope for the credential a registry
+// call sent, "" when none is set.
+//
+// Spec: §6.5 (Revision marks)
+func (r *resolutionCache) markScope(credential string) string {
+	if r == nil || r.markScopeOf == nil {
+		return ""
+	}
+	return r.markScopeOf(credential)
 }
 
 // currentScope returns the lookup scope, ("", true) when none is set.
@@ -112,7 +134,7 @@ type resolutionEntry struct {
 }
 
 func newResolutionCache(cacheDir string) *resolutionCache {
-	r := &resolutionCache{mem: map[string]uint64{}, sessions: map[sessionMarkKey]uint64{}}
+	r := &resolutionCache{mem: map[string]storedMark{}, sessions: map[sessionMarkKey]uint64{}, touchGap: markUseInterval}
 	if cacheDir == "" {
 		return r
 	}
@@ -248,7 +270,7 @@ func (r *resolutionCache) Reference(k revmark.Key, session string) (uint64, bool
 func (r *resolutionCache) readMarkLocked(key []byte) (uint64, bool) {
 	if r.db == nil {
 		mark, ok := r.mem[string(key)]
-		return mark, ok
+		return mark.revision, ok
 	}
 	var mark uint64
 	found := false
@@ -272,13 +294,140 @@ func readMark(b *bolt.Bucket, key []byte) (uint64, bool) {
 	if v == nil {
 		return 0, false
 	}
-	mark, err := strconv.ParseUint(string(v), 10, 63)
+	mark, err := parseMark(v)
 	if err != nil {
 		log.Printf("warning: podium-mcp: deleting unparseable revision mark %q", key)
 		_ = b.Delete(key)
 		return 0, false
 	}
-	return mark, true
+	return mark.revision, true
+}
+
+// storedMark is one revision mark: the revision it holds and when the MCP
+// server last used it, both in Unix microseconds. A use is an accepted
+// `latest` answer under the mark's scope, recorded at most once per
+// markUseInterval, and the use time orders the cap's evictions (§6.5).
+type storedMark struct {
+	revision uint64
+	written  uint64
+}
+
+// encode writes m as the stored value: the revision, a space, and the write
+// time, each in decimal.
+func (m storedMark) encode() []byte {
+	return []byte(strconv.FormatUint(m.revision, 10) + " " + strconv.FormatUint(m.written, 10))
+}
+
+// parseMark reads a stored value. A value that holds the revision alone, as
+// marks written before the write time was recorded hold it, has write time 0,
+// so the cap evicts it before any mark that records one. Each number is a
+// decimal within the int64 range.
+func parseMark(v []byte) (storedMark, error) {
+	rev, written, _ := strings.Cut(string(v), " ")
+	if written == "" {
+		written = "0"
+	}
+	r, err := strconv.ParseUint(rev, 10, 63)
+	if err != nil {
+		return storedMark{}, err
+	}
+	w, err := strconv.ParseUint(written, 10, 63)
+	if err != nil {
+		return storedMark{}, err
+	}
+	return storedMark{revision: r, written: w}, nil
+}
+
+// markUseInterval is the least time between two recorded uses of one mark,
+// so a mark in use costs at most one write per interval beyond the writes
+// that advance it, and the recorded last use lags the real one by less.
+//
+// Spec: §6.5 (Revision marks)
+const markUseInterval = 60 * time.Second
+
+// useDue reports whether a use at used, in Unix microseconds, is recorded
+// over the last recorded use at written: when at least gap has passed. A use
+// that reads before the recorded one, after a clock step back, is not.
+func useDue(written, used uint64, gap time.Duration) bool {
+	return used >= written && used-written >= uint64(gap/time.Microsecond)
+}
+
+// peekMark returns the stored mark under key in b without deleting a value
+// that does not parse, which reads as absent. A nil bucket holds no mark.
+func peekMark(b *bolt.Bucket, key []byte) (storedMark, bool) {
+	if b == nil {
+		return storedMark{}, false
+	}
+	m, err := parseMark(b.Get(key))
+	return m, err == nil
+}
+
+// touchStored records used as the last use of the mark under key in b when a
+// use is due, leaving its revision unchanged. A mark that does not exist is
+// not created.
+//
+// Spec: §6.5 (Revision marks)
+func touchStored(b *bolt.Bucket, key []byte, used uint64, gap time.Duration) error {
+	m, ok := peekMark(b, key)
+	if !ok || !useDue(m.written, used, gap) {
+		return nil
+	}
+	return b.Put(key, storedMark{revision: m.revision, written: used}.encode())
+}
+
+// touchMemLocked is touchStored for the in-memory marks. The caller holds
+// r.mu.
+func (r *resolutionCache) touchMemLocked(key string, used uint64) {
+	if m, ok := r.mem[key]; ok && useDue(m.written, used, r.touchGap) {
+		m.written = used
+		r.mem[key] = m
+	}
+}
+
+// refreshEntry restarts the TTL of the resolution entry under key in b. A
+// missing or unreadable entry is left alone.
+func refreshEntry(b *bolt.Bucket, key []byte, now time.Time) error {
+	if b == nil {
+		return nil
+	}
+	var e resolutionEntry
+	v := b.Get(key)
+	if v == nil || json.Unmarshal(v, &e) != nil {
+		return nil
+	}
+	e.FetchedAt = now
+	body, err := json.Marshal(e)
+	if err != nil {
+		// Marshal fails only for a time outside the years 0 to 9999, which
+		// a clock does not read.
+		return err
+	}
+	return b.Put(key, body)
+}
+
+// refreshLatestAndTouch restarts the (id, "latest") entry's TTL window under
+// scope after a revalidated delivery, and records the delivery as a use of
+// the mark k names, in one index transaction (§6.5): a revalidated delivery
+// leaves the revision unchanged and still counts as a use for the cap.
+//
+// Spec: §6.5 (Revision marks)
+func (r *resolutionCache) refreshLatestAndTouch(scope, id string, k revmark.Key, now time.Time) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	used := uint64(max(now.UnixMicro(), 0))
+	if r.db == nil {
+		r.touchMemLocked(string(k.Encode()), used)
+		return
+	}
+	_ = r.db.Update(func(tx *bolt.Tx) error {
+		return errors.Join(
+			refreshEntry(tx.Bucket(resolutionBucket), []byte(resolutionKey(scope, id, "")), now),
+			touchStored(tx.Bucket(revmark.Bucket()), k.Encode(), used, r.touchGap),
+		)
+	})
 }
 
 // NoteSession records revision as the session reference for (k, session) when
@@ -348,13 +497,22 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 	defer r.mu.Unlock()
 	r.noteSessionLocked(k, session, revision)
 	key := k.Encode()
+	stored := storedMark{revision: revision, written: uint64(max(now.UnixMicro(), 0))}
 	if r.db == nil {
-		if mark, ok := r.mem[string(key)]; !ok || revision >= mark {
-			if r.mem == nil {
-				r.mem = map[string]uint64{}
-			}
-			r.mem[string(key)] = revision
+		mark, ok := r.mem[string(key)]
+		if ok && revision < mark.revision {
+			// The session reference admitted a lower answer: the mark keeps
+			// its revision and the delivery counts as a use (§6.5).
+			r.touchMemLocked(string(key), stored.written)
+			return
 		}
+		if r.mem == nil {
+			r.mem = map[string]storedMark{}
+		}
+		if !ok {
+			capMemMarks(r.mem, k.ArtifactPrefix())
+		}
+		r.mem[string(key)] = stored
 		return
 	}
 	entries, err := latestEntries(scope, id, version, contentHash, now)
@@ -370,10 +528,19 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 		if marks == nil || res == nil {
 			return nil
 		}
-		if mark, ok := readMark(marks, key); ok && revision < mark {
-			return nil
+		mark, ok := readMark(marks, key)
+		if ok && revision < mark {
+			// The session reference admitted a lower answer: the mark keeps
+			// its revision, and the delivery counts as a use in this same
+			// transaction (§6.5).
+			return touchStored(marks, key, stored.written, r.touchGap)
 		}
-		if err := marks.Put(key, []byte(strconv.FormatUint(revision, 10))); err != nil {
+		if !ok {
+			if err := capMarks(marks, k.ArtifactPrefix(), r.deleteMark); err != nil {
+				return err
+			}
+		}
+		if err := marks.Put(key, stored.encode()); err != nil {
 			return err
 		}
 		for k, body := range entries {
@@ -383,6 +550,81 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 		}
 		return nil
 	})
+}
+
+// heldMark is one mark the cap weighs: its key and when it was last used.
+type heldMark struct {
+	key     string
+	written uint64
+}
+
+// evictionVictim returns the index of the mark the cap deletes first among
+// held, the marks of one registry and artifact ID under prefix: the least
+// recently used mark of an opaque credential, and when none remains the
+// least recently used mark of an account. Ties go to the lower key, so the
+// choice is deterministic.
+//
+// Spec: §6.5 (Revision marks)
+func evictionVictim(held []heldMark, prefix string) int {
+	victim := 0
+	for i, m := range held {
+		mo, vo := opaqueMarkScope(m.key[len(prefix):]), opaqueMarkScope(held[victim].key[len(prefix):])
+		switch {
+		case mo != vo:
+			if mo {
+				victim = i
+			}
+		case m.written < held[victim].written || (m.written == held[victim].written && m.key < held[victim].key):
+			victim = i
+		}
+	}
+	return victim
+}
+
+// capMarks makes room for one more mark under prefix, the marks of one
+// registry and artifact ID: while the bucket holds MaxMarksPerArtifact or more
+// of them, it deletes evictionVictim through del, nil meaning the bucket's own
+// Delete. A mark that does not parse counts as written at time 0. The keys are
+// collected before any deletion because bbolt forbids mutating a bucket under
+// a cursor walk.
+//
+// Spec: §6.5 (Revision marks)
+func capMarks(b *bolt.Bucket, prefix []byte, del func(*bolt.Bucket, []byte) error) error {
+	if del == nil {
+		del = (*bolt.Bucket).Delete
+	}
+	var held []heldMark
+	c := b.Cursor()
+	for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
+		m, _ := parseMark(v)
+		held = append(held, heldMark{key: string(k), written: m.written})
+	}
+	for len(held) >= revmark.MaxMarksPerArtifact {
+		i := evictionVictim(held, string(prefix))
+		if err := del(b, []byte(held[i].key)); err != nil {
+			return err
+		}
+		held = append(held[:i], held[i+1:]...)
+	}
+	return nil
+}
+
+// capMemMarks is capMarks for the in-memory marks of a process that could not
+// open the index DB.
+//
+// Spec: §6.5 (Revision marks)
+func capMemMarks(mem map[string]storedMark, prefix []byte) {
+	var held []heldMark
+	for k, m := range mem {
+		if strings.HasPrefix(k, string(prefix)) {
+			held = append(held, heldMark{key: k, written: m.written})
+		}
+	}
+	for len(held) >= revmark.MaxMarksPerArtifact {
+		i := evictionVictim(held, string(prefix))
+		delete(mem, held[i].key)
+		held = append(held[:i], held[i+1:]...)
+	}
 }
 
 // latestEntries returns the encoded resolution entries a `latest` resolution
