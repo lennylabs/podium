@@ -258,7 +258,9 @@ func UnmarshalResources(data []byte) ([]ResourceRef, error) {
 // the full DOMAIN.md source; the registry re-parses it via
 // manifest.ParseDomain at load time and merges candidates for the same
 // path across layers per §4.5.4. Keyed by (TenantID, Layer, Path);
-// re-ingesting a layer replaces its record for a path.
+// re-ingesting a layer replaces its record for a path. The store keeps the
+// record's §8.4 tombstone apart from this value, and a read returns live
+// records only.
 type DomainRecord struct {
 	TenantID string
 	// Path is the canonical domain path (slash-separated, relative to
@@ -426,11 +428,40 @@ type LayerConfig struct {
 	// RestoreLayerConfig for the 30-day window, after which the purge job
 	// hard-deletes it. Nil for an active layer.
 	DeletedAt *time.Time `json:"deleted_at"`
+	// Declared records that a registry start wrote the row from a layer
+	// declared in the registry configuration. The registration write
+	// (PutLayerConfig) stores it as given, so a start sets it and a
+	// registration through the layer endpoints clears it; every other layer
+	// write keeps it. A start logs a registered layer that carries it and
+	// that the declaration no longer names. It is withheld from every
+	// response.
+	//
+	// Spec: §7.3.1 (Declared layers)
+	Declared bool `json:"-"`
 	// AttestationRecord holds the layer's §4.7.11 attestation record. A read
 	// returns it as stored, and the layer object reports its members as
 	// read-only. PutLayerConfig ignores it and keeps the stored record.
 	AttestationRecord
 }
+
+// LayerOrderStep is the gap between consecutive layer orders: a reorder
+// writes the layers it names (i + 1) * LayerOrderStep, a registration places
+// a new layer LayerOrderStep above the highest order, and a start seeds the
+// declared layers and the --layer-path layers on the same scale. A reorder
+// therefore writes no declared layer it does not name, so the declared
+// order values stay as seeded; a layer it writes can still take the same
+// value as a declared layer and tie with it, and a start does not undo the
+// tie.
+//
+// Spec: §7.3.1 (Declared layers)
+const LayerOrderStep = 10
+
+// DataMigrationLayerOrderScale names the one-time start pass that multiplies
+// every stored layer order by LayerOrderStep, so an earlier release's orders
+// keep their precedence beside the declared orders a start now writes.
+//
+// Spec: §7.3.1 (Declared layers)
+const DataMigrationLayerOrderScale = "layer-order-scale"
 
 // stampDeprecation sets DeprecatedAt from IngestedAt (falling back to
 // now) when a manifest is deprecated and the timestamp is unset, so the
@@ -548,11 +579,28 @@ type Store interface {
 	// and not-yet-expired versions are left untouched.
 	PurgeDeprecatedManifests(ctx context.Context, before time.Time) (int, error)
 
-	// Domains (§4.5 DOMAIN.md composition). PutDomain upserts the
-	// record for a (tenant, layer, path); ListDomains returns every
-	// domain record for the tenant so LoadDomain can merge candidates
-	// across layers (§4.5.4).
-	PutDomain(ctx context.Context, rec DomainRecord) error
+	// Domains (§4.5 DOMAIN.md composition). A DOMAIN.md record follows the
+	// lifecycle of the manifest rows of its layer (§7.3.1 Removed artifacts,
+	// §8.4): DeleteLayerConfig tombstones the layer's records with the
+	// layer, RestoreLayerConfig clears the tombstones the unregister set, and
+	// PurgeExpiredLayerDeletions deletes every record of a purged layer and
+	// every record tombstoned before its cutoff.
+	//
+	// PutDomain upserts the record for a (tenant, layer, path) as a live
+	// record. With a non-empty claim it applies only while the live layer
+	// rec.Layer holds the claim, as PutManifestClaimed does, and returns
+	// ErrIngestSuperseded, writing nothing, otherwise.
+	PutDomain(ctx context.Context, rec DomainRecord, claim string) error
+	// SoftDeleteDomains tombstones, at the given time, the live records of
+	// layerID at paths: the records whose DOMAIN.md a completed ingest
+	// cycle's snapshot no longer contains. With a non-empty claim it checks
+	// the claim in the same store write and returns ErrIngestSuperseded,
+	// changing nothing, when the live layer does not hold it.
+	SoftDeleteDomains(ctx context.Context, tenantID, layerID string, paths []string, at time.Time, claim string) error
+	// ListDomains returns every live domain record for the tenant so
+	// LoadDomain can merge candidates across layers (§4.5.4). It excludes a
+	// tombstoned record and every record of a layer the store holds
+	// soft-deleted.
 	ListDomains(ctx context.Context, tenantID string) ([]DomainRecord, error)
 
 	// Dependencies
@@ -794,6 +842,12 @@ type Store interface {
 	// SQLite store in the signing key file's directory, and otherwise
 	// through sign-stored-rows.
 	SetDataMigrationApplied(ctx context.Context, name string, applied bool) error
+	// ScaleLayerOrders multiplies the order of every stored layer of every
+	// tenant, live or soft-deleted, by LayerOrderStep, in one transaction
+	// that first claims the DataMigrationLayerOrderScale marker and changes
+	// nothing when the marker is already set. It returns the number of
+	// layers it scaled and whether it ran (§7.3.1 Declared layers).
+	ScaleLayerOrders(ctx context.Context) (scaled int, ran bool, err error)
 
 	// Semantic overlap records (§7.3.1). The registry derives them from the
 	// search index and keeps them in the tenant's metadata store so a read

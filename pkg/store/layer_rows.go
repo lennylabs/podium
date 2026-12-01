@@ -14,7 +14,7 @@ import (
 // clears that stamp, and the purge deletes them.
 //
 // Spec: §8.4
-var layerRowTables = []string{"manifests", "dependencies"}
+var layerRowTables = []string{"manifests", "domains", "dependencies"}
 
 // servedEdgeSQL is the predicate every dependency read applies: the edge is
 // not tombstoned and its layer is not one the store holds soft-deleted. An
@@ -50,6 +50,8 @@ type UnservedRows string
 const (
 	// UnservedManifestRows is the manifest rows.
 	UnservedManifestRows UnservedRows = "manifests"
+	// UnservedDomainRows is the DOMAIN.md records.
+	UnservedDomainRows UnservedRows = "domains"
 	// UnservedDependencyRows is the dependency edges.
 	UnservedDependencyRows UnservedRows = "dependencies"
 )
@@ -68,7 +70,7 @@ type UnservedCount struct {
 // value so no caller-chosen string reaches a statement.
 func unservedTable(rows UnservedRows) (string, error) {
 	switch rows {
-	case UnservedManifestRows, UnservedDependencyRows:
+	case UnservedManifestRows, UnservedDomainRows, UnservedDependencyRows:
 		return string(rows), nil
 	}
 	return "", fmt.Errorf("store: unknown row kind %q", rows)

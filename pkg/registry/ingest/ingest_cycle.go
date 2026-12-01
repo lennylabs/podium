@@ -46,24 +46,35 @@ func checkClaim(ctx context.Context, st store.Store, req Request, now time.Time)
 }
 
 // persistDomains stores every DOMAIN.md record of the snapshot and returns
-// the newly-unlisted advisories. A DOMAIN.md that is newly added, or whose
-// source changed since the previous ingest, emits domain.published.
+// the newly-unlisted advisories and, sorted, the paths of the layer's live
+// records whose DOMAIN.md the snapshot no longer contains. A DOMAIN.md that is
+// newly added, or whose source changed since the previous ingest, emits
+// domain.published. Each record is stored only while the layer holds the
+// cycle's claim, so a superseded cycle gets store.ErrIngestSuperseded and
+// stores no further record.
 //
-// Spec: §4.5.1, §8.1, §12
-func persistDomains(ctx context.Context, st store.Store, req Request, domainRecs []store.DomainRecord) ([]lint.Diagnostic, error) {
+// Spec: §4.5.1, §7.3.1 (Removed artifacts), §8.1, §12
+func persistDomains(ctx context.Context, st store.Store, req Request, domainRecs []store.DomainRecord) ([]lint.Diagnostic, []string, error) {
+	existing, err := st.ListDomains(ctx, req.TenantID)
+	if err != nil {
+		// Spec: §7.3.1 (Removed artifacts) — the removal of a DOMAIN.md
+		// reads the stored records, so a failed read fails the cycle
+		// rather than keeping a record the source no longer holds.
+		return nil, nil, fmt.Errorf("ingest: list domains: %w", err)
+	}
 	prevDomains := map[string]string{}
-	if existing, lerr := st.ListDomains(ctx, req.TenantID); lerr == nil {
-		for _, d := range existing {
-			if d.Layer == req.LayerID {
-				prevDomains[d.Path] = string(d.Raw)
-			}
+	for _, d := range existing {
+		if d.Layer == req.LayerID {
+			prevDomains[d.Path] = string(d.Raw)
 		}
 	}
 	var domainAdvisories []lint.Diagnostic
+	inSnapshot := make(map[string]bool, len(domainRecs))
 	for _, dr := range domainRecs {
+		inSnapshot[dr.Path] = true
 		prev, seen := prevDomains[dr.Path]
-		if err := st.PutDomain(ctx, dr); err != nil {
-			return nil, err
+		if err := st.PutDomain(ctx, dr, req.IngestClaim); err != nil {
+			return nil, nil, err
 		}
 		if !seen || prev != string(dr.Raw) {
 			// §7.3.2 outbound webhook + §8.1 audit: a DOMAIN.md that was
@@ -93,7 +104,33 @@ func persistDomains(ctx context.Context, st store.Store, req Request, domainRecs
 			domainAdvisories = append(domainAdvisories, *adv)
 		}
 	}
-	return domainAdvisories, nil
+	removed := []string{}
+	for p := range prevDomains {
+		if !inSnapshot[p] {
+			removed = append(removed, p)
+		}
+	}
+	slices.Sort(removed)
+	return domainAdvisories, removed, nil
+}
+
+// removeDomains soft-deletes the layer's DOMAIN.md records that a completed
+// cycle's snapshot no longer contains, while the layer holds the cycle's
+// claim, and reports whether a later claim or an unregister superseded the
+// cycle.
+//
+// Spec: §7.3.1 (Removed artifacts), §8.4
+func removeDomains(ctx context.Context, st store.Store, req Request, paths []string, now time.Time) (superseded bool, err error) {
+	if len(paths) == 0 {
+		return false, nil
+	}
+	switch err := st.SoftDeleteDomains(ctx, req.TenantID, req.LayerID, paths, now, req.IngestClaim); {
+	case errors.Is(err, store.ErrIngestSuperseded):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("ingest: soft-delete removed DOMAIN.md records: %w", err)
+	}
+	return false, nil
 }
 
 // drop reports whether the artifact step dropped id, with the rejection the

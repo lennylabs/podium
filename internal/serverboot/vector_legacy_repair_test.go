@@ -42,7 +42,7 @@ func legacyFixture(t *testing.T, st store.Store, vec vector.Provider) {
 		t.Fatal(err)
 	}
 	if err := st.PutDomain(ctx, store.DomainRecord{TenantID: "t", Layer: "live", Path: "live",
-		Raw: []byte("---\ndescription: live overview\n---\n")}); err != nil {
+		Raw: []byte("---\ndescription: live overview\n---\n")}, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []vector.RowKey{{ArtifactID: "ghost/a", Version: "1.0.0"}, {ArtifactID: "live", Version: legacyDomainVersion}} {

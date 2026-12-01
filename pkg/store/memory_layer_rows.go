@@ -12,7 +12,8 @@ type storedEdge struct {
 }
 
 // tombstoneLayerRowsLocked stamps every live row the layer contributed with
-// at: its manifest rows and its dependency edges. The caller holds s.mu.
+// at: its manifest rows, its DOMAIN.md records, and its dependency edges. The
+// caller holds s.mu.
 //
 // Spec: §8.4
 func (s *Memory) tombstoneLayerRowsLocked(tenantID, layerID string, at time.Time) {
@@ -21,6 +22,13 @@ func (s *Memory) tombstoneLayerRowsLocked(tenantID, layerID string, at time.Time
 			stamp := at
 			rec.DeletedAt = &stamp
 			s.manifests[key] = rec
+		}
+	}
+	for key, d := range s.domains {
+		if key.tenantID == tenantID && key.layer == layerID && d.deletedAt == nil {
+			stamp := at
+			d.deletedAt = &stamp
+			s.domains[key] = d
 		}
 	}
 	for i, e := range s.deps[tenantID] {
@@ -43,6 +51,12 @@ func (s *Memory) restoreLayerRowsLocked(tenantID, layerID string, at time.Time) 
 			s.manifests[key] = rec
 		}
 	}
+	for key, d := range s.domains {
+		if key.tenantID == tenantID && key.layer == layerID && d.deletedAt != nil && d.deletedAt.Equal(at) {
+			d.deletedAt = nil
+			s.domains[key] = d
+		}
+	}
 	for i, e := range s.deps[tenantID] {
 		if e.edge.Layer == layerID && e.deletedAt != nil && e.deletedAt.Equal(at) {
 			s.deps[tenantID][i].deletedAt = nil
@@ -59,6 +73,11 @@ func (s *Memory) purgeLayerRowsLocked(tenantID, layerID string) {
 	for key, rec := range s.manifests {
 		if rec.TenantID == tenantID && rec.Layer == layerID {
 			delete(s.manifests, key)
+		}
+	}
+	for key := range s.domains {
+		if key.tenantID == tenantID && key.layer == layerID {
+			delete(s.domains, key)
 		}
 	}
 	kept := s.deps[tenantID][:0]
@@ -79,6 +98,11 @@ func (s *Memory) purgeExpiredRowsLocked(before time.Time) {
 	for key, rec := range s.manifests {
 		if rec.DeletedAt != nil && rec.DeletedAt.Before(before) {
 			delete(s.manifests, key)
+		}
+	}
+	for key, d := range s.domains {
+		if d.deletedAt != nil && d.deletedAt.Before(before) {
+			delete(s.domains, key)
 		}
 	}
 	for tenant, edges := range s.deps {
@@ -105,6 +129,9 @@ func (s *Memory) TombstoneUnservedRows(_ context.Context, rows UnservedRows, at 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at = at.UTC()
+	if rows == UnservedDomainRows {
+		return s.tombstoneUnservedDomainsLocked(at), nil
+	}
 	if rows == UnservedDependencyRows {
 		return s.tombstoneUnservedEdgesLocked(at), nil
 	}
@@ -119,6 +146,24 @@ func (s *Memory) TombstoneUnservedRows(_ context.Context, rows UnservedRows, at 
 		s.manifests[key] = rec
 	}
 	return out, nil
+}
+
+// tombstoneUnservedDomainsLocked is TombstoneUnservedRows for the DOMAIN.md
+// records. The caller holds s.mu.
+//
+// Spec: §8.4
+func (s *Memory) tombstoneUnservedDomainsLocked(at time.Time) UnservedCount {
+	var out UnservedCount
+	for key, d := range s.domains {
+		if d.deletedAt != nil {
+			continue
+		}
+		if d.deletedAt = s.unservedStamp(key.tenantID, key.layer, at, &out); d.deletedAt == nil {
+			continue
+		}
+		s.domains[key] = d
+	}
+	return out
 }
 
 // unservedStamp returns the tombstone the pass gives a live row of layerID:

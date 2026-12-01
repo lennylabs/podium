@@ -96,6 +96,8 @@ To remove an artifact, delete its folder from the layer's source. The next compl
 
 Restore a removed artifact by putting its folder back and reingesting the layer within the recovery window, `PODIUM_LAYER_RECOVERY_DAYS` days, 30 by default. A version restored with the same content is served again, including a skill with no declared version, which is restored at the version the registry assigned it. A version restored with different content at the same version number is rejected with `ingest.immutable_violation` until the window ends, so bump the version instead. A removed version can be restored only into the layer it was removed from: moving the folder into another layer is rejected with `ingest.collision` until the window ends, so publish the artifact there at a new version. The rejection reads the same as a collision with an artifact another layer serves, and it carries no content hash of the removed version. A store retention sweep purges the removed versions after the window.
 
+A `DOMAIN.md` follows the same rules. Deleting it from the source and reingesting the layer stops `load_domain` and `search_domains` from serving its description, body, and keywords, and putting the file back and reingesting serves it again. Unregistering the layer hides its `DOMAIN.md` files with its artifacts, a restore serves them again, and the purge at the end of the recovery window deletes them. An ingest that cannot read a `DOMAIN.md` fails before it changes anything, so an unreadable file is never removed as though it were deleted.
+
 > [!WARNING]
 > An ingest whose snapshot contains no artifact removes every artifact the layer serves. A `git` layer whose `ref` or `root` points at the wrong place produces such a snapshot. Correct the layer with `podium layer update` and reingest within the recovery window to restore the artifacts.
 
@@ -116,8 +118,8 @@ A layer is the unit the registry ingests, orders, and removes. These commands ta
 | Command | Effect |
 |:--|:--|
 | `podium layer reingest <id>` | Pulls a fresh snapshot of the layer's source and ingests it. Standard error lists each conflicted or rejected artifact with its error code, and the command exits 1 when the cycle dropped an artifact. Standard output lists each artifact the cycle [removed](#remove-an-artifact). |
-| `podium layer reorder <id> [<id> ...]` | Sets precedence, lowest to highest. A layer declared in `registry.yaml` returns to its configured position at the next restart, so change its position in the file to make the order durable. |
-| `podium layer unregister <id>` | Soft-deletes the layer and the artifacts ingested from it. An update or a reorder sent at the same time does not register the layer again: it is answered `registry.not_found` for that layer. |
+| `podium layer reorder <id> [<id> ...]` | Sets precedence, lowest to highest. A layer declared in `registry.yaml` takes its position from the file, so a reorder that names it and would write it another order is refused with `registry.invalid_argument`; change its position in the file. |
+| `podium layer unregister <id>` | Soft-deletes the layer and the artifacts ingested from it. An update or a reorder sent at the same time does not register the layer again: it is answered `registry.not_found` for that layer. A layer declared in `registry.yaml` is refused with `registry.invalid_argument`; remove its entry from the file and restart the registry first. |
 | `podium layer list --deleted` | Lists the unregistered layers that are still restorable. |
 | `podium layer restore <id>` | Restores an unregistered layer, and the artifacts the unregister removed, within the recovery window, `PODIUM_LAYER_RECOVERY_DAYS` days, 30 by default. An artifact an ingest removed before the unregister stays removed. A sweep purges the layer after the window. |
 

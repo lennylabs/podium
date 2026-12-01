@@ -172,16 +172,27 @@ func TestEventStream_VisibilityChangeMidStream(t *testing.T) {
 	t.Parallel()
 	srv, _ := evStandaloneServer(t)
 	carol := evHeaders("carol@acme.com", "")
+	// The fixture's eng-layer is declared in registry.yaml, whose visibility
+	// an update cannot change (§7.3.1 Declared layers), so the case grants
+	// and withdraws on a layer carol registers.
+	teamRoot := writeRegistry(t, map[string]string{"plan/ARTIFACT.md": agentArtifact("team plan")})
+	st, body := apiDoAs(t, http.MethodPost, srv.BaseURL+"/v1/layers", carol, map[string]any{
+		"id": "team-layer", "source_type": "local", "local_path": teamRoot, "groups": []string{"engineering"},
+	})
+	apiWantStatus(t, st, 201, "register team-layer", body)
+	// The first ingest publishes the layer's artifact before bob subscribes,
+	// so his stream carries the ingests' layer.ingested events alone.
+	evReingest(t, srv, carol, "team-layer")
 	bob := openEventStreamAs(t, srv, evHeaders("bob@acme.com", ""))
 
-	evUpdateUsers(t, srv, carol, "eng-layer", []string{"bob@acme.com"})
-	evWantNext(t, "bob after the grant", bob, "layer.config_changed", "eng-layer")
-	evReingest(t, srv, carol, "eng-layer")
-	evWantNext(t, "bob after the granted reingest", bob, "layer.ingested", "eng-layer")
+	evUpdateUsers(t, srv, carol, "team-layer", []string{"bob@acme.com"})
+	evWantNext(t, "bob after the grant", bob, "layer.config_changed", "team-layer")
+	evReingest(t, srv, carol, "team-layer")
+	evWantNext(t, "bob after the granted reingest", bob, "layer.ingested", "team-layer")
 
-	evUpdateUsers(t, srv, carol, "eng-layer", []string{})
-	evWantNext(t, "bob after the withdrawal", bob, "layer.config_changed", "eng-layer")
-	evReingest(t, srv, carol, "eng-layer")
+	evUpdateUsers(t, srv, carol, "team-layer", []string{})
+	evWantNext(t, "bob after the withdrawal", bob, "layer.config_changed", "team-layer")
+	evReingest(t, srv, carol, "team-layer")
 	evReingest(t, srv, carol, "public-layer")
 	evWantNext(t, "bob after the withdrawn reingest", bob, "layer.ingested", "public-layer")
 }

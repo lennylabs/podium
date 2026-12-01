@@ -99,6 +99,7 @@ var orgTableStmts = append([]string{
 		layer TEXT NOT NULL,
 		path TEXT NOT NULL,
 		raw BYTEA,
+		deleted_at TIMESTAMPTZ,
 		PRIMARY KEY (tenant_id, layer, path)
 	)`,
 	`CREATE TABLE IF NOT EXISTS dependencies (
@@ -151,6 +152,7 @@ var orgTableStmts = append([]string{
 		attestation_checked_at TIMESTAMPTZ,
 		visibility_source TEXT NOT NULL DEFAULT '',
 		visibility_pending TEXT NOT NULL DEFAULT '',
+		declared BOOLEAN NOT NULL DEFAULT FALSE,
 		PRIMARY KEY (tenant_id, id)
 	)`,
 	// §7.3.1 semantic overlap records, keyed by owner and peer, and the
@@ -1415,18 +1417,73 @@ func (p *Postgres) purgeDeprecatedInSchema(ctx context.Context, ident string, be
 }
 
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).
-func (p *Postgres) PutDomain(ctx context.Context, rec DomainRecord) error {
+func (p *Postgres) PutDomain(ctx context.Context, rec DomainRecord, claim string) error {
 	conn, release, err := p.org(ctx, rec.TenantID)
 	if err != nil {
 		return err
 	}
 	defer release()
-	_, err = conn.ExecContext(ctx, `
-		INSERT INTO domains (tenant_id, layer, path, raw)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (tenant_id, layer, path) DO UPDATE SET raw = EXCLUDED.raw`,
+	if claim == "" {
+		return pgPutDomain(ctx, conn, rec)
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := postgresHoldsClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+		return err
+	}
+	if err := pgPutDomain(ctx, tx, rec); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// pgPutDomain upserts rec as a live record through ex.
+func pgPutDomain(ctx context.Context, ex execContexter, rec DomainRecord) error {
+	_, err := ex.ExecContext(ctx, `
+		INSERT INTO domains (tenant_id, layer, path, raw, deleted_at)
+		VALUES ($1, $2, $3, $4, NULL)
+		ON CONFLICT (tenant_id, layer, path) DO UPDATE SET raw = EXCLUDED.raw, deleted_at = NULL`,
 		rec.TenantID, rec.Layer, rec.Path, rec.Raw)
 	return err
+}
+
+// SoftDeleteDomains tombstones the live DOMAIN.md records layerID holds at
+// paths, in one transaction that first reads the layer row FOR UPDATE where
+// it holds claim (§7.3.1 removed artifacts).
+func (p *Postgres) SoftDeleteDomains(ctx context.Context, tenantID, layerID string, paths []string, at time.Time, claim string) error {
+	conn, release, err := p.org(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if claim != "" {
+		if err := postgresHoldsClaim(ctx, tx, tenantID, layerID, claim); err != nil {
+			return err
+		}
+	}
+	for _, batch := range idBatches(paths, softDeleteBatchSize) {
+		args := []any{at.UTC(), tenantID, layerID}
+		marks := make([]string, len(batch))
+		for i, path := range batch {
+			args = append(args, path)
+			marks[i] = fmt.Sprintf("$%d", len(args))
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE domains SET deleted_at = $1
+			WHERE tenant_id = $2 AND layer = $3 AND deleted_at IS NULL
+				AND path IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ListDomains returns every domain record for the tenant, ordered by
@@ -1440,7 +1497,7 @@ func (p *Postgres) ListDomains(ctx context.Context, tenantID string) ([]DomainRe
 	rows, err := conn.QueryContext(ctx, `
 		SELECT tenant_id, layer, path, raw
 		FROM domains
-		WHERE tenant_id = $1
+		WHERE tenant_id = $1 AND deleted_at IS NULL AND `+domainLayerLive+`
 		ORDER BY path ASC, layer ASC`, tenantID)
 	if err != nil {
 		return nil, err
@@ -1745,8 +1802,9 @@ func pgUpsertLayer(ctx context.Context, ex execContexter, cfg LayerConfig, assig
 			(tenant_id, id, source_type, repo, ref, root, local_path, ord,
 			 user_defined, owner, public, organization, groups, users,
 			 webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-			 repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root, visibility_source, visibility_pending)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+			 repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root, visibility_source, visibility_pending,
+			 declared)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
 		ON CONFLICT (tenant_id, id) DO UPDATE SET `+assignments,
 		cfg.TenantID, cfg.ID, cfg.SourceType, repo, cfg.Ref, cfg.Root, cfg.LocalPath,
 		cfg.Order, cfg.UserDefined, cfg.Owner,
@@ -1754,7 +1812,8 @@ func pgUpsertLayer(ctx context.Context, ex execContexter, cfg LayerConfig, assig
 		groups, users,
 		cfg.WebhookSecret, cfg.LastIngestedRef, cfg.ForcePushPolicy, cfg.GitProvider,
 		createdAt.UTC(), nullTimePG(cfg.DeletedAt), nullTimePG(cfg.LastIngestedAt),
-		userinfo, cfg.TrustMode, trustReqs, requireTypesColumn(cfg.TrustRequireTypes), cfg.TrustLayerRoot, cfg.VisibilitySource, pending)
+		userinfo, cfg.TrustMode, trustReqs, requireTypesColumn(cfg.TrustRequireTypes), cfg.TrustLayerRoot, cfg.VisibilitySource, pending,
+		cfg.Declared)
 	return err
 }
 
@@ -1771,7 +1830,7 @@ func (p *Postgres) GetLayerConfig(ctx context.Context, tenantID, id string) (Lay
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending
+		       visibility_source, visibility_pending, declared
 		FROM layer_configs
 		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, tenantID, id)
 	cfg, err := scanLayerConfigPG(row)
@@ -1794,7 +1853,7 @@ func (p *Postgres) ListLayerConfigs(ctx context.Context, tenantID string) ([]Lay
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending
+		       visibility_source, visibility_pending, declared
 		FROM layer_configs WHERE tenant_id = $1 AND deleted_at IS NULL
 		ORDER BY ord ASC, id ASC`, tenantID)
 	if err != nil {
@@ -1949,7 +2008,7 @@ func (p *Postgres) ListDeletedLayerConfigs(ctx context.Context, tenantID string)
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending
+		       visibility_source, visibility_pending, declared
 		FROM layer_configs WHERE tenant_id = $1 AND deleted_at IS NOT NULL
 		ORDER BY id ASC`, tenantID)
 	if err != nil {
@@ -2144,7 +2203,7 @@ func scanLayerConfigPG(scanner rowScanner) (LayerConfig, error) {
 		&cfg.CreatedAt, &deletedAt, &lastIngestedAt, &repoUserinfo,
 		&cfg.TrustMode, &trustReqs, &requireTypes, &cfg.TrustLayerRoot,
 		&mark, &cfg.Commit, &cfg.Status, &details,
-		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending)
+		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending, &cfg.Declared)
 	if err != nil {
 		return LayerConfig{}, err
 	}
