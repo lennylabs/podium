@@ -218,9 +218,12 @@ a valid signature.
   an opaque token first, and a JWT account's mark only when no opaque token's
   mark remains. A mark is used when the MCP server accepts a `latest` load
   under its account, from a full response or from a cached record after a
-  revalidation, and it records a use at most once a minute. An account that
-  keeps loading the artifact keeps its mark unless every other mark of the
-  artifact was written or used within the minute before its recorded use. An account whose mark was deleted has its next first `latest`
+  revalidation, and it records a use at most once a minute, so the recorded
+  use can lag the real one by up to a minute. An account that keeps loading
+  the artifact keeps its mark unless every other mark of the artifact was
+  written or used within the minute before its recorded use: a burst of 64
+  new accounts loading the artifact within that minute evicts the mark of a
+  user who is still loading it. An account whose mark was deleted has its next first `latest`
   load of the artifact accepted without comparison.
 - The marks give no protection against a party that can write
   `PODIUM_CACHE_DIR`, because such a party can also roll back the cache or
