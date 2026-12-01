@@ -28,7 +28,7 @@ An admin registers receivers per tenant through the receiver CRUD endpoints unde
 
 The registry originates each delivery request, so a receiver URL is an outbound target that the registry reaches on a caller's behalf. The URL policy below limits those targets.
 
-A stopping registry cancels the deliveries in flight and waits for them within `PODIUM_SHUTDOWN_TIMEOUT`. A cancelled delivery is not retried and leaves the receiver's failure count and timestamps unchanged, a delivery that an event published during the shutdown would start is not sent, and an open `debounce` window is dropped. Delivery is best-effort, so a receiver that must not miss a change reads the current state on its next event.
+A stopping registry keeps delivering until its shutdown deadline, `PODIUM_SHUTDOWN_TIMEOUT`. A delivery in flight when the shutdown begins and a delivery for an event that a request still being drained publishes run until the deadline, and the registry delivers each open `debounce` window when it begins to wait for its background work. A delivery still unfinished at the deadline is cancelled and not retried, leaves the receiver's failure count and timestamps unchanged, and is logged with a line that starts with `webhook: delivery of` and names the event type, the trace ID, and the receiver ID. A delivery the registry does not start because it has stopped is logged the same way. A registry process that ends without a graceful shutdown drops its open `debounce` windows. Delivery is best-effort, so a receiver that must not miss a change reads the current state on its next event.
 
 ### Receiver URL policy
 
