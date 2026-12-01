@@ -168,10 +168,13 @@ a valid signature.
 - The MCP server keeps a mark per account and artifact ID: the highest
   `artifact_revision` of a `latest` load it accepted for that account. The
   account is named by the registry, the `PODIUM_TENANT_ID` value, and the
-  credential the registry call sent. For a JWT that carries the `iss` and `sub`
-  claims, the credential part is that issuer and subject, so a token the
-  identity provider refreshes or issues at a new login keeps the user's marks.
-  For any other credential it is the credential itself. The registry is
+  credential the registry call sent. For a JWT, the credential part is the
+  token's claims without those that change at a refresh or a new login (`exp`,
+  `iat`, `jti`, `sid`, `session_state`, `acr`, `amr`, and the like), so a token
+  the identity provider refreshes or issues at a new login keeps the user's
+  marks. Every other claim counts, including whichever claim the registry reads
+  as the subject, so two users the registry tells apart never share marks. For
+  any other credential it is the credential itself. The registry is
   identified by its `PODIUM_REGISTRY` URL, with the scheme and host lowercased
   and a default port and a trailing slash removed. The marks live in the index
   database under `PODIUM_CACHE_DIR`.
@@ -203,19 +206,16 @@ a valid signature.
   another MCP server holds it, it keeps its marks in memory for the life of the
   process and logs a warning.
 - A stored mark that cannot be read is deleted with a warning.
-- An opaque token, and a JWT without both `iss` and `sub`, name no user the MCP
-  server can read, so each new value starts an account with no marks. After
-  such a token rotates, a party between the MCP server and the registry can
-  serve an older, validly signed record for the first `latest` load of each
-  artifact. Use a JWT with `iss` and `sub` where this matters.
-- All tokens of one user share that user's marks, whatever their groups or read
-  scope. A token with a narrower view can be refused against a mark a broader
-  token of the same user set; reset the marks as after a version leaves the
-  caller's view.
+- An opaque token names no user the MCP server can read, so each new value
+  starts an account with no marks, and so does a JWT whose other claims change,
+  such as its groups or read scope. After such a change, a party between the
+  MCP server and the registry can serve an older, validly signed record for the
+  first `latest` load of each artifact. Use a JWT where this matters.
 - The MCP server keeps at most 64 marks per registry and artifact ID. Recording
-  a mark for a new account beyond that deletes the lowest one, and that
-  account's next first `latest` load of the artifact is accepted without
-  comparison.
+  a mark for a new account beyond that deletes the least recently written mark
+  of an opaque token first, and a JWT account's mark only when no opaque token's
+  mark remains. An account whose mark was deleted has its next first `latest`
+  load of the artifact accepted without comparison.
 - The marks give no protection against a party that can write
   `PODIUM_CACHE_DIR`, because such a party can also roll back the cache or
   delete a mark.
