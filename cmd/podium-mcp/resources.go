@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"strings"
-	"time"
 
 	"github.com/lennylabs/podium/pkg/attest"
 )
@@ -135,7 +134,7 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	// like a fresh load_artifact answer. A pass records the session reference
 	// the registry's pin implies and never advances the revision mark.
 	session := s.effectiveSessionID(loadArgs)
-	rev, env := s.checkFreshness(resp, scope.mark, session, time.Now())
+	rev, env := s.checkFreshness(resp, scope.mark, session)
 	if env != nil {
 		return env
 	}

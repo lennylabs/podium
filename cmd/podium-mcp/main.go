@@ -1987,7 +1987,9 @@ func (s *mcpServer) writeResolution(w *resolutionWrite, resp loadArtifactRespons
 	case w.RefreshOnly:
 		if w.Version == "" {
 			if w.Scoped {
-				s.resolutions.refreshLatestIn(w.Scope, w.ID, w.Now)
+				// The revalidated delivery restarts the TTL and records a
+				// use of the mark in one transaction (§6.5).
+				s.resolutions.refreshLatestAndTouch(w.Scope, w.ID, s.markKey(w.MarkScope, resp.ID), w.Now)
 			} else {
 				s.resolutions.RefreshLatest(w.ID, w.Now)
 			}
@@ -2014,9 +2016,6 @@ func (s *mcpServer) writeResolution(w *resolutionWrite, resp loadArtifactRespons
 //
 // Spec: §6.5
 func (s *mcpServer) noteCachedSession(w *resolutionWrite, resp loadArtifactResponse) {
-	// A revalidated delivery uses the mark of its scope, so the cap does not
-	// take the account for idle (§6.5).
-	s.resolutions.TouchMark(s.markKey(w.MarkScope, resp.ID), w.Now)
 	rev, err := revmark.ParseRevision(resp.ArtifactRevision)
 	if err != nil {
 		return
@@ -2037,11 +2036,9 @@ func (s *mcpServer) noteCachedSession(w *resolutionWrite, resp loadArtifactRespo
 // X-Podium-Read-Only is checked like any other.
 //
 // Spec: §6.5, §4.7.10
-func (s *mcpServer) checkFreshness(resp loadArtifactResponse, scope, session string, now time.Time) (uint64, map[string]any) {
+func (s *mcpServer) checkFreshness(resp loadArtifactResponse, scope, session string) (uint64, map[string]any) {
 	served, perr := revmark.ParseRevision(resp.ArtifactRevision)
 	ref, hasRef := s.resolutions.Reference(s.markKey(scope, resp.ID), session)
-	// The comparison uses the scope's mark, so the cap orders it by this use.
-	s.resolutions.TouchMark(s.markKey(scope, resp.ID), now)
 	if perr == nil && (!hasRef || served >= ref) {
 		return served, nil
 	}
@@ -2199,7 +2196,7 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 	// §6.5: a fresh `latest` answer is compared with the session reference or
 	// the revision mark before the audit event, the gates, or any write.
 	if w := o.resolution; w != nil && !w.RefreshOnly && w.Version == "" {
-		rev, env := s.checkFreshness(resp, w.MarkScope, w.Session, w.Now)
+		rev, env := s.checkFreshness(resp, w.MarkScope, w.Session)
 		if env != nil {
 			return env
 		}

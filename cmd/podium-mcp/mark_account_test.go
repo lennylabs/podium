@@ -196,34 +196,135 @@ func TestFreshness_CapKeepsALiveAccountAcrossOpaqueChurn(t *testing.T) {
 	wantStale(t, a2.loadArtifact(loadArgs("team/x", "")), 100)
 }
 
-// Spec: §6.5 (Revision marks) — a use refreshes a mark's place in the cap's
-// order without changing its revision, so an account used after the others
-// were written keeps its mark when a new scope needs room, and a use of a
-// mark that does not exist creates none. Before the fix the order was by last
-// write alone.
-func TestResolutionCache_TouchMarkOrdersEvictionByUse(t *testing.T) {
+// secs returns the time n seconds after the epoch.
+func secs(n int) time.Time { return time.Unix(int64(n), 0) }
+
+// Spec: §6.5 (Revision marks) — an accepted answer that keeps the mark's
+// revision and a revalidated delivery record a use, so an account used after
+// the others were written keeps its mark when a new scope needs room, and a
+// use of a mark that does not exist creates none. Before the fix the order was
+// by last write alone. The uses here come at least 60 seconds after the
+// recorded ones, so each is recorded.
+func TestResolutionCache_UsesOrderEvictionByLastUse(t *testing.T) {
+	t.Parallel()
+	for _, via := range []string{"revalidated delivery", "lower answer admitted"} {
+		for name, r := range map[string]*resolutionCache{"index DB": newResolutionCache(t.TempDir()), "in memory": lockedCache(t)} {
+			t.Cleanup(func() { _ = r.Close() })
+			key := func(scope string) revmark.Key {
+				return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x"}
+			}
+			r.PutLatestAdvancingIn("", key("a-alice"), "", "team/x", "1.0.0", "sha256:x", 100, secs(0))
+			for i := 1; i < revmark.MaxMarksPerArtifact; i++ {
+				r.PutLatestAdvancingIn("", key(fmt.Sprint("a-", i)), "", "team/x", "1.0.0", "sha256:x", 200, secs(i))
+			}
+			if via == "revalidated delivery" {
+				r.refreshLatestAndTouch("", "team/x", key("a-alice"), secs(120))
+			} else {
+				r.PutLatestAdvancingIn("", key("a-alice"), "", "team/x", "0.9.0", "sha256:w", 90, secs(120))
+			}
+			r.refreshLatestAndTouch("", "team/x", key("a-absent"), secs(120))
+			r.PutLatestAdvancingIn("", key("a-new"), "", "team/x", "1.0.0", "sha256:x", 200, secs(121))
+			if ref, ok := r.Reference(key("a-alice"), ""); !ok || ref != 100 {
+				t.Errorf("%s, %s: alice's used mark = (%d, %v), want 100 kept", via, name, ref, ok)
+			}
+			if _, ok := r.Reference(key("a-1"), ""); ok {
+				t.Errorf("%s, %s: the least recently used mark a-1 survived", via, name)
+			}
+			if _, ok := r.Reference(key("a-absent"), ""); ok {
+				t.Errorf("%s, %s: a use created a mark", via, name)
+			}
+		}
+	}
+}
+
+// storedUse returns the recorded last use of the mark k names, in seconds.
+func storedUse(t *testing.T, r *resolutionCache, k revmark.Key) int64 {
+	t.Helper()
+	if r.db == nil {
+		return int64(r.mem[string(k.Encode())].written) / 1e6
+	}
+	var m storedMark
+	if err := r.db.View(func(tx *bolt.Tx) error {
+		m, _ = peekMark(tx.Bucket(revmark.Bucket()), k.Encode())
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return int64(m.written) / 1e6
+}
+
+// Spec: §6.5 (Revision marks) — a use is recorded only when the recorded one
+// is at least 60 seconds old, so a mark in use costs at most one write a
+// minute beyond the writes that advance it. Within that interval the
+// recorded use stays put, so an account whose last recorded use is older than
+// every other mark's write loses its mark to the cap, as the spec's
+// granularity states.
+func TestResolutionCache_UseRecordedAtMostOncePerInterval(t *testing.T) {
 	t.Parallel()
 	for name, r := range map[string]*resolutionCache{"index DB": newResolutionCache(t.TempDir()), "in memory": lockedCache(t)} {
 		t.Cleanup(func() { _ = r.Close() })
 		key := func(scope string) revmark.Key {
 			return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x"}
 		}
-		r.PutLatestAdvancingIn("", key("a-alice"), "", "team/x", "1.0.0", "sha256:x", 100, time.UnixMicro(0))
+		alice := key("a-alice")
+		r.PutLatestAdvancingIn("", alice, "", "team/x", "1.0.0", "sha256:x", 100, secs(0))
+		r.refreshLatestAndTouch("", "team/x", alice, secs(59))
+		r.PutLatestAdvancingIn("", alice, "", "team/x", "0.9.0", "sha256:w", 90, secs(59))
+		if got := storedUse(t, r, alice); got != 0 {
+			t.Errorf("%s: a use 59 s after the last was recorded at %d", name, got)
+		}
+		r.refreshLatestAndTouch("", "team/x", alice, secs(60))
+		if got := storedUse(t, r, alice); got != 60 {
+			t.Errorf("%s: a use 60 s after the last was not recorded (%d)", name, got)
+		}
+		r.refreshLatestAndTouch("", "team/x", alice, secs(30))
+		if got := storedUse(t, r, alice); got != 60 {
+			t.Errorf("%s: a use that reads before the recorded one moved it to %d", name, got)
+		}
+		// Granularity: 63 other marks written after alice's recorded use and
+		// within 60 s of a use that was skipped evict alice's mark.
 		for i := 1; i < revmark.MaxMarksPerArtifact; i++ {
-			r.PutLatestAdvancingIn("", key(fmt.Sprint("a-", i)), "", "team/x", "1.0.0", "sha256:x", 200, time.UnixMicro(int64(i)))
+			r.PutLatestAdvancingIn("", key(fmt.Sprint("a-", i)), "", "team/x", "1.0.0", "sha256:x", 200, secs(60+i))
 		}
-		r.TouchMark(key("a-alice"), time.UnixMicro(1000))
-		r.TouchMark(key("a-absent"), time.UnixMicro(1000))
-		r.PutLatestAdvancingIn("", key("a-new"), "", "team/x", "1.0.0", "sha256:x", 200, time.UnixMicro(1001))
-		if ref, ok := r.Reference(key("a-alice"), ""); !ok || ref != 100 {
-			t.Errorf("%s: alice's used mark = (%d, %v), want 100 kept", name, ref, ok)
+		r.refreshLatestAndTouch("", "team/x", alice, secs(100))
+		r.PutLatestAdvancingIn("", key("a-new"), "", "team/x", "1.0.0", "sha256:x", 200, secs(101))
+		if _, ok := r.Reference(alice, ""); ok {
+			t.Errorf("%s: alice's mark survived although her recorded use was the oldest", name)
 		}
-		if _, ok := r.Reference(key("a-1"), ""); ok {
-			t.Errorf("%s: the least recently used mark a-1 survived", name)
-		}
-		if _, ok := r.Reference(key("a-absent"), ""); ok {
-			t.Errorf("%s: a use created a mark", name)
-		}
+	}
+}
+
+// Spec: §6.5 (Revision marks) — a revalidated delivery restarts the latest
+// entry's time to live and records the use in one transaction, and leaves an
+// entry or a bucket that is not there alone.
+func TestResolutionCache_RefreshLatestAndTouch(t *testing.T) {
+	t.Parallel()
+	r := newResolutionCache(t.TempDir())
+	t.Cleanup(func() { _ = r.Close() })
+	k := revmark.Key{Scope: "a-x", Registry: "https://r", ArtifactID: "team/x"}
+	r.PutLatestAdvancingIn("", k, "", "team/x", "1.0.0", "sha256:x", 100, secs(0))
+	r.refreshLatestAndTouch("", "team/x", k, secs(90))
+	if e, ok := r.getEntry(resolutionKey("", "team/x", "")); !ok || !e.FetchedAt.Equal(secs(90)) {
+		t.Errorf("latest entry fetched at %v, want %v", e.FetchedAt, secs(90))
+	}
+	if got := storedUse(t, r, k); got != 90 {
+		t.Errorf("use = %d, want 90", got)
+	}
+	r.refreshLatestAndTouch("", "team/none", k, secs(200))
+	if _, ok := r.getEntry(resolutionKey("", "team/none", "")); ok {
+		t.Error("a refresh created a latest entry")
+	}
+	if err := r.db.Update(func(tx *bolt.Tx) error { return tx.DeleteBucket(resolutionBucket) }); err != nil {
+		t.Fatal(err)
+	}
+	r.refreshLatestAndTouch("", "team/x", k, secs(300))
+	if got := storedUse(t, r, k); got != 300 {
+		t.Errorf("use without a resolution bucket = %d, want 300", got)
+	}
+	var nilCache *resolutionCache
+	nilCache.refreshLatestAndTouch("", "team/x", k, secs(1))
+	if _, ok := peekMark(nil, k.Encode()); ok {
+		t.Error("a nil bucket holds a mark")
 	}
 }
 
@@ -262,6 +363,9 @@ func TestFreshness_RevalidatedLoadsKeepAnActiveAccount(t *testing.T) {
 
 	heads := stub.headCount()
 	a2 := tokenFileBridge(t, ts.URL, dir, aliceFile)
+	// The loads of this test come within a second; record every use so the
+	// 60-second interval does not hide the revalidated one.
+	a2.resolutions.touchGap = 0
 	wantServed(t, a2.loadArtifact(loadArgs("team/x", "")), "body 1.0.0\n")
 	if stub.headCount() != heads+1 {
 		t.Fatalf("alice's second load was not a HEAD revalidation")
