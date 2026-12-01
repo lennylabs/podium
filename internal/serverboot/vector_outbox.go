@@ -284,9 +284,11 @@ func (w *vectorDrainWorker) publishStats(ctx context.Context, now time.Time) {
 // startVectorOutboxWorker launches the §4.7.2 drain worker when the store
 // supports the outbox and a vector backend is configured. It mirrors the
 // retention/anchor scheduler goroutine pattern: an immediate pass, then one per
-// tick, until ctx is cancelled (the server's lifecycle context), so a graceful
-// shutdown stops the worker rather than leaking the goroutine.
-func startVectorOutboxWorker(ctx context.Context, cfg *Config, st store.Store, vec vector.Provider, embedder embedding.Provider, mreg *metrics.Registry, auditSink audit.Sink, tenantID string, onWritten func(context.Context, []outboxWrite)) {
+// tick, until ctx is cancelled (the server's lifecycle context). The worker
+// runs as one of writers, so a shutdown cancels it and waits for its pass in
+// flight, and the semantic overlap computation that pass runs, before it
+// closes the store (§13.12 PODIUM_SHUTDOWN_TIMEOUT).
+func startVectorOutboxWorker(ctx context.Context, cfg *Config, st store.Store, vec vector.Provider, embedder embedding.Provider, mreg *metrics.Registry, auditSink audit.Sink, tenantID string, onWritten func(context.Context, []outboxWrite), writers *backgroundWriters) {
 	ob, ok := st.(store.VectorOutbox)
 	if !ok {
 		return
@@ -313,7 +315,7 @@ func startVectorOutboxWorker(ctx context.Context, cfg *Config, st store.Store, v
 		redact:    newOutboxRedactor(cfg.outboxSecrets()...),
 		layers:    st,
 	}
-	go func() {
+	writers.Go("vector outbox drain", func() {
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		// An immediate pass, then one per tick, until ctx is cancelled.
@@ -325,7 +327,7 @@ func startVectorOutboxWorker(ctx context.Context, cfg *Config, st store.Store, v
 			case <-t.C:
 			}
 		}
-	}()
+	})
 	log.Printf("vector outbox: drain worker running (interval=%s, backend=%s, lag_depth=%d, lag_age=%ds)",
 		interval, vec.ID(), cfg.vectorOutboxLagDepth, cfg.vectorOutboxLagAge)
 }

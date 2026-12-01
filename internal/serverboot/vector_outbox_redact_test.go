@@ -67,7 +67,7 @@ func TestVectorOutbox_ErrorTextCarriesNoCredential(t *testing.T) {
 		postgresDSN: redactTestDSN, pgvectorDSN: redactTestKVDSN, openaiAPIKey: redactTestAPIKey,
 		vectorOutboxInterval: 3600, vectorOutboxBatch: 10,
 	}
-	startVectorOutboxWorker(ctx, cfg, st, leakyVector{vector.NewMemory(4)}, fakeEmbedder{dim: 4}, nil, nil, "default", nil)
+	startVectorOutboxWorker(ctx, cfg, st, leakyVector{vector.NewMemory(4)}, fakeEmbedder{dim: 4}, nil, nil, "default", nil, &backgroundWriters{})
 
 	const drainLine = "vector outbox: drain fin/a@1.0.0 failed"
 	var lastError string

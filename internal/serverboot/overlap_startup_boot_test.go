@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,7 +34,28 @@ var (
 	// fresh one before it boots.
 	queryGate atomic.Pointer[chan struct{}]
 	putGate   atomic.Pointer[chan struct{}]
+	// putHold, when set, holds every vector write until its release closes,
+	// ignoring the call's context, as a backend call that does not honor
+	// cancellation would.
+	putHold atomic.Pointer[heldCall]
 )
+
+// heldCall holds the calls that reach it until release closes; entered
+// closes when the first call arrives.
+type heldCall struct {
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func newHeldCall() *heldCall {
+	return &heldCall{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+// wait records the arrival and blocks until release closes.
+func (h *heldCall) wait() {
+	h.once.Do(func() { close(h.entered) })
+	<-h.release
+}
 
 // gatedVector is a managed vector backend over the memory backend whose
 // neighbour queries wait until the current queryGate closes, so a test can
@@ -59,6 +81,9 @@ func waitGate(ctx context.Context, gate *atomic.Pointer[chan struct{}]) error {
 }
 
 func (g gatedVector) Put(ctx context.Context, tenant, layerID, id, version string, vec []float32) error {
+	if h := putHold.Load(); h != nil {
+		h.wait()
+	}
 	if err := waitGate(ctx, &putGate); err != nil {
 		return err
 	}
@@ -350,5 +375,66 @@ func TestRun_ManagedBootSkipsUnwrittenVectors(t *testing.T) {
 	}
 	if strings.Join(semantic, ",") != "fin/invoices,fin/payables" {
 		t.Errorf("semantic diagnostics name %v, want fin/invoices and fin/payables", semantic)
+	}
+}
+
+// Spec: §4.7.2, §7.3.1, §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — a stopping
+// registry waits for the vector outbox drain, whose passes write the store and
+// compute semantic overlap, before it closes the store. With a vector write
+// that ignores its context held in flight and a one-second deadline, the
+// shutdown waits until the deadline and logs the drain as still running. A
+// registry that did not count the drain among its background writers returned
+// at once with no such line, and the held pass then wrote to the closed store
+// and logged into whatever captured the log next.
+func TestRun_ShutdownWaitsForTheOutboxDrain(t *testing.T) {
+	held := newHeldCall()
+	putHold.Store(held)
+	t.Cleanup(func() { putHold.Store(nil) })
+	f := overlapBootFixture(t, gatedVectorID, "0")
+	t.Setenv("PODIUM_SHUTDOWN_TIMEOUT", "1s")
+	logs, err := f.bootWith(t, func() {
+		select {
+		case <-held.entered:
+		case <-time.After(10 * time.Second):
+			t.Error("the outbox drain did not reach its vector write")
+		}
+	})
+	// The held write returns only once released, after run has returned.
+	// Capture the log while it finishes, so its late lines stay in this test.
+	late := &syncBuffer{}
+	prev := log.Writer()
+	log.SetOutput(late)
+	defer log.SetOutput(prev)
+	close(held.release)
+	waitNoGoroutine(t, "serverboot.startVectorOutboxWorker")
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, logs)
+	}
+	stopped := "shutdown: stopped waiting at the PODIUM_SHUTDOWN_TIMEOUT deadline for background store writers still running: "
+	i := strings.Index(logs, stopped)
+	if i < 0 {
+		t.Fatalf("the shutdown did not wait for the held outbox drain\n%s", logs)
+	}
+	if line, _, _ := strings.Cut(logs[i+len(stopped):], "\n"); !strings.Contains(line, "vector outbox drain") {
+		t.Errorf("the stopped wait names %q, want the vector outbox drain", line)
+	}
+}
+
+// waitNoGoroutine waits until no goroutine holds a frame of fn, the
+// package-qualified function name, and fails the test when one still does
+// after ten seconds.
+func waitNoGoroutine(t *testing.T, fn string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		if !strings.Contains(string(buf[:n]), fn) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a goroutine running %s outlived the test", fn)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

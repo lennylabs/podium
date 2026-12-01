@@ -2118,14 +2118,18 @@ func run(ctx context.Context, stop func()) error {
 	// (external vector backend), start the drain worker that embeds and writes
 	// pending rows to the backend, publishes the outbox-depth gauge, and emits
 	// vector.outbox_lagging when the backend falls behind.
+	// The drain writes the store and the vector backend, so it runs as a
+	// background writer the shutdown waits for (§13.12).
 	if useVectorOutbox {
-		startVectorOutboxWorker(ctx, cfg, st, vecProvider, embedProvider, mreg, auditSink, tenantID, overlapOutboxHook(registry))
+		startVectorOutboxWorker(writersCtx, cfg, st, vecProvider, embedProvider, mreg, auditSink, tenantID, overlapOutboxHook(registry), writers)
 	}
 	// §7.3.1: the startup pass computes the artifacts the startup ingest
 	// stored, in the background and at once, and the periodic sweep then
 	// computes artifacts with missing or stale overlap records on every
-	// replica. This is the one call, after every bootstrap layer.
-	startOverlapSweep(ctx, cfg.semanticOverlap, st, registry)
+	// replica. This is the one call, after every bootstrap layer. The passes
+	// write overlap records, so the shutdown waits for them before it closes
+	// the store (§13.12).
+	startOverlapSweep(writersCtx, cfg.semanticOverlap, st, registry, writers)
 	finalUsageFlush := startUsageCounts(ctx, cfg.usage, st, usageCounter, clock.Real{})
 	defer finalUsageFlush()
 
