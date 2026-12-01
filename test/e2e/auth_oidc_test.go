@@ -703,6 +703,8 @@ func TestAuth_AdminSCIMTokenIssueNotImplemented(t *testing.T) {
 
 // ---- podium admin scim configure => unknown subcommand ---------
 
+// `podium admin scim` exists for the import of a directory file of an
+// earlier release; it has no configure subcommand.
 func TestAuth_AdminSCIMConfigureNotImplemented(t *testing.T) {
 	t.Parallel()
 	res := runPodium(t, "", nil, "admin", "scim", "configure",
@@ -711,8 +713,8 @@ func TestAuth_AdminSCIMConfigureNotImplemented(t *testing.T) {
 	if res.Exit != 2 {
 		t.Errorf("exit=%d, want 2 (stderr=%s)", res.Exit, res.Stderr)
 	}
-	if !strings.Contains(res.Stderr, "unknown admin subcommand: scim") {
-		t.Errorf("stderr missing 'unknown admin subcommand: scim':\n%s", res.Stderr)
+	if !strings.Contains(res.Stderr, "unknown scim subcommand: configure") {
+		t.Errorf("stderr missing 'unknown scim subcommand: configure':\n%s", res.Stderr)
 	}
 }
 
@@ -1096,55 +1098,27 @@ func TestAuth_LayerRegisterVisibilityFlagNotExist(t *testing.T) {
 
 // ---- SCIM store persists across restart ------------------------
 
-// Spec: §6.3.1, §13.12 — the SCIM directory persists to
-// PODIUM_SCIM_STORE_PATH across a restart. The store path sits under a
-// directory that does not exist yet, so the start also pins that the registry
-// creates a missing parent directory rather than refusing the path as
-// unusable.
+// Spec: §6.3.1 — the SCIM directory lives in the registry's metadata store,
+// so a restarted registry on the same store serves the users an earlier
+// process accepted, with no directory file configured.
 func TestAuth_SCIMStorePersistsAcrossRestart(t *testing.T) {
 	t.Parallel()
-	storePath := filepath.Join(t.TempDir(), "nested", "scim.json")
+	home := t.TempDir()
 	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
+	env := []string{"HOME=" + home, "PODIUM_SCIM_TOKENS=tok"}
 
-	// First server instance.
-	srv1 := startServerArgs(t, []string{
-		"HOME=" + t.TempDir(),
-		"PODIUM_SCIM_TOKENS=tok",
-		"PODIUM_SCIM_STORE_PATH=" + storePath,
-	}, "serve", "--standalone", "--layer-path", reg)
-
-	// Create a user.
+	srv1 := startServerArgs(t, env, "serve", "--standalone", "--layer-path", reg)
 	st, body := oidcSCIMDo(t, http.MethodPost, srv1.BaseURL+"/scim/v2/Users",
 		"tok", "application/scim+json", oidcSCIMUserBody("alice@acme.example"))
 	if st != http.StatusCreated {
 		t.Fatalf("create user: HTTP %d body=%s", st, body)
 	}
-
-	// Stop the first server by stopping its process.
 	stopProc(srv1.cmd)
 
-	// Verify the store file exists.
-	mustExist(t, storePath)
-	storeContent := readFile(t, storePath)
-	if !strings.Contains(storeContent, "alice@acme.example") {
-		t.Errorf("scim store file missing alice@acme.example:\n%s", storeContent)
-	}
-
-	// Second server instance with same store path.
-	srv2 := startServerArgs(t, []string{
-		"HOME=" + t.TempDir(),
-		"PODIUM_SCIM_TOKENS=tok",
-		"PODIUM_SCIM_STORE_PATH=" + storePath,
-	}, "serve", "--standalone", "--layer-path", reg)
-
-	// List users; alice must still be present.
-	st, body = oidcSCIMDo(t, http.MethodGet, srv2.BaseURL+"/scim/v2/Users",
-		"tok", "", nil)
-	if st != http.StatusOK {
-		t.Fatalf("GET /scim/v2/Users: HTTP %d body=%s", st, body)
-	}
-	if !strings.Contains(string(body), "alice@acme.example") {
-		t.Errorf("SCIM users after restart missing alice@acme.example:\n%s", body)
+	srv2 := startServerArgs(t, env, "serve", "--standalone", "--layer-path", reg)
+	st, body = oidcSCIMDo(t, http.MethodGet, srv2.BaseURL+"/scim/v2/Users", "tok", "", nil)
+	if st != http.StatusOK || !strings.Contains(string(body), "alice@acme.example") {
+		t.Fatalf("SCIM users after restart = %d %s, want alice@acme.example", st, body)
 	}
 }
 

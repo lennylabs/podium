@@ -36,7 +36,7 @@ Flags:
         filesystem registry path (required)
 ```
 
-A dispatcher group prints its subcommand list. The dispatcher groups are `admin`, `cache`, `config`, `domain`, `artifact`, `layer`, `profile`, `admin runtime`, `admin signing-key`, and `admin tenant`. `podium attest` dispatches the `init`, `import`, and `check` subcommands when one of them is the first argument, so a `<dir>` of such a name is written `./init`, `./import`, or `./check`. `podium sync` dispatches the `override` and `save-as` subcommands when one of them is the first argument, and otherwise runs materialization directly:
+A dispatcher group prints its subcommand list. The dispatcher groups are `admin`, `cache`, `config`, `domain`, `artifact`, `layer`, `profile`, `admin runtime`, `admin scim`, `admin signing-key`, and `admin tenant`. `podium attest` dispatches the `init`, `import`, and `check` subcommands when one of them is the first argument, so a `<dir>` of such a name is written `./init`, `./import`, or `./check`. `podium sync` dispatches the `override` and `save-as` subcommands when one of them is the first argument, and otherwise runs materialization directly:
 
 ```
 $ podium admin --help
@@ -1460,6 +1460,40 @@ podium admin tenant deactivate <id> --registry <url>
 | `--expose-scope-preview true\|false` | Whether the tenant exposes aggregate scope-preview counts. |
 | `--active true\|false` | `update` only. Sets the tenant's active state. |
 
+### `podium admin scim import`
+
+Imports a SCIM directory file that a release before 0.8.0 wrote into one tenant's directory.
+
+```
+podium admin scim import --org <org> [--merge] [--all-records-into-this-tenant] <file>
+```
+
+- `<org>` is an org ID or an org name, which the command resolves to an active tenant as request routing does.
+- The command reads the registry's configuration, as a registry start does, and opens the metadata store directly, so it runs where the registry's store credentials are. It does not call the registry over HTTP, and a running registry serves the imported records at once.
+- Each record keeps its `id`, names, `externalId`, email, `active` state, and members. Users of the file whose `userName` values differ only in letter case become one user, as [Directory files of earlier releases](../deployment/identity/groups#directory-files-of-earlier-releases) describes, and the command prints each merge and each record or member it does not import.
+- The import is one transaction of the metadata store, so it applies whole or not at all, and imports into one tenant run one at a time. When another writer changed the directory in a way that conflicts with the import after the command read it, the command writes nothing and exits 1; run it again.
+- Without `--merge`, a file record whose `id`, `userName` (ignoring letter case), or `displayName` the tenant already holds is a conflict. The command then writes nothing, prints every conflict to standard error, and exits 1.
+- With `--merge`, a file user whose `userName` matches a stored user is that stored user, and a file group whose `displayName` names a stored group adds its members to it. The command prints every such mapping and one `added user <id> ("<userName>") to group <id> ("<displayName>")` line for each membership it adds. The merge only adds: it removes no member from a group and deactivates no user. A file record whose `id` the tenant holds under another name is still a conflict.
+- On a multi-tenant registry the command refuses, and exits 1, unless it carries `--all-records-into-this-tenant`. A file of an earlier release holds the records of every tenant and carries no tenant field, so the import gives the tenant `--org` names every user and group of the file. A full provisioning cycle from each tenant's identity provider repopulates each tenant's directory without that effect.
+- On a tenant held for a `config.scim_name_fold_collision`, the command refuses inside its transaction, writes nothing, and exits 1. Resolve the hold with [`podium admin scim users`](#podium-admin-scim-users) first.
+- The command ends with the numbers of users and groups it created, merged, and did not import.
+- An org that names no active tenant, and a file that cannot be read or parsed, exit 1. A missing `--org` or file exits 2 with the usage text.
+- [Directory files of earlier releases](../deployment/identity/groups#directory-files-of-earlier-releases) describes when a registry imports the file at startup instead.
+
+### `podium admin scim users`
+
+Deletes a user from one tenant's SCIM directory and recomputes the tenant's case-folded `userName` forms, to resolve a `config.scim_name_fold_collision` hold.
+
+```
+podium admin scim users --org <org> --delete <id>
+```
+
+- `<org>` is an org ID or an org name, and `<id>` is the user's SCIM `id`, which the start log names.
+- The command reads the registry's configuration and opens the metadata store directly, as `podium admin scim import` does.
+- The deletion, the recomputation, and the release are one transaction of the metadata store. When no collision remains, the command releases the tenant's hold, and a running registry accepts the tenant's user creations and `userName` changes again without a restart. When a collision remains, it deletes the user, prints the users still in the collision, keeps the hold, and exits 1. A failed run changes nothing.
+- An `<id>` that names no user of the tenant, such as on a run repeated after a deletion, deletes nothing; the command still recomputes the keys and releases the hold when no collision remains.
+- An org that names no active tenant exits 1. A missing `--org` or `--delete` exits 2 with the usage text.
+
 ### `podium admin grant` / `podium admin revoke`
 
 Grants or revokes the tenant `admin` role for a user.
@@ -1687,11 +1721,13 @@ Granular target overrides are available for non-default destinations and for adv
 
 #### What the command copies
 
-- Every tenant in the source store, active or deactivated: each tenant's record (its name, quotas, `expose_scope_preview` setting, and active state) and its manifests, layer configs, and admin grants.
+- Every tenant in the source store, active or deactivated: each tenant's record (its name, quotas, `expose_scope_preview` setting, and active state) and its manifests, layer configs, admin grants, and SCIM directory.
 - The content blobs, whole.
 - The whole audit log, when `--target-audit-log` is set.
 
 It does not copy instance-operator grants; the target seeds them from its own `PODIUM_OPERATOR_ADMINS`. Dependency edges are regenerated by the next ingest.
+
+The SCIM directory is copied exactly, with its ids. When the target tenant already holds a SCIM user or group with the `id`, `userName` (ignoring letter case), or `displayName` of a source record, the command names every such conflict, copies no SCIM record of that tenant, and fails. A second run against a target that an earlier run filled fails this way, so recreate the target store empty before a second run.
 
 When the target store already holds a tenant under a source tenant's ID, the command writes the source's quotas, `expose_scope_preview` setting, and active state over it. Apart from its record of the rewrite of stored content hashes, which the next section describes, the command removes nothing from the target store.
 

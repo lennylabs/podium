@@ -8,6 +8,7 @@ package serverboot
 // email.
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -47,7 +48,7 @@ func verifiedEmailServer(t *testing.T, verify func(*http.Request) (layer.Identit
 			t.Fatalf("PutManifest(%s): %v", artifactID, err)
 		}
 	}
-	directory := func(group string) []string {
+	directory := func(_ context.Context, _, group string) []string {
 		if group == "finance" {
 			return []string{"alice@acme.com"}
 		}

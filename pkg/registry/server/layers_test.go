@@ -380,7 +380,7 @@ type layerArmOpts struct {
 	adminErr     error
 	callerID     layer.Identity
 	callerErr    error
-	resolveGroup layer.GroupResolver
+	resolveGroup layer.DirectoryResolver
 	configs      []store.LayerConfig
 }
 
@@ -539,7 +539,7 @@ func TestLayerEndpoint_ListArmsByCallerRole(t *testing.T) {
 			opts: layerArmOpts{
 				adminErr: server.ErrAdminRequired,
 				callerID: bob,
-				resolveGroup: func(g string) []string {
+				resolveGroup: func(_ context.Context, _, g string) []string {
 					if g == "finance-readers" {
 						return []string{"bob"}
 					}
@@ -557,7 +557,7 @@ func TestLayerEndpoint_ListArmsByCallerRole(t *testing.T) {
 			opts: layerArmOpts{
 				adminErr:     server.ErrAdminRequired,
 				callerID:     bob,
-				resolveGroup: func(string) []string { return []string{"carol"} },
+				resolveGroup: func(context.Context, string, string) []string { return []string{"carol"} },
 				configs: []store.LayerConfig{
 					{ID: "finance", SourceType: "local", LocalPath: "/srv/fin", Groups: []string{"finance-readers"}},
 				},
