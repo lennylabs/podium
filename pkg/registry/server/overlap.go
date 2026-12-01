@@ -39,7 +39,7 @@ func (s *Server) handleOverlap(w http.ResponseWriter, r *http.Request) {
 	}
 	report, err := s.core.CatalogOverlap(r.Context(), s.identity(r), query)
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, report)
@@ -79,7 +79,7 @@ func (s *Server) handleOverlapRebuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

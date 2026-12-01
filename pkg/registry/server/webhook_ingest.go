@@ -91,7 +91,7 @@ func (e *LayerEndpoint) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, found, err := e.webhookLayer(r, id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBody))

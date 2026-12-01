@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 
@@ -102,14 +103,25 @@ func (in tenantQuotaIn) applyTo(q store.Quota) store.Quota {
 	return q
 }
 
-// requireOperator enforces the §4.7.1 instance operator role on the caller.
+// errOperatorUnevaluable is the refusal requireOperator returns when the
+// operator check itself fails. Its message is fixed because the caller writes
+// it to the client, and the store error can name the database host or a
+// schema.
+//
+// Spec: §6.10 (Internal failures)
+var errOperatorUnevaluable = errors.New("operator authorization could not be evaluated")
+
+// requireOperator enforces the §4.7.1 instance operator role on the caller. A
+// check that cannot be evaluated denies the request: the store error is
+// logged and the caller receives errOperatorUnevaluable.
 func (s *Server) requireOperator(r *http.Request) error {
 	id := s.identity(r)
 	if err := s.core.OperatorAuthorize(r.Context(), id); err != nil {
 		if errors.Is(err, core.ErrForbidden) {
 			return err
 		}
-		return fmt.Errorf("operator authorization: %w", err)
+		log.Printf("operator authorization for %q: %v", id.Sub, err)
+		return errOperatorUnevaluable
 	}
 	return nil
 }
@@ -140,7 +152,7 @@ func (s *Server) handleTenantList(w http.ResponseWriter, r *http.Request) {
 	}
 	tenants, err := s.core.ListTenants(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	out := make([]tenantOut, 0, len(tenants))
@@ -206,7 +218,7 @@ func (s *Server) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	t, created, err := s.core.ProvisionTenant(r.Context(), body.Name, quota, body.ExposeScopePreview, floor)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	status, action := http.StatusOK, "create_existing"
@@ -243,7 +255,7 @@ func (s *Server) handleTenantUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	current, err := s.core.GetTenant(r.Context(), id)
 	if err != nil {
-		s.writeTenantLookupError(w, id, err)
+		s.writeTenantLookupError(w, r, id, err)
 		return
 	}
 	patch, err := decodeTenantPatch(r.Body)
@@ -277,7 +289,7 @@ func (s *Server) handleTenantUpdate(w http.ResponseWriter, r *http.Request) {
 		// merged record makes invalid.
 		invalid, err := s.core.InvalidTrustLayers(r.Context(), id)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		out.InvalidLayers = &invalid
@@ -310,7 +322,7 @@ func (s *Server) writeTenantPatch(w http.ResponseWriter, r *http.Request, id str
 		case err == nil:
 			return merged, current, true
 		case !errors.Is(err, store.ErrTenantChanged):
-			s.writeTenantLookupError(w, id, err)
+			s.writeTenantLookupError(w, r, id, err)
 			return store.Tenant{}, store.Tenant{}, false
 		case attempt == tenantUpdateAttempts:
 			writeError(w, http.StatusServiceUnavailable, "registry.unavailable",
@@ -318,7 +330,7 @@ func (s *Server) writeTenantPatch(w http.ResponseWriter, r *http.Request, id str
 			return store.Tenant{}, store.Tenant{}, false
 		}
 		if current, err = s.core.GetTenant(r.Context(), id); err != nil {
-			s.writeTenantLookupError(w, id, err)
+			s.writeTenantLookupError(w, r, id, err)
 			return store.Tenant{}, store.Tenant{}, false
 		}
 	}
@@ -402,7 +414,7 @@ func (s *Server) handleTenantDeactivate(w http.ResponseWriter, r *http.Request) 
 	}
 	id := r.PathValue("id")
 	if err := s.core.DeactivateTenant(r.Context(), id); err != nil {
-		s.writeTenantLookupError(w, id, err)
+		s.writeTenantLookupError(w, r, id, err)
 		return
 	}
 	// Spec: §8.1 — tenant.managed records no tenant (Decision 4 of proposal
@@ -417,10 +429,10 @@ func (s *Server) handleTenantDeactivate(w http.ResponseWriter, r *http.Request) 
 // writeTenantLookupError maps a store error from a tenant lookup or write to
 // the §6.10 envelope: an unknown ID is 404 registry.tenant_not_found, anything
 // else is 500 registry.unavailable.
-func (s *Server) writeTenantLookupError(w http.ResponseWriter, id string, err error) {
+func (s *Server) writeTenantLookupError(w http.ResponseWriter, r *http.Request, id string, err error) {
 	if errors.Is(err, store.ErrTenantNotFound) {
 		writeError(w, http.StatusNotFound, "registry.tenant_not_found", "no tenant with id "+id)
 		return
 	}
-	writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+	writeUnavailable(w, r, err)
 }

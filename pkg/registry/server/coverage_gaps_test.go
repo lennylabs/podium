@@ -41,7 +41,7 @@ func TestWriteObjectStoreError_NotFoundVsUnavailable(t *testing.T) {
 
 	t.Run("not_found", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		s.writeObjectStoreError(rec, fmt.Errorf("wrapped: %w", objectstore.ErrNotFound))
+		s.writeObjectStoreError(rec, httptest.NewRequest(http.MethodGet, "/objects/k", nil), fmt.Errorf("wrapped: %w", objectstore.ErrNotFound))
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404", rec.Code)
 		}
@@ -56,7 +56,7 @@ func TestWriteObjectStoreError_NotFoundVsUnavailable(t *testing.T) {
 
 	t.Run("unavailable", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		s.writeObjectStoreError(rec, errors.New("backend down"))
+		s.writeObjectStoreError(rec, httptest.NewRequest(http.MethodGet, "/objects/k", nil), errors.New("backend down"))
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500", rec.Code)
 		}
@@ -64,8 +64,10 @@ func TestWriteObjectStoreError_NotFoundVsUnavailable(t *testing.T) {
 		if env.Code != "registry.unavailable" {
 			t.Errorf("code = %q, want registry.unavailable", env.Code)
 		}
-		if env.Message != "backend down" {
-			t.Errorf("message = %q, want the underlying error text", env.Message)
+		// Spec: §6.10 (Internal failures) — the object store's error stays in
+		// the log; the envelope carries the fixed message and the trace ID.
+		if env.Message != unavailableMessage || env.TraceID == "" {
+			t.Errorf("message = %q trace = %q, want the fixed message and a trace ID", env.Message, env.TraceID)
 		}
 		// registry.unavailable is a transient code: the §6.10 registry marks
 		// it retryable with an operator hint.
@@ -290,7 +292,7 @@ func TestWriteReingestError_SentinelMapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rec := httptest.NewRecorder()
-			writeReingestError(rec, fmt.Errorf("ctx: %w", tc.err), nil)
+			writeReingestError(rec, httptest.NewRequest(http.MethodPost, "/v1/layers/reingest", nil), fmt.Errorf("ctx: %w", tc.err), nil)
 			if rec.Code != tc.status {
 				t.Errorf("status = %d, want %d", rec.Code, tc.status)
 			}
@@ -305,7 +307,7 @@ func TestWriteReingestError_SentinelMapping(t *testing.T) {
 	t.Run("lint_failed_with_removals", func(t *testing.T) {
 		t.Parallel()
 		rec := httptest.NewRecorder()
-		writeReingestError(rec, fmt.Errorf("ctx: %w", ingest.ErrLintFailed), &ingest.Result{Removed: []string{"ops/gone"}})
+		writeReingestError(rec, httptest.NewRequest(http.MethodPost, "/v1/layers/reingest", nil), fmt.Errorf("ctx: %w", ingest.ErrLintFailed), &ingest.Result{Removed: []string{"ops/gone"}})
 		var body struct {
 			Code    string `json:"code"`
 			Details struct {
@@ -336,7 +338,7 @@ func TestWriteReingestError_SentinelMapping(t *testing.T) {
 		_, err := source.Git{FetchTimeout: 100 * time.Millisecond, FetchDepth: 8}.Snapshot(context.Background(),
 			source.LayerConfig{Repo: remote.URL + "/acme/layer.git", Ref: "main"})
 		rec := httptest.NewRecorder()
-		writeReingestError(rec, err, nil)
+		writeReingestError(rec, httptest.NewRequest(http.MethodPost, "/v1/layers/reingest", nil), err, nil)
 		var body struct {
 			Code    string         `json:"code"`
 			Details map[string]any `json:"details"`

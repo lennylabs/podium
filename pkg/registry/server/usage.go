@@ -67,7 +67,7 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	report, err := s.core.UsageReport(r.Context(), s.identity(r), query)
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, report)

@@ -45,7 +45,7 @@ func (s *Server) handleAdminGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.core.GrantAdmin(r.Context(), body.UserID); err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		// spec §8.1: record admin.granted with the acting admin as caller,
@@ -62,7 +62,7 @@ func (s *Server) handleAdminGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.core.RevokeAdmin(r.Context(), userID); err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		// spec §8.1: an admin grant being revoked emits admin.granted with
@@ -101,7 +101,7 @@ func (s *Server) handleAdminShowEffective(w http.ResponseWriter, r *http.Request
 	}
 	rows, err := s.core.ShowEffective(r.Context(), target)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

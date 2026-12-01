@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -262,9 +263,22 @@ func NewLayerEndpoint(s store.Store, tenantID string, mode *ModeTracker) *LayerE
 	}
 }
 
-// WithAdminAuth installs the admin-authorization callback.
+// WithAdminAuth installs the admin-authorization callback. A callback error
+// that wraps core.ErrUnavailable, a check the store could not answer, still
+// denies, and reaches the caller as errAdminUnevaluable: the handlers write
+// the refusal's text to the client, and the store error can name the
+// database host or a schema. The store error is logged.
+//
+// Spec: §6.10 (Internal failures), §7.3.1
 func (e *LayerEndpoint) WithAdminAuth(fn func(*http.Request) error) *LayerEndpoint {
-	e.authAdmin = fn
+	e.authAdmin = func(r *http.Request) error {
+		err := fn(r)
+		if errors.Is(err, core.ErrUnavailable) {
+			log.Printf("layer admin authorization: %v", err)
+			return errAdminUnevaluable
+		}
+		return err
+	}
 	return e
 }
 
@@ -637,7 +651,7 @@ func (e *LayerEndpoint) lookupLayerForWrite(ctx context.Context, tenantID, id st
 func (e *LayerEndpoint) writableLayer(w http.ResponseWriter, r *http.Request, tenantID, id string) (store.LayerConfig, bool) {
 	cfg, err := e.store.GetLayerConfig(r.Context(), tenantID, id)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return store.LayerConfig{}, false
 	}
 	if err != nil {
@@ -1538,7 +1552,7 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 	// artifacts ingested from it (recoverable within the §8.4 30-day window).
 	layers, err := e.store.ListLayerConfigs(r.Context(), tenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	purged := []string{}
@@ -1547,7 +1561,7 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := e.store.DeleteLayerConfig(r.Context(), tenantID, l.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		e.emitLayerEvent(r, store.LayerConfig{}, l, "erase", nil)
@@ -1555,7 +1569,7 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 	}
 	redacted, err := e.eraseAudit(r, body, tenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1864,7 +1878,7 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		}
 		secret, err := generateSecret()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		cfg.WebhookSecret = secret
@@ -1908,10 +1922,10 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		writeErrorDetails(w, http.StatusBadRequest, "registry.invalid_argument", trustRequirementsChangedMessage(cfg.ID), trustRequirementsChangedDetails())
 		return
 	case errors.Is(err, errVisibilityContended):
-		writeError(w, http.StatusServiceUnavailable, "registry.unavailable", err.Error())
+		writeError(w, http.StatusServiceUnavailable, "registry.unavailable", errVisibilityContended.Error())
 		return
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	// spec §8.1: a config mutation (including a secret rotation) is an
@@ -2033,7 +2047,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	// layer-ownership defect".
 	stored, exists, err := e.lookupLayerForWrite(r.Context(), tenantID, req.ID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	// spec: §7.3.1 — the admin arm decides three things on this path: whether
@@ -2185,7 +2199,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		if capN := e.effectiveLayerCap(r.Context(), tenantID); capN > 0 {
 			existing, err := e.store.ListLayerConfigs(r.Context(), tenantID)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+				writeUnavailable(w, r, err)
 				return
 			}
 			owned := 0
@@ -2266,14 +2280,14 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	if cfg.SourceType == "git" {
 		secret, err := generateSecret()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		cfg.WebhookSecret = secret
 	}
 
 	if err := e.writeRegistration(r.Context(), cfg, stored, exists); err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	// spec §8.1: a user registering a personal layer emits
@@ -2324,7 +2338,7 @@ func (e *LayerEndpoint) list(w http.ResponseWriter, r *http.Request) {
 	}
 	layers, err := fetch(r.Context(), tenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	if r.URL.Query().Get("deleted") == "true" {
@@ -2366,7 +2380,7 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 	// from GetLayerConfig until the tombstone is cleared).
 	deleted, err := e.store.ListDeletedLayerConfigs(r.Context(), tenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	var cfg store.LayerConfig
@@ -2409,7 +2423,7 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "registry.not_found", "no recoverable layer: "+id)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	e.emitLayerEvent(r, store.LayerConfig{}, cfg, "restore", nil)
@@ -2453,7 +2467,7 @@ func (e *LayerEndpoint) unregister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := e.store.DeleteLayerConfig(r.Context(), tenantID, id); err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	// spec §8.1: unregistering a personal layer emits layer.user_registered;
@@ -2499,7 +2513,7 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	}
 	layers, err := e.store.ListLayerConfigs(r.Context(), tenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	byID := map[string]store.LayerConfig{}
@@ -2546,7 +2560,7 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, store.ErrNotFound):
 			unregistered = append(unregistered, id)
 		case err != nil:
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 	}
@@ -2702,7 +2716,7 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 		// configured NotificationProvider alerts the operator. Delivery is
 		// best-effort; the structured error envelope is written regardless.
 		e.notifyIngestFailure(r.Context(), cfg, err)
-		writeReingestError(w, err, res)
+		writeReingestError(w, r, err, res)
 		return
 	}
 	// §0 quickstart: report the (artifact_id, version) pairs the snapshot
@@ -2867,7 +2881,7 @@ func conflictMessage(c ingest.ConflictReport) string {
 // the whole snapshot carries the artifacts it removed in details.removed.
 //
 // Spec: §7.3.1 (Removed artifacts), §6.10
-func writeReingestError(w http.ResponseWriter, err error, res *ingest.Result) {
+func writeReingestError(w http.ResponseWriter, r *http.Request, err error, res *ingest.Result) {
 	switch {
 	case errors.Is(err, ingest.ErrFrozen):
 		writeError(w, http.StatusConflict, "ingest.frozen", err.Error())
@@ -2903,7 +2917,7 @@ func writeReingestError(w http.ResponseWriter, err error, res *ingest.Result) {
 	case errors.Is(err, source.ErrInvalidConfig):
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 	default:
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 	}
 }
 
