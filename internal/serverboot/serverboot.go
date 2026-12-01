@@ -1463,6 +1463,9 @@ func run(ctx context.Context, stop func()) error {
 	// the PODIUM_LINT_* variables ingest reads, and the semantic overlap check
 	// from PODIUM_LINT_SEMANTIC_*.
 	registry = registry.WithOverlapChecks(lint.ThresholdsFromEnv(envValue, log.Printf), cfg.semanticOverlap)
+	// §4.7.6 / §13.12: bound the session pins, because the caller chooses
+	// the session_id.
+	registry = registry.WithSessionPinBounds(cfg.sessionPins.bounds())
 	if vecProvider != nil {
 		registry = registry.WithVectorSearch(vecProvider, embedProvider)
 		registry = registry.WithVectorSearchMaxRows(cfg.vectorSearchMaxRows)
@@ -2563,6 +2566,9 @@ type Config struct {
 	usage usageConfig
 	// shutdown is the §13.12 PODIUM_SHUTDOWN_TIMEOUT shutdown deadline.
 	shutdown shutdownConfig
+	// sessionPins is the §13.12 PODIUM_SESSION_PIN_LIMIT and
+	// PODIUM_SESSION_PIN_IDLE_TIMEOUT bound of the §4.7.6 session pins.
+	sessionPins sessionPinConfig
 	// gitFetch is the §13.12 PODIUM_GIT_FETCH_TIMEOUT deadline of one Git
 	// snapshot (§7.3.1), from the environment or the registry.yaml
 	// git_fetch_timeout key.
@@ -2801,6 +2807,8 @@ func (c *Config) Settings() []Setting {
 		{gitFetchDepthKey, c.gitFetchDepth.display(), c.gitFetchDepth.source},
 		{"scim.max_body_bytes", c.scimMaxBody.display(), c.scimMaxBody.source},
 		{"shutdown.timeout", c.shutdown.display(), c.shutdown.source},
+		{"session_pins.limit", c.sessionPins.limitDisplay(), c.sessionPins.limitSource},
+		{"session_pins.idle_timeout", c.sessionPins.idleDisplay(), c.sessionPins.idleSource},
 		{"tenant.expose_scope_preview", boolStr(c.exposeScopePreview == nil || *c.exposeScopePreview), source("tenant.expose_scope_preview", "PODIUM_EXPOSE_SCOPE_PREVIEW")},
 		{"read_only.probe_failures", intDisplay("PODIUM_READONLY_PROBE_FAILURES", intStr(c.readOnlyProbeFailures)), source("read_only.probe_failures", "PODIUM_READONLY_PROBE_FAILURES")},
 		{"read_only.probe_interval_seconds", intDisplay("PODIUM_READONLY_PROBE_INTERVAL", intStr(c.readOnlyProbeInterval)), source("read_only.probe_interval_seconds", "PODIUM_READONLY_PROBE_INTERVAL")},
@@ -3059,6 +3067,7 @@ func LoadConfig() *Config {
 		semanticOverlap: lint.SemanticConfigFromEnv(envValue, log.Printf),
 		usage:           usageConfigFromEnv(envValue),
 		shutdown:        shutdownConfigFromEnv(envValue),
+		sessionPins:     sessionPinConfigFromEnv(envValue),
 		// §13.12 self-embedding model (parsed/surfaced).
 		vectorInferenceModel: envFirst("PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL"),
 		// §4.6 + §13.2.1. The default visibility is resolved after applyYAML
@@ -3302,7 +3311,7 @@ func (c *Config) ConfigFileError() error { return c.configFileErr }
 // Spec: §13.12
 func (c *Config) SettingErrors() []error {
 	var errs []error
-	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.shutdown.err} {
+	for _, err := range []error{c.gitFetch.err, c.gitFetchDepth.err, c.jwksStaleGrace.err, c.scimMaxBody.err, c.shutdown.err, c.sessionPins.limitErr, c.sessionPins.idleErr} {
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -3465,6 +3474,12 @@ func (c *Config) validate() error {
 	}
 	if c.shutdown.err != nil {
 		return c.shutdown.err
+	}
+	if c.sessionPins.limitErr != nil {
+		return c.sessionPins.limitErr
+	}
+	if c.sessionPins.idleErr != nil {
+		return c.sessionPins.idleErr
 	}
 	if c.usage.err != nil {
 		return c.usage.err
