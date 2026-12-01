@@ -300,6 +300,10 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 - White space around an entry is kept and matched as written, as in 0.7.0.
 - A rollback to 0.7.0 needs no step.
 
+### Tenant creation during a rolling upgrade
+
+On a multi-tenant registry with a Postgres metadata store, create tenants before a rolling upgrade from 0.7.0 starts or after every replica runs 0.8.0. A tenant creation, `podium admin tenant create` or `POST /v1/admin/tenants`, creates the tenant's schema in the metadata store before it records the tenant. A 0.8.0 replica creates the schema under a lock and in one transaction, and a 0.7.0 replica takes no lock. When the same tenant is created on a 0.7.0 replica and on a 0.8.0 replica at the same moment, one of the two requests fails with HTTP 500 and the error code `registry.unavailable`, on either version, and the other creates the tenant. Repeating the failed request returns HTTP 200 with the tenant. Every other request reads the tenant's record, which exists only after its schema, so it is unaffected, and so is a creation that does not overlap another creation of the same tenant.
+
 ### SCIM resource ids and name uniqueness
 
 From 0.8.0, the SCIM receiver assigns each new user and group a random id, such as `u-3f2b9c1e-7a4d-4c55-9e1a-0b6f2d8c4e7a`. 0.7.0 derived the id from the clock, so two creations within one clock tick received the same id and the second replaced the first, and it stored an id that a `POST` body carried. In both cases a group that listed the first user listed the second one instead.
