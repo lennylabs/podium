@@ -17,7 +17,7 @@ import (
 // Spec: §6.3.1, §13.12
 func TestOpenSCIMStore(t *testing.T) {
 	t.Run("empty path keeps the directory in memory", func(t *testing.T) {
-		st, err := openSCIMStore("")
+		st, err := openSCIMStore("", "t")
 		if err != nil {
 			t.Fatalf("openSCIMStore: %v", err)
 		}
@@ -28,7 +28,7 @@ func TestOpenSCIMStore(t *testing.T) {
 
 	t.Run("usable path loads a file store", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "scim", "directory.json")
-		st, err := openSCIMStore(path)
+		st, err := openSCIMStore(path, "t")
 		if err != nil {
 			t.Fatalf("openSCIMStore: %v", err)
 		}
@@ -42,7 +42,7 @@ func TestOpenSCIMStore(t *testing.T) {
 		if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
 			t.Fatalf("WriteFile: %v", err)
 		}
-		st, err := openSCIMStore(path)
+		st, err := openSCIMStore(path, "t")
 		if err == nil {
 			t.Fatalf("openSCIMStore returned %T and no error", st)
 		}

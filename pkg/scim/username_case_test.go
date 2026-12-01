@@ -45,7 +45,7 @@ func TestHandler_UserNameUniquenessIgnoresCase(t *testing.T) {
 			}
 			// A userName list filter finds the user in any letter case.
 			for _, q := range []string{`userName eq "ALICE@acme.com"`, `userName sw "aLiCe"`, `userName co "ACME"`} {
-				users, err := st.ListUsers(t.Context(), scim.Filter{
+				users, err := st.ListUsers(t.Context(), testTenant, scim.Filter{
 					Attribute: "userName", Operator: strings.Fields(q)[1], Value: strings.Trim(strings.Fields(q)[2], `"`),
 				})
 				if err != nil || len(users) == 0 {

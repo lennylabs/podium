@@ -30,9 +30,9 @@ func TestResolveSCIMMaxBody(t *testing.T) {
 
 // Spec: §13.12 — the handler the registry mounts carries the limit.
 func TestBuildSCIMHandler_BodyLimit(t *testing.T) {
-	t.Setenv("PODIUM_SCIM_TOKENS", "tok")
-	h := buildSCIMHandler(scim.NewMemory(), resolveSCIMMaxBody("2048").bytes)
-	if h == nil || h.MaxBodyBytes != 2048 {
-		t.Fatalf("handler = %+v, want MaxBodyBytes 2048", h)
+	t.Parallel()
+	h, err := buildSCIMHandler(t.Context(), scim.NewMemory(), "tok", false, "sole", nil, resolveSCIMMaxBody("2048").bytes)
+	if err != nil || h == nil || h.MaxBodyBytes != 2048 {
+		t.Fatalf("handler = %+v, %v; want MaxBodyBytes 2048", h, err)
 	}
 }

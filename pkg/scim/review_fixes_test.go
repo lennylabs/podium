@@ -53,7 +53,7 @@ func TestHandler_EntraDeactivationWithUnheldFilterPaths(t *testing.T) {
 	if got := members(t, st, "finance"); !slices.Equal(got, []string{"bob@acme.com"}) {
 		t.Fatalf("finance after the deactivation = %v, want [bob@acme.com]", got)
 	}
-	u, _ := st.GetUser(t.Context(), ids["alice"])
+	u, _ := st.GetUser(t.Context(), testTenant, ids["alice"])
 	if u.Active || u.Email != "alice@acme.com" || u.UserName != "alice@acme.com" {
 		t.Fatalf("alice = %+v, want inactive with the work email and her userName", u)
 	}
@@ -118,7 +118,7 @@ func TestHandler_ValueObjectDuplicateKeysRefused(t *testing.T) {
 			t.Errorf("%s: %d %v, want 400 invalidSyntax", c.op, code, body)
 		}
 	}
-	u, _ := st.GetUser(t.Context(), ids["alice"])
+	u, _ := st.GetUser(t.Context(), testTenant, ids["alice"])
 	if !u.Active || u.UserName != "alice@acme.com" {
 		t.Fatalf("alice changed by refused requests: %+v", u)
 	}
@@ -156,8 +156,8 @@ func TestHandler_PutWithoutActiveKeepsStoredValue(t *testing.T) {
 // dirState renders every user and group of the test tenant for comparison.
 func dirState(t *testing.T, st scim.Store) string {
 	t.Helper()
-	users, _ := st.ListUsers(context.Background(), scim.Filter{})
-	groups, _ := st.ListGroups(context.Background(), scim.Filter{})
+	users, _ := st.ListUsers(context.Background(), testTenant, scim.Filter{})
+	groups, _ := st.ListGroups(context.Background(), testTenant, scim.Filter{})
 	var lines []string
 	for _, u := range users {
 		lines = append(lines, "u "+u.ID+" "+u.UserName+" "+u.ExternalID+" "+strings.ToLower(strings.TrimSpace(boolString(u.Active))))
@@ -206,7 +206,7 @@ func TestFileStore_FailedSaveUndoesEveryWrite(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "scim.json")
-	fs, err := scim.LoadFileStore(path)
+	fs, err := scim.LoadFileStore(path, testTenant)
 	if err != nil {
 		t.Fatalf("LoadFileStore: %v", err)
 	}
@@ -247,7 +247,7 @@ func TestFileStore_FailedSaveUndoesEveryWrite(t *testing.T) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	reloaded, err := scim.LoadFileStore(path)
+	reloaded, err := scim.LoadFileStore(path, testTenant)
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestHandler_OversizedBodyRefused(t *testing.T) {
 	if st, ok := body["scimType"]; ok || body["status"] != "413" {
 		t.Errorf("413 body = %v, want a SCIM error with status 413 and no scimType (%v)", body, st)
 	}
-	if users, _ := st.ListUsers(t.Context(), scim.Filter{}); len(users) != 0 {
+	if users, _ := st.ListUsers(t.Context(), testTenant, scim.Filter{}); len(users) != 0 {
 		t.Fatalf("oversized POST stored %d users", len(users))
 	}
 }
@@ -282,7 +282,7 @@ func TestHandler_OversizedBodyRefused(t *testing.T) {
 func TestHandler_ConfiguredBodyLimit(t *testing.T) {
 	t.Parallel()
 	st := scim.NewMemory()
-	ts := httptest.NewServer(&scim.Handler{Store: st, Tokens: map[string]bool{"tok": true}, MaxBodyBytes: 512})
+	ts := httptest.NewServer(&scim.Handler{Store: st, Tokens: map[string]string{"tok": testTenant}, MaxBodyBytes: 512})
 	t.Cleanup(ts.Close)
 	code, user := rawDo(t, http.MethodPost, ts.URL+"/scim/v2/Users", []byte(`{"userName":"alice@acme.com","active":true}`))
 	if code != http.StatusCreated {
@@ -298,7 +298,7 @@ func TestHandler_ConfiguredBodyLimit(t *testing.T) {
 			t.Errorf("%s %s with a 600-byte body = %d %v, want 413", c.method, c.url, code, body)
 		}
 	}
-	if u, _ := st.GetUser(t.Context(), user["id"].(string)); u.UserName != "alice@acme.com" {
+	if u, _ := st.GetUser(t.Context(), testTenant, user["id"].(string)); u.UserName != "alice@acme.com" {
 		t.Fatalf("refused requests changed alice: %+v", u)
 	}
 }

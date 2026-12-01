@@ -8,6 +8,7 @@ package serverboot
 // authentication served such a layer to every request carrying no credential.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +29,7 @@ import (
 // next to a public layer and a layer granted to alice as a positive control.
 // resolveGroup is the §6.3.1 directory, or nil where the provider expands no
 // `groups:` filter against it.
-func emptyEntryServer(t *testing.T, verify func(*http.Request) (layer.Identity, error), resolveGroup layer.GroupResolver) *httptest.Server {
+func emptyEntryServer(t *testing.T, verify func(*http.Request) (layer.Identity, error), resolveGroup layer.DirectoryResolver) *httptest.Server {
 	t.Helper()
 	st := store.NewMemory()
 	const tenant = "empty-entry"
@@ -109,7 +110,7 @@ func TestEmptyVisibilityEntry_OIDCJWTAnonymousSeesPublicOnly(t *testing.T) {
 	t.Parallel()
 	idp := newJWKSIdP(t)
 	verifier := identity.NewOIDCVerifier(idp.issuer(), gwAudiences, 0)
-	directory := func(group string) []string {
+	directory := func(_ context.Context, _, group string) []string {
 		if group == "ghosts" {
 			return []string{""}
 		}

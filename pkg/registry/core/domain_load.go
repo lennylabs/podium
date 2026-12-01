@@ -138,7 +138,7 @@ func (r *Registry) mergedDomainsWithSources(ctx context.Context, id layer.Identi
 	// spec: §4.6 — resolve the caller's layer list (admin + runtime-registered)
 	// per request so load_domain composes user-defined layers too.
 	resolved := r.resolveLayers(ctx)
-	allowed := r.allowedLayers(resolved, id)
+	allowed := r.allowedLayers(ctx, resolved, id)
 	prec := map[string]int{}
 	for _, l := range resolved {
 		prec[l.ID] = l.Precedence
@@ -177,12 +177,12 @@ func (r *Registry) mergedDomainsWithSources(ctx context.Context, id layer.Identi
 // configured layer list). Mirrors visibleManifests so domain records and
 // manifest records share one visibility view. Callers pass the per-request
 // resolved layer list from resolveLayers (§4.6).
-func (r *Registry) allowedLayers(resolved []layer.Layer, id layer.Identity) map[string]bool {
+func (r *Registry) allowedLayers(ctx context.Context, resolved []layer.Layer, id layer.Identity) map[string]bool {
 	if id.IsPublic || r.unfiltered(resolved) {
 		return nil
 	}
 	allowed := map[string]bool{}
-	for _, l := range layer.EffectiveLayersWith(resolved, id, r.resolveGroup) {
+	for _, l := range layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx)) {
 		allowed[l.ID] = true
 	}
 	return allowed

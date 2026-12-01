@@ -50,7 +50,7 @@ func patchOp(ops string) string {
 
 func members(t *testing.T, st scim.Store, group string) []string {
 	t.Helper()
-	got, err := st.MembersOf(t.Context(), group)
+	got, err := st.MembersOf(t.Context(), testTenant, group)
 	if err != nil {
 		t.Fatalf("MembersOf(%s): %v", group, err)
 	}
@@ -234,7 +234,7 @@ func TestHandler_PatchUserAttributes(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("patch carol: %d %v", code, body)
 	}
-	u, err := st.GetUser(t.Context(), ids["carol"])
+	u, err := st.GetUser(t.Context(), testTenant, ids["carol"])
 	if err != nil {
 		t.Fatalf("GetUser: %v", err)
 	}
@@ -245,21 +245,21 @@ func TestHandler_PatchUserAttributes(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("patch value object: %d", code)
 	}
-	if u, _ = st.GetUser(t.Context(), ids["carol"]); u.Email != "c@acme.com" || u.ExternalID != "ext-10" {
+	if u, _ = st.GetUser(t.Context(), testTenant, ids["carol"]); u.Email != "c@acme.com" || u.ExternalID != "ext-10" {
 		t.Fatalf("after value object: %+v", u)
 	}
 	code, _ = patchDo(t, url, patchOp(`{"op":"add","path":"emails","value":{"value":"d@acme.com"}}`))
 	if code != http.StatusOK {
 		t.Fatalf("patch emails object: %d", code)
 	}
-	if u, _ = st.GetUser(t.Context(), ids["carol"]); u.Email != "d@acme.com" {
+	if u, _ = st.GetUser(t.Context(), testTenant, ids["carol"]); u.Email != "d@acme.com" {
 		t.Fatalf("after emails object: %+v", u)
 	}
 	code, _ = patchDo(t, url, patchOp(`{"op":"remove","path":"externalId"},{"op":"remove","path":"emails"}`))
 	if code != http.StatusOK {
 		t.Fatalf("patch removals: %d", code)
 	}
-	if u, _ = st.GetUser(t.Context(), ids["carol"]); u.Email != "" || u.ExternalID != "" {
+	if u, _ = st.GetUser(t.Context(), testTenant, ids["carol"]); u.Email != "" || u.ExternalID != "" {
 		t.Fatalf("after removals: %+v", u)
 	}
 }
@@ -320,7 +320,7 @@ func TestHandler_PatchRefusals(t *testing.T) {
 	if got := members(t, st, "finance"); !slices.Equal(got, []string{"alice@acme.com", "bob@acme.com"}) {
 		t.Fatalf("refused requests changed finance: %v", got)
 	}
-	if u, _ := st.GetUser(t.Context(), ids["alice"]); u.UserName != "alice@acme.com" || !u.Active {
+	if u, _ := st.GetUser(t.Context(), testTenant, ids["alice"]); u.UserName != "alice@acme.com" || !u.Active {
 		t.Fatalf("refused requests changed alice: %+v", u)
 	}
 }
@@ -334,7 +334,7 @@ func TestHandler_ConcurrentPatchesKeepEveryMember(t *testing.T) {
 	const n = 24
 	userIDs := make([]string, n)
 	for i := range n {
-		u, err := st.CreateUser(context.Background(), scim.User{UserName: fmt.Sprintf("u%d@acme.com", i), Active: true})
+		u, err := st.CreateUser(context.Background(), testTenant, scim.User{UserName: fmt.Sprintf("u%d@acme.com", i), Active: true})
 		if err != nil {
 			t.Fatalf("create: %v", err)
 		}
@@ -374,15 +374,15 @@ func TestHandler_ConcurrentPatchesKeepEveryMember(t *testing.T) {
 func TestFileStore_PatchReportsSaveFailure(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	fs, err := scim.LoadFileStore(filepath.Join(dir, "scim.json"))
+	fs, err := scim.LoadFileStore(filepath.Join(dir, "scim.json"), testTenant)
 	if err != nil {
 		t.Fatalf("LoadFileStore: %v", err)
 	}
-	u, err := fs.CreateUser(t.Context(), scim.User{UserName: "alice", Active: true})
+	u, err := fs.CreateUser(t.Context(), testTenant, scim.User{UserName: "alice", Active: true})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	g, err := fs.CreateGroup(t.Context(), scim.Group{DisplayName: "eng"})
+	g, err := fs.CreateGroup(t.Context(), testTenant, scim.Group{DisplayName: "eng"})
 	if err != nil {
 		t.Fatalf("create group: %v", err)
 	}
@@ -391,17 +391,17 @@ func TestFileStore_PatchReportsSaveFailure(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	deactivate := func(u scim.User) (scim.User, error) { u.Active = false; return u, nil }
-	if _, err := fs.PatchUser(t.Context(), u.ID, deactivate); err == nil {
+	if _, err := fs.PatchUser(t.Context(), testTenant, u.ID, deactivate); err == nil {
 		t.Error("PatchUser on an unwritable directory reported success")
 	}
 	keep := func(g scim.Group) (scim.Group, error) { return g, nil }
-	if _, err := fs.PatchGroup(t.Context(), g.ID, keep); err == nil {
+	if _, err := fs.PatchGroup(t.Context(), testTenant, g.ID, keep); err == nil {
 		t.Error("PatchGroup on an unwritable directory reported success")
 	}
-	if _, err := fs.PatchUser(t.Context(), "u-missing", deactivate); err == nil {
+	if _, err := fs.PatchUser(t.Context(), testTenant, "u-missing", deactivate); err == nil {
 		t.Error("PatchUser of a missing user reported success")
 	}
-	if _, err := fs.PatchGroup(t.Context(), "g-missing", keep); err == nil {
+	if _, err := fs.PatchGroup(t.Context(), testTenant, "g-missing", keep); err == nil {
 		t.Error("PatchGroup of a missing group reported success")
 	}
 }

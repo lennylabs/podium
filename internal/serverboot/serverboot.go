@@ -70,29 +70,6 @@ func envFirst(keys ...string) string {
 	return ""
 }
 
-// buildSCIMHandler returns a SCIM handler when at least one
-// bearer token is configured via PODIUM_SCIM_TOKENS (comma-
-// separated). Returns nil otherwise; the registry then runs
-// without an IdP push interface and the visibility evaluator
-// matches groups via JWT claims only.
-func buildSCIMHandler(store scim.Store, maxBody int64) *scim.Handler {
-	raw := os.Getenv("PODIUM_SCIM_TOKENS")
-	if raw == "" {
-		return nil
-	}
-	tokens := map[string]bool{}
-	for _, t := range strings.Split(raw, ",") {
-		t = strings.TrimSpace(t)
-		if t != "" {
-			tokens[t] = true
-		}
-	}
-	if len(tokens) == 0 {
-		return nil
-	}
-	return &scim.Handler{Store: store, Tokens: tokens, MaxBodyBytes: maxBody}
-}
-
 // scimResolvesGroups reports whether a layer's §4.6 `groups:` filter expands
 // against the §6.3.1 SCIM directory under the configured identity provider.
 //
@@ -990,18 +967,20 @@ func declaredToken(id string, g *yamlGitSource) (string, error) {
 }
 
 // openSCIMStore returns the §6.3.1 SCIM directory store. An empty path
-// keeps the directory in memory. A set path that scim.LoadFileStore
+// keeps the directories in memory. A set path that scim.LoadFileStore
 // cannot read, parse, or write refuses startup with
 // config.scim_store_unavailable rather than falling back to memory,
 // because a fallback would silently discard every record the IdP pushes
-// and the operator would learn of it only after the next restart.
+// and the operator would learn of it only after the next restart. A
+// record that names no tenant loads into legacyTenant, and with an empty
+// legacyTenant it refuses the start on the same terms.
 //
 // Spec: §6.3.1, §13.12
-func openSCIMStore(path string) (scim.Store, error) {
+func openSCIMStore(path, legacyTenant string) (scim.Store, error) {
 	if path == "" {
 		return scim.NewMemory(), nil
 	}
-	fs, err := scim.LoadFileStore(path)
+	fs, err := scim.LoadFileStore(path, legacyTenant)
 	if err != nil {
 		return nil, fmt.Errorf("config.scim_store_unavailable: PODIUM_SCIM_STORE_PATH=%q cannot hold the SCIM directory: %w; fix the file or its directory, or unset PODIUM_SCIM_STORE_PATH to keep the directory in memory", path, err)
 	}
@@ -1517,11 +1496,19 @@ func run(ctx context.Context, stop func()) error {
 	// start that a later refusal rejects.
 	//
 	// Spec: §6.3.1, §13.12
-	scimStore, err := openSCIMStore(os.Getenv("PODIUM_SCIM_STORE_PATH"))
+	scimStore, err := openSCIMStore(os.Getenv("PODIUM_SCIM_STORE_PATH"), scimLegacyTenant(cfg.multiTenant, tenantID))
 	if err != nil {
 		return err
 	}
-	scimHandler := buildSCIMHandler(scimStore, cfg.scimMaxBody.bytes)
+	// §4.7.1, §6.3.1: each token acts on one tenant's directory. A
+	// single-tenant registry binds every token to its sole tenant; a
+	// multi-tenant registry reads the tenant from each entry and resolves it
+	// per request.
+	scimHandler, err := buildSCIMHandler(ctx, scimStore, os.Getenv("PODIUM_SCIM_TOKENS"), cfg.multiTenant, tenantID, tenantResolver(st),
+		cfg.scimMaxBody.bytes)
+	if err != nil {
+		return err
+	}
 	// The expander is held here so the §7.3.1 layer read filters against the
 	// same IdP-pushed membership the composed catalog does. A nil value is the
 	// claim-only path both consumers already contract for, and it is what every
@@ -1530,15 +1517,12 @@ func run(ctx context.Context, stop func()) error {
 	// gateway's `X-Podium-User-Groups` is the whole of the caller's group
 	// membership (§6.3.3), so a directory entry naming the caller's unverified
 	// sub or email header value grants nothing.
-	var resolveGroup layer.GroupResolver
+	// The expander takes the tenant each consumer resolves for the request,
+	// so a group in one tenant's directory grants no layer of another
+	// (§4.7.1).
+	var resolveGroup layer.DirectoryResolver
 	if scimHandler != nil && scimResolvesGroups(cfg.identityProvider) {
-		resolveGroup = func(g string) []string {
-			members, err := scimStore.MembersOf(context.Background(), g)
-			if err != nil {
-				return nil
-			}
-			return members
-		}
+		resolveGroup = scimDirectoryResolver(scimStore)
 		registry = registry.WithGroupResolver(resolveGroup)
 	}
 	if scimHandler != nil {

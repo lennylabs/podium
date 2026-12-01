@@ -1,9 +1,12 @@
 package scim
 
 import (
+	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 )
@@ -23,10 +26,20 @@ import (
 //	PATCH  /Groups/{id}
 //	DELETE /Groups/{id}
 //
-// Auth: bearer token validated against the configured Tokens set.
+// Auth: a bearer token from Tokens, which also selects the tenant whose
+// directory the request acts on (§4.7.1, §6.3.1).
 type Handler struct {
-	Store  Store
-	Tokens map[string]bool // valid bearer tokens
+	Store Store
+	// Tokens maps each accepted bearer token to the organization it acts
+	// for. A request that presents no listed token is refused.
+	Tokens map[string]string
+	// ResolveTenant maps a token's organization to the ID of an active
+	// tenant, reporting false when none exists. A multi-tenant registry
+	// resolves an org ID or an org-name alias here at request time, so a
+	// tenant provisioned after the start is served. Nil means the
+	// organization value is the tenant ID, which is how a single-tenant
+	// registry binds every token to its sole tenant.
+	ResolveTenant func(ctx context.Context, org string) (string, bool)
 	// MaxBodyBytes is the largest request body the handler reads. Zero or a
 	// negative value means DefaultMaxBodyBytes, so the handler never reads an
 	// unbounded body.
@@ -100,11 +113,8 @@ func writeSCIMError(w http.ResponseWriter, status int, scimType, detail string) 
 
 // Handler implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Bearer token auth. SCIM RFC 7644 leaves the auth scheme to
-	// the deployment; bearer is the common choice.
-	auth := r.Header.Get("Authorization")
-	tok := strings.TrimPrefix(auth, "Bearer ")
-	if len(h.Tokens) > 0 && (auth == "" || tok == auth || !h.Tokens[tok]) {
+	tenant, ok := h.authenticate(r)
+	if !ok {
 		writeSCIMError(w, http.StatusUnauthorized, "", "missing or invalid bearer token")
 		return
 	}
@@ -113,9 +123,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/scim/v2")
 	switch {
 	case strings.HasPrefix(path, "/Users"):
-		h.routeUsers(w, r, strings.TrimPrefix(path, "/Users"))
+		h.routeUsers(w, r, tenant, strings.TrimPrefix(path, "/Users"))
 	case strings.HasPrefix(path, "/Groups"):
-		h.routeGroups(w, r, strings.TrimPrefix(path, "/Groups"))
+		h.routeGroups(w, r, tenant, strings.TrimPrefix(path, "/Groups"))
 	case path == "/ServiceProviderConfig":
 		writeSCIMError(w, http.StatusNotImplemented, "", "not implemented")
 	default:
@@ -123,41 +133,84 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) routeUsers(w http.ResponseWriter, r *http.Request, suffix string) {
+// authenticate returns the tenant the request's bearer token is bound to.
+// RFC 7644 leaves the auth scheme to the deployment; bearer is the common
+// choice. A request without a listed token, and a token whose organization
+// resolves to no active tenant, are refused: the directory a request acts on
+// comes from its token alone, so a request that cannot name one acts on none.
+// The token is compared to every listed token in constant time.
+//
+// Spec: §4.7.1, §6.3.1
+func (h *Handler) authenticate(r *http.Request) (string, bool) {
+	auth := r.Header.Get("Authorization")
+	tok, found := strings.CutPrefix(auth, "Bearer ")
+	if !found || tok == "" {
+		return "", false
+	}
+	org, ok := h.tokenOrg(tok)
+	if !ok {
+		return "", false
+	}
+	if h.ResolveTenant == nil {
+		return org, org != ""
+	}
+	tenant, ok := h.ResolveTenant(r.Context(), org)
+	if !ok {
+		log.Printf("scim: refused a request whose token is bound to organization %q, which names no active tenant", org)
+		return "", false
+	}
+	return tenant, tenant != ""
+}
+
+// tokenOrg returns the organization tok is bound to. Every listed token is
+// compared, so the time taken does not reveal which listed token shares a
+// prefix with tok.
+func (h *Handler) tokenOrg(tok string) (string, bool) {
+	var org string
+	var ok bool
+	for listed, o := range h.Tokens {
+		if subtle.ConstantTimeCompare([]byte(listed), []byte(tok)) == 1 {
+			org, ok = o, true
+		}
+	}
+	return org, ok
+}
+
+func (h *Handler) routeUsers(w http.ResponseWriter, r *http.Request, tenant, suffix string) {
 	suffix = strings.TrimPrefix(suffix, "/")
 	switch {
 	case suffix == "" && r.Method == http.MethodGet:
-		h.listUsers(w, r)
+		h.listUsers(w, r, tenant)
 	case suffix == "" && r.Method == http.MethodPost:
-		h.createUser(w, r)
+		h.createUser(w, r, tenant)
 	case suffix != "" && r.Method == http.MethodGet:
-		h.getUser(w, r, suffix)
+		h.getUser(w, r, tenant, suffix)
 	case suffix != "" && r.Method == http.MethodPut:
-		h.replaceUser(w, r, suffix)
+		h.replaceUser(w, r, tenant, suffix)
 	case suffix != "" && r.Method == http.MethodPatch:
-		h.patchUser(w, r, suffix)
+		h.patchUser(w, r, tenant, suffix)
 	case suffix != "" && r.Method == http.MethodDelete:
-		h.deleteUser(w, r, suffix)
+		h.deleteUser(w, r, tenant, suffix)
 	default:
 		writeSCIMError(w, http.StatusMethodNotAllowed, "", "method not allowed")
 	}
 }
 
-func (h *Handler) routeGroups(w http.ResponseWriter, r *http.Request, suffix string) {
+func (h *Handler) routeGroups(w http.ResponseWriter, r *http.Request, tenant, suffix string) {
 	suffix = strings.TrimPrefix(suffix, "/")
 	switch {
 	case suffix == "" && r.Method == http.MethodGet:
-		h.listGroups(w, r)
+		h.listGroups(w, r, tenant)
 	case suffix == "" && r.Method == http.MethodPost:
-		h.createGroup(w, r)
+		h.createGroup(w, r, tenant)
 	case suffix != "" && r.Method == http.MethodGet:
-		h.getGroup(w, r, suffix)
+		h.getGroup(w, r, tenant, suffix)
 	case suffix != "" && r.Method == http.MethodPut:
-		h.replaceGroup(w, r, suffix)
+		h.replaceGroup(w, r, tenant, suffix)
 	case suffix != "" && r.Method == http.MethodPatch:
-		h.patchGroup(w, r, suffix)
+		h.patchGroup(w, r, tenant, suffix)
 	case suffix != "" && r.Method == http.MethodDelete:
-		h.deleteGroup(w, r, suffix)
+		h.deleteGroup(w, r, tenant, suffix)
 	default:
 		writeSCIMError(w, http.StatusMethodNotAllowed, "", "method not allowed")
 	}
@@ -221,7 +274,7 @@ func primaryEmail(emails []scimUserEmail) string {
 	return out
 }
 
-func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) createUser(w http.ResponseWriter, r *http.Request, tenant string) {
 	var s scimUser
 	if err := decodeBody(r, &s); err != nil {
 		writeDecodeError(w, err)
@@ -231,7 +284,7 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 	// the request body carries is dropped rather than stored.
 	u := scimToUser(s)
 	u.ID = ""
-	created, err := h.Store.CreateUser(r.Context(), u)
+	created, err := h.Store.CreateUser(r.Context(), tenant, u)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -239,8 +292,8 @@ func (h *Handler) createUser(w http.ResponseWriter, r *http.Request) {
 	writeSCIMResponse(w, http.StatusCreated, userToSCIM(created))
 }
 
-func (h *Handler) getUser(w http.ResponseWriter, r *http.Request, id string) {
-	u, err := h.Store.GetUser(r.Context(), id)
+func (h *Handler) getUser(w http.ResponseWriter, r *http.Request, tenant, id string) {
+	u, err := h.Store.GetUser(r.Context(), tenant, id)
 	if err != nil {
 		writeSCIMError(w, http.StatusNotFound, "", err.Error())
 		return
@@ -248,13 +301,13 @@ func (h *Handler) getUser(w http.ResponseWriter, r *http.Request, id string) {
 	writeSCIMResponse(w, http.StatusOK, userToSCIM(u))
 }
 
-func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request, tenant string) {
 	filter, err := parseFilter(r.URL.Query().Get("filter"))
 	if err != nil {
 		writeSCIMError(w, http.StatusBadRequest, "invalidFilter", err.Error())
 		return
 	}
-	users, err := h.Store.ListUsers(r.Context(), filter)
+	users, err := h.Store.ListUsers(r.Context(), tenant, filter)
 	if err != nil {
 		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
 		return
@@ -266,7 +319,7 @@ func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
 	writeSCIMResponse(w, http.StatusOK, scimList(out))
 }
 
-func (h *Handler) replaceUser(w http.ResponseWriter, r *http.Request, id string) {
+func (h *Handler) replaceUser(w http.ResponseWriter, r *http.Request, tenant, id string) {
 	var s scimUser
 	if err := decodeBody(r, &s); err != nil {
 		writeDecodeError(w, err)
@@ -275,7 +328,7 @@ func (h *Handler) replaceUser(w http.ResponseWriter, r *http.Request, id string)
 	// Spec: §6.3.1 — a PUT that omits active keeps the stored value, so it
 	// never reactivates a user an earlier request deactivated. The replace
 	// runs as a patch so the stored value is read and kept under one lock.
-	updated, err := h.Store.PatchUser(r.Context(), id, func(stored User) (User, error) {
+	updated, err := h.Store.PatchUser(r.Context(), tenant, id, func(stored User) (User, error) {
 		next := scimToUser(s)
 		if s.Active == nil {
 			next.Active = stored.Active
@@ -294,13 +347,13 @@ func (h *Handler) replaceUser(w http.ResponseWriter, r *http.Request, id string)
 // request changes nothing.
 //
 // Spec: §6.3.1
-func (h *Handler) patchUser(w http.ResponseWriter, r *http.Request, id string) {
+func (h *Handler) patchUser(w http.ResponseWriter, r *http.Request, tenant, id string) {
 	ops, err := decodePatch(r)
 	if err != nil {
 		writePatchError(w, err)
 		return
 	}
-	updated, err := h.Store.PatchUser(r.Context(), id, func(u User) (User, error) {
+	updated, err := h.Store.PatchUser(r.Context(), tenant, id, func(u User) (User, error) {
 		return applyUserPatch(u, ops)
 	})
 	if err != nil {
@@ -310,8 +363,8 @@ func (h *Handler) patchUser(w http.ResponseWriter, r *http.Request, id string) {
 	writeSCIMResponse(w, http.StatusOK, userToSCIM(updated))
 }
 
-func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, id string) {
-	if err := h.Store.DeleteUser(r.Context(), id); err != nil {
+func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request, tenant, id string) {
+	if err := h.Store.DeleteUser(r.Context(), tenant, id); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -353,7 +406,7 @@ func scimToGroup(s scimGroup) Group {
 	return Group{ID: s.ID, DisplayName: s.DisplayName, MemberIDs: ids}
 }
 
-func (h *Handler) createGroup(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) createGroup(w http.ResponseWriter, r *http.Request, tenant string) {
 	var s scimGroup
 	if err := decodeBody(r, &s); err != nil {
 		writeDecodeError(w, err)
@@ -362,7 +415,7 @@ func (h *Handler) createGroup(w http.ResponseWriter, r *http.Request) {
 	// Spec: §6.3.1 — the receiver assigns the id (RFC 7643 §3.1).
 	g := scimToGroup(s)
 	g.ID = ""
-	created, err := h.Store.CreateGroup(r.Context(), g)
+	created, err := h.Store.CreateGroup(r.Context(), tenant, g)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -370,8 +423,8 @@ func (h *Handler) createGroup(w http.ResponseWriter, r *http.Request) {
 	writeSCIMResponse(w, http.StatusCreated, groupToSCIM(created))
 }
 
-func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request, id string) {
-	g, err := h.Store.GetGroup(r.Context(), id)
+func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request, tenant, id string) {
+	g, err := h.Store.GetGroup(r.Context(), tenant, id)
 	if err != nil {
 		writeSCIMError(w, http.StatusNotFound, "", err.Error())
 		return
@@ -379,13 +432,13 @@ func (h *Handler) getGroup(w http.ResponseWriter, r *http.Request, id string) {
 	writeSCIMResponse(w, http.StatusOK, groupToSCIM(g))
 }
 
-func (h *Handler) listGroups(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) listGroups(w http.ResponseWriter, r *http.Request, tenant string) {
 	filter, err := parseFilter(r.URL.Query().Get("filter"))
 	if err != nil {
 		writeSCIMError(w, http.StatusBadRequest, "invalidFilter", err.Error())
 		return
 	}
-	groups, err := h.Store.ListGroups(r.Context(), filter)
+	groups, err := h.Store.ListGroups(r.Context(), tenant, filter)
 	if err != nil {
 		writeSCIMError(w, http.StatusInternalServerError, "", err.Error())
 		return
@@ -397,13 +450,13 @@ func (h *Handler) listGroups(w http.ResponseWriter, r *http.Request) {
 	writeSCIMResponse(w, http.StatusOK, scimList(out))
 }
 
-func (h *Handler) replaceGroup(w http.ResponseWriter, r *http.Request, id string) {
+func (h *Handler) replaceGroup(w http.ResponseWriter, r *http.Request, tenant, id string) {
 	var s scimGroup
 	if err := decodeBody(r, &s); err != nil {
 		writeDecodeError(w, err)
 		return
 	}
-	updated, err := h.Store.ReplaceGroup(r.Context(), id, scimToGroup(s))
+	updated, err := h.Store.ReplaceGroup(r.Context(), tenant, id, scimToGroup(s))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -415,13 +468,13 @@ func (h *Handler) replaceGroup(w http.ResponseWriter, r *http.Request, id string
 // how Okta and Entra ID send membership changes.
 //
 // Spec: §6.3.1
-func (h *Handler) patchGroup(w http.ResponseWriter, r *http.Request, id string) {
+func (h *Handler) patchGroup(w http.ResponseWriter, r *http.Request, tenant, id string) {
 	ops, err := decodePatch(r)
 	if err != nil {
 		writePatchError(w, err)
 		return
 	}
-	updated, err := h.Store.PatchGroup(r.Context(), id, func(g Group) (Group, error) {
+	updated, err := h.Store.PatchGroup(r.Context(), tenant, id, func(g Group) (Group, error) {
 		return applyGroupPatch(g, ops)
 	})
 	if err != nil {
@@ -431,8 +484,8 @@ func (h *Handler) patchGroup(w http.ResponseWriter, r *http.Request, id string) 
 	writeSCIMResponse(w, http.StatusOK, groupToSCIM(updated))
 }
 
-func (h *Handler) deleteGroup(w http.ResponseWriter, r *http.Request, id string) {
-	if err := h.Store.DeleteGroup(r.Context(), id); err != nil {
+func (h *Handler) deleteGroup(w http.ResponseWriter, r *http.Request, tenant, id string) {
+	if err := h.Store.DeleteGroup(r.Context(), tenant, id); err != nil {
 		writeStoreError(w, err)
 		return
 	}

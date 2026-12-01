@@ -99,10 +99,10 @@ type Registry struct {
 	// the reduced fidelity.
 	vector   vector.Provider
 	embedder embedding.Provider
-	// resolveGroup expands a layer's `groups:` filter via the §6.3.1
+	// directory expands a layer's `groups:` filter via the §6.3.1
 	// SCIM membership store. Nil disables expansion: visibility falls
 	// back to JWT-claim group matching only.
-	resolveGroup layer.GroupResolver
+	directory layer.DirectoryResolver
 	// notifier delivers §9 operational notifications through the
 	// configured NotificationProvider. Nil = no outbound notifications.
 	notifier NotificationFunc
@@ -396,11 +396,23 @@ func (r *Registry) Notify(ctx context.Context, severity, title, body string, tag
 
 // WithGroupResolver wires a §6.3.1 SCIM-backed expander so the
 // visibility evaluator turns a layer's `groups:` filter into the
-// underlying user set. Without one, visibility checks the
-// identity's JWT claim list directly.
-func (r *Registry) WithGroupResolver(fn layer.GroupResolver) *Registry {
-	r.resolveGroup = fn
+// underlying user set. The expander reads the directory of the tenant
+// each request resolves to (TenantFor). Without one, visibility checks
+// the identity's JWT claim list directly.
+//
+// Spec: §4.7.1, §6.3.1
+func (r *Registry) WithGroupResolver(fn layer.DirectoryResolver) *Registry {
+	r.directory = fn
 	return r
+}
+
+// groupsFor returns the group expander for one request: the directory
+// expander bound to the tenant the request resolves to, or nil, the
+// claim-only path, when no expander is wired.
+//
+// Spec: §4.7.1, §6.3.1
+func (r *Registry) groupsFor(ctx context.Context) layer.GroupResolver {
+	return r.directory.For(ctx, r.TenantFor(ctx))
 }
 
 // VectorStore returns the configured vector store, or nil. Used by
@@ -425,7 +437,7 @@ func (r *Registry) emit(ctx context.Context, e AuditEvent) {
 // list is configured (filesystem source) so the audit field stays empty
 // rather than carrying a misleading value.
 func (r *Registry) effectiveLayerComposition(ctx context.Context, id layer.Identity) []string {
-	eff := layer.EffectiveLayersWith(r.resolveLayers(ctx), id, r.resolveGroup)
+	eff := layer.EffectiveLayersWith(r.resolveLayers(ctx), id, r.groupsFor(ctx))
 	if len(eff) == 0 {
 		return nil
 	}
@@ -2123,7 +2135,7 @@ func (r *Registry) visibleManifests(ctx context.Context, id layer.Identity) ([]s
 	if id.IsPublic || r.unfiltered(resolved) {
 		return applyReadScope(adminPrecedence(all, resolved), scopes), nil
 	}
-	visible := layer.EffectiveLayersWith(resolved, id, r.resolveGroup)
+	visible := layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx))
 	allowed := map[string]bool{}
 	for _, l := range visible {
 		allowed[l.ID] = true

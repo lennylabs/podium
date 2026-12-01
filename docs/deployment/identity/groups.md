@@ -55,16 +55,31 @@ PODIUM_IDP_GROUP_MAPPING_STRICT=true
 
 ## SCIM 2.0 push
 
-The IdP pushes user and group records to the registry's SCIM 2.0 receiver, and the registry keeps a directory of users and their groups. A membership change applies as soon as the IdP pushes it, without waiting for the user's next login.
+The IdP pushes user and group records to the registry's SCIM 2.0 receiver, and the registry keeps a directory of users and their groups for each tenant. A membership change applies as soon as the IdP pushes it, without waiting for the user's next login.
 
 ### Enable the receiver
 
-1. Set `PODIUM_SCIM_TOKENS` on the registry to a comma-separated list of the bearer tokens the receiver accepts. Each entry is trimmed, blank entries are dropped, and any listed token authorizes every request to the receiver. The registry mounts the receiver at `/scim/v2/` only when at least one token is listed. With none, every SCIM request returns 404.
+1. Set `PODIUM_SCIM_TOKENS` on the registry to a comma-separated list of the bearer tokens the receiver accepts. Each entry is trimmed, and blank entries are dropped. On a single-tenant registry each entry is a token, and every token acts on the `default` org's directory. On a multi-tenant registry each entry takes the form `<org>=<token>`, as [Tokens on a multi-tenant registry](#tokens-on-a-multi-tenant-registry) describes. The registry mounts the receiver at `/scim/v2/` only when at least one token is listed. With none, every SCIM request returns 404.
 2. Set `PODIUM_SCIM_STORE_PATH` to a writable file path so the directory survives a restart. With the variable unset, the directory is held in memory and is lost on restart. With it set, the registry creates the parent directory at startup and the file on the first push, and a missing or empty file loads as an empty directory.
 3. Restart the registry.
 4. In the IdP's provisioning settings, set the SCIM base URL to the registry's receiver, for example `https://podium.acme.com/scim/v2`, and authenticate with one of the listed tokens as an HTTP bearer token.
 
 Neither variable has a `registry.yaml` key. A set `PODIUM_SCIM_STORE_PATH` that the registry cannot read, parse, or write refuses startup with `config.scim_store_unavailable`, under every identity provider and whether or not `PODIUM_SCIM_TOKENS` mounts the receiver. [config.scim_store_unavailable causes](../../reference/error-codes#configscim_store_unavailable-causes) lists the conditions, and [Troubleshooting](../operations/troubleshooting) describes the recovery. Include the store file in [backups](../operations/backup-restore).
+
+### Tokens on a multi-tenant registry
+
+Each tenant has its own directory, and each token acts on the directory of one tenant. On a registry started with `PODIUM_MULTI_TENANT=true`, give each tenant's identity provider its own token and bind it to the tenant's org ID or org name:
+
+```text
+PODIUM_SCIM_TOKENS=acme=3d1f0c9e-acme-scim-token,globex=9b2e7a41-globex-scim-token
+```
+
+- The registry splits each entry at its first `=`, so a token may contain `=`. The organization is an org ID or an org-name alias.
+- An entry without an organization, an entry whose token is shorter than 16 characters, and one token listed for two organizations fail startup with `config.invalid_scim_tokens`. The message names the entry by its position and does not repeat the token. The length floor also refuses a bare token from a single-tenant configuration, such as a base64 value ending in `==`, which the split at the first `=` would otherwise read as an organization and the token `=`.
+- The registry resolves a token's organization when a request presents the token, so a tenant provisioned after the start is served without a restart. A request whose token's organization names no active tenant returns HTTP 401, and the registry logs the organization. At startup, the registry logs a warning for each organization that names no active tenant yet.
+- Each tenant's directory has its own lock, so a large push for one tenant does not delay another tenant's SCIM reads or the group checks of its callers. With `PODIUM_SCIM_STORE_PATH` set, every tenant's directory is saved to one file, so pushes of all tenants are written one at a time.
+- A request lists, reads, and changes only its tenant's users and groups. An `id` of another tenant's resource returns HTTP 404. A `userName` or `displayName` is unique within one tenant, so two tenants can each hold a `finance` group.
+- A layer's `groups:` filter expands against the directory of the tenant the caller's request is routed to, so a group in one tenant's directory grants no layer of another tenant.
 
 ### Matching users and groups
 
@@ -126,7 +141,7 @@ The directory belongs to the registry process. The process holds it in memory, r
 
 - Each replica of a clustered deployment holds its own directory. A push reaches only the replica that the load balancer routes it to, so group visibility that depends on the directory differs between replicas. On a deployment with more than one replica, resolve membership from the token's group claim.
 - Two processes must not share one store file, because each overwrites the file with its own copy.
-- The directory carries no tenant. On a multi-tenant registry, every tenant's `groups:` filters expand against the same directory, so a group `displayName` resolves to the same members in every tenant.
+- The store file holds every tenant's directory, and each record names its tenant. A record without a tenant, which a release before 0.8.0 wrote, loads into the `default` org on a single-tenant registry and fails a multi-tenant start with `config.scim_store_unavailable`.
 
 ### SCIM under trusted-headers
 

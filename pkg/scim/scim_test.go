@@ -13,12 +13,17 @@ import (
 	"github.com/lennylabs/podium/pkg/scim"
 )
 
+// testTenant is the tenant the package's tests bind their tokens and store
+// calls to. A handler with no ResolveTenant treats the token's organization
+// value as the tenant ID.
+const testTenant = "acme"
+
 func bootSCIM(t *testing.T, token string) (*scim.Memory, *httptest.Server) {
 	t.Helper()
 	store := scim.NewMemory()
 	h := &scim.Handler{Store: store}
 	if token != "" {
-		h.Tokens = map[string]bool{token: true}
+		h.Tokens = map[string]string{token: testTenant}
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/scim/v2/", http.StripPrefix("", h))
@@ -148,7 +153,7 @@ func TestSCIM_GroupAndMembership(t *testing.T) {
 		resp := authedRequest(t, "tok", http.MethodPost, ts.URL+"/scim/v2/Users", body)
 		_ = resp.Body.Close()
 	}
-	users, _ := store.ListUsers(context.Background(), scim.Filter{})
+	users, _ := store.ListUsers(context.Background(), testTenant, scim.Filter{})
 	memberIDs := make([]string, len(users))
 	for i, u := range users {
 		memberIDs[i] = u.ID
@@ -168,7 +173,7 @@ func TestSCIM_GroupAndMembership(t *testing.T) {
 		t.Fatalf("create group status = %d: %s", resp.StatusCode, buf)
 	}
 
-	got, err := store.MembersOf(context.Background(), "engineering")
+	got, err := store.MembersOf(context.Background(), testTenant, "engineering")
 	if err != nil {
 		t.Fatalf("MembersOf: %v", err)
 	}
@@ -229,19 +234,19 @@ func TestSCIM_FilterParser(t *testing.T) {
 func TestSCIM_DeleteUserScrubsMembership(t *testing.T) {
 	t.Parallel()
 	store := scim.NewMemory()
-	u, err := store.CreateUser(context.Background(), scim.User{UserName: "alice@x", Active: true})
+	u, err := store.CreateUser(context.Background(), testTenant, scim.User{UserName: "alice@x", Active: true})
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if _, err := store.CreateGroup(context.Background(), scim.Group{
+	if _, err := store.CreateGroup(context.Background(), testTenant, scim.Group{
 		DisplayName: "eng", MemberIDs: []string{u.ID},
 	}); err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	if err := store.DeleteUser(context.Background(), u.ID); err != nil {
+	if err := store.DeleteUser(context.Background(), testTenant, u.ID); err != nil {
 		t.Fatalf("DeleteUser: %v", err)
 	}
-	got, err := store.MembersOf(context.Background(), "eng")
+	got, err := store.MembersOf(context.Background(), testTenant, "eng")
 	if err != nil {
 		t.Fatalf("MembersOf: %v", err)
 	}

@@ -134,9 +134,9 @@ A boolean environment variable reads `true`, `1`, `yes`, and `on` as true, ignor
 | (none) | `PODIUM_IDP_GROUP_MAPPING` | string | (none) | Comma-separated `<claim-value>=<group-name>` pairs that rewrite group claim values before visibility evaluation. A non-empty value that resolves to no pair refuses startup with `config.invalid_idp_group_mapping`. [Groups](../deployment/identity/groups) describes it. |
 | (none) | `PODIUM_IDP_GROUP_MAPPING_STRICT` | boolean | `false` | Drop a group claim value that has no `PODIUM_IDP_GROUP_MAPPING` entry instead of passing it through. A value other than `true`, `1`, `yes`, `on`, `false`, `0`, `no`, or `off`, and a true value without a mapping table, refuse startup with `config.invalid_idp_group_mapping`. [Groups](../deployment/identity/groups) describes it. |
 | (none) | `PODIUM_RUNTIME_KEYS_PATH` | string | (none) | JSON file of trusted runtime signing keys, written with `podium admin runtime register --keys-file`. See the notes below the table. |
-| (none) | `PODIUM_SCIM_TOKENS` | string | (none) | Comma-separated bearer tokens the SCIM 2.0 receiver at `/scim/v2/` accepts. Each entry is trimmed, and blank entries are dropped. With no token listed, the registry mounts no receiver. Whether the pushed directory feeds layer `groups:` filters depends on the identity provider, as [Groups](../deployment/identity/groups) states. |
+| (none) | `PODIUM_SCIM_TOKENS` | string | (none) | Comma-separated bearer tokens the SCIM 2.0 receiver at `/scim/v2/` accepts. Each entry is trimmed, and blank entries are dropped. Each token acts on one tenant's directory. On a single-tenant registry an entry is a token for the `default` org. On a multi-tenant registry an entry is `<org>=<token>` with a token of at least 16 characters, and an entry that binds no tenant or carries a shorter token fails startup with `config.invalid_scim_tokens`. With no token listed, the registry mounts no receiver. Whether the pushed directory feeds layer `groups:` filters depends on the identity provider, as [Groups](../deployment/identity/groups) states. |
 | (none) | `PODIUM_SCIM_MAX_BODY_BYTES` | integer | 1048576 | Largest request body, in bytes, that the SCIM receiver reads. A larger `POST`, `PUT`, or `PATCH` body returns HTTP 413. A value that is not a positive integer refuses startup with `config.invalid`. |
-| (none) | `PODIUM_SCIM_STORE_PATH` | string | (none) | JSON file that persists the SCIM directory across restarts. Unset, the directory is held in memory and lost on restart. See the notes below the table. |
+| (none) | `PODIUM_SCIM_STORE_PATH` | string | (none) | JSON file that persists every tenant's SCIM directory across restarts. Unset, the directory is held in memory and lost on restart. See the notes below the table. |
 
 `PODIUM_RUNTIME_KEYS_PATH` notes:
 
@@ -148,6 +148,7 @@ A boolean environment variable reads `true`, `1`, `yes`, and `on` as true, ignor
 
 - The registry creates the parent directory at startup and the file on the first push. A missing or empty file loads as an empty directory.
 - These conditions abort startup with `config.scim_store_unavailable`, under every identity provider and whether or not the receiver is mounted: a file the registry cannot read for a reason other than its absence, a non-empty file that does not parse, a parent directory it cannot create, and a parent directory in which it cannot create a file.
+- Each record in the file names its tenant. A record without a tenant loads into the `default` org on a single-tenant registry, and aborts a multi-tenant start with `config.scim_store_unavailable`.
 
 ## Web UI
 

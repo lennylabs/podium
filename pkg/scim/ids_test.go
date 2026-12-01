@@ -23,7 +23,7 @@ func idStores() map[string]func(t *testing.T) scim.Store {
 	return map[string]func(t *testing.T) scim.Store{
 		"memory": func(*testing.T) scim.Store { return scim.NewMemory() },
 		"file": func(t *testing.T) scim.Store {
-			fs, err := scim.LoadFileStore(filepath.Join(t.TempDir(), "scim.json"))
+			fs, err := scim.LoadFileStore(filepath.Join(t.TempDir(), "scim.json"), testTenant)
 			if err != nil {
 				t.Fatalf("LoadFileStore: %v", err)
 			}
@@ -34,7 +34,7 @@ func idStores() map[string]func(t *testing.T) scim.Store {
 
 func idServer(t *testing.T, st scim.Store) *httptest.Server {
 	t.Helper()
-	ts := httptest.NewServer(&scim.Handler{Store: st, Tokens: map[string]bool{"tok": true}})
+	ts := httptest.NewServer(&scim.Handler{Store: st, Tokens: map[string]string{"tok": testTenant}})
 	t.Cleanup(ts.Close)
 	return ts
 }
@@ -76,14 +76,14 @@ func TestHandler_CreateIgnoresClientSuppliedID(t *testing.T) {
 			if code != http.StatusCreated {
 				t.Fatalf("create payroll: %d", code)
 			}
-			members, err := st.MembersOf(t.Context(), "finance")
+			members, err := st.MembersOf(t.Context(), testTenant, "finance")
 			if err != nil {
 				t.Fatalf("MembersOf: %v", err)
 			}
 			if !slices.Equal(members, []string{"alice@acme.com"}) {
 				t.Fatalf("MembersOf(finance) = %v, want [alice@acme.com]", members)
 			}
-			got, err := st.GetUser(t.Context(), victimID)
+			got, err := st.GetUser(t.Context(), testTenant, victimID)
 			if err != nil || got.UserName != "alice@acme.com" {
 				t.Fatalf("GetUser(%s) = %+v, %v; want alice", victimID, got, err)
 			}
@@ -107,7 +107,7 @@ func TestStore_GeneratedIDsAreRandomAndDistinct(t *testing.T) {
 			for w := range workers {
 				wg.Go(func() {
 					for i := range perWorker {
-						u, err := st.CreateUser(context.Background(),
+						u, err := st.CreateUser(context.Background(), testTenant,
 							scim.User{UserName: fmt.Sprintf("user%d-%d@acme.com", w, i), Active: true})
 						if err == nil {
 							_, err = uuid.Parse(strings.TrimPrefix(u.ID, "u-"))
@@ -123,7 +123,7 @@ func TestStore_GeneratedIDsAreRandomAndDistinct(t *testing.T) {
 			for err := range errs {
 				t.Error(err)
 			}
-			users, err := st.ListUsers(context.Background(), scim.Filter{})
+			users, err := st.ListUsers(context.Background(), testTenant, scim.Filter{})
 			if err != nil {
 				t.Fatalf("ListUsers: %v", err)
 			}
@@ -144,22 +144,22 @@ func TestStore_CreateRefusesTakenID(t *testing.T) {
 			t.Parallel()
 			st := open(t)
 			ctx := t.Context()
-			if _, err := st.CreateUser(ctx, scim.User{ID: "u-1", UserName: "alice"}); err != nil {
+			if _, err := st.CreateUser(ctx, testTenant, scim.User{ID: "u-1", UserName: "alice"}); err != nil {
 				t.Fatalf("create alice: %v", err)
 			}
-			if _, err := st.CreateUser(ctx, scim.User{ID: "u-1", UserName: "bob"}); !errors.Is(err, scim.ErrConflict) {
+			if _, err := st.CreateUser(ctx, testTenant, scim.User{ID: "u-1", UserName: "bob"}); !errors.Is(err, scim.ErrConflict) {
 				t.Fatalf("create over u-1: err = %v, want ErrConflict", err)
 			}
-			if u, _ := st.GetUser(ctx, "u-1"); u.UserName != "alice" {
+			if u, _ := st.GetUser(ctx, testTenant, "u-1"); u.UserName != "alice" {
 				t.Fatalf("u-1 = %q after refused create, want alice", u.UserName)
 			}
-			if _, err := st.CreateGroup(ctx, scim.Group{ID: "g-1", DisplayName: "eng", MemberIDs: []string{"u-1"}}); err != nil {
+			if _, err := st.CreateGroup(ctx, testTenant, scim.Group{ID: "g-1", DisplayName: "eng", MemberIDs: []string{"u-1"}}); err != nil {
 				t.Fatalf("create eng: %v", err)
 			}
-			if _, err := st.CreateGroup(ctx, scim.Group{ID: "g-1", DisplayName: "ops"}); !errors.Is(err, scim.ErrConflict) {
+			if _, err := st.CreateGroup(ctx, testTenant, scim.Group{ID: "g-1", DisplayName: "ops"}); !errors.Is(err, scim.ErrConflict) {
 				t.Fatalf("create over g-1: err = %v, want ErrConflict", err)
 			}
-			if g, _ := st.GetGroup(ctx, "g-1"); g.DisplayName != "eng" || len(g.MemberIDs) != 1 {
+			if g, _ := st.GetGroup(ctx, testTenant, "g-1"); g.DisplayName != "eng" || len(g.MemberIDs) != 1 {
 				t.Fatalf("g-1 = %+v after refused create, want eng with one member", g)
 			}
 		})
@@ -197,7 +197,7 @@ func TestHandler_ReplaceRefusesDuplicateName(t *testing.T) {
 			if code != http.StatusConflict || body["scimType"] != "uniqueness" {
 				t.Fatalf("PUT eng as finance: %d %v, want 409 uniqueness", code, body)
 			}
-			members, _ := st.MembersOf(t.Context(), "finance")
+			members, _ := st.MembersOf(t.Context(), testTenant, "finance")
 			if !slices.Equal(members, []string{"bob@acme.com"}) {
 				t.Fatalf("MembersOf(finance) = %v, want [bob@acme.com]", members)
 			}

@@ -5,33 +5,7 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/notification"
-	"github.com/lennylabs/podium/pkg/scim"
 )
-
-func TestBuildSCIMHandler_NoTokensDisablesSCIM(t *testing.T) {
-	t.Setenv("PODIUM_SCIM_TOKENS", "")
-	if h := buildSCIMHandler(scim.NewMemory(), 0); h != nil {
-		t.Errorf("expected nil handler, got %+v", h)
-	}
-}
-
-func TestBuildSCIMHandler_WithTokens(t *testing.T) {
-	t.Setenv("PODIUM_SCIM_TOKENS", "tok1, tok2, ,tok3")
-	h := buildSCIMHandler(scim.NewMemory(), 0)
-	if h == nil {
-		t.Fatal("expected handler, got nil")
-	}
-	if !h.Tokens["tok1"] || !h.Tokens["tok2"] || !h.Tokens["tok3"] {
-		t.Errorf("tokens missing entries: %+v", h.Tokens)
-	}
-}
-
-func TestBuildSCIMHandler_OnlyWhitespaceTokens(t *testing.T) {
-	t.Setenv("PODIUM_SCIM_TOKENS", "  ,  ,")
-	if h := buildSCIMHandler(scim.NewMemory(), 0); h != nil {
-		t.Errorf("expected nil handler for empty tokens, got %+v", h)
-	}
-}
 
 // Spec: §9.1 — an unset PODIUM_NOTIFICATION_PROVIDER or "noop" wires no notifier.
 func TestOpenNotifier_NoopAndUnset(t *testing.T) {

@@ -13,24 +13,24 @@ func TestMemory_GeneratedIDCollisionRefused(t *testing.T) {
 	m := NewMemory()
 	m.newID = func() string { return "same" }
 	ctx := t.Context()
-	first, err := m.CreateUser(ctx, User{UserName: "alice"})
+	first, err := m.CreateUser(ctx, "acme", User{UserName: "alice"})
 	if err != nil {
 		t.Fatalf("create alice: %v", err)
 	}
-	if _, err := m.CreateUser(ctx, User{UserName: "bob"}); !errors.Is(err, ErrConflict) {
+	if _, err := m.CreateUser(ctx, "acme", User{UserName: "bob"}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("create bob on a repeated id: err = %v, want ErrConflict", err)
 	}
-	if u, _ := m.GetUser(ctx, first.ID); u.UserName != "alice" {
+	if u, _ := m.GetUser(ctx, "acme", first.ID); u.UserName != "alice" {
 		t.Fatalf("%s = %q after refused create, want alice", first.ID, u.UserName)
 	}
-	g, err := m.CreateGroup(ctx, Group{DisplayName: "eng", MemberIDs: []string{first.ID}})
+	g, err := m.CreateGroup(ctx, "acme", Group{DisplayName: "eng", MemberIDs: []string{first.ID}})
 	if err != nil {
 		t.Fatalf("create eng: %v", err)
 	}
-	if _, err := m.CreateGroup(ctx, Group{DisplayName: "ops"}); !errors.Is(err, ErrConflict) {
+	if _, err := m.CreateGroup(ctx, "acme", Group{DisplayName: "ops"}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("create ops on a repeated id: err = %v, want ErrConflict", err)
 	}
-	if got, _ := m.GetGroup(ctx, g.ID); got.DisplayName != "eng" {
+	if got, _ := m.GetGroup(ctx, "acme", g.ID); got.DisplayName != "eng" {
 		t.Fatalf("%s = %q after refused create, want eng", g.ID, got.DisplayName)
 	}
 }

@@ -56,7 +56,7 @@ func TestHandler_ReplaceRefusesEmptyRequiredAttribute(t *testing.T) {
 	stores := map[string]func(t *testing.T) scim.Store{
 		"memory": func(*testing.T) scim.Store { return scim.NewMemory() },
 		"file": func(t *testing.T) scim.Store {
-			fs, err := scim.LoadFileStore(filepath.Join(t.TempDir(), "scim.json"))
+			fs, err := scim.LoadFileStore(filepath.Join(t.TempDir(), "scim.json"), testTenant)
 			if err != nil {
 				t.Fatalf("LoadFileStore: %v", err)
 			}
@@ -67,7 +67,7 @@ func TestHandler_ReplaceRefusesEmptyRequiredAttribute(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			st := open(t)
-			ts := httptest.NewServer(&scim.Handler{Store: st, Tokens: map[string]bool{"tok": true}})
+			ts := httptest.NewServer(&scim.Handler{Store: st, Tokens: map[string]string{"tok": testTenant}})
 			t.Cleanup(ts.Close)
 			userURL, groupURL := ts.URL+"/scim/v2/Users", ts.URL+"/scim/v2/Groups"
 
@@ -95,7 +95,7 @@ func TestHandler_ReplaceRefusesEmptyRequiredAttribute(t *testing.T) {
 				"POST 400 invalidValue scim: displayName is required",
 				"PUT 400 invalidValue scim: displayName is required",
 			}
-			members, err := st.MembersOf(context.Background(), "acme-finance")
+			members, err := st.MembersOf(context.Background(), testTenant, "acme-finance")
 			if err != nil {
 				t.Fatalf("MembersOf: %v", err)
 			}

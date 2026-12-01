@@ -25,7 +25,7 @@ func TestHandler_ValueObjectPathFormsOfOneAttributeRefused(t *testing.T) {
 			t.Errorf("value object %s: %d %v, want 400 invalidSyntax", obj, code, body)
 		}
 	}
-	if u, _ := st.GetUser(t.Context(), ids["alice"]); u.Email != "" {
+	if u, _ := st.GetUser(t.Context(), testTenant, ids["alice"]); u.Email != "" {
 		t.Fatalf("alice's email = %q after refused requests, want empty", u.Email)
 	}
 }
@@ -49,7 +49,7 @@ func TestHandler_ValueObjectIgnoredAttributesNotRefused(t *testing.T) {
 			t.Errorf("value object %s: %d %v, want 200 with active false", obj, code, body)
 		}
 	}
-	if u, _ := st.GetUser(t.Context(), ids["alice"]); u.Active {
+	if u, _ := st.GetUser(t.Context(), testTenant, ids["alice"]); u.Active {
 		t.Fatal("alice is still active after the deactivation")
 	}
 }

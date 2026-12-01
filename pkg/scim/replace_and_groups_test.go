@@ -15,13 +15,13 @@ import (
 func TestMemory_ReplaceUser(t *testing.T) {
 	t.Parallel()
 	store := scim.NewMemory()
-	created, err := store.CreateUser(context.Background(), scim.User{
+	created, err := store.CreateUser(context.Background(), testTenant, scim.User{
 		ID: "u-1", UserName: "alice", Email: "alice@example",
 	})
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	updated, err := store.ReplaceUser(context.Background(), "u-1", scim.User{
+	updated, err := store.ReplaceUser(context.Background(), testTenant, "u-1", scim.User{
 		UserName: "alice2", Email: "alice2@example",
 	})
 	if err != nil {
@@ -39,7 +39,7 @@ func TestMemory_ReplaceUser(t *testing.T) {
 func TestMemory_ReplaceUser_NotFound(t *testing.T) {
 	t.Parallel()
 	store := scim.NewMemory()
-	if _, err := store.ReplaceUser(context.Background(), "ghost", scim.User{UserName: "x"}); err == nil {
+	if _, err := store.ReplaceUser(context.Background(), testTenant, "ghost", scim.User{UserName: "x"}); err == nil {
 		t.Errorf("expected ErrNotFound, got nil")
 	}
 }
@@ -47,10 +47,10 @@ func TestMemory_ReplaceUser_NotFound(t *testing.T) {
 func TestMemory_GroupListReplaceDelete(t *testing.T) {
 	t.Parallel()
 	store := scim.NewMemory()
-	_, _ = store.CreateGroup(context.Background(), scim.Group{ID: "g-1", DisplayName: "engineering"})
-	_, _ = store.CreateGroup(context.Background(), scim.Group{ID: "g-2", DisplayName: "sales"})
+	_, _ = store.CreateGroup(context.Background(), testTenant, scim.Group{ID: "g-1", DisplayName: "engineering"})
+	_, _ = store.CreateGroup(context.Background(), testTenant, scim.Group{ID: "g-2", DisplayName: "sales"})
 
-	groups, err := store.ListGroups(context.Background(), scim.Filter{})
+	groups, err := store.ListGroups(context.Background(), testTenant, scim.Filter{})
 	if err != nil {
 		t.Fatalf("ListGroups: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestMemory_GroupListReplaceDelete(t *testing.T) {
 		t.Errorf("ListGroups returned %d, want 2", len(groups))
 	}
 
-	updated, err := store.ReplaceGroup(context.Background(), "g-1",
+	updated, err := store.ReplaceGroup(context.Background(), testTenant, "g-1",
 		scim.Group{DisplayName: "engineering-rebrand", MemberIDs: []string{"u-1"}})
 	if err != nil {
 		t.Fatalf("ReplaceGroup: %v", err)
@@ -67,10 +67,10 @@ func TestMemory_GroupListReplaceDelete(t *testing.T) {
 		t.Errorf("updated = %+v", updated)
 	}
 
-	if err := store.DeleteGroup(context.Background(), "g-2"); err != nil {
+	if err := store.DeleteGroup(context.Background(), testTenant, "g-2"); err != nil {
 		t.Fatalf("DeleteGroup: %v", err)
 	}
-	if _, err := store.GetGroup(context.Background(), "g-2"); err == nil {
+	if _, err := store.GetGroup(context.Background(), testTenant, "g-2"); err == nil {
 		t.Errorf("group still present after delete")
 	}
 }
@@ -78,7 +78,7 @@ func TestMemory_GroupListReplaceDelete(t *testing.T) {
 func TestMemory_ReplaceGroup_NotFound(t *testing.T) {
 	t.Parallel()
 	store := scim.NewMemory()
-	if _, err := store.ReplaceGroup(context.Background(), "ghost",
+	if _, err := store.ReplaceGroup(context.Background(), testTenant, "ghost",
 		scim.Group{DisplayName: "x"}); err == nil {
 		t.Errorf("expected ErrNotFound, got nil")
 	}
@@ -89,26 +89,26 @@ func TestMemory_ReplaceGroup_NotFound(t *testing.T) {
 func TestFileStore_UserListAndReplace(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "scim.json")
-	s, err := scim.LoadFileStore(path)
+	s, err := scim.LoadFileStore(path, testTenant)
 	if err != nil {
 		t.Fatalf("LoadFileStore: %v", err)
 	}
-	_, _ = s.CreateUser(context.Background(), scim.User{ID: "u-1", UserName: "alice"})
-	_, _ = s.CreateUser(context.Background(), scim.User{ID: "u-2", UserName: "bob"})
-	users, err := s.ListUsers(context.Background(), scim.Filter{})
+	_, _ = s.CreateUser(context.Background(), testTenant, scim.User{ID: "u-1", UserName: "alice"})
+	_, _ = s.CreateUser(context.Background(), testTenant, scim.User{ID: "u-2", UserName: "bob"})
+	users, err := s.ListUsers(context.Background(), testTenant, scim.Filter{})
 	if err != nil {
 		t.Fatalf("ListUsers: %v", err)
 	}
 	if len(users) != 2 {
 		t.Errorf("ListUsers returned %d, want 2", len(users))
 	}
-	if _, err := s.ReplaceUser(context.Background(), "u-1",
+	if _, err := s.ReplaceUser(context.Background(), testTenant, "u-1",
 		scim.User{UserName: "alice2"}); err != nil {
 		t.Fatalf("ReplaceUser: %v", err)
 	}
 	// Reopen to confirm the rename persisted.
-	s2, _ := scim.LoadFileStore(path)
-	got, _ := s2.GetUser(context.Background(), "u-1")
+	s2, _ := scim.LoadFileStore(path, testTenant)
+	got, _ := s2.GetUser(context.Background(), testTenant, "u-1")
 	if got.UserName != "alice2" {
 		t.Errorf("after reopen, UserName = %q, want alice2", got.UserName)
 	}
@@ -117,25 +117,25 @@ func TestFileStore_UserListAndReplace(t *testing.T) {
 func TestFileStore_GroupListReplaceDelete(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "scim.json")
-	s, _ := scim.LoadFileStore(path)
-	_, _ = s.CreateGroup(context.Background(), scim.Group{ID: "g-1", DisplayName: "team-a"})
-	_, _ = s.CreateGroup(context.Background(), scim.Group{ID: "g-2", DisplayName: "team-b"})
-	groups, err := s.ListGroups(context.Background(), scim.Filter{})
+	s, _ := scim.LoadFileStore(path, testTenant)
+	_, _ = s.CreateGroup(context.Background(), testTenant, scim.Group{ID: "g-1", DisplayName: "team-a"})
+	_, _ = s.CreateGroup(context.Background(), testTenant, scim.Group{ID: "g-2", DisplayName: "team-b"})
+	groups, err := s.ListGroups(context.Background(), testTenant, scim.Filter{})
 	if err != nil {
 		t.Fatalf("ListGroups: %v", err)
 	}
 	if len(groups) != 2 {
 		t.Errorf("ListGroups returned %d, want 2", len(groups))
 	}
-	if _, err := s.ReplaceGroup(context.Background(), "g-1",
+	if _, err := s.ReplaceGroup(context.Background(), testTenant, "g-1",
 		scim.Group{DisplayName: "team-a2"}); err != nil {
 		t.Fatalf("ReplaceGroup: %v", err)
 	}
-	if err := s.DeleteGroup(context.Background(), "g-2"); err != nil {
+	if err := s.DeleteGroup(context.Background(), testTenant, "g-2"); err != nil {
 		t.Fatalf("DeleteGroup: %v", err)
 	}
-	s2, _ := scim.LoadFileStore(path)
-	all, _ := s2.ListGroups(context.Background(), scim.Filter{})
+	s2, _ := scim.LoadFileStore(path, testTenant)
+	all, _ := s2.ListGroups(context.Background(), testTenant, scim.Filter{})
 	if len(all) != 1 {
 		t.Errorf("after reopen, len = %d, want 1", len(all))
 	}
