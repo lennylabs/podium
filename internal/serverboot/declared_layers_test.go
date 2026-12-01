@@ -486,9 +486,10 @@ func TestBootstrapDeclaredLayers_RepoCredentialRefusals(t *testing.T) {
 }
 
 // Spec: §7.3.1 (Declared repository credentials) — readYAMLConfig parses the
-// source.git.username and source.git.token keys. A token written as an unset
-// ${ENV_VAR} expands to nothing and parses as a present null, which an absent
-// key does not, and bootstrapDeclaredLayers refuses it as an empty token.
+// source.git.username and source.git.token keys. A token written as a
+// ${ENV_VAR:-} with an empty default expands to nothing and parses as a
+// present null, which an absent key does not, and bootstrapDeclaredLayers
+// refuses it as an empty token.
 func TestReadYAMLConfig_ParsesGitCredentialKeys(t *testing.T) {
 	t.Setenv("PODIUM_TEST_GIT_TOKEN", "s3cr3tpw")
 	t.Setenv("PODIUM_TEST_UNSET_VAR", "")
@@ -508,7 +509,7 @@ func TestReadYAMLConfig_ParsesGitCredentialKeys(t *testing.T) {
       source:
         git:
           repo: https://git.acme.com/acme/unset.git
-          token: ${PODIUM_TEST_UNSET_VAR}
+          token: ${PODIUM_TEST_UNSET_VAR:-}
     - id: team-absent
       source:
         git:

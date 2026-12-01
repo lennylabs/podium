@@ -23,6 +23,7 @@ import (
 //
 // Spec: §13.12
 var securityEnvs = []string{
+	"PODIUM_CONFIG_FILE",
 	"PODIUM_IDENTITY_PROVIDER",
 	"PODIUM_OAUTH_ISSUER",
 	"PODIUM_OAUTH_AUDIENCE",
@@ -67,6 +68,8 @@ var securityEnvs = []string{
 	"PODIUM_SIGSTORE_ROOT_MAX_AGE",
 	"PODIUM_NOTIFICATION_WEBHOOK_SECRET",
 	"PODIUM_WEBHOOK_ALLOWED_TARGETS",
+	"PODIUM_AUDIT_LOG_PATH",
+	"PODIUM_AUDIT_HEADERS_FILE",
 	"PODIUM_AUDIT_SIGNING_KEY_PATH",
 	"PODIUM_AUDIT_TLS_CA_FILE",
 	"PODIUM_AUDIT_TLS_CERT_FILE",
@@ -97,7 +100,8 @@ type intEnv struct {
 
 // intEnvs are the integer server settings that envInt and envInt64 read.
 // Each accepts the range envInt has always applied, from 0 up, apart from
-// the SMTP port, which is a port number. A value outside the range or that
+// the SMTP port, which is a port number, and the two vector settings §13.12
+// gives as a positive integer. A value outside the range or that
 // does not parse refuses the start rather than taking the default.
 //
 // Spec: §13.12
@@ -121,8 +125,8 @@ var intEnvs = []intEnv{
 	{"PODIUM_VECTOR_OUTBOX_BATCH", 0, math.MaxInt32},
 	{"PODIUM_VECTOR_OUTBOX_LAG_DEPTH", 0, math.MaxInt32},
 	{"PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS", 0, math.MaxInt32},
-	{"PODIUM_VECTOR_SEARCH_MAX_ROWS", 0, math.MaxInt32},
-	{"PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS", 0, math.MaxInt32},
+	{"PODIUM_VECTOR_SEARCH_MAX_ROWS", 1, math.MaxInt32},
+	{"PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS", 1, math.MaxInt32},
 	{"PODIUM_WEBHOOK_MAX_FAILURES", 0, math.MaxInt32},
 	{"PODIUM_NOTIFICATION_SMTP_PORT", 0, 65535},
 }
@@ -202,4 +206,98 @@ func intDisplay(name, effective string) string {
 		}
 	}
 	return effective
+}
+
+// The reasons a server variable is outside the security class and the
+// number rule, for exemptEnvs.
+const (
+	exemptSafeUnset        = "unset is no less safe than a refused start"
+	exemptStorage          = "unset selects local storage, or validate names the missing value of the selected backend; storage decides no admission"
+	exemptEmbedding        = "unset selects no embedding provider, the per-mode default, or a missing value that validate names"
+	exemptNotification     = "unset sends no notification"
+	exemptOwnResolver      = "a number whose own resolver refuses a value it cannot use"
+	exemptRefusedElsewhere = "the web UI sign-in guard refuses the start when sign-in is on and the value is missing"
+)
+
+// exemptEnvs are the server variables outside the security class and the
+// number rule, each with the reason. Together with securityEnvs, intEnvs,
+// durationEnvs, and PODIUM_WEBHOOK_RETRY_BACKOFF they classify every
+// variable the registry reads; TestEnvClassification_EveryVariable checks
+// that against the source.
+//
+// Spec: §13.12
+var exemptEnvs = map[string]string{
+	"PODIUM_IDP_GROUP_MAPPING":                   "in the security class; its parse refuses a white-space table with config.invalid_idp_group_mapping",
+	"PODIUM_ACCESS_LOG":                          "unset turns the access log on; " + exemptSafeUnset,
+	"PODIUM_AUDIT_QUEUE_MAX_BYTES":               "a number that pkg/audit refuses with config.audit_sink_unavailable",
+	"PODIUM_AUDIT_SAMPLE_RATES":                  "unset samples nothing, so every audit record is kept",
+	"PODIUM_AUDIT_SINK":                          "not read; pkg/audit names it in a refusal",
+	"PODIUM_BIND":                                "unset binds the loopback address",
+	"PODIUM_BOOTSTRAP_ADMINS":                    "unset grants no admin",
+	"PODIUM_OPERATOR_ADMINS":                     "unset grants no operator",
+	"PODIUM_INGEST_OFFLINE":                      "unset lints online; " + exemptSafeUnset,
+	"PODIUM_LAYER_PATH":                          "unset bootstraps no layer",
+	"PODIUM_NO_AUTOSTANDALONE":                   "read as a boolean, so white space reads as false, as before",
+	"PODIUM_STANDALONE":                          "read as a boolean; unset does not force standalone mode",
+	"PODIUM_OAUTH_AUTHORIZATION_ENDPOINT":        "advertised to clients only; token verification does not read it",
+	"PODIUM_PUBLIC_URL":                          "unset advertises http://<bind>",
+	"PODIUM_SCIM_STORE_PATH":                     "unset imports no earlier directory file",
+	"PODIUM_WEBHOOK_STORE_PATH":                  "unset keeps the webhook receivers in the default store",
+	"PODIUM_TRACING":                             "unset exports no traces",
+	"PODIUM_WEB_UI":                              "unset serves no web UI",
+	"PODIUM_WEB_UI_OAUTH_SCOPES":                 "unset requests the default scope set",
+	"PODIUM_WEB_UI_OAUTH_AUTHORIZATION_ENDPOINT": exemptRefusedElsewhere,
+	"PODIUM_WEB_UI_OAUTH_CLIENT_ID":              exemptRefusedElsewhere,
+	"PODIUM_WEB_UI_OAUTH_TOKEN_ENDPOINT":         exemptRefusedElsewhere,
+	"PODIUM_SCIM_MAX_BODY_BYTES":                 exemptOwnResolver,
+	"PODIUM_SHUTDOWN_TIMEOUT":                    exemptOwnResolver,
+	"PODIUM_USAGE_FLUSH_INTERVAL":                exemptOwnResolver,
+	"PODIUM_USAGE_MAX_CLIENT_KEYS":               exemptOwnResolver,
+	"PODIUM_USAGE_RETENTION_DAYS":                exemptOwnResolver,
+	"PODIUM_GIT_FETCH_TIMEOUT":                   exemptOwnResolver,
+	"PODIUM_GIT_FETCH_DEPTH":                     exemptOwnResolver,
+	"PODIUM_NOTIFICATION_PROVIDER":               exemptNotification,
+	"PODIUM_NOTIFICATION_SMTP_FROM":              exemptNotification,
+	"PODIUM_NOTIFICATION_SMTP_HOST":              exemptNotification,
+	"PODIUM_NOTIFICATION_SMTP_PASSWORD":          exemptNotification,
+	"PODIUM_NOTIFICATION_SMTP_TO":                exemptNotification,
+	"PODIUM_NOTIFICATION_SMTP_USERNAME":          exemptNotification,
+	"PODIUM_NOTIFICATION_WEBHOOK_URL":            exemptNotification,
+	"PODIUM_FILESYSTEM_ROOT":                     exemptStorage,
+	"PODIUM_OBJECT_STORE":                        exemptStorage,
+	"PODIUM_POSTGRES_DSN":                        exemptStorage,
+	"PODIUM_REGISTRY_STORE":                      exemptStorage,
+	"PODIUM_SQLITE_PATH":                         exemptStorage,
+	"PODIUM_S3_ACCESS_KEY_ID":                    exemptStorage,
+	"PODIUM_S3_BUCKET":                           exemptStorage,
+	"PODIUM_S3_ENDPOINT":                         exemptStorage,
+	"PODIUM_S3_FORCE_PATH_STYLE":                 exemptStorage,
+	"PODIUM_S3_REGION":                           exemptStorage,
+	"PODIUM_S3_SECRET_ACCESS_KEY":                exemptStorage,
+	"PODIUM_EMBEDDING_MODEL":                     exemptEmbedding,
+	"PODIUM_EMBEDDING_PROVIDER":                  exemptEmbedding,
+	"PODIUM_NO_EMBEDDINGS":                       exemptEmbedding,
+	"PODIUM_VECTOR_BACKEND":                      exemptEmbedding,
+	"PODIUM_PGVECTOR_DSN":                        exemptEmbedding,
+	"PODIUM_COHERE_MODEL":                        exemptEmbedding,
+	"PODIUM_OLLAMA_MODEL":                        exemptEmbedding,
+	"PODIUM_OLLAMA_URL":                          exemptEmbedding,
+	"PODIUM_OPENAI_BASE_URL":                     exemptEmbedding,
+	"PODIUM_OPENAI_MODEL":                        exemptEmbedding,
+	"PODIUM_OPENAI_ORG":                          exemptEmbedding,
+	"PODIUM_VOYAGE_MODEL":                        exemptEmbedding,
+	"PODIUM_PINECONE_API_KEY":                    exemptEmbedding,
+	"PODIUM_PINECONE_CONTROL_PLANE":              exemptEmbedding,
+	"PODIUM_PINECONE_HOST":                       exemptEmbedding,
+	"PODIUM_PINECONE_INDEX":                      exemptEmbedding,
+	"PODIUM_PINECONE_INFERENCE_MODEL":            exemptEmbedding,
+	"PODIUM_PINECONE_NAMESPACE":                  exemptEmbedding,
+	"PODIUM_QDRANT_API_KEY":                      exemptEmbedding,
+	"PODIUM_QDRANT_COLLECTION":                   exemptEmbedding,
+	"PODIUM_QDRANT_INFERENCE_MODEL":              exemptEmbedding,
+	"PODIUM_QDRANT_URL":                          exemptEmbedding,
+	"PODIUM_WEAVIATE_API_KEY":                    exemptEmbedding,
+	"PODIUM_WEAVIATE_COLLECTION":                 exemptEmbedding,
+	"PODIUM_WEAVIATE_URL":                        exemptEmbedding,
+	"PODIUM_WEAVIATE_VECTORIZER":                 exemptEmbedding,
 }

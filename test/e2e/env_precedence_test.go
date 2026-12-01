@@ -112,6 +112,7 @@ func TestServe_WhiteSpaceSecurityVariableRefusesStart(t *testing.T) {
 		"PODIUM_SIGSTORE_ROOT_MAX_AGE", "PODIUM_NOTIFICATION_WEBHOOK_SECRET", "PODIUM_WEBHOOK_ALLOWED_TARGETS",
 		"PODIUM_AUDIT_SIGNING_KEY_PATH", "PODIUM_AUDIT_TLS_CA_FILE", "PODIUM_AUDIT_TLS_CERT_FILE",
 		"PODIUM_AUDIT_TLS_KEY_FILE", "PODIUM_PII_REDACTION",
+		"PODIUM_CONFIG_FILE", "PODIUM_AUDIT_LOG_PATH", "PODIUM_AUDIT_HEADERS_FILE",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -124,4 +125,61 @@ func TestServe_WhiteSpaceSecurityVariableRefusesStart(t *testing.T) {
 		t.Parallel()
 		vbExpectRefuseToStart(t, reg, "config.invalid_idp_group_mapping", "PODIUM_IDP_GROUP_MAPPING=   ")
 	})
+}
+
+// Spec: §13.12 — a ${NAME} reference in registry.yaml whose variable is
+// unset, empty, or white space alone refuses the start, in a security key
+// and in any other key. The registry substituted the empty string, so
+// identity_provider.type: "${IDP_TYPE}" with IDP_TYPE unset or blank
+// started with no identity provider.
+func TestServe_UnsetInterpolationRefusesStart(t *testing.T) {
+	t.Parallel()
+	reg := vbReg(t)
+	for _, tc := range []struct{ name, body, env string }{
+		{"identity type unset", "registry:\n  identity_provider:\n    type: \"${PODIUM_E2E_IDP_TYPE}\"\n", ""},
+		{"identity type blank", "registry:\n  identity_provider:\n    type: \"${PODIUM_E2E_IDP_TYPE}\"\n", "PODIUM_E2E_IDP_TYPE=  "},
+		{"identity type empty", "registry:\n  identity_provider:\n    type: \"${PODIUM_E2E_IDP_TYPE}\"\n", "PODIUM_E2E_IDP_TYPE="},
+		{"any key", "registry:\n  discovery:\n    notable_count: ${PODIUM_E2E_NOTABLE}\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfgFile := filepath.Join(t.TempDir(), "registry.yaml")
+			if err := os.WriteFile(cfgFile, []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write registry.yaml: %v", err)
+			}
+			extra := []string{"PODIUM_CONFIG_FILE=" + cfgFile}
+			if tc.env != "" {
+				extra = append(extra, tc.env)
+			}
+			vbExpectRefuseToStart(t, reg, "which holds no value", extra...)
+		})
+	}
+}
+
+// Spec: §13.12 — a ${NAME:-default} reference takes its default when the
+// variable holds no value, so the registry starts.
+func TestServe_InterpolationDefaultStarts(t *testing.T) {
+	t.Parallel()
+	cfgFile := filepath.Join(t.TempDir(), "registry.yaml")
+	if err := os.WriteFile(cfgFile, []byte("registry:\n  discovery:\n    notable_count: ${PODIUM_E2E_NOTABLE:-4}\n"), 0o600); err != nil {
+		t.Fatalf("write registry.yaml: %v", err)
+	}
+	srv := startServerArgs(t, vbServerEnv(t, "PODIUM_CONFIG_FILE="+cfgFile), "serve", "--standalone", "--layer-path", vbReg(t))
+	if st := getStatus(t, srv.BaseURL+"/healthz"); st != http.StatusOK {
+		t.Fatalf("healthz = %d, want 200", st)
+	}
+}
+
+// Spec: §13.12 — PODIUM_VECTOR_SEARCH_MAX_ROWS and
+// PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS take a positive integer, so 0
+// refuses the start. 0 selected the default.
+func TestServe_ZeroVectorSettingRefusesStart(t *testing.T) {
+	t.Parallel()
+	reg := vbReg(t)
+	for _, name := range []string{"PODIUM_VECTOR_SEARCH_MAX_ROWS", "PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vbExpectRefuseToStart(t, reg, name+" must be an integer of 1 or more", name+"=0")
+		})
+	}
 }

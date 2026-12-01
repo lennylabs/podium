@@ -385,22 +385,50 @@ type yamlReadOnly struct {
 	ProbeInterval int `yaml:"probe_interval_seconds,omitempty"`
 }
 
-// envInterpolationRE matches the §13.12 `${ENV_VAR}` interpolation form. Only
-// the brace form is recognized so a bare `$` in a DSN or password survives.
-var envInterpolationRE = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+// envInterpolationRE matches the §13.12 `${ENV_VAR}` interpolation form and
+// its `${ENV_VAR:-default}` variant. Only the brace form is recognized, so a
+// bare `$` in a DSN or password survives. Group 2 is set when the reference
+// carries a default, and group 3 is that default, possibly empty.
+var envInterpolationRE = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
 
-// expandEnvVars resolves `${ENV_VAR}` references in one scalar value. An
-// unset variable expands to the empty string, matching standard
-// environment-substitution tools; the resulting empty required value is then
-// named by validate (§13.12: "refuses to start when a backend is selected but
-// its required values are missing"). The replacement is a single pass, so a
-// variable's value that itself holds `${...}` is not expanded again.
+// expandEnvVars resolves the `${ENV_VAR}` references in one scalar value and
+// returns the variables that hold no value. §13.12 refuses such a reference,
+// because a key it leaves empty would configure nothing, so a blank
+// IDP_TYPE behind `identity_provider.type` would start a registry with no
+// identity provider. A reference with a default takes the default instead.
+// A variable holds no value when it is unset, empty, or white space alone,
+// as envValue reads it. The replacement is a single pass, so a variable's
+// value that itself holds `${...}` is not expanded again.
 //
 // Spec: §13.12
-func expandEnvVars(value string) string {
-	return envInterpolationRE.ReplaceAllStringFunc(value, func(match string) string {
-		return envValue(envInterpolationRE.FindStringSubmatch(match)[1])
+func expandEnvVars(value string) (string, []string) {
+	var missing []string
+	out := envInterpolationRE.ReplaceAllStringFunc(value, func(match string) string {
+		m := envInterpolationRE.FindStringSubmatch(match)
+		if v := envValue(m[1]); v != "" {
+			return v
+		}
+		if m[2] != "" {
+			return m[3]
+		}
+		missing = append(missing, m[1])
+		return ""
 	})
+	return out, missing
+}
+
+// unsetReferenceError is the config.invalid refusal of a `${NAME}` reference
+// whose variable holds no value. It names the file, the line, and the
+// variable, and no value, since there is none.
+//
+// Spec: §13.12
+type unsetReferenceError struct {
+	line int
+	name string
+}
+
+func (e unsetReferenceError) Error() string {
+	return fmt.Sprintf("line %d references ${%s}, which holds no value; set %s, or write ${%s:-default} for a value that may be absent", e.line, e.name, e.name, e.name)
 }
 
 // interpolateScalars applies expandEnvVars to every scalar value under n,
@@ -410,22 +438,27 @@ func expandEnvVars(value string) string {
 // `abc`, a leading `*` read as an alias, and a `'` ended a single-quoted
 // scalar early. Mapping keys keep their text, and an alias node is skipped
 // because the node it names is visited where it is defined, so no value is
-// expanded twice.
+// expanded twice. It returns the first reference that holds no value.
 //
 // Spec: §13.12
-func interpolateScalars(n *yaml.Node) {
+func interpolateScalars(n *yaml.Node) error {
 	switch n.Kind {
 	case yaml.DocumentNode, yaml.SequenceNode:
 		for _, c := range n.Content {
-			interpolateScalars(c)
+			if err := interpolateScalars(c); err != nil {
+				return err
+			}
 		}
 	case yaml.MappingNode:
 		for i := 1; i < len(n.Content); i += 2 {
-			interpolateScalars(n.Content[i])
+			if err := interpolateScalars(n.Content[i]); err != nil {
+				return err
+			}
 		}
 	case yaml.ScalarNode:
-		interpolateScalar(n)
+		return interpolateScalar(n)
 	}
+	return nil
 }
 
 // interpolateScalar expands the references in one scalar node. A quoted,
@@ -433,23 +466,28 @@ func interpolateScalars(n *yaml.Node) {
 // plain scalar is resolved again from its new text, as if that text had been
 // written unquoted, so `${PORT}` can still set an integer key; a non-empty
 // result that would resolve to null is kept a string, so a value such as `~`
-// is never read as an absent one. An empty plain result resolves to null, as
-// an empty unquoted value does.
+// is never read as an absent one. An empty plain result, which only a
+// default such as `${NAME:-}` can produce, resolves to null, as an empty
+// unquoted value does.
 //
 // Spec: §13.12
-func interpolateScalar(n *yaml.Node) {
-	expanded := expandEnvVars(n.Value)
+func interpolateScalar(n *yaml.Node) error {
+	expanded, missing := expandEnvVars(n.Value)
+	if len(missing) > 0 {
+		return unsetReferenceError{line: n.Line, name: missing[0]}
+	}
 	if expanded == n.Value {
-		return
+		return nil
 	}
 	n.Value = expanded
 	if n.Style&(yaml.TaggedStyle|yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
-		return
+		return nil
 	}
 	n.Tag = ""
 	if expanded != "" && n.ShortTag() == "!!null" {
 		n.Tag = "!!str"
 	}
+	return nil
 }
 
 // readYAMLConfig loads ~/.podium/registry.yaml (or PODIUM_CONFIG_FILE
@@ -479,7 +517,9 @@ func readYAMLConfig() (*yamlConfig, error) {
 		// An empty file holds no document and configures nothing.
 		return &out.Registry, nil
 	}
-	interpolateScalars(&doc)
+	if err := interpolateScalars(&doc); err != nil {
+		return nil, fmt.Errorf("config.invalid: registry configuration %s %w", path, err)
+	}
 	if err := yamlsafe.Decode(&doc, &out); err != nil {
 		return nil, configFileParseError(path, err)
 	}
