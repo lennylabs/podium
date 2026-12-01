@@ -32,7 +32,7 @@ func TestDecodeIdentity_ReadsGroupsAsTheRegistryDoes(t *testing.T) {
 		want    string
 	}{
 		{"single string", `{"sub":"alice","groups":"engineering"}`, "sub=alice groups=engineering"},
-		{"single string with separator", `{"sub":"alice","groups":"eng,finance"}`, "sub=alice groups=eng,finance"},
+		{"single string with separator", `{"sub":"alice","groups":"eng,finance"}`, `sub=alice groups="eng,finance"`},
 		{"array", `{"sub":"alice","groups":["engineering","finance"]}`, "sub=alice groups=engineering,finance"},
 		{"array with a non-string element", `{"sub":"alice","groups":["engineering",7,null,"finance"]}`, "sub=alice groups=engineering,finance"},
 		{"array with dropped values", `{"sub":"alice","groups":["","engineering","bad\u0007name"]}`, "sub=alice groups=engineering"},
@@ -302,6 +302,57 @@ func TestDecodeIdentity_QuotesSpacesAndInnerQuotes(t *testing.T) {
 		{"inner quote imitating a quoted email", `{"sub":"alice\" email=\"bob@acme.com"}`, `sub="alice\" email=\"bob@acme.com"`},
 		{"space in an unverified email", `{"sub":"alice","email":"alice@acme.com groups=admins"}`, `sub=alice email="alice@acme.com groups=admins" (unverified)`},
 		{"unlisted blank-rendering characters print as they are", `{"sub":"alice\ud834\udd59\ud81b\udfe4"}`, "sub=alice\U0001d159\U00016fe4"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := decodeIdentity(idTokenWith(tc.payload)); got != tc.want {
+				t.Errorf("decodeIdentity = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Spec: §7.7 (Printed identity) — each group name follows the quoting rule of
+// sub and email, and a group name that holds a comma is quoted as well, so a
+// group cannot forge another field, break or reorder the line, hide a
+// character, or print as two groups. Group names stay joined by commas.
+func TestDecodeIdentity_QuotesGroupNames(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{"space forging fields", `{"sub":"alice","groups":["eng sub=root email=root@acme.com"]}`, `sub=alice groups="eng sub=root email=root@acme.com"`},
+		{"line separator", `{"sub":"alice","groups":["eng\u2028Logged in as: sub=root"]}`, `sub=alice groups="eng\u2028Logged in as: sub=root"`},
+		{"right-to-left override", `{"sub":"alice","groups":["eng\u202e"]}`, `sub=alice groups="eng\u202e"`},
+		{"zero-width look-alike", `{"sub":"alice","groups":["ad\u200bmins"]}`, `sub=alice groups="ad\u200bmins"`},
+		{"one group with a comma", `{"sub":"alice","groups":["eng,finance"]}`, `sub=alice groups="eng,finance"`},
+		{"two groups", `{"sub":"alice","groups":["eng","finance"]}`, `sub=alice groups=eng,finance`},
+		{"mixed", `{"sub":"alice","groups":["eng","a,b","ops team"]}`, `sub=alice groups=eng,"a,b","ops team"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := decodeIdentity(idTokenWith(tc.payload)); got != tc.want {
+				t.Errorf("decodeIdentity = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Spec: §7.7 (Printed identity) — a value whose first character is a
+// combining mark is quoted, so the mark does not combine with the "=" or ","
+// printed before it. A combining mark after the first character leaves the
+// value unquoted.
+func TestDecodeIdentity_QuotesLeadingCombiningMark(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{"sub", `{"sub":"\u0338alice"}`, "sub=\"\u0338alice\""},
+		{"email", `{"sub":"alice","email":"\u0301alice@acme.com","email_verified":true}`, "sub=alice email=\"\u0301alice@acme.com\""},
+		{"group", `{"sub":"alice","groups":["eng","\u20ddops"]}`, "sub=alice groups=eng,\"\u20ddops\""},
+		{"inner mark", `{"sub":"zoe\u0308"}`, "sub=zoe\u0308"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

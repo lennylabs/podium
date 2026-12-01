@@ -356,13 +356,18 @@ func decodeIdentity(idToken string) string {
 		}
 	}
 	if groups := identity.GroupsFromClaim(claims["groups"]); len(groups) > 0 {
-		add("groups=" + strings.Join(groups, ","))
+		printed := make([]string, len(groups))
+		for i, g := range groups {
+			printed[i] = printableGroup(g)
+		}
+		add("groups=" + strings.Join(printed, ","))
 	}
 	return b.String()
 }
 
 // printableClaim returns a claim value for the identity line. A value is
-// returned unchanged when it is valid UTF-8 and holds no rune for which
+// returned unchanged when claimPrintsAsIs reports true: it is valid UTF-8,
+// does not begin with a combining mark, and holds no rune for which
 // claimRuneForcesQuote reports true. Any other value is returned
 // double-quoted: the double quote and the backslash are escaped with a
 // backslash, an invalid byte is written as \xNN, every other listed rune
@@ -384,6 +389,24 @@ func printableClaim(v string) string {
 	if claimPrintsAsIs(v) {
 		return v
 	}
+	return quoteClaim(v)
+}
+
+// printableGroup returns a group name for the identity line: as
+// printableClaim returns a value, and quoted as well when it holds a comma,
+// because the line joins group names with commas and an unquoted "eng,finance"
+// would print as two groups.
+//
+// Spec: §7.7 (Printed identity)
+func printableGroup(g string) string {
+	if strings.ContainsRune(g, ',') {
+		return quoteClaim(g)
+	}
+	return printableClaim(g)
+}
+
+// quoteClaim writes v as the double-quoted form printableClaim describes.
+func quoteClaim(v string) string {
 	var b strings.Builder
 	b.WriteByte('"')
 	for i := 0; i < len(v); {
@@ -411,9 +434,15 @@ func printableClaim(v string) string {
 	return b.String()
 }
 
-// claimPrintsAsIs reports whether printableClaim returns v unchanged.
+// claimPrintsAsIs reports whether printableClaim returns v unchanged: v is
+// valid UTF-8, its first rune is not a combining mark (category M), which
+// would combine with the "=" or "," printed before it, and it holds no rune
+// claimRuneForcesQuote lists.
 func claimPrintsAsIs(v string) bool {
 	if !utf8.ValidString(v) {
+		return false
+	}
+	if first, _ := utf8.DecodeRuneInString(v); unicode.Is(unicode.M, first) {
 		return false
 	}
 	return strings.IndexFunc(v, claimRuneForcesQuote) < 0
