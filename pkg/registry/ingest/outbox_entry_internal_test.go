@@ -40,18 +40,18 @@ type failingEdges struct{ store.Store }
 
 var errEdges = errors.New("edges unavailable")
 
-func (failingEdges) PutDependency(context.Context, string, store.DependencyEdge) error {
+func (failingEdges) PutDependency(context.Context, string, store.DependencyEdge, string) error {
 	return errEdges
 }
 
 // Spec: §4.7.3 — an edge the store refuses fails the write of the edges.
 func TestPutEdges_StoreError(t *testing.T) {
 	t.Parallel()
-	err := putEdges(context.Background(), failingEdges{store.NewMemory()}, "t", []store.DependencyEdge{{From: "a", To: "b", Kind: "delegates_to"}})
+	err := putEdges(context.Background(), failingEdges{store.NewMemory()}, Request{TenantID: "t"}, []store.DependencyEdge{{From: "a", To: "b", Kind: "delegates_to"}})
 	if !errors.Is(err, errEdges) {
 		t.Errorf("err = %v, want the store error", err)
 	}
-	if err := putEdges(context.Background(), failingEdges{store.NewMemory()}, "t", nil); err != nil {
+	if err := putEdges(context.Background(), failingEdges{store.NewMemory()}, Request{TenantID: "t"}, nil); err != nil {
 		t.Errorf("no edges: err = %v, want nil", err)
 	}
 }

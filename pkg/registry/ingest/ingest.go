@@ -230,7 +230,7 @@ type Request struct {
 	// "Domain embeddings") into the domain index that search_domains
 	// queries. Set alongside Embedder to embed domains at ingest; nil
 	// leaves search_domains BM25-only. The wiring closure supplies the
-	// reserved domain version sentinel, so ingest stays unaware of it.
+	// reserved domain version, so ingest stays unaware of it.
 	DomainVectorPut DomainVectorPutFunc
 	// PublishEvent fires §7.6 change events as artifacts ingest.
 	// Optional: when nil, ingest stays silent. Per-artifact:
@@ -376,11 +376,15 @@ type VectorPutFunc func(ctx context.Context, tenantID, artifactID, version strin
 // search index.
 type VectorDeleteFunc func(ctx context.Context, tenantID, artifactID, version string) error
 
-// DomainVectorPutFunc persists the embedding for one domain projection,
-// keyed by (tenant, domain path). The §4.7 domain index reuses the same
-// vector backend as artifacts under a reserved version sentinel; the
-// wiring closure supplies that sentinel so ingest need not know it.
-type DomainVectorPutFunc func(ctx context.Context, tenantID, domainPath string, vec []float32) error
+// DomainVectorPutFunc persists the embedding for one layer's DOMAIN.md
+// projection, keyed by (tenant, layer, domain path). The §4.7 domain index
+// reuses the same vector backend as artifacts under a reserved version that
+// names the layer; the wiring closure builds that version so ingest need not
+// know it. The layer is part of the key, so a DOMAIN.md in one layer never
+// replaces the embedding of another layer's DOMAIN.md at the same path. A nil
+// vec deletes the layer's row for the path; ingest passes one when the
+// DOMAIN.md has nothing to embed or its embedding fails (§4.7).
+type DomainVectorPutFunc func(ctx context.Context, tenantID, layerID, domainPath string, vec []float32) error
 
 // ResourcePutFunc uploads one bundled resource's bytes to the §7.2
 // data-plane object store, keyed by its content hash. Wraps
@@ -818,11 +822,25 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 		placer := &manifestPlacer{st: st, req: req, rec: rec, mr: &mr, exempt: exempt,
 			take: exempt != nil && (len(exempt) > 0 || stored[req.LayerID])}
 		placed, err := placer.place(ctx, rowsByID)
+		if errors.Is(err, store.ErrIngestSuperseded) {
+			// Spec: §7.3.1 (Removed artifacts) — a later claim or an
+			// unregister superseded the cycle at this version's write: it
+			// stores and removes nothing more.
+			res.Removed, res.Superseded = []string{}, true
+			return res, nil
+		}
 		if err != nil {
 			return nil, err
 		}
 		if placed.idempotent {
-			if err := placer.takeUnchanged(ctx, rowsByID); err != nil {
+			err := placer.takeUnchanged(ctx, rowsByID)
+			if errors.Is(err, store.ErrIngestSuperseded) {
+				// Spec: §4.6, §7.3.1 (Removed artifacts) — the takeover
+				// applies only under the cycle's claim.
+				res.Removed, res.Superseded = []string{}, true
+				return res, nil
+			}
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -838,13 +856,8 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 			res.Idempotent++
 			res.Ingested = append(res.Ingested, IngestedArtifact{ArtifactID: mr.ArtifactID, Version: mr.Version})
 			plan.version(&rec, mr.ArtifactID, mr.Version, att.versionOutcome(verdict, rec.ID, true, now), storedRow(rowsByID, mr.ArtifactID, mr.Version))
-			// Spec: §4.6 (Collisions), §4.7.3 — the takeover deleted the edges
-			// recorded for the ID, so the unchanged version writes its own.
-			if len(placer.taken) > 0 {
-				if err := putEdges(ctx, st, req.TenantID, edgesFor(rec.Artifact, rec.ID, serverIDs)); err != nil {
-					return nil, err
-				}
-			}
+			// Spec: §4.6 (Collisions) — the takeover keeps the layer's own
+			// edges for the ID, so an unchanged version records none again.
 			continue
 		}
 		// Spec: §4.7.11 (Attestation outcome) — a version the cycle stores
@@ -916,8 +929,18 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 			}
 		}
 
-		// Populate cross-type dependency edges for §4.7.3.
-		if err := putEdges(ctx, st, req.TenantID, edgesFor(rec.Artifact, rec.ID, serverIDs)); err != nil {
+		// Populate cross-type dependency edges for §4.7.3. Each edge names
+		// the layer and is written under the cycle's claim, so an edge of a
+		// cycle an unregister superseded is not recorded and an edge follows
+		// its layer through unregister, restore, and purge.
+		//
+		// Spec: §7.3.1 (Removed artifacts), §8.4
+		err = putEdges(ctx, st, req, edgesFor(rec.Artifact, rec.ID, serverIDs))
+		if errors.Is(err, store.ErrIngestSuperseded) {
+			res.Removed, res.Superseded = []string{}, true
+			return res, nil
+		}
+		if err != nil {
 			return nil, err
 		}
 
@@ -1119,7 +1142,7 @@ func (p *manifestPlacer) takeUnchanged(ctx context.Context, rowsByID map[string]
 	if !p.takes() || len(p.placementRows(rowsByID[p.mr.ArtifactID])) == len(rowsByID[p.mr.ArtifactID]) {
 		return nil
 	}
-	taken, err := p.st.TakeArtifact(ctx, p.req.TenantID, p.mr.ArtifactID, nil, nil)
+	taken, err := p.st.TakeArtifact(ctx, p.req.TenantID, p.mr.ArtifactID, nil, nil, p.claim())
 	if err != nil {
 		return fmt.Errorf("ingest: take %s from user-defined layers: %w", p.mr.ArtifactID, err)
 	}
@@ -1266,12 +1289,20 @@ func (p *manifestPlacer) commit(ctx context.Context) error {
 	if !p.takes() {
 		return commitManifest(ctx, p.st, p.req, *p.mr)
 	}
-	taken, err := p.st.TakeArtifact(ctx, p.req.TenantID, p.mr.ArtifactID, p.mr, outboxEntry(p.st, p.req, *p.mr))
+	taken, err := p.st.TakeArtifact(ctx, p.req.TenantID, p.mr.ArtifactID, p.mr, outboxEntry(p.st, p.req, *p.mr), p.claim())
 	if err != nil {
 		return err
 	}
 	p.taken = taken
 	return nil
+}
+
+// claim is the cycle's claim on its layer, which the §4.6 takeover checks in
+// its transaction as every version write of the cycle does.
+//
+// Spec: §7.3.1 (Removed artifacts), §4.6 (Collisions)
+func (p *manifestPlacer) claim() store.LayerClaim {
+	return store.LayerClaim{Layer: p.req.LayerID, Claim: p.req.IngestClaim}
 }
 
 // fillPackageDigest stores the record's package digest on an unchanged
@@ -1395,12 +1426,16 @@ func (p *manifestPlacer) prepare(ctx context.Context) (*RejectedArtifact, error)
 // commits the manifest and a vector_pending row atomically, so an external
 // backend is reconciled asynchronously without ingest blocking on it. With no
 // embedding text, or a store that does not implement the outbox, or the inline
-// path, it falls back to a plain PutManifest.
+// path, it falls back to a plain put. Either write applies only while the
+// layer holds the cycle's claim, so a cycle that a later claim or an
+// unregister superseded stores nothing more and gets store.ErrIngestSuperseded.
+//
+// Spec: §7.3.1 (Removed artifacts)
 func commitManifest(ctx context.Context, st store.Store, req Request, mr store.ManifestRecord) error {
 	if pending := outboxEntry(st, req, mr); pending != nil {
-		return st.(store.VectorOutbox).PutManifestWithVectorPending(ctx, mr, *pending)
+		return st.(store.VectorOutbox).PutManifestWithVectorPending(ctx, mr, *pending, req.IngestClaim)
 	}
-	return st.PutManifest(ctx, mr)
+	return st.PutManifestClaimed(ctx, mr, req.IngestClaim)
 }
 
 // outboxEntry returns the §4.7 outbox row the commit of mr writes beside the
@@ -1428,10 +1463,15 @@ func outboxEntry(st store.Store, req Request, mr store.ManifestRecord) *store.Ve
 	}
 }
 
-// putEdges records the §4.7.3 dependency edges of one artifact.
-func putEdges(ctx context.Context, st store.Store, tenantID string, edges []store.DependencyEdge) error {
+// putEdges records the §4.7.3 dependency edges of one artifact under the
+// cycle's layer and claim; a cycle a later claim or an unregister superseded
+// records none and gets store.ErrIngestSuperseded.
+//
+// Spec: §7.3.1 (Removed artifacts), §8.4
+func putEdges(ctx context.Context, st store.Store, req Request, edges []store.DependencyEdge) error {
 	for _, edge := range edges {
-		if err := st.PutDependency(ctx, tenantID, edge); err != nil {
+		edge.Layer = req.LayerID
+		if err := st.PutDependency(ctx, req.TenantID, edge, req.IngestClaim); err != nil {
 			return err
 		}
 	}
@@ -1456,26 +1496,39 @@ func embedAndStore(ctx context.Context, req Request, mr store.ManifestRecord) er
 }
 
 // embedDomain composes the §4.7 domain projection from a DOMAIN.md
-// record and upserts its embedding into the domain index. Malformed
-// frontmatter is skipped (the linter reports it at ingest); a domain with
-// no projectable text (e.g. an include-only DOMAIN.md) is a no-op.
+// record and upserts its embedding into the domain index. A DOMAIN.md with
+// malformed frontmatter (the linter reports it at ingest) or with no
+// projectable text (e.g. an include-only DOMAIN.md), and one whose embedding
+// or write fails, has its layer's row for the path deleted instead, so the
+// path never ranks by text the file no longer holds.
+//
+// Spec: §4.7
 func embedDomain(ctx context.Context, req Request, dr store.DomainRecord) error {
-	d, err := manifest.ParseDomain(dr.Raw)
-	if err != nil {
-		return nil
+	text := ""
+	if d, err := manifest.ParseDomain(dr.Raw); err == nil {
+		text = domainpkg.EmbeddingProjection(d)
 	}
-	text := domainpkg.EmbeddingProjection(d)
 	if text == "" {
-		return nil
+		return deleteDomainVector(ctx, req, dr, nil)
 	}
 	vec, err := req.Embedder(ctx, text)
 	if err != nil {
-		return fmt.Errorf("embed: %w", err)
+		return deleteDomainVector(ctx, req, dr, fmt.Errorf("embed: %w", err))
 	}
-	if err := req.DomainVectorPut(ctx, dr.TenantID, dr.Path, vec); err != nil {
-		return fmt.Errorf("vector put: %w", err)
+	if err := req.DomainVectorPut(ctx, dr.TenantID, dr.Layer, dr.Path, vec); err != nil {
+		return deleteDomainVector(ctx, req, dr, fmt.Errorf("vector put: %w", err))
 	}
 	return nil
+}
+
+// deleteDomainVector deletes the layer's domain row for dr's path through
+// DomainVectorPut with a nil vector and returns cause joined with any
+// deletion error.
+func deleteDomainVector(ctx context.Context, req Request, dr store.DomainRecord, cause error) error {
+	if err := req.DomainVectorPut(ctx, dr.TenantID, dr.Layer, dr.Path, nil); err != nil {
+		return errors.Join(cause, fmt.Errorf("vector delete: %w", err))
+	}
+	return cause
 }
 
 // walkLayer enumerates every artifact package in the snapshot by the §4.2

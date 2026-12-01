@@ -37,7 +37,7 @@ func enqueue(t *testing.T, st store.VectorOutbox, id, version string, at time.Ti
 	t.Helper()
 	rec := store.ManifestRecord{TenantID: "default", ArtifactID: id, Version: version, ContentHash: "sha256:" + id, Type: "agent", Description: "d"}
 	p := store.VectorPending{TenantID: "default", ArtifactID: id, Version: version, Text: "embed " + id, EnqueuedAt: at, NextRetryAt: at}
-	if err := st.PutManifestWithVectorPending(context.Background(), rec, p); err != nil {
+	if err := st.PutManifestWithVectorPending(context.Background(), rec, p, ""); err != nil {
 		t.Fatalf("enqueue %s: %v", id, err)
 	}
 }

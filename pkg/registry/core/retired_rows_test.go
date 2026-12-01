@@ -186,7 +186,13 @@ func rtSeed(t *testing.T, st store.Store, cause string, letters ...string) map[s
 	}
 	for _, letter := range letters {
 		if e, ok := edges[letter]; ok {
-			if err := st.PutDependency(ctx, rtTenant, e); err != nil {
+			// An ingest records an edge under its version's layer (§8.4).
+			for _, rec := range out {
+				if rec.ArtifactID == e.From {
+					e.Layer = rec.Layer
+				}
+			}
+			if err := st.PutDependency(ctx, rtTenant, e, ""); err != nil {
 				t.Fatalf("PutDependency %s->%s: %v", e.From, e.To, err)
 			}
 		}

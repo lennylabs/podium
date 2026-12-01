@@ -44,6 +44,19 @@ func seedUpgradedStore(t *testing.T, sqlitePath string) {
 	if !ok {
 		t.Fatalf("the first start stored no %s row", upgradeParentID)
 	}
+	// The legacy layer is registered before its rows are stored: a start
+	// soft-deletes a row whose layer the store does not hold (§8.4). It is a
+	// git layer, which no start ingests, so its rows stay as seeded.
+	layers, err := st.ListLayerConfigs(context.Background(), parent.TenantID)
+	if err != nil || len(layers) == 0 {
+		t.Fatalf("the first start registered no layer: %v", err)
+	}
+	legacy := layers[0]
+	legacy.ID, legacy.SourceType, legacy.LocalPath = upgradeLegacyLayer, "git", ""
+	legacy.Repo, legacy.Ref, legacy.CreatedAt = "https://example.invalid/acme/legacy.git", "main", time.Time{}
+	if err := st.PutLayerConfig(context.Background(), legacy); err != nil {
+		t.Fatalf("register the legacy layer: %v", err)
+	}
 	rows := map[string]string{
 		upgradeChildID:   "---\ntype: agent\nversion: 1.0.0\nextends: " + upgradeParentID + "\ndescription: A child an earlier release merged.\n---\n\nChild body.\n",
 		upgradeControlID: "---\ntype: agent\nversion: 1.0.0\ndescription: A plain row in the legacy layer.\n---\n\nPlain body.\n",

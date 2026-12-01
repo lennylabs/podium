@@ -11,7 +11,7 @@ import (
 
 // takeoverStore is the part of a store this test drives.
 type takeoverStore interface {
-	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending) ([]store.TakenRow, error)
+	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending, claim store.LayerClaim) ([]store.TakenRow, error)
 	CreateTenant(ctx context.Context, t store.Tenant) error
 	Close() error
 }
@@ -51,7 +51,7 @@ func TestTakeArtifact_ClosedStore(t *testing.T) {
 				t.Fatalf("Close: %v", err)
 			}
 			put := store.ManifestRecord{TenantID: "t", ArtifactID: "x", Version: "1.0.0", Layer: "org", ContentHash: "sha256:x"}
-			if _, err := s.TakeArtifact(ctx, "t", "x", &put, nil); err == nil {
+			if _, err := s.TakeArtifact(ctx, "t", "x", &put, nil, store.LayerClaim{}); err == nil {
 				t.Errorf("closed store: got nil, want an error")
 			}
 		})

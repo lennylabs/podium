@@ -41,12 +41,12 @@ func (s *retryFaultStore) ListDeletedLayerConfigs(ctx context.Context, tenantID 
 	return s.Store.ListDeletedLayerConfigs(ctx, tenantID)
 }
 
-func (s *retryFaultStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending) ([]store.TakenRow, error) {
+func (s *retryFaultStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending, claim store.LayerClaim) ([]store.TakenRow, error) {
 	if put != nil && s.refuse {
 		s.refused = true
 		return nil, store.ErrImmutableViolation
 	}
-	return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending)
+	return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending, claim)
 }
 
 func (s *retryFaultStore) GetManifest(ctx context.Context, tenantID, artifactID, version string) (store.ManifestRecord, error) {

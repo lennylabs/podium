@@ -275,6 +275,11 @@ type DependencyEdge struct {
 	From string
 	To   string
 	Kind string // "delegates_to" | "mcpServers"
+	// Layer is the layer whose version recorded the edge. The edge follows
+	// that layer's lifecycle: an unregister tombstones it, a restore serves
+	// it again, and the purge deletes it (§8.4). An edge an earlier release
+	// stored names no layer.
+	Layer string
 }
 
 // indexedEdgeKindsSQL is the predicate the SQL stores apply to every
@@ -298,6 +303,14 @@ type AdminGrant struct {
 	UserID  string
 	OrgID   string
 	Granted time.Time
+}
+
+// LayerClaim names the §7.3.1 ingest claim a store write applies under: the
+// layer and the claim the layer must hold. An empty Claim writes
+// unconditionally.
+type LayerClaim struct {
+	Layer string
+	Claim string
 }
 
 // TakenRow is one manifest row the §4.6 takeover deleted: the user-defined
@@ -520,6 +533,17 @@ type Store interface {
 
 	// Manifests
 	PutManifest(ctx context.Context, rec ManifestRecord) error
+	// PutManifestClaimed puts rec as PutManifest does, in one store write
+	// that applies only while the live layer rec.Layer holds claim
+	// (ClaimLayerIngest). It returns ErrIngestSuperseded, writing nothing,
+	// otherwise, which covers a layer a later cycle claimed and one an
+	// unregister soft-deleted, because DeleteLayerConfig clears the claim.
+	// An empty claim puts unconditionally. An ingest cycle stores and
+	// restores every version through it (§7.3.1 Removed artifacts).
+	PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string) error
+	// GetManifest and ListManifests return the live rows only: they exclude
+	// a soft-deleted row and every row whose layer the store holds
+	// soft-deleted (§8.4).
 	GetManifest(ctx context.Context, tenantID, artifactID, version string) (ManifestRecord, error)
 	ListManifests(ctx context.Context, tenantID string) ([]ManifestRecord, error)
 	// RehashManifest replaces the content_hash and signature of one manifest
@@ -561,7 +585,13 @@ type Store interface {
 	ListDomains(ctx context.Context, tenantID string) ([]DomainRecord, error)
 
 	// Dependencies
-	PutDependency(ctx context.Context, tenantID string, edge DependencyEdge) error
+	//
+	// PutDependency records edge. With a non-empty claim it applies only
+	// while the live layer edge.Layer holds the claim, as PutManifestClaimed
+	// does, and returns ErrIngestSuperseded, writing nothing, otherwise. The
+	// reads below serve no edge that is tombstoned or whose layer is
+	// soft-deleted (§8.4).
+	PutDependency(ctx context.Context, tenantID string, edge DependencyEdge, claim string) error
 	DependentsOf(ctx context.Context, tenantID, artifactID string) ([]DependencyEdge, error)
 	// DependencyInDegree returns, per depended-on artifact, the number of
 	// distinct artifacts that depend on it (§4.7.3 "frequently-depended-on
@@ -640,8 +670,26 @@ type Store interface {
 	// ListDeletedLayerConfigs returns the tenant's soft-deleted layers so
 	// an admin can see what is recoverable within the window.
 	ListDeletedLayerConfigs(ctx context.Context, tenantID string) ([]LayerConfig, error)
+	// TombstoneUnservedRows is the pass that each start and each retention
+	// sweep run over the rows an earlier release left served (§8.4): across
+	// every tenant, it tombstones each live row of rows that a layer the
+	// store holds soft-deleted contributed, with that layer's unregister
+	// time, and each live row of a layer the store does not hold, with at,
+	// and returns the counts. It is idempotent.
+	TombstoneUnservedRows(ctx context.Context, rows UnservedRows, at time.Time) (UnservedCount, error)
+	// HasLegacyEdges reports whether the tenant holds a dependency edge that
+	// names no layer and whose from artifact has no stored version naming no
+	// layer: an edge an earlier release stored (§8.4).
+	HasLegacyEdges(ctx context.Context, tenantID string) (bool, error)
+	// RebuildLegacyEdges deletes those edges and records edges, each derived
+	// from the stored version it names, with the version's layer and
+	// soft-delete time as the version stands, and only when no edge with the
+	// same endpoints, kind, and layer is stored, in one transaction (§8.4).
+	// A tenant that holds no such edge by then is left unchanged.
+	RebuildLegacyEdges(ctx context.Context, tenantID string, edges []VersionEdge) (LegacyEdgeRebuild, error)
 	// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers whose
-	// DeletedAt predates `before`, and every soft-deleted manifest row whose
+	// DeletedAt predates `before` with every manifest row of those layers,
+	// live or soft-deleted, and every soft-deleted manifest row whose
 	// DeletedAt predates it, whether a layer unregistration or a §7.3.1
 	// removed-artifact ingest tombstoned the row, ending the §8.4 recovery
 	// window. Returns the number of layers removed.
@@ -665,15 +713,18 @@ type Store interface {
 	// stored record is user-defined when the transaction runs, with what the
 	// store keeps under those rows: their vector outbox entries, the overlap
 	// records that name them as a peer, the overlap records and computation
-	// entry of artifactID, the dependency edges from artifactID, and the
-	// attestation links and bundles no stored version holds afterwards. It
-	// deletes nothing when no such row exists. With put set, it then places
-	// put as PutManifest does, or as PutManifestWithVectorPending does when
-	// pending is set, and a put the store refuses, such as with
-	// ErrImmutableViolation, rolls the whole transaction back, so the
-	// user-defined rows stay. It returns the rows it deleted. The §8.4
-	// recovery window does not apply to them.
-	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending) ([]TakenRow, error)
+	// entry of artifactID, the dependency edges from artifactID that a
+	// user-defined layer recorded, and the attestation links and bundles no
+	// stored version holds afterwards. It deletes nothing when no such row
+	// exists. With put set, it then places put as PutManifest does, or as
+	// PutManifestWithVectorPending does when pending is set, and a put the
+	// store refuses, such as with ErrImmutableViolation, rolls the whole
+	// transaction back, so the user-defined rows stay. With claim set, the
+	// transaction first checks that the live layer claim.Layer holds
+	// claim.Claim and otherwise returns ErrIngestSuperseded and changes
+	// nothing (§7.3.1). It returns the rows it deleted. The §8.4 recovery
+	// window does not apply to them.
+	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending, claim LayerClaim) ([]TakenRow, error)
 	// ClaimLayerIngest makes claim the live layer's ingest claim, superseding
 	// the claim of every earlier §7.3.1 ingest cycle of the layer, and returns
 	// the layer as stored and the claim it replaced, empty when the layer held
@@ -909,8 +960,11 @@ type VectorOutbox interface {
 	// without a queued embedding. It enforces the same immutability invariant
 	// as PutManifest; on an idempotent re-ingest (same content hash) the row is
 	// upserted so a previously-drained artifact is re-queued only when its
-	// content actually changed.
-	PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending) error
+	// content actually changed. A non-empty claim makes the transaction
+	// conditional on it as PutManifestClaimed is, returning
+	// ErrIngestSuperseded and writing nothing when the live layer rec.Layer
+	// does not hold it.
+	PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string) error
 	// ListVectorPending returns up to limit rows eligible for a drain attempt
 	// (NextRetryAt not after now), oldest first.
 	ListVectorPending(ctx context.Context, limit int, now time.Time) ([]VectorPending, error)

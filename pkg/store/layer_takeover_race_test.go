@@ -60,7 +60,7 @@ func TestTakeArtifact_SQLiteUnderConcurrentWrites(t *testing.T) {
 	for i := range 300 {
 		put := store.ManifestRecord{TenantID: "t", ArtifactID: fmt.Sprintf("org/x%d", i), Version: "1.0.0",
 			ContentHash: fmt.Sprintf("sha256:org%d", i), Type: "agent", Layer: "org"}
-		if _, err := st.TakeArtifact(ctx, "t", put.ArtifactID, &put, nil); err != nil {
+		if _, err := st.TakeArtifact(ctx, "t", put.ArtifactID, &put, nil, store.LayerClaim{}); err != nil {
 			takeErrs++
 			sample = err
 		}
@@ -108,7 +108,7 @@ func TestTakeArtifact_PostgresRacingUserPut(t *testing.T) {
 		var terr error
 		wg.Add(2)
 		go func() { defer wg.Done(); _ = st.PutManifest(ctx, user) }()
-		go func() { defer wg.Done(); _, terr = st.TakeArtifact(ctx, tenant, id, &org, nil) }()
+		go func() { defer wg.Done(); _, terr = st.TakeArtifact(ctx, tenant, id, &org, nil, store.LayerClaim{}) }()
 		wg.Wait()
 		if terr != nil {
 			refused++
