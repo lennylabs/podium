@@ -146,7 +146,7 @@ func (r storeRetention) purgeExpiredLayers(ctx context.Context, cutoff time.Time
 // Spec: §8.4
 func (r storeRetention) purgeOne(ctx context.Context, tenant, layerID string, cutoff time.Time) bool {
 	if err := r.deleteLayerVectors(ctx, tenant, layerID); err != nil {
-		r.deferPurge(ctx, tenant, layerID, err)
+		r.deferPurge(ctx, purgeOfLayer, tenant, layerID, err)
 		return false
 	}
 	ok, err := r.st.PurgeExpiredLayer(ctx, tenant, layerID, cutoff)
@@ -212,13 +212,30 @@ func (r storeRetention) deleteLayerlessKeys(ctx context.Context, d vector.Layerl
 	return nil
 }
 
-// deferPurge logs, counts, and audits a layer purge deferred because the
-// layer's vectors could not be deleted.
+// purgeKind names the purge a deferral holds back, in the layer.purge_deferred
+// event's purge field.
+type purgeKind string
+
+const (
+	// purgeOfLayer is the purge of an expired unregistered layer.
+	purgeOfLayer purgeKind = "layer"
+	// purgeOfRemovedVersions is the purge of a tenant's expired versions that
+	// were soft-deleted while their layer stayed registered.
+	purgeOfRemovedVersions purgeKind = "removed_versions"
+)
+
+// deferPurge logs, counts, and audits a purge deferred because vectors could
+// not be deleted: the purge of layerID, or of the tenant's removed versions,
+// one of which names layerID.
 //
 // Spec: §8.1, §8.4
-func (r storeRetention) deferPurge(ctx context.Context, tenant, layerID string, cause error) {
+func (r storeRetention) deferPurge(ctx context.Context, kind purgeKind, tenant, layerID string, cause error) {
 	reason := r.redact.text(cause)
-	log.Printf("store retention: purge of layer %s in tenant %s deferred: %s", layerID, tenant, reason)
+	if kind == purgeOfRemovedVersions {
+		log.Printf("store retention: purge of the removed versions of tenant %s deferred (a version of layer %s kept its vector): %s", tenant, layerID, reason)
+	} else {
+		log.Printf("store retention: purge of layer %s in tenant %s deferred: %s", layerID, tenant, reason)
+	}
 	if r.onDeferred != nil {
 		r.onDeferred()
 	}
@@ -230,6 +247,6 @@ func (r storeRetention) deferPurge(ctx context.Context, tenant, layerID string, 
 		Caller:  "system",
 		Target:  layerID,
 		Tenant:  tenant,
-		Context: map[string]string{"tenant": tenant, "layer": layerID, "reason": reason},
+		Context: map[string]string{"tenant": tenant, "layer": layerID, "purge": string(kind), "reason": reason},
 	})
 }

@@ -105,12 +105,13 @@ func New() *Registry {
 		Name: "podium_ingest_failure_total",
 		Help: "Total ingest attempts that failed (lint, conflict, quota, source, or transport).",
 	})
-	// Spec: §8.4, §13.8 — a deferred layer purge. The counter carries no
-	// labels: a layer or tenant label would name an unregistered layer to
-	// every scraper of /metrics; the layer.purge_deferred audit event names it.
+	// Spec: §8.4, §13.8 — a deferred layer purge, or a deferred purge of a
+	// tenant's removed versions. The counter carries no labels: a layer or
+	// tenant label would name a layer to every scraper of /metrics; the
+	// layer.purge_deferred audit event names it.
 	m.purgeDeferred = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "podium_layer_purge_deferred_total",
-		Help: "Total expired unregistered layers whose purge was deferred because their vectors could not be deleted.",
+		Help: "Total purges the retention sweep deferred because vectors could not be deleted: an expired unregistered layer, or a tenant's expired removed versions.",
 	})
 
 	vectorOutbox := prometheus.NewGaugeFunc(prometheus.GaugeOpts{

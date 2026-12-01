@@ -19,4 +19,9 @@ func TestRegistry_LayerPurgeDeferredHasNoLabels(t *testing.T) {
 	if strings.Contains(body, "podium_layer_purge_deferred_total{") {
 		t.Errorf("podium_layer_purge_deferred_total carries labels")
 	}
+	// The help text covers both purges the counter counts.
+	help := "# HELP podium_layer_purge_deferred_total Total purges the retention sweep deferred because vectors could not be deleted: an expired unregistered layer, or a tenant's expired removed versions."
+	if !strings.Contains(body, help) {
+		t.Errorf("scrape lacks the help text %q:\n%s", help, body)
+	}
 }

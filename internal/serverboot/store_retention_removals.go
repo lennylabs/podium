@@ -35,7 +35,7 @@ func (r storeRetention) purgeExpiredRemovals(ctx context.Context, cutoff time.Ti
 			continue
 		}
 		if layerID, err := r.deleteRemovalVectors(ctx, t.ID, due); err != nil {
-			r.deferPurge(ctx, t.ID, layerID, err)
+			r.deferPurge(ctx, purgeOfRemovedVersions, t.ID, layerID, err)
 			continue
 		}
 		n, err := r.st.PurgeExpiredArtifactRemovals(ctx, t.ID, cutoff)

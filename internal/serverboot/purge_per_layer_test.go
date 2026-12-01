@@ -72,7 +72,8 @@ func TestStoreRetention_FailingLayerDefersOnlyItself(t *testing.T) {
 	}
 	events := sink.all()
 	if len(events) != 3 || events[0].Type != audit.EventLayerPurgeDeferred || events[0].Context["layer"] != "b-stuck" ||
-		events[0].Tenant != "t" || events[0].Context["tenant"] != "t" || events[0].Context["reason"] == "" {
+		events[0].Tenant != "t" || events[0].Context["tenant"] != "t" || events[0].Context["reason"] == "" ||
+		events[0].Context["purge"] != "layer" {
 		t.Errorf("audit events = %+v, want three layer.purge_deferred for b-stuck", events)
 	}
 	if err := st.RestoreLayerConfig(ctx, "t", "a-erased"); err == nil {

@@ -1,8 +1,11 @@
 package serverboot
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +71,16 @@ func TestStoreRetention_RemovalsDeferredPerTenantAndReported(t *testing.T) {
 	r := storeRetention{st: st, vec: vec, sink: sink, onDeferred: func() { deferred++ }, layerWindow: time.Nanosecond,
 		redact: newOutboxRedactor()}
 	time.Sleep(2 * time.Millisecond)
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
 	r.runOnce(ctx)
+	log.SetOutput(os.Stderr)
+	if want := "store retention: purge of the removed versions of tenant t deferred (a version of layer alice-notes kept its vector)"; !strings.Contains(logs.String(), want) {
+		t.Errorf("log = %q, want a line that starts %q", logs.String(), want)
+	}
+	if strings.Contains(logs.String(), "purge of layer alice-notes") {
+		t.Errorf("log names a purge of the registered layer alice-notes: %q", logs.String())
+	}
 	if rows("u") != 0 {
 		t.Errorf("tenant u kept %d version(s) although its vectors were deleted", rows("u"))
 	}
@@ -80,7 +92,8 @@ func TestStoreRetention_RemovalsDeferredPerTenantAndReported(t *testing.T) {
 		t.Fatalf("deferrals = %d, events = %+v; want one of each for tenant t", deferred, events)
 	}
 	e := events[0]
-	if e.Type != audit.EventLayerPurgeDeferred || e.Tenant != "t" || e.Target != "alice-notes" || e.Context["tenant"] != "t" {
+	if e.Type != audit.EventLayerPurgeDeferred || e.Tenant != "t" || e.Target != "alice-notes" || e.Context["tenant"] != "t" ||
+		e.Context["purge"] != "removed_versions" {
 		t.Errorf("event = %+v, want layer.purge_deferred for tenant t, layer alice-notes", e)
 	}
 	if reason := e.Context["reason"]; strings.Contains(reason, "hunter2") || strings.Contains(reason, "k3y") || reason == "" {
