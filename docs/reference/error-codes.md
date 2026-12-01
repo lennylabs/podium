@@ -48,10 +48,14 @@ A request that fails because a dependency of the registry failed, such as the me
 ```
 
 ```text
-registry: GET "/v1/search_artifacts": registry.unavailable (trace_id=4bf92f3577b34da6a3ce929d0e0e4736): <underlying error>
+registry: GET "/v1/search_artifacts": registry.unavailable (trace_id=4bf92f3577b34da6a3ce929d0e0e4736): "<underlying error>"
 ```
 
-To find the cause of a reported failure, search the registry log for its `trace_id`. The value is the request's trace ID, which the registry takes from the request's `traceparent` or `X-Podium-Trace-Id` header when one is valid, as described in [Trace ID header](http-api#trace-id-header). The same rule applies to each `error` item of an `artifacts:batchLoad` response, whose `trace_id` is the trace ID of the batch request. A `4xx` envelope describes the request it refuses and carries no `trace_id`.
+The log line quotes the underlying error, so an error whose text holds a newline stays on one line.
+
+To find the cause of a reported failure, search the registry log for its `trace_id`. The value is the request's trace ID, which the registry takes from the request's `traceparent` or `X-Podium-Trace-Id` header when one is valid, as described in [Trace ID header](http-api#trace-id-header), and generates otherwise. A caller that sends the same header on several requests gets the same `trace_id` for each, so a `trace_id` is not unique to one request, and a search of the log can return lines of several requests. The same rule applies to each `error` item of an `artifacts:batchLoad` response, whose `trace_id` is the trace ID of the batch request. A `4xx` envelope describes the request it refuses and carries no `trace_id`.
+
+The rule covers successful responses as well. An entry of a layer reingest's `rejected` or `embedding_failures`, and an entry of a re-embed's `failed`, that reports a failure inside the registry carries a fixed `reason` for the kind of failure, and the response carries the `trace_id` under which the registry log records the underlying errors. [Reingest](http-api#reingest) and [Reembed](http-api#reembed) list the fields. A `reason` about the layer's own content, such as a lint, validation, collision, or attestation refusal, is returned as it is.
 
 The envelope reaches each consumer as follows:
 
