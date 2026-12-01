@@ -72,8 +72,14 @@ them are documented in
   tests return. A test process that dies first, through a panic, a timeout, or a
   signal, leaves its directory behind, and the first build of a later test
   process removes it once no running process holds the directory's lock file.
-  Directories left by a harness version that took no lock are never removed
-  automatically. Delete them by hand while no test run is active.
+  The harness passes the lock to each `go build` it starts and sets `GOTMPDIR`
+  to the build directory, so a build that outlives a killed test process keeps
+  the directory until the build ends, and its work files are removed with the
+  directory. On a platform without `flock`, Windows among them, directories
+  carry no lock file and no sweep runs, so a directory a dead test process left
+  stays until it is deleted by hand. Directories left by a harness version that
+  took no lock are never removed automatically. Delete them by hand while no
+  test run is active.
 - `internal/testenv` loads `test.env` so a live suite picks up credentials
   without a per-test flag.
 - `pkg/store/storetest` holds the `RegistryStore` conformance suite and a
