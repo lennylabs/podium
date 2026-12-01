@@ -439,6 +439,17 @@ These settings are environment variables only.
 | `PODIUM_DEPRECATED_RETENTION_DAYS` | integer | `90` | Days after an artifact version is deprecated before a sweep purges it. |
 | `PODIUM_LAYER_RECOVERY_DAYS` | integer | `30` | Days an unregistered layer stays restorable with `podium layer restore`, and an artifact removed from its layer's source stays restorable by putting its folder back and reingesting, before a sweep purges it. |
 
+## Session pins
+
+These settings are environment variables only. They bound the `latest` versions the registry records per `session_id` so that a session sees one version of each artifact. A limit that is not a positive integer, and an idle timeout that does not parse or is shorter than `1s`, refuse startup with `config.invalid`. `podium config show --server` reports them as `session_pins.limit` and `session_pins.idle_timeout`, and an invalid value as set, marked `(invalid)`, with the refusal as a warning.
+
+| Variable | Type | Default | Description |
+|:--|:--|:--|:--|
+| `PODIUM_SESSION_PIN_LIMIT` | integer | `100000` | Most session pins the registry keeps for one tenant. Recording one more evicts the tenant's least recently used pin. |
+| `PODIUM_SESSION_PIN_IDLE_TIMEOUT` | duration | `24h` | How long the registry keeps a session pin that no load uses. |
+
+A session whose pin was evicted or dropped resolves `latest` again on its next load and keeps that answer, so it can see a newer version than its earlier loads did. The pins live in the registry's memory, and a restart drops them.
+
 ## Shutdown
 
 This setting is an environment variable only. A value that does not parse, or that is shorter than `1s`, refuses startup with `config.invalid`. `podium config show --server` reports it as `shutdown.timeout`, and an invalid value as set, marked `(invalid)`, with the refusal as a warning.
