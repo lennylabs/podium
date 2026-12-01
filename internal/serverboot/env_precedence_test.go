@@ -181,7 +181,7 @@ func clearOverlayEnv(t *testing.T) {
 func TestEnvValue_WhiteSpaceIsUnsetWithoutAFile(t *testing.T) {
 	unsetServerEnv(t)
 	t.Setenv("PODIUM_CONFIG_FILE", "")
-	for _, name := range []string{"PODIUM_BIND", "PODIUM_REGISTRY_STORE", "PODIUM_OBJECT_STORE", "PODIUM_OLLAMA_URL"} {
+	for _, name := range []string{"PODIUM_BIND", "PODIUM_REGISTRY_STORE", "PODIUM_OBJECT_STORE", "PODIUM_PUBLIC_URL"} {
 		t.Setenv(name, " \t ")
 	}
 	c := LoadConfig()
@@ -192,10 +192,10 @@ func TestEnvValue_WhiteSpaceIsUnsetWithoutAFile(t *testing.T) {
 		"bind":       c.bind,
 		"store":      c.storeType,
 		"object":     c.objectStore,
-		"ollama url": c.ollamaURL,
+		"public url": c.publicURL,
 	} {
 		want := map[string]string{
-			"bind": "127.0.0.1:8080", "store": "sqlite", "object": "filesystem", "ollama url": "http://localhost:11434",
+			"bind": "127.0.0.1:8080", "store": "sqlite", "object": "filesystem", "public url": "http://127.0.0.1:8080",
 		}[name]
 		if got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)

@@ -82,6 +82,9 @@ var securityEnvs = []string{
 	"PODIUM_PINECONE_CONTROL_PLANE",
 	"PODIUM_PINECONE_HOST",
 	"PODIUM_S3_ENDPOINT",
+	// Unset, the Ollama URL is whatever listens on localhost:11434 of the
+	// registry host, which would receive the manifest and query text.
+	"PODIUM_OLLAMA_URL",
 }
 
 // whiteSpaceErrors are the config.invalid refusals of the security
@@ -307,7 +310,6 @@ var exemptEnvs = map[string]string{
 	"PODIUM_PGVECTOR_DSN":                        exemptEmbedding,
 	"PODIUM_COHERE_MODEL":                        exemptEmbedding,
 	"PODIUM_OLLAMA_MODEL":                        exemptEmbedding,
-	"PODIUM_OLLAMA_URL":                          "unset is the local http://localhost:11434, which receives no content off the host",
 	"PODIUM_OPENAI_MODEL":                        exemptEmbedding,
 	"PODIUM_OPENAI_ORG":                          exemptEmbedding,
 	"PODIUM_VOYAGE_MODEL":                        exemptEmbedding,
