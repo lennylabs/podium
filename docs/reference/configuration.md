@@ -63,7 +63,7 @@ A setting resolves in this order, highest first:
 3. The `registry.yaml` key.
 4. The default.
 
-A key with no environment variable is set in the file alone, and a variable with no key is set in the environment alone. The tables below mark both cases. `podium config show --server` prints each resolved value with its source and redacts API keys and DSNs. The names it prints are display names, and some differ from the file keys, such as `store.postgres_dsn` for `store.dsn`.
+A key with no environment variable is set in the file alone, and a variable with no key is set in the environment alone. The tables below mark both cases. `podium config show --server` prints each resolved value with its source and redacts API keys and DSNs. The source is the environment variable that set the value, `registry.yaml:` followed by the file key when the file set it, or `default` when neither did. `PODIUM_NO_EMBEDDINGS` is the source of the vector backend and the embedding provider when it sets them to `none`. The names it prints are display names, and some differ from the file keys, such as `store.postgres_dsn` for `store.dsn`, whose source reads `registry.yaml:store.dsn`.
 
 ### Process configuration and tenant configuration
 

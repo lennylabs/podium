@@ -539,6 +539,13 @@ From 0.8.0, the store retention sweep deletes an unregistered layer's search vec
 - `podium layer restore` and `podium layer list --deleted` stop at the recovery window. A restore of a layer unregistered more than `PODIUM_LAYER_RECOVERY_DAYS` days ago fails with `registry.not_found`, because the sweep can already have deleted its vectors.
 - A rollback to 0.7.0 needs no step. 0.7.0 does not read the prefixed Pinecone IDs that 0.8.0 writes, so run a full re-embed under 0.7.0 on Pinecone.
 
+### Sources in `podium config show --server`
+
+From 0.8.0, the source column of `podium config show --server` names the file key of a value that `registry.yaml` sets, as in `registry.yaml:store.type`, and reads `default` for every value that neither the environment nor the file sets. 0.7.0 printed `default` for some values the file set, among them `bind`, `store.type`, `object_store.type`, and `layers.default_visibility`. It printed `registry.yaml` for some values the file did not set, and printed no source for settings read from the environment alone.
+
+- Change a script that matches the source `registry.yaml` exactly to match the prefix `registry.yaml:`.
+- The registry reads its configuration as before. Only the printed source changes.
+
 ## 0.7.0
 
 ### Rollback floor for the layer credential columns
