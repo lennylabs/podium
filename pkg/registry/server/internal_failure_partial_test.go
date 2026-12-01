@@ -148,8 +148,26 @@ func TestInternalFailure_ShowEffectiveFallsBackWithoutTheStore(t *testing.T) {
 	if err := mem.GrantAdmin(ctx, store.AdminGrant{UserID: admin, OrgID: "default"}); err != nil {
 		t.Fatal(err)
 	}
-	boot := []layer.Layer{{ID: "team", Visibility: layer.Visibility{Public: true}}}
-	srv := server.New(core.New(failStore{Store: mem, fail: map[string]bool{"ListLayerConfigs": true}}, "default", boot),
+	if err := mem.PutLayerConfig(ctx, store.LayerConfig{TenantID: "default", ID: "team", SourceType: "local", Organization: true}); err != nil {
+		t.Fatal(err)
+	}
+	// The registry keeps layer rows, as serverboot builds it, so a failed
+	// read answers from the fallback list that the start seeded. The boot
+	// list names a layer the store does not hold, so an answer from it is
+	// told apart from an answer from the fallback list.
+	fail := map[string]bool{}
+	boot := []layer.Layer{{ID: "boot-only", Visibility: layer.Visibility{Public: true}}}
+	reg, err := core.New(failStore{Store: mem, fail: fail}, "default", boot).WithLayerRows(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A layer registered after the start is in the store and absent from
+	// the fallback list, so a read that reached the store would report it.
+	if err := mem.PutLayerConfig(ctx, store.LayerConfig{TenantID: "default", ID: "added-later", SourceType: "local", Organization: true}); err != nil {
+		t.Fatal(err)
+	}
+	fail["ListLayerConfigs"] = true
+	srv := server.New(reg,
 		server.WithIdentityResolver(func(*http.Request) layer.Identity {
 			return layer.Identity{Sub: admin, IsAuthenticated: true}
 		}))
@@ -168,6 +186,6 @@ func TestInternalFailure_ShowEffectiveFallsBackWithoutTheStore(t *testing.T) {
 		t.Fatalf("%s: decode %s: %v", label, raw, err)
 	}
 	if len(got.Layers) != 1 || got.Layers[0].LayerID != "team" || !got.Layers[0].Visible {
-		t.Errorf("%s: layers = %+v, want the visible fallback layer team", label, got.Layers)
+		t.Errorf("%s: layers = %+v, want only the fallback list's visible layer team", label, got.Layers)
 	}
 }
