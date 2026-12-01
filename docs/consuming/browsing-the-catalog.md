@@ -269,7 +269,7 @@ on-disk layout matches what the harness expects.
 |:--|:--|
 | `id` | Required. The artifact ID. |
 | `version` | Optional. Default is `latest`, resolved to the most recently ingested non-deprecated version visible to the caller. |
-| `session_id` | Optional. The first `latest` lookup within a session is recorded and reused for all subsequent same-id lookups, so the host sees a consistent snapshot across the session. |
+| `session_id` | Optional. The first `latest` lookup within a session is recorded and reused for all subsequent same-id lookups, so the host sees a consistent snapshot across the session. A session belongs to one tenant and one caller, so another caller that sends the same `session_id` does not reuse the recorded version. |
 | `harness` | Optional. Per-call adapter override. Pass `none` to get the canonical layout regardless of the server's default `PODIUM_HARNESS`. |
 | `destination` | Optional. Materialization root for this call, overriding the server's `PODIUM_MATERIALIZE_ROOT`. |
 

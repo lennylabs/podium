@@ -292,7 +292,11 @@ type Request struct {
 	// snapshot (store.ClaimLayerIngest). When set, the cycle stores nothing
 	// unless the layer still holds the claim when the writes start, and it
 	// removes artifacts only while the layer holds it. Empty skips both
-	// checks, for a caller with no stored layer row.
+	// checks, for a caller with no stored layer row. Such a caller runs one
+	// cycle of the layer at a time: two unclaimed cycles that both find a
+	// version absent and both put the same bytes each report it accepted,
+	// because the store's second put of identical bytes is a no-op that
+	// returns no error.
 	IngestClaim string
 	// OnFirstWrite, when non-nil, is called once, after the checks that
 	// precede the cycle's writes and before its first store write. A caller
