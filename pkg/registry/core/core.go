@@ -90,10 +90,9 @@ type Registry struct {
 	// whatever the cause. Nil observes nothing.
 	notFoundObserver func()
 
-	// sessionsMu guards sessions, the §4.7.6 latest pins keyed by tenant,
-	// caller, session, and artifact. Entries are never evicted.
-	sessionsMu sync.Mutex
-	sessions   map[sessionKey]string
+	// sessions holds the §4.7.6 latest pins keyed by tenant, caller,
+	// session, and artifact, bounded per tenant (session_pins.go).
+	sessions *sessionPins
 	// vector and embedder enable §4.7 hybrid retrieval. When both are
 	// set, SearchArtifacts blends BM25 with vector cosine via RRF.
 	// When either is nil, search degrades to BM25-only and the
@@ -250,7 +249,18 @@ func New(s store.Store, tenantID string, layers []layer.Layer) *Registry {
 	// §4.5.5: per-domain discovery overrides are allowed unless a tenant
 	// opts out via discovery.allow_per_domain_overrides: false.
 	return &Registry{store: s, tenantID: tenantID, layers: layers, allowPerDomainOverrides: true, importCache: newImportCache(),
-		projection: &projectionFieldCache{}}
+		projection: &projectionFieldCache{}, sessions: newSessionPins(SessionPinBounds{})}
+}
+
+// WithSessionPinBounds replaces the §4.7.6 session pins with an empty memo
+// bounded by b (§13.12 PODIUM_SESSION_PIN_LIMIT and
+// PODIUM_SESSION_PIN_IDLE_TIMEOUT). A zero field selects its default. It is
+// called once, before the registry serves a request.
+//
+// Spec: §4.7.6, §13.12
+func (r *Registry) WithSessionPinBounds(b SessionPinBounds) *Registry {
+	r.sessions = newSessionPins(b)
+	return r
 }
 
 // tenantCtxKey carries the per-request tenant a multi-tenant registry resolves
@@ -1860,21 +1870,13 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 // lookupSessionPin returns the version the caller's session previously
 // resolved to for the artifact k names, if any.
 func (r *Registry) lookupSessionPin(k sessionKey) (string, bool) {
-	r.sessionsMu.Lock()
-	defer r.sessionsMu.Unlock()
-	v, ok := r.sessions[k]
-	return v, ok
+	return r.sessions.lookup(k)
 }
 
 // recordSessionPin remembers the version the caller's session resolved to
 // so later calls see the same answer (§4.7.6).
 func (r *Registry) recordSessionPin(k sessionKey, ver string) {
-	r.sessionsMu.Lock()
-	defer r.sessionsMu.Unlock()
-	if r.sessions == nil {
-		r.sessions = map[sessionKey]string{}
-	}
-	r.sessions[k] = ver
+	r.sessions.record(k, ver)
 }
 
 // assembleResult turns one manifest record into a LoadArtifactResult. It
