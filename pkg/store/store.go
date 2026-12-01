@@ -603,6 +603,11 @@ type Store interface {
 	// tombstoned record and every record of a layer the store holds
 	// soft-deleted.
 	ListDomains(ctx context.Context, tenantID string) ([]DomainRecord, error)
+	// ListDomainsIncludingDeleted returns every DOMAIN.md record of the
+	// tenant, live or tombstoned, with its tombstone, whatever its layer's
+	// state: the §8.4 retention sweep reads it to delete the embeddings of the
+	// records it purges.
+	ListDomainsIncludingDeleted(ctx context.Context, tenantID string) ([]StoredDomain, error)
 
 	// Dependencies
 	//

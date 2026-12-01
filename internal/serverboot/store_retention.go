@@ -197,7 +197,9 @@ func (r storeRetention) deleteLayerlessKeys(ctx context.Context, d vector.Layerl
 			return err
 		}
 	}
-	domains, err := r.st.ListDomains(ctx, tenant)
+	// The layer's DOMAIN.md records are tombstoned by its unregister, so the
+	// read includes tombstoned records; ListDomains serves live ones only.
+	domains, err := r.st.ListDomainsIncludingDeleted(ctx, tenant)
 	if err != nil {
 		return fmt.Errorf("list domains: %w", err)
 	}

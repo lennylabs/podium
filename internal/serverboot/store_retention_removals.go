@@ -6,17 +6,18 @@ import (
 	"log"
 	"time"
 
+	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
-// purgeExpiredRemovals purges, tenant by tenant, the versions soft-deleted
-// before cutoff while their layer stays registered, after it deletes their
-// vectors. A version a §7.3.1 removal, a registration over its layer's ID, or
-// the unserved-row pass soft-deleted keeps its vector until this purge, and no
-// search reads it in the meantime; deleting the vector before the row means no
-// version stored again later under the same key is ranked by a vector of
-// earlier content. A tenant whose deletion fails, or whose purge meets a
+// purgeExpiredRemovals purges, tenant by tenant, the versions and DOMAIN.md
+// records soft-deleted before cutoff while their layer stays registered,
+// after it deletes their vectors. A row that a §7.3.1 removal, a registration
+// over its layer's ID, or the unserved-row pass soft-deleted keeps its vector
+// until this purge, and no search reads it in the meantime; deleting the
+// vector before the row means no row stored again later under the same key
+// is ranked by a vector of earlier content. A tenant whose deletion fails, or whose purge meets a
 // backend that did not open, is deferred alone and reported as a deferred
 // layer purge; the next sweep retries it.
 //
@@ -50,55 +51,90 @@ func (r storeRetention) purgeExpiredRemovals(ctx context.Context, cutoff time.Ti
 	}
 }
 
-// expiredRemovals returns the tenant's versions that PurgeExpiredArtifactRemovals
-// purges at cutoff: soft-deleted before it, in a layer that is not
-// soft-deleted.
-func (r storeRetention) expiredRemovals(ctx context.Context, tenant string, cutoff time.Time) ([]store.ManifestRecord, error) {
+// expiredRows are the tenant's rows PurgeExpiredArtifactRemovals purges at a
+// cutoff whose vectors the sweep deletes first: versions and DOMAIN.md
+// records soft-deleted before it, in a layer that is not soft-deleted.
+type expiredRows struct {
+	versions []store.ManifestRecord
+	domains  []store.StoredDomain
+}
+
+// expiredRemovals returns the tenant's rows that PurgeExpiredArtifactRemovals
+// purges at cutoff.
+func (r storeRetention) expiredRemovals(ctx context.Context, tenant string, cutoff time.Time) (expiredRows, error) {
+	var due expiredRows
 	unregistered, err := r.st.ListDeletedLayerConfigs(ctx, tenant)
 	if err != nil {
-		return nil, fmt.Errorf("list unregistered layers: %w", err)
+		return due, fmt.Errorf("list unregistered layers: %w", err)
 	}
 	skip := make(map[string]bool, len(unregistered))
 	for _, cfg := range unregistered {
 		skip[cfg.ID] = true
 	}
+	expired := func(deletedAt *time.Time, layerID string) bool {
+		return deletedAt != nil && deletedAt.Before(cutoff) && !skip[layerID]
+	}
 	manifests, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
 	if err != nil {
-		return nil, fmt.Errorf("list versions: %w", err)
+		return due, fmt.Errorf("list versions: %w", err)
 	}
-	var due []store.ManifestRecord
 	for _, m := range manifests {
-		if m.DeletedAt != nil && m.DeletedAt.Before(cutoff) && !skip[m.Layer] {
-			due = append(due, m)
+		if expired(m.DeletedAt, m.Layer) {
+			due.versions = append(due.versions, m)
+		}
+	}
+	domains, err := r.st.ListDomainsIncludingDeleted(ctx, tenant)
+	if err != nil {
+		return due, fmt.Errorf("list DOMAIN.md records: %w", err)
+	}
+	for _, d := range domains {
+		if expired(d.DeletedAt, d.Layer) {
+			due.domains = append(due.domains, d)
 		}
 	}
 	return due, nil
 }
 
 // deleteRemovalVectors deletes the vector of each version, under the layer
-// the version names, and the vector written without a layer under its key on
-// a backend that keeps those apart. It returns the layer of the version whose
-// deletion failed, for the deferral report. A nil backend has nothing to
-// delete unless the configured backend did not open.
-func (r storeRetention) deleteRemovalVectors(ctx context.Context, tenant string, due []store.ManifestRecord) (string, error) {
-	if len(due) == 0 {
+// the version names, the domain embedding of each DOMAIN.md record, under the
+// layer the record names, and, on a backend that keeps them apart, the vector
+// written without a layer under each key. It returns the layer of the row
+// whose deletion failed, for the deferral report. A nil backend has nothing
+// to delete unless the configured backend did not open.
+func (r storeRetention) deleteRemovalVectors(ctx context.Context, tenant string, due expiredRows) (string, error) {
+	if len(due.versions) == 0 && len(due.domains) == 0 {
 		return "", nil
 	}
 	if r.vec == nil {
-		if r.vecOpenFailed {
-			return due[0].Layer, errVectorBackendUnavailable
+		if !r.vecOpenFailed {
+			return "", nil
 		}
-		return "", nil
+		if len(due.versions) > 0 {
+			return due.versions[0].Layer, errVectorBackendUnavailable
+		}
+		return due.domains[0].Layer, errVectorBackendUnavailable
 	}
 	layerless, _ := r.vec.(vector.LayerlessDeleter)
-	for _, m := range due {
-		if err := r.vec.Delete(ctx, tenant, m.Layer, m.ArtifactID, m.Version); err != nil {
-			return m.Layer, fmt.Errorf("delete the vector of %s@%s: %w", m.ArtifactID, m.Version, err)
+	del := func(layerID, key, version, legacyVersion string) error {
+		if err := r.vec.Delete(ctx, tenant, layerID, key, version); err != nil {
+			return fmt.Errorf("delete the vector of %s@%s: %w", key, version, err)
 		}
-		if layerless != nil {
-			if err := layerless.DeleteLayerless(ctx, tenant, m.ArtifactID, m.Version); err != nil {
-				return m.Layer, fmt.Errorf("delete the layerless vector of %s@%s: %w", m.ArtifactID, m.Version, err)
-			}
+		if layerless == nil {
+			return nil
+		}
+		if err := layerless.DeleteLayerless(ctx, tenant, key, legacyVersion); err != nil {
+			return fmt.Errorf("delete the layerless vector of %s@%s: %w", key, legacyVersion, err)
+		}
+		return nil
+	}
+	for _, m := range due.versions {
+		if err := del(m.Layer, m.ArtifactID, m.Version, m.Version); err != nil {
+			return m.Layer, err
+		}
+	}
+	for _, d := range due.domains {
+		if err := del(d.Layer, d.Path, core.DomainVectorVersion(d.Layer), legacyDomainVersion); err != nil {
+			return d.Layer, err
 		}
 	}
 	return "", nil

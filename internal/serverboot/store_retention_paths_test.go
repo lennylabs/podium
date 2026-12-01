@@ -39,11 +39,11 @@ func (f retentionFaults) ListManifestsIncludingDeleted(ctx context.Context, tena
 	return f.Store.ListManifestsIncludingDeleted(ctx, tenant)
 }
 
-func (f retentionFaults) ListDomains(ctx context.Context, tenant string) ([]store.DomainRecord, error) {
+func (f retentionFaults) ListDomainsIncludingDeleted(ctx context.Context, tenant string) ([]store.StoredDomain, error) {
 	if f.fail == "domains" {
 		return nil, errRetentionFault
 	}
-	return f.Store.ListDomains(ctx, tenant)
+	return f.Store.ListDomainsIncludingDeleted(ctx, tenant)
 }
 
 // layerlessFaults is a managed-like backend whose layerless key deletes fail.
