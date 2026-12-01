@@ -89,7 +89,7 @@ func TestDeliveryVectors_MCP(t *testing.T) {
 			// §4.7.11 request binding passes and the case tests the
 			// §4.7.10 procedure alone.
 			id, ver := vectorRequest(body)
-			out := s.deliverFreshLoad(body, "", "", map[string]any{"id": id, "version": ver, "destination": dest}, time.Now())
+			out := s.deliverFreshLoad(body, "", callScope{}, map[string]any{"id": id, "version": ver, "destination": dest}, time.Now())
 			got := errorMessageText(out)
 			if tc.Outcome == "ok" {
 				if got != "" {

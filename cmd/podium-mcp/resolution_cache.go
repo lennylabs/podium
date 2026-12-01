@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +72,20 @@ type resolutionCache struct {
 	// registry call sent, so a credential that rotates during the call does
 	// not move the answer to another identity's scope. nil scopes nothing.
 	scopeOf func(credential string) string
+	// markScopeOf returns the §6.5 revision-mark scope of a call from the
+	// credential it sent. nil scopes nothing.
+	markScopeOf func(credential string) string
+}
+
+// markScope returns the revision-mark scope for the credential a registry
+// call sent, "" when none is set.
+//
+// Spec: §6.5 (Revision marks)
+func (r *resolutionCache) markScope(credential string) string {
+	if r == nil || r.markScopeOf == nil {
+		return ""
+	}
+	return r.markScopeOf(credential)
 }
 
 // currentScope returns the lookup scope, ("", true) when none is set.
@@ -350,12 +365,17 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 	r.noteSessionLocked(k, session, revision)
 	key := k.Encode()
 	if r.db == nil {
-		if mark, ok := r.mem[string(key)]; !ok || revision >= mark {
-			if r.mem == nil {
-				r.mem = map[string]uint64{}
-			}
-			r.mem[string(key)] = revision
+		mark, ok := r.mem[string(key)]
+		if ok && revision < mark {
+			return
 		}
+		if r.mem == nil {
+			r.mem = map[string]uint64{}
+		}
+		if !ok {
+			capMemMarks(r.mem, k.ArtifactPrefix())
+		}
+		r.mem[string(key)] = revision
 		return
 	}
 	entries, err := latestEntries(scope, id, version, contentHash, now)
@@ -371,8 +391,14 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 		if marks == nil || res == nil {
 			return nil
 		}
-		if mark, ok := readMark(marks, key); ok && revision < mark {
+		mark, ok := readMark(marks, key)
+		if ok && revision < mark {
 			return nil
+		}
+		if !ok {
+			if err := capMarks(marks, k.ArtifactPrefix()); err != nil {
+				return err
+			}
 		}
 		if err := marks.Put(key, []byte(strconv.FormatUint(revision, 10))); err != nil {
 			return err
@@ -384,6 +410,62 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 		}
 		return nil
 	})
+}
+
+// capMarks makes room for one more mark under prefix, the marks of one
+// registry and artifact ID: while the bucket holds MaxMarksPerArtifact or more
+// of them, it deletes the one with the lowest ingest time. A mark that does not
+// parse counts as the lowest. The keys are collected before any deletion
+// because bbolt forbids mutating a bucket under a cursor walk.
+//
+// Spec: §6.5 (Revision marks)
+func capMarks(b *bolt.Bucket, prefix []byte) error {
+	type entry struct {
+		key  []byte
+		mark uint64
+	}
+	var held []entry
+	c := b.Cursor()
+	for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
+		mark, _ := strconv.ParseUint(string(v), 10, 63)
+		held = append(held, entry{key: append([]byte(nil), k...), mark: mark})
+	}
+	for len(held) >= revmark.MaxMarksPerArtifact {
+		low := 0
+		for i := range held {
+			if held[i].mark < held[low].mark {
+				low = i
+			}
+		}
+		if err := b.Delete(held[low].key); err != nil {
+			return err
+		}
+		held = append(held[:low], held[low+1:]...)
+	}
+	return nil
+}
+
+// capMemMarks is capMarks for the in-memory marks of a process that could not
+// open the index DB.
+//
+// Spec: §6.5 (Revision marks)
+func capMemMarks(mem map[string]uint64, prefix []byte) {
+	for {
+		n, low, lowMark := 0, "", uint64(0)
+		for k, mark := range mem {
+			if !strings.HasPrefix(k, string(prefix)) {
+				continue
+			}
+			if n == 0 || mark < lowMark || (mark == lowMark && k < low) {
+				low, lowMark = k, mark
+			}
+			n++
+		}
+		if n < revmark.MaxMarksPerArtifact {
+			return
+		}
+		delete(mem, low)
+	}
 }
 
 // latestEntries returns the encoded resolution entries a `latest` resolution

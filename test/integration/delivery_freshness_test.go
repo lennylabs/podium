@@ -230,11 +230,11 @@ func dfIndex(t *testing.T, cacheDir, registry string) (latest string, mark strin
 		// The mark key carries the credential scope as well (§6.5), so the test
 		// reads the one mark of the artifact under this registry, whichever
 		// scope its single identity has.
-		suffix := []byte("\x00" + revmark.NormalizeRegistry(registry) + "\x00" + dfArtifact)
+		prefix := revmark.Key{Registry: revmark.NormalizeRegistry(registry), ArtifactID: dfArtifact}.ArtifactPrefix()
 		if b := tx.Bucket(revmark.Bucket()); b != nil {
 			c := b.Cursor()
 			for k, raw := c.First(); k != nil; k, raw = c.Next() {
-				if !bytes.HasSuffix(k, suffix) {
+				if !bytes.HasPrefix(k, prefix) {
 					continue
 				}
 				micros, err := strconv.ParseInt(string(bytes.TrimSpace(raw)), 10, 64)

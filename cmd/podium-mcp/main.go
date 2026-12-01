@@ -714,6 +714,7 @@ func newServer(cfg *config) (*mcpServer, error) {
 	// identity of the call, so a cache directory shared across identities or
 	// registries never answers one from another's resolution.
 	srv.resolutions.scope, srv.resolutions.scopeOf = srv.lookupScope, srv.scopeForCredential
+	srv.resolutions.markScopeOf = srv.markScopeForCredential
 	// §13.8 opt-in metrics: build the bridge metric set and wire the
 	// resolution-cache hit/miss observer only when a listener address is
 	// configured, so the default stdio bridge takes no recording overhead.
@@ -1582,7 +1583,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 				if out, served := s.cachedOrRefetch(hash, id, args, deliverOpts{
 					harness:     harnessFromArgs(s.cfg.harness, args),
 					destination: destFromArgs(args),
-					resolution:  &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope, Scoped: true},
+					resolution:  &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
 					request:     request,
 				}); served {
 					return out
@@ -1616,7 +1617,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 		if out, served := s.cachedOrRefetch(condHash, id, args, deliverOpts{
 			harness:     harnessFromArgs(s.cfg.harness, args),
 			destination: destFromArgs(args),
-			resolution:  &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope, Scoped: true},
+			resolution:  &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
 			request:     request,
 		}); served {
 			return out
@@ -1652,7 +1653,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 // passed through.
 //
 // Spec: §4.7.10, §6.6 step 2
-func (s *mcpServer) deliverFreshLoad(body []byte, etag, scope string, args map[string]any, now time.Time) any {
+func (s *mcpServer) deliverFreshLoad(body []byte, etag string, scope callScope, args map[string]any, now time.Time) any {
 	resp, err := parseLoadArtifact(body)
 	if err != nil {
 		return errorResult(err.Error())
@@ -1667,7 +1668,7 @@ func (s *mcpServer) deliverFreshLoad(body []byte, etag, scope string, args map[s
 		destination:     destFromArgs(args),
 		refresh:         s.largeResourceRefresher(args),
 		manifestRefresh: s.manifestBodyRefresher(args),
-		resolution:      &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, Scope: scope, Scoped: true},
+		resolution:      &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
 		request:         &attest.Request{ID: id, Pin: version},
 	})
 }
@@ -1967,6 +1968,11 @@ type resolutionWrite struct {
 	// it reads the lookup scope, which only tests rely on.
 	Scope  string
 	Scoped bool
+	// MarkScope is the §6.5 revision-mark scope of the same credential, which
+	// keys the mark and the session reference the answer is compared with
+	// and records. A write that leaves it empty uses the empty scope, which
+	// only tests rely on.
+	MarkScope string
 }
 
 // writeResolution applies w against resp, the verified record. A `latest`
@@ -1988,9 +1994,9 @@ func (s *mcpServer) writeResolution(w *resolutionWrite, resp loadArtifactRespons
 			s.noteCachedSession(w, resp)
 		}
 	case w.Version == "" && w.Scoped:
-		s.resolutions.PutLatestAdvancingIn(w.Scope, s.markKey(w.Scope, resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
+		s.resolutions.PutLatestAdvancingIn(w.Scope, s.markKey(w.MarkScope, resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
 	case w.Version == "":
-		s.resolutions.PutLatestAdvancing(s.markKey(w.Scope, resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
+		s.resolutions.PutLatestAdvancing(s.markKey(w.MarkScope, resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
 	case w.Scoped:
 		s.resolutions.putVersionIn(w.Scope, w.ID, w.Version, resp.ContentHash, w.Now)
 	default:
@@ -2012,7 +2018,7 @@ func (s *mcpServer) noteCachedSession(w *resolutionWrite, resp loadArtifactRespo
 	if err != nil {
 		return
 	}
-	s.resolutions.NoteSession(s.markKey(w.Scope, resp.ID), w.Session, rev)
+	s.resolutions.NoteSession(s.markKey(w.MarkScope, resp.ID), w.Session, rev)
 }
 
 // checkFreshness compares the ingest time served on a fresh `latest` answer
@@ -2066,9 +2072,9 @@ func (s *mcpServer) effectiveSessionID(args map[string]any) string {
 }
 
 // markKey returns the §6.5 revision-mark key for id under the configured
-// registry and scope, the credential scope of the registry call whose answer
-// is compared or recorded. The scope comes from the credential attached to
-// that call (writeScope), never from one read again afterwards, so it is
+// registry and scope, the revision-mark scope of the registry call whose
+// answer is compared or recorded. The scope comes from the credential attached
+// to that call (scopesOf), never from one read again afterwards, so it is
 // always known and a rotation during the call does not move the answer.
 //
 // Spec: §6.5 (Revision marks)
@@ -2188,7 +2194,7 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 	// §6.5: a fresh `latest` answer is compared with the session reference or
 	// the revision mark before the audit event, the gates, or any write.
 	if w := o.resolution; w != nil && !w.RefreshOnly && w.Version == "" {
-		rev, env := s.checkFreshness(resp, w.Scope, w.Session)
+		rev, env := s.checkFreshness(resp, w.MarkScope, w.Session)
 		if env != nil {
 			return env
 		}
@@ -2994,12 +3000,12 @@ func contentHashETag(contentHash string) string {
 //
 // scope is the §6.5 resolution-cache scope of the credential the request
 // sent, which the caller records the answer under.
-func (s *mcpServer) fetchJSONConditional(path string, args map[string]any, ifNoneMatch string) (body []byte, etag string, notModified bool, scope string, err error) {
+func (s *mcpServer) fetchJSONConditional(path string, args map[string]any, ifNoneMatch string) (body []byte, etag string, notModified bool, scope callScope, err error) {
 	req, err := s.newRegistryRequest("GET", path, args)
 	if err != nil {
-		return nil, "", false, "", err
+		return nil, "", false, callScope{}, err
 	}
-	scope = s.resolutions.writeScope(sentCredential(req))
+	scope = s.scopesOf(req)
 	if ifNoneMatch != "" {
 		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
@@ -3009,7 +3015,7 @@ func (s *mcpServer) fetchJSONConditional(path string, args map[string]any, ifNon
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", false, "", err
+		return nil, "", false, callScope{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotModified {
@@ -3020,10 +3026,10 @@ func (s *mcpServer) fetchJSONConditional(path string, args map[string]any, ifNon
 	}
 	body, err = io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, "", false, "", err
+		return nil, "", false, callScope{}, err
 	}
 	if resp.StatusCode >= 400 {
-		return body, "", false, "", parseRegistryError(resp.StatusCode, body)
+		return body, "", false, callScope{}, parseRegistryError(resp.StatusCode, body)
 	}
 	s.recordSuccess(time.Now())
 	return body, resp.Header.Get("ETag"), false, scope, nil
@@ -3070,24 +3076,24 @@ func (s *mcpServer) fetchJSON(path string, args map[string]any) ([]byte, error) 
 // carries when the load returns a §4.7.4 deprecation warning.
 const deprecationWarningHeader = "X-Podium-Deprecation-Warning"
 
-func (s *mcpServer) headContentHash(path string, args map[string]any) (hash, scope string, err error) {
+func (s *mcpServer) headContentHash(path string, args map[string]any) (hash string, scope callScope, err error) {
 	req, err := s.newRegistryRequest(http.MethodHead, path, args)
 	if err != nil {
-		return "", "", err
+		return "", callScope{}, err
 	}
-	scope = s.resolutions.writeScope(sentCredential(req))
+	scope = s.scopesOf(req)
 	client := s.http
 	if client == nil {
 		client = http.DefaultClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", err
+		return "", callScope{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode >= 400 {
-		return "", "", fmt.Errorf("HEAD %s: status %d", path, resp.StatusCode)
+		return "", callScope{}, fmt.Errorf("HEAD %s: status %d", path, resp.StatusCode)
 	}
 	s.recordSuccess(time.Now())
 	// Spec: §6.5, §7.2 — a HEAD that reports a deprecation warning does not

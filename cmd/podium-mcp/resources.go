@@ -134,11 +134,11 @@ func (s *mcpServer) resourcesRead(raw json.RawMessage) any {
 	// like a fresh load_artifact answer. A pass records the session reference
 	// the registry's pin implies and never advances the revision mark.
 	session := s.effectiveSessionID(loadArgs)
-	rev, env := s.checkFreshness(resp, scope, session)
+	rev, env := s.checkFreshness(resp, scope.mark, session)
 	if env != nil {
 		return env
 	}
-	s.resolutions.NoteSession(s.markKey(scope, resp.ID), session, rev)
+	s.resolutions.NoteSession(s.markKey(scope.mark, resp.ID), session, rev)
 	result := map[string]any{
 		"contents": []map[string]any{
 			{

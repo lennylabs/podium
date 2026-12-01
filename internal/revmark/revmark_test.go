@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,13 +49,15 @@ func TestNormalizeRegistry(t *testing.T) {
 	}
 }
 
-// Spec: §6.5 (Revision marks) — the credential scope, the registry, and the
-// artifact ID are joined by NUL. Two scopes never share a key, and a mark an
-// earlier release stored without a scope is never the key of a scoped mark.
+// Spec: §6.5 (Revision marks) — the registry, the artifact ID, and the
+// credential scope are joined by NUL. Two scopes never share a key, every
+// scoped key of one artifact carries its ArtifactPrefix, and a mark an earlier
+// release stored without a scope neither equals a scoped key nor carries that
+// prefix, while artifactIDOf reads the ID from both forms.
 func TestKeyEncode(t *testing.T) {
 	t.Parallel()
 	k := Key{Scope: "s1", Registry: "https://r", ArtifactID: "team/x"}
-	if got := string(k.Encode()); got != "s1\x00https://r\x00team/x" {
+	if got := string(k.Encode()); got != "https://r\x00team/x\x00s1" {
 		t.Errorf("Encode = %q", got)
 	}
 	if id, ok := artifactIDOf(k.Encode()); !ok || id != "team/x" {
@@ -70,6 +73,19 @@ func TestKeyEncode(t *testing.T) {
 	}
 	if _, ok := artifactIDOf([]byte("no-separator")); ok {
 		t.Error("artifactIDOf accepted a key without a separator")
+	}
+	prefix := string(k.ArtifactPrefix())
+	if !strings.HasPrefix(string(k.Encode()), prefix) || !strings.HasPrefix(string(other.Encode()), prefix) {
+		t.Errorf("scoped keys do not carry the prefix %q", prefix)
+	}
+	if strings.HasPrefix(legacy, prefix) {
+		t.Errorf("the unscoped key %q carries the scoped prefix", legacy)
+	}
+	if strings.HasPrefix(string(Key{Scope: "s1", Registry: "https://r", ArtifactID: "team/xy"}.Encode()), prefix) {
+		t.Error("another artifact's key carries team/x's prefix")
+	}
+	if id, ok := artifactIDOf([]byte(legacy)); !ok || id != "team/x" {
+		t.Errorf("artifactIDOf(legacy) = %q, %v", id, ok)
 	}
 }
 
