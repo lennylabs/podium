@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -13,67 +12,84 @@ import (
 )
 
 // Spec: §4.7.1, §6.3.1, §7.3.1 (Write refusals for a layer the caller cannot
-// see) — under the per-tenant directory, a write that names a layer the list
-// read withholds and a write that names no layer answer the same 404 after
-// the same group lookups, and every lookup, the placeholder evaluation of the
-// missing ID included, goes to the directory of the tenant the request is
-// routed to. Another tenant's directory, in which bob belongs to m-and-a, is
-// never consulted, so it grants nothing.
+// see) — on a multi-tenant endpoint, a write routed to acme that names a layer
+// the acme list read withholds, and a write that names no acme layer, answer
+// the same 404 after the same group lookups, and every lookup, the placeholder
+// evaluation of the missing ID included, goes to acme's directory. The
+// endpoint is bound to bootTenant, whose directory grants bob the hidden
+// layer's group, so a refusal evaluated against the bound tenant rather than
+// the routed one finds the layer visible and answers 403, or looks up the
+// bound tenant's directory. Each write route that refuses a hidden layer is
+// covered.
 func TestLayerWriteRefusal_HiddenAndMissingUseTheRoutedTenantsDirectory(t *testing.T) {
 	t.Parallel()
-	st := store.NewMemory()
+	f := newTenantFixture(t)
 	ctx := context.Background()
-	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
-		t.Fatal(err)
+	for _, cfg := range []store.LayerConfig{
+		{TenantID: "acme", ID: "fin", SourceType: "local", LocalPath: "/srv/fin", Order: 90, Groups: []string{"finance"}},
+		{TenantID: "acme", ID: "fin-gone", SourceType: "local", LocalPath: "/srv/fin-gone", Order: 95, Groups: []string{"finance"}},
+	} {
+		if err := f.st.PutLayerConfig(ctx, cfg); err != nil {
+			t.Fatalf("PutLayerConfig %s: %v", cfg.ID, err)
+		}
 	}
-	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "hidden", SourceType: "local", LocalPath: "/tmp/x", Groups: []string{"m-and-a"}}); err != nil {
+	if err := f.st.DeleteLayerConfig(ctx, "acme", "fin-gone"); err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
 	lookups := map[string]int{}
-	directory := layer.DirectoryResolver(func(_ context.Context, tenant, group string) []string {
-		mu.Lock()
-		defer mu.Unlock()
-		lookups[tenant]++
-		if tenant == "other" && group == "m-and-a" {
-			return []string{"bob"}
-		}
-		return nil
-	})
-	h := NewLayerEndpoint(st, "t", NewModeTracker()).
-		WithIdentityResolver(func(*http.Request) (layer.Identity, error) {
-			return layer.Identity{Sub: "bob", IsAuthenticated: true}, nil
-		}).
+	bob := layer.Identity{Sub: "bob@acme.com", IsAuthenticated: true}
+	h := f.ep.
 		WithAdminAuth(func(*http.Request) error { return ErrAdminRequired }).
-		WithGroupResolver(directory).
+		WithIdentityResolver(func(*http.Request) (layer.Identity, error) { return bob, nil }).
+		WithGroupResolver(func(_ context.Context, tenant, group string) []string {
+			mu.Lock()
+			defer mu.Unlock()
+			lookups[tenant]++
+			if tenant == bootTenant && group == "finance" {
+				return []string{"bob@acme.com"}
+			}
+			return nil
+		}).
 		Handler()
-	write := func(method, path, body string) (int, string, map[string]int) {
+	write := func(method, target string, body any, id string) (int, string, map[string]int) {
 		mu.Lock()
 		clear(lookups)
 		mu.Unlock()
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		rec := serveLayer(h, method, target, body, "acme")
 		mu.Lock()
 		defer mu.Unlock()
 		seen := map[string]int{}
 		for k, v := range lookups {
 			seen[k] = v
 		}
-		return rec.Code, strings.ReplaceAll(rec.Body.String(), "hidden", "<id>"), seen
+		return rec.Code, strings.ReplaceAll(rec.Body.String(), id, "<id>"), seen
 	}
-	for _, rt := range []struct{ name, method, hidden, missing, body string }{
-		{"unregister", http.MethodDelete, "/v1/layers?id=hidden", "/v1/layers?id=no-such", ""},
-		{"update", http.MethodPut, "/v1/layers/update?id=hidden", "/v1/layers/update?id=no-such", `{"ref":"main"}`},
-		{"reingest", http.MethodPost, "/v1/layers/reingest?id=hidden", "/v1/layers/reingest?id=no-such", ""},
+	for _, rt := range []struct {
+		name, method string
+		target       func(id string) string
+		body         func(id string) any
+		hidden       string
+	}{
+		{"unregister", http.MethodDelete, func(id string) string { return "/v1/layers?id=" + id }, nil, "fin"},
+		{"update", http.MethodPut, func(id string) string { return "/v1/layers/update?id=" + id }, func(string) any { return map[string]string{"ref": "main"} }, "fin"},
+		{"reingest", http.MethodPost, func(id string) string { return "/v1/layers/reingest?id=" + id }, nil, "fin"},
+		{"reorder", http.MethodPost, func(string) string { return "/v1/layers/reorder" }, func(id string) any { return map[string][]string{"order": {id}} }, "fin"},
+		{"restore", http.MethodPost, func(id string) string { return "/v1/layers/restore?id=" + id }, nil, "fin-gone"},
 	} {
-		hc, hb, hl := write(rt.method, rt.hidden, rt.body)
-		mc, mb, ml := write(rt.method, rt.missing, rt.body)
-		mb = strings.ReplaceAll(mb, "no-such", "<id>")
+		body := func(id string) any {
+			if rt.body == nil {
+				return nil
+			}
+			return rt.body(id)
+		}
+		hc, hb, hl := write(rt.method, rt.target(rt.hidden), body(rt.hidden), rt.hidden)
+		mc, mb, ml := write(rt.method, rt.target("no-such"), body("no-such"), "no-such")
 		if hc != http.StatusNotFound || mc != http.StatusNotFound || hb != mb {
 			t.Errorf("%s: hidden %d %s, missing %d %s; want one 404", rt.name, hc, hb, mc, mb)
 		}
-		if hl["t"] != ml["t"] || hl["t"] == 0 || len(hl) != 1 || len(ml) != 1 {
-			t.Errorf("%s: lookups hidden %v, missing %v; want the same count, all against tenant t", rt.name, hl, ml)
+		if hl["acme"] == 0 || hl["acme"] != ml["acme"] || len(hl) != 1 || len(ml) != 1 {
+			t.Errorf("%s: lookups hidden %v, missing %v; want the same count, all against acme", rt.name, hl, ml)
 		}
 	}
 }
