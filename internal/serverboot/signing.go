@@ -4,7 +4,6 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 
 	"github.com/lennylabs/podium/pkg/sign"
@@ -34,7 +33,7 @@ func registrySigningEnabled(mode string) bool {
 // default key resolves to, so the two share a fate. The error names the
 // backend and PODIUM_SIGN_KEY_PATH and never a DSN. Spec: §13.12, §4.7.9.
 func refuseUnpersistedSigningKey(cfg *Config) error {
-	if !registrySigningEnabled(cfg.signMode) || os.Getenv("PODIUM_SIGN_KEY_PATH") != "" {
+	if !registrySigningEnabled(cfg.signMode) || envValue("PODIUM_SIGN_KEY_PATH") != "" {
 		return nil
 	}
 	if cfg.storeType == "memory" {
@@ -84,7 +83,7 @@ func registrySignerFor(mode string) (sign.RegistryManagedKey, bool, error) {
 	if !registrySigningEnabled(mode) {
 		return sign.RegistryManagedKey{}, false, nil
 	}
-	key, err := loadRegistrySigner(os.Getenv("PODIUM_SIGN_KEY_PATH"), true)
+	key, err := loadRegistrySigner(envValue("PODIUM_SIGN_KEY_PATH"), true)
 	if err != nil {
 		return sign.RegistryManagedKey{}, false, err
 	}
@@ -170,7 +169,7 @@ func keyCoLocatedWithStore(cfg *Config, keyPath string) bool {
 // refuseUnrecordedIngest are its only callers, so the two apply one
 // predicate. Spec: §13.4, §13.12.
 func unmigratedStoreGoverned(cfg *Config) (keyPath string, governed bool, err error) {
-	keyPath, err = registrySigningKeyPath(os.Getenv("PODIUM_SIGN_KEY_PATH"))
+	keyPath, err = registrySigningKeyPath(envValue("PODIUM_SIGN_KEY_PATH"))
 	if err != nil {
 		if registrySigningEnabled(cfg.signMode) {
 			return "", false, fmt.Errorf("registry signing key: %w", err)

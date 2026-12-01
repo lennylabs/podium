@@ -399,7 +399,7 @@ var envInterpolationRE = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // Spec: §13.12
 func expandEnvVars(value string) string {
 	return envInterpolationRE.ReplaceAllStringFunc(value, func(match string) string {
-		return os.Getenv(envInterpolationRE.FindStringSubmatch(match)[1])
+		return envValue(envInterpolationRE.FindStringSubmatch(match)[1])
 	})
 }
 
@@ -490,7 +490,7 @@ func readYAMLConfig() (*yamlConfig, error) {
 // PODIUM_CONFIG_FILE names, or ~/.podium/registry.yaml. It is empty when the
 // variable is unset and the home directory cannot be resolved.
 func registryYAMLPath() string {
-	if path := os.Getenv("PODIUM_CONFIG_FILE"); path != "" {
+	if path := envValue("PODIUM_CONFIG_FILE"); path != "" {
 		return path
 	}
 	home, err := os.UserHomeDir()
@@ -562,7 +562,7 @@ func applyYAML(c *Config, y *yamlConfig) {
 	// §13.12: the environment value wins, and resolveJWKSStaleGrace carries
 	// an invalid file value as a refusal naming the key.
 	if y.Identity.JWKSStaleGraceSeconds != "" {
-		c.jwksStaleGrace = resolveJWKSStaleGrace(os.Getenv(jwksStaleGraceEnv), y.Identity.JWKSStaleGraceSeconds)
+		c.jwksStaleGrace = resolveJWKSStaleGrace(envValue(jwksStaleGraceEnv), y.Identity.JWKSStaleGraceSeconds)
 	}
 	applyStoreYAML(c, y.Store, y.ObjectStore)
 	if envAbsent("PODIUM_VECTOR_BACKEND") && y.Vector.Type != "" {
@@ -641,17 +641,32 @@ func applyYAML(c *Config, y *yamlConfig) {
 // Spec: §13.12
 func envUnset(names ...string) bool {
 	for _, name := range names {
-		if strings.TrimSpace(os.Getenv(name)) != "" {
+		if envValue(name) != "" {
 			return false
 		}
 	}
 	return true
 }
 
+// envValue is the value of a server setting's environment variable, and
+// every server setting reads its variable through it. A value of white
+// space alone is no value, so it reads as the empty string, which every
+// reader takes as unset, and the setting behaves as it does without the
+// variable. A value with other characters is returned as written.
+//
+// Spec: §13.12
+func envValue(name string) string {
+	v := os.Getenv(name)
+	if strings.TrimSpace(v) == "" {
+		return ""
+	}
+	return v
+}
+
 // envAbsent reports whether the variable is not set at all. It decides the
 // file overlay of PODIUM_EMBEDDING_PROVIDER and PODIUM_VECTOR_BACKEND, whose
-// empty value §13.12 defines as a choice, so a set empty value wins over the
-// file as any other value does.
+// empty value §13.12 defines as a choice, so a set empty or white-space value
+// wins over the file as any other value does.
 //
 // Spec: §13.12
 func envAbsent(name string) bool {

@@ -166,6 +166,7 @@ func TestReadYAMLConfig_EmptyFile(t *testing.T) {
 // sub-keys, and the identity_provider object all reach the resolved Config.
 func TestReadYAMLConfig_SpecExampleNestedBlock(t *testing.T) {
 	// Interpolated secret + precedence guards (env unset → yaml is the source).
+	clearOverlayEnv(t)
 	t.Setenv("PODIUM_TEST_PG_DSN", "postgres://alice:pw@db/podium")
 	t.Setenv("PINECONE_API_KEY", "pcn-secret")
 	for _, k := range []string{

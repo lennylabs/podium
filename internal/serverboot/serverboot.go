@@ -63,7 +63,7 @@ import (
 // envFirst returns the value of the first non-empty env var.
 func envFirst(keys ...string) string {
 	for _, k := range keys {
-		if v := os.Getenv(k); v != "" {
+		if v := envValue(k); v != "" {
 			return v
 		}
 	}
@@ -105,20 +105,20 @@ func scimResolvesGroups(identityProvider string) bool {
 // PODIUM_NOTIFICATION_PROVIDER. Returns nil when unset or when the
 // provider name resolves to "noop".
 func openNotifier() notification.Provider {
-	switch os.Getenv("PODIUM_NOTIFICATION_PROVIDER") {
+	switch envValue("PODIUM_NOTIFICATION_PROVIDER") {
 	case "", "noop":
 		return nil
 	case "log":
 		return notification.LogProvider{}
 	case "webhook":
-		url := os.Getenv("PODIUM_NOTIFICATION_WEBHOOK_URL")
+		url := envValue("PODIUM_NOTIFICATION_WEBHOOK_URL")
 		if url == "" {
 			log.Printf("warning: PODIUM_NOTIFICATION_WEBHOOK_URL is required for webhook notifier")
 			return nil
 		}
 		return notification.Webhook{
 			URL:    url,
-			Secret: os.Getenv("PODIUM_NOTIFICATION_WEBHOOK_SECRET"),
+			Secret: envValue("PODIUM_NOTIFICATION_WEBHOOK_SECRET"),
 		}
 	case "email", "smtp":
 		// §9.1 NotificationProvider email delivery over SMTP.
@@ -133,10 +133,10 @@ func openNotifier() notification.Provider {
 		// email providers when each is configured. Useful for
 		// "alert + record" deployments.
 		out := []notification.Provider{notification.LogProvider{}}
-		if url := os.Getenv("PODIUM_NOTIFICATION_WEBHOOK_URL"); url != "" {
+		if url := envValue("PODIUM_NOTIFICATION_WEBHOOK_URL"); url != "" {
 			out = append(out, notification.Webhook{
 				URL:    url,
-				Secret: os.Getenv("PODIUM_NOTIFICATION_WEBHOOK_SECRET"),
+				Secret: envValue("PODIUM_NOTIFICATION_WEBHOOK_SECRET"),
 			})
 		}
 		if smtp, ok := smtpNotifierFromEnv(); ok {
@@ -145,7 +145,7 @@ func openNotifier() notification.Provider {
 		return notification.MultiProvider{Providers: out}
 	}
 	log.Printf("warning: unknown PODIUM_NOTIFICATION_PROVIDER=%q",
-		os.Getenv("PODIUM_NOTIFICATION_PROVIDER"))
+		envValue("PODIUM_NOTIFICATION_PROVIDER"))
 	return nil
 }
 
@@ -155,8 +155,8 @@ func openNotifier() notification.Provider {
 // fall back. Per-notification Recipients override the configured
 // PODIUM_NOTIFICATION_SMTP_TO list.
 func smtpNotifierFromEnv() (notification.SMTP, bool) {
-	host := os.Getenv("PODIUM_NOTIFICATION_SMTP_HOST")
-	from := os.Getenv("PODIUM_NOTIFICATION_SMTP_FROM")
+	host := envValue("PODIUM_NOTIFICATION_SMTP_HOST")
+	from := envValue("PODIUM_NOTIFICATION_SMTP_FROM")
 	if host == "" || from == "" {
 		return notification.SMTP{}, false
 	}
@@ -164,9 +164,9 @@ func smtpNotifierFromEnv() (notification.SMTP, bool) {
 		Host:     host,
 		Port:     envInt("PODIUM_NOTIFICATION_SMTP_PORT", 0),
 		From:     from,
-		To:       splitCSVTrim(os.Getenv("PODIUM_NOTIFICATION_SMTP_TO")),
-		Username: os.Getenv("PODIUM_NOTIFICATION_SMTP_USERNAME"),
-		Password: os.Getenv("PODIUM_NOTIFICATION_SMTP_PASSWORD"),
+		To:       splitCSVTrim(envValue("PODIUM_NOTIFICATION_SMTP_TO")),
+		Username: envValue("PODIUM_NOTIFICATION_SMTP_USERNAME"),
+		Password: envValue("PODIUM_NOTIFICATION_SMTP_PASSWORD"),
 	}, true
 }
 
@@ -248,7 +248,7 @@ func adaptNotifier(p notification.Provider) core.NotificationFunc {
 // envInt returns the integer value of an env var, or def when the
 // var is unset or invalid.
 func envInt(key string, def int) int {
-	v := os.Getenv(key)
+	v := envValue(key)
 	if v == "" {
 		return def
 	}
@@ -278,7 +278,7 @@ var defaultWebUIOAuthScopes = []string{"openid", "profile", "email", "groups"}
 // passes a literal 0 through: a zero deadline is no deadline at all, and a
 // zero cookie Max-Age is not the sign-in window §7.3.4 bounds.
 func envPositiveDuration(key string, def time.Duration) time.Duration {
-	d, err := duration.Parse(os.Getenv(key))
+	d, err := duration.Parse(envValue(key))
 	if err != nil || d <= 0 {
 		return def
 	}
@@ -290,7 +290,7 @@ func envPositiveDuration(key string, def time.Duration) time.Duration {
 // load-bearing: an authorization request carrying no scope narrows every
 // group-scoped visibility decision for browser callers alone.
 func envScopeSet(key string, def []string) []string {
-	scopes := strings.Fields(os.Getenv(key))
+	scopes := strings.Fields(envValue(key))
 	if len(scopes) == 0 {
 		return def
 	}
@@ -309,7 +309,7 @@ func (c *Config) oauthJWKSStaleGrace() time.Duration {
 }
 
 func envInt64(key string, def int64) int64 {
-	v := os.Getenv(key)
+	v := envValue(key)
 	if v == "" {
 		return def
 	}
@@ -373,7 +373,7 @@ func parseAuditSampleRates(raw string) map[audit.EventType]float64 {
 // §4.5.5 discovery-override warning when the tenant disabled per-domain
 // overrides (allowPerDomain false).
 func ingestLinter(allowPerDomain bool) *lint.Linter {
-	lr := lint.NewIngestLinter(isTrue(os.Getenv("PODIUM_INGEST_OFFLINE")))
+	lr := lint.NewIngestLinter(isTrue(envValue("PODIUM_INGEST_OFFLINE")))
 	if !allowPerDomain {
 		disabled := false
 		lr.AllowPerDomainOverrides = &disabled
@@ -989,7 +989,7 @@ func loadBootConfig() (*Config, error) {
 	// §13.10: an explicitly named --config / PODIUM_CONFIG_FILE that
 	// does not exist is a hard error — the operator named a config, so a missing
 	// one is not a cue to invent standalone defaults.
-	if cf := os.Getenv("PODIUM_CONFIG_FILE"); cf != "" {
+	if cf := envValue("PODIUM_CONFIG_FILE"); cf != "" {
 		if _, err := os.Stat(cf); err != nil {
 			if os.IsNotExist(err) {
 				return nil, fmt.Errorf("config file %q does not exist", cf)
@@ -1245,7 +1245,7 @@ func run(ctx context.Context, stop func()) error {
 		// start never resolves a key path it does not use.
 		if signingOn {
 			deps.Signer = signKey
-			if deps.MintUnsigned, err = mintUnsignedOnFirstRun(cfg, os.Getenv("PODIUM_SIGN_KEY_PATH")); err != nil {
+			if deps.MintUnsigned, err = mintUnsignedOnFirstRun(cfg, envValue("PODIUM_SIGN_KEY_PATH")); err != nil {
 				return err
 			}
 		}
@@ -1462,7 +1462,7 @@ func run(ctx context.Context, stop func()) error {
 	// §7.3.1 catalog overlap report: the description thresholds come from
 	// the PODIUM_LINT_* variables ingest reads, and the semantic overlap check
 	// from PODIUM_LINT_SEMANTIC_*.
-	registry = registry.WithOverlapChecks(lint.ThresholdsFromEnv(os.Getenv, log.Printf), cfg.semanticOverlap)
+	registry = registry.WithOverlapChecks(lint.ThresholdsFromEnv(envValue, log.Printf), cfg.semanticOverlap)
 	if vecProvider != nil {
 		registry = registry.WithVectorSearch(vecProvider, embedProvider)
 		registry = registry.WithVectorSearchMaxRows(cfg.vectorSearchMaxRows)
@@ -1526,7 +1526,7 @@ func run(ctx context.Context, stop func()) error {
 	if err := refoldSCIMUserNames(ctx, st, tenantID); err != nil {
 		return err
 	}
-	if err := migrateLegacySCIMFile(ctx, st, os.Getenv("PODIUM_SCIM_STORE_PATH"), cfg.multiTenant, tenantID); err != nil {
+	if err := migrateLegacySCIMFile(ctx, st, envValue("PODIUM_SCIM_STORE_PATH"), cfg.multiTenant, tenantID); err != nil {
 		return err
 	}
 	scimStore := scim.NewDirectory(st)
@@ -1534,7 +1534,7 @@ func run(ctx context.Context, stop func()) error {
 	// single-tenant registry binds every token to its sole tenant; a
 	// multi-tenant registry reads the tenant from each entry and resolves it
 	// per request.
-	scimHandler, err := buildSCIMHandler(ctx, scimStore, os.Getenv("PODIUM_SCIM_TOKENS"), cfg.multiTenant, tenantID, tenantResolver(st),
+	scimHandler, err := buildSCIMHandler(ctx, scimStore, envValue("PODIUM_SCIM_TOKENS"), cfg.multiTenant, tenantID, tenantResolver(st),
 		cfg.scimMaxBody.bytes)
 	if err != nil {
 		return err
@@ -1570,7 +1570,7 @@ func run(ctx context.Context, stop func()) error {
 	// store reloads them on startup. Without the env var, receivers
 	// stay in memory (subscriptions vanish on restart).
 	var webhookStore webhook.Store = webhook.NewMemoryStore()
-	if path := os.Getenv("PODIUM_WEBHOOK_STORE_PATH"); path != "" {
+	if path := envValue("PODIUM_WEBHOOK_STORE_PATH"); path != "" {
 		fs, err := webhook.LoadFileStore(path)
 		if err != nil {
 			log.Printf("warning: webhook persistence disabled: %v", err)
@@ -1594,11 +1594,11 @@ func run(ctx context.Context, stop func()) error {
 	// of Go durations (for example "1s,5s,30s"). Deployments that prefer a tighter
 	// or looser retry cadence than the default tune it here; an empty list leaves
 	// the worker default in effect.
-	if bo := parseDurationList(os.Getenv("PODIUM_WEBHOOK_RETRY_BACKOFF")); len(bo) > 0 {
+	if bo := parseDurationList(envValue("PODIUM_WEBHOOK_RETRY_BACKOFF")); len(bo) > 0 {
 		webhookWorker.Backoff = bo
 		log.Printf("webhook retry backoff: %v", bo)
 	}
-	urlPolicy, err := webhookURLPolicy(os.Getenv("PODIUM_WEBHOOK_ALLOWED_TARGETS"))
+	urlPolicy, err := webhookURLPolicy(envValue("PODIUM_WEBHOOK_ALLOWED_TARGETS"))
 	if err != nil {
 		return err
 	}
@@ -1679,7 +1679,7 @@ func run(ctx context.Context, stop func()) error {
 	// an unreadable or unparseable file is a configuration failure rather
 	// than a degraded mode: it would silently narrow the trusted set and
 	// reject every runtime-signed call. Abort under every identity provider.
-	runtimeKeysPath := os.Getenv("PODIUM_RUNTIME_KEYS_PATH")
+	runtimeKeysPath := envValue("PODIUM_RUNTIME_KEYS_PATH")
 	var runtimeKeys identity.RuntimeKeyVerifierStore = identity.NewRuntimeKeyRegistry()
 	if runtimeKeysPath != "" {
 		persisted, err := identity.LoadFilePersistedRuntimeKeyRegistry(runtimeKeysPath)
@@ -2764,7 +2764,7 @@ func (c *Config) Settings() []Setting {
 		{"identity_provider.token_header", orDefault(c.oauthTokenHeader, defaultTokenHeader), source("identity_provider.token_header", "PODIUM_OAUTH_TOKEN_HEADER")},
 		{"identity_provider.subject_claim", orDefault(c.oauthSubjectClaim, identity.DefaultSubjectClaim), source("identity_provider.subject_claim", "PODIUM_OAUTH_SUBJECT_CLAIM")},
 		{"identity_provider.groups_claim", orDefault(c.oauthGroupsClaim, identity.DefaultGroupsClaim), source("identity_provider.groups_claim", "PODIUM_OAUTH_GROUPS_CLAIM")},
-		{"identity_provider.jwks_cache_ttl_seconds", intStr(c.effectiveJWKSCacheTTLSeconds()), source("identity_provider.jwks_cache_ttl_seconds", "PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS")},
+		{"identity_provider.jwks_cache_ttl_seconds", intDisplay("PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", intStr(c.effectiveJWKSCacheTTLSeconds())), source("identity_provider.jwks_cache_ttl_seconds", "PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS")},
 		{jwksStaleGraceKey, c.jwksStaleGrace.display(), c.jwksStaleGrace.source},
 		{"trusted_proxy_secret", redact(c.trustedProxySecret), source("trusted_proxy_secret", "PODIUM_TRUSTED_PROXY_SECRET")},
 		{"operator_token", redact(c.operatorToken), source("operator_token", "PODIUM_OPERATOR_TOKEN")},
@@ -2802,8 +2802,8 @@ func (c *Config) Settings() []Setting {
 		{"scim.max_body_bytes", c.scimMaxBody.display(), c.scimMaxBody.source},
 		{"shutdown.timeout", c.shutdown.display(), c.shutdown.source},
 		{"tenant.expose_scope_preview", boolStr(c.exposeScopePreview == nil || *c.exposeScopePreview), source("tenant.expose_scope_preview", "PODIUM_EXPOSE_SCOPE_PREVIEW")},
-		{"read_only.probe_failures", intStr(c.readOnlyProbeFailures), source("read_only.probe_failures", "PODIUM_READONLY_PROBE_FAILURES")},
-		{"read_only.probe_interval_seconds", intStr(c.readOnlyProbeInterval), source("read_only.probe_interval_seconds", "PODIUM_READONLY_PROBE_INTERVAL")},
+		{"read_only.probe_failures", intDisplay("PODIUM_READONLY_PROBE_FAILURES", intStr(c.readOnlyProbeFailures)), source("read_only.probe_failures", "PODIUM_READONLY_PROBE_FAILURES")},
+		{"read_only.probe_interval_seconds", intDisplay("PODIUM_READONLY_PROBE_INTERVAL", intStr(c.readOnlyProbeInterval)), source("read_only.probe_interval_seconds", "PODIUM_READONLY_PROBE_INTERVAL")},
 		{"openai_api_key", redact(c.openaiAPIKey), source("openai_api_key", "OPENAI_API_KEY")},
 		{"voyage_api_key", redact(c.voyageAPIKey), source("voyage_api_key", "VOYAGE_API_KEY")},
 		{"cohere_api_key", redact(c.cohereAPIKey), source("cohere_api_key", "COHERE_API_KEY")},
@@ -2825,7 +2825,7 @@ func (c *Config) settingSource(name string, envs ...string) string {
 		return fileSource(key)
 	}
 	for _, env := range envs {
-		if os.Getenv(env) != "" {
+		if envValue(env) != "" {
 			return env
 		}
 	}
@@ -2839,7 +2839,7 @@ func (c *Config) settingSource(name string, envs ...string) string {
 //
 // Spec: §9.1, §13.12
 func (c *Config) embeddingSource(name, env string) string {
-	if isTrue(os.Getenv("PODIUM_NO_EMBEDDINGS")) {
+	if isTrue(envValue("PODIUM_NO_EMBEDDINGS")) {
 		return "PODIUM_NO_EMBEDDINGS"
 	}
 	if _, fromFile := c.fileKeys[name]; !fromFile {
@@ -2889,7 +2889,7 @@ func (c *Config) maxUserLayersDisplay() string {
 // invalidMaxUserLayers reports a PODIUM_MAX_USER_LAYERS that holds a value
 // envInt reads as 0: one that is not an integer or is negative.
 func invalidMaxUserLayers() (string, bool) {
-	raw := os.Getenv("PODIUM_MAX_USER_LAYERS")
+	raw := envValue("PODIUM_MAX_USER_LAYERS")
 	if strings.TrimSpace(raw) == "" {
 		return raw, false
 	}
@@ -2975,7 +2975,7 @@ func (c *Config) embeddingModelSource() string {
 	if c.backendEmbeds() {
 		return c.settingSource("vector_backend.inference_model", "PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL")
 	}
-	if env, ok := builtinModelEnv[c.embeddingProvider]; ok && os.Getenv(env) != "" {
+	if env, ok := builtinModelEnv[c.embeddingProvider]; ok && envValue(env) != "" {
 		return env
 	}
 	return c.settingSource("embedding_model", "PODIUM_EMBEDDING_MODEL")
@@ -3005,98 +3005,98 @@ func idpGroupMappingStr(m *identity.IdpGroupMapping) string {
 func LoadConfig() *Config {
 	c := &Config{
 		bind:                 envDefault("PODIUM_BIND", "127.0.0.1:8080"),
-		publicMode:           isTrue(os.Getenv("PODIUM_PUBLIC_MODE")),
-		allowPublicBind:      isTrue(os.Getenv("PODIUM_ALLOW_PUBLIC_BIND")),
-		webUI:                isTrue(os.Getenv("PODIUM_WEB_UI")),
-		webUIAllowPublicBind: isTrue(os.Getenv("PODIUM_WEB_UI_ALLOW_PUBLIC_BIND")),
+		publicMode:           isTrue(envValue("PODIUM_PUBLIC_MODE")),
+		allowPublicBind:      isTrue(envValue("PODIUM_ALLOW_PUBLIC_BIND")),
+		webUI:                isTrue(envValue("PODIUM_WEB_UI")),
+		webUIAllowPublicBind: isTrue(envValue("PODIUM_WEB_UI_ALLOW_PUBLIC_BIND")),
 		// §6.3.4 browser acquisition flow. The two duration reads clamp
 		// rather than reuse envInt, which passes a literal 0 through.
-		webUIAuth:                       isTrue(os.Getenv("PODIUM_WEB_UI_AUTH")),
+		webUIAuth:                       isTrue(envValue("PODIUM_WEB_UI_AUTH")),
 		webUIAuthTransactionTTL:         envPositiveDuration("PODIUM_WEB_UI_AUTH_TRANSACTION_TTL", defaultWebUIAuthTransactionTTL),
-		webUIOAuthClientID:              os.Getenv("PODIUM_WEB_UI_OAUTH_CLIENT_ID"),
-		webUIOAuthClientSecret:          os.Getenv("PODIUM_WEB_UI_OAUTH_CLIENT_SECRET"),
-		webUIRedirectURI:                os.Getenv("PODIUM_WEB_UI_REDIRECT_URI"),
-		webUIOAuthAuthorizationEndpoint: os.Getenv("PODIUM_WEB_UI_OAUTH_AUTHORIZATION_ENDPOINT"),
-		webUIOAuthTokenEndpoint:         os.Getenv("PODIUM_WEB_UI_OAUTH_TOKEN_ENDPOINT"),
+		webUIOAuthClientID:              envValue("PODIUM_WEB_UI_OAUTH_CLIENT_ID"),
+		webUIOAuthClientSecret:          envValue("PODIUM_WEB_UI_OAUTH_CLIENT_SECRET"),
+		webUIRedirectURI:                envValue("PODIUM_WEB_UI_REDIRECT_URI"),
+		webUIOAuthAuthorizationEndpoint: envValue("PODIUM_WEB_UI_OAUTH_AUTHORIZATION_ENDPOINT"),
+		webUIOAuthTokenEndpoint:         envValue("PODIUM_WEB_UI_OAUTH_TOKEN_ENDPOINT"),
 		webUIOAuthScopes:                envScopeSet("PODIUM_WEB_UI_OAUTH_SCOPES", defaultWebUIOAuthScopes),
 		webUIOAuthExchangeTimeout:       envPositiveDuration("PODIUM_WEB_UI_OAUTH_EXCHANGE_TIMEOUT", defaultWebUIOAuthExchangeTimeout),
 		migrationObjectReadTimeout:      envPositiveDuration("PODIUM_MIGRATION_OBJECT_READ_TIMEOUT", objectstore.DefaultReadTimeout),
-		signMode:                        os.Getenv("PODIUM_SIGN"),
-		allowIdentityProviderRemoval:    isTrue(os.Getenv("PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL")),
-		identityProvider:                os.Getenv("PODIUM_IDENTITY_PROVIDER"),
-		oauthAudiences:                  identity.NormalizeAudiences(splitCSVTrim(os.Getenv("PODIUM_OAUTH_AUDIENCE"))),
-		oauthAuthorizationEndpoint:      os.Getenv("PODIUM_OAUTH_AUTHORIZATION_ENDPOINT"),
-		oauthIssuer:                     os.Getenv("PODIUM_OAUTH_ISSUER"),
-		oauthTokenHeader:                os.Getenv("PODIUM_OAUTH_TOKEN_HEADER"),
-		oauthSubjectClaim:               os.Getenv("PODIUM_OAUTH_SUBJECT_CLAIM"),
-		oauthGroupsClaim:                os.Getenv("PODIUM_OAUTH_GROUPS_CLAIM"),
+		signMode:                        envValue("PODIUM_SIGN"),
+		allowIdentityProviderRemoval:    isTrue(envValue("PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL")),
+		identityProvider:                envValue("PODIUM_IDENTITY_PROVIDER"),
+		oauthAudiences:                  identity.NormalizeAudiences(splitCSVTrim(envValue("PODIUM_OAUTH_AUDIENCE"))),
+		oauthAuthorizationEndpoint:      envValue("PODIUM_OAUTH_AUTHORIZATION_ENDPOINT"),
+		oauthIssuer:                     envValue("PODIUM_OAUTH_ISSUER"),
+		oauthTokenHeader:                envValue("PODIUM_OAUTH_TOKEN_HEADER"),
+		oauthSubjectClaim:               envValue("PODIUM_OAUTH_SUBJECT_CLAIM"),
+		oauthGroupsClaim:                envValue("PODIUM_OAUTH_GROUPS_CLAIM"),
 		oauthJWKSCacheTTLSeconds:        envInt("PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS", 0),
-		jwksStaleGrace:                  resolveJWKSStaleGrace(os.Getenv(jwksStaleGraceEnv), ""), // applyYAML re-resolves a registry.yaml value
-		trustedProxySecret:              os.Getenv("PODIUM_TRUSTED_PROXY_SECRET"),
-		operatorToken:                   os.Getenv("PODIUM_OPERATOR_TOKEN"),
-		metricsToken:                    os.Getenv("PODIUM_METRICS_TOKEN"),
-		metricsAddr:                     os.Getenv("PODIUM_METRICS_ADDR"),
-		acceptUnverifiedEmail:           isTrue(os.Getenv("PODIUM_ACCEPT_UNVERIFIED_EMAIL")),
-		expectedOrganization:            strings.TrimSpace(os.Getenv("PODIUM_EXPECTED_ORGANIZATION")),
-		multiTenant:                     isTrue(os.Getenv("PODIUM_MULTI_TENANT")),
-		operatorAdmins:                  parseBootstrapAdmins(os.Getenv("PODIUM_OPERATOR_ADMINS")),
+		jwksStaleGrace:                  resolveJWKSStaleGrace(envValue(jwksStaleGraceEnv), ""), // applyYAML re-resolves a registry.yaml value
+		trustedProxySecret:              envValue("PODIUM_TRUSTED_PROXY_SECRET"),
+		operatorToken:                   envValue("PODIUM_OPERATOR_TOKEN"),
+		metricsToken:                    envValue("PODIUM_METRICS_TOKEN"),
+		metricsAddr:                     envValue("PODIUM_METRICS_ADDR"),
+		acceptUnverifiedEmail:           isTrue(envValue("PODIUM_ACCEPT_UNVERIFIED_EMAIL")),
+		expectedOrganization:            strings.TrimSpace(envValue("PODIUM_EXPECTED_ORGANIZATION")),
+		multiTenant:                     isTrue(envValue("PODIUM_MULTI_TENANT")),
+		operatorAdmins:                  parseBootstrapAdmins(envValue("PODIUM_OPERATOR_ADMINS")),
 		storeType:                       envDefault("PODIUM_REGISTRY_STORE", "sqlite"),
-		sqlitePath:                      os.Getenv("PODIUM_SQLITE_PATH"),
-		postgresDSN:                     os.Getenv("PODIUM_POSTGRES_DSN"),
+		sqlitePath:                      envValue("PODIUM_SQLITE_PATH"),
+		postgresDSN:                     envValue("PODIUM_POSTGRES_DSN"),
 		objectStore:                     envDefault("PODIUM_OBJECT_STORE", "filesystem"),
-		filesystemRoot:                  os.Getenv("PODIUM_FILESYSTEM_ROOT"),
-		publicURL:                       os.Getenv("PODIUM_PUBLIC_URL"),
-		s3Endpoint:                      os.Getenv("PODIUM_S3_ENDPOINT"),
+		filesystemRoot:                  envValue("PODIUM_FILESYSTEM_ROOT"),
+		publicURL:                       envValue("PODIUM_PUBLIC_URL"),
+		s3Endpoint:                      envValue("PODIUM_S3_ENDPOINT"),
 		// §13.12 marks PODIUM_S3_REGION required for s3; no implicit default
 		// so a missing region is named by validate() rather than
 		// silently replaced by us-east-1.
-		s3Region:         os.Getenv("PODIUM_S3_REGION"),
-		s3Bucket:         os.Getenv("PODIUM_S3_BUCKET"),
-		s3AccessKey:      os.Getenv("PODIUM_S3_ACCESS_KEY_ID"),
-		s3SecretKey:      os.Getenv("PODIUM_S3_SECRET_ACCESS_KEY"),
-		s3ForcePathStyle: isTrue(os.Getenv("PODIUM_S3_FORCE_PATH_STYLE")),
+		s3Region:         envValue("PODIUM_S3_REGION"),
+		s3Bucket:         envValue("PODIUM_S3_BUCKET"),
+		s3AccessKey:      envValue("PODIUM_S3_ACCESS_KEY_ID"),
+		s3SecretKey:      envValue("PODIUM_S3_SECRET_ACCESS_KEY"),
+		s3ForcePathStyle: isTrue(envValue("PODIUM_S3_FORCE_PATH_STYLE")),
 		// §4.7 vector + embedding.
-		vectorBackend:     os.Getenv("PODIUM_VECTOR_BACKEND"),
-		embeddingProvider: os.Getenv("PODIUM_EMBEDDING_PROVIDER"),
-		embeddingModel:    os.Getenv("PODIUM_EMBEDDING_MODEL"),
-		openaiAPIKey:      os.Getenv("OPENAI_API_KEY"),
-		openaiBaseURL:     os.Getenv("PODIUM_OPENAI_BASE_URL"),
-		openaiOrg:         os.Getenv("PODIUM_OPENAI_ORG"),
-		voyageAPIKey:      os.Getenv("VOYAGE_API_KEY"),
-		cohereAPIKey:      os.Getenv("COHERE_API_KEY"),
+		vectorBackend:     envValue("PODIUM_VECTOR_BACKEND"),
+		embeddingProvider: envValue("PODIUM_EMBEDDING_PROVIDER"),
+		embeddingModel:    envValue("PODIUM_EMBEDDING_MODEL"),
+		openaiAPIKey:      envValue("OPENAI_API_KEY"),
+		openaiBaseURL:     envValue("PODIUM_OPENAI_BASE_URL"),
+		openaiOrg:         envValue("PODIUM_OPENAI_ORG"),
+		voyageAPIKey:      envValue("VOYAGE_API_KEY"),
+		cohereAPIKey:      envValue("COHERE_API_KEY"),
 		ollamaURL:         envDefault("PODIUM_OLLAMA_URL", "http://localhost:11434"),
 		pgvectorDSN:       envFirst("PODIUM_PGVECTOR_DSN", "PODIUM_POSTGRES_DSN"),
-		pineconeKey:       os.Getenv("PODIUM_PINECONE_API_KEY"),
-		pineconeHost:      os.Getenv("PODIUM_PINECONE_HOST"),
-		pineconeIndex:     os.Getenv("PODIUM_PINECONE_INDEX"),
+		pineconeKey:       envValue("PODIUM_PINECONE_API_KEY"),
+		pineconeHost:      envValue("PODIUM_PINECONE_HOST"),
+		pineconeIndex:     envValue("PODIUM_PINECONE_INDEX"),
 		// §13.12 Pinecone control-plane override (test/private use).
-		pineconeControlPlane: os.Getenv("PODIUM_PINECONE_CONTROL_PLANE"),
+		pineconeControlPlane: envValue("PODIUM_PINECONE_CONTROL_PLANE"),
 		// Read raw here; the §13.12 "default" namespace fallback
 		// is applied after applyYAML so env > registry.yaml > default holds.
-		pineconeNS:  os.Getenv("PODIUM_PINECONE_NAMESPACE"),
-		weaviateURL: os.Getenv("PODIUM_WEAVIATE_URL"),
-		weaviateKey: os.Getenv("PODIUM_WEAVIATE_API_KEY"),
+		pineconeNS:  envValue("PODIUM_PINECONE_NAMESPACE"),
+		weaviateURL: envValue("PODIUM_WEAVIATE_URL"),
+		weaviateKey: envValue("PODIUM_WEAVIATE_API_KEY"),
 		// §13.12 marks the collection required for weaviate-cloud/qdrant-cloud;
 		// no implicit default so validate() names a missing one.
-		weaviateColl: os.Getenv("PODIUM_WEAVIATE_COLLECTION"),
-		qdrantURL:    os.Getenv("PODIUM_QDRANT_URL"),
-		qdrantKey:    os.Getenv("PODIUM_QDRANT_API_KEY"),
-		qdrantColl:   os.Getenv("PODIUM_QDRANT_COLLECTION"),
+		weaviateColl: envValue("PODIUM_WEAVIATE_COLLECTION"),
+		qdrantURL:    envValue("PODIUM_QDRANT_URL"),
+		qdrantKey:    envValue("PODIUM_QDRANT_API_KEY"),
+		qdrantColl:   envValue("PODIUM_QDRANT_COLLECTION"),
 		// §7.3.1 / §13.12: an invalid value keeps its default and logs a
 		// warning naming the variable, as the other PODIUM_LINT_* values do.
-		semanticOverlap: lint.SemanticConfigFromEnv(os.Getenv, log.Printf),
-		usage:           usageConfigFromEnv(os.Getenv),
-		shutdown:        shutdownConfigFromEnv(os.Getenv),
+		semanticOverlap: lint.SemanticConfigFromEnv(envValue, log.Printf),
+		usage:           usageConfigFromEnv(envValue),
+		shutdown:        shutdownConfigFromEnv(envValue),
 		// §13.12 self-embedding model (parsed/surfaced).
 		vectorInferenceModel: envFirst("PODIUM_PINECONE_INFERENCE_MODEL", "PODIUM_WEAVIATE_VECTORIZER", "PODIUM_QDRANT_INFERENCE_MODEL"),
 		// §4.6 + §13.2.1. The default visibility is resolved after applyYAML
 		// (a standalone deployment defaults to public; see below).
-		defaultLayerVisibility: os.Getenv("PODIUM_DEFAULT_LAYER_VISIBILITY"),
+		defaultLayerVisibility: envValue("PODIUM_DEFAULT_LAYER_VISIBILITY"),
 		// §4.7.8/§7.3.1 deployment default for the user-defined-layer cap (0 selects 3).
 		maxUserLayers: envInt("PODIUM_MAX_USER_LAYERS", 0),
 		// §13.10 sandbox-profile ingest gate. Off unless flipped to
 		// standard-mode behavior; hostSandboxes defaults to unrestricted.
-		enforceSandboxProfile: isTrue(os.Getenv("PODIUM_ENFORCE_SANDBOX_PROFILE")),
+		enforceSandboxProfile: isTrue(envValue("PODIUM_ENFORCE_SANDBOX_PROFILE")),
 		hostSandboxes:         splitCSVTrim(envDefault("PODIUM_HOST_SANDBOXES", "unrestricted")),
 		// §13.2.1 read-only probe. Sentinel -1 means "unset by env" so the
 		// registry.yaml overlay and the spec defaults below can distinguish an
@@ -3106,8 +3106,8 @@ func LoadConfig() *Config {
 		readOnlyProbeFailures: envInt("PODIUM_READONLY_PROBE_FAILURES", -1),
 		readOnlyProbeInterval: envInt("PODIUM_READONLY_PROBE_INTERVAL", -1),
 		// §8.6 audit anchoring.
-		auditLogPath:        os.Getenv("PODIUM_AUDIT_LOG_PATH"),
-		auditSigningKeyPath: os.Getenv("PODIUM_AUDIT_SIGNING_KEY_PATH"),
+		auditLogPath:        envValue("PODIUM_AUDIT_LOG_PATH"),
+		auditSigningKeyPath: envValue("PODIUM_AUDIT_SIGNING_KEY_PATH"),
 		auditAnchorInterval: envInt("PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS", 0),
 		// §8.6 audit-integrity verification. Defaults to one hour so gap
 		// detection is automated out of the box; set
@@ -3119,7 +3119,7 @@ func LoadConfig() *Config {
 		auditRetentionInterval:   envInt("PODIUM_AUDIT_RETENTION_INTERVAL_SECONDS", 86400),
 		auditRetentionMaxAgeDays: envInt("PODIUM_AUDIT_RETENTION_MAX_AGE_DAYS", 365),
 		// §8.4 optional sampling, e.g. PODIUM_AUDIT_SAMPLE_RATES="domain.loaded=0.1".
-		auditSampleRates: parseAuditSampleRates(os.Getenv("PODIUM_AUDIT_SAMPLE_RATES")),
+		auditSampleRates: parseAuditSampleRates(envValue("PODIUM_AUDIT_SAMPLE_RATES")),
 		// §8.4 store retention sweeps (deprecated-version + layer-recovery
 		// purge). The interval defaults to one day so the §8.4 "90 days after
 		// the deprecation flag is set" and "30 days" (owner-unregistered layer)
@@ -3143,9 +3143,9 @@ func LoadConfig() *Config {
 		vectorLayerCheckInterval: envInt("PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS", defaultVectorLayerCheckSeconds),
 
 		// §13.10 standalone bootstrap layer path.
-		layerPath: os.Getenv("PODIUM_LAYER_PATH"),
+		layerPath: envValue("PODIUM_LAYER_PATH"),
 		// §13.1.1 evaluation-stack bootstrap admins.
-		bootstrapAdmins: parseBootstrapAdmins(os.Getenv("PODIUM_BOOTSTRAP_ADMINS")),
+		bootstrapAdmins: parseBootstrapAdmins(envValue("PODIUM_BOOTSTRAP_ADMINS")),
 		// §3.5 scope-preview tenant gate (nil = default true).
 		exposeScopePreview: envBoolPtr("PODIUM_EXPOSE_SCOPE_PREVIEW"),
 	}
@@ -3168,18 +3168,18 @@ func LoadConfig() *Config {
 			fileTrustFloor = y.TrustFloor
 		}
 	}
-	c.gitFetch = resolveGitFetchTimeout(os.Getenv(source.FetchTimeoutSetting), fileGitFetchTimeout)
-	c.layerTrust = resolveLayerTrustDefault(os.Getenv(layerTrustDefaultEnv))
-	c.gitFetchDepth = resolveGitFetchDepth(os.Getenv(source.FetchDepthSetting), fileGitFetchDepth)
-	c.scimMaxBody = resolveSCIMMaxBody(os.Getenv(scimMaxBodyEnv))
+	c.gitFetch = resolveGitFetchTimeout(envValue(source.FetchTimeoutSetting), fileGitFetchTimeout)
+	c.layerTrust = resolveLayerTrustDefault(envValue(layerTrustDefaultEnv))
+	c.gitFetchDepth = resolveGitFetchDepth(envValue(source.FetchDepthSetting), fileGitFetchDepth)
+	c.scimMaxBody = resolveSCIMMaxBody(envValue(scimMaxBodyEnv))
 	// §4.7.11: the Sigstore instances and their root files, read now so a
 	// root file that cannot be read refuses the start before any ingest. A
 	// relative trusted_root resolves beside registry.yaml.
-	c.attestation = resolveAttestation(os.Getenv, fileSigstore, filepath.Dir(registryYAMLPath()), clock.Real{}.Now())
-	c.bootstrapReqs = resolveBootstrapRequirements(os.Getenv(layerTrustRequirementsFileEnv), c.trustInstanceKnown)
+	c.attestation = resolveAttestation(envValue, fileSigstore, filepath.Dir(registryYAMLPath()), clock.Real{}.Now())
+	c.bootstrapReqs = resolveBootstrapRequirements(envValue(layerTrustRequirementsFileEnv), c.trustInstanceKnown)
 	// §4.7.11: the trust floor of a single-tenant registry, checked against
 	// the instances resolved above.
-	c.trustFloor = resolveTrustFloor(os.Getenv(layerTrustFloorFileEnv), fileTrustFloor, c.multiTenant, c.trustInstanceKnown)
+	c.trustFloor = resolveTrustFloor(envValue(layerTrustFloorFileEnv), fileTrustFloor, c.multiTenant, c.trustInstanceKnown)
 	// §13.12: the Pinecone namespace prefix defaults to "default"
 	// when neither the env var nor registry.yaml set it.
 	if c.pineconeNS == "" {
@@ -3203,7 +3203,7 @@ func LoadConfig() *Config {
 	// vectors. Explicit env / registry.yaml values keep precedence. The operator
 	// opts out to BM25-only with PODIUM_NO_EMBEDDINGS=true (the spec's
 	// --no-embeddings fallback) or by setting either variable to "none".
-	if isTrue(os.Getenv("PODIUM_NO_EMBEDDINGS")) {
+	if isTrue(envValue("PODIUM_NO_EMBEDDINGS")) {
 		c.vectorBackend, c.embeddingProvider = "none", "none"
 	} else {
 		standard := c.storeType == "postgres"
@@ -3252,9 +3252,9 @@ func LoadConfig() *Config {
 	// non-empty setting that does not resolve to a table is refused by
 	// validate rather than dropped, because a table the registry ignored
 	// would leave every §4.6 `groups:` filter evaluating raw claim values.
-	// The guard tests the raw value, so a whitespace-only setting reaches
-	// the parser, resolves to an empty table, and is refused alongside a
-	// separators-only one.
+	// The guard tests the raw value rather than envValue, the one exception to
+	// the white-space rule (§13.12): a whitespace-only setting reaches the parser,
+	// resolves to an empty table, and is refused alongside a separators-only one.
 	if spec := os.Getenv("PODIUM_IDP_GROUP_MAPPING"); spec != "" {
 		m, err := identity.ParseIdpGroupMapping(spec)
 		switch {
@@ -3298,7 +3298,7 @@ func LoadConfig() *Config {
 			c.filesystemRoot = filepath.Join(home, ".podium", "standalone", "objects")
 		}
 	}
-	if v := os.Getenv("PODIUM_PRESIGN_TTL_SECONDS"); v != "" {
+	if v := envValue("PODIUM_PRESIGN_TTL_SECONDS"); v != "" {
 		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
 			c.presignTTL = time.Duration(secs) * time.Second
 		}
@@ -3335,6 +3335,7 @@ func (c *Config) SettingErrors() []error {
 			errs = append(errs, err)
 		}
 	}
+	errs = append(errs, intEnvErrors()...)
 	if c.layerTrust.err != nil {
 		errs = append(errs, c.layerTrust.err)
 	}
@@ -3390,7 +3391,7 @@ func (c *Config) idpGroupMappingError() error {
 // value as off, without regard to letter case or surrounding white space. Any
 // other value is an error naming the variable and the value.
 func strictBool(key string) (bool, error) {
-	v := os.Getenv(key)
+	v := envValue(key)
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "true", "1", "yes", "on":
 		return true, nil
@@ -3504,6 +3505,11 @@ func (c *Config) validate() error {
 	}
 	if c.scimMaxBody.err != nil {
 		return c.scimMaxBody.err
+	}
+	// §13.12: an integer variable that does not parse refuses the start
+	// rather than replacing the registry.yaml key with the default.
+	if errs := intEnvErrors(); len(errs) > 0 {
+		return errs[0]
 	}
 	// §4.7.11: an unreadable root file, an invalid sigstore.instances entry,
 	// and a refresh setting §13.12 does not admit refuse the start.
@@ -3823,7 +3829,7 @@ func openVectorAndEmbedder(c *Config) (vector.Provider, embedding.Provider, erro
 // spec: §13.12 (the config-file model: key takes effect for the
 // built-in providers, not just the per-provider env vars).
 func (c *Config) embeddingModelFor(perProviderEnv string) string {
-	if v := os.Getenv(perProviderEnv); v != "" {
+	if v := envValue(perProviderEnv); v != "" {
 		return v
 	}
 	return c.embeddingModel
@@ -3958,7 +3964,7 @@ func openObjectStore(c *Config) (objectstore.Provider, error) {
 }
 
 func envDefault(key, def string) string {
-	if v := os.Getenv(key); v != "" {
+	if v := envValue(key); v != "" {
 		return v
 	}
 	return def
@@ -3975,7 +3981,7 @@ func isTrue(s string) bool {
 // envBoolPtr reads a tri-state boolean env var: unset yields nil (leave
 // the default), a truthy value yields &true, anything else yields &false.
 func envBoolPtr(key string) *bool {
-	v := os.Getenv(key)
+	v := envValue(key)
 	if v == "" {
 		return nil
 	}

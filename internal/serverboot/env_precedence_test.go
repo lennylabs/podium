@@ -58,6 +58,8 @@ func precedenceCases() []precedenceCase {
 		{env: "PODIUM_PINECONE_NAMESPACE", yaml: "vector_backend:\n    type: pinecone\n    namespace: file-ns", got: func(c *Config) string { return c.pineconeNS }, fileWant: "file-ns", set: "env-ns", setWant: "env-ns"},
 		{env: "PODIUM_PINECONE_HOST", yaml: "vector_backend:\n    type: pinecone\n    host: https://file.pinecone", got: func(c *Config) string { return c.pineconeHost }, fileWant: "https://file.pinecone", set: "https://env.pinecone", setWant: "https://env.pinecone"},
 		{env: "PODIUM_PINECONE_INFERENCE_MODEL", yaml: "vector_backend:\n    type: pinecone\n    inference_model: file-model", got: func(c *Config) string { return c.vectorInferenceModel }, fileWant: "file-model", set: "env-model", setWant: "env-model"},
+		{env: "PODIUM_WEAVIATE_VECTORIZER", yaml: "vector_backend:\n    type: weaviate-cloud\n    inference_model: file-vectorizer", got: func(c *Config) string { return c.vectorInferenceModel }, fileWant: "file-vectorizer", set: "env-vectorizer", setWant: "env-vectorizer"},
+		{env: "PODIUM_QDRANT_INFERENCE_MODEL", yaml: "vector_backend:\n    type: qdrant-cloud\n    inference_model: file-model", got: func(c *Config) string { return c.vectorInferenceModel }, fileWant: "file-model", set: "env-model", setWant: "env-model"},
 		{env: "PODIUM_WEAVIATE_API_KEY", yaml: "vector_backend:\n    type: weaviate-cloud\n    api_key: file-key", got: func(c *Config) string { return c.weaviateKey }, fileWant: "file-key", set: "env-key", setWant: "env-key"},
 		{env: "PODIUM_WEAVIATE_COLLECTION", yaml: "vector_backend:\n    type: weaviate-cloud\n    collection: File", got: func(c *Config) string { return c.weaviateColl }, fileWant: "File", set: "Env", setWant: "Env"},
 		{env: "PODIUM_WEAVIATE_URL", yaml: "vector_backend:\n    type: weaviate-cloud\n    url: https://file.weaviate", got: func(c *Config) string { return c.weaviateURL }, fileWant: "https://file.weaviate", set: "https://env.weaviate", setWant: "https://env.weaviate"},
@@ -119,17 +121,13 @@ func TestLoadConfig_SetVariableBeatsTheFile(t *testing.T) {
 
 // Spec: §13.12 — a variable set to the empty string, or to white space
 // alone, counts as unset and the config-file key applies, except
-// PODIUM_EMBEDDING_PROVIDER and PODIUM_VECTOR_BACKEND, whose empty value
-// selects no provider and no backend. An empty PODIUM_EMBEDDING_PROVIDER
+// PODIUM_EMBEDDING_PROVIDER and PODIUM_VECTOR_BACKEND, whose empty or
+// white-space value selects no provider and no backend. An empty PODIUM_EMBEDDING_PROVIDER
 // with a file `type: openai` sent manifest text to OpenAI.
 func TestLoadConfig_EmptyVariable(t *testing.T) {
 	for _, tc := range precedenceCases() {
 		t.Run(tc.env, func(t *testing.T) {
-			values := []string{"", "  "}
-			if tc.emptyWins {
-				values = []string{""}
-			}
-			for _, v := range values {
+			for _, v := range []string{"", "  "} {
 				unsetServerEnv(t)
 				t.Setenv(tc.env, v)
 				want := tc.fileWant
@@ -157,5 +155,95 @@ func TestLoadConfig_EmptyEmbeddingProviderOpensNoEmbedder(t *testing.T) {
 	emb, err := openEmbedder(c)
 	if err != nil || emb != nil {
 		t.Errorf("openEmbedder = (%v, %v), want no embedder", emb, err)
+	}
+}
+
+// clearOverlayEnv leaves every variable that a registry.yaml key backs
+// without a value, so a test that applies a file reads the file whatever
+// the environment exports, such as the PODIUM_POSTGRES_DSN and PODIUM_S3_*
+// a CI job sets. The two variables whose empty value is a choice are unset.
+func clearOverlayEnv(t *testing.T) {
+	t.Helper()
+	for _, tc := range precedenceCases() {
+		t.Setenv(tc.env, "")
+		if tc.emptyWins {
+			if err := os.Unsetenv(tc.env); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// Spec: §13.12 — a value of white space alone is no value for every server
+// setting, with or without a config-file key. Without a file key,
+// PODIUM_BIND and PODIUM_OAUTH_ISSUER kept the white space, and
+// PODIUM_DEFAULT_LAYER_VISIBILITY refused the start.
+func TestEnvValue_WhiteSpaceIsUnsetWithoutAFile(t *testing.T) {
+	unsetServerEnv(t)
+	t.Setenv("PODIUM_CONFIG_FILE", "")
+	for _, name := range []string{"PODIUM_BIND", "PODIUM_OAUTH_ISSUER", "PODIUM_DEFAULT_LAYER_VISIBILITY", "PODIUM_PUBLIC_MODE", "PODIUM_REGISTRY_STORE", "PODIUM_TRUSTED_PROXY_SECRET"} {
+		t.Setenv(name, " \t ")
+	}
+	c := LoadConfig()
+	if err := c.validate(); err != nil {
+		t.Fatalf("validate = %v, want the start a configuration without the variables makes", err)
+	}
+	for name, got := range map[string]string{
+		"bind":                     c.bind,
+		"issuer":                   c.oauthIssuer,
+		"default layer visibility": c.defaultLayerVisibility,
+		"public mode":              boolStr(c.publicMode),
+		"store":                    c.storeType,
+		"trusted proxy secret":     c.trustedProxySecret,
+	} {
+		want := map[string]string{
+			"bind": "127.0.0.1:8080", "issuer": "", "default layer visibility": "public",
+			"public mode": "false", "store": "sqlite", "trusted proxy secret": "",
+		}[name]
+		if got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if got := envValue("PODIUM_BIND"); got != "" {
+		t.Errorf("envValue of white space = %q, want empty", got)
+	}
+	t.Setenv("PODIUM_BIND", " 0.0.0.0:9090 ")
+	if got := envValue("PODIUM_BIND"); got != " 0.0.0.0:9090 " {
+		t.Errorf("envValue = %q, want the value as written", got)
+	}
+}
+
+// Spec: §13.12 — a file-backed integer variable whose value is not an
+// integer of 0 or more refuses the start with config.invalid naming the
+// variable. It replaced the file key with the setting's default.
+func TestLoadConfig_UnparsableIntegerRefusesStart(t *testing.T) {
+	rows := map[string]string{
+		"PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS": "identity_provider.jwks_cache_ttl_seconds",
+		"PODIUM_READONLY_PROBE_FAILURES":      "read_only.probe_failures",
+		"PODIUM_READONLY_PROBE_INTERVAL":      "read_only.probe_interval_seconds",
+		"PODIUM_PRESIGN_TTL_SECONDS":          "",
+	}
+	for _, name := range fileBackedIntEnvs {
+		for _, raw := range []string{"abc", "-1", "1.5"} {
+			unsetServerEnv(t)
+			t.Setenv(name, raw)
+			c := loadPrecedence(t, "identity_provider:\n    jwks_cache_ttl_seconds: 600\n  read_only:\n    probe_failures: 7\n    probe_interval_seconds: 10\n  object_store:\n    presign_ttl_seconds: 600")
+			want := "config.invalid: " + name + " must be an integer of 0 or more"
+			if err := c.validate(); err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("%s=%q: validate = %v, want %q", name, raw, err, want)
+			}
+			found := false
+			for _, err := range c.SettingErrors() {
+				found = found || strings.HasPrefix(err.Error(), want)
+			}
+			if !found {
+				t.Errorf("%s=%q: SettingErrors lacks the refusal", name, raw)
+			}
+			if row := rows[name]; row != "" {
+				if s := settingsByName(c.Settings())[row]; s.Value != raw+" (invalid)" || s.Source != name {
+					t.Errorf("%s=%q: %s = %+v, want the value marked invalid from %s", name, raw, row, s, name)
+				}
+			}
+		}
 	}
 }

@@ -36,7 +36,6 @@ func TestServe_EmptyEmbeddingProviderBeatsTheFile(t *testing.T) {
 	env := vbServerEnv(t,
 		"PODIUM_CONFIG_FILE="+cfgFile,
 		"PODIUM_EMBEDDING_PROVIDER=",
-		"PODIUM_VECTOR_BACKEND=",
 		"OPENAI_API_KEY=",
 		"PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS=1",
 	)
@@ -59,5 +58,30 @@ func TestServe_EmptyEmbeddingProviderBeatsTheFile(t *testing.T) {
 	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("the registry sent %d request(s) to the embedding provider the file names", n)
+	}
+}
+
+// Spec: §13.12 — a file-backed integer variable that is not an integer of 0
+// or more refuses the start with config.invalid naming the variable. It
+// replaced the registry.yaml value with the default and the registry
+// started.
+func TestServe_UnparsableIntegerVariableRefusesStart(t *testing.T) {
+	t.Parallel()
+	cfgFile := filepath.Join(t.TempDir(), "registry.yaml")
+	if err := os.WriteFile(cfgFile, []byte("registry:\n  read_only:\n    probe_interval_seconds: 10\n"), 0o600); err != nil {
+		t.Fatalf("write registry.yaml: %v", err)
+	}
+	vbExpectRefuseToStart(t, vbReg(t), "PODIUM_READONLY_PROBE_INTERVAL",
+		"PODIUM_CONFIG_FILE="+cfgFile, "PODIUM_READONLY_PROBE_INTERVAL=abc")
+}
+
+// Spec: §13.12 — a variable of white space alone is no value. A
+// PODIUM_DEFAULT_LAYER_VISIBILITY of white space refused the start without a
+// registry.yaml key; the registry now starts on the default.
+func TestServe_WhiteSpaceVariableIsUnset(t *testing.T) {
+	t.Parallel()
+	srv := startServerArgs(t, vbServerEnv(t, "PODIUM_DEFAULT_LAYER_VISIBILITY=  "), "serve", "--standalone", "--layer-path", vbReg(t))
+	if st := getStatus(t, srv.BaseURL+"/healthz"); st != http.StatusOK {
+		t.Fatalf("healthz = %d, want 200", st)
 	}
 }

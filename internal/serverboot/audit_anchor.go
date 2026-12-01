@@ -29,17 +29,17 @@ import (
 //
 // Spec: §8.3, §13.8, §13.12
 func openAuditStream(cfg *Config, obs audit.Observer) (*audit.Stream, error) {
-	queueMax, err := audit.ParseQueueMaxBytes(os.Getenv("PODIUM_AUDIT_QUEUE_MAX_BYTES"))
+	queueMax, err := audit.ParseQueueMaxBytes(envValue("PODIUM_AUDIT_QUEUE_MAX_BYTES"))
 	if err != nil {
 		return nil, err
 	}
 	return audit.Open(context.Background(), cfg.auditLogPath, audit.OpenOptions{
 		Service:       "podium-registry",
-		TracingStdout: os.Getenv("PODIUM_TRACING") == "stdout",
-		HeadersFile:   os.Getenv("PODIUM_AUDIT_HEADERS_FILE"),
-		CAFile:        os.Getenv("PODIUM_AUDIT_TLS_CA_FILE"),
-		CertFile:      os.Getenv("PODIUM_AUDIT_TLS_CERT_FILE"),
-		KeyFile:       os.Getenv("PODIUM_AUDIT_TLS_KEY_FILE"),
+		TracingStdout: envValue("PODIUM_TRACING") == "stdout",
+		HeadersFile:   envValue("PODIUM_AUDIT_HEADERS_FILE"),
+		CAFile:        envValue("PODIUM_AUDIT_TLS_CA_FILE"),
+		CertFile:      envValue("PODIUM_AUDIT_TLS_CERT_FILE"),
+		KeyFile:       envValue("PODIUM_AUDIT_TLS_KEY_FILE"),
 		QueueMaxBytes: queueMax,
 		Observer:      obs,
 	})
@@ -80,9 +80,9 @@ func loadAnchorSigner(cfg *Config, stream *audit.Stream, registryKey sign.Regist
 		// registrySignerFor already resolved this path to load the registry
 		// key, so the resolution cannot fail here; the raw value is a fallback
 		// for the message alone.
-		registryPath, rerr := registrySigningKeyPath(os.Getenv("PODIUM_SIGN_KEY_PATH"))
+		registryPath, rerr := registrySigningKeyPath(envValue("PODIUM_SIGN_KEY_PATH"))
 		if rerr != nil {
-			registryPath = os.Getenv("PODIUM_SIGN_KEY_PATH")
+			registryPath = envValue("PODIUM_SIGN_KEY_PATH")
 		}
 		if err := refuseSharedAnchorKey(key, path, registryKey, registryPath); err != nil {
 			return sign.RegistryManagedKey{}, false, err

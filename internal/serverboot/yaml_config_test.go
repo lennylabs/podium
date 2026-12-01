@@ -110,6 +110,7 @@ func TestApplyYAML_DiscoveryDefaultsAllowOverrides(t *testing.T) {
 // Spec: §13.10 — yaml fills defaultLayerVisibility only when the
 // config did not see PODIUM_DEFAULT_LAYER_VISIBILITY (left empty).
 func TestApplyYAML_DefaultLayerVisibilityFillsWhenEmpty(t *testing.T) {
+	clearOverlayEnv(t)
 	c := &Config{defaultLayerVisibility: ""}
 	applyYAML(c, &yamlConfig{DefaultLayerVisibility: "public"})
 	if c.defaultLayerVisibility != "public" {
@@ -195,6 +196,7 @@ type identityKeyGuard struct {
 // key that §13.12 documents but yamlIdentityCfg does not declare is dropped
 // without an error; the per-key assertion below is what reports that drift.
 func TestReadYAMLConfig_IdentityProviderKeysRoundTrip(t *testing.T) {
+	clearOverlayEnv(t)
 	guards := []identityKeyGuard{
 		{key: "type", value: "oidc-jwt", got: func(c *Config) string { return c.identityProvider }},
 		{key: "audience", value: "https://podium.acme.com", got: func(c *Config) string {
