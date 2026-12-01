@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/sync"
@@ -328,6 +330,7 @@ func decodeIdentity(idToken string) string {
 	}
 	sub, _ := claims["sub"].(string)
 	email, _ := claims["email"].(string)
+	sub, email = printableClaim(sub), printableClaim(email)
 	var b strings.Builder
 	add := func(s string) {
 		if s == "" {
@@ -354,6 +357,38 @@ func decodeIdentity(idToken string) string {
 	if groups := identity.GroupsFromClaim(claims["groups"]); len(groups) > 0 {
 		add("groups=" + strings.Join(groups, ","))
 	}
+	return b.String()
+}
+
+// printableClaim returns a claim value for the identity line. A value that
+// holds a control character (Unicode category Cc) is returned as a
+// double-quoted string in which each control character, the backslash, and
+// the double quote are escaped, so a token cannot write a terminal escape
+// sequence or a line break into the output and forge another line. The
+// registry records such a sub or email as it is, so the value is escaped
+// rather than dropped; any other value is returned unchanged.
+//
+// Spec: §7.7 (Printed identity)
+func printableClaim(v string) string {
+	if strings.IndexFunc(v, unicode.IsControl) < 0 {
+		return v
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range v {
+		switch {
+		case r == '\\' || r == '"':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case unicode.IsControl(r):
+			// QuoteRune writes the Go escape of r between single quotes.
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
 	return b.String()
 }
 

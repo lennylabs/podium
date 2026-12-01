@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/zalando/go-keyring"
 )
@@ -53,14 +54,13 @@ func TestDecodeIdentity_ReadsGroupsAsTheRegistryDoes(t *testing.T) {
 	}
 }
 
-// Spec: §7.7 — a completed device-code login prints the identity decoded from
-// the ID token, including a groups claim the IdP emits as a single string for
-// a caller in exactly one group. The keychain is go-keyring's in-memory mock,
-// so the test writes no token to the OS keychain.
-func TestLoginCmd_PrintsSingleStringGroupsClaim(t *testing.T) {
+// loginWithIDToken runs `podium login` in-process against a stub IdP whose
+// token response carries idToken, and returns the exit code and stderr. The
+// keychain is go-keyring's in-memory mock, so the run writes no token to the
+// OS keychain.
+func loginWithIDToken(t *testing.T, idToken string) (int, string) {
+	t.Helper()
 	keyring.MockInit()
-	idToken := idTokenWith(`{"sub":"alice","email":"alice@acme.com","email_verified":true,"groups":"engineering"}`)
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("/device", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -100,11 +100,78 @@ func TestLoginCmd_PrintsSingleStringGroupsClaim(t *testing.T) {
 			"--no-browser",
 		})
 	})
+	return code, out
+}
+
+// Spec: §7.7 — a completed device-code login prints the identity decoded from
+// the ID token, including a groups claim the IdP emits as a single string for
+// a caller in exactly one group.
+func TestLoginCmd_PrintsSingleStringGroupsClaim(t *testing.T) {
+	code, out := loginWithIDToken(t, idTokenWith(`{"sub":"alice","email":"alice@acme.com","email_verified":true,"groups":"engineering"}`))
 	if code != 0 {
 		t.Fatalf("login exit code = %d, want 0; stderr:\n%s", code, out)
 	}
 	want := "Logged in as: sub=alice email=alice@acme.com groups=engineering"
 	if !strings.Contains(out, want) {
 		t.Errorf("stderr does not carry %q:\n%s", want, out)
+	}
+}
+
+// Spec: §7.7 (Printed identity) — a sub or email that holds a control
+// character is printed as a double-quoted string with each control character
+// escaped, so a token cannot write a terminal escape sequence into the output
+// or forge a second "Logged in as:" line with a CR/LF.
+func TestDecodeIdentity_EscapesControlCharacters(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{"escape in sub", `{"sub":"alice\u001b[2J"}`, `sub="alice\x1b[2J"`},
+		{"crlf in sub", `{"sub":"alice\r\nLogged in as: sub=root"}`, `sub="alice\r\nLogged in as: sub=root"`},
+		{"c1 control in sub", `{"sub":"alice\u009b31m"}`, `sub="alice\u009b31m"`},
+		{"quote and backslash with a control", `{"sub":"a\"b\\c\u0007"}`, `sub="a\"b\\c\a"`},
+		{"quote and backslash alone", `{"sub":"a\"b\\c"}`, `sub=a"b\c`},
+		{"newline in email", `{"sub":"alice","email":"alice@acme.com\nroot","email_verified":true}`, `sub=alice email="alice@acme.com\nroot"`},
+		{"escape in unverified email", `{"sub":"alice","email":"a\u001b@acme.com"}`, `sub=alice email="a\x1b@acme.com" (unverified)`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decodeIdentity(idTokenWith(tc.payload))
+			if got != tc.want {
+				t.Errorf("decodeIdentity = %q, want %q", got, tc.want)
+			}
+			if strings.ContainsFunc(got, unicode.IsControl) {
+				t.Errorf("decodeIdentity = %q holds a control character", got)
+			}
+		})
+	}
+}
+
+// Spec: §7.7 (Printed identity) — through the command, a sub with an escape
+// sequence and a CRLF prints one "Logged in as:" line with no control
+// character in it.
+func TestLoginCmd_PrintedIdentityCarriesNoControlCharacter(t *testing.T) {
+	code, out := loginWithIDToken(t, idTokenWith(`{"sub":"alice\u001b[1A\r\nLogged in as: sub=root","email":"alice@acme.com","email_verified":true}`))
+	if code != 0 {
+		t.Fatalf("login exit code = %d, want 0; stderr:\n%s", code, out)
+	}
+	var identityLines []string
+	for _, line := range strings.FieldsFunc(out, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if strings.HasPrefix(line, "Logged in as:") {
+			identityLines = append(identityLines, line)
+		}
+	}
+	if len(identityLines) != 1 {
+		t.Fatalf("stderr holds %d lines that start a login identity, want 1:\n%q", len(identityLines), out)
+	}
+	for _, line := range identityLines {
+		want := `Logged in as: sub="alice\x1b[1A\r\nLogged in as: sub=root" email=alice@acme.com`
+		if line != want {
+			t.Errorf("identity line = %q, want %q", line, want)
+		}
+		if strings.ContainsFunc(line, unicode.IsControl) {
+			t.Errorf("identity line %q holds a control character", line)
+		}
 	}
 }
