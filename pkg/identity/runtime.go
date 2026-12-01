@@ -309,20 +309,35 @@ func claimIdentity(claims jwt.MapClaims, names claimNames) (Identity, error) {
 	if names.Groups != "" {
 		groupsKey = names.Groups
 	}
-	switch groups := claims[groupsKey].(type) {
+	id.Groups = GroupsFromClaim(claims[groupsKey])
+	id.Scopes = scopesFromClaims(claims)
+	return id, nil
+}
+
+// GroupsFromClaim reads a decoded group claim value as group names: the
+// array form, where each string element is one group, and the single-string
+// form an IdP emits for a caller in exactly one group, where the whole value
+// is one group name and is not split on any separator. It drops an element
+// that is not a string and a value usableGroup rejects, and returns nil for
+// any other type. It is exported so a client that shows a decoded token, such
+// as `podium login`, reads groups the way the registry's verifiers do.
+//
+// Spec: §6.3.1, §6.3.3, §7.7
+func GroupsFromClaim(v any) []string {
+	var groups []string
+	switch g := v.(type) {
 	case string:
-		if usableGroup(groups) {
-			id.Groups = append(id.Groups, groups)
+		if usableGroup(g) {
+			groups = append(groups, g)
 		}
 	case []any:
-		for _, g := range groups {
-			if s, ok := g.(string); ok && usableGroup(s) {
-				id.Groups = append(id.Groups, s)
+		for _, e := range g {
+			if s, ok := e.(string); ok && usableGroup(s) {
+				groups = append(groups, s)
 			}
 		}
 	}
-	id.Scopes = scopesFromClaims(claims)
-	return id, nil
+	return groups
 }
 
 // usableGroup reports whether a group value may enter an Identity: it is not

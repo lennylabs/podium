@@ -104,7 +104,7 @@ SCIM 2.0 push applies group-membership changes without waiting for the user's ne
 3. Set **Authentication** to **HTTP Header**, with one of the bearer tokens listed in the registry's `PODIUM_SCIM_TOKENS` environment variable.
 4. Test the connection.
 5. Enable **Push Groups** and **Update User Attributes**.
-6. Map each provisioned user's SCIM `userName` to the Okta username, which an access token from an Okta authorization server carries as `sub`. Map it to the email address only when the access token carries the `email` claim with `email_verified: true`, which the `default` authorization server adds only through a custom claim.
+6. Map each provisioned user's SCIM `userName` to the Okta username, which an access token from an Okta authorization server carries as `sub`. Map it to the email address only when the access token carries the `email` claim with `email_verified: true`, which the `default` authorization server adds only through a custom claim, or when the registry sets `PODIUM_ACCEPT_UNVERIFIED_EMAIL`.
 7. Map each pushed group's `displayName` to the name that the layer's `groups:` filter declares.
 
 On the registry, enable the receiver with `PODIUM_SCIM_TOKENS`, as [Enable the receiver](../groups#enable-the-receiver) describes. A `userName` that matches neither the caller's `sub` nor its verified email resolves to no group visibility and reports no error, as [Matching users and groups](../groups#matching-users-and-groups) describes.

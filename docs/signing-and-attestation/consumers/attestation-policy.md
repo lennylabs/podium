@@ -93,7 +93,7 @@ On every `load_artifact` call, every `resources/read`, and every delivery from i
 
 The first two checks run under every policy, including no policy. A failure of the attestation check refuses the load under `require`, and under `warn` it becomes the `attestation_warning` of the result.
 
-The server keeps each fetched bundle under `${PODIUM_CACHE_DIR}/attestations/`, and it checks a cached record again on each delivery. Under `PODIUM_CACHE_MODE=offline-only`, a record whose bundles are not cached is refused with `materialize.attestation_missing`. Each bundle fetch has a deadline of 30 seconds, which `PODIUM_ATTESTATION_FETCH_TIMEOUT` changes.
+The server keeps each fetched bundle under `${PODIUM_CACHE_DIR}/attestations/`, and it checks a cached record again on each delivery. It keeps a bundle under the registry, the `PODIUM_TENANT_ID` value, and the identity of the credential that fetched it, as it keeps resolutions, and it reads a bundle only for the same registry, tenant, and identity. The registry withholds a bundle from a caller who cannot see a version the bundle names, so a `podium-mcp` that runs as another identity over the same cache directory fetches the bundle under its own credential and does not verify from the first identity's copy. When `podium-mcp` cannot read its credential, as when the keychain refuses the read, it reads no cached bundle. Under `PODIUM_CACHE_MODE=offline-only`, a record whose bundles are not cached is refused with `materialize.attestation_missing`. Each bundle fetch has a deadline of 30 seconds, which `PODIUM_ATTESTATION_FETCH_TIMEOUT` changes.
 
 [Attestation in `podium sync`](podium-sync) covers what `podium sync` and a marketplace render check, and [Verification in the SDKs](sdks) covers the SDKs.
 
