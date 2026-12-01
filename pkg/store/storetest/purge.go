@@ -37,8 +37,10 @@ func PurgeExpired(ctx context.Context, s store.Store, before time.Time) (int, er
 			}
 		}
 	}
-	if _, err := s.PurgeExpiredArtifactRemovals(ctx, before); err != nil {
-		errs = append(errs, err)
+	for _, t := range tenants {
+		if _, err := s.PurgeExpiredArtifactRemovals(ctx, t.ID, before); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return n, errors.Join(errs...)
 }

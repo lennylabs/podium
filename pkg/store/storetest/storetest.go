@@ -1120,7 +1120,7 @@ func layerSoftDeleteRecovery(t *testing.T, s store.Store) {
 	}
 }
 
-// Spec: §8.4 — PurgeExpiredLayerDeletions hard-deletes soft-deleted
+// Spec: §8.4 — the store side of the retention sweep hard-deletes soft-deleted
 // layers and their artifacts past the 30-day recovery window, and leaves
 // a recently soft-deleted layer recoverable.
 func layerDeletionPurgedAfterWindow(t *testing.T, s store.Store) {
@@ -1149,7 +1149,7 @@ func layerDeletionPurgedAfterWindow(t *testing.T, s store.Store) {
 	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
 	n, err := PurgeExpired(ctx, s, cutoff)
 	if err != nil {
-		t.Fatalf("PurgeExpiredLayerDeletions: %v", err)
+		t.Fatalf("PurgeExpired: %v", err)
 	}
 	if n != 1 {
 		t.Errorf("purged = %d, want 1", n)
@@ -1169,7 +1169,7 @@ func layerDeletionPurgedAfterWindow(t *testing.T, s store.Store) {
 // the named artifacts' live rows in one layer and leaves other layers' rows
 // served; the same bytes put again by that layer restore a row, a put of the
 // same bytes from another layer is an immutability violation that leaves it
-// tombstoned, and a different hash is an immutability violation; PurgeExpiredLayerDeletions removes a row tombstoned before the
+// tombstoned, and a different hash is an immutability violation; the retention sweep removes a row tombstoned before the
 // cutoff in a live layer and keeps a recent one.
 func removedArtifactLifecycle(t *testing.T, s store.Store) {
 	t.Helper()

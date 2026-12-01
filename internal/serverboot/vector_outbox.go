@@ -100,23 +100,39 @@ func (w *vectorDrainWorker) rowLayer(ctx context.Context, p store.VectorPending)
 	if layerID == "" {
 		return "", rowWrite, nil
 	}
-	_, err := w.layers.GetLayerConfig(ctx, p.TenantID, layerID)
+	action, err := w.layerAction(ctx, p.TenantID, layerID)
+	switch {
+	case err != nil:
+		return "", rowHold, err
+	case action == rowDrop:
+		return "", rowDrop, nil
+	case action == rowHold:
+		return layerID, rowHold, nil
+	}
+	return w.servedRow(ctx, p, layerID)
+}
+
+// layerAction reports what the layer's state does with a row of it: write
+// when the layer is registered, hold when it is unregistered but not purged,
+// and drop when the store holds no row of it.
+func (w *vectorDrainWorker) layerAction(ctx context.Context, tenantID, layerID string) (rowAction, error) {
+	_, err := w.layers.GetLayerConfig(ctx, tenantID, layerID)
 	if err == nil {
-		return w.servedRow(ctx, p, layerID)
+		return rowWrite, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
-		return "", rowHold, err
+		return rowHold, err
 	}
-	deleted, err := w.layers.ListDeletedLayerConfigs(ctx, p.TenantID)
+	deleted, err := w.layers.ListDeletedLayerConfigs(ctx, tenantID)
 	if err != nil {
-		return "", rowHold, err
+		return rowHold, err
 	}
 	for _, cfg := range deleted {
 		if cfg.ID == layerID {
-			return layerID, rowHold, nil
+			return rowHold, nil
 		}
 	}
-	return "", rowDrop, nil
+	return rowDrop, nil
 }
 
 // hold reschedules a row whose layer is unregistered but not yet purged,
@@ -141,6 +157,14 @@ func (w *vectorDrainWorker) servedRow(ctx context.Context, p store.VectorPending
 	_, err := w.layers.GetManifest(ctx, p.TenantID, p.ArtifactID, p.Version)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+		// An unregister that landed after the layer read soft-deletes the
+		// version too: read the layer again, so such a row is held for a
+		// restore rather than dropped. Only a version unserved while its
+		// layer stays registered, or whose layer is gone, is dropped.
+		action, err := w.layerAction(ctx, p.TenantID, layerID)
+		if err != nil || action == rowHold {
+			return layerID, rowHold, err
+		}
 		return "", rowDrop, nil
 	case err != nil:
 		return "", rowHold, err

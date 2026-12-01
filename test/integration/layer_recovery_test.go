@@ -20,7 +20,7 @@ import (
 // soft-deleted, recoverable via admin)". Drives the real LayerEndpoint
 // over HTTP against a file-backed SQLite store: unregister soft-deletes
 // the layer and its artifacts, /v1/layers/restore recovers them, and
-// PurgeExpiredLayerDeletions hard-deletes them once the window passes.
+// the retention sweep hard-deletes them once the window passes.
 func TestLayerRecovery_SQLiteSoftDeleteRestoreAndPurge(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "registry.db")
@@ -98,7 +98,7 @@ func TestLayerRecovery_SQLiteSoftDeleteRestoreAndPurge(t *testing.T) {
 	// the window; the artifact and layer are hard-deleted.
 	n, err := storetest.PurgeExpired(ctx, st, time.Now().UTC().Add(1*time.Hour))
 	if err != nil {
-		t.Fatalf("PurgeExpiredLayerDeletions: %v", err)
+		t.Fatalf("PurgeExpired: %v", err)
 	}
 	if n != 1 {
 		t.Errorf("purged = %d, want 1", n)

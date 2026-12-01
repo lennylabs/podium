@@ -667,12 +667,14 @@ type Store interface {
 	// layer after the layer's vectors are deleted, so a layer whose vector
 	// deletion fails is deferred alone.
 	PurgeExpiredLayer(ctx context.Context, tenantID, layerID string, before time.Time) (bool, error)
-	// PurgeExpiredArtifactRemovals hard-deletes, in every tenant, the rows of
+	// PurgeExpiredArtifactRemovals hard-deletes, in one tenant, the rows of
 	// the layer row tables soft-deleted before `before` whose layer is not
 	// soft-deleted: the §7.3.1 removed artifacts of live layers and the rows a
 	// registration or the §8.4 unserved-row pass soft-deleted, which end their
-	// window on their own clock. Returns the number of versions removed.
-	PurgeExpiredArtifactRemovals(ctx context.Context, before time.Time) (int, error)
+	// window on their own clock. The §8.4 sweep calls it per tenant after the
+	// versions' vectors are deleted, so a tenant whose deletion fails is
+	// deferred alone. Returns the number of versions removed.
+	PurgeExpiredArtifactRemovals(ctx context.Context, tenantID string, before time.Time) (int, error)
 	// SetVectorLayerMark marks the tenant as possibly holding vectors written
 	// without a layer, or clears the mark (§4.7). Every replica reads the
 	// same mark, so a full re-embed on one replica clears it for all.

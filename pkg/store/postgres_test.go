@@ -97,7 +97,7 @@ func TestPostgres_DeleteUsageBeforeSkipsSchemaWithoutTable(t *testing.T) {
 // Spec: §8.7, §8.4 — the expired-layer purge deletes the purged layer's
 // usage rows, and an org schema an earlier release created, which has no
 // usage_daily until its first request, purges its layers without an error.
-func TestPostgres_PurgeExpiredLayerDeletionsSkipsSchemaWithoutUsage(t *testing.T) {
+func TestPostgres_PurgeExpiredLayerSkipsSchemaWithoutUsage(t *testing.T) {
 	dsn := os.Getenv("PODIUM_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("PODIUM_POSTGRES_DSN unset; skipping Postgres layer purge check")
