@@ -572,7 +572,10 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	// Spec: §4.7.11 (Ingest verification) — the domain walk and package
 	// discovery run before the cycle's first store write, so the attestation
 	// steps can refuse a cycle that has written nothing.
-	domainRecs := walkDomains(req.Files, req.TenantID, req.LayerID)
+	domainRecs, err := walkDomains(req.Files, req.TenantID, req.LayerID)
+	if err != nil {
+		return nil, err
+	}
 	// Walk the layer's filesystem to find every package: a directory holding
 	// ARTIFACT.md, or one holding SKILL.md below no other package (§4.2).
 	all, err := walkLayer(req.Files, req.LayerID)
@@ -618,7 +621,10 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 	// §8.1: a DOMAIN.md that is newly added or whose source changed since
 	// the previous ingest emits domain.published. Compare against the
 	// stored record so an unchanged re-ingest stays quiet.
-	domainAdvisories, err := persistDomains(ctx, st, req, domainRecs)
+	domainAdvisories, removedDomains, err := persistDomains(ctx, st, req, domainRecs)
+	if errors.Is(err, store.ErrIngestSuperseded) {
+		return supersededResult(true, nil)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -993,6 +999,15 @@ func Ingest(ctx context.Context, st store.Store, req Request) (*Result, error) {
 		case err != nil:
 			return nil, fmt.Errorf("ingest: soft-delete removed artifacts: %w", err)
 		}
+	}
+	// Spec: §7.3.1 (Removed artifacts) — a DOMAIN.md the snapshot no longer
+	// contains is removed with the artifacts, under the same claim.
+	if !res.Superseded {
+		superseded, err := removeDomains(ctx, st, req, removedDomains, now)
+		if err != nil {
+			return nil, err
+		}
+		res.Superseded = superseded
 	}
 	// Spec: §4.7.11 (Visibility of a path-bootstrapped layer) — a cycle that
 	// passed the layer step applies the visibility of its signed snapshot
@@ -1577,11 +1592,20 @@ func walkLayer(fsys fs.FS, layerID string) ([]filesystem.ArtifactRecord, error) 
 // are not surfaced here; the record stores the raw bytes, the registry
 // re-parses them and reads a file that does not parse as unlisted (§4.5.1),
 // and the cycle reports it with lint.domain_unparseable.
-func walkDomains(fsys fs.FS, tenantID, layerID string) []store.DomainRecord {
+//
+// A directory the walk cannot read, and a DOMAIN.md it cannot read, fail the
+// walk, which the cycle runs before its first store write: a skipped file
+// would read as removed from the source, and the cycle would remove its
+// record although it did not read the whole snapshot.
+//
+// Spec: §7.3.1 (Removed artifacts)
+func walkDomains(fsys fs.FS, tenantID, layerID string) ([]store.DomainRecord, error) {
 	var out []store.DomainRecord
-	_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			// spec: §6.10 — as for the package walk, an unreadable
+			// directory is the layer's source being unreachable.
+			return fmt.Errorf("%w: %v", source.ErrSourceUnreachable, err)
 		}
 		if d.IsDir() {
 			if strings.HasPrefix(d.Name(), ".") && p != "." {
@@ -1598,7 +1622,7 @@ func walkDomains(fsys fs.FS, tenantID, layerID string) []store.DomainRecord {
 		}
 		data, rerr := fs.ReadFile(fsys, p)
 		if rerr != nil {
-			return nil
+			return rerr
 		}
 		out = append(out, store.DomainRecord{
 			TenantID: tenantID,
@@ -1608,7 +1632,10 @@ func walkDomains(fsys fs.FS, tenantID, layerID string) []store.DomainRecord {
 		})
 		return nil
 	})
-	return out
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // newlyUnlistedAdvisory implements the §12 mitigation "ingest-time lint

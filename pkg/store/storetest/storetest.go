@@ -76,6 +76,8 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("LayerOrderScaleRunsOnce", func(t *testing.T) { layerOrderScaleRunsOnce(t, factory(t)) })
 	t.Run("ManifestPutsFollowTheClaim", func(t *testing.T) { manifestPutsFollowTheClaim(t, factory(t)) })
 	t.Run("RegistrationTombstonesEarlierRows", func(t *testing.T) { registrationTombstonesEarlierRows(t, factory(t)) })
+	t.Run("DomainRecordLifecycle", func(t *testing.T) { domainRecordLifecycle(t, factory(t)) })
+	t.Run("DomainRecordsAnEarlierReleaseLeft", func(t *testing.T) { domainRecordsAnEarlierReleaseLeft(t, factory(t)) })
 	t.Run("EdgesFollowTheirArtifact", func(t *testing.T) { edgesFollowTheirArtifact(t, factory(t)) })
 	t.Run("AttestationStorage", func(t *testing.T) { attestationStorage(t, factory(t)) })
 	t.Run("TakeArtifact", func(t *testing.T) { takeArtifact(t, factory(t)) })
@@ -168,7 +170,7 @@ func domainPutReplacesPerLayer(t *testing.T, s store.Store) {
 
 func mustPutDomain(t *testing.T, s store.Store, rec store.DomainRecord) {
 	t.Helper()
-	if err := s.PutDomain(context.Background(), rec); err != nil {
+	if err := s.PutDomain(context.Background(), rec, ""); err != nil {
 		t.Fatalf("PutDomain %s/%s: %v", rec.Layer, rec.Path, err)
 	}
 }

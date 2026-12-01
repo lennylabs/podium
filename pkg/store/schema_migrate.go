@@ -82,6 +82,8 @@ var additiveColumns = []additiveColumn{
 
 	// domains
 	{"domains", "raw BLOB", "raw BYTEA"},
+	// Spec: §8.4 — the tombstone of a DOMAIN.md record.
+	{"domains", "deleted_at TEXT", "deleted_at TIMESTAMPTZ"},
 
 	// dependencies
 	// Spec: §8.4 — the layer that contributed an edge, and its tombstone. An

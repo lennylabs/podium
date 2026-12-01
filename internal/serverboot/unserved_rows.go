@@ -13,6 +13,7 @@ import (
 // unservedPasses are the row kinds the unserved-row pass reaches.
 var unservedPasses = []store.UnservedRows{
 	store.UnservedManifestRows,
+	store.UnservedDomainRows,
 	store.UnservedDependencyRows,
 }
 

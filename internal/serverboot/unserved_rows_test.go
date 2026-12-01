@@ -92,6 +92,41 @@ func TestUnservedRows_SweepHandlesRowsAfterTheFirstPass(t *testing.T) {
 	}
 }
 
+// TestUnservedRows_SweepHandlesDomainRecordsAfterTheFirstPass is the
+// reviewer's DOMAIN.md case: after a start ran the pass, a replica of an
+// earlier release stores a DOMAIN.md record on a layer the store does not
+// hold. The next pass soft-deletes it, so a public load_domain is not
+// served its text.
+//
+// Spec: §8.4
+func TestUnservedRows_SweepHandlesDomainRecordsAfterTheFirstPass(t *testing.T) {
+	ctx := context.Background()
+	st := newMemoryStoreWithTenant(t)
+	var lines []string
+	logf := func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+	if err := tombstoneUnservedRows(ctx, st, time.Now(), logf); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "default", ID: "kept", SourceType: "local", Organization: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutDomain(ctx, store.DomainRecord{TenantID: "default", Layer: "gone", Path: "plans", Raw: []byte("---\ndescription: ALICE-DOMAIN-SECRET\n---\n")}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The pass each store retention sweep runs.
+	if err := tombstoneUnservedRows(ctx, st, time.Now(), logf); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := core.New(st, "default", nil).WithLayerRows(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := reg.LoadDomain(ctx, layer.Identity{IsPublic: true}, "plans", core.LoadDomainOptions{})
+	if err == nil || len(lines) != 1 || !strings.HasPrefix(lines[0], "unserved domains: soft-deleted 0 row(s) of an unregistered layer with the layer's unregister time and 1 row(s)") {
+		t.Errorf("public load_domain(plans) after the second pass = %q, %v; log %q", res.Description, err, lines)
+	}
+}
+
 // passFault fails the unserved-row pass.
 type passFault struct {
 	store.Store

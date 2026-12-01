@@ -111,6 +111,7 @@ func (s *SQLite) applySchema() error {
 			layer TEXT NOT NULL,
 			path TEXT NOT NULL,
 			raw BLOB,
+			deleted_at TEXT,
 			PRIMARY KEY (tenant_id, layer, path)
 		)`,
 		`CREATE TABLE IF NOT EXISTS dependencies (
@@ -588,6 +589,11 @@ func sqliteRevive(ctx context.Context, ex execContexter, rec ManifestRecord, ing
 // Spec: §8.4
 var manifestLayerLive = layerNotUnregistered("manifests")
 
+// domainLayerLive is manifestLayerLive for the DOMAIN.md records.
+//
+// Spec: §8.4
+var domainLayerLive = layerNotUnregistered("domains")
+
 // rowsChanged reports whether a statement changed any row, passing its error
 // through. Both SQL stores' restore updates read it.
 func rowsChanged(res sql.Result, err error) (bool, error) {
@@ -998,12 +1004,64 @@ func (s *SQLite) PurgeDeprecatedManifests(ctx context.Context, before time.Time)
 }
 
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).
-func (s *SQLite) PutDomain(ctx context.Context, rec DomainRecord) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT OR REPLACE INTO domains (tenant_id, layer, path, raw)
-		VALUES (?, ?, ?, ?)`,
+func (s *SQLite) PutDomain(ctx context.Context, rec DomainRecord, claim string) error {
+	if claim == "" {
+		return sqlitePutDomain(ctx, s.db, rec)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := sqliteLockClaim(ctx, tx, rec.TenantID, rec.Layer, claim); err != nil {
+		return err
+	}
+	if err := sqlitePutDomain(ctx, tx, rec); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// sqlitePutDomain upserts rec as a live record through ex.
+func sqlitePutDomain(ctx context.Context, ex execContexter, rec DomainRecord) error {
+	_, err := ex.ExecContext(ctx, `
+		INSERT INTO domains (tenant_id, layer, path, raw, deleted_at)
+		VALUES (?, ?, ?, ?, NULL)
+		ON CONFLICT (tenant_id, layer, path) DO UPDATE SET raw = excluded.raw, deleted_at = NULL`,
 		rec.TenantID, rec.Layer, rec.Path, rec.Raw)
 	return err
+}
+
+// SoftDeleteDomains tombstones the live DOMAIN.md records layerID holds at
+// paths, in one transaction that first checks claim with the write lock
+// taken (§7.3.1 removed artifacts).
+func (s *SQLite) SoftDeleteDomains(ctx context.Context, tenantID, layerID string, paths []string, at time.Time, claim string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if claim != "" {
+		if err := sqliteLockClaim(ctx, tx, tenantID, layerID, claim); err != nil {
+			return err
+		}
+	}
+	stamp := at.UTC().Format(time.RFC3339Nano)
+	for _, batch := range idBatches(paths, softDeleteBatchSize) {
+		args := []any{stamp, tenantID, layerID}
+		marks := make([]string, len(batch))
+		for i, p := range batch {
+			marks[i] = "?"
+			args = append(args, p)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE domains SET deleted_at = ?
+			WHERE tenant_id = ? AND layer = ? AND deleted_at IS NULL
+				AND path IN (`+strings.Join(marks, ", ")+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ListDomains returns every domain record for the tenant, ordered by
@@ -1012,7 +1070,7 @@ func (s *SQLite) ListDomains(ctx context.Context, tenantID string) ([]DomainReco
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT tenant_id, layer, path, raw
 		FROM domains
-		WHERE tenant_id = ?
+		WHERE tenant_id = ? AND deleted_at IS NULL AND `+domainLayerLive+`
 		ORDER BY path ASC, layer ASC`, tenantID)
 	if err != nil {
 		return nil, err

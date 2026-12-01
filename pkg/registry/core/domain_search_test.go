@@ -36,7 +36,7 @@ func sdRegistry(t *testing.T, layers []layer.Layer, artifacts, domains map[strin
 		layerID, path, _ := strings.Cut(key, "\x00")
 		if err := st.PutDomain(context.Background(), store.DomainRecord{
 			TenantID: "t", Layer: layerID, Path: path, Raw: []byte(raw),
-		}); err != nil {
+		}, ""); err != nil {
 			t.Fatalf("PutDomain %s: %v", key, err)
 		}
 	}
