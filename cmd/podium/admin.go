@@ -36,6 +36,7 @@ func adminCmd(args []string) int {
 			{"rebuild-overlap", "Recompute the semantic overlap records of every served artifact."},
 			{"runtime", "Manage trusted runtime signing keys."},
 			{"tenant", "Manage tenants (operator role)."},
+			{"scim", "Import a SCIM directory file of an earlier release into a tenant."},
 			{"migrate-to-standard", "Pump standalone state into a standard deployment."},
 			{"sign-stored-rows", "Rewrite stored content hashes under the current release's rules or, once that rewrite is recorded, re-sign the rows a verification-only key verifies, signing under the registry signing key when signing is on."},
 			{"signing-key", "Generate or rotate the registry signing key file."},
@@ -64,6 +65,8 @@ func adminCmd(args []string) int {
 		return adminRuntimeCmd(args[1:])
 	case "tenant":
 		return adminTenantCmd(args[1:])
+	case "scim":
+		return adminSCIMCmd(args[1:])
 	case "migrate-to-standard":
 		return adminMigrateToStandard(args[1:])
 	case "sign-stored-rows":

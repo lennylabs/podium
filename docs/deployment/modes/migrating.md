@@ -45,7 +45,7 @@ Single node stops fitting when the deployment needs production-grade availabilit
 
 ### What the migration carries
 
-The migration carries every tenant on the single node, active or deactivated. For each tenant it carries the tenant's record, with its name, quotas, and active state, and the tenant's artifact manifests, layer configuration, and admin grants. It copies the artifact content blobs and, with `--target-audit-log`, the whole audit log. The target computes embeddings again against its own vector backend on first ingest.
+The migration carries every tenant on the single node, active or deactivated. For each tenant it carries the tenant's record, with its name, quotas, and active state, and the tenant's artifact manifests, layer configuration, admin grants, and SCIM directory. The SCIM directory is copied exactly, and the migration fails, copying no SCIM record of the tenant, when the target already holds a SCIM user or group with the same `id`, `userName`, or `displayName`. A second run against a target that an earlier run filled fails this way, so recreate the target store empty before running the migration again. It copies the artifact content blobs and, with `--target-audit-log`, the whole audit log. The target computes embeddings again against its own vector backend on first ingest.
 
 - A clustered target routes requests to a tenant other than the `default` org only when it is started with `PODIUM_MULTI_TENANT` and an identity provider that authenticates each caller.
 - Instance-operator grants come from the target's own `PODIUM_OPERATOR_ADMINS`.

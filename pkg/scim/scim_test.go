@@ -18,7 +18,7 @@ import (
 // value as the tenant ID.
 const testTenant = "acme"
 
-func bootSCIM(t *testing.T, token string) (*scim.Memory, *httptest.Server) {
+func bootSCIM(t *testing.T, token string) (*scim.Directory, *httptest.Server) {
 	t.Helper()
 	store := scim.NewMemory()
 	h := &scim.Handler{Store: store}

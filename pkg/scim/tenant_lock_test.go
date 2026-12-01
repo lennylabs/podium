@@ -1,73 +1,34 @@
 package scim_test
 
 import (
-	"errors"
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/scim"
+	"github.com/lennylabs/podium/pkg/store"
 )
-
-// Spec: §6.3.1 — a tenant's first write that the store file cannot hold is
-// undone together with the directory it created, so the tenant reads empty
-// and a later successful save writes no trace of it.
-func TestFileStore_FailedFirstWriteOfTenantIsUndone(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "scim.json")
-	fs, err := scim.LoadFileStore(path, "")
-	if err != nil {
-		t.Fatalf("LoadFileStore: %v", err)
-	}
-	if _, err := fs.CreateUser(t.Context(), "acme", scim.User{UserName: "alice", Active: true}); err != nil {
-		t.Fatalf("acme alice: %v", err)
-	}
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	_, err = fs.CreateUser(t.Context(), "globex", scim.User{UserName: "bob", Active: true})
-	if !errors.Is(err, scim.ErrPersist) {
-		t.Fatalf("globex CreateUser on an unwritable directory = %v, want ErrPersist", err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatalf("chmod: %v", err)
-	}
-	if users, _ := fs.ListUsers(t.Context(), "globex", scim.Filter{}); len(users) != 0 {
-		t.Fatalf("globex holds %v after an undone write", users)
-	}
-	if _, err := fs.CreateUser(t.Context(), "acme", scim.User{UserName: "carol", Active: true}); err != nil {
-		t.Fatalf("acme carol: %v", err)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "globex") || strings.Contains(string(raw), `"bob"`) {
-		t.Fatalf("store file holds the undone globex write:\n%s", raw)
-	}
-}
 
 // Spec: §4.7.1, §6.3.1 — a request on one tenant's directory does not wait
 // for a write to another tenant's directory. The test holds a PATCH on acme
 // inside its apply function, which runs while the store holds acme's
-// directory, and checks that globex's group expansion, reads, and (on the
-// memory store) writes complete meanwhile. Before the fix one lock covered
+// directory, and checks that globex's group expansion and reads complete
+// meanwhile, and on the memory store its writes as well. Before the fix one lock covered
 // every tenant, so each of them waited until acme's PATCH returned.
 func TestStore_TenantWriteDoesNotBlockOtherTenant(t *testing.T) {
 	t.Parallel()
 	stores := map[string]func(t *testing.T) (scim.Store, bool){
 		"memory": func(*testing.T) (scim.Store, bool) { return scim.NewMemory(), true },
-		"file": func(t *testing.T) (scim.Store, bool) {
-			fs, err := scim.LoadFileStore(filepath.Join(t.TempDir(), "scim.json"), "")
+		"sqlite": func(t *testing.T) (scim.Store, bool) {
+			db, err := store.OpenSQLite(filepath.Join(t.TempDir(), "podium.db"))
 			if err != nil {
-				t.Fatalf("LoadFileStore: %v", err)
+				t.Fatalf("OpenSQLite: %v", err)
 			}
-			// The file holds every tenant, so file-store writes are
-			// serialized; reads and group expansion are not.
-			return fs, false
+			t.Cleanup(func() { _ = db.Close() })
+			// SQLite admits one writing transaction at a time, so writes of
+			// all tenants are serialized; reads and the expansion still do
+			// not wait.
+			return scim.NewDirectory(db), false
 		},
 	}
 	for name, open := range stores {

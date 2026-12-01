@@ -107,7 +107,7 @@ SCIM 2.0 push applies group-membership changes without waiting for the user's ne
 6. Map each provisioned user's SCIM `userName` to the Okta username, which an access token from an Okta authorization server carries as `sub`. Map it to the email address only when the access token carries the `email` claim with `email_verified: true`, which the `default` authorization server adds only through a custom claim.
 7. Map each pushed group's `displayName` to the name that the layer's `groups:` filter declares.
 
-On the registry, enable the receiver with `PODIUM_SCIM_TOKENS` and `PODIUM_SCIM_STORE_PATH`, as [Enable the receiver](../groups#enable-the-receiver) describes. A `userName` that matches neither the caller's `sub` nor its verified email resolves to no group visibility and reports no error, as [Matching users and groups](../groups#matching-users-and-groups) describes.
+On the registry, enable the receiver with `PODIUM_SCIM_TOKENS`, as [Enable the receiver](../groups#enable-the-receiver) describes. A `userName` that matches neither the caller's `sub` nor its verified email resolves to no group visibility and reports no error, as [Matching users and groups](../groups#matching-users-and-groups) describes.
 
 Okta sends group-membership changes and user deactivations as `PATCH` requests, which the receiver applies as [PATCH requests](../groups#patch-requests) describes. A deactivated user keeps its group memberships in the directory and is granted nothing through them until Okta reactivates it.
 

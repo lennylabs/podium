@@ -147,7 +147,7 @@ Entra pushes user and group records to the registry's SCIM endpoint through the 
 6. Configure attribute mappings so each provisioned user's SCIM `userName` is the user's `objectId`, which the `oid` claim carries and `subject_claim: oid` records as the subject.
 7. Configure attribute mappings so each group's `displayName` matches the name used in the layer's `groups:` filter.
 
-On the registry, enable the receiver with `PODIUM_SCIM_TOKENS` and `PODIUM_SCIM_STORE_PATH`, as [Enable the receiver](../groups#enable-the-receiver) describes. The registry compares each group member's `userName` against the caller's subject, which is the `oid` claim under `subject_claim: oid`, and against the verified email, as [Matching users and groups](../groups#matching-users-and-groups) describes.
+On the registry, enable the receiver with `PODIUM_SCIM_TOKENS`, as [Enable the receiver](../groups#enable-the-receiver) describes. The registry compares each group member's `userName` against the caller's subject, which is the `oid` claim under `subject_claim: oid`, and against the verified email, as [Matching users and groups](../groups#matching-users-and-groups) describes.
 
 Entra's provisioning service sends updates, including group-membership changes and deactivations with `active` set to the string `"False"`, as `PATCH` requests, which the receiver applies as [PATCH requests](../groups#patch-requests) describes. A deactivated user keeps its group memberships in the directory and is granted nothing through them until Entra reactivates it.
 

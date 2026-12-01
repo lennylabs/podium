@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/scim"
+	"github.com/lennylabs/podium/pkg/store"
 )
 
 // scimDo sends a SCIM request with the test bearer token and returns the
@@ -55,12 +56,13 @@ func TestHandler_ReplaceRefusesEmptyRequiredAttribute(t *testing.T) {
 	t.Parallel()
 	stores := map[string]func(t *testing.T) scim.Store{
 		"memory": func(*testing.T) scim.Store { return scim.NewMemory() },
-		"file": func(t *testing.T) scim.Store {
-			fs, err := scim.LoadFileStore(filepath.Join(t.TempDir(), "scim.json"), testTenant)
+		"sqlite": func(t *testing.T) scim.Store {
+			db, err := store.OpenSQLite(filepath.Join(t.TempDir(), "podium.db"))
 			if err != nil {
-				t.Fatalf("LoadFileStore: %v", err)
+				t.Fatalf("OpenSQLite: %v", err)
 			}
-			return fs
+			t.Cleanup(func() { _ = db.Close() })
+			return scim.NewDirectory(db)
 		},
 	}
 	for name, open := range stores {

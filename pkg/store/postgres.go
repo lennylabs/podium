@@ -190,13 +190,14 @@ var orgTableStmts = append([]string{
 		search_hits BIGINT NOT NULL DEFAULT 0,
 		PRIMARY KEY (tenant_id, day, layer, artifact_id, client_kind, harness)
 	)`,
-}, attestationTableStmts("BYTEA", "TIMESTAMPTZ")...) // Spec: §4.7.11 (Attestation storage)
+}, append(attestationTableStmts("BYTEA", "TIMESTAMPTZ"), // Spec: §4.7.11 (Attestation storage)
+	scimTableStmts("BOOLEAN", "TIMESTAMPTZ")...)...) // Spec: §6.3.1
 
 // orgIndexStmts create the per-org indexes after the org tables and the
 // additive column migration (idx_manifests_tenant_layer references the layer
 // column, which the migration backfills on an org schema initialized by an
 // earlier binary).
-var orgIndexStmts = []string{
+var orgIndexStmts = append([]string{
 	`CREATE INDEX IF NOT EXISTS idx_manifests_tenant_type
 		ON manifests(tenant_id, type)`,
 	`CREATE INDEX IF NOT EXISTS idx_manifests_tenant_layer
@@ -208,7 +209,7 @@ var orgIndexStmts = []string{
 	// The §8.7 report sums one page of artifacts over the window.
 	`CREATE INDEX IF NOT EXISTS idx_usage_daily_artifact
 		ON usage_daily(tenant_id, artifact_id, day)`,
-}
+}, scimIndexStmts...) // Spec: §6.3.1
 
 // sharedTableStmts create the cross-org tables in public: the tenants registry
 // (§4.7.1 "shared infrastructure metadata") and the vector outbox the §4.7.2

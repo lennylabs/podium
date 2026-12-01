@@ -240,9 +240,12 @@ func (s *SQLite) applySchema() error {
 		`CREATE INDEX IF NOT EXISTS idx_vector_pending_next_retry
 			ON vector_pending(next_retry_at)`,
 	}
+	indexStmts = append(indexStmts, scimIndexStmts...)
 	// Spec: §4.7.11 (Attestation storage, Root record).
 	tableStmts = append(tableStmts, attestationTableStmts("BLOB", "TEXT")...)
 	tableStmts = append(tableStmts, rootRecordTableStmt("attestation_roots", "TEXT"))
+	// Spec: §6.3.1 — the SCIM directory of each tenant.
+	tableStmts = append(tableStmts, scimTableStmts("INTEGER", "TEXT")...)
 	for _, sql := range tableStmts {
 		if _, err := s.db.Exec(sql); err != nil {
 			return fmt.Errorf("schema: %w (statement: %s)", err, sql)
