@@ -72,12 +72,18 @@ func (s *mcpServer) scopeForCredential(tok string) string {
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
-// loginVolatileClaims are the JWT claims that change when the same end user
-// logs in again. The revision-mark account leaves them out beside
-// refreshVolatileClaims, so a token from a new login keeps the user's marks.
+// loginVolatileClaims are the JWT claims that describe one sign-in or one
+// request rather than the end user, so they change when the same end user
+// logs in again: the session ID (sid, and Keycloak's session_state), the
+// authentication context and methods (acr, amr, and AD FS's authmethod),
+// Cognito's per-authentication event_id and origin_jti, and Entra ID's
+// signin_state and the client IP address ipaddr. The revision-mark account
+// leaves them out beside refreshVolatileClaims, so a token from a new login
+// keeps the user's marks. None of them can name the subject the registry
+// reads (§6.3.3).
 //
 // Spec: §6.5 (Revision marks)
-var loginVolatileClaims = []string{"sid", "session_state", "acr", "amr"}
+var loginVolatileClaims = []string{"sid", "session_state", "acr", "amr", "event_id", "origin_jti", "signin_state", "ipaddr", "authmethod"}
 
 // markAccount names the account tok presents for the §6.5 revision marks. A
 // JWT is named by the digest of its claims without refreshVolatileClaims and

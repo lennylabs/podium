@@ -50,16 +50,16 @@ func TestCheckFreshness_ComparesWithSessionReferenceOrMark(t *testing.T) {
 	s := freshnessServer(t)
 	resp := loadArtifactResponse{ID: "team/x", Version: "1.0.0", ArtifactRevision: rev(100)}
 
-	if got, env := s.checkFreshness(resp, "", "s1"); env != nil || got != 100 {
+	if got, env := s.checkFreshness(resp, "", "s1", time.Now()); env != nil || got != 100 {
 		t.Fatalf("no reference: got (%d, %v), want (100, nil)", got, env)
 	}
 	s.resolutions.PutLatestAdvancing(s.markKey("", "team/x"), "s1", "team/x", "2.0.0", "sha256:a", 200, time.Now())
 
-	if _, env := s.checkFreshness(loadArtifactResponse{ID: "team/x", ArtifactRevision: rev(200)}, "", "s2"); env != nil {
+	if _, env := s.checkFreshness(loadArtifactResponse{ID: "team/x", ArtifactRevision: rev(200)}, "", "s2", time.Now()); env != nil {
 		t.Fatalf("equal to the mark: refused with %v", env)
 	}
 	for name, session := range map[string]string{"session reference": "s1", "mark": "s2"} {
-		_, env := s.checkFreshness(resp, "", session)
+		_, env := s.checkFreshness(resp, "", session, time.Now())
 		if env == nil {
 			t.Fatalf("%s: revision 100 below 200 was admitted", name)
 		}
@@ -73,7 +73,7 @@ func TestCheckFreshness_ComparesWithSessionReferenceOrMark(t *testing.T) {
 		}
 	}
 
-	_, env := freshnessServer(t).checkFreshness(loadArtifactResponse{ID: "team/x", ArtifactRevision: "2026-01-01"}, "", "s1")
+	_, env := freshnessServer(t).checkFreshness(loadArtifactResponse{ID: "team/x", ArtifactRevision: "2026-01-01"}, "", "s1", time.Now())
 	if env == nil {
 		t.Fatal("non-canonical revision was admitted")
 	}
@@ -155,7 +155,7 @@ func TestWriteResolution_KeysMarkOnServedID(t *testing.T) {
 			t.Errorf("team/a session %s: reference %d recorded, want none", session, ref)
 		}
 	}
-	if _, env := s.checkFreshness(loadArtifactResponse{ID: "team/b", ArtifactRevision: rev(400)}, "", "other"); env == nil {
+	if _, env := s.checkFreshness(loadArtifactResponse{ID: "team/b", ArtifactRevision: rev(400)}, "", "other", time.Now()); env == nil {
 		t.Error("team/b revision below its advanced mark was admitted")
 	}
 }

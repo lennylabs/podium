@@ -27,6 +27,8 @@ type subjectStub struct {
 	// claim names the token claim the stub reads as the caller, sub unless
 	// newClaimStub names another.
 	claim string
+	// heads counts the HEAD revalidations answered.
+	heads int
 }
 
 func newSubjectStub(t *testing.T) (*subjectStub, *httptest.Server) {
@@ -65,8 +67,23 @@ func (f *subjectStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"code":"registry.not_found","message":"not found"}`))
 		return
 	}
+	if r.Method == http.MethodHead {
+		// A HEAD revalidation names the content hash the caller's latest
+		// resolves to, as the registry's HEAD does.
+		f.heads++
+		w.Header().Set("X-Podium-Content-Hash", rec.ContentHash)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(rec)
+}
+
+// headCount returns the HEAD revalidations the stub answered.
+func (f *subjectStub) headCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.heads
 }
 
 // tokenFileBridge builds a bridge through newServer that reads its credential

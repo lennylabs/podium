@@ -101,6 +101,17 @@ func TestMarkAccount(t *testing.T) {
 	if got := markAccount(tok(map[string]any{"iss": "i", "sub": "alice", "groups": []string{"a"}, "sid": "2", "session_state": "s", "acr": "1", "amr": []string{"pwd"}, "exp": 2, "iat": 2, "jti": "j"})); got != base {
 		t.Error("a token that differs only in refresh and login claims has another account")
 	}
+	// Per-sign-in and per-request claims of Cognito, Entra ID, and AD FS.
+	for claim, value := range map[string]any{
+		"event_id": "e-2", "origin_jti": "o-2", "signin_state": []string{"kmsi"},
+		"ipaddr": "203.0.113.7", "authmethod": "urn:oasis:names:tc:SAML:2.0:ac:classes:Password",
+	} {
+		claims := map[string]any{"iss": "i", "sub": "alice", "groups": []string{"a"}}
+		claims[claim] = value
+		if got := markAccount(tok(claims)); got != base {
+			t.Errorf("a token that differs only in %s has another account", claim)
+		}
+	}
 	seen := map[string]string{base: "base"}
 	for name, claims := range map[string]map[string]any{
 		"i bob":         {"iss": "i", "sub": "bob", "groups": []string{"a"}},
@@ -183,6 +194,88 @@ func TestFreshness_CapKeepsALiveAccountAcrossOpaqueChurn(t *testing.T) {
 	a2 := tokenFileBridge(t, ts.URL, dir, aliceFile)
 	stub.set("alice", revRecord("team/x", "0.5.0", 50))
 	wantStale(t, a2.loadArtifact(loadArgs("team/x", "")), 100)
+}
+
+// Spec: §6.5 (Revision marks) — a use refreshes a mark's place in the cap's
+// order without changing its revision, so an account used after the others
+// were written keeps its mark when a new scope needs room, and a use of a
+// mark that does not exist creates none. Before the fix the order was by last
+// write alone.
+func TestResolutionCache_TouchMarkOrdersEvictionByUse(t *testing.T) {
+	t.Parallel()
+	for name, r := range map[string]*resolutionCache{"index DB": newResolutionCache(t.TempDir()), "in memory": lockedCache(t)} {
+		t.Cleanup(func() { _ = r.Close() })
+		key := func(scope string) revmark.Key {
+			return revmark.Key{Scope: scope, Registry: "https://r", ArtifactID: "team/x"}
+		}
+		r.PutLatestAdvancingIn("", key("a-alice"), "", "team/x", "1.0.0", "sha256:x", 100, time.UnixMicro(0))
+		for i := 1; i < revmark.MaxMarksPerArtifact; i++ {
+			r.PutLatestAdvancingIn("", key(fmt.Sprint("a-", i)), "", "team/x", "1.0.0", "sha256:x", 200, time.UnixMicro(int64(i)))
+		}
+		r.TouchMark(key("a-alice"), time.UnixMicro(1000))
+		r.TouchMark(key("a-absent"), time.UnixMicro(1000))
+		r.PutLatestAdvancingIn("", key("a-new"), "", "team/x", "1.0.0", "sha256:x", 200, time.UnixMicro(1001))
+		if ref, ok := r.Reference(key("a-alice"), ""); !ok || ref != 100 {
+			t.Errorf("%s: alice's used mark = (%d, %v), want 100 kept", name, ref, ok)
+		}
+		if _, ok := r.Reference(key("a-1"), ""); ok {
+			t.Errorf("%s: the least recently used mark a-1 survived", name)
+		}
+		if _, ok := r.Reference(key("a-absent"), ""); ok {
+			t.Errorf("%s: a use created a mark", name)
+		}
+	}
+}
+
+// Spec: §6.5 (Revision marks) — an account that keeps loading through HEAD
+// revalidation keeps its mark while other accounts come and go. alice loads
+// team/x at revision 100, 63 other accounts each load revision 200 over the
+// same cache directory, alice loads again through a HEAD match, and one more
+// account loads; a replay of revision 50 to alice is then refused. Before the
+// fix the revalidated load did not count as a use, the cap evicted alice's
+// mark, and the replay was delivered.
+func TestFreshness_RevalidatedLoadsKeepAnActiveAccount(t *testing.T) {
+	t.Setenv("PODIUM_SESSION_TOKEN", "")
+	t.Setenv("PODIUM_SESSION_TOKEN_ENV", "")
+	stub, ts := newSubjectStub(t)
+	dir := t.TempDir()
+	tokens := t.TempDir()
+	aliceFile, churnFile := filepath.Join(tokens, "alice"), filepath.Join(tokens, "churn")
+	writeToken(t, aliceFile, jwtFor(t, "https://idp.acme.com", "alice", "l"))
+	churn := func(i int) {
+		t.Helper()
+		writeToken(t, churnFile, scopeTestToken(t, map[string]any{"iss": "https://idp.acme.com", "sub": "bob", "groups": []string{fmt.Sprint("g", i)}}))
+	}
+	stub.set("alice", revRecord("team/x", "1.0.0", 100))
+	stub.set("bob", revRecord("team/x", "2.0.0", 200))
+
+	a := tokenFileBridge(t, ts.URL, dir, aliceFile)
+	wantServed(t, a.loadArtifact(loadArgs("team/x", "")), "body 1.0.0\n")
+	_ = a.resolutions.Close()
+
+	b := tokenFileBridge(t, ts.URL, dir, churnFile)
+	for i := 1; i < revmark.MaxMarksPerArtifact; i++ {
+		churn(i)
+		wantServed(t, b.loadArtifact(loadArgs("team/x", "")), "body 2.0.0\n")
+	}
+	_ = b.resolutions.Close()
+
+	heads := stub.headCount()
+	a2 := tokenFileBridge(t, ts.URL, dir, aliceFile)
+	wantServed(t, a2.loadArtifact(loadArgs("team/x", "")), "body 1.0.0\n")
+	if stub.headCount() != heads+1 {
+		t.Fatalf("alice's second load was not a HEAD revalidation")
+	}
+	_ = a2.resolutions.Close()
+
+	b2 := tokenFileBridge(t, ts.URL, dir, churnFile)
+	churn(revmark.MaxMarksPerArtifact)
+	wantServed(t, b2.loadArtifact(loadArgs("team/x", "")), "body 2.0.0\n")
+	_ = b2.resolutions.Close()
+
+	a3 := tokenFileBridge(t, ts.URL, dir, aliceFile)
+	stub.set("alice", revRecord("team/x", "0.5.0", 50))
+	wantStale(t, a3.loadArtifact(loadArgs("team/x", "")), 100)
 }
 
 // Spec: §6.5 (Revision marks) — the cap deletes the least recently written

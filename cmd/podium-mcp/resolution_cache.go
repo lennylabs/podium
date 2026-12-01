@@ -301,8 +301,9 @@ func readMark(b *bolt.Bucket, key []byte) (uint64, bool) {
 }
 
 // storedMark is one revision mark: the revision it holds and when the MCP
-// server last wrote it, both in Unix microseconds. The write time orders the
-// cap's evictions (§6.5).
+// server last used it, both in Unix microseconds. A use is a write, a
+// comparison, or a revalidated delivery under the mark's scope (TouchMark),
+// and the use time orders the cap's evictions (§6.5).
 type storedMark struct {
 	revision uint64
 	written  uint64
@@ -332,6 +333,37 @@ func parseMark(v []byte) (storedMark, error) {
 		return storedMark{}, err
 	}
 	return storedMark{revision: r, written: w}, nil
+}
+
+// TouchMark records now as the last use of the mark k names, leaving its
+// revision unchanged, so the cap orders evictions by last use and an account
+// that keeps loading the artifact, through revalidated deliveries included,
+// keeps its mark. A mark that does not exist is not created.
+//
+// Spec: §6.5 (Revision marks)
+func (r *resolutionCache) TouchMark(k revmark.Key, now time.Time) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := k.Encode()
+	used := uint64(max(now.UnixMicro(), 0))
+	if r.db == nil {
+		if m, ok := r.mem[string(key)]; ok {
+			m.written = used
+			r.mem[string(key)] = m
+		}
+		return
+	}
+	_ = r.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(revmark.Bucket())
+		rev, ok := readMark(b, key)
+		if !ok {
+			return nil
+		}
+		return b.Put(key, storedMark{revision: rev, written: used}.encode())
+	})
 }
 
 // NoteSession records revision as the session reference for (k, session) when
@@ -450,7 +482,7 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 	})
 }
 
-// heldMark is one mark the cap weighs: its key and when it was last written.
+// heldMark is one mark the cap weighs: its key and when it was last used.
 type heldMark struct {
 	key     string
 	written uint64
@@ -458,8 +490,8 @@ type heldMark struct {
 
 // evictionVictim returns the index of the mark the cap deletes first among
 // held, the marks of one registry and artifact ID under prefix: the least
-// recently written mark of an opaque credential, and when none remains the
-// least recently written mark of an account. Ties go to the lower key, so the
+// recently used mark of an opaque credential, and when none remains the
+// least recently used mark of an account. Ties go to the lower key, so the
 // choice is deterministic.
 //
 // Spec: §6.5 (Revision marks)
