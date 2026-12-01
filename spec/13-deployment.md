@@ -637,6 +637,15 @@ An audit configuration that cannot be used refuses startup with `config.audit_si
 
 A value of either variable that does not parse, or that is outside its range, refuses startup with `config.invalid` and a message that names the variable.
 
+### Session pins
+
+| Var | Description | Default |
+| --- | --- | --- |
+| `PODIUM_SESSION_PIN_LIMIT` | The most §4.7.6 session pins the registry keeps for one tenant, as a positive integer. A pin recorded beyond it evicts the tenant's least recently used pin. Read by the registry only | `100000` |
+| `PODIUM_SESSION_PIN_IDLE_TIMEOUT` | How long the registry keeps a §4.7.6 session pin that no lookup uses, as a duration of at least `1s`. Read by the registry only | `24h` |
+
+A limit that is not a positive integer, and an idle timeout that does not parse or is shorter than `1s`, refuse startup with `config.invalid` and a message that names the variable.
+
 ### Shutdown
 
 | Var | Description | Default |
