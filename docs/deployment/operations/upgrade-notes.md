@@ -238,6 +238,21 @@ From 0.8.0, a stored `DOMAIN.md` follows the lifecycle of its layer's artifacts.
 - A `DOMAIN.md` that was deleted from the source before the upgrade is removed by the first completed ingest of its layer on 0.8.0. Reingest the layers whose `DOMAIN.md` files changed.
 - A rollback to 0.7.0 needs no step. 0.7.0 ignores the `deleted_at` column and serves every record again, the removed ones included. On Postgres, a `DOMAIN.md` that 0.8.0 removed and that returns to the source while 0.7.0 runs keeps its tombstone, because the 0.7.0 Postgres store rewrites only the record's text; after returning to 0.8.0, reingest the layers whose `DOMAIN.md` files came back. The SQLite store clears the tombstone in that case.
 
+### Writes on declared layers
+
+From 0.8.0, the layer endpoints refuse the writes that the next start would undo on a layer declared in `registry.yaml`. In 0.7.0 they were answered with success and reverted at the next start.
+
+- An update or a registration that would change a declared layer's visibility, `repo` or its credential, `ref`, `root`, `local_path`, `git_provider`, `force_push_policy`, or owner is refused with `400 registry.invalid_argument`. Change the entry in `registry.yaml` and restart the registry instead. Automation that changes a declared layer through the API stops working and moves to the file.
+- A reorder that names a declared layer and would write it another order is refused with `400 registry.invalid_argument`, and writes no order. Change the order of the entries in `registry.yaml`. A reorder that names no declared layer is never refused for this reason.
+- The first start of 0.8.0 multiplies the order of every stored layer, live or unregistered, by ten once, logs a line that begins `layer order scale:`, and records that it ran. The record and the multiplication are one store transaction, so a start that fails during the pass changes no order, and of several replicas that start together only one multiplies. The start then writes the declared layers 10, 20, 30, and so on by their place in `registry.yaml`, and the `--layer-path` layers on the same scale, which is the scale a reorder writes. The precedence of the stored layers among themselves is unchanged. A `layer list` reports the larger order values.
+- During a rolling upgrade, a 0.7.0 replica writes the same order values as 0.8.0 for a reorder and a registration. Two differences remain until every replica runs 0.8.0:
+  - A 0.7.0 replica that restarts writes the declared layers the orders 1, 2, 3, and so on again. Until the next 0.8.0 start writes them 10, 20, 30, 0.8.0 refuses a reorder that names a declared layer, including one that restates its position. Restart a 0.8.0 replica, or reorder after the rollout ends.
+  - A 0.7.0 replica still accepts changes to a declared layer that 0.8.0 refuses (an update, a registration under the layer's ID, a reorder, and an unregister), and the next 0.8.0 start rewrites the layer from `registry.yaml`. Send such changes to `registry.yaml` during the rollout.
+- `podium admin migrate-to-standard` copies the source's record of the multiplication to the target, so the target's first start multiplies the copied orders only when the source's start would have.
+- An unregister of a declared layer is refused with `400 registry.invalid_argument`. Delete the entry from `registry.yaml`, restart the registry, and then unregister the layer, which stays registered with its stored visibility until then.
+- The first start of 0.8.0 adds a `declared` column to the layer table of the SQLite and Postgres stores and sets it on each declared layer. From then on, each start logs a warning for a registered layer whose entry was removed from `registry.yaml`, until it is unregistered or registered again under its ID after its entry was removed. A layer whose entry was removed before the upgrade carries no marker and draws no warning.
+- A rollback to 0.7.0 needs no step.
+
 ### Ingests that an unregister overtakes
 
 From 0.8.0, an ingest checks its claim on the layer in the store write of each artifact version, and an unregister clears that claim. In 0.7.0, an ingest that was running when its layer was unregistered could store versions after the unregister, and those versions stayed served.

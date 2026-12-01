@@ -168,6 +168,7 @@ func (s *SQLite) applySchema() error {
 			attestation_checked_at TEXT,
 			visibility_source TEXT NOT NULL DEFAULT '',
 			visibility_pending TEXT NOT NULL DEFAULT '',
+			declared INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant_id, id)
 		)`,
 		`CREATE TABLE IF NOT EXISTS vector_pending (
@@ -1363,8 +1364,9 @@ func sqliteUpsertLayer(ctx context.Context, ex execContexter, cfg LayerConfig, a
 			(tenant_id, id, source_type, repo, ref, root, local_path, ord,
 			 user_defined, owner, public, organization, groups, users,
 			 webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
-			 repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root, visibility_source, visibility_pending)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root, visibility_source, visibility_pending,
+			 declared)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (tenant_id, id) DO UPDATE SET `+assignments,
 		cfg.TenantID, cfg.ID, cfg.SourceType, repo, cfg.Ref, cfg.Root, cfg.LocalPath,
 		cfg.Order, boolToInt(cfg.UserDefined), cfg.Owner,
@@ -1372,7 +1374,8 @@ func sqliteUpsertLayer(ctx context.Context, ex execContexter, cfg LayerConfig, a
 		groups, users,
 		cfg.WebhookSecret, cfg.LastIngestedRef, cfg.ForcePushPolicy, cfg.GitProvider,
 		createdAt.UTC().Format(time.RFC3339Nano), nullTimeText(cfg.DeletedAt), nullTimeText(cfg.LastIngestedAt),
-		userinfo, cfg.TrustMode, trustReqs, requireTypesColumn(cfg.TrustRequireTypes), cfg.TrustLayerRoot, cfg.VisibilitySource, pending)
+		userinfo, cfg.TrustMode, trustReqs, requireTypesColumn(cfg.TrustRequireTypes), cfg.TrustLayerRoot, cfg.VisibilitySource, pending,
+		boolToInt(cfg.Declared))
 	return err
 }
 
@@ -1384,7 +1387,7 @@ func (s *SQLite) GetLayerConfig(ctx context.Context, tenantID, id string) (Layer
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending
+		       visibility_source, visibility_pending, declared
 		FROM layer_configs
 		WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL`, tenantID, id)
 	cfg, err := scanLayerConfig(row)
@@ -1402,7 +1405,7 @@ func (s *SQLite) ListLayerConfigs(ctx context.Context, tenantID string) ([]Layer
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending
+		       visibility_source, visibility_pending, declared
 		FROM layer_configs WHERE tenant_id = ? AND deleted_at IS NULL
 		ORDER BY ord ASC, id ASC`, tenantID)
 	if err != nil {
@@ -1499,7 +1502,7 @@ func (s *SQLite) ListDeletedLayerConfigs(ctx context.Context, tenantID string) (
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending
+		       visibility_source, visibility_pending, declared
 		FROM layer_configs WHERE tenant_id = ? AND deleted_at IS NOT NULL
 		ORDER BY id ASC`, tenantID)
 	if err != nil {
@@ -1587,6 +1590,7 @@ func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 	var repo, groups, users, createdAt, trustReqs, requireTypes string
 	var deletedAt, lastIngestedAt, repoUserinfo, mark, checkedAt sql.NullString
 	var details, pending string
+	var declared int
 	err := scanner.Scan(
 		&cfg.TenantID, &cfg.ID, &cfg.SourceType,
 		&repo, &cfg.Ref, &cfg.Root, &cfg.LocalPath,
@@ -1596,10 +1600,11 @@ func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 		&createdAt, &deletedAt, &lastIngestedAt, &repoUserinfo,
 		&cfg.TrustMode, &trustReqs, &requireTypes, &cfg.TrustLayerRoot,
 		&mark, &cfg.Commit, &cfg.Status, &details,
-		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending)
+		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending, &declared)
 	if err != nil {
 		return LayerConfig{}, err
 	}
+	cfg.Declared = declared != 0
 	if cfg.VisibilityPending, err = parsePending(pending); err != nil {
 		return LayerConfig{}, err
 	}

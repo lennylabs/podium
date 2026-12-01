@@ -1827,6 +1827,20 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	if credentialChanged {
 		cfg.Repo, cfg.RegisteredRepo = store.SplitLayerRepo(credentialRepo, sql.NullString{})
 	}
+	// Spec: §7.3.1 (Declared layers) — the next start rewrites a declared
+	// layer's source, git settings, owner, and visibility from registry.yaml,
+	// so a patch that would change one of them is refused before the secret
+	// rotation and every write; a restatement is admitted.
+	if e.isDeclared(cfg.TenantID, cfg.ID) {
+		next := vis.applyTo(cfg)
+		if patch.Owner != "" {
+			next.Owner = patch.Owner
+		}
+		if changed := declaredMembersChanged(before, next); len(changed) > 0 {
+			writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredMembersRefusal(cfg.ID, changed))
+			return
+		}
+	}
 	// spec: §12 — "Per-layer HMAC secret rotated via `podium layer
 	// update`." A compromised secret is replaced here; only a git layer
 	// carries one, so a rotation request on a non-git layer is rejected.
@@ -2144,6 +2158,11 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg = cfg.WithTrustPolicy(store.PolicyOf(stored))
+		// Spec: §7.3.1 (Declared layers) — a registration that restates a
+		// declared layer keeps the record that a start wrote it from the
+		// declaration, so a later removal of its entry still draws the
+		// start's warning.
+		cfg.Declared = true
 	}
 
 	// spec: §7.3.1 / §1.4 — cap of N user-defined layers per identity
@@ -2211,11 +2230,25 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Spec: §7.3.1 (Declared layers) — a registration under a declared ID
+	// that would change a member the next start rewrites from registry.yaml,
+	// after the deployment default applies, is refused. It writes nothing and
+	// mints no secret. A registration it admits keeps the declared order.
+	if declared && exists {
+		if changed := declaredMembersChanged(stored, cfg); len(changed) > 0 {
+			writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredMembersRefusal(cfg.ID, changed))
+			return
+		}
+	}
+
 	// Pick a default order: the highest existing ord + 10.
-	if existing, err := e.store.ListLayerConfigs(r.Context(), tenantID); err == nil && len(existing) > 0 {
-		cfg.Order = existing[len(existing)-1].Order + 10
-	} else {
-		cfg.Order = 10
+	switch existing, err := e.store.ListLayerConfigs(r.Context(), tenantID); {
+	case declared && exists:
+		cfg.Order = stored.Order
+	case err == nil && len(existing) > 0:
+		cfg.Order = existing[len(existing)-1].Order + store.LayerOrderStep
+	default:
+		cfg.Order = store.LayerOrderStep
 	}
 
 	// Generate the webhook HMAC secret for git sources (§7.3.1).
@@ -2391,6 +2424,12 @@ func (e *LayerEndpoint) unregister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
 		return
 	}
+	// Spec: §7.3.1 (Declared layers) — the next start registers a declared
+	// layer again, so an unregister of one is refused.
+	if e.isDeclared(tenantID, id) {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredUnregisterRefusal(id))
+		return
+	}
 	if err := e.store.DeleteLayerConfig(r.Context(), tenantID, id); err != nil {
 		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
 		return
@@ -2464,10 +2503,17 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Spec: §7.3.1 (Declared layers) — the next start restores a declared
+	// layer's position, so a reorder that would move one is refused before
+	// any order is written.
+	if moved := e.declaredLayerMoved(tenantID, byID, req.Order); moved != "" {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredOrderRefusal(moved))
+		return
+	}
 	var unregistered []string
 	for i, id := range req.Order {
 		l := byID[id]
-		l.Order = (i + 1) * 10
+		l.Order = (i + 1) * store.LayerOrderStep
 		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes
 		// that keep the visibility) — the row was read above, so the write
 		// keeps the stored visibility members a cycle may have changed since.

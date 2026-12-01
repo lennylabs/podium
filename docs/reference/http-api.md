@@ -1421,6 +1421,7 @@ POST /v1/layers/reorder
 |:--|:--|
 | `auth.token_expired`, `auth.untrusted_token`, `auth.untrusted_runtime` | The caller's credential fails verification under the configured identity provider's rule. This is checked before either authorization arm is evaluated. |
 | `auth.forbidden` | The registry verified the caller, the caller can see the layer, and neither arm authorizes it, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
+| `400 registry.invalid_argument` | The request names a layer declared in `registry.yaml` at a position whose order differs from the one the layer stores. The message names that layer. No order is written. |
 | `registry.not_found` | A named ID names no layer, or names a layer the caller cannot see. The message is `no such layer: <id>` in both cases. A layer unregistered, or unregistered and registered again under the same ID, after the reorder read it is answered the same way: it is left as it is and named in the message, and the reorder still writes the order of every other layer it names. |
 
 ### Update a layer
@@ -1455,6 +1456,7 @@ PUT  /v1/layers/update?id={id}
 | `400 registry.invalid_argument` with `details.constraint: "immutable_visibility"` | The patch asserts `owner` or a visibility field against a stored user-defined layer. |
 | `403 auth.forbidden` | Layer write authorization refuses the caller, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | The patch carries `local_path` and the caller does not hold the `admin` role. |
+| `400 registry.invalid_argument` | The patch would change a member of a layer declared in `registry.yaml` that the next start rewrites: `repo` or its credential, `ref`, `root`, `local_path`, `owner`, `git_provider`, `force_push_policy`, or the visibility. The message names the members and says to change them in the declaration. |
 | `404 registry.not_found` | The ID names no layer, or the caller cannot see the layer. The message is `no such layer: <id>` in both cases. A layer unregistered after the update read it is answered the same way: the update stores nothing, and the layer stays unregistered. A layer unregistered and registered again under the same ID after the update read it is answered the same way, and the new registration is left as it is. |
 | `500 registry.unavailable` | The registry could not read the stored layer. |
 
@@ -1538,6 +1540,8 @@ DELETE /v1/layers?id={id}
 ```
 
 **Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden`, and a layer the caller cannot see is answered with `404 registry.not_found` as an ID that names no layer.
+
+An unregister of a layer declared in `registry.yaml` is refused with `400 registry.invalid_argument`, because the next start registers the layer again. Remove the entry from `registry.yaml` and restart the registry first.
 
 ### List soft-deleted layers and restore
 
