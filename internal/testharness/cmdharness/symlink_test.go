@@ -198,3 +198,37 @@ func TestRemoveBuildDir_EdgeCases(t *testing.T) {
 		}
 	})
 }
+
+// TestRemoveBuildDir_SwapAfterOpenRemovesThroughTheRoot forces the swap into
+// the window after removeBuildDir opened and checked the directory: the
+// directory is renamed away and a symlink to a directory with an entry of the
+// same name takes its place. The entries are removed through the Root, which
+// references the renamed directory, so the symlink target keeps its file. A
+// removal by path would go through the symlink and delete it.
+func TestRemoveBuildDir_SwapAfterOpenRemovesThroughTheRoot(t *testing.T) {
+	requireLocks(t)
+	victim := t.TempDir()
+	precious := filepath.Join(victim, "podium")
+	mustWrite(t, precious)
+	dir := filepath.Join(t.TempDir(), buildDirPrefix+"opened")
+	mustMkdir(t, dir)
+	mustWrite(t, filepath.Join(dir, "podium"))
+	moved := dir + ".moved"
+	setHook(t, &afterBuildDirOpen, func(d string) {
+		if err := os.Rename(d, moved); err != nil {
+			t.Errorf("rename the build directory away: %v", err)
+		}
+		if err := os.Symlink(victim, d); err != nil {
+			t.Errorf("swap in the symlink: %v", err)
+		}
+	})
+	if err := removeBuildDir(dir); err != nil {
+		t.Fatalf("removeBuildDir: %v", err)
+	}
+	if !exists(precious) {
+		t.Fatalf("removeBuildDir deleted %s through the swapped-in symlink", precious)
+	}
+	if exists(filepath.Join(moved, "podium")) {
+		t.Fatal("removeBuildDir left the opened directory's entry in place")
+	}
+}

@@ -250,6 +250,9 @@ func removeBuildDir(dir string) error {
 	if opened, err := r.Stat("."); err != nil || !os.SameFile(info, opened) {
 		return fmt.Errorf("%s was replaced while being removed", dir)
 	}
+	if afterBuildDirOpen != nil {
+		afterBuildDirOpen(dir)
+	}
 	if err := removeEntriesExceptLock(r); err != nil {
 		return err
 	}
@@ -302,6 +305,10 @@ var (
 	// real directory and before it opens it, where a swapped-in symlink must
 	// not redirect the removal. release runs it while it still holds the lock.
 	beforeBuildDirOpen func(dir string)
+	// afterBuildDirOpen runs in removeBuildDir after it checks that the opened
+	// Root is dir and before it removes the entries, where a symlink swapped in
+	// at dir must not receive the removals that belong to the opened directory.
+	afterBuildDirOpen func(dir string)
 	// beforeBuildDirUnlink runs in removeBuildDir after the directory is emptied
 	// and before its name is removed.
 	beforeBuildDirUnlink func(dir string)
