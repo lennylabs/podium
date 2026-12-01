@@ -75,6 +75,13 @@ var securityEnvs = []string{
 	"PODIUM_AUDIT_TLS_CERT_FILE",
 	"PODIUM_AUDIT_TLS_KEY_FILE",
 	"PODIUM_PII_REDACTION",
+	// The endpoints whose unset default is a public service: a blank value
+	// would send the API key and the content to it rather than to the
+	// operator's gateway or private endpoint.
+	"PODIUM_OPENAI_BASE_URL",
+	"PODIUM_PINECONE_CONTROL_PLANE",
+	"PODIUM_PINECONE_HOST",
+	"PODIUM_S3_ENDPOINT",
 }
 
 // whiteSpaceErrors are the config.invalid refusals of the security
@@ -217,6 +224,8 @@ const (
 	exemptNotification     = "unset sends no notification"
 	exemptOwnResolver      = "a number whose own resolver refuses a value it cannot use"
 	exemptRefusedElsewhere = "the web UI sign-in guard refuses the start when sign-in is on and the value is missing"
+	exemptRequiredEndpoint = "the endpoint of its backend has no default; validate refuses the start when the backend is selected and the value is missing"
+	exemptLint             = "the §13.12 exception: podium lint reads the same variable, so a bad value keeps its default and logs a warning"
 )
 
 // exemptEnvs are the server variables outside the security class and the
@@ -227,6 +236,22 @@ const (
 //
 // Spec: §13.12
 var exemptEnvs = map[string]string{
+	"PODIUM_LOCK_STALE_AFTER":                    "read by podium sync and podium-mcp; the registry process does not read it",
+	"PODIUM_LINT_CONTENT_SIMILARITY":             exemptLint,
+	"PODIUM_LINT_DESCRIPTION_SIMILARITY":         exemptLint,
+	"PODIUM_LINT_DOMAIN_BODY_WARN_TOKENS":        exemptLint,
+	"PODIUM_LINT_MANIFEST_ERROR_TOKENS":          exemptLint,
+	"PODIUM_LINT_MIN_DESCRIPTION_CHARS":          exemptLint,
+	"PODIUM_LINT_MIN_DESCRIPTION_WORDS":          exemptLint,
+	"PODIUM_LINT_PER_FILE_SOFT_CAP_BYTES":        exemptLint,
+	"PODIUM_LINT_PER_PACKAGE_SOFT_CAP_BYTES":     exemptLint,
+	"PODIUM_LINT_SEMANTIC_NEIGHBORS":             exemptLint,
+	"PODIUM_LINT_SEMANTIC_OVERLAP":               exemptLint,
+	"PODIUM_LINT_SEMANTIC_REFRESH_INTERVAL":      exemptLint,
+	"PODIUM_LINT_SEMANTIC_SIMILARITY":            exemptLint,
+	"PODIUM_LINT_SKILL_BODY_WARN_LINES":          exemptLint,
+	"PODIUM_LINT_SKILL_BODY_WARN_TOKENS":         exemptLint,
+	"PODIUM_LINT_URL_CONCURRENCY":                exemptLint,
 	"PODIUM_IDP_GROUP_MAPPING":                   "in the security class; its parse refuses a white-space table with config.invalid_idp_group_mapping",
 	"PODIUM_ACCESS_LOG":                          "unset turns the access log on; " + exemptSafeUnset,
 	"PODIUM_AUDIT_QUEUE_MAX_BYTES":               "a number that pkg/audit refuses with config.audit_sink_unavailable",
@@ -270,7 +295,6 @@ var exemptEnvs = map[string]string{
 	"PODIUM_SQLITE_PATH":                         exemptStorage,
 	"PODIUM_S3_ACCESS_KEY_ID":                    exemptStorage,
 	"PODIUM_S3_BUCKET":                           exemptStorage,
-	"PODIUM_S3_ENDPOINT":                         exemptStorage,
 	"PODIUM_S3_FORCE_PATH_STYLE":                 exemptStorage,
 	"PODIUM_S3_REGION":                           exemptStorage,
 	"PODIUM_S3_SECRET_ACCESS_KEY":                exemptStorage,
@@ -281,23 +305,20 @@ var exemptEnvs = map[string]string{
 	"PODIUM_PGVECTOR_DSN":                        exemptEmbedding,
 	"PODIUM_COHERE_MODEL":                        exemptEmbedding,
 	"PODIUM_OLLAMA_MODEL":                        exemptEmbedding,
-	"PODIUM_OLLAMA_URL":                          exemptEmbedding,
-	"PODIUM_OPENAI_BASE_URL":                     exemptEmbedding,
+	"PODIUM_OLLAMA_URL":                          "unset is the local http://localhost:11434, which receives no content off the host",
 	"PODIUM_OPENAI_MODEL":                        exemptEmbedding,
 	"PODIUM_OPENAI_ORG":                          exemptEmbedding,
 	"PODIUM_VOYAGE_MODEL":                        exemptEmbedding,
 	"PODIUM_PINECONE_API_KEY":                    exemptEmbedding,
-	"PODIUM_PINECONE_CONTROL_PLANE":              exemptEmbedding,
-	"PODIUM_PINECONE_HOST":                       exemptEmbedding,
 	"PODIUM_PINECONE_INDEX":                      exemptEmbedding,
 	"PODIUM_PINECONE_INFERENCE_MODEL":            exemptEmbedding,
 	"PODIUM_PINECONE_NAMESPACE":                  exemptEmbedding,
 	"PODIUM_QDRANT_API_KEY":                      exemptEmbedding,
 	"PODIUM_QDRANT_COLLECTION":                   exemptEmbedding,
 	"PODIUM_QDRANT_INFERENCE_MODEL":              exemptEmbedding,
-	"PODIUM_QDRANT_URL":                          exemptEmbedding,
+	"PODIUM_QDRANT_URL":                          exemptRequiredEndpoint,
 	"PODIUM_WEAVIATE_API_KEY":                    exemptEmbedding,
 	"PODIUM_WEAVIATE_COLLECTION":                 exemptEmbedding,
-	"PODIUM_WEAVIATE_URL":                        exemptEmbedding,
+	"PODIUM_WEAVIATE_URL":                        exemptRequiredEndpoint,
 	"PODIUM_WEAVIATE_VECTORIZER":                 exemptEmbedding,
 }

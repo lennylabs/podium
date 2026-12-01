@@ -385,36 +385,100 @@ type yamlReadOnly struct {
 	ProbeInterval int `yaml:"probe_interval_seconds,omitempty"`
 }
 
-// envInterpolationRE matches the §13.12 `${ENV_VAR}` interpolation form and
-// its `${ENV_VAR:-default}` variant. Only the brace form is recognized, so a
-// bare `$` in a DSN or password survives. Group 2 is set when the reference
-// carries a default, and group 3 is that default, possibly empty.
-var envInterpolationRE = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
+// envRefName matches the variable name of a §13.12 reference.
+var envRefName = regexp.MustCompile(`\A[A-Za-z_][A-Za-z0-9_]*\z`)
 
-// expandEnvVars resolves the `${ENV_VAR}` references in one scalar value and
-// returns the variables that hold no value. §13.12 refuses such a reference,
-// because a key it leaves empty would configure nothing, so a blank
-// IDP_TYPE behind `identity_provider.type` would start a registry with no
-// identity provider. A reference with a default takes the default instead.
-// A variable holds no value when it is unset, empty, or white space alone,
-// as envValue reads it. The replacement is a single pass, so a variable's
-// value that itself holds `${...}` is not expanded again.
+// referenceSyntaxError reports a `${` that is not a §13.12 reference form.
+// The message describes the form and quotes nothing of the value, which can
+// hold a secret.
+type referenceSyntaxError string
+
+func (e referenceSyntaxError) Error() string { return string(e) }
+
+// expandEnvVars resolves the §13.12 references in one scalar value in a
+// single left-to-right pass:
+//
+//   - `${NAME}` is the value of NAME. A variable that holds no value, being
+//     unset, empty, or white space alone, is reported missing, because a key
+//     it leaves empty would configure nothing: a blank IDP_TYPE behind
+//     `identity_provider.type` would start a registry with no identity
+//     provider.
+//   - `${NAME:-default}` is the value of NAME, or the default text when NAME
+//     holds no value. The default is literal and may be empty; it cannot hold
+//     `${`, so a nested reference is refused rather than read as text.
+//   - `$${` is a literal `${`.
+//
+// Any other `${`, such as `${X-def}`, `${X:=def}`, `${ X }`, or one without
+// its `}`, is a syntax error, and so is a `}` outside a reference in a value
+// that holds a reference, which is how `${X:-a}b}` and `${A:-${B}}` would
+// otherwise end early and leave the rest as text. A substituted value is
+// not scanned again.
 //
 // Spec: §13.12
-func expandEnvVars(value string) (string, []string) {
+func expandEnvVars(value string) (string, []string, error) {
+	var b strings.Builder
 	var missing []string
-	out := envInterpolationRE.ReplaceAllStringFunc(value, func(match string) string {
-		m := envInterpolationRE.FindStringSubmatch(match)
-		if v := envValue(m[1]); v != "" {
-			return v
+	refs, strayBrace := 0, false
+	for i := 0; i < len(value); {
+		switch {
+		case strings.HasPrefix(value[i:], "$${"):
+			// The escaped text runs to its own }, which is literal too, so
+			// `$${NAME}` reads as `${NAME}` beside a reference.
+			b.WriteString("${")
+			i += 3
+			if end := strings.IndexByte(value[i:], '}'); end >= 0 {
+				b.WriteString(value[i : i+end+1])
+				i += end + 1
+			}
+		case strings.HasPrefix(value[i:], "${"):
+			end := strings.IndexByte(value[i+2:], '}')
+			if end < 0 {
+				return "", nil, referenceSyntaxError("a ${ reference has no closing }")
+			}
+			v, name, err := resolveReference(value[i+2 : i+2+end])
+			if err != nil {
+				return "", nil, err
+			}
+			if name != "" {
+				missing = append(missing, name)
+			}
+			b.WriteString(v)
+			refs++
+			i += end + 3
+		default:
+			if value[i] == '}' {
+				strayBrace = true
+			}
+			b.WriteByte(value[i])
+			i++
 		}
-		if m[2] != "" {
-			return m[3]
-		}
-		missing = append(missing, m[1])
-		return ""
-	})
-	return out, missing
+	}
+	if refs > 0 && strayBrace {
+		return "", nil, referenceSyntaxError("a } outside a reference in a value that holds a ${ reference; a default cannot hold a reference or a }")
+	}
+	return b.String(), missing, nil
+}
+
+// resolveReference resolves the body of one `${...}` reference, the text
+// between `${` and the first `}`. It returns the substituted text, the name
+// of a variable that holds no value and has no default, or a syntax error.
+//
+// Spec: §13.12
+func resolveReference(body string) (string, string, error) {
+	name, def, hasDefault := strings.Cut(body, ":-")
+	if !envRefName.MatchString(name) {
+		return "", "", referenceSyntaxError("a ${ reference is not of the form ${NAME} or ${NAME:-default}")
+	}
+	if hasDefault && strings.Contains(def, "${") {
+		return "", "", referenceSyntaxError("a ${NAME:-default} default holds a ${ reference, which is not supported")
+	}
+	if v := envValue(name); v != "" {
+		return v, "", nil
+	}
+	if hasDefault {
+		return def, "", nil
+	}
+	return "", name, nil
 }
 
 // unsetReferenceError is the config.invalid refusal of a `${NAME}` reference
@@ -472,7 +536,10 @@ func interpolateScalars(n *yaml.Node) error {
 //
 // Spec: §13.12
 func interpolateScalar(n *yaml.Node) error {
-	expanded, missing := expandEnvVars(n.Value)
+	expanded, missing, err := expandEnvVars(n.Value)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", n.Line, err)
+	}
 	if len(missing) > 0 {
 		return unsetReferenceError{line: n.Line, name: missing[0]}
 	}

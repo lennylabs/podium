@@ -32,12 +32,54 @@ func TestExpandEnvVars(t *testing.T) {
 		{"p$ssw0rd", "p$ssw0rd", nil}, // bare $ is not the brace form
 		{"${PODIUM_TEST_DSN}/${PODIUM_TEST_DSN}", "postgres://u:p@h/db/postgres://u:p@h/db", nil},
 		{"${PODIUM_TEST_NESTED}", "${PODIUM_TEST_DSN}", nil}, // single pass
+		{"$${PODIUM_TEST_DSN}", "${PODIUM_TEST_DSN}", nil},   // escaped
+		{"a$${b", "a${b", nil},                               // escaped, no }
+		{"${PODIUM_TEST_DSN}?q=$${X}", "postgres://u:p@h/db?q=${X}", nil},
+		{"}{", "}{", nil}, // braces without a reference are text
 	}
 	for _, c := range cases {
-		got, missing := expandEnvVars(c.in)
-		if got != c.want || strings.Join(missing, ",") != strings.Join(c.missing, ",") {
-			t.Errorf("expandEnvVars(%q) = (%q, %v), want (%q, %v)", c.in, got, missing, c.want, c.missing)
+		got, missing, err := expandEnvVars(c.in)
+		if err != nil || got != c.want || strings.Join(missing, ",") != strings.Join(c.missing, ",") {
+			t.Errorf("expandEnvVars(%q) = (%q, %v, %v), want (%q, %v)", c.in, got, missing, err, c.want, c.missing)
 		}
+	}
+}
+
+// Spec: §13.12 — a `${` that is not `${NAME}`, `${NAME:-default}`, or the
+// `$${` escape is a syntax error, and so is a `}` outside a reference in a
+// value that holds one. A nested default such as `${A:-${B}}` yielded the
+// literal `${B` and a stray `}`, and `${X:-a}b}` yielded `ab}`, both
+// accepted.
+func TestExpandEnvVars_RefusesUnsupportedForms(t *testing.T) {
+	t.Setenv("PODIUM_TEST_B", "b-value")
+	for _, in := range []string{
+		"${PODIUM_TEST_A:-${PODIUM_TEST_B}}",
+		"${PODIUM_TEST_A:-a}b}",
+		"${PODIUM_TEST_A-def}",
+		"${PODIUM_TEST_A:=def}",
+		"${ PODIUM_TEST_A }",
+		"${}",
+		"${1A}",
+		"${PODIUM_TEST_A",
+		"prefix ${PODIUM_TEST_A:-x",
+	} {
+		if got, _, err := expandEnvVars(in); err == nil {
+			t.Errorf("expandEnvVars(%q) = %q, want a syntax error", in, got)
+		}
+	}
+}
+
+// Spec: §13.12 — readYAMLConfig refuses an unsupported reference with
+// config.invalid naming the file and the line, and quotes no part of the
+// value.
+func TestReadYAMLConfig_UnsupportedReferenceRefuses(t *testing.T) {
+	path := writeConfigFile(t, "registry:\n  store:\n    dsn: \"postgres://s3cret@${PODIUM_TEST_A:=db}\"\n")
+	_, err := readYAMLConfig()
+	if err == nil || !strings.HasPrefix(err.Error(), "config.invalid: registry configuration "+path+" line 3: ") {
+		t.Fatalf("readYAMLConfig = %v, want the line-3 refusal", err)
+	}
+	if strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("the refusal quotes the value: %v", err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -15,15 +16,50 @@ import (
 // envNameLiteral matches a string literal that is exactly a PODIUM_* name.
 var envNameLiteral = regexp.MustCompile(`^PODIUM_[A-Z0-9_]+$`)
 
-// registryEnvSources are the packages whose code reads the registry's
-// environment: the boot sequence and the registry-side packages it wires.
-var registryEnvSources = []string{
-	".",
-	"../../pkg/tracing",
-	"../../pkg/audit",
-	"../../pkg/identity",
-	"../../pkg/scim",
-	"../../pkg/registry/server",
+// registryEnvFiles lists the non-test Go files of every package of this
+// module that the podium-server binary links, as `go list -deps` reports
+// them, and the `podium serve` command files of cmd/podium, which set the
+// server's variables from their flags. The rest of cmd/podium is client
+// code, whose variables the registry process does not read.
+func registryEnvFiles(t *testing.T) []string {
+	t.Helper()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	modOut, err := exec.Command("go", "list", "-m").Output()
+	if err != nil {
+		t.Fatalf("go list -m: %v", err)
+	}
+	module := strings.TrimSpace(string(modOut))
+	cmd := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}|{{.Dir}}|{{join .GoFiles \",\"}}", "./cmd/podium-server")
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list -deps: %v", err)
+	}
+	var files []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		parts := strings.SplitN(line, "|", 3)
+		if len(parts) != 3 || (parts[0] != module && !strings.HasPrefix(parts[0], module+"/")) {
+			continue
+		}
+		for _, f := range strings.Split(parts[2], ",") {
+			if f != "" {
+				files = append(files, filepath.Join(parts[1], f))
+			}
+		}
+	}
+	serve, err := filepath.Glob(filepath.Join(root, "cmd", "podium", "serve*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range serve {
+		if !strings.HasSuffix(f, "_test.go") {
+			files = append(files, f)
+		}
+	}
+	return files
 }
 
 // Spec: §13.12 — every PODIUM_* variable the registry names is classified:
@@ -49,34 +85,25 @@ func TestEnvClassification_EveryVariable(t *testing.T) {
 	}
 	found := map[string]string{}
 	fset := token.NewFileSet()
-	for _, dir := range registryEnvSources {
-		paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	for _, path := range registryEnvFiles(t) {
+		src, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, path := range paths {
-			if strings.HasSuffix(path, "_test.go") {
-				continue
-			}
-			src, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			file, err := parser.ParseFile(fset, path, src, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ast.Inspect(file, func(n ast.Node) bool {
-				lit, ok := n.(*ast.BasicLit)
-				if !ok || lit.Kind != token.STRING {
-					return true
-				}
-				if v, err := strconv.Unquote(lit.Value); err == nil && envNameLiteral.MatchString(v) {
-					found[v] = fset.Position(lit.Pos()).String()
-				}
-				return true
-			})
+		file, err := parser.ParseFile(fset, path, src, 0)
+		if err != nil {
+			t.Fatal(err)
 		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			if v, err := strconv.Unquote(lit.Value); err == nil && envNameLiteral.MatchString(v) {
+				found[v] = fset.Position(lit.Pos()).String()
+			}
+			return true
+		})
 	}
 	if len(found) < 50 {
 		t.Fatalf("the scan found %d variables; it reads the wrong directories", len(found))

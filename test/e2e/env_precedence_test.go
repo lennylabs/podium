@@ -113,6 +113,7 @@ func TestServe_WhiteSpaceSecurityVariableRefusesStart(t *testing.T) {
 		"PODIUM_AUDIT_SIGNING_KEY_PATH", "PODIUM_AUDIT_TLS_CA_FILE", "PODIUM_AUDIT_TLS_CERT_FILE",
 		"PODIUM_AUDIT_TLS_KEY_FILE", "PODIUM_PII_REDACTION",
 		"PODIUM_CONFIG_FILE", "PODIUM_AUDIT_LOG_PATH", "PODIUM_AUDIT_HEADERS_FILE",
+		"PODIUM_OPENAI_BASE_URL", "PODIUM_PINECONE_CONTROL_PLANE", "PODIUM_PINECONE_HOST", "PODIUM_S3_ENDPOINT",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -181,5 +182,46 @@ func TestServe_ZeroVectorSettingRefusesStart(t *testing.T) {
 			t.Parallel()
 			vbExpectRefuseToStart(t, reg, name+" must be an integer of 1 or more", name+"=0")
 		})
+	}
+}
+
+// Spec: §13.12 — a ${ that is not ${NAME}, ${NAME:-default}, or the $${
+// escape refuses the start with config.invalid naming the line, and so does
+// a } outside a reference in a value that holds one. A nested default
+// ${A:-${B}} and ${X:-a}b} were accepted and left stray text.
+func TestServe_UnsupportedReferenceRefusesStart(t *testing.T) {
+	t.Parallel()
+	reg := vbReg(t)
+	for name, value := range map[string]string{
+		"nested default":      "${PODIUM_E2E_A:-${PODIUM_E2E_B}}",
+		"brace after default": "${PODIUM_E2E_A:-a}b}",
+		"dash form":           "${PODIUM_E2E_A-def}",
+		"assign form":         "${PODIUM_E2E_A:=def}",
+		"spaced name":         "${ PODIUM_E2E_A }",
+		"unterminated":        "${PODIUM_E2E_A",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfgFile := filepath.Join(t.TempDir(), "registry.yaml")
+			body := "registry:\n  identity_provider:\n    expected_organization: \"" + value + "\"\n"
+			if err := os.WriteFile(cfgFile, []byte(body), 0o600); err != nil {
+				t.Fatalf("write registry.yaml: %v", err)
+			}
+			vbExpectRefuseToStart(t, reg, "line 3:", "PODIUM_CONFIG_FILE="+cfgFile, "PODIUM_E2E_B=b")
+		})
+	}
+}
+
+// Spec: §13.12 — $${ is a literal ${, so a value that needs the text ${
+// starts and keeps it.
+func TestServe_EscapedReferenceStarts(t *testing.T) {
+	t.Parallel()
+	cfgFile := filepath.Join(t.TempDir(), "registry.yaml")
+	if err := os.WriteFile(cfgFile, []byte("registry:\n  layer_path: \"/srv/$${not-a-reference}\"\n"), 0o600); err != nil {
+		t.Fatalf("write registry.yaml: %v", err)
+	}
+	table := configShowSettings(t, []string{"HOME=" + t.TempDir(), "PODIUM_CONFIG_FILE=" + cfgFile, "PODIUM_LAYER_PATH="})
+	if v, src := settingRow(t, table, "layers.path"); v != "/srv/${not-a-reference}" || src != "registry.yaml:layer_path" {
+		t.Errorf("layers.path = (%q, %q), want the literal ${ from registry.yaml:layer_path\n%s", v, src, table)
 	}
 }
