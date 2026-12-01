@@ -2,33 +2,49 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft for sign-off, revision 2 |
+| Status | Draft for sign-off, revision 3 |
 | Date | 2026-11-30 |
 | Branch | `design/same-id-layer-reuse` |
 | Decision | Option B, chosen on 2026-11-30 |
 | Replaces | Proposal 0064 decision D-2, the takeover of PR #302, and the stopgaps of PR #308 |
 | Extends | §4.6, §4.7, §4.7.3, §4.7.6, §4.7.10, §4.7.11, §6.3.1, §6.5, §7.2, §7.3.1, §7.3.5, §7.5, §7.6, §13.4, §13.11.3 |
 | Related | PR #301, PR #305, PR #314, PR #318, PR #325 (open), `designs/author-attestation-design.md` (revision 10, branch `design/author-attestation-rev3`) |
-| Review | Adversarial review of revision 1, PR #327 comment 7303845795 |
+| Review | Adversarial review of revision 1 (PR #327 comment 7303845795) and of revision 2 (comment 7304126285) |
 
 ## Summary
 
-An artifact ID may exist in several registry-side layers of one tenant at the same time. Each copy is stored under its own key, which adds the layer to every key that today holds only the tenant, the artifact ID, and the version. A caller that names a bare ID receives the copy from the highest-precedence layer that the caller can see and that holds a servable row of the ID. A user-defined layer that the caller owns ranks above the admin-defined layers, so a personal copy overrides the admin copy for its owner and for no other caller. An admin-defined layer can opt out of being overridden.
+An artifact ID may exist in several registry-side layers of one tenant at the same time. Each copy is stored under its own key, which adds the layer to every key that today holds only the tenant, the artifact ID, and the version. A caller that names a bare ID receives the copy from the highest-precedence layer that the caller can see and that holds a servable row of the ID. A user-defined layer that the caller owns ranks above the admin-defined layers, so a personal copy overrides the admin copy for its owner and for no other caller. An admin-defined layer can refuse to be overridden by personal copies, which changes nothing in the order of the admin-defined layers among themselves.
 
 Ingest stops reading the rows of other layers. The `ingest.collision` rejection, the admin takeover of PR #302 with its `artifact.taken` event, and the cross-layer version rules of PR #308 are removed, because no row of another layer can block, confirm, or take a row of the ingesting layer. The existence oracle that those rules confined, and the ID squatting that PR #302 answered, disappear at the source.
 
 A client can still address one copy explicitly. Structured surfaces take a separate `layer` parameter, and surfaces that hold one string take the reference form `<id>@layer:<layer-ref>[@<pin>]`. Every response that serves or lists an artifact names the serving layer, a `load_artifact` response also lists the lower-precedence visible layers that the served copy overrides, and the HTTP validator covers the layer. A client that asks for it receives a delivery record that frames the layer, so it verifies which copy it received.
 
-The key change makes 0.8.0 a rollback floor. Every 0.7.0 process stops before the first 0.8.0 process starts, and a Helm upgrade uses `Recreate` or scales to zero. A rollback runs a downgrade command first, which restores the 0.7.0 keys when no ID has copies in more than one layer and refuses, with a list of the conflicting IDs, when one does.
+The key change makes 0.8.0 a rollback floor. Every 0.7.0 process stops before the first 0.8.0 process starts, and a Helm upgrade uses `Recreate` or scales to zero. A rollback runs a downgrade command first. With every registry process stopped, which the command checks through process leases, it checks every tenant and every keyed table and restores the 0.7.0 keys in one transaction. It refuses, with a list, only on states that 0.7.0 cannot represent: one `(artifact_id, version)` held by two layers, and an ID that a copy admitted under the new rule serves beside another layer's copy.
 
 PR #302, PR #308, PR #314, and PR #318 are unreleased: `CHANGELOG.md` lists them under `[Unreleased]`, and `internal/buildinfo/buildinfo.go` holds `Version = "0.7.0"`. When this design lands in 0.8.0, the takeover, the stopgaps, and the PR #314 background vector repair never ship, and the upgrade path that matters is the one from 0.7.0.
+
+## Changes in revision 3
+
+Revision 3 addresses every finding of the re-review of revision 2.
+
+- **N1, downgrade scope.** The downgrade refuses only on states 0.7.0 cannot represent: an `(artifact_id, version)` held by rows of two layers, and servable rows of one ID in two layers where at least one row was admitted as a second copy, which a new per-row marker records. Tombstones, restores, and rows that earlier releases admitted no longer trigger it. `--drop-removed` is removed, the command applies only the §8.4 purge of rows whose recovery window has ended, and it reports the window end of any row that blocks it ([D11](#d11-migration-rollback-floor-and-downgrade)). [OQ-7](#oq-7-rollback) is corrected.
+- **N2, downgrade atomicity.** Every 0.8.0 process holds a lease row while it runs. The downgrade writes a claim that blocks new 0.8.0 starts, waits for every lease to expire, checks every tenant and every keyed table, `vector_pending` and the collocated vector tables included, and restores every key in one transaction. A vector database that is not the metadata database is handled in an order that makes a failure resumable. The up-migration also runs in one transaction, so a failed start leaves no tenant half-migrated ([D11](#d11-migration-rollback-floor-and-downgrade)).
+- **N3, `user_overrides`.** The resolution order is restated formally per ID. A `deny` layer moves only the caller's owned layers below itself, and the admin-defined layers keep their configuration order ([D1](#d1-resolution-rule)).
+- **N4, plan.** Each migrating PR has its own completion record. A transitional unique index keeps `(artifact_id, version)` unique across layers until the PR that admits copies, so the vector migration has a unique source on any store. [C16](#c16-second-copies-that-exist-today) states which second copies already exist and what callers see in each PR. The PR that changes which copy a caller gets lands after the consumers, and the former PR 4 is split ([D16](#d16-implementation-plan)).
+- **N5, scopes.** `parseScope` refuses only a version part that begins with `layer:` or holds a second `@`, so `@1`, `@*`, and every scope form valid today keep working. The fix can ship on its own now ([OQ-5](#oq-5-layer-qualifiers-in-oauth-scopes), [OQ-18](#oq-18-fixes-that-can-ship-now)).
+- **N6, validator.** The entity tag covers the delivery-record version and `overrides` as well, and a `HEAD` revalidation compares the full entity tag, which covers the attestation members ([D6](#d6-naming-the-serving-layer-and-revalidation)).
+- **N7, shadow signals.** The shadow report is an audited admin override that emits `admin.visibility_override` and covers the routed tenant only. `artifact.shadowing` fires only when an admin-defined layer that the owner can see holds the ID, so its effect on the audit budget depends on nothing the owner cannot see ([D8](#d8-ingest-under-per-layer-keys), [OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides)).
+- **N8, re-key drain.** Each `vector_rekey` entry records the row's content hash. The drain moves a vector only while a row with that layer, ID, version, and hash exists, and the purges delete the entries of the rows they remove ([D7](#d7-vectors)).
+- **N9, negotiation errors.** A version 2 answer to a layer-qualified request reports `details.constraint: "delivery_record"` with the served and required versions, and names an older registry. The upgrade notes name the revision-mark refusal that a 0.7.0 podium-mcp meets ([D6](#d6-naming-the-serving-layer-and-revalidation)).
+- **N10, package digests.** [D9](#d9-attestation-storage-and-reads) states that rows without a stored package digest can remain after the fill, as §13.4 allows, and what the bundle read does for them.
+- **N11.** The scope fix and the session-key fix are independent of the key change and can ship now.
 
 ## Changes in revision 2
 
 Revision 2 addresses every finding of the adversarial review of revision 1.
 
 - **H1, downgrade.** The downgrade groups rows by ID. It refuses, writes nothing, and lists every ID that more than one layer holds, because no choice of one copy preserves what every caller could load ([D11](#d11-migration-rollback-floor-and-downgrade)). The example states what `alice`, `bob`, and `carol` see under each choice. [OQ-7](#oq-7-rollback) now recommends the command in its refuse-only form.
-- **H2, full stop.** 0.8.0 is declared a rollback floor in the vocabulary the upgrade notes already use. The design states the Helm procedure, the replica behavior, the startup-probe budget, and the statements on `main` that become false, and PR 2 carries those documentation changes ([D11](#d11-migration-rollback-floor-and-downgrade), [D16](#d16-implementation-plan)).
+- **H2, full stop.** 0.8.0 is declared a rollback floor in the vocabulary the upgrade notes already use. The design states the Helm procedure, the replica behavior, the startup-probe budget, and the statements on `main` that become false, and the PR that changes the keys carries those documentation changes (PR 4 in the numbering of revision 3) ([D11](#d11-migration-rollback-floor-and-downgrade), [D16](#d16-implementation-plan)).
 - **H3, validator.** The entity tag covers the layer and the ingest time, and `HEAD` reports both, which podium-mcp compares before it keeps a cached record ([D6](#d6-naming-the-serving-layer-and-revalidation)).
 - **H4, PR #314 repair.** The background repair is retired. Its work moves into the pre-serve key migration and a re-key work list captured before the manifest keys change, and `vector.RowKey` gains the layer ([D7](#d7-vectors)).
 - **M1, overlap.** The overlap computation works per copy and reads only the cycle's own copies at ingest. The overlap report goes through the choke point ([D8](#d8-ingest-under-per-layer-keys)).
@@ -177,7 +193,7 @@ Resource bodies and large manifest documents are keyed by the bare hexadecimal S
 - `search_artifacts` results and `load_domain` notable entries carry no layer (`ArtifactDescriptor` in `core.go`).
 - MCP `load_artifact` takes `id`, `version`, `harness`, `session_id`, and `destination` (`cmd/podium-mcp/descriptions.go`). MCP resources use `podium://artifact/<id>` with the ID verbatim (`cmd/podium-mcp/resources.go`).
 - References and pins (§4.7.6): `<id>`, `<id>@<semver>`, `<id>@0.0.0-auto.<N>`, `<id>@<semver>.x`, and `<id>@sha256:<64 hex>`, parsed by `version.ParsePin`. `version.StripPin` cuts at the first `@`. `filesystem.ValidateCanonicalID` refuses an empty segment, a segment holding `@`, and a segment that aliases `.git` or `.podium`. The §4.2 control-character rule refuses an ID holding a control character at ingest, with `details.constraint: "id_control_character"` (`pkg/layer/invalid.go`). No other character is reserved, so `:`, `;`, `?`, and `#` can occur in an ID segment.
-- OAuth scopes (§6.3.1, `pkg/layer/scope.go`): `parseScope` cuts the resource at the first `@` and stores the rest as `Version` without parsing it. `AllowsRead` ignores `Version`, and `AllowsLoad` matches it against the resolved version.
+- OAuth scopes (§6.3.1, `pkg/layer/scope.go`): `parseScope` cuts the resource at the first `@` and stores the rest as `Version` without parsing it. `AllowsRead` ignores `Version`, and `AllowsLoad` matches it against the resolved version through `ScopeMatchesVersion`, which accepts forms that `version.ParsePin` refuses, such as `@1` and `@*` (`pkg/layer/scope_test.go`).
 - Layer IDs are free-form strings that may contain a space or a slash (comment on `webhookURL` in `pkg/registry/server/layers.go`). Whether a layer ID may hold a control character was not verified.
 - The delivery record (`version.DeliveryRecord`, tag `podium/delivery-record/2`, unchanged since `v0.5.2`) frames ID, version, type, content hash, sensitivity, ingest time, the documents, and the resource hashes. It frames no layer. Every consumer recomputes it under that tag (`pkg/version/version.go`, `sdks/podium-py/podium/_delivery.py`, `sdks/podium-ts/src/delivery.ts`).
 - §7.2.2: requests may carry `X-Podium-Client`, an advisory value that the registry never uses for authentication, authorization, visibility, quotas, or tenant selection.
@@ -241,21 +257,35 @@ These sites key or match by `(id, version)` or read the whole tenant, and none f
 | `linksVisible`, `namesHiddenVersion` | Whether a hidden layer links or serves an `(id, version)` or `(id, package digest)` that the caller can also hold, once copies coexist. |
 | Dependency ranking | That hidden artifacts reference a visible ID (§4.7.3 states the exemption). |
 
+### C16. Second copies that exist today
+
+Servable rows of one ID in two layers exist on `main` and at `v0.7.0` without this design:
+
+- **Restores.** A layer restore clears its tombstones without a collision check (`pkg/store/memory_layer_rows.go` and the SQL equivalents). When another layer published the ID at another version in the meantime, both layers serve the ID.
+- **Rows that earlier releases admitted.** §4.6 *Manifests do not inherit* describes IDs that two layers held under 0.5.x.
+- **Concurrent first ingests.** The collision check reads the rows before the write. Two cycles of two layers that store one ID at different versions at the same time both succeed, because the store key only refuses one `(artifact_id, version)`.
+- **Takeover window (PR #302, `main` only).** A user-defined layer's row stored while an admin-defined layer's cycle takes the ID.
+
+On `main`, a caller who sees such an ID is served by `adminPrecedence`, then by version resolution over the union of the remaining layers' rows, so `latest` is the most recently ingested of them. At `v0.7.0`, the union covers every visible layer. Tombstones of one ID in one layer beside servable rows in another arise whenever an artifact moves between layers, which §4.6 prescribes. No `(artifact_id, version)` is ever held by two layers, because the store key refuses it.
+
 ---
 
 ## Detailed design
 
 ### D1. Resolution rule
 
-**Resolution order.** For a caller, the registry orders the layers that the caller can see, highest precedence first:
+**Resolution order.** The order is defined per caller and per ID. For a caller `c` and an ID `x`:
 
-0. The admin-defined layers that set `user_overrides: deny`, in configuration order.
-1. The user-defined layers the caller owns, in the caller's order.
-2. The other admin-defined layers, in configuration order.
-3. Every other user-defined layer in the caller's view, in order. Only a bypass places such a layer in a view: public mode, a registry with no request-time identity verifier, and the §4.7.2 admin diagnostic override.
-4. Rows whose `layer` is empty, which a release before the `layer` column stored and which only a bypass view admits.
+- `V` is the set of layers `c` can see. `H` is the subset of `V` whose layers hold a servable row of `x`.
+- `A` is the admin-defined layers of `V`, in configuration order: by `ord`, then by layer ID compared byte by byte.
+- `O` is the user-defined layers of `V` that `c` owns, in `c`'s order, by `ord` and then layer ID.
+- `U` is every other user-defined layer of `V`, by `ord` and then layer ID. Only a bypass places such a layer in a view: public mode, a registry with no request-time identity verifier, and the §4.7.2 admin diagnostic override.
+- `E` is the empty layer of rows that a release before the `layer` column stored, which only a bypass view admits.
+- `D` is the layers of `A` that are in `H` and set `user_overrides: deny`.
 
-Within a group, layers order by `ord`, then by layer ID compared byte by byte. The registry sorts in Go after it reads the rows, so Postgres collation plays no part, and every store gives one order. The order is total, because a layer ID is unique within a tenant. `user_overrides` defaults to `allow` and is an admin-defined layer key ([OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides)).
+When `D` is empty, the order for `x`, highest first, is `O`, then `A`, then `U`, then `E`. When `D` is not empty, let `d` be its highest-precedence member in configuration order; the order is `A` with the block `O` inserted immediately below `d`, then `U`, then `E`. The serving layer of `x` is the first layer of that order that is in `H`.
+
+The admin-defined layers keep their configuration order in every case. `user_overrides` moves only the caller's owned layers, and only for IDs that a visible `deny` layer holds. The order is total, because a layer ID is unique within a tenant. The registry sorts in Go after it reads the layer rows, so Postgres collation plays no part and every store gives one order. `user_overrides` defaults to `allow` and is an admin-defined layer key ([OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides)).
 
 **Resolving an ID.** For a bare ID, the serving layer is the first layer in the resolution order that holds a servable row of the ID, except that a session can fix it ([D4](#d4-pins-sessions-and-lock-files)). The version pin and the read scope do not move it. Version resolution (§4.7.6) then runs over the servable rows of the serving layer only:
 
@@ -276,6 +306,8 @@ A read scope (§6.3.1) narrows the rows before resolution, as today.
 | `alice` | `finance/ap/pay-invoice@1.2.0` | `alice-personal` | none: `registry.not_found` | |
 | `alice` | `finance/ap/pay-invoice@layer:team-finance@1.2.0` | `team-finance` | `1.2.0` | |
 | `alice`, with `team-finance` set to `user_overrides: deny` | `finance/ap/pay-invoice` | `team-finance` | `1.2.0` | `["alice-personal", "org-defaults"]` |
+| `alice`, with `org-defaults` set to `user_overrides: deny` | `finance/ap/pay-invoice` | `team-finance` | `1.2.0` | `["org-defaults", "alice-personal"]` |
+| `bob`, with `org-defaults` set to `user_overrides: deny` | `finance/ap/pay-invoice` | `team-finance` | `1.2.0` | `["org-defaults"]` |
 | `bob` | `finance/ap/pay-invoice` | `team-finance` | `1.2.0` | `["org-defaults"]` |
 | `bob` | `finance/ap/pay-invoice@layer:alice-personal` | none: `registry.not_found` | | |
 | `carol` | `finance/ap/pay-invoice` | `org-defaults` | `1.0.0` | member omitted |
@@ -286,9 +318,9 @@ A read scope (§6.3.1) narrows the rows before resolution, as today.
 
 **Interaction with visibility, groups, and tenants.** The visible set is the one `layer.EffectiveLayersWith` computes today, with `groups:` expanded through the routed tenant's directory (`Registry.groupsFor`). Resolution reads the layers and rows of the tenant that the request routes to (§6.3.1), so a layer qualifier never names a layer of another tenant, and such a qualifier reads as a layer that does not exist. A change of group membership changes the visible set on the next request and can change the serving layer.
 
-**Admin diagnostic override.** `as_admin=true` reads every layer. The admin owns no other user's layer, so those layers fall in group 3 and rank below every admin-defined layer. The admin reaches a personal copy with a layer qualifier.
+**Admin diagnostic override.** `as_admin=true` reads every layer. The admin owns no other user's layer, so those layers are in `U` and rank below every admin-defined layer. The admin reaches a personal copy with a layer qualifier.
 
-**Bypass registries.** On a registry in public mode or with no request-time identity verifier, no caller owns a layer, so every user-defined layer falls in group 3 ([OQ-2](#oq-2-user-defined-layers-on-a-bypass-registry)).
+**Bypass registries.** On a registry in public mode or with no request-time identity verifier, no caller owns a layer, so every user-defined layer is in `U` ([OQ-2](#oq-2-user-defined-layers-on-a-bypass-registry)).
 
 **Two admin-defined layers.** The rule applies to admin-defined layers as well: `team-finance` overrides `org-defaults` for every caller who sees both ([OQ-1](#oq-1-same-id-copies-in-two-admin-defined-layers)).
 
@@ -315,9 +347,13 @@ Every key that addresses one version or one artifact gains the layer, placed aft
 | `usage_daily` | `(tenant_id, day, layer, artifact_id, client_kind, harness)` | Unchanged |
 | `domains`, `domain_embeddings_pending` | `(tenant_id, layer, path)` | Unchanged |
 | `vector_layer_marks`, `vector_layer_repairs` | Per tenant | Dropped with the PR #314 repair ([D7](#d7-vectors)) |
-| New `vector_rekey` | | `PRIMARY KEY (tenant_id, layer, artifact_id, version)`: the managed-backend re-key work list ([D7](#d7-vectors)) |
+| New `vector_rekey` | | `PRIMARY KEY (tenant_id, layer, artifact_id, version)`, with `content_hash` (or the digest of the DOMAIN.md bytes) and `captured_at`: the managed-backend re-key work list ([D7](#d7-vectors)) |
 | Vector backends | See [C6](#c6-vectors-and-the-vector-outbox) | See [D7](#d7-vectors) |
 | Registry session pins | `sessionKey{session, id}` → version | `sessionKey{tenant, subject, session, id}` → `{layer, version}` |
+| Transitional unique indexes | | `UNIQUE (tenant_id, artifact_id, version)` on `manifests` and `vector_pending`, created by `layer-keys-1`, and on `vec_artifacts` and `vec_index`, created by `vector-keys-1`; `layer-copies-1` drops all of them ([D16](#d16-implementation-plan)). Until then the store keeps refusing one `(artifact_id, version)` in two layers. |
+| `manifests.admitted_copy` | | New boolean column, `FALSE` by default. From `layer-copies-1` on, the store sets it on insert when a servable row of the same ID in another layer exists, through one index probe that runs on every insert, and nothing reads it apart from the downgrade ([D11](#d11-migration-rollback-floor-and-downgrade)). A restore leaves it unchanged. |
+| New `registry_leases` (SQLite; Postgres `public`) | | `PRIMARY KEY (instance_id)`, with `version` and `heartbeat_at` ([D11](#d11-migration-rollback-floor-and-downgrade)) |
+| `idx_manifests_tenant_artifact` | | `(tenant_id, artifact_id)`, for the insert probe and the downgrade checks |
 
 Store methods that address one version take the layer: `GetManifest(ctx, tenantID, layerID, artifactID, version)`, and likewise `RehashManifest`, `SetPackageDigest`, `MarkVectorPendingDone`, `MarkVectorPendingRetry`, and `MarkVectorPendingHeld`. `VectorPendingKey`, `VersionAttestations`, and `vector.RowKey` gain `Layer`. New reads: `ListLayerManifests(ctx, tenantID, layerID, includeDeleted bool)` for ingest, and `ListManifestsInLayers(ctx, tenantID, layerIDs []string, artifactID string)` for the choke point, where an empty `artifactID` selects every ID.
 
@@ -333,7 +369,7 @@ layer-ref = 1*( ALPHA / DIGIT / "-" / "." / "_" / "~" / pct-encoded )
 pin       = semver / semver-range / auto-version / "sha256:" 64HEXDIG
 ```
 
-**Canonical encoding.** `layer-ref` is the UTF-8 bytes of the layer ID, each byte in the RFC 3986 unreserved set (`A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~`) written as itself and every other byte written as `%` followed by two uppercase hexadecimal digits. A parser refuses any other form: a lowercase hexadecimal digit, a `%` that two hexadecimal digits do not follow, and an encoded unreserved byte such as `%2D` for `-`. Each consumer derives cache keys, revision marks, and delivery directories by encoding the raw layer ID it received, never from text a user typed, so one layer has one key everywhere. A layer whose ID is empty has no `layer-ref`; its rows are reachable by bare ID only, in a bypass view ([D1](#d1-resolution-rule), group 4).
+**Canonical encoding.** `layer-ref` is the UTF-8 bytes of the layer ID, each byte in the RFC 3986 unreserved set (`A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~`) written as itself and every other byte written as `%` followed by two uppercase hexadecimal digits. A parser refuses any other form: a lowercase hexadecimal digit, a `%` that two hexadecimal digits do not follow, and an encoded unreserved byte such as `%2D` for `-`. Each consumer derives cache keys, revision marks, and delivery directories by encoding the raw layer ID it received, never from text a user typed, so one layer has one key everywhere. A layer whose ID is empty has no `layer-ref`; its rows are reachable by bare ID only, in a bypass view (`E` in [D1](#d1-resolution-rule)).
 
 The grammar is unambiguous: no ID segment contains `@`, no `layer-ref` contains `@`, and no pin begins with `layer:`. `version.StripPin` keeps returning the ID, because it cuts at the first `@`. A 0.7.0 parser that reads everything after the first `@` as a pin refuses a qualified reference as an invalid pin. The OAuth scope parser is the exception, and [OQ-5](#oq-5-layer-qualifiers-in-oauth-scopes) changes it.
 
@@ -360,10 +396,10 @@ The grammar is unambiguous: no ID segment contains `@`, no `layer-ref` contains 
 | `sync.yaml` scope | `include`, `exclude` globs over IDs | An `include` entry may end in `@layer:<layer-ref>`. It selects the named layer's copy of each matching ID that the caller can see, in place of the serving copy. An `exclude` entry with a qualifier is `config.invalid`. Two qualified includes that select two layers for one ID make the run exit 2 and name the ID. |
 | SDKs | `load_artifact(artifact_id, *, version, session_id)` (Python), `loadArtifact(id, version?, opts)` (TypeScript); batch `version_pins` / `versionPins` | Python adds `layer=""` and `layer_pins=`; TypeScript adds `opts.layer` and `opts.layerPins`. |
 | Web UI | `#/artifact/<enc(id)>[@<enc(version)>]` | `#/artifact/<enc(id)>[@layer:<enc(layer)>][@<enc(version)>]`, with `enc` = `encodeURIComponent`, which escapes `@` and `:`. The parser splits at every literal `@`: the first part is the ID, a part that begins with `layer:` is the layer, and any other part is the version, which must come last. A route with two layer parts or two version parts is corrected to the catalog route. |
-| OAuth scopes | `podium:<action>:<resource>[@<version>]` | `parseScope` refuses a version part that `version.ParsePin` does not parse, which includes every `@layer:` form, so such a scope grants nothing and narrows ([OQ-5](#oq-5-layer-qualifiers-in-oauth-scopes)). |
+| OAuth scopes | `podium:<action>:<resource>[@<version>]` | `parseScope` refuses a version part that begins with `layer:` or holds a second `@`, so such a scope is malformed, grants nothing, and narrows. Every version part it accepts today, `@1` and `@*` included, keeps its meaning ([OQ-5](#oq-5-layer-qualifiers-in-oauth-scopes)). |
 | Authored references | `delegates_to:`, `mcpServers:` with optional pins | Unchanged. Lint refuses a qualified authored reference ([OQ-4](#oq-4-layer-qualifiers-in-authored-references)). |
 
-**Request binding.** The §4.7.11 consumer binding gains one condition: when the request names a layer, the served layer equals it, and otherwise the record is refused with `materialize.request_mismatch` and `details.constraint: "layer"`. A consumer that names a layer requests delivery record version 3, which frames the layer, and refuses a response of version 2 with the same constraint ([D6](#d6-naming-the-serving-layer-and-revalidation)). A batch entry is matched to its request by `id` as today, and its `layer_pins` value is its requested layer.
+**Request binding.** The §4.7.11 consumer binding gains one condition: when the request names a layer, the served layer equals it, and otherwise the record is refused with `materialize.request_mismatch` and `details.constraint: "layer"`. A consumer that names a layer requests delivery record version 3, which frames the layer, and refuses a response of version 2 with `details.constraint: "delivery_record"` ([D6](#d6-naming-the-serving-layer-and-revalidation)). A batch entry is matched to its request by `id` as today, and its `layer_pins` value is its requested layer.
 
 ### D4. Pins, sessions, and lock files
 
@@ -420,19 +456,19 @@ Authored references stay bare IDs with optional pins, because a layer ID is depl
 | MCP `load_artifact` result | `layer`, `overrides` | Passed through, so the model reads the override. |
 | Web UI artifact viewer | Header line and a layer picker | "Served from `alice-personal`. Overrides `team-finance`, `org-defaults`." Each overridden layer links to `#/artifact/<id>@layer:<layer>`. Search rows and domain rows show the serving layer. |
 
-**Entity tag.** The tag of a `load_artifact` response becomes `"<content_hash>+<fingerprint>"` on every response. The fingerprint is the first 32 hexadecimal digits of the SHA-256 digest of the JSON object `{"layer", "artifact_revision", "attestations", "attestation_outcome"}`, in that member order, as the response serves those members. Two copies with one content hash, such as a verbatim fork or two `0.0.0-auto.N` copies of the same bytes, therefore never share a tag, and a move of the serving layer between them is answered in full. The §7.2 *Response caching* text and the `validatorFor` comment change with it.
+**Entity tag.** The tag of a `load_artifact` response becomes `"<content_hash>+<fingerprint>"` on every response. The fingerprint is the first 32 hexadecimal digits of the SHA-256 digest of the JSON object `{"delivery_record", "layer", "artifact_revision", "overrides", "attestations", "attestation_outcome"}`, in that member order, as the response serves those members, with `delivery_record` as the number 2 or 3. Two copies with one content hash, such as a verbatim fork or two `0.0.0-auto.N` copies of the same bytes, therefore never share a tag, and a move of the serving layer between them is answered in full. A record cached as version 2 and revalidated by a request for version 3 gets a different tag and is answered in full, so a 0.8.0 podium-mcp replaces the version 2 records that a 0.7.0 podium-mcp left in its cache. A lower layer that publishes the ID changes `overrides` and therefore the tag. The §7.2 *Response caching* text and the `validatorFor` comment change with it.
 
-**HEAD revalidation.** podium-mcp keeps a cached record on a `HEAD` only when `X-Podium-Content-Hash`, `X-Podium-Version`, `X-Podium-Layer`, and `X-Podium-Artifact-Revision` all equal the cached record's values. Any difference is a miss and a full `GET`, so the layer-change log line of [D12](#d12-mid-session-changes-and-revision-marks) fires on the record that podium-mcp delivers.
+**HEAD revalidation.** A `HEAD` carries the full entity tag in `ETag`, computed for the record version that the request asked for, beside the `X-Podium-*` headers. podium-mcp keeps a cached record on a `HEAD` only when that tag equals the tag stored with the cached record, which covers the content hash, the layer, the ingest time, `overrides`, the record version, and the attestation members. Any difference is a miss and a full `GET`, so the layer-change log line of [D12](#d12-mid-session-changes-and-revision-marks) fires on the record that podium-mcp delivers.
 
 **Delivery record version 3.** The record gains the layer under the tag `podium/delivery-record/3`. The serialization frames the tag, the ID, the layer, the version, and the remaining fields as version 2 frames them. A row with an empty layer frames a zero-length value. Version 3 frames 12 fixed values plus 2 per resource, against 11 plus 2 per resource in version 2, and the parity argument in the `DeliveryHash` comment is re-derived for that count.
 
 **Negotiation.** A client requests version 3 with the request header `X-Podium-Delivery-Record: 3` on `load_artifact`, or the body member `delivery_record: 3` on `artifacts:batchLoad`. The registry serves version 3 to such a request and version 2 to every other request, and it marks a version 3 response with `delivery_record: 3`. Consumers apply three rules:
 
-- A consumer that names a layer requests version 3 and refuses a version 2 response with `materialize.request_mismatch` and `details.constraint: "layer"`.
+- A consumer that names a layer requests version 3 and refuses a version 2 response with `materialize.request_mismatch`, `details.constraint: "delivery_record"`, `details.served: 2`, and `details.required: 3`. The message says that the registry serves no layer-qualified load and runs a release before 0.8.0. `details.constraint: "layer"` is reserved for a version 3 record whose layer differs from the requested one.
 - A consumer whose configured `min_server_version` (§7.5.2) is `0.8.0` or later requires version 3 on every response.
 - Every other 0.8.0 consumer requests version 3 and accepts version 2, which a 0.7.0 registry sends because it ignores the header.
 
-A 0.7.0 consumer sends no header and keeps receiving version 2. A party on the network path that strips the header downgrades the response to version 2, which leaves the layer unverified, as it is today. A consumer that names a layer or sets `min_server_version` is not exposed to that downgrade ([OQ-11](#oq-11-the-delivery-record-version)).
+A 0.7.0 consumer sends no header and keeps receiving version 2. A party on the network path that strips the header downgrades the response to version 2, which leaves the layer unverified, as it is today. A consumer that names a layer or sets `min_server_version` is not exposed to that downgrade ([OQ-11](#oq-11-the-delivery-record-version)). A 0.7.0 podium-mcp keeps one revision mark per ID, so against a registry that serves several copies of an ID it can refuse a legitimate move to a lower layer's older copy with `materialize.stale_resolution`; the upgrade notes name the remedy, `podium cache reset-revisions <id>` or an upgrade of podium-mcp.
 
 ### D7. Vectors
 
@@ -449,10 +485,12 @@ A 0.7.0 consumer sends no header and keeps receiving version 2. A party on the n
 
 `esc` is `url.PathEscape`, as `pineconeLayerPrefix` applies it. `uuid(s)` is the first 16 bytes of SHA-256 of `s`, with the version nibble set to 8 and the variant bits set as RFC 9562 defines, written in the 8-4-4-4-12 form. It replaces FNV-64, whose collisions an author who chooses layer and artifact IDs can construct. DOMAIN.md vectors keep the artifact ID `<path>` and the version `@domain:<layer>`, and their backend IDs follow the same rule.
 
-**The PR #314 repair is retired.** Its background backfill keys by `(id, version)`, and under per-layer keys it can label one copy's vector with another copy's layer, collide on `SetLayers`, and delete fresh vectors through `DeleteRows`. Its work moves before the registry serves:
+**The PR #314 repair is retired.** Its background backfill keys by `(id, version)`, and under per-layer keys it can label one copy's vector with another copy's layer, collide on `SetLayers`, and delete fresh vectors through `DeleteRows`. Its work moves into the vector migration.
 
-- **Collocated backends** (pgvector, sqlite-vec). The key migration of [D11](#d11-migration-rollback-floor-and-downgrade) runs before the manifest keys change. It assigns each vector with an empty layer the layer of the one manifest row that holds its `(tenant, id, version)`, which is unique while the old manifest key stands, deletes a vector that no manifest row holds, and then rebuilds the vector key.
-- **Managed backends** (Pinecone, Qdrant, Weaviate). In the same transaction that rebuilds the manifest key, the migration writes the work list `vector_rekey` from the old, unique manifest rows: one entry `(tenant_id, layer, artifact_id, version)` per row, and one per DOMAIN.md record. After the registry serves, a background pass takes each entry, reads the vector under its old ID through `StoredVector`, writes it under the new ID with its layer, deletes the old ID, and removes the entry. An entry whose old vector cannot be read is queued in the outbox for an embedding. The old ID of an entry is a function of the entry alone, so an ingest that creates another copy of the same `(id, version)` after the start cannot change which point the pass moves. On Pinecone the old ID is the layerless `<id>@<version>` form of 0.7.0, and a point that `main` already wrote in the prefixed form needs no move.
+The vector migration has its own completion record, `vector-keys-1`, and runs on any store whose metadata migration (`layer-keys-1`) has completed and whose vector record is absent, whichever build performed the metadata migration. Its source is the manifest table, where the transitional unique index keeps `(tenant, id, version)` unique across layers until the copies migration of [D16](#d16-implementation-plan), which requires `vector-keys-1` before it runs. Per backend:
+
+- **Collocated backends** (pgvector, sqlite-vec). Before the start serves, the migration assigns each vector with an empty layer the layer of the one manifest row that holds its `(tenant, id, version)`, deletes a vector that no manifest row holds, and rebuilds the vector key with the transitional unique index, in one transaction of the vector database, then records `vector-keys-1` in the metadata store. When the vector tables live in the metadata database, as sqlite-vec's do, the record joins that transaction; otherwise a start that finds the vector key rebuilt and no record writes the record alone.
+- **Managed backends** (Pinecone, Qdrant, Weaviate). Before the start serves, one metadata transaction writes the work list `vector_rekey` and `vector-keys-1`: one entry `(tenant_id, layer, artifact_id, version)` per manifest row with its content hash, and one per DOMAIN.md record with the digest of its bytes. After the registry serves, a background pass takes each entry and checks, in the transaction that removes the entry, that a row with that layer, ID, version, and hash still exists. When it does, the pass reads the vector under the entry's old ID through `StoredVector`, writes it under the new ID with its layer, and deletes the old ID; an old vector that cannot be read queues the row in the outbox for an embedding. When it does not, because the row was purged or its layer was unregistered, purged, and registered again, the pass deletes the old ID and writes nothing. Every §8.4 purge, the per-layer purge and the purge of removed artifacts alike, deletes the `vector_rekey` entries of the rows it removes in the same transaction. The old ID of an entry is a function of the entry alone, so an ingest that creates another copy of the same `(id, version)` after the start cannot change which point the pass moves. On Pinecone the old ID is the layerless `<id>@<version>` form of 0.7.0, and a point that `main` already wrote in the prefixed form needs no move.
 - While an entry is pending, its old point carries no layer or the right one, and the PR #314 query filter excludes a point with no layer, so search degrades for that row and discloses nothing.
 - `vector_layer_marks`, `vector_layer_repairs`, `LayerBackfiller`, `LayerlessDetector`, `SetLayers`, `DeleteRows`, and `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` are removed. The upgrade notes of PR #314 are rewritten in the PR that retires them.
 
@@ -470,7 +508,7 @@ A 0.7.0 consumer sends no header and keeps receiving version 2. A party on the n
 - **Overlap.** `servedArtifacts` returns the current version of each servable copy, keyed by `(layer, artifact_id)`, with no collapse across layers. A stored key is computed when its own copy's current version equals the key's version, which depends only on the copy's own layer. The ingest diagnostic names peers in the ingesting layer and in layers that set `public` or `organization`, as today, and never a peer that is another copy of the subject's own ID. The overlap report reads the caller's serving copies through the choke point, so a pair is reported only when both copies serve the caller.
 - **Sign-stored-rows plan.** `canonicalPlan` sorts by `(tenant, layer, id, version)` in byte order, which the new key makes total. `planDigest` frames the layer after the tenant under the tag `podium/sign-stored-rows-plan/2`, and `TestPlanDigest_Golden` is regenerated.
 - **Package digest fill.** `rereadRow` matches `(layer, id, version)`.
-- **Shadow event.** After a cycle of a user-defined layer stores a version of an ID, the registry records the operator audit event `artifact.shadowing` when an admin-defined layer holds a servable row of that ID and the cycle stored the user-defined layer's first servable version of the ID ([OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides)). The lookup runs for every stored ID whatever its outcome, after the cycle's result is fixed, and its outcome reaches only the audit sink.
+- **Shadow event.** After a cycle of a user-defined layer stores the layer's first servable version of an ID, the registry records the operator audit event `artifact.shadowing` when the copy is the owner's serving copy of the ID under [D1](#d1-resolution-rule) and an admin-defined layer that the owner can see holds a servable row of the ID. The condition reads only layers the owner can see, so the event, and its draw on the tenant's daily audit-volume budget, which refuses writes once spent, depend on nothing the owner cannot see. The event reaches only the audit sink ([OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides)).
 - Removed-artifact tombstones, restores, and the §8.4 purge already act per layer, and keep doing so on the new keys.
 
 ### D9. Attestation storage and reads
@@ -478,7 +516,7 @@ A 0.7.0 consumer sends no header and keeps receiving version 2. A party on the n
 - Links are keyed by `layer_id` ([D2](#d2-storage-keys)), and a cycle writes links only for its own layer's rows.
 - `linksVisible` matches a link to the caller's visible rows by `(layer, id, version)`. Without the layer, `bob` could hold `(X, 1.0.0)` in `bob-personal` and pass the link check for a bundle that only a hidden layer links.
 - `namesHiddenVersion` treats a subject `(id, package digest)` as hidden only when a servable row of a hidden layer matches it and no row the caller sees matches it. The caller then already holds the name and the digest of every subject that the rule lets through.
-- Every row has a package digest after the 0.8.0 start, because the §13.4 package-digest fill runs before the start serves and no 0.7.0 process writes afterwards under the rollback floor. A subject that matches no stored digest names no served version.
+- Rows without a stored package digest can remain after the 0.8.0 start: §13.4 has the fill store no digest for a row whose stored files give no entry list, and a start continues past a row whose write failed. A subject matches no such row, so for it the subject check withholds nothing and the bundle is served as for a stale link (§7.3.5). Whether the bundle is served then depends on no hidden row, so the case discloses nothing about a hidden layer, and the subjects it reveals are the ones the bundle linked to the caller's visible version already lists.
 - §7.3.5 *Serving bundles* and `designs/author-attestation-design.md` revision 10 (line 958) change from "reads no layer from the link" to a check that reads the link's layer.
 
 ### D10. Existence-oracle analysis
@@ -492,7 +530,9 @@ The claim is that a caller learns nothing about IDs, versions, or content in a l
 | Registry-assigned versions | `N` derives from the ingesting layer's rows. |
 | Deprecation events | Decided per copy. |
 | Overlap diagnostic | Computed per copy and names no other copy of the subject's ID ([D8](#d8-ingest-under-per-layer-keys)). |
-| Shadow event | Reaches only the audit sink; the lookup runs for every stored ID ([D8](#d8-ingest-under-per-layer-keys)). |
+| Shadow event and audit budget | The condition reads only layers the owner can see ([D8](#d8-ingest-under-per-layer-keys)). |
+| Shadow report | Admin-only, audited as an override, and confined to the routed tenant ([OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides)). |
+| `admitted_copy` probe | Runs on every insert, and nothing a caller reads depends on its result. |
 | Takeover | Removed. |
 | `load_artifact` errors | A missing ID, a hidden ID, an ID in a hidden layer, a qualifier naming a hidden, missing, or soft-deleted layer, and a pin the layer cannot meet all answer `registry.not_found` with the existing message, one `visibility.denied` event, and no usage count. |
 | `load_artifact` timing that the caller controls | The read seeks the key ranges of visible layers only ([D1](#d1-resolution-rule)). An index page can hold keys of hidden rows, and page-level timing inside the database is not modeled. |
@@ -515,38 +555,49 @@ Pre-existing channels that this design leaves unchanged:
 
 ### D11. Migration, rollback floor, and downgrade
 
-**Rollback floor.** The 0.7.0 binary writes manifests with `ON CONFLICT (tenant_id, artifact_id, version)`, which fails against the new key. 0.8.0 is therefore a rollback floor: the lowest version that runs against a store 0.8.0 has written is 0.8.0, for mixed-version replicas and for a rollback, unless the downgrade below has run. The changelog names the floor, and the upgrade notes gain *Rollback floor for per-layer keys*, beside *Rollback floor for the layer credential columns*.
+**Rollback floor.** The 0.7.0 binary writes manifests with `ON CONFLICT (tenant_id, artifact_id, version)`, which needs a key or a unique index on exactly those columns. The transitional unique index of [D2](#d2-storage-keys) provides one until copies are admitted, but whether every other 0.7.0 statement accepts the rebuilt tables was not verified, so the design does not rely on it. 0.8.0 is a rollback floor: the lowest version that runs against a store 0.8.0 has written is 0.8.0, for mixed-version replicas and for a rollback, unless the downgrade below has run. The changelog names the floor, and the upgrade notes gain *Rollback floor for per-layer keys*, beside *Rollback floor for the layer credential columns*.
 
 **Operator procedure.**
 
 1. Back up the metadata store (§13.3) and, for pgvector or sqlite-vec, the vector store.
 2. Stop every 0.7.0 process that uses the store. On Helm, either upgrade with `--set strategy.type=Recreate`, which stops every 0.7.0 pod before the first 0.8.0 pod starts, or scale the registry Deployment to zero replicas before `helm upgrade`. Pass neither `--rollback-on-failure` nor `--atomic`, because either would start 0.7.0 pods against the migrated store. The default `RollingUpdate` with `maxSurge: 25%` keeps 0.7.0 pods serving beside the first 0.8.0 pod and is not allowed for this upgrade. A standalone registry stops its process.
-3. Start 0.8.0 at the usual replica count (3 by default on Helm). The replicas start together. One claims the migration of each tenant, and the others wait on the claim and then find the completion record, under the concurrency rule below. No replica serves before every tenant's migration has completed.
-4. The startup probe budget (15 minutes by default) covers the migration. An operator whose store holds more rows than the migration rebuilds in that time raises `startupProbe.failureThreshold` for the upgrade. The release measures and publishes the rebuild time for a reference store size.
+3. Start 0.8.0 at the usual replica count (3 by default on Helm). The replicas start together. One runs each migration, the others wait on its claim and then find its completion record, and no replica serves before every migration that runs before serving has completed.
+4. The startup probe budget (15 minutes by default) covers the migrations. An operator whose store holds more rows than they rebuild in that time raises `startupProbe.failureThreshold` for the upgrade. The release measures and publishes the rebuild time for a reference store size.
 5. Return `strategy.type` to `RollingUpdate`. Later upgrades from 0.8.0 roll as usual.
 
-**Up, per store.** The migration runs at the first start whose listener binds, before the start ingests or serves.
+**Migrations and their records.** Each migration has its own record in `data_migrations`, so a store that an earlier build of the plan migrated still receives the steps of a later one:
+
+| Record | Migration | Runs | Prerequisite |
+|:--|:--|:--|:--|
+| `layer-keys-1` | Metadata keys: the new primary keys, the transitional unique indexes, the rebuilt overlap tables, `idx_deps_from`, `idx_manifests_tenant_artifact`, `registry_leases`, and `artifact_attestations.layer_id` | Before serving | None |
+| `vector-keys-1` | Vector keys of [D7](#d7-vectors): the collocated backfill and rebuild, or the `vector_rekey` work list | Before serving; the managed drain afterwards | `layer-keys-1` |
+| `layer-copies-1` | Drops the transitional unique indexes; from then on the store sets `admitted_copy` | Before serving | `vector-keys-1`, and an empty `vector_rekey` |
+
+A start runs each migration whose record is absent and whose prerequisite is present, in the order of the table. `layer-copies-1` waits for the managed drain: until `vector_rekey` is empty, the start serves without it and the next start runs it, so a `(tenant, id, version)` stays unique while an old vector ID still depends on it.
+
+**Up, per store.**
 
 | Store | Step |
 |:--|:--|
-| SQLite metadata | One transaction: rebuild `manifests`, `vector_pending`, `semantic_overlap_records`, and `semantic_overlap_computations` with the new keys (create `<table>_new`, copy, drop, rename, recreate indexes), rebuild `artifact_attestations` when the table exists, write `vector_rekey` when the vector backend is managed, and write the completion record. SQLite DDL is transactional, so a start that stops partway leaves the old tables and no record. |
-| Postgres metadata | Per tenant, one transaction on the org schema: replace the primary key of `manifests` and `artifact_attestations` (the constraint name is read from `pg_constraint`; the default `<table>_pkey` was not verified for every existing schema), rebuild the overlap tables, write `vector_rekey` rows, and write the tenant's completion record. `public.vector_pending` is rebuilt in its own transaction with its own record. |
-| `artifact_attestations.layer_id` | The table does not exist at 0.7.0. A store upgraded from 0.7.0 creates it with the new key. A store that a `main` build wrote fills `layer_id` from the manifest row with the same `(tenant_id, artifact_id, version)`, which is unique before the key changes; a link with no manifest row gets `''`. |
+| SQLite metadata | One transaction per migration. `layer-keys-1` rebuilds `manifests`, `vector_pending`, `semantic_overlap_records`, and `semantic_overlap_computations` with the new keys (create `<table>_new`, copy, drop, rename, recreate indexes), rebuilds `artifact_attestations` when the table exists, and writes the record. SQLite DDL is transactional, so a start that stops partway leaves the old tables and no record. |
+| Postgres metadata | One transaction per migration across every org schema and `public`, as `ScaleLayerOrders` changes every schema in one transaction. `layer-keys-1` replaces the primary keys of `manifests` and `artifact_attestations` in each org schema (the constraint name is read from `pg_constraint`; the default `<table>_pkey` was not verified for every existing schema) and of `public.vector_pending`, and rebuilds the overlap tables. A tenant created later gets its tables in the current form. |
+| `artifact_attestations.layer_id` | The table does not exist at 0.7.0. A store upgraded from 0.7.0 creates it with the new key. A store that a `main` build wrote fills `layer_id` from the manifest row with the same `(tenant_id, artifact_id, version)`, which is unique while the transitional index stands; a link with no manifest row gets `''`. |
 | Overlap tables | Emptied and rebuilt with the new columns. The §7.3.1 startup pass recomputes them. |
-| `dependencies` | Index `idx_deps_from` created. No row changes. |
-| pgvector, sqlite-vec | The PR #314 backfill and the key rebuild of [D7](#d7-vectors), before the manifest key changes. |
-| Pinecone, Qdrant, Weaviate | The `vector_rekey` work list of [D7](#d7-vectors), drained after the start serves. |
+| pgvector, sqlite-vec | `vector-keys-1` in one transaction of the vector database, as [D7](#d7-vectors) states. When the vector tables live in the metadata database, which is the case for sqlite-vec, the step joins the metadata transaction. |
+| Pinecone, Qdrant, Weaviate | `vector-keys-1` writes `vector_rekey` before serving; the drain runs afterwards. |
 | Memory stores | No persisted state. |
 
-**Concurrency and idempotency.** The completion records are named `layer-keys-1/<tenant-id>` for each tenant and `layer-keys-1/public` for the shared tables, in `data_migrations`. A start claims a record by inserting it in the same transaction that rebuilds the tables it covers, as `ScaleLayerOrders` claims `layer-order-scale`. A concurrent start blocks on that insert and, once the first transaction commits, finds the record and skips the tenant; if the first transaction rolls back, the waiting start claims the tenant itself. Each transaction checks the current primary key before it rebuilds, so a rerun against an already rebuilt table writes only the record. A tenant created after the migration gets its tables with the new keys and its record at creation.
+**Concurrency and idempotency.** A migration claims its record by inserting it at the start of its transaction. A concurrent start blocks on that insert until the first transaction ends; it then finds the record and skips the migration, or, when the first transaction rolled back, claims it itself. Each step checks the current key or index before it changes it, so a migration whose tables are already in their new form writes only its record, and a step whose record was written but whose vector database disagrees is redone by the next start. Because each migration is one transaction, a failed start leaves each migration applied in full or not at all. A start that applied `layer-keys-1` and failed before `vector-keys-1` still leaves a store that 0.7.0 cannot write to, and it needs the downgrade before 0.7.0 runs.
 
-**`podium admin migrate-to-standard`.** The source standalone store runs 0.8.0 and has its records. The command creates the target tables with the new keys, copies every row with its layer, and writes every `layer-keys-1/*` record to the target, as it copies `layer-order-scale`. It copies `vector_rekey` entries that the source has not drained.
+**Process leases.** Every process of this release that opens the metadata store for writing, which is a registry start, `sign-stored-rows`, the `layer-keys` commands, and a `migrate-to-standard` run against its target, inserts a row in `registry_leases` with a random instance ID and its version, refreshes `heartbeat_at` every 10 seconds, and deletes the row at a clean exit. The spec fixes the interval. A process that finds the claim `layer-keys-downgrade` refuses to start and names `podium-server layer-keys upgrade`.
+
+**`podium admin migrate-to-standard`.** The source standalone store runs 0.8.0 and has its records. The command creates the target tables in their current form, copies every row with its layer and its `admitted_copy`, copies `vector_rekey` entries that the source has not drained, and writes each record the source holds to the target, as it copies `layer-order-scale`.
 
 **podium-mcp.** Old resolution-index keys become misses and age out. Old revision marks, keyed `<registry>\x00<id>`, are deleted at the first open of the index, and the count is logged. The first `latest` answer per copy after the upgrade is then accepted, which is the documented behavior for a cache with no mark.
 
 **sync.lock.** A lock that 0.7.0 wrote, with no version or version 1, is read as before and written as version 2 on the next run.
 
-**Documentation on `main` that becomes false.** PR 2 makes these changes, because PR 2 is where main stops being rollback-compatible with 0.7.0:
+**Documentation on `main` that becomes false.** PR 4 makes these changes, because PR 4 is where main stops being rollback-compatible with 0.7.0 ([D16](#d16-implementation-plan)):
 
 | Statement | Change |
 |:--|:--|
@@ -554,25 +605,41 @@ Pre-existing channels that this design leaves unchanged:
 | The mixed-replica bullets (lines 128, 235, 248 to 250, 262, 266, 489) | Clauses about a 0.7.0 replica during a rolling upgrade are removed, because none can run. Clauses about behavior after a rollback stay, reworded to "after a downgrade". Bullets 248 to 250 are removed. |
 | *Later upgrades* (line 1131) | Names 0.8.0 as a rollback floor beside the 0.7.0 floor. |
 | `deploy/helm/podium/values.yaml`, `strategy` comment | States that an upgrade across a rollback floor uses `Recreate` or a scale to zero. |
-| PR #325's note on creating tenants during a rolling upgrade from 0.7.0 | Moot under the floor. If PR #325 merges first, PR 2 removes the bullet; otherwise PR #325 closes. |
+| PR #325's note on creating tenants during a rolling upgrade from 0.7.0 | Moot under the floor. If PR #325 merges first, PR 4 removes the bullet; otherwise PR #325 closes. |
 | `CHANGELOG.md` | An entry that names the floor and links the procedure. |
 
 **What becomes of the PR #302 records.** PR #302 is unreleased. A deployment that ran a `main` build between PR #302 and this change can hold `artifact.taken` audit events, which stay in their sinks as historical records, and user-defined rows that a takeover deleted, which the user-defined layer's next ingest stores again from its source. A takeover leaves no other residue.
 
-**Down.** `podium-server layer-keys downgrade [--dry-run] [--drop-removed]`, also reachable as `podium admin layer-keys downgrade`, runs with no registry process serving the store and with the 0.8.0 binary.
+**Down.** `podium-server layer-keys downgrade [--dry-run]`, also reachable as `podium admin layer-keys downgrade`, runs with the 0.8.0 binary after the operator stops every registry process (on Helm, a scale to zero replicas). It restores what 0.7.0 needs and refuses only on states that 0.7.0 cannot represent.
 
-1. In each tenant, it finds every artifact ID with stored rows, served, soft-deleted, or retired, in more than one layer. 0.7.0 resolves an ID over every visible row of every layer that holds it and rejects later ingests of the ID from each of those layers, so any such ID changes meaning under 0.7.0.
-2. When it finds one, it writes nothing, prints one line per ID with the layers that hold it, and exits with status 3. `--drop-removed` first deletes the soft-deleted and retired rows of those IDs, which no caller is served, and the check then runs on the rest. The operator resolves each remaining ID at its sources, by removing the copies that 0.7.0 should not serve and reingesting, then waits for or forces the purge of the tombstones, and runs the command again. A backup restore (§13.3) is the fallback.
-3. When no ID has rows in more than one layer, it restores the 0.7.0 keys of `manifests` and `vector_pending`, leaves `artifact_attestations`, the overlap tables, and `vector_rekey`, which 0.7.0 does not read, rebuilds the collocated vector keys, deletes the points under the new Qdrant and Weaviate IDs, and deletes every `layer-keys-1/*` record, so a later upgrade migrates again. The operator then runs `podium admin reembed` under 0.7.0 on Pinecone, Qdrant, and Weaviate.
-4. `--dry-run` prints what steps 1 to 3 would do and writes nothing.
+1. **Claim.** It commits the claim `layer-keys-downgrade` in `data_migrations`. From then on no process of this release starts. `--dry-run` writes no claim.
+2. **Live processes.** It waits 30 seconds, three lease intervals, and reads `registry_leases`. A lease whose `heartbeat_at` is later than the claim time minus 30 seconds belongs to a live process. The command then deletes its claim, names each live instance and its version, and exits 4. A process that started before the claim keeps its lease fresh, and one that starts after the claim refuses to start, so no 0.8.0 writer runs once the check passes.
+3. **Expired removals.** It applies the §8.4 purge to every soft-deleted row whose recovery window has ended, which a running registry would also do. It deletes no row inside its window.
+4. **Check and restore in one transaction.** It opens one metadata transaction, and on Postgres takes `ACCESS EXCLUSIVE` locks on `manifests`, `vector_pending`, `artifact_attestations`, the overlap tables, and `vector_rekey` in every org schema and in `public`; SQLite takes its write lock with `BEGIN IMMEDIATE`. Inside it, across every tenant:
+   - It deletes `vector_pending` entries and collocated vector rows whose `(tenant, layer, id, version)` has no manifest row, because both hold derived data.
+   - It refuses on an `(artifact_id, version)` that rows of two layers hold, in any state, because the 0.7.0 key cannot hold it.
+   - It refuses on an ID that servable rows of two or more layers hold when at least one of those rows has `admitted_copy`, because 0.7.0 would have rejected that row's ingest. Servable rows of two layers that no admitted copy involves arise under 0.7.0 itself ([C16](#c16-second-copies-that-exist-today)), so they pass, and so do tombstones, restores, rows earlier releases admitted, and rows with the empty layer.
+   - On a refusal it rolls back, deletes its claim, prints one line per finding, and exits 3. A line names the tenant, the ID, the layers, and, for an `(artifact_id, version)` finding, the version, each row's state, and for a tombstone the date its recovery window ends.
+   - Otherwise it restores the 0.7.0 keys of `manifests` and `vector_pending` and of the collocated vector tables when they live in the metadata database, deletes the records `layer-keys-1`, `vector-keys-1`, and `layer-copies-1`, replaces the claim with `layer-keys-downgraded`, and commits. It leaves `artifact_attestations`, the overlap tables, `vector_rekey`, `registry_leases`, and `admitted_copy`, which 0.7.0 does not read.
+5. **Separate vector database.** When pgvector lives in another database, the vector step runs in its own transaction after the metadata checks pass and before the metadata commit: it deletes orphaned vector rows, checks for a duplicate `(tenant, id, version)`, which only a refused case could produce, and restores the key. If the metadata commit then fails, a rerun finds the vector key already restored and skips the step, and a `layer-keys upgrade` finds it in the old form and migrates it again, so neither direction leaves a half-restored tenant.
+6. **Managed backends.** After the commit it deletes the points under the new Qdrant and Weaviate IDs, which it computes from the manifest rows. A failure leaves points that a rerun deletes. The operator then runs `podium admin reembed` under 0.7.0 on Pinecone, Qdrant, and Weaviate.
+7. **Re-upgrade.** `podium-server layer-keys upgrade` checks for live leases as step 2 does, deletes `layer-keys-downgraded`, and the next 0.8.0 start runs every migration again.
 
-The command refuses rather than choose a copy, because no choice preserves what every caller could load. In the example, `finance/ap/pay-invoice` has rows in `org-defaults`, `team-finance`, and `alice-personal`:
+`--dry-run` runs the lease check without a claim and the checks of step 4 in a read-only transaction, prints the findings, and writes nothing.
 
-- Keeping only `team-finance`'s copy gives `bob` and `alice` `1.2.0`, and `carol`, who sees only `org-defaults`, gets `registry.not_found` for an artifact she loaded before.
+**What callers see.** A rollback soon after the upgrade, before anyone created a copy under the new rule, passes the checks whatever tombstones, restores, and legacy rows the store holds, and every caller sees what 0.7.0 showed before the upgrade. In the example, the copies in `team-finance` and `alice-personal` were admitted under the new rule after `org-defaults` published the ID, and `org-defaults` and `team-finance` both hold `1.0.0`. The command prints:
+
+```
+acme finance/ap/pay-invoice@1.0.0: org-defaults (served), team-finance (served)
+acme finance/ap/pay-invoice: org-defaults, team-finance (admitted copy), alice-personal (admitted copy)
+```
+
+No single copy preserves what every caller could load, so the command does not choose one:
+
+- Keeping only `team-finance`'s copy gives `alice` and `bob` `1.2.0`, and `carol`, who sees only `org-defaults`, gets `registry.not_found` for an artifact she loaded before.
 - Keeping only `org-defaults`' copy keeps `carol` on `1.0.0`, and moves `alice` and `bob` from `1.3.0` and `1.2.0` to `1.0.0`.
-- Keeping two copies leaves 0.7.0 resolving `latest` across both by ingest time, and rejecting further ingests of the ID from either layer.
 
-The command prints `finance/ap/pay-invoice: org-defaults, team-finance, alice-personal` and exits 3. After the operator removes the ID from `team-finance` and `alice-personal` at their sources, reingests, and purges the tombstones, the downgrade runs, and under 0.7.0 `alice`, `bob`, and `carol` all get `org-defaults`' `1.0.0`. That outcome is the operator's choice, made at the sources.
+The operator removes the copies that 0.7.0 should not serve at their sources and reingests. A removed copy no longer serves, so the second finding clears at once. A tombstone of `team-finance`'s `1.0.0` still holds that `(artifact_id, version)` until its recovery window ends, and the line names that date; the operator waits for it or restores the backup instead. When `team-finance` and `alice-personal` have removed the ID and the window has ended, the downgrade runs, and under 0.7.0 `alice`, `bob`, and `carol` all get `org-defaults`' `1.0.0`.
 
 ### D12. Mid-session changes and revision marks
 
@@ -583,7 +650,7 @@ The command prints `finance/ap/pay-invoice: org-defaults, team-finance, alice-pe
 | The caller leaves a group | The layer leaves the view on the next request, with the same effect. A qualified load of it becomes `registry.not_found`. |
 | The serving layer removes the ID | The removed-artifact rule tombstones the copy, and resolution falls to the next layer. |
 | A layer is restored | Its rows are servable again and take their place in the resolution order. |
-| An admin sets `user_overrides: deny` | The layer moves to group 0 on the next request. |
+| An admin sets `user_overrides: deny` | From the next request, the owners of personal copies of the layer's IDs are served the copies that the order of [D1](#d1-resolution-rule) places first. |
 
 **Revision marks.** Marks are keyed `<registry>\x00<layer-ref>\x00<id>`. With one mark per ID, `alice` would record `alice-personal`'s ingest time and then refuse `team-finance`'s older copy after removing her personal layer. With one mark per layer, a party on the network path can serve a validly signed record of another layer's copy whose layer has no mark in the cache. podium-mcp logs a line when the serving layer of a `latest` answer differs from the layer of the previous `latest` answer for that ID ([OQ-14](#oq-14-revision-marks-across-layers)).
 
@@ -626,49 +693,55 @@ PR #308 changes that stay: an `ingest.immutable_violation` conflict carries `old
 |:--|:--|
 | §2.2, §9.1 (`LayerComposer`, `RegistryStore`, `RegistrySearchProvider`) | The composer resolves each ID to the highest-precedence visible copy. Store and search rows are keyed by `(tenant, layer, artifact, version)`. |
 | §4.2 | References may carry `@layer:<layer-ref>` before the pin, in the canonical encoding, on the surfaces [D3](#d3-client-visible-identifiers) lists. Authored references may not. |
-| §4.6 *The layer list*, *Config schema* | States the resolution order with its groups and the byte-order tie-break, and the admin-defined layer key `user_overrides`. |
+| §4.6 *The layer list*, *Config schema* | States the per-ID resolution order of [D1](#d1-resolution-rule) with the byte-order tie-break, and the admin-defined layer key `user_overrides`, which moves only the caller's owned layers. |
 | §4.6 *Collisions* | Replaced by *Same-ID copies*: several registry-side layers may hold one ID, each caller is served the copy of its serving layer, and no ingest answer depends on another layer's rows. |
 | §4.6 *Manifests do not inherit* | Drops the paragraph on IDs that two layers held under 0.5.x. |
 | §4.7 *Version immutability invariant* | Immutability and content-hash uniqueness apply per `(layer, artifact_id, version)`. The takeover exception is removed. |
 | §4.7 *Embedding generation* | Vector rows are keyed by layer, the layerless repair is replaced by the migration, and a search accepts only serving copies. |
 | §4.7.2 | The admin diagnostic override ranks non-owned user-defined layers below admin-defined layers and accepts a layer qualifier. |
 | §4.7.3 | Edges are identified with their recording layer. `DependentsOf` and the ranking signal count edges of serving copies only. |
-| §4.7.6 | Version resolution runs within the serving layer, and the session rule of [D4](#d4-pins-sessions-and-lock-files) applies. |
+| §4.7.6 | Version resolution runs within the serving layer, and the session rule of [D4](#d4-pins-sessions-and-lock-files) applies. Session records are keyed by tenant and caller. |
 | §4.7.8 | Counts that depend on artifact identity count `(layer, artifact)` pairs. |
 | §4.7.10 | Delivery record version 3 frames the layer; the request selects the version. |
 | §4.7.11 | The request binding checks a requested layer and the record version. Links are keyed by layer. |
 | §5 | `load_artifact` takes `layer`; results name `layer` and `overrides`. |
-| §6.3.1 | A scope whose version part is not a pin is malformed. |
+| §6.3.1 | A scope whose version part begins with `layer:` or holds a second `@` is malformed. Every other version part keeps its meaning. |
 | §6.5 | Resolution-index keys, delivery directories, revision marks, and `HEAD` revalidation carry the layer and the ingest time. |
 | §6.10 | No ingest code is added. `materialize.request_mismatch` gains the constraint `layer`. |
-| §7.2 | `layer` joins *Record fields* under version 3. `overrides`, `delivery_record`, `X-Podium-Layer`, and `X-Podium-Artifact-Revision` are added. *Response caching*: the entity tag covers the layer and the ingest time. `id` holding `@` is `registry.invalid_argument`. |
+| §7.2 | `layer` joins *Record fields* under version 3. `overrides`, `delivery_record`, `X-Podium-Layer`, and `X-Podium-Artifact-Revision` are added. *Response caching*: the entity tag covers the delivery-record version, `overrides`, the layer and the ingest time. `id` holding `@` is `registry.invalid_argument`. |
 | §7.2.2 or §7.2 | The `X-Podium-Delivery-Record` request header. |
 | §7.3.1 | The cross-layer rows of the ingest table, *A version another layer holds*, the cross-layer `N`, and the `concurrent` member are removed. The overlap diagnostic works per copy. The layer object gains `user_overrides`. |
 | §7.3.2 | The debounce key of artifact events is the layer and the artifact ID. `artifact.deprecated` is decided per copy. |
 | §7.3.5 *Serving bundles* | The link check reads the link's layer; the subject check compares visible rows by `(id, package digest)`. |
 | §7.5.1, §7.5.2, §7.5.3, §7.5.5, §7.5.6 | Qualified includes and `--add`; `toggles.add[].layer`; sync loads each manifest entry from its layer and reports a layer change. |
 | §7.6.1, §7.6.2 | `--layer`, `layer`, and `overrides` in the CLI JSON; `layer_pins` and `delivery_record` in the batch request; batch entries carry `layer`. |
-| §8.1 | `artifact.taken` removed; `artifact.shadowing` added as an operator event; `artifact.loaded` may carry `requested_layer`. |
+| §8.1 | `artifact.taken` removed; `artifact.shadowing` added as an operator event conditioned on the owner's view; the shadow report emits `admin.visibility_override`; `artifact.loaded` may carry `requested_layer`. |
 | §11 | The equivalence test covers a same-ID copy in two layers. The versioning tests cover per-layer pins, qualifiers, sessions, and the validator. |
-| §13.4 | A release that changes a primary key rebuilds the tables before it serves under the claim rule of [D11](#d11-migration-rollback-floor-and-downgrade), and names a rollback floor. The downgrade command is stated here. The sign-stored-rows plan digest frames the layer. |
+| §13.4 | A release that changes a primary key rebuilds the tables before it serves, one migration per completion record and one transaction per migration, under the claim rule of [D11](#d11-migration-rollback-floor-and-downgrade), and names a rollback floor. Process leases, the downgrade claim, the downgrade's checks and single transaction, and `layer-keys upgrade` are stated here. The sign-stored-rows plan digest frames the layer. The §8.4 purges delete the `vector_rekey` entries of the rows they remove. |
 | §13.11.3 | A filesystem-source sync keeps the highest-precedence copy and reports each overridden copy on standard error with exit 0. |
 | §13.12 | `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` is removed. |
 
 ### D16. Implementation plan
 
-One PR per step, in order. Main is shippable after each PR. Each PR updates the documentation and the changelog for every observable change it makes, adds tests that fail on its base and pass with it, and gets an adversarial review of its head before merge.
+One PR per step, in order. Each PR updates the documentation and the changelog for every observable change it makes, adds tests that fail on its base and pass with it, and gets an adversarial review of its head before merge. Main is releasable after each PR.
 
-| PR | Scope | Shippable state after merge | Tests |
+**What callers see along the plan.** Until PR 9, every caller is served the copy that `main` serves today: `adminPrecedence`, then version resolution over the union of the remaining visible layers. The only second copies are the ones of [C16](#c16-second-copies-that-exist-today), and the transitional unique indexes keep every `(artifact_id, version)` in one layer. PR 9 is the first PR that changes which copy a caller gets, and only for those second copies, after PR 8 has updated every consumer. PR 10 is the first PR that admits new second copies.
+
+| PR | Scope | After merge | Tests |
 |:--|:--|:--|:--|
-| 1. Spec | The edits of [D15](#d15-spec-sections-that-change). | No code change. | `make coverage-gate` (`speccov-drift`, `matrix-audit`) |
-| 2. Metadata keys and the rollback floor | The [D11](#d11-migration-rollback-floor-and-downgrade) migration for SQLite, Postgres, and Memory, including `vector_pending`, `artifact_attestations`, the overlap tables, and the claim rule; layer parameters on the `Store` methods; `ListLayerManifests`, `ListManifestsInLayers`, `idx_deps_from`; the in-memory keys of [C13](#c13-in-memory-id-version-keys-and-tenant-wide-reads) that touch stored rows (`canonicalPlan`, `planDigest`, `rereadRow`, `VersionAttestations`); `migrate-to-standard`; the downgrade command; the floor documentation of [D11](#d11-migration-rollback-floor-and-downgrade). Ingest keeps refusing cross-layer collisions. | One layer per ID, as today. 0.8.0 is a rollback floor, and the downgrade restores 0.7.0 keys losslessly. | Conformance cases with one combined assertion each; migration from a 0.7.0 fixture database and from a `main` fixture with attestation links; concurrent starts against one Postgres store; a start killed mid-migration; downgrade round trip checked with the 0.7.0 put statements; plan-digest golden |
-| 3. Vector keys | Per-layer keys on every backend; SHA-256 IDs on Qdrant and Weaviate; `RowKey.Layer`; the collocated backfill in the migration; `vector_rekey` and its drain through `StoredVector`; removal of the PR #314 repair and its setting, with its upgrade notes rewritten. | One layer per ID; vectors keyed per layer. | `vectortest` cases; re-key drain tests with a fake managed backend, including an ingest of a second copy while an entry is pending; live tests in the release lane |
-| 4. Read path and wire | `resolvedManifests` and the resolution order with Go-side byte sort; `user_overrides`; per-layer version resolution; session keys; `layer` on HTTP load and `layer_pins` on batch; `overrides`, `layer` in search and `load_domain`; the entity tag and `HEAD` headers; delivery record version 3 on request; `linksVisible` and `namesHiddenVersion`; overlap per copy and the report through the choke point; the ranking change; `parseScope`; the admin shadow report. | One layer per ID, so resolution returns what it returns today; new members and parameters are live. | Resolution table tests, including bypass registries, the admin override, `user_overrides`, SCIM groups of the routed tenant, and sessions shared across identities; HTTP integration tests; the scope reproduction as a test; the read half of the oracle tests |
-| 5. Consumers | podium-mcp `layer` argument, resolution-index keys, delivery directories, revision marks, `HEAD` comparison, version 3 request and acceptance rules, and the layer-change log line; `podium sync` loads by manifest layer, `toggles.add[].layer`, qualified includes and `--add`, and the layer-change line; `podium artifact show --layer`; `podium verify`; the Python and TypeScript SDKs. | Consumers handle several copies before any can exist. | End-to-end tests on Linux with `GOCOVERDIR`; SDK suites; delivery-record vectors shared by Go, Python, and TypeScript; a 0.7.0 consumer against the new registry and a new consumer against a 0.7.0 registry |
-| 6. Ingest and filesystem sources | Per-layer reads in ingest; removal of the collision, the takeover, `artifact.taken`, and the PR #308 stopgaps; per-layer `N`, deprecation flip, and quota count; `artifact.shadowing`; filesystem `Walk` keeps the highest copy; `lint.shadowed_artifact`. | Several copies of an ID become reachable. | Ingest unit and integration tests; the ingest half of the oracle tests; the §11 equivalence test with a same-ID pair; removal of the `// Matrix:` annotations for `ingest.collision` |
-| 7. Web UI | Routes, the viewer's layer line and picker, serving layer on search and domain rows; bundle rebuild. | Unchanged server behavior. | `route.test.tsx`, viewer rendering tests, the web-ui CI job |
+| 1. Scope refusal | `parseScope` refuses a version part that begins with `layer:` or holds a second `@`; the §6.3.1 sentence. Independent of the rest. | A layer-qualified scope grants nothing. Every scope valid today keeps its meaning. | The review's reproduction as a test; the existing `@1`, `@*`, and pin cases in `scope_test.go` |
+| 2. Session keys | `sessionKey` gains the tenant and the caller's subject; the §4.7.6 sentence. Independent of the rest. | A session ID reused by another identity or tenant no longer shares its pins. | Two identities and two tenants reusing one session ID |
+| 3. Spec | The remaining edits of [D15](#d15-spec-sections-that-change). | No code change. | `make coverage-gate` |
+| 4. Metadata keys and the rollback floor | `layer-keys-1`: new keys, transitional unique indexes, overlap rebuild, `idx_deps_from`, `idx_manifests_tenant_artifact`, `artifact_attestations.layer_id`; `registry_leases`; layer parameters on the `Store` methods; `ListLayerManifests`, `ListManifestsInLayers`; `canonicalPlan`, `planDigest`, `rereadRow`, `VersionAttestations`; `migrate-to-standard`; `layer-keys downgrade` and `upgrade`; the floor documentation of [D11](#d11-migration-rollback-floor-and-downgrade). | Served copies unchanged. 0.8.0 is a rollback floor; the downgrade passes on every store this build can produce. | Conformance cases with one combined assertion each; migration from a 0.7.0 fixture and from a `main` fixture with attestation links; concurrent starts on one Postgres store; a start killed mid-migration; the downgrade's lease check, refusal, and round trip checked with the 0.7.0 put statements; plan-digest golden |
+| 5. Vector keys | `vector-keys-1`: per-layer keys on every backend, SHA-256 IDs on Qdrant and Weaviate, `RowKey.Layer`, the collocated backfill, `vector_rekey` and its checked drain, the purges clearing entries; removal of the PR #314 repair and its setting, with its upgrade notes rewritten. | Served copies unchanged; vectors keyed per layer. | `vectortest` cases; drain tests with a fake managed backend, including a purge and a re-registration during the drain; a store migrated by a PR 4 build receiving `vector-keys-1`; live tests in the release lane |
+| 6. Wire additions | `layer` on HTTP load and `layer_pins` on batch; delivery record version 3 on request and `delivery_record`; the entity tag and `HEAD` headers; `layer` in search and `load_domain` results. Bare resolution is unchanged. | A qualified read serves the named layer. Clients that ask receive version 3. Every cached record revalidates once against the new tag. | HTTP integration tests for qualified reads, negotiation in both directions, and the tag over two copies with one content hash |
+| 7. Per-copy read internals | `linksVisible` and `namesHiddenVersion` with the layer; overlap per copy and the overlap report through the choke point; the ranking change. | Served copies unchanged. | The read half of the oracle tests, run against [C16](#c16-second-copies-that-exist-today) copies |
+| 8. Consumers | podium-mcp `layer` argument, resolution-index keys, delivery directories, revision marks, full-tag `HEAD` comparison, version 3 rules and error details, and the layer-change log line; `podium sync` loads by manifest layer, `toggles.add[].layer`, qualified includes and `--add`, and the layer-change line; `podium artifact show --layer`; `podium verify`; the Python and TypeScript SDKs. | Consumers handle several copies and layer moves before resolution changes. | End-to-end tests on Linux with `GOCOVERDIR`; SDK suites; shared delivery-record vectors; a 0.7.0 consumer against this registry and this consumer against a 0.7.0 registry |
+| 9. Resolution | `resolvedManifests` and the per-ID order of [D1](#d1-resolution-rule); `user_overrides`; per-layer version resolution; `overrides`; the audited shadow report. | For an ID with [C16](#c16-second-copies-that-exist-today) copies, each caller is served the first copy in its order, and an owner whose personal layer holds such a copy moves to it. | Resolution table tests, including bypass registries, the admin override, `user_overrides` on each admin layer, SCIM groups of the routed tenant, and sessions |
+| 10. Copies | `layer-copies-1`: the transitional indexes dropped and `admitted_copy` set; per-layer reads in ingest; removal of the collision, the takeover, `artifact.taken`, and the PR #308 stopgaps; per-layer `N`, deprecation flip, and quota count; `artifact.shadowing`; filesystem `Walk` keeps the highest copy; `lint.shadowed_artifact`. | Several copies of an ID become reachable. The downgrade refuses on the states of [D11](#d11-migration-rollback-floor-and-downgrade). | Ingest unit and integration tests; the ingest half of the oracle tests; the §11 equivalence test with a same-ID pair; `layer-copies-1` waiting for an undrained `vector_rekey`; removal of the `// Matrix:` annotations for `ingest.collision` |
+| 11. Web UI | Routes and the serving layer on search and domain rows after PR 6; the viewer's layer line and picker after PR 9; bundle rebuild. | Display only. | `route.test.tsx`, viewer rendering tests, the web-ui CI job |
 
-PR 7 can merge any time after PR 4. PRs 2 to 6 are sequential: PR 3 builds on the outbox key of PR 2, PR 4 on both, PR 5 on the members of PR 4, and PR 6 on consumers that already handle several copies.
+PR 1 and PR 2 can merge before PR 3 and in either order. PRs 4 to 10 are sequential. PR 11 lands in two parts, after PR 6 and after PR 9.
 
 **Oracle tests.** For every channel of [D10](#d10-existence-oracle-analysis), a pair of runs that differ only in whether a hidden layer holds the ID, version, or package, with an assertion that the caller-visible output is byte-identical: ingest results and reingest responses, overlap diagnostics, `load_artifact` errors and audit events, search results and `total_matched`, `load_domain`, the quota read, the usage report, the §7.6 stream, and `/v1/attestations/{digest}`.
 
@@ -686,7 +759,7 @@ The alternative keeps 0064 D-2 for two admin-defined layers and applies option B
 
 On a registry with no identity verifier or in public mode, every caller sees every user-defined layer and no caller owns one. Ranking them above admin layers would let any registrant replace an admin copy for every caller.
 
-**Recommendation:** rank them below every admin-defined layer (group 3). A single user on a standalone registry uses the workspace overlay for a local override.
+**Recommendation:** rank them below every admin-defined layer (`U` in [D1](#d1-resolution-rule)). A single user on a standalone registry uses the workspace overlay for a local override.
 
 ### OQ-3. Pins that the serving layer cannot meet
 
@@ -702,9 +775,9 @@ A qualified `delegates_to:` binds authored content to one deployment's layer IDs
 
 ### OQ-5. Layer qualifiers in OAuth scopes
 
-Revision 1 assumed that a layer-qualified scope already grants nothing. The review reproduced that `podium:read:finance/*@layer:team-finance` grants discovery of `finance/*` in every visible layer, because `parseScope` stores the version part unparsed and `AllowsRead` ignores it.
+`parseScope` stores the version part unparsed, so `podium:read:finance/*@layer:team-finance` grants discovery of `finance/*` in every visible layer. Revision 2 proposed parsing the version part with `version.ParsePin`, which would break `@1` and `@*`, which `ScopeMatchesVersion` accepts and the tests pin.
 
-**Recommendation:** `parseScope` refuses a version part that `version.ParsePin` does not parse, so such a scope is malformed, grants nothing, and narrows. A test pins the reproduction. Scopes gain no layer form.
+**Recommendation:** `parseScope` refuses a version part that begins with `layer:` or holds a second `@`, so such a scope is malformed, grants nothing, and narrows, and every scope valid today keeps its meaning. Scopes gain no layer form. The fix ships on its own as PR 1 ([OQ-18](#oq-18-fixes-that-can-ship-now)).
 
 ### OQ-6. The `overrides` member
 
@@ -712,9 +785,9 @@ Revision 1 assumed that a layer-qualified scope already grants nothing. The revi
 
 ### OQ-7. Rollback
 
-Collapsing to one copy per ID cannot preserve what every caller could load ([D11](#d11-migration-rollback-floor-and-downgrade)).
+Collapsing to one copy per ID cannot preserve what every caller could load, and refusing on every ID with rows in two layers would refuse stores that 0.7.0 itself produces ([C16](#c16-second-copies-that-exist-today)).
 
-**Recommendation:** ship the downgrade command in its refuse-only form, with `--drop-removed` for copies no caller is served. It restores the 0.7.0 keys losslessly when no ID has copies in several layers, which covers a rollback soon after the upgrade. Otherwise the operator resolves the listed IDs at their sources or restores the pre-upgrade backup.
+**Recommendation:** ship `layer-keys downgrade` as [D11](#d11-migration-rollback-floor-and-downgrade) states it: leases and a claim to exclude live writers, one transaction for the checks and the restore, and a refusal only on an `(artifact_id, version)` held in two layers or on an admitted copy that serves beside another layer's copy. It deletes no row inside its recovery window. On every store that PRs 4 to 9 can produce it passes, and after PR 10 it passes until someone creates a copy under the new rule. When it refuses, the operator resolves the listed IDs at their sources, waiting out any listed recovery window, or restores the pre-upgrade backup.
 
 ### OQ-8. The dependency ranking signal
 
@@ -732,9 +805,9 @@ Per-layer copies make it easy for `bob` to raise the rank of an ID in `alice`'s 
 
 ### OQ-11. The delivery record version
 
-Revision 1 recommended a flag day on version 3. Consumers run on developer machines and in CI images, and the break runs both ways: an old consumer fails against a new registry, and a new consumer fails against an old one.
+A flag day on version 3 breaks old consumers against a new registry and new consumers against an old one.
 
-**Recommendation:** negotiate per request ([D6](#d6-naming-the-serving-layer-and-revalidation)). A client receives version 3 when it asks for it; a consumer that names a layer, or whose `min_server_version` is `0.8.0` or later, requires it; every other consumer accepts version 2.
+**Recommendation:** negotiate per request ([D6](#d6-naming-the-serving-layer-and-revalidation)). A client receives version 3 when it asks for it; a consumer that names a layer, or whose `min_server_version` is `0.8.0` or later, requires it and reports a version 2 answer with `details.constraint: "delivery_record"`, which names an older registry; every other consumer accepts version 2. The entity tag covers the version, so a cache that holds version 2 records refetches them.
 
 ### OQ-12. A personal copy under a consumer `require` rule
 
@@ -768,6 +841,12 @@ Nothing an operator reads today records that a personal copy shadows an admin co
 
 **Recommendation:** three additions.
 
-- An admin-only report, `GET /v1/admin/shadows` and `podium admin shadows`, listing each `(artifact_id, admin layer, user-defined layer)` where a user-defined layer's servable copy outranks an admin-defined layer's copy for the layer's owner.
-- The operator audit event `artifact.shadowing` at the first servable version of such a copy ([D8](#d8-ingest-under-per-layer-keys)).
-- The admin-defined layer key `user_overrides: allow | deny`, default `allow`, in `registry.yaml` and the layer object, which places a `deny` layer above every owned user-defined layer (group 0). The owner's ingest is unchanged, so the key discloses nothing, and the owner sees from `overrides` and the serving layer that the admin copy wins.
+- An admin report, `GET /v1/admin/shadows` and `podium admin shadows`, listing each `(artifact_id, admin layer, user-defined layer)` of the routed tenant where the user-defined layer's servable copy is its owner's serving copy and the owner can see the admin layer. The report reads layers the admin may not see, so it is a §4.7.2 diagnostic override: it requires the admin role, emits `admin.visibility_override` before it answers, and narrows by the caller's read scope.
+- The operator audit event `artifact.shadowing` when a user-defined layer stores the first servable version of a copy that becomes its owner's serving copy over a copy in an admin layer the owner can see ([D8](#d8-ingest-under-per-layer-keys)). Its condition reads only the owner's visible layers, so its draw on the audit-volume budget discloses nothing.
+- The admin-defined layer key `user_overrides: allow | deny`, default `allow`, in `registry.yaml` and the layer object. For an ID that a visible `deny` layer holds, the caller's owned layers rank immediately below the highest such layer, and the admin-defined layers keep their configuration order ([D1](#d1-resolution-rule)). The owner's ingest is unchanged, so the key discloses nothing, and the owner sees from `overrides` and the serving layer that the admin copy wins.
+
+### OQ-18. Fixes that can ship now
+
+The scope refusal and the session keys fix defects of `main` that exist without this design: a session ID that two identities or two tenants reuse shares its pins today, because `sessionKey` holds only the session and the ID.
+
+**Recommendation:** ship both now, as PR 1 and PR 2 of [D16](#d16-implementation-plan), each with its spec sentence, an adversarial review, and its tests, before the spec PR of the design.
