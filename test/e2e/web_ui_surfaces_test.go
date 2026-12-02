@@ -49,12 +49,44 @@ func TestWebUI_ServedBundleCallsResolve(t *testing.T) {
 			t.Errorf("the bundle spells the authentication route path %s; it reads the path from the posture read", path)
 			continue
 		}
+		if segment, ok := bundlePrefixRoutes[path]; ok {
+			assertPrefixRouteServed(t, srv, path, segment)
+			continue
+		}
 		// A read the bundle drives with no arguments is refused as an
 		// invalid argument rather than as an unregistered path, so the
 		// assertion is that the registry serves the path at all.
 		if st := getStatus(t, srv.BaseURL+path); st == 404 {
 			t.Errorf("GET %s = 404; the bundle calls a path this binary does not serve\nlog:\n%s", path, srv.log())
 		}
+	}
+}
+
+// bundlePrefixRoutes are the paths the bundle spells as the prefix of a route
+// that takes a path parameter, each with a placeholder for the segment it
+// appends. The bare prefix is no route, so it is probed with the placeholder,
+// which names nothing the registry stores.
+//
+// Spec: §7.3.5 — the bundle reads GET /v1/attestations/{digest}, which
+// answers a digest the registry does not store with registry.not_found.
+var bundlePrefixRoutes = map[string]string{
+	"/v1/attestations": "/sha256:" + strings.Repeat("0", 64),
+}
+
+// assertPrefixRouteServed probes a prefix route with its placeholder segment.
+// The route answers the placeholder with the registry.not_found envelope, and
+// an unregistered path answers a 404 that carries no envelope, so the code
+// tells a served route from a missing one where the status alone cannot.
+func assertPrefixRouteServed(t *testing.T, srv *serverProc, path, segment string) {
+	t.Helper()
+	st, body := getRaw(t, srv.BaseURL+path+segment)
+	var envelope struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(body, &envelope)
+	if st != 404 || envelope.Code != "registry.not_found" {
+		t.Errorf("GET %s%s = %d %q, want 404 registry.not_found; the bundle calls a route this binary does not serve\nlog:\n%s",
+			path, segment, st, body, srv.log())
 	}
 }
 

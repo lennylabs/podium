@@ -166,7 +166,7 @@ describe("the checkbox's own paint", () => {
     const checked = box(true);
     expect(declared(checked, "background")).toBe("var(--acc)");
     expect(declared(checked, "border-color")).toBe("var(--acc)");
-    expect(ruleFor('input[type="checkbox"]:checked::after')).toContain(
+    expect(ruleFor('input[type="checkbox"]:not([role="switch"]):checked::after')).toContain(
       "var(--on-acc)",
     );
   });

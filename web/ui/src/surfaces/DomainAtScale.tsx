@@ -10,6 +10,7 @@ import { useState } from "react";
 
 import type { ArtifactDescriptor, DomainDescriptor } from "../api";
 import { ArtifactRow } from "../components/ArtifactRow";
+import { RowOutcome } from "../components/AttestationMarks";
 import {
   EmptyState,
   Magnifier,
@@ -696,6 +697,11 @@ function ArtifactRows({
                 <a href={artifactHref(artifact.id)} title={artifact.id}>
                   {pathUnder(artifact.id, scope)}
                 </a>
+                {/* The table carries the outcome beside the identifier rather
+                  than in a column of its own, because an unchecked row draws
+                  nothing and a column of mostly empty cells reads as missing
+                  data (§13.10). */}
+                <RowOutcome outcome={artifact.attestation_outcome} />
               </td>
               {/* The type and the version are the same two markers the compact
                 listing and the viewer carry, so the cell renders the shared

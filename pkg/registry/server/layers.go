@@ -1476,6 +1476,7 @@ func (e *LayerEndpoint) Handler() http.Handler {
 	mux.HandleFunc("/v1/layers/reingest", e.reingest)
 	mux.HandleFunc("/v1/layers/update", e.update)
 	mux.HandleFunc("/v1/layers/restore", e.restore)
+	mux.HandleFunc("/v1/layers/trust_floor", e.trustFloor)
 	return mux
 }
 

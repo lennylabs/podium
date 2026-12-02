@@ -125,6 +125,32 @@ export interface ArtifactDescriptor {
   // frontmatter (the documented {id, type, version, score, frontmatter}
   // schema). Absent on load_domain notable entries.
   frontmatter?: string;
+  // spec: §7.2 (Attestation outcome of a listed artifact) — the outcome the
+  // registry serves for the version the result names, absent for
+  // not_evaluated and on a workspace-overlay hit.
+  attestation_outcome?: AttestationOutcome;
+}
+
+// AttestationOutcome is the §7.2 attestation_outcome member the registry
+// serves for a version: `verified` or `failed`, the failure of a failed
+// outcome, and the time of the evaluation that produced the stored outcome.
+// The registry asserts it; the SDK verifies attestations at load under its
+// own consumer trust policy.
+export interface AttestationOutcome {
+  outcome: string;
+  failure?: AttestationOutcomeFailure;
+  evaluated_at?: string;
+}
+
+// AttestationOutcomeFailure is the failure of a failed outcome: the §6.10
+// code, the scope (`layer` or `artifact`), the constraint where the code
+// carries one, and for the scope `artifact` the position of the failed
+// requirement in the layer's trust_requirements, counted from zero.
+export interface AttestationOutcomeFailure {
+  code: string;
+  scope: string;
+  constraint?: string;
+  requirement?: number;
 }
 
 export interface SearchResult {
@@ -166,6 +192,9 @@ export interface LoadDomainNotable {
   source?: string;
   folded_from?: string;
   overlay?: boolean;
+  // spec: §7.2 (Attestation outcome of a listed artifact) — absent for
+  // not_evaluated and on an overlay entry.
+  attestation_outcome?: AttestationOutcome;
 }
 
 // defaultRenderDepth is the §4.5.5 max_depth default. The SDK does not know

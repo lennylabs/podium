@@ -13,7 +13,9 @@
 // the form offers them as combinable checkboxes. A git source returns a
 // webhook URL and an HMAC secret, and that response and a secret rotation are
 // the only places the secret is returned, so the reveal states that it is
-// shown once and stays until the reader acknowledges it.
+// shown once and stays until the reader acknowledges it. The Trust section
+// sets the new layer's trust policy where the register rule admits the caller
+// on the registration the dialog would build (§13.10).
 
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -21,12 +23,25 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { SecretReveal, useSecretAcknowledgement } from './SecretReveal';
 import { fragment, matchGroups, members, replaceFragment, without } from './members';
 import { mayTake } from './layerrights';
+import { TrustPolicySection, useTrustPolicy } from './TrustPolicySection';
 import type { LayerCapabilities } from '../session';
+import { DialogBoundary } from '../components/DialogBoundary';
 import { ErrorState, Modal } from '../components/primitives';
 import type { LayerRegistration, LayerSecretResult } from '../api';
 import { ApiError, registerLayer } from '../api';
 
-export function RegisterLayerForm({
+/** RegisterLayerForm is the register dialog inside an error boundary, so a
+ * render error closes into a statement of it rather than unmounting the
+ * panel. */
+export function RegisterLayerForm(props: Parameters<typeof RegisterLayerFormBody>[0]) {
+  return (
+    <DialogBoundary title="Register a layer" onClose={props.onClose}>
+      <RegisterLayerFormBody {...props} />
+    </DialogBoundary>
+  );
+}
+
+function RegisterLayerFormBody({
   subject,
   caps,
   knownGroups,
@@ -126,6 +141,13 @@ export function RegisterLayerForm({
   // is open, on the same terms as the row's Reingest control.
   const [pending, setPending] = useState(false);
   const refusalRef = useRef<HTMLDivElement | null>(null);
+  // §7.3.1 sets a layer's trust policy through the operations on its class,
+  // so the section is drawn where the register rule admits this caller on the
+  // registration the dialog would build: the class it asks for, owned by the
+  // registrant. A registration the section is absent from carries no trust
+  // member, and the layer takes the default.
+  const maySetTrust = mayTake('register', { user_defined: userDefined, owner: subject }, caps, subject);
+  const trust = useTrustPolicy(null);
 
   // The form is taller than the dialog and the body scrolls, so a refusal
   // appended under the last field lands below the fold and the submit reads
@@ -190,6 +212,7 @@ export function RegisterLayerForm({
     groupMembers,
     userScoped,
     userMembers,
+    trustInvalid: maySetTrust && trust.invalid,
   });
   const incomplete = hold !== null;
   // What the footer says out loud. The submit is held from the first paint,
@@ -206,8 +229,9 @@ export function RegisterLayerForm({
     event.preventDefault();
     // The submit control disables itself while a registration is open, and
     // the guard stands here as well because a form submits on Enter from any
-    // field in it, which the disabled control does not intercept.
-    if (pending) {
+    // field in it, which the disabled control does not intercept. A trust
+    // policy the section refuses is held on the same terms.
+    if (pending || (maySetTrust && trust.invalid)) {
       return;
     }
     // The credential members travel on the git arm alone, as the repository
@@ -234,6 +258,7 @@ export function RegisterLayerForm({
       organization: userDefined ? undefined : organization,
       groups: !userDefined && groupScoped ? groupMembers : undefined,
       users: !userDefined && userScoped ? userMembers : undefined,
+      ...(maySetTrust ? trust.registration() : {}),
     };
     setPending(true);
     registerLayer(body).then(
@@ -247,7 +272,9 @@ export function RegisterLayerForm({
       (err: unknown) => {
         setPending(false);
         setResult(null);
-        setRefusal(err);
+        // A refusal of the trust policy is stated under the requirements,
+        // where the reader changes it; every other refusal keeps the banner.
+        setRefusal(maySetTrust && trust.refuse(err) ? null : err);
       },
     );
   };
@@ -293,6 +320,9 @@ export function RegisterLayerForm({
         data-testid="register-form"
         onSubmit={submit}
         onChange={() => {
+          // The registry's refusal of the policy stays until the reader
+          // changes the policy (§13.10); the Trust section's own controls
+          // drop it.
           setRefusal(null);
           setEngaged(true);
         }}
@@ -481,6 +511,7 @@ export function RegisterLayerForm({
               </p>
             </fieldset>
           )}
+          {maySetTrust && <TrustPolicySection policy={trust} />}
         </div>
         {/* §4.6 fixes a user-defined layer's visibility at registration, and
             §7.3.1 refuses a later owner or visibility patch on that class with
@@ -552,7 +583,7 @@ export function RegisterLayerForm({
 
 /** HoldField identifies the field a registration hold stands on, so the field
  * itself can be marked invalid and pointed at the sentence stating the hold. */
-type HoldField = 'id' | 'repo' | 'ref' | 'repo-token' | 'local-path' | 'groups' | 'users';
+type HoldField = 'id' | 'repo' | 'ref' | 'repo-token' | 'local-path' | 'groups' | 'users' | 'trust';
 
 /** registrationHold names the field the submit is held on, or null when the
  * form is ready to send. The submit is disabled while a hold stands, and a
@@ -573,6 +604,7 @@ function registrationHold({
   groupMembers,
   userScoped,
   userMembers,
+  trustInvalid,
 }: {
   id: string;
   knownIDs: readonly string[];
@@ -587,6 +619,7 @@ function registrationHold({
   groupMembers: string[];
   userScoped: boolean;
   userMembers: string[];
+  trustInvalid: boolean;
 }): { field: HoldField; message: string } | null {
   // §4.6: a layer is addressed by its ID and every source type carries one.
   // The registry refuses a registration without it with
@@ -644,6 +677,11 @@ function registrationHold({
   }
   if (!userDefined && userScoped && userMembers.length === 0) {
     return { field: 'users', message: 'Name at least one user before registering.' };
+  }
+  // §13.10: the Trust section states why the policy is refused under the
+  // requirements text, and the footer names the section that holds the write.
+  if (trustInvalid) {
+    return { field: 'trust', message: 'Correct the trust policy before registering.' };
   }
   return null;
 }

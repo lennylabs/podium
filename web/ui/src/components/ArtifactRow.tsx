@@ -10,6 +10,7 @@ import {
   TypeBadge,
   formatVersion,
 } from './primitives';
+import { RowOutcome } from './AttestationMarks';
 import { UsageLine } from './Usage';
 import type { ArtifactDescriptor } from '../api';
 import { artifactHref, artifactLeaf } from '../route';
@@ -116,6 +117,10 @@ export function ArtifactRow({
     <>
       <TypeBadge type={artifact.type} />
       {version !== '' && <span className="mono quiet artifact-version">{formatVersion(version)}</span>}
+      {/* The outcome of the version the version mark names, after it, as the
+          viewer's rail states it for that version (§13.10). An unchecked
+          version draws nothing here. */}
+      <RowOutcome outcome={artifact.attestation_outcome} />
     </>
   );
   return (

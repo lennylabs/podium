@@ -33,6 +33,7 @@ import type { LayerCapabilities, SessionPosture } from './session';
 import { authControl, capabilitiesOf, catalogScope, expiryControl, isSignedIn, readSession } from './session';
 import { mayTake, newLayerTarget } from './surfaces/layerrights';
 import { catalogDepth, domainLabel, marksCurrentDomain } from './domain';
+import { docsHref } from './docs';
 import { useModalOpen, usePopupDismiss } from './components/focus';
 import {
   ReportFailureTitle,
@@ -42,6 +43,7 @@ import {
   routeKey,
   searchHref,
   similarityHref,
+  trustFloorHref,
   usageHref,
   useDocumentTitle,
   useEnteredSurface,
@@ -59,6 +61,8 @@ import { SearchSurface } from './surfaces/SearchSurface';
 import { ArtifactViewer } from './surfaces/ArtifactViewer';
 import { LayerPanel } from './surfaces/LayerPanel';
 import { DeletedLayers } from './surfaces/DeletedLayers';
+import { TrustCoverage } from './surfaces/TrustCoverage';
+import { TrustFloor } from './surfaces/TrustFloor';
 import { SimilaritySurface } from './surfaces/SimilaritySurface';
 import { UsageSurface } from './surfaces/UsageSurface';
 
@@ -510,9 +514,24 @@ export function App() {
               about the caller: the panel decides which of its own write
               controls it renders, from the posture read's per-operation
               prediction and each target's own fields. */}
-          <SectionLink href={layersHref} current={route.name === 'layers' ? 'page' : false}>
+          {/* The trust coverage page hangs under the panel as the recovery
+              page does, so its route keeps the row filled. */}
+          <SectionLink
+            href={layersHref}
+            current={route.name === 'layers' || route.name === 'coverage' ? 'page' : false}
+          >
             Layers
           </SectionLink>
+          {/* The trust floor read admits the caller the posture read's
+              manage_any_layer reports, so the admin entry stands only there.
+              A reader the read refuses, which covers every reader in public
+              mode, and a reader whose posture read did not answer, see no
+              entry (§13.10). */}
+          {caps.manage_any_layer && (
+            <SectionLink href={trustFloorHref} current={route.name === 'trustFloor' ? 'page' : false}>
+              Trust floor
+            </SectionLink>
+          )}
           {/* The label carries the depth of the catalog beside it. The figure
               is read from the untruncated §4.5.2 catalog listing the footer
               already reads, so it states how deep this hierarchy runs. The
@@ -655,7 +674,9 @@ function Surface({
       // The surface seeds its filter state from the query, so a fresh query
       // arriving from the palette while the surface is already open remounts
       // it rather than leaving the prior query's pills standing.
-      return <SearchSurface key={route.query} query={route.query} onError={onCatalogOutcome} />;
+      return (
+        <SearchSurface key={route.query} query={route.query} verified={route.verified} onError={onCatalogOutcome} />
+      );
     case 'artifact':
       return <ArtifactViewer id={route.id} viewing={route.version} onError={onCatalogOutcome} />;
     case 'similarity':
@@ -694,6 +715,14 @@ function Surface({
           onReach={onReach}
         />
       );
+    case 'coverage':
+      // The report is a catalog read taken with the caller's identity, as the
+      // usage report is, so its outcome goes to the shell.
+      return <TrustCoverage onError={onCatalogOutcome} />;
+    case 'trustFloor':
+      // The read is an admin read rather than a catalog read, so the page
+      // states its own refusal, as the layer panel does.
+      return <TrustFloor caps={caps} subject={subject} readOnly={readOnly} />;
     case 'domain':
       return <DomainBrowser path={route.path} onError={onCatalogOutcome} />;
   }
@@ -1296,11 +1325,6 @@ function AuthRecovery({ posture, onRetry }: { posture: SessionPosture | null; on
     </>
   );
 }
-
-/** docsHref is where the shell's Docs link goes. The documentation is a site
- * of its own rather than anything the registry serves, so the link leaves the
- * origin and says so. */
-const docsHref = 'https://lennylabs.github.io/podium';
 
 /** TopBar is the shell's one header: the wordmark, the registry this page is
  * served from, the trigger that opens the palette, the documentation link,

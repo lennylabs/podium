@@ -83,6 +83,13 @@
   --danger-bd: #f0c4b8;
   --on-danger: #ffffff;
   --ok: #3f8f66;
+  /* The ok wash and edge a verified attestation badge is drawn in, the ok
+     counterpart of the danger wash and edge above. The badge's text takes
+     its own deeper tone: `ok` is a mark colour, and on the wash it falls
+     short of the contrast small text needs, as it does on the rail. */
+  --ok-bg: #e7f3ea;
+  --ok-bd: #b9dcc6;
+  --ok-ink: #2f7a55;
   --scrim: rgba(20, 19, 15, 0.42);
   /* The raised card's shadow. It is a token because the dark theme deepens it
      against its darker ground. */
@@ -121,6 +128,9 @@
     --danger-bd: #5c2a1e;
     --on-danger: #14130f;
     --ok: #5fbf8f;
+    --ok-bg: rgba(95, 191, 143, 0.12);
+    --ok-bd: #2f5a45;
+    --ok-ink: #5fbf8f;
     --scrim: rgba(6, 8, 13, 0.62);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
   }
@@ -152,6 +162,9 @@
   --danger-bd: #5c2a1e;
   --on-danger: #14130f;
   --ok: #5fbf8f;
+  --ok-bg: rgba(95, 191, 143, 0.12);
+  --ok-bd: #2f5a45;
+  --ok-ink: #5fbf8f;
   --scrim: rgba(6, 8, 13, 0.62);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
@@ -1733,8 +1746,13 @@ textarea {
    own fill, border, and tick the way .field select draws its own chevron, so
    both states come off the token set in both themes. Unchecked is a
    transparent square behind a hairline border, and checked is the accent fill
-   behind a dark tick, which is the state pair the design inventory draws. */
-input[type="checkbox"] {
+   behind a dark tick, which is the state pair the design inventory draws.
+   A checkbox in the switch role draws a track and a knob of its own, so these
+   rules leave it alone. The exclusion raises their specificity by one
+   attribute, so a component rule that adjusts a checkbox carries the same
+   attribute (`.vis-card input[type="checkbox"]`) and follows these rules, and
+   the disabled box states its own cursor below. */
+input[type="checkbox"]:not([role="switch"]) {
   appearance: none;
   box-sizing: border-box;
   display: inline-flex;
@@ -1754,7 +1772,7 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 
-input[type="checkbox"]:checked {
+input[type="checkbox"]:not([role="switch"]):checked {
   border-color: var(--acc);
   background: var(--acc);
 }
@@ -1762,7 +1780,7 @@ input[type="checkbox"]:checked {
 /* The tick is the corner of a rotated box, the same construction the select's
    chevron uses. It takes --on-acc, which stays dark in both themes because it
    sits on the accent fill rather than on the page. */
-input[type="checkbox"]:checked::after {
+input[type="checkbox"]:not([role="switch"]):checked::after {
   content: "";
   width: 3.5px;
   height: 7px;
@@ -1774,16 +1792,17 @@ input[type="checkbox"]:checked::after {
 
 /* The page paints the box now, so it also owns the unavailable state the
    browser used to grey on its own. */
-input[type="checkbox"]:disabled {
+input[type="checkbox"]:not([role="switch"]):disabled {
   border-color: var(--b2);
+  cursor: not-allowed;
 }
 
-input[type="checkbox"]:disabled:checked {
+input[type="checkbox"]:not([role="switch"]):disabled:checked {
   border-color: var(--b2);
   background: var(--chip);
 }
 
-input[type="checkbox"]:disabled:checked::after {
+input[type="checkbox"]:not([role="switch"]):disabled:checked::after {
   border-right-color: var(--faint);
   border-bottom-color: var(--faint);
 }
@@ -2285,10 +2304,12 @@ input[type="search"]::-webkit-search-cancel-button {
    ellipsised path in a column four times as wide, and the column the reader
    identifies the row by was the narrowest one in the table. The proportions
    are the design's grid, which gives the layer 1.5fr against 1fr for the
-   source and the visibility and 0.9fr for the ingest time. */
+   source and the visibility and 0.9fr for the ingest time. The Trust column
+   holds a mode word and at most one short line under it, so it takes the
+   narrowest share, and the floor rose by its width when it joined. */
 .layer-table {
   table-layout: fixed;
-  min-width: 860px;
+  min-width: 960px;
 }
 
 /* The fixed proportions are read off the table's own width, so a container
@@ -2321,19 +2342,23 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 .layer-table th:nth-child(2) {
-  width: 27%;
+  width: 24%;
 }
 
 .layer-table th:nth-child(3) {
-  width: 18%;
+  width: 17%;
 }
 
 .layer-table th:nth-child(4) {
-  width: 18%;
+  width: 17%;
 }
 
 .layer-table th:nth-child(5) {
-  width: 16%;
+  width: 11%;
+}
+
+.layer-table th:nth-child(6) {
+  width: 13%;
 }
 
 /* The actions column carries no heading, so the width the row's control bar
@@ -2346,7 +2371,7 @@ input[type="search"]::-webkit-search-cancel-button {
 
 /* The actions column is pinned to the trailing edge of the scroll container,
    so it is drawn inside the visible column at every scroll position. The
-   table keeps its designed widths down to an 860px floor and scrolls sideways
+   table keeps its designed widths down to a 960px floor and scrolls sideways
    below it, and the column that falls outside first is the last one: a 700px
    container against that floor drew the whole actions cell past its right
    edge, which left a pointer with no route to reingest, edit, or unregister a
@@ -2361,12 +2386,12 @@ input[type="search"]::-webkit-search-cancel-button {
 /* A pinned cell is painted over the cells that scroll beneath it, so while the
    table is wider than its container the actions column declares the ground its
    row is drawn on and the rule that separates it from the column it covers.
-   The table's floor is 860px, so a container at least that wide holds every
+   The table's floor is 960px, so a container at least that wide holds every
    column and the pin covers nothing. Drawn there too, the rule ran the full
    height of a table that does not scroll and the actions cells sat on their own
    ground, which boxed the table off one column early; the design draws all rows
    on one grid separated by horizontal hairlines (§13.10). */
-@container table-scroll (width < 860px) {
+@container table-scroll (width < 960px) {
   .layer-table th:last-child,
   .layer-table td.row-actions {
     border-left: 1px solid var(--b2);
@@ -2411,6 +2436,240 @@ input[type="search"]::-webkit-search-cancel-button {
    own, and it is laid out from its top edge. */
 .layer-table tbody > tr:not(.row-detail) > td {
   vertical-align: middle;
+}
+
+/* Author attestation on the layer panel (§13.10). Structure comes from type,
+   spacing, and hairlines: the trust mode is mono text with a state dot, a
+   failure is text in the danger tone, and only an outcome badge carries a
+   fill. Every colour is a token, so both themes take the marks from the same
+   rules. */
+.trust-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-variant-ligatures: none;
+  color: var(--sec);
+}
+
+/* The dot names the state where the word alone is easy to misread in a
+   column of them: none is neutral, warn takes the accent, and require takes
+   the success tone. The word stays the fact; the dot is never the only
+   signal. */
+.trust-mode::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bd);
+}
+
+.trust-mode-warn::before {
+  background: var(--acc);
+}
+
+.trust-mode-require::before {
+  background: var(--ok);
+}
+
+.attest-fail {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.attest-ok {
+  color: var(--ok-ink);
+  font-weight: 600;
+}
+
+/* The failure statement's own rules, .attest-reason and .attest-code, sit
+   with the Authorship section's below: one component states a failure on
+   both surfaces. */
+
+/* The Trust cell is the disclosure for the row's trust detail, so it is a
+   button drawn as the text it holds: no border and no ground, with a caret
+   that says it opens something. */
+.trust-toggle {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.trust-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  min-width: 0;
+}
+
+.trust-cell-fail {
+  font-size: 12px;
+}
+
+.trust-caret {
+  color: var(--meta);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* The detail sets the policy beside the last check, and stacks them where
+   the row is too narrow for two columns. */
+.trust-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px 28px;
+  padding: 4px 0 12px;
+  font-size: 13px;
+}
+
+.trust-detail-col,
+.trust-detail-part {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  min-width: 0;
+}
+
+.trust-detail-col p,
+.trust-detail-part p {
+  margin: 0;
+}
+
+.trust-detail .rail-fact dt {
+  width: 112px;
+}
+
+.trust-note {
+  font-size: 12.5px;
+}
+
+/* The mark reset beside a next step that names it. The step is a sentence,
+   so the control is a text-weight press at the sentence's end rather than a
+   bordered button that would box the line it closes. */
+.trust-reset {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.trust-reset:disabled {
+  background: none;
+  color: var(--faint);
+  text-decoration: none;
+}
+
+/* The mark reset's confirmation (§13.10). The risk leads in the danger tone,
+   and a refusal, a freeze window, and the wait are set off by space and a
+   hairline rather than boxed, because the dialog is already the one box. */
+.reset-risk {
+  margin: 0 0 6px;
+}
+
+.reset-risk strong {
+  color: var(--danger);
+}
+
+.reset-refusal,
+.reset-frozen {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--b2);
+  font-size: 13px;
+}
+
+.reset-refusal p,
+.reset-frozen p {
+  margin: 0;
+}
+
+.reset-applied {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+}
+
+/* One requirement per entry, set off by hairlines rather than boxed. */
+.trust-reqs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.trust-reqs li {
+  display: grid;
+  gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--b2);
+}
+
+.trust-reqs li:last-child {
+  border-bottom: 1px solid var(--b2);
+}
+
+.trust-req-role {
+  color: var(--meta);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* A signer is a disclosure: the summary is its label, and the body states
+   every member whole for a reader who cannot hover. A signer identity is one
+   unbroken token, so it breaks anywhere rather than pushing the detail past
+   the table. */
+.trust-signer summary {
+  cursor: pointer;
+}
+
+/* The signer's position leads its label in the label's quieter tone, as a
+   requirement's number leads its entry. */
+.trust-signer-pos {
+  color: var(--meta);
+}
+
+.trust-signer-facts {
+  margin: 4px 0 4px 14px;
+}
+
+.trust-signer {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-ligatures: none;
+  color: var(--sec);
+  overflow-wrap: anywhere;
+}
+
+.trust-result {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+}
+
+.trust-result p {
+  margin: 0;
+}
+
+.trust-drops {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 /* The restore table carries the same source cell and needs the same treatment.
@@ -3207,12 +3466,18 @@ label:has(> input:disabled) {
   flex: 1 1 320px;
 }
 
+/* The actions keep one line where the column holds them and wrap where it
+   does not, so on a phone no action runs past the right edge of the page. */
 .panel-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 9px;
   margin-left: auto;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* The precedence label carries its winning-end qualifier on the same line,
@@ -4043,6 +4308,143 @@ label:has(> input:disabled) {
   border: 0;
   padding: 0;
   margin: 14px 0 0;
+}
+
+/* The Trust section of the layer dialogs (§13.10). Its groups take their
+   structure from labels and spacing, as the visibility set does, so the only
+   boxes inside the dialog are its inputs. The mode choices are native radios
+   with one line of help each, the types a row of checkboxes, and the
+   requirements a monospaced text area with its answer and the upload control
+   under it. */
+.trust-policy {
+  border: 0;
+  padding: 0;
+  margin: 18px 0 0;
+  display: grid;
+  gap: 12px;
+}
+
+.trust-group {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.trust-group-label {
+  padding: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sec);
+}
+
+.trust-modes {
+  display: grid;
+  gap: 4px;
+}
+
+.trust-mode-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.trust-mode-choice .mono {
+  min-width: 56px;
+}
+
+.trust-mode-choice .quiet {
+  font-size: 12.5px;
+}
+
+.trust-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.trust-type-choice {
+  display: inline-flex;
+  align-items: center;
+  font-size: 13px;
+}
+
+.trust-requirements {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 120px;
+  padding: 8px 10px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  background: var(--surf);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-ligatures: none;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.trust-requirements[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.trust-answer-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.trust-answer {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.trust-answer p {
+  margin: 0;
+}
+
+/* The notice of a section reset to the registry's policy is a statement the
+   reader acts on rather than a refusal, so it takes the text tone. */
+.trust-notice {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* The file input stays in the Tab order and in the accessibility tree behind
+   its label, which reads as a link. It is clipped rather than hidden, because
+   a hidden input takes no keyboard focus, and the label draws the focus ring
+   the input would. */
+.trust-upload {
+  flex: none;
+  position: relative;
+  color: var(--link);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.trust-upload input[type="file"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.trust-upload:focus-within {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 /* Guidance that qualifies the fields above it inside a form. It is set at the
@@ -6442,6 +6844,233 @@ a.overlap-id:hover {
   color: var(--sec);
 }
 
+/* The attestation outcome badge. It is the one filled mark of the
+   attestation design: the lines around it take their structure from type,
+   spacing, and hairlines, so the outcome reads as the only box on the rail.
+   It is set in the UI face rather than the badge's mono, because it carries a
+   sentence rather than a token. The verified badge takes the ok wash, the
+   failed badge the danger wash, and the unchecked badge the neutral chip, so
+   an unchecked artifact reads as neither good nor bad (§13.10). */
+.outcome-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--chip);
+  color: var(--sec);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.outcome-badge-verified {
+  background: var(--ok-bg);
+  border-color: var(--ok-bd);
+  color: var(--ok-ink);
+}
+
+.outcome-badge-failed {
+  background: var(--danger-bg);
+  border-color: var(--danger-bd);
+  color: var(--danger);
+}
+
+/* The short form a row in a list draws, tighter so it sits on the row's
+   line beside the type and the version. */
+.outcome-badge-short {
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+/* The Authorship section of the artifact rail. The badge leads and keeps its
+   own width rather than stretching across the rail; everything under it is
+   text separated by space and hairlines. */
+.rail-authorship {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.rail-authorship > * {
+  max-width: 100%;
+}
+
+.rail-authorship > .label {
+  margin: 0;
+}
+
+.rail-authorship p {
+  margin: 0;
+}
+
+.rail-authorship .rail-facts {
+  align-self: stretch;
+  margin: 0;
+}
+
+.attest-note {
+  font-size: 12px;
+}
+
+/* A failure leads with its sentence, and the code under it is smaller and
+   quieter because it is what a reader looks up rather than what they read
+   first. The artifact viewer's Authorship section, the layer panel's trust
+   detail, and its reingest result draw it through one component,
+   FailureStatement, so these rules serve all three. A code, a constraint,
+   and a requirement position are unbroken tokens, so the line breaks
+   anywhere rather than running past a narrow rail. */
+.attest-reason {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.attest-reason p {
+  margin: 0;
+}
+
+.attest-code {
+  color: var(--meta);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.attest-code .mono {
+  font-size: 11.5px;
+}
+
+.attest-code a {
+  color: var(--link);
+}
+
+/* One attestation per line, divided by hairlines rather than boxed. */
+.attest-list {
+  align-self: stretch;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.attest-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--b2);
+}
+
+.attest-item:last-child {
+  border-bottom: 1px solid var(--b2);
+}
+
+.attest-predicate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.attest-verdict {
+  font-size: 11.5px;
+}
+
+.attest-verdict-ok {
+  color: var(--ok-ink);
+}
+
+.attest-verdict-failed {
+  color: var(--danger);
+}
+
+/* The signer names the workflow on one line and discloses the full issuer
+   and identity under it. A certificate identity is a URL far wider than the
+   rail with no spaces in it, so every part of the signer breaks anywhere
+   rather than running past the rail's edge. */
+.attest-signer {
+  min-width: 0;
+}
+
+.attest-signer > summary {
+  cursor: pointer;
+  color: var(--sec);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.attest-signer-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 2px;
+}
+
+.attest-signer-detail > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.attest-signer-detail dt {
+  color: var(--meta);
+  font-size: 11px;
+}
+
+.attest-signer-detail dd {
+  margin: 0;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.attest-meta {
+  font-size: 12px;
+}
+
+.attest-download-failure {
+  color: var(--danger);
+}
+
+/* A control inside a line of text reads as a link-styled word rather than as
+   a button, so the line stays one line of text. */
+button.text-action {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+button.text-action:disabled {
+  background: transparent;
+  color: var(--faint);
+}
+
+.attest-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.attest-command {
+  overflow-wrap: anywhere;
+}
+
+.attest-command button,
+.attest-signer-detail button {
+  margin: 0 0 0 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+
 /* The rail's similarity section: one line per fact, each led by the mark of
    the score it states. */
 .rail-similarity {
@@ -7344,4 +7973,340 @@ button.cluster-row-selected:hover {
 .artifact-rows .num {
   text-align: right;
   white-space: nowrap;
+}
+
+/* The outcome mark on a search result and a domain row (§13.10). The badge
+   sits on the row's line beside the type and the version, and in the domain
+   table beside the identifier. */
+.row-outcome {
+  display: inline-flex;
+  align-items: center;
+}
+
+.artifact-rows .row-outcome {
+  margin-left: 8px;
+  vertical-align: 1px;
+}
+
+/* The query field and the "Verified only" switch share one line, the field
+   taking what the switch leaves. The switch is text beside a track rather
+   than a boxed control, so the field keeps the one border on the line. */
+.search-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.search-head .search-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.verified-switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  color: var(--sec);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* The switch's track and knob. The global checkbox rules exclude the switch
+   role, so these are the only rules that paint it. The off track takes the
+   meta ink and the on track the ok ink, and the knob takes the surface, so in
+   both themes and both states the knob stands at least 3:1 against its track
+   and the track at least 3:1 against the page (WCAG 1.4.11). */
+.verified-switch input {
+  appearance: none;
+  box-sizing: border-box;
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  border: none;
+  border-radius: 9px;
+  background: var(--meta);
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.verified-switch input::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--surf);
+  transition: transform 120ms ease;
+}
+
+.verified-switch input:checked {
+  background: var(--ok-ink);
+}
+
+.verified-switch input:checked::after {
+  transform: translateX(12px);
+}
+
+.verified-switch input:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
+/* The trust coverage page (§13.10). The figures are type on the page ground
+   rather than tiles, and the table is the page's one frame. */
+.coverage-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 40px;
+  margin: 8px 0 20px;
+  padding: 0;
+  list-style: none;
+  color: var(--sec);
+  font-size: 13.5px;
+}
+
+.coverage-figure {
+  margin-right: 4px;
+  color: var(--ink);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.coverage-table th.coverage-layer {
+  font-weight: 600;
+}
+
+.coverage-table .num {
+  text-align: right;
+}
+
+.coverage-verified {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The verified share. The fill takes the ok ink that the verified badge's
+   text takes, so the bar and the badge state one outcome in one tone. */
+.coverage-bar {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 96px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--b2);
+}
+
+.coverage-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--ok-ink);
+}
+
+/* The failed cell holds its count over one artifact per line, and it keeps a
+   width of its own. Squeezed to the width a phone leaves it, a list wraps
+   each identifier over several lines and makes the row tall while the column
+   that explains it is still off-screen; with the width held, the table
+   scrolls sideways inside its region and each row stays a few lines tall. */
+.coverage-table td:last-child {
+  min-width: 18rem;
+}
+
+.coverage-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.coverage-failed-count {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.coverage-failed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+/* On a narrow screen each failed artifact keeps one line, so a row holds the
+   count, the few listed artifacts, and the control, and a long identifier
+   widens the scrolling table rather than the row's height. */
+@media (max-width: 900px) {
+  .coverage-failed-list li {
+    white-space: nowrap;
+  }
+}
+
+.coverage-type-critical {
+  color: var(--danger);
+}
+
+.coverage-more {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  font-size: 12.5px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* The trust floor page (§13.10). The floor sits beside the layers it makes
+   invalid, and the two stack where the column is too narrow for both. As on
+   the layer panel's trust detail, structure comes from type, spacing, and
+   hairlines: the floor is a list of labelled values, each layer is set off by
+   a hairline, and a reason is a sentence with its constraint after it in the
+   quieter mono of a code line. Nothing here draws a box. */
+.floor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 24px 40px;
+  margin-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .floor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.floor-part {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+  font-size: 13.5px;
+}
+
+.floor-part h2 {
+  margin: 0;
+}
+
+.floor-part p {
+  margin: 0;
+}
+
+.floor-facts .rail-fact dt {
+  width: 104px;
+}
+
+/* The signers stand under their label, so each entry's own labelled values
+   take the column's whole width. */
+.floor-fact-stack {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.floor-signers {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.floor-signers li {
+  padding: 6px 0;
+  border-top: 1px solid var(--b2);
+}
+
+.floor-signers li:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.floor-signer-facts {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.floor-signer-facts .rail-fact dt {
+  width: 104px;
+}
+
+.floor-layers {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.floor-layer {
+  display: grid;
+  gap: 6px;
+  padding: 12px 0;
+  border-top: 1px solid var(--b2);
+  min-width: 0;
+}
+
+.floor-layer:last-child {
+  border-bottom: 1px solid var(--b2);
+}
+
+.floor-layer-id {
+  font-weight: 600;
+}
+
+.floor-reasons {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.floor-constraint {
+  color: var(--meta);
+  font-size: 11.5px;
+}
+
+.floor-constraint .mono {
+  font-size: 11.5px;
+}
+
+/* The update control and the retry are presses at the end of a statement,
+   drawn as text-weight links rather than bordered buttons, as the layer
+   panel's mark reset is. */
+.floor-update,
+.floor-retry {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.floor-update:disabled {
+  background: none;
+  color: var(--faint);
+  text-decoration: none;
+  cursor: default;
+}
+
+.floor-failed {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin-top: 8px;
 }

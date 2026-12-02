@@ -37,11 +37,29 @@ type tenantOut struct {
 	Quota              tenantQuotaOut `json:"quota"`
 	ExposeScopePreview *bool          `json:"expose_scope_preview,omitempty"`
 	Active             bool           `json:"active"`
-	// The §4.7.11 tenant trust floor. An empty mode is "", and an empty
-	// list is null, as the layer object reports trust_require_types.
+	floorOut
+}
+
+// floorOut is the §4.7.11 tenant trust floor as the §7.3.3 tenant object
+// and the §7.3.1 trust floor read report it. An empty mode is "", and an
+// empty list is null, as the layer object reports trust_require_types.
+type floorOut struct {
 	TrustFloorMode         string                   `json:"trust_floor_mode"`
 	TrustFloorRequireTypes []string                 `json:"trust_floor_require_types"`
 	TrustFloorSigners      []store.TrustFloorSigner `json:"trust_floor_signers"`
+}
+
+// floorToWire returns f in the reported form. Clone turns an empty list
+// into nil, which encodes as null.
+//
+// Spec: §7.3.3, §7.3.1 (Trust floor read)
+func floorToWire(f store.TrustFloor) floorOut {
+	floor := f.Clone()
+	return floorOut{
+		TrustFloorMode:         floor.Mode,
+		TrustFloorRequireTypes: floor.RequireTypes,
+		TrustFloorSigners:      floor.Signers,
+	}
 }
 
 // tenantUpdateOut is the PATCH response: the tenant object, and when the
@@ -53,7 +71,6 @@ type tenantUpdateOut struct {
 }
 
 func tenantToWire(t store.Tenant) tenantOut {
-	floor := t.TrustFloor.Clone()
 	return tenantOut{
 		ID:   t.ID,
 		Name: t.Name,
@@ -64,11 +81,9 @@ func tenantToWire(t store.Tenant) tenantOut {
 			AuditVolumePerDay: t.Quota.AuditVolumePerDay,
 			MaxUserLayers:     t.Quota.MaxUserLayers,
 		},
-		ExposeScopePreview:     t.ExposeScopePreview,
-		Active:                 t.Active,
-		TrustFloorMode:         floor.Mode,
-		TrustFloorRequireTypes: floor.RequireTypes,
-		TrustFloorSigners:      floor.Signers,
+		ExposeScopePreview: t.ExposeScopePreview,
+		Active:             t.Active,
+		floorOut:           floorToWire(t.TrustFloor),
 	}
 }
 

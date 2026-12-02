@@ -63,6 +63,8 @@ func operationName(path string) string {
 		return "overlap"
 	case "/v1/usage":
 		return "usage"
+	case "/v1/attestation_coverage":
+		return "attestation_coverage"
 	case "/v1/quota":
 		return "quota"
 	case "/healthz", "/readyz", "/v1/events":

@@ -22,7 +22,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { grantedGroups } from "./members";
-import { mayTake, newLayerTarget, ownedByCaller } from "./layerrights";
+import { mayTake, newLayerTarget, ownedByCaller, updateTarget } from "./layerrights";
 import { erasesOn, recoveryDays } from "./recovery";
 import { RegisterLayerForm } from "./RegisterLayerForm";
 import type { ReingestOutcome, ReingestState } from "./ReingestControl";
@@ -33,8 +33,12 @@ import {
   ReingestRunReport,
   ReingestStatus,
   reingestRefusal,
+  resetOf,
 } from "./ReingestControl";
 import { UpdateLayerForm } from "./UpdateLayerForm";
+import { LayerTrustDetail, TrustCell } from "./LayerTrust";
+import { ResetMarkDialog } from "./ResetMarkDialog";
+import { holdsAttestationRecord, resetVerdict } from "./trustfacts";
 import {
   Badge,
   Banner,
@@ -46,7 +50,7 @@ import {
 import { SourceCell } from "../components/SourceCell";
 import { takeFocus, usePopupDismiss } from "../components/focus";
 import type { LayerCapabilities } from "../session";
-import type { BreakGlass, LayerRecord } from "../api";
+import type { BreakGlass, LayerRecord, MarkReset } from "../api";
 import {
   ingestRef,
   noGrants,
@@ -62,7 +66,7 @@ import {
   reorderLayers,
   unregisterLayer,
 } from "../api";
-import { deletedLayersHref } from "../route";
+import { coverageHref, deletedLayersHref } from "../route";
 import { since } from "../time";
 import type { Async } from "../useAsync";
 import { useAsync, useReachReport } from "../useAsync";
@@ -133,14 +137,25 @@ function drawn(text: string): Outcome {
  * panel's actions share one row, so the description states what the reader is
  * looking at before the first row of the table asks them to infer it from the
  * columns. The panel renders it whether or not the layer list read answered,
- * because the heading is what names the page and a refused read leaves the
- * action row with nothing to act on. */
+ * because the heading is what names the page. A read in flight or refused
+ * leaves the action row the coverage link alone, because every other action
+ * acts on the list.
+ *
+ * The head draws the coverage link itself, in one slot of the row that
+ * every state shares, after `lead` and before `children`. React then keeps
+ * the same node when the list answers, so a keyboard reader who reached the
+ * link while the list was loading keeps focus on it. A link passed in by
+ * each state stood at a different position among its siblings in each, and
+ * was remounted. */
 function PanelHead({
   heading,
+  lead,
   children,
 }: {
   heading: RefObject<HTMLHeadingElement | null>;
-  /** The panel's actions. A caller that passes none draws no action row. */
+  /** lead is the action that comes before the coverage link. */
+  lead?: ReactNode;
+  /** children are the actions that follow the coverage link. */
   children?: ReactNode;
 }) {
   return (
@@ -160,8 +175,23 @@ function PanelHead({
           other copy first. The order below sets precedence.
         </p>
       </div>
-      {children !== undefined && <div className="panel-actions">{children}</div>}
+      <div className="panel-actions">
+        {lead}
+        <CoverageLink />
+        {children}
+      </div>
     </div>
+  );
+}
+
+/** CoverageLink leads to the trust coverage page. Every caller who can search
+ * can read the coverage report, so the link stands on every posture, as the
+ * usage page's row does, and in every state of the panel's own read. */
+function CoverageLink() {
+  return (
+    <a className="button link-action" data-testid="coverage-link" href={coverageHref}>
+      Trust coverage
+    </a>
   );
 }
 
@@ -316,16 +346,28 @@ export function LayerPanel({
   // the whole panel out here would unmount the form that issued the write and
   // discard the one-time webhook secret its response carried. The panel holds
   // the rows it already has until the reload answers.
+  //
+  // The heading and the coverage link stand while the first read is in
+  // flight, as they do when it fails: the coverage page reads a report of its
+  // own, so a slow or refused layer list is no reason to withhold the way to
+  // it. The section carries no "Layer panel" name until the list answers, as
+  // the bare loading line did before it: that region names the panel with
+  // its rows, and a reader or a test that waits for it waits for the rows.
   if (layers.loading && layers.value === null) {
-    return <Loading label="Loading the layers." />;
+    return (
+      <section className="surface" aria-busy="true">
+        <PanelHead heading={heading} />
+        <Loading label="Loading the layers." />
+      </section>
+    );
   }
   // A refused list read stands in for the table alone. The surface keeps its
   // heading and the sentence under it, because the failure band names the
   // outage and nothing else: a main region carrying a banner and no heading
   // leaves a reader who arrived by the skip link, and a reader navigating by
-  // heading, with nothing naming the page they are on. The action row is
-  // dropped with the table it acts on, and the banner carries the retry
-  // (§13.10).
+  // heading, with nothing naming the page they are on. The actions on the
+  // table are dropped with it, the coverage link stays because its page does
+  // not read the list, and the banner carries the retry (§13.10).
   if (layers.error !== null) {
     return (
       <section className="surface" aria-label="Layer panel">
@@ -402,27 +444,51 @@ export function LayerPanel({
 
   /** runReingest drives one layer's reingest and moves that layer's row
    * alone. The pipeline runs inside the request, so nothing is reported
-   * until it returns and the row shows what its own response carried. */
+   * until it returns and the row shows what its own response carried. A
+   * request that carries a §4.7.11 mark reset keeps it on every state it
+   * moves the row to, and `watching` is false where the reset's own
+   * confirmation states the wait. */
   const runReingest = async (
     id: string,
     breakGlass?: BreakGlass,
+    reset?: MarkReset,
+    watching = true,
   ): Promise<void> => {
     const startedAt = Date.now();
+    // The attestation record before the request is what a refusal of a reset
+    // is compared against, so it is taken from the rows the press was made
+    // on.
+    const before = (layers.value ?? []).find((row) => row.id === id);
     // A row's own press opens the wait over the page, because the reader who
     // made it has nothing else to read until the request returns.
-    setRowReingest(id, { kind: "running", startedAt, watching: true });
+    setRowReingest(id, { kind: "running", startedAt, watching, reset });
     try {
-      const summary = await reingestLayer(id, breakGlass);
+      const summary = await reingestLayer(id, breakGlass, reset);
       setRowReingest(id, {
         kind: "summary",
         summary,
         startedAt,
         finishedAt: Date.now(),
+        reset,
       });
       clearRefusal(id);
       afterWrite();
     } catch (err: unknown) {
-      setRowReingest(id, reingestRefusal(err));
+      if (reset === undefined) {
+        setRowReingest(id, reingestRefusal(err));
+        return;
+      }
+      // The registry applies a reset in the write that claims the layer, and
+      // some refusals come after that write, so the refusal code does not
+      // say whether the reset took effect. The layer is read again and its
+      // record compared with the one before the request, and the row stays
+      // running until the comparison is made.
+      const after = await readLayer(id);
+      setRowReingest(
+        id,
+        reingestRefusal(err, reset, resetVerdict(before, after, reset.toCommit)),
+      );
+      afterWrite();
     }
   };
 
@@ -565,13 +631,16 @@ export function LayerPanel({
       {/* The title, what a layer is, and the panel's actions share one row:
           the description states what the reader is looking at before the
           first row of the table asks them to infer it from the columns. */}
-      <PanelHead heading={heading}>
-        {/* The recoverable link leads the row and states how much is still
-            restorable, because that count is the one piece of panel state
-            naming something on its way to being erased. The count is stated
-            only where there is something to recover: a zero beside the link
-            reads as a figure the operator has to act on, and the surface
-            behind the link already states that nothing is recoverable. */}
+      {/* The recoverable link leads the row and states how much is still
+          restorable, because that count is the one piece of panel state
+          naming something on its way to being erased. The count is stated
+          only where there is something to recover: a zero beside the link
+          reads as a figure the operator has to act on, and the surface
+          behind the link already states that nothing is recoverable. The
+          head draws the coverage link after it. */}
+      <PanelHead
+        heading={heading}
+        lead={
           <a
             className="button link-action"
             data-testid="recoverable-link"
@@ -585,6 +654,8 @@ export function LayerPanel({
             ↺ Recently unregistered
             <RecoverableCount read={recoverable} />
           </a>
+        }
+      >
           {mayRegister && (
             <button
               type="button"
@@ -693,6 +764,12 @@ export function LayerPanel({
                 <th>
                   <span className="label">Visibility</span>
                 </th>
+                {/* The trust mode, and whether the last check failed, sit
+                    beside the visibility, because both state on what terms
+                    the layer's content reaches a caller (§13.10). */}
+                <th>
+                  <span className="label">Trust</span>
+                </th>
                 <th>
                   <span className="label">Last ingest</span>
                 </th>
@@ -735,8 +812,8 @@ export function LayerPanel({
                   onMove={(delta) => {
                     moveBy(layer.id, delta);
                   }}
-                  onReingest={(breakGlass) => {
-                    void runReingest(layer.id, breakGlass);
+                  onReingest={(breakGlass, reset, watching) => {
+                    void runReingest(layer.id, breakGlass, reset, watching);
                   }}
                   onDismissReingest={() => {
                     setRowReingest(layer.id, idleReingest);
@@ -1049,6 +1126,21 @@ function unregisteredNote(id: string): string {
   return `${id} is unregistered. It is restorable from Recently unregistered until ${erasesOn(new Date())}.`;
 }
 
+/** readLayer reads one layer's record from the layer list, or returns
+ * undefined where the read fails or no longer lists the layer. A refused
+ * reset is judged from it, and a failed read leaves that judgment open
+ * rather than failing the row. */
+async function readLayer(id: string): Promise<LayerRecord | undefined> {
+  try {
+    return (await listLayers()).find((row) => row.id === id);
+  } catch {
+    return undefined;
+  }
+}
+
+/** resetMarkLabel is the row menu's entry for the §4.7.11 mark reset. */
+const resetMarkLabel = "Reset attestation mark";
+
 function LayerRow({
   layer,
   position,
@@ -1105,7 +1197,14 @@ function LayerRow({
   onDrop: () => void;
   onDragEnd: () => void;
   onMove: (delta: number) => void;
-  onReingest: (breakGlass?: BreakGlass) => void;
+  /** onReingest issues the row's reingest. A §4.7.11 mark reset rides on
+   * the same request, and `watching` is false where the reset's confirmation
+   * states the wait in place of the wait dialog. */
+  onReingest: (
+    breakGlass?: BreakGlass,
+    reset?: MarkReset,
+    watching?: boolean,
+  ) => void;
   onDismissReingest: () => void;
   /** onStopWaitingReingest closes the wait this row's press opened. The
    * request stays with the registry, so the row stays running. */
@@ -1121,23 +1220,61 @@ function LayerRow({
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
+  // The trust detail is the row's own disclosure, opened from the Trust
+  // cell. It is held per row, so opening one layer's detail leaves every
+  // other row as the reader left it.
+  const [trustOpen, setTrustOpen] = useState(false);
+  const trustDetailID = useId();
   // Each control is present only where the registry would admit the
   // operation it takes on the target it names. Edit names the row's class and
   // owner with the patch's own fields for the rest, so it stays present on a
   // local layer the caller owns while the form withholds the Local path
   // field inside it.
   const mayReingest = mayTake("reingest", layer, caps, subject);
-  const mayEdit = mayTake(
-    "update",
-    { user_defined: layer.user_defined, owner: layer.owner },
-    caps,
-    subject,
-  );
+  const mayEdit = mayTake("update", updateTarget(layer), caps, subject);
   const mayUnregister = mayTake("unregister", layer, caps, subject);
+  // Spec: §13.10. The mark reset is a reingest that carries the reset, so it
+  // is admitted where the reingest is, and it is offered on a layer that
+  // carries an attestation record, which is what it clears.
+  const mayReset = mayReingest && holdsAttestationRecord(layer);
   const menuItems = [
     mayEdit ? "Edit" : "",
+    mayReset ? resetMarkLabel : "",
     mayUnregister ? "Unregister" : "",
   ].filter((label) => label !== "");
+  // The reset rides on the row's reingest, so it is held while a reingest of
+  // this layer is open, as the Reingest button is.
+  const reingestBusy = reingestHeld || reingest.kind === "running";
+  const [resetOpen, setResetOpen] = useState(false);
+  /** openReset opens the reset's confirmation. A state an earlier request
+   * left on the row belongs to that request, so it is closed first, and the
+   * confirmation opens on its own request alone. */
+  const openReset = () => {
+    if (reingest.kind !== "idle" && reingest.kind !== "running") {
+      onDismissReingest();
+    }
+    setResetOpen(true);
+  };
+  /** closeReset leaves the confirmation. A refusal the confirmation stated
+   * closes with it. A request still open stays with the row, which presents
+   * what it returns. */
+  const closeReset = () => {
+    setResetOpen(false);
+    if (
+      resetOf(reingest) !== undefined &&
+      reingest.kind !== "running" &&
+      reingest.kind !== "summary"
+    ) {
+      onDismissReingest();
+    }
+  };
+  // The response closes the confirmation, and the row presents it as the
+  // result of a reingest.
+  useEffect(() => {
+    if (reingest.kind === "summary") {
+      setResetOpen(false);
+    }
+  }, [reingest.kind]);
   // Focus returns to the Reingest button from every row state that takes away
   // the control focus was on: the button disables itself while its request is
   // open, which blurs it, and a refusal banner's Dismiss goes away with the
@@ -1220,7 +1357,9 @@ function LayerRow({
   // drawn in a full-width row directly under the layer's own row instead,
   // which keeps it on the row it belongs to and leaves every cell and every
   // control where the reader left them.
-  const detail = reingest.kind !== "idle" || refusal !== null;
+  // While the reset's confirmation is open it states the row's reingest
+  // itself, so the row does not state the same request a second time.
+  const detail = (reingest.kind !== "idle" && !resetOpen) || refusal !== null;
 
   return (
     <>
@@ -1314,6 +1453,16 @@ function LayerRow({
       <td>
         <VisibilityCell layer={layer} />
       </td>
+      <td className="trust-col">
+        <TrustCell
+          layer={layer}
+          open={trustOpen}
+          detailID={trustDetailID}
+          onToggle={() => {
+            setTrustOpen((open) => !open);
+          }}
+        />
+      </td>
       <td className="mono">
         <LastIngestCell layer={layer} />
       </td>
@@ -1359,27 +1508,39 @@ function LayerRow({
             onDismiss={() => {
               setOverflowOpen(false);
             }}
-            items={menuItems.map((label) =>
-              label === "Edit"
-                ? {
-                    label,
-                    disabled: readOnly,
-                    onSelect: () => {
-                      overflow.current?.focus();
-                      setOverflowOpen(false);
-                      setEditing((open) => !open);
-                    },
-                  }
-                : {
-                    label,
-                    disabled: readOnly,
-                    onSelect: () => {
-                      overflow.current?.focus();
-                      setOverflowOpen(false);
-                      setConfirming(true);
-                    },
+            items={menuItems.map((label) => {
+              if (label === "Edit") {
+                return {
+                  label,
+                  disabled: readOnly,
+                  onSelect: () => {
+                    overflow.current?.focus();
+                    setOverflowOpen(false);
+                    setEditing((open) => !open);
                   },
-            )}
+                };
+              }
+              if (label === resetMarkLabel) {
+                return {
+                  label,
+                  disabled: readOnly || reingestBusy,
+                  onSelect: () => {
+                    overflow.current?.focus();
+                    setOverflowOpen(false);
+                    openReset();
+                  },
+                };
+              }
+              return {
+                label,
+                disabled: readOnly,
+                onSelect: () => {
+                  overflow.current?.focus();
+                  setOverflowOpen(false);
+                  setConfirming(true);
+                },
+              };
+            })}
           />
         )}
         {editing && (
@@ -1392,6 +1553,19 @@ function LayerRow({
             onClose={() => {
               setEditing(false);
             }}
+          />
+        )}
+        {resetOpen && (
+          <ResetMarkDialog
+            layer={layer}
+            state={reingest}
+            readOnly={readOnly}
+            // The confirmation holds focus while it is open and hands it back
+            // to the control that opened it, so the press owes the row none.
+            onSubmit={(reset, breakGlass) => {
+              onReingest(breakGlass, reset, false);
+            }}
+            onClose={closeReset}
           />
         )}
         {confirming && (
@@ -1408,16 +1582,35 @@ function LayerRow({
         )}
       </td>
     </tr>
+    {trustOpen && (
+      <tr className="row-detail">
+        <td colSpan={7}>
+          <LayerTrustDetail
+            layer={layer}
+            id={trustDetailID}
+            reset={
+              mayReset
+                ? { onOpen: openReset, disabled: readOnly || reingestBusy }
+                : undefined
+            }
+          />
+        </td>
+      </tr>
+    )}
     {detail && (
       <tr className="row-detail">
-        <td colSpan={6}>
+        <td colSpan={7}>
           <ReingestStatus
             layerID={layer.id}
+            trustMode={layer.trust_mode}
             state={reingest}
             onStart={(breakGlass) => {
               oweFocus();
               onReingest(breakGlass);
             }}
+            // A refused reset offers its confirmation again in place of a
+            // retry, so the reset is never resent without the typed ID.
+            onReopenReset={mayReset ? openReset : undefined}
             onDismiss={() => {
               oweFocus();
               onDismissReingest();

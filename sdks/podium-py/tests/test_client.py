@@ -62,6 +62,35 @@ def test_search_artifacts_surfaces_frontmatter(stub_server):
     assert out.results[0].frontmatter == "---\ntype: skill\nname: run-variance\n---\n"
 
 
+# Spec: §7.2 (Attestation outcome of a listed artifact) — a search result
+# carries the outcome the registry serves for its version, and a result the
+# registry sends without one, which is not_evaluated, carries None.
+def test_search_artifacts_surfaces_attestation_outcome(stub_server):
+    failed = {
+        "outcome": "failed",
+        "failure": {
+            "code": "ingest.attestation_missing",
+            "scope": "artifact",
+            "constraint": "no_accepted_bundle",
+            "requirement": 0,
+        },
+        "evaluated_at": "2026-11-20T10:05:00Z",
+    }
+    stub_server.next_response = {
+        "query": "invoice",
+        "total_matched": 2,
+        "results": [
+            {"id": "finance/ap/rotate-keys", "type": "hook", "attestation_outcome": failed},
+            {"id": "finance/ap/archive", "type": "rule"},
+        ],
+    }
+    client = Client(registry=f"http://127.0.0.1:{stub_server.server_port}")
+    out = client.search_artifacts("invoice")
+
+    assert out.results[0].attestation_outcome == failed
+    assert out.results[1].attestation_outcome is None
+
+
 # Spec: §7.6 SDK surface — load_artifact returns a LoadedArtifact with
 # manifest body and bundled resources.
 def test_load_artifact_returns_manifest_and_resources(stub_server):
