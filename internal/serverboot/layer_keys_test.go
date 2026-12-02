@@ -133,3 +133,21 @@ func TestLayerKeysMigrateRun(t *testing.T) {
 		t.Errorf("migrate runs: %v %v newer=%v\n%s", first, second, newer, text)
 	}
 }
+
+// Spec: §13.4 (Key migrations) — layer-keys migrate reads the configuration a
+// registry start reads and fails, writing nothing, on a configuration the
+// start refuses and on a store it cannot open.
+func TestLayerKeysMigrateConfigurationFailures(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PODIUM_REGISTRY_STORE", "postgres")
+	t.Setenv("PODIUM_POSTGRES_DSN", "")
+	var out bytes.Buffer
+	config := runLayerKeys(context.Background(), []string{"migrate"}, &out)
+	t.Setenv("PODIUM_REGISTRY_STORE", "sqlite")
+	t.Setenv("PODIUM_SQLITE_PATH", "/dev/null/podium.db")
+	open := runLayerKeys(context.Background(), []string{"migrate"}, &out)
+	if config == nil || !strings.Contains(config.Error(), "PODIUM_POSTGRES_DSN") || open == nil ||
+		!strings.Contains(open.Error(), "open store") || out.Len() != 0 {
+		t.Errorf("configuration failures: config=%v open=%v stdout=%q", config, open, out.String())
+	}
+}

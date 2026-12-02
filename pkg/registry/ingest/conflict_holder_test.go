@@ -2,6 +2,8 @@ package ingest_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -80,5 +82,25 @@ func TestIngest_VersionTakenByAnotherLayerConcurrently(t *testing.T) {
 				t.Errorf("result = %+v, want %s", res, tc.want)
 			}
 		})
+	}
+}
+
+// failingPreCheckStore fails the pre-check's read of an artifact's rows.
+type failingPreCheckStore struct{ store.Store }
+
+func (failingPreCheckStore) ListManifestsInLayers(context.Context, string, []string, string) ([]store.ManifestRecord, error) {
+	return nil, errors.New("store unavailable")
+}
+
+// Spec: §7.3.1, §13.4 (Key migrations) — a cycle whose pre-check cannot read
+// the rows of the artifact's layers fails rather than placing the version as
+// if no row held it.
+func TestIngest_PreCheckReadFailureFailsTheCycle(t *testing.T) {
+	t.Parallel()
+	st := failingPreCheckStore{Store: newStore(t)}
+	_, err := ingest.Ingest(context.Background(), st, ingest.Request{TenantID: "tenant-1", LayerID: "team",
+		Files: fstest.MapFS{"ops/a/ARTIFACT.md": {Data: []byte(agentArtifact("a"))}}})
+	if err == nil || !strings.Contains(err.Error(), "store unavailable") {
+		t.Errorf("Ingest = %v, want the store failure", err)
 	}
 }
