@@ -1,0 +1,228 @@
+package server_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/registry/server"
+	"github.com/lennylabs/podium/pkg/store"
+)
+
+// resetMark is the mark the update tests seed into a layer's record.
+var resetMark = time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+
+// seedRecord writes an attestation record with the mark resetMark and the
+// commit commit for layer id, as a cycle that passed the layer step does.
+func seedRecord(t *testing.T, st store.Store, id, commit string) {
+	t.Helper()
+	ctx := context.Background()
+	claimed, _, err := st.ClaimLayerIngest(ctx, "t", id, "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteLayerAttestation(ctx, "t", id, "seed", store.AttestationWrite{Status: "ok", CheckedAt: resetMark, Advance: true, Mark: resetMark, Commit: commit,
+		ReadMark: claimed.Mark, ReadCommit: claimed.Commit}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// auditEvents returns the type and the context of each audit record of sink.
+func auditEvents(t *testing.T, h *trustHarness) []struct {
+	Type    string            `json:"type"`
+	Context map[string]string `json:"context"`
+} {
+	t.Helper()
+	var out []struct {
+		Type    string            `json:"type"`
+		Context map[string]string `json:"context"`
+	}
+	for _, line := range auditLines(t, h.sink) {
+		var ev struct {
+			Type    string            `json:"type"`
+			Context map[string]string `json:"context"`
+		}
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("decode audit record: %v", err)
+		}
+		out = append(out, ev)
+	}
+	return out
+}
+
+// Spec: §4.7.11 (Mark reset, Re-evaluation), §7.3.1 (Patch semantics on the
+// update body), §8.1 — an update that carries the mark reset beside the trust
+// policy members stores the policy, the cleared mark, and the recorded commit
+// in lower case in one write, keeps the rest of the record, records
+// layer.config_changed and layer.attestation_mark_reset with the replaced
+// record, runs the re-evaluation of the policy change, and answers the layer
+// as stored. An update whose only member is the reset stores the reset
+// although the layer is otherwise unchanged, records the reset alone, and
+// runs no re-evaluation. A reset beside a visibility member answers the
+// record it stored, and a refused expected_trust_requirements stores nothing.
+func TestLayerUpdate_MarkResetWithThePolicy(t *testing.T) {
+	t.Parallel()
+	var reevaluated []string
+	h := newTrustHarness(t, layer.Identity{Sub: "admin", Email: "admin@acme.com", IsAuthenticated: true}, true, func(e *server.LayerEndpoint) *server.LayerEndpoint {
+		return e.WithTrustPolicyChange(func(_ context.Context, cfg store.LayerConfig, _ string) {
+			reevaluated = append(reevaluated, cfg.ID+" "+cfg.TrustMode)
+		})
+	})
+	ctx := context.Background()
+	if err := h.st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "finance", SourceType: "git", Repo: trustRepo, Ref: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	seedRecord(t, h.st, "finance", strings.Repeat("a", 40))
+	commit := strings.Repeat("B", 40)
+	resp, out := mustPut(t, h.base, "/v1/layers/update?id=finance", map[string]any{
+		"trust_mode": "warn", "trust_requirements": requirement(ownSigner()), "trust_require_types": []string{"skill"},
+		"reset_attestation_mark": true, "to_commit": commit,
+	})
+	var answered struct {
+		Layer map[string]any `json:"layer"`
+	}
+	_ = json.Unmarshal(out, &answered)
+	cfg := h.stored(t, "finance")
+	if resp.StatusCode != http.StatusOK || answered.Layer["attested_commit"] != strings.ToLower(commit) || answered.Layer["attestation_mark"] != nil ||
+		cfg.Mark != nil || cfg.Commit != strings.ToLower(commit) || cfg.Status != "ok" || cfg.CheckedAt == nil ||
+		cfg.TrustMode != "warn" || len(cfg.TrustRequirements) != 1 || strings.Join(cfg.TrustRequireTypes, ",") != "skill" {
+		t.Fatalf("update with the reset: %d %s, stored %+v", resp.StatusCode, out, cfg)
+	}
+	events := auditEvents(t, h)
+	if len(events) != 2 || events[0].Type != "layer.config_changed" || events[1].Type != "layer.attestation_mark_reset" ||
+		events[1].Context["previous_mark"] != resetMark.Format(time.RFC3339Nano) || events[1].Context["previous_commit"] != strings.Repeat("a", 40) ||
+		events[1].Context["to_commit"] != strings.ToLower(commit) || events[1].Context["caller"] != "admin@acme.com" {
+		t.Fatalf("events %+v", events)
+	}
+
+	// The reset alone is a write of its own.
+	seedRecord(t, h.st, "finance", strings.Repeat("c", 40))
+	resp, out = mustPut(t, h.base, "/v1/layers/update?id=finance", map[string]any{"reset_attestation_mark": true})
+	cfg = h.stored(t, "finance")
+	events = auditEvents(t, h)
+	if resp.StatusCode != http.StatusOK || cfg.Mark != nil || cfg.Commit != "" || len(events) != 3 || events[2].Type != "layer.attestation_mark_reset" ||
+		events[2].Context["previous_commit"] != strings.Repeat("c", 40) || events[2].Context["to_commit"] != "" {
+		t.Fatalf("reset alone: %d %s, stored %+v, events %+v", resp.StatusCode, out, cfg.AttestationRecord, events)
+	}
+
+	// Beside a visibility member, the response reports the stored record.
+	seedRecord(t, h.st, "finance", strings.Repeat("d", 40))
+	resp, out = mustPut(t, h.base, "/v1/layers/update?id=finance", map[string]any{"public": true, "reset_attestation_mark": true, "to_commit": commit})
+	answered.Layer = nil
+	_ = json.Unmarshal(out, &answered)
+	cfg = h.stored(t, "finance")
+	if resp.StatusCode != http.StatusOK || !cfg.Public || cfg.Mark != nil || cfg.Commit != strings.ToLower(commit) ||
+		answered.Layer["attestation_mark"] != nil || answered.Layer["attested_commit"] != strings.ToLower(commit) {
+		t.Fatalf("reset with visibility: %d %s, stored %+v", resp.StatusCode, out, cfg.AttestationRecord)
+	}
+
+	// A refused precondition stores neither the policy nor the reset.
+	seedRecord(t, h.st, "finance", strings.Repeat("e", 40))
+	resp, out = mustPut(t, h.base, "/v1/layers/update?id=finance", map[string]any{"trust_mode": "none", "reset_attestation_mark": true,
+		"expected_trust_requirements": []any{}})
+	cfg = h.stored(t, "finance")
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(out), "trust_requirements_changed") || cfg.Mark == nil ||
+		cfg.Commit != strings.Repeat("e", 40) || cfg.TrustMode != "warn" {
+		t.Fatalf("refused precondition: %d %s, stored %+v", resp.StatusCode, out, cfg)
+	}
+	if strings.Join(reevaluated, ",") != "finance warn" {
+		t.Errorf("re-evaluations %v", reevaluated)
+	}
+}
+
+// Spec: §4.7.11 (Mark reset), §7.3.1 — a to_commit on an update is refused
+// as on a reingest: without reset_attestation_mark, on a layer whose source
+// answers no lineage query, longer than 128 bytes, and when it is not a full
+// hexadecimal commit name, each with 400 registry.invalid_argument and
+// nothing stored. A reset with no commit on a local layer stores the whole
+// policy, trust_layer_root and trust_require_types included, on a registry
+// that runs no ingest pipeline, because the update stores the reset itself.
+//
+// Matrix: §6.10 (registry.invalid_argument)
+func TestLayerUpdate_MarkResetRefusals(t *testing.T) {
+	t.Parallel()
+	h := newTrustHarness(t, layer.Identity{Sub: "admin", IsAuthenticated: true}, true, nil)
+	ctx := context.Background()
+	for _, lc := range []store.LayerConfig{
+		{TenantID: "t", ID: "git-layer", SourceType: "git", Repo: trustRepo, Ref: "main"},
+		{TenantID: "t", ID: "local-layer", SourceType: "local", LocalPath: "/tmp/x"},
+	} {
+		if err := h.st.PutLayerConfig(ctx, lc); err != nil {
+			t.Fatal(err)
+		}
+		seedRecord(t, h.st, lc.ID, strings.Repeat("a", 40))
+	}
+	commit := strings.Repeat("A", 40)
+	for _, tc := range []struct{ id, body string }{
+		{"git-layer", `{"trust_mode":"none","to_commit":"` + commit + `"}`},
+		{"local-layer", `{"reset_attestation_mark":true,"to_commit":"` + commit + `"}`},
+		{"git-layer", `{"reset_attestation_mark":true,"to_commit":"` + strings.Repeat("a", 129) + `"}`},
+		{"git-layer", `{"reset_attestation_mark":true,"to_commit":"abc123"}`},
+		{"git-layer", `{"reset_attestation_mark":true,"to_commit":"` + strings.Repeat("g", 40) + `"}`},
+		{"git-layer", `{"reset_attestation_mark":"yes"}`},
+	} {
+		resp, out := mustPut(t, h.base, "/v1/layers/update?id="+tc.id, json.RawMessage(tc.body))
+		cfg := h.stored(t, tc.id)
+		if resp.StatusCode != http.StatusBadRequest || errCode(t, out) != "registry.invalid_argument" || cfg.Mark == nil || cfg.TrustMode != "" {
+			t.Errorf("%s %s: %d %s, stored %+v", tc.id, tc.body, resp.StatusCode, out, cfg)
+		}
+	}
+	resp, out := mustPut(t, h.base, "/v1/layers/update?id=local-layer", map[string]any{"trust_mode": "warn",
+		"trust_requirements":  requirement(map[string]any{"issuer": trustIssuer, "identity": "alice@acme.com", "any_source": true, "any_ref": true}),
+		"trust_require_types": []string{"skill"}, "trust_layer_root": "skills", "reset_attestation_mark": true})
+	cfg := h.stored(t, "local-layer")
+	if resp.StatusCode != http.StatusOK || cfg.Mark != nil || cfg.Commit != "" || cfg.TrustMode != "warn" || cfg.TrustLayerRoot != "skills" ||
+		strings.Join(cfg.TrustRequireTypes, ",") != "skill" || len(cfg.TrustRequirements) != 1 {
+		t.Errorf("local reset: %d %s, stored %+v", resp.StatusCode, out, cfg)
+	}
+}
+
+// Spec: §4.7.11 (Mark reset), §7.3.1 (Layer write authorization) — an update
+// that carries the mark reset is authorized as the reset of a reingest: on a
+// user-defined layer to the stored owner and to a tenant admin, and on an
+// admin-defined layer to a tenant admin alone. A caller who cannot see the
+// layer is answered 404 registry.not_found, a caller who sees it and is not
+// authorized 403 auth.forbidden, and a refused update stores no reset.
+func TestLayerWriteAuth_UpdateMarkReset(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		layer store.LayerConfig
+		id    layer.Identity
+		admin bool
+		want  int
+	}{
+		{"owner", store.LayerConfig{ID: "own", UserDefined: true, Owner: "alice", Users: []string{"alice"}}, aliceID, false, http.StatusOK},
+		{"other-subject", store.LayerConfig{ID: "own", UserDefined: true, Owner: "alice", Users: []string{"alice"}}, bobID, false, http.StatusNotFound},
+		{"no-subject", store.LayerConfig{ID: "own", UserDefined: true, Owner: "alice", Users: []string{"alice"}}, noSubject, false, http.StatusNotFound},
+		{"admin-on-user-defined", store.LayerConfig{ID: "own", UserDefined: true, Owner: "alice", Users: []string{"alice"}}, bobID, true, http.StatusOK},
+		{"non-admin-on-admin-defined", store.LayerConfig{ID: "own", Public: true}, bobID, false, http.StatusForbidden},
+		{"admin-on-admin-defined", store.LayerConfig{ID: "own", Public: true}, bobID, true, http.StatusOK},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st := newLayerWriteStore(t)
+			cfg := c.layer
+			gitSource(&cfg)
+			seedLayer(t, st, cfg)
+			seedRecord(t, st, "own", strings.Repeat("a", 40))
+			base := newLayerWriteServer(t, st, c.admin, c.id, nil)
+			resp, body := mustPut(t, base, "/v1/layers/update?id=own", map[string]any{"reset_attestation_mark": true, "to_commit": strings.Repeat("b", 40)})
+			if resp.StatusCode != c.want {
+				t.Fatalf("status %d, want %d: %s", resp.StatusCode, c.want, body)
+			}
+			wantRefusalCode(t, "update", c.want, body)
+			stored, err := st.GetLayerConfig(context.Background(), "t", "own")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reset := stored.Mark == nil && stored.Commit == strings.Repeat("b", 40); reset != (c.want == http.StatusOK) {
+				t.Errorf("stored record %+v after status %d", stored.AttestationRecord, resp.StatusCode)
+			}
+		})
+	}
+}

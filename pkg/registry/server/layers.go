@@ -1816,6 +1816,20 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Spec: §4.7.11 (Mark reset), §7.3.1 — an update may carry the mark reset
+	// beside the policy members. It needs the layer write authorization
+	// above, as the reset of a reingest does, and its to_commit is refused on
+	// the terms of a reingest, above every field assignment and write.
+	var resetReq markResetRequest
+	if err := json.Unmarshal(body, &resetReq); err != nil {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		return
+	}
+	reset, err := markReset(resetReq, cfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		return
+	}
 	// spec: §7.3.1 — the repository credential rule, read against the stored
 	// source type and registered repo because an update never changes the
 	// remote. It runs above every field assignment and the secret rotation,
@@ -1901,8 +1915,9 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// spec: §7.3.1 — a patch that stores nothing writes no record and records
 	// no §8.1 event, so a body restating what the layer holds is answered 200
 	// with the unchanged layer object and leaves the audit stream reporting
-	// only changes that happened.
-	if layerConfigEqual(before, cfg) {
+	// only changes that happened. A mark reset is a write of its own.
+	changed := !layerConfigEqual(before, cfg)
+	if !changed && reset == nil {
 		writeJSON(w, http.StatusOK, LayerRegisterResponse{Layer: wireLayer(cfg), Warnings: e.responseWarnings(r.Context(), cfg)})
 		return
 	}
@@ -1910,7 +1925,11 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// keep the visibility) — an update that carries no visibility member
 	// keeps the stored visibility members, so a cycle's narrowing that
 	// landed after the read above stays in force.
-	stored, prior, err := e.writeUpdatedLayer(r.Context(), before, cfg, vis, trustConditional)
+	// Spec: §4.7.11 (Mark reset) — an update that carries the reset stores
+	// the policy, the cleared mark, and the recorded commit in its one write
+	// and takes no ingest claim.
+	write := &updateWrite{trustConditional: trustConditional, reset: reset}
+	stored, prior, err := e.writeUpdatedLayer(r.Context(), before, cfg, vis, write)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		// Spec: §7.3.1 (Writes on an unregistered layer) — an unregister
@@ -1932,7 +1951,12 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// spec §8.1: a config mutation (including a secret rotation) is an
 	// auditable layer.config_changed / layer.user_registered event. It
 	// records the visibility written against the visibility it replaced.
-	e.emitLayerEvent(r, prior, stored, "update", trustEventFields(before, cfg))
+	if changed {
+		e.emitLayerEvent(r, prior, stored, "update", trustEventFields(before, cfg))
+	}
+	if reset != nil {
+		e.emitMarkReset(r, cfg.ID, write.replaced, reset)
+	}
 	e.afterTrustWrite(r, before, true, cfg)
 	resp := LayerRegisterResponse{Layer: wireLayer(stored), Warnings: append(e.responseWarnings(r.Context(), stored), e.signedVisibilityWarning(r.Context(), prior, stored)...)}
 	// Return the freshly rotated secret once so the operator can register
@@ -2601,10 +2625,9 @@ type reingestRequest struct {
 	BreakGlass    bool     `json:"break_glass,omitempty"`
 	Justification string   `json:"justification,omitempty"`
 	Approvers     []string `json:"approvers,omitempty"`
-	// ResetAttestationMark and ToCommit request the §4.7.11 mark reset,
-	// which the cycle applies in the write that claims the layer.
-	ResetAttestationMark bool   `json:"reset_attestation_mark,omitempty"`
-	ToCommit             string `json:"to_commit,omitempty"`
+	// markResetRequest requests the §4.7.11 mark reset, which the cycle
+	// applies in the write that claims the layer.
+	markResetRequest
 }
 
 // reingest handles POST /v1/layers/reingest?id=ID, the §7.3.1 manual reingest
@@ -2675,7 +2698,7 @@ func (e *LayerEndpoint) reingest(w http.ResponseWriter, r *http.Request) {
 	}
 	// Spec: §4.7.11 (Mark reset) — the reset needs the layer write
 	// authority above, and the cycle applies it with its claim.
-	reset, err := markReset(body, cfg)
+	reset, err := markReset(body.markResetRequest, cfg)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return
