@@ -1306,7 +1306,7 @@ The command reports each artifact of the cycle:
 - Standard output carries one line per accepted and unchanged artifact, and a `removed: <id>` line per artifact the cycle soft-deleted because its folder is no longer in the source. A removed artifact does not change the exit status. [Remove an artifact](../managing/lifecycle#remove-an-artifact) describes recovery.
 - Standard error carries one line per conflicted or rejected artifact, with that artifact's identifier, its error code, and its reason.
 - Standard error also carries a `lint failures: <n>` line with the number of lint diagnostics the cycle raised.
-- When a later ingest of the layer took over before this one finished, standard error carries a `superseded:` line saying so. This ingest stopped at that point and recorded no reference, and the line does not change the exit status.
+- When a store write of the cycle stopped it before it finished, standard error carries a `superseded:` line naming the causes: a later ingest cycle of the layer, an unregister of the layer, or a change of its attestation record or trust policy. This ingest stopped at that point and recorded no reference, and the line does not change the exit status.
 - When the registry answers the request with an error, the command prints that error response on standard error instead of the per-artifact lines.
 
 | Exit code | Meaning |
@@ -1331,6 +1331,8 @@ podium layer update --id <id>
                     [--group <oidc-group>]... [--user <oidc-sub-or-email>]...
                     [--clear-groups] [--clear-users]
                     [<trust flags>] [--clear-trust-requirements] [--clear-trust-require-types]
+                    [--reset-attestation-mark [--to-commit <sha>]]
+podium layer update --id <id> --restore-trust-from <file>
 ```
 
 | Flag | Effect |
@@ -1354,6 +1356,9 @@ podium layer update --id <id>
 | Trust flags | The [trust policy flags](#trust-policy-flags) of `podium layer register`. |
 | `--clear-trust-requirements` | Remove the layer's trust requirements. Cannot be combined with `--trust-signer`, `--trust-public-key`, or `--trust-requirements-file`. |
 | `--clear-trust-require-types` | Remove the layer's `trust_require_types`. Cannot be combined with `--trust-require-type`. |
+| `--reset-attestation-mark` | Clear the layer's attestation mark and recorded commit in the update's write. See [Mark reset and policy restore](#mark-reset-and-policy-restore). |
+| `--to-commit <sha>` | With `--reset-attestation-mark`, record this full commit name. Refused on a `local` layer. |
+| `--restore-trust-from <file>` | Send the trust policy and the attested commit of the layer object of `--id` that `podium layer show <id>` wrote, with the mark reset. Cannot be combined with a trust flag, `--clear-trust-requirements`, `--clear-trust-require-types`, `--reset-attestation-mark`, or `--to-commit`. |
 
 #### Trust policy updates
 
@@ -1365,6 +1370,33 @@ podium layer update --id <id>
 - A trust flag that changes the policy of a layer declared in `registry.yaml` is refused with `registry.invalid_argument` and a message stating that the layer's trust policy is declared in `registry.yaml`, because the next start re-applies the declaration. Change the declaration instead.
 - While `PODIUM_LAYER_TRUST_DEFAULT` is `warn` or `require`, an update that leaves the layer with no `trust_mode` and no requirement is refused, and so is a registration without trust flags.
 - Changing the policy of an admin-defined layer requires the per-tenant `admin` role, and the owner of a user-defined layer can change its own.
+
+#### Mark reset and policy restore
+
+`--reset-attestation-mark` applies the [mark reset](../signing-and-attestation/registry/ingest#recover-from-a-refusal) with the update: the registry stores the trust policy the update carries, the cleared mark, and the commit that `--to-commit` names in one write, so the ingest cycle that a policy change requests reads all of them. The update takes no ingest claim.
+
+- The reset needs the authorization of a reset on `podium layer reingest`: the [layer write authorization](http-api#layer-write-authorization), and on a layer whose source is a filesystem path on the registry host the `admin` role under the [local-source authorization](http-api#local-source-authorization).
+- `--to-commit` without `--reset-attestation-mark` exits 2 before any request. The registry refuses a `--to-commit` on a layer whose source provider answers no lineage query, such as a `local` layer, one longer than 128 bytes, and one that is not 40 or 64 hexadecimal digits with `registry.invalid_argument`, and the command exits 1.
+- An update whose only flag is `--reset-attestation-mark` stores the reset, and requests no ingest cycle because the policy is unchanged.
+- An ingest cycle that claimed the layer before the update cannot write its mark over a reset that changed the stored mark, the recorded commit, or the trust policy. Its attestation record write reports the cycle superseded, and the content the cycle wrote before that point stays. [Recover from a refusal](../signing-and-attestation/registry/ingest#recover-from-a-refusal) lists every order of the update and a running cycle.
+- A freeze window does not block the update. The cycle the update requests is refused until the window ends, and the next cycle reads the stored reset.
+
+`--restore-trust-from <file>` reads the layer object of the layer that `--id` names, as `podium layer show <id>` wrote it, and sends its `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root`, with the mark reset. A member that the object omits or holds as `null` is cleared. When the object holds an `attested_commit` and its `source_type` is not `local`, the command sends it as the commit of the reset. For a `local` layer it sends no commit, so the update clears the mark and the recorded commit, and the next cycle that passes the layer step records the commit again. Save a layer's policy and restore it with its mark in one write:
+
+```
+podium layer show finance > finance.json
+podium layer update --id finance --restore-trust-from finance.json
+```
+
+The command exits 1 before any request, with a message that names the problem, when the file cannot be read or its content is refused:
+
+- the content is not one JSON object, such as an empty file, a JSON array, or an object followed by more data;
+- the object has no string `id`, or its `id` differs from `--id` byte for byte, which covers the output of `podium layer list`, a requirements file, and the object of another layer;
+- the object has no non-empty string `source_type`;
+- a policy member or `attested_commit` is not of the type the layer object gives it;
+- the `attested_commit` it would send is not 40 or 64 lowercase hexadecimal digits. Lower the value or remove the member, because the registry stores the commit in lowercase and a rewritten value would no longer match the saved object.
+
+A misuse of the flags exits 2 before any file is read: `--restore-trust-from` without a file, without `--id`, or beside a flag of the other form. For a layer of a custom source type whose provider answers no lineage query, the registry refuses the restored commit with `registry.invalid_argument`; remove `attested_commit` from the file before the restore.
 
 #### Repository credential updates
 

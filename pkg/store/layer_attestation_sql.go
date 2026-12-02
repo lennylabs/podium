@@ -24,11 +24,16 @@ func (s *SQLite) WriteLayerAttestation(ctx context.Context, tenantID, layerID, c
 	cond := ``
 	var condArgs []any
 	if w.Advance {
+		mode, reqs, types, root, err := policyColumns(w.ReadPolicy)
+		if err != nil {
+			return err
+		}
 		mark := normalizeMark(w.Mark)
 		q += `, attestation_mark = ?, attested_commit = CASE WHEN ? = '' THEN attested_commit ELSE ? END`
 		args = append(args, nullTimeText(&mark), w.Commit, w.Commit)
-		cond = ` AND attestation_mark IS ? AND attested_commit = ?`
-		condArgs = []any{nullTimeText(normalizedMarkPtr(w.ReadMark)), w.ReadCommit}
+		cond = ` AND attestation_mark IS ? AND attested_commit = ?
+			AND trust_mode = ? AND trust_requirements = ? AND trust_require_types = ? AND trust_layer_root = ?`
+		condArgs = []any{nullTimeText(normalizedMarkPtr(w.ReadMark)), w.ReadCommit, mode, reqs, types, root}
 	}
 	if v := w.Visibility; v != nil {
 		groups, users, pending, err := visibilityColumns(layerID, *v)
@@ -164,6 +169,10 @@ func (p *Postgres) WriteLayerAttestation(ctx context.Context, tenantID, layerID,
 	if err != nil {
 		return err
 	}
+	mode, reqs, types, root, err := policyColumns(w.ReadPolicy)
+	if err != nil {
+		return err
+	}
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return err
@@ -181,12 +190,14 @@ func (p *Postgres) WriteLayerAttestation(ctx context.Context, tenantID, layerID,
 			visibility_pending = CASE WHEN $13 THEN $18 ELSE visibility_pending END,
 			visibility_source = CASE WHEN $13 AND $19 <> '' THEN $19 ELSE visibility_source END
 		WHERE tenant_id = $8 AND id = $9 AND deleted_at IS NULL AND ingest_claim = $10
-			AND (NOT $5 OR (attestation_mark IS NOT DISTINCT FROM $11 AND attested_commit = $12))`,
+			AND (NOT $5 OR (attestation_mark IS NOT DISTINCT FROM $11 AND attested_commit = $12
+				AND trust_mode = $20 AND trust_requirements = $21 AND trust_require_types = $22 AND trust_layer_root = $23))`,
 		w.Status, details, w.Dropped, normalizeMark(w.CheckedAt),
 		w.Advance, normalizeMark(w.Mark), w.Commit,
 		tenantID, layerID, claim,
 		nullTimePG(normalizedMarkPtr(w.ReadMark)), w.ReadCommit,
-		w.Visibility != nil, vis.Visibility.Public, vis.Visibility.Organization, groups, users, pending, vis.Source))
+		w.Visibility != nil, vis.Visibility.Public, vis.Visibility.Organization, groups, users, pending, vis.Source,
+		mode, reqs, types, root))
 	if err != nil {
 		return err
 	}
