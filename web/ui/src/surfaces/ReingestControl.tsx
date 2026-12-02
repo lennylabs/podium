@@ -27,13 +27,14 @@ import type {
   MarkReset,
 } from '../api';
 import { ApiError } from '../api';
-import { constraintOf, isAttestationCode } from '../attestation';
+import { constraintOf, isAttestationCode, isCheckFailure } from '../attestation';
 import { FailureStatement } from '../components/AttestationMarks';
 import { layerAttestationTroubleshootingHref } from '../docs';
 import { abbreviateHash } from '../hash';
 import { clock, elapsed, stopwatch } from '../time';
 import { ReingestAttestation } from './LayerTrust';
 import type { ResetVerdict } from './trustfacts';
+import { nextStep } from './trustfacts';
 
 /** immutableViolation is the §6.10 code the registry answers with when every
  * artifact in the snapshot collided with a published version. Nothing was
@@ -239,7 +240,9 @@ export function ReingestStatus({
       {state.kind === 'frozen' && (
         <BreakGlassConfirmation layerID={layerID} error={state.error} onOverride={onStart} onCancel={onDismiss} />
       )}
-      {state.kind === 'refused' && <ReingestRefused error={state.error} onRetry={onStart} onDone={onDismiss} />}
+      {state.kind === 'refused' && (
+        <ReingestRefused layerID={layerID} error={state.error} onRetry={onStart} onDone={onDismiss} />
+      )}
     </>
   );
 }
@@ -1077,10 +1080,20 @@ function BreakGlassConfirmation({
  * words beside it, and the recovery at the band's right edge on the
  * statement's own line. Stacking those under each other gave one row's
  * refusal the height and the weight of a page-level failure. */
-function ReingestRefused({ error, onRetry, onDone }: { error: unknown; onRetry: () => void; onDone: () => void }) {
+function ReingestRefused({
+  layerID,
+  error,
+  onRetry,
+  onDone,
+}: {
+  layerID: string;
+  error: unknown;
+  onRetry: () => void;
+  onDone: () => void;
+}) {
   const envelope = error instanceof ApiError ? error : null;
-  if (envelope !== null && isAttestationCode(envelope.code)) {
-    return <AttestationRefused error={envelope} onRetry={onRetry} onDone={onDone} />;
+  if (envelope !== null && isCheckFailure(envelope.code, envelope.details)) {
+    return <AttestationRefused layerID={layerID} error={envelope} onRetry={onRetry} onDone={onDone} />;
   }
   return (
     <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reingest refused">
@@ -1117,31 +1130,48 @@ function ReingestRefused({ error, onRetry, onDone }: { error: unknown; onRetry: 
 }
 
 /** AttestationRefused is a reingest the §4.7.11 layer step refused under
- * `require`, or one whose trust policy could not be applied. Apart from the
- * attestation record the cycle stored nothing, so the band says that, and it
- * states the failure the way the layer's trust detail does: the sentence
- * first and the code under it, linked to the page that gives the fix. The
- * envelope's message is the registry's own wording of the same failure, and
- * it stays on the band for a reader comparing it with a log line (§13.10). */
+ * `require`, one whose trust policy could not be applied, or one whose Git
+ * fetch reached PODIUM_GIT_FETCH_TIMEOUT. It states the failure the way the
+ * layer's trust detail does: the sentence first, the code under it linked to
+ * the page that gives the fix, and the next step `podium layer show` prints
+ * for the same code and constraint. The envelope's message is the registry's
+ * own wording of the same failure, and it stays on the band for a reader
+ * comparing it with a log line (§13.10).
+ *
+ * Apart from the attestation record, an attestation refusal stored nothing,
+ * so the band says that. A fetch that reached its deadline stored no
+ * artifact either, and the served artifacts are unaffected (§7.3.1), but
+ * under `warn` or `require` the cycle wrote the layer's attestation record
+ * with the failure (§4.7.11), so the band does not say the layer is
+ * unchanged. */
 function AttestationRefused({
+  layerID,
   error,
   onRetry,
   onDone,
 }: {
+  layerID: string;
   error: ApiError;
   onRetry: () => void;
   onDone: () => void;
 }) {
+  const constraint = constraintOf(error.details);
+  const step = nextStep(error.code, constraint).replaceAll('<id>', layerID);
   return (
     <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reingest refused">
       <Badge tone="danger">REFUSED</Badge>
       <div className="banner-text">
-        <p className="banner-title">The registry refused this reingest and stored nothing.</p>
-        <FailureStatement
-          code={error.code}
-          constraint={constraintOf(error.details)}
-          href={layerAttestationTroubleshootingHref}
-        />
+        <p className="banner-title">
+          {isAttestationCode(error.code)
+            ? 'The registry refused this reingest and stored nothing.'
+            : 'The registry refused this reingest and stored no artifact.'}
+        </p>
+        <FailureStatement code={error.code} constraint={constraint} href={layerAttestationTroubleshootingHref} />
+        {step !== '' && (
+          <p className="banner-detail" data-testid="reingest-next-step">
+            {step}
+          </p>
+        )}
         <p className="banner-detail quiet">{error.message}</p>
       </div>
       <div className="banner-actions">
@@ -1183,11 +1213,11 @@ export function resetOutcomeText(applied: ResetVerdict, reset: MarkReset): strin
 /** ResetRefusal states a refused request that carried a mark reset: the
  * failure as a sentence with its code linked to the troubleshooting section,
  * and then what the layer record read after the refusal says about the
- * reset. An attestation code takes its own sentence and keeps the registry's
- * message under it, a freeze window is named as one, and any other code is a
- * refusal whose message is the sentence. The reset's confirmation and the
- * row's refusal band both draw it, so a refused reset reads the same in
- * both. */
+ * reset. An attestation code, and a Git fetch that reached its deadline, takes
+ * its own sentence and keeps the registry's message under it, a freeze window
+ * is named as one, and any other code is a refusal whose message is the
+ * sentence. The reset's confirmation and the row's refusal band both draw
+ * it, so a refused reset reads the same in both. */
 export function ResetRefusal({
   error,
   reset,
@@ -1200,7 +1230,7 @@ export function ResetRefusal({
   const envelope = error instanceof ApiError ? error : null;
   const code = envelope?.label ?? 'registry.unavailable';
   const message = envelope !== null ? envelope.message : String(error);
-  const attestation = envelope !== null && isAttestationCode(envelope.code);
+  const attestation = envelope !== null && isCheckFailure(envelope.code, envelope.details);
   const sentence = envelope?.code === frozen ? 'A freeze window is open.' : message;
   return (
     <>

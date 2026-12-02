@@ -18,6 +18,24 @@ export function isAttestationCode(code: string): boolean {
   return code.startsWith('ingest.attestation_');
 }
 
+/** fetchDeadline is the `details.constraint` of an ingest.source_unreachable
+ * failure whose Git fetch reached PODIUM_GIT_FETCH_TIMEOUT (§7.3.1, Git
+ * fetch). */
+const fetchDeadline = 'fetch_deadline';
+
+/** isCheckFailure reports whether a refusal is a failure the layer's
+ * attestation record states, and so a failure the layer's trust detail
+ * states with a sentence, a next step, and a troubleshooting link: an
+ * attestation code, or the Git fetch that reached its deadline, which is the
+ * only source failure the record holds (§4.7.11, Attestation record). Any
+ * other ingest.source_unreachable refusal is a source failure the record
+ * does not hold.
+ *
+ * Spec: §4.7.11 (Attestation record), §7.3.1 (Git fetch) */
+export function isCheckFailure(code: string, details: Record<string, unknown> | null | undefined): boolean {
+  return isAttestationCode(code) || (code === 'ingest.source_unreachable' && constraintOf(details) === fetchDeadline);
+}
+
 /** constraintOf reads `details.constraint`, which keys the cause and the next
  * step of a code. A details object that carries none, or carries a value of
  * another kind, keys the code alone. */

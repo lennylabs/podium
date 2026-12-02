@@ -610,6 +610,24 @@ describe('a refused reset the row states', () => {
     );
     expect(within(band).getByRole('button', { name: 'Open the reset confirmation' })).toBeTruthy();
   });
+
+  it('states a fetch that reached its deadline by its cause, as the trust detail does', async () => {
+    // Spec: §4.7.11 (Attestation record), §7.3.1 (Git fetch).
+    const band = await stopWaitingThenRefuse([[staleLayer('team-ops')]], {
+      status: 502,
+      body: {
+        code: 'ingest.source_unreachable',
+        message: 'the Git fetch reached PODIUM_GIT_FETCH_TIMEOUT',
+        details: { constraint: 'fetch_deadline', operation: 'lineage_query', depth: 64 },
+      },
+    });
+    const failure = within(band).getByTestId('attest-failure');
+    expect(failure.children[0].textContent).toBe(
+      'The Git fetch reached its deadline before the history answered the lineage check.',
+    );
+    expect(failure.children[1].textContent).toBe('ingest.source_unreachable · fetch_deadline');
+    expect(band.textContent).toContain('the Git fetch reached PODIUM_GIT_FETCH_TIMEOUT');
+  });
 });
 
 describe('the result', () => {
