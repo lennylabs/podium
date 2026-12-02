@@ -33,6 +33,8 @@ interface Stub {
   hangs?: boolean;
   /** fails rejects the request as a network failure does. */
   fails?: boolean;
+  /** after holds the answer until the promise settles. */
+  after?: Promise<void>;
 }
 
 type Answer = Stub | ((init: RequestInit | undefined) => Stub);
@@ -61,12 +63,12 @@ function stubRegistry(answers: Record<string, Answer>): void {
       if (stub.fails === true) {
         return Promise.reject(new TypeError('Failed to fetch'));
       }
-      return Promise.resolve(
+      const response = () =>
         new Response(stub.raw ?? JSON.stringify(stub.body ?? {}), {
           status: stub.status ?? 200,
           headers: { 'content-type': stub.raw === undefined ? 'application/json' : 'text/html' },
-        }),
-      );
+        });
+      return stub.after === undefined ? Promise.resolve(response()) : stub.after.then(response);
     }),
   );
 }
@@ -775,6 +777,28 @@ describe("the layer panel's coverage link", () => {
     const loading = await screen.findByText('Loading the layers.');
     expect(screen.queryByLabelText('Layer panel')).toBeNull();
     expect(loading.closest('section')?.getAttribute('aria-busy')).toBe('true');
+  });
+
+  // A keyboard reader who reaches the link while the list loads keeps focus
+  // on it when the list answers: the head draws the link in one slot in
+  // every state, so the panel keeps the same node rather than mounting a new
+  // one and leaving focus on the document body.
+  it('keeps the same focused link when the layer list answers', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    stubRegistry({ '/v1/layers': { body: { layers: [{ id: 'team-tools', source_type: 'git', order: 0 }] }, after: held } });
+    panel();
+    await screen.findByText('Loading the layers.');
+    const link = screen.getByTestId('coverage-link');
+    link.focus();
+    expect(document.activeElement).toBe(link);
+    release();
+    await screen.findByLabelText('Layer panel');
+    await screen.findByTestId('recoverable-link');
+    expect(screen.getByTestId('coverage-link')).toBe(link);
+    expect(document.activeElement).toBe(link);
   });
 
   it('stands where the layer list failed', async () => {

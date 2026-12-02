@@ -139,13 +139,23 @@ function drawn(text: string): Outcome {
  * columns. The panel renders it whether or not the layer list read answered,
  * because the heading is what names the page. A read in flight or refused
  * leaves the action row the coverage link alone, because every other action
- * acts on the list. */
+ * acts on the list.
+ *
+ * The head draws the coverage link itself, in one slot of the row that
+ * every state shares, after `lead` and before `children`. React then keeps
+ * the same node when the list answers, so a keyboard reader who reached the
+ * link while the list was loading keeps focus on it. A link passed in by
+ * each state stood at a different position among its siblings in each, and
+ * was remounted. */
 function PanelHead({
   heading,
+  lead,
   children,
 }: {
   heading: RefObject<HTMLHeadingElement | null>;
-  /** The panel's actions. A caller that passes none draws no action row. */
+  /** lead is the action that comes before the coverage link. */
+  lead?: ReactNode;
+  /** children are the actions that follow the coverage link. */
   children?: ReactNode;
 }) {
   return (
@@ -165,7 +175,11 @@ function PanelHead({
           other copy first. The order below sets precedence.
         </p>
       </div>
-      {children !== undefined && <div className="panel-actions">{children}</div>}
+      <div className="panel-actions">
+        {lead}
+        <CoverageLink />
+        {children}
+      </div>
     </div>
   );
 }
@@ -342,9 +356,7 @@ export function LayerPanel({
   if (layers.loading && layers.value === null) {
     return (
       <section className="surface" aria-busy="true">
-        <PanelHead heading={heading}>
-          <CoverageLink />
-        </PanelHead>
+        <PanelHead heading={heading} />
         <Loading label="Loading the layers." />
       </section>
     );
@@ -359,9 +371,7 @@ export function LayerPanel({
   if (layers.error !== null) {
     return (
       <section className="surface" aria-label="Layer panel">
-        <PanelHead heading={heading}>
-          <CoverageLink />
-        </PanelHead>
+        <PanelHead heading={heading} />
         {runProgress}
         {runReport}
         <ErrorState error={layers.error} onRetry={reloadPanel} />
@@ -621,13 +631,16 @@ export function LayerPanel({
       {/* The title, what a layer is, and the panel's actions share one row:
           the description states what the reader is looking at before the
           first row of the table asks them to infer it from the columns. */}
-      <PanelHead heading={heading}>
-        {/* The recoverable link leads the row and states how much is still
-            restorable, because that count is the one piece of panel state
-            naming something on its way to being erased. The count is stated
-            only where there is something to recover: a zero beside the link
-            reads as a figure the operator has to act on, and the surface
-            behind the link already states that nothing is recoverable. */}
+      {/* The recoverable link leads the row and states how much is still
+          restorable, because that count is the one piece of panel state
+          naming something on its way to being erased. The count is stated
+          only where there is something to recover: a zero beside the link
+          reads as a figure the operator has to act on, and the surface
+          behind the link already states that nothing is recoverable. The
+          head draws the coverage link after it. */}
+      <PanelHead
+        heading={heading}
+        lead={
           <a
             className="button link-action"
             data-testid="recoverable-link"
@@ -641,7 +654,8 @@ export function LayerPanel({
             ↺ Recently unregistered
             <RecoverableCount read={recoverable} />
           </a>
-          <CoverageLink />
+        }
+      >
           {mayRegister && (
             <button
               type="button"
