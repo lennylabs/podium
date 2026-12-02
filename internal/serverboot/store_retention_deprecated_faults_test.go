@@ -63,8 +63,8 @@ func TestStoreRetention_DeprecatedPurgeAndMarkFailures(t *testing.T) {
 		rows, _ := st.ListManifestsIncludingDeleted(ctx, "t")
 		got = append(got, fmt.Sprintf("%s kept=%d", tc.name, len(rows)))
 	}
-	reread := storeRetention{st: retentionFaults{Store: newStore(), fail: "manifests"}, vec: vectortest.NewManaged(8)}.
-		deletePurgedVersions(ctx, "t", store.RemovedRows{Versions: []store.ManifestRecord{deprecatedRow("L", "a")}})
+	_, reread := storeRetention{st: retentionFaults{Store: newStore(), fail: "manifests"}, vec: vectortest.NewManaged(8)}.
+		deletePurgedVersions(ctx, "t", []store.ManifestRecord{deprecatedRow("L", "a")})
 	got = append(got, fmt.Sprintf("re-read failed=%v", reread != nil))
 
 	vec := vectortest.NewManaged(8)

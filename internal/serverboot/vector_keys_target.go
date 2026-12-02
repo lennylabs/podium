@@ -1,7 +1,9 @@
 package serverboot
 
 import (
+	"context"
 	"fmt"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/vector"
@@ -80,9 +82,20 @@ func vectorDatabases(cfg *Config, sqliteFile bool) []vectorDatabase {
 	if cfg.storeType != "postgres" {
 		return nil
 	}
+	timeout := time.Duration(cfg.pgvectorSetupTimeout) * time.Second
+	if timeout <= 0 {
+		timeout = vector.DefaultPgVectorSetupTimeout
+	}
 	pg := func(dsn, what, setting string) vectorDatabase {
 		return vectorDatabase{id: "pg:" + dsn, what: what, setting: setting, table: "vec_artifacts",
-			open: func() (keyMigratorCloser, error) { return vector.OpenPgVectorForKeys(dsn) }}
+			open: func() (keyMigratorCloser, error) {
+				// PODIUM_PGVECTOR_SETUP_TIMEOUT_SECONDS bounds the connection
+				// and the statements, so a database that does not answer
+				// does not hold the start until the TCP timeout.
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				return vector.OpenPgVectorForKeys(ctx, dsn)
+			}}
 	}
 	out := []vectorDatabase{pg(cfg.postgresDSN, "the metadata database", "PODIUM_POSTGRES_DSN")}
 	if cfg.pgvectorDSN != "" && cfg.pgvectorDSN != cfg.postgresDSN {

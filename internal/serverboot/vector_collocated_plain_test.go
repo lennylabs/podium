@@ -18,7 +18,7 @@ type plainProvider struct{ vector.Provider }
 func TestCollocatedDomainVectorPut_PlainBackend(t *testing.T) {
 	ctx := context.Background()
 	mem := vector.NewMemory(8)
-	civ := buildCollocatedVectorIngest(plainProvider{mem}, topicEmbedder{}, false)
+	civ := buildCollocatedVectorIngest(plainProvider{mem}, topicEmbedder{}, false, nil)
 	v := make([]float32, 8)
 	v[0] = 1
 	if err := civ.DomainVectorPut(ctx, "t", "pub", "finance", v); err != nil {

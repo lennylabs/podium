@@ -106,32 +106,35 @@ func (r storeRetention) purgeTenantRows(ctx context.Context, kind purgeKind, ten
 		return 0
 	}
 	if n > 0 {
-		r.deleteDrainedVectors(ctx, func() error { return r.deletePurgedVersions(ctx, tenant, due) })
+		r.redeletePurgedVersions(ctx, tenant, due.Versions)
 	}
 	return n
 }
 
-// deletePurgedVersions deletes the vector of each selected version that the
-// purge removed, under its layer. A version the purge kept, because an
-// ingest stored it again, keeps its vector.
-func (r storeRetention) deletePurgedVersions(ctx context.Context, tenant string, due store.RemovedRows) error {
+// deletePurgedVersions deletes the vector of each given version whose row is
+// gone, under its layer, and returns the versions whose deletion it started.
+// A version whose row exists, because the purge kept it or a registration or
+// an ingest stored it again, keeps its vector.
+func (r storeRetention) deletePurgedVersions(ctx context.Context, tenant string, versions []store.ManifestRecord) ([]store.ManifestRecord, error) {
 	rows, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	kept := make(map[[3]string]bool, len(rows))
 	for _, m := range rows {
 		kept[[3]string{m.Layer, m.ArtifactID, m.Version}] = true
 	}
-	for _, m := range due.Versions {
+	var deleted []store.ManifestRecord
+	for _, m := range versions {
 		if kept[[3]string{m.Layer, m.ArtifactID, m.Version}] {
 			continue
 		}
+		deleted = append(deleted, m)
 		if err := r.vec.Delete(ctx, tenant, m.Layer, m.ArtifactID, m.Version); err != nil {
-			return err
+			return deleted, err
 		}
 	}
-	return nil
+	return deleted, nil
 }
 
 // servedVectorWriter writes again the vectors of the rows the store serves

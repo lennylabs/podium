@@ -59,7 +59,7 @@ func KeyMigrationError(label string, err error) error {
 	var unreachable *store.VectorUnavailableError
 	switch {
 	case errors.As(err, &unreachable):
-		return fmt.Errorf("config.vector_store_unavailable: the key migration part %s of the store %s cannot run: %v; a part is recorded only after the run has checked every database where the key migration looks for a vector table, so this run wrote nothing; make the database reachable and start the registry again, or run podium-server layer-keys migrate",
+		return fmt.Errorf("config.vector_store_unavailable: the key migration part %s of the store %s cannot run: %v; a part is recorded only after the run has checked every database where the key migration looks for a vector table, so this run wrote nothing; make the database reachable, or correct or unset the variable that names it, such as PODIUM_PGVECTOR_DSN, when the deployment keeps no vector table there",
 			unreachable.Record, label, unreachable.Err)
 	case errors.As(err, &newer):
 		return fmt.Errorf("config.store_from_newer_release: the store %s records the key migration %s, which this release does not know, so a newer release has migrated it and this release cannot run on it; run that release, or restore the backup taken before the upgrade to that release and run this one on the restored store; this run wrote nothing",

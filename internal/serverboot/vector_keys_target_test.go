@@ -1,6 +1,7 @@
 package serverboot
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -48,7 +49,7 @@ func TestVectorKeyTarget(t *testing.T) {
 		{"memory store", Config{storeType: "memory", vectorBackend: "memory"}, vector.NewMemory(4), "tables=[] unreachable=[]"},
 	}
 	if dsn := os.Getenv("PODIUM_POSTGRES_DSN"); dsn != "" {
-		pg, err := vector.OpenPgVectorForKeys(dsn)
+		pg, err := vector.OpenPgVectorForKeys(context.Background(), dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,7 +92,8 @@ func TestVectorKeyTarget(t *testing.T) {
 // where the key migration looks while a vector-keys-1 part lacks its record
 // refuses with config.vector_store_unavailable, in one message that names
 // the part, the database, the setting that locates it, the table, and the
-// next step, and says the run wrote nothing.
+// two remedies, and says the run wrote nothing; it does not send the operator
+// to the command that refuses the same way.
 // Matrix: §6.10 (config.vector_store_unavailable)
 func TestKeyMigrationError_VectorStoreUnavailable(t *testing.T) {
 	cause := vectorDatabaseError("the pgvector database", "PODIUM_PGVECTOR_DSN", "vec_artifacts", errors.New("connection refused"))
@@ -99,7 +101,7 @@ func TestKeyMigrationError_VectorStoreUnavailable(t *testing.T) {
 	want := "config.vector_store_unavailable: the key migration part vector-keys-1/key of the store postgres cannot run: " +
 		"the pgvector database, which PODIUM_PGVECTOR_DSN locates and where the key migration looks for the vec_artifacts table, did not open: connection refused; " +
 		"a part is recorded only after the run has checked every database where the key migration looks for a vector table, so this run wrote nothing; " +
-		"make the database reachable and start the registry again, or run podium-server layer-keys migrate"
+		"make the database reachable, or correct or unset the variable that names it, such as PODIUM_PGVECTOR_DSN, when the deployment keeps no vector table there"
 	if err.Error() != want {
 		t.Errorf("got  %s\nwant %s", err, want)
 	}

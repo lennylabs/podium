@@ -157,13 +157,14 @@ func (r storeRetention) purgeOne(ctx context.Context, tenant, layerID string, cu
 		r.deferPurge(ctx, purgeOfLayer, tenant, layerID, err)
 		return false
 	}
+	versions := r.layerVersions(ctx, tenant, layerID)
 	ok, err := r.st.PurgeExpiredLayer(ctx, tenant, layerID, cutoff)
 	if err != nil {
 		logRetentionErr(fmt.Sprintf("purge layer %s of tenant %s", layerID, tenant), err)
 		return false
 	}
 	if ok {
-		r.deleteDrainedVectors(ctx, func() error { return r.vec.DeleteLayer(ctx, tenant, layerID) })
+		r.redeletePurgedVersions(ctx, tenant, versions)
 	}
 	return ok
 }
@@ -203,25 +204,59 @@ func (r storeRetention) deleteLayerVectors(ctx context.Context, tenant, layerID 
 	return nil
 }
 
-// deleteDrainedVectors runs del again after a purge transaction on a managed
-// backend whose IDs the per-layer keys changed. The re-key drain can write a
-// purged row's vector under its new ID after the purge deleted the row's
-// vectors and finish before the purge transaction removes the row and its
-// entry, which leaves that vector with no row; deleting the purged rows'
-// vectors again once the rows are gone removes it. A failure is logged: such
-// a vector matches no search, because no servable row holds its key.
+// rekeyedBackend reports whether the backend is a managed one whose IDs the
+// per-layer keys changed, where the re-key drain runs.
+func (r storeRetention) rekeyedBackend() bool {
+	if r.vec == nil {
+		return false
+	}
+	_, ok := vector.OldIDsOf(r.vec)
+	return ok
+}
+
+// layerVersions returns, on a backend where the re-key drain runs, the
+// versions the layer holds before its purge, for redeletePurgedVersions. A
+// failed read is logged and the purge deletes nothing again.
+func (r storeRetention) layerVersions(ctx context.Context, tenant, layerID string) []store.ManifestRecord {
+	if !r.rekeyedBackend() {
+		return nil
+	}
+	rows, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
+	if err != nil {
+		logRetentionErr("read the versions of layer "+layerID+" of tenant "+tenant, err)
+		return nil
+	}
+	var out []store.ManifestRecord
+	for _, m := range rows {
+		if m.Layer == layerID {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// redeletePurgedVersions runs after a purge transaction on a managed backend
+// whose IDs the per-layer keys changed. The re-key drain can write a purged
+// row's vector under its new ID after the purge deleted the row's vectors
+// and finish before the purge transaction removes the row and its entry,
+// which leaves that vector with no row. It deletes the vector of each purged
+// version whose row is still gone, read in the same pass, so a version that a
+// registration or an ingest stored again after the purge keeps the vector
+// its write produced; it then writes again the vector of each deleted version
+// that the store serves by then, so a row stored again between the read and
+// the delete does not stay without its vector. A failure is logged: such a
+// vector matches no search, because no servable row holds its key.
 //
 // Spec: §8.4, §13.4 (Key migrations)
-func (r storeRetention) deleteDrainedVectors(ctx context.Context, del func() error) {
-	if r.vec == nil {
+func (r storeRetention) redeletePurgedVersions(ctx context.Context, tenant string, versions []store.ManifestRecord) {
+	if len(versions) == 0 || !r.rekeyedBackend() {
 		return
 	}
-	if _, ok := vector.OldIDsOf(r.vec); !ok {
-		return
-	}
-	if err := del(); err != nil {
+	deleted, err := r.deletePurgedVersions(ctx, tenant, versions)
+	if err != nil {
 		log.Printf("store retention: delete the vectors of purged rows again: %s", r.redact.text(err))
 	}
+	r.rewriteServedVectors(ctx, tenant, store.RemovedRows{Versions: deleted})
 }
 
 // purgeKind names the purge a deferral holds back, in the layer.purge_deferred

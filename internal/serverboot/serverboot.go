@@ -1356,7 +1356,7 @@ func run(ctx context.Context, stop func()) error {
 	// value (managed/outbox backend, self-embedding backend, or no vector
 	// backend) writes no vector inline; the outbox or self-embed path handles
 	// those.
-	collocatedVec := buildCollocatedVectorIngest(vecProvider, embedProvider, useVectorOutbox)
+	collocatedVec := buildCollocatedVectorIngest(vecProvider, embedProvider, useVectorOutbox, st)
 	// §7.3.1: with PODIUM_LINT_SEMANTIC_OVERLAP on, every reingest path
 	// computes and reports semantic overlap after its writes on a collocated
 	// backend; a managed backend computes when the outbox writes the vector.
