@@ -153,12 +153,20 @@ func tenantKeys(ctx context.Context, q keyTx, dialect, manifests, domains, tenan
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	held := map[[2]string]bool{}
+	if dialect == `$` {
+		// An org schema that an earlier release provisioned in part may hold
+		// no DOMAIN.md table, and then no DOMAIN.md vector has a record.
+		exists, err := pgRelationExists(ctx, q, domains)
+		if err != nil || !exists {
+			return keys, held, err
+		}
+	}
 	rows, err = q.QueryContext(ctx, `SELECT layer, path FROM `+domains+` WHERE tenant_id = `+ph, tenantID)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	held := map[[2]string]bool{}
 	for rows.Next() {
 		var layer, path string
 		if err := rows.Scan(&layer, &path); err != nil {

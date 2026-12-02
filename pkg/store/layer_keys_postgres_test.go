@@ -259,8 +259,14 @@ func TestLayerKeys_PostgresNewStoreAndTenantCreation(t *testing.T) {
 // server's default max_locks_per_transaction.
 func TestLayerKeys_PostgresManyTenants(t *testing.T) {
 	ctx := context.Background()
-	p := openPG(t, pgDatabase(t, "postgres-main.sql"))
+	dsn := pgDatabase(t, "postgres-main.sql")
+	p := openPG(t, dsn)
 	const n = 300
+	var seeds []vkSeed
+	for i := range n {
+		seeds = append(seeds, vkSeed{fmt.Sprintf("t%03d", i), "x", "1.0.0"})
+	}
+	v := pgOldVectors(t, dsn, seeds)
 	var b strings.Builder
 	for i := range n {
 		s := fmt.Sprintf("org_t%03d", i)
@@ -281,10 +287,14 @@ func TestLayerKeys_PostgresManyTenants(t *testing.T) {
 	if err := p.db.QueryRow(`SHOW max_locks_per_transaction`).Scan(&locks); err != nil {
 		t.Fatal(err)
 	}
-	report, err := p.MigrateKeys(ctx, true, VectorKeyTarget{})
+	report, err := p.MigrateKeys(ctx, true, VectorKeyTarget{Collocated: v})
 	got, gerr := p.GetManifest(ctx, "t299", "team", "x", "1.0.0")
-	if err != nil || len(report.Parts) != 2*(n+3) || gerr != nil || got.ContentHash != "h" {
-		t.Errorf("%d tenants under max_locks_per_transaction=%s: %d parts, %v; t299 x = %v %v", n, locks, len(report.Parts), err, got, gerr)
+	var layered int
+	if err := v.DB().QueryRow(`SELECT COUNT(*) FROM vec_artifacts WHERE layer = 'team'`).Scan(&layered); err != nil {
+		t.Fatal(err)
+	}
+	if err != nil || len(report.Parts) != 2*(n+3) || gerr != nil || got.ContentHash != "h" || layered != n {
+		t.Errorf("%d tenants under max_locks_per_transaction=%s: %d parts, %v; t299 x = %v %v; %d vectors given their layer", n, locks, len(report.Parts), err, got, gerr, layered)
 	}
 }
 
