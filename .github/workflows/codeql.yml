@@ -1,14 +1,15 @@
 name: codeql
 
-# GitHub's built-in static analysis. Runs on every PR + push to main,
+# GitHub's built-in static analysis. Runs on every PR into and push to main
+# or a feature/** branch,
 # plus a weekly scan so advisories that affect previously-clean code
 # surface even on quiet weeks.
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "feature/**"]
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   schedule:
     - cron: '0 4 * * 1'   # Mondays at 04:00 UTC
 

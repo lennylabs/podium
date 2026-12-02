@@ -36,5 +36,5 @@ A branch with many commits is not on its own a reason to squash when each commit
 
 ## Where this rule applies
 
-- Every pull request merged into `main` or a `release/*` branch.
+- Every pull request merged into `main`, a `release/*` branch, or a `feature/*` branch.
 - Agents, workflows, and skills that merge pull requests, and the reviewers they start before a merge.
