@@ -49,7 +49,13 @@ type SourceIngestOptions struct {
 	Embedder        EmbedderFunc
 	VectorPut       VectorPutFunc
 	DomainVectorPut DomainVectorPutFunc
-	PublishEvent    EventEmitter
+	// DomainVectorDelete deletes a layer's stale DOMAIN.md embedding. See
+	// ingest.Request.DomainVectorDelete.
+	DomainVectorDelete DomainVectorDeleteFunc
+	// VectorDelete removes the vectors of the versions the §4.6 takeover
+	// deleted. See ingest.Request.VectorDelete.
+	VectorDelete VectorDeleteFunc
+	PublishEvent EventEmitter
 	// AuditEmit, when non-nil, receives §8.1 audit events the
 	// orchestrator and ingest pipeline produce (artifact.published,
 	// layer.ingested, layer.history_rewritten, freeze.break_glass).
@@ -272,7 +278,9 @@ func runClaimedCycle(ctx context.Context, st store.Store, provider source.Provid
 		Linter:                     opts.Linter,
 		Embedder:                   opts.Embedder,
 		VectorPut:                  opts.VectorPut,
+		VectorDelete:               opts.VectorDelete,
 		DomainVectorPut:            opts.DomainVectorPut,
+		DomainVectorDelete:         opts.DomainVectorDelete,
 		PublishEvent:               opts.PublishEvent,
 		AuditEmit:                  opts.AuditEmit,
 		CallerID:                   opts.CallerID,

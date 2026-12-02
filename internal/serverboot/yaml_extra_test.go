@@ -49,9 +49,7 @@ func TestReadYAMLConfig_ValidFile(t *testing.T) {
 }
 
 func TestApplyYAML_PopulatesEmptyFields(t *testing.T) {
-	t.Setenv("PODIUM_PUBLIC_MODE", "")
-	t.Setenv("PODIUM_REGISTRY_STORE", "")
-	t.Setenv("PODIUM_OBJECT_STORE", "")
+	clearOverlayEnv(t)
 	publicTrue := true
 	c := &Config{
 		bind:           "127.0.0.1:8080", // default; should accept YAML override

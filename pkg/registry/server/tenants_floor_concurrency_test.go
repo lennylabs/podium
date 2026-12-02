@@ -48,6 +48,14 @@ func (changingTenantStore) UpdateTenantIf(context.Context, store.Tenant, store.T
 // returns the URL of the acme.com tenant.
 func floorTenantServer(t *testing.T, st store.Store, mem *store.Memory) string {
 	t.Helper()
+	return floorTenantServerOver(t, core.New(st, "default", nil), mem)
+}
+
+// floorTenantServerOver seeds mem, the store under reg, with the default and
+// acme.com tenants and the operator grant, boots a multi-tenant server over
+// reg as the operator, and returns the URL of the acme.com tenant.
+func floorTenantServerOver(t *testing.T, reg *core.Registry, mem *store.Memory) string {
+	t.Helper()
 	ctx := context.Background()
 	if err := mem.CreateTenant(ctx, store.Tenant{ID: "default", Name: "default"}); err != nil {
 		t.Fatal(err)
@@ -59,7 +67,7 @@ func floorTenantServer(t *testing.T, st store.Store, mem *store.Memory) string {
 	if err := mem.CreateTenant(ctx, store.Tenant{ID: target, Name: "acme.com"}); err != nil {
 		t.Fatal(err)
 	}
-	srv := server.New(core.New(st, "default", nil),
+	srv := server.New(reg,
 		server.WithIdentityResolver(func(*http.Request) layer.Identity { return operatorCaller }),
 		server.WithTenantRouter(func(context.Context, string) (store.Tenant, bool) { return store.Tenant{ID: "default"}, true }, true),
 	)

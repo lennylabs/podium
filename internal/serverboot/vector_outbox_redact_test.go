@@ -29,7 +29,7 @@ const (
 // backend that echoes its request can.
 type leakyVector struct{ *vector.Memory }
 
-func (leakyVector) Put(context.Context, string, string, string, []float32) error {
+func (leakyVector) Put(context.Context, string, string, string, string, []float32) error {
 	return errors.New("vector: backend unreachable: open " + redactTestDSN + " (" + redactTestKVDSN + "): " +
 		`Put "https://` + redactTestURLUser + ":" + redactTestURLToken + "@weaviate.example/v1/objects?api_key=" + redactTestQuery +
 		`": dial tcp: connection refused; upstream said: invalid key ` + redactTestAPIKey)
@@ -60,14 +60,14 @@ func TestVectorOutbox_ErrorTextCarriesNoCredential(t *testing.T) {
 	}
 	rec := store.ManifestRecord{TenantID: "default", ArtifactID: "fin/a", Version: "1.0.0", ContentHash: "sha256:a", Type: "agent", Description: "d"}
 	pending := store.VectorPending{TenantID: "default", ArtifactID: "fin/a", Version: "1.0.0", Text: "d", EnqueuedAt: time.Now().UTC(), NextRetryAt: time.Now().UTC()}
-	if err := st.PutManifestWithVectorPending(ctx, rec, pending); err != nil {
+	if err := st.PutManifestWithVectorPending(ctx, rec, pending, ""); err != nil {
 		t.Fatalf("PutManifestWithVectorPending: %v", err)
 	}
 	cfg := &Config{
 		postgresDSN: redactTestDSN, pgvectorDSN: redactTestKVDSN, openaiAPIKey: redactTestAPIKey,
 		vectorOutboxInterval: 3600, vectorOutboxBatch: 10,
 	}
-	startVectorOutboxWorker(ctx, cfg, st, leakyVector{vector.NewMemory(4)}, fakeEmbedder{dim: 4}, nil, nil, "default", nil)
+	startVectorOutboxWorker(ctx, cfg, st, leakyVector{vector.NewMemory(4)}, fakeEmbedder{dim: 4}, nil, nil, "default", nil, &backgroundWriters{})
 
 	const drainLine = "vector outbox: drain fin/a@1.0.0 failed"
 	var lastError string

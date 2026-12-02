@@ -463,8 +463,9 @@ func (s *Server) Handler() http.Handler {
 	// request never reaches the audit emitter or a handler), then §8.1:
 	// attach per-request audit metadata (trace id + structured caller
 	// identity) to every request context so read events emitted by the core
-	// and the HTTP write handlers carry it.
-	return s.withLatencyObserver(s.withIdentityVerification(s.withTenantRouting(s.withAuditMetaMiddleware(s.withReadOnlyHeaders(mux)))))
+	// and the HTTP write handlers carry it. §7.2: every response, a refusal
+	// included, is marked private to the caller's cache first.
+	return PrivateCaching(s.withLatencyObserver(s.withIdentityVerification(s.withTenantRouting(s.withAuditMetaMiddleware(s.withReadOnlyHeaders(mux))))))
 }
 
 // withTenantRouting resolves a multi-tenant request's tenant from the caller's
@@ -775,13 +776,17 @@ type LargeResourceLink struct {
 // field order mirrors the spec example: code, message, details,
 // retryable, suggested_action. Details carries machine-readable context
 // for codes whose spec example includes it (for example runtime_iss for
-// auth.untrusted_runtime); it is omitted when empty.
+// auth.untrusted_runtime); it is omitted when empty. TraceID is set on the
+// envelope of a failure inside the registry, whose underlying error is
+// logged under the same trace ID rather than returned (§6.10 "Internal
+// failures"); it is omitted on every other envelope.
 type ErrorResponse struct {
 	Code            string         `json:"code"`
 	Message         string         `json:"message"`
 	Details         map[string]any `json:"details,omitempty"`
 	Retryable       bool           `json:"retryable"`
 	SuggestedAction string         `json:"suggested_action,omitempty"`
+	TraceID         string         `json:"trace_id,omitempty"`
 }
 
 // ----- Handlers -------------------------------------------------------------
@@ -879,7 +884,7 @@ func (s *Server) handleLoadDomain(w http.ResponseWriter, r *http.Request) {
 	res, err := s.core.LoadDomain(r.Context(), s.identity(r), q.Get("path"),
 		core.LoadDomainOptions{Depth: atoiOr(q.Get("depth"), 0)})
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	resp := LoadDomainResponse{
@@ -933,7 +938,7 @@ func (s *Server) handleCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 	entries, err := s.core.Catalog(r.Context(), s.identity(r), r.URL.Query().Get("scope"))
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	resp := CatalogResponse{
@@ -962,7 +967,7 @@ func (s *Server) handleSearchDomains(w http.ResponseWriter, r *http.Request) {
 		TopK:  atoiOr(q.Get("top_k"), 10),
 	})
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	resp := SearchResponse{Query: res.Query, TotalMatched: res.TotalMatched}
@@ -1006,7 +1011,7 @@ func (s *Server) handleSearchArtifacts(w http.ResponseWriter, r *http.Request) {
 		AsAdmin:   asAdmin,
 	})
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	resp := SearchResponse{Query: res.Query, TotalMatched: res.TotalMatched}
@@ -1030,7 +1035,7 @@ func (s *Server) handleDependents(w http.ResponseWriter, r *http.Request) {
 	}
 	edges, err := s.core.DependentsOf(r.Context(), s.identity(r), id)
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	out := []map[string]string{}
@@ -1076,7 +1081,7 @@ func (s *Server) handleReembed(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.core.ReembedOne(r.Context(), id, ver); err != nil {
-			writeReembedError(w, err)
+			writeReembedError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1097,10 +1102,37 @@ func (s *Server) handleReembed(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.core.Reembed(r.Context(), opts)
 	if err != nil {
-		writeReembedError(w, err)
+		writeReembedError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, publicReembedResult(r, res))
+}
+
+// reembedResponse is the wire form of a re-embed pass: the result, with each
+// failure's reason replaced by its fixed text, and the trace ID the failures'
+// errors are logged under, present when the pass has a failure.
+type reembedResponse struct {
+	*core.ReembedResult
+	TraceID string `json:"trace_id,omitempty"`
+}
+
+// publicReembedResult replaces each failure's reason, which holds the
+// embedding provider's, the vector backend's, or the metadata store's error,
+// with the fixed text ingest uses for the same failure, ReasonDomainEmbedFailed
+// for a DOMAIN.md row and ReasonEmbedFailed for an artifact, and logs the
+// error under the request's trace ID.
+//
+// Spec: §6.10 (Internal failures), §4.7
+func publicReembedResult(r *http.Request, res *core.ReembedResult) reembedResponse {
+	out := reembedResponse{ReembedResult: res}
+	for i, f := range res.Failed {
+		public := ingest.ReasonEmbedFailed
+		if core.IsDomainVectorVersion(f.Version) {
+			public = ingest.ReasonDomainEmbedFailed
+		}
+		res.Failed[i].Reason = publicReason(r, &out.TraceID, f.ArtifactID+"@"+f.Version, f.Reason, public)
+	}
+	return out
 }
 
 // writeReembedError answers a failed re-embed. A registry with no vector
@@ -1109,12 +1141,12 @@ func (s *Server) handleReembed(w http.ResponseWriter, r *http.Request) {
 // is a dependency failure the caller may retry.
 //
 // Spec: §4.7, §6.10
-func writeReembedError(w http.ResponseWriter, err error) {
+func writeReembedError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, core.ErrReembedUnavailable) {
 		writeError(w, http.StatusNotFound, "registry.reembed_unavailable", err.Error())
 		return
 	}
-	writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+	writeUnavailable(w, r, err)
 }
 
 // handleDomainAnalyze serves §4.5.5 GET /v1/domain/analyze?path=<>
@@ -1128,7 +1160,7 @@ func (s *Server) handleDomainAnalyze(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	report, err := s.core.AnalyzeDomain(r.Context(), s.identity(r), path)
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, report)
@@ -1151,7 +1183,7 @@ func (s *Server) handleScopePreview(w http.ResponseWriter, r *http.Request) {
 				"scope preview is disabled for this tenant")
 			return
 		}
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, preview)
@@ -1215,7 +1247,7 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 		SessionID: q.Get("session_id"),
 	})
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
 	// §12 ETag caching of immutable artifact versions: the content hash is a
@@ -1276,21 +1308,21 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 	// document whichever channel carries it.
 	deliveryHash, deliverySig, err := s.attestDelivery(r.Context(), res)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	resp.DeliveryHash, resp.DeliverySignature = deliveryHash, deliverySig
 	// §7.2 data plane: each resource's source follows where admission read
 	// its bytes (see attachResources).
 	if err := s.attachResources(r.Context(), &resp, res.Resources); err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	// §6.6/§7.2: when the canonical manifest body exceeds the inline cutoff,
 	// deliver it via a presigned URL instead of inline so the control-plane
 	// response stays small.
 	if err := s.attachManifestBody(r.Context(), &resp, res); err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -1557,13 +1589,20 @@ func (s *Server) handleObjectsRoute(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no such object")
 		return
 	}
+	// Spec: §7.2 (Response caching) — after the visibility check, a
+	// revalidation whose tag names this content is answered 304 with no
+	// body, so a browser that holds the bytes re-reads none of them.
+	if writeContentTag(w, r, `"sha256:`+key+`"`) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 
 	// HEAD reports size without reading the body (§7.2: the control plane
 	// never streams large bytes it does not have to).
 	if r.Method == http.MethodHead {
 		info, err := s.objectStore.Stat(r.Context(), key)
 		if err != nil {
-			s.writeObjectStoreError(w, err)
+			s.writeObjectStoreError(w, r, err)
 			return
 		}
 		s.writeObjectHeaders(w, key, info)
@@ -1575,7 +1614,7 @@ func (s *Server) handleObjectsRoute(w http.ResponseWriter, r *http.Request) {
 	// the whole resource in memory (§7.2).
 	reader, info, err := s.objectStore.GetStream(r.Context(), key)
 	if err != nil {
-		s.writeObjectStoreError(w, err)
+		s.writeObjectStoreError(w, r, err)
 		return
 	}
 	defer func() { _ = reader.Close() }()
@@ -1596,20 +1635,26 @@ func (s *Server) writeObjectHeaders(w http.ResponseWriter, key string, info obje
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
 	w.Header().Set("X-Content-Hash", "sha256:"+key)
-	// §13.7: the object key is the content hash, so these bytes are immutable
-	// and safe to cache indefinitely. Emit the immutable Cache-Control header a
-	// CDN honors at the origin.
-	w.Header().Set("Cache-Control", objectstore.ImmutableCacheControl)
+	// Spec: §7.2 (Response caching), §13.12 — the route re-checks visibility
+	// on every fetch, so the response is private and revalidated: a shared
+	// cache would otherwise serve the bytes to a caller this route refuses,
+	// and the caller's own cache to a caller who has since lost access. The
+	// public header stays on the S3 backend, whose presigned URL any holder
+	// can follow anyway.
+	w.Header().Set("Cache-Control", privateRevalidateCacheControl)
 }
 
 // writeObjectStoreError maps an object-store read error to the §6.10
-// envelope: a missing key is a 404, anything else a 503.
-func (s *Server) writeObjectStoreError(w http.ResponseWriter, err error) {
+// envelope: a missing key is a 404, anything else a 500 that carries no text
+// of the object store's error.
+//
+// Spec: §6.10 (Internal failures), §7.2
+func (s *Server) writeObjectStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, objectstore.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "object not found")
 		return
 	}
-	writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+	writeUnavailable(w, r, err)
 }
 
 // ----- Helpers --------------------------------------------------------------
@@ -1629,7 +1674,13 @@ func (s *Server) identity(r *http.Request) layer.Identity {
 	return id
 }
 
-func (s *Server) writeCoreError(w http.ResponseWriter, err error) {
+// writeCoreError maps a core error to its §6.10 envelope. The 4xx arms carry
+// the core error's text, which describes the request; the 5xx arms report a
+// failure inside the registry with the code's fixed message and the request's
+// trace ID, and log the error itself.
+//
+// Spec: §6.10 (Internal failures), §13.4
+func (s *Server) writeCoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, core.ErrForbidden):
 		// spec: §4.7.2 / §6.10 — an admin-gated operation (e.g. the
@@ -1647,9 +1698,9 @@ func (s *Server) writeCoreError(w http.ResponseWriter, err error) {
 		// Spec: §13.4 — a stored row that fails admission is refused with the
 		// code its sentinel names. The condition is in the stored row, so the
 		// same request fails identically until an operator repairs it.
-		writeError(w, http.StatusInternalServerError, admissionCode(err), err.Error())
+		writeInternalError(w, r, http.StatusInternalServerError, admissionCode(err), err)
 	default:
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 	}
 }
 

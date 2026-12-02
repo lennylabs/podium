@@ -24,6 +24,18 @@ type collocatedVectorIngest struct {
 	Embedder        ingest.EmbedderFunc
 	VectorPut       ingest.VectorPutFunc
 	DomainVectorPut ingest.DomainVectorPutFunc
+	// VectorDelete removes the vectors of the versions a §4.6 takeover
+	// deleted. Run sets it after buildCollocatedVectorIngest returns, for
+	// every vector backend, collocated or managed, because the takeover's
+	// deletion applies whichever path wrote the vector.
+	VectorDelete ingest.VectorDeleteFunc
+	// DomainVectorDelete deletes a layer's stale DOMAIN.md embedding on a
+	// cycle that embeds no DOMAIN.md. Run sets it for every vector backend.
+	DomainVectorDelete ingest.DomainVectorDeleteFunc
+	// LayerReset deletes a layer ID's vectors before a start registers the
+	// layer over a row the store does not hold live (§8.4). Run sets it for
+	// every vector backend; nil deletes nothing.
+	LayerReset func(ctx context.Context, tenantID, layerID string)
 	// SemanticOverlap is the §7.3.1 overlap computation each reingest path
 	// runs after its writes on a collocated backend. Run sets it after
 	// buildCollocatedVectorIngest returns, from the check's configuration; it
@@ -62,17 +74,45 @@ func buildCollocatedVectorIngest(vec vector.Provider, emb embedding.Provider, us
 			}
 			return vecs[0], nil
 		},
-		VectorPut: func(ctx context.Context, tenantID, artifactID, version string, v []float32) error {
+		VectorPut: func(ctx context.Context, tenantID, layerID, artifactID, version string, v []float32) error {
 			if modelVersioned {
-				return mv.PutModel(ctx, tenantID, artifactID, version, v, model)
+				return mv.PutModel(ctx, tenantID, layerID, artifactID, version, v, model)
 			}
-			return vec.Put(ctx, tenantID, artifactID, version, v)
+			return vec.Put(ctx, tenantID, layerID, artifactID, version, v)
 		},
-		DomainVectorPut: func(ctx context.Context, tenantID, path string, v []float32) error {
-			if modelVersioned {
-				return mv.PutModel(ctx, tenantID, path, core.DomainVectorVersion, v, model)
+		DomainVectorPut: func(ctx context.Context, tenantID, layerID, path string, v []float32) error {
+			// A nil vector deletes the layer's row for the path (§4.7).
+			if v == nil {
+				return vec.Delete(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID))
 			}
-			return vec.Put(ctx, tenantID, path, core.DomainVectorVersion, v)
+			if modelVersioned {
+				return mv.PutModel(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID), v, model)
+			}
+			return vec.Put(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID), v)
 		},
 	}
+}
+
+// buildDomainVectorDelete returns the deletion of one layer's DOMAIN.md
+// embedding for vec, and nil when the registry has no vector backend.
+//
+// Spec: §4.7 (Domain embeddings)
+func buildDomainVectorDelete(vec vector.Provider) ingest.DomainVectorDeleteFunc {
+	if vec == nil {
+		return nil
+	}
+	return func(ctx context.Context, tenantID, layerID, path string) error {
+		return vec.Delete(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID))
+	}
+}
+
+// buildVectorDelete returns the §4.6 takeover's vector deletion for vec, and
+// nil when the registry has no vector backend.
+//
+// Spec: §4.6 (Collisions), §4.7
+func buildVectorDelete(vec vector.Provider) ingest.VectorDeleteFunc {
+	if vec == nil {
+		return nil
+	}
+	return vec.Delete
 }

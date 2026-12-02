@@ -12,7 +12,7 @@ Under the `oidc-jwt` identity provider, the registry verifies an IdP-signed JWT 
 
 - **Token acquisition.** A CLI, an SDK, or another API client acquires a token from the IdP through the `oauth-device-code` flow and caches it in the OS keychain. On a registry that enables the browser flow, the registry obtains a token for the browser through its own authorization-code exchange and returns it in the `__Host-podium_session` cookie. A gateway in front of the registry can also authenticate the caller and forward the caller's token.
 - **Token verification.** The registry verifies each presented token against the issuer's JWKS, which it resolves from the discovery document at `<issuer>/.well-known/openid-configuration`. It selects the signing key by `kid`, accepts only asymmetric signing algorithms (RSA, ECDSA, and EdDSA), and validates `iss`, `aud`, `exp`, and `nbf`.
-- **Claims.** The registry records the caller's subject (`sub` unless [`subject_claim`](#subject-claim) names another claim) and `email`, and reads group membership from the `groups` claim unless `groups_claim` names another. On a multi-tenant registry it reads the tenant from the `org_id` claim, as [Tenants and admins](../tenants) describes.
+- **Claims.** The registry records the caller's subject (`sub` unless [`subject_claim`](#subject-claim) names another claim) and, when the token's `email_verified` claim is `true` or the registry sets [`PODIUM_ACCEPT_UNVERIFIED_EMAIL`](#oidc-jwt-settings), its `email` (see [Verified email](../../content/access-control#verified-email)), and reads group membership from the `groups` claim unless `groups_claim` names another. On a multi-tenant registry it reads the tenant from the `org_id` claim, as [Tenants and admins](../tenants) describes.
 - **Group resolution.** The registry resolves group membership from the token's group claim through the `IdpGroupMapping` adapter, and from a directory the IdP pushes over SCIM 2.0. [Groups and SCIM](../groups) describes both.
 
 The registry checks the token rather than the network path, so the same verification serves a registry that clients reach directly and one behind a gateway.
@@ -34,6 +34,7 @@ registry:
     #   - 8e1f0c3a-podium-cli
     token_header: Authorization   # default; value parsed as "Bearer <token>" for any header name
     jwks_cache_ttl_seconds: 300   # default
+    jwks_stale_grace_seconds: 300   # default; 0 stops trusting the cached keys at the TTL
     # subject_claim: idsub                       # AD FS; default: sub
     # groups_claim: http://schemas.microsoft.com/ws/2008/06/identity/claims/groups   # AD FS; default: groups
 ```
@@ -51,6 +52,9 @@ The registry then accepts each request that carries a valid token from the confi
 | `identity_provider.audience` | `PODIUM_OAUTH_AUDIENCE` | required | Audience values this registry answers to. A token is accepted when its `aud` claim carries at least one configured value. The config-file key takes a string or a list of strings, and the environment variable takes a comma-separated list. |
 | `identity_provider.token_header` | `PODIUM_OAUTH_TOKEN_HEADER` | `Authorization` | Header carrying the token, parsed as `Bearer <token>` for any header name. |
 | `identity_provider.jwks_cache_ttl_seconds` | `PODIUM_OAUTH_JWKS_CACHE_TTL_SECONDS` | `300` | A `kid` absent from the cached set forces an earlier refresh. |
+| `identity_provider.jwks_stale_grace_seconds` | `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` | `300` | Seconds past the cache TTL during which the registry keeps verifying against the cached JWKS while every refresh fails. An integer from `0` to `86400`, where `0` allows no grace. Any other value refuses startup with `config.invalid`. [Issuer outages](#issuer-outages) describes the behavior. |
+| `identity_provider.accept_unverified_email` | `PODIUM_ACCEPT_UNVERIFIED_EMAIL` | `false` | Record the `email` claim whatever `email_verified` holds. Without it, an email the token does not mark verified matches no `users:` entry and no SCIM member. [Verified email](../../content/access-control#verified-email) describes the risk. |
+| `identity_provider.expected_organization` | `PODIUM_EXPECTED_ORGANIZATION` | (unset) | On a single-tenant registry, the `org_id` value every caller carries. A caller whose `org_id` is absent or differs is anonymous. [Organization visibility](../../content/access-control#organization-visibility) describes it. |
 | `identity_provider.subject_claim` | `PODIUM_OAUTH_SUBJECT_CLAIM` | `(unset; sub)` | Claim read as the caller's subject. When it is set the registry reads that claim alone and rejects a token that does not carry it with `auth.untrusted_token`. AD FS access tokens carry `idsub` and no `sub`. |
 | `identity_provider.groups_claim` | `PODIUM_OAUTH_GROUPS_CLAIM` | `(unset; groups)` | Claim read for group membership. AD FS issuance rules emit the full claim-type URI (`http://schemas.microsoft.com/ws/2008/06/identity/claims/groups`) unless authored with a short name. Single-value and multi-value forms are both accepted. |
 
@@ -87,9 +91,22 @@ The registry reads group membership from the token's `groups` claim, or from the
 | The token fails signature, `iss`, or `aud` validation | Rejected with `auth.untrusted_token`. |
 | The token has expired | Rejected with `auth.token_expired`. |
 | The configured token header carries no `Bearer` credential | Anonymous, and sees public visibility only. |
-| The issuer's JWKS is unreachable | Verification fails closed, and the request is anonymous rather than rejected. |
+| The issuer's JWKS is unreachable and no key set was ever fetched, or the cached set is older than the TTL plus the stale grace | Verification fails closed, and the request is anonymous rather than rejected. |
+| The issuer's JWKS is unreachable and the cached set is within the TTL plus the stale grace | The registry verifies against the cached set. |
 
 On a registry that enables the browser flow (see [Web UI](../#web-ui)), a request without a `Bearer` credential is anonymous only when it also presents no valid `__Host-podium_session` cookie. The registry still reads the configured token header first. A registry with the browser flow disabled reads no cookie.
+
+## Issuer outages
+
+The registry refreshes the cached JWKS in the background. The first request that finds the cached set older than `jwks_cache_ttl_seconds` starts a refresh and does not wait for it. Until the set's age reaches `jwks_cache_ttl_seconds` plus `jwks_stale_grace_seconds`, that request and the ones after it verify against the cached set. From that point, every request that carries a token is anonymous and sees public visibility only, until a refresh succeeds. Each such request also starts a refresh when none is running.
+
+The grace bounds how long a key the IdP has withdrawn keeps verifying while the registry cannot reach the IdP. A shorter grace narrows that window, and it also makes authenticated callers anonymous sooner during an IdP outage. A grace of `0` stops trusting the cached set as soon as it is older than the TTL, so with a grace of `0` every token-bearing request is anonymous from each TTL expiry until the refresh that the first such request starts completes. On a busy registry that covers every request arriving during the fetch round trip.
+
+Two requests wait for a fetch, each for at most the 10-second fetch timeout: a request made before any key set has been fetched, and a request whose token presents a `kid` absent from a cached set inside the grace. The second waits so that a signing key the IdP has just added verifies on its first use. The registry runs one discovery or JWKS fetch at a time, and a request that needs a fetch while one is in progress uses that fetch.
+
+After a fetch fails, the registry starts no further fetch for a backoff of 2 to 4 seconds, drawn at random for each failure. During the backoff a request starts no fetch and waits for none, so a token whose `kid` is absent from the cached set is rejected with `auth.untrusted_token` at once. The first successful fetch ends the backoff.
+
+A `kid` the cached set already publishes starts no refresh. An IdP that replaces the key material under an unchanged `kid` therefore has its newly signed tokens rejected with `auth.untrusted_token` until the cached set reaches `jwks_cache_ttl_seconds` and the refresh that follows completes. A burst of `auth.untrusted_token` right after such a rotation has this cause. Rotating to a new `kid`, as IdPs normally do, avoids it, because a token with an unknown `kid` waits for a refresh.
 
 ## Cookbooks
 
@@ -115,7 +132,7 @@ registry:
     audience: https://podium.acme.com          # or api://podium, per IdP convention
 ```
 
-Each cookbook includes a `podium login` run from a developer machine. Where the flow completes, the command prints the identity it decodes from the ID token: the `sub`, the `email`, and the groups the token carries.
+Each cookbook includes a `podium login` run from a developer machine. Where the flow completes, the command prints the identity it decodes from the ID token: the `sub`, the `email`, and the groups the token carries. An email the ID token does not mark verified is printed with `(unverified)`, because by default the registry does not match it against `users:` entries or SCIM members. A registry that sets `PODIUM_ACCEPT_UNVERIFIED_EMAIL` matches it.
 
 Every cookbook except Google Workspace ends with a credential the registry accepts. For Google, `podium login` caches an opaque access token that the verifier cannot parse, so that cookbook routes callers through a gateway instead.
 

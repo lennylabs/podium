@@ -85,8 +85,8 @@ func TestBootstrapLayerPath_SingleLayerMode(t *testing.T) {
 	if len(layers) != 1 {
 		t.Fatalf("layers = %v, want 1", layers)
 	}
-	if layers[0].Precedence != 1 {
-		t.Errorf("Precedence = %d, want 1", layers[0].Precedence)
+	if layers[0].Precedence != store.LayerOrderStep {
+		t.Errorf("Precedence = %d, want %d", layers[0].Precedence, store.LayerOrderStep)
 	}
 	if !layers[0].Visibility.Public {
 		t.Errorf("Visibility.Public = false, want true (§13.10 standalone default)")
@@ -107,8 +107,8 @@ func TestBootstrapLayerPath_SingleLayerMode(t *testing.T) {
 	if got.LocalPath != wantPath {
 		t.Errorf("LocalPath = %q, want %q", got.LocalPath, wantPath)
 	}
-	if got.Order != 1 {
-		t.Errorf("Order = %d, want 1", got.Order)
+	if got.Order != store.LayerOrderStep {
+		t.Errorf("Order = %d, want %d", got.Order, store.LayerOrderStep)
 	}
 	if !got.Public {
 		t.Errorf("Public = false, want true")
@@ -172,8 +172,8 @@ func TestBootstrapLayerPath_MultiLayerMode(t *testing.T) {
 		if l.ID != wantIDs[i] {
 			t.Errorf("layers[%d].ID = %q, want %q", i, l.ID, wantIDs[i])
 		}
-		if l.Precedence != i+1 {
-			t.Errorf("layers[%d].Precedence = %d, want %d", i, l.Precedence, i+1)
+		if l.Precedence != (i+1)*store.LayerOrderStep {
+			t.Errorf("layers[%d].Precedence = %d, want %d", i, l.Precedence, (i+1)*store.LayerOrderStep)
 		}
 	}
 
@@ -285,6 +285,7 @@ func TestLoadConfig_ReadsLayerPathFromEnv(t *testing.T) {
 // Spec: §13.12 — env beats YAML. PODIUM_LAYER_PATH wins when both
 // are set.
 func TestApplyYAML_LayerPathEnvWins(t *testing.T) {
+	t.Setenv("PODIUM_LAYER_PATH", "/from/env")
 	c := &Config{layerPath: "/from/env"}
 	applyYAML(c, &yamlConfig{LayerPath: "/from/yaml"})
 	if c.layerPath != "/from/env" {
@@ -295,6 +296,7 @@ func TestApplyYAML_LayerPathEnvWins(t *testing.T) {
 // Spec: §13.12 — YAML fills the layer path only when the env var
 // left Config.layerPath empty.
 func TestApplyYAML_LayerPathFillsWhenEmpty(t *testing.T) {
+	clearOverlayEnv(t)
 	c := &Config{layerPath: ""}
 	applyYAML(c, &yamlConfig{LayerPath: "/from/yaml"})
 	if c.layerPath != "/from/yaml" {
@@ -347,13 +349,16 @@ func TestSettings_IncludesLayerPath(t *testing.T) {
 	}
 }
 
+// Spec: §13.12 — a layer path registry.yaml sets reports the layer_path key
+// as its source.
 func TestSettings_LayerPathSourceYAMLWhenEnvUnset(t *testing.T) {
 	t.Setenv("PODIUM_LAYER_PATH", "")
-	c := &Config{layerPath: "/from/yaml"}
+	c := &Config{}
+	applyYAML(c, &yamlConfig{LayerPath: "/from/yaml"})
 	for _, s := range c.Settings() {
 		if s.Name == "layers.path" {
-			if s.Source != "registry.yaml" {
-				t.Errorf("source = %q, want registry.yaml", s.Source)
+			if s.Value != "/from/yaml" || s.Source != "registry.yaml:layer_path" {
+				t.Errorf("layers.path = (%q, %q), want (/from/yaml, registry.yaml:layer_path)", s.Value, s.Source)
 			}
 			return
 		}

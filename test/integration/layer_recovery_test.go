@@ -13,13 +13,14 @@ import (
 
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/store/storetest"
 )
 
 // Spec: §8.4 — "Layers unregistered by their owners: 30 days (artifacts
 // soft-deleted, recoverable via admin)". Drives the real LayerEndpoint
 // over HTTP against a file-backed SQLite store: unregister soft-deletes
 // the layer and its artifacts, /v1/layers/restore recovers them, and
-// PurgeExpiredLayerDeletions hard-deletes them once the window passes.
+// the retention sweep hard-deletes them once the window passes.
 func TestLayerRecovery_SQLiteSoftDeleteRestoreAndPurge(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "registry.db")
@@ -95,9 +96,9 @@ func TestLayerRecovery_SQLiteSoftDeleteRestoreAndPurge(t *testing.T) {
 	_ = resp.Body.Close()
 	// Purge with a cutoff in the future so the just-deleted layer is past
 	// the window; the artifact and layer are hard-deleted.
-	n, err := st.PurgeExpiredLayerDeletions(ctx, time.Now().UTC().Add(1*time.Hour))
+	n, err := storetest.PurgeExpired(ctx, st, time.Now().UTC().Add(1*time.Hour))
 	if err != nil {
-		t.Fatalf("PurgeExpiredLayerDeletions: %v", err)
+		t.Fatalf("PurgeExpired: %v", err)
 	}
 	if n != 1 {
 		t.Errorf("purged = %d, want 1", n)

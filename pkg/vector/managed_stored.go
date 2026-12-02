@@ -18,10 +18,10 @@ import (
 // asymmetric query-to-passage score. They record no model per row (§4.7), so
 // the model they report is empty.
 
-// StoredVector fetches the (tenant, id, version) vector through
+// StoredVector fetches the (tenant, layer, id, version) vector through
 // GET /vectors/fetch in the tenant's namespace.
-func (p *Pinecone) StoredVector(ctx context.Context, tenantID, artifactID, version string) ([]float32, string, error) {
-	id := artifactID + "@" + version
+func (p *Pinecone) StoredVector(ctx context.Context, tenantID, layerID, artifactID, version string) ([]float32, string, error) {
+	id := pineconeID(tenantID, layerID, artifactID, version)
 	q := url.Values{}
 	q.Set("ids", id)
 	q.Set("namespace", p.namespaceFor(tenantID))
@@ -46,7 +46,7 @@ func (p *Pinecone) StoredVector(ctx context.Context, tenantID, artifactID, versi
 
 // StoredVector retrieves the (tenant, id, version) point with its vector
 // through POST /collections/<col>/points.
-func (q *Qdrant) StoredVector(ctx context.Context, tenantID, artifactID, version string) ([]float32, string, error) {
+func (q *Qdrant) StoredVector(ctx context.Context, tenantID, _, artifactID, version string) ([]float32, string, error) {
 	body := map[string]any{
 		"ids":          []uint64{q.pointID(tenantID, artifactID, version)},
 		"with_vector":  true,
@@ -73,7 +73,7 @@ func (q *Qdrant) StoredVector(ctx context.Context, tenantID, artifactID, version
 
 // StoredVector reads the (tenant, id, version) object with its vector through
 // GET /v1/objects/<class>/<id>?include=vector. A missing object answers 404.
-func (w *Weaviate) StoredVector(ctx context.Context, tenantID, artifactID, version string) ([]float32, string, error) {
+func (w *Weaviate) StoredVector(ctx context.Context, tenantID, _, artifactID, version string) ([]float32, string, error) {
 	id := w.objectID(tenantID, artifactID, version)
 	status, respBody, err := w.doStatus(ctx, http.MethodGet,
 		fmt.Sprintf("/v1/objects/%s/%s?include=vector", w.Collection, id), nil)

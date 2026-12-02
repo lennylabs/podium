@@ -72,7 +72,17 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("LayerBootstrapVisibility", func(t *testing.T) { layerBootstrapVisibility(t, factory(t)) })
 	t.Run("LayerVisibilityKeptAndConditional", func(t *testing.T) { layerVisibilityKeptAndConditional(t, factory(t)) })
 	t.Run("LayerWriteConditionalOnVisibility", func(t *testing.T) { layerWriteConditionalOnVisibility(t, factory(t)) })
+	t.Run("LayerLiveWritesKeepUnregistered", func(t *testing.T) { layerLiveWritesKeepUnregistered(t, factory(t)) })
+	t.Run("LayerOrderScaleRunsOnce", func(t *testing.T) { layerOrderScaleRunsOnce(t, factory(t)) })
+	t.Run("ManifestPutsFollowTheClaim", func(t *testing.T) { manifestPutsFollowTheClaim(t, factory(t)) })
+	t.Run("RegistrationTombstonesEarlierRows", func(t *testing.T) { registrationTombstonesEarlierRows(t, factory(t)) })
+	t.Run("DomainRecordLifecycle", func(t *testing.T) { domainRecordLifecycle(t, factory(t)) })
+	t.Run("DomainRecordsAnEarlierReleaseLeft", func(t *testing.T) { domainRecordsAnEarlierReleaseLeft(t, factory(t)) })
+	t.Run("EdgesFollowTheirArtifact", func(t *testing.T) { edgesFollowTheirArtifact(t, factory(t)) })
 	t.Run("AttestationStorage", func(t *testing.T) { attestationStorage(t, factory(t)) })
+	t.Run("TakeArtifact", func(t *testing.T) { takeArtifact(t, factory(t)) })
+	t.Run("TakeoverFollowsTheClaim", func(t *testing.T) { takeoverFollowsTheClaim(t, factory(t)) })
+	t.Run("AttestationLinksBoundToLayerRows", func(t *testing.T) { attestationLinksBoundToLayerRows(t, factory(t)) })
 	t.Run("LayerConfigDelete", func(t *testing.T) { layerConfigDelete(t, factory(t)) })
 	t.Run("LayerVisibilityEntries", func(t *testing.T) { layerVisibilityEntries(t, factory(t)) })
 	t.Run("DeprecatedAtStampedAndPurged", func(t *testing.T) { deprecatedAtStampedAndPurged(t, factory(t)) })
@@ -101,6 +111,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("UsageCountsPurgedWithLayer", func(t *testing.T) { usageCountsPurgedWithLayer(t, factory(t)) })
 	t.Run("UsageLoadsSummed", func(t *testing.T) { usageLoadsSummed(t, factory(t)) })
 	t.Run("UsageSummed", func(t *testing.T) { usageSummed(t, factory(t)) })
+	SCIMSuite(t, factory)
 }
 
 // Spec: §4.5.1 / §4.5.4 — DOMAIN.md is persisted per (tenant,
@@ -160,7 +171,7 @@ func domainPutReplacesPerLayer(t *testing.T, s store.Store) {
 
 func mustPutDomain(t *testing.T, s store.Store, rec store.DomainRecord) {
 	t.Helper()
-	if err := s.PutDomain(context.Background(), rec); err != nil {
+	if err := s.PutDomain(context.Background(), rec, ""); err != nil {
 		t.Fatalf("PutDomain %s/%s: %v", rec.Layer, rec.Path, err)
 	}
 }
@@ -644,10 +655,10 @@ func dependencyEdges(t *testing.T, s store.Store) {
 	t.Helper()
 	mustCreateTenant(t, s, "a")
 	ctx := context.Background()
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "child", To: "parent", Kind: "extends"}))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "skill", To: "parent", Kind: "mcpServers"}))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "other", To: "elsewhere", Kind: "delegates_to"}))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "child", To: "parent", Kind: "extends"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "skill", To: "parent", Kind: "mcpServers"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "other", To: "elsewhere", Kind: "delegates_to"}, ""))
 
 	got, err := s.DependentsOf(ctx, "a", "parent")
 	if err != nil {
@@ -670,12 +681,12 @@ func dependencyInDegree(t *testing.T, s store.Store) {
 	// parent has one counted dependent (agent1): the child edge is a legacy
 	// extends edge, and the third edge is a second kind from agent1 that must
 	// not double-count.
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "child", To: "parent", Kind: "extends"}))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "mcpServers"}))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "child", To: "parent", Kind: "extends"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "mcpServers"}, ""))
 	// lonely has a single dependent; another tenant's edge must not leak in.
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "lonely", Kind: "delegates_to"}))
-	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "parent", Kind: "delegates_to"}))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "lonely", Kind: "delegates_to"}, ""))
+	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "parent", Kind: "delegates_to"}, ""))
 
 	got, err := s.DependencyInDegree(ctx, "a")
 	if err != nil {
@@ -698,8 +709,8 @@ func dependentsScopedToTenant(t *testing.T, s store.Store) {
 	mustCreateTenant(t, s, "a")
 	mustCreateTenant(t, s, "b")
 	ctx := context.Background()
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "p", Kind: "delegates_to"}))
-	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "p", Kind: "delegates_to"}))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "p", Kind: "delegates_to"}, ""))
+	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "p", Kind: "delegates_to"}, ""))
 
 	got, err := s.DependentsOf(ctx, "a", "p")
 	if err != nil {
@@ -1113,7 +1124,7 @@ func layerSoftDeleteRecovery(t *testing.T, s store.Store) {
 	}
 }
 
-// Spec: §8.4 — PurgeExpiredLayerDeletions hard-deletes soft-deleted
+// Spec: §8.4 — the store side of the retention sweep hard-deletes soft-deleted
 // layers and their artifacts past the 30-day recovery window, and leaves
 // a recently soft-deleted layer recoverable.
 func layerDeletionPurgedAfterWindow(t *testing.T, s store.Store) {
@@ -1140,9 +1151,9 @@ func layerDeletionPurgedAfterWindow(t *testing.T, s store.Store) {
 	}
 
 	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
-	n, err := s.PurgeExpiredLayerDeletions(ctx, cutoff)
+	n, err := PurgeExpired(ctx, s, cutoff)
 	if err != nil {
-		t.Fatalf("PurgeExpiredLayerDeletions: %v", err)
+		t.Fatalf("PurgeExpired: %v", err)
 	}
 	if n != 1 {
 		t.Errorf("purged = %d, want 1", n)
@@ -1162,7 +1173,7 @@ func layerDeletionPurgedAfterWindow(t *testing.T, s store.Store) {
 // the named artifacts' live rows in one layer and leaves other layers' rows
 // served; the same bytes put again by that layer restore a row, a put of the
 // same bytes from another layer is an immutability violation that leaves it
-// tombstoned, and a different hash is an immutability violation; PurgeExpiredLayerDeletions removes a row tombstoned before the
+// tombstoned, and a different hash is an immutability violation; the retention sweep removes a row tombstoned before the
 // cutoff in a live layer and keeps a recent one.
 func removedArtifactLifecycle(t *testing.T, s store.Store) {
 	t.Helper()
@@ -1202,7 +1213,7 @@ func removedArtifactLifecycle(t *testing.T, s store.Store) {
 
 	old := time.Now().UTC().Add(-40 * 24 * time.Hour)
 	must(t, s.SoftDeleteArtifacts(ctx, "t", "L", []string{"ops/kept"}, old, ""))
-	_, err := s.PurgeExpiredLayerDeletions(ctx, time.Now().UTC().Add(-30*24*time.Hour))
+	_, err := PurgeExpired(ctx, s, time.Now().UTC().Add(-30*24*time.Hour))
 	must(t, err)
 	_, keptErr := s.GetManifest(ctx, "t", "ops/kept", "1.0.0")
 	got = append(got, fmt.Sprint(errors.Is(keptErr, store.ErrNotFound)), fmt.Sprint(s.PutManifest(ctx, manifestRec("t", "ops/kept", "1.0.0", "fresh"))))
@@ -1346,7 +1357,7 @@ func layerRestoreKeepsRemovedArtifacts(t *testing.T, s store.Store) {
 	must(t, s.SoftDeleteArtifacts(ctx, "t", "L", []string{"ops/gone"}, removedAt, ""))
 	must(t, s.DeleteLayerConfig(ctx, "t", "L"))
 	must(t, s.RestoreLayerConfig(ctx, "t", "L"))
-	_, err := s.PurgeExpiredLayerDeletions(ctx, time.Now().UTC().Add(-30*24*time.Hour))
+	_, err := PurgeExpired(ctx, s, time.Now().UTC().Add(-30*24*time.Hour))
 	must(t, err)
 	all, err := s.ListManifestsIncludingDeleted(ctx, "t")
 	must(t, err)
@@ -1788,7 +1799,8 @@ func layerWriteIfTrust(t *testing.T, s store.Store) {
 	mustCreateTenant(t, s, "t")
 	alice := []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "i", Identity: "alice@acme.com", AnySource: true, AnyRef: true}}}}
 	bob := []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "i", Identity: "bob@acme.com", AnySource: true, AnyRef: true}}}}
-	base := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, TrustMode: "warn", TrustRequirements: alice}
+	base := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x", Groups: []string{"g"}, TrustMode: "warn", TrustRequirements: alice,
+		CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}
 	must(t, s.PutLayerConfig(ctx, base))
 	held, err := s.GetLayerConfig(ctx, "t", "L")
 	must(t, err)

@@ -51,6 +51,7 @@ type Registry struct {
 	cacheMisses      prometheus.Counter
 	ingestSuccess    prometheus.Counter
 	ingestFailure    prometheus.Counter
+	purgeDeferred    prometheus.Counter
 	vectorOutbox     atomic.Int64
 
 	// auditSeries implements audit.Observer for the registry's stream.
@@ -86,7 +87,7 @@ func New() *Registry {
 
 	m.visibilityDenied = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "podium_visibility_denied_total",
-		Help: "Total reads rejected because the caller could not see the target.",
+		Help: "Total artifact loads answered as not found, whether the ID is missing or hidden from the caller.",
 	})
 	m.cacheHits = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "podium_cache_hits_total",
@@ -104,6 +105,14 @@ func New() *Registry {
 		Name: "podium_ingest_failure_total",
 		Help: "Total ingest attempts that failed (lint, conflict, quota, source, or transport).",
 	})
+	// Spec: §8.4, §13.8 — a deferred layer purge, or a deferred purge of a
+	// tenant's removed versions. The counter carries no labels: a layer or
+	// tenant label would name a layer to every scraper of /metrics; the
+	// layer.purge_deferred audit event names it.
+	m.purgeDeferred = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "podium_layer_purge_deferred_total",
+		Help: "Total purges the retention sweep deferred because vectors could not be deleted: an expired unregistered layer, or a tenant's expired removed versions.",
+	})
 
 	vectorOutbox := prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "podium_vector_outbox_depth",
@@ -112,7 +121,7 @@ func New() *Registry {
 
 	m.reg.MustRegister(
 		m.requestTotal, m.requestErrors, m.requestDuration, m.visibilityDenied,
-		m.cacheHits, m.cacheMisses, m.ingestSuccess, m.ingestFailure,
+		m.cacheHits, m.cacheMisses, m.ingestSuccess, m.ingestFailure, m.purgeDeferred,
 		vectorOutbox,
 		m.queueDepth, m.dropped,
 		collectors(),
@@ -147,7 +156,10 @@ func (m *Registry) ObserveRequest(endpoint string, status int, elapsed time.Dura
 	}
 }
 
-// IncVisibilityDenied counts one read rejected by §4.6 visibility filtering.
+// IncVisibilityDenied counts one artifact load answered as not found. It is
+// not limited to IDs that exist in a layer hidden from the caller, because a
+// counter that moved only for those would disclose their existence to anyone
+// who reads the metrics (§13.8 Metric content).
 func (m *Registry) IncVisibilityDenied() { m.visibilityDenied.Inc() }
 
 // ObserveCache counts one server-side cache lookup as a hit or a miss.
@@ -165,6 +177,10 @@ func (m *Registry) IncIngestSuccess() { m.ingestSuccess.Inc() }
 
 // IncIngestFailure counts one ingest attempt that failed outright.
 func (m *Registry) IncIngestFailure() { m.ingestFailure.Inc() }
+
+// IncLayerPurgeDeferred records one expired layer whose §8.4 purge the sweep
+// deferred because its vectors could not be deleted.
+func (m *Registry) IncLayerPurgeDeferred() { m.purgeDeferred.Inc() }
 
 // SetVectorOutboxDepth publishes the current depth of the §4.7.2 external
 // vector-backend outbox to the podium_vector_outbox_depth gauge. The drain

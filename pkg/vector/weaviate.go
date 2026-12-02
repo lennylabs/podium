@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // Weaviate is the §4.7 Weaviate Cloud vector backend. Talks to the
@@ -27,6 +28,17 @@ type Weaviate struct {
 	// vector and the module embeds the text property; Dim is unused (0).
 	Vectorizer string
 	Client     *http.Client
+
+	// layerFieldMu guards layerFieldOK, the latch DeleteLayer sets once it
+	// has read that the collection's layer property is field tokenized.
+	layerFieldMu sync.Mutex
+	layerFieldOK bool
+	// nullStateMu guards nullStateOK, the latch DeleteLayerless sets once it
+	// has read that the collection indexes null state. Weaviate sets
+	// indexNullState only when it creates a collection, so the answer
+	// cannot change from true to false.
+	nullStateMu sync.Mutex
+	nullStateOK bool
 }
 
 // WeaviateConfig is the constructor input.
@@ -132,8 +144,9 @@ func (w *Weaviate) objectID(tenantID, artifactID, version string) string {
 	return weaviateUUID(tenantID + "/" + artifactID + "@" + version)
 }
 
-// Put upserts the (tenant, id, version) object with a precomputed vector.
-func (w *Weaviate) Put(ctx context.Context, tenantID, artifactID, version string, vec []float32) error {
+// Put upserts the (tenant, id, version) object with a precomputed vector and
+// the row's layer in the `layer` property.
+func (w *Weaviate) Put(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
@@ -149,6 +162,7 @@ func (w *Weaviate) Put(ctx context.Context, tenantID, artifactID, version string
 			"tenantId":   tenantID,
 			"artifactId": artifactID,
 			"version":    version,
+			"layer":      layerID,
 		},
 	}
 	return w.upsertObject(ctx, id, body)
@@ -190,75 +204,128 @@ func weaviateObjectMissing(status int, body []byte) bool {
 
 // Query uses the GraphQL nearVector path. Weaviate's REST /v1/objects
 // doesn't expose vector search; GraphQL is the canonical entry point.
-func (w *Weaviate) Query(ctx context.Context, tenantID string, vec []float32, topK int) ([]Match, error) {
+func (w *Weaviate) Query(ctx context.Context, tenantID string, vec []float32, topK int, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
 	if err := validateQueryDim(vec, w.Dim); err != nil {
 		return nil, err
 	}
+	if filter.MatchesNone() {
+		return nil, nil
+	}
 	vecJSON, _ := json.Marshal(vec)
 	near := fmt.Sprintf("nearVector: { vector: %s }", string(vecJSON))
-	return w.graphQLGet(ctx, near, tenantID, topK)
+	return w.graphQLGet(ctx, near, tenantID, topK, filter)
+}
+
+// gqlString renders s as a GraphQL string literal. JSON string escaping is a
+// subset of GraphQL string escaping, so the literal holds s exactly whatever
+// characters it contains.
+func gqlString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// weaviateWhere returns the where filter of a query: the tenant, and the
+// layers filter names unless it is AnyLayer. Weaviate applies a where filter
+// before the vector search selects its limit, so the top K come from the rows
+// the filter admits.
+//
+// Spec: §4.7.1, §4.7
+func weaviateWhere(tenantID string, filter Filter) string {
+	tenant := fmt.Sprintf(`{ path: ["tenantId"], operator: Equal, valueText: %s }`, gqlString(tenantID))
+	ids, restricted := filter.LayerIDs()
+	if !restricted {
+		return tenant
+	}
+	layers := make([]string, len(ids))
+	for i, id := range ids {
+		layers[i] = fmt.Sprintf(`{ path: ["layer"], operator: Equal, valueText: %s }`, gqlString(id))
+	}
+	layer := layers[0]
+	if len(layers) > 1 {
+		layer = `{ operator: Or, operands: [` + strings.Join(layers, ", ") + `] }`
+	}
+	return `{ operator: And, operands: [` + tenant + `, ` + layer + `] }`
 }
 
 // graphQLGet builds and runs a GraphQL Get over the collection with the
 // supplied near-operator clause (nearVector for the precomputed-vector path,
-// nearText for the self-embedding path), scoped to the tenant, and unpacks
-// the rows into Match records.
-func (w *Weaviate) graphQLGet(ctx context.Context, nearClause, tenantID string, topK int) ([]Match, error) {
+// nearText for the self-embedding path), scoped to the tenant and the layers
+// filter names, and unpacks the rows into Match records.
+func (w *Weaviate) graphQLGet(ctx context.Context, nearClause, tenantID string, topK int, filter Filter) ([]Match, error) {
 	query := fmt.Sprintf(`{
 		Get {
 			%s(
 				%s
 				limit: %d
-				where: {
-					path: ["tenantId"]
-					operator: Equal
-					valueText: %q
-				}
+				where: %s
 			) {
 				artifactId
 				version
+				layer
 				_additional { distance }
 			}
 		}
-	}`, w.Collection, nearClause, topK, tenantID)
+	}`, w.Collection, nearClause, topK, weaviateWhere(tenantID, filter))
 
-	respBody, err := w.doJSON(ctx, http.MethodPost, "/v1/graphql", map[string]any{"query": query})
+	rows, err := w.graphQLRows(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	var parsed struct {
-		Data struct {
-			Get map[string][]struct {
-				ArtifactID string `json:"artifactId"`
-				Version    string `json:"version"`
-				Additional struct {
-					Distance float64 `json:"distance"`
-				} `json:"_additional"`
-			} `json:"Get"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return nil, fmt.Errorf("weaviate: decode: %w", err)
-	}
-	rows := parsed.Data.Get[w.Collection]
 	out := make([]Match, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, Match{
 			ArtifactID: r.ArtifactID,
 			Version:    r.Version,
+			Layer:      r.Layer,
 			Distance:   float32(r.Additional.Distance),
 		})
 	}
 	return out, nil
 }
 
+// weaviateRow is one object of a GraphQL Get over the collection.
+type weaviateRow struct {
+	ArtifactID string `json:"artifactId"`
+	Version    string `json:"version"`
+	Layer      string `json:"layer"`
+	Additional struct {
+		Distance float64 `json:"distance"`
+	} `json:"_additional"`
+}
+
+// graphQLRows runs a GraphQL Get and returns the collection's rows. Weaviate
+// answers a query it cannot run, such as a filter on a property the
+// collection lacks, with HTTP 200 and an errors member; that is returned as
+// an error so search reports degraded rather than an empty result.
+func (w *Weaviate) graphQLRows(ctx context.Context, query string) ([]weaviateRow, error) {
+	respBody, err := w.doJSON(ctx, http.MethodPost, "/v1/graphql", map[string]any{"query": query})
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Data struct {
+			Get map[string][]weaviateRow `json:"Get"`
+		} `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return nil, fmt.Errorf("weaviate: decode: %w", err)
+	}
+	if len(parsed.Errors) > 0 {
+		return nil, fmt.Errorf("weaviate: graphql: %s", parsed.Errors[0].Message)
+	}
+	return parsed.Data.Get[w.Collection], nil
+}
+
 // PutText upserts an object carrying the text in the vectorized `content`
 // property and no explicit vector, so the configured vectorizer module
 // embeds it server-side. spec: §13.12 PODIUM_WEAVIATE_VECTORIZER.
-func (w *Weaviate) PutText(ctx context.Context, tenantID, artifactID, version, text string) error {
+func (w *Weaviate) PutText(ctx context.Context, tenantID, layerID, artifactID, version, text string) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
@@ -271,6 +338,7 @@ func (w *Weaviate) PutText(ctx context.Context, tenantID, artifactID, version, t
 			"tenantId":   tenantID,
 			"artifactId": artifactID,
 			"version":    version,
+			"layer":      layerID,
 		},
 	}
 	return w.upsertObject(ctx, id, body)
@@ -278,18 +346,21 @@ func (w *Weaviate) PutText(ctx context.Context, tenantID, artifactID, version, t
 
 // QueryText runs a nearText GraphQL search so the vectorizer module embeds
 // the query server-side. spec: §13.12.
-func (w *Weaviate) QueryText(ctx context.Context, tenantID, text string, topK int) ([]Match, error) {
+func (w *Weaviate) QueryText(ctx context.Context, tenantID, text string, topK int, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
+	if filter.MatchesNone() {
+		return nil, nil
+	}
 	conceptJSON, _ := json.Marshal([]string{text})
 	near := fmt.Sprintf("nearText: { concepts: %s }", string(conceptJSON))
-	return w.graphQLGet(ctx, near, tenantID, topK)
+	return w.graphQLGet(ctx, near, tenantID, topK, filter)
 }
 
 // Delete removes the (tenant, id, version) object via DELETE
 // /v1/objects/<class>/<uuid>.
-func (w *Weaviate) Delete(ctx context.Context, tenantID, artifactID, version string) error {
+func (w *Weaviate) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
 	id := w.objectID(tenantID, artifactID, version)
 	_, err := w.doJSON(ctx, http.MethodDelete,
 		fmt.Sprintf("/v1/objects/%s/%s", w.Collection, id), nil)
@@ -299,6 +370,71 @@ func (w *Weaviate) Delete(ctx context.Context, tenantID, artifactID, version str
 		return nil
 	}
 	return err
+}
+
+// weaviateMaxBatchDeletes bounds the batch-delete requests one DeleteLayer
+// sends. Weaviate deletes at most its QUERY_MAXIMUM_RESULTS objects per
+// request, so a layer with more objects takes several requests.
+const weaviateMaxBatchDeletes = 1000
+
+// DeleteLayer removes every object of the tenant whose `layer` property is
+// layerID through the batch delete endpoint, repeating the request while a
+// response reports that it reached the server's per-request limit.
+//
+// Spec: §8.4
+func (w *Weaviate) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	if present, err := w.layerFilterExact(ctx); err != nil || !present {
+		return err
+	}
+	where := map[string]any{
+		"operator": "And",
+		"operands": []map[string]any{
+			{"path": []string{"tenantId"}, "operator": "Equal", "valueText": tenantID},
+			{"path": []string{"layer"}, "operator": "Equal", "valueText": layerID},
+		},
+	}
+	for range weaviateMaxBatchDeletes {
+		more, err := w.batchDelete(ctx, where)
+		if err != nil || !more {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: weaviate batch delete did not finish in %d requests", ErrUnreachable, weaviateMaxBatchDeletes)
+}
+
+// batchDelete sends one batch delete of the objects that match where. It
+// reports whether the request reached the server's per-request limit, so
+// more matching objects may remain.
+func (w *Weaviate) batchDelete(ctx context.Context, where map[string]any) (bool, error) {
+	body := map[string]any{
+		"match":  map[string]any{"class": w.Collection, "where": where},
+		"output": "minimal",
+	}
+	status, respBody, err := w.doStatus(ctx, http.MethodDelete, "/v1/batch/objects", body)
+	if err != nil {
+		if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+			return false, fmt.Errorf("%w: %w", errWeaviateFilterRejected, err)
+		}
+		return false, err
+	}
+	var parsed struct {
+		Results struct {
+			Matches int `json:"matches"`
+			Limit   int `json:"limit"`
+			Failed  int `json:"failed"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return false, fmt.Errorf("weaviate: decode batch delete: %w", err)
+	}
+	r := parsed.Results
+	if r.Failed > 0 {
+		return false, fmt.Errorf("%w: weaviate batch delete failed for %d object(s)", ErrUnreachable, r.Failed)
+	}
+	return r.Limit != 0 && r.Matches >= r.Limit, nil
 }
 
 // Close is a no-op for HTTP-backed providers.

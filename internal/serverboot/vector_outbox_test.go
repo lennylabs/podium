@@ -37,7 +37,7 @@ func enqueue(t *testing.T, st store.VectorOutbox, id, version string, at time.Ti
 	t.Helper()
 	rec := store.ManifestRecord{TenantID: "default", ArtifactID: id, Version: version, ContentHash: "sha256:" + id, Type: "agent", Description: "d"}
 	p := store.VectorPending{TenantID: "default", ArtifactID: id, Version: version, Text: "embed " + id, EnqueuedAt: at, NextRetryAt: at}
-	if err := st.PutManifestWithVectorPending(context.Background(), rec, p); err != nil {
+	if err := st.PutManifestWithVectorPending(context.Background(), rec, p, ""); err != nil {
 		t.Fatalf("enqueue %s: %v", id, err)
 	}
 }
@@ -58,7 +58,7 @@ func TestVectorDrainWorker_DrainsPendingRows(t *testing.T) {
 	if depth != 0 {
 		t.Fatalf("outbox depth = %d after drain, want 0", depth)
 	}
-	matches, err := vec.Query(ctx, "default", func() []float32 { v := make([]float32, 8); v[0] = 1; return v }(), 5)
+	matches, err := vec.Query(ctx, "default", func() []float32 { v := make([]float32, 8); v[0] = 1; return v }(), 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}

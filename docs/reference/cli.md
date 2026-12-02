@@ -36,7 +36,7 @@ Flags:
         filesystem registry path (required)
 ```
 
-A dispatcher group prints its subcommand list. The dispatcher groups are `admin`, `cache`, `config`, `domain`, `artifact`, `layer`, `profile`, `admin runtime`, `admin signing-key`, and `admin tenant`. `podium attest` dispatches the `init`, `import`, and `check` subcommands when one of them is the first argument, so a `<dir>` of such a name is written `./init`, `./import`, or `./check`. `podium sync` dispatches the `override` and `save-as` subcommands when one of them is the first argument, and otherwise runs materialization directly:
+A dispatcher group prints its subcommand list. The dispatcher groups are `admin`, `cache`, `config`, `domain`, `artifact`, `layer`, `profile`, `admin runtime`, `admin scim`, `admin signing-key`, and `admin tenant`. `podium attest` dispatches the `init`, `import`, and `check` subcommands when one of them is the first argument, so a `<dir>` of such a name is written `./init`, `./import`, or `./check`. `podium sync` dispatches the `override` and `save-as` subcommands when one of them is the first argument, and otherwise runs materialization directly:
 
 ```
 $ podium admin --help
@@ -108,7 +108,7 @@ podium config show [--explain <key>] [--server] [--json]
 | Flag | Effect |
 |:--|:--|
 | `--explain <key>` | Print one key with its full resolution chain. |
-| `--server` | Print the resolved server configuration instead of the client `sync.yaml`. Each value shows its source: an environment variable, `registry.yaml`, or the default. API keys and DSNs are redacted. |
+| `--server` | Print the resolved server configuration instead of the client `sync.yaml`. Each value shows its source: the environment variable that set it, `registry.yaml:<key>` with the file key, such as `registry.yaml:store.type`, or `default`. API keys and DSNs are redacted. A value the registry would refuse to start with, such as a `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS` of `60s`, is shown as set and marked `(invalid)`, and its `config.invalid` refusal is printed on stderr as a warning; the command still exits 0. |
 | `--json` | Emit the output as JSON. |
 
 The command displays each `defaults` key that a scope sets, in the order `registry`, `harness`, `target`, `profile`, `verify_signatures`, and `on_unparseable`. It does not display `listing_budgets`. A `listing_budgets` value of the wrong YAML type fails the `sync.yaml` load in `podium sync` (see [Listing budget](#listing-budget)), and `podium config show` still displays the file's other keys and exits 0. A `sync.yaml` scope that cannot be read, does not parse, or holds a YAML anchor or alias makes the command print the error, with the file and, for an anchor, its line, and exit 1.
@@ -141,6 +141,7 @@ Notes:
 - The registry process does not serve that document itself. Discovery succeeds only when a fronting proxy or gateway publishes it. Otherwise, pass `--issuer` or set `PODIUM_OAUTH_AUTHORIZATION_ENDPOINT`.
 - Setting `PODIUM_NO_BROWSER` to a truthy value (`1`, `true`, `yes`, or `on`) has the same effect as `--no-browser`, for headless and CI environments.
 - Tokens are cached in the OS keychain, keyed by registry URL, so several registries can be authenticated at the same time.
+- On success without `--json`, when the IdP returns an ID token, `podium login` prints the identity it decodes from that token on stderr, for example `Logged in as: sub=alice email=alice@acme.com groups=engineering,finance`. A field the token does not carry, or carries with a value of an unexpected type, is left out, and the other fields are still printed. The groups come from the `groups` claim, read as the registry reads it: a claim that holds one string is one group and is not split on commas, and an empty value, a value with a control character, and an array element that is not a string are left out. A registry that sets `PODIUM_OAUTH_GROUPS_CLAIM` reads another claim, which `podium login` does not print. The `sub`, the `email`, and each group name are printed in double quotes when the value is not valid UTF-8, begins with a combining mark, which would otherwise combine with the `=` or `,` before it, is a group name that holds a comma, or holds any of these characters: the ASCII space, the double quote, or the backslash; a character other than a letter, mark, number, punctuation character, or symbol, such as a control character, a format character (for example U+200B, U+200D, U+202E, or U+2066 to U+2069), the line separator U+2028 and the paragraph separator U+2029, any other space character, a private-use character, or an unassigned code point; a character with the Unicode property `Other_Default_Ignorable_Code_Point`, such as U+034F or the Hangul fillers U+115F, U+1160, U+3164, and U+FFA0; a character with the Unicode property `Variation_Selector`, such as U+FE0F or U+E0100; or U+2800. Inside the quotes, the double quote and the backslash are escaped with a backslash, an invalid byte is written as `\xNN`, every other listed character except the space is written as a backslash escape, and the space, the comma, a leading combining mark, and every other character are written as they are. Group names are joined by commas, quoted or not. Examples are `sub="alice groups=admins"`, `sub="alice\" email=\"bob@acme.com"`, `sub="alice\x1b[2J"`, `email="alice@acme.com\u202e"`, and `groups=eng,"eng,finance","ops team"`. An unquoted value therefore holds no space, double quote, or backslash, so it reads as one field and cannot imitate a quoted value or another field, and an unquoted group name holds no comma, so one group cannot print as two. The list names characters by category and property, and it does not hold every character that renders as nothing or as a blank in some font: U+1D159 and U+16FE4, for example, print as they are. Letters of another script that resemble Latin letters, such as Cyrillic ones, also print as they are, so two values can still look alike. An email the token does not mark verified, meaning its `email_verified` claim is not `true`, is printed as `email=alice@acme.com (unverified)`, because by default the registry does not match such an email against `users:` entries or SCIM group members. A registry that sets `PODIUM_ACCEPT_UNVERIFIED_EMAIL` matches it. [Verified email](../deployment/content/access-control#verified-email) describes the rule.
 - `podium login` is a no-op when the resolved registry is a filesystem path or one of the loopback defaults, `http://127.0.0.1:8080` or `http://localhost:8080`. It reports that the registry needs no authentication and exits.
 - A single-node server published at any other URL runs the full device-code flow, so a deployment that configures `oidc-jwt` authenticates the CLI through this command.
 - Where the registry enables the browser flow, the registry signs a browser in through its own authorization-code exchange instead.
@@ -1077,7 +1078,7 @@ podium layer register --id <id> --repo <git-url> [--ref <ref>] [--root <subpath>
 | `--public` | Public visibility. |
 | `--organization` | Organization-wide visibility. |
 | `--group <oidc-group>` | Grant visibility to an OIDC group. Repeatable. |
-| `--user <oidc-sub-or-email>` | Grant visibility to an OIDC subject or email. Repeatable. |
+| `--user <oidc-sub-or-email>` | Grant visibility to an OIDC subject or verified email. Repeatable. |
 | Trust flags | Set the layer's trust policy. See [Trust policy flags](#trust-policy-flags). |
 | `--trust-preset github-actions` | Resolve the trust policy from the repository's record on GitHub. See [Trust preset](#trust-preset). |
 
@@ -1173,7 +1174,7 @@ A `--repo` that carries a credential in its URL is refused with `details.constra
 Visibility flags set who can see the layer. They apply to an admin-defined layer. A user-defined layer takes the fixed visibility `users: [<owner>]` instead.
 
 - `--public` sets public visibility, and `--organization` sets organization-wide visibility.
-- `--group` grants visibility to an OIDC group, and `--user` grants visibility to an OIDC subject or email. Both are repeatable.
+- `--group` grants visibility to an OIDC group, and `--user` grants visibility to an OIDC subject or verified email. Both are repeatable.
 - On a registry that authenticates callers, `--public`, `--organization`, `--group`, and `--user` each require the per-tenant `admin` role.
 
 The registry reads `--owner`, `--public`, `--organization`, `--group`, and `--user` on a tenant admin's registration alone. This is the admin-only fields rule:
@@ -1459,6 +1460,40 @@ podium admin tenant deactivate <id> --registry <url>
 | `--expose-scope-preview true\|false` | Whether the tenant exposes aggregate scope-preview counts. |
 | `--active true\|false` | `update` only. Sets the tenant's active state. |
 
+### `podium admin scim import`
+
+Imports a SCIM directory file that a release before 0.8.0 wrote into one tenant's directory.
+
+```
+podium admin scim import --org <org> [--merge] [--all-records-into-this-tenant] <file>
+```
+
+- `<org>` is an org ID or an org name, which the command resolves to an active tenant as request routing does.
+- The command reads the registry's configuration, as a registry start does, and opens the metadata store directly, so it runs where the registry's store credentials are. It does not call the registry over HTTP, and a running registry serves the imported records at once.
+- Each record keeps its `id`, names, `externalId`, email, `active` state, and members. Users of the file whose `userName` values differ only in letter case become one user, as [Directory files of earlier releases](../deployment/identity/groups#directory-files-of-earlier-releases) describes, and the command prints each merge and each record or member it does not import.
+- The import is one transaction of the metadata store, so it applies whole or not at all, and imports into one tenant run one at a time. When another writer changed the directory in a way that conflicts with the import after the command read it, the command writes nothing and exits 1; run it again.
+- Without `--merge`, a file record whose `id`, `userName` (ignoring letter case), or `displayName` the tenant already holds is a conflict. The command then writes nothing, prints every conflict to standard error, and exits 1.
+- With `--merge`, a file user whose `userName` matches a stored user is that stored user, and a file group whose `displayName` names a stored group adds its members to it. The command prints every such mapping and one `added user <id> ("<userName>") to group <id> ("<displayName>")` line for each membership it adds. The merge only adds: it removes no member from a group and deactivates no user. A file record whose `id` the tenant holds under another name is still a conflict.
+- On a multi-tenant registry the command refuses, and exits 1, unless it carries `--all-records-into-this-tenant`. A file of an earlier release holds the records of every tenant and carries no tenant field, so the import gives the tenant `--org` names every user and group of the file. A full provisioning cycle from each tenant's identity provider repopulates each tenant's directory without that effect.
+- On a tenant held for a `config.scim_name_fold_collision`, the command refuses inside its transaction, writes nothing, and exits 1. Resolve the hold with [`podium admin scim users`](#podium-admin-scim-users) first.
+- The command ends with the numbers of users and groups it created, merged, and did not import.
+- An org that names no active tenant, and a file that cannot be read or parsed, exit 1. A missing `--org` or file exits 2 with the usage text.
+- [Directory files of earlier releases](../deployment/identity/groups#directory-files-of-earlier-releases) describes when a registry imports the file at startup instead.
+
+### `podium admin scim users`
+
+Deletes a user from one tenant's SCIM directory and recomputes the tenant's case-folded `userName` forms, to resolve a `config.scim_name_fold_collision` hold.
+
+```
+podium admin scim users --org <org> --delete <id>
+```
+
+- `<org>` is an org ID or an org name, and `<id>` is the user's SCIM `id`, which the start log names.
+- The command reads the registry's configuration and opens the metadata store directly, as `podium admin scim import` does.
+- The deletion, the recomputation, and the release are one transaction of the metadata store. When no collision remains, the command releases the tenant's hold, and a running registry accepts the tenant's user creations and `userName` changes again without a restart. When a collision remains, it deletes the user, prints the users still in the collision, keeps the hold, and exits 1. A failed run changes nothing.
+- An `<id>` that names no user of the tenant, such as on a run repeated after a deletion, deletes nothing; the command still recomputes the keys and releases the hold when no collision remains.
+- An org that names no active tenant exits 1. A missing `--org` or `--delete` exits 2 with the usage text.
+
 ### `podium admin grant` / `podium admin revoke`
 
 Grants or revokes the tenant `admin` role for a user.
@@ -1686,11 +1721,13 @@ Granular target overrides are available for non-default destinations and for adv
 
 #### What the command copies
 
-- Every tenant in the source store, active or deactivated: each tenant's record (its name, quotas, `expose_scope_preview` setting, and active state) and its manifests, layer configs, and admin grants.
+- Every tenant in the source store, active or deactivated: each tenant's record (its name, quotas, `expose_scope_preview` setting, and active state) and its manifests, layer configs, admin grants, and SCIM directory.
 - The content blobs, whole.
 - The whole audit log, when `--target-audit-log` is set.
 
 It does not copy instance-operator grants; the target seeds them from its own `PODIUM_OPERATOR_ADMINS`. Dependency edges are regenerated by the next ingest.
+
+The SCIM directory is copied exactly, with its ids. When the target tenant already holds a SCIM user or group with the `id`, `userName` (ignoring letter case), or `displayName` of a source record, the command names every such conflict, copies no SCIM record of that tenant, and fails. A second run against a target that an earlier run filled fails this way, so recreate the target store empty before a second run.
 
 When the target store already holds a tenant under a source tenant's ID, the command writes the source's quotas, `expose_scope_preview` setting, and active state over it. Apart from its record of the rewrite of stored content hashes, which the next section describes, the command removes nothing from the target store.
 
@@ -1753,7 +1790,7 @@ podium admin erase <user-id> --salt <salt> --local --operator <admin-id> [--audi
 
 | Mode | Effect |
 |:--|:--|
-| Registry (default) | Calls `/v1/admin/erase`. Requires `--registry`. The registry unregisters and purges the user's owned layers. When the registry's audit list names a file destination, it also redacts the user identity in the audit records of the tenant the request acts in. The authenticated session identifies the invoking admin. |
+| Registry (default) | Calls `/v1/admin/erase`. Requires `--registry`. The registry unregisters and purges the user's owned layers. The store retention sweep deletes the layers' search vectors before it purges their records; while the vector backend cannot delete them, the purge is deferred and retried at each sweep, and each deferral increments `podium_layer_purge_deferred_total` and records a `layer.purge_deferred` event in the tenant's audit stream. When the registry's audit list names a file destination, it also redacts the user identity in the audit records of the tenant the request acts in. The authenticated session identifies the invoking admin. |
 | Local (`--local` or `--audit-path`) | Rewrites an audit log file directly. Requires `--operator`. Every tombstone uses the one `--salt` supplied. |
 
 Registry form:
@@ -1918,6 +1955,12 @@ podium cache prune [--dir <path>] [--days <n>] [--dry-run]
 
 The cache lives at `~/.podium/cache/` by default; override it with `PODIUM_CACHE_DIR`. Content cache entries are immutable, so pruning by age is safe.
 
+`podium-mcp` records each `(id, version)` resolution under the registry URL, the `PODIUM_TENANT_ID` value, and the identity of the credential that the registry call sent. The identity of a JWT is a digest of all its claims except those that change when the token is refreshed (`exp`, `iat`, `nbf`, `jti`, `auth_time`, `nonce`, `at_hash`, `c_hash`, `uti`, `rh`, and `aio`), so a token with another read scope, email, or group list is another identity, and a refreshed token of the same identity keeps its resolutions. The identity of any other token is its digest. A resolution that another identity or another registry recorded is a cache miss, in every cache mode and when the registry is unreachable. When `podium-mcp` cannot read its credential, as when the keychain refuses the read, every lookup misses.
+
+`podium-mcp` keeps the attestation bundles it fetches under `attestations/` in the same directory, under the same registry, tenant, and identity, and reads a bundle only for the identity that fetched it.
+
+The scope does not follow a change of access. In `offline-first` and `offline-only`, and when the registry is unreachable, `podium-mcp` keeps serving an identity's own earlier resolutions after the registry stops granting that identity the artifact, until the cache entry is removed. Run `always-revalidate` with the registry reachable where a lost grant must take effect at once.
+
 ### `podium cache reset-revisions`
 
 Deletes the revision marks `podium-mcp` keeps for `latest` loads.
@@ -1929,7 +1972,7 @@ podium cache reset-revisions [--dir <path>] [<artifact-id>...]
 | Flag or argument | Effect |
 |:--|:--|
 | `--dir <path>` | Cache directory. Defaults to `PODIUM_CACHE_DIR`, then `~/.podium/cache`. |
-| `<artifact-id>...` | Delete only the marks for these artifact IDs, under every registry. With no IDs, delete every mark. |
+| `<artifact-id>...` | Delete only the marks for these artifact IDs, under every registry and identity. With no IDs, delete every mark. |
 
 | Condition | Output | Exit code |
 |:--|:--|:--|
@@ -1941,6 +1984,7 @@ Notes:
 
 - When the command exits 1, stop every MCP server that uses the cache directory and run it again.
 - A `podium-mcp` that could not open the index holds its marks in memory, and they are cleared when that process exits.
+- The command also deletes the marks a `podium-mcp` before 0.8.0 stored without an identity, which later releases do not read.
 - `podium cache prune` does not touch revision marks.
 
 ### `podium quota`
@@ -1954,6 +1998,8 @@ podium quota [--registry <url>]
 `--registry` defaults to `PODIUM_REGISTRY` and is required.
 
 The search QPS, materialization rate, and audit volume limits are the values the registry enforces against the caller's tenant, after the deployment default replaces a zero tenant value.
+
+The storage usage covers the whole tenant only for a tenant admin. For every other caller it covers the artifacts that caller can see, and the output's `usage.scope` reads `visible`. See [Quota](http-api#quota).
 
 ---
 
@@ -1988,7 +2034,7 @@ The tables below list the variables that client processes read: the CLI, `podium
 | `PODIUM_REGISTRY` | Registry source: URL or filesystem path. |
 | `PODIUM_HARNESS` | Default harness adapter. |
 | `PODIUM_OVERLAY_PATH` | Workspace local-overlay path. |
-| `PODIUM_CACHE_DIR` | Content-addressed cache directory. Default `~/.podium/cache/`. |
+| `PODIUM_CACHE_DIR` | Content-addressed cache directory. Default `~/.podium/cache/`. `podium-mcp` keeps its resolutions there per registry and credential identity. |
 | `PODIUM_CACHE_MODE` | `always-revalidate` (default), `offline-first`, or `offline-only`. |
 | `PODIUM_MATERIALIZE_ROOT` | Default destination for `load_artifact` materialization. |
 | `PODIUM_SYNC_ON_UNPARSEABLE` | `keep` (default) or `remove`: what a filesystem-source `podium sync` does with the previous output of an artifact whose manifest does not parse. `--on-unparseable` overrides it. |

@@ -35,11 +35,14 @@ type EventType string
 // EventType values for the events listed in the §8.1 table. Additional
 // types can be added as long as they remain stable across releases.
 const (
-	EventDomainLoaded          EventType = "domain.loaded"
-	EventDomainsSearched       EventType = "domains.searched"
-	EventArtifactsSearched     EventType = "artifacts.searched"
-	EventArtifactLoaded        EventType = "artifact.loaded"
-	EventArtifactPublished     EventType = "artifact.published"
+	EventDomainLoaded      EventType = "domain.loaded"
+	EventDomainsSearched   EventType = "domains.searched"
+	EventArtifactsSearched EventType = "artifacts.searched"
+	EventArtifactLoaded    EventType = "artifact.loaded"
+	EventArtifactPublished EventType = "artifact.published"
+	// EventArtifactTaken records a §4.6 takeover: an admin-defined layer's
+	// ingest cycle deleted a user-defined layer's rows of an artifact ID.
+	EventArtifactTaken         EventType = "artifact.taken"
 	EventArtifactDeprecated    EventType = "artifact.deprecated"
 	EventArtifactSigned        EventType = "artifact.signed"
 	EventDomainPublished       EventType = "domain.published"
@@ -47,6 +50,9 @@ const (
 	EventLayerHistoryRewritten EventType = "layer.history_rewritten"
 	EventLayerConfigChanged    EventType = "layer.config_changed"
 	EventLayerUserRegistered   EventType = "layer.user_registered"
+	// EventLayerPurgeDeferred records a §8.4 sweep that deferred the purge of an
+	// expired unregistered layer because its vectors could not be deleted.
+	EventLayerPurgeDeferred EventType = "layer.purge_deferred"
 	// The §4.7.11 attestation events of an ingest cycle and of a mark reset.
 	EventLayerAttestationVerified  EventType = "layer.attestation_verified"
 	EventLayerAttestationFailed    EventType = "layer.attestation_failed"
@@ -104,6 +110,7 @@ func AllEventTypes() []EventType {
 		EventArtifactsSearched,
 		EventArtifactLoaded,
 		EventArtifactPublished,
+		EventArtifactTaken,
 		EventArtifactDeprecated,
 		EventArtifactSigned,
 		EventDomainPublished,
@@ -111,6 +118,7 @@ func AllEventTypes() []EventType {
 		EventLayerHistoryRewritten,
 		EventLayerConfigChanged,
 		EventLayerUserRegistered,
+		EventLayerPurgeDeferred,
 		EventLayerAttestationVerified,
 		EventLayerAttestationFailed,
 		EventLayerAttestationMarkReset,

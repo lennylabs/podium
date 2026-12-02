@@ -12,8 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/sync"
@@ -319,14 +322,16 @@ func decodeIdentity(idToken string) string {
 			return ""
 		}
 	}
-	var claims struct {
-		Sub    string   `json:"sub"`
-		Email  string   `json:"email"`
-		Groups []string `json:"groups"`
-	}
+	// Spec: §7.7 — the claims are read as the registry reads them, so a claim
+	// of an unexpected type leaves that field out rather than suppressing the
+	// whole identity line.
+	var claims map[string]any
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return ""
 	}
+	sub, _ := claims["sub"].(string)
+	email, _ := claims["email"].(string)
+	sub, email = printableClaim(sub), printableClaim(email)
 	var b strings.Builder
 	add := func(s string) {
 		if s == "" {
@@ -337,16 +342,129 @@ func decodeIdentity(idToken string) string {
 		}
 		b.WriteString(s)
 	}
-	if claims.Sub != "" {
-		add("sub=" + claims.Sub)
+	if sub != "" {
+		add("sub=" + sub)
 	}
-	if claims.Email != "" {
-		add("email=" + claims.Email)
+	if email != "" {
+		// §4.6: the registry matches only an email the identity provider
+		// marked verified, so an unverified one is shown as such rather
+		// than as part of the identity the registry will use.
+		if identity.EmailVerified(claims["email_verified"]) {
+			add("email=" + email)
+		} else {
+			add("email=" + email + " (unverified)")
+		}
 	}
-	if len(claims.Groups) > 0 {
-		add("groups=" + strings.Join(claims.Groups, ","))
+	if groups := identity.GroupsFromClaim(claims["groups"]); len(groups) > 0 {
+		printed := make([]string, len(groups))
+		for i, g := range groups {
+			printed[i] = printableGroup(g)
+		}
+		add("groups=" + strings.Join(printed, ","))
 	}
 	return b.String()
+}
+
+// printableClaim returns a claim value for the identity line. A value is
+// returned unchanged when claimPrintsAsIs reports true: it is valid UTF-8,
+// does not begin with a combining mark, and holds no rune for which
+// claimRuneForcesQuote reports true. Any other value is returned
+// double-quoted: the double quote and the backslash are escaped with a
+// backslash, an invalid byte is written as \xNN, every other listed rune
+// except the ASCII space is written as a backslash escape, and the ASCII space
+// and every unlisted rune are written as they are. An unquoted value thus
+// holds no space, double quote, or backslash, so it reads as one field and
+// cannot imitate a quoted value or another field such as "groups=admins".
+//
+// The list is a fixed set of characters, categories, and properties rather
+// than a test of how a terminal renders a rune, because rendering depends on
+// the font: some characters that render blank in some fonts, such as U+1D159
+// and U+16FE4, are not listed and print as they are. Quoting does not keep
+// look-alike letters of another script from making two values look the same.
+// The registry records such a sub or email as it is, so the value is escaped
+// rather than dropped.
+//
+// Spec: §7.7 (Printed identity)
+func printableClaim(v string) string {
+	if claimPrintsAsIs(v) {
+		return v
+	}
+	return quoteClaim(v)
+}
+
+// printableGroup returns a group name for the identity line: as
+// printableClaim returns a value, and quoted as well when it holds a comma,
+// because the line joins group names with commas and an unquoted "eng,finance"
+// would print as two groups.
+//
+// Spec: §7.7 (Printed identity)
+func printableGroup(g string) string {
+	if strings.ContainsRune(g, ',') {
+		return quoteClaim(g)
+	}
+	return printableClaim(g)
+}
+
+// quoteClaim writes v as the double-quoted form printableClaim describes.
+func quoteClaim(v string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(v); {
+		r, size := utf8.DecodeRuneInString(v[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, `\x%02x`, v[i])
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == ' ' || !claimRuneForcesQuote(r):
+			b.WriteRune(r)
+		case !strconv.IsPrint(r):
+			// QuoteRune writes the Go escape of r between single quotes.
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+		case r <= 0xFFFF:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			fmt.Fprintf(&b, `\U%08x`, r)
+		}
+		i += size
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// claimPrintsAsIs reports whether printableClaim returns v unchanged: v is
+// valid UTF-8, its first rune is not a combining mark (category M), which
+// would combine with the "=" or "," printed before it, and it holds no rune
+// claimRuneForcesQuote lists.
+func claimPrintsAsIs(v string) bool {
+	if !utf8.ValidString(v) {
+		return false
+	}
+	if first, _ := utf8.DecodeRuneInString(v); unicode.Is(unicode.M, first) {
+		return false
+	}
+	return strings.IndexFunc(v, claimRuneForcesQuote) < 0
+}
+
+// claimRuneForcesQuote reports whether r makes a printed sub or email
+// quoted: the ASCII space, the double quote, the backslash, a rune outside
+// the general categories L, M, N, P, and S (control, format, separator,
+// space, private-use, and unassigned), a rune with the property
+// Other_Default_Ignorable_Code_Point (such as U+034F and the Hangul fillers
+// U+115F, U+1160, U+3164, and U+FFA0) or Variation_Selector (such as U+FE0F
+// and U+E0100), and U+2800 BRAILLE PATTERN BLANK.
+//
+// Spec: §7.7 (Printed identity)
+func claimRuneForcesQuote(r rune) bool {
+	switch r {
+	case ' ', '"', '\\', '\u2800':
+		return true
+	}
+	return !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S) ||
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) ||
+		unicode.Is(unicode.Variation_Selector, r)
 }
 
 // logoutCmd removes the cached tokens for the resolved registry from the

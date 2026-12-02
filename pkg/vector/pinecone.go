@@ -186,7 +186,7 @@ func (p *Pinecone) doRaw(ctx context.Context, method, path, contentType string, 
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("%w: HTTP %d: %s", ErrUnreachable, resp.StatusCode, string(respBody))
+		return nil, &pineconeStatusError{status: resp.StatusCode, body: string(respBody)}
 	}
 	return respBody, nil
 }
@@ -194,8 +194,9 @@ func (p *Pinecone) doRaw(ctx context.Context, method, path, contentType string, 
 // Put upserts a single vector under the (tenant, id, version) key.
 // Pinecone supports batch upsert via /vectors/upsert; we send one
 // vector per call for simplicity. The vector ID is the canonical
-// "<artifactID>@<version>" form.
-func (p *Pinecone) Put(ctx context.Context, tenantID, artifactID, version string, vec []float32) error {
+// prefixed form pineconeID builds, and the row's layer is also stored as the
+// `layer` metadata field that a query filters on.
+func (p *Pinecone) Put(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
@@ -205,11 +206,12 @@ func (p *Pinecone) Put(ctx context.Context, tenantID, artifactID, version string
 	body := map[string]any{
 		"namespace": p.namespaceFor(tenantID),
 		"vectors": []map[string]any{{
-			"id":     artifactID + "@" + version,
+			"id":     pineconeID(tenantID, layerID, artifactID, version),
 			"values": vec,
 			"metadata": map[string]string{
 				"artifact_id": artifactID,
 				"version":     version,
+				"layer":       layerID,
 			},
 		}},
 	}
@@ -217,20 +219,39 @@ func (p *Pinecone) Put(ctx context.Context, tenantID, artifactID, version string
 	return err
 }
 
-// Query runs a /query against the tenant's namespace and unpacks the
-// metadata back into Match records.
-func (p *Pinecone) Query(ctx context.Context, tenantID string, vec []float32, topK int) ([]Match, error) {
+// pineconeLayerFilter returns the metadata filter that restricts a query to
+// the layers filter names, or nil for AnyLayer. Pinecone applies a metadata
+// filter before it selects the top K.
+//
+// Spec: §4.7
+func pineconeLayerFilter(filter Filter) map[string]any {
+	ids, restricted := filter.LayerIDs()
+	if !restricted {
+		return nil
+	}
+	return map[string]any{"layer": map[string]any{"$in": ids}}
+}
+
+// Query runs a /query against the tenant's namespace, restricted to the
+// layers filter names, and unpacks the metadata back into Match records.
+func (p *Pinecone) Query(ctx context.Context, tenantID string, vec []float32, topK int, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
 	if err := validateQueryDim(vec, p.Dim); err != nil {
 		return nil, err
 	}
+	if filter.MatchesNone() {
+		return nil, nil
+	}
 	body := map[string]any{
 		"namespace":       p.namespaceFor(tenantID),
 		"vector":          vec,
 		"topK":            topK,
 		"includeMetadata": true,
+	}
+	if f := pineconeLayerFilter(filter); f != nil {
+		body["filter"] = f
 	}
 	respBody, err := p.doJSON(ctx, http.MethodPost, "/query", body)
 	if err != nil {
@@ -243,6 +264,7 @@ func (p *Pinecone) Query(ctx context.Context, tenantID string, vec []float32, to
 			Metadata struct {
 				ArtifactID string `json:"artifact_id"`
 				Version    string `json:"version"`
+				Layer      string `json:"layer"`
 			} `json:"metadata"`
 		} `json:"matches"`
 	}
@@ -256,6 +278,7 @@ func (p *Pinecone) Query(ctx context.Context, tenantID string, vec []float32, to
 		out = append(out, Match{
 			ArtifactID: m.Metadata.ArtifactID,
 			Version:    m.Metadata.Version,
+			Layer:      m.Metadata.Layer,
 			Distance:   float32(1 - m.Score),
 		})
 	}
@@ -275,16 +298,17 @@ func (p *Pinecone) Query(ctx context.Context, tenantID string, vec []float32, to
 // The hosted model embeds only the mapped field; the other is stored as
 // metadata. QueryText submits its input under the `text` embed-field key, which
 // is the field_map key in both layouts, so search stays consistent.
-func (p *Pinecone) PutText(ctx context.Context, tenantID, artifactID, version, text string) error {
+func (p *Pinecone) PutText(ctx context.Context, tenantID, layerID, artifactID, version, text string) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
 	rec := map[string]any{
-		"_id":         artifactID + "@" + version,
+		"_id":         pineconeID(tenantID, layerID, artifactID, version),
 		"text":        text,
 		"chunk_text":  text,
 		"artifact_id": artifactID,
 		"version":     version,
+		"layer":       layerID,
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
@@ -296,14 +320,22 @@ func (p *Pinecone) PutText(ctx context.Context, tenantID, artifactID, version, t
 }
 
 // QueryText runs a server-side embedded search via the records API
-// (POST /records/namespaces/{ns}/search). spec: §13.12.
-func (p *Pinecone) QueryText(ctx context.Context, tenantID, text string, topK int) ([]Match, error) {
+// (POST /records/namespaces/{ns}/search), restricted to the layers filter
+// names. spec: §13.12.
+func (p *Pinecone) QueryText(ctx context.Context, tenantID, text string, topK int, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
+	if filter.MatchesNone() {
+		return nil, nil
+	}
+	query := map[string]any{"top_k": topK, "inputs": map[string]any{"text": text}}
+	if f := pineconeLayerFilter(filter); f != nil {
+		query["filter"] = f
+	}
 	body := map[string]any{
-		"query":  map[string]any{"top_k": topK, "inputs": map[string]any{"text": text}},
-		"fields": []string{"artifact_id", "version"},
+		"query":  query,
+		"fields": []string{"artifact_id", "version", "layer"},
 	}
 	path := "/records/namespaces/" + url.PathEscape(p.namespaceFor(tenantID)) + "/search"
 	respBody, err := p.doJSON(ctx, http.MethodPost, path, body)
@@ -318,6 +350,7 @@ func (p *Pinecone) QueryText(ctx context.Context, tenantID, text string, topK in
 				Fields struct {
 					ArtifactID string `json:"artifact_id"`
 					Version    string `json:"version"`
+					Layer      string `json:"layer"`
 				} `json:"fields"`
 			} `json:"hits"`
 		} `json:"result"`
@@ -330,20 +363,11 @@ func (p *Pinecone) QueryText(ctx context.Context, tenantID, text string, topK in
 		out = append(out, Match{
 			ArtifactID: h.Fields.ArtifactID,
 			Version:    h.Fields.Version,
+			Layer:      h.Fields.Layer,
 			Distance:   float32(1 - h.Score),
 		})
 	}
 	return out, nil
-}
-
-// Delete removes the (tenant, id, version) vector.
-func (p *Pinecone) Delete(ctx context.Context, tenantID, artifactID, version string) error {
-	body := map[string]any{
-		"namespace": p.namespaceFor(tenantID),
-		"ids":       []string{artifactID + "@" + version},
-	}
-	_, err := p.doJSON(ctx, http.MethodPost, "/vectors/delete", body)
-	return err
 }
 
 // Close is a no-op for HTTP-backed providers.

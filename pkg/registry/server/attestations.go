@@ -5,11 +5,6 @@ import (
 	"net/http"
 )
 
-// attestationCacheControl is the cache policy of a served bundle: the bytes
-// of a digest never change, and the response depends on the caller's
-// visibility, so only the caller's own cache keeps it.
-const attestationCacheControl = "private, max-age=31536000, immutable"
-
 // AttestationResponse is the body of GET /v1/attestations/{digest}: the
 // stored bundle in canonical base64 (§4.7.10 step 3).
 type AttestationResponse struct {
@@ -25,9 +20,16 @@ type AttestationResponse struct {
 func (s *Server) handleAttestation(w http.ResponseWriter, r *http.Request) {
 	raw, err := s.core.LoadAttestation(r.Context(), s.identity(r), r.PathValue("digest"))
 	if err != nil {
-		s.writeCoreError(w, err)
+		s.writeCoreError(w, r, err)
 		return
 	}
-	w.Header().Set("Cache-Control", attestationCacheControl)
+	// Spec: §7.3.5, §7.2 (Response caching) — LoadAttestation ran the
+	// visibility check, so a revalidation that names this digest is answered
+	// 304 only for a caller who sees a linking version.
+	w.Header().Set("Cache-Control", privateRevalidateCacheControl)
+	if writeContentTag(w, r, `"`+r.PathValue("digest")+`"`) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	writeJSON(w, http.StatusOK, AttestationResponse{Bundle: base64.StdEncoding.EncodeToString(raw)})
 }

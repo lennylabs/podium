@@ -77,11 +77,14 @@ func TestDomainSearch_IngestToSearchDomains(t *testing.T) {
 			}
 			return vs[0], nil
 		},
-		VectorPut: func(ctx context.Context, tenantID, id, ver string, vec []float32) error {
-			return v.Put(ctx, tenantID, id, ver, vec)
+		VectorPut: func(ctx context.Context, tenantID, layerID, id, ver string, vec []float32) error {
+			return v.Put(ctx, tenantID, layerID, id, ver, vec)
 		},
-		DomainVectorPut: func(ctx context.Context, tenantID, path string, vec []float32) error {
-			return v.Put(ctx, tenantID, path, core.DomainVectorVersion, vec)
+		DomainVectorPut: func(ctx context.Context, tenantID, layerID, path string, vec []float32) error {
+			if vec == nil {
+				return v.Delete(ctx, tenantID, "L", path, core.DomainVectorVersion(layerID))
+			}
+			return v.Put(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID), vec)
 		},
 	}); err != nil {
 		t.Fatalf("Ingest: %v", err)

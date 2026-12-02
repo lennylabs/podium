@@ -487,15 +487,15 @@ func seedMigrateTenants(t *testing.T, dbPath string) {
 		run  func() error
 	}{
 		{"create globex", func() error { return st.CreateTenant(ctx, store.Tenant{ID: globexID, Name: "globex"}) }},
+		{"put globex layer config", func() error {
+			return st.PutLayerConfig(ctx, store.LayerConfig{
+				TenantID: globexID, ID: "globex-team", SourceType: "local", LocalPath: "/srv/globex", Order: 1,
+			})
+		}},
 		{"put globex manifest", func() error {
 			return st.PutManifest(ctx, store.ManifestRecord{
 				TenantID: globexID, ArtifactID: "globex/skill", Version: "1.0.0",
 				ContentHash: "sha256:globex", Type: "skill", Layer: "globex-team",
-			})
-		}},
-		{"put globex layer config", func() error {
-			return st.PutLayerConfig(ctx, store.LayerConfig{
-				TenantID: globexID, ID: "globex-team", SourceType: "local", LocalPath: "/srv/globex", Order: 1,
 			})
 		}},
 		{"grant globex admin", func() error {

@@ -28,6 +28,17 @@ func errCode(t *testing.T, body []byte) string {
 	return env.Code
 }
 
+// wantRefusalCode checks the §6.10 code of a refused layer write: 403 carries
+// auth.forbidden, and 404 carries registry.not_found, the answer §7.3.1 gives
+// for an ID that names no layer and for a layer the caller cannot see.
+func wantRefusalCode(t *testing.T, op string, status int, body []byte) {
+	t.Helper()
+	want := map[int]string{http.StatusForbidden: "auth.forbidden", http.StatusNotFound: "registry.not_found"}[status]
+	if want != "" && errCode(t, body) != want {
+		t.Errorf("%s code = %q, want %s", op, errCode(t, body), want)
+	}
+}
+
 // errLayerLookup is the fault a layerFaultStore injects into the register
 // handler's existence lookup. It is deliberately not store.ErrNotFound, which
 // is the discrimination the lookup runs.
@@ -166,22 +177,28 @@ func layerWriteOps() []layerWriteOp {
 }
 
 // Spec: §7.3.1 — the layer-write authorization rule over a stored
-// user-defined layer: its stored owner and a tenant admin are authorized, a
-// different verified subject and a caller resolving no subject are refused
-// with 403 auth.forbidden. The no-subject arm is the state §6.3.3 makes
-// routine by treating a request as anonymous while an issuer's JWKS is
-// unreachable.
+// user-defined layer: its stored owner and a tenant admin are authorized. A
+// different verified subject who can see the layer is refused with 403
+// auth.forbidden. A subject who cannot see it, and a caller resolving no
+// subject, are answered 404 registry.not_found, as for an ID that names no
+// layer (Write refusals for a layer the caller cannot see). The no-subject arm
+// is the state §6.3.3 makes routine by treating a request as anonymous while
+// an issuer's JWKS is unreachable.
 func TestLayerWriteAuth_UserDefinedOwnerOrAdmin(t *testing.T) {
 	t.Parallel()
 	callers := []struct {
-		name  string
-		id    layer.Identity
-		admin bool
-		want  int
+		name string
+		id   layer.Identity
+		// seesLayer adds the caller to the layer's users list, so the caller
+		// sees the layer without owning it.
+		seesLayer bool
+		admin     bool
+		want      int
 	}{
 		{name: "owner", id: aliceID, want: http.StatusOK},
-		{name: "other-subject", id: bobID, want: http.StatusForbidden},
-		{name: "no-subject", id: noSubject, want: http.StatusForbidden},
+		{name: "other-subject", id: bobID, want: http.StatusNotFound},
+		{name: "visible-other-subject", id: bobID, seesLayer: true, want: http.StatusForbidden},
+		{name: "no-subject", id: noSubject, want: http.StatusNotFound},
 		{name: "admin", id: bobID, admin: true, want: http.StatusOK},
 	}
 	for _, op := range layerWriteOps() {
@@ -190,6 +207,9 @@ func TestLayerWriteAuth_UserDefinedOwnerOrAdmin(t *testing.T) {
 				t.Parallel()
 				st := newLayerWriteStore(t)
 				cfg := store.LayerConfig{ID: "own", UserDefined: true, Owner: "alice", Users: []string{"alice"}}
+				if c.seesLayer {
+					cfg.Users = append(cfg.Users, c.id.Sub)
+				}
 				if op.source != nil {
 					op.source(&cfg)
 				}
@@ -204,9 +224,7 @@ func TestLayerWriteAuth_UserDefinedOwnerOrAdmin(t *testing.T) {
 				if resp.StatusCode != c.want {
 					t.Fatalf("%s status = %d, want %d: %s", op.name, resp.StatusCode, c.want, body)
 				}
-				if c.want == http.StatusForbidden && errCode(t, body) != "auth.forbidden" {
-					t.Errorf("%s code = %q, want auth.forbidden", op.name, errCode(t, body))
-				}
+				wantRefusalCode(t, op.name, c.want, body)
 			})
 		}
 	}
@@ -217,6 +235,8 @@ func TestLayerWriteAuth_UserDefinedOwnerOrAdmin(t *testing.T) {
 // field is supplied by the requesting caller. A refused caller runs no
 // ingest, and a break-glass body is refused on the same terms, because the
 // gate runs before the pipeline and so bypasses no freeze window (§4.7.2).
+// The layer is public, so a verified non-admin sees it and is refused with
+// 403; a caller with no subject sees no layer and is answered 404.
 // Spec: §4.7.11 (Mark reset) — a reset body needs the same authority, so a
 // refused caller's reset never reaches the pipeline.
 func TestLayerWriteAuth_ReingestAdminDefined(t *testing.T) {
@@ -229,7 +249,7 @@ func TestLayerWriteAuth_ReingestAdminDefined(t *testing.T) {
 	}{
 		{name: "authenticated-non-admin", id: bobID, want: http.StatusForbidden},
 		{name: "stored-owner", id: aliceID, want: http.StatusForbidden},
-		{name: "no-subject", id: noSubject, want: http.StatusForbidden},
+		{name: "no-subject", id: noSubject, want: http.StatusNotFound},
 		{name: "admin", id: bobID, admin: true, want: http.StatusOK},
 	}
 	bodies := []struct {
@@ -249,7 +269,7 @@ func TestLayerWriteAuth_ReingestAdminDefined(t *testing.T) {
 				st := newLayerWriteStore(t)
 				// The stored Owner names alice on an admin-defined layer,
 				// which is the caller-supplied field the rule disregards.
-				seedLayer(t, st, store.LayerConfig{ID: "own", Owner: "alice"})
+				seedLayer(t, st, store.LayerConfig{ID: "own", Owner: "alice", Public: true})
 				var ran, resets atomic.Int64
 				runner := func(ctx context.Context, _ store.LayerConfig, _ *server.BreakGlass) (*ingest.Result, error) {
 					ran.Add(1)
@@ -263,10 +283,8 @@ func TestLayerWriteAuth_ReingestAdminDefined(t *testing.T) {
 				if resp.StatusCode != c.want {
 					t.Fatalf("reingest status = %d, want %d: %s", resp.StatusCode, c.want, body)
 				}
-				if c.want == http.StatusForbidden {
-					if code := errCode(t, body); code != "auth.forbidden" {
-						t.Errorf("reingest code = %q, want auth.forbidden", code)
-					}
+				if c.want != http.StatusOK {
+					wantRefusalCode(t, "reingest", c.want, body)
 					if n := ran.Load(); n != 0 {
 						t.Errorf("refused reingest ran the pipeline %d times, want 0", n)
 					}
@@ -285,8 +303,9 @@ func TestLayerWriteAuth_ReingestAdminDefined(t *testing.T) {
 
 // Spec: §4.7.11 (Mark reset), §7.3.1 — on a user-defined layer a reingest
 // that carries a mark reset is authorized to the stored owner and to a tenant
-// admin, and refused with auth.forbidden to another subject and to a caller
-// with no subject, whose reset never reaches the pipeline.
+// admin, and refused to another subject and to a caller with no subject, who
+// cannot see the layer and are answered 404 registry.not_found. The reset of
+// a refused request never reaches the pipeline.
 func TestLayerWriteAuth_MarkResetUserDefined(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -296,8 +315,8 @@ func TestLayerWriteAuth_MarkResetUserDefined(t *testing.T) {
 		want  int
 	}{
 		{"owner", aliceID, false, http.StatusOK},
-		{"other-subject", bobID, false, http.StatusForbidden},
-		{"no-subject", noSubject, false, http.StatusForbidden},
+		{"other-subject", bobID, false, http.StatusNotFound},
+		{"no-subject", noSubject, false, http.StatusNotFound},
 		{"admin", bobID, true, http.StatusOK},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -318,8 +337,9 @@ func TestLayerWriteAuth_MarkResetUserDefined(t *testing.T) {
 			if resp.StatusCode != c.want {
 				t.Fatalf("status %d, want %d: %s", resp.StatusCode, c.want, body)
 			}
-			if c.want == http.StatusForbidden && errCode(t, body) != "auth.forbidden" || (c.want == http.StatusOK) != (resets.Load() == 1) {
-				t.Errorf("code %q, resets reaching the pipeline %d", errCode(t, body), resets.Load())
+			wantRefusalCode(t, "reingest", c.want, body)
+			if (c.want == http.StatusOK) != (resets.Load() == 1) {
+				t.Errorf("resets reaching the pipeline %d", resets.Load())
 			}
 		})
 	}
@@ -592,9 +612,10 @@ func TestLayerRegister_RecoveryWindowSequence(t *testing.T) {
 // Spec: §7.3.1 — the write paths raise no authentication error of their own.
 // They read the caller through the endpoint's swallowing helper, so a
 // credential the resolver reports as failing verification resolves the
-// anonymous-public caller and is refused with 403 auth.forbidden, which is the
-// disposition those paths took before the resolver carried an error.
-func TestLayerWriteAuth_UnverifiedCredentialStaysForbidden(t *testing.T) {
+// anonymous-public caller, which sees no layer, and the update is answered
+// 404 registry.not_found as for an ID that names no layer (Write refusals for
+// a layer the caller cannot see).
+func TestLayerWriteAuth_UnverifiedCredentialSeesNoLayer(t *testing.T) {
 	t.Parallel()
 	st := newLayerWriteStore(t)
 	seedLayer(t, st, store.LayerConfig{ID: "own", UserDefined: true, Owner: "alice", Users: []string{"alice"}})
@@ -607,10 +628,8 @@ func TestLayerWriteAuth_UnverifiedCredentialStaysForbidden(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	resp, body := putJSON(t, ts.URL, "/v1/layers/update?id=own", map[string]any{"ref": "release"})
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("update status = %d, want 403: %s", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("update status = %d, want 404: %s", resp.StatusCode, body)
 	}
-	if code := errCode(t, body); code != "auth.forbidden" {
-		t.Errorf("update code = %q, want auth.forbidden", code)
-	}
+	wantRefusalCode(t, "update", http.StatusNotFound, body)
 }

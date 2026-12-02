@@ -119,6 +119,11 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 			"ids exceeds the batch cap of 50")
 		return
 	}
+	// Spec: §4.7.6 — an over-long session_id refuses the whole request.
+	if err := core.CheckSessionID(req.SessionID); err != nil {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		return
+	}
 	id := s.identity(r)
 	admitted := admitPrefix(len(req.IDs), func() bool { return s.allowMaterialize(r.Context()) })
 	out := make([]BatchLoadEnvelope, 0, len(req.IDs))
@@ -164,7 +169,7 @@ func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifac
 		return BatchLoadEnvelope{
 			ID:     artifactID,
 			Status: "error",
-			Error:  batchLoadError(err),
+			Error:  batchLoadError(ctx, artifactID, err),
 		}
 	}
 	env := BatchLoadEnvelope{
@@ -191,7 +196,7 @@ func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifac
 		return BatchLoadEnvelope{
 			ID:     artifactID,
 			Status: "error",
-			Error:  errorEnvelopeFor(err),
+			Error:  errorEnvelopeFor(ctx, artifactID, err),
 		}
 	}
 	env.DeliveryHash, env.DeliverySignature = deliveryHash, deliverySig
@@ -205,7 +210,7 @@ func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifac
 			return BatchLoadEnvelope{
 				ID:     artifactID,
 				Status: "error",
-				Error:  errorEnvelopeFor(err),
+				Error:  errorEnvelopeFor(ctx, artifactID, err),
 			}
 		}
 		env.Resources = append(env.Resources, br)
@@ -243,34 +248,38 @@ func (s *Server) batchResource(ctx context.Context, ref store.ResourceRef) (Batc
 // cannot tell whether the artifact exists in some hidden layer; §7.6.2
 // forbids that existence leak. Other errors pass through errorEnvelopeFor.
 // spec: §7.6.2.
-func batchLoadError(err error) *ErrorResponse {
+func batchLoadError(ctx context.Context, artifactID string, err error) *ErrorResponse {
 	if errors.Is(err, core.ErrNotFound) {
 		e := &ErrorResponse{Code: "visibility.denied", Message: "artifact not visible to caller"}
 		enrichEnvelope(e)
 		return e
 	}
-	return errorEnvelopeFor(err)
+	return errorEnvelopeFor(ctx, artifactID, err)
 }
 
-// errorEnvelopeFor maps a core error to the §6.10 envelope. The
-// retryable flag and suggested_action are assigned by enrichEnvelope from
-// the per-code registry so per-item batch errors carry the same envelope
-// fields as the top-level writeError path.
-func errorEnvelopeFor(err error) *ErrorResponse {
+// errorEnvelopeFor maps a core error to the §6.10 envelope of the bulk-load
+// item artifactID. The retryable flag and suggested_action are assigned by
+// enrichEnvelope from the per-code registry so per-item batch errors carry
+// the same envelope fields as the top-level writeError path. A failure inside
+// the registry carries its code's fixed message and the trace ID of the
+// bulk-load request, and the error itself goes to the log.
+//
+// Spec: §6.10 (Internal failures), §7.6.2
+func errorEnvelopeFor(ctx context.Context, artifactID string, err error) *ErrorResponse {
 	var e *ErrorResponse
 	switch {
 	case errors.Is(err, core.ErrNotFound):
 		e = &ErrorResponse{Code: "registry.not_found", Message: err.Error()}
 	case errors.Is(err, core.ErrUnavailable):
-		e = &ErrorResponse{Code: "registry.unavailable", Message: err.Error()}
+		return itemFailure(ctx, artifactID, "registry.unavailable", err)
 	case errors.Is(err, core.ErrInvalidArgument):
 		e = &ErrorResponse{Code: "registry.invalid_argument", Message: err.Error()}
 	case errors.Is(err, core.ErrContentHashMismatch),
 		errors.Is(err, core.ErrStoredSignatureMissing),
 		errors.Is(err, core.ErrStoredSignatureInvalid):
-		e = &ErrorResponse{Code: admissionCode(err), Message: err.Error()}
+		return itemFailure(ctx, artifactID, admissionCode(err), err)
 	default:
-		e = &ErrorResponse{Code: "registry.unknown", Message: err.Error()}
+		return itemFailure(ctx, artifactID, "registry.unknown", err)
 	}
 	enrichEnvelope(e)
 	return e

@@ -59,8 +59,30 @@ func csRunPy(t *testing.T, py, registry, script string, extraEnv ...string) cliR
 	if err := os.WriteFile(f, []byte(script), 0o644); err != nil {
 		t.Fatalf("write py: %v", err)
 	}
-	env := append([]string{"PYTHONPATH=" + csPyDir(t), "PODIUM_REGISTRY=" + registry}, extraEnv...)
+	// TMPDIR points at a per-test directory so a script's tempfile.mkdtemp lands
+	// where the test's cleanup removes it rather than in the shared temp dir.
+	env := append([]string{"PYTHONPATH=" + csPyDir(t), "PODIUM_REGISTRY=" + registry, "TMPDIR=" + t.TempDir()}, extraEnv...)
 	return runBin(t, py, "", env, nil, 60*time.Second, f)
+}
+
+// TestCSRunPy_TempDirIsPerTest pins csRunPy's TMPDIR: a directory a script
+// creates with tempfile.mkdtemp lands inside a per-test directory the test's
+// cleanup removes. Without the setting it lands directly in the shared temp
+// dir, and every run of the materialize tests leaves one behind.
+func TestCSRunPy_TempDirIsPerTest(t *testing.T) {
+	t.Parallel()
+	py := csPython(t)
+	res := csRunPy(t, py, "http://127.0.0.1:1", "import tempfile\nprint('DIR', tempfile.mkdtemp())\n")
+	if res.Exit != 0 {
+		t.Fatalf("exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	dir, ok := strings.CutPrefix(strings.TrimSpace(res.Stdout), "DIR ")
+	if !ok {
+		t.Fatalf("stdout = %q, want a DIR line", res.Stdout)
+	}
+	if filepath.Dir(dir) == filepath.Clean(os.TempDir()) {
+		t.Fatalf("mkdtemp made %s directly in the shared temp dir", dir)
+	}
 }
 
 func csTSImport(t *testing.T) string {

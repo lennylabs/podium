@@ -168,6 +168,12 @@ The following cases keep a domain out of the results:
 - Visibility filtering applies. A domain whose `DOMAIN.md` lives only in a layer
   the caller cannot see does not surface.
 
+The registry embeds each layer's `DOMAIN.md` separately. A domain ranks only by
+the `DOMAIN.md` files of the layers the caller can see, so a `DOMAIN.md` that a
+hidden layer contributes at the same path does not change where the domain
+ranks for that caller. When a layer's `DOMAIN.md` has no text to embed, or its embedding fails,
+the registry deletes that layer's embedding for the domain.
+
 ---
 
 ## `search_artifacts`
@@ -208,7 +214,7 @@ ASCII fallback for the diagram above (hybrid retrieval):
 | `tags` | Filter by tag. |
 | `scope` | Constrain to a domain path prefix. |
 | `top_k` | Result count cap. Default 10, max 50. |
-| `session_id` | Optional UUID for `latest`-resolution consistency. |
+| `session_id` | Optional UUID for `latest`-resolution consistency, at most 256 bytes. A longer one is refused with `registry.invalid_argument`. |
 
 With a `query`, results that rank close together are reordered by how often
 agents loaded each artifact in the last 30 days, counted under the layer that
@@ -263,7 +269,7 @@ on-disk layout matches what the harness expects.
 |:--|:--|
 | `id` | Required. The artifact ID. |
 | `version` | Optional. Default is `latest`, resolved to the most recently ingested non-deprecated version visible to the caller. |
-| `session_id` | Optional. The first `latest` lookup within a session is recorded and reused for all subsequent same-id lookups, so the host sees a consistent snapshot across the session. |
+| `session_id` | Optional, at most 256 bytes; a longer one is refused with `registry.invalid_argument`. The first `latest` lookup within a session is recorded and reused for all subsequent same-id lookups, so the host sees a consistent snapshot across the session. A session belongs to one tenant and one caller, so another caller that sends the same `session_id` does not reuse the recorded version. |
 | `harness` | Optional. Per-call adapter override. Pass `none` to get the canonical layout regardless of the server's default `PODIUM_HARNESS`. |
 | `destination` | Optional. Materialization root for this call, overriding the server's `PODIUM_MATERIALIZE_ROOT`. |
 

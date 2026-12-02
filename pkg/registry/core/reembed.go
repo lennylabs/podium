@@ -116,9 +116,11 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	if opts.OnlyIfMissing && len(manifests) > 0 && r.embedder != nil {
 		probe := make([]float32, r.embedder.Dimensions())
 		probe[0] = 1
-		matches, _ := r.vector.Query(ctx, r.TenantFor(ctx), probe, len(manifests)+len(domainRecs))
+		matches, _ := r.vector.Query(ctx, r.TenantFor(ctx), probe, len(manifests)+len(domainRecs), vector.AnyLayer())
 		for _, m := range matches {
-			if m.Version == DomainVectorVersion {
+			// Spec: §4.7 — a row that records no layer matches no search, so
+			// --only-missing treats it as missing and writes it again.
+			if IsDomainVectorVersion(m.Version) || m.Layer == "" {
 				continue
 			}
 			present[m.ArtifactID+"@"+m.Version] = true
@@ -143,7 +145,11 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 		if opts.OnlyIfMissing && present[m.ArtifactID+"@"+m.Version] {
 			continue
 		}
-		if err := r.embedAndUpsert(ctx, m); err != nil {
+		err := r.embedAndUpsert(ctx, m)
+		if err == nil {
+			err = r.deleteLayerlessKey(ctx, m.TenantID, m.ArtifactID, m.Version, false)
+		}
+		if err != nil {
 			res.Failed = append(res.Failed, ReembedFailure{
 				ArtifactID: m.ArtifactID,
 				Version:    m.Version,
@@ -164,26 +170,18 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	// artifacts) leaves them untouched; a full pass re-embeds them all (the
 	// upsert is idempotent).
 	if opts.Since.IsZero() {
-		for _, dr := range domainRecs {
-			res.Total++
-			if err := r.embedAndUpsertDomain(ctx, dr); err != nil {
-				res.Failed = append(res.Failed, ReembedFailure{
-					ArtifactID: dr.Path,
-					Version:    DomainVectorVersion,
-					Reason:     err.Error(),
-				})
-				continue
-			}
-			res.Succeeded++
-		}
+		r.reembedDomainRecords(ctx, domainRecs, res)
 	}
 
 	// §4.7 "Once re-embedding completes, stale-dimension rows are purged." A
 	// full pass (every visible artifact re-tagged with the current model) drops
 	// the previous model's rows on a model-versioned backend. A partial pass
 	// (--only-missing or --since) leaves them, since it did not re-tag the whole
-	// catalogue.
-	if modelID != "" && !opts.OnlyIfMissing && opts.Since.IsZero() {
+	// catalogue. A full pass with any failure leaves them too: the purge would
+	// delete the previous row of each artifact whose new embedding failed,
+	// leaving it with no vector, and a later full pass without a failure
+	// purges them (§4.7).
+	if modelID != "" && !opts.OnlyIfMissing && opts.Since.IsZero() && len(res.Failed) == 0 {
 		if mv, ok := vector.ModelVersionedOf(r.vector); ok {
 			if purged, err := mv.PurgeModelExcept(ctx, r.TenantFor(ctx), modelID); err == nil && purged > 0 {
 				r.emit(ctx, AuditEvent{
@@ -196,6 +194,14 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 		}
 	}
 	r.emitReembedProgress(ctx, res.Succeeded, res.Total, modelID)
+	// Spec: §4.7 — a full pass that wrote every vector without a failure
+	// clears the tenant's layerless-vector warning, and search stops
+	// reporting degraded.
+	if len(res.Failed) == 0 && !opts.OnlyIfMissing && opts.Since.IsZero() {
+		if err := r.store.SetVectorLayerMark(ctx, r.TenantFor(ctx), false); err != nil {
+			log.Printf("reembed: clear the layerless-vector mark of tenant %s: %v", r.TenantFor(ctx), err)
+		}
+	}
 	// Spec: §7.3.1 — a full pass computes the overlap records of every
 	// artifact it re-embedded, so records of a replaced model are recomputed
 	// as soon as the new vectors exist. A failed computation is logged and
@@ -237,23 +243,91 @@ func (r *Registry) ReembedOne(ctx context.Context, artifactID, version string) e
 	return r.embedAndUpsert(ctx, m)
 }
 
+// RewriteServedVectors writes again, in tenantID, the vector of each version
+// in rows and the domain embedding of each DOMAIN.md record in rows that the
+// store serves in the layer the row names, and skips the others. The §8.4
+// removals sweep calls it after its purge with the rows it selected: the
+// sweep deleted every selected row's vector first, and an ingest can have
+// stored a selected row again, with its vector, before that deletion, so the
+// purge kept the row without the vector. It returns each row it could not
+// write; such a version is served without a vector until a re-embed, as
+// after an ingest whose embedding failed. With no vector search configured it
+// writes nothing.
+//
+// Spec: §8.4
+func (r *Registry) RewriteServedVectors(ctx context.Context, tenantID string, rows store.RemovedRows) []ReembedFailure {
+	if !r.vectorSearchActive() {
+		return nil
+	}
+	var failed []ReembedFailure
+	for _, v := range rows.Versions {
+		m, err := r.store.GetManifest(ctx, tenantID, v.ArtifactID, v.Version)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && m.Layer != v.Layer) {
+			continue
+		}
+		if err == nil {
+			err = r.embedAndUpsert(ctx, m)
+		}
+		if err != nil {
+			failed = append(failed, ReembedFailure{ArtifactID: v.ArtifactID, Version: v.Version, Reason: err.Error()})
+		}
+	}
+	if len(rows.Domains) == 0 {
+		return failed
+	}
+	recs, err := r.store.ListDomains(ctx, tenantID)
+	if err != nil {
+		for _, d := range rows.Domains {
+			failed = append(failed, ReembedFailure{ArtifactID: d.Path, Version: DomainVectorVersion(d.Layer), Reason: err.Error()})
+		}
+		return failed
+	}
+	selected := make(map[store.DomainKey]bool, len(rows.Domains))
+	for _, d := range rows.Domains {
+		selected[store.DomainKey{Layer: d.Layer, Path: d.Path}] = true
+	}
+	var served []store.DomainRecord
+	for _, dr := range recs {
+		if selected[store.DomainKey{Layer: dr.Layer, Path: dr.Path}] {
+			served = append(served, dr)
+		}
+	}
+	res := &ReembedResult{}
+	r.reembedDomainRecords(ctx, served, res)
+	return append(failed, res.Failed...)
+}
+
 // embedAndUpsert takes the §4.7 embedding text projection and upserts the row, routing
 // through upsertVector so a self-embedding backend (§13.12)
 // receives raw text. Mirrors ingest's embedAndStore but operates on a
 // manifest fetched from the store rather than one mid-ingest.
 func (r *Registry) embedAndUpsert(ctx context.Context, mr store.ManifestRecord) error {
-	return r.upsertVector(ctx, mr.TenantID, mr.ArtifactID, mr.Version, projection.Artifact(r.withProjectionFields(mr)))
+	return r.upsertVector(ctx, mr.TenantID, mr.Layer, mr.ArtifactID, mr.Version, projection.Artifact(r.withProjectionFields(mr)))
 }
 
 // embedAndUpsertDomain composes the §4.7 domain projection from a
-// DOMAIN.md record and upserts it under the reserved DomainVectorVersion
-// so search_domains can rank over it. Malformed frontmatter is skipped
-// (the linter reports it at ingest); a domain with no projectable text is
-// a no-op.
+// DOMAIN.md record and upserts it under the record's layer's reserved
+// version (DomainVectorVersion), so each layer's DOMAIN.md at a path keeps
+// its own row and search_domains can rank over the rows the caller may see.
+// A DOMAIN.md with malformed frontmatter (the linter reports it at ingest)
+// or no projectable text, and one whose embedding or write fails, has the
+// layer's row for the path deleted instead, so the path never ranks by text
+// the file no longer holds.
+//
+// Spec: §4.7
 func (r *Registry) embedAndUpsertDomain(ctx context.Context, dr store.DomainRecord) error {
-	d, err := manifest.ParseDomain(dr.Raw)
-	if err != nil {
-		return nil
+	text := ""
+	if d, err := manifest.ParseDomain(dr.Raw); err == nil {
+		text = domainpkg.EmbeddingProjection(d)
 	}
-	return r.upsertVector(ctx, dr.TenantID, dr.Path, DomainVectorVersion, domainpkg.EmbeddingProjection(d))
+	var cause error
+	if text != "" {
+		if cause = r.upsertVector(ctx, dr.TenantID, dr.Layer, dr.Path, DomainVectorVersion(dr.Layer), text); cause == nil {
+			return nil
+		}
+	}
+	if err := r.vector.Delete(ctx, dr.TenantID, dr.Layer, dr.Path, DomainVectorVersion(dr.Layer)); err != nil {
+		return errors.Join(cause, fmt.Errorf("vector delete: %w", err))
+	}
+	return cause
 }

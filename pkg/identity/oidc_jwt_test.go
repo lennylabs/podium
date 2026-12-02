@@ -132,15 +132,16 @@ func (i *testIdP) sign(t *testing.T, kid string, claims jwt.MapClaims) string {
 // validClaims returns a well-formed claim set for the given issuer/audience.
 func validClaims(iss, aud string) jwt.MapClaims {
 	return jwt.MapClaims{
-		"iss":    iss,
-		"aud":    aud,
-		"sub":    "alice@acme.com",
-		"email":  "alice@acme.com",
-		"org_id": "acme",
-		"groups": []any{"engineering", "finance"},
-		"scope":  "podium:read:finance/*",
-		"exp":    time.Now().Add(time.Hour).Unix(),
-		"iat":    time.Now().Unix(),
+		"iss":            iss,
+		"aud":            aud,
+		"sub":            "alice@acme.com",
+		"email":          "alice@acme.com",
+		"email_verified": true,
+		"org_id":         "acme",
+		"groups":         []any{"engineering", "finance"},
+		"scope":          "podium:read:finance/*",
+		"exp":            time.Now().Add(time.Hour).Unix(),
+		"iat":            time.Now().Unix(),
 	}
 }
 
@@ -298,12 +299,22 @@ func TestOIDCVerifier_CacheTTLRefetch(t *testing.T) {
 	t.Parallel()
 	idp := newTestIdP(t)
 	v := NewOIDCVerifier(idp.issuer(), testAudiences, time.Minute)
+	link := &idpLink{base: http.DefaultTransport}
+	v.httpc = &http.Client{Transport: link, Timeout: 10 * time.Second}
 	now := time.Now()
 	v.clock = func() time.Time { return now }
 
 	if _, err := v.Verify(idp.sign(t, "key-1", validClaims(idp.issuer(), testAudience))); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
+
+	// Hold the next JWKS fetch at the link's gate. The background refresh
+	// otherwise can finish and clear v.refreshing before the test reads it,
+	// so the test would report no refresh although one ran. The first fetch
+	// has returned, and the refresh goroutine below starts after these
+	// writes, so it reads them.
+	link.gate = make(chan struct{})
+	link.entered = make(chan struct{}, 1)
 
 	// Advance the clock past the TTL and rotate, keeping the same kid so the
 	// only way to verify the new signature is a TTL-driven refetch.
@@ -315,8 +326,29 @@ func TestOIDCVerifier_CacheTTLRefetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Spec: §6.3.3 — the first request past the TTL starts a background
+	// refresh and is answered from the cached set, which still holds the
+	// replaced key, so it is rejected. The requests after the fetch verify.
+	if _, err := v.Verify(raw); !errors.Is(err, ErrUntrustedToken) {
+		t.Fatalf("verify answered from the cached set: err = %v, want ErrUntrustedToken", err)
+	}
+	// The refresh the request started stays in flight while it is held, so
+	// v.refreshing is set when the fetch reaches the gate.
+	select {
+	case <-link.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the request past the TTL started no background refresh")
+	}
+	v.mu.Lock()
+	r := v.refreshing
+	v.mu.Unlock()
+	if r == nil {
+		t.Fatal("the held JWKS fetch is not recorded as the refresh in progress")
+	}
+	close(link.gate)
+	<-r.done
 	if _, err := v.Verify(raw); err != nil {
-		t.Fatalf("verify after TTL: %v (stale cache should have refetched)", err)
+		t.Fatalf("verify after the background refresh: %v (stale cache should have refetched)", err)
 	}
 }
 

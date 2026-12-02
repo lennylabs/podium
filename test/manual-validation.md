@@ -8696,8 +8696,9 @@ what a CI step gates on.
 
 ## S78: The registry refuses an unusable SCIM store, audit sink, or audit anchor key
 
-**Goal.** Validate that `podium serve` refuses to start when a set
-`PODIUM_SCIM_STORE_PATH` cannot hold the SCIM directory, when an enabled audit
+**Goal.** Validate that `podium serve` refuses to start when
+`PODIUM_SCIM_STORE_PATH` names a SCIM directory file of an earlier release
+that the start cannot import, when an enabled audit
 anchor's file sink cannot be opened or its key cannot be loaded, and when the
 anchor key is also the registry signing key, and that a deployment with
 anchoring disabled never reads the anchor key.
@@ -8727,7 +8728,7 @@ not show the operator's terminal: that the message names the path or the
    **Expect.** `which podium` prints `$PODIUM_BIN/podium`, and
    `$WORK/reg/seed/ARTIFACT.md` exists.
 
-2. A malformed SCIM store file is refused with `PODIUM_SCIM_TOKENS` unset. This
+2. A malformed directory file is refused with `PODIUM_SCIM_TOKENS` unset. This
    runs in the foreground and exits immediately.
 
    ```bash
@@ -8740,7 +8741,7 @@ not show the operator's terminal: that the message names the path or the
    **Expect.** `exit=1`, and the output contains `config.scim_store_unavailable`
    and `$WORK/scim.json`. No `listening on` line appears.
 
-3. A SCIM store path that names a directory is refused.
+3. A `PODIUM_SCIM_STORE_PATH` that names a directory is refused.
 
    ```bash
    PODIUM_SCIM_STORE_PATH="$WORK" \

@@ -21,7 +21,7 @@ Every destination carries a record as one JSON object with the following members
 | `type` | The event type, such as `artifact.loaded` or `layer.ingested`. [Event types](#event-types) lists them. |
 | `timestamp` | The event time in RFC 3339, in UTC, with up to nine fractional-second digits and trailing zeros omitted. |
 | `trace_id` | The trace ID of the request that raised the event, taken from its W3C `traceparent` or its `X-Podium-Trace-Id` header, as [Trace ID header](http-api#trace-id-header) describes. |
-| `caller` | An object with `identity`, `email`, `groups`, `network`, `public_mode`, and `client`. `network` holds `source_ip` and `forwarded_user` and appears on public-mode events. `client` holds `name`, `version`, `host`, `host_version`, `harness`, and `purpose`, as described in [Client software](#client-software). |
+| `caller` | An object with `identity`, `email`, `groups`, `network`, `public_mode`, and `client`. `email` is the caller's verified email, so it is absent for a token whose `email_verified` claim is not `true`, unless the registry sets `PODIUM_ACCEPT_UNVERIFIED_EMAIL`. `network` holds `source_ip` and `forwarded_user` and appears on public-mode events. `client` holds `name`, `version`, `host`, `host_version`, `harness`, and `purpose`, as described in [Client software](#client-software). |
 | `target` | The artifact, domain, layer, or user the event concerns. |
 | `context` | A map of event-specific string values, such as `version` on `artifact.loaded` or `superseded_head` on a closing event. |
 | `tenant` | The org ID of the tenant the event concerns. |
@@ -49,7 +49,7 @@ The client reports `caller.client` itself, and the registry does not verify it. 
 
 Read events and the events of write and administrative requests, including `user.erased`, carry `caller.client` when the request named its client. The following events carry none:
 
-- The events the ingest pipeline raises: `artifact.published`, `artifact.deprecated`, `artifact.signed`, `domain.published`, `layer.ingested`, `layer.history_rewritten`, `layer.attestation_verified`, `layer.attestation_failed`, `layer.attestation_mark_reset`, `layer.attestation_links_downgraded` when an ingest cycle records it, and `freeze.break_glass`. They carry no `caller.client` even when a reingest or webhook request triggered the ingest.
+- The events the ingest pipeline raises: `artifact.published`, `artifact.deprecated`, `artifact.signed`, `artifact.taken`, `domain.published`, `layer.ingested`, `layer.history_rewritten`, `layer.attestation_verified`, `layer.attestation_failed`, `layer.attestation_mark_reset`, `layer.attestation_links_downgraded` when an ingest cycle records it, and `freeze.break_glass`. They carry no `caller.client` even when a reingest or webhook request triggered the ingest.
 - Events raised without a request, such as the `user.erased` that `podium admin erase --local` writes.
 - Events about the registry as a whole, such as `audit.anchored`. This includes the `audit.anchored` the registry appends after an erasure while it serves the erase request.
 
@@ -72,6 +72,7 @@ The registry stream records the following events. Each carries the trace ID of t
 | `artifact.published` | A new `(artifact_id, version)` was ingested. |
 | `artifact.deprecated` | An ingested manifest set `deprecated: true`, or, for a skill, the `deprecated` value that its `SKILL.md` `metadata` and `ARTIFACT.md` resolve to is `true`. |
 | `artifact.signed` | An artifact version was signed. |
+| `artifact.taken` | An admin-defined layer's ingest took an artifact ID from a user-defined layer and permanently deleted that layer's versions of the ID. `target` is the artifact. The context carries the admin-defined layer in `layer`, the user-defined layer in `from_layer`, and the deleted versions, comma-separated, in `versions`. |
 | `domain.published` | A `DOMAIN.md` was added or changed. |
 | `layer.ingested` | A layer completed an ingest cycle. |
 | `layer.history_rewritten` | A force-push or history rewrite was detected on a `git`-source layer. |
@@ -81,15 +82,16 @@ The registry stream records the following events. Each carries the trace ID of t
 | `layer.attestation_links_downgraded` | A re-evaluation changed attestation links of the layer to `unverified`, because no requirement of the layer's trust policy accepts their bundles any more. The context carries the cause, `cycle` for the re-evaluation an ingest cycle runs, `policy_change` for the one a register or an update that changed the policy runs, and `start` for the one a registry start runs, and the attestation digests of the links whose change applied as a JSON array. The event of a policy change names the caller who made the change. |
 | `layer.config_changed` | An admin-defined layer was added, removed, restored, or patched, the tenant's layer order changed, or a start or an ingest cycle changed the visibility of a `--layer-path` layer. The visibility change carries `action: visibility`, `cause` (`start` or `cycle`), and `visibility`, `visibility_source`, and `visibility_pending` with their earlier values under the same names suffixed `_before`. |
 | `layer.user_registered` | A personal layer was registered, unregistered, patched, restored, or erased. |
+| `layer.purge_deferred` | The store retention sweep deferred the purge of an expired unregistered layer, or of a tenant's expired removed versions, because the vector backend could not delete their vectors. The `purge` field is `layer`, `removed_versions`, or `registration`, the last for the deletion of a layer ID's vectors that a registration over an unregistered ID runs first. The event belongs to the tenant's audit stream and names the tenant, the layer, and the reason. The reason is the backend's error with credentials removed. |
 | `admin.granted` | An admin grant was added or revoked. |
 | `admin.visibility_override` | An admin read a layer's contents with a visibility override for diagnostics. |
 | `tenant.managed` | An operator created, updated, or deactivated a tenant. |
-| `visibility.denied` | A call was rejected because the requested resource was not visible. |
+| `visibility.denied` | A `load_artifact` request or a bulk-load item was answered as not found, whether the ID does not exist or is not visible to the caller. The record does not tell the two apart. |
 | `freeze.break_glass` | An admin used break-glass during a freeze window. |
 | `user.erased` | An admin ran the erasure command. |
 | `registry.read_only_entered` | The registry entered read-only mode because the Postgres primary was unreachable. |
 | `registry.read_only_exited` | The registry left read-only mode because the Postgres primary was restored. |
-| `vector.outbox_lagging` | The external-vector-backend outbox fell behind. |
+| `vector.outbox_lagging` | The external-vector-backend outbox fell behind: its depth or the age of its oldest row reached the configured threshold. Rows held for an unregistered layer, which wait for a restore or the purge, are not counted. |
 | `audit.anchored` | The registry signed the chain head with the anchor key. |
 | `audit.anchor_failed` | A periodic anchor attempt failed. |
 | `audit.gap_detected` | The scheduled verification found a hash-chain gap in the file destination. |
@@ -217,7 +219,7 @@ An abnormal exit is a crash, a signal that ends the process by its default actio
 
 Each process handles signals as follows:
 
-- **Registry.** The first SIGINT or SIGTERM starts the shutdown: the registry stops accepting connections, drains the requests in flight for up to 15 seconds, and then flushes. A second SIGINT or SIGTERM ends the process by the signal's default action, which is an abnormal exit.
+- **Registry.** The first SIGINT or SIGTERM starts the shutdown: the registry stops accepting connections, drains the requests in flight for up to `PODIUM_SHUTDOWN_TIMEOUT`, 15 seconds by default, and then flushes. A second SIGINT or SIGTERM ends the process by the signal's default action, which is an abnormal exit.
 - **`podium-mcp`.** The host ends the MCP server by closing its standard input or by sending SIGINT or SIGTERM. Once the server has finished starting, which it does before it reads its first request, it ends when its standard input reaches end-of-file and when it receives SIGINT or SIGTERM. A SIGINT or SIGTERM that arrives while the server is starting ends it by the signal's default action, before it has dispatched any request or written any audit record. On either signal after startup it dispatches no further request and does not wait for a tool call in progress. In each case it then flushes its local audit stream, when `PODIUM_AUDIT_SINK` enables one, and exits with status 0. A SIGINT or SIGTERM that arrives during the flush does not shorten it. SIGKILL and other forced terminations end the server without the flush. On Windows, a host that closes standard input and waits for the server to exit gets the flush, because a `TerminateProcess` call skips it.
 - **`podium-server sign-stored-rows` and the offline `podium admin` forms.** These commands handle no signal, so SIGINT or SIGTERM ends them by the default action, which is an abnormal exit.
 

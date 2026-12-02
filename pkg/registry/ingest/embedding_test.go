@@ -40,8 +40,8 @@ func TestIngest_PopulatesVectorOnAccept(t *testing.T) {
 			},
 		},
 		Embedder: fakeEmbed,
-		VectorPut: func(ctx context.Context, tenant, id, ver string, vec []float32) error {
-			return v.Put(ctx, tenant, id, ver, vec)
+		VectorPut: func(ctx context.Context, tenant, layerID, id, ver string, vec []float32) error {
+			return v.Put(ctx, tenant, layerID, id, ver, vec)
 		},
 	})
 	if err != nil {
@@ -53,7 +53,7 @@ func TestIngest_PopulatesVectorOnAccept(t *testing.T) {
 	if len(res.EmbeddingFailures) != 0 {
 		t.Errorf("EmbeddingFailures = %v, want empty", res.EmbeddingFailures)
 	}
-	matches, _ := v.Query(context.Background(), "t", make([]float32, 8), 5)
+	matches, _ := v.Query(context.Background(), "t", make([]float32, 8), 5, vector.AnyLayer())
 	found := false
 	for _, m := range matches {
 		if m.ArtifactID == "x" {
@@ -82,8 +82,8 @@ func TestIngest_EmbedderFailureDoesNotRejectIngest(t *testing.T) {
 			},
 		},
 		Embedder: failingEmbed,
-		VectorPut: func(ctx context.Context, tenant, id, ver string, vec []float32) error {
-			return v.Put(ctx, tenant, id, ver, vec)
+		VectorPut: func(ctx context.Context, tenant, layerID, id, ver string, vec []float32) error {
+			return v.Put(ctx, tenant, layerID, id, ver, vec)
 		},
 	})
 	if err != nil {
@@ -123,8 +123,8 @@ func TestIngest_IdempotentSkipsEmbedding(t *testing.T) {
 		_, err := ingest.Ingest(context.Background(), st, ingest.Request{
 			TenantID: "t", LayerID: "L", Files: files,
 			Embedder: embedder,
-			VectorPut: func(ctx context.Context, tenant, id, ver string, vec []float32) error {
-				return v.Put(ctx, tenant, id, ver, vec)
+			VectorPut: func(ctx context.Context, tenant, layerID, id, ver string, vec []float32) error {
+				return v.Put(ctx, tenant, layerID, id, ver, vec)
 			},
 		})
 		if err != nil {

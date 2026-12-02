@@ -61,9 +61,10 @@ func TestWalkDomains_DiscoversDomainFiles(t *testing.T) {
 	}
 }
 
-// Spec: §4.5.1 — a malformed DOMAIN.md is skipped (the linter reports it at
-// ingest), matching mergedDomains and the lint walker.
-func TestWalkDomains_SkipsMalformed(t *testing.T) {
+// Spec: §4.5.1 (A DOMAIN.md that does not parse) — a malformed DOMAIN.md is
+// read as one that sets unlisted: true and nothing else, with the parse error
+// on the record, as the registry reads a stored one.
+func TestWalkDomains_MalformedReadsAsUnlisted(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	testharness.WriteTree(t, root,
@@ -79,10 +80,22 @@ func TestWalkDomains_SkipsMalformed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WalkDomains: %v", err)
 	}
+	found := false
 	for _, r := range recs {
-		if r.Path == "bad" {
-			t.Errorf("malformed DOMAIN.md was not skipped: %+v", r)
+		switch r.Path {
+		case "bad":
+			found = true
+			if r.ParseErr == nil || r.Domain == nil || !r.Domain.Unlisted || len(r.Domain.Include) != 0 {
+				t.Errorf("malformed DOMAIN.md record = %+v, want unlisted only, with the parse error", r)
+			}
+		case "ok":
+			if r.ParseErr != nil || r.Domain.Unlisted {
+				t.Errorf("well-formed DOMAIN.md record = %+v, want listed with no parse error", r)
+			}
 		}
+	}
+	if !found {
+		t.Errorf("malformed DOMAIN.md is missing from the walk: %+v", recs)
 	}
 }
 

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // PgVector stores embeddings in Postgres via the pgvector extension.
@@ -73,6 +73,12 @@ func (p *PgVector) applySchema() error {
 		// §4.7 model versioning: tag each row with the embedding model. ADD
 		// COLUMN IF NOT EXISTS migrates a table created before this column.
 		`ALTER TABLE vec_artifacts ADD COLUMN IF NOT EXISTS model_id TEXT NOT NULL DEFAULT ''`,
+		// §4.7 layer filter: the layer each row belongs to, which a query
+		// restricts to the caller's visible layers. A row written before this
+		// column existed keeps the empty layer, which no layer filter matches.
+		`ALTER TABLE vec_artifacts ADD COLUMN IF NOT EXISTS layer TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS idx_vec_artifacts_tenant_layer
+			ON vec_artifacts(tenant_id, layer)`,
 	}
 	for _, s := range stmts {
 		if _, err := p.db.Exec(s); err != nil {
@@ -92,100 +98,64 @@ func (*PgVector) MaxQueryRows() int { return 0 }
 // Dimensions returns the configured dimension.
 func (p *PgVector) Dimensions() int { return p.dim }
 
-// Put upserts the embedding for (tenant, id, version). Atomic per
-// row via ON CONFLICT.
-func (p *PgVector) Put(ctx context.Context, tenantID, artifactID, version string, vec []float32) error {
+// Put upserts the embedding for (tenant, id, version) and records the row's
+// layer. Atomic per row via ON CONFLICT; the model tag of an existing row is
+// left as it is.
+func (p *PgVector) Put(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
 	if err := validateDim(vec, p.dim); err != nil {
 		return err
 	}
-	literal := vecLiteral(vec)
 	_, err := p.db.ExecContext(ctx, `
-		INSERT INTO vec_artifacts (tenant_id, artifact_id, version, embedding)
-		VALUES ($1, $2, $3, $4::vector)
+		INSERT INTO vec_artifacts (tenant_id, artifact_id, version, embedding, layer)
+		VALUES ($1, $2, $3, $4::vector, $5)
 		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE
-			SET embedding = EXCLUDED.embedding`,
-		tenantID, artifactID, version, literal)
+			SET embedding = EXCLUDED.embedding, layer = EXCLUDED.layer`,
+		tenantID, artifactID, version, vecLiteral(vec), layerID)
 	return err
 }
 
-// Query returns the topK nearest neighbours by cosine distance.
-// pgvector's `<=>` operator is cosine distance when the column type
-// uses `vector_cosine_ops`; without an index hint we get the same
-// metric via the default operator class.
-func (p *PgVector) Query(ctx context.Context, tenantID string, vec []float32, topK int) ([]Match, error) {
-	if tenantID == "" || topK < 1 {
-		return nil, ErrInvalidArgument
-	}
-	if err := validateDim(vec, p.dim); err != nil {
-		return nil, err
-	}
-	literal := vecLiteral(vec)
-	rows, err := p.db.QueryContext(ctx, `
-		SELECT artifact_id, version, embedding <=> $1::vector AS distance
-		FROM vec_artifacts
-		WHERE tenant_id = $2
-		ORDER BY embedding <=> $1::vector ASC
-		LIMIT $3`,
-		literal, tenantID, topK)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []Match
-	for rows.Next() {
-		var m Match
-		var dist float64
-		if err := rows.Scan(&m.ArtifactID, &m.Version, &dist); err != nil {
-			return nil, err
-		}
-		m.Distance = float32(dist)
-		out = append(out, m)
-	}
-	return out, rows.Err()
+// Query returns the topK nearest neighbours by cosine distance among the
+// tenant's rows that filter matches. pgvector's `<=>` operator is cosine
+// distance; the WHERE clause applies the filter before the ORDER BY selects
+// the top K.
+func (p *PgVector) Query(ctx context.Context, tenantID string, vec []float32, topK int, filter Filter) ([]Match, error) {
+	return p.QueryModel(ctx, tenantID, vec, topK, "", filter)
 }
 
 // PutModel upserts the embedding tagged with modelID (§4.7 model versioning).
-func (p *PgVector) PutModel(ctx context.Context, tenantID, artifactID, version string, vec []float32, modelID string) error {
+func (p *PgVector) PutModel(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32, modelID string) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
 	if err := validateDim(vec, p.dim); err != nil {
 		return err
 	}
-	literal := vecLiteral(vec)
 	_, err := p.db.ExecContext(ctx, `
-		INSERT INTO vec_artifacts (tenant_id, artifact_id, version, embedding, model_id)
-		VALUES ($1, $2, $3, $4::vector, $5)
+		INSERT INTO vec_artifacts (tenant_id, artifact_id, version, embedding, model_id, layer)
+		VALUES ($1, $2, $3, $4::vector, $5, $6)
 		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE
-			SET embedding = EXCLUDED.embedding, model_id = EXCLUDED.model_id`,
-		tenantID, artifactID, version, literal, modelID)
+			SET embedding = EXCLUDED.embedding, model_id = EXCLUDED.model_id, layer = EXCLUDED.layer`,
+		tenantID, artifactID, version, vecLiteral(vec), modelID, layerID)
 	return err
 }
 
-// QueryModel returns the topK nearest rows whose model_id is modelID or empty,
-// so a model switch never scores the stale model's vectors.
-func (p *PgVector) QueryModel(ctx context.Context, tenantID string, vec []float32, topK int, modelID string) ([]Match, error) {
+// QueryModel returns the topK nearest rows that filter matches and whose
+// model_id is modelID or empty, so a model switch never scores the stale
+// model's vectors. An empty modelID places no model restriction.
+func (p *PgVector) QueryModel(ctx context.Context, tenantID string, vec []float32, topK int, modelID string, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
 	if err := validateDim(vec, p.dim); err != nil {
 		return nil, err
 	}
-	literal := vecLiteral(vec)
-	q := `
-		SELECT artifact_id, version, embedding <=> $1::vector AS distance
-		FROM vec_artifacts
-		WHERE tenant_id = $2`
-	args := []any{literal, tenantID}
-	if modelID != "" {
-		q += ` AND (model_id = $3 OR model_id = '')`
-		args = append(args, modelID)
+	if filter.MatchesNone() {
+		return nil, nil
 	}
-	q += ` ORDER BY embedding <=> $1::vector ASC LIMIT $` + strconv.Itoa(len(args)+1)
-	args = append(args, topK)
+	q, args := pgQuery(vecLiteral(vec), tenantID, topK, modelID, filter)
 	rows, err := p.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
@@ -195,13 +165,38 @@ func (p *PgVector) QueryModel(ctx context.Context, tenantID string, vec []float3
 	for rows.Next() {
 		var m Match
 		var dist float64
-		if err := rows.Scan(&m.ArtifactID, &m.Version, &dist); err != nil {
+		if err := rows.Scan(&m.ArtifactID, &m.Version, &m.Layer, &dist); err != nil {
 			return nil, err
 		}
 		m.Distance = float32(dist)
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// pgQuery builds the nearest-neighbour statement and its arguments: the
+// tenant's rows, restricted to the layers filter names and to modelID (or
+// untagged) rows when modelID is set, ordered by cosine distance and limited
+// to topK.
+//
+// Spec: §4.7
+func pgQuery(literal, tenantID string, topK int, modelID string, filter Filter) (string, []any) {
+	q := `
+		SELECT artifact_id, version, layer, embedding <=> $1::vector AS distance
+		FROM vec_artifacts
+		WHERE tenant_id = $2`
+	args := []any{literal, tenantID}
+	if ids, restricted := filter.LayerIDs(); restricted {
+		args = append(args, pq.Array(ids))
+		q += ` AND layer = ANY($` + strconv.Itoa(len(args)) + `)`
+	}
+	if modelID != "" {
+		args = append(args, modelID)
+		q += ` AND (model_id = $` + strconv.Itoa(len(args)) + ` OR model_id = '')`
+	}
+	args = append(args, topK)
+	q += ` ORDER BY embedding <=> $1::vector ASC LIMIT $` + strconv.Itoa(len(args))
+	return q, args
 }
 
 // PurgeModelExcept deletes rows whose model_id differs from modelID. An empty
@@ -222,7 +217,7 @@ func (p *PgVector) PurgeModelExcept(ctx context.Context, tenantID, modelID strin
 
 // Delete removes the (tenant, id, version) vector. Missing key is a
 // no-op.
-func (p *PgVector) Delete(ctx context.Context, tenantID, artifactID, version string) error {
+func (p *PgVector) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
 	_, err := p.db.ExecContext(ctx, `
 		DELETE FROM vec_artifacts
 		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
@@ -231,6 +226,19 @@ func (p *PgVector) Delete(ctx context.Context, tenantID, artifactID, version str
 		return err
 	}
 	return nil
+}
+
+// DeleteLayer removes every row of the tenant written for layerID.
+//
+// Spec: §8.4
+func (p *PgVector) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	_, err := p.db.ExecContext(ctx, `
+		DELETE FROM vec_artifacts WHERE tenant_id = $1 AND layer = $2`,
+		tenantID, layerID)
+	return err
 }
 
 // Close releases the connection pool.

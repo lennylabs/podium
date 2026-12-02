@@ -26,7 +26,7 @@ func TestLayerVisibilityEntries_DeclaredLayerRefusesStart(t *testing.T) {
 		want       string
 	}{
 		{"line feed in a users entry", `users: ["alice@acme.com\nbob@acme.com"]`, "visibility.users[0] contains a control character"},
-		{"empty group from an unset variable", `groups: [acme-eng, "${PODIUM_E2E_UNSET_GROUP}"]`, "visibility.groups[1] is empty"},
+		{"empty group from an empty default", `groups: [acme-eng, "${PODIUM_E2E_UNSET_GROUP:-}"]`, "visibility.groups[1] is empty"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +51,11 @@ const DefaultMaxUserLayers = 3
 // implicitly visible only to the registrant.
 type LayerEndpoint struct {
 	store store.Store
+	// vectorReset deletes a layer ID's vectors after a registration over a
+	// row the store did not hold live (§8.4); nil deletes nothing.
+	vectorReset LayerVectorResetFunc
+	// recovery bounds restore to the §8.4 recovery window.
+	recovery recoveryWindow
 	// tenantID is the tenant a single-tenant endpoint serves. A multi-tenant
 	// endpoint never reads it, because the tenant there is the one §6.3.1
 	// routes each request to; tenant is its only reader.
@@ -84,11 +91,17 @@ type LayerEndpoint struct {
 	// authentication error of their own read it through caller.
 	// Defaults to an anonymous caller.
 	identify func(*http.Request) (layer.Identity, error)
-	// resolveGroup expands a layer's `groups:` filter into member subjects
-	// for the §4.6 predicate the layer read evaluates. serverboot wires the
-	// SCIM group expander here, the same one the registry reads. Nil leaves
-	// group membership to the caller's own JWT claims.
-	resolveGroup layer.GroupResolver
+	// directory expands a layer's `groups:` filter into member subjects for
+	// the §4.6 predicate the layer read and the write refusals evaluate,
+	// against the directory of the tenant the request is routed to (§4.7.1,
+	// §6.3.1). serverboot wires the SCIM directory here, the same one the
+	// registry reads. Nil leaves group membership to the caller's own JWT
+	// claims.
+	directory layer.DirectoryResolver
+	// webhookMAC hashes every inbound webhook body under the placeholder
+	// secret (§7.3.1 Inbound webhook refusals). It is placeholderMAC; a test
+	// wraps it to count the work a delivery does.
+	webhookMAC func(body []byte)
 	// defaultLayerVisibility is the fallback applied at register
 	// time when an admin-defined layer arrives with no explicit
 	// visibility. One of "public" | "organization" | "private".
@@ -245,14 +258,28 @@ func (e *LayerEndpoint) webhookURL(tenantID, layerID string) string {
 func NewLayerEndpoint(s store.Store, tenantID string, mode *ModeTracker) *LayerEndpoint {
 	return &LayerEndpoint{
 		store: s, tenantID: tenantID, mode: mode,
-		authAdmin: func(*http.Request) error { return nil },
-		identify:  func(*http.Request) (layer.Identity, error) { return layer.Identity{IsPublic: true}, nil },
+		authAdmin:  func(*http.Request) error { return nil },
+		identify:   func(*http.Request) (layer.Identity, error) { return layer.Identity{IsPublic: true}, nil },
+		webhookMAC: placeholderMAC,
 	}
 }
 
-// WithAdminAuth installs the admin-authorization callback.
+// WithAdminAuth installs the admin-authorization callback. A callback error
+// that wraps core.ErrUnavailable, a check the store could not answer, still
+// denies, and reaches the caller as errAdminUnevaluable: the handlers write
+// the refusal's text to the client, and the store error can name the
+// database host or a schema. The store error is logged.
+//
+// Spec: §6.10 (Internal failures), §7.3.1
 func (e *LayerEndpoint) WithAdminAuth(fn func(*http.Request) error) *LayerEndpoint {
-	e.authAdmin = fn
+	e.authAdmin = func(r *http.Request) error {
+		err := fn(r)
+		if errors.Is(err, core.ErrUnavailable) {
+			log.Printf("layer admin authorization: %s", strconv.Quote(err.Error()))
+			return errAdminUnevaluable
+		}
+		return err
+	}
 	return e
 }
 
@@ -343,12 +370,15 @@ func (e *LayerEndpoint) WithIdentityResolver(fn func(*http.Request) (layer.Ident
 }
 
 // WithGroupResolver installs the §4.6 group expander the layer read evaluates
-// its `groups:` filters through. serverboot passes the same SCIM expander it
-// gives the registry, so a group-scoped layer resolves identically on the
-// layer list and in the composed view. Without it, group membership is read
-// from the caller's own claims alone.
-func (e *LayerEndpoint) WithGroupResolver(fn layer.GroupResolver) *LayerEndpoint {
-	e.resolveGroup = fn
+// its `groups:` filters through, against the directory of the tenant the read
+// serves. serverboot passes the same SCIM expander it gives the registry, so
+// a group-scoped layer resolves identically on the layer list and in the
+// composed view. Without it, group membership is read from the caller's own
+// claims alone.
+//
+// Spec: §4.7.1, §6.3.1
+func (e *LayerEndpoint) WithGroupResolver(fn layer.DirectoryResolver) *LayerEndpoint {
+	e.directory = fn
 	return e
 }
 
@@ -389,29 +419,83 @@ func (e *LayerEndpoint) WithGroupResolver(fn layer.GroupResolver) *LayerEndpoint
 // fail-closed value and would drop the credential of an unsplit one.
 //
 // Spec: §4.6, §7.3.1
-func (e *LayerEndpoint) readableBy(r *http.Request, caller layer.Identity, configs []store.LayerConfig) []LayerObject {
+func (e *LayerEndpoint) readableBy(r *http.Request, tenantID string, caller layer.Identity, configs []store.LayerConfig) []LayerObject {
 	out := make([]LayerObject, 0, len(configs))
-	// Spec: §7.3.1 — a public-mode registry returns the whole list to every
-	// caller; its admin callback is the operator token check, which decides
-	// writes and must not narrow the read.
-	if e.publicMode || e.authAdmin(r) == nil {
-		for _, c := range configs {
-			out = append(out, wireLayer(c))
-		}
-		return out
-	}
-	if !caller.IsAuthenticated || caller.Sub == "" {
-		return out
-	}
+	whole := e.readsWholeList(r)
 	for _, c := range configs {
-		// VisibleWith takes a layer.Layer and reads its Visibility field.
-		// Precedence is unused on this read, so it stays at its zero value.
-		l := layer.Layer{ID: c.ID, Visibility: core.VisibilityOf(c)}
-		if layer.VisibleWith(l, caller, e.resolveGroup) {
+		if whole || e.callerSees(r.Context(), tenantID, caller, c) {
 			out = append(out, wireLayer(c))
 		}
 	}
 	return out
+}
+
+// readsWholeList reports whether the request reads the tenant's whole layer
+// list under §7.3.1 Layer read visibility: on a public-mode registry, whose
+// admin callback is the operator token check that decides writes and must not
+// narrow the read, and for a caller the admin callback admits.
+//
+// Spec: §7.3.1 (Layer read visibility)
+func (e *LayerEndpoint) readsWholeList(r *http.Request) bool {
+	return e.publicMode || e.authAdmin(r) == nil
+}
+
+// callerSees reports whether a caller who does not read the whole list sees
+// cfg: it must resolve a verified subject, and the layer must be visible to it
+// under §4.6, with its `groups:` filter expanded against the directory of
+// tenantID, the tenant the request is routed to.
+//
+// Spec: §4.6, §4.7.1, §6.3.1, §7.3.1 (Layer read visibility)
+func (e *LayerEndpoint) callerSees(ctx context.Context, tenantID string, caller layer.Identity, cfg store.LayerConfig) bool {
+	if !caller.IsAuthenticated || caller.Sub == "" {
+		return false
+	}
+	// VisibleWith takes a layer.Layer and reads its Visibility field.
+	// Precedence is unused on this read, so it stays at its zero value.
+	l := layer.Layer{ID: cfg.ID, Visibility: core.VisibilityOf(cfg), UserDefined: cfg.UserDefined}
+	return layer.VisibleWith(l, caller, e.directory.For(ctx, tenantID))
+}
+
+// placeholderGroup names the one group of placeholderLayer. A visibility
+// entry with a control character is refused at registration, so no stored
+// layer names it, and both identity providers drop a group value that holds
+// one, so no caller holds it; evaluateMissing also clears the caller's groups.
+const placeholderGroup = "\x00podium-placeholder"
+
+// placeholderLayer is the layer a write that names no stored layer evaluates
+// the withheld-layer rule against, so a missing ID costs the lookups a
+// withheld layer with a group entry costs: the admin check and one group
+// resolution. The result is discarded; a missing ID is always answered 404.
+//
+// Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
+func placeholderLayer(id string) store.LayerConfig {
+	return store.LayerConfig{ID: id, Groups: []string{placeholderGroup}}
+}
+
+// hiddenFromWriter reports whether the §7.3.1 list read withholds cfg from the
+// caller of a write. A write refuses such a layer as it refuses an ID that names
+// no layer, so a 403 that only an existing layer can earn does not tell the
+// caller that a layer it cannot list exists.
+//
+// Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
+func (e *LayerEndpoint) hiddenFromWriter(r *http.Request, tenantID string, cfg store.LayerConfig) bool {
+	return !e.readsWholeList(r) && !e.callerSees(r.Context(), tenantID, e.caller(r), cfg)
+}
+
+// evaluateMissing runs the withheld-layer rule for an ID that names no layer
+// against placeholderLayer and discards the result, so the missing ID costs
+// the admin check and one group resolution. The caller's own groups are left
+// out: a caller whose identity held the placeholder group would otherwise
+// match it without the group resolution a withheld layer costs.
+//
+// Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
+func (e *LayerEndpoint) evaluateMissing(r *http.Request, tenantID, id string) {
+	if e.readsWholeList(r) {
+		return
+	}
+	caller := e.caller(r)
+	caller.Groups = nil
+	_ = e.callerSees(r.Context(), tenantID, caller, placeholderLayer(id))
 }
 
 // reportedRepo returns the repo a response reports for cfg. It redacts the
@@ -558,6 +642,32 @@ func (e *LayerEndpoint) lookupLayerForWrite(ctx context.Context, tenantID, id st
 	return store.LayerConfig{}, false, nil
 }
 
+// writableLayer reads the live layer id names for a write that acts on a stored
+// layer, and writes the refusal when there is none to act on: 404
+// registry.not_found with one message for an ID that names no live layer and
+// for a layer the list read withholds from the caller, and 500 for a store
+// failure. The caller then runs the layer write authorization rule.
+//
+// Spec: §7.3.1 (Write refusals for a layer the caller cannot see)
+func (e *LayerEndpoint) writableLayer(w http.ResponseWriter, r *http.Request, tenantID, id string) (store.LayerConfig, bool) {
+	cfg, err := e.store.GetLayerConfig(r.Context(), tenantID, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeUnavailable(w, r, err)
+		return store.LayerConfig{}, false
+	}
+	if err != nil {
+		// The rule runs for a missing ID too, so both cost the same lookups.
+		e.evaluateMissing(r, tenantID, id)
+		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
+		return store.LayerConfig{}, false
+	}
+	if e.hiddenFromWriter(r, tenantID, cfg) {
+		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
+		return store.LayerConfig{}, false
+	}
+	return cfg, true
+}
+
 // WithMaxUserLayers sets the deployment default for the §7.3.1
 // per-identity cap on user-defined layers. A tenant's non-zero
 // max_user_layers is enforced ahead of it. For a zero-valued tenant, a
@@ -658,6 +768,11 @@ func (e *LayerEndpoint) emitLayerEvent(r *http.Request, before, cfg store.LayerC
 		fields["owner"] = cfg.Owner
 	}
 	e.emitAudit(r, typ, cfg.ID, fields)
+	// Only an admin-defined layer reaches the publish below, because typ is
+	// layer.config_changed for that class alone. layerEventScope relies on
+	// this to leave the scope's PriorUserDefined false; a change that
+	// publishes a user-defined layer's event must set it from the record.
+	//
 	// Spec: §7.5.4 — the watcher re-resolves its profile on
 	// layer.config_changed, so an admin layer change wakes it. A personal
 	// layer emits layer.user_registered instead and is not a §7.5.4 trigger:
@@ -681,6 +796,10 @@ func (e *LayerEndpoint) emitLayerEvent(r *http.Request, before, cfg store.LayerC
 // The tenant is the one the record is stored under, which every store read
 // fills. On a routed request it equals the request tenant, and on the inbound
 // webhook, which carries no routed context, it is the only tenant available.
+//
+// The scope leaves PriorUserDefined false: emitLayerEvent publishes
+// layer.config_changed for an admin-defined layer only, and an update cannot
+// change a layer's class, so the prior record is always admin-defined.
 //
 // Spec: §7.6
 func layerEventScope(before, cfg store.LayerConfig, action string) core.EventScope {
@@ -1434,7 +1553,7 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 	// artifacts ingested from it (recoverable within the §8.4 30-day window).
 	layers, err := e.store.ListLayerConfigs(r.Context(), tenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	purged := []string{}
@@ -1443,7 +1562,7 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := e.store.DeleteLayerConfig(r.Context(), tenantID, l.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		e.emitLayerEvent(r, store.LayerConfig{}, l, "erase", nil)
@@ -1451,7 +1570,7 @@ func (e *LayerEndpoint) erase(w http.ResponseWriter, r *http.Request) {
 	}
 	redacted, err := e.eraseAudit(r, body, tenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1575,9 +1694,8 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "id query param is required")
 		return
 	}
-	cfg, err := e.store.GetLayerConfig(r.Context(), tenantID, id)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "registry.not_found", err.Error())
+	cfg, ok := e.writableLayer(w, r, tenantID, id)
+	if !ok {
 		return
 	}
 	// before is the stored record every later comparison reads: what the
@@ -1735,6 +1853,20 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	if credentialChanged {
 		cfg.Repo, cfg.RegisteredRepo = store.SplitLayerRepo(credentialRepo, sql.NullString{})
 	}
+	// Spec: §7.3.1 (Declared layers) — the next start rewrites a declared
+	// layer's source, git settings, owner, and visibility from registry.yaml,
+	// so a patch that would change one of them is refused before the secret
+	// rotation and every write; a restatement is admitted.
+	if e.isDeclared(cfg.TenantID, cfg.ID) {
+		next := vis.applyTo(cfg)
+		if patch.Owner != "" {
+			next.Owner = patch.Owner
+		}
+		if changed := declaredMembersChanged(before, next); len(changed) > 0 {
+			writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredMembersRefusal(cfg.ID, changed))
+			return
+		}
+	}
 	// spec: §12 — "Per-layer HMAC secret rotated via `podium layer
 	// update`." A compromised secret is replaced here; only a git layer
 	// carries one, so a rotation request on a non-git layer is rejected.
@@ -1747,7 +1879,7 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		}
 		secret, err := generateSecret()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		cfg.WebhookSecret = secret
@@ -1780,14 +1912,21 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// landed after the read above stays in force.
 	stored, prior, err := e.writeUpdatedLayer(r.Context(), before, cfg, vis, trustConditional)
 	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// Spec: §7.3.1 (Writes on an unregistered layer) — an unregister
+		// that landed after the read above leaves the layer unregistered;
+		// the update stores nothing and is answered as for a layer that is
+		// not registered.
+		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
+		return
 	case errors.Is(err, store.ErrTrustRequirementsChanged):
 		writeErrorDetails(w, http.StatusBadRequest, "registry.invalid_argument", trustRequirementsChangedMessage(cfg.ID), trustRequirementsChangedDetails())
 		return
 	case errors.Is(err, errVisibilityContended):
-		writeError(w, http.StatusServiceUnavailable, "registry.unavailable", err.Error())
+		writeError(w, http.StatusServiceUnavailable, "registry.unavailable", errVisibilityContended.Error())
 		return
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	// spec §8.1: a config mutation (including a secret rotation) is an
@@ -1909,7 +2048,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	// layer-ownership defect".
 	stored, exists, err := e.lookupLayerForWrite(r.Context(), tenantID, req.ID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	// spec: §7.3.1 — the admin arm decides three things on this path: whether
@@ -2045,6 +2184,11 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg = cfg.WithTrustPolicy(store.PolicyOf(stored))
+		// Spec: §7.3.1 (Declared layers) — a registration that restates a
+		// declared layer keeps the record that a start wrote it from the
+		// declaration, so a later removal of its entry still draws the
+		// start's warning.
+		cfg.Declared = true
 	}
 
 	// spec: §7.3.1 / §1.4 — cap of N user-defined layers per identity
@@ -2056,7 +2200,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		if capN := e.effectiveLayerCap(r.Context(), tenantID); capN > 0 {
 			existing, err := e.store.ListLayerConfigs(r.Context(), tenantID)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+				writeUnavailable(w, r, err)
 				return
 			}
 			owned := 0
@@ -2092,18 +2236,11 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 			cfg.Public = true
 		case "organization":
 			cfg.Organization = true
-		case "users":
-			// spec §13.10: PODIUM_DEFAULT_LAYER_VISIBILITY=users selects the
-			// standard "users: [<registrant>]" behavior. Derive the registrant
-			// from the authenticated caller; with no authenticated identity
-			// (anonymous standalone) the layer stays private (no filters),
-			// which is the safe fallback for the `users` selection.
-			if id := e.caller(r); id.IsAuthenticated && id.Sub != "" {
-				cfg.Users = []string{id.Sub}
-			}
 		}
-		// "private" / unset / unknown: leave the layer with no
-		// visibility filters — only explicit grants will see it.
+		// "private" / unset / unknown: leave the layer with no visibility
+		// filters, so only explicit grants see it. §13.12 admits no other
+		// value and serverboot refuses one at startup; an embedder that
+		// passes one gets private here.
 	}
 
 	// spec: §7.3.1 (Visibility entries) — the owner and the users entry the
@@ -2119,25 +2256,39 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Spec: §7.3.1 (Declared layers) — a registration under a declared ID
+	// that would change a member the next start rewrites from registry.yaml,
+	// after the deployment default applies, is refused. It writes nothing and
+	// mints no secret. A registration it admits keeps the declared order.
+	if declared && exists {
+		if changed := declaredMembersChanged(stored, cfg); len(changed) > 0 {
+			writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredMembersRefusal(cfg.ID, changed))
+			return
+		}
+	}
+
 	// Pick a default order: the highest existing ord + 10.
-	if existing, err := e.store.ListLayerConfigs(r.Context(), tenantID); err == nil && len(existing) > 0 {
-		cfg.Order = existing[len(existing)-1].Order + 10
-	} else {
-		cfg.Order = 10
+	switch existing, err := e.store.ListLayerConfigs(r.Context(), tenantID); {
+	case declared && exists:
+		cfg.Order = stored.Order
+	case err == nil && len(existing) > 0:
+		cfg.Order = existing[len(existing)-1].Order + store.LayerOrderStep
+	default:
+		cfg.Order = store.LayerOrderStep
 	}
 
 	// Generate the webhook HMAC secret for git sources (§7.3.1).
 	if cfg.SourceType == "git" {
 		secret, err := generateSecret()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		cfg.WebhookSecret = secret
 	}
 
-	if err := e.store.PutLayerConfig(r.Context(), cfg); err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+	if err := e.writeRegistration(r.Context(), cfg, stored, exists); err != nil {
+		writeUnavailable(w, r, err)
 		return
 	}
 	// spec §8.1: a user registering a personal layer emits
@@ -2188,10 +2339,15 @@ func (e *LayerEndpoint) list(w http.ResponseWriter, r *http.Request) {
 	}
 	layers, err := fetch(r.Context(), tenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, caller, layers)})
+	if r.URL.Query().Get("deleted") == "true" {
+		// Spec: §8.4 — only layers still within the recovery window are
+		// restorable, so only they are listed.
+		layers = e.recovery.withinWindow(layers)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, tenantID, caller, layers)})
 }
 
 // restore handles POST /v1/layers/restore?id=ID. It clears the §8.4
@@ -2225,7 +2381,7 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 	// from GetLayerConfig until the tombstone is cleared).
 	deleted, err := e.store.ListDeletedLayerConfigs(r.Context(), tenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	var cfg store.LayerConfig
@@ -2236,8 +2392,19 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	// Spec: §7.3.1 (Write refusals for a layer the caller cannot see) — a
+	// tombstoned layer the soft-deleted list arm withholds reads as absent.
 	if !found {
+		e.evaluateMissing(r, tenantID, id)
+	}
+	if !found || e.hiddenFromWriter(r, tenantID, cfg) {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no recoverable layer: "+id)
+		return
+	}
+	// Spec: §8.4 — a layer past its recovery window is not restorable: the
+	// store retention sweep can already have deleted its vectors.
+	if !e.recovery.recoverable(cfg) {
+		writeError(w, http.StatusNotFound, "registry.not_found", "no recoverable layer: "+id+": its recovery window has ended")
 		return
 	}
 	// spec: §7.3.1 — the layer-write authorization rule, evaluated against
@@ -2257,7 +2424,7 @@ func (e *LayerEndpoint) restore(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "registry.not_found", "no recoverable layer: "+id)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	e.emitLayerEvent(r, store.LayerConfig{}, cfg, "restore", nil)
@@ -2285,13 +2452,8 @@ func (e *LayerEndpoint) unregister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "id query param required")
 		return
 	}
-	cfg, err := e.store.GetLayerConfig(r.Context(), tenantID, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
-		} else {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
-		}
+	cfg, ok := e.writableLayer(w, r, tenantID, id)
+	if !ok {
 		return
 	}
 	// spec: §7.3.1 — the layer-write authorization rule.
@@ -2299,8 +2461,14 @@ func (e *LayerEndpoint) unregister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
 		return
 	}
+	// Spec: §7.3.1 (Declared layers) — the next start registers a declared
+	// layer again, so an unregister of one is refused.
+	if e.isDeclared(tenantID, id) {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredUnregisterRefusal(id))
+		return
+	}
 	if err := e.store.DeleteLayerConfig(r.Context(), tenantID, id); err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	// spec §8.1: unregistering a personal layer emits layer.user_registered;
@@ -2346,7 +2514,7 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	}
 	layers, err := e.store.ListLayerConfigs(r.Context(), tenantID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	byID := map[string]store.LayerConfig{}
@@ -2356,7 +2524,12 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	// Verify the caller is authorized for each affected layer.
 	for _, id := range req.Order {
 		l, ok := byID[id]
+		// Spec: §7.3.1 (Write refusals for a layer the caller cannot see) —
+		// the rule runs for a missing ID too, so both cost the same lookups.
 		if !ok {
+			e.evaluateMissing(r, tenantID, id)
+		}
+		if !ok || e.hiddenFromWriter(r, tenantID, l) {
 			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
 			return
 		}
@@ -2367,14 +2540,28 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Spec: §7.3.1 (Declared layers) — the next start restores a declared
+	// layer's position, so a reorder that would move one is refused before
+	// any order is written.
+	if moved := e.declaredLayerMoved(tenantID, byID, req.Order); moved != "" {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredOrderRefusal(moved))
+		return
+	}
+	var unregistered []string
 	for i, id := range req.Order {
 		l := byID[id]
-		l.Order = (i + 1) * 10
+		l.Order = (i + 1) * store.LayerOrderStep
 		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes
 		// that keep the visibility) — the row was read above, so the write
 		// keeps the stored visibility members a cycle may have changed since.
-		if err := e.store.PutLayerConfigKeepingVisibility(r.Context(), l); err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		// Spec: §7.3.1 (Writes on an unregistered layer) — a layer
+		// unregistered since the read stays unregistered, and the reorder
+		// writes the order of every other layer it names.
+		switch err := e.store.PutLayerConfigKeepingVisibility(r.Context(), l); {
+		case errors.Is(err, store.ErrNotFound):
+			unregistered = append(unregistered, id)
+		case err != nil:
+			writeUnavailable(w, r, err)
 			return
 		}
 	}
@@ -2387,7 +2574,11 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	// renumbers every named layer to (i + 1) * 10 whatever the result, so a
 	// tenant whose orders were seeded otherwise would report a change on a
 	// reorder that changed no precedence.
-	if !slices.Equal(precedenceSequence(layers), precedenceSequence(updated)) {
+	//
+	// A layer unregistered during the reorder leaves both sequences out of
+	// the comparison, so the unregister alone records no reorder event.
+	held := slices.DeleteFunc(slices.Clone(layers), func(l store.LayerConfig) bool { return slices.Contains(unregistered, l.ID) })
+	if !slices.Equal(precedenceSequence(held), precedenceSequence(updated)) {
 		e.emitAudit(r, audit.EventLayerConfigChanged,
 			strings.Join(req.Order, ","), map[string]string{"action": "reorder"})
 		// Spec: §7.6 — the scope names every reordered layer, in request
@@ -2396,7 +2587,11 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 		scope := core.EventScope{TenantID: tenantID, Layers: req.Order}
 		e.publishConfigChanged(r.Context(), scope, strings.Join(req.Order, ","), "reorder")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, caller, updated)})
+	if len(unregistered) > 0 {
+		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+unregistered[0])
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, tenantID, caller, updated)})
 }
 
 // reingestRequest is the optional POST /v1/layers/reingest body. The §7.3.1
@@ -2460,13 +2655,8 @@ func (e *LayerEndpoint) reingest(w http.ResponseWriter, r *http.Request) {
 		}
 		bg = &BreakGlass{Justification: body.Justification, Approvers: body.Approvers}
 	}
-	cfg, err := e.store.GetLayerConfig(r.Context(), tenantID, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
-		} else {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
-		}
+	cfg, ok := e.writableLayer(w, r, tenantID, id)
+	if !ok {
 		return
 	}
 	// spec: §7.3.1 — the layer-write authorization rule runs after the layer
@@ -2527,7 +2717,7 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 		// configured NotificationProvider alerts the operator. Delivery is
 		// best-effort; the structured error envelope is written regardless.
 		e.notifyIngestFailure(r.Context(), cfg, err)
-		writeReingestError(w, err, res)
+		writeReingestError(w, r, err, res)
 		return
 	}
 	// §0 quickstart: report the (artifact_id, version) pairs the snapshot
@@ -2582,6 +2772,11 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 		if c.Removed {
 			entry["removed"] = true
 		}
+		// Spec: §7.3.1 (A version another layer holds) — a conflict another
+		// layer's concurrent ingest caused says so.
+		if c.Concurrent {
+			entry["concurrent"] = true
+		}
 		conflicts = append(conflicts, entry)
 	}
 	// A snapshot whose only outcome is conflicts (nothing accepted, nothing
@@ -2615,12 +2810,17 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 	// rejecting rule defines them, as the manifest_unparseable,
 	// extends_removed, type_removed, and auto_version_duplicate_content
 	// constraints are.
+	//
+	// Spec: §6.10 (Internal failures) — a reason that holds a dependency's
+	// error is replaced by its fixed text and logged under the trace ID the
+	// body then carries.
+	var traceID string
 	rejected := make([]map[string]any, 0, len(res.Rejected))
 	for _, rj := range res.Rejected {
 		entry := map[string]any{
 			"artifact_id": rj.ArtifactID,
 			"code":        rj.Code,
-			"reason":      rj.Reason,
+			"reason":      publicReason(r, &traceID, rj.ArtifactID, rj.Reason, rj.PublicReason),
 		}
 		if len(rj.Details) > 0 {
 			entry["details"] = rj.Details
@@ -2634,10 +2834,10 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 		embeddingFailures = append(embeddingFailures, map[string]string{
 			"artifact_id": ef.ArtifactID,
 			"version":     ef.Version,
-			"reason":      ef.Reason,
+			"reason":      publicReason(r, &traceID, ef.ArtifactID+"@"+ef.Version, ef.Reason, ef.PublicReason),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"queued":             cfg.ID,
 		"queued_at":          time.Now().UTC().Format(time.RFC3339),
 		"layer":              cfg.ID,
@@ -2656,7 +2856,11 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 		// layer claimed it and this cycle stopped at a check, so a caller can
 		// tell that outcome from an ingest that found nothing to change.
 		"superseded": res.Superseded,
-	})
+	}
+	if traceID != "" {
+		body["trace_id"] = traceID
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // conflictMessage is the ingest.immutable_violation message for one conflict.
@@ -2669,6 +2873,10 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 //
 // Spec: §7.3.1 (Removed artifacts)
 func conflictMessage(c ingest.ConflictReport) string {
+	if c.Concurrent {
+		return fmt.Sprintf("same-version conflict: another layer's ingest stored %s@%s while this cycle ran; the layer's next ingest stores the artifact",
+			c.ArtifactID, c.Version)
+	}
 	if c.Removed {
 		return fmt.Sprintf("same-version conflict: %s@%s is a removed version, which only the layer that contributed it serves again, by a reingest of the same content or, when the layer's unregister removed it, a restore of the layer, until the registry purges it; bump the version",
 			c.ArtifactID, c.Version)
@@ -2683,7 +2891,7 @@ func conflictMessage(c ingest.ConflictReport) string {
 // the whole snapshot carries the artifacts it removed in details.removed.
 //
 // Spec: §7.3.1 (Removed artifacts), §6.10
-func writeReingestError(w http.ResponseWriter, err error, res *ingest.Result) {
+func writeReingestError(w http.ResponseWriter, r *http.Request, err error, res *ingest.Result) {
 	switch {
 	case errors.Is(err, ingest.ErrFrozen):
 		writeError(w, http.StatusConflict, "ingest.frozen", err.Error())
@@ -2719,7 +2927,7 @@ func writeReingestError(w http.ResponseWriter, err error, res *ingest.Result) {
 	case errors.Is(err, source.ErrInvalidConfig):
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 	default:
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 	}
 }
 

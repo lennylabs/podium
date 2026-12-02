@@ -14,7 +14,7 @@ The following table summarizes each signal, the setting that turns it on, and th
 |:--|:--|:--|:--|:--|
 | Audit records | Registry | `PODIUM_AUDIT_LOG_PATH` | The file `~/.podium/audit.log` | [Audit log](#audit-log), [Audit destinations](#audit-destinations) |
 | Audit records | `podium-mcp` | `PODIUM_AUDIT_SINK` | Off | [Record local audit from podium-mcp](#record-local-audit-from-podium-mcp) |
-| Prometheus metrics | Registry | `PODIUM_METRICS` | On, at `/metrics` | [Registry metrics](#registry-metrics) |
+| Prometheus metrics | Registry | `PODIUM_METRICS`, `PODIUM_METRICS_TOKEN`, `PODIUM_METRICS_ADDR` | On, at `/metrics` on a loopback bind | [Protect the metrics endpoint](#protect-the-metrics-endpoint) |
 | Prometheus metrics | `podium-mcp` | `PODIUM_MCP_METRICS_ADDR` | Off | [podium-mcp metrics](#podium-mcp-metrics) |
 | Traces | Registry and `podium-mcp` | `PODIUM_TRACING` or `OTEL_EXPORTER_OTLP_ENDPOINT` | Off | [Tracing](#tracing) |
 | Notifications | Registry | `PODIUM_NOTIFICATION_PROVIDER` | Off | [Notifications](#notifications) |
@@ -260,7 +260,7 @@ Dropped records are also logged, whether or not metrics are enabled, in at most 
 
 A process flushes its HTTP and OTLP queues once while it ends. The flush sends the queued records in chain order for up to 5 seconds and drops the rest with reason `shutdown`.
 
-- **Registry.** The first SIGINT or SIGTERM stops new connections, drains requests in flight for up to 15 seconds, and then flushes. A second SIGINT or SIGTERM ends the process at once, and the records still queued are lost without being counted.
+- **Registry.** The first SIGINT or SIGTERM stops new connections, drains requests in flight for up to `PODIUM_SHUTDOWN_TIMEOUT`, 15 seconds by default, and then flushes. A second SIGINT or SIGTERM ends the process at once, and the records still queued are lost without being counted.
 - **`podium-mcp`.** The server flushes when its standard input closes and when it receives SIGINT or SIGTERM, and then exits with status 0.
 
 SIGKILL, a crash, and other forced terminations skip the flush. [Shutdown](../../reference/audit-events#shutdown) gives the complete rules.
@@ -269,11 +269,40 @@ SIGKILL, a crash, and other forced terminations skip the flush. [Shutdown](../..
 
 ## Metrics
 
-The registry serves Prometheus metrics at `/metrics` by default. Set `PODIUM_METRICS=false` to remove the endpoint.
+The registry serves Prometheus metrics at `/metrics` by default, under the protection rule in [Protect the metrics endpoint](#protect-the-metrics-endpoint). Set `PODIUM_METRICS=false` to remove the endpoint.
 
 `podium-mcp` is a stdio process with no listener of its own. It serves metrics only when `PODIUM_MCP_METRICS_ADDR`, the `--metrics-addr` flag, or the `metrics-addr` config-file key names a bind address, such as `127.0.0.1:9090`.
 
 The repository holds a reference Grafana dashboard at `deploy/grafana-dashboard.json`.
+
+### Protect the metrics endpoint
+
+The registry's metrics count activity in every tenant and every layer, including layers a given caller cannot see, so the registry does not serve them to every caller of its API. Two environment variables control where `/metrics` is served and who can read it:
+
+| Variable | Effect |
+|:--|:--|
+| `PODIUM_METRICS_TOKEN` | A bearer token of at least 32 characters with no whitespace. `/metrics` answers only a request that carries `Authorization: Bearer <token>`, and refuses every other request with `403 auth.forbidden`. |
+| `PODIUM_METRICS_ADDR` | A `host:port` address for a separate listener that serves `/metrics` and no other route. The main listener then serves no `/metrics`. The token applies on this listener when it is set, and an address that is not a loopback address requires it. |
+
+With neither variable set, the main listener serves `/metrics` only when it binds a loopback address and the configuration declares no proxy in front of the registry. `PODIUM_IDENTITY_PROVIDER=trusted-headers`, `PODIUM_IDENTITY_PROVIDER=external`, and a set `PODIUM_TRUSTED_PROXY_SECRET` each declare one, because that proxy reaches the loopback bind and forwards `/metrics` to every client it admits. On any other bind, such as `0.0.0.0:8080` in a container, and behind a declared proxy, the registry serves no `/metrics` and logs a line at startup that names both variables.
+
+A reverse proxy in the registry's network namespace that the configuration does not declare, such as a TLS proxy in front of a registry that verifies OIDC tokens itself, also forwards `/metrics` from the loopback bind. In that deployment, set `PODIUM_METRICS_TOKEN`, or have the proxy refuse the `/metrics` path. The registry's network namespace holds the processes that share its loopback interface. For a registry that runs directly on a host, those are the host's processes, apart from those in a container with its own network namespace. For a registry in a Kubernetes pod with its own network namespace, they are the containers of that pod, such as a sidecar. A registry in a pod with `hostNetwork: true`, or in a container started with the host network, such as `docker run --network host`, shares the host's network namespace, so every process in that namespace reaches its loopback bind. The Helm chart does not set `hostNetwork`. A process on the same host in another network namespace, such as a proxy outside a registry container that has its own network namespace, does not reach the loopback bind.
+
+A token that is too short or holds whitespace, an address that is not `host:port`, and a non-loopback `PODIUM_METRICS_ADDR` without `PODIUM_METRICS_TOKEN` refuse the start with `config.invalid`. An address the registry cannot bind also refuses the start.
+
+To scrape with a token, store it in a file that Prometheus reads and reference the file from the scrape configuration:
+
+```yaml
+scrape_configs:
+  - job_name: podium
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/podium-metrics-token
+    static_configs:
+      - targets: ["podium.internal:8080"]
+```
+
+To scrape a separate listener instead, set `PODIUM_METRICS_ADDR` and point the target at that port. A Prometheus in the registry's network namespace, on the same host for a registry that runs directly on it or as a sidecar in the registry's pod, scrapes `PODIUM_METRICS_ADDR=127.0.0.1:9090` without a token. A loopback address inside a container or a pod is reachable only from that container's or pod's network namespace. A listener that other hosts reach, such as `0.0.0.0:9090` in a Kubernetes pod, needs `PODIUM_METRICS_TOKEN` as well, because every pod of the cluster reaches the pod address. The Helm chart renders no container port, Service port, or NetworkPolicy for the separate listener, so on the chart, scrape the main port with the token or add those objects yourself.
 
 ### Registry metrics
 
@@ -282,10 +311,11 @@ The repository holds a reference Grafana dashboard at `deploy/grafana-dashboard.
 | `podium_request_duration_seconds{endpoint}` | Histogram | Latency per endpoint. |
 | `podium_request_total{endpoint}` | Counter | Requests per endpoint. |
 | `podium_request_errors_total{endpoint}` | Counter | Responses with a status at or above 400, per endpoint. |
-| `podium_visibility_denied_total` | Counter | Reads rejected by visibility filtering. |
+| `podium_visibility_denied_total` | Counter | `load_artifact` requests and bulk-load items answered as not found, whether the ID does not exist, is held only in layers the caller cannot see, or is outside the caller's read scope. |
 | `podium_cache_hits_total`, `podium_cache_misses_total` | Counter | Hits and misses on the cache of `DOMAIN.md` import-glob expansions. |
 | `podium_ingest_success_total`, `podium_ingest_failure_total` | Counter | Ingest attempts that succeeded or failed. |
-| `podium_vector_outbox_depth` | Gauge | Pending rows in the external-vector-backend outbox. |
+| `podium_layer_purge_deferred_total` | Counter | Purges the retention sweep deferred because vectors could not be deleted: the purge of an expired unregistered layer, the purge of a tenant's expired removed versions, such as erased versions under a layer ID registered again, or the deletion of a layer ID's vectors that a registration over an unregistered ID runs first. It carries no labels; the `layer.purge_deferred` audit event names the tenant and the layer, and its `purge` field says which purge was deferred. |
+| `podium_vector_outbox_depth` | Gauge | Pending rows in the external-vector-backend outbox. A row held for an unregistered layer, which waits for a restore or the purge, is not counted. |
 | `podium_audit_queue_depth{destination}` | Gauge | Audit records queued for the `http` or `otlp` destination. |
 | `podium_audit_dropped_total{destination,reason}` | Counter | Audit records dropped for the `file`, `stdout`, `http`, or `otlp` destination. |
 
@@ -300,10 +330,10 @@ The meta-tool endpoints carry these latency targets at p99:
 Read the metrics as follows:
 
 - **Error rate.** The per-endpoint error rate is `rate(podium_request_errors_total) / rate(podium_request_total)`.
-- **Visibility denials.** The counter is informational. A sudden spike usually means a layer configuration error rather than an authorization issue.
+- **Visibility denials.** The counter is informational. It moves alike for an ID that does not exist and for one the caller cannot see, so it carries no sign of hidden content. A sudden spike usually means a layer configuration error or a client requesting stale IDs. The `visibility.denied` audit event is recorded for both cases alike as well. To tell them apart, load the ID as a tenant admin with `as_admin=1`. That load tells whether the ID resolves now, not whether it resolved when the event was written.
 - **Cache hit ratio.** The cache key combines the include and exclude patterns with a fingerprint of the caller's visible artifact-ID set. The ratio falls when ingest changes that set frequently, when callers see different subsets of the catalog, or when a domain's globs vary from request to request.
 - **Ingest failures.** Flag a recent rise in `podium_ingest_failure_total`.
-- **Vector outbox.** A rising depth means the drain worker is falling behind. The gauge reads 0 on a collocated backend, which uses no outbox.
+- **Vector outbox.** A rising depth means the drain worker is falling behind. The gauge reads 0 on a collocated backend, which uses no outbox. A row of an unregistered layer waits in the outbox for a restore or the purge; it is left out of the gauge and of `vector.outbox_lagging`, so a backlog of other rows still raises the event while it waits.
 - **Audit queue.** A depth that keeps rising means the receiver is refusing or not answering. `queue_full` drops follow once the queue reaches `PODIUM_AUDIT_QUEUE_MAX_BYTES`.
 
 Both audit series export no series until a destination first reports a queued or dropped record. A registry whose list names only a file destination never exports `podium_audit_queue_depth`, and exports `podium_audit_dropped_total` only after a file write fails.

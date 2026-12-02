@@ -699,7 +699,7 @@ func refuseGeneratedSigningKey(ctx context.Context, st store.Store, signMode str
 	if !registrySigningEnabled(signMode) {
 		return nil
 	}
-	path, err := registrySigningKeyPath(os.Getenv("PODIUM_SIGN_KEY_PATH"))
+	path, err := registrySigningKeyPath(envValue("PODIUM_SIGN_KEY_PATH"))
 	if err != nil {
 		return fmt.Errorf("registry signing key: %w", err)
 	}

@@ -25,7 +25,7 @@ func TestServer_MountsSCIMHandler(t *testing.T) {
 	}
 	scimStore := scim.NewMemory()
 	srv := server.New(core.New(st, "default", nil),
-		server.WithSCIM(&scim.Handler{Store: scimStore, Tokens: map[string]bool{"tok": true}}),
+		server.WithSCIM(&scim.Handler{Store: scimStore, Tokens: map[string]string{"tok": "default"}}),
 	)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -44,7 +44,7 @@ func TestServer_MountsSCIMHandler(t *testing.T) {
 		t.Fatalf("status = %d: %s", resp.StatusCode, buf)
 	}
 
-	users, _ := scimStore.ListUsers(context.Background(), scim.Filter{})
+	users, _ := scimStore.ListUsers(context.Background(), "default", scim.Filter{})
 	if len(users) != 1 || users[0].UserName != "alice@x" {
 		t.Errorf("store users = %+v, want one alice@x", users)
 	}

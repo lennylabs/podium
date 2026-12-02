@@ -73,14 +73,14 @@ func (e *BrowserAuthEndpoint) SignInHandler() http.Handler {
 		if err != nil {
 			// Reachable only from a crypto/rand failure, which no supported
 			// platform produces, so no test drives this arm.
-			writeError(w, http.StatusInternalServerError, "registry.unavailable",
-				"The sign-in transaction could not be minted.")
+			writeInternalFailure(w, r, http.StatusInternalServerError, "registry.unavailable",
+				"The sign-in transaction could not be minted.", err)
 			return
 		}
 		redirect, err := e.cfg.Flow.AuthorizationRequest(tx)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable",
-				"The authorization request could not be built.")
+			writeInternalFailure(w, r, http.StatusInternalServerError, "registry.unavailable",
+				"The authorization request could not be built.", err)
 			return
 		}
 		http.SetCookie(w, hostCookie(CookieAuthTransaction, encodeTransaction(tx),
@@ -137,8 +137,8 @@ func (e *BrowserAuthEndpoint) CallbackHandler() http.Handler {
 					"The identity provider refused the authorization code exchange.")
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "registry.unavailable",
-				"The identity provider could not be reached for the authorization code exchange.")
+			writeInternalFailure(w, r, http.StatusInternalServerError, "registry.unavailable",
+				"The identity provider could not be reached for the authorization code exchange.", err)
 			return
 		}
 		// The session cookie carries the access token, which is the
@@ -159,6 +159,10 @@ func (e *BrowserAuthEndpoint) SignOutHandler() http.Handler {
 		}
 		http.SetCookie(w, clearedHostCookie(CookieSession))
 		http.SetCookie(w, clearedHostCookie(CookieAuthTransaction))
+		// Spec: §7.3.4, §7.2 (Response caching) — the browser discards what
+		// it cached for the registry's origin, so the next person to use it
+		// reads no response the signed-out caller received.
+		w.Header().Set("Clear-Site-Data", `"cache"`)
 		w.WriteHeader(http.StatusNoContent)
 	})
 }

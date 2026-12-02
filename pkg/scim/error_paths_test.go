@@ -144,11 +144,11 @@ func TestHandler_MissingOrInvalidToken(t *testing.T) {
 func TestHandler_MethodNotAllowedOnSubresource(t *testing.T) {
 	t.Parallel()
 	_, ts := bootSCIM(t, "tok")
-	req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/scim/v2/Users/123", nil)
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/scim/v2/Users/123", nil)
 	req.Header.Set("Authorization", "Bearer tok")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("PATCH: %v", err)
+		t.Fatalf("POST: %v", err)
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed {

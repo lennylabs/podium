@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"io"
@@ -51,4 +52,24 @@ func newTraceIDFrom(random io.Reader) string {
 		return ""
 	}
 	return ValidTraceID(hex.EncodeToString(buf[:]))
+}
+
+// traceIDKey is the context key under which a request's trace ID travels to
+// the packages below the HTTP boundary.
+type traceIDKey struct{}
+
+// ContextWithTraceID returns ctx carrying the request's §8.1 trace ID, so a
+// log line written below the HTTP boundary names the trace ID the response
+// reports.
+//
+// Spec: §6.10 (Internal failures), §8.1
+func ContextWithTraceID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, traceIDKey{}, id)
+}
+
+// TraceIDFromContext returns the trace ID ContextWithTraceID attached to ctx,
+// or "" when none is attached.
+func TraceIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(traceIDKey{}).(string)
+	return id
 }

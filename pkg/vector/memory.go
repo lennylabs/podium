@@ -19,6 +19,7 @@ type Memory struct {
 
 type memVec struct {
 	id, ver string
+	layer   string
 	vec     []float32
 	model   string
 }
@@ -43,13 +44,19 @@ func (*Memory) MaxQueryRows() int { return 0 }
 func (m *Memory) Dimensions() int { return m.dim }
 
 // Put stores or replaces the vector for (tenant, id, version).
-func (m *Memory) Put(_ context.Context, tenantID, artifactID, version string, vec []float32) error {
+func (m *Memory) Put(_ context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
 	if err := validateDim(vec, m.dim); err != nil {
 		return err
 	}
+	m.store(tenantID, memVec{id: artifactID, ver: version, layer: layerID, vec: vec})
+	return nil
+}
+
+// store copies row.vec and upserts the row under the tenant.
+func (m *Memory) store(tenantID string, row memVec) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	bucket, ok := m.rows[tenantID]
@@ -57,32 +64,50 @@ func (m *Memory) Put(_ context.Context, tenantID, artifactID, version string, ve
 		bucket = map[string]memVec{}
 		m.rows[tenantID] = bucket
 	}
-	cp := make([]float32, len(vec))
-	copy(cp, vec)
-	bucket[memKey(artifactID, version)] = memVec{id: artifactID, ver: version, vec: cp}
-	return nil
+	row.vec = append([]float32(nil), row.vec...)
+	bucket[memKey(row.id, row.ver)] = row
 }
 
-// Query walks every stored vector for the tenant and returns the
-// topK nearest by cosine distance.
-func (m *Memory) Query(_ context.Context, tenantID string, vec []float32, topK int) ([]Match, error) {
+// Query walks every stored vector of the tenant that filter matches and
+// returns the topK nearest by cosine distance.
+func (m *Memory) Query(_ context.Context, tenantID string, vec []float32, topK int, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 {
 		return nil, ErrInvalidArgument
 	}
 	if err := validateDim(vec, m.dim); err != nil {
 		return nil, err
 	}
+	return m.nearest(tenantID, vec, topK, filter, ""), nil
+}
+
+// nearest ranks the tenant's rows that filter matches, whose model is modelID
+// or empty (any model when modelID is empty), and whose dimension equals the
+// query's, and returns the topK nearest.
+func (m *Memory) nearest(tenantID string, vec []float32, topK int, filter Filter, modelID string) []Match {
+	if filter.MatchesNone() {
+		return nil
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	bucket := m.rows[tenantID]
 	if len(bucket) == 0 {
-		return nil, nil
+		return nil
 	}
 	out := make([]Match, 0, len(bucket))
 	for _, row := range bucket {
+		if !filter.Matches(row.layer) {
+			continue
+		}
+		if modelID != "" && row.model != "" && row.model != modelID {
+			continue
+		}
+		if len(row.vec) != len(vec) {
+			continue
+		}
 		out = append(out, Match{
 			ArtifactID: row.id,
 			Version:    row.ver,
+			Layer:      row.layer,
 			Distance:   cosineDistance(vec, row.vec),
 		})
 	}
@@ -90,61 +115,33 @@ func (m *Memory) Query(_ context.Context, tenantID string, vec []float32, topK i
 	if len(out) > topK {
 		out = out[:topK]
 	}
-	return out, nil
+	return out
 }
 
 // PutModel stores or replaces the vector for (tenant, id, version) tagged with
 // modelID (§4.7 model versioning). It does not enforce the configured dimension
 // so a model switch can store a different-dimension vector transiently; queries
 // restricted to a single model never mix dimensions.
-func (m *Memory) PutModel(_ context.Context, tenantID, artifactID, version string, vec []float32, modelID string) error {
+func (m *Memory) PutModel(_ context.Context, tenantID, layerID, artifactID, version string, vec []float32, modelID string) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
 	if len(vec) == 0 {
 		return ErrDimensionMismatch
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	bucket, ok := m.rows[tenantID]
-	if !ok {
-		bucket = map[string]memVec{}
-		m.rows[tenantID] = bucket
-	}
-	cp := make([]float32, len(vec))
-	copy(cp, vec)
-	bucket[memKey(artifactID, version)] = memVec{id: artifactID, ver: version, vec: cp, model: modelID}
+	m.store(tenantID, memVec{id: artifactID, ver: version, layer: layerID, vec: vec, model: modelID})
 	return nil
 }
 
-// QueryModel returns the topK nearest rows whose model is modelID or empty,
-// skipping rows whose stored dimension differs from the query vector so a
-// transient mixed-dimension state never produces a meaningless score.
-func (m *Memory) QueryModel(_ context.Context, tenantID string, vec []float32, topK int, modelID string) ([]Match, error) {
+// QueryModel returns the topK nearest rows that filter matches and whose model
+// is modelID or empty, skipping rows whose stored dimension differs from the
+// query vector so a transient mixed-dimension state never produces a
+// meaningless score.
+func (m *Memory) QueryModel(_ context.Context, tenantID string, vec []float32, topK int, modelID string, filter Filter) ([]Match, error) {
 	if tenantID == "" || topK < 1 || len(vec) == 0 {
 		return nil, ErrInvalidArgument
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	bucket := m.rows[tenantID]
-	if len(bucket) == 0 {
-		return nil, nil
-	}
-	out := make([]Match, 0, len(bucket))
-	for _, row := range bucket {
-		if modelID != "" && row.model != "" && row.model != modelID {
-			continue
-		}
-		if len(row.vec) != len(vec) {
-			continue
-		}
-		out = append(out, Match{ArtifactID: row.id, Version: row.ver, Distance: cosineDistance(vec, row.vec)})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Distance < out[j].Distance })
-	if len(out) > topK {
-		out = out[:topK]
-	}
-	return out, nil
+	return m.nearest(tenantID, vec, topK, filter, modelID), nil
 }
 
 // PurgeModelExcept removes every row for the tenant whose model differs from
@@ -168,11 +165,28 @@ func (m *Memory) PurgeModelExcept(_ context.Context, tenantID, modelID string) (
 
 // Delete removes the vector for (tenant, id, version). Missing key
 // is a no-op.
-func (m *Memory) Delete(_ context.Context, tenantID, artifactID, version string) error {
+func (m *Memory) Delete(_ context.Context, tenantID, _, artifactID, version string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if bucket, ok := m.rows[tenantID]; ok {
 		delete(bucket, memKey(artifactID, version))
+	}
+	return nil
+}
+
+// DeleteLayer removes every row of the tenant written for layerID.
+//
+// Spec: §8.4
+func (m *Memory) DeleteLayer(_ context.Context, tenantID, layerID string) error {
+	if tenantID == "" || layerID == "" {
+		return ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, row := range m.rows[tenantID] {
+		if row.layer == layerID {
+			delete(m.rows[tenantID], k)
+		}
 	}
 	return nil
 }

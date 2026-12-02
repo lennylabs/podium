@@ -99,18 +99,18 @@ func TestWeaviate_Live_StorageOnly(t *testing.T) {
 	corpus := liveCorpus()
 	t.Cleanup(func() {
 		for _, a := range corpus {
-			_ = w.Delete(ctx, tenant, a.id, a.version)
+			_ = w.Delete(ctx, tenant, "L", a.id, a.version)
 		}
 	})
 	for _, a := range corpus {
-		if err := w.Put(ctx, tenant, a.id, a.version, emb.embed(a.text)); err != nil {
+		if err := w.Put(ctx, tenant, "L", a.id, a.version, emb.embed(a.text)); err != nil {
 			t.Fatalf("Put %s: %v", a.id, err)
 		}
 	}
 	if err := waitUntilQueryable(t, w, tenant, emb.embed(queryFor("alice/payments")), "alice/payments"); err != nil {
 		t.Fatalf("ingest never became queryable: %v", err)
 	}
-	matches, err := w.Query(ctx, tenant, emb.embed(queryFor("alice/payments")), 3)
+	matches, err := w.Query(ctx, tenant, emb.embed(queryFor("alice/payments")), 3, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestWeaviate_Live_StorageOnly(t *testing.T) {
 	}
 
 	// Upsert replaces: re-Put alice/payments with the shipping vector.
-	if err := w.Put(ctx, tenant, "alice/payments", "1.0.0", emb.embed(queryFor("alice/shipping"))); err != nil {
+	if err := w.Put(ctx, tenant, "L", "alice/payments", "1.0.0", emb.embed(queryFor("alice/shipping"))); err != nil {
 		t.Fatalf("upsert Put: %v", err)
 	}
 	if err := waitUntilQueryable(t, w, tenant, emb.embed(queryFor("alice/shipping")), "alice/payments"); err != nil {
@@ -128,7 +128,7 @@ func TestWeaviate_Live_StorageOnly(t *testing.T) {
 	}
 
 	// Delete removes alice/weather.
-	if err := w.Delete(ctx, tenant, "alice/weather", "1.0.0"); err != nil {
+	if err := w.Delete(ctx, tenant, "L", "alice/weather", "1.0.0"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if err := waitUntilAbsent(t, w, tenant, emb.embed(queryFor("alice/weather")), "alice/weather"); err != nil {
@@ -154,13 +154,13 @@ func TestWeaviate_Live_TenantIsolation(t *testing.T) {
 	artA := liveArtifact{id: "alice/onlyA", version: "1.0.0", text: liveCorpus()[0].text}
 	artB := liveArtifact{id: "bob/onlyB", version: "1.0.0", text: liveCorpus()[0].text}
 	t.Cleanup(func() {
-		_ = w.Delete(ctx, tenantA, artA.id, artA.version)
-		_ = w.Delete(ctx, tenantB, artB.id, artB.version)
+		_ = w.Delete(ctx, tenantA, "L", artA.id, artA.version)
+		_ = w.Delete(ctx, tenantB, "L", artB.id, artB.version)
 	})
-	if err := w.Put(ctx, tenantA, artA.id, artA.version, emb.embed(artA.text)); err != nil {
+	if err := w.Put(ctx, tenantA, "L", artA.id, artA.version, emb.embed(artA.text)); err != nil {
 		t.Fatalf("Put A: %v", err)
 	}
-	if err := w.Put(ctx, tenantB, artB.id, artB.version, emb.embed(artB.text)); err != nil {
+	if err := w.Put(ctx, tenantB, "L", artB.id, artB.version, emb.embed(artB.text)); err != nil {
 		t.Fatalf("Put B: %v", err)
 	}
 	if err := waitUntilQueryable(t, w, tenantA, emb.embed(artA.text), artA.id); err != nil {
@@ -170,14 +170,14 @@ func TestWeaviate_Live_TenantIsolation(t *testing.T) {
 		t.Fatalf("tenant B never became queryable: %v", err)
 	}
 	// A tenant-A query must never surface tenant B's row, and vice versa.
-	gotA, err := w.Query(ctx, tenantA, emb.embed(artA.text), 20)
+	gotA, err := w.Query(ctx, tenantA, emb.embed(artA.text), 20, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query A: %v", err)
 	}
 	if containsArtifact(gotA, artB.id) {
 		t.Fatalf("tenant A query leaked tenant B row %q: %+v", artB.id, gotA)
 	}
-	gotB, err := w.Query(ctx, tenantB, emb.embed(artB.text), 20)
+	gotB, err := w.Query(ctx, tenantB, emb.embed(artB.text), 20, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query B: %v", err)
 	}
@@ -198,18 +198,18 @@ func TestWeaviate_Live_SelfEmbedding(t *testing.T) {
 	corpus := liveCorpus()
 	t.Cleanup(func() {
 		for _, a := range corpus {
-			_ = w.Delete(ctx, tenant, a.id, a.version)
+			_ = w.Delete(ctx, tenant, "L", a.id, a.version)
 		}
 	})
 	for _, a := range corpus {
-		if err := w.PutText(ctx, tenant, a.id, a.version, a.text); err != nil {
+		if err := w.PutText(ctx, tenant, "L", a.id, a.version, a.text); err != nil {
 			t.Fatalf("PutText %s: %v", a.id, err)
 		}
 	}
 	if err := waitUntilTextQueryable(t, w, tenant, queryFor("alice/shipping"), "alice/shipping"); err != nil {
 		t.Fatalf("self-embed ingest never became queryable: %v", err)
 	}
-	matches, err := w.QueryText(ctx, tenant, queryFor("alice/shipping"), 3)
+	matches, err := w.QueryText(ctx, tenant, queryFor("alice/shipping"), 3, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryText: %v", err)
 	}

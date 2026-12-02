@@ -110,7 +110,7 @@ func TestAudienceList_UnmarshalYAML(t *testing.T) {
 // sequence does not widen the set an operator pinned through
 // PODIUM_OAUTH_AUDIENCE.
 func TestApplyYAML_OAuthAudiencesEnvWins(t *testing.T) {
-	t.Parallel()
+	t.Setenv("PODIUM_OAUTH_AUDIENCE", "https://env.acme.com")
 	c := &Config{oauthAudiences: []string{"https://env.acme.com"}}
 	applyYAML(c, &yamlConfig{Identity: yamlIdentityCfg{
 		Audience: audienceList{"https://yaml.acme.com"},

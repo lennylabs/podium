@@ -18,9 +18,9 @@ type readCountingIndex struct {
 	reads int
 }
 
-func (r *readCountingIndex) StoredVector(ctx context.Context, tenant, id, version string) ([]float32, string, error) {
+func (r *readCountingIndex) StoredVector(ctx context.Context, tenant, layerID, id, version string) ([]float32, string, error) {
 	r.reads++
-	return r.Memory.StoredVector(ctx, tenant, id, version)
+	return r.Memory.StoredVector(ctx, tenant, layerID, id, version)
 }
 
 // Spec: §7.3.1 — the outbox-write computation queries with the vector the
@@ -99,7 +99,7 @@ func TestRefreshOverlap_SkipsUnwrittenVectors(t *testing.T) {
 			Type: "agent", Description: desc, Layer: "L", IngestedAt: overlapNow,
 			Frontmatter: []byte("---\ntype: agent\nversion: " + ver + "\ndescription: " + desc + "\n---\n")}
 		p := store.VectorPending{TenantID: "t", ArtifactID: id, Version: ver, Text: desc, EnqueuedAt: overlapNow, NextRetryAt: overlapNow.Add(time.Hour)}
-		if err := f.st.PutManifestWithVectorPending(f.ctx, m, p); err != nil {
+		if err := f.st.PutManifestWithVectorPending(f.ctx, m, p, ""); err != nil {
 			t.Fatalf("PutManifestWithVectorPending %s: %v", id, err)
 		}
 	}

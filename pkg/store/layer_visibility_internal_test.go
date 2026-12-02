@@ -55,6 +55,8 @@ func TestLayerVisibility_DecodeAndListFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The live writes act on the registration they read.
+	row.CreatedAt = held.CreatedAt
 	badRow := row
 	badRow.Users = bad
 	for name, err := range map[string]error{
@@ -73,6 +75,8 @@ func TestLayerVisibility_DecodeAndListFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The live writes act on the registration they read.
+	row.CreatedAt, badRow.CreatedAt = sheld.CreatedAt, sheld.CreatedAt
 	for name, err := range map[string]error{
 		"sqlite set, bad expect":    s.SetLayerVisibilityIf(ctx, "t", "L", sheld.VisibilityState(), badState),
 		"sqlite set, bad next":      s.SetLayerVisibilityIf(ctx, "t", "L", badState, sheld.VisibilityState()),

@@ -7,11 +7,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Spec: §13.10 — registry.yaml supplies deployment defaults that env
 // vars override. Phase 10 wires the new layers / read_only fields.
 func TestApplyYAML_FillsMissingDefaults(t *testing.T) {
+	for _, k := range []string{"PODIUM_BIND", "PODIUM_REGISTRY_STORE", "PODIUM_POSTGRES_DSN", "PODIUM_READONLY_PROBE_FAILURES", "PODIUM_READONLY_PROBE_INTERVAL"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("PODIUM_DEFAULT_LAYER_VISIBILITY", "private")
 	c := &Config{
 		// Mimic loadConfig's hardcoded defaults so applyYAML acts. The
 		// §13.2.1 probe fields use -1 as the "env unset" sentinel so the
@@ -105,6 +110,7 @@ func TestApplyYAML_DiscoveryDefaultsAllowOverrides(t *testing.T) {
 // Spec: §13.10 — yaml fills defaultLayerVisibility only when the
 // config did not see PODIUM_DEFAULT_LAYER_VISIBILITY (left empty).
 func TestApplyYAML_DefaultLayerVisibilityFillsWhenEmpty(t *testing.T) {
+	clearOverlayEnv(t)
 	c := &Config{defaultLayerVisibility: ""}
 	applyYAML(c, &yamlConfig{DefaultLayerVisibility: "public"})
 	if c.defaultLayerVisibility != "public" {
@@ -147,8 +153,8 @@ func TestApplyYAML_ExposeScopePreviewEnvWins(t *testing.T) {
 	if c.exposeScopePreview != nil {
 		t.Fatalf("precondition: env unset should yield nil, got %v", *c.exposeScopePreview)
 	}
-	yesEnv := true
-	c.exposeScopePreview = &yesEnv // simulate env-derived true
+	t.Setenv("PODIUM_EXPOSE_SCOPE_PREVIEW", "true")
+	c.exposeScopePreview = envBoolPtr("PODIUM_EXPOSE_SCOPE_PREVIEW")
 	applyYAML(c, &yamlConfig{Tenant: yamlTenant{ExposeScopePreview: boolPtr(false)}})
 	if c.exposeScopePreview == nil || !*c.exposeScopePreview {
 		t.Errorf("exposeScopePreview = %v, want env true to win over yaml false", c.exposeScopePreview)
@@ -190,6 +196,7 @@ type identityKeyGuard struct {
 // key that §13.12 documents but yamlIdentityCfg does not declare is dropped
 // without an error; the per-key assertion below is what reports that drift.
 func TestReadYAMLConfig_IdentityProviderKeysRoundTrip(t *testing.T) {
+	clearOverlayEnv(t)
 	guards := []identityKeyGuard{
 		{key: "type", value: "oidc-jwt", got: func(c *Config) string { return c.identityProvider }},
 		{key: "audience", value: "https://podium.acme.com", got: func(c *Config) string {
@@ -202,8 +209,15 @@ func TestReadYAMLConfig_IdentityProviderKeysRoundTrip(t *testing.T) {
 		{key: "token_header", value: "X-Podium-Token", got: func(c *Config) string { return c.oauthTokenHeader }},
 		{key: "subject_claim", value: "upn", got: func(c *Config) string { return c.oauthSubjectClaim }},
 		{key: "groups_claim", value: "roles", got: func(c *Config) string { return c.oauthGroupsClaim }},
+		{key: "accept_unverified_email", value: "true", got: func(c *Config) string { return strconv.FormatBool(c.acceptUnverifiedEmail) }},
+		{key: "expected_organization", value: "acme", got: func(c *Config) string { return c.expectedOrganization }},
 		{key: "jwks_cache_ttl_seconds", value: "900", got: func(c *Config) string {
 			return strconv.Itoa(c.oauthJWKSCacheTTLSeconds)
+		}},
+		// §6.3.3: 0 is a meaningful grace (none), so the guard writes it to
+		// prove an explicit zero is not dropped as an unset value.
+		{key: "jwks_stale_grace_seconds", value: "0", got: func(c *Config) string {
+			return strconv.Itoa(int(c.oauthJWKSStaleGrace() / time.Second))
 		}},
 	}
 	t.Run("scalar audience", func(t *testing.T) { roundTripIdentityGuards(t, guards) })
@@ -262,9 +276,11 @@ func roundTripIdentityGuards(t *testing.T, guards []identityKeyGuard) {
 
 // Spec: §13.12 — PODIUM_OAUTH_SUBJECT_CLAIM and
 // PODIUM_OAUTH_GROUPS_CLAIM beat the registry.yaml keys, matching the standard
-// env-beats-yaml precedence. loadConfig fills both fields from the environment
-// before applyYAML runs, so a non-empty field already carries the env value.
+// env-beats-yaml precedence. applyYAML leaves a setting whose variable holds a
+// value to the environment.
 func TestApplyYAML_IdentityClaimNamesEnvWins(t *testing.T) {
+	t.Setenv("PODIUM_OAUTH_SUBJECT_CLAIM", "upn")
+	t.Setenv("PODIUM_OAUTH_GROUPS_CLAIM", "roles")
 	c := &Config{oauthSubjectClaim: "upn", oauthGroupsClaim: "roles"}
 	applyYAML(c, &yamlConfig{Identity: yamlIdentityCfg{
 		SubjectClaim: "email",

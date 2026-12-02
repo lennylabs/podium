@@ -91,7 +91,7 @@ func TestPinecone_PutTextAndQueryText(t *testing.T) {
 		t.Fatalf("NewPinecone: %v", err)
 	}
 	p.Client = srv.Client()
-	if err := p.PutText(context.Background(), "t1", "a", "1.0.0", "hello world"); err != nil {
+	if err := p.PutText(context.Background(), "t1", "L", "a", "1.0.0", "hello world"); err != nil {
 		t.Fatalf("PutText: %v", err)
 	}
 	// The records upsert carries the raw text in chunk_text and no vector.
@@ -101,7 +101,7 @@ func TestPinecone_PutTextAndQueryText(t *testing.T) {
 	if strings.Contains(upsertBody, "values") {
 		t.Errorf("self-embedding upsert must not send a vector: %s", upsertBody)
 	}
-	matches, err := p.QueryText(context.Background(), "t1", "find it", 5)
+	matches, err := p.QueryText(context.Background(), "t1", "find it", 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryText: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestWeaviate_PutTextAndQueryText(t *testing.T) {
 		t.Fatalf("NewWeaviate: %v", err)
 	}
 	wv.Client = srv.Client()
-	if err := wv.PutText(context.Background(), "t1", "a", "1.0.0", "hello world"); err != nil {
+	if err := wv.PutText(context.Background(), "t1", "L", "a", "1.0.0", "hello world"); err != nil {
 		t.Fatalf("PutText: %v", err)
 	}
 	if !strings.Contains(putBody, "content") || !strings.Contains(putBody, "hello world") {
@@ -168,7 +168,7 @@ func TestWeaviate_PutTextAndQueryText(t *testing.T) {
 	if strings.Contains(putBody, "\"vector\"") {
 		t.Errorf("self-embedding put must not send a vector: %s", putBody)
 	}
-	matches, err := wv.QueryText(context.Background(), "t1", "find it", 5)
+	matches, err := wv.QueryText(context.Background(), "t1", "find it", 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryText: %v", err)
 	}
@@ -212,13 +212,13 @@ func TestQdrant_PutTextAndQueryText(t *testing.T) {
 		t.Fatalf("NewQdrant: %v", err)
 	}
 	qd.Client = srv.Client()
-	if err := qd.PutText(context.Background(), "t1", "a", "1.0.0", "hello world"); err != nil {
+	if err := qd.PutText(context.Background(), "t1", "L", "a", "1.0.0", "hello world"); err != nil {
 		t.Fatalf("PutText: %v", err)
 	}
 	if !strings.Contains(putBody, "hello world") || !strings.Contains(putBody, "bge-small-en") {
 		t.Errorf("put body missing document text/model: %s", putBody)
 	}
-	matches, err := qd.QueryText(context.Background(), "t1", "find it", 5)
+	matches, err := qd.QueryText(context.Background(), "t1", "find it", 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("QueryText: %v", err)
 	}
@@ -238,10 +238,10 @@ func TestQdrant_PutTextAndQueryText(t *testing.T) {
 func TestSelfEmbedding_InvalidArgument(t *testing.T) {
 	t.Parallel()
 	p, _ := vector.NewPinecone(vector.PineconeConfig{APIKey: "k", Host: "https://h", InferenceModel: "m"})
-	if err := p.PutText(context.Background(), "", "a", "1", "x"); err != vector.ErrInvalidArgument {
+	if err := p.PutText(context.Background(), "", "L", "a", "1", "x"); err != vector.ErrInvalidArgument {
 		t.Errorf("PutText(empty tenant) = %v, want ErrInvalidArgument", err)
 	}
-	if _, err := p.QueryText(context.Background(), "t1", "x", 0); err != vector.ErrInvalidArgument {
+	if _, err := p.QueryText(context.Background(), "t1", "x", 0, vector.AnyLayer()); err != vector.ErrInvalidArgument {
 		t.Errorf("QueryText(top_k=0) = %v, want ErrInvalidArgument", err)
 	}
 }

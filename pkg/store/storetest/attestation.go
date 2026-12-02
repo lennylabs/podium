@@ -266,7 +266,7 @@ func attestationStorage(t *testing.T, s store.Store) {
 	// A purge deletes the links of the versions it removes and then each
 	// bundle no version links.
 	must(t, s.SoftDeleteArtifacts(ctx, "t", "L", []string{"b"}, at, ""))
-	_, err = s.PurgeExpiredLayerDeletions(ctx, at.Add(time.Hour))
+	_, err = PurgeExpired(ctx, s, at.Add(time.Hour))
 	must(t, err)
 	left, err := s.ListAttestations(ctx, "t")
 	must(t, err)
@@ -297,5 +297,50 @@ func attestationStorage(t *testing.T, s store.Store) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("attestation storage:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// attestationLinksBoundToLayerRows pins §4.7.11 Link ownership: a link write
+// under a layer applies to a version whose stored row that layer contributes,
+// and skips, in the same write, a version whose row another layer contributes,
+// leaving its links and outcome as they were. A write that names no layer, the
+// migration copy, applies to every version.
+func attestationLinksBoundToLayerRows(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	at := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	for _, l := range []string{"A", "B"} {
+		must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: l, SourceType: "local", LocalPath: "/x"}))
+		must(t, s.PutManifest(ctx, store.ManifestRecord{TenantID: "t", ArtifactID: "own-" + l, Version: "1.0.0",
+			ContentHash: "sha256:" + l, Type: "skill", Layer: l, IngestedAt: at}))
+	}
+	_, _, err := s.ClaimLayerIngest(ctx, "t", "B", "cb")
+	must(t, err)
+	verified := store.VersionOutcome{Outcome: store.OutcomeVerified, EvaluatedAt: &at}
+	link := store.AttestationLink{PredicateType: "p", Instance: "public-good", SignerIssuer: "iss", SignerIdentity: "id",
+		Digest: "d", Verdict: store.VerdictUnverified, LinkedAt: at}
+	write := func(layerID, claim string, ids ...string) {
+		w := store.AttestationWrites{Bundles: []store.StoredAttestation{{Digest: "d", Bundle: []byte("b"), LayerID: "B", StoredAt: at}}}
+		for _, id := range ids {
+			w.Versions = append(w.Versions, store.VersionAttestations{ArtifactID: id, Version: "1.0.0", ReplaceLinks: true,
+				Links: []store.AttestationLink{link}, Outcome: &verified})
+		}
+		_, err := s.WriteAttestations(ctx, "t", layerID, claim, w)
+		must(t, err)
+	}
+	write("B", "cb", "own-A", "own-B")
+	links, err := s.ListAttestationLinks(ctx, "t", store.LinkFilter{})
+	must(t, err)
+	a, err := s.GetManifest(ctx, "t", "own-A", "1.0.0")
+	must(t, err)
+	b, err := s.GetManifest(ctx, "t", "own-B", "1.0.0")
+	must(t, err)
+	write("", "", "own-A")
+	migrated, err := s.ListAttestationLinks(ctx, "t", store.LinkFilter{ArtifactID: "own-A", Version: "1.0.0"})
+	must(t, err)
+	if len(links) != 1 || links[0].ArtifactID != "own-B" || a.AttestationOutcome == store.OutcomeVerified ||
+		b.AttestationOutcome != store.OutcomeVerified || len(migrated) != 1 {
+		t.Errorf("layer B's write: links %s, own-A outcome %q, own-B outcome %q; migration copy links %s",
+			linksView(links), a.AttestationOutcome, b.AttestationOutcome, linksView(migrated))
 	}
 }

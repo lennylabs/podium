@@ -45,7 +45,7 @@ func (s *Server) handleAdminGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.core.GrantAdmin(r.Context(), body.UserID); err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		// spec §8.1: record admin.granted with the acting admin as caller,
@@ -62,7 +62,7 @@ func (s *Server) handleAdminGrants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.core.RevokeAdmin(r.Context(), userID); err != nil {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+			writeUnavailable(w, r, err)
 			return
 		}
 		// spec §8.1: an admin grant being revoked emits admin.granted with
@@ -100,8 +100,14 @@ func (s *Server) handleAdminShowEffective(w http.ResponseWriter, r *http.Request
 		Sub: userID, Groups: groups, IsAuthenticated: true,
 	}
 	rows, err := s.core.ShowEffective(r.Context(), target)
+	// core.ShowEffective returns a nil error on every path today: a store
+	// failure while reading the layer list falls back to the §4.6 fallback
+	// list inside resolveLayers. The arm stays so that an error the core
+	// starts returning reaches the client as an opaque 5xx.
+	// TestInternalFailure_ShowEffectiveFallsBackWithoutTheStore pins the
+	// fallback.
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
+		writeUnavailable(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -128,7 +134,7 @@ func (s *Server) requireAdmin(r *http.Request) error {
 		if errors.Is(err, core.ErrForbidden) {
 			return err
 		}
-		log.Printf("admin authorization for %q in tenant %q: %v", id.Sub, s.core.TenantFor(r.Context()), err)
+		log.Printf("admin authorization for %q in tenant %q: %q", id.Sub, s.core.TenantFor(r.Context()), err.Error())
 		return errAdminUnevaluable
 	}
 	return nil

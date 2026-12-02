@@ -29,7 +29,7 @@ func TestServeUntilShutdown_GracefulOnCancel(t *testing.T) {
 	srv := &http.Server{Handler: http.NewServeMux()}
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
-	go func() { errc <- serveUntilShutdown(ctx, func() {}, srv, ln) }()
+	go func() { errc <- serveUntilShutdown(ctx, func() {}, srv, ln, defaultShutdownTimeout) }()
 	if !dialOK(addr, 2*time.Second) {
 		t.Fatal("server did not start listening")
 	}
@@ -55,7 +55,7 @@ func TestServeUntilShutdown_ReturnsServeError(t *testing.T) {
 	}
 	_ = ln.Close() // Serve returns immediately on a closed listener.
 	srv := &http.Server{Handler: http.NewServeMux()}
-	if err := serveUntilShutdown(context.Background(), func() {}, srv, ln); err == nil {
+	if err := serveUntilShutdown(context.Background(), func() {}, srv, ln, defaultShutdownTimeout); err == nil {
 		t.Error("want an error from a listener that cannot accept, got nil")
 	}
 }
@@ -106,8 +106,56 @@ func TestStartRetentionScheduler_StopsOnContextCancel(t *testing.T) {
 func TestStartStoreRetentionScheduler_StopsOnContextCancel(t *testing.T) {
 	defer goleak.VerifyNone(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, deprecatedRetentionDays: 90, layerRecoveryDays: 30}, store.NewMemory())
+	writers := &backgroundWriters{}
+	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, deprecatedRetentionDays: 90, layerRecoveryDays: 30}, storeRetention{st: store.NewMemory()}, writers)
 	cancel()
+	writers.wait()
+}
+
+// tenantsBlock holds ListTenants until release is closed, whatever its
+// context, as a store write in progress that the cancellation does not stop.
+type tenantsBlock struct {
+	store.Store
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *tenantsBlock) ListTenants(ctx context.Context) ([]store.Tenant, error) {
+	select {
+	case s.entered <- struct{}{}:
+	default:
+	}
+	<-s.release
+	return s.Store.ListTenants(ctx)
+}
+
+// Spec: §8.4 — the registry's shutdown waits for the store retention sweep in
+// progress, so no write of the sweep outlives run and meets the next process
+// that opens the store: the scheduler's goroutine is counted in the wait
+// group run waits on before it closes the store.
+func TestStartStoreRetentionScheduler_ShutdownWaitsForTheSweepInProgress(t *testing.T) {
+	st := &tenantsBlock{Store: store.NewMemory(), entered: make(chan struct{}, 1), release: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	writers := &backgroundWriters{timeout: time.Minute}
+	startStoreRetentionScheduler(ctx, &Config{storeRetentionInterval: 3600, layerRecoveryDays: 30}, storeRetention{st: st}, writers)
+	<-st.entered
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		writers.wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("the wait returned while the sweep was still reading the store")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(st.release)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait did not return after the sweep did")
+	}
 }
 
 // dialOK reports whether addr accepts a TCP connection within the deadline.

@@ -31,10 +31,35 @@ Every Podium error is a structured envelope:
 | `details` | Per-code structured context (caller, layer, artifact, etc.). |
 | `retryable` | Whether retrying the same call may succeed. |
 | `suggested_action` | A concrete next step where one applies. |
+| `trace_id` | Present on a failure inside the registry. The trace ID under which the registry log records the underlying error. |
+
+### Failures inside the registry
+
+A request that fails because a dependency of the registry failed, such as the metadata store, its database driver, the object store, the vector backend, the embedding provider, the signing provider, or the identity provider, is answered with a `5xx` status and a fixed message for its code. The message names no host, port, schema, table, or statement. The envelope carries `trace_id`, and the registry log records the underlying error on a line that carries the same value:
+
+```json
+{
+  "code": "registry.unavailable",
+  "message": "The registry could not complete the request because of an internal failure.",
+  "retryable": true,
+  "suggested_action": "Retry the request; if the condition persists, check the registry's health endpoint and logs.",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736"
+}
+```
+
+```text
+registry: GET "/v1/search_artifacts": registry.unavailable (trace_id=4bf92f3577b34da6a3ce929d0e0e4736): "<underlying error>"
+```
+
+The log line quotes the underlying error, so an error whose text holds a newline stays on one line.
+
+To find the cause of a reported failure, search the registry log for its `trace_id`. The value is the request's trace ID, which the registry takes from the request's `traceparent` or `X-Podium-Trace-Id` header when one is valid, as described in [Trace ID header](http-api#trace-id-header), and generates otherwise. A caller that sends the same header on several requests gets the same `trace_id` for each, so a `trace_id` is not unique to one request, and a search of the log can return lines of several requests. The same rule applies to each `error` item of an `artifacts:batchLoad` response, whose `trace_id` is the trace ID of the batch request. A `4xx` envelope describes the request it refuses and carries no `trace_id`.
+
+The rule covers successful responses as well. An entry of a layer reingest's `rejected` or `embedding_failures`, and an entry of a re-embed's `failed`, that reports a failure inside the registry carries a fixed `reason` for the kind of failure, and the response carries the `trace_id` under which the registry log records the underlying errors. [Reingest](http-api#reingest) and [Reembed](http-api#reembed) list the fields. A `reason` about the layer's own content, such as a lint, validation, collision, or attestation refusal, is returned as it is.
 
 The envelope reaches each consumer as follows:
 
-- A harness that consumes Podium through the MCP server receives the code as an MCP error payload, mapped per the MCP specification.
+- A harness that consumes Podium through the MCP server receives the code as an MCP error payload, mapped per the MCP specification. The payload carries the registry's `trace_id` when the registry set one.
 - An SDK client raises a typed exception whose message and details mirror the envelope.
 
 ---
@@ -88,6 +113,7 @@ The envelope reaches each consumer as follows:
 | Layer write | A layer write that the [layer write authorization rule](http-api#layer-write-authorization) authorizes on neither arm. That is an admin-defined layer written by a caller without the per-tenant admin role, or a user-defined layer written by a caller who is neither its stored owner nor a tenant admin. A caller who resolves no subject is included. | none |
 | Local source | A registration, a filesystem-path patch, a restore, or a reingest of a layer that names a filesystem path on the registry host, by a caller without the per-tenant admin role. The [local-source authorization rule](http-api#local-source-authorization) governs it. | `"local_source"` |
 | Admin-only fields | A registration that asserts `owner`, `public`, `organization`, `groups`, or `users`, by a caller without the per-tenant admin role. These fields are read on a tenant admin's registration alone. | `"admin_only_fields"` |
+| Metrics token | A `/metrics` request that does not carry `PODIUM_METRICS_TOKEN` as an `Authorization: Bearer` credential, on a registry that sets the token. [Protect the metrics endpoint](../deployment/operations/observability#protect-the-metrics-endpoint) gives the rule. | none |
 
 Notes on the layer arms:
 
@@ -113,9 +139,10 @@ Notes on the layer arms:
 | `config.runtime_keys_unavailable` | `PODIUM_IDENTITY_PROVIDER=injected-session-token` with no trusted runtime signing key: `PODIUM_RUNTIME_KEYS_PATH` is unset or names a file with no key. Also raised under any provider when the named file cannot be read or parsed. |
 | `config.unknown_harness` | `PODIUM_HARNESS` (or `--harness`) names a harness with no registered adapter. |
 | `config.attestation_policy_unavailable` | A consumer cannot load its consumer trust policy: a policy file that a source names cannot be read or is invalid, a `sync.yaml` that cannot be read, does not parse, or holds a YAML anchor or alias, a `sync.yaml` whose `defaults.attestation` block does not decode, a trusted root that the policy names cannot be loaded, or `PODIUM_ATTESTATION_POLICY` names no mode. The consumer refuses to start, `podium sync`, `podium verify`, and a `podium sync override` that re-materializes exit with status 2 before any request, and the Python client's constructor raises it, also for a certificate signer on an instance without a transparency log or without the `podium-sdk[attest]` extra. In each `podium-mcp` load result it is also the warning text of a failed account lookup (`user_home`), of a machine file that fails its ownership check (`machine_file`), and of an ancestor's or another user's workspace `sync.yaml` that does not parse (`workspace_file`). See [Consumer attestation policy](../signing-and-attestation/consumers/attestation-policy#start-refusals-of-podium-mcp). |
-| `config.invalid` | A `sync.yaml` marketplace or workspace target is malformed, `podium-mcp` was started with an unsupported signature provider, or the registry was started with `PODIUM_LINT_SEMANTIC_OVERLAP=on` and no embedding source. See [config.invalid causes](#configinvalid-causes). |
+| `config.invalid` | A `sync.yaml` marketplace or workspace target is malformed, `podium-mcp` was started with an unsupported signature provider, or the registry was started with `PODIUM_LINT_SEMANTIC_OVERLAP=on` and no embedding source, with a stale JWKS grace that is not an integer from 0 to 86400, with `PODIUM_EXPECTED_ORGANIZATION` set on a multi-tenant registry, with `PODIUM_SCIM_MAX_BODY_BYTES` set to a value that is not a positive integer, or with `PODIUM_SHUTDOWN_TIMEOUT` set to a value that is not a duration of at least `1s`. See [config.invalid causes](#configinvalid-causes). |
 | `config.trusted_headers_public_bind` | `trusted-headers` on a single-tenant registry bound to a non-loopback address without `PODIUM_TRUSTED_PROXY_SECRET` or `--allow-public-bind`. |
 | `config.trusted_headers_multitenant_no_secret` | `trusted-headers` on a multi-tenant registry without `PODIUM_TRUSTED_PROXY_SECRET`, which is required on every request regardless of bind. |
+| `config.invalid_scim_tokens` | A multi-tenant registry's `PODIUM_SCIM_TOKENS` carries an entry without an organization, an entry whose token is shorter than 16 characters, or one token listed for two organizations. Each entry takes the form `<org>=<token>`. The message names the entry by its position and does not repeat the token. See [Tokens on a multi-tenant registry](../deployment/identity/groups#tokens-on-a-multi-tenant-registry). |
 | `config.multitenant_no_verifier` | A registry started with `PODIUM_MULTI_TENANT` has no request-time identity verifier to select each request's tenant. This happens when it configures no identity provider, sets `PODIUM_IDENTITY_PROVIDER=external`, or runs in public mode with no identity provider. The message names the providers the registry verifies: `injected-session-token`, `oidc-jwt`, and `trusted-headers`. A configuration that `config.public_mode_with_idp`, `config.public_bind_refused`, `config.web_ui_public_bind_refused`, or `config.web_ui_auth_unconfigured` also refuses fails with that code instead. |
 | `config.identity_provider_removed` | A registry whose metadata store records that an earlier start ran with a request-time identity verifier was started without one: with no identity provider, with `PODIUM_IDENTITY_PROVIDER=external`, or in public mode. Such a start would show every restricted layer to every caller. Restore the identity provider, or acknowledge the removal for one start with `--allow-identity-provider-removal` (`PODIUM_ALLOW_IDENTITY_PROVIDER_REMOVAL=true`). [Removing an identity provider](../deployment/identity/#removing-an-identity-provider) describes the record. |
 | `config.identity_provider_unverified` | `PODIUM_IDENTITY_PROVIDER` or `identity_provider.type` names a provider the registry does not verify at request time, which would resolve every caller as anonymous-public. This covers `oauth-device-code`, a registered provider with no request-time verifier, and a value that names no provider at all, such as a mistyped `oidc-jwy`. The message names the value and the providers the registry verifies, and it offers `external` for a registry that authentication in front of it protects. For a value that names no provider, the registry reports this code ahead of the other identity and bind checks. |
@@ -127,7 +154,8 @@ Notes on the layer arms:
 | `config.server_version_too_old` | The merged defaults or the active profile pin a `min_server_version` above the running binary. Upgrade Podium to run that profile. |
 | `config.invalid_min_version` | A `min_server_version` pin (or the binary version) is not a comparable semver. |
 | `config.signature_provider_unavailable` | The selected signature provider has no verification or signing material. The message names each source tried. Supply the material, or set `PODIUM_VERIFY_SIGNATURES=never` against a registry that does not sign. See [config.signature_provider_unavailable causes](#configsignature_provider_unavailable-causes). |
-| `config.scim_store_unavailable` | `PODIUM_SCIM_STORE_PATH` is non-empty and names a store the registry cannot use. The message names the path and the cause. Fix the file or its directory, or unset the variable to keep the directory in memory. See [config.scim_store_unavailable causes](#configscim_store_unavailable-causes). |
+| `config.scim_store_unavailable` | `PODIUM_SCIM_STORE_PATH` names a SCIM directory file of an earlier release that the start cannot import. The message names the path and the cause. Fix the file or its permissions, or move it aside and unset the variable. See [config.scim_store_unavailable causes](#configscim_store_unavailable-causes). |
+| `config.scim_name_fold_collision` | Not a start refusal. The start recomputed the case-folded SCIM `userName` forms under the running release's Unicode version, which differs from the one the store recorded, and two users of one tenant fold to one form. The start logs the code with the tenant and each user, keeps that tenant's stored forms, and serves. Each SCIM user creation and `userName` change in that tenant answers HTTP 503 with this code at the start of its `detail`; every other write applies. Delete one of the users with `podium admin scim users --org <org> --delete <id>`, which releases the hold without a restart. |
 | `config.audit_sink_unavailable` | The registry, `sign-stored-rows`, or `podium-mcp` cannot use its audit configuration, whatever the `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` setting. Fix the variable the message names. See [config.audit_sink_unavailable causes](#configaudit_sink_unavailable-causes). |
 | `config.audit_anchor_key_unavailable` | Audit anchoring is on and the anchor key file at `PODIUM_AUDIT_SIGNING_KEY_PATH` is unusable. The message names the key file. Restore the file, or move it aside so the registry generates a new keypair. See [config.audit_anchor_key_unavailable causes](#configaudit_anchor_key_unavailable-causes). |
 | `config.audit_anchor_key_shared` | Under the same anchoring conditions as `config.audit_anchor_key_unavailable`, and while registry signing is on (`PODIUM_SIGN` or `podium serve --sign` resolves to `registry-key`), the anchor public key equals the `public:` key or a `verify:` key of the `PODIUM_SIGN_KEY_PATH` file. The message names the shared `key_id` and both key paths. Generate a separate keypair for `PODIUM_AUDIT_SIGNING_KEY_PATH`. |
@@ -160,6 +188,16 @@ The browser flow requires every condition below:
 
 The registry refuses to start with `config.invalid` when `PODIUM_LINT_SEMANTIC_OVERLAP` is `on` and it has no embedding source: `PODIUM_EMBEDDING_PROVIDER` is the empty string or `none`, which `PODIUM_NO_EMBEDDINGS` also selects, and the vector backend does not embed text with its own hosted model. The message names `PODIUM_LINT_SEMANTIC_OVERLAP` and the configured `PODIUM_EMBEDDING_PROVIDER` value, such as `PODIUM_EMBEDDING_PROVIDER is "none"`. Set `PODIUM_EMBEDDING_PROVIDER`, select a self-embedding backend, or set `PODIUM_LINT_SEMANTIC_OVERLAP=off`.
 
+The registry refuses to start with `config.invalid` when `PODIUM_OAUTH_JWKS_STALE_GRACE_SECONDS`, or the `registry.yaml` key `identity_provider.jwks_stale_grace_seconds`, is set to a value that is not an integer number of seconds from 0 to 86400, such as `60s`, `-1`, or `86401`. The refusal applies under every identity provider, and the message names the variable or the key and the value. `podium config show --server` reports the value marked `(invalid)` and prints the refusal as a warning. Set an integer, or unset the value to take the 300-second default ([Issuer outages](../deployment/identity/oidc/#issuer-outages)).
+
+The registry refuses to start with `config.invalid` when `PODIUM_EXPECTED_ORGANIZATION`, or the `registry.yaml` key `identity_provider.expected_organization`, is set on a multi-tenant registry (`PODIUM_MULTI_TENANT`). A multi-tenant registry selects each request's tenant from the caller's organization, so one expected value has no meaning there. The message names the setting. Unset it, or unset `PODIUM_MULTI_TENANT` ([Organization visibility](../deployment/content/access-control#organization-visibility)).
+
+The registry refuses to start with `config.invalid` when an integer or duration variable is set to a value that does not parse or lies outside its range, such as `abc` or `-1` for `PODIUM_MAX_USER_LAYERS`, and when a security setting such as `PODIUM_IDENTITY_PROVIDER` or `PODIUM_METRICS_TOKEN` is set to white space alone. The message names the variable, and `podium config show --server` prints the refusal as a warning. [Precedence](configuration#precedence) lists the security settings.
+
+The registry refuses to start with `config.invalid` when `PODIUM_SCIM_MAX_BODY_BYTES` is set to a value that is not a positive integer, such as `0`, `-1`, or `1MiB`. The message names the variable and the value, and `podium config show --server` reports the value as invalid ([Configuration](configuration)).
+
+The registry refuses to start with `config.invalid` when `PODIUM_SHUTDOWN_TIMEOUT` is set to a value that is not a duration of at least `1s`, such as `500ms` or `soon`. The message names the variable and the value, and `podium config show --server` prints the value marked `(invalid)` with the same message as a warning.
+
 The registry also refuses to start with `config.invalid` on the author attestation settings, with a message that names the instance and the file or the variable ([Configuration](configuration#author-attestation)):
 
 - A trusted root file of a `sigstore.instances` entry, or the file `PODIUM_ATTESTATION_TRUSTED_ROOT_FILE` names, cannot be read or parsed, or holds more than one trusted root, as the output of `gh attestation trusted-root` does.
@@ -181,12 +219,12 @@ The registry also refuses to start with `config.invalid` on the author attestati
 
 #### config.scim_store_unavailable causes
 
-The registry raises this code under every identity provider, and whether or not `PODIUM_SCIM_TOKENS` mounts the receiver. The store at `PODIUM_SCIM_STORE_PATH` is unusable when any of these holds:
+The registry raises this code under every identity provider, and whether or not `PODIUM_SCIM_TOKENS` mounts the receiver, when `PODIUM_SCIM_STORE_PATH` names a file and any of these holds:
 
-- The file cannot be read for a reason other than its absence.
-- The file is non-empty and does not parse as the directory document.
-- The parent directory cannot be created.
-- The registry cannot create a file in the parent directory.
+- The path holds something other than a regular file, such as a directory.
+- The file cannot be read, or it is non-empty and does not parse as the directory document.
+- On a single-tenant registry, the file holds two users with one `id` and different `userName` values, or two groups with one `displayName`, so the import conflicts.
+- The registry cannot rename the file to `<path>.imported.<time>`, or on a multi-tenant registry to `<path>.unimported.<time>`.
 
 #### config.audit_sink_unavailable causes
 
@@ -230,14 +268,14 @@ The code applies when `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above 0 and the 
 |:--|:--|
 | `ingest.lint_failed` | Manifest lint rejected the artifact at ingest. |
 | `ingest.history_rewritten` | A layer with `force_push_policy: strict` detected that the new ref no longer reaches the previously ingested ref. |
-| `ingest.webhook_invalid` | Git provider webhook signature didn't validate against the layer's HMAC secret. |
-| `ingest.immutable_violation` | Same `version:` ingested with different content. The author bumps the version. |
+| `ingest.webhook_invalid` | The registry does not accept an inbound webhook delivery: its signature does not verify against the layer's secret, or the delivery names no `git` layer the registry holds. Every such delivery gets the same message. |
+| `ingest.immutable_violation` | Same `version:` ingested with different content into the layer that holds that version. The author bumps the version. A version that another layer holds, including one another layer removed, is rejected with `ingest.collision` instead. |
 | `ingest.frozen` | A freeze window blocks ingest. Use `--break-glass` (with dual-signoff and justification) to override. |
 | `ingest.source_unreachable` | The layer's source (Git repo, S3 prefix, etc.) couldn't be reached at ingest time, a Git remote could not serve enough history to decide the force-push check, or a Git snapshot did not finish within [`PODIUM_GIT_FETCH_TIMEOUT`](configuration#ingest), in which case `details.constraint` is `fetch_deadline` and `details.depth` names the depth of the fetch that was running. Existing served artifacts are unaffected. |
 | `ingest.public_mode_rejects_sensitive` | Public-mode deployments reject ingest of `sensitivity: medium` and `sensitivity: high` artifacts. |
 | `ingest.sandbox_profile_unenforceable` | With `PODIUM_ENFORCE_SANDBOX_PROFILE=true`, the registry rejects an artifact whose `sandbox_profile` the local host cannot honor. The host advertises its enforceable set via `PODIUM_HOST_SANDBOXES`. |
 | `ingest.invalid_artifact` | The artifact is rejected and the rest of the ingest continues. See [ingest.invalid_artifact causes](#ingestinvalid_artifact-causes). |
-| `ingest.collision` | Another registry-side layer already contributes this canonical artifact ID. Ingest drops the incoming artifact. Rename the artifact, or remove the other copy first and then ingest the replacement. A filesystem-source `podium sync` drops the higher-precedence copy, materializes the rest, and exits 1. |
+| `ingest.collision` | Another registry-side layer already contributes this canonical artifact ID. Ingest drops the incoming artifact. Rename the artifact, or remove the other copy first and then ingest the replacement. A user-defined layer also receives this code for an ID that an admin-defined layer holds or has taken from it, because an admin-defined layer's ingest is not refused by a user-defined layer's copy. The rejection names no other layer. A filesystem-source `podium sync` drops the higher-precedence copy, materializes the rest, and exits 1. |
 | `ingest.sign_failed` | The configured signer rejected the artifact's content hash at ingest. The rejection covers that one artifact, and the rest of the batch is accepted. |
 | `ingest.resource_store_failed` | A bundled resource could not be persisted to the object store, so the manifest was not committed. |
 | `ingest.attestation_missing` | Under a layer trust policy, no accepted bundle lists the layer subject or an artifact. See [attestation codes](#attestation-codes). |
@@ -277,7 +315,7 @@ A `details` object stays below 32 KiB. When its lists would make it longer, the 
 | An `ARTIFACT.md` declares the removed type `command` or `context`. The registry refuses it before lint and after the `extends` check, so an `ARTIFACT.md` that declares both reports `extends_removed`. | `"type_removed"` |
 | The canonical ID holds a control character: a C0 or C1 control, DEL, U+2028, or U+2029, such as a directory name with a line feed. The registry refuses it before lint and after the `mcp-server` name check, and a filesystem-source `podium sync` drops it with the same code. | `"id_control_character"` |
 | An `mcp-server` declares a `name` that is not 1 to 64 ASCII letters, digits, `_`, or `-`. The name is the key of the server's entry in harness configuration files. The registry refuses it before lint and after the removed-type check, and a filesystem-source `podium sync` drops it with the same code. | `"mcp_server_name"` |
-| A skill with no declared version has content that a stored or soft-deleted row of the artifact already holds under another version. Set `metadata.version` in `SKILL.md`, or change the content, to publish such a skill. | `"auto_version_duplicate_content"` |
+| A skill with no declared version has content that a stored or soft-deleted row of the artifact in the same layer already holds under another version. Set `metadata.version` in `SKILL.md`, or change the content, to publish such a skill. | `"auto_version_duplicate_content"` |
 
 A filesystem-source `podium sync` reports the same code for an artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does not parse and for an `ARTIFACT.md` that declares `extends:` or a removed type. It drops that artifact before the collision rule, materializes the rest, and exits 1. `podium lint` lists such an artifact in `rejected`, lints the other artifacts, and exits 1.
 
@@ -328,7 +366,7 @@ A language SDK returns a batch item that fails the check with `status: "error"` 
 
 The load stops before anything is cached or written.
 
-- **Reference value.** The `reference_revision` detail is the value the answer was compared with: the first revision accepted in the same session, or the revision mark. The comparison is per registry and artifact.
+- **Reference value.** The `reference_revision` detail is the value the answer was compared with: the first revision accepted in the same session, or the revision mark. The comparison is per artifact and per account: the registry, the `PODIUM_TENANT_ID` value, and the account of the load's credential, which is a JWT's claims without those that change at a refresh or a new login, and the credential itself otherwise.
 - **Scope.** A request that names a version, a range, or a content hash is never compared with the revision mark.
 - **Retry.** The error is not retryable, and a retry in the same session repeats it.
 - **Lagging replica or pinned session.** When the refusal came from a lagging replica while the registry was in read-only mode, or from a session pinned to an older version, start a new session. It loads the current `latest` once the registry is out of read-only mode. Pass a new `session_id`, or restart `podium-mcp` when the load passes none.
@@ -341,7 +379,7 @@ The registry runs a stored-row admission check before it serves a row. When the 
 - On `load_artifact`, with HTTP 500.
 - On each `artifacts:batchLoad` item, as the item's error envelope (`status: "error"`, `retryable: false`) inside the batch's 200 response.
 
-The refusal is not retryable on either path, and its message names only the requested artifact.
+The refusal is not retryable on either path. Its message is fixed for the code, and the envelope carries a `trace_id` under which the registry log records the row's detail, such as the resource path or object key that failed the check.
 
 | Code | Row the check refuses |
 |:--|:--|
@@ -386,9 +424,9 @@ For `quota.search_qps_exceeded`, `quota.materialize_rate_exceeded`, and `quota.a
 | `registry.reembed_unavailable` | A `POST /v1/admin/reembed` request (or a `podium admin reembed` command) reached a registry with no vector search configured. Returned as `404` with `retryable: false`. Configure a vector backend with an embedding provider, or a self-embedding backend, and restart the registry. |
 | `registry.invalid_argument` | A request argument failed validation. Examples are `top_k > 50`, or an outbound webhook receiver URL that is non-`https` or resolves to a loopback, link-local, or private target outside `PODIUM_WEBHOOK_ALLOWED_TARGETS`. Both the SDK (client-side) and the registry (server-side) enforce validation. The layer endpoints return it for a trust policy that breaks a [policy rule](../signing-and-attestation/registry/trust-policy#policy-rules). Most endpoints also return it for an unsupported HTTP method. |
 | `registry.method_not_allowed` | `load_artifact` was called with a method other than `GET` or `HEAD`. |
-| `registry.not_found` | The named artifact, layer, webhook receiver, object, or tenant quota record does not exist. Returned as `404`. |
+| `registry.not_found` | The named artifact, layer, webhook receiver, object, or tenant quota record does not exist, or the caller cannot see it. Returned as `404`. |
 | `registry.tenant_not_found` | A tenant lookup or write named an ID that is not provisioned. Returned as `404` by `PATCH` and `DELETE /v1/admin/tenants/{id}`. |
-| `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. Returned as `500`. |
+| `registry.unavailable` | The registry could not complete the request against its metadata store, object store, or another dependency. The message is fixed, and the envelope carries the `trace_id` under which the registry log records the cause (see [Failures inside the registry](#failures-inside-the-registry)). Returned as `500`, and as `503` by the quota read and by a layer update whose conditional write kept losing to another writer. |
 | `registry.unknown` | A batch-load item failed for a reason that maps to no more specific code. Carried in that item's error envelope. The batch itself stays `200`. |
 
 ### visibility.*

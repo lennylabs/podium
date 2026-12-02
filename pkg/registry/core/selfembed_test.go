@@ -27,12 +27,12 @@ func (*selfEmbedVec) ID() string       { return "pinecone" }
 func (*selfEmbedVec) Dimensions() int  { return 0 }
 func (*selfEmbedVec) SelfEmbeds() bool { return true }
 
-func (s *selfEmbedVec) PutText(_ context.Context, _ /*tenant*/, id, ver, text string) error {
+func (s *selfEmbedVec) PutText(_ context.Context, _ /*tenant*/, _ /*layer*/, id, ver, text string) error {
 	s.rows[id+"@"+ver] = text
 	return nil
 }
 
-func (s *selfEmbedVec) QueryText(_ context.Context, _ /*tenant*/, text string, topK int) ([]vector.Match, error) {
+func (s *selfEmbedVec) QueryText(_ context.Context, _ /*tenant*/, text string, topK int, _ vector.Filter) ([]vector.Match, error) {
 	s.queries = append(s.queries, text)
 	out := make([]vector.Match, 0, len(s.rows))
 	for _, r := range s.list() {
@@ -56,14 +56,15 @@ func (s *selfEmbedVec) list() []seRow {
 	return out
 }
 
-func (*selfEmbedVec) Put(context.Context, string, string, string, []float32) error {
+func (*selfEmbedVec) Put(context.Context, string, string, string, string, []float32) error {
 	panic("Put called on a self-embedding backend; expected PutText")
 }
-func (*selfEmbedVec) Query(context.Context, string, []float32, int) ([]vector.Match, error) {
+func (*selfEmbedVec) Query(context.Context, string, []float32, int, vector.Filter) ([]vector.Match, error) {
 	panic("Query called on a self-embedding backend; expected QueryText")
 }
-func (*selfEmbedVec) Delete(context.Context, string, string, string) error { return nil }
-func (*selfEmbedVec) Close() error                                         { return nil }
+func (*selfEmbedVec) Delete(context.Context, string, string, string, string) error { return nil }
+func (*selfEmbedVec) DeleteLayer(context.Context, string, string) error            { return nil }
+func (*selfEmbedVec) Close() error                                                 { return nil }
 
 // compile-time assertion that the fake satisfies both contracts.
 var (

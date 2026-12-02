@@ -14,7 +14,7 @@ Each endpoint entry gives the method and path, the authorization it requires, it
 
 ## Authentication
 
-Every call carries an OAuth-attested identity. The registry validates the JWT signature, reads claims (`sub`, `email`, `groups`), and composes the caller's effective view.
+Every call carries an OAuth-attested identity. The registry validates the JWT signature, reads claims (`sub`, `groups`, and `email` when the token's `email_verified` claim is `true`, or whenever `PODIUM_ACCEPT_UNVERIFIED_EMAIL` is set), and composes the caller's effective view. [Verified email](../deployment/content/access-control#verified-email) describes the email rule.
 
 | Header | Value |
 |:--|:--|
@@ -27,6 +27,8 @@ The registry resolves the caller through the provider named by its `PODIUM_IDENT
 | `injected-session-token` | The caller presents a runtime-issued signed JWT. The deployment configures the registry at startup to trust the runtime's signing key through `PODIUM_RUNTIME_KEYS_PATH`, which names a file written with `podium admin runtime register --keys-file`. The registry verifies the signature on every call. |
 | `oidc-jwt` | The caller presents an IdP-signed token that the registry verifies itself. The registry checks the signature, `iss`, and `aud` against the issuer's JWKS. |
 | `trusted-headers` | An authenticating reverse proxy asserts the identity in `X-Podium-User-Sub`, `X-Podium-User-Email`, `X-Podium-User-Groups`, and `X-Podium-User-Org`, optionally authenticated with `X-Podium-Proxy-Secret`. |
+
+On a single-tenant registry with `PODIUM_EXPECTED_ORGANIZATION` set, a caller whose organization value (the `org_id` claim, or `X-Podium-User-Org` under `trusted-headers`) is absent or differs is anonymous on every route, so it holds no admin role and sees public visibility only. [Organization visibility](../deployment/content/access-control#organization-visibility) describes the setting.
 
 Under `oidc-jwt`, the token reaches the registry in one of two locations:
 
@@ -80,7 +82,7 @@ Every response the callback emits clears `__Host-podium_auth`, which makes the t
 
 #### `POST /v1/ui/auth/sign-out`
 
-Clears both cookies on every request it serves.
+Clears both cookies on every request it serves. The response carries `Clear-Site-Data: "cache"`, so the browser discards the responses it cached for the registry and the next person to use the browser reads none of them.
 
 #### Browser-origin gate
 
@@ -136,7 +138,7 @@ GET /v1/ui/session
 | `browser_auth.enabled` | Whether the browser flow is enabled on this deployment. |
 | `browser_auth.sign_in_path`, `browser_auth.sign_out_path` | Present only when the browser flow is enabled, because the flow's routes are registered only then. |
 | `subject` | The verified subject of the request that asked. Present only when one resolves. |
-| `email` | The requesting caller's own email as the configured identity provider recorded it. Present only where one resolves and is non-empty. It belongs to the caller that asked and to no other caller. |
+| `email` | The requesting caller's own email as the configured identity provider recorded it, which under `oidc-jwt` and `injected-session-token` is the token's email only when its `email_verified` claim is `true`, unless `PODIUM_ACCEPT_UNVERIFIED_EMAIL` is set. Present only where one resolves and is non-empty. It belongs to the caller that asked and to no other caller. |
 | `layer_capabilities.manage_any_layer` | Whether this deployment's layer endpoints admit this caller on the `admin` arm. See the notes below. |
 
 The response carries no other field. In particular, it carries no issuer, client identifier, endpoint, filesystem path, or other configuration value. It carries no subject, email, or authorization belonging to any caller other than the one that asked.
@@ -196,6 +198,25 @@ X-Podium-Trace-Id: 4bf92f3577b34da6a3ce929d0e0e4736
 ```
 
 The header names an audit trace ID and carries no trace context. It neither starts nor parents a span, and it has no effect on the registry's sampling decision. `podium-mcp` sends it on the registry requests of a meta-tool call when its trace export is off, so its local audit records and the registry's share the ID.
+
+The error envelope of a failure inside the registry carries the request's trace ID in `trace_id`, and the registry log records the underlying error on a line with the same value. [Failures inside the registry](error-codes#failures-inside-the-registry) describes the envelope.
+
+## Response caching
+
+Every response under `/v1/`, under `/scim/v2/`, and on the [`/objects/{key}` route](#object-bytes) depends on the caller's identity, because the registry filters it by the caller's visibility. Each such response, an error response included, carries the `private` cache directive, so a CDN or a proxy in front of the registry does not store it and serve it to another caller.
+
+| Response | `Cache-Control` |
+|:--|:--|
+| Every response under `/v1/`, under `/scim/v2/`, and on `/objects/` | `private, no-cache` |
+| `/healthz`, `/readyz`, `/metrics`, and the web UI assets under `/app/` | None from this rule |
+
+Under `no-cache`, a cache that belongs to the caller keeps a response only to revalidate it, and the registry evaluates the caller's visibility again before it answers `304`. A browser that kept a response therefore receives it again only while the caller is still entitled to it.
+
+`GET` and `HEAD` on `/objects/{key}` and a served [attestation bundle](#get-an-attestation) also carry an `ETag` that names their content: `"sha256:<key>"` for an object, and `"<digest>"` for a bundle. A request whose `If-None-Match` matches the tag is answered with `304` and no body after the visibility check, and with the route's not-found response when the caller fails it.
+
+[Sign-out](#post-v1uiauthsign-out) answers with `Clear-Site-Data: "cache"`, so the browser discards the responses it cached for the registry.
+
+An object fetched through a presigned S3 URL comes from the bucket and carries `public, max-age=31536000, immutable`, because any holder of the URL can fetch it until it expires.
 
 ---
 
@@ -325,7 +346,7 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
 | `tags` | A comma-separated tag filter. |
 | `scope` | A domain path that restricts the search to a subtree. |
 | `top_k` | The number of results. Defaults to 10. The maximum is 50. |
-| `session_id` | The session identifier. |
+| `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
 | `as_admin` | `1` or `true` requests the admin diagnostic visibility override, which searches across every layer regardless of the caller's visibility. |
 
 **Response.**
@@ -376,7 +397,7 @@ GET /v1/load_artifact?id={id}&version={v}&session_id={uuid}&as_admin={bool}
 |:--|:--|:--|
 | `id` | Yes | The artifact ID. |
 | `version` | No | The version to load. Defaults to `latest`. |
-| `session_id` | No | The session identifier. The first `latest` lookup within a session is recorded and reused for subsequent same-id lookups in the session, so the host sees a consistent snapshot. |
+| `session_id` | No | The session identifier, at most 256 bytes; a longer one is refused with `400 registry.invalid_argument`. The first `latest` lookup within a session is recorded and reused for subsequent same-id lookups in the session, so the host sees a consistent snapshot. The registry records the lookup under the caller's tenant, the caller's subject (or one anonymous caller for every unauthenticated request), and the `session_id`, so another caller that sends the same `session_id` does not reuse it. A recorded version is served only while it is visible to the caller. The registry keeps a bounded number of these records per tenant and drops one no load has used for a while, as `PODIUM_SESSION_PIN_LIMIT` and `PODIUM_SESSION_PIN_IDLE_TIMEOUT` set; a session whose record was dropped resolves `latest` again on its next load. |
 | `as_admin` | No | `1` or `true` requests the admin diagnostic visibility override. |
 
 **Revalidation.** A `HEAD` request revalidates the consumer's resolution cache. The registry returns the resolved content hash in the `X-Podium-Content-Hash` header and the version in `X-Podium-Version`, with no body. A `GET` that carries a matching `If-None-Match` is answered `304 Not Modified`. The entity tag is the content-hash entity tag, `"<content_hash>"`, for a version that carries no attestation member, and `"<content_hash>+<fingerprint>"` for one that does, where the fingerprint is opaque. It is the same on a full response, a `HEAD`, and a `304`. Send back the entity tag the registry returned: a content-hash entity tag for a version that carries attestation members is answered with the full response. A load that returns a deprecation warning is the exception: its `HEAD` also carries the warning in the `X-Podium-Deprecation-Warning` header, and its `GET` is answered with the full response even when `If-None-Match` matches. The warning can change while the content hash stays the same, when a newer version is deprecated, so a cached copy cannot carry it.
@@ -557,7 +578,7 @@ POST /v1/artifacts:batchLoad
 | Field | Description |
 |:--|:--|
 | `ids` | The artifact IDs to load. Hard cap: 50 IDs per batch. |
-| `session_id` | The session identifier. |
+| `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
 | `version_pins` | A map of artifact ID to the version to load. |
 
 **Response.** An array of per-item envelopes. Each item has its own `status` (`ok` or `error`) and either the manifest payload or an error envelope.
@@ -595,7 +616,10 @@ Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revi
 | `visibility.denied` | The caller cannot see the artifact. The response does not reveal whether the artifact exists in some hidden layer. |
 | `quota.materialize_rate_exceeded` | The materialization rate refused the item. The item carries `retryable: true`. |
 | `materialize.signature_invalid`, `materialize.signature_missing`, `materialize.content_hash_mismatch` | The registry's [stored-row admission check](error-codes#stored-row-admission-refusals) refused the row. The item carries `retryable: false`. |
+| `registry.unavailable` | A dependency of the registry, such as the metadata store, failed while loading the item. The item carries `retryable: true`. |
 | `registry.unknown` | The item failed for a reason that maps to no more specific code. |
+
+An item that failed inside the registry, with `registry.unavailable`, `registry.unknown`, or an admission code, carries a fixed message and the `trace_id` of the batch request, under which the registry log records the cause.
 
 A request rejected as a whole, such as one with more than 50 IDs or with an empty `ids`, returns `400 registry.invalid_argument`.
 
@@ -617,7 +641,7 @@ GET /v1/attestations/{digest}
 
 `{digest}` is the attestation digest that the `attestations` member of a `load_artifact` response names, in the form `sha256:` followed by 64 lowercase hexadecimal digits.
 
-**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. The registry reads the layer from each linked version. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists.
+**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. The registry reads the layer from each linked version. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists. The registry also withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see. A subject that matches no served version, such as an artifact removed after the bundle was signed, withholds nothing. A withheld bundle is answered as a digest the registry does not store.
 
 **Response.** `200` with the bundle bytes in canonical base64 (standard alphabet with padding):
 
@@ -625,7 +649,7 @@ GET /v1/attestations/{digest}
 {"bundle": "eyJtZWRpYVR5cGUiOiJhcHBsaWNhdGlvbi92bmQuZGV2LnNpZ3N0b3JlLmJ1bmRsZS52MC4zK2pzb24iLC4uLn0="}
 ```
 
-The response carries `Cache-Control: private, max-age=31536000, immutable`, because the bytes of a digest never change. Apply your own size limit to the response.
+The response carries `Cache-Control: private, no-cache` and the `ETag` `"<digest>"`. A request whose `If-None-Match` matches the tag is answered with `304` only for a caller the authorization above admits, so a caller whose request would be answered `404` never receives `304`. Apply your own size limit to the response.
 
 **Errors.** `404 registry.not_found` for a caller who sees no linked version, for a digest the registry does not store, and for a `{digest}` that is not in the form above, so a caller who sees no linked version cannot tell whether the bundle exists.
 
@@ -704,7 +728,7 @@ GET /v1/dependents?id={id}
 **Notes.**
 
 - A stored edge of any other kind is never returned and never counts toward the search ranking signal.
-- An edge is returned only when the caller can see both of its endpoints: the artifact that declared the relation and the artifact it names.
+- An edge is returned only when the caller can see both of its endpoints: the artifact that declared the relation and the artifact it names. The layer whose version recorded the edge must serve the declaring artifact to the caller, so an edge of a removed artifact, or of an unregistered layer, is not returned for another layer that publishes the same ID.
 - A query against an artifact the caller cannot see answers `200 {"edges":[]}`. That is the same response as a query against an artifact that does not exist or that nothing depends on. The endpoint filters rather than refuses, so it returns no `visibility.denied` error.
 - The search ranking signal counts dependents across the tenant and is not filtered.
 
@@ -977,11 +1001,14 @@ These write operations are gated: `POST /v1/layers`, `DELETE /v1/layers`, `/v1/l
 | User-defined | The layer's stored `owner`, or a caller holding the per-tenant `admin` role. |
 | Admin-defined | A tenant admin alone, whatever the layer's stored `owner` field names. On an admin-defined layer, that field is supplied by the requesting caller and names no authorized subject. |
 
-- A caller authorized by neither arm is refused with `403 auth.forbidden`, whether that caller resolves a different subject or resolves none at all.
+- A caller authorized by neither arm is refused with `403 auth.forbidden`, whether that caller resolves a different subject or resolves none at all, except for a layer the caller cannot see, as the next item states.
+- `DELETE /v1/layers`, `/v1/layers/update`, `/v1/layers/restore`, `/v1/layers/reorder`, and `/v1/layers/reingest` answer a layer that [layer read visibility](#layer-read-visibility) withholds from the caller with `404 registry.not_found` and the same message as an ID that names no layer: `no such layer: <id>`, or `no recoverable layer: <id>` on restore. A tenant admin sees every layer, a caller who resolves no verified subject sees none, and any other caller sees the layers visible to it. `403 auth.forbidden` therefore names a layer the caller can list. A reorder checks the IDs it names in request order.
+- A registration whose `id` names a stored layer is refused under the arms above whether or not the caller can see that layer, so a registration discloses that an ID is in use. Choose layer IDs that do not describe a layer's content when that matters.
+- A refusal names no tenant identifier.
 - On `POST /v1/layers`, the gate applies when the request's `id` names a layer that already exists in the tenant. The stored layer's class and stored owner decide the arm, and nothing in the request body does. A layer that is soft-deleted and still inside its recovery window exists for this rule.
 - A registration whose `id` names no stored layer is authorized to a caller the admin arm admits, or to a caller who resolves a verified subject. Where that registration resolves to a user-defined layer and a subject resolves, the stored `owner` is that subject.
 - A registration whose existence lookup fails is refused with `500 registry.unavailable` and writes nothing.
-- On `POST /v1/layers/reorder`, a caller whose credential fails verification under the configured identity provider's rule is refused with `auth.token_expired`, `auth.untrusted_token`, or `auth.untrusted_runtime` before either arm is evaluated. On that operation, `auth.forbidden` therefore names a caller the registry verified and did not authorize. The other layer write operations answer such a caller `auth.forbidden`.
+- On `POST /v1/layers/reorder`, a caller whose credential fails verification under the configured identity provider's rule is refused with `auth.token_expired`, `auth.untrusted_token`, or `auth.untrusted_runtime` before either arm is evaluated. On that operation, `auth.forbidden` therefore names a caller the registry verified and did not authorize. The other layer write operations resolve such a caller with no subject, so they answer a stored layer it names with `404 registry.not_found` and a registration under the arms above.
 - A registry started with no identity provider configured authenticates no caller. No caller can hold the admin role or resolve as an owner there, so these endpoints admit the request.
 - A registry started in public mode authenticates no caller either. The [operator token](#operator-token-in-public-mode) rule decides its admin arm.
 
@@ -1342,7 +1369,7 @@ Forces a fresh snapshot of the layer regardless of the trigger model.
 POST /v1/layers/reingest?id={id}
 ```
 
-**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden` before any Git fetch runs. On a layer that names a filesystem path on the registry host, [local-source authorization](#local-source-authorization) additionally requires the `admin` role.
+**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden` before any Git fetch runs, and a layer the caller cannot see is answered with `404 registry.not_found` as an ID that names no layer. On a layer that names a filesystem path on the registry host, [local-source authorization](#local-source-authorization) additionally requires the `admin` role.
 
 **Body.** Optional. It carries a break-glass override during a freeze window, and the [mark reset](../signing-and-attestation/registry/ingest) of a layer under a trust policy:
 
@@ -1358,8 +1385,10 @@ POST /v1/layers/reingest?id={id}
 | Field | Content |
 |:--|:--|
 | `rejected` | Each artifact the cycle dropped for a reason other than a lint failure or a same-version content conflict. Each entry carries `artifact_id`, `code`, and `reason`, and a `details` object when the rule that rejected it defines one. |
-| `conflicts` | Same-version conflicts. Each entry carries `artifact_id`, `version`, `new_hash`, and `code`, which is `ingest.immutable_violation`. It carries `old_hash`, the hash of the row that holds the version, when the registry can read that row. It carries `removed: true` when the version is a removed version, which only the layer that contributed it serves again until the purge, whatever the new content hash is. |
+| `conflicts` | Same-version conflicts with a version the reingested layer itself holds. Each entry carries `artifact_id`, `version`, `new_hash`, and `code`, which is `ingest.immutable_violation`. It carries `old_hash`, the hash of the layer's row that holds the version, when the registry can read that row. A version that another layer holds, served, removed, or retired, is reported in `rejected` with `ingest.collision` and no hash; two cases are reported here without `old_hash` and without `removed`: a registry-assigned version that a concurrent ingest of another layer took, and, for an admin-defined layer, a version that a concurrent ingest of a user-defined layer still holds after the takeover's retries, which the layer's next ingest takes. Such an entry carries `concurrent: true`, and the error message, like the `podium layer reingest` line, says that the layer's next ingest stores the artifact rather than asking for a new version. It carries `removed: true` when the layer removed that version, which the layer serves again only with the same content until the purge, whatever the new content hash is. |
 | `lint_failures` | The count of lint failures. Lint failures are reported only as this count. |
+| `embedding_failures` | Each artifact or `DOMAIN.md` the cycle stored and could not embed, so search finds it by keyword only until `podium admin reembed` runs. Each entry carries `artifact_id`, `version`, and `reason`. |
+| `trace_id` | Present when an entry of `rejected` or `embedding_failures` reports a failure inside the registry. Such an entry carries a fixed `reason` for the kind of failure, such as `the registry could not sign the artifact`, `the registry could not store the artifact's bundled resources`, or `the registry could not embed the artifact`, and the registry log records its underlying error under this value. A `reason` about the layer's own content is returned as it is. |
 | `removed` | The identifiers of the artifacts the cycle soft-deleted because the snapshot no longer contains their package. An empty array when none. A removed artifact stays restorable within the recovery window: put its package back and reingest. |
 | `superseded` | `true` when a later ingest cycle of the layer claimed it before this cycle finished: at the check before the cycle's writes, at its removal check, or when it would record its reference. The cycle stopped at that point and recorded no `last_ingested_ref`, and `removed` lists any artifact it removed before then; the later cycle ingests the source. `false` otherwise. [Remove an artifact](../managing/lifecycle#remove-an-artifact) describes the ordering. |
 | `advisories` | The cycle's non-blocking advisories, such as the catalog advisories over the ingested layer and, on a collocated vector backend with the semantic check on, `lint.semantic_overlap`. Each entry carries `artifact_id`, `code`, `severity`, and `message`. An advisory does not stop the artifact from being ingested. |
@@ -1372,7 +1401,7 @@ An artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does not parse is reje
 |:--|:--|
 | `403 auth.forbidden` | Layer write authorization refuses the caller, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | Local-source authorization refuses the caller. |
-| `404 registry.not_found` | The layer is not registered, including a layer unregistered while the reingest waited for an earlier ingest of it to finish. |
+| `404 registry.not_found` | The layer is not registered, including a layer unregistered while the reingest waited for an earlier ingest of it to finish, or the caller cannot see it. |
 | `409 ingest.immutable_violation` | The cycle accepted no artifact, classified none unchanged, and has a same-version conflict. `details.conflicts` carries the entries the `conflicts` field describes. |
 | `422 ingest.lint_failed` | The cycle accepted no artifact, classified none unchanged, and has a lint failure and no conflict. |
 | `422 ingest.attestation_*` | The layer's [trust policy](../signing-and-attestation/registry/ingest) refused the cycle under `require`, or the policy is invalid. The envelope carries the refusal's `details`, and the cycle stored and removed nothing. The [error codes](error-codes#attestation-codes) list each code. |
@@ -1387,7 +1416,7 @@ Re-sequences the named layers.
 POST /v1/layers/reorder
 ```
 
-**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer.
+**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. The registry checks the named IDs in request order, and answers the first ID that names no layer, or a layer the caller cannot see, with `404 registry.not_found` before it writes anything.
 
 **Body.** `{ "order": ["layer-a", "layer-b", "layer-c"] }`. The `order` array re-sequences the named layers.
 
@@ -1398,7 +1427,9 @@ POST /v1/layers/reorder
 | Code | When |
 |:--|:--|
 | `auth.token_expired`, `auth.untrusted_token`, `auth.untrusted_runtime` | The caller's credential fails verification under the configured identity provider's rule. This is checked before either authorization arm is evaluated. |
-| `auth.forbidden` | The registry verified the caller and neither arm authorizes it, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
+| `auth.forbidden` | The registry verified the caller, the caller can see the layer, and neither arm authorizes it, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
+| `400 registry.invalid_argument` | The request names a layer declared in `registry.yaml` at a position whose order differs from the one the layer stores. The message names that layer. No order is written. |
+| `registry.not_found` | A named ID names no layer, or names a layer the caller cannot see. The message is `no such layer: <id>` in both cases. A layer unregistered, or unregistered and registered again under the same ID, after the reorder read it is answered the same way: it is left as it is and named in the message, and the reorder still writes the order of every other layer it names. |
 
 ### Update a layer
 
@@ -1409,7 +1440,7 @@ POST /v1/layers/update?id={id}
 PUT  /v1/layers/update?id={id}
 ```
 
-**Authorization.** [Layer write authorization](#layer-write-authorization). A patch carrying `local_path` also requires the `admin` role under [local-source authorization](#local-source-authorization).
+**Authorization.** [Layer write authorization](#layer-write-authorization). A layer the caller cannot see is answered with `404 registry.not_found` as an ID that names no layer. A patch carrying `local_path` also requires the `admin` role under [local-source authorization](#local-source-authorization).
 
 **Body.** The identifying fields (`id`, `source_type`) are immutable. The patchable fields:
 
@@ -1432,10 +1463,13 @@ PUT  /v1/layers/update?id={id}
 | `400 registry.invalid_argument` with `details.constraint: "immutable_visibility"` | The patch asserts `owner` or a visibility field against a stored user-defined layer. |
 | `403 auth.forbidden` | Layer write authorization refuses the caller, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | The patch carries `local_path` and the caller does not hold the `admin` role. |
+| `400 registry.invalid_argument` | The patch would change a member of a layer declared in `registry.yaml` that the next start rewrites: `repo` or its credential, `ref`, `root`, `local_path`, `owner`, `git_provider`, `force_push_policy`, or the visibility. The message names the members and says to change them in the declaration. |
+| `404 registry.not_found` | The ID names no layer, or the caller cannot see the layer. The message is `no such layer: <id>` in both cases. A layer unregistered after the update read it is answered the same way: the update stores nothing, and the layer stays unregistered. A layer unregistered and registered again under the same ID after the update read it is answered the same way, and the new registration is left as it is. |
+| `500 registry.unavailable` | The registry could not read the stored layer. |
 
 **Evaluation order.**
 
-1. Layer write authorization.
+1. Layer write authorization, after the check that the caller can see the layer.
 2. Local-source authorization.
 3. The immutable visibility rule.
 4. The repository credential refusals.
@@ -1506,11 +1540,15 @@ A patch carrying no `local_path` is not reached by that rule, because no member 
 
 Soft-deletes the layer and the artifacts ingested from it. They are recoverable within the retention window.
 
+An unregistered layer stays unregistered until a restore, a registration under its ID, or a registry start that seeds it from `registry.yaml` or `--layer-path`. An update or a reorder that read the layer before the unregister landed writes nothing to it and is answered `404 registry.not_found`.
+
 ```
 DELETE /v1/layers?id={id}
 ```
 
-**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden`.
+**Authorization.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden`, and a layer the caller cannot see is answered with `404 registry.not_found` as an ID that names no layer.
+
+An unregister of a layer declared in `registry.yaml` is refused with `400 registry.invalid_argument`, because the next start registers the layer again. Remove the entry from `registry.yaml` and restart the registry first.
 
 ### List soft-deleted layers and restore
 
@@ -1525,7 +1563,7 @@ POST /v1/layers/restore?id={id}
 
 `POST /v1/layers/restore?id={id}` clears the tombstone and recovers the layer and the artifacts the unregister soft-deleted. An artifact an ingest removed before the unregister stays soft-deleted. The response is `{"restored": "<id>"}`. On a registry that verifies no caller, it also carries the [unapplied-visibility warning](#unapplied-visibility-warning) when the restored layer sets no `public` grant.
 
-**Authorization for restore.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden`. On a layer that names a filesystem path on the registry host, [local-source authorization](#local-source-authorization) additionally requires the `admin` role. Any other caller is refused with `403 auth.forbidden` carrying `details.constraint: "local_source"`.
+**Authorization for restore.** [Layer write authorization](#layer-write-authorization): a tenant admin for an admin-defined layer, and the owner or a tenant admin for a user-defined layer. A caller authorized by neither arm is rejected with `auth.forbidden`, and a soft-deleted layer the caller cannot see is answered with `404 registry.not_found` and `no recoverable layer: <id>`, as an ID that names no recoverable layer. On a layer that names a filesystem path on the registry host, [local-source authorization](#local-source-authorization) additionally requires the `admin` role. Any other caller is refused with `403 auth.forbidden` carrying `details.constraint: "local_source"`.
 
 ---
 
@@ -1559,8 +1597,7 @@ The response summarizes the cycle. Its `lint.semantic_overlap` advisories name o
 
 | Code | When |
 |:--|:--|
-| `401 ingest.webhook_invalid` | Signature verification failed. The failure is logged and never reaches the content store. |
-| `404 registry.not_found` | On a multi-tenant registry, the delivery names a tenant that is not provisioned and active. |
+| `401 ingest.webhook_invalid` | The registry does not accept the delivery: the signature does not verify under the layer's provider and secret, the ID names no layer, the layer is not a `git` source, or, on a multi-tenant registry, the tenant is not provisioned and active. Every such delivery gets the same message, which names no layer, tenant, source type, or provider, and the registry computes the same number of body hashes for each one: two, counting the check of a built-in provider (`github`, `gitlab`, or `bitbucket`), which computes one HMAC-SHA256 over the body. A provider registered as a plugin receives its signature from `X-Hub-Signature-256` alone; a plugin that does not declare that its check computes exactly one HMAC-SHA256 over the body adds work of its own, so a refusal for such a layer can take longer than one for a missing ID. The delivery never reaches the content store. |
 
 ---
 
@@ -1603,13 +1640,13 @@ GET /v1/scope/preview
 
 ## Quota
 
-Returns the limits the registry enforces against the calling tenant and the tenant's current usage.
+Returns the limits the registry enforces against the calling tenant and the current storage usage, counted over the tenant for a tenant admin and over the caller's own view for every other caller.
 
 ```
 GET /v1/quota
 ```
 
-**Authorization.** Any caller. The endpoint is read-only and not admin-gated, because quota visibility is informational.
+**Authorization.** Any caller. The endpoint is read-only and not admin-gated, because quota visibility is informational. The storage usage depends on the caller: a tenant admin reads the tenant's usage, and every other caller, an anonymous caller included, reads the usage of the artifacts it can see. A tenant-wide figure would move whenever content is stored in a layer the caller cannot see.
 
 **Response.**
 
@@ -1623,17 +1660,29 @@ GET /v1/quota
     "audit_volume_per_day": 1073741824,
     "max_user_layers": 3
   },
-  "usage": { "storage_bytes": 1234567 }
+  "usage": { "storage_bytes": 1234567, "scope": "tenant" }
 }
 ```
 
 `limits` uses the field names `GET /v1/admin/tenants` uses.
 
+| `usage` field | Value |
+|:--|:--|
+| `storage_bytes` | With the scope `tenant`, the bytes of every stored manifest and every stored author attestation bundle in the tenant. With the scope `visible`, the bytes of the stored manifests the caller can read under layer visibility and its read scope, with no attestation bundle. |
+| `scope` | `tenant` for a tenant admin whose token carries no read scope, and `visible` for every other caller, a tenant admin with a read-scoped token included. An admin check the registry cannot evaluate reports `visible`. |
+
 | Field | Reported value |
 |:--|:--|
 | `search_qps`, `materialize_rate`, `audit_volume_per_day` | The limit the registry enforces against the calling tenant. A zero tenant value is replaced by the deployment default (`PODIUM_QUOTA_SEARCH_QPS`, `PODIUM_QUOTA_MATERIALIZE_RATE`, or `PODIUM_QUOTA_AUDIT_VOLUME_PER_DAY`). A negative tenant value disables the budget for that tenant. A `0` in these fields means the budget is not enforced, so they can differ from the stored values that `GET /v1/admin/tenants` reports. |
-| `storage_bytes` | The stored value. `usage.storage_bytes` counts the stored manifests and the stored author attestation bundles. |
+| `storage_bytes` | The stored value. |
 | `max_user_layers` | The stored value. A positive value is the enforced cap. A zero value selects the deployment default, which is `PODIUM_MAX_USER_LAYERS` when the deployment sets it and 3 otherwise. A negative value disables the cap. |
+
+**Errors.**
+
+| Code | When |
+|:--|:--|
+| `404 registry.not_found` | The request's tenant does not exist. |
+| `503 registry.unavailable` | The registry could not read the tenant record or the stored usage. The message carries no detail of the failing store, and the envelope carries the `trace_id` under which the registry log records it. |
 
 **Notes.**
 
@@ -1694,7 +1743,7 @@ HEAD /objects/{key}
 |:--|:--|
 | `key` | A content hash. |
 
-**Response.** `GET` streams the bytes. `HEAD` reports the size without streaming the body.
+**Response.** `GET` streams the bytes. `HEAD` reports the size without streaming the body. Both carry `Cache-Control: private, no-cache` and `ETag: "sha256:<key>"`. A request whose `If-None-Match` matches the tag is answered with `304` and no body after the visibility check, so a cached copy is reused only while the caller can still read it (see [Response caching](#response-caching)).
 
 **Notes.**
 
@@ -1763,6 +1812,8 @@ POST /v1/admin/reembed?artifact={id}&version={v}&only_missing={bool}&since={rfc3
 | `version` | The artifact version. Required with `artifact`. |
 | `only_missing` | `true` limits the run to artifacts without a current embedding. |
 | `since` | Limits the run to artifacts ingested at or after an RFC 3339 timestamp. |
+
+**Response.** A run over every artifact returns `total`, `succeeded`, and `failed`, the artifacts whose embedding failed. Each `failed` entry carries `artifact_id`, `version`, and the fixed `reason` `the registry could not embed the artifact`. When `failed` is not empty, the response also carries `trace_id`, under which the registry log records each failure's underlying error.
 
 **Errors.**
 
@@ -1990,7 +2041,7 @@ List, single-read, and `PUT` responses mask the secret as `***`. `GET` and `DELE
 
 **Notes.**
 
-- On a multi-tenant registry, a request routed to no provisioned tenant is refused before any receiver is read. A single-tenant registry does not consult the organization value and serves every request against its sole tenant.
+- On a multi-tenant registry, a request routed to no provisioned tenant is refused before any receiver is read. A single-tenant registry does not route by the organization value and serves every request against its sole tenant. With `PODIUM_EXPECTED_ORGANIZATION` set, a caller of another organization or of none is anonymous and holds no admin role.
 - A `DELETE` of another tenant's receiver `id` returns `204 No Content` and leaves the receiver in place.
 - The registry wires the outbound webhook worker at startup, so these routes are mounted on every deployment.
 - Receivers are held in memory unless `PODIUM_WEBHOOK_STORE_PATH` names a file. With a file, the store reloads them on restart. The file stores each receiver under the ID of the tenant that registered it. The registry loads a row that carries no tenant ID and neither lists it nor delivers to it.
@@ -2006,7 +2057,7 @@ Every method that returns a receiver returns the same object, with lower snake_c
 | `secret` | string | The HMAC secret on the creating response, and `***` on the list, the single read, and the update. |
 | `event_filter` | array | The event names the receiver matches. `null` when the receiver matches every event. |
 | `disabled` | boolean | Whether delivery is suspended. |
-| `failure_count` | number | Consecutive delivery failures. |
+| `failure_count` | number | Consecutive delivery failures. A delivery that the registry's shutdown deadline cancels counts as neither a failure nor a success and changes none of `failure_count`, `last_delivery`, and `last_failure`. |
 | `last_delivery` | string | RFC 3339 timestamp in UTC of the last delivery attempt. |
 | `last_failure` | string | RFC 3339 timestamp in UTC of the last failed delivery. |
 | `created_at` | string | RFC 3339 timestamp in UTC of the receiver's registration. |
@@ -2113,7 +2164,11 @@ A Prometheus scrape endpoint.
 GET /metrics
 ```
 
-**Availability.** Mounted by default. `PODIUM_METRICS=false` removes the endpoint and the per-request recording. See [Metrics](../deployment/operations/observability#metrics) for what the registry records.
+**Availability.** Mounted by default on a loopback bind with no declared fronting proxy (`trusted-headers`, `external`, or `PODIUM_TRUSTED_PROXY_SECRET`). `PODIUM_METRICS=false` removes the endpoint and the per-request recording. On a non-loopback bind the main listener serves it only when `PODIUM_METRICS_TOKEN` is set, and `PODIUM_METRICS_ADDR` moves it to a separate listener. See [Protect the metrics endpoint](../deployment/operations/observability#protect-the-metrics-endpoint) and [Metrics](../deployment/operations/observability#metrics) for what the registry records.
+
+**Authorization.** When `PODIUM_METRICS_TOKEN` is set, `Authorization: Bearer <token>`.
+
+**Errors.** `403 auth.forbidden` when a token is set and the request does not carry it.
 
 ---
 

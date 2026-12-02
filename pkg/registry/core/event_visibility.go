@@ -27,6 +27,10 @@ type EventScope struct {
 	// snapshotted at publish time because an unregister tombstones the record
 	// before delivery. It is nil on every other event.
 	Prior *layer.Visibility
+	// PriorUserDefined reports whether Layers[0] was a user-defined layer
+	// when Prior was snapshotted, so Prior's users entries are matched on
+	// the terms §4.6 sets for that class.
+	PriorUserDefined bool
 }
 
 // EventAudience evaluates one published event for each subscriber that
@@ -59,9 +63,10 @@ type EventAudience struct {
 	layers map[string]layer.Layer
 	err    error
 
-	// groups is the per-event group memo, or nil when the registry has no
-	// group resolver, which VisibleWith treats as the JWT-only path.
-	groups layer.GroupResolver
+	// groups is the per-event group memo over the event tenant's directory,
+	// or nil when the registry has no group resolver, which VisibleWith
+	// treats as the JWT-only path.
+	groups *memoResolver
 }
 
 // NewEventAudience builds the evaluator for one event. It performs no I/O, so
@@ -74,7 +79,7 @@ func (r *Registry) NewEventAudience(scope EventScope) *EventAudience {
 		r:      r,
 		scope:  scope,
 		done:   make(chan struct{}),
-		groups: newMemoResolver(r.resolveGroup),
+		groups: newMemoResolver(r.directory, scope.TenantID),
 	}
 }
 
@@ -107,7 +112,7 @@ func (a *EventAudience) Visible(ctx context.Context, id layer.Identity, tenant s
 		return nil, false, false
 	}
 	for i, name := range s.Layers {
-		if a.layerVisible(resolved, i, name, id) {
+		if a.layerVisible(ctx, resolved, i, name, id) {
 			visible = append(visible, name)
 		}
 	}
@@ -121,14 +126,16 @@ func (a *EventAudience) Visible(ctx context.Context, id layer.Identity, tenant s
 // current stored record, or, for Layers[0] only, under the publisher's
 // pre-change snapshot. A layer absent from the resolved list is not visible
 // under the current arm.
-func (a *EventAudience) layerVisible(resolved map[string]layer.Layer, i int, name string, id layer.Identity) bool {
-	if l, ok := resolved[name]; ok && layer.VisibleWith(l, id, a.groups) {
+func (a *EventAudience) layerVisible(ctx context.Context, resolved map[string]layer.Layer, i int, name string, id layer.Identity) bool {
+	groups := a.groups.bind(ctx)
+	if l, ok := resolved[name]; ok && layer.VisibleWith(l, id, groups) {
 		return true
 	}
 	if i != 0 || a.scope.Prior == nil {
 		return false
 	}
-	return layer.VisibleWith(layer.Layer{ID: name, Visibility: *a.scope.Prior}, id, a.groups)
+	prior := layer.Layer{ID: name, Visibility: *a.scope.Prior, UserDefined: a.scope.PriorUserDefined}
+	return layer.VisibleWith(prior, id, groups)
 }
 
 // resolve returns the event tenant's layer list, read once per event by the
@@ -209,39 +216,52 @@ func (a *EventAudience) evaluate(ctx context.Context) (map[string]layer.Layer, e
 	return a.layers, a.err
 }
 
-// memoResolver memoizes a §6.3.1 group resolver for the life of one event.
-// layer.GroupResolver takes no context, and the SCIM resolver reports an
-// error as nil members, which denies, so caching nil for the event is
-// fail-closed. The memo lives on the audience and never on the Registry, so
-// every event re-reads group membership.
+// memoResolver memoizes a §6.3.1 group resolver over one tenant's directory
+// for the life of one event. The event belongs to one tenant (§4.7.1), so
+// every subscriber's evaluation expands groups against that tenant's
+// directory. The SCIM resolver reports an error as nil members, which denies,
+// so caching nil for the event is fail-closed. The memo lives on the audience
+// and never on the Registry, so every event re-reads group membership.
+//
+// Spec: §4.7.1, §6.3.1
 type memoResolver struct {
-	next layer.GroupResolver
+	next   layer.DirectoryResolver
+	tenant string
 
 	// mu guards members and is held across the underlying call so each group
-	// is resolved once per event. The resolver takes no context, so a caller
-	// that waited on mu could not have left the call early either.
+	// is resolved once per event. The directory read takes the context of the
+	// subscriber that first needs the group.
 	mu      sync.Mutex
 	members map[string][]string
 }
 
-// newMemoResolver wraps next in a per-event memo. A nil next passes through as
-// nil so VisibleWith keeps its JWT-only path.
-func newMemoResolver(next layer.GroupResolver) layer.GroupResolver {
-	if next == nil {
+// newMemoResolver wraps next, bound to tenant, in a per-event memo. A nil
+// next, or an event with no tenant, yields nil, so VisibleWith keeps its
+// JWT-only path.
+func newMemoResolver(next layer.DirectoryResolver, tenant string) *memoResolver {
+	if next == nil || tenant == "" {
 		return nil
 	}
-	m := &memoResolver{next: next, members: map[string][]string{}}
-	return m.resolve
+	return &memoResolver{next: next, tenant: tenant, members: map[string][]string{}}
+}
+
+// bind returns the memo as the GroupResolver one evaluation uses, reading
+// through ctx. A nil memo yields nil, the claim-only path.
+func (m *memoResolver) bind(ctx context.Context) layer.GroupResolver {
+	if m == nil {
+		return nil
+	}
+	return func(group string) []string { return m.resolve(ctx, group) }
 }
 
 // resolve returns the memoized members of group.
-func (m *memoResolver) resolve(group string) []string {
+func (m *memoResolver) resolve(ctx context.Context, group string) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if v, ok := m.members[group]; ok {
 		return v
 	}
-	v := m.next(group)
+	v := m.next(ctx, m.tenant, group)
 	m.members[group] = v
 	return v
 }

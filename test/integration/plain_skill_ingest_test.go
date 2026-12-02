@@ -307,8 +307,10 @@ func TestPlainSkillIngest_ReregisteredLayerRestoresTombstonedContent(t *testing.
 }
 
 // Spec: §7.3.1, §8.4 — a soft-deleted row of another layer is no §4.6
-// collision and still counts toward N and the duplicate set; a purge of the
-// tombstoned rows releases their bytes, which then ingest at the purged N.
+// collision and still counts toward N, and it is no duplicate (§7.3.1 Ingest
+// cases): its bytes ingest under the next N before the purge, and the purge
+// of the tombstoned rows releases N, so a layer that ingests the bytes fresh
+// after the purge stores them at the purged N.
 func TestPlainSkillIngest_SoftDeletedCrossLayerRowAndPurge(t *testing.T) {
 	t.Parallel()
 	for _, f := range ingestConvergenceStores(t) {
@@ -329,11 +331,15 @@ func TestPlainSkillIngest_SoftDeletedCrossLayerRowAndPurge(t *testing.T) {
 				e := setup(t)
 				wantAccepted(t, e.ingest(t, "M", psFS("x", psSkill("M's own", ""), "")), "x", "0.0.0-auto.1")
 			})
-			t.Run("held bytes are released by a purge", func(t *testing.T) {
+			t.Run("held bytes are no duplicate of another layer", func(t *testing.T) {
 				e := setup(t)
-				wantRejected(t, e.ingest(t, "M", psFS("x", held, "")), "x", layer.InvalidArtifactCode, psDuplicateDetails)
-				if _, err := e.st.PurgeExpiredLayerDeletions(context.Background(), time.Now().Add(time.Hour)); err != nil {
-					t.Fatalf("PurgeExpiredLayerDeletions: %v", err)
+				wantAccepted(t, e.ingest(t, "M", psFS("x", held, "")), "x", "0.0.0-auto.1")
+				e.wantServedPlain(t, "x", "0.0.0-auto.1", "held by L")
+			})
+			t.Run("a purge releases N", func(t *testing.T) {
+				e := setup(t)
+				if _, err := storetest.PurgeExpired(context.Background(), e.st, time.Now().Add(time.Hour)); err != nil {
+					t.Fatalf("PurgeExpired: %v", err)
 				}
 				wantAccepted(t, e.ingest(t, "M", psFS("x", held, "")), "x", "0.0.0-auto.0")
 				e.wantServedPlain(t, "x", "0.0.0-auto.0", "held by L")
@@ -393,8 +399,9 @@ func TestPlainSkillIngest_ConcurrentIngestsCommitDistinctVersions(t *testing.T) 
 // Spec: §4.6, §7.3.1 — a second layer's version-less plain skill at an ID
 // another layer already contributes is a §4.6 collision. Once the first
 // layer's row is soft-deleted the collision no longer applies, and a package
-// byte-identical to the soft-deleted plain skill is then refused as duplicate
-// content. Neither stores a row for the second layer.
+// byte-identical to the soft-deleted plain skill is no duplicate of another
+// layer's row (§7.3.1 Ingest cases): it is stored for the second layer under
+// the next registry-assigned version.
 func TestPlainSkillIngest_SecondLayerCollisionAndDuplicate(t *testing.T) {
 	t.Parallel()
 	for _, f := range ingestConvergenceStores(t) {
@@ -412,11 +419,13 @@ func TestPlainSkillIngest_SecondLayerCollisionAndDuplicate(t *testing.T) {
 			if err := e.st.DeleteLayerConfig(context.Background(), psTenant, "base"); err != nil {
 				t.Fatalf("DeleteLayerConfig: %v", err)
 			}
-			wantRejected(t, e.ingest(t, "other", baseFS), "x", layer.InvalidArtifactCode, psDuplicateDetails)
+			wantAccepted(t, e.ingest(t, "other", baseFS), "x", "0.0.0-auto.1")
+			stored := false
 			for _, m := range e.rows(t, "x") {
-				if m.Layer == "other" {
-					t.Errorf("a row for other is stored: %s@%s", m.ArtifactID, m.Version)
-				}
+				stored = stored || (m.Layer == "other" && m.Version == "0.0.0-auto.1")
+			}
+			if !stored {
+				t.Errorf("rows = %+v, want other's row at 0.0.0-auto.1", e.rows(t, "x"))
 			}
 		})
 	}
@@ -477,7 +486,7 @@ func TestPlainSkillIngest_MetadataFieldsReachColumns(t *testing.T) {
 					embedded = append(embedded, text)
 					return []float32{1}, nil
 				},
-				VectorPut: func(context.Context, string, string, string, []float32) error { return nil },
+				VectorPut: func(context.Context, string, string, string, string, []float32) error { return nil },
 			})
 			if err != nil {
 				t.Fatalf("Ingest: %v", err)

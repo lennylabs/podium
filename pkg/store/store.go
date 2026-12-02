@@ -258,7 +258,9 @@ func UnmarshalResources(data []byte) ([]ResourceRef, error) {
 // the full DOMAIN.md source; the registry re-parses it via
 // manifest.ParseDomain at load time and merges candidates for the same
 // path across layers per §4.5.4. Keyed by (TenantID, Layer, Path);
-// re-ingesting a layer replaces its record for a path.
+// re-ingesting a layer replaces its record for a path. The store keeps the
+// record's §8.4 tombstone apart from this value, and a read returns live
+// records only.
 type DomainRecord struct {
 	TenantID string
 	// Path is the canonical domain path (slash-separated, relative to
@@ -275,6 +277,11 @@ type DependencyEdge struct {
 	From string
 	To   string
 	Kind string // "delegates_to" | "mcpServers"
+	// Layer is the layer whose version recorded the edge. The edge follows
+	// that layer's lifecycle: an unregister tombstones it, a restore serves
+	// it again, and the purge deletes it (§8.4). An edge an earlier release
+	// stored names no layer.
+	Layer string
 }
 
 // indexedEdgeKindsSQL is the predicate the SQL stores apply to every
@@ -298,6 +305,21 @@ type AdminGrant struct {
 	UserID  string
 	OrgID   string
 	Granted time.Time
+}
+
+// LayerClaim names the §7.3.1 ingest claim a store write applies under: the
+// layer and the claim the layer must hold. An empty Claim writes
+// unconditionally.
+type LayerClaim struct {
+	Layer string
+	Claim string
+}
+
+// TakenRow is one manifest row the §4.6 takeover deleted: the user-defined
+// layer that held it and its version.
+type TakenRow struct {
+	Layer   string
+	Version string
 }
 
 // LayerConfig is one entry in a tenant's ordered layer list (§4.6).
@@ -406,11 +428,40 @@ type LayerConfig struct {
 	// RestoreLayerConfig for the 30-day window, after which the purge job
 	// hard-deletes it. Nil for an active layer.
 	DeletedAt *time.Time `json:"deleted_at"`
+	// Declared records that a registry start wrote the row from a layer
+	// declared in the registry configuration. The registration write
+	// (PutLayerConfig) stores it as given, so a start sets it and a
+	// registration through the layer endpoints clears it; every other layer
+	// write keeps it. A start logs a registered layer that carries it and
+	// that the declaration no longer names. It is withheld from every
+	// response.
+	//
+	// Spec: §7.3.1 (Declared layers)
+	Declared bool `json:"-"`
 	// AttestationRecord holds the layer's §4.7.11 attestation record. A read
 	// returns it as stored, and the layer object reports its members as
 	// read-only. PutLayerConfig ignores it and keeps the stored record.
 	AttestationRecord
 }
+
+// LayerOrderStep is the gap between consecutive layer orders: a reorder
+// writes the layers it names (i + 1) * LayerOrderStep, a registration places
+// a new layer LayerOrderStep above the highest order, and a start seeds the
+// declared layers and the --layer-path layers on the same scale. A reorder
+// therefore writes no declared layer it does not name, so the declared
+// order values stay as seeded; a layer it writes can still take the same
+// value as a declared layer and tie with it, and a start does not undo the
+// tie.
+//
+// Spec: §7.3.1 (Declared layers)
+const LayerOrderStep = 10
+
+// DataMigrationLayerOrderScale names the one-time start pass that multiplies
+// every stored layer order by LayerOrderStep, so an earlier release's orders
+// keep their precedence beside the declared orders a start now writes.
+//
+// Spec: §7.3.1 (Declared layers)
+const DataMigrationLayerOrderScale = "layer-order-scale"
 
 // stampDeprecation sets DeprecatedAt from IngestedAt (falling back to
 // now) when a manifest is deprecated and the timestamp is unset, so the
@@ -444,6 +495,9 @@ func stampDeprecation(rec *ManifestRecord) {
 // Store is the SPI implementations satisfy. Methods take a
 // context.Context first per §9.3.
 type Store interface {
+	// SCIMDirectoryStore holds the §6.3.1 SCIM directory of each tenant.
+	SCIMDirectoryStore
+
 	// Tenants
 	CreateTenant(ctx context.Context, t Tenant) error
 	GetTenant(ctx context.Context, id string) (Tenant, error)
@@ -484,6 +538,17 @@ type Store interface {
 
 	// Manifests
 	PutManifest(ctx context.Context, rec ManifestRecord) error
+	// PutManifestClaimed puts rec as PutManifest does, in one store write
+	// that applies only while the live layer rec.Layer holds claim
+	// (ClaimLayerIngest). It returns ErrIngestSuperseded, writing nothing,
+	// otherwise, which covers a layer a later cycle claimed and one an
+	// unregister soft-deleted, because DeleteLayerConfig clears the claim.
+	// An empty claim puts unconditionally. An ingest cycle stores and
+	// restores every version through it (§7.3.1 Removed artifacts).
+	PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string) error
+	// GetManifest and ListManifests return the live rows only: they exclude
+	// a soft-deleted row and every row whose layer the store holds
+	// soft-deleted (§8.4).
 	GetManifest(ctx context.Context, tenantID, artifactID, version string) (ManifestRecord, error)
 	ListManifests(ctx context.Context, tenantID string) ([]ManifestRecord, error)
 	// RehashManifest replaces the content_hash and signature of one manifest
@@ -517,15 +582,44 @@ type Store interface {
 	// and not-yet-expired versions are left untouched.
 	PurgeDeprecatedManifests(ctx context.Context, before time.Time) (int, error)
 
-	// Domains (§4.5 DOMAIN.md composition). PutDomain upserts the
-	// record for a (tenant, layer, path); ListDomains returns every
-	// domain record for the tenant so LoadDomain can merge candidates
-	// across layers (§4.5.4).
-	PutDomain(ctx context.Context, rec DomainRecord) error
+	// Domains (§4.5 DOMAIN.md composition). A DOMAIN.md record follows the
+	// lifecycle of the manifest rows of its layer (§7.3.1 Removed artifacts,
+	// §8.4): DeleteLayerConfig tombstones the layer's records with the
+	// layer, RestoreLayerConfig clears the tombstones the unregister set,
+	// PurgeExpiredLayer deletes every record of a purged layer, and
+	// PurgeExpiredArtifactRemovals every record of a registered layer
+	// tombstoned before its cutoff.
+	//
+	// PutDomain upserts the record for a (tenant, layer, path) as a live
+	// record. With a non-empty claim it applies only while the live layer
+	// rec.Layer holds the claim, as PutManifestClaimed does, and returns
+	// ErrIngestSuperseded, writing nothing, otherwise.
+	PutDomain(ctx context.Context, rec DomainRecord, claim string) error
+	// SoftDeleteDomains tombstones, at the given time, the live records of
+	// layerID at paths: the records whose DOMAIN.md a completed ingest
+	// cycle's snapshot no longer contains. With a non-empty claim it checks
+	// the claim in the same store write and returns ErrIngestSuperseded,
+	// changing nothing, when the live layer does not hold it.
+	SoftDeleteDomains(ctx context.Context, tenantID, layerID string, paths []string, at time.Time, claim string) error
+	// ListDomains returns every live domain record for the tenant so
+	// LoadDomain can merge candidates across layers (§4.5.4). It excludes a
+	// tombstoned record and every record of a layer the store holds
+	// soft-deleted.
 	ListDomains(ctx context.Context, tenantID string) ([]DomainRecord, error)
+	// ListDomainsIncludingDeleted returns every DOMAIN.md record of the
+	// tenant, live or tombstoned, with its tombstone, whatever its layer's
+	// state: the §8.4 retention sweep reads it to delete the embeddings of the
+	// records it purges.
+	ListDomainsIncludingDeleted(ctx context.Context, tenantID string) ([]StoredDomain, error)
 
 	// Dependencies
-	PutDependency(ctx context.Context, tenantID string, edge DependencyEdge) error
+	//
+	// PutDependency records edge. With a non-empty claim it applies only
+	// while the live layer edge.Layer holds the claim, as PutManifestClaimed
+	// does, and returns ErrIngestSuperseded, writing nothing, otherwise. The
+	// reads below serve no edge that is tombstoned or whose layer is
+	// soft-deleted (§8.4).
+	PutDependency(ctx context.Context, tenantID string, edge DependencyEdge, claim string) error
 	DependentsOf(ctx context.Context, tenantID, artifactID string) ([]DependencyEdge, error)
 	// DependencyInDegree returns, per depended-on artifact, the number of
 	// distinct artifacts that depend on it (§4.7.3 "frequently-depended-on
@@ -545,36 +639,50 @@ type Store interface {
 	ListAdminGrants(ctx context.Context, orgID string) ([]AdminGrant, error)
 
 	// Layer configs (§4.6 layer list, managed via the layer CLI).
+	//
+	// PutLayerConfig is the registration write. It inserts cfg, or replaces
+	// the row the store holds for the layer, live or soft-deleted, with cfg,
+	// DeletedAt included, so a registration under the ID of an unregistered
+	// layer registers it again. Besides DeleteLayerConfig,
+	// RestoreLayerConfig, and MigrateLayerConfig it is the only layer write
+	// that changes DeletedAt. A register and a registry start that seeds a
+	// layer use it; a write built from a row read earlier uses one of the
+	// writes below, which act on a live row only (§7.3.1 Writes on an
+	// unregistered layer).
 	PutLayerConfig(ctx context.Context, cfg LayerConfig) error
-	// PutLayerConfigKeepingVisibility writes cfg as PutLayerConfig does,
-	// except that a row the store holds, live or soft-deleted, keeps its
-	// visibility fields, VisibilitySource, and VisibilityPending, so a write
-	// built from a row read earlier does not put back a visibility another
-	// writer has changed since. A row the store does not hold is written as
-	// given. Reorder and an update that carries no visibility member use it
-	// (§4.7.11 Visibility of a path-bootstrapped layer).
+	// PutLayerConfigKeepingVisibility writes cfg over the live row of the
+	// layer, except that the row keeps its visibility fields,
+	// VisibilitySource, and VisibilityPending, so a write built from a row
+	// read earlier does not put back a visibility another writer has changed
+	// since. It keeps the row live whatever DeletedAt cfg carries, and it
+	// returns ErrNotFound, writing nothing, when the store holds no live row
+	// for the layer, absent or soft-deleted. Reorder and an update that
+	// carries no visibility member use it (§4.7.11 Visibility of a
+	// path-bootstrapped layer, §7.3.1 Writes on an unregistered layer).
 	PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error
 	// SetLayerVisibilityIf sets the visibility members of the layer row,
 	// live or soft-deleted, to next while they equal expect, and returns
 	// ErrVisibilityChanged, changing nothing, otherwise, and ErrNotFound for
 	// a row the store does not hold. Lists compare in their stored form.
 	SetLayerVisibilityIf(ctx context.Context, tenantID, layerID string, expect, next VisibilityState) error
-	// PutLayerConfigIf writes cfg as PutLayerConfig does, in one store
-	// write, only while the held row's visibility members equal expect. It
-	// returns ErrVisibilityChanged, writing nothing, when they differ, and
-	// ErrNotFound for a row the store does not hold. An update that carries
-	// a visibility member uses it, so a refused write leaves the whole row
-	// as it was (§7.3.1).
+	// PutLayerConfigIf writes cfg over the live row of the layer, in one
+	// store write, only while the row's visibility members equal expect. It
+	// keeps the row live whatever DeletedAt cfg carries. It returns
+	// ErrVisibilityChanged, writing nothing, when they differ, and
+	// ErrNotFound, writing nothing, when the store holds no live row for the
+	// layer. An update that carries a visibility member uses it, so a
+	// refused write leaves the whole row as it was (§7.3.1).
 	PutLayerConfigIf(ctx context.Context, cfg LayerConfig, expect VisibilityState) error
-	// PutLayerConfigIfTrust writes cfg in one store write only while the
-	// held row's trust requirements equal expect in their stored form, and
-	// returns ErrTrustRequirementsChanged, writing nothing, when they
-	// differ, and ErrNotFound for a row the store does not hold. With vis
-	// nil the write keeps the held visibility members, as
-	// PutLayerConfigKeepingVisibility does; with vis set it also applies
-	// only while they equal *vis, as PutLayerConfigIf does. An update that
-	// carries expected_trust_requirements uses it, so a requirement another
-	// writer stored after the update's read is not dropped (§7.3.1).
+	// PutLayerConfigIfTrust writes cfg over the live row of the layer, in
+	// one store write, only while the row's trust requirements equal expect
+	// in their stored form, and returns ErrTrustRequirementsChanged, writing
+	// nothing, when they differ, and ErrNotFound, writing nothing, when the
+	// store holds no live row for the layer. With vis nil the write keeps the
+	// held visibility members, as PutLayerConfigKeepingVisibility does; with
+	// vis set it also applies only while they equal *vis, as
+	// PutLayerConfigIf does. An update that carries
+	// expected_trust_requirements uses it, so a requirement another writer
+	// stored after the update's read is not dropped (§7.3.1).
 	PutLayerConfigIfTrust(ctx context.Context, cfg LayerConfig, expect []TrustRequirement, vis *VisibilityState) error
 	GetLayerConfig(ctx context.Context, tenantID, id string) (LayerConfig, error)
 	ListLayerConfigs(ctx context.Context, tenantID string) ([]LayerConfig, error)
@@ -590,12 +698,63 @@ type Store interface {
 	// ListDeletedLayerConfigs returns the tenant's soft-deleted layers so
 	// an admin can see what is recoverable within the window.
 	ListDeletedLayerConfigs(ctx context.Context, tenantID string) ([]LayerConfig, error)
-	// PurgeExpiredLayerDeletions hard-deletes soft-deleted layers whose
-	// DeletedAt predates `before`, and every soft-deleted manifest row whose
-	// DeletedAt predates it, whether a layer unregistration or a §7.3.1
-	// removed-artifact ingest tombstoned the row, ending the §8.4 recovery
-	// window. Returns the number of layers removed.
-	PurgeExpiredLayerDeletions(ctx context.Context, before time.Time) (int, error)
+	// TombstoneUnservedRows is the pass that each start and each retention
+	// sweep run over the rows an earlier release left served (§8.4): across
+	// every tenant, it tombstones each live row of rows that a layer the
+	// store holds soft-deleted contributed, with that layer's unregister
+	// time, and each live row of a layer the store does not hold, with at,
+	// and returns the counts. It is idempotent.
+	TombstoneUnservedRows(ctx context.Context, rows UnservedRows, at time.Time) (UnservedCount, error)
+	// HasLegacyEdges reports whether the tenant holds a dependency edge that
+	// names no layer and whose from artifact has no stored version naming no
+	// layer: an edge an earlier release stored (§8.4).
+	HasLegacyEdges(ctx context.Context, tenantID string) (bool, error)
+	// RebuildLegacyEdges deletes those edges and records edges, each derived
+	// from the stored version it names, with the version's layer and
+	// soft-delete time as the version stands, and only when no edge with the
+	// same endpoints, kind, and layer is stored, in one transaction (§8.4).
+	// A tenant that holds no such edge by then is left unchanged.
+	RebuildLegacyEdges(ctx context.Context, tenantID string, edges []VersionEdge) (LegacyEdgeRebuild, error)
+	// PurgeExpiredLayer hard-deletes one layer soft-deleted before `before`:
+	// its layer row, every row it contributed to the layer row tables (its
+	// versions and dependency edges, live or soft-deleted), its §8.7 usage
+	// counts, and its §4.7.2 vector outbox rows, and then the attestation
+	// bundles no version links. It reports false, changing nothing, when the
+	// layer is not soft-deleted before the cutoff. The §8.4 sweep calls it per
+	// layer after the layer's vectors are deleted, so a layer whose vector
+	// deletion fails is deferred alone.
+	PurgeExpiredLayer(ctx context.Context, tenantID, layerID string, before time.Time) (bool, error)
+	// PurgeExpiredArtifactRemovals hard-deletes, in one tenant, the versions
+	// and DOMAIN.md records rows lists that are still soft-deleted in a layer
+	// the store does not hold soft-deleted, and the dependency edges
+	// tombstoned before rows.EdgesBefore in such a layer. The §8.4 sweep
+	// selects the rows with SelectExpiredRemovals and deletes their vectors
+	// first, so the purge acts on exactly the rows whose vectors it deleted.
+	// Returns the number of versions removed.
+	PurgeExpiredArtifactRemovals(ctx context.Context, tenantID string, rows RemovedRows) (int, error)
+	// SetDomainEmbeddingPending marks or clears the pending deletion of one
+	// layer's DOMAIN.md embedding at a path (§4.7).
+	SetDomainEmbeddingPending(ctx context.Context, tenantID string, key DomainKey, pending bool) error
+	// ListDomainEmbeddingsPending returns the tenant's marked embeddings.
+	ListDomainEmbeddingsPending(ctx context.Context, tenantID string) ([]DomainKey, error)
+	// PutLayerConfigUnlessLive is PutLayerConfig for a registration over a
+	// row the store does not hold live: it writes cfg only while the row is
+	// absent or soft-deleted, in one store write, and returns ErrLayerLive,
+	// writing nothing, when the row is live (§8.4).
+	PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error
+	// SetVectorLayerMark marks the tenant as possibly holding vectors written
+	// without a layer, or clears the mark (§4.7). Every replica reads the
+	// same mark, so a full re-embed on one replica clears it for all.
+	SetVectorLayerMark(ctx context.Context, tenantID string, marked bool) error
+	// VectorLayerMark reports whether the tenant is marked.
+	VectorLayerMark(ctx context.Context, tenantID string) (bool, error)
+	// SetVectorLayerRepaired records that the tenant's layerless repair
+	// completed or its check found no layerless vector, or drops the record
+	// (§4.7). A start marks only a tenant without the record before its
+	// check.
+	SetVectorLayerRepaired(ctx context.Context, tenantID string, repaired bool) error
+	// VectorLayerRepaired reports whether the tenant holds that record.
+	VectorLayerRepaired(ctx context.Context, tenantID string) (bool, error)
 	// SoftDeleteArtifacts tombstones, at the given time, every live manifest
 	// row of tenantID that layerID contributed for one of artifactIDs: the
 	// §7.3.1 removed-artifact case. Rows of other layers and rows already
@@ -609,6 +768,24 @@ type Store interface {
 	// check even when artifactIDs is empty, which is how a cycle checks its
 	// claim before it stores. An empty claim tombstones unconditionally.
 	SoftDeleteArtifacts(ctx context.Context, tenantID, layerID string, artifactIDs []string, at time.Time, claim string) error
+	// TakeArtifact runs the §4.6 takeover of artifactID for an
+	// admin-defined layer's ingest cycle in one transaction. It deletes every
+	// manifest row of artifactID, served or soft-deleted, whose layer's
+	// stored record is user-defined when the transaction runs, with what the
+	// store keeps under those rows: their vector outbox entries, the overlap
+	// records that name them as a peer, the overlap records and computation
+	// entry of artifactID, the dependency edges from artifactID that a
+	// user-defined layer recorded, and the attestation links and bundles no
+	// stored version holds afterwards. It deletes nothing when no such row
+	// exists. With put set, it then places put as PutManifest does, or as
+	// PutManifestWithVectorPending does when pending is set, and a put the
+	// store refuses, such as with ErrImmutableViolation, rolls the whole
+	// transaction back, so the user-defined rows stay. With claim set, the
+	// transaction first checks that the live layer claim.Layer holds
+	// claim.Claim and otherwise returns ErrIngestSuperseded and changes
+	// nothing (§7.3.1). It returns the rows it deleted. The §8.4 recovery
+	// window does not apply to them.
+	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending, claim LayerClaim) ([]TakenRow, error)
 	// ClaimLayerIngest makes claim the live layer's ingest claim, superseding
 	// the claim of every earlier §7.3.1 ingest cycle of the layer, and returns
 	// the layer as stored and the claim it replaced, empty when the layer held
@@ -694,6 +871,12 @@ type Store interface {
 	// SQLite store in the signing key file's directory, and otherwise
 	// through sign-stored-rows.
 	SetDataMigrationApplied(ctx context.Context, name string, applied bool) error
+	// ScaleLayerOrders multiplies the order of every stored layer of every
+	// tenant, live or soft-deleted, by LayerOrderStep, in one transaction
+	// that first claims the DataMigrationLayerOrderScale marker and changes
+	// nothing when the marker is already set. It returns the number of
+	// layers it scaled and whether it ran (§7.3.1 Declared layers).
+	ScaleLayerOrders(ctx context.Context) (scaled int, ran bool, err error)
 
 	// Semantic overlap records (§7.3.1). The registry derives them from the
 	// search index and keeps them in the tenant's metadata store so a read
@@ -802,6 +985,12 @@ type VectorPending struct {
 	TenantID   string
 	ArtifactID string
 	Version    string
+	// Layer is the layer of the manifest the row was queued with. The drain
+	// worker records it on the vector row, which the §4.7 vector query
+	// filters on. The store writes the manifest's layer whatever the value
+	// the caller passes. A row queued by a release that kept no layer reads
+	// back empty.
+	Layer string
 	// Text is the composed embedding text the drain worker embeds and puts to
 	// the external backend.
 	Text string
@@ -817,6 +1006,10 @@ type VectorPending struct {
 	NextRetryAt time.Time
 	// LastError is the most recent drain failure, retained for diagnostics.
 	LastError string
+	// Held marks a row the drain worker keeps for a layer that is
+	// unregistered but not purged (§4.7). VectorOutboxStats leaves held rows
+	// out, so they never raise vector.outbox_lagging.
+	Held bool
 }
 
 // VectorPendingKey identifies one row of a tenant's §4.7.2 vector outbox by
@@ -838,8 +1031,11 @@ type VectorOutbox interface {
 	// without a queued embedding. It enforces the same immutability invariant
 	// as PutManifest; on an idempotent re-ingest (same content hash) the row is
 	// upserted so a previously-drained artifact is re-queued only when its
-	// content actually changed.
-	PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending) error
+	// content actually changed. A non-empty claim makes the transaction
+	// conditional on it as PutManifestClaimed is, returning
+	// ErrIngestSuperseded and writing nothing when the live layer rec.Layer
+	// does not hold it.
+	PutManifestWithVectorPending(ctx context.Context, rec ManifestRecord, pending VectorPending, claim string) error
 	// ListVectorPending returns up to limit rows eligible for a drain attempt
 	// (NextRetryAt not after now), oldest first.
 	ListVectorPending(ctx context.Context, limit int, now time.Time) ([]VectorPending, error)
@@ -853,27 +1049,32 @@ type VectorOutbox interface {
 	// MarkVectorPendingRetry records a failed attempt: it increments Attempts,
 	// sets NextRetryAt, and stores the error.
 	MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error
+	// MarkVectorPendingHeld records that the drain held the row for an
+	// unregistered layer: it increments Attempts, sets NextRetryAt, stores
+	// the reason, and sets Held. MarkVectorPendingRetry and a new enqueue of
+	// the row clear Held (§4.7).
+	MarkVectorPendingHeld(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error
 	// VectorOutboxStats returns the current outbox depth and the oldest
-	// EnqueuedAt across pending rows (zero time when the outbox is empty), for
-	// the §13.8 depth gauge and the vector.outbox_lagging threshold.
+	// EnqueuedAt across pending rows that are not held (zero time when there
+	// are none), for the §13.8 depth gauge and the vector.outbox_lagging
+	// threshold.
 	VectorOutboxStats(ctx context.Context) (depth int, oldest time.Time, err error)
 }
 
 // classifyExistingManifest decides a put that found rec's (tenant, artifact,
 // version) already stored and did not revive it. A different content hash is
-// an immutability violation. So is a tombstoned row another layer contributed:
-// §7.3.1 lets only the contributing layer restore a version the removed-artifact
-// rule tombstoned, and the key stays held until the purge, so a put from
-// another layer cannot take it. Reporting that put as idempotent would count
-// an artifact as stored that no read path serves. Anything else is the same
-// bytes put again, which is a no-op.
+// an immutability violation. So is any row another layer contributed, served
+// or tombstoned, whatever its hash: §7.3.1 lets only the contributing layer
+// restore a version the removed-artifact rule tombstoned, and the identical
+// bytes in another layer's served row are that layer's version, which the
+// put did not store. Reporting either put as idempotent would count an
+// artifact as stored for this layer that belongs to another, and would let a
+// §4.6 takeover round leave a user-defined row holding the version. The same
+// layer's identical bytes put again are a no-op.
 //
-// Spec: §7.3.1 (Removed artifacts)
-func classifyExistingManifest(rec ManifestRecord, hash, layer string, deleted bool) error {
-	if hash != rec.ContentHash {
-		return ErrImmutableViolation
-	}
-	if deleted && layer != rec.Layer {
+// Spec: §7.3.1 (Ingest cases, Removed artifacts), §4.6 (Collisions)
+func classifyExistingManifest(rec ManifestRecord, hash, layer string) error {
+	if hash != rec.ContentHash || layer != rec.Layer {
 		return ErrImmutableViolation
 	}
 	return nil

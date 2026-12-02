@@ -63,7 +63,9 @@ func (x *localSemanticIndex) search(ctx context.Context, records []filesystem.Ar
 	if err != nil || len(qv) == 0 {
 		return nil
 	}
-	matches, err := x.vec.Query(ctx, localTenant, qv[0], topK*4)
+	// The overlay index holds only the local workspace's records, which the
+	// local user reads in full, so the query is not restricted by layer.
+	matches, err := x.vec.Query(ctx, localTenant, qv[0], topK*4, vector.AnyLayer())
 	if err != nil {
 		return nil
 	}
@@ -129,7 +131,7 @@ func (x *localSemanticIndex) build(ctx context.Context, records []filesystem.Art
 		return x.buildErr
 	}
 	for i, rec := range kept {
-		if err := x.vec.Put(ctx, localTenant, rec.ID, rec.Artifact.Version, vecs[i]); err != nil {
+		if err := x.vec.Put(ctx, localTenant, rec.Layer.ID, rec.ID, rec.Artifact.Version, vecs[i]); err != nil {
 			x.buildErr = err
 			return err
 		}

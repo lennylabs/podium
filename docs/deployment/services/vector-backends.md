@@ -18,6 +18,24 @@ The MCP server opens a vector backend of its own only for the workspace-local ov
 
 A filesystem-source registry has no registry-side vector search, because no registry process runs to answer a query.
 
+### Layer filtering
+
+Every vector the registry writes records the layer of the artifact or `DOMAIN.md` it embeds. On Pinecone, Weaviate Cloud, and Qdrant Cloud an ingest embeds no `DOMAIN.md`: it deletes a layer's embedding of a `DOMAIN.md` it stores new or changed, and `podium admin reembed` writes the embeddings. Until the deletion succeeds, the embedding is marked as pending deletion and `search_domains` does not read it; later ingests and the store retention sweep retry the deletion. A search asks the backend only for vectors of the layers the caller can see, and the backend applies that restriction before it selects the nearest vectors, so vectors of layers the caller cannot see do not change the caller's results. Each backend stores the layer as follows:
+
+| Backend | Where the layer is stored |
+|:--|:--|
+| pgvector | The `layer` column of `vec_artifacts`, indexed with `tenant_id`. |
+| sqlite-vec | The `layer` column of `vec_index`. |
+| Pinecone | The `layer` metadata field, which the query filters with `$in`. |
+| Weaviate Cloud | The `layer` text property of each object, with `field` tokenization. |
+| Qdrant Cloud | The `layer` payload field. The registry creates keyword payload indexes on `tenant_id` and `layer` at startup. |
+
+When the store retention sweep purges an unregistered layer at the end of its recovery window, it deletes that layer's vectors from the backend first, and purges the layer's records only after the deletion succeeds: a `DELETE` by layer on pgvector and sqlite-vec, a list of the vector IDs under the layer's prefix and a delete by ID on Pinecone (an index that does not list by prefix gets a delete by metadata filter), a delete by payload filter on Qdrant Cloud, and a batch delete on Weaviate Cloud. Weaviate Cloud deletes by layer only from a collection whose `layer` property has `field` tokenization. A layer whose deletion fails is deferred alone and retried on the next run; the other layers purge.
+
+A search reads at most `PODIUM_VECTOR_SEARCH_MAX_ROWS` vectors, 1000 by default, across the requests it makes when the first request returns too few usable matches. The [configuration reference](../../reference/configuration) lists the variable.
+
+A vector written before the registry recorded layers matches no search. After startup, in the background, pgvector and sqlite-vec give such a vector the layer of the manifest it embeds, delete it when its manifest or layer is gone, and delete every domain embedding written without a layer, after which the registry re-embeds that tenant's `DOMAIN.md` files; search in the tenant reports degraded from the start until the repair completes, and a repair that fails runs again every `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS`. Once a tenant's repair or check has completed, a later start does not report it degraded while it checks again. Pinecone, Weaviate Cloud, and Qdrant Cloud report such vectors with a startup warning, and search in the tenant reports degraded until `podium admin reembed` with no flags completes there. A check that cannot answer also marks the tenant degraded, and the registry repeats it every `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` (300 by default) until it answers. The mark is stored in the metadata store, so every replica reports it and a re-embed on any replica clears it. The [upgrade notes](../operations/upgrade-notes) give the steps.
+
 ---
 
 ## Choosing a backend
@@ -187,6 +205,8 @@ Set these variables in the registry's environment:
 | `PODIUM_WEAVIATE_GRPC_URL` | gRPC endpoint. Reserved and not currently read; the Weaviate backend uses the REST data plane. | derived from the REST URL |
 | `PODIUM_WEAVIATE_VECTORIZER` | Vectorizer module (`text2vec-openai`, `text2vec-weaviate`, and similar) to enable self-embedding. | unset (storage-only mode) |
 
+At startup the registry creates the collection when it does not exist, with the `tenantId`, `artifactId`, `version`, and `layer` properties as `text` with `field` tokenization, a `content` property for the vectorizer, and null-state indexing. It adds a missing `tenantId` or `layer` property to an existing collection with `field` tokenization. A filter on a property with `word` tokenization matches any value that shares a word, so the registry logs a startup warning that names such a property. Weaviate cannot change the tokenization of an existing property: delete the collection and let the registry create it at the next start, or create it with the properties above, and then run `podium admin reembed` with no flags in every tenant.
+
 ### Single node with Weaviate Cloud
 
 ```bash
@@ -274,7 +294,7 @@ When the [semantic overlap](#semantic-overlap) check is on, a re-embed pass also
 
 ### Model changes on pgvector and sqlite-vec
 
-Model versioning applies to the collocated backends only. `pgvector` and `sqlite-vec` tag each row with the embedding model. While a re-embed is in flight, they restrict a query to the current model. They drop the previous model's rows once a full pass completes. A pass scoped with `--only-missing` or `--since` purges nothing.
+Model versioning applies to the collocated backends only. `pgvector` and `sqlite-vec` tag each row with the embedding model. While a re-embed is in flight, they restrict a query to the current model. They drop the previous model's rows once a full pass completes without a failure. A full pass in which an embedding failed purges nothing, so each artifact whose new embedding failed keeps the row it had until a later full pass completes without a failure. A kept row is not searched under the new model: the artifact matches no vector search until a re-embed writes it, and the row serves a rollback to the previous model. While one artifact's embedding keeps failing, every full pass keeps the previous model's rows of the whole tenant. The `failed` list that `podium admin reembed` prints names each such artifact, its version, and the reason. Fix the artifact so that it embeds, or remove it from its layer, and run `podium admin reembed` with no flags; the pass that completes without a failure purges the previous model's rows. A pass scoped with `--only-missing` or `--since` purges nothing.
 
 ### Model changes on Pinecone, Weaviate Cloud, and Qdrant Cloud
 

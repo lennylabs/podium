@@ -33,7 +33,7 @@ func dlRegistry(t *testing.T, ids []string, domains map[string]string) *core.Reg
 		layerID, path, _ := strings.Cut(key, "\x00")
 		if err := st.PutDomain(context.Background(), store.DomainRecord{
 			TenantID: "t", Layer: layerID, Path: path, Raw: []byte(raw),
-		}); err != nil {
+		}, ""); err != nil {
 			t.Fatalf("PutDomain %s: %v", key, err)
 		}
 	}

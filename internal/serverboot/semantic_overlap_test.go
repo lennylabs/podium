@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -110,20 +111,23 @@ func (*hostedIndex) Dimensions() int     { return 0 }
 func (*hostedIndex) Close() error        { return nil }
 func (*hostedIndex) SelfEmbeds() bool    { return true }
 func (*hostedIndex) HostedModel() string { return "hosted-1" }
-func (h *hostedIndex) Put(ctx context.Context, t, id, ver string, v []float32) error {
-	return h.mem.Put(ctx, t, id, ver, v)
+func (h *hostedIndex) Put(ctx context.Context, t, layerID, id, ver string, v []float32) error {
+	return h.mem.Put(ctx, t, layerID, id, ver, v)
 }
-func (h *hostedIndex) Query(ctx context.Context, t string, v []float32, k int) ([]vector.Match, error) {
-	return h.mem.Query(ctx, t, v, k)
+func (h *hostedIndex) Query(ctx context.Context, t string, v []float32, k int, f vector.Filter) ([]vector.Match, error) {
+	return h.mem.Query(ctx, t, v, k, f)
 }
-func (h *hostedIndex) Delete(ctx context.Context, t, id, ver string) error {
-	return h.mem.Delete(ctx, t, id, ver)
+func (h *hostedIndex) Delete(ctx context.Context, t, layerID, id, ver string) error {
+	return h.mem.Delete(ctx, t, layerID, id, ver)
 }
-func (h *hostedIndex) PutText(ctx context.Context, t, id, ver, text string) error {
-	return h.mem.Put(ctx, t, id, ver, h.embed(text))
+func (h *hostedIndex) DeleteLayer(ctx context.Context, t, layerID string) error {
+	return h.mem.DeleteLayer(ctx, t, layerID)
 }
-func (h *hostedIndex) QueryText(ctx context.Context, t, text string, k int) ([]vector.Match, error) {
-	return h.mem.Query(ctx, t, h.embed(text), k)
+func (h *hostedIndex) PutText(ctx context.Context, t, layerID, id, ver, text string) error {
+	return h.mem.Put(ctx, t, layerID, id, ver, h.embed(text))
+}
+func (h *hostedIndex) QueryText(ctx context.Context, t, text string, k int, f vector.Filter) ([]vector.Match, error) {
+	return h.mem.Query(ctx, t, h.embed(text), k, f)
 }
 
 // Spec: §7.3.1 — on a managed backend the ingest cycle computes nothing, and
@@ -260,20 +264,20 @@ func TestStartOverlapSweep_StartsOnlyWhenComputable(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, gated, ready := sweepFixture(t)
-	if startOverlapSweep(ctx, lint.SemanticConfig{}, gated, ready) {
+	if startOverlapSweep(ctx, lint.SemanticConfig{}, gated, ready, &backgroundWriters{}) {
 		t.Error("the sweep started with the check off")
 	}
-	if !startOverlapSweep(ctx, lint.SemanticConfig{Enabled: true}, gated, ready) {
+	if !startOverlapSweep(ctx, lint.SemanticConfig{Enabled: true}, gated, ready, &backgroundWriters{}) {
 		t.Error("the startup pass did not start with the check on and a search index")
 	}
-	if !startOverlapSweep(ctx, lint.SemanticConfig{Enabled: true, RefreshInterval: time.Minute}, gated, ready) {
+	if !startOverlapSweep(ctx, lint.SemanticConfig{Enabled: true, RefreshInterval: time.Minute}, gated, ready, &backgroundWriters{}) {
 		t.Error("the sweep did not start with the check on and a search index")
 	}
 
 	_, unindexed, _ := sweepFixture(t)
 	close(unindexed.release)
 	noIndex := core.New(unindexed, "", nil).WithOverlapChecks(lint.Thresholds{}, lint.SemanticConfig{Enabled: true})
-	if startOverlapSweep(context.Background(), lint.SemanticConfig{Enabled: true, RefreshInterval: time.Minute}, unindexed, noIndex) {
+	if startOverlapSweep(context.Background(), lint.SemanticConfig{Enabled: true, RefreshInterval: time.Minute}, unindexed, noIndex, &backgroundWriters{}) {
 		t.Error("the sweep started with no search index")
 	}
 	if n := unindexed.calls.Load(); n != 0 {
@@ -404,7 +408,7 @@ func TestStartOverlapSweep_StartupPassInBackground(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		returned := make(chan struct{})
 		go func() {
-			startOverlapSweep(ctx, lint.SemanticConfig{Enabled: true, RefreshInterval: interval}, gated, reg)
+			startOverlapSweep(ctx, lint.SemanticConfig{Enabled: true, RefreshInterval: interval}, gated, reg, &backgroundWriters{})
 			close(returned)
 		}()
 		select {
@@ -426,7 +430,7 @@ func TestStartOverlapSweep_StartupPassInBackground(t *testing.T) {
 
 	_, held, reg := sweepFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	startOverlapSweep(ctx, lint.SemanticConfig{Enabled: true, RefreshInterval: time.Hour}, held, reg)
+	startOverlapSweep(ctx, lint.SemanticConfig{Enabled: true, RefreshInterval: time.Hour}, held, reg, &backgroundWriters{})
 	deadline := time.Now().Add(5 * time.Second)
 	for held.calls.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -434,6 +438,39 @@ func TestStartOverlapSweep_StartupPassInBackground(t *testing.T) {
 	cancel()
 	if held.calls.Load() != 1 {
 		t.Errorf("the held startup pass listed tenants %d times, want 1", held.calls.Load())
+	}
+}
+
+// Spec: §7.3.1, §13.12 (PODIUM_SHUTDOWN_TIMEOUT) — the startup pass and the
+// sweep run as a background writer, because a pass writes overlap records.
+// While a pass is held in flight the writers name the sweep, and once the
+// shutdown cancels it, the shutdown's wait returns only after the pass has,
+// so the store does not close under it. The wait's deadline is a minute,
+// which a pass that returns on cancellation never reaches.
+func TestStartOverlapSweep_ShutdownWaitsForThePass(t *testing.T) {
+	t.Parallel()
+	_, held, reg := sweepFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	writers := &backgroundWriters{timeout: time.Minute}
+	if !startOverlapSweep(ctx, lint.SemanticConfig{Enabled: true, RefreshInterval: time.Hour}, held, reg, writers) {
+		t.Fatal("the sweep did not start with the check on and a search index")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for held.calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if held.calls.Load() != 1 {
+		t.Fatalf("the startup pass listed tenants %d times, want 1 held listing", held.calls.Load())
+	}
+	if got := writers.still(); !slices.Equal(got, []string{"semantic overlap sweep"}) {
+		t.Errorf("background writers running = %v, want the semantic overlap sweep", got)
+	}
+	cancel()
+	if !writers.wait() {
+		t.Fatalf("the shutdown wait ended at its deadline with %v still running", writers.still())
+	}
+	if got := writers.still(); len(got) != 0 {
+		t.Errorf("background writers still running after the wait: %v", got)
 	}
 }
 

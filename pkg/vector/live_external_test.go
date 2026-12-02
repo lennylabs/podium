@@ -87,9 +87,9 @@ func (n *nsProvider) tenant(t string) string {
 func (n *nsProvider) ID() string      { return n.inner.ID() }
 func (n *nsProvider) Dimensions() int { return n.inner.Dimensions() }
 func (n *nsProvider) Close() error    { return nil } // the shared inner Provider is closed by its own test
-func (n *nsProvider) Put(ctx context.Context, tenantID, artifactID, version string, embedding []float32) error {
+func (n *nsProvider) Put(ctx context.Context, tenantID, layerID, artifactID, version string, embedding []float32) error {
 	scoped := n.tenant(tenantID)
-	if err := n.inner.Put(ctx, scoped, artifactID, version, embedding); err != nil {
+	if err := n.inner.Put(ctx, scoped, layerID, artifactID, version, embedding); err != nil {
 		return err
 	}
 	// The conformance suite does Put then an immediate Query with no poll,
@@ -110,10 +110,10 @@ func (n *nsProvider) Put(ctx context.Context, tenantID, artifactID, version stri
 		// vector is still indexed for a moment; waiting for the self-match at
 		// ~zero distance confirms the new vector is the one now indexed, which is
 		// exactly what the suite's post-upsert distance assertion checks.
-		matches, qerr := n.inner.Query(ctx, scoped, embedding, 5)
+		matches, qerr := n.inner.Query(ctx, scoped, embedding, 5, vector.AnyLayer())
 		if qerr == nil {
 			for _, m := range matches {
-				if m.ArtifactID == artifactID && m.Distance <= 0.001 {
+				if m.ArtifactID == artifactID && m.Layer == layerID && m.Distance <= 0.001 {
 					return nil
 				}
 			}
@@ -126,11 +126,14 @@ func (n *nsProvider) Put(ctx context.Context, tenantID, artifactID, version stri
 		time.Sleep(liveConsistencyInterval)
 	}
 }
-func (n *nsProvider) Query(ctx context.Context, tenantID string, vec []float32, topK int) ([]vector.Match, error) {
-	return n.inner.Query(ctx, n.tenant(tenantID), vec, topK)
+func (n *nsProvider) Query(ctx context.Context, tenantID string, vec []float32, topK int, filter vector.Filter) ([]vector.Match, error) {
+	return n.inner.Query(ctx, n.tenant(tenantID), vec, topK, filter)
 }
-func (n *nsProvider) Delete(ctx context.Context, tenantID, artifactID, version string) error {
-	return n.inner.Delete(ctx, n.tenant(tenantID), artifactID, version)
+func (n *nsProvider) Delete(ctx context.Context, tenantID, layerID, artifactID, version string) error {
+	return n.inner.Delete(ctx, n.tenant(tenantID), "L", artifactID, version)
+}
+func (n *nsProvider) DeleteLayer(ctx context.Context, tenantID, layerID string) error {
+	return n.inner.DeleteLayer(ctx, n.tenant(tenantID), layerID)
 }
 
 // charEmbedder is a deterministic storage-only embedder for the live
@@ -238,7 +241,7 @@ func waitUntilQueryable(t *testing.T, p vector.Provider, tenant string, vec []fl
 	deadline := time.Now().Add(liveConsistencyDeadline)
 	var last error
 	for {
-		matches, err := p.Query(ctx, tenant, vec, 20)
+		matches, err := p.Query(ctx, tenant, vec, 20, vector.AnyLayer())
 		if err != nil {
 			last = err
 		} else if containsArtifact(matches, id) {
@@ -261,7 +264,7 @@ func waitUntilAbsent(t *testing.T, p vector.Provider, tenant string, vec []float
 	ctx := liveBackgroundContext()
 	deadline := time.Now().Add(liveConsistencyDeadline)
 	for {
-		matches, err := p.Query(ctx, tenant, vec, 20)
+		matches, err := p.Query(ctx, tenant, vec, 20, vector.AnyLayer())
 		if err == nil && !containsArtifact(matches, id) {
 			return nil
 		}
@@ -281,7 +284,7 @@ func waitUntilTextQueryable(t *testing.T, tv vector.TextVectorizer, tenant, text
 	deadline := time.Now().Add(liveConsistencyDeadline)
 	var last error
 	for {
-		matches, err := tv.QueryText(ctx, tenant, text, 20)
+		matches, err := tv.QueryText(ctx, tenant, text, 20, vector.AnyLayer())
 		if err != nil {
 			last = err
 		} else if containsArtifact(matches, id) {

@@ -25,7 +25,7 @@ type writtenOnlyIndex struct {
 
 func (*writtenOnlyIndex) ID() string { return "pinecone" }
 
-func (w *writtenOnlyIndex) StoredVector(context.Context, string, string, string) ([]float32, string, error) {
+func (w *writtenOnlyIndex) StoredVector(context.Context, string, string, string, string) ([]float32, string, error) {
 	w.reads.Add(1)
 	return nil, "", vector.ErrNotFound
 }
@@ -38,12 +38,12 @@ type laggingIndex struct {
 	reads  atomic.Int64
 }
 
-func (l *laggingIndex) StoredVector(ctx context.Context, tenant, id, version string) ([]float32, string, error) {
+func (l *laggingIndex) StoredVector(ctx context.Context, tenant, layerID, id, version string) ([]float32, string, error) {
 	l.reads.Add(1)
 	if l.hidden.Load() {
 		return nil, "", vector.ErrNotFound
 	}
-	return l.mem.StoredVector(ctx, tenant, id, version)
+	return l.mem.StoredVector(ctx, tenant, layerID, id, version)
 }
 
 // captureLogs sends the standard logger to a buffer for the rest of the

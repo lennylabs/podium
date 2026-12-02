@@ -80,10 +80,10 @@ func TestPineconeIndexOnly_ResolvesHostThenRoundTrips(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if err := v.Put(ctx, "t1", "a", "1.0.0", []float32{0.1, 0.2, 0.3, 0.4}); err != nil {
+	if err := v.Put(ctx, "t1", "L", "a", "1.0.0", []float32{0.1, 0.2, 0.3, 0.4}); err != nil {
 		t.Fatalf("Put against the resolved host: %v", err)
 	}
-	matches, err := v.Query(ctx, "t1", []float32{0.1, 0.2, 0.3, 0.4}, 5)
+	matches, err := v.Query(ctx, "t1", []float32{0.1, 0.2, 0.3, 0.4}, 5, vector.AnyLayer())
 	if err != nil {
 		t.Fatalf("Query against the resolved host: %v", err)
 	}

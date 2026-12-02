@@ -1,6 +1,10 @@
 package server
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -15,6 +19,41 @@ import (
 // verifier only needs the raw body to recompute the HMAC.
 const maxWebhookBody = 1 << 20 // 1 MiB
 
+// webhookRefusal is the one message of every refused delivery. It names no
+// layer, tenant, source type, or provider, because a delivery carries no
+// caller identity and a refusal that varied by cause would tell anyone on the
+// network which layer IDs exist and how each is sourced.
+//
+// Spec: §7.3.1 (Inbound webhook refusals)
+const webhookRefusal = "webhook delivery refused: the signature does not verify for the named layer"
+
+// placeholderWebhookSecret is the secret every delivery's body is hashed
+// under, whatever the named layer, so the hashing work does not depend on
+// whether the layer exists, how it is sourced, or which provider it names. It
+// is random per process, and its digest is never compared with anything.
+var placeholderWebhookSecret = newPlaceholderWebhookSecret()
+
+// placeholderMAC computes the HMAC-SHA256 of body under the placeholder
+// secret and discards it. It is the default LayerEndpoint.webhookMAC.
+//
+// Spec: §7.3.1 (Inbound webhook refusals)
+func placeholderMAC(body []byte) {
+	mac := hmac.New(sha256.New, []byte(placeholderWebhookSecret))
+	_, _ = mac.Write(body)
+	_ = mac.Sum(nil)
+}
+
+func newPlaceholderWebhookSecret() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand does not fail on a supported platform; a fixed value
+		// still refuses every delivery, because the handler never accepts
+		// a placeholder check.
+		return "podium-webhook-placeholder-secret"
+	}
+	return hex.EncodeToString(b)
+}
+
 // handleWebhook is the §7.3.1 inbound webhook ingest trigger
 // (POST /v1/ingest/webhook/{id}, or /v1/ingest/webhook/{tenant}/{id} on a
 // multi-tenant endpoint). It loads the layer's configured
@@ -22,7 +61,10 @@ const maxWebhookBody = 1 << 20 // 1 MiB
 // the process-global webhook.Default GitProvider registry (§9.1/§9.2), and
 // only on success queues the reingest the polling endpoint records. A
 // failed verification returns 401 ingest.webhook_invalid (§6.10) and never
-// reaches the content store.
+// reaches the content store. A delivery that names no layer, an unknown or
+// inactive tenant, or a layer that is not a git source gets that same
+// response after the same signature work, so the route is no oracle for
+// layer IDs or source types.
 //
 // The GitProvider registry is the build-path consumer that makes "import a
 // custom GitProvider into a source build" change behavior: a provider
@@ -47,29 +89,43 @@ func (e *LayerEndpoint) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "layer id required")
 		return
 	}
-	cfg, ok := e.webhookLayer(w, r, id)
-	if !ok {
+	cfg, found, err := e.webhookLayer(r, id)
+	if err != nil {
+		writeUnavailable(w, r, err)
 		return
-	}
-	if cfg.SourceType != "git" {
-		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "layer is not a git source")
-		return
-	}
-	provID := cfg.GitProvider
-	if provID == "" {
-		provID = "github"
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxWebhookBody))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "could not read body")
 		return
 	}
-	sig := webhookSignatureHeader(r, provID)
-	if err := webhook.Default.Verify(provID, body, sig, cfg.WebhookSecret); err != nil {
-		// §6.10 ingest.webhook_invalid: the signature did not verify, or the
-		// provider id has no registered GitProvider. The delivery is rejected
-		// before any ingest so unverified content never reaches the store.
-		writeError(w, http.StatusUnauthorized, "ingest.webhook_invalid", err.Error())
+	// Spec: §7.3.1 (Inbound webhook refusals) — every delivery costs two
+	// HMAC computations over the body: one under the placeholder secret, and
+	// either the built-in provider's own single hash or a second placeholder
+	// hash. A missing layer, a layer that is not a git source, a provider the
+	// registry has not registered, and one that declares no constant work all
+	// take the second placeholder hash, so the hashing a refusal costs does
+	// not tell an existing layer of a built-in provider from a missing ID.
+	e.webhookMAC(body)
+	verifiable := found && cfg.SourceType == "git"
+	provID := cfg.GitProvider
+	if provID == "" {
+		provID = "github"
+	}
+	if !verifiable || !webhook.Default.ConstantWork(provID) {
+		e.webhookMAC(body)
+	}
+	var verr error
+	if verifiable {
+		verr = webhook.Default.Verify(provID, body, webhookSignatureHeader(r, provID), cfg.WebhookSecret)
+	}
+	if !verifiable || verr != nil {
+		// §6.10 ingest.webhook_invalid: the signature did not verify, the
+		// provider id has no registered GitProvider, or the delivery names no
+		// git layer. The delivery is rejected before any ingest so unverified
+		// content never reaches the store, and the message is the same for
+		// every cause.
+		writeError(w, http.StatusUnauthorized, "ingest.webhook_invalid", webhookRefusal)
 		return
 	}
 	// spec: §7.3.1 — the local-source authorization rule. A verified
@@ -90,48 +146,45 @@ func (e *LayerEndpoint) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	e.runIngestAndRespond(w, r.WithContext(core.ContextWithWebhookTrigger(r.Context())), cfg, nil)
 }
 
-// webhookLayer loads the layer a delivery names and writes the refusal when
-// there is none. A single-tenant endpoint reads its bound tenant. A
-// multi-tenant endpoint reads the tenant ID from the path, because the
-// delivery carries no caller organization from which §6.3.1 could select one,
-// and requires that tenant to be provisioned and active. A deactivated
-// tenant's rows persist, so the layer read alone would still find its layer;
-// both an unknown and an inactive tenant answer 404 registry.not_found, as a
-// delivery naming no layer does.
+// webhookLayer loads the layer a delivery names. A single-tenant endpoint
+// reads its bound tenant. A multi-tenant endpoint reads the tenant ID from the
+// path, because the delivery carries no caller organization from which §6.3.1
+// could select one, and requires that tenant to be provisioned and active. A
+// deactivated tenant's rows persist, so the layer read alone would still find
+// its layer; an unknown and an inactive tenant report found=false, as a
+// delivery naming no layer does. A store failure is returned as an error.
 //
-// Spec: §7.3.1
-func (e *LayerEndpoint) webhookLayer(w http.ResponseWriter, r *http.Request, id string) (store.LayerConfig, bool) {
+// Spec: §7.3.1 (Inbound webhook refusals)
+func (e *LayerEndpoint) webhookLayer(r *http.Request, id string) (cfg store.LayerConfig, found bool, err error) {
 	ctx := r.Context()
 	tenantID, _ := e.tenant(ctx)
 	if e.multiTenant {
 		tenantID = r.PathValue("tenant")
 		t, err := e.store.GetTenant(ctx, tenantID)
 		if err != nil && !errors.Is(err, store.ErrTenantNotFound) {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
-			return store.LayerConfig{}, false
+			return store.LayerConfig{}, false, err
 		}
 		if err != nil || !t.Active {
-			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
-			return store.LayerConfig{}, false
+			return store.LayerConfig{}, false, nil
 		}
 	}
-	cfg, err := e.store.GetLayerConfig(ctx, tenantID, id)
+	cfg, err = e.store.GetLayerConfig(ctx, tenantID, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.LayerConfig{}, false, nil
+	}
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
-		} else {
-			writeError(w, http.StatusInternalServerError, "registry.unavailable", err.Error())
-		}
-		return store.LayerConfig{}, false
+		return store.LayerConfig{}, false, err
 	}
-	return cfg, true
+	return cfg, true, nil
 }
 
 // webhookSignatureHeader returns the signature credential for the named
-// GitProvider from the delivery headers. GitHub and Bitbucket sign in
-// X-Hub-Signature-256 / X-Hub-Signature; GitLab sends a shared token in
-// X-Gitlab-Token. A custom provider's deliveries fall back to the GitHub
-// header convention.
+// GitProvider from the delivery headers. GitHub signs in X-Hub-Signature-256,
+// which the github provider reads alone (§7.3.1 Inbound webhook refusals);
+// Bitbucket signs in X-Hub-Signature / X-Hub-Signature-256; GitLab sends a
+// shared token in X-Gitlab-Token. A custom provider's deliveries are read from
+// X-Hub-Signature-256 alone, so a sender cannot steer a provider's check to
+// another hash algorithm through the legacy X-Hub-Signature (sha1) header.
 func webhookSignatureHeader(r *http.Request, provID string) string {
 	switch provID {
 	case "gitlab":
@@ -142,9 +195,6 @@ func webhookSignatureHeader(r *http.Request, provID string) string {
 		}
 		return r.Header.Get("X-Hub-Signature-256")
 	default: // github and custom providers
-		if v := r.Header.Get("X-Hub-Signature-256"); v != "" {
-			return v
-		}
-		return r.Header.Get("X-Hub-Signature")
+		return r.Header.Get("X-Hub-Signature-256")
 	}
 }
