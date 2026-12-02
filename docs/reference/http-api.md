@@ -1118,7 +1118,7 @@ The example uses `granularity=week` and abbreviates the breakdowns and the layer
 | `days`, `from`, `to` | The number of days in the window and its first and last UTC days. |
 | `granularity` | The granularity the series use: the requested one, or the coarser one a long window serves in its place. |
 | `totals` | `loads`, `syncs`, and `search_hits` summed over every row of the window in the covered layers, with `by_client` and `by_harness` breakdowns that map each client name or harness with a non-zero count to its three counts. |
-| `layers` | One entry per covered layer, in the precedence order of the caller's effective view, including a layer with no counts. A layer's counts include artifacts it no longer serves. |
+| `layers` | One entry per covered layer, in the precedence order of the caller's effective view, lowest first, including a layer with no counts. On a registry that does not enforce visibility, the user-defined layers come first, because they rank below the admin-defined layers there ([Copies in several layers](#copies-in-several-layers)). A layer's counts include artifacts it no longer serves. |
 | `artifacts` | One entry per artifact the caller can see in a covered layer, at its current served version, including an artifact with no counts, ordered by `sort` in `order`, by default `loads`, then `syncs`, then `search_hits`, each descending, then by `artifact_id`. A response holds one page of at most `limit` entries. `last_loaded` and `last_synced` are the latest days in the window with a load or a sync, or `null`. |
 | `artifact_count` | The number of entries the `artifacts` list holds across every page. |
 | `next_cursor` | An opaque string that reads the next page when entries remain, or `null` on the last page. Pass it as `cursor` with otherwise the same parameters; a cursor passed with another `sort` or `order` is refused. The cursor records the last entry's sort keys and ID, so an artifact whose counts change between requests can appear on two pages or on none. |
@@ -1889,6 +1889,7 @@ GET /v1/scope/preview
 
 **Notes.**
 
+- `layers` lists the layers of the caller's view, lowest precedence first. On a registry that does not enforce visibility, the user-defined layers come first, because they rank below the admin-defined layers there ([Copies in several layers](#copies-in-several-layers)).
 - Aggregate counts can hint at the existence of restricted content even when no individual artifact is leaked. Operators decide whether to expose this endpoint per tenant.
 
 ---

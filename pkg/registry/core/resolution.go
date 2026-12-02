@@ -163,6 +163,23 @@ func resolve(rows []store.ManifestRecord, rank func(layerID string) layerRank, a
 	return res
 }
 
+// lowestFirst returns the IDs of layers, the layers of the caller's view, in
+// the caller's resolution order read from its lowest entry up: the order in
+// which the reports that list the view's layers name them. For a caller who
+// owns its user-defined layers and sees no other user's, this is the
+// composition order of §4.6, admin-defined layers first.
+//
+// Spec: §4.6 (Resolution order), §3.5, §7.3.5, §8.7
+func lowestFirst(layers []layer.Layer, id layer.Identity) []string {
+	rank := resolutionRanks(layers, id)
+	out := make([]string, len(layers))
+	for i, l := range layers {
+		out[i] = l.ID
+	}
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[j]).higher(rank(out[i])) })
+	return out
+}
+
 // Resolution groups of §4.6, highest first: the user-defined layers the caller
 // owns, the admin-defined layers, every other user-defined layer, a layer the
 // view holds rows of but the layer list does not name, and the empty layer.

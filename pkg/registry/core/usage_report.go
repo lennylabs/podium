@@ -284,10 +284,14 @@ func (r *Registry) usageNow() time.Time {
 	return clock.Real{}.Now().UTC()
 }
 
-// usageLayers returns the caller's effective layers in §4.6 precedence order.
-// A public-mode caller sees every layer. A registry with no layer list, such
-// as one serving a filesystem source, lists the layers of the artifacts the
-// caller can see.
+// usageLayers returns the caller's effective layers in §4.6 precedence order,
+// lowest first: the caller's resolution order read from its last entry up, so
+// a bypass caller, which owns no layer, lists every user-defined layer below
+// the admin-defined layers. A public-mode caller sees every layer. A registry
+// with no layer list, such as one serving a filesystem source, lists the
+// layers of the artifacts the caller can see.
+//
+// Spec: §7.3.5 (Attestation coverage), §8.7, §4.6 (Resolution order)
 func (r *Registry) usageLayers(ctx context.Context, id layer.Identity, served []store.ManifestRecord) []string {
 	resolved := r.resolveLayers(ctx)
 	if r.unfiltered(resolved) {
@@ -306,11 +310,7 @@ func (r *Registry) usageLayers(ctx context.Context, id layer.Identity, served []
 	if !id.IsPublic {
 		eff = layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx))
 	}
-	out := make([]string, len(eff))
-	for i, l := range eff {
-		out[i] = l.ID
-	}
-	return out
+	return lowestFirst(eff, id)
 }
 
 // keepLayers returns the entries of layers that named holds, in the order of

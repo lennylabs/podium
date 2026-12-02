@@ -195,12 +195,12 @@ func (r *Registry) PreviewScope(ctx context.Context, id layer.Identity) (*ScopeP
 	// including layers with zero visible artifacts. Derive it from the
 	// per-request resolved layer list (admin + runtime-registered)
 	// so the order is deterministic and an empty-but-visible layer is not
-	// dropped.
+	// dropped. The order is the caller's resolution order read from its last
+	// entry up, so a bypass caller, which owns no layer, lists every
+	// user-defined layer below the admin-defined layers.
 	resolved := r.resolveLayers(ctx)
 	if !r.unfiltered(resolved) {
-		for _, l := range layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx)) {
-			preview.Layers = append(preview.Layers, l.ID)
-		}
+		preview.Layers = append(preview.Layers, lowestFirst(layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx)), id)...)
 	} else {
 		// No layer config (filesystem-source registry or a bare test core):
 		// report the distinct layers present among visible records, sorted
