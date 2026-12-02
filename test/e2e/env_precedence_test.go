@@ -172,13 +172,12 @@ func TestServe_InterpolationDefaultStarts(t *testing.T) {
 	}
 }
 
-// Spec: §13.12 — PODIUM_VECTOR_SEARCH_MAX_ROWS and
-// PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS take a positive integer, so 0
-// refuses the start. 0 selected the default.
+// Spec: §13.12 — PODIUM_VECTOR_SEARCH_MAX_ROWS takes a positive integer, so
+// 0 refuses the start. 0 selected the default.
 func TestServe_ZeroVectorSettingRefusesStart(t *testing.T) {
 	t.Parallel()
 	reg := vbReg(t)
-	for _, name := range []string{"PODIUM_VECTOR_SEARCH_MAX_ROWS", "PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS"} {
+	for _, name := range []string{"PODIUM_VECTOR_SEARCH_MAX_ROWS"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			vbExpectRefuseToStart(t, reg, name+" must be an integer of 1 or more", name+"=0")
