@@ -17,7 +17,7 @@ import {
   type Verification,
   type VerifyPolicy,
 } from "./delivery.js";
-import { holdsAnchor } from "./attest/syncyaml.js";
+import { holdsAnchor, parseLayerVerification, readLayerVerification } from "./attest/syncyaml.js";
 import { RegistryError } from "./errors.js";
 
 const PODIUM_DIR = ".podium";
@@ -152,11 +152,12 @@ export async function resolveRegistry(
 export interface VerificationOptions {
   verifySignatures?: string;
   verifyKeys?: string;
+  requireLayerVerification?: boolean;
 }
 
 type Env = Record<string, string | undefined>;
 
-interface NodeFs {
+export interface NodeFs {
   fs: FsModule;
   path: PathModule;
 }
@@ -288,6 +289,40 @@ export async function resolveVerification(
 ): Promise<Verification> {
   const node = await loadNodeFs();
   const policy = await resolvePolicy(opts, env, cwd, home, node);
-  if (policy === "never") return { policy, keys: [] };
-  return { policy, keys: await resolveKeys(opts, env, home, node) };
+  const requireLayerVerification = await resolveLayerVerification(opts, env, cwd, home, node);
+  if (policy === "never") return { policy, keys: [], requireLayerVerification };
+  return { policy, keys: await resolveKeys(opts, env, home, node), requireLayerVerification };
+}
+
+// resolveLayerVerification resolves the §4.7.10 layer verification setting in
+// the SDK order: the client's requireLayerVerification, then
+// PODIUM_REQUIRE_LAYER_VERIFICATION, then defaults.require_layer_verification
+// across the §7.5.2 scopes, where the first file that sets the key decides,
+// and then false. An empty value counts as unset, and any other value throws
+// an Error naming the value and its source, never falling through to the
+// next source.
+//
+// Spec: §4.7.10 (Layer verification setting), §7.6.3
+export async function resolveLayerVerification(
+  opts: VerificationOptions,
+  env: Env,
+  cwd: string,
+  home: string | undefined,
+  node: NodeFs | null,
+): Promise<boolean> {
+  if (opts.requireLayerVerification !== undefined) return opts.requireLayerVerification;
+  const fromEnv = parseLayerVerification(env.PODIUM_REQUIRE_LAYER_VERIFICATION ?? "", "PODIUM_REQUIRE_LAYER_VERIFICATION");
+  if (fromEnv.set) return fromEnv.required;
+  if (!node) return false;
+  for (const file of await scopePaths(node.path, cwd, home)) {
+    let text: string;
+    try {
+      text = await node.fs.readFile(file, "utf-8");
+    } catch {
+      continue;
+    }
+    const setting = readLayerVerification(text, file);
+    if (setting.set) return setting.required;
+  }
+  return false;
 }

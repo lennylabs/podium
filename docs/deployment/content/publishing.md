@@ -299,7 +299,7 @@ A marketplace target is one entry under `targets:` in `sync.yaml`, alongside any
 | `harnesses` | The harness set. Each must be a publish target. |
 | `commit_message` | A Go template rendered with the change count and timestamp into `$PODIUM_COMMIT_MESSAGE`. |
 | `identity` | The effective-view principal the render runs as. Inherited from `defaults.identity` when unset. See [Publishing identity](#publishing-identity-and-the-effective-view). |
-| `plugins` | The plugin list: a `name`, an optional `description` carried into the per-plugin manifest and the root marketplace entry, and a scope filter (`include`, `exclude`, and `type`). |
+| `plugins` | The plugin list: a `name`, an optional `description` carried into the per-plugin manifest and the root marketplace entry, and a scope filter (`include`, `exclude`, and `type`). A plugin `include` that ends in `@layer:<layer-ref>` renders that layer's copy of each matching ID, as a `podium sync` include does; a plugin `exclude` with a layer qualifier is refused with `config.invalid`, and two qualified includes that select two layers for one ID refuse the render. |
 | `workflow` | The `prepare` and `publish` command lists Podium runs around the render. A `kind: workspace` target accepts `workflow` too, as [Workflows on workspace targets](#workflows-on-workspace-targets) describes. |
 
 The marketplace fields (`harnesses`, `git`, `commit_message`, `identity`, and `plugins`) are valid only on a `kind: marketplace` entry. `workflow` is valid on either kind.

@@ -33,6 +33,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -206,10 +207,14 @@ type config struct {
 	harness   string
 	cacheDir  string
 	cacheMode string
-	// resolutionTTL bounds how long a cached `(id, "latest")` resolution is
-	// served before it is treated as a miss (§6.5 "TTL 30s by default").
-	// Pinned versions are immutable and ignore this. Sourced from
-	// PODIUM_CACHE_RESOLUTION_TTL_SECONDS; 0 disables expiry.
+	// resolutionTTL bounds how long a cached bare `latest`, bare pin, or
+	// layer-qualified `latest` or range resolution is revalidated with a
+	// HEAD; an expired one is resolved again with a conditional GET that
+	// carries the stored entity tag (§6.5 "30 seconds by default").
+	// A layer-qualified exact version or content hash is immutable and
+	// ignores it, and the offline modes serve a present entry whatever its
+	// age. Sourced from PODIUM_CACHE_RESOLUTION_TTL_SECONDS; 0 disables
+	// expiry.
 	resolutionTTL    time.Duration
 	materializeRoot  string
 	sessionToken     string
@@ -246,6 +251,14 @@ type config struct {
 	tokenKeychainName string
 	verifyPolicy      sign.VerificationPolicy
 	signatureProvider string
+	// requireLayerVerificationValue is the §4.7.10 layer verification
+	// setting as the flag, the configuration file, or
+	// PODIUM_REQUIRE_LAYER_VERIFICATION gave it, empty when none did;
+	// loadConfig resolves it into requireLayerVerification.
+	requireLayerVerificationValue string
+	// requireLayerVerification makes every load refuse a version 2 delivery
+	// record, as a load that names a layer does (§4.7.10).
+	requireLayerVerification bool
 	// verifier is the §4.7.9 verification material, resolved once by
 	// loadConfig through resolveVerifier. It is nil exactly when verifyPolicy
 	// is never, where sign.EnforceVerification never touches the provider;
@@ -341,6 +354,9 @@ func loadConfig(paths systemPaths) (*config, error) {
 		// defaults.verify_signatures across the §7.5.2 scopes, then always);
 		// an empty value here means "env did not set it."
 		verifyPolicy: sign.VerificationPolicy(os.Getenv("PODIUM_VERIFY_SIGNATURES")),
+		// §4.7.10: the flag and the configuration file take precedence
+		// over the variable, and an empty value counts as unset.
+		requireLayerVerificationValue: os.Getenv(synccfg.RequireLayerVerificationEnv),
 		// §6.2: the registry-managed key is the default provider, so a
 		// standalone consumer verifies against the key file its registry
 		// generated with no configuration.
@@ -414,6 +430,13 @@ func loadConfig(paths systemPaths) (*config, error) {
 	// validated; otherwise defaults.verify_signatures from the §7.5.2 file
 	// scopes applies; otherwise always. An unknown value refuses to start so
 	// a typo cannot silently disable signature enforcement.
+	// Spec: §4.7.10 (Layer verification setting) — an invalid value from
+	// any source refuses the start, as an invalid signature policy does.
+	requireV3, lerr := synccfg.ResolveLayerVerification(c.requireLayerVerificationValue, cwd, home)
+	if lerr != nil {
+		return nil, lerr
+	}
+	c.requireLayerVerification = requireV3
 	if err := resolveVerifyPolicy(c, cwd, home); err != nil {
 		return nil, err
 	}
@@ -1537,94 +1560,108 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	if rec := s.overlayMatch(id); rec != nil {
 		return s.loadArtifactFromOverlay(rec, args)
 	}
-	request := &attest.Request{ID: id, Pin: version}
+	request := s.loadRequest(id, version, args)
+	// The layer reference of a qualified request names its cache keys
+	// (§6.5); a bare request reaches the copy through its own entry.
+	qualRef := layerRefOf(request.Layer)
+	// Spec: §6.5 (Resolution cache) — a bare `latest`, a bare pin, and a
+	// layer-qualified `latest` or range expire after the TTL, because the
+	// copy they resolve to can change. An expired entry is resolved again
+	// rather than discarded: always-revalidate skips the HEAD shortcut for
+	// it and sends a conditional GET with the stored entity tag, so the
+	// registry resolves the reference afresh and answers an unchanged copy
+	// with 304. The offline modes serve a present entry whatever its age.
+	// cached returns the record a cache delivery may serve for the request:
+	// the copy its entry resolves to, read from the delivery directory only
+	// when the directory holds the record the entry confirms (§6.5).
+	cached := func(now time.Time, allowStale bool) (*loadArtifactResponse, cachedRef, bool) {
+		c, ok := s.resolutions.resolveCopy(id, version, qualRef, now, s.cfg.resolutionTTL, allowStale)
+		if !ok {
+			return nil, c, false
+		}
+		rec, err := s.cachedCopy(c, id)
+		return rec, c, err == nil
+	}
 
 	// §6.5 cache modes: in offline-first / offline-only modes, try
 	// the resolution + content cache before going to the network.
 	now := time.Now()
-	ttl := s.cfg.resolutionTTL
 	if (s.cfg.cacheMode == "offline-first" || s.cfg.cacheMode == "offline-only") && id != "" {
 		// §6.5: both offline modes serve a present resolution rather than
 		// revalidating it. offline-first is "use cached resolution and content
 		// if present; only call the registry on miss" and offline-only "never
 		// call the registry; cache only", so a present-but-stale `latest`
 		// resolution is served without a registry call. The resolution TTL
-		// governs HEAD revalidation, which the spec scopes to always-revalidate
-		// ("Revalidated via HEAD on hit when PODIUM_CACHE_MODE=always-revalidate").
-		// A genuine miss (no entry at all) still falls through to the registry
-		// in offline-first. Pinned versions are immutable and never expire.
-		if hash, ok := s.resolutions.Resolve(id, version, now, ttl, true); ok {
+		// governs the entries a reachable registry revalidates, in
+		// always-revalidate below. A genuine miss (no entry, or an entry
+		// whose record the directory no longer holds) still falls through
+		// to the registry in offline-first, with no validator.
+		if rec, _, ok := cached(now, true); ok {
 			opts := deliverOpts{harness: harnessFromArgs(s.cfg.harness, args), destination: destFromArgs(args), request: request}
 			if s.cfg.cacheMode == "offline-first" {
-				if out, served := s.cachedOrRefetch(hash, id, args, opts); served {
-					return out
-				}
-			} else if cached, cerr := s.loadArtifactFromCache(hash, id); cerr == nil {
-				// §6.5: offline-only never calls the registry, so a cached
-				// record that fails the §4.7.9 policy is refused with
-				// materialize.signature_invalid rather than refetched.
-				return s.deliverLoadArtifact(*cached, opts)
+				return s.cachedOrRefetch(*rec, args, opts)
 			}
+			// §6.5: offline-only never calls the registry, so a cached
+			// record that fails the §4.7.9 policy is refused with
+			// materialize.signature_invalid rather than refetched.
+			return s.deliverLoadArtifact(*rec, opts)
 		}
 		if s.cfg.cacheMode == "offline-only" {
 			return errorResult(errOfflineCacheMiss.Error())
 		}
 	}
 
-	// §6.5 always-revalidate: HEAD-revalidate the cached resolution on a hit.
-	// When the registry confirms the content hash is unchanged, serve the
-	// cached content instead of downloading the full manifest + resources. A
-	// changed hash or a HEAD failure falls through to a full fetch.
+	// §6.5 always-revalidate: within its time to live, a cached resolution
+	// is revalidated with a HEAD. When the full entity tag of the HEAD
+	// equals the tag the entry stores, serve the cached content instead of
+	// downloading the full manifest + resources. The tag covers the content
+	// hash, the layer, the ingest time, overrides, the record version, and
+	// the attestation members, so any change, a HEAD failure, or an entry
+	// that stores no tag falls through to a full fetch.
 	if s.cfg.cacheMode == "always-revalidate" && id != "" {
-		if hash, ok := s.resolutions.Resolve(id, version, now, ttl, true); ok && s.cache.has(hash) && !s.cache.hasDeprecationWarning(hash, id) {
-			if freshHash, scope, herr := s.headContentHash("/v1/load_artifact", args); herr == nil && freshHash == hash {
-				// Revalidated: restart the `latest` TTL window once the
-				// cached record passes verification.
-				if out, served := s.cachedOrRefetch(hash, id, args, deliverOpts{
+		if rec, c, ok := cached(now, false); ok && c.members.DeprecationWarning == "" && c.members.ETag != "" {
+			if tag, scope, herr := s.headETag("/v1/load_artifact", args); herr == nil && tag == c.members.ETag {
+				// Revalidated: restart the TTL window once the cached record
+				// passes verification.
+				return s.cachedOrRefetch(*rec, args, deliverOpts{
 					harness:     harnessFromArgs(s.cfg.harness, args),
 					destination: destFromArgs(args),
-					resolution:  &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
+					resolution:  &resolutionWrite{ID: id, Version: version, Layer: qualRef, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
 					request:     request,
-				}); served {
-					return out
-				}
+				})
 			}
 		}
 	}
 
-	// §12 ETag caching of immutable artifact versions: when the bridge
-	// already holds the content for the resolved (id, version), send its
-	// content-hash ETag as If-None-Match. A 304 lets the registry confirm the
-	// artifact is unchanged without re-sending the manifest body or
-	// re-presigning resources, and the bridge serves from cache. A cache miss
-	// or any other (id, version) sends no validator and fetches normally.
-	condHash := ""
-	if id != "" {
-		if h, ok := s.resolutions.Resolve(id, version, now, ttl, true); ok && s.cache.has(h) && !s.cache.hasDeprecationWarning(h, id) {
-			condHash = h
-		}
+	// §6.5, §7.2: when the entry confirms a cached record, an expired entry
+	// included, send the entity tag it stores as If-None-Match. A 304 lets
+	// the registry confirm the copy is unchanged without re-sending the
+	// manifest body or re-presigning resources, and the bridge serves from
+	// cache. A miss sends no validator and fetches normally.
+	condRec, condRef, condOK := cached(now, true)
+	if condOK && condRef.members.DeprecationWarning != "" {
+		condOK = false
 	}
-	body, etag, notModified, scope, err := s.fetchJSONConditional("/v1/load_artifact", args, s.cache.validator(condHash, id))
+	validator := ""
+	if condOK {
+		validator = validatorFor(condRef.hash, condRef.members.ETag)
+	}
+	body, etag, notModified, scope, err := s.fetchJSONConditional("/v1/load_artifact", args, validator)
 	// Spec: §7.2 — a 304 whose entity tag names another content hash does not
 	// confirm the cached record, so it is a miss answered with a full load.
-	if err == nil && notModified && etag != "" && !tagNamesHash(etag, condHash) {
+	if err == nil && notModified && (!condOK || (etag != "" && !tagNamesHash(etag, condRef.hash))) {
 		notModified = false
 		body, etag, _, scope, err = s.fetchJSONConditional("/v1/load_artifact", args, "")
 	}
 	if err == nil && notModified {
-		// Revalidated: restart the `latest` TTL window once the cached
-		// record passes verification.
-		if out, served := s.cachedOrRefetch(condHash, id, args, deliverOpts{
+		// Revalidated: restart the TTL window once the cached record
+		// passes verification.
+		return s.cachedOrRefetch(*condRec, args, deliverOpts{
 			harness:     harnessFromArgs(s.cfg.harness, args),
 			destination: destFromArgs(args),
-			resolution:  &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
+			resolution:  &resolutionWrite{ID: id, Version: version, Layer: qualRef, Session: s.effectiveSessionID(args), Now: now, RefreshOnly: true, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
 			request:     request,
-		}); served {
-			return out
-		}
-		// The cache entry disappeared between the conditional request and the
-		// read; refetch unconditionally so the host still gets the artifact.
-		body, etag, _, scope, err = s.fetchJSONConditional("/v1/load_artifact", args, "")
+		})
 	}
 	if err != nil {
 		// spec: §6.9 — distinguish a registry that could not be reached (a
@@ -1636,7 +1673,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 		// carries the registry's structured §6.10 envelope, which must pass
 		// through unchanged rather than being relabeled retryable.
 		if isRegistryUnreachable(err) {
-			if out, served := s.degradedCacheFallback(id, version, now, args); served {
+			if out, served := s.degradedCacheFallback(request, now, args); served {
 				return out
 			}
 			return s.unreachableCacheMiss(err)
@@ -1660,6 +1697,7 @@ func (s *mcpServer) deliverFreshLoad(body []byte, etag string, scope callScope, 
 	}
 	resp.ETag = etag
 	id, version := argsIDAndVersion(args)
+	request := s.loadRequest(id, version, args)
 	// §6.5: deliverLoadArtifact records the (id, version) → content_hash
 	// resolution only after the response passes verification, so a refused
 	// response leaves the index unchanged.
@@ -1668,9 +1706,55 @@ func (s *mcpServer) deliverFreshLoad(body []byte, etag string, scope callScope, 
 		destination:     destFromArgs(args),
 		refresh:         s.largeResourceRefresher(args),
 		manifestRefresh: s.manifestBodyRefresher(args),
-		resolution:      &resolutionWrite{ID: id, Version: version, Session: s.effectiveSessionID(args), Now: now, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
-		request:         &attest.Request{ID: id, Pin: version},
+		resolution:      &resolutionWrite{ID: id, Version: version, Layer: layerRefOf(request.Layer), Session: s.effectiveSessionID(args), Now: now, Scope: scope.cache, MarkScope: scope.mark, Scoped: true},
+		request:         request,
 	})
+}
+
+// loadRequest is the request a load_artifact call sends: the trimmed ID and
+// pin, the layer argument verbatim, and the configured §4.7.10 layer
+// verification setting, which the §4.7.11 binding compares the record with.
+//
+// Spec: §4.7.10, §4.7.11 (Request binding), §5 (Layer in load_artifact)
+func (s *mcpServer) loadRequest(id, pin string, args map[string]any) *attest.Request {
+	return &attest.Request{ID: id, Pin: pin, Layer: argLayer(args), RequireLayerVerification: s.cfg.requireLayerVerification}
+}
+
+// argLayer returns the layer argument of a load_artifact call, empty when
+// absent. The value is a raw layer ID, so it is not trimmed: a layer ID may
+// hold white space, and the binding compares the value sent.
+func argLayer(args map[string]any) string {
+	v, ok := args["layer"]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprintf("%v", v)
+}
+
+// layerRefOf returns the §4.2 layer reference of a layer a request names,
+// empty for a request that names none.
+func layerRefOf(layerID string) string {
+	if layerID == "" {
+		return ""
+	}
+	return version.EncodeLayerRef(layerID)
+}
+
+// copyRefOf returns the layer component that keys the §6.5 cache entries,
+// the delivery directory, the revision mark, and the session reference of a
+// verified record: the §4.2 layer reference of the layer a version 3 record
+// frames, and the reserved component for a version 2 record, which attests
+// no layer, whatever its layer member holds.
+//
+// Spec: §6.5 (Resolution cache, Content cache, Revision marks)
+func copyRefOf(resp loadArtifactResponse) string {
+	if resp.RecordVersion == version.DeliveryRecordV3 {
+		return version.EncodeLayerRef(resp.Layer)
+	}
+	return revmark.ReservedLayer
 }
 
 // parseLoadArtifact decodes a 2xx /v1/load_artifact body by the §4.7.10
@@ -1715,8 +1799,19 @@ func applyServed(served version.Served) (loadArtifactResponse, error) {
 		DeliveryHash:      served.Hash,
 		DeliverySignature: served.Signature,
 		Resources:         resourcesAsStrings(served.Inline),
+		RecordVersion:     rec.RecordVersion,
 	}
-	if err := memberValue(served.Members, "layer", &resp.Layer); err != nil {
+	// Spec: §4.7.10 — a version 3 record frames the layer, so its layer is
+	// the attested one; the layer member of a version 2 body lies outside
+	// the record and is read by exact name like the other members below.
+	if rec.RecordVersion == version.DeliveryRecordV3 {
+		resp.Layer = rec.Layer
+	} else if err := memberValue(served.Members, "layer", &resp.Layer); err != nil {
+		return loadArtifactResponse{}, err
+	}
+	// Spec: §7.2 (Other response members), §5 — overrides lies outside the
+	// record and reaches the model as served.
+	if err := memberValue(served.Members, "overrides", &resp.Overrides); err != nil {
 		return loadArtifactResponse{}, err
 	}
 	// Spec: §4.7.11 — the attestation check reads the member as served.
@@ -1786,31 +1881,26 @@ func memberValue(m map[string]json.RawMessage, name string, dst any) error {
 // verifies the response again and replaces the cached record. The failing
 // record is never delivered, including when the refetch fails, so a delivery
 // signature cached before a key rotation cannot outlive the retired key. Any
-// other verification failure is returned as the refusal it is. The bool is
-// false only when the cache holds no record, and the caller then continues as
-// on any cache miss.
+// other verification failure is returned as the refusal it is.
 //
 // Spec: §6.5, §4.7.9, §4.7.10, §7.4
-func (s *mcpServer) cachedOrRefetch(hash, id string, args map[string]any, opts deliverOpts) (any, bool) {
-	cached, err := s.loadArtifactFromCache(hash, id)
-	if err != nil {
-		return nil, false
-	}
-	verr := s.verifyCachedRecord(*cached, opts)
+func (s *mcpServer) cachedOrRefetch(cached loadArtifactResponse, args map[string]any, opts deliverOpts) any {
+	id := cached.ID
+	verr := s.verifyCachedRecord(cached, opts)
 	if verr == nil {
-		return s.deliverLoadArtifact(*cached, opts), true
+		return s.deliverLoadArtifact(cached, opts)
 	}
 	if !cacheMiss(verr) {
-		return verifyFailureResult(verr, id), true
+		return verifyFailureResult(verr, id)
 	}
 	body, etag, _, scope, ferr := s.fetchJSONConditional("/v1/load_artifact", args, "")
 	if ferr != nil {
 		if isRegistryUnreachable(ferr) {
-			return s.unreachableCacheMiss(ferr), true
+			return s.unreachableCacheMiss(ferr)
 		}
-		return errorResultFrom(ferr), true
+		return errorResultFrom(ferr)
 	}
-	return s.deliverFreshLoad(body, etag, scope, args, time.Now()), true
+	return s.deliverFreshLoad(body, etag, scope, args, time.Now())
 }
 
 // verifyCachedRecord runs the §6.6 step-2 checks on a copy of a cached record,
@@ -1842,19 +1932,20 @@ func cacheMiss(err error) bool {
 // the bool is false so the caller returns network.registry_unreachable.
 //
 // Spec: §7.4, §6.5, §4.7.9
-func (s *mcpServer) degradedCacheFallback(id, version string, now time.Time, args map[string]any) (any, bool) {
+func (s *mcpServer) degradedCacheFallback(request *attest.Request, now time.Time, args map[string]any) (any, bool) {
+	id := request.ID
 	if s.cfg.cacheMode != "always-revalidate" || id == "" {
 		return nil, false
 	}
-	hash, ok := s.resolutions.Resolve(id, version, now, s.cfg.resolutionTTL, true)
+	c, ok := s.resolutions.resolveCopy(id, request.Pin, layerRefOf(request.Layer), now, s.cfg.resolutionTTL, true)
 	if !ok {
 		return nil, false
 	}
-	cached, err := s.loadArtifactFromCache(hash, id)
+	cached, err := s.cachedCopy(c, id)
 	if err != nil {
 		return nil, false
 	}
-	opts := deliverOpts{harness: harnessFromArgs(s.cfg.harness, args), destination: destFromArgs(args), request: &attest.Request{ID: id, Pin: version}}
+	opts := deliverOpts{harness: harnessFromArgs(s.cfg.harness, args), destination: destFromArgs(args), request: request}
 	if verr := s.verifyCachedRecord(*cached, opts); cacheMiss(verr) {
 		return nil, false
 	}
@@ -1957,8 +2048,11 @@ type deliverOpts struct {
 // the served ingest time that checkFreshness accepted; deliverLoadArtifact
 // sets it on a fresh `latest` load.
 type resolutionWrite struct {
-	ID          string
-	Version     string
+	ID      string
+	Version string
+	// Layer is the §4.2 layer reference of the layer the request named,
+	// empty for a request that named none.
+	Layer       string
 	Session     string
 	Now         time.Time
 	RefreshOnly bool
@@ -1982,27 +2076,72 @@ type resolutionWrite struct {
 // served record's ID, which is the key checkFreshness compared under, so the
 // mark that advances is the mark that was compared.
 func (s *mcpServer) writeResolution(w *resolutionWrite, resp loadArtifactResponse) {
+	if w == nil {
+		return
+	}
+	ref := copyRefOf(resp)
+	mark := s.markKey(w.MarkScope, ref, resp.ID)
 	switch {
-	case w == nil:
 	case w.RefreshOnly:
-		if w.Version == "" {
-			if w.Scoped {
-				// The revalidated delivery restarts the TTL and records a
-				// use of the mark in one transaction (§6.5).
-				s.resolutions.refreshLatestAndTouch(w.Scope, w.ID, s.markKey(w.MarkScope, resp.ID), w.Now)
-			} else {
-				s.resolutions.RefreshLatest(w.ID, w.Now)
-			}
-			s.noteCachedSession(w, resp)
-		}
+		s.refreshResolution(w, resp, mark)
 	case w.Version == "" && w.Scoped:
-		s.resolutions.PutLatestAdvancingIn(w.Scope, s.markKey(w.MarkScope, resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
+		s.resolutions.putLatestIn(w.Scope, w.Layer != "", mark, w.Session, w.ID, resp.Version, resp.ContentHash, membersOf(resp), w.Revision, w.Now)
+		if w.Layer == "" {
+			s.logLayerChange(w, resp, mark)
+		}
 	case w.Version == "":
-		s.resolutions.PutLatestAdvancing(s.markKey(w.MarkScope, resp.ID), w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
+		s.resolutions.PutLatestAdvancing(mark, w.Session, w.ID, resp.Version, resp.ContentHash, w.Revision, w.Now)
 	case w.Scoped:
-		s.resolutions.putVersionIn(w.Scope, w.ID, w.Version, resp.ContentHash, w.Now)
+		s.resolutions.putVersionIn(w.Scope, w.ID, w.Layer != "", ref, w.Version, resp.ContentHash, membersOf(resp), w.Now)
 	default:
 		s.resolutions.PutVersion(w.ID, w.Version, resp.ContentHash, w.Now)
+	}
+}
+
+// refreshResolution restarts the TTL of the entry a revalidated cached
+// delivery answered. A `latest` delivery also records a use of its mark and
+// the session reference, in the same transaction (§6.5); a pin whose entry
+// expires, a bare pin or a layer-qualified range, only restarts its TTL, and
+// an immutable layer-qualified pin has none to restart.
+//
+// Spec: §6.5 (Resolution cache, Revision marks)
+func (s *mcpServer) refreshResolution(w *resolutionWrite, resp loadArtifactResponse, mark revmark.Key) {
+	key := resolutionKey(w.Scope, w.ID, w.Version)
+	if w.Layer != "" {
+		key = copyKey(w.Scope, w.ID, w.Layer, w.Version)
+	}
+	switch {
+	case w.Version == "" && w.Scoped:
+		// The revalidated delivery restarts the TTL and records a use of
+		// the mark in one transaction (§6.5).
+		s.resolutions.refreshAndTouch(key, mark, w.Now)
+	case w.Version == "":
+		s.resolutions.RefreshLatest(w.ID, w.Now)
+	case w.Scoped && (w.Layer == "" || !immutablePin(w.Version)):
+		s.resolutions.refreshKey(key, w.Now)
+		return
+	default:
+		return
+	}
+	s.noteCachedSession(w, resp)
+	if w.Layer == "" {
+		s.logLayerChange(w, resp, mark)
+	}
+}
+
+// logLayerChange writes a line on standard error when the serving layer of
+// an accepted version 3 answer to a `latest` request that named no layer
+// differs from the layer of the previous such answer for the artifact under
+// the same credential scope, so an operator sees a move between copies. A
+// version 2 answer attests no layer and is neither compared nor recorded.
+//
+// Spec: §6.5 (Revision marks), §4.6 (Same-ID copies)
+func (s *mcpServer) logLayerChange(w *resolutionWrite, resp loadArtifactResponse, mark revmark.Key) {
+	if w.Layer != "" || resp.RecordVersion != version.DeliveryRecordV3 {
+		return
+	}
+	if previous, changed := s.resolutions.noteServingLayer(mark, resp.Layer); changed {
+		log.Printf("podium-mcp: %s: served from layer %q (was %q)", resp.ID, resp.Layer, previous)
 	}
 }
 
@@ -2020,7 +2159,7 @@ func (s *mcpServer) noteCachedSession(w *resolutionWrite, resp loadArtifactRespo
 	if err != nil {
 		return
 	}
-	s.resolutions.NoteSession(s.markKey(w.MarkScope, resp.ID), w.Session, rev)
+	s.resolutions.NoteSession(s.markKey(w.MarkScope, copyRefOf(resp), resp.ID), w.Session, rev)
 }
 
 // checkFreshness compares the ingest time served on a fresh `latest` answer
@@ -2038,7 +2177,16 @@ func (s *mcpServer) noteCachedSession(w *resolutionWrite, resp loadArtifactRespo
 // Spec: §6.5, §4.7.10
 func (s *mcpServer) checkFreshness(resp loadArtifactResponse, scope, session string) (uint64, map[string]any) {
 	served, perr := revmark.ParseRevision(resp.ArtifactRevision)
-	ref, hasRef := s.resolutions.Reference(s.markKey(scope, resp.ID), session)
+	// Spec: §6.5 — a version 3 answer is compared under the key of its
+	// layer; a version 2 answer attests no layer, so it is compared with the
+	// greatest value of every layer, the reserved key included.
+	var ref uint64
+	var hasRef bool
+	if resp.RecordVersion == version.DeliveryRecordV3 {
+		ref, hasRef = s.resolutions.Reference(s.markKey(scope, copyRefOf(resp), resp.ID), session)
+	} else {
+		ref, hasRef = s.resolutions.ReferenceAnyLayer(s.markKey(scope, revmark.ReservedLayer, resp.ID), session)
+	}
 	if perr == nil && (!hasRef || served >= ref) {
 		return served, nil
 	}
@@ -2073,15 +2221,16 @@ func (s *mcpServer) effectiveSessionID(args map[string]any) string {
 	return s.sessionID
 }
 
-// markKey returns the §6.5 revision-mark key for id under the configured
-// registry and scope, the revision-mark scope of the registry call whose
-// answer is compared or recorded. The scope comes from the credential attached
-// to that call (scopesOf), never from one read again afterwards, so it is
-// always known and a rotation during the call does not move the answer.
+// markKey returns the §6.5 revision-mark key for id and the layer component
+// layerRef under the configured registry and scope, the revision-mark scope
+// of the registry call whose answer is compared or recorded. The scope comes
+// from the credential attached to that call (scopesOf), never from one read
+// again afterwards, so it is always known and a rotation during the call
+// does not move the answer. layerRef is copyRefOf the answer.
 //
 // Spec: §6.5 (Revision marks)
-func (s *mcpServer) markKey(scope, id string) revmark.Key {
-	return revmark.Key{Scope: scope, Registry: revmark.NormalizeRegistry(s.cfg.registry), ArtifactID: id}
+func (s *mcpServer) markKey(scope, layerRef, id string) revmark.Key {
+	return revmark.Key{Scope: scope, Registry: revmark.NormalizeRegistry(s.cfg.registry), ArtifactID: id, Layer: layerRef}
 }
 
 // cacheVerifiedRecord writes a verified record to the §6.5 content cache: the
@@ -2094,20 +2243,18 @@ func (s *mcpServer) cacheVerifiedRecord(resp loadArtifactResponse) error {
 	if err := s.cache.putExtras(resp.ContentHash, cacheExtras{SkillRaw: resp.SkillRaw}); err != nil {
 		return err
 	}
-	return s.cache.putDelivery(resp.ContentHash, resp.ID, deliveryFiles{
-		Frontmatter:        resp.Frontmatter,
-		Body:               resp.ManifestBody,
-		DeliveryHash:       resp.DeliveryHash,
-		DeliverySignature:  resp.DeliverySignature,
-		Sensitivity:        resp.Sensitivity,
-		ArtifactRevision:   resp.ArtifactRevision,
-		Version:            resp.Version,
-		Type:               resp.Type,
-		Deprecated:         resp.Deprecated,
-		ReplacedBy:         resp.ReplacedBy,
-		DeprecationWarning: resp.DeprecationWarning,
-		ETag:               resp.ETag,
-		Attestations:       string(resp.Attestations),
+	return s.cache.putDelivery(resp.ContentHash, copyRefOf(resp), resp.ID, deliveryFiles{
+		RecordVersion:     resp.RecordVersion,
+		Layer:             resp.Layer,
+		Frontmatter:       resp.Frontmatter,
+		Body:              resp.ManifestBody,
+		DeliveryHash:      resp.DeliveryHash,
+		DeliverySignature: resp.DeliverySignature,
+		Sensitivity:       resp.Sensitivity,
+		ArtifactRevision:  resp.ArtifactRevision,
+		Version:           resp.Version,
+		Type:              resp.Type,
+		Attestations:      string(resp.Attestations),
 	})
 }
 
@@ -2231,7 +2378,11 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 	// delivery check, the §4.7.9 policy, and the §4.4.1 gates, so no cache
 	// path persists a value the verification did not pass.
 	if err := s.cacheVerifiedRecord(resp); err != nil {
-		return errorResult("cache: " + err.Error())
+		// A verified answer is delivered whether or not the cache can keep
+		// it. The resolution is still recorded, so the revision mark
+		// advances; its entry names a record the cache does not hold, which
+		// a later lookup misses.
+		log.Printf("podium-mcp: cache: not caching %s: %v", resp.ID, err)
 	}
 	s.writeResolution(o.resolution, resp)
 
@@ -2344,6 +2495,7 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 		"materialized_at": materialized,
 	}
 	addDeprecationMembers(result, resp)
+	addLayerMembers(result, resp)
 	// §4.7.11: a failure of the attestation check under warn is delivered
 	// with its warning text.
 	if len(resp.attestationWarnings) > 0 {
@@ -2419,7 +2571,8 @@ func deliveryRecordOf(resp loadArtifactResponse) version.DeliveryRecord {
 	for path, link := range resp.LargeResources {
 		linkHashes[path] = link.ContentHash
 	}
-	return version.DeliveryRecord{
+	rec := version.DeliveryRecord{
+		RecordVersion:    resp.RecordVersion,
 		ID:               resp.ID,
 		Version:          resp.Version,
 		Type:             resp.Type,
@@ -2431,6 +2584,11 @@ func deliveryRecordOf(resp loadArtifactResponse) version.DeliveryRecord {
 		SkillRaw:         resp.SkillRaw,
 		Resources:        version.ResourceHashes(resourcesAsBytes(resp.Resources), linkHashes),
 	}
+	// Spec: §4.7.10 — only a version 3 record frames the layer.
+	if resp.RecordVersion == version.DeliveryRecordV3 {
+		rec.Layer = resp.Layer
+	}
+	return rec
 }
 
 // hookManifest returns the manifest the configured hooks receive (§6.6): the
@@ -2623,6 +2781,15 @@ func (s *mcpServer) loadArtifactFromOverlay(rec *filesystem.ArtifactRecord, args
 // the §4.7.4 warning and the upgrade target in the tool output.
 //
 // Spec: §5 (Deprecation in the load_artifact result), §4.7.4
+func addLayerMembers(result map[string]any, resp loadArtifactResponse) {
+	if resp.Layer != "" {
+		result["layer"] = resp.Layer
+	}
+	if len(resp.Overrides) > 0 {
+		result["overrides"] = resp.Overrides
+	}
+}
+
 func addDeprecationMembers(result map[string]any, resp loadArtifactResponse) {
 	if resp.Deprecated {
 		result["deprecated"] = true
@@ -2665,9 +2832,16 @@ type loadArtifactResponse struct {
 	// SkillRaw is the verbatim SKILL.md for a type: skill artifact (§4.3.4),
 	// delivered so materialization reproduces the authored skill file exactly
 	// rather than reconstructing it from ARTIFACT.md frontmatter plus body.
-	SkillRaw    string `json:"skill_raw,omitempty"`
-	Layer       string `json:"layer,omitempty"`
-	Sensitivity string `json:"sensitivity,omitempty"`
+	SkillRaw string `json:"skill_raw,omitempty"`
+	// Layer is the layer of the served copy: the layer a version 3 record
+	// frames, which the delivery hash covers, or the layer member of a
+	// version 2 body, which lies outside the record. RecordVersion is the
+	// record version the body carries, 2 or 3, and Overrides the §7.2
+	// overrides member, outside the record.
+	Layer         string   `json:"layer,omitempty"`
+	RecordVersion int      `json:"-"`
+	Overrides     []string `json:"overrides,omitempty"`
+	Sensitivity   string   `json:"sensitivity,omitempty"`
 	// Resources holds the decoded inline resource bodies. applyServed fills it
 	// from version.ParseLoadResponse, which decodes resources_base64 values, and
 	// fetchLargeResources merges each fetched large resource into it.
@@ -2933,6 +3107,10 @@ func (s *mcpServer) newRegistryRequest(method, path string, args map[string]any)
 		if k == "harness" {
 			continue
 		}
+		// §7.2: an empty layer is treated as absent, so none is sent.
+		if k == "layer" && argLayer(args) == "" {
+			continue
+		}
 		q.Set(k, fmt.Sprintf("%v", v))
 	}
 	// §3.3 / §4.7.6 — correlate every meta-tool call in this bridge
@@ -2971,6 +3149,13 @@ func (s *mcpServer) newRegistryRequest(method, path string, args map[string]any)
 	}
 	// §7.2.2: name the client software on every control-plane request.
 	req.Header.Set(audit.ClientHeader, s.client(s.callHarness(path, args)).Header())
+	// Spec: §4.7.10 (Record version negotiation) — every load asks for a
+	// version 3 delivery record, on GET and HEAD alike, so a HEAD computes
+	// the entity tag of the record version a GET would serve. A registry
+	// before 0.8.0 ignores the header and serves version 2.
+	if path == "/v1/load_artifact" {
+		req.Header.Set(deliveryRecordHeader, "3")
+	}
 	// Spec: §8.1 — a call with no span context sends its generated trace ID
 	// here, so the registry's audit record shares it; a call with one sends
 	// it in the traceparent the otelhttp transport injects.
@@ -3070,15 +3255,23 @@ func (s *mcpServer) fetchJSON(path string, args map[string]any) ([]byte, error) 
 	return body, nil
 }
 
-// headContentHash issues an authenticated HEAD against the registry to
-// revalidate a cached resolution without downloading the manifest body or
-// presigning resources (§6.5 always-revalidate). It returns the registry's
-// current content hash for the requested (id, version).
 // deprecationWarningHeader is the §7.2 header a registry HEAD revalidation
 // carries when the load returns a §4.7.4 deprecation warning.
 const deprecationWarningHeader = "X-Podium-Deprecation-Warning"
 
-func (s *mcpServer) headContentHash(path string, args map[string]any) (hash string, scope callScope, err error) {
+// deliveryRecordHeader is the §7.2 request header that selects the delivery
+// record version.
+const deliveryRecordHeader = "X-Podium-Delivery-Record"
+
+// headETag issues an authenticated HEAD against the registry to revalidate a
+// cached resolution without downloading the manifest body or presigning
+// resources (§6.5 always-revalidate). It returns the full entity tag the
+// registry computes for the requested load, which the caller compares with
+// the tag the resolution entry of the reference stores; an empty tag
+// confirms nothing.
+//
+// Spec: §6.5 (Resolution cache), §7.2 (Response caching)
+func (s *mcpServer) headETag(path string, args map[string]any) (tag string, scope callScope, err error) {
 	req, err := s.newRegistryRequest(http.MethodHead, path, args)
 	if err != nil {
 		return "", callScope{}, err
@@ -3104,7 +3297,7 @@ func (s *mcpServer) headContentHash(path string, args map[string]any) (hash stri
 	if resp.Header.Get(deprecationWarningHeader) != "" {
 		return "", scope, nil
 	}
-	return resp.Header.Get("X-Podium-Content-Hash"), scope, nil
+	return resp.Header.Get("ETag"), scope, nil
 }
 
 // proxyGet forwards a GET meta-tool call to the registry. spec: §12 — the
@@ -3227,6 +3420,9 @@ func (s *mcpServer) currentToken() string {
 // we never expire entries.
 type contentCache struct {
 	dir string
+	// rename publishes a written record; nil means os.Rename. A test sets
+	// it to make publishing fail.
+	rename func(oldpath, newpath string) error
 }
 
 func newContentCache(dir string) (*contentCache, error) {
@@ -3250,10 +3446,14 @@ func (c *contentCache) put(hash, frontmatter, body string, resources map[string]
 	if err := os.MkdirAll(bucket, 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(bucket, "frontmatter"), []byte(frontmatter), 0o644); err != nil {
+	// Every file goes through a temporary file in the bucket root and a
+	// rename, so a failed or concurrent write never leaves a truncated file
+	// that a reader of the bucket would take for the cached content. The
+	// temporary files stay out of resources/, which a reader walks whole.
+	if err := writeFileAtomicIn(bucket, filepath.Join(bucket, "frontmatter"), []byte(frontmatter)); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(bucket, "body"), []byte(body), 0o644); err != nil {
+	if err := writeFileAtomicIn(bucket, filepath.Join(bucket, "body"), []byte(body)); err != nil {
 		return err
 	}
 	for path, content := range resources {
@@ -3261,7 +3461,7 @@ func (c *contentCache) put(hash, frontmatter, body string, resources map[string]
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(dest, []byte(content), 0o644); err != nil {
+		if err := writeFileAtomicIn(bucket, dest, []byte(content)); err != nil {
 			return err
 		}
 	}
@@ -3285,7 +3485,7 @@ func (c *contentCache) putExtras(hash string, ex cacheExtras) error {
 		return nil
 	}
 	bucket := filepath.Join(c.dir, sanitizeHash(hash))
-	return os.WriteFile(filepath.Join(bucket, "skill_raw"), []byte(ex.SkillRaw), 0o644)
+	return writeFileAtomicIn(bucket, filepath.Join(bucket, "skill_raw"), []byte(ex.SkillRaw))
 }
 
 // deliveryFiles is the per-ID part of a verified §4.7.10 delivery record: the
@@ -3296,6 +3496,15 @@ func (c *contentCache) putExtras(hash string, ex cacheExtras) error {
 // pinned different parents, in the merged document itself, so these files
 // live under a per-ID directory rather than beside the bucket-level bytes.
 type deliveryFiles struct {
+	// RecordVersion and Layer are the record version of the cached record
+	// and the layer a version 3 record frames, which a cache-served load
+	// frames in its delivery check. The members that depend on the
+	// caller's view are kept in the scoped resolution entry instead
+	// (entryMembers).
+	//
+	// Spec: §6.5 (Content cache), §4.7.10
+	RecordVersion     int
+	Layer             string
 	Frontmatter       string
 	Body              string
 	DeliveryHash      string
@@ -3312,18 +3521,6 @@ type deliveryFiles struct {
 	// Spec: §6.5, §6.6, §4.7.10
 	Version string
 	Type    string
-	// Deprecated, ReplacedBy, and DeprecationWarning are the §7.2 deprecation
-	// members of the cached response. They depend on the ID and on the
-	// versions the caller could see, so they live with the per-ID files, and
-	// an offline load serves them as cached (§6.5).
-	Deprecated         bool
-	ReplacedBy         string
-	DeprecationWarning string
-	// ETag is the entity tag of the response the record came from, empty for
-	// a record cached before the cache kept it.
-	//
-	// Spec: §7.2
-	ETag string
 	// Attestations is the raw attestations member of the cached response,
 	// empty when it carried none. A delivery from the cache re-runs the
 	// §4.7.11 check on it.
@@ -3332,47 +3529,209 @@ type deliveryFiles struct {
 	Attestations string
 }
 
-// putDelivery writes d under delivery/<deliverySegment(id)>/ in the bucket
-// for hash, with an id file holding the canonical ID verbatim so a reader can
-// refuse a directory another ID's record occupies. The signature,
-// sensitivity, artifact_revision, version, and type files are written even
-// when empty. Call only with a record that passed verification.
-func (c *contentCache) putDelivery(hash, id string, d deliveryFiles) error {
+// putDelivery writes d as one record of the copy of layerRef and id in the
+// bucket for hash: the files of the record go into a directory
+// delivery/<deliverySegment(layerRef, id)>/<recordName>/, named by the
+// delivery hash and the attestation members, with an id file holding the
+// canonical ID verbatim so a reader can refuse a record of another ID, and a
+// layer file and a record_version file so a reader can refuse a record of
+// another copy. The signature, sensitivity, artifact_revision, version, and
+// type files are written even when empty. Call only with a record that
+// passed verification.
+//
+// The record is written into a fresh temporary directory and published with
+// one rename, so a reader, in this process or in another one that shares
+// the cache directory, sees a record whole or not at all, and two writers
+// never mix their files. Publishing removes the other records of the copy,
+// so the directory holds the record of the latest write (§6.5 Resolution
+// cache); a lookup whose entry names a removed record is a miss.
+//
+// Spec: §6.5 (Content cache, Resolution cache)
+func (c *contentCache) putDelivery(hash, layerRef, id string, d deliveryFiles) error {
 	if c.dir == "" || hash == "" {
 		return nil
 	}
-	dir := filepath.Join(c.dir, sanitizeHash(hash), "delivery", deliverySegment(id))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	seg := filepath.Join(c.dir, sanitizeHash(hash), "delivery", deliverySegment(layerRef, id))
+	if err := os.MkdirAll(seg, 0o755); err != nil {
 		return err
 	}
-	for name, content := range map[string]string{
-		"id":                  id,
-		"frontmatter":         d.Frontmatter,
-		"body":                d.Body,
-		"delivery_hash":       d.DeliveryHash,
-		"delivery_signature":  d.DeliverySignature,
-		"sensitivity":         d.Sensitivity,
-		"artifact_revision":   d.ArtifactRevision,
-		"version":             d.Version,
-		"type":                d.Type,
-		"deprecated":          boolFile(d.Deprecated),
-		"replaced_by":         d.ReplacedBy,
-		"deprecation_warning": d.DeprecationWarning,
-		"attestations":        d.Attestations,
-	} {
+	tmp, err := os.MkdirTemp(seg, stagingPrefix+"*")
+	if err != nil {
+		return err
+	}
+	if err := writeRecordFiles(tmp, id, d); err != nil {
+		_ = os.RemoveAll(tmp)
+		return err
+	}
+	name := recordName(d.DeliveryHash, json.RawMessage(d.Attestations))
+	if err := c.publishRecord(seg, tmp, name, recordFiles(id, d)); err != nil {
+		_ = os.RemoveAll(tmp)
+		return err
+	}
+	pruneRecords(seg, name, time.Now())
+	return nil
+}
+
+// stagingPrefix starts the name of a directory a writer has not published:
+// a record being written, or a published record being replaced. Readers
+// never name such a directory, and pruning leaves it to its writer until it
+// is older than stagingMaxAge.
+const stagingPrefix = ".staging-"
+
+// stagingMaxAge is the age after which a staging directory is taken for the
+// leftover of a writer that stopped, and removed.
+const stagingMaxAge = 10 * time.Minute
+
+// writeRecordFiles writes the files of the record d of id into dir.
+func writeRecordFiles(dir, id string, d deliveryFiles) error {
+	for name, content := range recordFiles(id, d) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			return err
 		}
 	}
-	// The entity tag is written through a temporary file and a rename, so a
-	// reader never sees a partial tag.
-	return writeFileAtomic(filepath.Join(dir, "etag"), []byte(d.ETag))
+	return nil
+}
+
+// recordFileNames are the files of a published record. A writer writes
+// every one of them, empty ones included, so a reader that finds one absent
+// is reading a record being removed and misses (readDeliveryFiles).
+var recordFileNames = []string{
+	"record_version", "layer", "id", "frontmatter", "body", "delivery_hash",
+	"delivery_signature", "sensitivity", "artifact_revision", "version", "type", "attestations",
+}
+
+// recordFiles returns the content of each file of the record d of id, keyed
+// by the names in recordFileNames.
+func recordFiles(id string, d deliveryFiles) map[string]string {
+	// A record that names no version is a version 2 record, and only a
+	// version 3 record frames a layer the directory may keep.
+	recordVersion, layer := version.DeliveryRecordV2, ""
+	if d.RecordVersion == version.DeliveryRecordV3 {
+		recordVersion, layer = version.DeliveryRecordV3, d.Layer
+	}
+	return map[string]string{
+		"record_version":     strconv.Itoa(recordVersion),
+		"layer":              layer,
+		"id":                 id,
+		"frontmatter":        d.Frontmatter,
+		"body":               d.Body,
+		"delivery_hash":      d.DeliveryHash,
+		"delivery_signature": d.DeliverySignature,
+		"sensitivity":        d.Sensitivity,
+		"artifact_revision":  d.ArtifactRevision,
+		"version":            d.Version,
+		"type":               d.Type,
+		"attestations":       d.Attestations,
+	}
+}
+
+// holdsRecord reports whether dir holds every file of a record with exactly
+// the contents files gives.
+func holdsRecord(dir string, files map[string]string) bool {
+	for name, content := range files {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(b) != content {
+			return false
+		}
+	}
+	return true
+}
+
+// recordName is the directory name of the record with deliveryHash and the
+// attestation members attestations: the hexadecimal SHA-256 digest of the
+// two, with the members in compact form, so a lookup finds the record its
+// entry confirms by name alone.
+//
+// Spec: §6.5 (Resolution cache)
+func recordName(deliveryHash string, attestations json.RawMessage) string {
+	var compact bytes.Buffer
+	if len(attestations) > 0 && json.Compact(&compact, attestations) != nil {
+		compact.Reset()
+		compact.Write(attestations)
+	}
+	sum := sha256.Sum256([]byte(deliveryHash + "\x00" + compact.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// publishRecord renames the written directory tmp to name in seg. A record
+// already published under name that holds the same files is kept, and tmp
+// is discarded: a rename does not replace a directory that holds files on
+// any platform the cache runs on, and moving a record aside fails on
+// Windows while another process holds one of its files open. A record
+// under name that differs, as one with another signature or one that a
+// stopped writer left partly removed, is moved aside first and replaced.
+// Two records under one name share their delivery hash, which frames every
+// file but the signature, so a reader that reads across the swap reads one
+// record's content; between the two renames a reader misses. A concurrent
+// writer of the same name can take the slot between them, which is retried
+// a bounded number of times.
+func (c *contentCache) publishRecord(seg, tmp, name string, files map[string]string) error {
+	rename := c.rename
+	if rename == nil {
+		rename = os.Rename
+	}
+	final := filepath.Join(seg, name)
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = rename(tmp, final); err == nil {
+			return nil
+		}
+		if _, serr := os.Stat(final); serr != nil {
+			continue
+		}
+		if holdsRecord(final, files) {
+			_ = os.RemoveAll(tmp)
+			return nil
+		}
+		// tmp is a name MkdirTemp made unique, so the record moved aside
+		// takes a name no other writer uses, under the staging prefix.
+		aside := tmp + ".replaced-" + strconv.Itoa(attempt)
+		if rename(final, aside) == nil {
+			defer func() { _ = os.RemoveAll(aside) }()
+		}
+	}
+	return err
+}
+
+// pruneRecords removes from seg every entry but the record named keep,
+// leaving the staging directories younger than stagingMaxAge to the writers
+// that own them. The work is bounded by the entries of one copy's
+// directory, which a write leaves at one record and the staging
+// directories of concurrent writers. Removal failures are left for a later
+// write, since a reader of a record removed or left behind reads a whole
+// record or misses.
+func pruneRecords(seg, keep string, now time.Time) {
+	entries, err := os.ReadDir(seg)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.Name() == keep {
+			continue
+		}
+		if strings.HasPrefix(e.Name(), stagingPrefix) {
+			info, err := e.Info()
+			if err != nil || now.Sub(info.ModTime()) < stagingMaxAge {
+				continue
+			}
+		}
+		_ = os.RemoveAll(filepath.Join(seg, e.Name()))
+	}
 }
 
 // writeFileAtomic writes data to path through a temporary file in the same
 // directory and a rename.
 func writeFileAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	return writeFileAtomicIn(filepath.Dir(path), path, data)
+}
+
+// writeFileAtomicIn is writeFileAtomic with the temporary file in tmpDir,
+// which must be on the file system of path so the rename stays atomic.
+func writeFileAtomicIn(tmpDir, path string, data []byte) error {
+	// The temporary name is short and fixed rather than derived from the
+	// target's, so a target whose name is near the file system's limit
+	// (255 bytes on the common ones) can still be written.
+	tmp, err := os.CreateTemp(tmpDir, ".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -3393,18 +3752,9 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-// boolFile is the content of a delivery file that records a boolean: "true",
-// or empty for false.
-func boolFile(b bool) string {
-	if b {
-		return "true"
-	}
-	return ""
-}
-
-// validator returns the If-None-Match value of a revalidation of id's cached
-// record under hash: the entity tag the registry returned with it, or the
-// content-hash entity tag for a record cached before the cache kept the tag.
+// validatorFor returns the If-None-Match value of a revalidation of the
+// cached record under hash: tag, the entity tag the resolution entry stores
+// (§6.5), or the content-hash entity tag when the entry stores none.
 // The registry's tag of a version that carries attestation members covers
 // them, so only the stored tag can be answered 304 for such a version. A
 // kept tag is sent only in a form the registry writes for hash: a planted
@@ -3412,12 +3762,9 @@ func boolFile(b bool) string {
 // with a line break would fail the request.
 //
 // Spec: §7.2
-func (c *contentCache) validator(hash, id string) string {
-	if c.dir != "" && hash != "" {
-		b, err := os.ReadFile(filepath.Join(c.dir, sanitizeHash(hash), "delivery", deliverySegment(id), "etag"))
-		if err == nil && tagNamesHash(string(b), hash) {
-			return string(b)
-		}
+func validatorFor(hash, tag string) string {
+	if tagNamesHash(tag, hash) {
+		return tag
 	}
 	return contentHashETag(hash)
 }
@@ -3451,28 +3798,23 @@ func tagNamesHash(tag, hash string) bool {
 	return true
 }
 
-// hasDeprecationWarning reports whether the cached record of id under hash
-// carries a §4.7.4 deprecation warning. A revalidation that reports no
-// warning cannot confirm such a record, because the warning it carries no
-// longer applies (§6.5), so the caller refetches instead of sending a
-// validator.
-func (c *contentCache) hasDeprecationWarning(hash, id string) bool {
-	if c.dir == "" || hash == "" {
-		return false
-	}
-	b, err := os.ReadFile(filepath.Join(c.dir, sanitizeHash(hash), "delivery", deliverySegment(id), "deprecation_warning"))
-	return err == nil && len(b) > 0
-}
-
-// deliverySegment maps a canonical artifact ID to the directory name its
-// delivery files live under: the lowercase hex SHA-256 of the ID's bytes. A
-// canonical ID contains "/" and may contain "_", so a separator-replacing
-// mapping is not injective, and an encoding that keeps the ID's bytes in one
-// path component exceeds the 255-byte component limit for a long ID. The
-// digest is one fixed-length component for every input, and the id file
-// putDelivery writes resolves the residual collision.
-func deliverySegment(id string) string {
-	sum := sha256.Sum256([]byte(id))
+// deliverySegment maps a copy of a canonical artifact ID to the directory
+// name its delivery files live under: the lowercase hex SHA-256 of the
+// layer component, a NUL byte, and the ID. The layer component is the §4.2
+// layer reference of the layer a version 3 record frames, or the reserved
+// component for a version 2 record (copyRefOf). Two copies can share a
+// content hash and differ in their delivery record, so each keeps its own
+// directory. A canonical ID contains "/" and may contain "_", so a
+// separator-replacing mapping is not injective, and an encoding that keeps
+// the ID's bytes in one path component exceeds the 255-byte component limit
+// for a long ID. The digest is one fixed-length component for every input,
+// and the id and layer files putDelivery writes resolve the residual
+// collision. A directory an earlier release wrote, named by the ID alone, is
+// never read.
+//
+// Spec: §6.5 (Content cache)
+func deliverySegment(layerRef, id string) string {
+	sum := sha256.Sum256([]byte(layerRef + "\x00" + id))
 	return hex.EncodeToString(sum[:])
 }
 

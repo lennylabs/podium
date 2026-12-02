@@ -13,7 +13,7 @@ func batchCases() []batchCase {
 		e.refuse = true
 		return batchCase{name: name, entries: []entrySpec{first, e, last}}
 	}
-	return []batchCase{
+	return append(recordVersionBatchCases(first, last), []batchCase{
 		{name: "text, base64, and presigned references", entries: []entrySpec{okEntry(rule("batch-mixed"),
 			inlineRef("a.md", "text\n"), base64Ref("b.bin", "\x00\xfb\xff"), linkRef("c.bin", digest("large\n")))}},
 		around("path in two references", okEntry(rule("batch-dup"), inlineRef("a.md", "a\n"), inlineRef("a.md", "a\n"))),
@@ -50,5 +50,5 @@ func batchCases() []batchCase {
 			ref{"big.bin", digest("large\n"), linkRef("big.bin", digest("large\n")).obj.set("inline", str("not the body"))})}},
 		{name: "body that is not UTF-8", entries: []entrySpec{first, last}, refuse: true,
 			raw: func(b []byte) []byte { return bytes.Replace(b, []byte("Body of"), []byte("Body\xff of"), 1) }},
-	}
+	}...)
 }

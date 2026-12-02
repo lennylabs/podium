@@ -32,14 +32,21 @@ func workingDir() string {
 }
 
 // reportDeliveryConfigError prints err as prefix + "error: <message>" and
-// returns true when err is a delivery-check resolution failure. The message is
-// the resolution failure itself, so it leads with
-// config.signature_provider_unavailable or PODIUM_VERIFY_SIGNATURES must be.
+// returns true when err is a delivery-check or layer verification resolution
+// failure, or a scope the run refuses as configuration (§7.5.1). The message
+// is the failure itself, so it leads with config.signature_provider_unavailable,
+// PODIUM_VERIFY_SIGNATURES must be, the layer verification setting must be,
+// or config.invalid.
 func reportDeliveryConfigError(err error, prefix string) bool {
 	var cfgErr *sync.DeliveryConfigError
-	if !errors.As(err, &cfgErr) {
-		return false
+	if errors.As(err, &cfgErr) {
+		fmt.Fprintf(os.Stderr, "%serror: %v\n", prefix, cfgErr)
+		return true
 	}
-	fmt.Fprintf(os.Stderr, "%serror: %v\n", prefix, cfgErr)
-	return true
+	var scopeErr *sync.ScopeError
+	if errors.As(err, &scopeErr) {
+		fmt.Fprintf(os.Stderr, "%serror: %v\n", prefix, scopeErr)
+		return true
+	}
+	return false
 }

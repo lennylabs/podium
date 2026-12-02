@@ -48,7 +48,7 @@ _PROFILE = ("struct", {"include": ("slice", STRING), "exclude": ("slice", STRING
                        "target": STRING, "harness": STRING, "min_server_version": STRING})
 _DEFAULTS = ("struct", {**{k: STRING for k in ("registry", "harness", "target", "profile", "identity",
                                                "verify_signatures", "on_unparseable", "min_server_version")},
-                        "attestation": NODE})
+                        "attestation": NODE, "require_layer_verification": NODE})
 SYNC_CONFIG = ("struct", {"defaults": _DEFAULTS, "listing_budgets": NODE,
                           "profiles": ("map", STRING, _PROFILE), "targets": ("slice", _TARGET)})
 

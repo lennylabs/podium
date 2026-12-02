@@ -170,6 +170,11 @@ func verifyFailureResult(err error, requestedID string) map[string]any {
 	if f.Constraint != "" {
 		details["constraint"] = f.Constraint
 	}
+	// Spec: §6.10 — the delivery_record constraint carries served and
+	// required beside it.
+	for k, v := range f.Details() {
+		details[k] = v
+	}
 	retryable, suggested := bridgeCodeMeta(f.Code)
 	msg := strings.TrimPrefix(f.Error(), f.Code)
 	msg = strings.TrimPrefix(strings.TrimPrefix(msg, " ("+f.Constraint+")"), ": ")

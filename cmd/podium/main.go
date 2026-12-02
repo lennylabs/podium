@@ -35,6 +35,7 @@ import (
 	overlaypkg "github.com/lennylabs/podium/pkg/overlay"
 	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/sync"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 func main() {
@@ -462,8 +463,9 @@ func syncCmd(args []string) int {
 		Delivery:       newSyncDeliveryCheck(ws),
 		// The setting has no effect on a server source, which reports no
 		// drop (§13.11.3).
-		OnUnparseable: onUnparseablePolicy,
-		Attestation:   newSyncAttestation(ws),
+		OnUnparseable:     onUnparseablePolicy,
+		Attestation:       newSyncAttestation(ws),
+		LayerVerification: newSyncLayerVerification(ws),
 	}
 	if *watch {
 		return runWatchLoop(syncOpts, overlayPath, budget, *asJSON)
@@ -485,6 +487,7 @@ func syncCmd(args []string) int {
 	} else {
 		printHuman(res, *dryRun)
 	}
+	reportLayerChanges(os.Stderr, res.LayerChanges)
 	// Spec: §13.11.3, §7.5.8 — a drop and a listing report are written on
 	// standard error, so the --json envelope on standard output stays valid. A
 	// drop fails the sync, and so does a listing report under `check: error`.
@@ -549,6 +552,7 @@ func runWatchLoop(opts sync.Options, overlay string, budget sync.EffectiveListin
 		} else {
 			printHuman(ev.Result, opts.DryRun)
 		}
+		reportLayerChanges(os.Stderr, ev.Result.LayerChanges)
 		// Spec: §13.11.4, §7.5.8 — each reported cycle that dropped an artifact
 		// or failed its listing under `check: error` counts toward the exit
 		// status on interrupt. A cycle whose event the watcher discarded on
@@ -653,6 +657,8 @@ func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, 
 	// Spec: §7.5.2 — the delivery-check policy is discovered from the config
 	// file's workspace, the same workspace PlanMultiTarget receives.
 	delivery := newSyncDeliveryCheck(workspace)
+	// Spec: §4.7.10 — and the layer verification setting.
+	layers := newSyncLayerVerification(workspace)
 	// Spec: §7.5 (Author attestation) — so is the consumer trust policy,
 	// which --check loads as a sync start does.
 	attestation := newSyncAttestation(workspace)
@@ -668,9 +674,9 @@ func runMultiTargetSync(configPath, registryOverride, onUnparseableFlag string, 
 		var rerr error
 		switch p.Kind {
 		case sync.KindMarketplace:
-			rerr = runMarketplaceTarget(ctx, p, delivery, attestation, dryRun, check, asJSON)
+			rerr = runMarketplaceTarget(ctx, p, targetChecks{delivery, attestation, layers}, dryRun, check, asJSON)
 		default:
-			rerr = runWorkspaceTarget(ctx, p, targetChecks{delivery, attestation}, budgets[i], cacheMode, onUnparseable, dryRun, check, asJSON)
+			rerr = runWorkspaceTarget(ctx, p, targetChecks{delivery, attestation, layers}, budgets[i], cacheMode, onUnparseable, dryRun, check, asJSON)
 		}
 		// Spec: §7.5 — a resolution refusal is the same for every later
 		// target, so the run stops at the refused target and exits 2.
@@ -723,17 +729,18 @@ func runWorkspaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targ
 		}
 	}
 	res, err := sync.Run(sync.Options{
-		LockStaleAfter: syncLockStaleAfter,
-		RegistryPath:   p.Registry,
-		Target:         abs,
-		AdapterID:      p.Harness,
-		DryRun:         dryRun || check,
-		Profile:        p.Profile,
-		Scope:          p.Scope,
-		CacheMode:      cacheMode,
-		Delivery:       checks.delivery,
-		OnUnparseable:  onUnparseable,
-		Attestation:    checks.attestation,
+		LockStaleAfter:    syncLockStaleAfter,
+		RegistryPath:      p.Registry,
+		Target:            abs,
+		AdapterID:         p.Harness,
+		DryRun:            dryRun || check,
+		Profile:           p.Profile,
+		Scope:             p.Scope,
+		CacheMode:         cacheMode,
+		Delivery:          checks.delivery,
+		OnUnparseable:     onUnparseable,
+		Attestation:       checks.attestation,
+		LayerVerification: checks.layers,
 	})
 	if err != nil {
 		return err
@@ -755,6 +762,7 @@ func runWorkspaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targ
 	} else {
 		printHuman(res, dryRun)
 	}
+	reportLayerChanges(os.Stderr, res.LayerChanges)
 	if runWorkflow {
 		// Spec: §7.5.2 — $PODIUM_CHANGED reports whether the sync altered the bytes
 		// on disk of a compared path (a materialized path or a prior-lock
@@ -812,7 +820,7 @@ func droppedErr(dropped bool) error {
 // server source renders the anonymous public view. Under check the runner
 // validates the resolved output and returns before the prepare clone or the
 // render, so no tree is written.
-func runMarketplaceTarget(ctx context.Context, p sync.MultiTargetPlan, delivery sync.DeliveryCheckFunc, attestation sync.AttestationFunc, dryRun, check, asJSON bool) error {
+func runMarketplaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targetChecks, dryRun, check, asJSON bool) error {
 	out := sync.ResolvedOutput{
 		ID:            p.ID,
 		Registry:      p.Registry,
@@ -840,15 +848,16 @@ func runMarketplaceTarget(ctx context.Context, p sync.MultiTargetPlan, delivery 
 		token = readPublishToken(out.Registry)
 	}
 	res, err := sync.RunMarketplace(ctx, sync.RunOptions{
-		Output:      out,
-		Token:       token,
-		Workdir:     workdir,
-		DryRun:      dryRun,
-		Check:       check,
-		Stdout:      marketplaceStdout(asJSON),
-		Stderr:      os.Stderr,
-		Delivery:    delivery,
-		Attestation: attestation,
+		Output:            out,
+		Token:             token,
+		Workdir:           workdir,
+		DryRun:            dryRun,
+		Check:             check,
+		Stdout:            marketplaceStdout(asJSON),
+		Stderr:            os.Stderr,
+		Delivery:          checks.delivery,
+		Attestation:       checks.attestation,
+		LayerVerification: checks.layers,
 	})
 	if err != nil {
 		return err
@@ -969,8 +978,8 @@ func syncOverrideCmd(args []string) int {
 	registry := fs.String("registry", "", "registry URL or filesystem path (default: sync.yaml)")
 	harness := fs.String("harness", "", "harness adapter (default: PODIUM_HARNESS, lock, sync.yaml, then none)")
 	var add, remove stringSliceFlag
-	fs.Var(&add, "add", "artifact id to materialize on top of the profile (repeatable)")
-	fs.Var(&remove, "remove", "artifact id to drop from the profile (repeatable)")
+	fs.Var(&add, "add", "artifact id, or <id>@layer:<layer-ref> for one layer's copy, to materialize on top of the profile (repeatable)")
+	fs.Var(&remove, "remove", "bare artifact id to drop from the profile (repeatable)")
 	reset := fs.Bool("reset", false, "clear all toggles")
 	dryRun := fs.Bool("dry-run", false, "resolve and report; write nothing")
 	onUnparseableFlag := fs.String("on-unparseable", "", onUnparseableUsage)
@@ -1020,11 +1029,13 @@ func syncOverrideCmd(args []string) int {
 		Target:         abs,
 		Add:            []string(add), Remove: []string(remove),
 		Reset: *reset, DryRun: *dryRun,
-		RegistryPath:  registryPath,
-		AdapterID:     harnessID,
-		Delivery:      newSyncDeliveryCheck(workingDir()),
-		OnUnparseable: onUnparseable,
-		Attestation:   newSyncAttestation(workingDir()),
+		RegistryPath:      registryPath,
+		AdapterID:         harnessID,
+		Delivery:          newSyncDeliveryCheck(workingDir()),
+		OnUnparseable:     onUnparseable,
+		Attestation:       newSyncAttestation(workingDir()),
+		LayerVerification: newSyncLayerVerification(workingDir()),
+		Token:             overrideToken(registryPath, *dryRun),
 	})
 	if err != nil {
 		// Spec: §7.5 — the resolution refusal arrives wrapped as
@@ -1255,7 +1266,9 @@ func formatToggles(toggles []sync.LockToggle) string {
 	}
 	out := []string{}
 	for _, t := range toggles {
-		out = append(out, t.ID)
+		// Spec: §7.5.5 — a toggle that records a layer prints its
+		// qualified reference.
+		out = append(out, version.Reference{ID: t.ID, Layer: t.Layer}.String())
 	}
 	return strings.Join(out, ", ")
 }
@@ -1580,6 +1593,8 @@ func artifactShow(args []string) int {
 	// spec: §7.6.1 — podium artifact show flags --version and --session-id.
 	version := fs.String("version", "", "specific version (default: latest)")
 	sessionID := fs.String("session-id", "", "session id for consistent latest resolution")
+	// Spec: §7.6.1, §4.6 — --layer loads that layer's copy of the ID.
+	layerID := fs.String("layer", "", "layer ID whose copy to load (default: the highest-precedence layer you can see that holds the ID)")
 	// spec: §7.6.1 — --json emits the structured {id, version, content_hash,
 	// frontmatter, body} envelope; the default prints the markdown body with
 	// frontmatter at the top.
@@ -1604,6 +1619,9 @@ func artifactShow(args []string) int {
 	if *sessionID != "" {
 		params["session_id"] = *sessionID
 	}
+	if *layerID != "" {
+		params["layer"] = *layerID
+	}
 	body := mustGetJSON(*registry, "/v1/load_artifact", params)
 	// §6.6: a manifest document above the inline cutoff arrives by URL, so
 	// resolve the channel once before either printer reads the inline fields.
@@ -1626,6 +1644,7 @@ func artifactShow(args []string) int {
 	// spec: §7.6.1, §7.2 — in the default output the registry-asserted
 	// package digest goes to standard error, so standard output stays the
 	// manifest document.
+	printLayer(os.Stderr, body)
 	printPackageDigest(os.Stderr, body)
 	printAttestations(os.Stderr, body)
 	printArtifactHuman(body)
@@ -2105,12 +2124,15 @@ func printDomainSearchHuman(body []byte) {
 // before the lock file is committed (spec: §7.5, §14.11). The envelope also
 // carries `listing`, the §7.5.8 listing report, which is null when rep is nil.
 func printJSON(res *sync.Result, rep *sync.ListingReport) {
+	// Spec: §7.5 — overrides is the entry's overridden layers in the form
+	// of the §7.2 member, absent when the entry overrides no layer.
 	type artOut struct {
-		ID          string `json:"id"`
-		Version     string `json:"version"`
-		ContentHash string `json:"content_hash"`
-		Type        string `json:"type"`
-		Layer       string `json:"layer"`
+		ID          string   `json:"id"`
+		Version     string   `json:"version"`
+		ContentHash string   `json:"content_hash"`
+		Type        string   `json:"type"`
+		Layer       string   `json:"layer"`
+		Overrides   []string `json:"overrides,omitempty"`
 	}
 	type scopeOut struct {
 		Include []string `json:"include"`
@@ -2137,7 +2159,7 @@ func printJSON(res *sync.Result, rep *sync.ListingReport) {
 		Listing:   listingOut(rep),
 	}
 	for _, a := range res.Artifacts {
-		env.Artifacts = append(env.Artifacts, artOut{ID: a.ID, Version: a.Version, ContentHash: a.ContentHash, Type: a.Type, Layer: a.Layer})
+		env.Artifacts = append(env.Artifacts, artOut{ID: a.ID, Version: a.Version, ContentHash: a.ContentHash, Type: a.Type, Layer: a.Layer, Overrides: a.Overrides})
 	}
 	b, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {

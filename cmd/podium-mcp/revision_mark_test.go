@@ -23,7 +23,7 @@ func putLatest(r *resolutionCache, id, version, contentHash string, now time.Tim
 }
 
 func testMarkKey(id string) revmark.Key {
-	return revmark.Key{Registry: "https://registry.acme.com", ArtifactID: id}
+	return revmark.Key{Registry: "https://registry.acme.com", ArtifactID: id, Layer: revmark.ReservedLayer}
 }
 
 // latestVersion returns the semver the (id, "latest") entry resolves to.
@@ -120,7 +120,7 @@ func TestResolutionCache_SessionReferences(t *testing.T) {
 		t.Error("NoteSession wrote a mark for team/b")
 	}
 	// Another registry shares no entry with the first.
-	other := revmark.Key{Registry: "https://other.acme.com", ArtifactID: "team/a"}
+	other := revmark.Key{Registry: "https://other.acme.com", ArtifactID: "team/a", Layer: revmark.ReservedLayer}
 	if _, ok := r.Reference(other, "s1"); ok {
 		t.Error("a second registry read the first registry's references")
 	}

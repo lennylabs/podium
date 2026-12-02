@@ -24,7 +24,7 @@ import (
 func genResponse(t *testing.T, h *sh.Harness, id, typ, fm, skillRaw string, resources map[string]string, bundles map[string][]byte) map[string]any {
 	t.Helper()
 	resp := map[string]any{
-		"id": id, "version": "1.0.0", "type": typ, "layer": "team",
+		"id": id, "version": "1.0.0", "type": typ, "layer": "team", "delivery_record": 3,
 		"manifest_body": "body\n", "frontmatter": fm,
 		"artifact_revision": "2025-01-01T00:00:00.000000Z",
 	}

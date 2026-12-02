@@ -147,23 +147,33 @@ func TestResources_ReadNotFound(t *testing.T) {
 	}
 }
 
-func TestArtifactIDFromResourceURI(t *testing.T) {
+// Spec: §5.0, §4.2 (Layer-qualified references) — resources/read accepts
+// the serving copy's URI and a URI that names a layer in the canonical
+// encoding, and refuses a pin, a malformed qualifier, and an empty part.
+func TestArtifactFromResourceURI(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		uri string
-		id  string
-		ok  bool
+		uri, id, layer string
+		ok             bool
 	}{
-		{"podium://artifact/finance/close/checklist", "finance/close/checklist", true},
-		{"podium://artifact/x", "x", true},
-		{"podium://artifact/", "", false},
-		{"podium://other/x", "", false},
-		{"", "", false},
+		{"podium://artifact/finance/close/checklist", "finance/close/checklist", "", true},
+		{"podium://artifact/x", "x", "", true},
+		{"podium://artifact/finance/ap/pay-invoice@layer:team-finance", "finance/ap/pay-invoice", "team-finance", true},
+		{"podium://artifact/finance/ap/pay-invoice@layer:acme%2Flegal%20team", "finance/ap/pay-invoice", "acme/legal team", true},
+		{"podium://artifact/x@layer:team%2ffinance", "", "", false},
+		{"podium://artifact/x@layer:team%2Dfinance", "", "", false},
+		{"podium://artifact/x@1.0.0", "", "", false},
+		{"podium://artifact/x@layer:a@1.0.0", "", "", false},
+		{"podium://artifact/x@layer:", "", "", false},
+		{"podium://artifact/x@", "", "", false},
+		{"podium://artifact/", "", "", false},
+		{"podium://other/x", "", "", false},
+		{"", "", "", false},
 	}
 	for _, c := range cases {
-		id, ok := artifactIDFromResourceURI(c.uri)
-		if id != c.id || ok != c.ok {
-			t.Errorf("%q: got (%q,%v), want (%q,%v)", c.uri, id, ok, c.id, c.ok)
+		id, layer, ok := artifactFromResourceURI(c.uri)
+		if id != c.id || layer != c.layer || ok != c.ok {
+			t.Errorf("%q: got (%q,%q,%v), want (%q,%q,%v)", c.uri, id, layer, ok, c.id, c.layer, c.ok)
 		}
 	}
 }

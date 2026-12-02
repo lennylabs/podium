@@ -58,6 +58,9 @@ def test_response_vectors(case):
         return
     served = _verify_response(body, fetched)
     assert served.hash == case["served_hash"]
+    # Spec: §4.7.10 — the record version and the layer the record frames.
+    assert served.record["record_version"] == case["record_version"]
+    assert served.record["layer"] == case.get("layer", "")
     # Every vector signature is made with the vector seed, so an ok record
     # also passes the always policy under the vector public key.
     _delivery.check_delivery(served, _delivery.Verification(_delivery.POLICY_ALWAYS, tuple(_PUBLIC_KEYS)))
@@ -85,6 +88,8 @@ def test_batch_vectors(case):
         assert entry.error is None, entry.error
         _delivery.check_delivery(entry.served, _delivery.Verification(_delivery.POLICY_NEVER))
         assert entry.served.hash == want["served_hash"]
+        assert entry.served.record["record_version"] == want["record_version"]
+        assert entry.served.record["layer"] == want.get("layer", "")
 
 
 @_cases("base64")

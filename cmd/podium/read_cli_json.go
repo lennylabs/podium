@@ -138,9 +138,14 @@ func emitDomainSearchJSON(body []byte) {
 // {id, version, content_hash, frontmatter, body}. The wire response keys the
 // manifest text "manifest_body" and delivers frontmatter as a raw string.
 type readArtifactShow struct {
-	ID          string         `json:"id"`
-	Version     string         `json:"version"`
-	ContentHash string         `json:"content_hash"`
+	ID          string `json:"id"`
+	Version     string `json:"version"`
+	ContentHash string `json:"content_hash"`
+	// Layer and Overrides are the §7.2 members of those names: the serving
+	// layer and the overridden layers, each omitted when the registry omits
+	// it (§7.6.1).
+	Layer       string         `json:"layer,omitempty"`
+	Overrides   []string       `json:"overrides,omitempty"`
 	Frontmatter map[string]any `json:"frontmatter"`
 	Body        string         `json:"body"`
 	// Deprecated, ReplacedBy, and DeprecationWarning are the §7.2 deprecation
@@ -269,6 +274,38 @@ func printPackageDigest(w io.Writer, body []byte) {
 	_, _ = fmt.Fprintf(w, "package_digest: %s\n", m.PackageDigest)
 }
 
+// layerMembers are the §7.2 layer and overrides members of a load_artifact
+// response.
+type layerMembers struct {
+	Layer     string   `json:"layer"`
+	Overrides []string `json:"overrides"`
+}
+
+// printLayer prints the serving layer and the overridden layers a
+// load_artifact response names to w, which is standard error in the default
+// output, as `layer: alice-personal (overrides team-finance, org-defaults)`,
+// with no parenthesis when no layer is overridden. A response that names no
+// layer prints nothing. Each layer ID is printed with its control and format
+// characters escaped, because a layer ID is free-form text that could
+// otherwise split or reorder the line.
+//
+// Spec: §7.6.1, §7.2 (Other response members)
+func printLayer(w io.Writer, body []byte) {
+	var m layerMembers
+	if err := json.Unmarshal(body, &m); err != nil || m.Layer == "" {
+		return
+	}
+	line := "layer: " + escapeLine(m.Layer)
+	if len(m.Overrides) > 0 {
+		names := make([]string, len(m.Overrides))
+		for i, o := range m.Overrides {
+			names[i] = escapeLine(o)
+		}
+		line += " (overrides " + strings.Join(names, ", ") + ")"
+	}
+	_, _ = fmt.Fprintln(w, line)
+}
+
 // deprecationMembers are the §7.2 deprecation members of a load_artifact
 // response.
 type deprecationMembers struct {
@@ -300,6 +337,7 @@ func emitArtifactShowJSON(body []byte) {
 		ContentHash  string `json:"content_hash"`
 		ManifestBody string `json:"manifest_body"`
 		Frontmatter  string `json:"frontmatter"`
+		layerMembers
 		deprecationMembers
 		packageDigestMember
 		attestationMembers
@@ -312,6 +350,8 @@ func emitArtifactShowJSON(body []byte) {
 		ID:                 wire.ID,
 		Version:            wire.Version,
 		ContentHash:        wire.ContentHash,
+		Layer:              wire.Layer,
+		Overrides:          wire.Overrides,
 		Frontmatter:        parseFrontmatterObject(wire.Frontmatter),
 		Body:               wire.ManifestBody,
 		Deprecated:         wire.Deprecated,

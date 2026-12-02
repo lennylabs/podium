@@ -263,6 +263,7 @@ artifact.
 ```
 load_artifact("finance/close-reporting/run-variance-analysis")
 load_artifact("finance/ap/pay-invoice", version="1.2.0")
+load_artifact("finance/ap/pay-invoice", layer="team-finance")
 ```
 
 The tool result carries the manifest body inline and the paths of the
@@ -277,16 +278,54 @@ on-disk layout matches what the harness expects.
 | Arg | Use |
 |:--|:--|
 | `id` | Required. The artifact ID. |
+| `layer` | Optional. The tool describes it to the model as "Layer ID to load from. Default: the highest-precedence layer you can see that holds the ID." It names the layer whose copy to load, as the raw layer ID, and the version resolves within that layer's copy. A layer that holds no copy the caller can see answers `registry.not_found`. A load that names a layer neither reuses nor records the session's copy. |
 | `version` | Optional. Default is `latest`, resolved to the most recently ingested non-deprecated version visible to the caller. |
 | `session_id` | Optional, at most 256 bytes; a longer one is refused with `registry.invalid_argument`. The first `latest` lookup within a session is recorded and reused for all subsequent same-id lookups, so the host sees a consistent snapshot across the session. A session belongs to one tenant and one caller, so another caller that sends the same `session_id` does not reuse the recorded version. |
 | `harness` | Optional. Per-call adapter override. Pass `none` to get the canonical layout regardless of the server's default `PODIUM_HARNESS`. |
 | `destination` | Optional. Materialization root for this call, overriding the server's `PODIUM_MATERIALIZE_ROOT`. |
+
+The result carries `layer`, the layer whose copy was served, and `overrides`, the
+visible layers below it that hold a copy of the ID, highest precedence first.
+`overrides` is absent when no layer is overridden and on a load that names a
+layer. The MCP server asks the registry for a version 3 delivery record, which
+frames the layer, and binds a load that names a layer to a record of that layer.
+[Copies in several layers](#copies-in-several-layers) describes the rules.
 
 Manifest fields beyond the prose body determine what the consumer does with the
 artifact next. These fields include hints, the sandbox profile, runtime
 requirements, MCP server registrations, and dependency edges.
 [Handling artifact responses](handling-artifact-responses) covers the
 consumer-side action for each field.
+
+### Copies in several layers
+
+An artifact ID can exist in several registry layers, and a load that names no
+layer serves the copy of the highest-precedence layer the caller can see. The MCP
+server applies these rules to the copies it receives:
+
+- A load that names a layer explicitly refuses a version 2 delivery record, which a registry
+  before 0.8.0 serves, with `materialize.request_mismatch`, the constraint
+  `delivery_record`, `served: 2`, and `required: 3`. It refuses a version 3
+  record of another layer with the constraint `layer`.
+- A load that names no layer accepts a version 2 record, unless the
+  [layer verification setting](../reference/configuration#layer-verification-setting)
+  is `true`.
+- The MCP server keeps its cache entries and revision marks per layer, so a move
+  to an older copy in a lower layer, such as after the caller removes a personal
+  copy, is served rather than refused. [Revision marks](../signing-and-attestation/consumers/deliveries)
+  covers the comparison.
+- When the serving layer of a `latest` answer differs from the layer of the
+  previous one for the same artifact and credential since the MCP server
+  process started, the MCP server writes a line
+  such as `podium-mcp: finance/ap/pay-invoice: served from layer "team-finance" (was "alice-personal")`
+  on standard error.
+
+The read-only resource mirror reads one layer's copy through the URI
+`podium://artifact/<id>@layer:<layer-ref>`, where `<layer-ref>` is the layer ID
+in the canonical encoding that
+[layer-qualified includes](../reference/cli#layer-qualified-includes) describe.
+`podium://artifact/<id>` reads the serving copy, and `resources/list` lists the
+serving copy of each ID.
 
 ### Resource transport
 

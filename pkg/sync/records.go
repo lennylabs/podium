@@ -49,7 +49,7 @@ func (f ScopeFilter) Select(records []Record) []Record {
 	}
 	out := make([]Record, 0, len(records))
 	for _, rec := range records {
-		if len(f.Include) > 0 && !matchesAny(rec.ID, f.Include) {
+		if len(f.Include) > 0 && !includesRecord(f.Include, rec.ID, rec.LayerID) {
 			continue
 		}
 		if matchesAny(rec.ID, f.Exclude) {

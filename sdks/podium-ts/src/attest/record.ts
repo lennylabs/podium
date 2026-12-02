@@ -31,6 +31,11 @@ export interface CheckedRecord {
   manifest_body: string | Uint8Array;
   skill_raw: string | Uint8Array;
   resources: Map<string, string>;
+  // record_version is the §4.7.10 record version, absent read as 2, and
+  // layer the layer a version 3 record frames; the request binding reads
+  // both.
+  record_version?: number;
+  layer?: string;
 }
 
 export function bytesOf(v: string | Uint8Array): Uint8Array {

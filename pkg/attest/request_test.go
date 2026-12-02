@@ -130,7 +130,7 @@ func TestBindBatch(t *testing.T) {
 		ok("a", "1.0.0"), ok("b", "2.0.0"), ok("x", "1.0.0"), ok("c", "1.0.0"), ok("c", "1.0.0"),
 		{Status: "error"}, ok("d", "1.0.0"), ok("d", "1.0.0"),
 	}
-	errs := attest.BindBatch([]string{"a", "b", "c", "d", "d"}, map[string]string{"b": "1.x"}, entries)
+	errs := attest.BindBatch(attest.BatchRequest{IDs: []string{"a", "b", "c", "d", "d"}, Pins: map[string]string{"b": "1.x"}}, entries)
 	want := []string{"", attest.ConstraintVersion, attest.ConstraintBatchEntry, attest.ConstraintBatchEntry, attest.ConstraintBatchEntry, "", "", ""}
 	for i, w := range want {
 		if w == "" {

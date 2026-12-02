@@ -149,7 +149,13 @@ export class Checker {
   async verify(d: Delivery): Promise<CheckResult> {
     checkRequestedID(d.request.id);
     checkRecordPaths(d.record.resources.keys());
-    bindRequest(d.request, { id: d.record.id, version: d.record.version, contentHash: d.record.content_hash });
+    bindRequest(d.request, {
+      id: d.record.id,
+      version: d.record.version,
+      contentHash: d.record.content_hash,
+      recordVersion: d.record.record_version,
+      layer: d.record.layer,
+    });
     const res: CheckResult = {
       resolution: this.resolve(d.request.id),
       checked: false,

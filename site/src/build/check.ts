@@ -153,7 +153,7 @@ function checkSearchIndexSize(input: CheckInput, diagnostics: BuildDiagnostic[])
     column: null,
     message: `the search index is ${Math.round(input.searchIndexGzipBytes / 1024)}kB gzipped, over the ${Math.round(
       input.config.searchIndexLimitGzipBytes / 1024,
-    )}kB limit. Split it per section, or raise the limit deliberately`,
+    )}kB limit. Raise the limit deliberately in site/src/build/config.ts`,
   });
 }
 

@@ -156,7 +156,7 @@ func TestParseLoadResponse(t *testing.T) {
 		t.Fatalf("ParseLoadResponse: %v", err)
 	}
 	want := DeliveryRecord{
-		ID: "team/a", Version: "1.0.0", Type: "skill", ContentHash: "sha256:00", Sensitivity: "internal",
+		RecordVersion: DeliveryRecordV2, ID: "team/a", Version: "1.0.0", Type: "skill", ContentHash: "sha256:00", Sensitivity: "internal",
 		ArtifactRevision: "2025-01-01T00:00:00.000000Z", Frontmatter: "---\nname: a\n---\n",
 		ManifestBody: "body\n", SkillRaw: "---\nname: a\n---\nbody\n",
 		Resources: map[string]string{"a.txt": ResourceDigest([]byte("hi")), "big.bin": "sha256:bb"},

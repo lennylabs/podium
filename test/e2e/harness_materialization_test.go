@@ -1136,7 +1136,7 @@ func TestHarness_SyncDryRunServerFromEnv(t *testing.T) {
 			_, _ = w.Write([]byte(`{"artifacts":[{"id":"greet","type":"agent","version":"1.2.0","layer":"org"}]}`))
 		case "/v1/load_artifact":
 			_ = json.NewEncoder(w).Encode(testharness.SealDelivery(map[string]any{
-				"id": "greet", "type": "agent", "layer": "org",
+				"id": "greet", "type": "agent", "layer": "org", "delivery_record": 3,
 				"frontmatter": "---\ntype: agent\nversion: 1.2.0\ndescription: served\nsensitivity: low\n---\n\nbody\n",
 			}))
 		default:
@@ -1192,7 +1192,7 @@ func TestHarness_StandaloneSyncFromServer(t *testing.T) {
 			_, _ = w.Write([]byte(`{"artifacts":[{"id":"greet","type":"agent","version":"1.0.0","layer":"org"}]}`))
 		case "/v1/load_artifact":
 			_ = json.NewEncoder(w).Encode(testharness.SealDelivery(map[string]any{
-				"id": "greet", "type": "agent", "layer": "org",
+				"id": "greet", "type": "agent", "layer": "org", "delivery_record": 3,
 				"frontmatter": "---\ntype: agent\nversion: 1.0.0\ndescription: served\nsensitivity: low\n---\n\nhello from server\n",
 			}))
 		default:

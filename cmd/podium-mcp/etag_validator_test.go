@@ -31,6 +31,7 @@ func staleCacheLoad(t *testing.T, etagFile string, lax304 bool) (map[string]any,
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead {
 			w.Header().Set("X-Podium-Content-Hash", h2)
+			w.Header().Set("ETag", stubETag(h2))
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -50,7 +51,6 @@ func staleCacheLoad(t *testing.T, etagFile string, lax304 bool) (map[string]any,
 	cache, _ := newContentCache(dir)
 	resolutions := newResolutionCache(dir)
 	t.Cleanup(func() { _ = resolutions.Close() })
-	resolutions.PutVersion("team/x", "", h1, time.Now().Add(-time.Hour))
 	srv := &mcpServer{
 		cfg:         &config{cacheDir: dir, cacheMode: "always-revalidate", registry: ts.URL, harness: "none", verifyPolicy: sign.PolicyNever},
 		cache:       cache,
@@ -58,14 +58,14 @@ func staleCacheLoad(t *testing.T, etagFile string, lax304 bool) (map[string]any,
 		adapters:    adapter.DefaultRegistry(),
 		http:        &http.Client{},
 	}
-	if err := srv.cacheVerifiedRecord(sealDelivery(loadArtifactResponse{ID: "team/x", Type: "agent", Version: "1.0.0",
-		ContentHash: h1, Frontmatter: fm1, ManifestBody: "stale-body"})); err != nil {
+	rec := sealDelivery(loadArtifactResponse{ID: "team/x", Type: "agent", Version: "1.0.0",
+		ContentHash: h1, Frontmatter: fm1, ManifestBody: "stale-body"})
+	if err := srv.cacheVerifiedRecord(rec); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(dir, sanitizeHash(h1), "delivery", deliverySegment("team/x"), "etag")
-	if err := os.WriteFile(p, []byte(etagFile), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// The kept tag under test is the one the resolution entry stores.
+	rec.ETag = etagFile
+	putCachedVersion(resolutions, rec, "", time.Now().Add(-time.Hour))
 	out, _ := srv.loadArtifact(map[string]any{"id": "team/x"}).(map[string]any)
 	return out, seen
 }

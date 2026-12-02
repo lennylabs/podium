@@ -62,7 +62,7 @@ func attestedStub(t *testing.T, ids []string, responses func(base string, call i
 func attestedResponse(t *testing.T, h *sh.Harness, id string, resources map[string]string, bundles map[string][]byte) map[string]any {
 	t.Helper()
 	resp := map[string]any{
-		"id": id, "version": "1.0.0", "type": "skill", "layer": "team",
+		"id": id, "version": "1.0.0", "type": "skill", "layer": "team", "delivery_record": 3,
 		"manifest_body": "Run the linter.\n", "frontmatter": reviewSkillFM, "skill_raw": reviewSkillMD,
 		"artifact_revision": "2025-01-01T00:00:00.000000Z",
 	}
@@ -103,7 +103,7 @@ func attestedResponse(t *testing.T, h *sh.Harness, id string, resources map[stri
 // unattestedResponse is a sealed response for id with no attestation.
 func unattestedResponse(t *testing.T, id string, resources map[string]string) map[string]any {
 	resp := map[string]any{
-		"id": id, "version": "1.0.0", "type": "skill", "layer": "team",
+		"id": id, "version": "1.0.0", "type": "skill", "layer": "team", "delivery_record": 3,
 		"manifest_body": "Run the linter.\n", "frontmatter": reviewSkillFM, "skill_raw": reviewSkillMD,
 		"artifact_revision": "2025-01-01T00:00:00.000000Z",
 		"resources":         resources, "resources_base64": false,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -115,6 +116,14 @@ func verifyCmd(args []string) int {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 2
 		}
+		// Spec: §4.7.10 (Layer verification setting) — resolved from the
+		// variable and defaults.require_layer_verification as podium sync
+		// resolves it; an invalid value exits 2 before the request.
+		requireV3, err := newSyncLayerVerification(workingDir())()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			return 2
+		}
 		if err := attest.CheckRequestedID(artifact); err != nil {
 			fmt.Fprintf(os.Stderr, "verify failed: %v\n", err)
 			return 1
@@ -123,7 +132,7 @@ func verifyCmd(args []string) int {
 		if code != 0 {
 			return code
 		}
-		attestCode = verifyAttestation(os.Stdout, att, *registry, artifact, body)
+		attestCode = verifyAttestation(os.Stdout, att, *registry, attest.Request{ID: artifact, RequireLayerVerification: requireV3}, body)
 		if hash, sig, code = verifiedPair(artifact, served, sig); code != 0 {
 			return code
 		}
@@ -185,7 +194,9 @@ type servedAttestation struct {
 // caller stops on a non-zero.
 func resolveArtifactSignature(registry, artifactID string) (servedAttestation, []byte, int) {
 	endpoint := registry + "/v1/load_artifact?id=" + url.QueryEscape(artifactID)
-	out, status := doJSON(endpoint, "GET", nil)
+	// Spec: §4.7.10 (Record version negotiation) — the load asks for a
+	// version 3 delivery record, which a registry before 0.8.0 ignores.
+	out, status := doJSONHeaders(endpoint, "GET", nil, map[string]string{server.DeliveryRecordHeader: "3"})
 	if status >= 400 {
 		fmt.Fprintf(os.Stderr, "resolve %s failed: HTTP %d\n%s\n", artifactID, status, out)
 		return servedAttestation{}, nil, 1

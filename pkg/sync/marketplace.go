@@ -197,6 +197,13 @@ func ValidateOutput(out ResolvedOutput) error {
 					ErrConfigInvalid, out.ID, p.Name, g, err)
 			}
 		}
+		// Spec: §7.8, §7.5.1 — a plugin filter takes the qualifier rules
+		// of a sync scope: a qualified exclude and a malformed qualifier
+		// are refused.
+		if err := p.ScopeFilter().Validate(); err != nil {
+			return fmt.Errorf("%w: marketplace %q plugin %q: %s",
+				ErrConfigInvalid, out.ID, p.Name, strings.TrimPrefix(err.Error(), "config.invalid: "))
+		}
 	}
 	for _, c := range out.Workflow.commands() {
 		if err := c.validate(); err != nil {

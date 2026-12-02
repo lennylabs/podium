@@ -24,7 +24,8 @@ import (
 //
 // Spec: §4.7.9, §4.7.11 (Request binding, Attestation check), §7.5 (Author
 // attestation)
-func verifyAttestation(w io.Writer, att *sync.Attestation, registry, artifact string, body []byte) int {
+func verifyAttestation(w io.Writer, att *sync.Attestation, registry string, request attest.Request, body []byte) int {
+	artifact := request.ID
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	token := readCLIToken(registry)
@@ -39,7 +40,7 @@ func verifyAttestation(w io.Writer, att *sync.Attestation, registry, artifact st
 	if att.Policy != nil {
 		mode = att.Policy.Resolve(artifact).Mode
 	}
-	if err := sync.BindServed(artifact, served.Record); err != nil {
+	if err := sync.BindServed(request, served.Record); err != nil {
 		_, _ = fmt.Fprintf(w, "request binding: refused: %v\n", err)
 		return 1
 	}
@@ -53,7 +54,7 @@ func verifyAttestation(w io.Writer, att *sync.Attestation, registry, artifact st
 			r.Header.Set(audit.ClientHeader, cliClientHeader())
 		},
 	})
-	res, err := checker.Verify(ctx, attest.Delivery{Request: attest.Request{ID: artifact}, Served: served})
+	res, err := checker.Verify(ctx, attest.Delivery{Request: request, Served: served})
 	if err != nil {
 		_, _ = fmt.Fprintf(w, "attestation: mode %s\nattestation: refused: %v\n", mode, err)
 		return 1

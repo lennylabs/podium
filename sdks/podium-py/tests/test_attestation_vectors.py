@@ -104,14 +104,29 @@ def test_well_formed(case):
 # Spec: §4.7.11 (Request binding)
 @_cases(CONSUMER, "request_binding")
 def test_request_binding(case):
-    rec = {"id": case["served_id"], "version": case["served_version"], "content_hash": case["served_content_hash"]}
-    assert _constraint(lambda: _wellformed.bind_request(case["requested_id"], case["pin"], rec)) == case["constraint"]
+    rec = {
+        "id": case["served_id"],
+        "version": case["served_version"],
+        "content_hash": case["served_content_hash"],
+        "record_version": case["served_record_version"],
+        "layer": case["served_layer"],
+    }
+    bind = lambda: _wellformed.bind_request(  # noqa: E731
+        case["requested_id"], case["pin"], rec, case["layer"], case["require_layer_verification"]
+    )
+    assert _constraint(bind) == case["constraint"]
 
 
 # Spec: §4.7.11 (Batch entries)
 @_cases(CONSUMER, "batch_binding")
 def test_batch_binding(case):
-    out = _wellformed.bind_batch(case["requested"], case["version_pins"], [(True, e) for e in case["entries"]])
+    out = _wellformed.bind_batch(
+        case["requested"],
+        case["version_pins"],
+        [(True, e) for e in case["entries"]],
+        case["layer_pins"],
+        case["require_layer_verification"],
+    )
     assert [f.constraint if f else "" for f in out] == case["constraints"]
 
 

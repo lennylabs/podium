@@ -306,15 +306,17 @@ func runSyncOverrideInteractive(target, registryFlag, harnessFlag string, dryRun
 	// resolves once, before the checklist (§7.5).
 	delivery := newSyncDeliveryCheck(workingDir())
 	attestation := newSyncAttestation(workingDir())
+	layers := newSyncLayerVerification(workingDir())
 	// Spec: §7.2.2. The view and the apply step send the same harness, so one
 	// invocation never records its loads both with and without it.
 	harness := resolveOverrideHarness(merged, harnessFlag, target)
 	view, err := sync.ResolveEffectiveView(sync.Options{
-		RegistryPath: registryPath,
-		Target:       target,
-		AdapterID:    harness,
-		Delivery:     delivery,
-		Attestation:  attestation,
+		RegistryPath:      registryPath,
+		Target:            target,
+		AdapterID:         harness,
+		Delivery:          delivery,
+		Attestation:       attestation,
+		LayerVerification: layers,
 	})
 	if err != nil {
 		if reportDeliveryConfigError(err, "") || reportAttestationConfigError(err, "") {
@@ -348,16 +350,17 @@ func runSyncOverrideInteractive(target, registryFlag, harnessFlag string, dryRun
 		}
 	}
 	ovr, err := sync.Override(sync.OverrideOptions{
-		LockStaleAfter: syncLockStaleAfter,
-		Target:         target,
-		Add:            res.Add,
-		Remove:         res.Remove,
-		DryRun:         dryRun,
-		RegistryPath:   registryPath,
-		AdapterID:      harness,
-		Delivery:       delivery,
-		OnUnparseable:  onUnparseable,
-		Attestation:    attestation,
+		LockStaleAfter:    syncLockStaleAfter,
+		Target:            target,
+		Add:               res.Add,
+		Remove:            res.Remove,
+		DryRun:            dryRun,
+		RegistryPath:      registryPath,
+		AdapterID:         harness,
+		Delivery:          delivery,
+		OnUnparseable:     onUnparseable,
+		Attestation:       attestation,
+		LayerVerification: layers,
 	})
 	if err != nil {
 		if reportDeliveryConfigError(err, "") || reportAttestationConfigError(err, "") {

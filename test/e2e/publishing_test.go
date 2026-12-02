@@ -1452,12 +1452,13 @@ func newEffectiveViewStub(t *testing.T, restrictedToken string) *httptest.Server
 			for _, a := range restricted {
 				if a.id == id && authorized(r) {
 					_ = json.NewEncoder(w).Encode(testharness.SealDelivery(map[string]any{
-						"id":           a.id,
-						"type":         "skill",
-						"content_hash": "sha256:deadbeef",
-						"layer":        "team-finance",
-						"frontmatter":  a.frontmatter,
-						"skill_raw":    a.skill,
+						"id":              a.id,
+						"type":            "skill",
+						"content_hash":    "sha256:deadbeef",
+						"layer":           "team-finance",
+						"delivery_record": 3,
+						"frontmatter":     a.frontmatter,
+						"skill_raw":       a.skill,
 					}))
 					return
 				}

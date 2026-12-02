@@ -42,7 +42,7 @@ The `verify` extra of the Python package installs the library that checks signat
 The examples on this page use the Python SDK. The TypeScript SDK exposes the same operations with these differences:
 
 - Every method that calls the registry returns a `Promise`, and `materialize()` is asynchronous as well.
-- `Client.fromEnv()` is asynchronous, and the constructor takes one options object, such as `new Client({ registry, token, overlayPath, verifySignatures, verifyKeys })`.
+- `Client.fromEnv()` is asynchronous, and the constructor takes one options object, such as `new Client({ registry, token, overlayPath, verifySignatures, verifyKeys, requireLayerVerification })`.
 - Method names and option names are camelCase. The keyword arguments of a Python method become an options object.
 - `loadArtifact` takes the version as its second positional argument, where Python takes `version=` as a keyword.
 - `subscribe()` returns an async iterable, which a consumer reads with `for await`.
@@ -54,14 +54,25 @@ The examples on this page use the Python SDK. The TypeScript SDK exposes the sam
 | `client.load_domain(path, depth)` | `client.loadDomain(path, depth)` |
 | `client.search_domains(query, scope=..., top_k=...)` | `client.searchDomains(query, { scope, topK })` |
 | `client.search_artifacts(query, type=..., tags=..., scope=..., top_k=..., session_id=...)` | `client.searchArtifacts(query, { type, tags, scope, topK, sessionID })` |
-| `client.load_artifact(id, version=..., session_id=...)` | `client.loadArtifact(id, version, { sessionID })` |
-| `client.load_artifacts(ids, session_id=..., version_pins=...)` | `client.loadArtifacts(ids, { sessionID, versionPins })` |
+| `client.load_artifact(id, version=..., session_id=..., layer=...)` | `client.loadArtifact(id, version, { sessionID, layer })` |
+| `client.load_artifacts(ids, session_id=..., version_pins=..., layer_pins=...)` | `client.loadArtifacts(ids, { sessionID, versionPins, layerPins })` |
 | `artifact.materialize(to=..., harness="none")` | `artifact.materialize(to, { harness: "none" })` |
 | `client.dependents_of(id)` | `client.dependentsOf(id)` |
 | `client.subscribe(event_types)` | `client.subscribe(eventTypes)` |
 | `client.start_login()` and `client.finish_login(pending)` | `client.startLogin()` and `client.finishLogin(pending)` |
 
 A `session_id` is at most 256 bytes. The registry refuses a longer one with `registry.invalid_argument`, which the client raises.
+
+### Copies in several layers
+
+An artifact ID can exist in several registry layers, and a load that names no layer returns the copy of the highest-precedence layer the caller can see.
+
+- `load_artifact(id, layer="team-finance")` in Python and `loadArtifact(id, undefined, { layer: "team-finance" })` in TypeScript load the named layer's copy, and the version resolves within that copy. The client sends the raw layer ID in the `layer` query parameter. An empty value loads the serving copy.
+- `load_artifacts(ids, layer_pins={...})` in Python and `loadArtifacts(ids, { layerPins })` in TypeScript map an ID to the layer of its copy, and the client sends the map as `layer_pins`.
+- Every single load sends `X-Podium-Delivery-Record: 3`, and every bulk load sends `delivery_record: 3`, to ask for a version 3 delivery record, which frames the layer. A registry before 0.8.0 ignores the request and serves version 2.
+- A load that names a layer refuses a version 2 record with `materialize.request_mismatch` and the constraint `delivery_record`, and a version 3 record of another layer with the constraint `layer`. A load that names no layer accepts a version 2 record unless the [layer verification setting](../reference/configuration#layer-verification-setting) is true.
+- A loaded artifact and a bulk-load item carry the serving layer, the record version, and the overridden layers. The Python fields are `layer`, `delivery_record`, and `overrides`, and `overrides` is an empty list when the response omits it. The TypeScript fields are `layer`, `deliveryRecord`, and `overrides`, and a member the response omits is `undefined`. The layer of a version 3 record is the layer the record frames. The layer of a version 2 record and the overridden layers lie outside the delivery record, so the delivery check does not cover them.
+- A workspace overlay package replaces the registry's copy of its ID, whatever layer the call names.
 
 ---
 
@@ -438,6 +449,7 @@ The SDKs keep no content cache of their own, so the cache modes behave as follow
 - A `verify_signatures` or `verifySignatures` argument other than `never` or `always` fails construction with `ValueError` in Python and `Error` in TypeScript.
 - A `PODIUM_VERIFY_SIGNATURES` or `defaults.verify_signatures` value other than `never` or `always` fails resolution with an error that names the value and its source. The SDK never treats an invalid value as unset.
 - A variable set to the empty string counts as unset.
+- A `require_layer_verification` argument that is not a boolean fails construction with `ValueError` in Python, and a `requireLayerVerification` option that is not a boolean fails construction in TypeScript. A `PODIUM_REQUIRE_LAYER_VERIFICATION` or `defaults.require_layer_verification` value other than `true` or `false` fails resolution with an error that names the value and its source, at the point the signature policy resolves.
 - The default policy does not depend on whether the configured key material decodes. `PODIUM_SIGNATURE_VERIFY_KEY=not-base64` selects `always`, and the client then refuses.
 
 ### Bulk loading and the materialization rate
