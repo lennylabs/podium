@@ -447,7 +447,7 @@ The [delivery record](#verifying-a-response) exists in two versions. Version 3 a
 
 A response, and each `ok` batch item, that carries a version 3 record carries `"delivery_record": 3`. A response or item that carries a version 2 record carries no `delivery_record` member. A party on the network path that removes the request header makes the registry serve version 2, which leaves the serving layer unattested.
 
-The consumers of this release, `podium-mcp`, `podium sync`, `podium verify`, and the language SDKs, send no `X-Podium-Delivery-Record` header and receive version 2 records.
+The consumers of this release, `podium-mcp`, `podium sync`, `podium verify`, and the language SDKs, send `X-Podium-Delivery-Record: 3` on every load, and the SDKs send `"delivery_record": 3` on every bulk load. They accept a version 2 record from a registry before 0.8.0, except on a load that names a layer explicitly, under the [layer verification setting](configuration#layer-verification-setting) set to `true`, and in a `podium sync` target whose lock records the [record version floor](cli#record-version-floor), each of which refuses it.
 
 #### Revalidation
 
