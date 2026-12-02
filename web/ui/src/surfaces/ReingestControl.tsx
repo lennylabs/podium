@@ -27,7 +27,14 @@ import type {
   MarkReset,
 } from '../api';
 import { ApiError } from '../api';
-import { constraintOf, isAttestationCode, isCheckFailure } from '../attestation';
+import {
+  constraintOf,
+  failureKey,
+  failureSentence,
+  fetchDeadlineOperation,
+  isAttestationCode,
+  isCheckFailure,
+} from '../attestation';
 import { FailureStatement } from '../components/AttestationMarks';
 import { layerAttestationTroubleshootingHref } from '../docs';
 import { abbreviateHash } from '../hash';
@@ -1095,6 +1102,9 @@ function ReingestRefused({
   if (envelope !== null && isCheckFailure(envelope.code, envelope.details)) {
     return <AttestationRefused layerID={layerID} error={envelope} onRetry={onRetry} onDone={onDone} />;
   }
+  if (envelope !== null && fetchDeadlineOperation(envelope.code, envelope.details) !== null) {
+    return <FetchDeadlineRefused error={envelope} onRetry={onRetry} onDone={onDone} />;
+  }
   return (
     <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reingest refused">
       <Badge tone="danger">REFUSED</Badge>
@@ -1130,8 +1140,8 @@ function ReingestRefused({
 }
 
 /** AttestationRefused is a reingest the §4.7.11 layer step refused under
- * `require`, one whose trust policy could not be applied, or one whose Git
- * fetch reached PODIUM_GIT_FETCH_TIMEOUT. It states the failure the way the
+ * `require`, one whose trust policy could not be applied, or one whose
+ * lineage query reached PODIUM_GIT_FETCH_TIMEOUT. It states the failure the way the
  * layer's trust detail does: the sentence first, the code under it linked to
  * the page that gives the fix, and the next step `podium layer show` prints
  * for the same code and constraint. The envelope's message is the registry's
@@ -1139,8 +1149,8 @@ function ReingestRefused({
  * comparing it with a log line (§13.10).
  *
  * Apart from the attestation record, an attestation refusal stored nothing,
- * so the band says that. A fetch that reached its deadline stored no
- * artifact either, and the served artifacts are unaffected (§7.3.1), but
+ * so the band says that. A lineage query that reached its deadline stored
+ * no artifact either, and the served artifacts are unaffected (§7.3.1), but
  * under `warn` or `require` the cycle wrote the layer's attestation record
  * with the failure (§4.7.11), so the band does not say the layer is
  * unchanged. */
@@ -1156,7 +1166,8 @@ function AttestationRefused({
   onDone: () => void;
 }) {
   const constraint = constraintOf(error.details);
-  const step = nextStep(error.code, constraint).replaceAll('<id>', layerID);
+  const key = failureKey(error.code, error.details);
+  const step = nextStep(error.code, key).replaceAll('<id>', layerID);
   return (
     <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reingest refused">
       <Badge tone="danger">REFUSED</Badge>
@@ -1166,7 +1177,12 @@ function AttestationRefused({
             ? 'The registry refused this reingest and stored nothing.'
             : 'The registry refused this reingest and stored no artifact.'}
         </p>
-        <FailureStatement code={error.code} constraint={constraint} href={layerAttestationTroubleshootingHref} />
+        <FailureStatement
+          code={error.code}
+          constraint={constraint}
+          sentence={failureSentence(error.code, key)}
+          href={layerAttestationTroubleshootingHref}
+        />
         {step !== '' && (
           <p className="banner-detail" data-testid="reingest-next-step">
             {step}
@@ -1174,21 +1190,83 @@ function AttestationRefused({
         )}
         <p className="banner-detail quiet">{error.message}</p>
       </div>
-      <div className="banner-actions">
-        {error.retryable && (
-          <button
-            type="button"
-            onClick={() => {
-              onRetry();
-            }}
-          >
-            Try again
-          </button>
+      <RefusalActions retryable={error.retryable} onRetry={onRetry} onDone={onDone} />
+    </div>
+  );
+}
+
+/** FetchDeadlineRefused is a reingest whose snapshot clone reached
+ * PODIUM_GIT_FETCH_TIMEOUT, or whose deadline names an operation this UI does
+ * not know. A clone runs under every trust mode, so the band names no lineage
+ * check and no mark: a snapshot deadline is stated by its cause with the next
+ * step `podium layer show` prints for it, and a deadline of an unknown
+ * operation is stated in the registry's own message. The cycle stored no
+ * artifact. Under `warn` or `require` it wrote the failure into the layer's
+ * attestation record (§4.7.11), so the band does not say the layer is
+ * unchanged.
+ *
+ * Spec: §7.3.1 (Git fetch: Deadline), §13.10 */
+function FetchDeadlineRefused({
+  error,
+  onRetry,
+  onDone,
+}: {
+  error: ApiError;
+  onRetry: () => void;
+  onDone: () => void;
+}) {
+  const known = fetchDeadlineOperation(error.code, error.details) === 'snapshot';
+  const key = failureKey(error.code, error.details);
+  const step = known ? nextStep(error.code, key) : '';
+  return (
+    <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reingest refused">
+      <Badge tone="danger">REFUSED</Badge>
+      <div className="banner-text">
+        <p className="banner-title">The registry refused this reingest and stored no artifact.</p>
+        <FailureStatement
+          code={error.code}
+          constraint={constraintOf(error.details)}
+          sentence={known ? failureSentence(error.code, key) : error.message}
+          href={layerAttestationTroubleshootingHref}
+        />
+        {step !== '' && (
+          <p className="banner-detail" data-testid="reingest-next-step">
+            {step}
+          </p>
         )}
-        <button type="button" className="button-plain" onClick={onDone}>
-          Dismiss
-        </button>
+        {known && <p className="banner-detail quiet">{error.message}</p>}
       </div>
+      <RefusalActions retryable={error.retryable} onRetry={onRetry} onDone={onDone} />
+    </div>
+  );
+}
+
+/** RefusalActions is the recovery of a refusal band that states a failure:
+ * a retry where the envelope says the condition clears, and Dismiss. */
+function RefusalActions({
+  retryable,
+  onRetry,
+  onDone,
+}: {
+  retryable: boolean;
+  onRetry: () => void;
+  onDone: () => void;
+}) {
+  return (
+    <div className="banner-actions">
+      {retryable && (
+        <button
+          type="button"
+          onClick={() => {
+            onRetry();
+          }}
+        >
+          Try again
+        </button>
+      )}
+      <button type="button" className="button-plain" onClick={onDone}>
+        Dismiss
+      </button>
     </div>
   );
 }
@@ -1213,10 +1291,11 @@ export function resetOutcomeText(applied: ResetVerdict, reset: MarkReset): strin
 /** ResetRefusal states a refused request that carried a mark reset: the
  * failure as a sentence with its code linked to the troubleshooting section,
  * and then what the layer record read after the refusal says about the
- * reset. An attestation code, and a Git fetch that reached its deadline, takes
- * its own sentence and keeps the registry's message under it, a freeze window
- * is named as one, and any other code is a refusal whose message is the
- * sentence. The reset's confirmation and the row's refusal band both draw
+ * reset. An attestation code, a lineage query that reached its deadline, and
+ * a snapshot clone that reached its deadline take their own sentence and keep
+ * the registry's message under it, a freeze window is named as one, and any
+ * other code, including a deadline of an operation this UI does not know, is
+ * a refusal whose message is the sentence. The reset's confirmation and the row's refusal band both draw
  * it, so a refused reset reads the same in both. */
 export function ResetRefusal({
   error,
@@ -1230,17 +1309,23 @@ export function ResetRefusal({
   const envelope = error instanceof ApiError ? error : null;
   const code = envelope?.label ?? 'registry.unavailable';
   const message = envelope !== null ? envelope.message : String(error);
-  const attestation = envelope !== null && isCheckFailure(envelope.code, envelope.details);
-  const sentence = envelope?.code === frozen ? 'A freeze window is open.' : message;
+  const keyed =
+    envelope !== null &&
+    (isCheckFailure(envelope.code, envelope.details) ||
+      fetchDeadlineOperation(envelope.code, envelope.details) === 'snapshot');
+  let sentence = envelope?.code === frozen ? 'A freeze window is open.' : message;
+  if (keyed) {
+    sentence = failureSentence(envelope.code, failureKey(envelope.code, envelope.details));
+  }
   return (
     <>
       <FailureStatement
         code={code}
         constraint={constraintOf(envelope?.details)}
         href={layerAttestationTroubleshootingHref}
-        sentence={attestation ? undefined : sentence}
+        sentence={sentence}
       />
-      {(attestation || envelope?.code === frozen) && <p className="quiet">{message}</p>}
+      {(keyed || envelope?.code === frozen) && <p className="quiet">{message}</p>}
       <p data-testid="reset-outcome">{resetOutcomeText(applied, reset)}</p>
     </>
   );

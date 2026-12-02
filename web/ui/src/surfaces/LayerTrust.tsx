@@ -10,7 +10,15 @@
 // as the one fact per row the column carries.
 
 import type { IngestSummary, LayerRecord, LayerVisibility, TrustSigner } from '../api';
-import { bounded, constraintOf, escapeControls, predicateName, signerLine } from '../attestation';
+import {
+  bounded,
+  constraintOf,
+  escapeControls,
+  failureKey,
+  failureSentence,
+  predicateName,
+  signerLine,
+} from '../attestation';
 import { FailureStatement, TrustModeMark } from '../components/AttestationMarks';
 import { layerAttestationTroubleshootingHref } from '../docs';
 import { since } from '../time';
@@ -251,8 +259,11 @@ function LastCheck({ layer, reset }: { layer: LayerRecord; reset?: ResetOffer })
   const commit = layer.attested_commit ?? '';
   const dropped = layer.attestation_dropped ?? 0;
   const constraint = constraintOf(layer.attestation_details);
+  // A fetch deadline is keyed by its operation as well, so a snapshot clone
+  // that timed out is not stated as a lineage check with a mark to reset.
+  const key = failureKey(status, layer.attestation_details);
   const when = checkedAt === '' ? '' : since(checkedAt, Date.now());
-  const step = failedCheck(layer) ? nextStep(status, constraint).replaceAll('<id>', layer.id) : '';
+  const step = failedCheck(layer) ? nextStep(status, key).replaceAll('<id>', layer.id) : '';
   return (
     <div className="trust-detail-part" data-testid="trust-last-check">
       <p className="label">Last check</p>
@@ -264,7 +275,12 @@ function LastCheck({ layer, reset }: { layer: LayerRecord; reset?: ResetOffer })
         </p>
       )}
       {failedCheck(layer) && (
-        <FailureStatement code={status} constraint={constraint} href={layerAttestationTroubleshootingHref}>
+        <FailureStatement
+          code={status}
+          constraint={constraint}
+          sentence={failureSentence(status, key)}
+          href={layerAttestationTroubleshootingHref}
+        >
           {when !== '' && <span title={checkedAt}> · {when}</span>}
         </FailureStatement>
       )}

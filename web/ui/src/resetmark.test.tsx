@@ -611,6 +611,36 @@ describe('a refused reset the row states', () => {
     expect(within(band).getByRole('button', { name: 'Open the reset confirmation' })).toBeTruthy();
   });
 
+  it('states a snapshot deadline by its cause and a deadline of an unknown operation by its message', async () => {
+    // Spec: §7.3.1 (Git fetch: Deadline).
+    const snapshot = await stopWaitingThenRefuse([[staleLayer('team-ops')]], {
+      status: 502,
+      body: {
+        code: 'ingest.source_unreachable',
+        message: 'git snapshot did not finish within PODIUM_GIT_FETCH_TIMEOUT (10m0s)',
+        details: { constraint: 'fetch_deadline', operation: 'snapshot', depth: 8 },
+      },
+    });
+    expect(within(snapshot).getByTestId('attest-failure').children[0].textContent).toBe(
+      "The Git clone of the layer's snapshot reached PODIUM_GIT_FETCH_TIMEOUT before it finished.",
+    );
+    expect(snapshot.textContent).toContain('git snapshot did not finish within PODIUM_GIT_FETCH_TIMEOUT (10m0s)');
+    expect(snapshot.textContent).not.toContain('lineage');
+    cleanup();
+    const unknown = await stopWaitingThenRefuse([[staleLayer('team-ops')]], {
+      status: 502,
+      body: {
+        code: 'ingest.source_unreachable',
+        message: 'git call did not finish within PODIUM_GIT_FETCH_TIMEOUT (10m0s)',
+        details: { constraint: 'fetch_deadline' },
+      },
+    });
+    expect(within(unknown).getByTestId('attest-failure').children[0].textContent).toBe(
+      'git call did not finish within PODIUM_GIT_FETCH_TIMEOUT (10m0s)',
+    );
+    expect(unknown.textContent).not.toContain('lineage');
+  });
+
   it('states a fetch that reached its deadline by its cause, as the trust detail does', async () => {
     // Spec: §4.7.11 (Attestation record), §7.3.1 (Git fetch).
     const band = await stopWaitingThenRefuse([[staleLayer('team-ops')]], {
@@ -778,7 +808,7 @@ describe('where the trust detail offers the reset', () => {
     expect(naming).toEqual([
       'ingest.attestation_stale|mark',
       'ingest.attestation_stale|not_descendant',
-      'ingest.source_unreachable|fetch_deadline',
+      'ingest.source_unreachable|fetch_deadline:lineage_query',
     ]);
   });
 

@@ -19,21 +19,54 @@ export function isAttestationCode(code: string): boolean {
 }
 
 /** fetchDeadline is the `details.constraint` of an ingest.source_unreachable
- * failure whose Git fetch reached PODIUM_GIT_FETCH_TIMEOUT (§7.3.1, Git
+ * failure whose Git call reached PODIUM_GIT_FETCH_TIMEOUT (§7.3.1, Git
  * fetch). */
 const fetchDeadline = 'fetch_deadline';
 
-/** isCheckFailure reports whether a refusal is a failure the layer's
- * attestation record states, and so a failure the layer's trust detail
- * states with a sentence, a next step, and a troubleshooting link: an
- * attestation code, or the Git fetch that reached its deadline, which is the
- * only source failure the record holds (§4.7.11, Attestation record). Any
- * other ingest.source_unreachable refusal is a source failure the record
- * does not hold.
+/** FetchOperation is the `details.operation` of a fetch deadline: the
+ * snapshot clone, the lineage query of the attestation steps, or the empty
+ * string for a failure that names no operation or one this UI does not
+ * know. */
+export type FetchOperation = 'snapshot' | 'lineage_query' | '';
+
+/** fetchDeadlineOperation returns the operation of a failure whose Git call
+ * reached PODIUM_GIT_FETCH_TIMEOUT, and null for any other failure. The two
+ * operations have different causes and remedies: a snapshot clone runs under
+ * every trust mode and has no mark to reset, and only the lineage query
+ * belongs to the attestation steps.
+ *
+ * Spec: §7.3.1 (Git fetch: Deadline) */
+export function fetchDeadlineOperation(
+  code: string,
+  details: Record<string, unknown> | null | undefined,
+): FetchOperation | null {
+  if (code !== 'ingest.source_unreachable' || constraintOf(details) !== fetchDeadline) {
+    return null;
+  }
+  const operation = details?.operation;
+  return operation === 'snapshot' || operation === 'lineage_query' ? operation : '';
+}
+
+/** failureKey is the constraint a failure's sentence and next step are keyed
+ * by: `details.constraint`, with the operation appended for a fetch deadline
+ * whose operation is known, as `podium layer show` keys its next step. A
+ * deadline with no known operation keeps the bare constraint, which keys a
+ * sentence that names no cause and no next step. */
+export function failureKey(code: string, details: Record<string, unknown> | null | undefined): string {
+  const operation = fetchDeadlineOperation(code, details);
+  const constraint = constraintOf(details);
+  return operation === null || operation === '' ? constraint : `${constraint}:${operation}`;
+}
+
+/** isCheckFailure reports whether a refusal is a failure of the attestation
+ * steps, which a reingest states the way the layer's trust detail does: an
+ * attestation code, or a lineage query that reached its deadline. A snapshot
+ * clone that reached its deadline is a source failure under every mode, and
+ * it is not routed here (§4.7.11, Attestation record).
  *
  * Spec: §4.7.11 (Attestation record), §7.3.1 (Git fetch) */
 export function isCheckFailure(code: string, details: Record<string, unknown> | null | undefined): boolean {
-  return isAttestationCode(code) || (code === 'ingest.source_unreachable' && constraintOf(details) === fetchDeadline);
+  return isAttestationCode(code) || fetchDeadlineOperation(code, details) === 'lineage_query';
 }
 
 /** constraintOf reads `details.constraint`, which keys the cause and the next
@@ -322,7 +355,11 @@ const failureSentences: Record<string, string> = {
   'ingest.attestation_policy_invalid|signer_outside_floor': "The layer's trust policy does not meet the tenant trust floor.",
   'ingest.attestation_policy_invalid|': "The layer's trust policy cannot be applied.",
   'ingest.attestation_root_stale|': "The registry's trusted root for the public-good instance is past its maximum age.",
-  'ingest.source_unreachable|fetch_deadline': 'The Git fetch reached its deadline before the history answered the lineage check.',
+  'ingest.source_unreachable|fetch_deadline:lineage_query':
+    'The Git fetch reached its deadline before the history answered the lineage check.',
+  'ingest.source_unreachable|fetch_deadline:snapshot':
+    "The Git clone of the layer's snapshot reached PODIUM_GIT_FETCH_TIMEOUT before it finished.",
+  'ingest.source_unreachable|fetch_deadline': 'The Git fetch for this layer reached PODIUM_GIT_FETCH_TIMEOUT.',
 };
 
 /** failureSentence states a failure as the cause it reports, from its code
