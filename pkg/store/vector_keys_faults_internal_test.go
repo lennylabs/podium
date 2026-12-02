@@ -101,7 +101,7 @@ func (t vecFaultTx) RebuildKey(ctx context.Context, changes []string) error {
 
 func (t vecFaultTx) Commit() error {
 	if t.f.fail() {
-		_ = t.KeyPartTx.Rollback()
+		_ = t.Rollback()
 		return errStatementFault
 	}
 	return t.KeyPartTx.Commit()
