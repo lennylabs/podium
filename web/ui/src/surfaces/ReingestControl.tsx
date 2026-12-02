@@ -27,11 +27,11 @@ import type {
 } from '../api';
 import { ApiError } from '../api';
 import { constraintOf, isAttestationCode } from '../attestation';
-import { AttestationFailure } from '../components/AttestationMarks';
+import { FailureStatement } from '../components/AttestationMarks';
+import { layerAttestationTroubleshootingHref } from '../docs';
 import { abbreviateHash } from '../hash';
 import { clock, elapsed, stopwatch } from '../time';
 import { ReingestAttestation } from './LayerTrust';
-import { layerTroubleshootingHref } from './trustfacts';
 
 /** immutableViolation is the §6.10 code the registry answers with when every
  * artifact in the snapshot collided with a published version. Nothing was
@@ -1019,10 +1019,10 @@ function AttestationRefused({
       <Badge tone="danger">REFUSED</Badge>
       <div className="banner-text">
         <p className="banner-title">The registry refused this reingest and stored nothing.</p>
-        <AttestationFailure
+        <FailureStatement
           code={error.code}
           constraint={constraintOf(error.details)}
-          href={layerTroubleshootingHref}
+          href={layerAttestationTroubleshootingHref}
         />
         <p className="banner-detail quiet">{error.message}</p>
       </div>

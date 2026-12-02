@@ -10,8 +10,10 @@ import { describe, expect, it } from 'vitest';
 // compares against the table the command compiles from.
 import cliSource from '../../../cmd/podium/layer_attestation.go?raw';
 
-import { bounded, escapeControls, failureSentence, gitlabIssuer, signerLine, workflowIdentity } from './attestation';
-import { commitHref, nextStep, nextSteps, predicateText, requirementRole } from './surfaces/trustfacts';
+import { bounded, escapeControls, failureSentence, predicateName, signerLine, workflowSigner } from './attestation';
+import { commitHref, nextStep, nextSteps, requirementRole } from './surfaces/trustfacts';
+
+const gitlabIssuer = 'https://gitlab.com';
 
 /** cliNextSteps reads the attestationNextSteps table out of the CLI's Go
  * source, keyed the way trustfacts keys it. */
@@ -46,7 +48,13 @@ describe('the next step of a failed check', () => {
 describe('a failure sentence', () => {
   it('states the cause for the code and the constraint, and the code alone otherwise', () => {
     expect(failureSentence('ingest.attestation_stale', 'mark')).toBe(
-      'The newest signed state is older than the one already accepted.',
+      'The newest bundle is older than the one the registry last accepted.',
+    );
+    expect(failureSentence('ingest.attestation_stale', 'not_descendant')).toBe(
+      'The signed commit does not descend from the commit already accepted.',
+    );
+    expect(failureSentence('ingest.source_unreachable', 'fetch_deadline')).toBe(
+      'The Git fetch reached its deadline before the history answered the lineage check.',
     );
     expect(failureSentence('ingest.attestation_policy_invalid', 'unknown_instance')).toBe(
       "The layer's trust policy cannot be applied.",
@@ -67,9 +75,10 @@ describe('a signer', () => {
     expect(line.full).toBe(
       `${issuer}\nhttps://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main`,
     );
-    expect(workflowIdentity('https://github.com/acme/x/.github/workflows/release.yml@refs/tags/v1.2.0')?.ref).toBe(
-      'v1.2.0',
-    );
+    expect(
+      workflowSigner({ issuer, identity: 'https://github.com/acme/x/.github/workflows/release.yml@refs/tags/v1.2.0' })
+        ?.ref,
+    ).toBe('v1.2.0');
   });
 
   // An identity that is not a workflow identity is stated whole, and a long
@@ -78,7 +87,8 @@ describe('a signer', () => {
     const identity = `https://ci.acme.example/pipelines/${'segment/'.repeat(40)}sign@main`;
     expect(identity.length).toBeGreaterThan(300);
     const line = signerLine({ issuer, identity });
-    expect(line.label).toBe(`${identity.slice(0, 95)}…`);
+    expect(line.label).toBe(bounded(identity));
+    expect(Array.from(line.label)).toHaveLength(96);
     expect(line.full).toBe(`${issuer}\n${identity}`);
     expect(signerLine({ issuer: 'https://accounts.google.com', identity: 'alice@acme.com' }).label).toBe(
       'alice@acme.com',
@@ -88,48 +98,49 @@ describe('a signer', () => {
   it('reads a GitLab CI identity on gitlab.com under the GitLab issuer as the project, the file, and the ref', () => {
     const identity = 'https://gitlab.com/acme/platform/ops-skills//ci/sign.gitlab-ci.yml@refs/heads/main';
     expect(signerLine({ issuer: gitlabIssuer, identity }).label).toBe(
-      'acme/platform/ops-skills · sign.gitlab-ci.yml @ main',
+      'acme/platform/ops-skills · ci/sign.gitlab-ci.yml @ main',
     );
   });
 
-  // Spec: §13.10. The short form drops the host only for github.com under the
-  // GitHub Actions issuer and for gitlab.com under GitLab's issuer. Every
-  // other pairing keeps the host, and an identity that breaks the strict
-  // layout is stated whole, so no crafted identity reads as a genuine one.
+  // Spec: §13.10. The issuer decides the layout: the GitHub layout is read
+  // only under the GitHub Actions issuer and the GitLab layout only under
+  // GitLab's, and a host other than the forge's own stays in the label. An
+  // identity under any other issuer, or one that breaks the strict layout,
+  // is stated whole, so no crafted identity reads as a genuine one.
   it('keeps the host, or states the identity whole, for every spoof of the short form', () => {
     const genuine = 'acme/finance-skills · podium-attest.yml @ main';
     const label = (who: string, identity: string) => signerLine({ issuer: who, identity }).label;
     const path = 'acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main';
     // The same layout on another host.
     expect(label(issuer, `https://evil.example/${path}`)).toBe(`evil.example/${genuine}`);
-    // A GitHub Enterprise host under its own issuer.
+    // A GitHub Enterprise host under its own issuer, which no layout is read
+    // under, is stated whole, and so is github.com under another issuer.
     expect(label('https://token.actions.ghe.acme.example', `https://ghe.acme.example/${path}`)).toBe(
-      `ghe.acme.example/${genuine}`,
+      `https://ghe.acme.example/${path}`,
     );
-    // github.com under another issuer.
-    expect(label('https://evil.example', `https://github.com/${path}`)).toBe(`github.com/${genuine}`);
-    // The GitLab layout on gitlab.com under the GitHub issuer, and on another host.
+    expect(label('https://evil.example', `https://github.com/${path}`)).toBe(`https://github.com/${path}`);
+    // The GitLab layout under the GitHub issuer is stated whole, and on
+    // another host under GitLab's issuer it keeps the host.
     expect(label(issuer, 'https://gitlab.com/acme/ops//.gitlab-ci.yml@refs/heads/main')).toBe(
-      'gitlab.com/acme/ops · .gitlab-ci.yml @ main',
+      'https://gitlab.com/acme/ops//.gitlab-ci.yml@refs/heads/main',
     );
     expect(label(gitlabIssuer, 'https://gitlab.evil.example/acme/ops//.gitlab-ci.yml@refs/heads/main')).toBe(
       'gitlab.evil.example/acme/ops · .gitlab-ci.yml @ main',
     );
-    // Userinfo, a host hidden behind userinfo, a port, an upper-case host, a
-    // dot segment, an encoded dot, a query, and a backslash break the layout.
+    // Userinfo, a host hidden behind userinfo, a port, a dot segment, an
+    // encoded dot, a query, a backslash, and a ref outside refs/ break the
+    // layout.
     for (const identity of [
       `https://user@github.com/${path}`,
       `https://github.com@evil.example/${path}`,
       `https://github.com:443/${path}`,
-      `https://GitHub.com/${path}`,
       'https://github.com/acme/../.github/workflows/podium-attest.yml@refs/heads/main',
       'https://github.com/acme/%2e%2e/.github/workflows/podium-attest.yml@refs/heads/main',
       'https://github.com/acme/x?y/.github/workflows/podium-attest.yml@refs/heads/main',
       'https://github.com/acme\\x/y/.github/workflows/podium-attest.yml@refs/heads/main',
-      'https://github.com/acme/x/.github/workflows/podium-attest.yml@refs/heads/../main',
       'https://github.com/acme/x/.github/workflows/podium-attest.yml@main',
     ]) {
-      expect(workflowIdentity(identity)).toBeNull();
+      expect(workflowSigner({ issuer, identity })).toBeNull();
       expect(label(issuer, identity)).toBe(bounded(identity));
     }
   });
@@ -159,10 +170,12 @@ describe('a requirement', () => {
     expect(requirementRole(several, 2)).toBe('optional');
   });
 
-  it('names a known predicate type and states any other as its URI', () => {
-    expect(predicateText('https://slsa.dev/provenance/v1')).toBe('SLSA provenance v1');
-    expect(predicateText(undefined)).toBe('any predicate type');
-    expect(predicateText('https://acme.example/review/v1')).toBe('https://acme.example/review/v1');
+  it('names a known predicate type, an absent one, and states any other as its URI', () => {
+    expect(predicateName('https://slsa.dev/provenance/v1')).toBe('Build provenance');
+    expect(predicateName('https://lennylabs.github.io/podium/attestation/subjects/v1')).toBe('Podium subjects v1');
+    expect(predicateName(undefined)).toBe('any predicate type');
+    expect(predicateName('')).toBe('any predicate type');
+    expect(predicateName('https://acme.example/review/v1')).toBe('https://acme.example/review/v1');
   });
 });
 

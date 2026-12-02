@@ -9,6 +9,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { bounded, signerLabel } from './attestation';
 import { LayerPanel } from './surfaces/LayerPanel';
 
 import './index.css';
@@ -178,9 +179,9 @@ describe('the trust detail', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(toggle.getAttribute('aria-controls')).toBe(detail.id);
     const check = within(detail).getByTestId('trust-last-check');
-    const failure = within(check).getByTestId('attestation-failure');
+    const failure = within(check).getByTestId('attest-failure');
     const [sentence, codeLine] = Array.from(failure.children) as HTMLElement[];
-    expect(sentence.textContent).toBe('The newest signed state is older than the one already accepted.');
+    expect(sentence.textContent).toBe('The newest bundle is older than the one the registry last accepted.');
     expect(sentence.className).toContain('attest-fail');
     expect(codeLine.textContent).toBe('ingest.attestation_stale · mark · 20m ago');
     const link = within(codeLine).getByRole('link', { name: 'ingest.attestation_stale' });
@@ -252,7 +253,7 @@ describe('the trust detail', () => {
       'Requirement 1',
       'Requirement 2',
     ]);
-    expect(entries[0].querySelector('.trust-req-role')?.textContent).toBe('Covers the layer · SLSA provenance v1');
+    expect(entries[0].querySelector('.trust-req-role')?.textContent).toBe('Covers the layer · Build provenance');
     expect(entries[1].querySelector('.trust-req-role')?.textContent).toBe(
       'Optional · https://acme.example/review/v1',
     );
@@ -297,14 +298,17 @@ describe('the trust detail', () => {
     // bidirectional run.
     expect(first.tagName).toBe('BDI');
     expect(Array.from(first.textContent ?? '')).toHaveLength(96);
-    expect(first.textContent).toBe(`${identity.slice(0, 95)}…`);
+    expect(first.textContent).toBe(bounded(identity));
     expect(signers[0].querySelector('summary')?.title).toBe(`https://ci.acme.example\n${identity}`);
     expect(signers[0].textContent).toContain(identity);
     expect(window.getComputedStyle(signers[0]).overflowWrap).toBe('anywhere');
     const second = within(signers[1]).getByTestId('trust-signer-label');
-    expect(second.textContent).toBe(
-      `${`acme/${'very-long-repository-name-'.repeat(6)}x · podium-attest.yml @ release/2026-q4`.slice(0, 95)}…`,
-    );
+    // A workflow label over the limit is cut inside the repository name, and
+    // the owner, the workflow, and the ref stay whole.
+    expect(second.textContent).toBe(signerLabel({ issuer, identity: longRepo }));
+    expect(Array.from(second.textContent ?? '')).toHaveLength(96);
+    expect(second.textContent?.startsWith('acme/very-long')).toBe(true);
+    expect(second.textContent?.endsWith(' · podium-attest.yml @ release/2026-q4')).toBe(true);
     expect(signers[1].querySelector('summary')?.title).toBe(`${issuer}\n${longRepo}`);
   });
 
@@ -348,8 +352,8 @@ describe('the reingest result', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reingest team-finance' }));
     const band = await screen.findByLabelText('Reingest refused');
     expect(within(band).getByText('The registry refused this reingest and stored nothing.')).toBeTruthy();
-    const failure = within(band).getByTestId('attestation-failure');
-    expect(failure.children[0].textContent).toBe('The attestation directory on the tracked ref holds no bundle.');
+    const failure = within(band).getByTestId('attest-failure');
+    expect(failure.children[0].textContent).toBe("The layer's attestation directory holds no bundle.");
     expect(failure.children[1].textContent).toBe('ingest.attestation_missing · no_bundle');
     expect(within(failure).getByRole('link').getAttribute('href')).toContain('signing-and-attestation/troubleshooting');
     // The envelope does not say the condition clears, so no retry is offered.
@@ -386,9 +390,9 @@ describe('the reingest result', () => {
     expect(drops).toHaveLength(1);
     // Each drop states the cause as a sentence, then its code, linked to the
     // troubleshooting page, and the requirement it failed, counted from zero.
-    const failure = within(drops[0]).getByTestId('attestation-failure');
+    const failure = within(drops[0]).getByTestId('attest-failure');
     expect(drops[0].textContent?.startsWith('ops/hooks/rotate-keys: dropped.')).toBe(true);
-    expect(failure.children[0].textContent).toBe('No accepted bundle lists the content.');
+    expect(failure.children[0].textContent).toBe('No accepted bundle of a required attestation lists this artifact.');
     expect(failure.children[1].textContent).toBe('ingest.attestation_missing · requirement 1');
     expect(within(failure).getByRole('link', { name: 'ingest.attestation_missing' })).toBeTruthy();
     expect(within(attestation).getByText("Under warn, the layer's last check reports the layer step's result.")).toBeTruthy();
@@ -573,7 +577,8 @@ describe('the trust detail, other states', () => {
     const shown = within(await openDetail('team-ops')).getByTestId('trust-predicate');
     expect(shown.tagName).toBe('BDI');
     expect(shown.title).toBe(predicate);
-    expect(shown.textContent).toBe(`${predicate.slice(0, 95)}…`);
+    expect(shown.textContent).toBe(bounded(predicate));
+    expect(Array.from(shown.textContent ?? '')).toHaveLength(96);
   });
 });
 
@@ -589,7 +594,7 @@ describe('the reingest result, other states', () => {
     await row('team-finance');
     fireEvent.click(screen.getByRole('button', { name: 'Reingest team-finance' }));
     const band = await screen.findByLabelText('Reingest refused');
-    expect(within(band).getByTestId('attestation-failure').children[0].textContent).toBe(
+    expect(within(band).getByTestId('attest-failure').children[0].textContent).toBe(
       "The registry's trusted root for the public-good instance is past its maximum age.",
     );
     expect(within(band).getByRole('button', { name: 'Try again' })).toBeTruthy();

@@ -17,6 +17,7 @@ export const paths = {
   usage: '/v1/usage',
   layers: '/v1/layers',
   quota: '/v1/quota',
+  attestations: '/v1/attestations',
 } as const;
 
 /** ApiError carries the §6.10 error envelope: the machine-readable code the
@@ -319,6 +320,57 @@ export interface LoadArtifactResponse {
   deprecated?: boolean;
   replaced_by?: string;
   deprecation_warning?: string;
+  /** package_digest is the §4.7.6 package digest the registry stores for the
+   * served version, absent when it stores none. */
+  package_digest?: string;
+  /** attestations and attestation_outcome are the §7.2 attestation members:
+   * the links of the served version, absent when it has none, and the
+   * outcome the registry serves for it, absent for `not_evaluated`. Both are
+   * the registry's assertion. The UI renders them and verifies nothing, so a
+   * reader who has to check them runs `podium verify` (§13.10). */
+  attestations?: AttestationReference[];
+  attestation_outcome?: AttestationOutcome;
+}
+
+/** AttestationSigner is the signer of a `verified` link: the Sigstore
+ * instance under which its bundle verified and the issuer and identity of its
+ * certificate. A key-signed bundle carries an empty instance and issuer and
+ * the key's identifier as the identity (§7.2). */
+export interface AttestationSigner {
+  instance: string;
+  issuer: string;
+  identity: string;
+}
+
+/** AttestationReference is one element of the §7.2 `attestations` member.
+ * `verdict` is `verified` or `unverified`, and `signer` and `attested_at`
+ * arrive on a `verified` link alone. */
+export interface AttestationReference {
+  digest: string;
+  predicate_type: string;
+  verdict: string;
+  signer?: AttestationSigner;
+  attested_at?: string;
+}
+
+/** AttestationFailure is the failure of a `failed` outcome: the §6.10 code,
+ * the scope (`layer` or `artifact`), the constraint where the code carries
+ * one, and, for the scope `artifact`, the position of the failed requirement
+ * in the layer's `trust_requirements`, counted from zero (§4.7.11). */
+export interface AttestationFailure {
+  code: string;
+  scope: string;
+  constraint?: string;
+  requirement?: number;
+}
+
+/** AttestationOutcome is the §7.2 `attestation_outcome` member. `outcome` is
+ * `verified` or `failed`, and `evaluated_at` is the time of the evaluation
+ * that produced the stored outcome. */
+export interface AttestationOutcome {
+  outcome: string;
+  failure?: AttestationFailure;
+  evaluated_at?: string;
 }
 
 /** DependencyEdge is one graph edge served by the dependents endpoint. */
@@ -559,6 +611,24 @@ export async function catalogArtifactIDs(scope: string): Promise<string[]> {
 
 export function loadArtifact(id: string, version?: string): Promise<LoadArtifactResponse> {
   return request<LoadArtifactResponse>(paths.loadArtifact + query({ id, version }));
+}
+
+/** loadAttestation reads one stored bundle through the §7.3.5 bundle read
+ * and returns its bytes. The read goes through the same request path as every
+ * other read of the page, so it carries the caller's identity exactly as the
+ * artifact read beside it did, and the registry answers a caller who sees no
+ * version linking the bundle as it answers a digest it does not store. The
+ * response holds the bundle in base64, which is decoded here so the caller
+ * saves the bytes the registry verified rather than the envelope around
+ * them. */
+export async function loadAttestation(digest: string): Promise<Uint8Array<ArrayBuffer>> {
+  const body = await request<{ bundle?: string }>(`${paths.attestations}/${encodeURIComponent(digest)}`);
+  const binary = atob(body.bundle ?? '');
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
 }
 
 export async function dependentsOf(id: string): Promise<DependencyEdge[]> {

@@ -20495,7 +20495,10 @@ describe("similarity", () => {
       const rail = await screen.findByLabelText("Artifact details");
       const facts = await within(rail).findByTestId("rail-similarity");
       const sections = [...rail.querySelectorAll(":scope > section")].map((s) => s.getAttribute("aria-label"));
-      expect(sections.indexOf("Similarity")).toBe(sections.indexOf("Provenance") + 1);
+      // Authorship states where the bytes came from beside provenance, so the
+      // overlap follows the two of them.
+      expect(sections.indexOf("Authorship")).toBe(sections.indexOf("Provenance") + 1);
+      expect(sections.indexOf("Similarity")).toBe(sections.indexOf("Authorship") + 1);
       expect(facts.textContent).toContain("1 overlapping artifact, at 0.91");
       expect(facts.textContent).toContain("1 with 80% word overlap");
       expect(facts.textContent).toContain("Description length is fine");

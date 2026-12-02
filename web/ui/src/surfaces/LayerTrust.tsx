@@ -10,17 +10,16 @@
 // as the one fact per row the column carries.
 
 import type { IngestSummary, LayerRecord, LayerVisibility, TrustSigner } from '../api';
-import { bounded, constraintOf, escapeControls, signerLine } from '../attestation';
-import { AttestationFailure, TrustModeMark } from '../components/AttestationMarks';
+import { bounded, constraintOf, escapeControls, predicateName, signerLine } from '../attestation';
+import { FailureStatement, TrustModeMark } from '../components/AttestationMarks';
+import { layerAttestationTroubleshootingHref } from '../docs';
 import { since } from '../time';
 import { visibilitySummary } from './layerfacts';
 import {
   attestationDrops,
   commitHref,
   failedCheck,
-  layerTroubleshootingHref,
   nextStep,
-  predicateText,
   requirementRole,
   roleText,
 } from './trustfacts';
@@ -165,7 +164,7 @@ function TrustPolicy({ layer }: { layer: LayerRecord }) {
  * The type is set by whoever writes the policy, so it is a string the panel
  * draws without trusting its length or its direction. */
 function PredicateText({ type }: { type: string | undefined }) {
-  const text = escapeControls(predicateText(type));
+  const text = escapeControls(predicateName(type));
   return (
     <bdi title={text} data-testid="trust-predicate">
       {bounded(text)}
@@ -244,9 +243,9 @@ function LastCheck({ layer }: { layer: LayerRecord }) {
         </p>
       )}
       {failedCheck(layer) && (
-        <AttestationFailure code={status} constraint={constraint} href={layerTroubleshootingHref}>
+        <FailureStatement code={status} constraint={constraint} href={layerAttestationTroubleshootingHref}>
           {when !== '' && <span title={checkedAt}> · {when}</span>}
-        </AttestationFailure>
+        </FailureStatement>
       )}
       {(commit !== '' || dropped > 0) && (
         <dl className="rail-facts">
@@ -400,13 +399,12 @@ export function ReingestAttestation({ summary, mode }: { summary: IngestSummary;
         {drops.map((drop) => (
           <li key={`${drop.artifact_id}:${drop.code}`} data-testid="reingest-drop">
             <span className="mono">{escapeControls(drop.artifact_id)}</span>: dropped.
-            <AttestationFailure
+            <FailureStatement
               code={drop.code}
               constraint={constraintOf(drop.details)}
-              href={layerTroubleshootingHref}
-            >
-              {requirementOf(drop.details)}
-            </AttestationFailure>
+              requirement={requirementOf(drop.details)}
+              href={layerAttestationTroubleshootingHref}
+            />
           </li>
         ))}
       </ul>
@@ -417,11 +415,11 @@ export function ReingestAttestation({ summary, mode }: { summary: IngestSummary;
   );
 }
 
-/** requirementOf states which requirement a drop failed, from
+/** requirementOf reads which requirement a drop failed from
  * `details.requirement`, the position of the requirement in the policy
  * counted from zero, which the trust detail numbers the same way. A drop
- * whose details carry no position states none. */
-function requirementOf(details: Record<string, unknown> | undefined): string {
+ * whose details carry no position names none. */
+function requirementOf(details: Record<string, unknown> | undefined): number | undefined {
   const position = details?.requirement;
-  return typeof position === 'number' ? ` · requirement ${String(position)}` : '';
+  return typeof position === 'number' ? position : undefined;
 }

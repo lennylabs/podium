@@ -33,11 +33,11 @@ import type { LayerCapabilities, SessionPosture } from './session';
 import { authControl, capabilitiesOf, catalogScope, expiryControl, isSignedIn, readSession } from './session';
 import { mayTake, newLayerTarget } from './surfaces/layerrights';
 import { catalogDepth, domainLabel, marksCurrentDomain } from './domain';
+import { docsHref } from './docs';
 import { useModalOpen, usePopupDismiss } from './components/focus';
 import {
   ReportFailureTitle,
   artifactDomain,
-  docsHref,
   domainHref,
   layersHref,
   routeKey,

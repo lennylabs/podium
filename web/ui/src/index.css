@@ -83,8 +83,12 @@
   --danger-bd: #f0c4b8;
   --on-danger: #ffffff;
   --ok: #3f8f66;
-  /* Success text. The ok mark colour falls below 4.5:1 on the light grounds
-     at text sizes, so text in the success tone takes this deeper ink. */
+  /* The ok wash and edge a verified attestation badge is drawn in, the ok
+     counterpart of the danger wash and edge above. The badge's text takes
+     its own deeper tone: `ok` is a mark colour, and on the wash it falls
+     short of the contrast small text needs, as it does on the rail. */
+  --ok-bg: #e7f3ea;
+  --ok-bd: #b9dcc6;
   --ok-ink: #2f7a55;
   --scrim: rgba(20, 19, 15, 0.42);
   /* The raised card's shadow. It is a token because the dark theme deepens it
@@ -124,6 +128,8 @@
     --danger-bd: #5c2a1e;
     --on-danger: #14130f;
     --ok: #5fbf8f;
+    --ok-bg: rgba(95, 191, 143, 0.12);
+    --ok-bd: #2f5a45;
     --ok-ink: #5fbf8f;
     --scrim: rgba(6, 8, 13, 0.62);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
@@ -156,6 +162,8 @@
   --danger-bd: #5c2a1e;
   --on-danger: #14130f;
   --ok: #5fbf8f;
+  --ok-bg: rgba(95, 191, 143, 0.12);
+  --ok-bd: #2f5a45;
   --ok-ink: #5fbf8f;
   --scrim: rgba(6, 8, 13, 0.62);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
@@ -2470,23 +2478,9 @@ input[type="search"]::-webkit-search-cancel-button {
   font-weight: 600;
 }
 
-/* A failure is a sentence first and its code under it in smaller type. */
-.attest-reason {
-  display: grid;
-  gap: 2px;
-}
-
-.attest-code {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-variant-ligatures: none;
-  color: var(--meta);
-  overflow-wrap: anywhere;
-}
-
-.attest-code a {
-  color: var(--link);
-}
+/* The failure statement's own rules, .attest-reason and .attest-code, sit
+   with the Authorship section's below: one component states a failure on
+   both surfaces. */
 
 /* The Trust cell is the disclosure for the row's trust detail, so it is a
    button drawn as the text it holds: no border and no ground, with a caret
@@ -6641,6 +6635,233 @@ a.overlap-id:hover {
   font-size: 14px;
   line-height: 1.55;
   color: var(--sec);
+}
+
+/* The attestation outcome badge. It is the one filled mark of the
+   attestation design: the lines around it take their structure from type,
+   spacing, and hairlines, so the outcome reads as the only box on the rail.
+   It is set in the UI face rather than the badge's mono, because it carries a
+   sentence rather than a token. The verified badge takes the ok wash, the
+   failed badge the danger wash, and the unchecked badge the neutral chip, so
+   an unchecked artifact reads as neither good nor bad (§13.10). */
+.outcome-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--chip);
+  color: var(--sec);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.outcome-badge-verified {
+  background: var(--ok-bg);
+  border-color: var(--ok-bd);
+  color: var(--ok-ink);
+}
+
+.outcome-badge-failed {
+  background: var(--danger-bg);
+  border-color: var(--danger-bd);
+  color: var(--danger);
+}
+
+/* The short form a row in a list draws, tighter so it sits on the row's
+   line beside the type and the version. */
+.outcome-badge-short {
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+/* The Authorship section of the artifact rail. The badge leads and keeps its
+   own width rather than stretching across the rail; everything under it is
+   text separated by space and hairlines. */
+.rail-authorship {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.rail-authorship > * {
+  max-width: 100%;
+}
+
+.rail-authorship > .label {
+  margin: 0;
+}
+
+.rail-authorship p {
+  margin: 0;
+}
+
+.rail-authorship .rail-facts {
+  align-self: stretch;
+  margin: 0;
+}
+
+.attest-note {
+  font-size: 12px;
+}
+
+/* A failure leads with its sentence, and the code under it is smaller and
+   quieter because it is what a reader looks up rather than what they read
+   first. The artifact viewer's Authorship section, the layer panel's trust
+   detail, and its reingest result draw it through one component,
+   FailureStatement, so these rules serve all three. A code, a constraint,
+   and a requirement position are unbroken tokens, so the line breaks
+   anywhere rather than running past a narrow rail. */
+.attest-reason {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.attest-reason p {
+  margin: 0;
+}
+
+.attest-code {
+  color: var(--meta);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.attest-code .mono {
+  font-size: 11.5px;
+}
+
+.attest-code a {
+  color: var(--link);
+}
+
+/* One attestation per line, divided by hairlines rather than boxed. */
+.attest-list {
+  align-self: stretch;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.attest-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--b2);
+}
+
+.attest-item:last-child {
+  border-bottom: 1px solid var(--b2);
+}
+
+.attest-predicate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.attest-verdict {
+  font-size: 11.5px;
+}
+
+.attest-verdict-ok {
+  color: var(--ok-ink);
+}
+
+.attest-verdict-failed {
+  color: var(--danger);
+}
+
+/* The signer names the workflow on one line and discloses the full issuer
+   and identity under it. A certificate identity is a URL far wider than the
+   rail with no spaces in it, so every part of the signer breaks anywhere
+   rather than running past the rail's edge. */
+.attest-signer {
+  min-width: 0;
+}
+
+.attest-signer > summary {
+  cursor: pointer;
+  color: var(--sec);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.attest-signer-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 2px;
+}
+
+.attest-signer-detail > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.attest-signer-detail dt {
+  color: var(--meta);
+  font-size: 11px;
+}
+
+.attest-signer-detail dd {
+  margin: 0;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.attest-meta {
+  font-size: 12px;
+}
+
+.attest-download-failure {
+  color: var(--danger);
+}
+
+/* A control inside a line of text reads as a link-styled word rather than as
+   a button, so the line stays one line of text. */
+button.text-action {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+button.text-action:disabled {
+  background: transparent;
+  color: var(--faint);
+}
+
+.attest-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.attest-command {
+  overflow-wrap: anywhere;
+}
+
+.attest-command button,
+.attest-signer-detail button {
+  margin: 0 0 0 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
 }
 
 /* The rail's similarity section: one line per fact, each led by the mark of

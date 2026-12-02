@@ -6,11 +6,6 @@
 
 import type { IngestRejection, LayerRecord, TrustRequirement } from '../api';
 import { isAttestationCode } from '../attestation';
-import { docsHref } from '../route';
-
-/** layerTroubleshootingHref is the troubleshooting section for the codes a
- * layer's attestation record and a refused reingest carry. */
-export const layerTroubleshootingHref = `${docsHref}/signing-and-attestation/troubleshooting#podium-layer-show-and-podium-layer-reingest`;
 
 /** nextSteps is the next step `podium layer show` prints under a failed
  * check, keyed by the status and the constraint of the details the way that
@@ -89,26 +84,6 @@ export const roleText: Record<RequirementRole, string> = {
   additional: 'Required',
   optional: 'Optional',
 };
-
-/** predicateNames are the predicate types a reader recognizes by name: the
- * SLSA provenance type GitHub's attestation action signs, and the subjects
- * type `podium attest` writes by default. Any other type is stated as its
- * URI. */
-const predicateNames: Record<string, string> = {
-  'https://slsa.dev/provenance/v1': 'SLSA provenance v1',
-  'https://lennylabs.github.io/podium/attestation/subjects/v1': 'Podium subjects v1',
-};
-
-/** predicateText states a requirement's predicate type. A requirement that
- * names none accepts a bundle of any type (§4.7.11), so that is stated rather
- * than left blank. */
-export function predicateText(predicateType: string | undefined): string {
-  const type = predicateType ?? '';
-  if (type === '') {
-    return 'any predicate type';
-  }
-  return predicateNames[type] ?? type;
-}
 
 /** commitHosts maps a git host the UI can link a commit on to the path that
  * names a commit there. A self-hosted forge answers on a host the record does
