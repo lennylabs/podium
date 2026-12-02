@@ -1772,6 +1772,22 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	if !e.authorizeLocalSource(w, r, "", patch.LocalPath, "") {
 		return
 	}
+	// Spec: §4.7.11 (Mark reset), §7.3.1 (Local-source authorization) — a
+	// reset needs the authorization of a reset on a reingest, which applies
+	// the local-source rule to a layer whose source is a path on the
+	// registry host. The rule runs here, beside the local_path arm and
+	// before every refusal of the body's other members and the to_commit
+	// refusals, as a reingest applies it before any body-based refusal, so
+	// a body that carries either member gets the same refusal on both paths.
+	var resetReq markResetRequest
+	if err := json.Unmarshal(body, &resetReq); err != nil {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		return
+	}
+	if (resetReq.ResetAttestationMark || resetReq.ToCommit != "") &&
+		!e.authorizeLocalSource(w, r, cfg.SourceType, cfg.LocalPath, cfg.CloneRepo()) {
+		return
+	}
 	// spec: §7.3.1 — the immutable visibility rule. A user-defined layer's
 	// owner and its implicit users:[owner] visibility are fixed at
 	// registration, so an assertion is refused rather than discarded and
@@ -1821,24 +1837,10 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Spec: §4.7.11 (Mark reset), §7.3.1 — an update may carry the mark reset
-	// beside the policy members. It needs the layer write authorization
-	// above, as the reset of a reingest does, and its to_commit is refused on
-	// the terms of a reingest, above every field assignment and write.
-	var resetReq markResetRequest
-	if err := json.Unmarshal(body, &resetReq); err != nil {
-		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
-		return
-	}
-	// Spec: §4.7.11 (Mark reset), §7.3.1 (Local-source authorization) — a
-	// reset needs the authorization of a reset on a reingest, which applies
-	// the local-source rule to a layer whose source is a path on the
-	// registry host. The rule runs before the to_commit refusals, as on a
-	// reingest, so a body that carries either member gets the same refusal
-	// on both paths.
-	if (resetReq.ResetAttestationMark || resetReq.ToCommit != "") &&
-		!e.authorizeLocalSource(w, r, cfg.SourceType, cfg.LocalPath, cfg.CloneRepo()) {
-		return
-	}
+	// beside the policy members. It needs the layer write authorization and
+	// the local-source rule above, as the reset of a reingest does, and its
+	// to_commit is refused on the terms of a reingest, above every field
+	// assignment and write.
 	reset, err := markReset(resetReq, cfg, e.answersLineage(cfg.SourceType))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())

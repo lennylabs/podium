@@ -1463,7 +1463,7 @@ PUT  /v1/layers/update?id={id}
 | `400 registry.invalid_argument` | `git_provider` names no registered provider, or any `git_provider` is sent for a layer whose stored source type is not `git`; a repository credential refusal applies; or the patched trust policy breaks a [policy rule](../signing-and-attestation/registry/trust-policy#policy-rules). |
 | `400 registry.invalid_argument` with `details.constraint: "immutable_visibility"` | The patch asserts `owner` or a visibility field against a stored user-defined layer. |
 | `400 registry.invalid_argument` | `to_commit` is sent without `reset_attestation_mark`, for a layer whose source provider answers no lineage query such as a `local` layer, longer than 128 bytes, or not 40 or 64 hexadecimal digits. |
-| `403 auth.forbidden` with `details.constraint: "local_source"` | The body carries `reset_attestation_mark` or `to_commit` for a layer whose source is a filesystem path on the registry host, and the caller does not hold the `admin` role. This refusal precedes the `to_commit` refusals, as on a reingest. |
+| `403 auth.forbidden` with `details.constraint: "local_source"` | The body carries `reset_attestation_mark` or `to_commit` for a layer whose source is a filesystem path on the registry host, and the caller does not hold the `admin` role. This refusal precedes every refusal of the body's other members and the `to_commit` refusals, as on a reingest. |
 | `403 auth.forbidden` | Layer write authorization refuses the caller, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | The patch carries `local_path` and the caller does not hold the `admin` role. |
 | `400 registry.invalid_argument` | The patch would change a member of a layer declared in `registry.yaml` that the next start rewrites: `repo` or its credential, `ref`, `root`, `local_path`, `owner`, `git_provider`, `force_push_policy`, or the visibility. The message names the members and says to change them in the declaration. |
@@ -1473,7 +1473,7 @@ PUT  /v1/layers/update?id={id}
 **Evaluation order.**
 
 1. Layer write authorization, after the check that the caller can see the layer.
-2. Local-source authorization.
+2. Local-source authorization: of the `local_path` the patch carries, and, for a body that carries `reset_attestation_mark` or `to_commit`, of the layer's stored source.
 3. The immutable visibility rule.
 4. The repository credential refusals.
 5. Field application and webhook-secret minting.

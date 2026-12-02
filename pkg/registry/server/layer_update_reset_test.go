@@ -235,9 +235,11 @@ func TestLayerWriteAuth_UpdateMarkReset(t *testing.T) {
 // layer whose source is a filesystem path on the registry host, a local
 // layer or a git layer with a file:// repository, the owner of a
 // user-defined layer who is no tenant admin is refused with 403
-// auth.forbidden and the constraint local_source, and nothing is stored. A
-// tenant admin is admitted, and so is the owner's update of the same layer
-// that carries no reset.
+// auth.forbidden and the constraint local_source, and nothing is stored,
+// also when the body carries a member that a later rule of the evaluation
+// order refuses, such as an owner patch or an invalid trust mode. A tenant
+// admin is admitted, and so is the owner's update of the same layer that
+// carries no reset.
 func TestLayerUpdate_MarkResetLocalSource(t *testing.T) {
 	t.Parallel()
 	keep := func(*store.LayerConfig) {}
@@ -253,6 +255,11 @@ func TestLayerUpdate_MarkResetLocalSource(t *testing.T) {
 		{"local admin reset", keep, map[string]any{"reset_attestation_mark": true}, true, http.StatusOK},
 		{"file-repo admin reset", fileRepo, map[string]any{"reset_attestation_mark": true, "to_commit": strings.Repeat("b", 40)}, true, http.StatusOK},
 		{"local owner policy without a reset", keep, map[string]any{"trust_mode": "none"}, false, http.StatusOK},
+		// The rule runs at the place of local-source authorization in the
+		// evaluation order, before the immutable visibility rule and the
+		// trust policy check.
+		{"local owner reset beside an owner patch", keep, map[string]any{"owner": "bob", "reset_attestation_mark": true}, false, http.StatusForbidden},
+		{"local owner reset beside an invalid mode", keep, map[string]any{"trust_mode": "bogus", "reset_attestation_mark": true}, false, http.StatusForbidden},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
