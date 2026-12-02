@@ -43,8 +43,8 @@ optional peer dependencies `@sigstore/verify`, `@sigstore/bundle`,
 `package.json` names, which the client checks and loads on first use. The
 embedded public-good root expires `PODIUM_SIGSTORE_ROOT_MAX_AGE` after the
 release date that the publish job writes into `src/attest/root_date.ts`; a
-checkout carries none, so its root counts as expired. These versions are the ones whose behaviour the
-design measured: `@sigstore/verify` 4.1.3 matches a policy identity as an
+checkout carries none, so its root counts as expired. These versions keep the behaviour that the
+design measured: `@sigstore/verify` 4.1.4 matches a policy identity as an
 unanchored regular expression, so the client passes it no identity policy and
 compares the issuer, the identity, and the source and ref bindings on the raw
 extensions of the leaf certificate itself. `materialize()` keeps the output
