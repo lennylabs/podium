@@ -1,7 +1,7 @@
 ---
 title: Troubleshooting
 nav_order: 7
-description: "What each signing and attestation code means and what to do about it, indexed by where the code appears: podium layer show and podium layer reingest, a podium-mcp attestation_warning, a podium sync rejected line, a refused start, and a refused delivery signature."
+description: "What each signing and attestation code means and what to do about it, indexed by where the code appears: podium layer show and podium layer reingest, a podium-mcp attestation_warning, a podium sync rejected line, a refused layer trust policy, a refused start, and a refused delivery signature."
 ---
 
 # Troubleshooting
@@ -86,6 +86,19 @@ A workspace sync writes nothing of a refused record, keeps its earlier output, a
 | [`materialize.attestation_mismatch`](../reference/error-codes#materialize) | `layer_digest`, `layer_root_unlisted` | A filesystem-source sync found no bundle with the layer digest, or `layer_roots` lists no root for the artifact's layer. | Add the layer to `defaults.attestation.layer_roots` in `~/.podium/sync.yaml`, as [A filesystem registry](consumers/podium-sync#a-filesystem-registry) describes. |
 
 A run that exits 2 with `config.attestation_policy_unavailable` loaded no policy: a policy file did not load, or a `defaults.attestation` block holds an unknown key or a value of another type. The message names the cause.
+
+---
+
+## A refused layer trust policy
+
+`podium layer register`, `podium layer update`, and the Trust section of the web UI's register and edit dialogs send a layer's trust policy to the layer endpoints. The registry refuses a policy it cannot store with `registry.invalid_argument` and a message that names the member and the rule, and it stores nothing. The Trust section states the message under the requirements field, with the code linked to this section, and states the refusal of a rule that the policy decides alone before the dialog sends anything.
+
+| Code | Constraint | Cause | Fix |
+|:--|:--|:--|:--|
+| [`registry.invalid_argument`](../reference/error-codes#registry) | | The policy breaks a [policy rule](registry/trust-policy#policy-rules), such as a `warn` or `require` mode with no requirement, several requirements with no covering one, a signer with a URI identity and no source binding, or an instance the registry does not configure. | Change the member the message names. A workflow outside the layer's own repository names its binding, as [Derived source binding](registry/trust-policy#derived-source-binding) describes. |
+| [`registry.invalid_argument`](../reference/error-codes#registry) | | The policy does not meet the tenant trust floor, and the message names the floor rule. | Raise the mode, list the required types, or name a signer the floor admits, as [Tenant trust floor](registry/tenant-floor#layers-that-a-raised-floor-makes-invalid) describes. |
+| [`registry.invalid_argument`](../reference/error-codes#registry) | | The layer is declared in `registry.yaml`, which sets its trust policy at each start. | Change the declaration and restart the registry. |
+| [`registry.invalid_argument`](../reference/error-codes#registry) | `trust_requirements_changed` | Another writer changed the layer's requirements after `podium layer update` or the edit dialog read them. | Read the layer again, by running the command again or reopening the dialog, and repeat the change. |
 
 ---
 

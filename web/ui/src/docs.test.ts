@@ -7,7 +7,12 @@
 import { describe, expect, it } from 'vitest';
 
 import troubleshooting from '../../../docs/signing-and-attestation/troubleshooting.md?raw';
-import { attestationTroubleshootingHref, docsHref, layerAttestationTroubleshootingHref } from './docs';
+import {
+  attestationTroubleshootingHref,
+  docsHref,
+  layerAttestationTroubleshootingHref,
+  trustPolicyRefusalHref,
+} from './docs';
 
 const page = `${docsHref}/signing-and-attestation/troubleshooting`;
 
@@ -49,9 +54,19 @@ describe('the troubleshooting links', () => {
   const bySection = sections(troubleshooting);
 
   it('name sections the troubleshooting page has', () => {
-    for (const href of [attestationTroubleshootingHref, layerAttestationTroubleshootingHref]) {
+    for (const href of [attestationTroubleshootingHref, layerAttestationTroubleshootingHref, trustPolicyRefusalHref]) {
       expect(bySection.has(anchorOf(href))).toBe(true);
     }
+  });
+
+  // Spec: §13.10, §7.3.1 (Layer trust policy). The layer dialogs' Trust
+  // section links a refused policy's code to its section, and the registry
+  // answers a refused policy with registry.invalid_argument, with the
+  // constraint trust_requirements_changed for a raced replacement.
+  it('carry a row for each refusal the Trust section links to', () => {
+    const rows = rowsOf(bySection.get(anchorOf(trustPolicyRefusalHref)) ?? '');
+    expect(rows).toContain('registry.invalid_argument|');
+    expect(rows).toContain('registry.invalid_argument|`trust_requirements_changed`');
   });
 
   // Spec: §4.7.11 (Artifact step). The artifact step fails an artifact with

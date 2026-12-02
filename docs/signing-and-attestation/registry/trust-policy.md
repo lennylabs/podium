@@ -51,6 +51,20 @@ podium layer update --id finance --trust require
 
 Under `require`, an ingest whose bundles fail the policy is refused, and the registry keeps serving the versions it already holds.
 
+### Set the policy in the web UI
+
+The register dialog that **Register layer** opens and the edit dialog that a row's **Edit** opens, in the web UI's layer panel, carry a Trust section that sets the same members as the trust flags. The section appears where the caller may set the layer's policy: for a tenant admin on every layer, and for a user on a layer of their own. A caller who cannot edit a layer sees no Trust section for it.
+
+- **Trust mode.** A choice of `none`, `warn`, and `require`, each with a line that states what it does. A layer whose mode is empty has no choice selected, and the section states that the mode resolves to the stricter of the tenant trust floor and the registry default.
+- **Required types.** One checkbox for each artifact type the registry defines, `skill`, `agent`, `rule`, `hook`, and `mcp-server`, and one for each other type the stored policy lists.
+- **Requirements.** The text of a requirements file, in the format `podium layer show <id> --requirements` writes. Paste the file into the field, or choose **Upload a file** to read it from disk. The edit dialog opens with the stored requirements written as that file. An empty field removes the requirements.
+
+The section checks the text before anything is sent. A text that is no requirements file, such as a bare array or a requirement with a member of another name, is refused with a sentence that names the member. A policy that breaks a [policy rule](#policy-rules) that the policy decides alone, such as `warn` with no requirement or several requirements with no covering one, is refused with the registry's wording and the code `registry.invalid_argument`, linked to [Troubleshooting](../troubleshooting#a-refused-layer-trust-policy). A valid text states the number of requirements and signers. The rules that read the registry's configuration are checked by the registry when the dialog is saved: the Sigstore instances it configures, the parse of a `public_key`, the derived source binding, `PODIUM_LAYER_TRUST_DEFAULT`, the tenant trust floor, and the policy of a layer declared in `registry.yaml`. The section states the registry's refusal under the field in the same form. The save stays disabled while the section states a refusal, until the policy is changed.
+
+The edit dialog sends only the trust members that were changed, so an edit of another field is not checked against the tenant trust floor. When it replaces the requirements, it also sends the requirements it opened with as `expected_trust_requirements`, so a change that another writer made in the meantime is refused rather than overwritten. When the policy changes, the save control reads **Save and reingest**, because a policy change requests an ingest cycle of the layer under the new policy. A registration runs no ingest, so the register dialog keeps its **Register** control.
+
+The section offers no `trust_layer_root` and no counterpart of `--trust-preset`, which reads the repository's record from the GitHub API with the operator's credentials. Register such a layer with `podium layer register`.
+
 ---
 
 ## The policy
