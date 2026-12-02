@@ -310,8 +310,8 @@ tags of the embedded `store.LayerConfig` (`pkg/store/store.go`) and
 `repo_credential`, which no store field holds because the registry reads it from
 the registered value. `server.LayerObject` is the one enumeration of the field
 list, and the design reads it there rather than from a copy in this brief. The
-webhook secret and the tenant identifier are both absent from the object. Three of
-the record's properties drive design work.
+webhook secret and the tenant identifier are both absent from the object. The
+following properties of the record drive design work.
 
 - **Source.** The built-in source types are a git repository and a local
   filesystem path, listed under "Source types" in spec §4.6, and each carries a
@@ -336,6 +336,15 @@ the record's properties drive design work.
   the overflow within that axis rather than hiding the axis. Spec §4.6 fixes a user-defined
   layer's visibility at registration and forbids widening it, so that case is
   displayed rather than edited.
+- **Trust.** Spec §4.7.11 gives each layer a trust policy and an attestation
+  record, and §13.10 lists what the panel shows of them. The Trust column holds
+  the mode alone, as mono text with a state dot, and a failed last check as one
+  line of danger-toned text with the code on its title. The cell opens a trust
+  detail under the row with the policy, the last check, and the pending
+  visibility of a `--layer-path` layer. Only an outcome badge carries a fill, so
+  a column of modes reads as text rather than as a column of pills, and a
+  failure is a sentence first with its code under it, linked to the
+  troubleshooting page. The next step is the text `podium layer show` prints.
 
 Every operation below runs against the layer-management endpoints the CLI already
 drives, registered in `LayerEndpoint.Handler` (`pkg/registry/server/layers.go`)
