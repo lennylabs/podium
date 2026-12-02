@@ -118,7 +118,7 @@ func TestVectorOutbox_EnqueueListDone(t *testing.T) {
 				t.Errorf("oldest = %v, want %v", oldest, now)
 			}
 
-			if err := ob.MarkVectorPendingDone(ctx, "default", "", "a/x", "1.0.0"); err != nil {
+			if err := markPendingDone(ctx, ob, "default", "", "a/x", "1.0.0"); err != nil {
 				t.Fatalf("done: %v", err)
 			}
 			depth, _, _ = ob.VectorOutboxStats(ctx)
@@ -139,7 +139,7 @@ func TestVectorOutbox_IdempotentReingestDoesNotRequeue(t *testing.T) {
 				t.Fatalf("put: %v", err)
 			}
 			// Drain it.
-			if err := ob.MarkVectorPendingDone(ctx, "default", "", "a/x", "1.0.0"); err != nil {
+			if err := markPendingDone(ctx, ob, "default", "", "a/x", "1.0.0"); err != nil {
 				t.Fatalf("done: %v", err)
 			}
 			// Re-ingest the same content hash: must not re-queue.
@@ -163,7 +163,7 @@ func TestVectorOutbox_ImmutableViolationRollsBack(t *testing.T) {
 			if err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:1"), p, ""); err != nil {
 				t.Fatalf("put: %v", err)
 			}
-			_ = ob.MarkVectorPendingDone(ctx, "default", "", "a/x", "1.0.0")
+			_ = markPendingDone(ctx, ob, "default", "", "a/x", "1.0.0")
 			// Same version, different hash -> immutability violation, no new row.
 			err := ob.PutManifestWithVectorPending(ctx, mr("a/x", "1.0.0", "sha256:2"), p, "")
 			if !errors.Is(err, ErrImmutableViolation) {
@@ -190,7 +190,7 @@ func checkPendingKeys(t *testing.T, ob VectorOutbox, a, b string) {
 		if err := ob.PutManifestWithVectorPending(ctx, rec, p, ""); err != nil {
 			t.Fatalf("put %s/%s: %v", k.tenant, k.id, err)
 		}
-		t.Cleanup(func() { _ = ob.MarkVectorPendingDone(context.Background(), k.tenant, "", k.id, "1.0.0") })
+		t.Cleanup(func() { _ = markPendingDone(context.Background(), ob, k.tenant, "", k.id, "1.0.0") })
 	}
 	if err := ob.MarkVectorPendingRetry(ctx, a, "", "a/y", "1.0.0", now.Add(time.Hour), "backend down"); err != nil {
 		t.Fatalf("retry: %v", err)
@@ -206,7 +206,7 @@ func checkPendingKeys(t *testing.T, ob VectorOutbox, a, b string) {
 	if keys, err := ob.ListVectorPendingKeys(ctx, b); err != nil || len(keys) != 1 || keys[0] != (VectorPendingKey{"", "b/z", "1.0.0"}) {
 		t.Errorf("keys of %s = %+v, %v; want b/z alone", b, keys, err)
 	}
-	if err := ob.MarkVectorPendingDone(ctx, a, "", "a/x", "1.0.0"); err != nil {
+	if err := markPendingDone(ctx, ob, a, "", "a/x", "1.0.0"); err != nil {
 		t.Fatalf("done: %v", err)
 	}
 	if keys, err := ob.ListVectorPendingKeys(ctx, a); err != nil || len(keys) != 1 || keys[0] != (VectorPendingKey{"", "a/y", "1.0.0"}) {
@@ -281,7 +281,7 @@ func TestVectorOutbox_ExistingVersionPostgres(t *testing.T) {
 	if err := p.PutManifestWithVectorPending(ctx, rec("team", "sha256:1"), pending, ""); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if err := p.MarkVectorPendingDone(ctx, tenant, "team", "a/x", "1.0.0"); err != nil {
+	if err := markPendingDone(ctx, p, tenant, "team", "a/x", "1.0.0"); err != nil {
 		t.Fatalf("done: %v", err)
 	}
 	same := p.PutManifestWithVectorPending(ctx, rec("team", "sha256:1"), pending, "")

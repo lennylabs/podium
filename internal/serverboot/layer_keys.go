@@ -31,12 +31,12 @@ import (
 // config.store_from_newer_release.
 //
 // Spec: §13.4 (Key migrations), §6.10
-func keyMigrationsAtStart(ctx context.Context, st store.Store, cfg *Config, bindErr error, configuredBind string) error {
+func keyMigrationsAtStart(ctx context.Context, st store.Store, cfg *Config, vec store.VectorKeyTarget, bindErr error, configuredBind string) error {
 	coLocated := false
 	if keyPath, err := registrySigningKeyPath(envValue("PODIUM_SIGN_KEY_PATH")); err == nil {
 		coLocated = keyCoLocatedWithStore(cfg, keyPath)
 	}
-	report, err := st.MigrateKeys(ctx, coLocated && bindErr == nil)
+	report, err := st.MigrateKeys(ctx, coLocated && bindErr == nil, vec)
 	var required *store.KeyMigrationRequiredError
 	switch {
 	case errors.As(err, &required) && coLocated && bindErr != nil:
@@ -56,7 +56,11 @@ func keyMigrationsAtStart(ctx context.Context, st store.Store, cfg *Config, bind
 func KeyMigrationError(label string, err error) error {
 	var required *store.KeyMigrationRequiredError
 	var newer *store.NewerReleaseError
+	var unreachable *store.VectorUnavailableError
 	switch {
+	case errors.As(err, &unreachable):
+		return fmt.Errorf("config.vector_store_unavailable: the key migration part %s of the store %s cannot run: %v; a part is recorded only after the run has checked every database where the key migration looks for a vector table, so this run wrote nothing; make the database reachable, or correct or unset the variable that names it, such as PODIUM_PGVECTOR_DSN, when the deployment keeps no vector table there",
+			unreachable.Record, label, unreachable.Err)
 	case errors.As(err, &newer):
 		return fmt.Errorf("config.store_from_newer_release: the store %s records the key migration %s, which this release does not know, so a newer release has migrated it and this release cannot run on it; run that release, or restore the backup taken before the upgrade to that release and run this one on the restored store; this run wrote nothing",
 			label, strings.Join(newer.Records, ", "))
@@ -75,7 +79,7 @@ func KeyMigrationError(label string, err error) error {
 func logKeyMigrationReport(prefix string, report store.KeyMigrationReport) {
 	for _, p := range report.Parts {
 		if len(p.Changes) == 0 {
-			log.Printf("%s: key migration part %s recorded; its tables were already in the per-layer form", prefix, p.Record)
+			log.Printf("%s: key migration part %s recorded; it checked its tables and found nothing to change", prefix, p.Record)
 			continue
 		}
 		log.Printf("%s: key migration part %s migrated: %s", prefix, p.Record, strings.Join(p.Changes, ", "))
@@ -144,7 +148,13 @@ func runLayerKeys(ctx context.Context, args []string, stdout io.Writer) error {
 	if closer, ok := st.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
-	report, err := st.MigrateKeys(ctx, true)
+	vec, _, _ := openVectorAndEmbedder(cfg)
+	if closer, ok := vec.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
+	}
+	target, closeTarget := vectorKeyTarget(cfg, vec)
+	defer closeTarget()
+	report, err := st.MigrateKeys(ctx, true, target)
 	if err != nil {
 		return KeyMigrationError(storeLabel(cfg), err)
 	}

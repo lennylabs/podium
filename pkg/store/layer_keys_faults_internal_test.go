@@ -58,7 +58,7 @@ func runKeyFaults(t *testing.T, open func(t *testing.T) Store, migrated func(t *
 	t.Cleanup(func() { keyTxFault = nil })
 	calls := 0
 	keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls} }
-	if _, err := open(t).MigrateKeys(ctx, true); err != nil {
+	if _, err := open(t).MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 		t.Fatalf("clean run: %v", err)
 	}
 	total := calls
@@ -67,13 +67,13 @@ func runKeyFaults(t *testing.T, open func(t *testing.T) Store, migrated func(t *
 		s := open(t)
 		calls = 0
 		keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls, failAt: at} }
-		_, err := s.MigrateKeys(ctx, true)
+		_, err := s.MigrateKeys(ctx, true, VectorKeyTarget{})
 		keyTxFault = nil
 		if err == nil {
 			bad = append(bad, fmt.Sprintf("statement %d: no error", at))
 			continue
 		}
-		if _, err := s.MigrateKeys(ctx, true); err != nil || !migrated(t, s) {
+		if _, err := s.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil || !migrated(t, s) {
 			bad = append(bad, fmt.Sprintf("statement %d: resume %v", at, err))
 		}
 		if c, ok := s.(io.Closer); ok {
@@ -99,7 +99,7 @@ func TestLayerKeys_EveryStatementFailureIsReportedSQLite(t *testing.T) {
 				return s
 			}
 			migrated := func(t *testing.T, s Store) bool {
-				return strings.HasPrefix(sqliteForm(t, s.(*SQLite)), newSQLiteForm+" records=[layer-keys-1]")
+				return strings.HasPrefix(sqliteForm(t, s.(*SQLite)), newSQLiteForm+" records=[layer-keys-1,vector-keys-1]")
 			}
 			total, bad := runKeyFaults(t, open, migrated)
 			if total < 10 || len(bad) != 0 {
@@ -119,7 +119,7 @@ func TestLayerKeys_EveryStatementFailureIsReportedPostgres(t *testing.T) {
 	open := func(t *testing.T) Store { return openPG(t, pgDatabase(t, "postgres-main.sql")) }
 	migrated := func(t *testing.T, s Store) bool {
 		return pgForm(t, s.(*Postgres)) == "layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] "+
-			"records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public]"
+			"records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
 	}
 	total, bad := runKeyFaults(t, open, migrated)
 	if total < 20 || len(bad) != 0 {

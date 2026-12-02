@@ -108,6 +108,7 @@ func sqliteVectorPendingTable(name string) string {
 			last_error TEXT NOT NULL DEFAULT '',
 			layer TEXT NOT NULL DEFAULT '',
 			held INTEGER NOT NULL DEFAULT 0,
+			enqueue_id TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (tenant_id, layer, artifact_id, version)
 		)`
 }

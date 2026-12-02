@@ -41,7 +41,7 @@ func staleFixture(t *testing.T, open func(t *testing.T) (store.Store, vector.Pro
 		t.Fatal(err)
 	}
 	ing := func(layerID string, files fstest.MapFS, e failingTopicEmbedder) error {
-		civ := buildCollocatedVectorIngest(vec, e, false)
+		civ := buildCollocatedVectorIngest(vec, e, false, nil)
 		res, err := ingest.Ingest(ctx, st, ingest.Request{TenantID: "t", LayerID: layerID, Files: files,
 			Embedder: civ.Embedder, VectorPut: civ.VectorPut, DomainVectorPut: civ.DomainVectorPut})
 		if err != nil {

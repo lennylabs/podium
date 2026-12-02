@@ -135,6 +135,8 @@ var additiveColumns = []additiveColumn{
 	// Spec: §4.7 — a row the drain holds for an unregistered layer, left out
 	// of the outbox lag statistics.
 	{"vector_pending", "held INTEGER NOT NULL DEFAULT 0", "held BOOLEAN NOT NULL DEFAULT FALSE"},
+	// Spec: §4.7 — the identity of the enqueue that wrote an outbox row.
+	{"vector_pending", "enqueue_id TEXT NOT NULL DEFAULT ''", "enqueue_id TEXT NOT NULL DEFAULT ''"},
 }
 
 // applyAdditiveSQLite backfills any §13.4 additive column missing from an

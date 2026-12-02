@@ -157,7 +157,7 @@ func TestLayerKeys_NewPostgresStoreStartsWriteOnlyRecords(t *testing.T) {
 		stopProc(s.cmd)
 	}
 	got := lkRecords(t, dsn)
-	want := fmt.Sprintf("[layer-keys-1/%s layer-keys-1/public]", lcDefaultOrgID())
+	want := fmt.Sprintf("[layer-keys-1/%[1]s layer-keys-1/public vector-keys-1/%[1]s vector-keys-1/key]", lcDefaultOrgID())
 	if got != want {
 		t.Errorf("records after two concurrent starts = %s, want %s", got, want)
 	}
@@ -263,7 +263,7 @@ func TestLayerKeys_MigrateToStandardFrom070Source(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("[layer-keys-1/%s layer-keys-1/public]", lcDefaultOrgID())
+	want := fmt.Sprintf("[layer-keys-1/%[1]s layer-keys-1/public vector-keys-1/%[1]s vector-keys-1/key]", lcDefaultOrgID())
 	if got := lkRecords(t, dsn); got != want || len(rows) == 0 {
 		t.Errorf("target records %s with %d team-finance rows, want %s and the source's rows under their layer", got, len(rows), want)
 	}

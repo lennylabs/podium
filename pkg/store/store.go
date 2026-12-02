@@ -590,12 +590,14 @@ type Store interface {
 	// ListManifestsIncludingDeleted is ListManifests without the deleted_at
 	// filter, so a migration reaches the rows a restored layer would serve.
 	ListManifestsIncludingDeleted(ctx context.Context, tenantID string) ([]ManifestRecord, error)
-	// PurgeDeprecatedManifests hard-deletes deprecated manifest versions
-	// whose DeprecatedAt predates `before`, implementing the §8.4
-	// "Deprecated artifact versions: 90 days after the deprecation flag
-	// is set" rule. Returns the number of versions removed. Non-deprecated
-	// and not-yet-expired versions are left untouched.
-	PurgeDeprecatedManifests(ctx context.Context, before time.Time) (int, error)
+	// PurgeDeprecatedVersions hard-deletes, in one tenant, each of the given
+	// versions that is still deprecated with a DeprecatedAt before `before`,
+	// implementing the §8.4 "Deprecated artifact versions: 90 days after the
+	// deprecation flag is set" rule, with the §13.4 re-key entries of the
+	// versions it removes. SelectExpiredDeprecated selects the versions; the
+	// sweep deletes their vectors first. Returns the number of versions
+	// removed.
+	PurgeDeprecatedVersions(ctx context.Context, tenantID string, versions []ManifestRecord, before time.Time) (int, error)
 
 	// Domains (§4.5 DOMAIN.md composition). A DOMAIN.md record follows the
 	// lifecycle of the manifest rows of its layer (§7.3.1 Removed artifacts,
@@ -757,19 +759,8 @@ type Store interface {
 	// absent or soft-deleted, in one store write, and returns ErrLayerLive,
 	// writing nothing, when the row is live (§8.4).
 	PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error
-	// SetVectorLayerMark marks the tenant as possibly holding vectors written
-	// without a layer, or clears the mark (§4.7). Every replica reads the
-	// same mark, so a full re-embed on one replica clears it for all.
-	SetVectorLayerMark(ctx context.Context, tenantID string, marked bool) error
-	// VectorLayerMark reports whether the tenant is marked.
-	VectorLayerMark(ctx context.Context, tenantID string) (bool, error)
-	// SetVectorLayerRepaired records that the tenant's layerless repair
-	// completed or its check found no layerless vector, or drops the record
-	// (§4.7). A start marks only a tenant without the record before its
-	// check.
-	SetVectorLayerRepaired(ctx context.Context, tenantID string, repaired bool) error
-	// VectorLayerRepaired reports whether the tenant holds that record.
-	VectorLayerRepaired(ctx context.Context, tenantID string) (bool, error)
+	// VectorRekey reads and writes the §13.4 re-key work list.
+	VectorRekey
 	// SoftDeleteArtifacts tombstones, at the given time, every live manifest
 	// row of tenantID that layerID contributed for one of artifactIDs: the
 	// §7.3.1 removed-artifact case. Rows of other layers and rows already
@@ -1037,6 +1028,12 @@ type VectorPending struct {
 	// unregistered but not purged (§4.7). VectorOutboxStats leaves held rows
 	// out, so they never raise vector.outbox_lagging.
 	Held bool
+	// EnqueueID identifies the enqueue that wrote the row. Each enqueue of
+	// the row writes a new one, and MarkVectorPendingDone removes the row
+	// only while it still carries the identity the attempt read, so a row
+	// queued again during an attempt stays queued (§4.7). A row an earlier
+	// build queued reads back empty.
+	EnqueueID string
 }
 
 // VectorPendingKey identifies one row of a tenant's §4.7.2 vector outbox by
@@ -1076,10 +1073,11 @@ type VectorOutbox interface {
 	// startup pass and sweep read it once per pass to skip the artifacts
 	// whose vectors the outbox has not written yet.
 	ListVectorPendingKeys(ctx context.Context, tenantID string) ([]VectorPendingKey, error)
-	// MarkVectorPendingDone removes the row after a successful backend write.
-	// The row is addressed by its key, whose layer is the Layer
+	// MarkVectorPendingDone removes the row after a successful backend write,
+	// only while the row still carries enqueueID, the EnqueueID the attempt
+	// read. The row is addressed by its key, whose layer is the Layer
 	// ListVectorPending returned for it.
-	MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version string) error
+	MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version, enqueueID string) error
 	// MarkVectorPendingRetry records a failed attempt: it increments Attempts,
 	// sets NextRetryAt, and stores the error.
 	MarkVectorPendingRetry(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, errMsg string) error
@@ -1088,6 +1086,11 @@ type VectorOutbox interface {
 	// the reason, and sets Held. MarkVectorPendingRetry and a new enqueue of
 	// the row clear Held (§4.7).
 	MarkVectorPendingHeld(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, reason string) error
+	// EnqueueVectorPending queues one row for an embedding, replacing the
+	// version's row: a new row with no attempt, held false, and the given
+	// times, which default to now. The §13.4 re-key drain queues through it
+	// a row whose vector it cannot move or may have replaced.
+	EnqueueVectorPending(ctx context.Context, p VectorPending) error
 	// VectorOutboxStats returns the current outbox depth and the oldest
 	// EnqueuedAt across pending rows that are not held (zero time when there
 	// are none), for the §13.8 depth gauge and the vector.outbox_lagging

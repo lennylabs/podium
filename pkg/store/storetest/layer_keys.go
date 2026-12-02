@@ -76,11 +76,11 @@ func layerAddressedRows(t *testing.T, s store.Store) {
 		r.Layer = "M"
 		must(t, ob.PutManifestWithVectorPending(ctx, r, store.VectorPending{TenantID: "t", ArtifactID: "q", Version: "1.0.0",
 			Text: "q", EnqueuedAt: now, NextRetryAt: now}, ""))
-		must(t, ob.MarkVectorPendingDone(ctx, "t", "L", "q", "1.0.0"))
+		must(t, MarkPendingDone(ctx, ob, "t", "L", "q", "1.0.0"))
 		keys, err := ob.ListVectorPendingKeys(ctx, "t")
 		must(t, err)
 		note("outbox after done of another layer", keys)
-		must(t, ob.MarkVectorPendingDone(ctx, "t", "M", "q", "1.0.0"))
+		must(t, MarkPendingDone(ctx, ob, "t", "M", "q", "1.0.0"))
 		keys, err = ob.ListVectorPendingKeys(ctx, "t")
 		must(t, err)
 		note("outbox after done", len(keys))
@@ -118,10 +118,10 @@ func keyMigrationsOnANewStore(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	mustCreateTenant(t, s, "t")
-	_, first := s.MigrateKeys(ctx, false)
-	second, secondErr := s.MigrateKeys(ctx, false)
+	_, first := s.MigrateKeys(ctx, false, store.VectorKeyTarget{})
+	second, secondErr := s.MigrateKeys(ctx, false, store.VectorKeyTarget{})
 	must(t, s.SetDataMigrationApplied(ctx, "layer-copies-1", true))
-	_, newer := s.MigrateKeys(ctx, true)
+	_, newer := s.MigrateKeys(ctx, true, store.VectorKeyTarget{})
 	must(t, s.SetDataMigrationApplied(ctx, "layer-copies-1", false))
 	got := fmt.Sprintf("first=%v second=%d %v newer=%v %v", first, len(second.Parts), secondErr,
 		errors.Is(newer, store.ErrStoreFromNewerRelease), newer != nil && strings.Contains(newer.Error(), "layer-copies-1"))

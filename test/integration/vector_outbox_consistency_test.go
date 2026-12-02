@@ -137,7 +137,7 @@ func drainOutboxOnce(t *testing.T, ctx context.Context, ob store.VectorOutbox, v
 			}
 			continue
 		}
-		if e := ob.MarkVectorPendingDone(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version); e != nil {
+		if e := ob.MarkVectorPendingDone(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version, p.EnqueueID); e != nil {
 			t.Fatalf("MarkVectorPendingDone: %v", e)
 		}
 	}

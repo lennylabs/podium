@@ -21,7 +21,7 @@ func purgeFixture(t *testing.T, st store.Store, vec vector.Provider) {
 	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	civ := buildCollocatedVectorIngest(vec, topicEmbedder{}, false)
+	civ := buildCollocatedVectorIngest(vec, topicEmbedder{}, false, nil)
 	for _, id := range []string{"gone", "kept"} {
 		if err := st.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: id, SourceType: "local", LocalPath: "/x/" + id}); err != nil {
 			t.Fatalf("PutLayerConfig %s: %v", id, err)

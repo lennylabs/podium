@@ -14,7 +14,7 @@ import (
 type Memory struct {
 	dim  int
 	mu   sync.RWMutex
-	rows map[string]map[string]memVec // tenantID → key(id@ver) → vec
+	rows map[string]map[RowKey]memVec // tenantID → row key → vec
 }
 
 type memVec struct {
@@ -30,7 +30,7 @@ func NewMemory(dim int) *Memory {
 	if dim <= 0 {
 		panic("vector.NewMemory: dim must be > 0")
 	}
-	return &Memory{dim: dim, rows: map[string]map[string]memVec{}}
+	return &Memory{dim: dim, rows: map[string]map[RowKey]memVec{}}
 }
 
 // ID returns "memory".
@@ -43,7 +43,7 @@ func (*Memory) MaxQueryRows() int { return 0 }
 // Dimensions returns the configured dimension.
 func (m *Memory) Dimensions() int { return m.dim }
 
-// Put stores or replaces the vector for (tenant, id, version).
+// Put stores or replaces the vector of the (tenant, layer, id, version) row.
 func (m *Memory) Put(_ context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
@@ -61,11 +61,11 @@ func (m *Memory) store(tenantID string, row memVec) {
 	defer m.mu.Unlock()
 	bucket, ok := m.rows[tenantID]
 	if !ok {
-		bucket = map[string]memVec{}
+		bucket = map[RowKey]memVec{}
 		m.rows[tenantID] = bucket
 	}
 	row.vec = append([]float32(nil), row.vec...)
-	bucket[memKey(row.id, row.ver)] = row
+	bucket[RowKey{Layer: row.layer, ArtifactID: row.id, Version: row.ver}] = row
 }
 
 // Query walks every stored vector of the tenant that filter matches and
@@ -118,7 +118,7 @@ func (m *Memory) nearest(tenantID string, vec []float32, topK int, filter Filter
 	return out
 }
 
-// PutModel stores or replaces the vector for (tenant, id, version) tagged with
+// PutModel stores or replaces the vector of the (tenant, layer, id, version) row tagged with
 // modelID (§4.7 model versioning). It does not enforce the configured dimension
 // so a model switch can store a different-dimension vector transiently; queries
 // restricted to a single model never mix dimensions.
@@ -163,13 +163,13 @@ func (m *Memory) PurgeModelExcept(_ context.Context, tenantID, modelID string) (
 	return n, nil
 }
 
-// Delete removes the vector for (tenant, id, version). Missing key
-// is a no-op.
-func (m *Memory) Delete(_ context.Context, tenantID, _, artifactID, version string) error {
+// Delete removes the vector of the (tenant, layer, id, version) row. Missing
+// key is a no-op.
+func (m *Memory) Delete(_ context.Context, tenantID, layerID, artifactID, version string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if bucket, ok := m.rows[tenantID]; ok {
-		delete(bucket, memKey(artifactID, version))
+		delete(bucket, RowKey{Layer: layerID, ArtifactID: artifactID, Version: version})
 	}
 	return nil
 }
@@ -193,8 +193,6 @@ func (m *Memory) DeleteLayer(_ context.Context, tenantID, layerID string) error 
 
 // Close is a no-op for the in-memory backend.
 func (m *Memory) Close() error { return nil }
-
-func memKey(id, ver string) string { return id + "@" + ver }
 
 // cosineDistance returns 1 - cosine_similarity. Vectors of zero
 // magnitude produce distance 1 (ortho/unknown).

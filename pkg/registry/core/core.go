@@ -156,6 +156,9 @@ type Registry struct {
 	// overlap configuration WithOverlapChecks sets. It is written once,
 	// before the registry serves a request, and only read afterwards.
 	overlap overlapSettings
+	// rekey is where the next §13.4 re-key drain pass continues the work
+	// list.
+	rekey rekeyCursor
 }
 
 // DiscoveryDefaults carries the §13.12 tenant-scope discovery knobs from
@@ -327,14 +330,26 @@ func (r *Registry) vectorSearchActive() bool {
 	return r.vector != nil && (r.embedder != nil || vector.SelfEmbeds(r.vector))
 }
 
-// upsertVector persists the embedding for one (tenant, id, version) row of
-// layerID from its composed text. With a self-embedding backend it sends the
-// text via PutText; otherwise it embeds locally and upserts the vector. An
-// empty text is a no-op. spec: §4.7 / §13.12.
+// upsertVector persists the embedding for one (tenant, layer, id, version)
+// row from its composed text, and then releases the row's old ID (§13.4). With
+// a self-embedding backend it sends the text via PutText; otherwise it embeds
+// locally and upserts the vector. An empty text is a no-op. spec: §4.7 /
+// §13.12.
 func (r *Registry) upsertVector(ctx context.Context, tenantID, layerID, artifactID, version, text string) error {
 	if text == "" {
 		return nil
 	}
+	if err := MarkVectorRekey(ctx, r.store, tenantID, layerID, artifactID, version); err != nil {
+		return err
+	}
+	if err := r.putVector(ctx, tenantID, layerID, artifactID, version, text); err != nil {
+		return err
+	}
+	return ReleaseOldVectorID(ctx, r.store, r.vector, tenantID, layerID, artifactID, version)
+}
+
+// putVector writes the row's vector from text under its per-layer key.
+func (r *Registry) putVector(ctx context.Context, tenantID, layerID, artifactID, version, text string) error {
 	if r.embedder == nil && vector.SelfEmbeds(r.vector) {
 		if err := r.vector.(vector.TextVectorizer).PutText(ctx, tenantID, layerID, artifactID, version, text); err != nil {
 			return fmt.Errorf("vector put: %w", err)
@@ -1342,10 +1357,8 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 	// embedding, fetch top-K nearest by cosine, and RRF-fuse with the
 	// BM25 ranks. Failures degrade to BM25-only without erroring. The
 	// embedder may be nil when the backend self-embeds (§13.12).
-	// Spec: §4.7 — a tenant whose backend holds vectors without a layer
-	// reports degraded until a full re-embed completes.
 	active := r.vectorSearchActive()
-	degraded := !active || r.hasLegacyVectors(ctx, r.TenantFor(ctx))
+	degraded := !active
 	if active && opts.Query != "" {
 		vecRanks, vecErr := r.vectorRanks(ctx, opts.Query, filtered, visible, opts.TopK)
 		if vecErr != nil {

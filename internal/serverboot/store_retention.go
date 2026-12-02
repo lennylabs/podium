@@ -100,11 +100,7 @@ func (r storeRetention) runOnce(ctx context.Context) {
 	}
 	r.retryPendingDomainEmbeddingDeletes(ctx)
 	if r.deprecatedWindow > 0 {
-		if n, err := r.st.PurgeDeprecatedManifests(ctx, now.Add(-r.deprecatedWindow)); err != nil {
-			logRetentionErr("purge deprecated versions", err)
-		} else if n > 0 {
-			log.Printf("store retention: purged %d deprecated artifact version(s)", n)
-		}
+		r.purgeExpiredDeprecated(ctx, now.Add(-r.deprecatedWindow))
 	}
 	if r.layerWindow <= 0 {
 		return
@@ -161,22 +157,27 @@ func (r storeRetention) purgeOne(ctx context.Context, tenant, layerID string, cu
 		r.deferPurge(ctx, purgeOfLayer, tenant, layerID, err)
 		return false
 	}
+	versions := r.layerVersions(ctx, tenant, layerID)
 	ok, err := r.st.PurgeExpiredLayer(ctx, tenant, layerID, cutoff)
 	if err != nil {
 		logRetentionErr(fmt.Sprintf("purge layer %s of tenant %s", layerID, tenant), err)
 		return false
 	}
+	if ok {
+		r.redeletePurgedVersions(ctx, tenant, versions)
+	}
 	return ok
 }
 
 // deleteLayerVectors deletes every vector of the layer: the rows that record
-// the layer, and, on a backend that deletes rows written without a layer by
-// key, the layerless rows keyed by the layer's versions and DOMAIN.md paths.
-// The key deletes run whether or not the backend can answer a layerless
-// check, so a collection without null-state indexing still purges. A nil
-// backend has nothing to delete unless the configured backend did not open.
+// the layer, and, on a managed backend whose IDs the per-layer keys changed,
+// the vector under the old ID of each of the layer's re-key entries, which
+// the purge then removes with the layer's rows. No vector is deleted by its
+// tenant, artifact ID, and version alone, so another layer's copy of a
+// version keeps its vector. A nil backend has nothing to delete unless the
+// configured backend did not open.
 //
-// Spec: §8.4
+// Spec: §8.4, §13.4 (Key migrations)
 func (r storeRetention) deleteLayerVectors(ctx context.Context, tenant, layerID string) error {
 	if r.vec == nil {
 		if r.vecOpenFailed {
@@ -187,43 +188,75 @@ func (r storeRetention) deleteLayerVectors(ctx context.Context, tenant, layerID 
 	if err := r.vec.DeleteLayer(ctx, tenant, layerID); err != nil {
 		return err
 	}
-	d, ok := r.vec.(vector.LayerlessDeleter)
+	old, ok := vector.OldIDsOf(r.vec)
 	if !ok {
 		return nil
 	}
-	return r.deleteLayerlessKeys(ctx, d, tenant, layerID)
-}
-
-// deleteLayerlessKeys deletes the rows written without a layer under the key
-// of each version and each DOMAIN.md path of the layer.
-func (r storeRetention) deleteLayerlessKeys(ctx context.Context, d vector.LayerlessDeleter, tenant, layerID string) error {
-	manifests, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
+	entries, err := r.st.ListLayerVectorRekey(ctx, tenant, layerID)
 	if err != nil {
-		return fmt.Errorf("list manifests: %w", err)
+		return fmt.Errorf("list the layer's re-key entries: %w", err)
 	}
-	for _, m := range manifests {
-		if m.Layer != layerID {
-			continue
-		}
-		if err := d.DeleteLayerless(ctx, tenant, m.ArtifactID, m.Version); err != nil {
-			return err
-		}
-	}
-	// The layer's DOMAIN.md records are tombstoned by its unregister, so the
-	// read includes tombstoned records; ListDomains serves live ones only.
-	domains, err := r.st.ListDomainsIncludingDeleted(ctx, tenant)
-	if err != nil {
-		return fmt.Errorf("list domains: %w", err)
-	}
-	for _, dom := range domains {
-		if dom.Layer != layerID {
-			continue
-		}
-		if err := d.DeleteLayerless(ctx, tenant, dom.Path, legacyDomainVersion); err != nil {
-			return err
+	for _, e := range entries {
+		if err := old.DeleteOldID(ctx, tenant, e.Layer, e.ArtifactID, e.Version); err != nil {
+			return fmt.Errorf("delete the old vector of %s@%s: %w", e.ArtifactID, e.Version, err)
 		}
 	}
 	return nil
+}
+
+// rekeyedBackend reports whether the backend is a managed one whose IDs the
+// per-layer keys changed, where the re-key drain runs.
+func (r storeRetention) rekeyedBackend() bool {
+	if r.vec == nil {
+		return false
+	}
+	_, ok := vector.OldIDsOf(r.vec)
+	return ok
+}
+
+// layerVersions returns, on a backend where the re-key drain runs, the
+// versions the layer holds before its purge, for redeletePurgedVersions. A
+// failed read is logged and the purge deletes nothing again.
+func (r storeRetention) layerVersions(ctx context.Context, tenant, layerID string) []store.ManifestRecord {
+	if !r.rekeyedBackend() {
+		return nil
+	}
+	rows, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
+	if err != nil {
+		logRetentionErr("read the versions of layer "+layerID+" of tenant "+tenant, err)
+		return nil
+	}
+	var out []store.ManifestRecord
+	for _, m := range rows {
+		if m.Layer == layerID {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// redeletePurgedVersions runs after a purge transaction on a managed backend
+// whose IDs the per-layer keys changed. The re-key drain can write a purged
+// row's vector under its new ID after the purge deleted the row's vectors
+// and finish before the purge transaction removes the row and its entry,
+// which leaves that vector with no row. It deletes the vector of each purged
+// version whose row is still gone, read in the same pass, so a version that a
+// registration or an ingest stored again after the purge keeps the vector
+// its write produced; it then writes again the vector of each deleted version
+// that the store serves by then, so a row stored again between the read and
+// the delete does not stay without its vector. A failure is logged: such a
+// vector matches no search, because no servable row holds its key.
+//
+// Spec: §8.4, §13.4 (Key migrations)
+func (r storeRetention) redeletePurgedVersions(ctx context.Context, tenant string, versions []store.ManifestRecord) {
+	if len(versions) == 0 || !r.rekeyedBackend() {
+		return
+	}
+	deleted, err := r.deletePurgedVersions(ctx, tenant, versions)
+	if err != nil {
+		log.Printf("store retention: delete the vectors of purged rows again: %s", r.redact.text(err))
+	}
+	r.rewriteServedVectors(ctx, tenant, store.RemovedRows{Versions: deleted})
 }
 
 // purgeKind names the purge a deferral holds back, in the layer.purge_deferred
@@ -236,6 +269,9 @@ const (
 	// purgeOfRemovedVersions is the purge of a tenant's expired versions that
 	// were soft-deleted while their layer stayed registered.
 	purgeOfRemovedVersions purgeKind = "removed_versions"
+	// purgeOfDeprecatedVersions is the purge of a tenant's versions
+	// deprecated before the end of their retention window.
+	purgeOfDeprecatedVersions purgeKind = "deprecated_versions"
 	// purgeOfRegistration is the deletion of a layer ID's vectors that a
 	// registration over a row the store does not hold live runs first.
 	purgeOfRegistration purgeKind = "registration"
@@ -251,6 +287,8 @@ func (r storeRetention) deferPurge(ctx context.Context, kind purgeKind, tenant, 
 	switch kind {
 	case purgeOfRemovedVersions:
 		log.Printf("store retention: purge of the removed versions of tenant %s deferred (a version of layer %s kept its vector): %s", tenant, layerID, reason)
+	case purgeOfDeprecatedVersions:
+		log.Printf("store retention: purge of the deprecated versions of tenant %s deferred (a version of layer %s kept its vector): %s", tenant, layerID, reason)
 	case purgeOfRegistration:
 		log.Printf("store retention: deletion of the vectors of layer %s in tenant %s before its registration deferred: %s", layerID, tenant, reason)
 	default:

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lib/pq"
 )
@@ -29,6 +30,10 @@ type PgVectorConfig struct {
 	// dimensions requires a full `podium admin reembed` pass and a
 	// schema rebuild.
 	Dimensions int
+	// SetupTimeout bounds the schema setup at open, including the wait for
+	// another process that holds the setup lock. Zero selects
+	// DefaultPgVectorSetupTimeout.
+	SetupTimeout time.Duration
 }
 
 // OpenPgVector dials Postgres, ensures the `vector` extension is
@@ -38,27 +43,97 @@ func OpenPgVector(cfg PgVectorConfig) (*PgVector, error) {
 	if cfg.Dimensions <= 0 {
 		return nil, fmt.Errorf("vector.pgvector: Dimensions must be > 0")
 	}
-	db, err := sql.Open("postgres", cfg.DSN)
-	if err != nil {
-		return nil, fmt.Errorf("open postgres: %w", err)
+	timeout := cfg.SetupTimeout
+	if timeout <= 0 {
+		timeout = DefaultPgVectorSetupTimeout
 	}
-	if err := db.Ping(); err != nil {
+	// The connection and the schema setup run under one deadline, so a
+	// database that does not answer fails the open by the deadline rather
+	// than at the operating system's TCP timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	db, err := openPostgres(cfg.DSN, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	p := &PgVector{db: db, dim: cfg.Dimensions}
-	if err := p.applySchema(); err != nil {
+	if err := p.applySchema(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return p, nil
 }
 
+// openPostgres opens the database at dsn with the establishment of each
+// connection, the TCP connection and the startup handshake, bounded by
+// connectTimeout when the DSN sets no connect_timeout. lib/pq does not
+// watch the context during the handshake, so a server that accepts the
+// connection and never answers would otherwise hold the open until the
+// operating system's TCP timeout.
+func openPostgres(dsn string, connectTimeout time.Duration) (*sql.DB, error) {
+	cfg, err := pq.NewConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	if cfg.ConnectTimeout <= 0 {
+		cfg.ConnectTimeout = connectTimeout
+	}
+	c, err := pq.NewConnectorConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	return sql.OpenDB(c), nil
+}
+
+// DefaultPgVectorSetupTimeout bounds the pgvector schema setup at open when
+// the configuration sets no bound. A process that waits longer for another
+// process's setup fails to open rather than hang the start.
+const DefaultPgVectorSetupTimeout = 60 * time.Second
+
+// pgVecTransitionalIndex names the transitional unique index over tenant,
+// artifact, and version of vec_artifacts. It keeps one artifact version in one
+// layer until the copies migration drops it, as the manifest rows' index does.
+//
+// Spec: §13.4 (Key migrations)
+const pgVecTransitionalIndex = "uq_vec_artifacts_artifact_version"
+
+// pgVecKey is the key of vec_artifacts in the per-layer form.
+var pgVecKey = []string{"tenant_id", "layer", "artifact_id", "version"}
+
 // applySchema runs the idempotent setup. CREATE EXTENSION requires
 // superuser or membership in pg_create_extension; managed Postgres
 // services (RDS, Cloud SQL, Aurora) all support pgvector via either
 // of those paths.
-func (p *PgVector) applySchema() error {
+//
+// The setup runs on one connection under a session advisory lock on a key of
+// its own: two processes that create the extension or the table at once race
+// on the catalog, and Postgres refuses one of them with a unique violation of
+// pg_type_typname_nsp_index, so two registries starting on a new database
+// would fail one start. The second process waits, up to the deadline of
+// ctx, and finds everything in place. The key differs from the metadata store's public setup lock, so a
+// registry whose vectors share that database takes the two in turn.
+//
+// A table that the setup creates has the per-layer key and the transitional
+// index. A table in the form of an earlier release keeps its key, which the
+// §13.4 vector-keys-1 migration changes; the setup only adds its columns.
+//
+// Spec: §4.7, §13.4 (Key migrations)
+func (p *PgVector) applySchema(ctx context.Context) error {
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("pgvector schema: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('podium.provision'), hashtext('vec_artifacts'))`); err != nil {
+		return fmt.Errorf("pgvector schema: lock the setup: %w", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('podium.provision'), hashtext('vec_artifacts'))`)
+	}()
 	stmts := []string{
 		`CREATE EXTENSION IF NOT EXISTS vector`,
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS vec_artifacts (
@@ -66,7 +141,9 @@ func (p *PgVector) applySchema() error {
 			artifact_id TEXT NOT NULL,
 			version TEXT NOT NULL,
 			embedding vector(%d) NOT NULL,
-			PRIMARY KEY (tenant_id, artifact_id, version)
+			model_id TEXT NOT NULL DEFAULT '',
+			layer TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (tenant_id, layer, artifact_id, version)
 		)`, p.dim),
 		`CREATE INDEX IF NOT EXISTS idx_vec_artifacts_tenant
 			ON vec_artifacts(tenant_id)`,
@@ -75,18 +152,26 @@ func (p *PgVector) applySchema() error {
 		`ALTER TABLE vec_artifacts ADD COLUMN IF NOT EXISTS model_id TEXT NOT NULL DEFAULT ''`,
 		// §4.7 layer filter: the layer each row belongs to, which a query
 		// restricts to the caller's visible layers. A row written before this
-		// column existed keeps the empty layer, which no layer filter matches.
+		// column existed keeps the empty layer, which no layer filter matches
+		// and the vector-keys-1 migration fills.
 		`ALTER TABLE vec_artifacts ADD COLUMN IF NOT EXISTS layer TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_vec_artifacts_tenant_layer
 			ON vec_artifacts(tenant_id, layer)`,
+		// The index is over columns the earlier form holds as well, where the
+		// key already makes them unique, so the setup creates it on both.
+		pgVecTransitionalIndexStmt,
 	}
 	for _, s := range stmts {
-		if _, err := p.db.Exec(s); err != nil {
+		if _, err := conn.ExecContext(ctx, s); err != nil {
 			return fmt.Errorf("pgvector schema: %w (statement: %s)", err, s)
 		}
 	}
 	return nil
 }
+
+// pgVecTransitionalIndexStmt creates the transitional index of vec_artifacts.
+const pgVecTransitionalIndexStmt = `CREATE UNIQUE INDEX IF NOT EXISTS ` + pgVecTransitionalIndex + `
+			ON vec_artifacts(tenant_id, artifact_id, version)`
 
 // ID returns "pgvector".
 func (*PgVector) ID() string { return "pgvector" }
@@ -98,9 +183,11 @@ func (*PgVector) MaxQueryRows() int { return 0 }
 // Dimensions returns the configured dimension.
 func (p *PgVector) Dimensions() int { return p.dim }
 
-// Put upserts the embedding for (tenant, id, version) and records the row's
-// layer. Atomic per row via ON CONFLICT; the model tag of an existing row is
-// left as it is.
+// Put upserts the embedding of the (tenant, layer, id, version) row. Atomic
+// per row via ON CONFLICT on the per-layer key; the model tag of an existing
+// row is left as it is. While the transitional index stands, a row of another
+// layer at the same artifact version refuses the write with a unique
+// violation, so the write never replaces another layer's vector (§4.7).
 func (p *PgVector) Put(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
@@ -111,8 +198,8 @@ func (p *PgVector) Put(ctx context.Context, tenantID, layerID, artifactID, versi
 	_, err := p.db.ExecContext(ctx, `
 		INSERT INTO vec_artifacts (tenant_id, artifact_id, version, embedding, layer)
 		VALUES ($1, $2, $3, $4::vector, $5)
-		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE
-			SET embedding = EXCLUDED.embedding, layer = EXCLUDED.layer`,
+		ON CONFLICT (tenant_id, layer, artifact_id, version) DO UPDATE
+			SET embedding = EXCLUDED.embedding`,
 		tenantID, artifactID, version, vecLiteral(vec), layerID)
 	return err
 }
@@ -136,8 +223,8 @@ func (p *PgVector) PutModel(ctx context.Context, tenantID, layerID, artifactID, 
 	_, err := p.db.ExecContext(ctx, `
 		INSERT INTO vec_artifacts (tenant_id, artifact_id, version, embedding, model_id, layer)
 		VALUES ($1, $2, $3, $4::vector, $5, $6)
-		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE
-			SET embedding = EXCLUDED.embedding, model_id = EXCLUDED.model_id, layer = EXCLUDED.layer`,
+		ON CONFLICT (tenant_id, layer, artifact_id, version) DO UPDATE
+			SET embedding = EXCLUDED.embedding, model_id = EXCLUDED.model_id`,
 		tenantID, artifactID, version, vecLiteral(vec), modelID, layerID)
 	return err
 }
@@ -215,13 +302,13 @@ func (p *PgVector) PurgeModelExcept(ctx context.Context, tenantID, modelID strin
 	return int(n), nil
 }
 
-// Delete removes the (tenant, id, version) vector. Missing key is a
+// Delete removes the (tenant, layer, id, version) vector. Missing key is a
 // no-op.
-func (p *PgVector) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
+func (p *PgVector) Delete(ctx context.Context, tenantID, layerID, artifactID, version string) error {
 	_, err := p.db.ExecContext(ctx, `
 		DELETE FROM vec_artifacts
-		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-		tenantID, artifactID, version)
+		WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3 AND version = $4`,
+		tenantID, layerID, artifactID, version)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}

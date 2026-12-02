@@ -29,7 +29,7 @@ func checkOutboxLayer(t *testing.T, ob VectorOutbox, tenant string) {
 			if r.Layer != "team" {
 				t.Errorf("outbox row layer = %q, want the manifest's layer team", r.Layer)
 			}
-			_ = ob.MarkVectorPendingDone(ctx, tenant, "other", "team/a", "1.0.0")
+			_ = markPendingDone(ctx, ob, tenant, "other", "team/a", "1.0.0")
 			return
 		}
 	}

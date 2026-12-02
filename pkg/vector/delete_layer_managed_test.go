@@ -56,7 +56,7 @@ func TestPinecone_DeleteLayer(t *testing.T) {
 	if err := p.DeleteLayer(ctx, "tenant", "gone"); err != nil {
 		t.Fatalf("DeleteLayer: %v", err)
 	}
-	if err := p.Delete(ctx, "tenant", "", "legacy", "1.0.0"); err != nil {
+	if err := p.DeleteOldID(ctx, "tenant", "pub", "legacy", "1.0.0"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if err := p.Delete(ctx, "tenant", "a/b", "x", "1.0.0"); err != nil {

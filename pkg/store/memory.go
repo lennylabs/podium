@@ -24,12 +24,11 @@ type Memory struct {
 	// vectorPending is the §4.7.2 transactional vector outbox, keyed like
 	// manifests (tenant/artifact@version).
 	vectorPending map[string]VectorPending
-	// vectorLayerMarks names the tenants marked as possibly holding vectors
-	// without a layer (§4.7).
-	vectorLayerMarks map[string]bool
-	// vectorLayerRepaired names the tenants whose layerless repair completed
-	// (§4.7).
-	vectorLayerRepaired map[string]bool
+	// vectorRekey is the §13.4 re-key work list of the managed vector
+	// backends, keyed by tenant and row.
+	vectorRekey map[vectorRekeyKey]VectorRekeyEntry
+	// vectorRekeyMarked holds the entries a writer marked.
+	vectorRekeyMarked map[vectorRekeyKey]bool
 	// domainEmbeddingsPending names the DOMAIN.md embeddings whose deletion
 	// is pending (§4.7).
 	domainEmbeddingsPending map[domainKey]bool
@@ -248,6 +247,7 @@ func (s *Memory) writeManifestLocked(rec ManifestRecord, pending *VectorPending)
 		p := *pending
 		p.Layer = rec.Layer
 		p.Held = false
+		p.EnqueueID = newEnqueueID()
 		s.vectorPending[key] = p
 	}
 }
@@ -307,10 +307,10 @@ func (s *Memory) pendingLocked(tenantID, layerID, artifactID, version string) (V
 }
 
 // MarkVectorPendingDone removes a drained outbox row.
-func (s *Memory) MarkVectorPendingDone(_ context.Context, tenantID, layerID, artifactID, version string) error {
+func (s *Memory) MarkVectorPendingDone(_ context.Context, tenantID, layerID, artifactID, version, enqueueID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.pendingLocked(tenantID, layerID, artifactID, version); ok {
+	if p, ok := s.pendingLocked(tenantID, layerID, artifactID, version); ok && p.EnqueueID == enqueueID {
 		delete(s.vectorPending, mkey(tenantID, artifactID, version))
 	}
 	return nil
@@ -497,22 +497,6 @@ func (s *Memory) selectManifests(tenantID string, includeDeleted bool, keep func
 		return out[i].Layer < out[j].Layer
 	})
 	return out
-}
-
-// PurgeDeprecatedManifests removes deprecated versions whose
-// DeprecatedAt predates `before` (§8.4 90-day window).
-func (s *Memory) PurgeDeprecatedManifests(_ context.Context, before time.Time) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for key, rec := range s.manifests {
-		if rec.Deprecated && rec.DeprecatedAt != nil && rec.DeprecatedAt.Before(before) {
-			delete(s.manifests, key)
-			n++
-		}
-	}
-	s.sweepAttestationsLocked()
-	return n, nil
 }
 
 // domainKey identifies one DOMAIN.md record. It is a struct, so a layer ID

@@ -82,6 +82,7 @@ func (s *Memory) PurgeExpiredLayer(_ context.Context, tenantID, layerID string, 
 			delete(s.vectorPending, pk)
 		}
 	}
+	s.deleteRekeyLocked(func(k vectorRekeyKey) bool { return k.tenantID == tenantID && k.layer == layerID })
 	for k := range s.domainEmbeddingsPending {
 		if k.tenantID == tenantID && k.layer == layerID {
 			delete(s.domainEmbeddingsPending, k)
@@ -112,6 +113,7 @@ func (s *Memory) PurgeExpiredArtifactRemovals(_ context.Context, tenantID string
 		key := mkey(tenantID, v.ArtifactID, v.Version)
 		if rec, ok := s.manifests[key]; ok && rec.Layer == v.Layer && rec.DeletedAt != nil && !unregistered(v.Layer) {
 			delete(s.manifests, key)
+			s.deleteRekeyKeyLocked(vectorRekeyKey{tenantID, v.Layer, v.ArtifactID, v.Version})
 			n++
 		}
 	}
@@ -266,6 +268,9 @@ func purgeLayerTx(ctx context.Context, tx *sql.Tx, dialect, tenantID, layerID st
 	}
 	stmts = append(stmts,
 		`DELETE FROM vector_pending WHERE tenant_id = `+ph[0]+` AND layer = `+ph[1],
+		// Spec: §13.4 (Key migrations) — the purge removes the re-key entries
+		// of the rows it removes; the sweep deleted their old IDs first.
+		`DELETE FROM vector_rekey WHERE tenant_id = `+ph[0]+` AND layer = `+ph[1],
 		`DELETE FROM domain_embeddings_pending WHERE tenant_id = `+ph[0]+` AND layer = `+ph[1],
 		`DELETE FROM layer_configs WHERE tenant_id = `+ph[0]+` AND id = `+ph[1])
 	// A Postgres organization schema created before the §8.7 usage table
@@ -308,6 +313,15 @@ func purgeRemovalsTx(ctx context.Context, tx *sql.Tx, dialect, tenantID string, 
 			return 0, err
 		}
 		n += int(gone)
+		// Spec: §13.4 (Key migrations) — the entry of a removed row goes
+		// with it; the sweep deleted its old ID first. The entry of a row
+		// the purge kept stays.
+		if gone > 0 {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM vector_rekey WHERE tenant_id = `+ph[0]+` AND layer = `+ph[1]+
+				` AND artifact_id = `+ph[2]+` AND version = `+ph[3], tenantID, v.Layer, v.ArtifactID, v.Version); err != nil {
+				return 0, err
+			}
+		}
 	}
 	ph = placeholders(dialect, 3)
 	for _, d := range rows.Domains {

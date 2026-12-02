@@ -120,10 +120,18 @@ func (q *Qdrant) doJSON(ctx context.Context, method, path string, body any) ([]b
 	return respBody, nil
 }
 
-// pointID returns a deterministic numeric ID for the (tenant, id,
-// version) tuple. Qdrant accepts unsigned 64-bit integers or
-// UUID strings; we use the integer form since fnv64 is cheap.
-func (q *Qdrant) pointID(tenantID, artifactID, version string) uint64 {
+// pointID returns the point ID of the (tenant, layer, id, version) row: the
+// per-layer key UUID (§4.7 Vector keys). Qdrant accepts a UUID string as a
+// point ID.
+func (q *Qdrant) pointID(tenantID, layerID, artifactID, version string) string {
+	return keyUUID(tenantID, layerID, artifactID, version)
+}
+
+// oldPointID returns the numeric point ID that a release before the
+// per-layer keys gave the (tenant, id, version) row: FNV-64 of the tuple,
+// with no layer. The vector-keys-1 drain reads and deletes the vectors under
+// those IDs (§13.4).
+func oldPointID(tenantID, artifactID, version string) uint64 {
 	return fnv64(tenantID + "/" + artifactID + "@" + version)
 }
 
@@ -171,13 +179,18 @@ func (q *Qdrant) Put(ctx context.Context, tenantID, layerID, artifactID, version
 	return q.upsertPoint(ctx, tenantID, layerID, artifactID, version, vec)
 }
 
+// putVector upserts the point of the row with vec, whatever its dimension.
+func (q *Qdrant) putVector(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
+	return q.upsertPoint(ctx, tenantID, layerID, artifactID, version, vec)
+}
+
 // upsertPoint writes one point: vector is a []float32 for the storage-only
 // path or a {text, model} document for Cloud Inference.
 func (q *Qdrant) upsertPoint(ctx context.Context, tenantID, layerID, artifactID, version string, vector any) error {
 	_ = q.ensureTenantIndex(ctx)
 	body := map[string]any{
 		"points": []map[string]any{{
-			"id":     q.pointID(tenantID, artifactID, version),
+			"id":     q.pointID(tenantID, layerID, artifactID, version),
 			"vector": vector,
 			"payload": map[string]string{
 				"tenant_id":   tenantID,
@@ -315,11 +328,14 @@ func (q *Qdrant) QueryText(ctx context.Context, tenantID, text string, topK int,
 	return qdrantMatches(parsed.Result.Points), nil
 }
 
-// Delete removes the point.
-func (q *Qdrant) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
-	body := map[string]any{
-		"points": []uint64{q.pointID(tenantID, artifactID, version)},
-	}
+// Delete removes the point of the (tenant, layer, id, version) row.
+func (q *Qdrant) Delete(ctx context.Context, tenantID, layerID, artifactID, version string) error {
+	return q.deletePoints(ctx, []any{q.pointID(tenantID, layerID, artifactID, version)})
+}
+
+// deletePoints deletes the points by ID; a missing point is a no-op.
+func (q *Qdrant) deletePoints(ctx context.Context, ids []any) error {
+	body := map[string]any{"points": ids}
 	_, err := q.doJSON(ctx, http.MethodPost,
 		fmt.Sprintf("/collections/%s/points/delete?wait=true", q.Collection), body)
 	return err

@@ -18,19 +18,19 @@ type plainProvider struct{ vector.Provider }
 func TestCollocatedDomainVectorPut_PlainBackend(t *testing.T) {
 	ctx := context.Background()
 	mem := vector.NewMemory(8)
-	civ := buildCollocatedVectorIngest(plainProvider{mem}, topicEmbedder{}, false)
+	civ := buildCollocatedVectorIngest(plainProvider{mem}, topicEmbedder{}, false, nil)
 	v := make([]float32, 8)
 	v[0] = 1
 	if err := civ.DomainVectorPut(ctx, "t", "pub", "finance", v); err != nil {
 		t.Fatalf("DomainVectorPut: %v", err)
 	}
-	if _, _, err := mem.StoredVector(ctx, "t", "L", "finance", core.DomainVectorVersion("pub")); err != nil {
+	if _, _, err := mem.StoredVector(ctx, "t", "pub", "finance", core.DomainVectorVersion("pub")); err != nil {
 		t.Fatalf("domain row not written under the layer's version: %v", err)
 	}
 	if err := civ.DomainVectorPut(ctx, "t", "pub", "finance", nil); err != nil {
 		t.Fatalf("DomainVectorPut(nil): %v", err)
 	}
-	if _, _, err := mem.StoredVector(ctx, "t", "L", "finance", core.DomainVectorVersion("pub")); err == nil {
+	if _, _, err := mem.StoredVector(ctx, "t", "pub", "finance", core.DomainVectorVersion("pub")); err == nil {
 		t.Fatalf("a nil vector left the domain row in place")
 	}
 }

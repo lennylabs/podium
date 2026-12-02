@@ -211,9 +211,14 @@ func assertDeprecatedPurge(t *testing.T, st store.Store, legacyPin legacyPinFunc
 	legacyPin(t, tenant, idC, "1.0.0", idP+"@1.0.0")
 
 	// Run the §8.4 deprecated-version purge with a 90-day window.
-	purged, err := st.PurgeDeprecatedManifests(ctx, time.Now().UTC().Add(-90*24*time.Hour))
+	cutoff := time.Now().UTC().Add(-90 * 24 * time.Hour)
+	due, err := store.SelectExpiredDeprecated(ctx, st, tenant, cutoff)
 	if err != nil {
-		t.Fatalf("PurgeDeprecatedManifests: %v", err)
+		t.Fatalf("SelectExpiredDeprecated: %v", err)
+	}
+	purged, err := st.PurgeDeprecatedVersions(ctx, tenant, due, cutoff)
+	if err != nil {
+		t.Fatalf("PurgeDeprecatedVersions: %v", err)
 	}
 
 	// Both deprecated versions are purged: A@1.0.0, and P@1.0.0 although the

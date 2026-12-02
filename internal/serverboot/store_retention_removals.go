@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/registry/core"
@@ -40,34 +41,100 @@ func (r storeRetention) purgeExpiredRemovals(ctx context.Context, cutoff time.Ti
 			logRetentionErr("purge removed artifacts of tenant "+t.ID, err)
 			continue
 		}
-		purged += r.purgeTenantRemovals(ctx, t.ID, due)
+		purged += r.purgeTenantRows(ctx, purgeOfRemovedVersions, t.ID, due, func() (int, error) {
+			return r.st.PurgeExpiredArtifactRemovals(ctx, t.ID, due)
+		})
 	}
 	if purged > 0 {
 		log.Printf("store retention: purged %d removed artifact version(s)", purged)
 	}
 }
 
-// purgeTenantRemovals deletes the vectors of one tenant's selected rows,
-// purges exactly those rows, and returns the number of versions it purged.
+// purgeExpiredDeprecated purges, tenant by tenant, the versions deprecated
+// before cutoff, after it deletes their vectors, as purgeExpiredRemovals
+// purges removed versions: each version's vector under its layer, the vector
+// under the old ID of its re-key entry on a managed backend, and the entry
+// with the row. A tenant whose deletion fails, or whose purge meets a backend
+// that did not open, is deferred alone with the purge kind
+// deprecated_versions.
+//
+// Spec: §8.4, §13.4 (Key migrations)
+func (r storeRetention) purgeExpiredDeprecated(ctx context.Context, cutoff time.Time) {
+	tenants, err := r.st.ListTenants(ctx)
+	if err != nil {
+		logRetentionErr("purge deprecated versions: list tenants", err)
+		return
+	}
+	purged := 0
+	for _, t := range tenants {
+		if ctx.Err() != nil {
+			return
+		}
+		versions, err := store.SelectExpiredDeprecated(ctx, r.st, t.ID, cutoff)
+		if err != nil {
+			logRetentionErr("purge deprecated versions of tenant "+t.ID, err)
+			continue
+		}
+		purged += r.purgeTenantRows(ctx, purgeOfDeprecatedVersions, t.ID, store.RemovedRows{Versions: versions}, func() (int, error) {
+			return r.st.PurgeDeprecatedVersions(ctx, t.ID, versions, cutoff)
+		})
+	}
+	if purged > 0 {
+		log.Printf("store retention: purged %d deprecated artifact version(s)", purged)
+	}
+}
+
+// purgeTenantRows deletes the vectors of one tenant's selected rows, purges
+// exactly those rows through purge, and returns the number of versions it
+// purged. A deletion that fails defers the tenant's purge of that kind.
 // Whatever the outcome (a purge, a deferral, a purge error, or a shutdown that
 // cancelled ctx), it then writes again the vectors of the rows whose vectors
 // it deleted and that the store serves, because no later sweep selects a
 // served row.
 //
 // Spec: §8.4
-func (r storeRetention) purgeTenantRemovals(ctx context.Context, tenant string, due store.RemovedRows) int {
+func (r storeRetention) purgeTenantRows(ctx context.Context, kind purgeKind, tenant string, due store.RemovedRows, purge func() (int, error)) int {
 	deleted, layerID, err := r.deleteRemovalVectors(ctx, tenant, due)
 	defer r.rewriteServedVectors(ctx, tenant, deleted)
 	if err != nil {
-		r.deferPurge(ctx, purgeOfRemovedVersions, tenant, layerID, err)
+		r.deferPurge(ctx, kind, tenant, layerID, err)
 		return 0
 	}
-	n, err := r.st.PurgeExpiredArtifactRemovals(ctx, tenant, due)
+	n, err := purge()
 	if err != nil {
-		logRetentionErr("purge removed artifacts of tenant "+tenant, err)
+		logRetentionErr(fmt.Sprintf("purge the %s of tenant %s", strings.ReplaceAll(string(kind), "_", " "), tenant), err)
 		return 0
+	}
+	if n > 0 {
+		r.redeletePurgedVersions(ctx, tenant, due.Versions)
 	}
 	return n
+}
+
+// deletePurgedVersions deletes the vector of each given version whose row is
+// gone, under its layer, and returns the versions whose deletion it started.
+// A version whose row exists, because the purge kept it or a registration or
+// an ingest stored it again, keeps its vector.
+func (r storeRetention) deletePurgedVersions(ctx context.Context, tenant string, versions []store.ManifestRecord) ([]store.ManifestRecord, error) {
+	rows, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	kept := make(map[[3]string]bool, len(rows))
+	for _, m := range rows {
+		kept[[3]string{m.Layer, m.ArtifactID, m.Version}] = true
+	}
+	var deleted []store.ManifestRecord
+	for _, m := range versions {
+		if kept[[3]string{m.Layer, m.ArtifactID, m.Version}] {
+			continue
+		}
+		deleted = append(deleted, m)
+		if err := r.vec.Delete(ctx, tenant, m.Layer, m.ArtifactID, m.Version); err != nil {
+			return deleted, err
+		}
+	}
+	return deleted, nil
 }
 
 // servedVectorWriter writes again the vectors of the rows the store serves
@@ -106,13 +173,16 @@ func (r storeRetention) rewriteServedVectors(ctx context.Context, tenant string,
 }
 
 // deleteRemovalVectors deletes the vector of each version, under the layer
-// the version names, the domain embedding of each DOMAIN.md record, under the
-// layer the record names, and, on a backend that keeps them apart, the vector
-// written without a layer under each key. It returns the rows whose
-// deletion it started, the failing one included, because a deletion that
-// failed can have removed part of what it deletes, and the layer of the row
-// whose deletion failed, for the deferral report. A nil backend has nothing
-// to delete unless the configured backend did not open.
+// the version names, and, when the version holds a re-key entry, the vector
+// under the entry's old ID, which the purge then removes with the row; and
+// the domain embedding of each DOMAIN.md record, under the layer the record
+// names. It returns the rows whose deletion it started, the failing one
+// included, because a deletion that failed can have removed part of what it
+// deletes, and the layer of the row whose deletion failed, for the deferral
+// report. A nil backend has nothing to delete unless the configured backend
+// did not open.
+//
+// Spec: §8.4, §13.4 (Key migrations)
 func (r storeRetention) deleteRemovalVectors(ctx context.Context, tenant string, due store.RemovedRows) (store.RemovedRows, string, error) {
 	var deleted store.RemovedRows
 	if len(due.Versions) == 0 && len(due.Domains) == 0 {
@@ -127,32 +197,45 @@ func (r storeRetention) deleteRemovalVectors(ctx context.Context, tenant string,
 		}
 		return deleted, due.Domains[0].Layer, errVectorBackendUnavailable
 	}
-	layerless, _ := r.vec.(vector.LayerlessDeleter)
-	del := func(layerID, key, version, legacyVersion string) error {
-		if err := r.vec.Delete(ctx, tenant, layerID, key, version); err != nil {
-			return fmt.Errorf("delete the vector of %s@%s: %w", key, version, err)
-		}
-		if layerless == nil {
-			return nil
-		}
-		if err := layerless.DeleteLayerless(ctx, tenant, key, legacyVersion); err != nil {
-			return fmt.Errorf("delete the layerless vector of %s@%s: %w", key, legacyVersion, err)
-		}
-		return nil
-	}
+	old, rekeyed := vector.OldIDsOf(r.vec)
 	for _, m := range due.Versions {
 		deleted.Versions = append(deleted.Versions, m)
-		if err := del(m.Layer, m.ArtifactID, m.Version, m.Version); err != nil {
+		if err := r.vec.Delete(ctx, tenant, m.Layer, m.ArtifactID, m.Version); err != nil {
+			return deleted, m.Layer, fmt.Errorf("delete the vector of %s@%s: %w", m.ArtifactID, m.Version, err)
+		}
+		if !rekeyed {
+			continue
+		}
+		if err := r.deleteEntryOldID(ctx, old, tenant, m); err != nil {
 			return deleted, m.Layer, err
 		}
 	}
 	for _, d := range due.Domains {
 		deleted.Domains = append(deleted.Domains, d)
-		if err := del(d.Layer, d.Path, core.DomainVectorVersion(d.Layer), legacyDomainVersion); err != nil {
-			return deleted, d.Layer, err
+		version := core.DomainVectorVersion(d.Layer)
+		if err := r.vec.Delete(ctx, tenant, d.Layer, d.Path, version); err != nil {
+			return deleted, d.Layer, fmt.Errorf("delete the vector of %s@%s: %w", d.Path, version, err)
 		}
 	}
 	return deleted, "", nil
+}
+
+// deleteEntryOldID deletes the vector under the old ID of m's re-key entry,
+// when m holds one.
+//
+// Spec: §8.4, §13.4 (Key migrations)
+func (r storeRetention) deleteEntryOldID(ctx context.Context, old vector.OldIDs, tenant string, m store.ManifestRecord) error {
+	pending, err := r.st.VectorRekeyPending(ctx, tenant, m.Layer, m.ArtifactID, m.Version)
+	if err != nil {
+		return fmt.Errorf("read the re-key entry of %s@%s: %w", m.ArtifactID, m.Version, err)
+	}
+	if !pending {
+		return nil
+	}
+	if err := old.DeleteOldID(ctx, tenant, m.Layer, m.ArtifactID, m.Version); err != nil {
+		return fmt.Errorf("delete the old vector of %s@%s: %w", m.ArtifactID, m.Version, err)
+	}
+	return nil
 }
 
 // retryPendingDomainEmbeddingDeletes deletes, in every tenant, each DOMAIN.md

@@ -11,6 +11,7 @@ import (
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/embedding"
 	"github.com/lennylabs/podium/pkg/metrics"
+	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/vector"
 )
@@ -47,6 +48,12 @@ type vectorDrainWorker struct {
 	// that layer is still registered (§4.7). Nil writes every row with the
 	// layer it records.
 	layers outboxLayerStore
+	// rekey is the §13.4 re-key work list, whose entry each write releases.
+	// Nil releases nothing.
+	rekey store.VectorRekey
+	// drainRekey runs one pass of the re-key drain before each outbox pass.
+	// Nil runs none.
+	drainRekey func(ctx context.Context)
 
 	wasLagging bool
 }
@@ -184,8 +191,13 @@ type outboxWrite struct {
 	model string
 }
 
-// runOnce drains one batch of eligible rows and republishes the depth gauge.
+// runOnce runs one pass of the re-key drain, then drains one batch of
+// eligible outbox rows and republishes the depth gauge. The re-key pass runs
+// first, so a row it queues for an embedding is drained in the same pass.
 func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
+	if w.drainRekey != nil {
+		w.drainRekey(ctx)
+	}
 	rows, err := w.outbox.ListVectorPending(ctx, w.batch, now)
 	if err != nil {
 		log.Printf("vector outbox: list pending: %v", err)
@@ -196,7 +208,7 @@ func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
 		layerID, action, err := w.rowLayer(ctx, p)
 		if err == nil && action == rowDrop {
 			log.Printf("vector outbox: dropped %s@%s: its layer %q is not registered", p.ArtifactID, p.Version, p.Layer)
-			_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version)
+			_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version, p.EnqueueID)
 			continue
 		}
 		if err == nil && action == rowHold {
@@ -219,7 +231,10 @@ func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
 				p.ArtifactID, p.Version, p.Attempts+1, msg, backoff)
 			continue
 		}
-		_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, keyLayer, p.ArtifactID, p.Version)
+		// Spec: §4.7 — the completion removes the row only while it is still
+		// the enqueue this attempt read, so a row the re-key drain queued again
+		// during the attempt is written again.
+		_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, keyLayer, p.ArtifactID, p.Version, p.EnqueueID)
 		written = append(written, out)
 	}
 	if w.onWritten != nil {
@@ -234,6 +249,32 @@ func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
 // carries it so the §7.3.1 overlap computation queries with it rather than
 // reading it back.
 func (w *vectorDrainWorker) drainRow(ctx context.Context, p store.VectorPending) (outboxWrite, error) {
+	// Spec: §13.4 (Key migrations) — the write marks the row's re-key entry
+	// before its backend write, so a re-key drain whose last step follows
+	// queues the row again.
+	if w.rekey != nil {
+		if err := core.MarkVectorRekey(ctx, w.rekey, p.TenantID, p.Layer, p.ArtifactID, p.Version); err != nil {
+			return outboxWrite{}, err
+		}
+	}
+	out, err := w.writeRow(ctx, p)
+	if err != nil {
+		return out, err
+	}
+	// Spec: §13.4 (Key migrations) — the write of the row's vector under its
+	// new ID releases the row's re-key entry and its old ID, so the re-key
+	// drain never moves the older vector over this one. A failed release
+	// fails the row, which the retry writes again.
+	if w.rekey != nil {
+		if err := core.ReleaseOldVectorID(ctx, w.rekey, w.vec, p.TenantID, p.Layer, p.ArtifactID, p.Version); err != nil {
+			return outboxWrite{}, err
+		}
+	}
+	return out, nil
+}
+
+// writeRow embeds and writes one pending row under its per-layer key.
+func (w *vectorDrainWorker) writeRow(ctx context.Context, p store.VectorPending) (outboxWrite, error) {
 	if w.embedder == nil && vector.SelfEmbeds(w.vec) {
 		return outboxWrite{row: p}, w.vec.(vector.TextVectorizer).PutText(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version, p.Text)
 	}
@@ -294,7 +335,7 @@ func (w *vectorDrainWorker) publishStats(ctx context.Context, now time.Time) {
 // runs as one of writers, so a shutdown cancels it and waits for its pass in
 // flight, and the semantic overlap computation that pass runs, before it
 // closes the store (§13.12 PODIUM_SHUTDOWN_TIMEOUT).
-func startVectorOutboxWorker(ctx context.Context, cfg *Config, st store.Store, vec vector.Provider, embedder embedding.Provider, mreg *metrics.Registry, auditSink audit.Sink, tenantID string, onWritten func(context.Context, []outboxWrite), writers *backgroundWriters) {
+func startVectorOutboxWorker(ctx context.Context, cfg *Config, st store.Store, vec vector.Provider, embedder embedding.Provider, mreg *metrics.Registry, auditSink audit.Sink, tenantID string, onWritten func(context.Context, []outboxWrite), drainRekey func(context.Context), writers *backgroundWriters) {
 	ob, ok := st.(store.VectorOutbox)
 	if !ok {
 		return
@@ -320,6 +361,10 @@ func startVectorOutboxWorker(ctx context.Context, cfg *Config, st store.Store, v
 		onWritten: onWritten,
 		redact:    newOutboxRedactor(cfg.outboxSecrets()...),
 		layers:    st,
+		rekey:     st,
+		// Spec: §13.4 (Key migrations) — the re-key drain runs with the
+		// outbox drain, after the registry serves, at its interval.
+		drainRekey: drainRekey,
 	}
 	writers.Go("vector outbox drain", func() {
 		t := time.NewTicker(interval)

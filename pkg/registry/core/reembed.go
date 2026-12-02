@@ -112,7 +112,7 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	// The probe builds a query vector from the local embedder's dimension. A
 	// self-embedding backend has no local embedder, so the optimization is
 	// skipped and every artifact is re-embedded (the upsert is idempotent).
-	present := map[string]bool{}
+	present := map[vector.RowKey]bool{}
 	if opts.OnlyIfMissing && len(manifests) > 0 && r.embedder != nil {
 		probe := make([]float32, r.embedder.Dimensions())
 		probe[0] = 1
@@ -123,7 +123,9 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 			if IsDomainVectorVersion(m.Version) || m.Layer == "" {
 				continue
 			}
-			present[m.ArtifactID+"@"+m.Version] = true
+			// Spec: §4.7 (Vector keys) — a row's vector is keyed by its
+			// layer, so a vector of another layer leaves the row missing.
+			present[vector.RowKey{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version}] = true
 		}
 	}
 
@@ -142,14 +144,10 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 	// long re-embed advance.
 	r.emitReembedProgress(ctx, 0, res.Total, modelID)
 	for i, m := range manifests {
-		if opts.OnlyIfMissing && present[m.ArtifactID+"@"+m.Version] {
+		if opts.OnlyIfMissing && present[vector.RowKey{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version}] {
 			continue
 		}
-		err := r.embedAndUpsert(ctx, m)
-		if err == nil {
-			err = r.deleteLayerlessKey(ctx, m.TenantID, m.ArtifactID, m.Version, false)
-		}
-		if err != nil {
+		if err := r.embedAndUpsert(ctx, m); err != nil {
 			res.Failed = append(res.Failed, ReembedFailure{
 				ArtifactID: m.ArtifactID,
 				Version:    m.Version,
@@ -194,14 +192,6 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 		}
 	}
 	r.emitReembedProgress(ctx, res.Succeeded, res.Total, modelID)
-	// Spec: §4.7 — a full pass that wrote every vector without a failure
-	// clears the tenant's layerless-vector warning, and search stops
-	// reporting degraded.
-	if len(res.Failed) == 0 && !opts.OnlyIfMissing && opts.Since.IsZero() {
-		if err := r.store.SetVectorLayerMark(ctx, r.TenantFor(ctx), false); err != nil {
-			log.Printf("reembed: clear the layerless-vector mark of tenant %s: %v", r.TenantFor(ctx), err)
-		}
-	}
 	// Spec: §7.3.1 — a full pass computes the overlap records of every
 	// artifact it re-embedded, so records of a replaced model are recomputed
 	// as soon as the new vectors exist. A failed computation is logged and

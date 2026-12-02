@@ -82,7 +82,7 @@ func checkHeldRows(t *testing.T, ob heldOutbox, tenant string, checkOldest bool)
 	put("team/old", old)
 	want("re-enqueued", 2, old)
 	for _, id := range []string{"team/old", "team/young"} {
-		_ = ob.MarkVectorPendingDone(ctx, tenant, "team", id, "1.0.0")
+		_ = markPendingDone(ctx, ob, tenant, "team", id, "1.0.0")
 	}
 }
 
