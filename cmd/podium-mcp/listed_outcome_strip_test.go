@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/manifest"
@@ -103,6 +104,25 @@ func TestLoadDomain_StripsListedOutcome(t *testing.T) {
 		if _, present := n.(map[string]any)["attestation_outcome"]; present {
 			t.Errorf("attestation_outcome reached the host in the merge path: %v", n)
 		}
+	}
+}
+
+// Spec: §7.2 (Attestation outcome filter), §5 — the search_artifacts
+// meta-tool declares no attestation_outcome argument, so the bridge does not
+// forward one a host sends to the registry.
+func TestSearchArtifacts_DoesNotForwardOutcomeFilter(t *testing.T) {
+	t.Parallel()
+	queries := make(chan string, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries <- r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(map[string]any{"query": "x", "total_matched": 0, "results": []any{}})
+	}))
+	t.Cleanup(ts.Close)
+	srv := &mcpServer{cfg: &config{registry: ts.URL}, http: &http.Client{}}
+	srv.searchArtifacts(map[string]any{"query": "x", "attestation_outcome": "verified"})
+	q := <-queries
+	if strings.Contains(q, "attestation_outcome") || !strings.Contains(q, "query=x") {
+		t.Errorf("registry query = %q, want query=x and no attestation_outcome", q)
 	}
 }
 
