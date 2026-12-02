@@ -300,7 +300,8 @@ An unset or empty variable keeps the default. A value that does not parse, or th
 | Key | Variable | Type | Default | Description |
 |:--|:--|:--|:--|:--|
 | `vector_backend.type` | `PODIUM_VECTOR_BACKEND` | string | `sqlite-vec` on SQLite, `pgvector` on Postgres | `sqlite-vec`, `pgvector`, `pinecone`, `weaviate-cloud`, `qdrant-cloud`, or `none`. The empty string in the variable also selects no backend, over the file key. |
-| (none) | `PODIUM_PGVECTOR_DSN` | string | `PODIUM_POSTGRES_DSN` | Connection string of `pgvector`. It falls back to the `PODIUM_POSTGRES_DSN` variable and does not read `store.dsn`, so a deployment that sets the DSN in the file alone sets one of the variables as well. |
+| (none) | `PODIUM_PGVECTOR_DSN` | string | `PODIUM_POSTGRES_DSN` | Connection string of `pgvector`. It falls back to the `PODIUM_POSTGRES_DSN` variable and does not read `store.dsn`, so a deployment that sets the DSN in the file alone sets one of the variables as well. A start that runs a part of the key migration `vector-keys-1`, as the first start of a new install does, fails when this database does not open. |
+| (none) | `PODIUM_PGVECTOR_SETUP_TIMEOUT_SECONDS` | integer | `60` | Time the schema setup of `pgvector` may take at startup, including the wait for another process that sets up the same database. A value below 1 refuses the start. |
 | `vector_backend.api_key` | `PODIUM_PINECONE_API_KEY`, `PODIUM_WEAVIATE_API_KEY`, `PODIUM_QDRANT_API_KEY` | string | (none) | API key of the selected managed backend. Required. |
 | `vector_backend.index` | `PODIUM_PINECONE_INDEX` | string | (none) | Pinecone index. Required unless the host is set. |
 | `vector_backend.host` | `PODIUM_PINECONE_HOST` | string | resolved from the index | Pinecone index host. |
@@ -326,6 +327,7 @@ These variables tune the outbox through which a managed backend receives vectors
 | `PODIUM_VECTOR_OUTBOX_BATCH` | integer | `50` | Rows drained per pass, and entries of the re-key work list taken per pass. |
 | `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
 | `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
+| `PODIUM_VECTOR_REKEY_TIMEOUT_SECONDS` | integer | `30` | Time one entry of the re-key work list may take. An entry that runs out of time stays for a later pass. A value below 1 refuses the start. |
 
 This variable bounds the vector backend reads of one search, on every vector backend. It is an environment variable only.
 

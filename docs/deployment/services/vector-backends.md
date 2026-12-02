@@ -43,12 +43,12 @@ Each backend keys a vector by its tenant, its layer, its artifact ID, and its ve
 | pgvector | The primary key of `vec_artifacts`: `(tenant_id, layer, artifact_id, version)`. |
 | sqlite-vec | The primary key of `vec_index`: `(tenant_id, layer, artifact_id, version)`. |
 | Pinecone | The vector ID `<tenant>/<layer>/<artifact>@<version>`, with the tenant and the layer URL-path-escaped. |
-| Weaviate Cloud | The object ID: a UUID formed from the first 16 bytes of the SHA-256 digest of the Pinecone ID, with the version nibble set to 8. |
+| Weaviate Cloud | The object ID: a UUID formed from the first 16 bytes of the SHA-256 digest of the Pinecone ID, with the version nibble set to 8 and the variant bits set as RFC 9562 defines. |
 | Qdrant Cloud | The point ID, formed as on Weaviate Cloud. |
 
 Until the per-layer keys admit two copies of one artifact version, pgvector and sqlite-vec also hold a unique index over tenant, artifact ID, and version, so a write under a second layer is refused and leaves the first layer's vector in place.
 
-A vector written by a release before the per-layer keys matches no search until the key migration `vector-keys-1` moves it. On pgvector and sqlite-vec the migration gives each such vector the layer of the stored version that holds its artifact ID and version, deletes the vectors no stored version or `DOMAIN.md` record holds, and rebuilds the key, before the registry serves. On Pinecone, Weaviate Cloud, and Qdrant Cloud it records a work list of the stored versions before the registry serves, and after the registry serves a background pass, which runs with the outbox drain at `PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS`, moves each version's vector from its earlier ID to its per-layer ID. The pass queues a version for an embedding when its earlier vector is missing, and it never moves a vector over a newer one. The [upgrade notes](../operations/upgrade-notes#vector-search-restricted-to-visible-layers) give the steps.
+A vector written by a release before the per-layer keys matches no search until the key migration `vector-keys-1` moves it, as the [upgrade notes](../operations/upgrade-notes#vector-search-restricted-to-visible-layers) describe.
 
 ---
 
@@ -386,6 +386,7 @@ This index is independent of the registry-side backend and affects only how loca
 
 - Podium does not proxy credentials to the managed service and does not enforce per-tenant cost ceilings on the backend.
 - If the configured vector backend is unreachable and no embedding provider is configured for storage-only fallback, search degrades to BM25 over manifest text.
+- A start that runs a part of the key migration `vector-keys-1`, as the first start of a new install does, fails when the pgvector database does not open, because the part is recorded only after it has checked the database's table. Make the database reachable and start again. A later start falls back to BM25 as above.
 - A caller cannot detect that fallback from the response. The `search_artifacts` and `search_domains` response bodies carry no degraded field, and no response header reports it.
 - The registry records the condition in its startup log: `warning: vector search disabled: <error>` when the backend fails to open, and `keyword search: embeddings disabled (BM25-only; no embedding provider)` when no backend is wired.
 - A backend that becomes unreachable after startup logs nothing per request, so alert on the backend service's own availability.
