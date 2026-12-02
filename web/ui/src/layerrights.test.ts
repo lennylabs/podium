@@ -1,8 +1,33 @@
 import { describe, expect, it } from 'vitest';
 
 import type { LayerOp, LayerTarget } from './surfaces/layerrights';
-import { mayTake, newLayerTarget } from './surfaces/layerrights';
+import { mayTake, newLayerTarget, updateTarget } from './surfaces/layerrights';
 import { capabilitiesOf } from './session';
+
+// Spec: §13.10 (Layer panel, Trust floor). An update whose patch names no
+// path targets the stored class and owner alone, so the local-source rule
+// does not withhold the control from the owner of a local layer. The panel's
+// Edit and the trust floor page's Update policy read the one target.
+describe('updateTarget', () => {
+  const ownLocal: LayerTarget = {
+    user_defined: true,
+    owner: 'alice@acme.com',
+    source_type: 'local',
+    local_path: '/home/alice/layer',
+  };
+
+  it('keeps the class and the owner and drops the source fields', () => {
+    expect(updateTarget(ownLocal)).toEqual({ user_defined: true, owner: 'alice@acme.com' });
+  });
+
+  it('admits the owner of a local layer and no other non-admin caller', () => {
+    const closed = { manage_any_layer: false };
+    expect(mayTake('update', updateTarget(ownLocal), closed, 'alice@acme.com')).toBe(true);
+    expect(mayTake('update', ownLocal, closed, 'alice@acme.com')).toBe(false);
+    expect(mayTake('update', updateTarget(ownLocal), closed, 'bob@acme.com')).toBe(false);
+    expect(mayTake('update', updateTarget({ ...ownLocal, user_defined: false }), closed, 'alice@acme.com')).toBe(false);
+  });
+});
 
 // The client's prediction of the two server gates: the layer-write rule, whose
 // Go mirror is TestLayerWriteAuth_UserDefinedOwnerOrAdmin

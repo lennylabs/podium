@@ -109,6 +109,20 @@ A tenant admin reads the floor of the tenant, and the layers whose policy it mak
 - Each listed layer carries every case its policy breaks, in the order an ingest cycle checks them, so for a layer that only the floor makes invalid the first reason is the constraint its next cycle is refused with. `declared` is `true` for a layer whose policy is set in `registry.yaml`.
 - The read evaluates the stored policies against the floor in force now, so it lists a layer before any cycle of it runs. It does not list a layer whose policy is invalid only under another rule, such as a `trust_mode` the registry cannot read; the layer's attestation record reports those.
 
+### In the web UI
+
+The web UI's navigation carries a **Trust floor** entry for a reader that the read admits, which is the reader whose session posture reports `layer_capabilities.manage_any_layer` as `true`. The entry opens the page at `#/admin/trust`, which makes the same read with the reader's identity. Every other reader sees no entry, and a reader that opens the address directly sees the refusal.
+
+The page is read-only:
+
+- It shows the floor's mode, its required types, and each signer entry with the members it names. A floor with an empty mode and empty lists reads "The tenant sets no floor.", and an empty mode beside a list that is not empty reads "The floor sets no minimum mode."
+- It states how the floor is changed for the `source` the read reports, and it offers no control that changes the floor.
+- It lists each layer of `layers_invalid_under_floor` in the order of the response. Each reason is a sentence followed by its constraint, such as "Mode none is below the floor's warn." followed by `below_floor`. Requirement and signer positions count from zero, as `podium layer show` counts them.
+- A layer whose `declared` is `false` carries an **Update policy** control where the reader may update that layer, by the same rule as the layer panel's **Edit**. The control opens the layer panel's edit dialog over the page, and the page reads the floor again after the update.
+- A layer whose `declared` is `true` carries no control. The page states that its policy is changed in its declaration in `registry.yaml`, which the registry applies at its next start.
+- For a layer that `--layer-path` or `PODIUM_LAYER_PATH` bootstraps, the page also states that each start gives the layer the requirements of `PODIUM_LAYER_TRUST_REQUIREMENTS_FILE` again where that variable is set, so a durable change of its requirements is made in that file.
+- A refused or failed read is stated as a sentence followed by its code where the response carries an error envelope, and the page then shows no floor and no layer.
+
 ---
 
 ## Details

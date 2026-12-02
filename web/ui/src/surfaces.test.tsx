@@ -3227,7 +3227,10 @@ describe("search", () => {
 
     // The layer panel is the surface the design does draw a title on, so the
     // treatment above reads as this surface's own rule rather than as a shell
-    // that hides every heading.
+    // that hides every heading. The first shell is unmounted first: it
+    // follows the hash change to the panel too, and two panels in the
+    // document leave the label query matching both.
+    cleanup();
     goTo("#/layers");
     render(<App />);
     const panel = await screen.findByLabelText("Layer panel");
@@ -3251,6 +3254,8 @@ describe("search", () => {
     await screen.findByLabelText("Search");
     expect(document.title).toBe("Search · Podium");
 
+    // The first shell is unmounted first, so one panel answers the query.
+    cleanup();
     goTo("#/layers");
     render(<App />);
     await screen.findByLabelText("Layer panel");

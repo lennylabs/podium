@@ -22,7 +22,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { grantedGroups } from "./members";
-import { mayTake, newLayerTarget, ownedByCaller } from "./layerrights";
+import { mayTake, newLayerTarget, ownedByCaller, updateTarget } from "./layerrights";
 import { erasesOn, recoveryDays } from "./recovery";
 import { RegisterLayerForm } from "./RegisterLayerForm";
 import type { ReingestOutcome, ReingestState } from "./ReingestControl";
@@ -137,14 +137,25 @@ function drawn(text: string): Outcome {
  * panel's actions share one row, so the description states what the reader is
  * looking at before the first row of the table asks them to infer it from the
  * columns. The panel renders it whether or not the layer list read answered,
- * because the heading is what names the page and a refused read leaves the
- * action row with nothing to act on. */
+ * because the heading is what names the page. A read in flight or refused
+ * leaves the action row the coverage link alone, because every other action
+ * acts on the list.
+ *
+ * The head draws the coverage link itself, in one slot of the row that
+ * every state shares, after `lead` and before `children`. React then keeps
+ * the same node when the list answers, so a keyboard reader who reached the
+ * link while the list was loading keeps focus on it. A link passed in by
+ * each state stood at a different position among its siblings in each, and
+ * was remounted. */
 function PanelHead({
   heading,
+  lead,
   children,
 }: {
   heading: RefObject<HTMLHeadingElement | null>;
-  /** The panel's actions. A caller that passes none draws no action row. */
+  /** lead is the action that comes before the coverage link. */
+  lead?: ReactNode;
+  /** children are the actions that follow the coverage link. */
   children?: ReactNode;
 }) {
   return (
@@ -164,8 +175,23 @@ function PanelHead({
           other copy first. The order below sets precedence.
         </p>
       </div>
-      {children !== undefined && <div className="panel-actions">{children}</div>}
+      <div className="panel-actions">
+        {lead}
+        <CoverageLink />
+        {children}
+      </div>
     </div>
+  );
+}
+
+/** CoverageLink leads to the trust coverage page. Every caller who can search
+ * can read the coverage report, so the link stands on every posture, as the
+ * usage page's row does, and in every state of the panel's own read. */
+function CoverageLink() {
+  return (
+    <a className="button link-action" data-testid="coverage-link" href={coverageHref}>
+      Trust coverage
+    </a>
   );
 }
 
@@ -320,16 +346,28 @@ export function LayerPanel({
   // the whole panel out here would unmount the form that issued the write and
   // discard the one-time webhook secret its response carried. The panel holds
   // the rows it already has until the reload answers.
+  //
+  // The heading and the coverage link stand while the first read is in
+  // flight, as they do when it fails: the coverage page reads a report of its
+  // own, so a slow or refused layer list is no reason to withhold the way to
+  // it. The section carries no "Layer panel" name until the list answers, as
+  // the bare loading line did before it: that region names the panel with
+  // its rows, and a reader or a test that waits for it waits for the rows.
   if (layers.loading && layers.value === null) {
-    return <Loading label="Loading the layers." />;
+    return (
+      <section className="surface" aria-busy="true">
+        <PanelHead heading={heading} />
+        <Loading label="Loading the layers." />
+      </section>
+    );
   }
   // A refused list read stands in for the table alone. The surface keeps its
   // heading and the sentence under it, because the failure band names the
   // outage and nothing else: a main region carrying a banner and no heading
   // leaves a reader who arrived by the skip link, and a reader navigating by
-  // heading, with nothing naming the page they are on. The action row is
-  // dropped with the table it acts on, and the banner carries the retry
-  // (§13.10).
+  // heading, with nothing naming the page they are on. The actions on the
+  // table are dropped with it, the coverage link stays because its page does
+  // not read the list, and the banner carries the retry (§13.10).
   if (layers.error !== null) {
     return (
       <section className="surface" aria-label="Layer panel">
@@ -593,13 +631,16 @@ export function LayerPanel({
       {/* The title, what a layer is, and the panel's actions share one row:
           the description states what the reader is looking at before the
           first row of the table asks them to infer it from the columns. */}
-      <PanelHead heading={heading}>
-        {/* The recoverable link leads the row and states how much is still
-            restorable, because that count is the one piece of panel state
-            naming something on its way to being erased. The count is stated
-            only where there is something to recover: a zero beside the link
-            reads as a figure the operator has to act on, and the surface
-            behind the link already states that nothing is recoverable. */}
+      {/* The recoverable link leads the row and states how much is still
+          restorable, because that count is the one piece of panel state
+          naming something on its way to being erased. The count is stated
+          only where there is something to recover: a zero beside the link
+          reads as a figure the operator has to act on, and the surface
+          behind the link already states that nothing is recoverable. The
+          head draws the coverage link after it. */}
+      <PanelHead
+        heading={heading}
+        lead={
           <a
             className="button link-action"
             data-testid="recoverable-link"
@@ -613,11 +654,8 @@ export function LayerPanel({
             ↺ Recently unregistered
             <RecoverableCount read={recoverable} />
           </a>
-          {/* Every caller who can search can read the coverage report, so the
-              link stands on every posture, as the usage page's row does. */}
-          <a className="button link-action" data-testid="coverage-link" href={coverageHref}>
-            Trust coverage
-          </a>
+        }
+      >
           {mayRegister && (
             <button
               type="button"
@@ -1193,12 +1231,7 @@ function LayerRow({
   // local layer the caller owns while the form withholds the Local path
   // field inside it.
   const mayReingest = mayTake("reingest", layer, caps, subject);
-  const mayEdit = mayTake(
-    "update",
-    { user_defined: layer.user_defined, owner: layer.owner },
-    caps,
-    subject,
-  );
+  const mayEdit = mayTake("update", updateTarget(layer), caps, subject);
   const mayUnregister = mayTake("unregister", layer, caps, subject);
   // Spec: §13.10. The mark reset is a reingest that carries the reset, so it
   // is admitted where the reingest is, and it is offered on a layer that

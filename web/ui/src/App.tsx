@@ -43,6 +43,7 @@ import {
   routeKey,
   searchHref,
   similarityHref,
+  trustFloorHref,
   usageHref,
   useDocumentTitle,
   useEnteredSurface,
@@ -61,6 +62,7 @@ import { ArtifactViewer } from './surfaces/ArtifactViewer';
 import { LayerPanel } from './surfaces/LayerPanel';
 import { DeletedLayers } from './surfaces/DeletedLayers';
 import { TrustCoverage } from './surfaces/TrustCoverage';
+import { TrustFloor } from './surfaces/TrustFloor';
 import { SimilaritySurface } from './surfaces/SimilaritySurface';
 import { UsageSurface } from './surfaces/UsageSurface';
 
@@ -520,6 +522,16 @@ export function App() {
           >
             Layers
           </SectionLink>
+          {/* The trust floor read admits the caller the posture read's
+              manage_any_layer reports, so the admin entry stands only there.
+              A reader the read refuses, which covers every reader in public
+              mode, and a reader whose posture read did not answer, see no
+              entry (§13.10). */}
+          {caps.manage_any_layer && (
+            <SectionLink href={trustFloorHref} current={route.name === 'trustFloor' ? 'page' : false}>
+              Trust floor
+            </SectionLink>
+          )}
           {/* The label carries the depth of the catalog beside it. The figure
               is read from the untruncated §4.5.2 catalog listing the footer
               already reads, so it states how deep this hierarchy runs. The
@@ -707,6 +719,10 @@ function Surface({
       // The report is a catalog read taken with the caller's identity, as the
       // usage report is, so its outcome goes to the shell.
       return <TrustCoverage onError={onCatalogOutcome} />;
+    case 'trustFloor':
+      // The read is an admin read rather than a catalog read, so the page
+      // states its own refusal, as the layer panel does.
+      return <TrustFloor caps={caps} subject={subject} readOnly={readOnly} />;
     case 'domain':
       return <DomainBrowser path={route.path} onError={onCatalogOutcome} />;
   }

@@ -8161,3 +8161,146 @@ button.cluster-row-selected:hover {
   text-decoration: underline;
   cursor: pointer;
 }
+
+/* The trust floor page (§13.10). The floor sits beside the layers it makes
+   invalid, and the two stack where the column is too narrow for both. As on
+   the layer panel's trust detail, structure comes from type, spacing, and
+   hairlines: the floor is a list of labelled values, each layer is set off by
+   a hairline, and a reason is a sentence with its constraint after it in the
+   quieter mono of a code line. Nothing here draws a box. */
+.floor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 24px 40px;
+  margin-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .floor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.floor-part {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+  font-size: 13.5px;
+}
+
+.floor-part h2 {
+  margin: 0;
+}
+
+.floor-part p {
+  margin: 0;
+}
+
+.floor-facts .rail-fact dt {
+  width: 104px;
+}
+
+/* The signers stand under their label, so each entry's own labelled values
+   take the column's whole width. */
+.floor-fact-stack {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.floor-signers {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.floor-signers li {
+  padding: 6px 0;
+  border-top: 1px solid var(--b2);
+}
+
+.floor-signers li:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.floor-signer-facts {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+
+.floor-signer-facts .rail-fact dt {
+  width: 104px;
+}
+
+.floor-layers {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.floor-layer {
+  display: grid;
+  gap: 6px;
+  padding: 12px 0;
+  border-top: 1px solid var(--b2);
+  min-width: 0;
+}
+
+.floor-layer:last-child {
+  border-bottom: 1px solid var(--b2);
+}
+
+.floor-layer-id {
+  font-weight: 600;
+}
+
+.floor-reasons {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.floor-constraint {
+  color: var(--meta);
+  font-size: 11.5px;
+}
+
+.floor-constraint .mono {
+  font-size: 11.5px;
+}
+
+/* The update control and the retry are presses at the end of a statement,
+   drawn as text-weight links rather than bordered buttons, as the layer
+   panel's mark reset is. */
+.floor-update,
+.floor-retry {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.floor-update:disabled {
+  background: none;
+  color: var(--faint);
+  text-decoration: none;
+  cursor: default;
+}
+
+.floor-failed {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin-top: 8px;
+}

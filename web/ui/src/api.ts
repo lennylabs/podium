@@ -19,6 +19,7 @@ export const paths = {
   quota: '/v1/quota',
   attestations: '/v1/attestations',
   attestationCoverage: '/v1/attestation_coverage',
+  trustFloor: '/v1/layers/trust_floor',
 } as const;
 
 /** ApiError carries the §6.10 error envelope: the machine-readable code the
@@ -890,6 +891,78 @@ export async function attestationCoverage(): Promise<AttestationCoverage> {
 export async function listLayers(): Promise<LayerRecord[]> {
   const body = await request<{ layers?: LayerRecord[] | null }>(paths.layers);
   return body.layers ?? [];
+}
+
+/** TrustFloorSigner is one entry of the §4.7.11 tenant trust floor's signer
+ * list. The registry omits each member the entry does not name, and an entry
+ * with no instance names the public-good instance. */
+export interface TrustFloorSigner {
+  issuer?: string;
+  instance?: string;
+  source_repository_owner?: string;
+  source_repository_owner_id?: string;
+  source_repository_ref?: string;
+  identity?: string;
+}
+
+/** FloorReason is one case of a layer policy that the floor makes invalid.
+ * `constraint` is the `details.constraint` a refused cycle carries for the
+ * case, and the other members are present only on the cases that name them.
+ * `requirement` and `signer` are positions counted from zero. */
+export interface FloorReason {
+  constraint: string;
+  trust_mode?: string;
+  type?: string;
+  requirement?: number;
+  signer?: number;
+}
+
+/** FloorInvalidLayer is one entry of `layers_invalid_under_floor`. */
+export interface FloorInvalidLayer {
+  id: string;
+  /** declared is true for a layer declared in registry.yaml, whose policy is
+   * changed in its declaration and applied at the next start. */
+  declared: boolean;
+  reasons: FloorReason[];
+}
+
+/** TrustFloorRead is the §7.3.1 trust floor read with its empty members
+ * filled: the registry reports an empty mode as "" and an empty list as
+ * null, and the page reads both as empty. */
+export interface TrustFloorRead {
+  /** source is `tenant` on a multi-tenant registry and `deployment` on a
+   * single-tenant one. */
+  source: string;
+  mode: string;
+  requireTypes: string[];
+  signers: TrustFloorSigner[];
+  invalidLayers: FloorInvalidLayer[];
+}
+
+/** readTrustFloor reads the tenant trust floor and the layers whose policy it
+ * makes invalid, with the caller's identity. It admits the caller the posture
+ * read's manage_any_layer reports, and the registry refuses every other one.
+ *
+ * Spec: §7.3.1 (Trust floor read), §13.10 */
+export async function readTrustFloor(): Promise<TrustFloorRead> {
+  const body = await request<{
+    source?: string;
+    trust_floor_mode?: string;
+    trust_floor_require_types?: string[] | null;
+    trust_floor_signers?: TrustFloorSigner[] | null;
+    layers_invalid_under_floor?: Partial<FloorInvalidLayer>[] | null;
+  }>(paths.trustFloor);
+  return {
+    source: body.source ?? '',
+    mode: body.trust_floor_mode ?? '',
+    requireTypes: body.trust_floor_require_types ?? [],
+    signers: body.trust_floor_signers ?? [],
+    invalidLayers: (body.layers_invalid_under_floor ?? []).map((entry) => ({
+      id: entry.id ?? '',
+      declared: entry.declared === true,
+      reasons: entry.reasons ?? [],
+    })),
+  };
 }
 
 // Every write below is state-changing, so the §6.3.4 browser-origin gate
