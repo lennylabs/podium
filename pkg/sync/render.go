@@ -117,6 +117,14 @@ type assigned struct {
 //
 // spec: §7.8 (render pipeline), §4.6 (effective view), §7.5.1 (scope filters).
 func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
+	// Spec: §7.8, §7.5.1 — a plugin filter reuses the §7.5.1 selection, so a
+	// qualified exclude and a malformed qualifier are refused before any
+	// request, and the qualified includes of every plugin name the layers
+	// whose copies the render loads in place of the serving copies.
+	scope, err := pluginLayerScope(opts.Plugins)
+	if err != nil {
+		return nil, fmt.Errorf("publish %q: %w", opts.OutputID, err)
+	}
 	view, err := fetchView(Options{
 		RegistryPath:      opts.Registry,
 		Token:             opts.Token,
@@ -124,6 +132,7 @@ func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
 		Delivery:          opts.Delivery,
 		Attestation:       opts.Attestation,
 		LayerVerification: opts.LayerVerification,
+		Scope:             scope,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("publish %q: fetch effective view: %w", opts.OutputID, err)
@@ -634,4 +643,28 @@ func sortedKeys(m map[string]bool) []string {
 
 func sortedSet(m map[string]bool) []string {
 	return sortedKeys(m)
+}
+
+// pluginLayerScope validates the scope filter of every plugin by the §7.5.1
+// rules and returns a scope whose includes are the layer-qualified includes
+// of all plugins. The render's load reads only the qualifiers of that scope,
+// so each qualified include loads its named layer's copy as an explicit
+// layer name, and two qualified includes that select two layers for one ID
+// refuse the render as they refuse a sync. A plugin then selects records by
+// its own filter.
+//
+// Spec: §7.8, §7.5.1 (Layer-qualified includes)
+func pluginLayerScope(plugins []PluginFilter) (ScopeFilter, error) {
+	var scope ScopeFilter
+	for _, p := range plugins {
+		if err := p.ScopeFilter().Validate(); err != nil {
+			return ScopeFilter{}, fmt.Errorf("plugin %q: %w", p.Name, err)
+		}
+		for _, inc := range p.Include {
+			if _, layerID, _ := SplitIncludePattern(inc); layerID != "" {
+				scope.Include = append(scope.Include, inc)
+			}
+		}
+	}
+	return scope, nil
 }

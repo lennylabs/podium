@@ -101,7 +101,8 @@ func (c *copiesStub) seen() []copiesLoad {
 
 // agentCopy is an agent copy whose body names the layer it came from.
 func agentCopy(layer string) stubArtifact {
-	return stubArtifact{typ: "agent", frontmatter: agentArtifactSrc, manifestBody: "Body of " + layer + ".\n"}
+	return stubArtifact{typ: "agent", frontmatter: strings.Replace(agentArtifactSrc, "Glossary body.", "Body of "+layer+".", 1),
+		manifestBody: "Body of " + layer + ".\n"}
 }
 
 // payInvoiceCopies serves finance/ap/pay-invoice from alice-personal, with a
@@ -567,5 +568,89 @@ func TestRun_QualifiedLoadFailure(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "team/x@layer:team") || !strings.Contains(err.Error(), "auth.forbidden") {
 			t.Errorf("err = %v, want the qualified load's failure", err)
 		}
+	}
+}
+
+// renderedPath returns the path of the one rendered file whose name holds
+// part, failing when none or several match.
+func renderedPath(t *testing.T, res *RenderResult, part string) string {
+	t.Helper()
+	var found []string
+	for _, f := range res.Files {
+		if strings.Contains(f, part) {
+			found = append(found, f)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("rendered files %v hold %d matching %q, want 1", res.Files, len(found), part)
+	}
+	return found[0]
+}
+
+// Spec: §7.8, §7.5.1 (Layer-qualified includes) — a plugin include with a
+// layer qualifier renders that layer's copy, which the render loads by
+// naming the layer, in place of the serving copy.
+func TestRender_QualifiedPluginInclude(t *testing.T) {
+	t.Parallel()
+	stub := payInvoiceCopies()
+	workdir := t.TempDir()
+	res, err := Render(t.Context(), RenderOptions{OutputID: "acme", Registry: stub.start(t), Workdir: workdir,
+		Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
+		Plugins: []PluginFilter{{Name: "p", Include: []string{"finance/ap/pay-invoice@layer:team-finance"}}}})
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	body, err := os.ReadFile(filepath.Join(workdir, renderedPath(t, res, "pay-invoice")))
+	if err != nil || !strings.Contains(string(body), "Body of team-finance") {
+		t.Errorf("rendered %q (%v), want the team-finance copy", body, err)
+	}
+	named := false
+	for _, l := range stub.seen() {
+		named = named || (l.id == "finance/ap/pay-invoice" && l.layer == "team-finance")
+	}
+	if !named {
+		t.Errorf("loads = %+v, want a load that names team-finance", stub.seen())
+	}
+	for _, f := range res.Files {
+		if strings.Contains(f, "close") {
+			t.Errorf("rendered %s, which no plugin selects", f)
+		}
+	}
+}
+
+// Spec: §7.8, §7.5.1 (Layer-qualified includes) — a plugin exclude with a
+// qualifier is config.invalid before any request, and two qualified plugin
+// includes that select two layers for one ID refuse the render.
+func TestRender_QualifiedPluginRefusals(t *testing.T) {
+	t.Parallel()
+	stub := payInvoiceCopies()
+	url := stub.start(t)
+	_, err := Render(t.Context(), RenderOptions{OutputID: "acme", Registry: url, Workdir: t.TempDir(),
+		Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
+		Plugins: []PluginFilter{{Name: "p", Include: []string{"finance/**"}, Exclude: []string{"finance/close@layer:team-finance"}}}})
+	var se *ScopeError
+	if !errors.As(err, &se) || !strings.Contains(err.Error(), "config.invalid") {
+		t.Fatalf("qualified exclude err = %v, want a config.invalid ScopeError", err)
+	}
+	if n := len(stub.seen()); n != 0 {
+		t.Errorf("a refused plugin filter sent %d loads", n)
+	}
+	_, err = Render(t.Context(), RenderOptions{OutputID: "acme", Registry: url, Workdir: t.TempDir(),
+		Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
+		Plugins: []PluginFilter{
+			{Name: "a", Include: []string{"finance/**@layer:team-finance"}},
+			{Name: "b", Include: []string{"finance/ap/*@layer:alice-personal"}},
+		}})
+	if !errors.As(err, &se) || !strings.Contains(err.Error(), "finance/ap/pay-invoice") {
+		t.Fatalf("two layers for one ID err = %v, want a ScopeError naming the ID", err)
+	}
+	out := ResolvedOutput{ID: "acme", Harnesses: []string{"claude-code"},
+		Plugins: []PluginFilter{{Name: "p", Include: []string{"finance/**"}, Exclude: []string{"finance/close@layer:team-finance"}}}}
+	if err := ValidateOutput(out); !errors.Is(err, ErrConfigInvalid) || !strings.Contains(err.Error(), "layer qualifier") {
+		t.Errorf("ValidateOutput = %v, want config.invalid naming the qualifier", err)
+	}
+	out.Plugins = []PluginFilter{{Name: "p", Include: []string{"finance/**@layer:team%2dfinance"}}}
+	if err := ValidateOutput(out); !errors.Is(err, ErrConfigInvalid) {
+		t.Errorf("ValidateOutput of a malformed qualifier = %v, want config.invalid", err)
 	}
 }
