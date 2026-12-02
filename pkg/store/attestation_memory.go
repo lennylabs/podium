@@ -102,14 +102,14 @@ func (s *Memory) writeVersionLocked(tenantID string, v VersionAttestations) []At
 		links = map[LinkKey]AttestationLink{}
 	}
 	for _, l := range v.Links {
-		l.ArtifactID, l.Version = v.ArtifactID, v.Version
+		l.Layer, l.ArtifactID, l.Version = v.Layer, v.ArtifactID, v.Version
 		links[l.Key()] = normalizeLink(l)
 	}
 	var updated []AttestationLink
 	for _, u := range v.Updates {
 		l := u.Link
 		if cur, ok := links[l.Key()]; ok && u.applies(cur) {
-			l.ArtifactID, l.Version = v.ArtifactID, v.Version
+			l.Layer, l.ArtifactID, l.Version = v.Layer, v.ArtifactID, v.Version
 			links[l.Key()] = normalizeLink(l)
 			updated = append(updated, links[l.Key()])
 		}

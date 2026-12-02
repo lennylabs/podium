@@ -10,8 +10,9 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 )
 
-// RebuildOverlap computes the §7.3.1 overlap records of every served artifact
-// of the request's tenant and reports the counts. It backs POST
+// RebuildOverlap computes the §7.3.1 overlap records of every served copy of
+// the request's tenant, each copy of an ID in its own layer, and reports the
+// counts. It backs POST
 // /v1/admin/overlap/rebuild; the caller authorizes the request. It returns an
 // error only when the check is off, no search index is wired, or the store
 // cannot list the tenant's artifacts.
@@ -38,8 +39,9 @@ type OverlapSweepResult struct {
 }
 
 // RefreshOverlap is one pass of the §7.3.1 periodic sweep over the request's
-// tenant. It deletes the records and computation entries of artifacts that
-// are no longer served, then computes every served artifact whose last
+// tenant, per copy (§4.6 Same-ID copies). It deletes the records and
+// computation entries of copies that are no longer served, then computes
+// every served copy whose last
 // successful computation is missing or was for another version or model, or
 // that owns a record naming a version that is no longer served, and leaves
 // current artifacts alone, including one whose computation found no peer.
@@ -92,9 +94,9 @@ func (r *Registry) RefreshOverlap(ctx context.Context) (OverlapSweepResult, erro
 	}
 	stale := staleOverlapArtifacts(served, records, runs, r.overlapModel())
 	pending := 0
-	for id := range stale {
-		if unwritten[store.VectorPendingKey{Layer: served[id].Layer, ArtifactID: id, Version: served[id].Version}] {
-			delete(stale, id)
+	for c := range stale {
+		if unwritten[store.VectorPendingKey{Layer: c.Layer, ArtifactID: c.ArtifactID, Version: served[c].Version}] {
+			delete(stale, c)
 			pending++
 		}
 	}
@@ -126,75 +128,91 @@ func (r *Registry) unwrittenVectors(ctx context.Context, tenant string) (map[sto
 	return out, nil
 }
 
-// staleOverlapArtifacts returns the served artifacts the sweep computes: one
+// staleOverlapArtifacts returns the served copies the sweep computes: one
 // with no computation entry, one whose entry is for another version or for a
 // model other than model, and one that owns a record naming a version that is
 // no longer served, its own or its peer's. A record naming a removed peer
 // therefore makes its owner stale, and recomputing the owner replaces the
-// record. An artifact whose current computation found no peer owns no record
-// and has a current entry, so it is left alone.
+// record. A copy whose current computation found no peer owns no record and
+// has a current entry, so it is left alone. Each copy is judged by its own
+// entry and records, never by those of another copy of its ID.
 //
 // Spec: §7.3.1
-func staleOverlapArtifacts(served map[string]store.ManifestRecord, records []store.OverlapRecord, runs []store.OverlapComputation, model string) map[string]bool {
-	entries := make(map[string]store.OverlapComputation, len(runs))
+func staleOverlapArtifacts(served map[store.OverlapCopy]store.ManifestRecord, records []store.OverlapRecord, runs []store.OverlapComputation, model string) map[store.OverlapCopy]bool {
+	entries := make(map[store.OverlapCopy]store.OverlapComputation, len(runs))
 	for _, c := range runs {
-		entries[c.ArtifactID] = c
+		entries[c.Copy()] = c
 	}
-	isServed := func(id, version string) bool {
-		m, ok := served[id]
+	isServed := func(c store.OverlapCopy, version string) bool {
+		m, ok := served[c]
 		return ok && m.Version == version
 	}
-	stale := map[string]bool{}
-	for id, m := range served {
-		if c, ok := entries[id]; !ok || c.Version != m.Version || c.ModelID != model {
-			stale[id] = true
+	stale := map[store.OverlapCopy]bool{}
+	for c, m := range served {
+		if e, ok := entries[c]; !ok || e.Version != m.Version || e.ModelID != model {
+			stale[c] = true
 		}
 	}
 	for _, rec := range records {
-		if _, ok := served[rec.Owner]; !ok {
+		if _, ok := served[rec.OwnerCopy()]; !ok {
 			continue
 		}
-		if !isServed(rec.Owner, rec.OwnerVersion) || !isServed(rec.Peer, rec.PeerVersion) {
-			stale[rec.Owner] = true
+		if !isServed(rec.OwnerCopy(), rec.OwnerVersion) || !isServed(rec.PeerCopy(), rec.PeerVersion) {
+			stale[rec.OwnerCopy()] = true
 		}
 	}
 	return stale
 }
 
-// unservedOverlapArtifacts returns, in identifier order, the artifacts that
-// own a record or have a computation entry and are no longer served at any
-// version. The sweep deletes their records and entries.
+// unservedOverlapArtifacts returns, in identifier and then layer order, the
+// copies that own a record or have a computation entry and are no longer
+// served at any version. The sweep deletes their records and entries, and
+// leaves those of every other copy of the same IDs.
 //
 // Spec: §7.3.1
-func unservedOverlapArtifacts(served map[string]store.ManifestRecord, records []store.OverlapRecord, runs []store.OverlapComputation) []string {
-	gone := map[string]bool{}
+func unservedOverlapArtifacts(served map[store.OverlapCopy]store.ManifestRecord, records []store.OverlapRecord, runs []store.OverlapComputation) []store.OverlapCopy {
+	gone := map[store.OverlapCopy]bool{}
 	for _, rec := range records {
-		if _, ok := served[rec.Owner]; !ok {
-			gone[rec.Owner] = true
+		if _, ok := served[rec.OwnerCopy()]; !ok {
+			gone[rec.OwnerCopy()] = true
 		}
 	}
 	for _, c := range runs {
-		if _, ok := served[c.ArtifactID]; !ok {
-			gone[c.ArtifactID] = true
+		if _, ok := served[c.Copy()]; !ok {
+			gone[c.Copy()] = true
 		}
 	}
-	out := make([]string, 0, len(gone))
-	for id := range gone {
-		out = append(out, id)
+	out := make([]store.OverlapCopy, 0, len(gone))
+	for c := range gone {
+		out = append(out, c)
 	}
-	sort.Strings(out)
+	sortCopies(out)
 	return out
 }
 
-// sortedServed returns the served records in identifier order, restricted to
-// the identifiers in only when only is non-nil.
-func sortedServed(served map[string]store.ManifestRecord, only map[string]bool) []store.ManifestRecord {
-	out := make([]store.ManifestRecord, 0, len(served))
-	for id, m := range served {
-		if only == nil || only[id] {
-			out = append(out, m)
+// sortCopies orders copies by identifier and then layer.
+func sortCopies(cs []store.OverlapCopy) {
+	sort.Slice(cs, func(i, j int) bool {
+		if cs[i].ArtifactID != cs[j].ArtifactID {
+			return cs[i].ArtifactID < cs[j].ArtifactID
+		}
+		return cs[i].Layer < cs[j].Layer
+	})
+}
+
+// sortedServed returns the served records in identifier and then layer
+// order, restricted to the copies in only when only is non-nil.
+func sortedServed(served map[store.OverlapCopy]store.ManifestRecord, only map[store.OverlapCopy]bool) []store.ManifestRecord {
+	copies := make([]store.OverlapCopy, 0, len(served))
+	for c := range served {
+		if only == nil || only[c] {
+			copies = append(copies, c)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ArtifactID < out[j].ArtifactID })
+	sortCopies(copies)
+	out := make([]store.ManifestRecord, len(copies))
+	for i, c := range copies {
+		out[i] = served[c]
+	}
 	return out
 }

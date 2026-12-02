@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // Postgres is a Store implementation backed by Postgres via lib/pq.
@@ -1611,33 +1611,20 @@ func (p *Postgres) DependentsOf(ctx context.Context, tenantID, artifactID string
 	return out, rows.Err()
 }
 
-// DependencyInDegree counts distinct dependents per target artifact (§4.7.3).
-func (p *Postgres) DependencyInDegree(ctx context.Context, tenantID string) (map[string]int, error) {
+// DependencySources returns each distinct (target, source, layer) of the
+// tenant's served §4.7.3 edges that end at one of targets (§4.7.3). The
+// targets travel as one array parameter.
+func (p *Postgres) DependencySources(ctx context.Context, tenantID string, targets []string) ([]DependencySource, error) {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	rows, err := conn.QueryContext(ctx, `
-		SELECT to_artifact, COUNT(DISTINCT from_artifact)
+	return scanDependencySources(conn.QueryContext(ctx, `
+		SELECT DISTINCT to_artifact, from_artifact, layer
 		FROM dependencies
-		WHERE tenant_id = $1 AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL+`
-		GROUP BY to_artifact`,
-		tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	out := map[string]int{}
-	for rows.Next() {
-		var to string
-		var n int
-		if err := rows.Scan(&to, &n); err != nil {
-			return nil, err
-		}
-		out[to] = n
-	}
-	return out, rows.Err()
+		WHERE tenant_id = $1 AND to_artifact = ANY($2) AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL,
+		tenantID, pq.Array(targets)))
 }
 
 // GrantAdmin records an admin grant.
@@ -2191,17 +2178,17 @@ func scanLayerConfigPG(scanner rowScanner) (LayerConfig, error) {
 	return cfg, nil
 }
 
-// ReplaceOverlapRecords removes the records the computed artifact owns,
-// stores recs, and upserts the computation entry in one transaction in the
+// ReplaceOverlapRecords removes the records the computed copy owns, stores
+// recs, and upserts the copy's computation entry in one transaction in the
 // org schema. It returns ErrOverlapSuperseded, changing nothing, when the
-// stored entry supersedes comp.
+// copy's stored entry supersedes comp.
 //
-// At READ COMMITTED, two concurrent calls for one artifact would each delete
-// the rows committed before they started and insert their own, leaving the
-// union of both peer sets. The transaction therefore first takes a
-// transaction-scoped advisory lock on the (tenant, artifact) pair, so the
-// calls run one after the other, the later one deletes the earlier one's
-// rows, and the entry it reads is the latest committed one.
+// At READ COMMITTED, two concurrent calls for one copy would each delete the
+// rows committed before they started and insert their own, leaving the union
+// of both peer sets. The transaction therefore first takes a
+// transaction-scoped advisory lock on the (tenant, layer, artifact) triple,
+// so the calls run one after the other, the later one deletes the earlier
+// one's rows, and the entry it reads is the latest committed one.
 func (p *Postgres) ReplaceOverlapRecords(ctx context.Context, tenantID string, comp OverlapComputation, recs []OverlapRecord) error {
 	comp, norm, err := normalizeOverlapComputation(tenantID, comp, recs)
 	if err != nil {
@@ -2217,13 +2204,13 @@ func (p *Postgres) ReplaceOverlapRecords(ctx context.Context, tenantID string, c
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := lockOverlapOwner(ctx, tx, tenantID, comp.ArtifactID); err != nil {
+	if err := lockOverlapOwner(ctx, tx, tenantID, comp.Copy()); err != nil {
 		return err
 	}
 	var prev OverlapComputation
 	err = tx.QueryRowContext(ctx, `
 		SELECT version, computed_at FROM semantic_overlap_computations
-		WHERE tenant_id = $1 AND artifact_id = $2`, tenantID, comp.ArtifactID).Scan(&prev.Version, &prev.ComputedAt)
+		WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3`, tenantID, comp.Layer, comp.ArtifactID).Scan(&prev.Version, &prev.ComputedAt)
 	switch {
 	case err == nil && supersededBy(prev, comp):
 		return ErrOverlapSuperseded
@@ -2231,8 +2218,8 @@ func (p *Postgres) ReplaceOverlapRecords(ctx context.Context, tenantID string, c
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM semantic_overlap_records WHERE tenant_id = $1 AND owner_id = $2`,
-		tenantID, comp.ArtifactID); err != nil {
+		DELETE FROM semantic_overlap_records WHERE tenant_id = $1 AND owner_layer = $2 AND owner_id = $3`,
+		tenantID, comp.Layer, comp.ArtifactID); err != nil {
 		return err
 	}
 	for _, r := range norm {
@@ -2244,12 +2231,9 @@ func (p *Postgres) ReplaceOverlapRecords(ctx context.Context, tenantID string, c
 			return err
 		}
 	}
-	// The artifact keeps one entry: the computation replaces the entry of
-	// every layer, as the key over the artifact alone did before the
-	// per-layer keys.
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM semantic_overlap_computations WHERE tenant_id = $1 AND artifact_id = $2`,
-		comp.TenantID, comp.ArtifactID); err != nil {
+		DELETE FROM semantic_overlap_computations WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3`,
+		comp.TenantID, comp.Layer, comp.ArtifactID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -2262,19 +2246,20 @@ func (p *Postgres) ReplaceOverlapRecords(ctx context.Context, tenantID string, c
 }
 
 // lockOverlapOwner takes the transaction-scoped advisory lock that serializes
-// the overlap writes of one (tenant, artifact) pair. The key is a 64-bit hash
-// of a namespaced string (Postgres text holds no NUL, so the parts are joined
-// by the unit separator), and a collision with another pair only serializes
-// two unrelated writes.
-func lockOverlapOwner(ctx context.Context, tx *sql.Tx, tenantID, artifactID string) error {
+// the overlap writes of one copy of a tenant. The key is a 64-bit hash of a
+// namespaced string (Postgres text holds no NUL, so the parts are joined by
+// the unit separator), and a collision with another copy only serializes two
+// unrelated writes.
+func lockOverlapOwner(ctx context.Context, tx *sql.Tx, tenantID string, c OverlapCopy) error {
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
-		"podium.semantic_overlap\x1f"+tenantID+"\x1f"+artifactID); err != nil {
-		return fmt.Errorf("store: lock the overlap records of %s: %w", artifactID, err)
+		"podium.semantic_overlap\x1f"+tenantID+"\x1f"+c.Layer+"\x1f"+c.ArtifactID); err != nil {
+		return fmt.Errorf("store: lock the overlap records of %s of layer %q: %w", c.ArtifactID, c.Layer, err)
 	}
 	return nil
 }
 
-// ListOverlapRecords returns the tenant's records ordered by owner and peer.
+// ListOverlapRecords returns the tenant's records ordered by owner, peer, and
+// their layers.
 func (p *Postgres) ListOverlapRecords(ctx context.Context, tenantID string) ([]OverlapRecord, error) {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
@@ -2303,7 +2288,7 @@ func (p *Postgres) ListOverlapRecords(ctx context.Context, tenantID string) ([]O
 }
 
 // ListOverlapComputations returns the tenant's computation entries ordered by
-// artifact.
+// artifact and layer.
 func (p *Postgres) ListOverlapComputations(ctx context.Context, tenantID string) ([]OverlapComputation, error) {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
@@ -2332,8 +2317,8 @@ func (p *Postgres) ListOverlapComputations(ctx context.Context, tenantID string)
 }
 
 // DeleteOverlapArtifacts removes the records owned by and the computation
-// entries of each named artifact in one transaction in the org schema.
-func (p *Postgres) DeleteOverlapArtifacts(ctx context.Context, tenantID string, artifactIDs []string) error {
+// entries of each named copy in one transaction in the org schema.
+func (p *Postgres) DeleteOverlapArtifacts(ctx context.Context, tenantID string, copies []OverlapCopy) error {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return err
@@ -2344,16 +2329,18 @@ func (p *Postgres) DeleteOverlapArtifacts(ctx context.Context, tenantID string, 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, id := range artifactIDs {
-		if err := lockOverlapOwner(ctx, tx, tenantID, id); err != nil {
+	for _, c := range copies {
+		if err := lockOverlapOwner(ctx, tx, tenantID, c); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM semantic_overlap_records WHERE tenant_id = $1 AND owner_id = $2`, tenantID, id); err != nil {
+			DELETE FROM semantic_overlap_records WHERE tenant_id = $1 AND owner_layer = $2 AND owner_id = $3`,
+			tenantID, c.Layer, c.ArtifactID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM semantic_overlap_computations WHERE tenant_id = $1 AND artifact_id = $2`, tenantID, id); err != nil {
+			DELETE FROM semantic_overlap_computations WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3`,
+			tenantID, c.Layer, c.ArtifactID); err != nil {
 			return err
 		}
 	}

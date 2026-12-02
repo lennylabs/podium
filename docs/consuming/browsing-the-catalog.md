@@ -226,6 +226,15 @@ serving replica flushes the load. A replica flushes once per
 at most once per interval, on a search, so the delay on another replica is at
 most two intervals while searches arrive.
 
+Results that rank close together are also reordered by how many artifacts
+depend on each one through `delegates_to:` or `mcpServers:`. A dependent counts
+only when the layer that recorded the reference serves the depending artifact to
+the caller, so a dependent in a layer the caller cannot see, or in a copy that
+another of the caller's layers overrides, does not raise the rank. A load that
+names no layer currently resolves over every visible layer that holds the ID,
+so until that resolution changes, the reference of each visible layer that
+holds the depending artifact counts.
+
 When `query` is omitted, the tool returns artifacts matching the filters in
 default order. This is how an agent lists everything in a domain, when the
 domain's notable list and description do not tell it enough.

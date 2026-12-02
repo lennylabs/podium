@@ -16,9 +16,9 @@ func (f *overlapFixture) writeOwnedModel(model string, peers map[string]float64)
 	f.t.Helper()
 	recs := make([]store.OverlapRecord, 0, len(peers))
 	for peer, sim := range peers {
-		recs = append(recs, store.OverlapRecord{Owner: "a", OwnerVersion: "1.0.0", Peer: peer, PeerVersion: "1.0.0", Similarity: sim, ModelID: model, ComputedAt: overlapNow})
+		recs = append(recs, store.OverlapRecord{OwnerLayer: "L", Owner: "a", OwnerVersion: "1.0.0", PeerLayer: "L", Peer: peer, PeerVersion: "1.0.0", Similarity: sim, ModelID: model, ComputedAt: overlapNow})
 	}
-	comp := store.OverlapComputation{ArtifactID: "a", Version: "1.0.0", ModelID: model, ComputedAt: overlapNow}
+	comp := store.OverlapComputation{Layer: "L", ArtifactID: "a", Version: "1.0.0", ModelID: model, ComputedAt: overlapNow}
 	if err := f.st.ReplaceOverlapRecords(f.ctx, "t", comp, recs); err != nil {
 		f.t.Fatalf("ReplaceOverlapRecords: %v", err)
 	}

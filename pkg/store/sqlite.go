@@ -1092,29 +1092,56 @@ func (s *SQLite) DependentsOf(ctx context.Context, tenantID, artifactID string) 
 	return out, rows.Err()
 }
 
-// DependencyInDegree counts distinct dependents per target artifact (§4.7.3).
-func (s *SQLite) DependencyInDegree(ctx context.Context, tenantID string) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT to_artifact, COUNT(DISTINCT from_artifact)
-		FROM dependencies
-		WHERE tenant_id = ? AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL+`
-		GROUP BY to_artifact`,
-		tenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	out := map[string]int{}
-	for rows.Next() {
-		var to string
-		var n int
-		if err := rows.Scan(&to, &n); err != nil {
+// DependencySources returns each distinct (target, source, layer) of the
+// tenant's served §4.7.3 edges that end at one of targets (§4.7.3). It reads
+// the targets in chunks of sqliteTargetChunk, so a long candidate list stays
+// under the statement's variable limit. Each statement's DISTINCT covers its
+// own chunk alone, so the targets are made distinct before they are chunked;
+// otherwise an ID that two chunks repeat would return its rows twice.
+func (s *SQLite) DependencySources(ctx context.Context, tenantID string, targets []string) ([]DependencySource, error) {
+	targets = distinctTargets(targets)
+	var out []DependencySource
+	for start := 0; start < len(targets); start += sqliteTargetChunk {
+		chunk := targets[start:min(start+sqliteTargetChunk, len(targets))]
+		marks := strings.Repeat(", ?", len(chunk))[2:]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, tenantID)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		part, err := scanDependencySources(s.db.QueryContext(ctx, `
+			SELECT DISTINCT to_artifact, from_artifact, layer
+			FROM dependencies
+			WHERE tenant_id = ? AND to_artifact IN (`+marks+`) AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL,
+			args...))
+		if err != nil {
 			return nil, err
 		}
-		out[to] = n
+		out = append(out, part...)
 	}
-	return out, rows.Err()
+	sortDependencySources(out)
+	return out, nil
 }
+
+// distinctTargets returns targets without repeats, in first-seen order. The
+// Memory store matches targets through a set and Postgres reads them in one
+// DISTINCT statement, so only the chunked SQLite read needs it.
+func distinctTargets(targets []string) []string {
+	seen := make(map[string]bool, len(targets))
+	out := make([]string, 0, len(targets))
+	for _, id := range targets {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// sqliteTargetChunk is the number of target IDs one DependencySources
+// statement binds on SQLite, well under the default variable limit of 32766.
+// It sets no observable result, so it is not operator-tunable.
+const sqliteTargetChunk = 500
 
 // GrantAdmin records an admin grant.
 func (s *SQLite) GrantAdmin(ctx context.Context, g AdminGrant) error {
@@ -1627,12 +1654,12 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-// ReplaceOverlapRecords removes the records the computed artifact owns,
-// stores recs, and upserts the computation entry in one transaction. It
-// returns ErrOverlapSuperseded, changing nothing, when the stored entry
-// supersedes comp. The transaction's first statement is the delete, a write,
-// so SQLite grants it the database's single write lock before it reads the
-// entry: a concurrent call for the same artifact waits under the busy timeout
+// ReplaceOverlapRecords removes the records the computed copy owns, stores
+// recs, and upserts the copy's computation entry in one transaction. It
+// returns ErrOverlapSuperseded, changing nothing, when the copy's stored
+// entry supersedes comp. The transaction's first statement is the delete, a
+// write, so SQLite grants it the database's single write lock before it reads
+// the entry: a concurrent call for the same copy waits under the busy timeout
 // and then replaces this call's records whole, and the entry read is the
 // latest committed one.
 func (s *SQLite) ReplaceOverlapRecords(ctx context.Context, tenantID string, comp OverlapComputation, recs []OverlapRecord) error {
@@ -1646,8 +1673,8 @@ func (s *SQLite) ReplaceOverlapRecords(ctx context.Context, tenantID string, com
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM semantic_overlap_records WHERE tenant_id = ? AND owner_id = ?`,
-		tenantID, comp.ArtifactID); err != nil {
+		DELETE FROM semantic_overlap_records WHERE tenant_id = ? AND owner_layer = ? AND owner_id = ?`,
+		tenantID, comp.Layer, comp.ArtifactID); err != nil {
 		return err
 	}
 	if superseded, err := s.overlapSupersededTx(ctx, tx, comp); err != nil || superseded {
@@ -1666,12 +1693,9 @@ func (s *SQLite) ReplaceOverlapRecords(ctx context.Context, tenantID string, com
 			return err
 		}
 	}
-	// The artifact keeps one entry: the computation replaces the entry of
-	// every layer, as the key over the artifact alone did before the
-	// per-layer keys.
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM semantic_overlap_computations WHERE tenant_id = ? AND artifact_id = ?`,
-		comp.TenantID, comp.ArtifactID); err != nil {
+		DELETE FROM semantic_overlap_computations WHERE tenant_id = ? AND layer = ? AND artifact_id = ?`,
+		comp.TenantID, comp.Layer, comp.ArtifactID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -1685,13 +1709,13 @@ func (s *SQLite) ReplaceOverlapRecords(ctx context.Context, tenantID string, com
 }
 
 // overlapSupersededTx reports whether the computation entry stored for
-// comp's artifact supersedes comp, reading it inside tx.
+// comp's copy supersedes comp, reading it inside tx.
 func (s *SQLite) overlapSupersededTx(ctx context.Context, tx *sql.Tx, comp OverlapComputation) (bool, error) {
 	var prev OverlapComputation
 	var at string
 	err := tx.QueryRowContext(ctx, `
 		SELECT version, computed_at FROM semantic_overlap_computations
-		WHERE tenant_id = ? AND artifact_id = ?`, comp.TenantID, comp.ArtifactID).Scan(&prev.Version, &at)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ?`, comp.TenantID, comp.Layer, comp.ArtifactID).Scan(&prev.Version, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -1704,7 +1728,8 @@ func (s *SQLite) overlapSupersededTx(ctx context.Context, tx *sql.Tx, comp Overl
 	return supersededBy(prev, comp), nil
 }
 
-// ListOverlapRecords returns the tenant's records ordered by owner and peer.
+// ListOverlapRecords returns the tenant's records ordered by owner, peer,
+// and their layers.
 func (s *SQLite) ListOverlapRecords(ctx context.Context, tenantID string) ([]OverlapRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT tenant_id, owner_layer, owner_id, owner_version, peer_layer, peer_id, peer_version, similarity, model_id, computed_at
@@ -1731,7 +1756,7 @@ func (s *SQLite) ListOverlapRecords(ctx context.Context, tenantID string) ([]Ove
 }
 
 // ListOverlapComputations returns the tenant's computation entries ordered by
-// artifact.
+// artifact and layer.
 func (s *SQLite) ListOverlapComputations(ctx context.Context, tenantID string) ([]OverlapComputation, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT tenant_id, layer, artifact_id, version, model_id, computed_at
@@ -1758,20 +1783,22 @@ func (s *SQLite) ListOverlapComputations(ctx context.Context, tenantID string) (
 }
 
 // DeleteOverlapArtifacts removes the records owned by and the computation
-// entries of each named artifact in one transaction.
-func (s *SQLite) DeleteOverlapArtifacts(ctx context.Context, tenantID string, artifactIDs []string) error {
+// entries of each named copy in one transaction.
+func (s *SQLite) DeleteOverlapArtifacts(ctx context.Context, tenantID string, copies []OverlapCopy) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, id := range artifactIDs {
+	for _, c := range copies {
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM semantic_overlap_records WHERE tenant_id = ? AND owner_id = ?`, tenantID, id); err != nil {
+			DELETE FROM semantic_overlap_records WHERE tenant_id = ? AND owner_layer = ? AND owner_id = ?`,
+			tenantID, c.Layer, c.ArtifactID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM semantic_overlap_computations WHERE tenant_id = ? AND artifact_id = ?`, tenantID, id); err != nil {
+			DELETE FROM semantic_overlap_computations WHERE tenant_id = ? AND layer = ? AND artifact_id = ?`,
+			tenantID, c.Layer, c.ArtifactID); err != nil {
 			return err
 		}
 	}

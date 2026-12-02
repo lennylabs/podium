@@ -49,14 +49,12 @@ func edgesFollowTheirArtifact(t *testing.T, s store.Store) {
 	dependents := func() string {
 		deps, err := s.DependentsOf(ctx, "t", "target")
 		must(t, err)
-		deg, err := s.DependencyInDegree(ctx, "t")
-		must(t, err)
 		var from []string
 		for _, e := range deps {
 			from = append(from, e.From+"@"+e.Layer)
 		}
 		sort.Strings(from)
-		return fmt.Sprintf("%s in-degree=%d", strings.Join(from, ","), deg["target"])
+		return fmt.Sprintf("%s in-degree=%d", strings.Join(from, ","), dependentCount(t, s, "t", "target"))
 	}
 	got := []string{"removed " + dependents()}
 	derived := []store.VersionEdge{

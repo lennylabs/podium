@@ -133,7 +133,7 @@ func newOverlapHarnessOn(t *testing.T, st store.Store, tenant string, opts ...se
 			SemanticOverlap: func(ctx context.Context, tenant, layerID string, stored []ingest.IngestedArtifact) []lint.Diagnostic {
 				keys := make([]vector.RowKey, len(stored))
 				for i, a := range stored {
-					keys[i] = vector.RowKey{ArtifactID: a.ArtifactID, Version: a.Version}
+					keys[i] = vector.RowKey{Layer: layerID, ArtifactID: a.ArtifactID, Version: a.Version}
 				}
 				return h.reg.IngestSemanticOverlap(core.ContextWithTenant(ctx, tenant), layerID, keys)
 			},

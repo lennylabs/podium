@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/spi"
@@ -283,6 +284,51 @@ type DependencyEdge struct {
 	// it again, and the purge deletes it (§8.4). An edge an earlier release
 	// stored names no layer.
 	Layer string
+}
+
+// DependencySource is one artifact that depends on Target through a served
+// §4.7.3 edge, with the layer whose version of From recorded the edge.
+type DependencySource struct {
+	Target string
+	From   string
+	Layer  string
+}
+
+// scanDependencySources reads the (target, source, layer) rows of a SQL
+// store's DependencySources query and sorts them.
+func scanDependencySources(rows *sql.Rows, err error) ([]DependencySource, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []DependencySource
+	for rows.Next() {
+		var src DependencySource
+		if err := rows.Scan(&src.Target, &src.From, &src.Layer); err != nil {
+			return nil, err
+		}
+		out = append(out, src)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sortDependencySources(out)
+	return out, nil
+}
+
+// sortDependencySources orders sources by target, source, and layer in byte
+// order, the order DependencySources returns on every backend.
+func sortDependencySources(out []DependencySource) {
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		switch {
+		case a.Target != b.Target:
+			return a.Target < b.Target
+		case a.From != b.From:
+			return a.From < b.From
+		}
+		return a.Layer < b.Layer
+	})
 }
 
 // indexedEdgeKindsSQL is the predicate the SQL stores apply to every
@@ -638,13 +684,17 @@ type Store interface {
 	// soft-deleted (§8.4).
 	PutDependency(ctx context.Context, tenantID string, edge DependencyEdge, claim string) error
 	DependentsOf(ctx context.Context, tenantID, artifactID string) ([]DependencyEdge, error)
-	// DependencyInDegree returns, per depended-on artifact, the number of
-	// distinct artifacts that depend on it (§4.7.3 "frequently-depended-on
-	// artifacts surface higher"). The key is the target artifact ID; the
-	// value counts distinct sources across the §4.7.3 kinds delegates_to and
-	// mcpServers; a stored edge of any other kind is not read. Artifacts with
-	// no dependents are absent. Tenant-scoped.
-	DependencyInDegree(ctx context.Context, tenantID string) (map[string]int, error)
+	// DependencySources returns each distinct (target, source, layer) of the
+	// tenant's served edges of the §4.7.3 kinds delegates_to and mcpServers
+	// whose target is one of targets, ordered by target, source, and layer,
+	// for the "frequently-depended-on artifacts surface higher" ranking
+	// signal. A search passes the IDs it ranks, so the read grows with those
+	// IDs rather than with the tenant's edges, and an empty targets reads
+	// nothing. The kind is dropped, so a source that names a target under
+	// both kinds appears once per recording layer. A stored edge of any other
+	// kind is not read. The registry counts the sources a caller's view
+	// serves (§4.7.3 Visibility).
+	DependencySources(ctx context.Context, tenantID string, targets []string) ([]DependencySource, error)
 
 	// Admin grants
 	GrantAdmin(ctx context.Context, g AdminGrant) error
@@ -900,32 +950,37 @@ type Store interface {
 	// search index and keeps them in the tenant's metadata store so a read
 	// applies its threshold without querying the index.
 	//
-	// ReplaceOverlapRecords stores one successful computation of
-	// comp.ArtifactID: it removes every record of tenantID that artifact
-	// owns, stores recs, and upserts comp as the artifact's computation
-	// entry, in one transaction, so the artifact's records always come from
-	// one computation. Records other artifacts own are left in place, so a
-	// pair one side found survives the other side's recomputation. Each
-	// record must be owned by comp.ArtifactID and name another artifact as
-	// its peer, or the call returns ErrInvalidOverlapRecord and changes
-	// nothing. An empty recs leaves the artifact owning no record and still
-	// records the computation. When the stored entry is for another version
-	// and its ComputedAt is after comp.ComputedAt, the call returns
-	// ErrOverlapSuperseded and changes nothing, because a computation of a
-	// newer served version stored first. Concurrent calls for one artifact
-	// are serialized, so the artifact's records come from one of them.
+	// The records and computation entries are kept per copy (§4.6 Same-ID
+	// copies): one layer's rows of an artifact ID.
+	//
+	// ReplaceOverlapRecords stores one successful computation of comp's
+	// copy, comp.Layer and comp.ArtifactID: it removes every record of
+	// tenantID that copy owns, stores recs, and upserts comp as the copy's
+	// computation entry, in one transaction, so the copy's records always
+	// come from one computation. Records other copies own, those of other
+	// copies of the same ID included, are left in place, so a pair one side
+	// found survives the other side's recomputation. Each record must be
+	// owned by comp's copy and name a peer of another ID, or the call returns
+	// ErrInvalidOverlapRecord and changes nothing. An empty recs leaves the
+	// copy owning no record and still records the computation. When the
+	// copy's stored entry is for another version and its ComputedAt is after
+	// comp.ComputedAt, the call returns ErrOverlapSuperseded and changes
+	// nothing, because a computation of a newer served version stored first.
+	// Concurrent calls for one copy are serialized, so the copy's records
+	// come from one of them.
 	ReplaceOverlapRecords(ctx context.Context, tenantID string, comp OverlapComputation, recs []OverlapRecord) error
-	// ListOverlapRecords returns every record of tenantID ordered by owner
-	// and then peer.
+	// ListOverlapRecords returns every record of tenantID ordered by owner,
+	// then peer, then the owner's layer and the peer's layer.
 	ListOverlapRecords(ctx context.Context, tenantID string) ([]OverlapRecord, error)
 	// ListOverlapComputations returns every computation entry of tenantID
-	// ordered by artifact.
+	// ordered by artifact and then layer.
 	ListOverlapComputations(ctx context.Context, tenantID string) ([]OverlapComputation, error)
 	// DeleteOverlapArtifacts removes the records owned by and the computation
-	// entries of each artifact in artifactIDs, in one transaction. The sweep
-	// calls it for artifacts that are no longer served; a record naming such
-	// an artifact as its peer is removed when its owner is recomputed.
-	DeleteOverlapArtifacts(ctx context.Context, tenantID string, artifactIDs []string) error
+	// entries of each copy in copies, in one transaction, and leaves those of
+	// every other copy of the same IDs. The sweep calls it for copies that
+	// are no longer served; a record naming such a copy as its peer is
+	// removed when its owner is recomputed.
+	DeleteOverlapArtifacts(ctx context.Context, tenantID string, copies []OverlapCopy) error
 
 	// Usage counts (§8.7): daily totals per layer, artifact, client,
 	// and harness.

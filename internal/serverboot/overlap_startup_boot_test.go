@@ -513,9 +513,9 @@ func forgetOverlapComputations(t *testing.T, f *bootFixture) {
 		if err != nil {
 			t.Fatalf("list overlap computations: %v", err)
 		}
-		ids := make([]string, 0, len(runs))
+		ids := make([]store.OverlapCopy, 0, len(runs))
 		for _, r := range runs {
-			ids = append(ids, r.ArtifactID)
+			ids = append(ids, r.Copy())
 		}
 		if len(ids) == 0 {
 			continue

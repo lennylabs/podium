@@ -53,14 +53,13 @@ func (r *Registry) DependentsOf(ctx context.Context, id layer.Identity, artifact
 		return nil, err
 	}
 	ids := make(map[string]bool, len(visible))
-	servedBy := make(map[string]bool, len(visible))
 	for _, m := range visible {
 		ids[m.ArtifactID] = true
-		servedBy[m.Layer+"\x00"+m.ArtifactID] = true
 	}
+	serves := servedSources(visible)
 	out := make([]DependentsEdge, 0, len(edges))
 	for _, e := range edges {
-		if !servedBy[e.Layer+"\x00"+e.From] {
+		if !serves(e.Layer, e.From) {
 			continue
 		}
 		if ids[e.From] && ids[e.To] {
@@ -70,26 +69,64 @@ func (r *Registry) DependentsOf(ctx context.Context, id layer.Identity, artifact
 	return out, nil
 }
 
+// servedSources returns the §4.7.3 edge filter of a caller's view: it reports
+// whether the layer that recorded an edge serves the edge's source ID to the
+// caller, that is, whether visible, the caller's resolved rows, holds a row
+// of that ID in that layer. DependentsOf and the dependency ranking signal
+// apply the same filter.
+//
+// Spec: §4.7.3 (Visibility)
+func servedSources(visible []store.ManifestRecord) func(layerID, from string) bool {
+	type source struct{ layer, id string }
+	servedBy := make(map[source]bool, len(visible))
+	for _, m := range visible {
+		servedBy[source{m.Layer, m.ArtifactID}] = true
+	}
+	return func(layerID, from string) bool { return servedBy[source{layerID, from}] }
+}
+
 // dependencyRanking returns the §4.7.3 "frequently-depended-on artifacts
-// surface higher" signal restricted to the allowed candidate set: the IDs
+// surface higher" signal over candidates, the IDs a search ranks: those IDs
 // ordered by descending reverse-dependency in-degree, ties broken by ID for
-// determinism. Artifacts with no dependents are omitted, so callers fuse this
-// partial order with the lexical/vector/usage ranks. Returns nil (cheap skip)
-// when no candidate has dependents or the store lookup fails; ranking is a
-// best-effort signal and a store error must not fail the search.
-func (r *Registry) dependencyRanking(ctx context.Context, allowed map[string]bool) []string {
-	inDegree, err := r.store.DependencyInDegree(ctx, r.TenantFor(ctx))
-	if err != nil || len(inDegree) == 0 {
+// determinism. It reads only the edges that end at a candidate, so the read
+// grows with the ranked IDs rather than with the tenant's edges. The
+// in-degree of an ID counts the distinct source IDs of the
+// edges that end at it and whose recording layer serves their source to the
+// caller (servedSources over visible), so a dependent in a layer the caller
+// cannot see, or in a copy that another of the caller's layers overrides,
+// adds nothing to the rank. Artifacts with no counted dependents are omitted,
+// so callers fuse this partial order with the lexical/vector/usage ranks.
+// Returns nil (cheap skip) when no candidate has dependents or the store
+// lookup fails; ranking is a best-effort signal and a store error must not
+// fail the search.
+//
+// Spec: §4.7.3 (Visibility)
+func (r *Registry) dependencyRanking(ctx context.Context, candidates []string, visible []store.ManifestRecord) []string {
+	sources, err := r.store.DependencySources(ctx, r.TenantFor(ctx), candidates)
+	if err != nil {
 		return nil
 	}
-	ranked := make([]string, 0, len(inDegree))
-	for id, n := range inDegree {
-		if n <= 0 {
+	// The store reads the candidates' edges alone; the membership check keeps
+	// an ID the search does not rank out of the fused order whatever a store
+	// returns.
+	candidate := make(map[string]bool, len(candidates))
+	for _, id := range candidates {
+		candidate[id] = true
+	}
+	serves := servedSources(visible)
+	counted := map[[2]string]bool{}
+	inDegree := map[string]int{}
+	for _, s := range sources {
+		key := [2]string{s.Target, s.From}
+		if !candidate[s.Target] || counted[key] || !serves(s.Layer, s.From) {
 			continue
 		}
-		if allowed == nil || allowed[id] {
-			ranked = append(ranked, id)
-		}
+		counted[key] = true
+		inDegree[s.Target]++
+	}
+	ranked := make([]string, 0, len(inDegree))
+	for id := range inDegree {
+		ranked = append(ranked, id)
 	}
 	if len(ranked) == 0 {
 		return nil

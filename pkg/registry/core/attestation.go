@@ -136,8 +136,12 @@ func (r *Registry) servedOutcome(ctx context.Context, tenant string, rec store.M
 // LoadAttestation returns the bytes of the stored bundle digest to a caller
 // who can see a version that links it: a served version of the request's
 // tenant whose layer is visible to the caller under the caller's read
-// scope. The check reads the layer from the manifest row of each linked
-// version. When the caller's read scope is narrowed, the bundle is served
+// scope. A link names the layer, the ID, and the version of the row it
+// references, and the check matches it to the caller's visible rows by all
+// three, so a visible row of the same ID and version does not admit a link
+// of a hidden layer's row. The visible rows include the rows of overridden
+// copies (§4.6 Same-ID copies), which the caller can load with a layer
+// qualifier. When the caller's read scope is narrowed, the bundle is served
 // only when that scope admits the ID of every artifact subject its
 // statement lists, because a statement can list a whole layer. Every other
 // request, including one for a digest the registry does not store, returns
@@ -148,7 +152,7 @@ func (r *Registry) servedOutcome(ctx context.Context, tenant string, rec store.M
 // Spec: §7.3.5 (Serving bundles)
 func (r *Registry) LoadAttestation(ctx context.Context, id layer.Identity, digest string) ([]byte, error) {
 	notFound := fmt.Errorf("%w: attestation %s", ErrNotFound, digest)
-	visible, err := r.visibleManifests(ctx, id)
+	view, err := r.callerView(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +164,7 @@ func (r *Registry) LoadAttestation(ctx context.Context, id layer.Identity, diges
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the links of attestation %s: %v", ErrUnavailable, digest, err)
 	}
-	if !linksVisible(links, visible) {
+	if !linksVisible(links, view.rows) {
 		return nil, notFound
 	}
 	a, err := r.store.GetAttestation(ctx, tenant, digest)
@@ -173,29 +177,29 @@ func (r *Registry) LoadAttestation(ctx context.Context, id layer.Identity, diges
 	if scopes := layer.ParseScopes(id.Scopes); scopes.Active() && !scopeAdmitsSubjects(scopes, a.Bundle) {
 		return nil, notFound
 	}
-	hides, err := r.namesHiddenVersion(ctx, a.Bundle, visible)
-	if err != nil {
-		return nil, err
-	}
-	if hides {
+	if namesHiddenVersion(a.Bundle, view) {
 		return nil, notFound
 	}
 	return a.Bundle, nil
 }
 
 // namesHiddenVersion reports whether the bundle's statement lists an artifact
-// subject that names a served version, by ID and package digest, that is not
-// among the caller's visible versions. A subject that names no served
-// version, such as an artifact removed after signing, names nothing hidden,
-// so a stale link keeps serving. A bundle that does not parse is treated as
-// naming a hidden version, which fails closed; the registry stored only
+// subject that names, by ID and package digest, a served version of a layer
+// outside the caller's view while no row the caller sees carries that ID and
+// package digest. A subject that a visible row matches withholds nothing,
+// because the caller already holds that name and digest, so the answer does
+// not depend on whether a hidden layer holds the same package. A subject that
+// names no served version, such as an artifact removed after signing, names
+// nothing hidden, so a stale link keeps serving, and a row that stores no
+// package digest matches no subject. A bundle that does not parse is treated
+// as naming a hidden version, which fails closed; the registry stored only
 // bundles it verified.
 //
 // Spec: §7.3.5 (Serving bundles)
-func (r *Registry) namesHiddenVersion(ctx context.Context, raw []byte, visible []store.ManifestRecord) (bool, error) {
+func namesHiddenVersion(raw []byte, view callerView) bool {
 	sum, err := sign.InspectAttestationBundle(raw)
 	if err != nil {
-		return true, nil
+		return true
 	}
 	named := map[[2]string]bool{}
 	for _, s := range sum.Statement.Subjects {
@@ -205,33 +209,32 @@ func (r *Registry) namesHiddenVersion(ctx context.Context, raw []byte, visible [
 		id, _ := attest.ParseSubjectName(s.Name)
 		named[[2]string{id, s.Digest["sha256"]}] = true
 	}
-	if len(named) == 0 {
-		return false, nil
+	packageOf := func(m store.ManifestRecord) [2]string {
+		return [2]string{m.ArtifactID, strings.TrimPrefix(m.PackageDigest, "sha256:")}
 	}
-	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
-	if err != nil {
-		return false, fmt.Errorf("%w: list the served versions: %v", ErrUnavailable, err)
+	for _, m := range view.rows {
+		delete(named, packageOf(m))
 	}
-	seen := make(map[[2]string]bool, len(visible))
-	for _, m := range visible {
-		seen[[2]string{m.ArtifactID, m.Version}] = true
-	}
-	for _, m := range r.servableRows(ctx, all) {
-		if named[[2]string{m.ArtifactID, strings.TrimPrefix(m.PackageDigest, "sha256:")}] && !seen[[2]string{m.ArtifactID, m.Version}] {
-			return true, nil
+	for _, m := range view.servable {
+		if m.PackageDigest != "" && !view.inView(m.Layer) && named[packageOf(m)] {
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
-// linksVisible reports whether a link names a version of visible.
+// linksVisible reports whether a link names a row of visible by its layer,
+// ID, and version.
+//
+// Spec: §7.3.5 (Serving bundles)
 func linksVisible(links []store.AttestationLink, visible []store.ManifestRecord) bool {
-	seen := make(map[[2]string]bool, len(visible))
+	type rowKey struct{ layer, id, version string }
+	seen := make(map[rowKey]bool, len(visible))
 	for _, m := range visible {
-		seen[[2]string{m.ArtifactID, m.Version}] = true
+		seen[rowKey{m.Layer, m.ArtifactID, m.Version}] = true
 	}
 	for _, l := range links {
-		if seen[[2]string{l.ArtifactID, l.Version}] {
+		if seen[rowKey{l.Layer, l.ArtifactID, l.Version}] {
 			return true
 		}
 	}

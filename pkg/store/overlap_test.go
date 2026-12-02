@@ -26,7 +26,7 @@ func overlapReadsFail(t *testing.T, s store.Store, tenant string) {
 	if got, err := s.ListOverlapComputations(ctx, tenant); err == nil {
 		t.Errorf("ListOverlapComputations on a canceled context = %v, nil; want an error", got)
 	}
-	if err := s.DeleteOverlapArtifacts(ctx, tenant, []string{"a"}); err == nil {
+	if err := s.DeleteOverlapArtifacts(ctx, tenant, []store.OverlapCopy{{ArtifactID: "a"}}); err == nil {
 		t.Error("DeleteOverlapArtifacts on a canceled context succeeded")
 	}
 }

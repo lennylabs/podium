@@ -124,11 +124,26 @@ func newLWEnv(t *testing.T, w lwWorld) *lwEnv {
 			t.Fatalf("DeleteLayerConfig: %v", err)
 		}
 	}
+	return serveLW(t, st)
+}
+
+// serveLW serves a registry over st over HTTP, resolving each request's
+// identity from lwCallers and recording the core audit events.
+func serveLW(t *testing.T, st store.Store) *lwEnv {
+	t.Helper()
+	return serveLWWith(t, st, func(r *core.Registry) *core.Registry { return r })
+}
+
+// serveLWWith is serveLW with the registry passed through configure and the
+// server built with opts.
+func serveLWWith(t *testing.T, st store.Store, configure func(*core.Registry) *core.Registry, opts ...server.Option) *lwEnv {
+	t.Helper()
 	e := &lwEnv{st: st}
-	reg := core.New(st, lwTenant, nil).WithAudit(e.record)
-	srv := httptest.NewServer(server.New(reg, server.WithIdentityResolver(func(r *http.Request) layer.Identity {
+	reg := configure(core.New(st, lwTenant, nil).WithAudit(e.record))
+	opts = append(opts, server.WithIdentityResolver(func(r *http.Request) layer.Identity {
 		return lwCallers[r.Header.Get(lwUser)]
-	})).Handler())
+	}))
+	srv := httptest.NewServer(server.New(reg, opts...).Handler())
 	t.Cleanup(srv.Close)
 	e.url = srv.URL
 	return e
