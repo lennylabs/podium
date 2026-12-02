@@ -8,7 +8,10 @@
 // or a visibility member differing from the stored value against a stored
 // user-defined layer with `400 registry.invalid_argument` carrying
 // `details.constraint: "immutable_visibility"`, so that class displays its
-// visibility rather than editing it.
+// visibility rather than editing it. The Trust section sets the layer's trust
+// policy where the update rule admits the caller on the layer's class
+// (§13.10), and a patch that changes the policy requests an ingest cycle, so
+// the submit says so.
 
 import type { FormEvent } from "react";
 import { useState } from "react";
@@ -17,6 +20,7 @@ import { SecretReveal, useSecretAcknowledgement } from "./SecretReveal";
 import { members, without } from "./members";
 import { RepoCredentialFields, TokenInput } from "./RegisterLayerForm";
 import { mayTake } from "./layerrights";
+import { TrustPolicySection, storedPolicy, useTrustPolicy } from "./TrustPolicySection";
 import type { LayerCapabilities } from "../session";
 import { Badge, ErrorState, Modal } from "../components/primitives";
 import type { LayerRecord, LayerSecretResult, LayerUpdate } from "../api";
@@ -67,6 +71,21 @@ export function UpdateLayerForm({
   const [result, setResult] = useState<LayerSecretResult | null>(null);
   const secret = useSecretAcknowledgement();
   const [refusal, setRefusal] = useState<unknown>(null);
+  // §7.3.1 sets a layer's trust policy through the operations on its class,
+  // so the section is drawn where the update rule admits this caller on the
+  // stored class and owner. The trust members name no filesystem path.
+  const maySetTrust = mayTake(
+    "update",
+    { user_defined: layer.user_defined, owner: layer.owner },
+    caps,
+    subject,
+  );
+  const trust = useTrustPolicy(storedPolicy(layer));
+  const trustHeld = maySetTrust && trust.invalid;
+  const requestsCycle = maySetTrust && trust.changed;
+  // cycleRequested is whether the patch that was answered changed the policy,
+  // which the outcome states; the live value moves as the reader edits.
+  const [cycleRequested, setCycleRequested] = useState(false);
   // A patch carrying a rotation issues a fresh webhook secret on every call,
   // and the reveal presents that secret as shown once. A second patch sent
   // while the first is still open rotates again and replaces the value the
@@ -93,7 +112,7 @@ export function UpdateLayerForm({
   // be re-issued from the refusal itself, which is the treatment every other
   // refused write on the panel carries.
   const send = () => {
-    if (pending) {
+    if (pending || trustHeld) {
       return;
     }
     const patch: LayerUpdate = git
@@ -116,19 +135,26 @@ export function UpdateLayerForm({
       patch.groups = groupMembers.tokens;
       patch.users = userMembers.tokens;
     }
+    if (maySetTrust) {
+      Object.assign(patch, trust.patch());
+    }
+    const changesTrust = requestsCycle;
     setPending(true);
     updateLayer(layer.id, patch).then(
       (next) => {
         setPending(false);
         setRefusal(null);
         setRepoSecret("");
+        setCycleRequested(changesTrust);
         setResult(next);
         onUpdated();
       },
       (err: unknown) => {
         setPending(false);
         setResult(null);
-        setRefusal(err);
+        // A refusal of the trust policy is stated under the requirements,
+        // where the reader changes it; every other refusal keeps its place.
+        setRefusal(maySetTrust && trust.refuse(err) ? null : err);
       },
     );
   };
@@ -158,7 +184,11 @@ export function UpdateLayerForm({
       >
         <SecretReveal
           result={result}
-          outcome={`Layer ${layer.id} is updated.`}
+          outcome={
+            cycleRequested
+              ? `Layer ${layer.id} is updated. An ingest cycle under the new trust policy is requested.`
+              : `Layer ${layer.id} is updated.`
+          }
           acknowledged={secret.acknowledged}
           onAcknowledge={secret.setAcknowledged}
           onDone={done}
@@ -338,6 +368,7 @@ export function UpdateLayerForm({
               immediately.
             </p>
           )}
+          {maySetTrust && <TrustPolicySection policy={trust} />}
           {refusal !== null && (
             <>
               <ErrorState error={refusal} write onRetry={send} />
@@ -359,10 +390,12 @@ export function UpdateLayerForm({
           <button
             type="submit"
             className="button primary"
-            disabled={readOnly || pending}
+            disabled={readOnly || pending || trustHeld}
             aria-busy={pending || undefined}
           >
-            Save changes
+            {/* §4.7.11: an update that changes the trust policy requests an
+                ingest cycle of the layer, so the control names it. */}
+            {requestsCycle ? "Save and reingest" : "Save changes"}
           </button>
         </div>
       </form>

@@ -116,7 +116,10 @@ export function TrustModeMark({ mode }: { mode: string | undefined }) {
  *
  * The artifact viewer's Authorship section, the layer panel's trust detail,
  * and its reingest result all draw a failure through it, so the three state
- * one failure the same way.
+ * one failure the same way. The layer dialogs' Trust section draws a refused
+ * policy through it too, and passes `sentence` with the refusal's own text,
+ * because a policy refusal names the member and the rule it broke rather
+ * than a cause the table of attestation sentences holds.
  *
  * Spec: §13.10
  */
@@ -125,6 +128,7 @@ export function FailureStatement({
   constraint = '',
   requirement,
   href,
+  sentence,
   children,
 }: {
   code: string;
@@ -132,11 +136,13 @@ export function FailureStatement({
   requirement?: number;
   /** href is the troubleshooting section for the place the code appears. */
   href: string;
+  /** sentence replaces the sentence the code and constraint key. */
+  sentence?: string;
   children?: ReactNode;
 }) {
   return (
     <div className="attest-reason" data-testid="attest-failure">
-      <p className="attest-fail">{failureSentence(code, constraint)}</p>
+      <p className="attest-fail">{sentence ?? failureSentence(code, constraint)}</p>
       {code !== '' && (
         <p className="attest-code">
           <a className="mono" href={href} target="_blank" rel="noreferrer">

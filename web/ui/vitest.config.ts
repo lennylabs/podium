@@ -8,13 +8,15 @@ export default defineConfig({
   plugins: [react()],
   // A case may read a source it mirrors, which lives outside the UI's root:
   // the panel states the next step `podium layer show` prints, and the case
-  // compares the two tables, and the UI links attestation codes to sections
-  // of the troubleshooting page, which a case reads for their anchors and
-  // rows. Only cmd/podium and that docs directory are admitted, and only to
-  // the test runner; the bundle's own build config admits nothing outside.
+  // compares the two tables; the UI links attestation codes to sections of
+  // the troubleshooting page, which a case reads for their anchors and rows;
+  // and the dialogs' Trust section answers a requirements file as the
+  // registry does, which a case checks against the cases pkg/layer runs.
+  // Only those directories are admitted, and only to the test runner; the
+  // bundle's own build config admits nothing outside.
   server: {
     fs: {
-      allow: ['.', '../../cmd/podium', '../../docs/signing-and-attestation'],
+      allow: ['.', '../../cmd/podium', '../../docs/signing-and-attestation', '../../pkg/layer/testdata'],
     },
   },
   test: {
