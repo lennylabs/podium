@@ -38,7 +38,7 @@ The layer object carries the record in these members:
 | `attestation_status` | `ok`, or the code of the failed check, such as `ingest.attestation_missing` |
 | `attestation_details` | The `details` of the failure, such as the constraint and the refused bundles |
 | `attestation_mark` | The attestation mark |
-| `attested_commit` | The signed commit of the last accepted state, for a `git` layer whose signing certificate records one |
+| `attested_commit` | The signed commit of the last accepted state, for a layer whose signing certificate records one, `local` layers included. Only a `git` layer checks descent from it. |
 | `attestation_dropped` | The number of artifacts the last cycle dropped |
 | `attestation_checked_at` | The time of the last cycle that wrote the record |
 
@@ -69,7 +69,7 @@ podium layer reingest finance --reset-attestation-mark --to-commit <sha>
 
 `--to-commit` names the commit the next accepted layer subject must equal or descend from, and applies to a `git` layer. The reset needs the same authority as the reingest. The [error codes](../../reference/error-codes#attestation-codes) list each code and constraint.
 
-A layer update carries the same reset beside the trust policy flags. The registry stores the policy, the cleared mark, and the recorded commit in the update's one write, so the ingest cycle that a policy change requests reads all of them. `--restore-trust-from` sends the whole trust policy and the attested commit of a layer object that `podium layer show` saved, with the reset:
+A layer update carries the same reset beside the trust policy flags. The registry stores the policy, the cleared mark, and the recorded commit in the update's one write, so the ingest cycle that a policy change requests reads all of them. `--restore-trust-from` sends the whole trust policy and the attested commit of a layer object that `podium layer show` saved, with the reset. For a `local` layer it sends no commit, because a `local` layer relies on the mark alone, and the next cycle that passes the layer step records the commit again:
 
 ```bash
 podium layer update --id finance --trust require --reset-attestation-mark --to-commit <sha>
@@ -77,7 +77,16 @@ podium layer show finance > finance.json
 podium layer update --id finance --restore-trust-from finance.json
 ```
 
-The update takes no ingest claim. A cycle that was running when the update stored the reset cannot write its mark over it: the cycle's attestation record write is refused, the cycle stops as superseded, and the content it wrote before that point stays. A cycle whose attestation record write came before the update keeps its content: it finishes under the earlier policy and mark when the update carries the reset alone, and it stops as superseded at its link write when the update also changed the policy. A freeze window does not block the update. The cycle it requests is refused until the window ends, and the next cycle, such as a break-glass reingest, reads the stored reset. [`podium layer update`](../../reference/cli#mark-reset-and-policy-restore) lists the flags and their refusals.
+The update takes no ingest claim. A cycle's attestation record write sets the mark only while the stored mark, the recorded commit, and the trust policy equal what the cycle read when it claimed the layer. A freeze window does not block the update. The cycle it requests is refused until the window ends, and the next cycle, such as a break-glass reingest, reads the stored reset. A cycle that is running when the update lands, such as a break-glass reingest, meets one of these orders:
+
+- The cycle passed its layer step, and the update lands before its record write and changes the mark, the commit, or the policy. The record write is refused, and the cycle stops as superseded and stores no artifact.
+- The update lands before the record write and changes none of them, because the mark was already empty, the commit equals the one the reset names, and the policy is kept. The cycle sets the mark of the snapshot it read and finishes. When that snapshot is newer than the state the reset targets, the next cycle is refused with `ingest.attestation_stale` under `require` and stores the older versions as `failed` under `warn`, until the reset runs again. A reset on `podium layer reingest` has no such case, because its claim supersedes the running cycle.
+- The cycle's layer step failed. Under `require` it ends at its record write and stores nothing. Under `warn` its record write sets no mark and applies, it stores its versions as `failed`, and it stops as superseded at its link write when the update changed the policy.
+- The record write came before the update. The cycle keeps its content. It finishes when the update keeps the policy, and stops as superseded at its link write when the update changed the policy before that write.
+- The update changed the policy after the cycle's link write. The cycle finishes under the earlier policy, and the cycle the update requests evaluates the versions under the new policy.
+- A layer that `--layer-path` bootstraps makes a visibility write after its removals, which compares the mark its record write stored. A reset that lands after the record write and before the visibility write stops the cycle there as superseded, and it records no reference.
+
+[`podium layer update`](../../reference/cli#mark-reset-and-policy-restore) lists the flags and their refusals.
 
 ---
 
@@ -145,7 +154,7 @@ A link records the policy under which the registry verified it. The registry re-
 
 A re-evaluation keeps the link of each bundle that a requirement still accepts. A link whose bundle no requirement accepts becomes `unverified`, its version's outcome becomes `failed` with `ingest.attestation_missing` and the constraint `link_downgraded` when a requirement that is not optional is left with no verified link, and the registry records `layer.attestation_links_downgraded`. A change to `none` changes every verified link to `unverified` and every outcome to `not_evaluated`.
 
-- A policy change through the layer endpoints also starts an ingest cycle of the layer, and a cycle that was already running under the earlier policy stores its content but writes no link and no outcome.
+- A policy change through the layer endpoints also starts an ingest cycle of the layer. A cycle under `warn` or `require` that was already running under the earlier policy and passed its layer step stops as superseded at its attestation record write when the change lands before that write, and stores nothing. Any other running cycle keeps the content it stored and stops at its link write, which runs even for an unchanged tree under every mode, so it writes no link, no outcome, and no removal, and records no reference.
 - A re-evaluation changes an outcome only when it downgrades a link, so a change that adds a requirement, or that moves the only accepting signer to another signer of the requirement, leaves a stored version `verified` until a cycle evaluates it again. A version no longer in the tree keeps its last outcome.
 - A change of policy refuses no stored version: a version with a downgraded link keeps serving, and the next cycle that passes the layer step links the versions still in the tree under the new policy.
 - While a layer's policy is invalid, such as one that names an instance the registry no longer configures or one that the tenant trust floor does not admit, its `verified` versions are served as `failed` with `ingest.attestation_policy_invalid`, and the stored outcome is served again once the policy is repaired or the floor is lowered.
