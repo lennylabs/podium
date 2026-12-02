@@ -149,16 +149,32 @@ describe('the signer line', () => {
     expect(repository.endsWith(tail)).toBe(true);
   });
 
-  it('cuts a long GitLab group path in its middle and keeps the config file and the ref whole', () => {
-    const project = `acme/platform/${'nested-group/'.repeat(8)}skills`;
+  it('shows a long GitLab subgroup chain as its whole identity', () => {
+    const identity = `https://gitlab.com/acme/platform/${'nested-group/'.repeat(8)}skills//ci/attest.gitlab-ci.yml@refs/heads/release-candidate`;
+    expect(signerLabel({ issuer: gitlab, identity })).toBe(identity);
+  });
+
+  // A subgroup can have members of its own, so two projects that differ in a
+  // subgroup in the middle of the chain must not read the same. Cut in the
+  // middle, both read acme/shared-platform-group/shared-plat…il-group/….
+  it('never makes two projects that differ in a hidden subgroup read the same', () => {
+    const identityOf = (subgroup: string) =>
+      `https://gitlab.com/acme/shared-platform-group/shared-platform-group/${subgroup}/shared-tail-group/shared-tail-group/skills//.gitlab-ci.yml@refs/heads/main`;
+    const finance = signerLabel({ issuer: gitlab, identity: identityOf('finance') });
+    const sandbox = signerLabel({ issuer: gitlab, identity: identityOf('sandbox') });
+    expect(finance).not.toBe(sandbox);
+    expect(finance).toBe(identityOf('finance'));
+    expect(sandbox).toBe(identityOf('sandbox'));
+  });
+
+  it('cuts a long GitLab project directly under its top-level group in its middle', () => {
     const label = signerLabel({
       issuer: gitlab,
-      identity: `https://gitlab.com/${project}//ci/attest.gitlab-ci.yml@refs/heads/release-candidate`,
+      identity: `https://gitlab.com/acme/${'p'.repeat(90)}//ci/attest.gitlab-ci.yml@refs/heads/release-candidate`,
     });
     expect(Array.from(label)).toHaveLength(displayLimit);
-    expect(label.endsWith(' · ci/attest.gitlab-ci.yml @ release-candidate')).toBe(true);
-    expect(label.startsWith('acme/platform/')).toBe(true);
-    expect(label.split(' · ')[0].endsWith('/skills')).toBe(true);
+    expect(label.startsWith('acme/ppp')).toBe(true);
+    expect(label.endsWith('ppp · ci/attest.gitlab-ci.yml @ release-candidate')).toBe(true);
     expect(label).toContain('…');
   });
 

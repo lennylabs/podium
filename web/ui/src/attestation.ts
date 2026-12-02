@@ -139,16 +139,18 @@ const minPathRoom = 8;
  * for a workflow identity on its forge's own host, the same with the host in
  * front for another host, and the identity otherwise.
  *
- * A label over the display limit is cut in the middle of the repository path
- * after the owner, and nowhere else. The host and the owner name the account
+ * A label over the display limit is cut in the middle of the repository name
+ * after the owner, and nowhere else, and only where that name is one
+ * segment. The host and the owner name the account
  * that controls the repository, and two owners that differ only at their end
  * read alike once the end is cut. The workflow and the ref are what tell a
  * release from an unreviewed branch: cut from the end, a branch
  * `main-unreviewed` could read as `main…`, and cut in the middle, a branch
  * `release/unreviewed-…` loses the prefix that says what it is.
  *
- * Where the owner, the workflow, and the ref leave the path too little room,
- * the line names the whole identity, uncut. The identity passed the forge's
+ * Where the path after the owner holds several segments, or where the owner,
+ * the workflow, and the ref leave it too little room, the line names the
+ * whole identity, uncut. The identity passed the forge's
  * layout under the forge's own issuer, so the forge's limits on an owner, a
  * repository, a file name, and a ref keep it to a few hundred characters,
  * which the rail wraps. An identity the parser does not read has no such
@@ -164,8 +166,13 @@ export function signerLabel(signer: SignerName): string {
   if (Array.from(label).length <= displayLimit) {
     return label;
   }
+  // A path of several segments is a GitLab subgroup chain, and a subgroup
+  // can have members of its own, so a cut inside the chain can make two
+  // projects that differ in a hidden subgroup read the same. Only a single
+  // segment, a GitHub repository or a project directly under its top-level
+  // group, is cut.
   const room = displayLimit - Array.from(`${workflow.owner}/${rest}`).length;
-  if (room < minPathRoom) {
+  if (workflow.path.includes('/') || room < minPathRoom) {
     return signer.identity;
   }
   return `${workflow.owner}/${bounded(workflow.path, room)}${rest}`;

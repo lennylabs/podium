@@ -275,17 +275,15 @@ describe("the artifact viewer's Authorship section", () => {
     expect(section.querySelector('.attest-signer > summary')?.textContent).toBe('alice@acme.com');
   });
 
-  it('bounds a long identity on the line and keeps it whole on the title and in the detail', async () => {
+  it('shows a long subgroup identity whole on the line, on the title, and in the detail', async () => {
     const identity = `https://gitlab.com/acme/platform/${'nested-group/'.repeat(8)}skills//ci/attest.gitlab-ci.yml@refs/heads/release-candidate`;
     const section = await openViewer(
       payInvoice({ ...verified, attestations: [verifiedLink(digestA, identity, 'https://gitlab.com')] }),
     );
     const summary = section.querySelector<HTMLElement>('.attest-signer > summary');
-    // The group path takes the cut, and the config file and the ref stay
-    // whole at the end of the line.
-    expect(summary?.textContent?.startsWith('acme/platform/')).toBe(true);
-    expect(summary?.textContent).toContain('…');
-    expect(summary?.textContent?.endsWith('/skills · ci/attest.gitlab-ci.yml @ release-candidate')).toBe(true);
+    // A cut inside a subgroup chain could hide the subgroup that tells two
+    // projects apart, so the line shows the identity whole and wraps it.
+    expect(summary?.textContent).toBe(identity);
     expect(summary?.getAttribute('title')).toBe(`https://gitlab.com\n${identity}`);
     const detail = within(section).getByTestId('attest-signer-detail');
     const value = [...detail.querySelectorAll('dd')].find((dd) => dd.textContent?.startsWith(identity));
