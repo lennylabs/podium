@@ -54,7 +54,7 @@ preview = client.preview_scope()
 # }
 ```
 
-The caller's OAuth identity determines layer composition exactly as for a real session; the preview is a read-only projection of that composition with counts only. Each artifact ID counts once, as the copy of the caller's serving layer (§4.6 *Same-ID copies*).
+The caller's OAuth identity determines layer composition exactly as for a real session; the preview is a read-only projection of that composition with counts only. Each artifact ID counts once, as the copy of the caller's serving layer (§4.6 *Same-ID copies*). The preview lists the layers of the effective view in the caller's resolution order read from its lowest-precedence layer upward.
 
 **Tenant flag.** Aggregate counts can hint at the existence of restricted content even when no individual artifact is leaked. The endpoint is gated by tenant config:
 
