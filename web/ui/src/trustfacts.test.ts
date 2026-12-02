@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 // compares against the table the command compiles from.
 import cliSource from '../../../cmd/podium/layer_attestation.go?raw';
 
-import { escapeControls, failureSentence, signerLine, workflowIdentity } from './attestation';
+import { bounded, escapeControls, failureSentence, gitlabIssuer, signerLine, workflowIdentity } from './attestation';
 import { commitHref, nextStep, nextSteps, predicateText, requirementRole } from './surfaces/trustfacts';
 
 /** cliNextSteps reads the attestationNextSteps table out of the CLI's Go
@@ -72,15 +72,66 @@ describe('a signer', () => {
     );
   });
 
-  // A long identity is stated whole where it does not parse as a workflow
-  // identity, so nothing a reader compares against a certificate is cut.
-  it('states an identity that is not a workflow identity whole, however long', () => {
+  // An identity that is not a workflow identity is stated whole, and a long
+  // one is cut to the display limit with the whole value kept in `full`.
+  it('states any other identity whole, bounded, with the whole value in full', () => {
     const identity = `https://ci.acme.example/pipelines/${'segment/'.repeat(40)}sign@main`;
     expect(identity.length).toBeGreaterThan(300);
-    expect(signerLine({ issuer, identity }).label).toBe(identity);
+    const line = signerLine({ issuer, identity });
+    expect(line.label).toBe(`${identity.slice(0, 95)}…`);
+    expect(line.full).toBe(`${issuer}\n${identity}`);
     expect(signerLine({ issuer: 'https://accounts.google.com', identity: 'alice@acme.com' }).label).toBe(
       'alice@acme.com',
     );
+  });
+
+  it('reads a GitLab CI identity on gitlab.com under the GitLab issuer as the project, the file, and the ref', () => {
+    const identity = 'https://gitlab.com/acme/platform/ops-skills//ci/sign.gitlab-ci.yml@refs/heads/main';
+    expect(signerLine({ issuer: gitlabIssuer, identity }).label).toBe(
+      'acme/platform/ops-skills · sign.gitlab-ci.yml @ main',
+    );
+  });
+
+  // Spec: §13.10. The short form drops the host only for github.com under the
+  // GitHub Actions issuer and for gitlab.com under GitLab's issuer. Every
+  // other pairing keeps the host, and an identity that breaks the strict
+  // layout is stated whole, so no crafted identity reads as a genuine one.
+  it('keeps the host, or states the identity whole, for every spoof of the short form', () => {
+    const genuine = 'acme/finance-skills · podium-attest.yml @ main';
+    const label = (who: string, identity: string) => signerLine({ issuer: who, identity }).label;
+    const path = 'acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main';
+    // The same layout on another host.
+    expect(label(issuer, `https://evil.example/${path}`)).toBe(`evil.example/${genuine}`);
+    // A GitHub Enterprise host under its own issuer.
+    expect(label('https://token.actions.ghe.acme.example', `https://ghe.acme.example/${path}`)).toBe(
+      `ghe.acme.example/${genuine}`,
+    );
+    // github.com under another issuer.
+    expect(label('https://evil.example', `https://github.com/${path}`)).toBe(`github.com/${genuine}`);
+    // The GitLab layout on gitlab.com under the GitHub issuer, and on another host.
+    expect(label(issuer, 'https://gitlab.com/acme/ops//.gitlab-ci.yml@refs/heads/main')).toBe(
+      'gitlab.com/acme/ops · .gitlab-ci.yml @ main',
+    );
+    expect(label(gitlabIssuer, 'https://gitlab.evil.example/acme/ops//.gitlab-ci.yml@refs/heads/main')).toBe(
+      'gitlab.evil.example/acme/ops · .gitlab-ci.yml @ main',
+    );
+    // Userinfo, a host hidden behind userinfo, a port, an upper-case host, a
+    // dot segment, an encoded dot, a query, and a backslash break the layout.
+    for (const identity of [
+      `https://user@github.com/${path}`,
+      `https://github.com@evil.example/${path}`,
+      `https://github.com:443/${path}`,
+      `https://GitHub.com/${path}`,
+      'https://github.com/acme/../.github/workflows/podium-attest.yml@refs/heads/main',
+      'https://github.com/acme/%2e%2e/.github/workflows/podium-attest.yml@refs/heads/main',
+      'https://github.com/acme/x?y/.github/workflows/podium-attest.yml@refs/heads/main',
+      'https://github.com/acme\\x/y/.github/workflows/podium-attest.yml@refs/heads/main',
+      'https://github.com/acme/x/.github/workflows/podium-attest.yml@refs/heads/../main',
+      'https://github.com/acme/x/.github/workflows/podium-attest.yml@main',
+    ]) {
+      expect(workflowIdentity(identity)).toBeNull();
+      expect(label(issuer, identity)).toBe(bounded(identity));
+    }
   });
 
   it('names a key-based signer by its kind', () => {
@@ -125,6 +176,29 @@ describe('the attested commit', () => {
     expect(commitHref({ id: 'a', source_type: 'git', order: 1, repo: 'https://gitlab.com/acme/ops.git' }, sha)).toBe(
       `https://gitlab.com/acme/ops/-/commit/${sha}`,
     );
+  });
+
+  // A crafted repository cannot steer the path of the link: each owner and
+  // repository segment is plain, and anything else is stated as text.
+  it('is plain text for a repository whose segments are not plain', () => {
+    for (const repo of [
+      'https://github.com/../..',
+      'https://github.com/acme/x?tab=1#',
+      'https://github.com/acme/%2e%2e',
+      'https://github.com/acme/x\\y',
+      'https://github.com/./x',
+      'https://user@github.com/acme/x',
+      'https://github.com:8443/acme/x',
+      'git@github.com:../x.git',
+    ]) {
+      expect(commitHref({ id: 'a', source_type: 'git', order: 1, repo }, sha)).toBe('');
+    }
+    expect(commitHref({ id: 'a', source_type: 'git', order: 1, repo: 'https://github.com/acme/x' }, sha.toUpperCase())).toBe(
+      '',
+    );
+    expect(
+      commitHref({ id: 'a', source_type: 'git', order: 1, repo: 'https://bitbucket.org/acme/x.git' }, `${sha}${sha.slice(0, 24)}`),
+    ).toBe(`https://bitbucket.org/acme/x/commits/${sha}${sha.slice(0, 24)}`);
   });
 
   it('is plain text on another host, a local source, or a value that is no commit', () => {

@@ -90,41 +90,112 @@ export function escapeControls(value: string): string {
   });
 }
 
-/** WorkflowIdentity is a GitHub Actions workflow identity in parts: the
+
+/** displayLimit is how many characters of an identity, a label, or a
+ * predicate type a surface draws in a line. An identity is set by whoever
+ * writes the policy and has no length bound, and an unbounded one pushes the
+ * detail past the table. The whole value stays on the line's title and in the
+ * signer's expanded detail. */
+export const displayLimit = 96;
+
+/** bounded cuts a value to displayLimit characters and marks the cut with an
+ * ellipsis, so a reader can tell a drawn value from a whole one. */
+export function bounded(value: string): string {
+  const chars = Array.from(value);
+  return chars.length <= displayLimit ? value : `${chars.slice(0, displayLimit - 1).join('')}…`;
+}
+
+/** githubIssuer and gitlabIssuer are the OIDC issuers of GitHub Actions and
+ * of GitLab CI on gitlab.com. A workflow identity is shortened only when its
+ * certificate came from the issuer that runs that host's workflows. */
+export const githubIssuer = 'https://token.actions.githubusercontent.com';
+export const gitlabIssuer = 'https://gitlab.com';
+
+/** WorkflowIdentity is a CI workflow identity in parts: the host, the
  * repository, the workflow file, and the ref the run was on. */
 export interface WorkflowIdentity {
+  platform: 'github' | 'gitlab';
+  host: string;
   repository: string;
   workflow: string;
   ref: string;
 }
 
-/** workflowIdentity parses a certificate identity of the form
- * `https://<host>/<owner>/<repo>/.github/workflows/<file>@<ref>`, which is
- * what GitHub Actions issues a signing workflow. Any other identity returns
- * null, and the caller states it whole. The ref drops its `refs/heads/` or
- * `refs/tags/` prefix, which every workflow identity carries. */
+/** segment is one path segment of a repository or a workflow path: the
+ * characters a forge allows in an owner, a project, or a file name. A segment
+ * of `.` or `..` is refused separately, because it names another path. */
+const segment = '[A-Za-z0-9_.-]+';
+const host = '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+';
+const ref = 'refs/[A-Za-z0-9_./-]+';
+
+/** githubLayout is `https://<host>/<owner>/<repo>/.github/workflows/<file>@<ref>`,
+ * and gitlabLayout is `https://<host>/<group>/<project>//<ci-config-path>@<ref>`,
+ * where the group may nest. The host holds no userinfo, no port, and no
+ * upper case, so `https://github.com@evil.example/…` and
+ * `https://user@github.com/…` parse as neither. */
+const githubLayout = new RegExp(
+  `^https://(${host})/(${segment}/${segment})/\\.github/workflows/(${segment}\\.ya?ml)@(${ref})$`,
+);
+const gitlabLayout = new RegExp(`^https://(${host})/(${segment}(?:/${segment})+)//(${segment}(?:/${segment})*)@(${ref})$`);
+
+/** dotSegment reports whether a path holds a `.` or `..` segment. */
+function dotSegment(path: string): boolean {
+  return path.split('/').some((part) => part === '.' || part === '..');
+}
+
+/** workflowIdentity parses a GitHub Actions or a GitLab CI workflow identity
+ * whose every part meets the strict layout above, and returns null for any
+ * other identity, which the caller states whole. The ref drops its
+ * `refs/heads/` or `refs/tags/` prefix; any other ref is kept whole. */
 export function workflowIdentity(identity: string): WorkflowIdentity | null {
-  const match = /^https:\/\/[^/@\s]+\/([^/@\s]+\/[^/@\s]+)\/\.github\/workflows\/([^@\s]+)@(\S+)$/.exec(identity);
+  const github = githubLayout.exec(identity);
+  const gitlab = github === null ? gitlabLayout.exec(identity) : null;
+  const match = github ?? gitlab;
   if (match === null) {
     return null;
   }
-  const [, repository, path, ref] = match;
-  const workflow = path.split('/').at(-1) ?? path;
-  return { repository, workflow, ref: ref.replace(/^refs\/(heads|tags)\//, '') };
+  const [, matchedHost, repository, path, matchedRef] = match;
+  if (dotSegment(repository) || dotSegment(path) || dotSegment(matchedRef)) {
+    return null;
+  }
+  return {
+    platform: github !== null ? 'github' : 'gitlab',
+    host: matchedHost,
+    repository,
+    workflow: path.split('/').at(-1) ?? path,
+    ref: matchedRef.replace(/^refs\/(heads|tags)\//, ''),
+  };
 }
 
-/** SignerLine is what a surface states for one signer: the short label it
- * draws and the full value it carries on the same line for a reader who
- * needs the exact identity. */
+/** SignerLine is what a surface states for one signer: the label it draws,
+ * bounded to displayLimit, and the full issuer and identity it carries on
+ * the line's title and in the signer's expanded detail. */
 export interface SignerLine {
   label: string;
   full: string;
 }
 
+/** shortForm reports whether a parsed identity may drop its host from the
+ * label: a GitHub layout on github.com under the GitHub Actions issuer, or a
+ * GitLab layout on gitlab.com under GitLab's issuer. Any other pairing, a
+ * GitHub Enterprise host included, keeps the host in the label, so an
+ * identity on another host never reads as the github.com one. */
+function shortForm(parsed: WorkflowIdentity, issuer: string): boolean {
+  if (parsed.platform === 'github') {
+    return parsed.host === 'github.com' && issuer === githubIssuer;
+  }
+  return parsed.host === 'gitlab.com' && issuer === gitlabIssuer;
+}
+
 /** signerLine states a signer as `owner/repo · workflow-file @ ref` where the
- * identity is a workflow identity, and whole where it is not. A key-based
- * signer names no identity, so it is stated by its kind. Every value passes
- * through escapeControls before it is drawn. */
+ * identity is a workflow identity under the short-form rule above, as
+ * `host/owner/repo · workflow-file @ ref` where it is one on another host or
+ * under another issuer, and whole where it is not one. A key-based signer
+ * names no identity, so it is stated by its kind. Every value passes through
+ * escapeControls before it is parsed or drawn, so an escaped control
+ * character fails the layout and the identity is stated whole.
+ *
+ * Spec: §13.10, §4.7.11 (Reported strings) */
 export function signerLine(signer: { issuer?: string; identity?: string; public_key?: string }): SignerLine {
   const identity = escapeControls(signer.identity ?? '');
   const issuer = escapeControls(signer.issuer ?? '');
@@ -134,7 +205,8 @@ export function signerLine(signer: { issuer?: string; identity?: string; public_
   const full = issuer === '' ? identity : `${issuer}\n${identity}`;
   const parsed = workflowIdentity(identity);
   if (parsed === null) {
-    return { label: identity, full };
+    return { label: bounded(identity), full };
   }
-  return { label: `${parsed.repository} · ${parsed.workflow} @ ${parsed.ref}`, full };
+  const repository = shortForm(parsed, issuer) ? parsed.repository : `${parsed.host}/${parsed.repository}`;
+  return { label: bounded(`${repository} · ${parsed.workflow} @ ${parsed.ref}`), full };
 }

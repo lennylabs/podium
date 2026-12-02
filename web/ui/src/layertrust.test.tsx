@@ -245,25 +245,43 @@ describe('the trust detail', () => {
     const policy = within(await openDetail('team-ops')).getByTestId('trust-policy');
     const entries = within(policy).getAllByTestId('trust-requirement');
     expect(entries).toHaveLength(3);
+    // Spec: §4.7.11. The registry names a requirement by its position counted
+    // from zero, so the entries are numbered the same way.
+    expect(entries.map((entry) => entry.querySelector('strong')?.textContent)).toEqual([
+      'Requirement 0',
+      'Requirement 1',
+      'Requirement 2',
+    ]);
     expect(entries[0].querySelector('.trust-req-role')?.textContent).toBe('Covers the layer · SLSA provenance v1');
     expect(entries[1].querySelector('.trust-req-role')?.textContent).toBe(
       'Optional · https://acme.example/review/v1',
     );
     expect(entries[2].querySelector('.trust-req-role')?.textContent).toBe('Required · any predicate type');
     const signer = within(entries[0]).getByTestId('trust-signer');
-    expect(signer.textContent).toBe('acme/ops-skills · podium-attest.yml @ main');
-    // The full issuer and identity are on the line for a reader who needs them.
-    expect(signer.title).toBe(`${issuer}\n${attestIdentity}`);
+    const summary = signer.querySelector('summary') as HTMLElement;
+    expect(summary.textContent).toBe('acme/ops-skills · podium-attest.yml @ main');
+    // The full issuer and identity are on the line for a reader who hovers,
+    // and in the signer's expanded detail for one who cannot.
+    expect(summary.title).toBe(`${issuer}\n${attestIdentity}`);
+    const facts = Array.from(signer.querySelectorAll('.rail-fact')).map((fact) => [
+      fact.querySelector('dt')?.textContent,
+      fact.querySelector('dd')?.textContent,
+    ]);
+    expect(facts).toEqual([
+      ['issuer', issuer],
+      ['identity', attestIdentity],
+      ['source ref', 'refs/heads/main'],
+    ]);
     // A binding that admits any ref is stated beside the signer it widens.
-    expect(within(entries[1]).getByTestId('trust-signer').textContent).toBe(
+    expect(within(entries[1]).getByTestId('trust-signer').querySelector('summary')?.textContent).toBe(
       'acme/ops-skills · review.yml @ main (any ref)',
     );
-    expect(within(entries[2]).getByTestId('trust-signer').textContent).toBe('scanner@acme.com');
+    expect(within(entries[2]).getByTestId('trust-signer-label').textContent).toBe('scanner@acme.com');
     // Each entry is set off by a hairline rather than boxed.
     expect(policy.querySelector('.trust-reqs')).not.toBeNull();
   });
 
-  it('states a long identity whole when it is not a workflow identity, and wraps it', async () => {
+  it('bounds a long identity it draws and keeps the whole value on its title and in its detail', async () => {
     const identity = `https://ci.acme.example/pipelines/${'stage/'.repeat(50)}sign@main`;
     const longRepo = `https://github.com/acme/${'very-long-repository-name-'.repeat(6)}x/.github/workflows/podium-attest.yml@refs/heads/release/2026-q4`;
     stubRegistry([
@@ -274,13 +292,20 @@ describe('the trust detail', () => {
     ]);
     renderPanel();
     const signers = within(await openDetail('team-ops')).getAllByTestId('trust-signer');
-    expect(signers[0].textContent).toBe(identity);
-    expect(signers[0].className).toContain('trust-signer');
+    const first = within(signers[0]).getByTestId('trust-signer-label');
+    // The drawn label is cut to 96 characters with an ellipsis, as its own
+    // bidirectional run.
+    expect(first.tagName).toBe('BDI');
+    expect(Array.from(first.textContent ?? '')).toHaveLength(96);
+    expect(first.textContent).toBe(`${identity.slice(0, 95)}…`);
+    expect(signers[0].querySelector('summary')?.title).toBe(`https://ci.acme.example\n${identity}`);
+    expect(signers[0].textContent).toContain(identity);
     expect(window.getComputedStyle(signers[0]).overflowWrap).toBe('anywhere');
-    expect(signers[1].textContent).toBe(
-      `acme/${'very-long-repository-name-'.repeat(6)}x · podium-attest.yml @ release/2026-q4`,
+    const second = within(signers[1]).getByTestId('trust-signer-label');
+    expect(second.textContent).toBe(
+      `${`acme/${'very-long-repository-name-'.repeat(6)}x · podium-attest.yml @ release/2026-q4`.slice(0, 95)}…`,
     );
-    expect(signers[1].title).toBe(`${issuer}\n${longRepo}`);
+    expect(signers[1].querySelector('summary')?.title).toBe(`${issuer}\n${longRepo}`);
   });
 
   it('states the visibility in force and a pending visibility waiting for a signed state', async () => {
@@ -341,8 +366,8 @@ describe('the reingest result', () => {
           {
             artifact_id: 'ops/hooks/rotate-keys',
             code: 'ingest.attestation_missing',
-            reason: 'no accepted bundle lists the artifact',
-            details: { constraint: 'incomplete' },
+            reason: 'no accepted bundle of requirement 1 lists the artifact',
+            details: { scope: 'artifact', requirement: 1 },
           },
           { artifact_id: 'ops/skills/other', code: 'ingest.collision', reason: 'collides with org-defaults' },
         ],
@@ -354,11 +379,19 @@ describe('the reingest result', () => {
     const report = await screen.findByLabelText('Reingest result for team-ops');
     const attestation = within(report).getByTestId('reingest-attestation');
     expect(attestation.querySelector('p')?.textContent).toBe(
-      'Finished with attestation failures. 12 artifacts stored. Under warn, 1 was dropped.',
+      'Finished with attestation failures. 12 artifacts stored, 1 dropped.',
     );
-    const items = Array.from(attestation.querySelectorAll('li')).map((li) => li.textContent);
     // A rejection for another rule is the counts' business, not this list's.
-    expect(items).toEqual(['ops/hooks/rotate-keys: dropped, missing attestation ingest.attestation_missing']);
+    const drops = within(attestation).getAllByTestId('reingest-drop');
+    expect(drops).toHaveLength(1);
+    // Each drop states the cause as a sentence, then its code, linked to the
+    // troubleshooting page, and the requirement it failed, counted from zero.
+    const failure = within(drops[0]).getByTestId('attestation-failure');
+    expect(drops[0].textContent?.startsWith('ops/hooks/rotate-keys: dropped.')).toBe(true);
+    expect(failure.children[0].textContent).toBe('No accepted bundle lists the content.');
+    expect(failure.children[1].textContent).toBe('ingest.attestation_missing · requirement 1');
+    expect(within(failure).getByRole('link', { name: 'ingest.attestation_missing' })).toBeTruthy();
+    expect(within(attestation).getByText("Under warn, the layer's last check reports the layer step's result.")).toBeTruthy();
   });
 
   it('states a clean pass under require', async () => {
@@ -390,5 +423,175 @@ describe('the reingest result', () => {
         "as failed, and the layer's last check states the result of the layer step.",
     );
     expect(attestation.textContent).not.toContain('Passed');
+  });
+});
+
+/** ruleFor returns the declaration block of the stylesheet rule whose
+ * selector is exactly `selector`. jsdom resolves no custom property through
+ * getComputedStyle, so the case reads the rule. */
+function ruleFor(selector: string): CSSStyleDeclaration | null {
+  for (const sheet of Array.from(document.styleSheets)) {
+    for (const rule of Array.from(sheet.cssRules)) {
+      if (rule instanceof CSSStyleRule && rule.selectorText.replace(/\s+/g, ' ') === selector) {
+        return rule.style;
+      }
+    }
+  }
+  return null;
+}
+
+describe('the trust detail, other states', () => {
+  // A check that passed is stated in the success tone, in the ink that holds
+  // text contrast on the light grounds rather than the mark colour.
+  it('states a passed last check in the success ink, with no next step', async () => {
+    const checkedAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    stubRegistry([
+      gitLayer('team-finance', {
+        trust_mode: 'require',
+        trust_requirements: covering,
+        attestation_status: 'ok',
+        attestation_checked_at: checkedAt,
+      }),
+    ]);
+    renderPanel();
+    const check = within(await openDetail('team-finance')).getByTestId('trust-last-check');
+    const passed = within(check).getByText('Passed');
+    expect(passed.className).toBe('attest-ok');
+    expect(check.textContent).toBe('Last checkPassed · 5m ago');
+    expect(within(check).queryByTestId('trust-next-step')).toBeNull();
+    expect(ruleFor('.attest-ok')?.getPropertyValue('color')).toBe('var(--ok-ink)');
+    expect(ruleFor(':root, :root[data-theme="light"]')?.getPropertyValue('--ok-ink').trim()).toBe('#2f7a55');
+  });
+
+  // Spec: §7.3.1. No cycle writes the record under mode none, so a record
+  // shown there is one an earlier mode left, and the detail says so in the
+  // words `podium layer show` uses.
+  it('states that no cycle updates the record while the mode is none', async () => {
+    stubRegistry([
+      gitLayer('org-defaults', {
+        attestation_status: 'ingest.attestation_missing',
+        attestation_details: { constraint: 'no_bundle' },
+      }),
+    ]);
+    renderPanel();
+    const check = within(await openDetail('org-defaults')).getByTestId('trust-last-check');
+    expect(within(check).getByText('No cycle updates this record while the mode is none.')).toBeTruthy();
+  });
+
+  it('states the attested commit of a local layer as plain text, and its layer root', async () => {
+    stubRegistry([
+      {
+        id: 'alice-local',
+        source_type: 'local',
+        local_path: '/srv/podium/alice',
+        order: 10,
+        organization: true,
+        trust_mode: 'require',
+        trust_requirements: covering,
+        trust_layer_root: 'skills/finance',
+        attestation_status: 'ok',
+        attested_commit: commit,
+      },
+    ]);
+    renderPanel();
+    const detail = await openDetail('alice-local');
+    const check = within(detail).getByTestId('trust-last-check');
+    expect(within(check).queryByRole('link')).toBeNull();
+    expect(within(check).getByTitle(commit).textContent).toBe('4be71c2');
+    // A local layer's policy names the root its content was signed under.
+    const policy = within(detail).getByTestId('trust-policy');
+    const facts = Array.from(policy.querySelectorAll(':scope > .rail-facts > .rail-fact')).map(
+      (fact) => fact.querySelector('dt')?.textContent,
+    );
+    expect(facts).toEqual(['mode', 'required types', 'layer root']);
+    expect(policy.textContent).toContain('skills/finance');
+  });
+
+  it('states a policy that holds no requirement and a layer no cycle has checked', async () => {
+    stubRegistry([gitLayer('org-defaults')]);
+    renderPanel();
+    const detail = await openDetail('org-defaults');
+    const policy = within(detail).getByTestId('trust-policy');
+    expect(within(policy).getByText('No requirement is set.')).toBeTruthy();
+    expect(within(policy).queryAllByTestId('trust-requirement')).toHaveLength(0);
+    // A git layer sets no layer root, so the fact is absent.
+    expect(policy.textContent).not.toContain('layer root');
+    expect(within(detail).getByText('No cycle has checked this layer.')).toBeTruthy();
+  });
+
+  // The disclosure is announced as one phrase that holds its visible text.
+  it('names the disclosure by the mode and the failed check', async () => {
+    stubRegistry([
+      gitLayer('team-ops', {
+        trust_mode: 'warn',
+        trust_requirements: covering,
+        attestation_status: 'ingest.attestation_stale',
+      }),
+      gitLayer('team-misc', { trust_mode: '' }),
+    ]);
+    renderPanel();
+    expect(within(await trustCell('team-ops')).getByRole('button').getAttribute('aria-label')).toBe(
+      'Trust of team-ops: mode warn, last check failed',
+    );
+    expect(within(await trustCell('team-misc')).getByRole('button').getAttribute('aria-label')).toBe(
+      'Trust of team-misc: default mode',
+    );
+  });
+
+  // Spec: §13.10. Only a github.com identity under the GitHub Actions issuer
+  // drops its host, so an identity with the same layout on another host
+  // never reads as the github.com one.
+  it('keeps the host in the label of a workflow identity on another host', async () => {
+    const spoof = 'https://evil.example/acme/ops-skills/.github/workflows/podium-attest.yml@refs/heads/main';
+    stubRegistry([
+      gitLayer('team-ops', {
+        trust_mode: 'require',
+        trust_requirements: [{ signers: [{ issuer, identity: spoof }, { issuer, identity: attestIdentity }] }],
+      }),
+    ]);
+    renderPanel();
+    const labels = within(await openDetail('team-ops'))
+      .getAllByTestId('trust-signer-label')
+      .map((label) => label.textContent);
+    expect(labels).toEqual([
+      'evil.example/acme/ops-skills · podium-attest.yml @ main',
+      'acme/ops-skills · podium-attest.yml @ main',
+    ]);
+  });
+
+  // A predicate type is drawn as its own bidirectional run, cut to the
+  // display limit, with the whole type on its title.
+  it('isolates and bounds a predicate type', async () => {
+    const predicate = `https://acme.example/${'predicate/'.repeat(20)}v1`;
+    stubRegistry([
+      gitLayer('team-ops', {
+        trust_mode: 'require',
+        trust_requirements: [{ predicate_type: predicate, signers: covering[0].signers }],
+      }),
+    ]);
+    renderPanel();
+    const shown = within(await openDetail('team-ops')).getByTestId('trust-predicate');
+    expect(shown.tagName).toBe('BDI');
+    expect(shown.title).toBe(predicate);
+    expect(shown.textContent).toBe(`${predicate.slice(0, 95)}…`);
+  });
+});
+
+describe('the reingest result, other states', () => {
+  // ingest.attestation_root_stale clears once the registry refreshes its
+  // trusted root, so its refusal offers the retry.
+  it('offers a retry on a retryable attestation refusal', async () => {
+    stubRegistry([gitLayer('team-finance', { trust_mode: 'require', trust_requirements: covering })], {
+      status: 422,
+      body: { code: 'ingest.attestation_root_stale', message: 'trusted root is stale', retryable: true },
+    });
+    renderPanel();
+    await row('team-finance');
+    fireEvent.click(screen.getByRole('button', { name: 'Reingest team-finance' }));
+    const band = await screen.findByLabelText('Reingest refused');
+    expect(within(band).getByTestId('attestation-failure').children[0].textContent).toBe(
+      "The registry's trusted root for the public-good instance is past its maximum age.",
+    );
+    expect(within(band).getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 });

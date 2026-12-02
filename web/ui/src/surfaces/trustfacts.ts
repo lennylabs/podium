@@ -119,24 +119,41 @@ const commitHosts: Record<string, string> = {
   'bitbucket.org': 'commits',
 };
 
+/** repoSegment is one plain owner or repository segment. A segment that
+ * holds a `%`, a `?`, a `#`, or a `\` could steer the path of the link, so
+ * the character class admits none of them, and a `.` or `..` segment is
+ * refused separately. */
+const repoSegment = /^[A-Za-z0-9_.-]+$/;
+
+/** plainSegment reports whether a segment is a plain owner or repository
+ * name rather than one that names another path. */
+function plainSegment(part: string): boolean {
+  return repoSegment.test(part) && part !== '.' && part !== '..';
+}
+
 /** commitHref links a commit to its page on the layer's git host, or returns
  * the empty string where the source is not a git repository on a host the UI
- * can link to, or the value is not a full commit name. The repository is read
- * in its https form and its `git@host:owner/repo` form. */
+ * can link to, the repository is not a plain `owner/repo`, or the value is
+ * not a full lowercase commit name of 40 or 64 digits. The repository is read
+ * in its https form and its `git@host:owner/repo` form, with no userinfo and
+ * no port. */
 export function commitHref(layer: LayerRecord, commit: string): string {
   if (layer.source_type !== 'git' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
     return '';
   }
   const repo = layer.repo ?? '';
   const match =
-    /^https:\/\/([^/@:]+)\/([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(repo) ??
-    /^git@([^/:]+):([^/\s]+\/[^/\s]+?)(?:\.git)?$/.exec(repo);
+    /^https:\/\/([a-z0-9.-]+)\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(repo) ??
+    /^git@([a-z0-9.-]+):([^/]+)\/([^/]+?)(?:\.git)?$/.exec(repo);
   if (match === null) {
     return '';
   }
-  const [, host, path] = match;
-  const segment = commitHosts[host];
-  return segment === undefined ? '' : `https://${host}/${path}/${segment}/${commit}`;
+  const [, host, owner, name] = match;
+  const path = commitHosts[host];
+  if (path === undefined || !plainSegment(owner) || !plainSegment(name)) {
+    return '';
+  }
+  return `https://${host}/${owner}/${name}/${path}/${commit}`;
 }
 
 /** attestationDrops are the rejections of a completed cycle that the
@@ -144,16 +161,4 @@ export function commitHref(layer: LayerRecord, commit: string): string {
  * rather than for lint, a collision, or another rule. */
 export function attestationDrops(rejected: IngestRejection[]): IngestRejection[] {
   return rejected.filter((rejection) => isAttestationCode(rejection.code));
-}
-
-/** dropReason is the short reason a dropped artifact's line states. */
-export function dropReason(code: string): string {
-  const reasons: Record<string, string> = {
-    'ingest.attestation_missing': 'missing attestation',
-    'ingest.attestation_mismatch': 'attestation mismatch',
-    'ingest.attestation_stale': 'stale attestation',
-    'ingest.attestation_invalid': 'unreadable attestation',
-    'ingest.attestation_policy_invalid': 'trust policy cannot be applied',
-  };
-  return reasons[code] ?? code;
 }

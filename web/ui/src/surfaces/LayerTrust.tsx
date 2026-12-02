@@ -10,14 +10,13 @@
 // as the one fact per row the column carries.
 
 import type { IngestSummary, LayerRecord, LayerVisibility, TrustSigner } from '../api';
-import { constraintOf, escapeControls, signerLine } from '../attestation';
+import { bounded, constraintOf, escapeControls, signerLine } from '../attestation';
 import { AttestationFailure, TrustModeMark } from '../components/AttestationMarks';
 import { since } from '../time';
 import { visibilitySummary } from './layerfacts';
 import {
   attestationDrops,
   commitHref,
-  dropReason,
   failedCheck,
   layerTroubleshootingHref,
   nextStep,
@@ -141,9 +140,14 @@ function TrustPolicy({ layer }: { layer: LayerRecord }) {
         <ul className="trust-reqs" aria-label="Requirements">
           {requirements.map((requirement, index) => (
             <li key={index} data-testid="trust-requirement">
-              <strong>Requirement {index + 1}</strong>
+              {/* Spec: §4.7.11. The registry names a requirement by its
+                  position in trust_requirements counted from zero, in
+                  details.requirement and in its messages, so the entry is
+                  numbered the same way and a reader comparing it with a
+                  failure reads one number for one requirement. */}
+              <strong title="Its position in the policy, counted from zero">Requirement {index}</strong>
               <span className="trust-req-role">
-                {roleText[requirementRole(requirements, index)]} · {escapeControls(predicateText(requirement.predicate_type))}
+                {roleText[requirementRole(requirements, index)]} · <PredicateText type={requirement.predicate_type} />
               </span>
               {(requirement.signers ?? []).map((signer, at) => (
                 <SignerText key={at} signer={signer} />
@@ -156,21 +160,65 @@ function TrustPolicy({ layer }: { layer: LayerRecord }) {
   );
 }
 
-/** SignerText states one signer as `owner/repo · workflow-file @ ref` where
- * its identity is a workflow identity and whole where it is not, with the
- * issuer and the full identity on its title. A binding that widens the
- * signer to any source or any ref is stated beside it, because it is the part
- * of the policy that admits more than the identity suggests. */
+/** PredicateText states a requirement's predicate type, isolated as its own
+ * bidirectional run and bounded in length, with the whole type on its title.
+ * The type is set by whoever writes the policy, so it is a string the panel
+ * draws without trusting its length or its direction. */
+function PredicateText({ type }: { type: string | undefined }) {
+  const text = escapeControls(predicateText(type));
+  return (
+    <bdi title={text} data-testid="trust-predicate">
+      {bounded(text)}
+    </bdi>
+  );
+}
+
+/** signerFacts are the members of a signer its expanded detail states, in
+ * the order a reader compares them with a certificate. */
+const signerFacts: [keyof TrustSigner, string][] = [
+  ['issuer', 'issuer'],
+  ['identity', 'identity'],
+  ['source_repository', 'source repository'],
+  ['source_repository_owner', 'source owner'],
+  ['source_repository_id', 'source repository ID'],
+  ['source_repository_owner_id', 'source owner ID'],
+  ['source_repository_ref', 'source ref'],
+  ['instance', 'instance'],
+  ['public_key', 'public key'],
+];
+
+/** SignerText states one signer under the short-form rule of signerLine, as
+ * a disclosure whose summary is the label and whose body is every member the
+ * signer names, whole. The full issuer and identity are on the summary's
+ * title as well, and the body is what a keyboard or touch reader reaches and
+ * copies, because a title is only on hover. Each drawn value is isolated as
+ * its own bidirectional run. A binding that widens the signer to any source
+ * or any ref is stated beside the label, because it is the part of the policy
+ * that admits more than the identity suggests. */
 function SignerText({ signer }: { signer: TrustSigner }) {
   const line = signerLine(signer);
   const widened = [signer.any_source === true ? 'any source' : '', signer.any_ref === true ? 'any ref' : ''].filter(
     (part) => part !== '',
   );
   return (
-    <span className="trust-signer" title={line.full} data-testid="trust-signer">
-      {line.label}
-      {widened.length > 0 && <span className="quiet"> ({widened.join(', ')})</span>}
-    </span>
+    <details className="trust-signer" data-testid="trust-signer">
+      <summary title={line.full}>
+        <bdi data-testid="trust-signer-label">{line.label}</bdi>
+        {widened.length > 0 && <span className="quiet"> ({widened.join(', ')})</span>}
+      </summary>
+      <dl className="rail-facts trust-signer-facts">
+        {signerFacts
+          .filter(([member]) => typeof signer[member] === 'string' && signer[member] !== '')
+          .map(([member, label]) => (
+            <div className="rail-fact" key={member}>
+              <dt className="mono">{label}</dt>
+              <dd>
+                <bdi>{escapeControls(String(signer[member]))}</bdi>
+              </dd>
+            </div>
+          ))}
+      </dl>
+    </details>
   );
 }
 
@@ -319,6 +367,9 @@ export function ReingestAttestation({ summary, mode }: { summary: IngestSummary;
     return null;
   }
   const storedText = `${String(stored)} ${stored === 1 ? 'artifact' : 'artifacts'} stored.`;
+  // The drop sentence names the stored count and the drops in one clause, as
+  // the design's result reads: "12 artifacts stored, 1 dropped."
+  const storedCount = `${String(stored)} ${stored === 1 ? 'artifact' : 'artifacts'}`;
   if (drops.length === 0) {
     return (
       <section className="trust-result" aria-label="Attestation" data-testid="reingest-attestation">
@@ -339,23 +390,38 @@ export function ReingestAttestation({ summary, mode }: { summary: IngestSummary;
       </section>
     );
   }
-  const under = resolved === '' ? "Under the layer's trust policy" : `Under ${resolved}`;
   return (
     <section className="trust-result" aria-label="Attestation" data-testid="reingest-attestation">
       <p>
-        <span className="attest-fail">Finished with attestation failures.</span> {storedText} {under},{' '}
-        {drops.length} {drops.length === 1 ? 'was' : 'were'} dropped.
+        <span className="attest-fail">Finished with attestation failures.</span> {storedCount} stored,{' '}
+        {drops.length} dropped.
       </p>
       <ul className="trust-drops">
         {drops.map((drop) => (
-          <li key={`${drop.artifact_id}:${drop.code}`}>
-            <span className="mono">{escapeControls(drop.artifact_id)}</span>: dropped, {dropReason(drop.code)}{' '}
-            <a className="mono quiet" href={layerTroubleshootingHref} target="_blank" rel="noreferrer">
-              {escapeControls(drop.code)}
-            </a>
+          <li key={`${drop.artifact_id}:${drop.code}`} data-testid="reingest-drop">
+            <span className="mono">{escapeControls(drop.artifact_id)}</span>: dropped.
+            <AttestationFailure
+              code={drop.code}
+              constraint={constraintOf(drop.details)}
+              href={layerTroubleshootingHref}
+            >
+              {requirementOf(drop.details)}
+            </AttestationFailure>
           </li>
         ))}
       </ul>
+      {resolved === 'warn' && (
+        <p className="quiet trust-note">Under warn, the layer&apos;s last check reports the layer step&apos;s result.</p>
+      )}
     </section>
   );
+}
+
+/** requirementOf states which requirement a drop failed, from
+ * `details.requirement`, the position of the requirement in the policy
+ * counted from zero, which the trust detail numbers the same way. A drop
+ * whose details carry no position states none. */
+function requirementOf(details: Record<string, unknown> | undefined): string {
+  const position = details?.requirement;
+  return typeof position === 'number' ? ` · requirement ${String(position)}` : '';
 }
