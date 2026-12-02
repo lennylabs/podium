@@ -245,6 +245,34 @@ func (s failingRekeyStore) VectorRekeyPending(ctx context.Context, tenantID, lay
 	return s.Memory.VectorRekeyPending(ctx, tenantID, layerID, artifactID, version)
 }
 
+// storeOnly exposes only the store.Store methods of a store, so it carries no
+// vector outbox.
+type storeOnly struct{ store.Store }
+
+// oldIDsOnly is a managed backend with old IDs that reads no stored vector.
+type oldIDsOnly struct {
+	vector.Provider
+	vector.OldIDs
+}
+
+// Spec: §13.4 (Key migrations) — a row whose old ID holds no vector is left
+// without a queued embedding on a store without a vector outbox, and on a
+// backend that reads no stored vector the drain cannot find a vector under
+// the new ID, so it queues the row.
+func TestDrainVectorRekey_StoreAndBackendCapabilities(t *testing.T) {
+	f := newRekeyFixture(t, []string{"a"}, "a")
+	plain := core.New(storeOnly{f.st}, "t", pubLayer).WithVectorSearch(f.vec, scriptedEmbedder{dim: rekeyDim})
+	noOutbox, err := plain.DrainVectorRekey(f.ctx, 0, time.Minute)
+	g := newRekeyFixture(t, []string{"a"}, "a")
+	reader := core.New(g.st, "t", pubLayer).WithVectorSearch(oldIDsOnly{Provider: g.vec, OldIDs: g.vec}, scriptedEmbedder{dim: rekeyDim})
+	noReader, rerr := reader.DrainVectorRekey(g.ctx, 0, time.Minute)
+	got := fmt.Sprintf("%+v %v queued=%s | %+v %v queued=%s", noOutbox, err, f.queued(t), noReader, rerr, g.queued(t))
+	want := "{Moved:0 Queued:0 Dropped:0 Failed:0} <nil> queued=[] | {Moved:0 Queued:1 Dropped:0 Failed:0} <nil> queued=[L/a]"
+	if got != want {
+		t.Errorf("capabilities: %s, want %s", got, want)
+	}
+}
+
 // Spec: §13.4 (Key migrations) — the drain's steps around a removed row fail
 // as the others do: the old-ID delete of an entry whose row is gone, the
 // removal of the entry, and the delete of a moved vector whose row went

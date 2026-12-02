@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/vector"
@@ -194,6 +195,17 @@ func TestVectorKeys_EveryCallFailureIsReportedSQLite(t *testing.T) {
 				s, path := openPR4(t)
 				v := sqliteOldVectors(t, path, vkSeeds(tenant))
 				return s, v, VectorKeyTarget{Collocated: v, SharesDatabase: true}
+			},
+			migrated: func(t *testing.T, s Store, v vector.KeyMigrator) bool {
+				db := v.(*vector.SQLiteVec).DB()
+				return recorded(t, s) && vkRows(t, db, "vec_index") == vkWant(t, s.(*SQLite).db, `?`, "manifests", tenant)
+			},
+		},
+		"sqlite-vec in its own file": {
+			open: func(t *testing.T) (Store, vector.KeyMigrator, VectorKeyTarget) {
+				s, _ := openPR4(t)
+				v := sqliteOldVectors(t, filepath.Join(t.TempDir(), "vectors.db"), vkSeeds(tenant))
+				return s, v, VectorKeyTarget{Collocated: v}
 			},
 			migrated: func(t *testing.T, s Store, v vector.KeyMigrator) bool {
 				db := v.(*vector.SQLiteVec).DB()
