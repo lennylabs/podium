@@ -72,13 +72,15 @@ function exported<T>(mod: Record<string, unknown>, name: string): T {
 // timestamp handling, and the authority limits. @sigstore/core is the one
 // that @sigstore/verify resolves. The design measured @sigstore/verify 4.1.3
 // and @sigstore/core 4.0.1. A comparison of their dist trees with 4.1.4 and
-// 4.0.2 found those behaviours unchanged. The later releases tighten the
-// Ed25519 handling, with stricter point checks and message signatures
-// verified over the whole artifact, pass SHA-256 explicitly when an ECDSA or
-// RSA key is verified with no digest named, and convert an ArrayBuffer to a
-// Uint8Array before hashing it. A new release moves here only
-// after the same comparison, together with the package.json pins and the
-// documents that name the versions.
+// 4.0.2 found those behaviours unchanged. The later releases add stricter
+// Ed25519 point checks, verify an Ed25519 message signature over the whole
+// artifact where 4.1.3 refused every such signature, pass SHA-256 explicitly
+// when an ECDSA or RSA key is verified with no digest named, and convert an
+// ArrayBuffer to a Uint8Array before hashing it. Podium refuses a bundle that
+// is not a DSSE envelope before the library runs, so the message-signature
+// change does not reach it. A new release moves here only after the same
+// comparison, together with the package.json pins and the documents that name
+// the versions.
 export const LIBRARY_VERSIONS: Record<string, string> = {
   "@sigstore/verify": "4.1.4",
   "@sigstore/bundle": "5.0.1",
