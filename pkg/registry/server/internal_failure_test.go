@@ -419,6 +419,27 @@ func (s failStore) PutLayerConfigKeepingVisibility(ctx context.Context, cfg stor
 	return s.Store.PutLayerConfigKeepingVisibility(ctx, cfg)
 }
 
+func (s failStore) RestoreLayerConfig(ctx context.Context, tenantID, id string) error {
+	if s.fail["RestoreLayerConfig"] {
+		return errDriver
+	}
+	return s.Store.RestoreLayerConfig(ctx, tenantID, id)
+}
+
+func (s failStore) ListManifests(ctx context.Context, tenantID string) ([]store.ManifestRecord, error) {
+	if s.fail["ListManifests"] {
+		return nil, errDriver
+	}
+	return s.Store.ListManifests(ctx, tenantID)
+}
+
+func (s failStore) UpdateTenantIf(ctx context.Context, t, expect store.Tenant) error {
+	if s.fail["UpdateTenantIf"] {
+		return errDriver
+	}
+	return s.Store.UpdateTenantIf(ctx, t, expect)
+}
+
 // assertOpaque checks one failure response of a route: the status, no store
 // text, and the fixed message with a trace ID that a log line carries with
 // the store's error.

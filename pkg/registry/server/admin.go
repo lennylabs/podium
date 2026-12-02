@@ -100,6 +100,12 @@ func (s *Server) handleAdminShowEffective(w http.ResponseWriter, r *http.Request
 		Sub: userID, Groups: groups, IsAuthenticated: true,
 	}
 	rows, err := s.core.ShowEffective(r.Context(), target)
+	// core.ShowEffective returns a nil error on every path today: a store
+	// failure while reading the layer list falls back to the §4.6 fallback
+	// list inside resolveLayers. The arm stays so that an error the core
+	// starts returning reaches the client as an opaque 5xx.
+	// TestInternalFailure_ShowEffectiveFallsBackWithoutTheStore pins the
+	// fallback.
 	if err != nil {
 		writeUnavailable(w, r, err)
 		return

@@ -56,12 +56,40 @@ func ParseScopes(raw []string) ScopeSet {
 // inScopeNamespace reports whether s begins with the "podium:" prefix in any
 // letter case.
 func inScopeNamespace(s string) bool {
-	return len(s) >= len(scopePrefix) && strings.EqualFold(s[:len(scopePrefix)], scopePrefix)
+	return hasPrefixFold(s, scopePrefix)
+}
+
+// hasPrefixFold reports whether s begins with prefix, ignoring letter case.
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+// layerQualifierPrefix opens a layer qualifier, a form the version part of a
+// scope may not take.
+const layerQualifierPrefix = "layer:"
+
+// validScopeVersion reports whether ver, the text after the first "@" of a
+// scope's resource, is a version pin a grant can carry.
+//
+// An empty pin would match every version, which widens the grant its issuer
+// meant to pin. A pin that begins with "layer:" in any letter case reads as a
+// layer qualifier, which scopes do not have. AllowsRead ignores the pin, so
+// accepting such a scope would grant its resource in every layer the caller
+// can see to a token its issuer meant to confine to one layer. A pin that
+// holds a second "@" is ambiguous with the reference form
+// "<id>@layer:<layer-ref>@<pin>", whose pin follows a second "@". Every
+// other non-empty pin keeps its meaning, including the "1" and "*" forms
+// ScopeMatchesVersion accepts.
+//
+// Spec: §6.3.1
+func validScopeVersion(ver string) bool {
+	return ver != "" && !hasPrefixFold(ver, layerQualifierPrefix) && !strings.Contains(ver, "@")
 }
 
 // parseScope parses a single "podium:<action>:<resource>[@version]" string.
 // It returns ok=false for any scope outside the "podium:" namespace, with an
-// unknown action, or whose resource or version pin does not parse.
+// unknown action, or whose resource or version pin does not parse. A version
+// part that is a layer qualifier does not parse (see validScopeVersion).
 //
 // Spec: §6.3.1
 func parseScope(s string) (Scope, bool) {
@@ -79,9 +107,7 @@ func parseScope(s string) (Scope, bool) {
 		return Scope{}, false
 	}
 	path, ver, pinned := strings.Cut(resource, "@")
-	if pinned && ver == "" {
-		// An empty pin would match every version, which widens the grant
-		// its issuer meant to pin.
+	if pinned && !validScopeVersion(ver) {
 		return Scope{}, false
 	}
 	sc := Scope{Action: action, Version: ver}

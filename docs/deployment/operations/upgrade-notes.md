@@ -402,6 +402,7 @@ From 0.8.0, a token scope that begins with `podium:`, in any letter case, narrow
 - A client whose token carries only malformed `podium:` scopes reaches no artifact after the upgrade. Correct the scope values the identity provider issues: the action is `read`, `load`, or `write` in lower case, and a resource follows it.
 - `podium:read:/*` no longer names the whole catalog, and a grant with an empty version pin, such as `podium:load:finance/*@`, no longer covers every version. Both are malformed and grant nothing. Write `podium:read:*` for the whole catalog, and write the pin or drop the `@`.
 - The registry splits each element of an array `scope` or `scp` claim on white space, as it splits a string claim. A `podium:` scope inside an element such as `"openid podium:load:finance/*"` now narrows the caller; 0.7.0 ignored it.
+- A scope whose version part begins with `layer:`, in any letter case, or contains a second `@`, such as `podium:read:finance/*@layer:team-finance` or `podium:load:finance/*@1.x@2`, is malformed and grants nothing. 0.7.0 read the text after the first `@` as a version pin that discovery ignored, so such a `read` grant listed its resource in every layer the caller could see. Scopes have no layer qualifier. Issue the grant without the qualifier, and confine the caller to a layer through the layer's visibility.
 - A rollback to 0.7.0 needs no step.
 
 ### Strict group mapping
