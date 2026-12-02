@@ -25,6 +25,8 @@ const (
 	ConstraintID              = "id"
 	ConstraintVersion         = "version"
 	ConstraintContentHash     = "content_hash"
+	ConstraintDeliveryRecord  = "delivery_record"
+	ConstraintLayer           = "layer"
 	ConstraintBatchEntry      = "batch_entry"
 	ConstraintIDForm          = "id_form"
 	ConstraintResourcePath    = "resource_path"
@@ -71,6 +73,23 @@ type Failure struct {
 	detail string
 	// cause is an underlying error for a debugging log line.
 	cause error
+	// details holds the details members the failure carries beside
+	// constraint, such as served and required of the delivery_record
+	// constraint. nil when it carries none.
+	details map[string]any
+}
+
+// Details returns a copy of the details members the failure carries beside
+// constraint, nil when it carries none.
+func (f *Failure) Details() map[string]any {
+	if len(f.details) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(f.details))
+	for k, v := range f.details {
+		out[k] = v
+	}
+	return out
 }
 
 // Error renders the code, the constraint, and the description.

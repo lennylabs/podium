@@ -50,6 +50,9 @@ type RenderOptions struct {
 	// render, the policy of the podium sync process (§7.8 Author
 	// attestation).
 	Attestation AttestationFunc
+	// LayerVerification resolves the §4.7.10 layer verification setting of
+	// the render, the setting the podium sync process resolves (§7.8).
+	LayerVerification LayerVerificationFunc
 }
 
 // RenderResult describes one render. Changed reports whether the render produced
@@ -115,11 +118,12 @@ type assigned struct {
 // spec: §7.8 (render pipeline), §4.6 (effective view), §7.5.1 (scope filters).
 func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
 	view, err := fetchView(Options{
-		RegistryPath: opts.Registry,
-		Token:        opts.Token,
-		HTTPClient:   opts.HTTPClient,
-		Delivery:     opts.Delivery,
-		Attestation:  opts.Attestation,
+		RegistryPath:      opts.Registry,
+		Token:             opts.Token,
+		HTTPClient:        opts.HTTPClient,
+		Delivery:          opts.Delivery,
+		Attestation:       opts.Attestation,
+		LayerVerification: opts.LayerVerification,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("publish %q: fetch effective view: %w", opts.OutputID, err)

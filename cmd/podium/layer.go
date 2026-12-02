@@ -956,6 +956,12 @@ func effectivePort(u *neturl.URL) string {
 // doJSON makes an HTTP request with optional JSON body and returns
 // the response bytes + status code.
 func doJSON(url, method string, body any) ([]byte, int) {
+	return doJSONHeaders(url, method, body, nil)
+}
+
+// doJSONHeaders is doJSON with further request headers, such as the §7.2
+// delivery record version a load asks for.
+func doJSONHeaders(url, method string, body any, headers map[string]string) ([]byte, int) {
 	var buf io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -983,6 +989,9 @@ func doJSON(url, method string, body any) ([]byte, int) {
 	// Every other request goes without it.
 	if tok := os.Getenv("PODIUM_OPERATOR_TOKEN"); tok != "" && sendsOperatorToken(url) {
 		req.Header.Set(server.OperatorTokenHeader, tok)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := doJSONClient.Do(req)
 	if err != nil {

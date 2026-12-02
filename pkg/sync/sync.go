@@ -134,6 +134,15 @@ type Options struct {
 	// policy: the well-formed rule and the request binding still run, and
 	// every ID resolves to none.
 	Attestation AttestationFunc
+	// LayerVerification resolves the §4.7.10 layer verification setting
+	// of a server-source load. It is called once, beside Delivery, before
+	// the first request to a server source. A nil LayerVerification is the
+	// default setting, false.
+	LayerVerification LayerVerificationFunc
+	// toggleLayers maps an ID to the layer its toggles.add entry names
+	// (§7.5.5). Run fills it from the prior lock when it preserves the
+	// toggles, so the server-source load fetches that layer's copy.
+	toggleLayers map[string]string
 }
 
 // materialRecord is a source-neutral artifact ready for the HarnessAdapter.
@@ -182,6 +191,10 @@ type materialRecord struct {
 	// neither is ever a served value.
 	PackageDigest string
 	Attestations  []LockAttestation
+	// Overrides are the overridden layers the sync manifest lists for the
+	// serving copy of the ID (§4.6 Same-ID copies), empty for a copy that a
+	// qualifier or a toggle named and for a filesystem source.
+	Overrides []string
 }
 
 // Result describes what a Run actually did. Used by callers (CLI, tests)
@@ -223,6 +236,10 @@ type Result struct {
 	// writes nothing and leaves Changed false.
 	// Spec: §7.5.2
 	Changed bool
+	// LayerChanges lists the IDs whose record the run took from another
+	// layer than the one the target's previous lock records for the ID. The
+	// CLI writes one line for each on standard error (§7.5).
+	LayerChanges []LayerChange
 	// Warnings are the §4.7.11 warning texts of the run: a failure of the
 	// attestation check under warn, an overlay artifact that is not
 	// applied, and an overlay package the well-formed rule skips. Callers
@@ -258,6 +275,9 @@ type ArtifactResult struct {
 	// lock entry of the artifact records (§7.5.3).
 	PackageDigest string
 	Attestations  []LockAttestation
+	// Overrides are the record's overridden layers, which the --dry-run
+	// --json envelope carries (§7.5).
+	Overrides []string
 }
 
 // listingEntry returns the §7.5.8 listing type and description of rec. A
@@ -301,6 +321,11 @@ func Run(opts Options) (*Result, error) {
 	if err := opts.OnUnparseable.check(); err != nil {
 		return nil, err
 	}
+	// Spec: §7.5.1 — a qualified exclude and a malformed qualifier are
+	// refused before anything is requested.
+	if err := opts.Scope.Validate(); err != nil {
+		return nil, err
+	}
 	if opts.AdapterID == "" {
 		opts.AdapterID = "none"
 	}
@@ -326,6 +351,13 @@ func Run(opts Options) (*Result, error) {
 	// §7.5.2 dispatch: a URL routes to the Podium server, every other value
 	// to the local filesystem registry. The full effective view is resolved
 	// first; scope and toggles narrow it below.
+	// Spec: §7.5.5 — a toggles.add entry that records a layer loads that
+	// layer's copy, so the server-source load reads the toggles first.
+	if opts.PreserveToggles {
+		if prior, _ := ReadLock(opts.Target); prior != nil {
+			opts.toggleLayers = toggleLayersOf(prior.Toggles.Add)
+		}
+	}
 	view, err := resolveRecords(opts)
 	if err != nil {
 		var unreachable *serverUnreachableError
@@ -438,6 +470,7 @@ func Run(opts Options) (*Result, error) {
 			UserInvoked:        rec.Artifact.UserInvoked(),
 			PackageDigest:      rec.PackageDigest,
 			Attestations:       rec.Attestations,
+			Overrides:          rec.Overrides,
 		})
 		allFiles = append(allFiles, out...)
 	}
@@ -451,6 +484,9 @@ func Run(opts Options) (*Result, error) {
 	// known, because an artifact that now writes a kept path ends the keep, and
 	// before the dry-run return, so a dry run reports the drops a real run
 	// would keep.
+	// Spec: §7.5 — an ID whose record comes from another layer than the
+	// previous lock records is reported, and the run continues.
+	res.LayerChanges = layerChanges(res.Artifacts, priorLock)
 	kept := keepPreviousOutput(res.Dropped, priorLock, keepRun{
 		adapterID: a.ID(),
 		policy:    opts.OnUnparseable,
@@ -715,10 +751,16 @@ func resolveRecords(opts Options) (resolvedView, error) {
 		if cerr != nil {
 			return view, cerr
 		}
+		// Spec: §4.7.10 (Layer verification setting) — resolved with the
+		// signature policy, before the first request to the server.
+		requireV3, lerr := layerVerification(opts.LayerVerification)
+		if lerr != nil {
+			return view, lerr
+		}
 		if view.att, err = resolveAttestation(opts.Attestation); err != nil {
 			return view, err
 		}
-		view.records, err = fetchServerRecords(context.Background(), opts, check, view.att)
+		view.records, err = fetchServerRecords(context.Background(), opts, check, requireV3, view.att)
 	} else {
 		// Spec: §7.5, §13.11.3 — a filesystem source resolves the policy
 		// before its first read of the layer directories.
@@ -986,7 +1028,9 @@ func selectRecords(scope ScopeFilter, all []materialRecord, toggles LockToggles)
 		if included[t.ID] {
 			continue
 		}
-		if r, ok := byID[t.ID]; ok {
+		// Spec: §7.5.5 — a toggle that names a layer adds that layer's
+		// copy, and adds nothing when the run could not load it.
+		if r, ok := byID[t.ID]; ok && (t.Layer == "" || t.Layer == r.LayerID) {
 			included[t.ID] = true
 			out = append(out, r)
 		}

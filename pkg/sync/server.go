@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,12 +39,17 @@ func (e *serverUnreachableError) Unwrap() error { return e.err }
 // syncManifestResponse is the GET /v1/sync/manifest body: the caller's
 // effective view as a flat artifact list (§7.5 server-source enumeration).
 type syncManifestResponse struct {
-	Artifacts []struct {
-		ID      string `json:"id"`
-		Type    string `json:"type"`
-		Version string `json:"version"`
-		Layer   string `json:"layer"`
-	} `json:"artifacts"`
+	Artifacts []manifestEntry `json:"artifacts"`
+}
+
+// manifestEntry is one entry of the sync manifest: the serving copy of an
+// ID, with its layer and the overridden layers (§4.6 Same-ID copies).
+type manifestEntry struct {
+	ID        string   `json:"id"`
+	Type      string   `json:"type"`
+	Version   string   `json:"version"`
+	Layer     string   `json:"layer"`
+	Overrides []string `json:"overrides"`
 }
 
 // errorEnvelope is the §6.10 structured error a registry returns on a
@@ -52,6 +58,21 @@ type errorEnvelope struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
+
+// RegistryError is a §6.10 error envelope a registry answered a
+// control-plane request with. Its text is "<code>: <message>", which the
+// callers report as before.
+type RegistryError struct {
+	Code    string
+	Message string
+}
+
+// Error renders the code and the message.
+func (e *RegistryError) Error() string { return e.Code + ": " + e.Message }
+
+// codeNotFound is the §6.10 code of a layer-qualified load whose layer holds
+// no copy of the ID that the caller can see (§4.6 Layer-qualified reads).
+const codeNotFound = "registry.not_found"
 
 // ClientHeaderValue is the §7.2.2 value podium sync sends on control-plane
 // requests. An empty adapterID (a marketplace render) omits harness. It is
@@ -77,7 +98,7 @@ func ClientHeaderValue(adapterID string) string {
 //
 // Spec: §4.7.10, §4.7.11 (Well-formed requests and records, Request
 // binding), §7.5
-func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryCheck, att *Attestation) ([]materialRecord, error) {
+func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryCheck, requireV3 bool, att *Attestation) ([]materialRecord, error) {
 	client := opts.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: defaultServerTimeout}
@@ -90,9 +111,10 @@ func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryC
 		return nil, fmt.Errorf("sync manifest: %w", err)
 	}
 
-	f := serverFetcher{client: client, base: base, token: opts.Token, clientHeader: clientHeader, check: check}
+	f := serverFetcher{client: client, base: base, token: opts.Token, clientHeader: clientHeader, check: check, requireV3: requireV3}
 	f.attest = att.Checker(attest.HTTPBundleSource{BaseURL: base, Client: client, MaxBytes: att.Limits.MaxBytes,
 		Prepare: func(r *http.Request) { setControlHeaders(r, opts.Token, clientHeader) }})
+	plan := newLayerPlan(opts.Scope, opts.toggleLayers)
 	out := make([]materialRecord, 0, len(list.Artifacts))
 	for _, entry := range list.Artifacts {
 		// Spec: §4.7.11 — an ID that breaks the well-formed rule is refused
@@ -101,14 +123,76 @@ func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryC
 			out = append(out, materialRecord{ID: entry.ID, LayerID: entry.Layer, refusal: err})
 			continue
 		}
-		rec, err := f.fetchServerRecord(ctx, entry.ID, entry.Layer)
+		rec, err := f.fetchEntry(ctx, entry, plan)
 		if err != nil {
-			return nil, fmt.Errorf("load_artifact %s: %w", entry.ID, err)
+			return nil, err
 		}
 		out = append(out, rec)
 	}
 	refuseRepeatedIDs(out)
 	return out, nil
+}
+
+// fetchEntry loads the copy of one sync-manifest entry that the run selects:
+// the layer a toggles.add entry names, then the one layer of the qualified
+// includes that match the ID and hold a copy of it, and otherwise the layer
+// the manifest names. A named layer that holds no copy the caller can see
+// answers registry.not_found and selects nothing, so the next choice
+// applies. Two qualified includes that both select a copy of the ID refuse
+// the run with a *ScopeError, which the CLI reports with exit status 2.
+//
+// Spec: §7.5, §7.5.1 (Layer-qualified includes), §7.5.5
+func (f serverFetcher) fetchEntry(ctx context.Context, entry manifestEntry, plan layerPlan) (materialRecord, error) {
+	if layerID := plan.toggleLayer(entry.ID); layerID != "" {
+		rec, found, err := f.fetchNamed(ctx, entry.ID, layerID)
+		if err != nil || found {
+			return rec, err
+		}
+	}
+	var selected []materialRecord
+	for _, layerID := range plan.qualifiedLayers(entry.ID) {
+		rec, found, err := f.fetchNamed(ctx, entry.ID, layerID)
+		if err != nil {
+			return materialRecord{}, err
+		}
+		if found {
+			selected = append(selected, rec)
+		}
+	}
+	switch len(selected) {
+	case 0:
+	case 1:
+		return selected[0], nil
+	default:
+		return materialRecord{}, &ScopeError{Err: fmt.Errorf("config.invalid: two layer-qualified includes select two layers for %s (%s and %s)",
+			entry.ID, selected[0].LayerID, selected[1].LayerID)}
+	}
+	rec, err := f.fetchServerRecord(ctx, entry.ID, entry.Layer)
+	if err != nil {
+		return materialRecord{}, fmt.Errorf("load_artifact %s: %w", entry.ID, err)
+	}
+	if rec.refusal == nil {
+		rec.Overrides = entry.Overrides
+	}
+	return rec, nil
+}
+
+// fetchNamed loads the copy of id that a qualifier or a toggle names. found
+// is false when the registry answers registry.not_found, which a
+// layer-qualified load answers when the layer holds no copy of the ID that
+// the caller can see (§4.6 Layer-qualified reads). The binding requires the
+// record's layer to be layerID, which the scope filter and the toggles match
+// it by.
+func (f serverFetcher) fetchNamed(ctx context.Context, id, layerID string) (rec materialRecord, found bool, err error) {
+	rec, err = f.fetchServerRecord(ctx, id, layerID)
+	var re *RegistryError
+	if errors.As(err, &re) && re.Code == codeNotFound {
+		return materialRecord{}, false, nil
+	}
+	if err != nil {
+		return materialRecord{}, false, fmt.Errorf("load_artifact %s: %w", version.Reference{ID: id, Layer: layerID}, err)
+	}
+	return rec, true, nil
 }
 
 // refuseRepeatedIDs refuses every record of an ID that the sync manifest
@@ -140,19 +224,23 @@ type serverFetcher struct {
 	token        string
 	clientHeader string
 	check        *sign.DeliveryCheck
+	// requireV3 is the §4.7.10 layer verification setting of the sync.
+	requireV3 bool
 	// attest runs the §4.7.11 attestation check of a loaded record, with
 	// bundles from the registry's bundle endpoint.
 	attest *attest.Checker
 }
 
 // fetchServerRecord loads one artifact over HTTP, verifies it by the §4.7.10
-// procedure, and assembles its record. The body is read only through
+// procedure, and assembles its record. The request names layerID when it is
+// non-empty and asks for a version 3 delivery record, and the binding then
+// requires a version 3 record of that layer. The body is read only through
 // version.ParseLoadResponse and its exact-name member maps, so sync refuses
 // exactly the bodies the MCP server and the SDKs refuse.
 //
-// Spec: §4.7.10, §6.6 step 2, §7.5
+// Spec: §4.7.10, §4.7.11 (Request binding), §6.6 step 2, §7.5
 func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string) (materialRecord, error) {
-	body, err := httpGetBody(ctx, f.client, f.base+"/v1/load_artifact?id="+url.QueryEscape(id), f.token, f.clientHeader)
+	body, err := httpGetBody(ctx, f.client, loadURL(f.base, id, layerID), f.token, f.clientHeader, recordV3Header)
 	if err != nil {
 		return materialRecord{}, err
 	}
@@ -160,10 +248,9 @@ func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string
 	if err != nil {
 		return materialRecord{}, fmt.Errorf("materialize.content_hash_mismatch: %w", err)
 	}
-	if layer, err := servedLayer(served.Members); err != nil {
+	request := attest.Request{ID: id, Layer: layerID, RequireLayerVerification: f.requireV3}
+	if layerID, err = recordLayer(served, layerID); err != nil {
 		return materialRecord{}, err
-	} else if layer != "" {
-		layerID = layer
 	}
 	if err := f.restoreManifestDocument(ctx, &served); err != nil {
 		return materialRecord{}, err
@@ -177,26 +264,57 @@ func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string
 	}
 	// Spec: §4.7.11 — after §4.7.10 step 7 the record answers the request
 	// for id, or it is refused and nothing of it is read.
-	if err := bindServed(id, served.Record); err != nil {
+	if err := bindServed(request, served.Record); err != nil {
 		return materialRecord{ID: id, LayerID: layerID, refusal: err}, nil
 	}
 	rec := recordFromServed(served.Record, id, layerID, resources)
 	checker := f.attest
 	rec.check = func(ctx context.Context) (attest.Result, error) {
-		return checker.Verify(ctx, attest.Delivery{Request: attest.Request{ID: id}, Served: served})
+		return checker.Verify(ctx, attest.Delivery{Request: request, Served: served})
 	}
 	return rec, nil
 }
 
+// recordV3Header is the §7.2 request header with which every sync load asks
+// for a version 3 delivery record. A registry before 0.8.0 ignores it.
+var recordV3Header = map[string]string{"X-Podium-Delivery-Record": "3"}
+
+// loadURL is the §7.2 load request for id, naming layerID in the layer
+// parameter when it is non-empty.
+func loadURL(base, id, layerID string) string {
+	q := url.Values{"id": {id}}
+	if layerID != "" {
+		q.Set("layer", layerID)
+	}
+	return base + "/v1/load_artifact?" + q.Encode()
+}
+
+// recordLayer returns the layer a record lists under: the layer a version 3
+// record frames, which the delivery hash covers; for a version 2 record, the
+// layer member outside the record when it is non-empty; and otherwise the
+// layer the request named or the manifest listed.
+//
+// Spec: §4.7.10, §7.5.3
+func recordLayer(served version.Served, fallback string) (string, error) {
+	if served.Record.RecordVersion == version.DeliveryRecordV3 {
+		return served.Record.Layer, nil
+	}
+	layer, err := servedLayer(served.Members)
+	if err != nil || layer == "" {
+		return fallback, err
+	}
+	return layer, nil
+}
+
 // bindServed applies the §4.7.11 well-formed rule to the resource paths of
-// a served record and the request binding of a latest request for id.
+// a served record and the request binding of req.
 //
 // Spec: §4.7.11 (Well-formed requests and records, Request binding)
-func bindServed(id string, rec version.DeliveryRecord) error {
+func bindServed(req attest.Request, rec version.DeliveryRecord) error {
 	if err := attest.CheckRecordPaths(rec); err != nil {
 		return err
 	}
-	return attest.BindRequest(attest.Request{ID: id}, rec)
+	return attest.BindRequest(req, rec)
 }
 
 // servedLayer reads the layer member by exact name. An absent member or a
@@ -315,7 +433,7 @@ func recordFromServed(rec version.DeliveryRecord, id, layerID string, resources 
 // httpGetJSON issues a bounded GET through httpGetBody and decodes the JSON
 // body into out.
 func httpGetJSON(ctx context.Context, client *http.Client, rawURL, token, clientHeader string, out any) error {
-	body, err := httpGetBody(ctx, client, rawURL, token, clientHeader)
+	body, err := httpGetBody(ctx, client, rawURL, token, clientHeader, nil)
 	if err != nil {
 		return err
 	}
@@ -327,13 +445,18 @@ func httpGetJSON(ctx context.Context, client *http.Client, rawURL, token, client
 // non-empty it is attached as Authorization: Bearer so the registry resolves
 // the caller's identity (§6.3.2 / §14.11). When clientHeader is non-empty it
 // is sent as X-Podium-Client (§7.2.2). Only control-plane requests come
-// through here; fetchBytes follows the links that must not carry it.
-func httpGetBody(ctx context.Context, client *http.Client, rawURL, token, clientHeader string) ([]byte, error) {
+// through here; fetchBytes follows the links that must not carry it. extra
+// holds further request headers, such as the §7.2 delivery record version.
+// A §6.10 envelope is returned as a *RegistryError.
+func httpGetBody(ctx context.Context, client *http.Client, rawURL, token, clientHeader string, extra map[string]string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	setControlHeaders(req, token, clientHeader)
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		// A transport-level failure (the registry could not be reached) is the
@@ -349,7 +472,7 @@ func httpGetBody(ctx context.Context, client *http.Client, rawURL, token, client
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var env errorEnvelope
 		if json.Unmarshal(body, &env) == nil && env.Code != "" {
-			return nil, fmt.Errorf("%s: %s", env.Code, env.Message)
+			return nil, &RegistryError{Code: env.Code, Message: env.Message}
 		}
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -425,10 +548,10 @@ func DecodeServed(ctx context.Context, client *http.Client, token string, body [
 }
 
 // BindServed applies the §4.7.11 well-formed rule to the resource paths of a
-// served record and the request binding of a latest request for id, as a
-// server-source sync does for each record it loads.
+// served record and the request binding of req, as a server-source sync does
+// for each record it loads.
 //
 // Spec: §4.7.11 (Well-formed requests and records, Request binding)
-func BindServed(id string, rec version.DeliveryRecord) error {
-	return bindServed(id, rec)
+func BindServed(req attest.Request, rec version.DeliveryRecord) error {
+	return bindServed(req, rec)
 }

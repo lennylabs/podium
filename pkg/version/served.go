@@ -51,6 +51,8 @@ const (
 	memberInline            = "inline"
 	memberInlineBase64      = "inline_base64"
 	memberStatus            = "status"
+	memberDeliveryRecord    = "delivery_record"
+	memberLayer             = "layer"
 )
 
 // batchStatusOK is the §7.6.2 status of an entry that carries a record.
@@ -250,7 +252,39 @@ func readRecordMembers(m map[string]json.RawMessage) (Served, error) {
 		}
 		*f.dst = v
 	}
+	recordVersion, err := readRecordVersion(m)
+	if err != nil {
+		return Served{}, err
+	}
+	s.Record.RecordVersion = recordVersion
+	if recordVersion == DeliveryRecordV3 {
+		if s.Record.Layer, err = optionalString(m, memberLayer); err != nil {
+			return Served{}, err
+		}
+	}
 	return s, nil
+}
+
+// readRecordVersion reads the delivery_record member that §4.7.10 step 2
+// reads first: an absent or null member is a version 2 record, the number 3
+// is a version 3 record, and any other value is refused. The number is
+// compared by value, so 3.0 and 3e0 are the number 3, as the SDKs read it
+// from their JSON decoders. A version 2 record frames no layer, so the layer
+// member of such a body stays outside the record.
+//
+// Spec: §4.7.10 (Record version negotiation, Verification procedure step 2)
+func readRecordVersion(m map[string]json.RawMessage) (int, error) {
+	raw := m[memberDeliveryRecord]
+	if isAbsent(raw) {
+		return DeliveryRecordV2, nil
+	}
+	t := bytes.TrimSpace(raw)
+	if c := t[0]; c == '-' || (c >= '0' && c <= '9') {
+		if f, err := strconv.ParseFloat(string(t), 64); err == nil && f == DeliveryRecordV3 {
+			return DeliveryRecordV3, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: %s holds a value other than the number 3", ErrMalformedRecord, memberDeliveryRecord)
 }
 
 // readLoadResources reads resources, resources_base64, and large_resources

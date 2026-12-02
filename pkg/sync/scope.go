@@ -58,7 +58,7 @@ func (f ScopeFilter) Apply(records []filesystem.ArtifactRecord) []filesystem.Art
 	}
 	out := make([]filesystem.ArtifactRecord, 0, len(records))
 	for _, rec := range records {
-		if !matchesAny(rec.ID, f.Include) && len(f.Include) > 0 {
+		if len(f.Include) > 0 && !includesRecord(f.Include, rec.ID, rec.Layer.ID) {
 			continue
 		}
 		if matchesAny(rec.ID, f.Exclude) {
@@ -82,7 +82,7 @@ func (f ScopeFilter) filterMaterial(records []materialRecord) []materialRecord {
 	}
 	out := make([]materialRecord, 0, len(records))
 	for _, rec := range records {
-		if len(f.Include) > 0 && !matchesAny(rec.ID, f.Include) {
+		if len(f.Include) > 0 && !includesRecord(f.Include, rec.ID, rec.LayerID) {
 			continue
 		}
 		if matchesAny(rec.ID, f.Exclude) {

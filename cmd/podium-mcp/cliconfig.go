@@ -118,6 +118,12 @@ func applyConfigKV(c *config, key, val string) {
 		c.identityProvider = val
 	case "verify-signatures":
 		c.verifyPolicy = sign.VerificationPolicy(val)
+	case "require-layer-verification":
+		// Spec: §4.7.10 — an empty value counts as unset, so the next
+		// source in the order applies rather than clearing it.
+		if val != "" {
+			c.requireLayerVerificationValue = val
+		}
 	case "signature-provider":
 		c.signatureProvider = val
 	case "oauth-audience":

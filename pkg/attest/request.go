@@ -11,10 +11,25 @@ import (
 )
 
 // Request is what a consumer asked a registry for: the requested ID as the
-// consumer sent it, and the pin as it sent it, empty for latest.
+// consumer sent it, the pin as it sent it, empty for latest, and the raw
+// layer ID it named, empty when it named none.
 type Request struct {
-	ID  string
-	Pin string
+	ID    string
+	Pin   string
+	Layer string
+	// RequireLayerVerification is the consumer's §4.7.10 layer verification
+	// setting. When it is set, the binding refuses a version 2 record on a
+	// request that names no layer, as it does on one that names a layer.
+	RequireLayerVerification bool
+}
+
+// RequiresRecordV3 reports whether the binding refuses a version 2 delivery
+// record for r: the request names a layer, or the consumer's layer
+// verification setting is true.
+//
+// Spec: §4.7.10 (Record version negotiation), §4.7.11 (Request binding)
+func (r Request) RequiresRecordV3() bool {
+	return r.Layer != "" || r.RequireLayerVerification
 }
 
 // CheckRequestedID applies the §4.7.11 well-formed rule to a requested ID.
@@ -115,17 +130,44 @@ func isControl(r rune) bool {
 
 // BindRequest applies the §4.7.11 request binding to a record that the
 // §4.7.10 procedure verified: the served ID equals the requested ID byte for
-// byte, and the served version or content hash meets the pin as the
-// registry's own pin rule reads it. A failure is a
-// materialize.request_mismatch Failure with the constraint id, version, or
-// content_hash, which no mode reduces to a warning.
+// byte, the served version or content hash meets the pin as the registry's
+// own pin rule reads it, the record is of version 3 where the request names
+// a layer or the consumer requires layer verification, and the layer a
+// version 3 record frames equals a layer the request names. A failure is a
+// materialize.request_mismatch Failure with the constraint id, version,
+// content_hash, delivery_record, or layer, which no mode reduces to a
+// warning.
 //
 // Spec: §4.7.11 (Request binding)
 func BindRequest(req Request, rec version.DeliveryRecord) error {
 	if rec.ID != req.ID {
 		return fail(CodeRequestMismatch, ConstraintID, "the served ID differs from the requested ID", nil)
 	}
-	return bindPin(req.Pin, rec)
+	if err := bindPin(req.Pin, rec); err != nil {
+		return err
+	}
+	return bindLayer(req, rec)
+}
+
+// bindLayer applies the two layer conditions of the binding. A version 2
+// record attests no layer, so a request that needs one refuses it, and the
+// message names the cause the spec gives: a registry before 0.8.0, which
+// serves no version 3 record. A party that strips the request header
+// downgrades the answer the same way.
+//
+// Spec: §4.7.10 (Record version negotiation, Layer verification setting),
+// §4.7.11 (Request binding)
+func bindLayer(req Request, rec version.DeliveryRecord) error {
+	if req.RequiresRecordV3() && rec.RecordVersion != version.DeliveryRecordV3 {
+		f := fail(CodeRequestMismatch, ConstraintDeliveryRecord,
+			"the registry served a version 2 delivery record, which attests no layer; it serves no version 3 record because it runs a release before 0.8.0", nil)
+		f.details = map[string]any{"served": version.DeliveryRecordV2, "required": version.DeliveryRecordV3}
+		return f
+	}
+	if req.Layer != "" && rec.Layer != req.Layer {
+		return fail(CodeRequestMismatch, ConstraintLayer, "the served layer differs from the requested layer", nil)
+	}
+	return nil
 }
 
 // bindPin compares the served version or content hash with pin. A pin is
@@ -205,21 +247,30 @@ func servedNumbers(v string) ([3]string, bool) {
 	return out, true
 }
 
+// BatchRequest is what a §7.6.2 batch request asked for: the IDs, an ID
+// once for each time the request lists it; the version_pins and layer_pins
+// maps; and the consumer's §4.7.10 layer verification setting.
+type BatchRequest struct {
+	IDs                      []string
+	Pins                     map[string]string
+	LayerPins                map[string]string
+	RequireLayerVerification bool
+}
+
 // BindBatch applies the §4.7.11 rule for batch entries to the entries of a
-// §7.6.2 batch response: requested lists the IDs of the request, an ID once
-// for each time the request lists it, and pins maps an ID to its
-// version_pins value. It returns one error for each entry, nil for an entry
+// §7.6.2 batch response: req lists the IDs of the request with the pin and
+// the requested layer of each. It returns one error for each entry, nil for an entry
 // that is not ok and for an ok entry that answers the request. An ok entry
 // whose id the request does not list, and each ok entry whose id occurs in
 // more ok entries than the request lists it, fail with the constraint
 // batch_entry; every other ok entry is bound by BindRequest under its ID's
-// pin. A requested ID that no entry answers is withheld, which the caller
-// reports.
+// pin and requested layer. A requested ID that no entry answers is
+// withheld, which the caller reports.
 //
 // Spec: §4.7.11 (Batch entries), §7.6.2
-func BindBatch(requested []string, pins map[string]string, entries []version.BatchEntry) []error {
+func BindBatch(req BatchRequest, entries []version.BatchEntry) []error {
 	want := map[string]int{}
-	for _, id := range requested {
+	for _, id := range req.IDs {
 		want[id]++
 	}
 	got := map[string]int{}
@@ -238,7 +289,8 @@ func BindBatch(requested []string, pins map[string]string, entries []version.Bat
 			out[i] = fail(CodeRequestMismatch, ConstraintBatchEntry, "the entry answers no requested ID, or repeats one", nil)
 			continue
 		}
-		out[i] = BindRequest(Request{ID: id, Pin: pins[id]}, e.Served.Record)
+		out[i] = BindRequest(Request{ID: id, Pin: req.Pins[id], Layer: req.LayerPins[id],
+			RequireLayerVerification: req.RequireLayerVerification}, e.Served.Record)
 	}
 	return out
 }

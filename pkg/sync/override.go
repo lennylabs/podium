@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // Errors related to override / save-as / profile edit.
@@ -27,9 +29,11 @@ type OverrideOptions struct {
 	// (Options.LockStaleAfter).
 	LockStaleAfter time.Duration
 	Target         string
-	// Add IDs to materialize on top of the resolved profile.
+	// Add IDs to materialize on top of the resolved profile. An entry may
+	// name a layer as <id>@layer:<layer-ref> (§7.5.5).
 	Add []string
-	// Remove IDs to drop from the resolved profile.
+	// Remove IDs to drop from the resolved profile. Each is a bare ID,
+	// because a target holds one copy of an ID.
 	Remove []string
 	// Reset clears every toggle, equivalent to a manual sync.
 	Reset bool
@@ -50,6 +54,10 @@ type OverrideOptions struct {
 	AdapterRegistry *adapter.Registry
 	OverlayPath     string
 	HTTPClient      *http.Client
+	// Token is the caller credential of the re-materialization's
+	// server-source requests (Options.Token), so an override that adds a
+	// copy from a layer only the caller can see reaches it.
+	Token string
 	// Delivery resolves the §4.7.10 delivery check of the re-materialization's
 	// server-source load. It is copied into the Run call, so a resolution
 	// refusal arrives after the toggle change is written (§7.5).
@@ -61,6 +69,9 @@ type OverrideOptions struct {
 	// Attestation is copied into the re-materialization's Run call, so an
 	// override checks the records it writes as a sync does (§7.5).
 	Attestation AttestationFunc
+	// LayerVerification is copied into the re-materialization's Run call,
+	// so an override applies the §4.7.10 layer verification setting.
+	LayerVerification LayerVerificationFunc
 }
 
 // OverrideResult is what Override returns: the new lock state, whether
@@ -97,9 +108,17 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 	if opts.Clock == nil {
 		opts.Clock = clock.Real{}
 	}
-	for _, id := range append(opts.Add, opts.Remove...) {
+	adds, err := parseAdds(opts.Add)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range opts.Remove {
 		if id == "" {
 			return nil, fmt.Errorf("%w: empty id", ErrInvalidArtifactID)
+		}
+		// Spec: §7.5.5 — --remove takes a bare ID.
+		if strings.Contains(id, "@") {
+			return nil, fmt.Errorf("%w: --remove %q takes a bare ID, because a target holds one copy of an ID", ErrInvalidArtifactID, id)
 		}
 	}
 	// Spec: §7.5.3 — a lock that cannot be read, such as one that does not
@@ -128,27 +147,33 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 	// "Already materialized" is the set in the lock's artifacts list, minus any
 	// pending removal: an ID slated for removal is not currently on disk, so
 	// re-adding it is a real operation rather than a redundant no-op.
-	materialized := map[string]bool{}
+	materialized := map[string]string{}
 	for _, a := range lock.Artifacts {
-		materialized[a.ID] = true
+		materialized[a.ID] = a.Layer
 	}
 	pendingRemove := map[string]bool{}
 	for _, t := range lock.Toggles.Remove {
 		pendingRemove[t.ID] = true
 	}
 
-	for _, id := range opts.Add {
+	for _, add := range adds {
+		id := add.ID
 		// spec: §7.5.5 — "running --add on something already materialized is a
-		// no-op with a warning." An ID already in toggles.add, or already in the
-		// resolved/materialized set (and not pending removal), is redundant: skip
-		// the toggle so it does not survive into a later save-as as a stray
-		// pinned include, and surface a warning.
-		if alreadyAdded(lock.Toggles.Add, id) || (materialized[id] && !pendingRemove[id]) {
-			warnings = append(warnings, fmt.Sprintf("%q is already materialized; --add is a no-op", id))
+		// no-op with a warning." An ID already in toggles.add with the same
+		// layer, or already in the resolved/materialized set (and not pending
+		// removal) from the layer the add names, is redundant: skip the toggle
+		// so it does not survive into a later save-as as a stray pinned
+		// include, and surface a warning.
+		layerOnDisk, onDisk := materialized[id]
+		if addedAs(lock.Toggles.Add, add) || (onDisk && !pendingRemove[id] && (add.Layer == "" || add.Layer == layerOnDisk)) {
+			warnings = append(warnings, fmt.Sprintf("%q is already materialized; --add is a no-op", add.String()))
 			continue
 		}
-		lock.Toggles.Add = append(lock.Toggles.Add, LockToggle{
+		// A target holds one copy of an ID, so an add replaces an earlier
+		// toggle of the ID that names another layer.
+		lock.Toggles.Add = append(removeToggleByID(lock.Toggles.Add, id), LockToggle{
 			ID:      id,
+			Layer:   add.Layer,
 			AddedAt: now,
 		})
 		changed = true
@@ -179,17 +204,19 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 	var remat *Result
 	if !opts.DryRun && opts.RegistryPath != "" {
 		res, err := Run(Options{
-			LockStaleAfter:  opts.LockStaleAfter,
-			RegistryPath:    opts.RegistryPath,
-			Target:          opts.Target,
-			AdapterID:       opts.AdapterID,
-			AdapterRegistry: opts.AdapterRegistry,
-			OverlayPath:     opts.OverlayPath,
-			HTTPClient:      opts.HTTPClient,
-			Delivery:        opts.Delivery,
-			OnUnparseable:   opts.OnUnparseable,
-			Attestation:     opts.Attestation,
-			Profile:         string(lock.Profile),
+			LockStaleAfter:    opts.LockStaleAfter,
+			RegistryPath:      opts.RegistryPath,
+			Target:            opts.Target,
+			AdapterID:         opts.AdapterID,
+			AdapterRegistry:   opts.AdapterRegistry,
+			OverlayPath:       opts.OverlayPath,
+			HTTPClient:        opts.HTTPClient,
+			Token:             opts.Token,
+			Delivery:          opts.Delivery,
+			LayerVerification: opts.LayerVerification,
+			OnUnparseable:     opts.OnUnparseable,
+			Attestation:       opts.Attestation,
+			Profile:           string(lock.Profile),
 			Scope: ScopeFilter{
 				Include: lock.Scope.Include,
 				Exclude: lock.Scope.Exclude,
@@ -217,6 +244,39 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 		out.Dropped = remat.Dropped
 	}
 	return out, nil
+}
+
+// parseAdds parses the --add arguments. Each is a canonical ID, optionally
+// followed by a §4.2 layer qualifier in the canonical encoding; a pin or a
+// malformed qualifier is refused with ErrInvalidArtifactID.
+//
+// Spec: §7.5.5, §4.2 (Layer-qualified references)
+func parseAdds(args []string) ([]version.Reference, error) {
+	out := make([]version.Reference, 0, len(args))
+	for _, arg := range args {
+		if arg == "" {
+			return nil, fmt.Errorf("%w: empty id", ErrInvalidArtifactID)
+		}
+		ref, err := version.ParseReference(arg)
+		if err != nil {
+			return nil, fmt.Errorf("%w: --add %q: %v", ErrInvalidArtifactID, arg, err)
+		}
+		if ref.Pin != "" {
+			return nil, fmt.Errorf("%w: --add %q names a version; --add takes an ID and an optional layer qualifier", ErrInvalidArtifactID, arg)
+		}
+		out = append(out, ref)
+	}
+	return out, nil
+}
+
+// addedAs reports whether toggles.add already holds add with the same layer.
+func addedAs(toggles []LockToggle, add version.Reference) bool {
+	for _, t := range toggles {
+		if t.ID == add.ID && t.Layer == add.Layer {
+			return true
+		}
+	}
+	return false
 }
 
 // alreadyAdded reports whether id appears in the toggle list.
@@ -301,8 +361,10 @@ func SaveAs(opts SaveAsOptions) (*SaveAsResult, error) {
 		Exclude: append([]string(nil), lock.Scope.Exclude...),
 		Type:    append([]string(nil), lock.Scope.Type...),
 	}
+	// Spec: §7.5.6 — a toggle that records a layer becomes an include
+	// pinned to the ID and followed by the layer qualifier.
 	for _, t := range lock.Toggles.Add {
-		prof.Include = append(prof.Include, t.ID)
+		prof.Include = append(prof.Include, version.Reference{ID: t.ID, Layer: t.Layer}.String())
 	}
 	for _, t := range lock.Toggles.Remove {
 		prof.Exclude = append(prof.Exclude, t.ID)

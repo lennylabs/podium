@@ -114,8 +114,9 @@ func (s LockSigner) String() string {
 }
 
 // LockVersion is the version of the lock format this release writes.
-// Version 2 adds the attestation members of an entry (§7.5.3). A lock of
-// version 1, or one that records no version, is read as before.
+// Version 2 adds the attestation members of an entry and the layer of a
+// toggles.add entry (§7.5.3). A lock of version 1, or one that records no
+// version, is read as before.
 const LockVersion = 2
 
 // LockToggles tracks ephemeral overrides applied since the last full
@@ -125,9 +126,14 @@ type LockToggles struct {
 	Remove []LockToggle `yaml:"remove,omitempty"`
 }
 
-// LockToggle is one entry in toggles.add or toggles.remove.
+// LockToggle is one entry in toggles.add or toggles.remove. Layer is the
+// raw layer ID a toggles.add entry names when the podium sync override --add
+// that recorded it named one (§7.5.3), and is absent otherwise. A release
+// that knows only lock version 1 ignores it and reads the toggle as a bare
+// ID.
 type LockToggle struct {
 	ID        string    `yaml:"id"`
+	Layer     string    `yaml:"layer,omitempty"`
 	Version   string    `yaml:"version,omitempty"`
 	AddedAt   time.Time `yaml:"added_at,omitempty"`
 	RemovedAt time.Time `yaml:"removed_at,omitempty"`

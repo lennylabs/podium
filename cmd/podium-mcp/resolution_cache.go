@@ -16,27 +16,33 @@ import (
 	bolt "go.etcd.io/bbolt"
 
 	"github.com/lennylabs/podium/internal/revmark"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // resolutionCache is the §6.5 (id, version) resolution index. It is backed by
 // an embedded BoltDB file, satisfying the §6.5 "Index DB: BoltDB or SQLite"
 // requirement; the content cache remains a content-addressed directory tree.
 //
-// Two key kinds live in the bucket, each under the scope of the registry and
-// identity that resolved it (scope below):
+// The bucket maps a reference to the copy it resolved to (§4.6 Same-ID
+// copies), each key under the scope of the registry and identity that
+// resolved it (scope below). <ref> is the §4.2 layer reference of the copy,
+// which is the reserved component @ for a version 2 answer:
 //
-//   - <scope>|id@latest    → {ResolvedVersion: semver, FetchedAt}   (§6.5 "(id, "latest") → semver")
-//   - <scope>|id@<semver>  → {ContentHash, FetchedAt}               (immutable content pin)
+//   - <scope>|id@latest              → {ResolvedVersion, Layer: <ref>, FetchedAt}   30-second TTL
+//   - <scope>|id@<pin>               → {Layer: <ref>, ContentHash, FetchedAt}       30-second TTL
+//   - <scope>|id@layer:<ref>@latest  → {ResolvedVersion, FetchedAt}                 30-second TTL
+//   - <scope>|id@layer:<ref>@<pin>   → {ContentHash, FetchedAt}                     immutable for an exact pin
 //
-// A `latest` lookup chains id@latest → semver → id@semver → content_hash. The
-// latest entry carries the fetch timestamp so the §6.5 30-second TTL can treat
-// a stale `latest` resolution as a miss and fall through to the registry.
+// A bare `latest` lookup chains id@latest → (layer, semver) →
+// id@layer:<ref>@semver → content_hash. The serving layer of a bare reference
+// can change, so both bare kinds expire. An entry an earlier release wrote
+// holds no layer and is a miss.
 //
 // A second bucket, revmark.Bucket(), holds the §6.5 revision marks: per
-// credential scope, registry, and artifact ID (revmark.Key), the highest
-// artifact_revision accepted for a `latest` load under that scope, stored as
-// decimal Unix microseconds. The marks are consumer-side state, so the §7.2.1
-// timestamp encoding does not govern them.
+// credential scope, registry, artifact ID, and layer (revmark.Key), the
+// highest artifact_revision accepted for a `latest` load under that scope
+// that the layer served, stored as decimal Unix microseconds. The marks are
+// consumer-side state, so the §7.2.1 timestamp encoding does not govern them.
 type resolutionCache struct {
 	// mu serializes every bucket access and both maps below. A mark is read
 	// and advanced in one critical section, so two concurrent loads cannot
@@ -54,6 +60,10 @@ type resolutionCache struct {
 	// accepted in that session. They are always in memory, because a session
 	// does not outlive the process that recorded its registry pin.
 	sessions map[sessionMarkKey]uint64
+	// servingLayers holds, per registry, artifact ID, and mark scope, the
+	// layer of the previous accepted version 3 answer to a `latest` request
+	// that named no layer, which the layer-change log line compares with.
+	servingLayers map[string]string
 	// observe, when set, receives one call per Resolve reporting whether the
 	// lookup hit (true) or missed (false). It feeds the §13.8
 	// podium_cache_hits_total / podium_cache_misses_total counters. Calls
@@ -126,15 +136,19 @@ type sessionMarkKey struct {
 
 // resolutionEntry is the value stored under a resolution key. A latest entry
 // records the resolved semver (§6.5); a version entry records the content hash.
-// FetchedAt stamps when the resolution was last confirmed, backing the TTL.
+// Layer is the layer reference of the copy a bare reference resolved to, nil
+// on a layer-qualified key, whose key names the layer, and on an entry an
+// earlier release wrote. FetchedAt stamps when the resolution was last
+// confirmed, backing the TTL.
 type resolutionEntry struct {
 	ResolvedVersion string    `json:"resolved_version,omitempty"`
+	Layer           *string   `json:"layer,omitempty"`
 	ContentHash     string    `json:"content_hash,omitempty"`
 	FetchedAt       time.Time `json:"fetched_at"`
 }
 
 func newResolutionCache(cacheDir string) *resolutionCache {
-	r := &resolutionCache{mem: map[string]storedMark{}, sessions: map[sessionMarkKey]uint64{}, touchGap: markUseInterval}
+	r := &resolutionCache{mem: map[string]storedMark{}, sessions: map[sessionMarkKey]uint64{}, servingLayers: map[string]string{}, touchGap: markUseInterval}
 	if cacheDir == "" {
 		return r
 	}
@@ -203,6 +217,20 @@ func resolutionKey(scope, id, version string) string {
 	}
 	return k
 }
+
+// copyKey is the lookup key of version, empty for latest, of the copy of
+// layerRef: <scope>|<id>@layer:<layerRef>@<version>. A layer-qualified
+// reference reads it directly, and a bare reference reaches it through the
+// layer its own entry records. No layer reference holds @, so the key of
+// one copy never reads as the key of another.
+//
+// Spec: §6.5 (Resolution cache)
+func copyKey(scope, id, layerRef, version string) string {
+	return resolutionKey(scope, id+"@"+version2Layer+layerRef, version)
+}
+
+// version2Layer is the qualifier text of a copy key.
+const version2Layer = "layer:"
 
 func (r *resolutionCache) putEntry(key string, e resolutionEntry) {
 	if r == nil || r.db == nil {
@@ -384,6 +412,22 @@ func (r *resolutionCache) touchMemLocked(key string, used uint64) {
 	}
 }
 
+// refreshKey restarts the TTL of the resolution entry under key, as a
+// revalidated delivery of a pin whose entry expires does. A missing entry is
+// left alone.
+//
+// Spec: §6.5 (Resolution cache)
+func (r *resolutionCache) refreshKey(key string, now time.Time) {
+	if r == nil || r.db == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_ = r.db.Update(func(tx *bolt.Tx) error {
+		return refreshEntry(tx.Bucket(resolutionBucket), []byte(key), now)
+	})
+}
+
 // refreshEntry restarts the TTL of the resolution entry under key in b. A
 // missing or unreadable entry is left alone.
 func refreshEntry(b *bolt.Bucket, key []byte, now time.Time) error {
@@ -412,6 +456,15 @@ func refreshEntry(b *bolt.Bucket, key []byte, now time.Time) error {
 //
 // Spec: §6.5 (Revision marks)
 func (r *resolutionCache) refreshLatestAndTouch(scope, id string, k revmark.Key, now time.Time) {
+	r.refreshAndTouch(resolutionKey(scope, id, ""), k, now)
+}
+
+// refreshAndTouch restarts the TTL of the resolution entry under key after a
+// revalidated delivery and records the delivery as a use of the mark k
+// names, in one index transaction.
+//
+// Spec: §6.5 (Resolution cache, Revision marks)
+func (r *resolutionCache) refreshAndTouch(key string, k revmark.Key, now time.Time) {
 	if r == nil {
 		return
 	}
@@ -424,7 +477,7 @@ func (r *resolutionCache) refreshLatestAndTouch(scope, id string, k revmark.Key,
 	}
 	_ = r.db.Update(func(tx *bolt.Tx) error {
 		return errors.Join(
-			refreshEntry(tx.Bucket(resolutionBucket), []byte(resolutionKey(scope, id, "")), now),
+			refreshEntry(tx.Bucket(resolutionBucket), []byte(key), now),
 			touchStored(tx.Bucket(revmark.Bucket()), k.Encode(), used, r.touchGap),
 		)
 	})
@@ -478,18 +531,26 @@ func (r *resolutionCache) PutLatestAdvancing(k revmark.Key, session, id, version
 	// a keychain read, and it touches no state mu guards. An unreadable
 	// credential records no resolution and still advances the mark.
 	scope, ok := r.currentScope()
-	r.putLatestAdvancing(scope, ok, k, session, id, version, contentHash, revision, now)
+	r.putLatestAdvancing(scope, ok, false, k, session, id, version, contentHash, revision, now)
 }
 
 // PutLatestAdvancingIn is PutLatestAdvancing under the scope of the
 // credential the registry call sent (writeScope).
 func (r *resolutionCache) PutLatestAdvancingIn(scope string, k revmark.Key, session, id, version, contentHash string, revision uint64, now time.Time) {
-	r.putLatestAdvancing(scope, true, k, session, id, version, contentHash, revision, now)
+	r.putLatestAdvancing(scope, true, false, k, session, id, version, contentHash, revision, now)
+}
+
+// putQualifiedLatestIn is PutLatestAdvancingIn for a `latest` request that
+// named the layer of k: the entries go to the copy keys of that layer.
+//
+// Spec: §6.5 (Resolution cache)
+func (r *resolutionCache) putQualifiedLatestIn(scope string, k revmark.Key, session, id, version, contentHash string, revision uint64, now time.Time) {
+	r.putLatestAdvancing(scope, true, true, k, session, id, version, contentHash, revision, now)
 }
 
 // putLatestAdvancing advances the mark and, when record is set, records the
 // `latest` resolution entries under scope.
-func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmark.Key, session, id, version, contentHash string, revision uint64, now time.Time) {
+func (r *resolutionCache) putLatestAdvancing(scope string, record, qualified bool, k revmark.Key, session, id, version, contentHash string, revision uint64, now time.Time) {
 	if r == nil {
 		return
 	}
@@ -515,7 +576,7 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 		r.mem[string(key)] = stored
 		return
 	}
-	entries, err := latestEntries(scope, id, version, contentHash, now)
+	entries, err := latestEntries(scope, id, qualified, k.Layer, version, contentHash, now)
 	if err != nil {
 		return
 	}
@@ -552,6 +613,105 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record bool, k revmar
 	})
 }
 
+// markScopeOf returns the credential scope of an encoded mark key, empty for
+// a key in an earlier form.
+func markScopeOf(encoded string) string {
+	k, _ := revmark.DecodeKey([]byte(encoded))
+	return k.Scope
+}
+
+// ReferenceAnyLayer returns the value a fresh version 2 `latest` answer for
+// k's registry, artifact ID, and scope is compared with. A version 2 answer
+// attests no layer, so it is compared with the greatest session reference
+// the session holds for the artifact under the scope across every layer,
+// the reserved layer included, when the session holds one, and otherwise
+// with the greatest mark of the scope across every layer. A stored mark that
+// does not parse is deleted and counts as absent.
+//
+// Spec: §6.5 (Revision marks)
+func (r *resolutionCache) ReferenceAnyLayer(k revmark.Key, session string) (uint64, bool) {
+	if r == nil {
+		return 0, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ref, ok := r.greatestSessionLocked(k, session); ok {
+		return ref, true
+	}
+	var keys [][]byte
+	if r.db == nil {
+		for key := range r.mem {
+			keys = append(keys, []byte(key))
+		}
+	} else {
+		_ = r.db.View(func(tx *bolt.Tx) error {
+			b := tx.Bucket(revmark.Bucket())
+			if b == nil {
+				return nil
+			}
+			prefix := k.ArtifactPrefix()
+			c := b.Cursor()
+			for key, _ := c.Seek(prefix); key != nil && bytes.HasPrefix(key, prefix); key, _ = c.Next() {
+				keys = append(keys, append([]byte(nil), key...))
+			}
+			return nil
+		})
+	}
+	var best uint64
+	found := false
+	for _, key := range keys {
+		if !sameArtifactScope(key, k) {
+			continue
+		}
+		if mark, ok := r.readMarkLocked(key); ok && (!found || mark > best) {
+			best, found = mark, true
+		}
+	}
+	return best, found
+}
+
+// greatestSessionLocked returns the greatest session reference of session
+// for k's registry, artifact ID, and scope across every layer. The caller
+// holds r.mu.
+func (r *resolutionCache) greatestSessionLocked(k revmark.Key, session string) (uint64, bool) {
+	var best uint64
+	found := false
+	for sk, ref := range r.sessions {
+		if sk.session == session && sameArtifactScope([]byte(sk.mark), k) && (!found || ref > best) {
+			best, found = ref, true
+		}
+	}
+	return best, found
+}
+
+// sameArtifactScope reports whether encoded is a mark key of the current form
+// with k's registry, artifact ID, and scope, of any layer.
+func sameArtifactScope(encoded []byte, k revmark.Key) bool {
+	d, ok := revmark.DecodeKey(encoded)
+	return ok && d.Registry == k.Registry && d.ArtifactID == k.ArtifactID && d.Scope == k.Scope
+}
+
+// noteServingLayer records layer as the serving layer of the accepted
+// version 3 `latest` answer under k's registry, artifact ID, and scope, and
+// returns the layer of the previous such answer when it differs, so the
+// caller logs the move between copies.
+//
+// Spec: §6.5 (Revision marks)
+func (r *resolutionCache) noteServingLayer(k revmark.Key, layer string) (previous string, changed bool) {
+	if r == nil {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := k.Registry + "\x00" + k.ArtifactID + "\x00" + k.Scope
+	previous, seen := r.servingLayers[key]
+	if r.servingLayers == nil {
+		r.servingLayers = map[string]string{}
+	}
+	r.servingLayers[key] = layer
+	return previous, seen && previous != layer
+}
+
 // heldMark is one mark the cap weighs: its key and when it was last used.
 type heldMark struct {
 	key     string
@@ -565,10 +725,10 @@ type heldMark struct {
 // choice is deterministic.
 //
 // Spec: §6.5 (Revision marks)
-func evictionVictim(held []heldMark, prefix string) int {
+func evictionVictim(held []heldMark) int {
 	victim := 0
 	for i, m := range held {
-		mo, vo := opaqueMarkScope(m.key[len(prefix):]), opaqueMarkScope(held[victim].key[len(prefix):])
+		mo, vo := opaqueMarkScope(markScopeOf(m.key)), opaqueMarkScope(markScopeOf(held[victim].key))
 		switch {
 		case mo != vo:
 			if mo {
@@ -596,11 +756,16 @@ func capMarks(b *bolt.Bucket, prefix []byte, del func(*bolt.Bucket, []byte) erro
 	var held []heldMark
 	c := b.Cursor()
 	for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
+		// A mark in an earlier key form is never read and does not count
+		// toward the cap (§6.5).
+		if _, ok := revmark.DecodeKey(k); !ok {
+			continue
+		}
 		m, _ := parseMark(v)
 		held = append(held, heldMark{key: string(k), written: m.written})
 	}
 	for len(held) >= revmark.MaxMarksPerArtifact {
-		i := evictionVictim(held, string(prefix))
+		i := evictionVictim(held)
 		if err := del(b, []byte(held[i].key)); err != nil {
 			return err
 		}
@@ -621,21 +786,30 @@ func capMemMarks(mem map[string]storedMark, prefix []byte) {
 		}
 	}
 	for len(held) >= revmark.MaxMarksPerArtifact {
-		i := evictionVictim(held, string(prefix))
+		i := evictionVictim(held)
 		delete(mem, held[i].key)
 		held = append(held[:i], held[i+1:]...)
 	}
 }
 
 // latestEntries returns the encoded resolution entries a `latest` resolution
-// writes, keyed by resolution key.
-func latestEntries(scope, id, version, contentHash string, now time.Time) (map[string][]byte, error) {
+// of the copy of layerRef writes, keyed by resolution key. A bare request
+// records the layer on its latest entry; a qualified request's latest key
+// names the layer. Both chain to the copy key of the resolved version.
+func latestEntries(scope, id string, qualified bool, layerRef, version, contentHash string, now time.Time) (map[string][]byte, error) {
 	want := map[string]resolutionEntry{}
-	if version == "" {
-		want[resolutionKey(scope, id, "")] = resolutionEntry{ContentHash: contentHash, FetchedAt: now}
+	latestKey := resolutionKey(scope, id, "")
+	var layer *string
+	if qualified {
+		latestKey = copyKey(scope, id, layerRef, "")
 	} else {
-		want[resolutionKey(scope, id, "")] = resolutionEntry{ResolvedVersion: version, FetchedAt: now}
-		want[resolutionKey(scope, id, version)] = resolutionEntry{ContentHash: contentHash, FetchedAt: now}
+		layer = &layerRef
+	}
+	if version == "" {
+		want[latestKey] = resolutionEntry{ContentHash: contentHash, Layer: layer, FetchedAt: now}
+	} else {
+		want[latestKey] = resolutionEntry{ResolvedVersion: version, Layer: layer, FetchedAt: now}
+		want[copyKey(scope, id, layerRef, version)] = resolutionEntry{ContentHash: contentHash, FetchedAt: now}
 	}
 	out := make(map[string][]byte, len(want))
 	for k, e := range want {
@@ -648,17 +822,26 @@ func latestEntries(scope, id, version, contentHash string, now time.Time) (map[s
 	return out, nil
 }
 
-// PutVersion records a pinned (id, version) → content_hash resolution. Pinned
-// versions are immutable, so the entry never expires.
+// PutVersion records a bare pinned (id, version) → content_hash resolution
+// of a version 2 answer, under the lookup scope.
 func (r *resolutionCache) PutVersion(id, version, contentHash string, now time.Time) {
 	if scope, ok := r.currentScope(); ok {
-		r.putVersionIn(scope, id, version, contentHash, now)
+		r.putVersionIn(scope, id, false, revmark.ReservedLayer, version, contentHash, now)
 	}
 }
 
-// putVersionIn records a pinned resolution under scope.
-func (r *resolutionCache) putVersionIn(scope, id, version, contentHash string, now time.Time) {
-	r.putEntry(resolutionKey(scope, id, version), resolutionEntry{ContentHash: contentHash, FetchedAt: now})
+// putVersionIn records a pinned resolution of the copy of layerRef under
+// scope: on the bare key with the layer when the request named no layer,
+// because the serving layer of a bare pin can change, and on the copy key
+// otherwise.
+//
+// Spec: §6.5 (Resolution cache)
+func (r *resolutionCache) putVersionIn(scope, id string, qualified bool, layerRef, version, contentHash string, now time.Time) {
+	if qualified {
+		r.putEntry(copyKey(scope, id, layerRef, version), resolutionEntry{ContentHash: contentHash, FetchedAt: now})
+		return
+	}
+	r.putEntry(resolutionKey(scope, id, version), resolutionEntry{ContentHash: contentHash, Layer: &layerRef, FetchedAt: now})
 }
 
 // RefreshLatest bumps the (id, "latest") entry's fetch timestamp after a
@@ -682,12 +865,26 @@ func (r *resolutionCache) refreshLatestIn(scope, id string, now time.Time) {
 	r.putEntry(key, e)
 }
 
-// Resolve returns the cached content hash for (id, version). For a `latest`
-// request (version=""), a resolution older than ttl is treated as a miss unless
-// allowStale is set: offline-only mode and the degraded-network fallback serve
-// a stale `latest` because they cannot refresh it. Pinned versions are
-// immutable and never expire.
+// Resolve returns the cached content hash for a bare (id, version), the
+// reference a request that names no layer resolves.
 func (r *resolutionCache) Resolve(id, version string, now time.Time, ttl time.Duration, allowStale bool) (hash string, hit bool) {
+	hash, _, hit = r.resolveCopy(id, version, "", now, ttl, allowStale)
+	return hash, hit
+}
+
+// resolveCopy returns the cached content hash for (id, version) and the
+// layer reference of the copy it belongs to, which names the copy's
+// delivery directory. layerRef is the layer reference a qualified request
+// names, empty for a bare request. A `latest` entry, and a bare or
+// layer-qualified pin other than an exact version or a content hash, older
+// than ttl is a miss unless allowStale is set: offline-only mode and the
+// degraded-network fallback serve a stale entry because they cannot refresh
+// it. A layer-qualified exact version or content hash is immutable and never
+// expires. A bare entry that records no layer, which an earlier release
+// wrote, is a miss.
+//
+// Spec: §6.5 (Resolution cache)
+func (r *resolutionCache) resolveCopy(id, version, layerRef string, now time.Time, ttl time.Duration, allowStale bool) (hash, copyRef string, hit bool) {
 	// §13.8: report the lookup outcome once, on the way out, but only when the
 	// cache is operational so a disabled cache does not inflate the miss count.
 	if r != nil && r.db != nil && r.observe != nil {
@@ -695,30 +892,43 @@ func (r *resolutionCache) Resolve(id, version string, now time.Time, ttl time.Du
 	}
 	scope, readable := r.currentScope()
 	if !readable {
-		return "", false
+		return "", "", false
 	}
-	e, ok := r.getEntry(resolutionKey(scope, id, version))
+	key, copyRef := copyKey(scope, id, layerRef, version), layerRef
+	if layerRef == "" {
+		key = resolutionKey(scope, id, version)
+	}
+	e, ok := r.getEntry(key)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
-	if version == "" {
-		if !allowStale && ttl > 0 && now.Sub(e.FetchedAt) > ttl {
-			return "", false
+	if layerRef == "" {
+		if e.Layer == nil {
+			return "", "", false
 		}
-		if e.ContentHash != "" {
-			return e.ContentHash, true
-		}
-		if e.ResolvedVersion != "" {
-			if ve, ok := r.getEntry(resolutionKey(scope, id, e.ResolvedVersion)); ok && ve.ContentHash != "" {
-				return ve.ContentHash, true
-			}
-		}
-		return "", false
+		copyRef = *e.Layer
+	}
+	expires := version == "" || layerRef == "" || !immutablePin(version)
+	if expires && !allowStale && ttl > 0 && now.Sub(e.FetchedAt) > ttl {
+		return "", "", false
 	}
 	if e.ContentHash != "" {
-		return e.ContentHash, true
+		return e.ContentHash, copyRef, true
 	}
-	return "", false
+	if version == "" && e.ResolvedVersion != "" {
+		if ve, ok := r.getEntry(copyKey(scope, id, copyRef, e.ResolvedVersion)); ok && ve.ContentHash != "" {
+			return ve.ContentHash, copyRef, true
+		}
+	}
+	return "", "", false
+}
+
+// immutablePin reports whether a pin names one version of a copy for good:
+// an exact version, a registry-assigned version, or a content hash. A range
+// pin resolves afresh as the copy gains versions.
+func immutablePin(pin string) bool {
+	p, err := version.ParsePin(pin)
+	return err == nil && (p.Kind == version.PinExact || p.Kind == version.PinContentHash)
 }
 
 // Len returns the number of cached resolution keys, surfaced as the §13.9
@@ -752,19 +962,33 @@ func (r *resolutionCache) Len() int {
 // §4.7.9 policy, so no cache mode serves an unverified record.
 //
 // The served document, body, delivery pair, sensitivity, version, and type
-// come from the per-ID delivery files putDelivery wrote. A bucket without them
-// for idHint, including one written before the delivery record or the version
-// and type files existed, is a miss, and so is a per-ID directory whose id
-// file names another artifact.
+// come from the per-copy delivery files putDelivery wrote. A bucket without
+// them for idHint, including one written before the delivery record or the
+// version and type files existed, is a miss, and so is a per-copy directory
+// whose id file names another artifact or whose layer and record version
+// name another copy.
+//
+// loadArtifactFromCache reads the copy of a version 2 answer, which keeps its
+// files under the reserved layer component.
 //
 // Spec: §6.5, §6.6 step 2, §4.7.10
 func (s *mcpServer) loadArtifactFromCache(contentHash, idHint string) (*loadArtifactResponse, error) {
+	return s.loadCopyFromCache(contentHash, revmark.ReservedLayer, idHint)
+}
+
+// loadCopyFromCache is loadArtifactFromCache for the copy of layerRef.
+//
+// Spec: §6.5 (Content cache)
+func (s *mcpServer) loadCopyFromCache(contentHash, layerRef, idHint string) (*loadArtifactResponse, error) {
 	bucket := filepath.Join(s.cfg.cacheDir, sanitizeHash(contentHash))
-	d, err := readDeliveryFiles(filepath.Join(bucket, "delivery", deliverySegment(idHint)), idHint)
+	d, err := readDeliveryFiles(filepath.Join(bucket, "delivery", deliverySegment(layerRef, idHint)), idHint)
 	if err != nil {
 		return nil, fmt.Errorf("cache miss for %s: %w", contentHash, err)
 	}
 	resp := &loadArtifactResponse{
+		RecordVersion:      d.RecordVersion,
+		Layer:              d.Layer,
+		Overrides:          d.Overrides,
 		ID:                 idHint,
 		ContentHash:        contentHash,
 		Frontmatter:        d.Frontmatter,
@@ -780,6 +1004,12 @@ func (s *mcpServer) loadArtifactFromCache(contentHash, idHint string) (*loadArti
 		ReplacedBy:         d.ReplacedBy,
 		DeprecationWarning: d.DeprecationWarning,
 		ETag:               d.ETag,
+	}
+	// The directory of one copy never holds the record of another: the
+	// record version and the layer it holds must name the copy it was looked
+	// up for.
+	if copyRefOf(*resp) != layerRef {
+		return nil, fmt.Errorf("cache miss for %s: the delivery record belongs to another copy", contentHash)
 	}
 	if d.Attestations != "" {
 		resp.Attestations = json.RawMessage(d.Attestations)
@@ -820,7 +1050,7 @@ func (s *mcpServer) loadArtifactFromCache(contentHash, idHint string) (*loadArti
 // Spec: §6.5, §6.6, §4.7.10
 func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 	required := map[string]string{}
-	for _, name := range []string{"id", "frontmatter", "body", "delivery_hash", "artifact_revision", "version", "type"} {
+	for _, name := range []string{"record_version", "id", "frontmatter", "body", "delivery_hash", "artifact_revision", "version", "type"} {
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return deliveryFiles{}, fmt.Errorf("delivery %s: %w", name, err)
@@ -837,7 +1067,20 @@ func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 		b, _ := os.ReadFile(filepath.Join(dir, name))
 		return string(b)
 	}
+	recordVersion, err := strconv.Atoi(required["record_version"])
+	if err != nil || (recordVersion != version.DeliveryRecordV2 && recordVersion != version.DeliveryRecordV3) {
+		return deliveryFiles{}, fmt.Errorf("delivery record_version %q is not 2 or 3", required["record_version"])
+	}
+	var overrides []string
+	if o := optional("overrides"); o != "" && o != "null" {
+		if err := json.Unmarshal([]byte(o), &overrides); err != nil {
+			return deliveryFiles{}, fmt.Errorf("delivery overrides: %w", err)
+		}
+	}
 	return deliveryFiles{
+		RecordVersion:      recordVersion,
+		Layer:              optional("layer"),
+		Overrides:          overrides,
 		Frontmatter:        required["frontmatter"],
 		Body:               required["body"],
 		DeliveryHash:       required["delivery_hash"],
