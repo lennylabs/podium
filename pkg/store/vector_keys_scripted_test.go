@@ -16,11 +16,16 @@ import (
 // scriptedKeys is a collocated backend whose key parts hold no vector and
 // report keyChanges from the begin numbered changesFrom on, so a run's check
 // and its part can see different forms, as when another process changed the
-// vector table between them. failBegin fails every begin.
+// vector table between them. failBegin fails every begin; tenants are the
+// tenants its parts report, whose rows fail to read with failRows, and
+// failCommit fails every commit.
 type scriptedKeys struct {
 	begins      int
 	changesFrom int
 	failBegin   bool
+	tenants     []string
+	failRows    bool
+	failCommit  bool
 }
 
 func (s *scriptedKeys) BeginKeyPart(context.Context) (vector.KeyPartTx, error) {
@@ -28,11 +33,14 @@ func (s *scriptedKeys) BeginKeyPart(context.Context) (vector.KeyPartTx, error) {
 		return nil, errStatementFault
 	}
 	s.begins++
-	return scriptedTx{changed: s.changesFrom > 0 && s.begins >= s.changesFrom}, nil
+	return scriptedTx{changed: s.changesFrom > 0 && s.begins >= s.changesFrom, keys: s}, nil
 }
 
 // scriptedTx is one part of scriptedKeys.
-type scriptedTx struct{ changed bool }
+type scriptedTx struct {
+	changed bool
+	keys    *scriptedKeys
+}
 
 func (scriptedTx) ExecContext(context.Context, string, ...any) (sql.Result, error) {
 	return nil, errStatementFault
@@ -44,11 +52,23 @@ func (scriptedTx) QueryContext(context.Context, string, ...any) (*sql.Rows, erro
 
 func (scriptedTx) QueryRowContext(context.Context, string, ...any) *sql.Row { return nil }
 
-func (scriptedTx) Tenants(context.Context) ([]string, error)             { return nil, nil }
-func (scriptedTx) Rows(context.Context, string) ([]vector.RowKey, error) { return nil, nil }
-func (scriptedTx) RebuildKey(context.Context, []string) error            { return nil }
-func (scriptedTx) Commit() error                                         { return nil }
-func (scriptedTx) Rollback() error                                       { return nil }
+func (t scriptedTx) Tenants(context.Context) ([]string, error) { return t.keys.tenants, nil }
+func (scriptedTx) RebuildKey(context.Context, []string) error  { return nil }
+
+func (t scriptedTx) Rows(context.Context, string) ([]vector.RowKey, error) {
+	if t.keys.failRows {
+		return nil, errStatementFault
+	}
+	return nil, nil
+}
+
+func (t scriptedTx) Commit() error {
+	if t.keys.failCommit {
+		return errStatementFault
+	}
+	return nil
+}
+func (scriptedTx) Rollback() error { return nil }
 func (scriptedTx) Backfill(context.Context, string, []vector.LayerAssignment, []vector.RowKey) error {
 	return nil
 }

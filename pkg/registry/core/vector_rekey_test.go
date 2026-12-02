@@ -225,6 +225,13 @@ func (s failingRekeyStore) VectorRekeyRowExists(ctx context.Context, e store.Vec
 	return s.Memory.VectorRekeyRowExists(ctx, e)
 }
 
+func (s failingRekeyStore) MarkVectorRekey(ctx context.Context, tenantID, layerID, artifactID, version string) error {
+	if s.fail == "mark" {
+		return errRekeyStore
+	}
+	return s.Memory.MarkVectorRekey(ctx, tenantID, layerID, artifactID, version)
+}
+
 func (s failingRekeyStore) DeleteVectorRekey(ctx context.Context, tenantID, layerID, artifactID, version string) error {
 	if s.fail == "delete" {
 		return errRekeyStore

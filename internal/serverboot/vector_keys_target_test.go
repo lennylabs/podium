@@ -3,6 +3,7 @@ package serverboot
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ func TestVectorKeyTarget(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "podium.db")
 	down := "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 	other := "postgres://nobody@127.0.0.1:1/other?sslmode=disable&connect_timeout=1"
-	for _, tc := range []struct {
+	cases := []struct {
 		name string
 		cfg  Config
 		vec  vector.Provider
@@ -45,7 +46,22 @@ func TestVectorKeyTarget(t *testing.T) {
 		{"opened sqlite-vec beside a Postgres store", Config{storeType: "postgres", postgresDSN: down, vectorBackend: "sqlite-vec"}, sqliteVec,
 			"tables=[false] unreachable=[PODIUM_POSTGRES_DSN vec_artifacts]"},
 		{"memory store", Config{storeType: "memory", vectorBackend: "memory"}, vector.NewMemory(4), "tables=[] unreachable=[]"},
-	} {
+	}
+	if dsn := os.Getenv("PODIUM_POSTGRES_DSN"); dsn != "" {
+		pg, err := vector.OpenPgVectorForKeys(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = pg.Close() })
+		cases = append(cases, struct {
+			name string
+			cfg  Config
+			vec  vector.Provider
+			want string
+		}{"opened pgvector beside a metadata database that is down", Config{storeType: "postgres", postgresDSN: down, pgvectorDSN: dsn, vectorBackend: "pgvector"}, pg,
+			"tables=[false] unreachable=[PODIUM_POSTGRES_DSN vec_artifacts]"})
+	}
+	for _, tc := range cases {
 		target, closeTarget := vectorKeyTarget(&tc.cfg, tc.vec)
 		var shares, reasons []string
 		for _, tb := range target.Tables {
