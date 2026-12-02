@@ -223,8 +223,8 @@ func lwDecode(t *testing.T, r lwResponse) server.LoadArtifactResponse {
 
 // Spec: §4.6 (Layer-qualified reads), §7.2 (Load request), §4.7.2 — a load
 // that names a layer resolves the version over that layer's rows alone and
-// serves that layer's copy, including a user-defined copy that the read-time
-// precedence leaves out of a bare load; a pin the named layer cannot meet is
+// serves that layer's copy, including an admin copy that the caller's own
+// personal copy overrides in a bare load; a pin the named layer cannot meet is
 // registry.not_found although another visible layer meets it; a layer the
 // caller cannot see answers registry.not_found; the admin diagnostic override
 // reaches another user's personal copy; and an empty layer reads as absent.
@@ -237,12 +237,12 @@ func TestLayerWire_QualifiedReadServesTheNamedLayer(t *testing.T) {
 		status       int
 		ver, layerID string
 	}{
-		{"alice", lwQuery(), http.StatusOK, "1.2.0", "team-finance"},
+		{"alice", lwQuery(), http.StatusOK, "1.3.0", "alice-personal"},
 		{"alice", lwQuery("layer", "alice-personal"), http.StatusOK, "1.3.0", "alice-personal"},
 		{"alice", lwQuery("layer", "team-finance", "version", "1.2.0"), http.StatusOK, "1.2.0", "team-finance"},
 		{"alice", lwQuery("layer", "org-defaults"), http.StatusOK, "1.0.0", "org-defaults"},
 		{"alice", lwQuery("layer", "org-defaults", "version", "1.2.0"), http.StatusNotFound, "", ""},
-		{"alice", lwQuery("layer", ""), http.StatusOK, "1.2.0", "team-finance"},
+		{"alice", lwQuery("layer", ""), http.StatusOK, "1.3.0", "alice-personal"},
 		{"bob", lwQuery("layer", "alice-personal"), http.StatusNotFound, "", ""},
 		{"bob", lwQuery("layer", "team-finance"), http.StatusOK, "1.2.0", "team-finance"},
 		{"carol", lwQuery("layer", "team-finance"), http.StatusNotFound, "", ""},
@@ -532,7 +532,9 @@ func TestLayerWire_RevalidationAcrossRecordVersions(t *testing.T) {
 // that carry one content hash and one ingest time never share an entity tag:
 // each layer's copy has its own, a caller served one copy who revalidates the
 // other's tag is answered in full, and the tag a caller is served is the one
-// the spec formula gives for its copy.
+// the spec formula gives for its copy. A bare load whose copy overrides
+// another layer carries overrides, so its tag differs from the tag of a load
+// that names the same copy's layer.
 func TestLayerWire_EntityTagSeparatesCopiesWithOneContentHash(t *testing.T) {
 	t.Parallel()
 	e := newLWEnv(t, lwWorld{})
@@ -558,11 +560,21 @@ func TestLayerWire_EntityTagSeparatesCopiesWithOneContentHash(t *testing.T) {
 	}
 
 	// carol sees org-defaults alone, so a bare load serves her that copy, and
-	// alice, who sees both, is served the team-finance copy. carol's client
-	// revalidating with alice's tag is answered in full.
+	// alice, who sees both, is served the team-finance copy, which overrides
+	// org-defaults. carol's client revalidating with alice's tag is answered
+	// in full.
 	bare := "/v1/load_artifact?id=" + fork
-	if r := e.do(t, http.MethodGet, bare, "alice", map[string]string{"If-None-Match": teamTag}, nil); r.status != http.StatusNotModified {
+	aliceBare := e.do(t, http.MethodGet, bare, "alice", nil, nil)
+	aliceTag := aliceBare.header.Get("ETag")
+	if b := lwDecode(t, aliceBare); b.Layer != "team-finance" || strings.Join(b.Overrides, ",") != "org-defaults" || aliceTag == teamTag {
+		t.Errorf("alice's bare load = %s from %s overriding %v with tag %s, want team-finance overriding org-defaults with a tag other than %s",
+			b.Version, b.Layer, b.Overrides, aliceTag, teamTag)
+	}
+	if r := e.do(t, http.MethodGet, bare, "alice", map[string]string{"If-None-Match": aliceTag}, nil); r.status != http.StatusNotModified {
 		t.Errorf("alice revalidating her own copy = %d, want 304", r.status)
+	}
+	if r := e.do(t, http.MethodGet, bare, "alice", map[string]string{"If-None-Match": teamTag}, nil); r.status != http.StatusOK {
+		t.Errorf("alice revalidating the qualified tag on a bare load = %d, want 200", r.status)
 	}
 	r := e.do(t, http.MethodGet, bare, "carol", map[string]string{"If-None-Match": teamTag}, nil)
 	if r.status != http.StatusOK || lwDecode(t, r).Layer != "org-defaults" || r.header.Get("ETag") != orgTag {
@@ -619,23 +631,23 @@ func TestLayerWire_QualifiedLoadLeavesTheSessionPin(t *testing.T) {
 	e := newLWEnv(t, lwWorld{personal: "holds"})
 	const sid = "6f1f4f52-8a43-4a57-9d7e-1f3c4b5a6d7e"
 	bare := lwLoadPath(lwQuery("session_id", sid))
-	if got := lwDecode(t, e.do(t, http.MethodGet, bare, "alice", nil, nil)); got.Version != "1.2.0" {
-		t.Fatalf("first session load served %s", got.Version)
+	if got := lwDecode(t, e.do(t, http.MethodGet, bare, "bob", nil, nil)); got.Version != "1.2.0" || got.Layer != "team-finance" {
+		t.Fatalf("first session load served %s from %s", got.Version, got.Layer)
 	}
 	// A newer ingest in team-finance would move an unpinned load.
 	at, _ := time.Parse(time.RFC3339, lwRev1)
 	rlvManifest(t, e.st, lwRow(lwID, "team-finance", "1.4.0", "newer\n", at.Add(10*time.Hour)))
-	qualified := lwDecode(t, e.do(t, http.MethodGet, lwLoadPath(lwQuery("session_id", sid, "layer", "team-finance")), "alice", nil, nil))
+	qualified := lwDecode(t, e.do(t, http.MethodGet, lwLoadPath(lwQuery("session_id", sid, "layer", "team-finance")), "bob", nil, nil))
 	if qualified.Version != "1.4.0" || qualified.Layer != "team-finance" {
 		t.Errorf("qualified session load served %s from %s, want 1.4.0 from team-finance", qualified.Version, qualified.Layer)
 	}
-	batch, _ := json.Marshal(map[string]any{"ids": []string{lwID}, "session_id": sid, "layer_pins": map[string]string{lwID: "alice-personal"}})
+	batch, _ := json.Marshal(map[string]any{"ids": []string{lwID}, "session_id": sid, "layer_pins": map[string]string{lwID: "org-defaults"}})
 	var entries []struct{ Version, Layer string }
-	if err := json.Unmarshal(e.do(t, http.MethodPost, "/v1/artifacts:batchLoad", "alice", nil, batch).body, &entries); err != nil ||
-		len(entries) != 1 || entries[0].Version != "1.3.0" || entries[0].Layer != "alice-personal" {
-		t.Errorf("qualified batch entry = %+v (%v), want 1.3.0 from alice-personal", entries, err)
+	if err := json.Unmarshal(e.do(t, http.MethodPost, "/v1/artifacts:batchLoad", "bob", nil, batch).body, &entries); err != nil ||
+		len(entries) != 1 || entries[0].Version != "1.0.0" || entries[0].Layer != "org-defaults" {
+		t.Errorf("qualified batch entry = %+v (%v), want 1.0.0 from org-defaults", entries, err)
 	}
-	if got := lwDecode(t, e.do(t, http.MethodGet, bare, "alice", nil, nil)); got.Version != "1.2.0" || got.Layer != "team-finance" {
+	if got := lwDecode(t, e.do(t, http.MethodGet, bare, "bob", nil, nil)); got.Version != "1.2.0" || got.Layer != "team-finance" {
 		t.Errorf("session load after the qualified loads served %s from %s, want the pinned 1.2.0 from team-finance", got.Version, got.Layer)
 	}
 }
@@ -648,8 +660,8 @@ type lwDescriptor struct {
 }
 
 // Spec: §5, §4.6 (Same-ID copies) — each search_artifacts result and each
-// load_domain notable entry carries layer, the layer of the copy it
-// describes.
+// load_domain notable entry carries layer, the caller's serving layer of the
+// artifact: alice's own personal layer serves her the ID.
 func TestLayerWire_SearchAndDomainNameTheLayer(t *testing.T) {
 	t.Parallel()
 	e := newLWEnv(t, lwWorld{personal: "holds"})
@@ -672,8 +684,8 @@ func TestLayerWire_SearchAndDomainNameTheLayer(t *testing.T) {
 	for _, n := range domain.Notable {
 		if n.ID == lwID {
 			found = true
-			if n.Layer != "team-finance" {
-				t.Errorf("notable entry %+v, want the layer team-finance", n)
+			if n.Layer != "alice-personal" {
+				t.Errorf("notable entry %+v, want the layer alice-personal", n)
 			}
 		}
 	}

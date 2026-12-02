@@ -726,8 +726,15 @@ type LoadArtifactResponse struct {
 	// so a server-source consumer materializes the authored skill file
 	// byte-for-byte instead of reconstructing it from ARTIFACT.md frontmatter
 	// plus body (§11 filesystem ↔ server equivalence). Empty for non-skills.
-	SkillRaw       string                       `json:"skill_raw,omitempty"`
-	Layer          string                       `json:"layer,omitempty"`
+	SkillRaw string `json:"skill_raw,omitempty"`
+	Layer    string `json:"layer,omitempty"`
+	// Overrides lists the layers below the serving layer in the caller's
+	// resolution order that hold a copy of the ID, highest first. It is
+	// absent when no layer is overridden and on every response to a request
+	// that names a layer.
+	//
+	// Spec: §4.6 (Same-ID copies), §7.2 (Other response members)
+	Overrides      []string                     `json:"overrides,omitempty"`
 	Sensitivity    string                       `json:"sensitivity,omitempty"`
 	Resources      map[string]string            `json:"resources,omitempty"`
 	ResourcesB64   bool                         `json:"resources_base64,omitempty"`
@@ -1339,6 +1346,7 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 		Frontmatter:        string(res.Frontmatter),
 		SkillRaw:           string(res.SkillRaw),
 		Layer:              res.Layer,
+		Overrides:          res.Overrides,
 		Sensitivity:        res.Sensitivity,
 		Deprecated:         res.Deprecated,
 		ReplacedBy:         res.ReplacedBy,
@@ -1396,8 +1404,7 @@ func validatorFor(res *core.LoadArtifactResult, recordVersion int) string {
 
 // fingerprintMembers is the object whose JSON encoding the entity tag's
 // fingerprint digests: the members in the order §7.2 fixes, each as the
-// response serves it and null when the response omits it. Overrides is always
-// null here, because no response names an overridden layer yet.
+// response serves it and null when the response omits it.
 type fingerprintMembers struct {
 	DeliveryRecord     int                         `json:"delivery_record"`
 	Layer              *string                     `json:"layer"`
@@ -1420,6 +1427,9 @@ func responseFingerprint(res *core.LoadArtifactResult, recordVersion int) string
 		Layer:              presentString(res.Layer),
 		ArtifactRevision:   presentString(res.ArtifactRevision),
 		AttestationOutcome: res.AttestationOutcome,
+	}
+	if len(res.Overrides) > 0 {
+		m.Overrides = res.Overrides
 	}
 	if len(res.Attestations) > 0 {
 		m.Attestations = res.Attestations

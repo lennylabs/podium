@@ -72,8 +72,10 @@ func (r *Registry) DependentsOf(ctx context.Context, id layer.Identity, artifact
 // servedSources returns the §4.7.3 edge filter of a caller's view: it reports
 // whether the layer that recorded an edge serves the edge's source ID to the
 // caller, that is, whether visible, the caller's resolved rows, holds a row
-// of that ID in that layer. DependentsOf and the dependency ranking signal
-// apply the same filter.
+// of that ID in that layer. resolvedManifests puts only the serving layer's
+// rows of each ID in visible, so the layer of an overridden copy serves
+// nothing. DependentsOf and the dependency ranking signal apply the same
+// filter.
 //
 // Spec: §4.7.3 (Visibility)
 func servedSources(visible []store.ManifestRecord) func(layerID, from string) bool {

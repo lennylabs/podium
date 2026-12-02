@@ -199,7 +199,13 @@ func TestPerCopyAttestation_OverriddenCopyAdmitsItsLinks(t *testing.T) {
 // pcRanked returns the result IDs of the ranking search for user.
 func (e *pcEnv) pcRanked(t *testing.T, user string) []string {
 	t.Helper()
-	r := e.do(t, http.MethodGet, pcSearchPath, user, nil, nil)
+	return e.pcRankedPath(t, user, pcSearchPath)
+}
+
+// pcRankedPath returns the result IDs of the search at path for user.
+func (e *pcEnv) pcRankedPath(t *testing.T, user, path string) []string {
+	t.Helper()
+	r := e.do(t, http.MethodGet, path, user, nil, nil)
 	var body struct {
 		Results []struct {
 			ID string `json:"id"`
@@ -217,16 +223,24 @@ func (e *pcEnv) pcRanked(t *testing.T, user string) []string {
 
 // Spec: §4.7.3 (Visibility) — the dependency ranking signal counts, for an
 // artifact the caller can resolve, only the edges whose recording layer is
-// the caller's serving layer for their source. alice's personal copy of
-// ops/source, which org-defaults overrides in her view, adds nothing to the
-// rank of tools/bbb, and bob, who sees team-finance, is ranked by the
-// team-finance edges.
+// the caller's serving layer for their source. alice's own personal layer
+// serves her ops/source, so its edge raises tools/bbb in her search. erin, a
+// tenant admin searching with the diagnostic override, sees alice's layer
+// below org-defaults, which serves erin ops/source, so the personal copy's
+// edge adds nothing to erin's rank. bob, who sees team-finance, is ranked by
+// the team-finance edges.
 func TestPerCopyRanking_CountsServingSourcesOnly(t *testing.T) {
 	t.Parallel()
 	b := newPCBundles(t)
-	alice := newPCEnv(t, b, pcWorld{personal: true}).pcRanked(t, "alice")
+	personal := newPCEnv(t, b, pcWorld{personal: true})
+	if err := personal.st.GrantAdmin(context.Background(), store.AdminGrant{UserID: "erin", OrgID: lwTenant}); err != nil {
+		t.Fatalf("GrantAdmin: %v", err)
+	}
+	alice := personal.pcRanked(t, "alice")
+	erin := personal.pcRankedPath(t, "erin", pcSearchPath+"&as_admin=true")
 	bob := newPCEnv(t, b, pcWorld{hidden: true, personal: true}).pcRanked(t, "bob")
-	if strings.Join(alice, ",") != "tools/aaa,tools/bbb" || strings.Join(bob, ",") != "tools/bbb,tools/aaa" {
-		t.Errorf("alice ranks %v, want tools/aaa first; bob ranks %v, want tools/bbb first", alice, bob)
+	if strings.Join(alice, ",") != "tools/bbb,tools/aaa" || strings.Join(erin, ",") != "tools/aaa,tools/bbb" ||
+		strings.Join(bob, ",") != "tools/bbb,tools/aaa" {
+		t.Errorf("alice ranks %v, want tools/bbb first; erin ranks %v, want tools/aaa first; bob ranks %v, want tools/bbb first", alice, erin, bob)
 	}
 }
