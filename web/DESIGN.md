@@ -649,7 +649,16 @@ returns for it; the page does not state this.
 
 The surface carries no write. A failed read of the report renders the error
 envelope in place of the figures and the table, and a failed read of the layer
-list leaves the page without the modes.
+list leaves the page without the modes. The page holds the table for the layer
+list for a short bound once the report has arrived, so the table is usually
+drawn once with its columns; a list that answers later adds the Mode column,
+and a list that stalls never holds the counts back.
+
+A Failed cell lists its first few artifacts, one per line, and a control lists
+more in steps of a fixed size, because the report does not cap a layer's failed
+artifacts. Each press moves focus to the first artifact it listed. On a narrow
+screen the column keeps its own width and the table scrolls sideways inside its
+region, so a row stays a few lines tall.
 
 ## The state matrix
 
