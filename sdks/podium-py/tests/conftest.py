@@ -36,6 +36,7 @@ _VERIFY_VARIABLES = (
     "PODIUM_SIGNATURE_VERIFY_KEY",
     "PODIUM_SIGN_KEY_PATH",
     "PODIUM_VERIFY_SIGNATURES",
+    "PODIUM_REQUIRE_LAYER_VERIFICATION",
     "PODIUM_ATTESTATION_POLICY",
     "PODIUM_ATTESTATION_POLICY_FILE",
     "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE",
@@ -102,7 +103,12 @@ def public_key_of(seed: bytes) -> str:
 
 
 def _record_of(body: dict[str, Any]) -> dict[str, Any]:
-    return {name: body.get(name, "") for name in _delivery._RECORD_FIELDS}
+    rec = {name: body.get(name, "") for name in _delivery._RECORD_FIELDS}
+    # A body that carries delivery_record 3 frames its layer (§4.7.10).
+    if body.get("delivery_record") == _delivery.RECORD_V3:
+        rec["record_version"] = _delivery.RECORD_V3
+        rec["layer"] = body.get("layer", "")
+    return rec
 
 
 def _fill_link(link: dict[str, Any], fetched: dict[str, bytes]) -> str:
@@ -202,10 +208,12 @@ class _StubHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802 - signature inherited
         self.server.last_auth = self.headers.get("Authorization", "")  # type: ignore[attr-defined]
+        self.server.last_headers = dict(self.headers)  # type: ignore[attr-defined]
         self._record_client()
         self._reply()
 
     def do_POST(self):  # noqa: N802 - signature inherited
+        self.server.last_headers = dict(self.headers)  # type: ignore[attr-defined]
         self._record_client()
         length = int(self.headers.get("Content-Length", "0"))
         self.server.last_body = self.rfile.read(length)  # type: ignore[attr-defined]
@@ -239,6 +247,7 @@ def stub_server():
     server.clients = []
     server.last_path = ""
     server.last_auth = ""
+    server.last_headers = {}
     yield server
     _stop(server)
 

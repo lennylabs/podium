@@ -32,10 +32,15 @@ export const CODE_UNAVAILABLE = "config.signature_provider_unavailable";
 export type VerifyPolicy = "never" | "always";
 export const POLICIES: readonly VerifyPolicy[] = ["never", "always"];
 
-// The framed leading value of every delivery stream, and the record's scalar
-// fields in framing order. Both mirror pkg/version.DeliveryHash, and each
-// field name is the wire member §7.2 "Record fields" maps it to.
+// The framed leading value of the delivery stream of each record version, and
+// the record's scalar fields in framing order. They mirror
+// pkg/version.DeliveryHash, and each field name is the wire member §7.2
+// "Record fields" maps it to. A version 3 stream frames the layer after the
+// identity.
 export const RECORD_TAG = "podium/delivery-record/2";
+export const RECORD_TAG_V3 = "podium/delivery-record/3";
+export const RECORD_V2 = 2;
+export const RECORD_V3 = 3;
 export const RECORD_FIELDS = [
   "id",
   "version",
@@ -51,9 +56,14 @@ export const RECORD_FIELDS = [
 type RecordField = (typeof RECORD_FIELDS)[number];
 
 // A record field is served text, framed as its UTF-8 encoding, or the bytes
-// of a fetched manifest document, framed as is.
+// of a fetched manifest document, framed as is. record_version is the
+// §4.7.10 record version, 3 or 2, and an absent value is a version 2 record;
+// layer is the serving layer a version 3 record frames, and a version 2
+// record frames none.
 export type DeliveryRecord = Record<RecordField, string | Uint8Array> & {
   resources: Map<string, string>;
+  record_version?: number;
+  layer?: string;
 };
 
 // The §4.7.10 step 1 nesting limit; the top-level container is level 1.
@@ -302,8 +312,12 @@ function asBytes(value: string | Uint8Array): Uint8Array {
 // orders UTF-16 code units and places a path in U+E000 to U+FFFF after a
 // non-BMP path.
 export async function deliveryHash(record: DeliveryRecord): Promise<string> {
-  const parts: Uint8Array[] = [encoder.encode(RECORD_TAG)];
-  for (const name of RECORD_FIELDS) parts.push(asBytes(record[name] ?? ""));
+  const parts: Uint8Array[] = [];
+  for (const name of RECORD_FIELDS) {
+    parts.push(asBytes(record[name] ?? ""));
+    if (name === "id" && record.record_version === RECORD_V3) parts.push(encoder.encode(record.layer ?? ""));
+  }
+  parts.unshift(encoder.encode(record.record_version === RECORD_V3 ? RECORD_TAG_V3 : RECORD_TAG));
   const paths = [...record.resources.keys()]
     .map((p) => ({ p, b: encoder.encode(p) }))
     .sort((x, y) => compareBytes(x.b, y.b));
@@ -365,9 +379,27 @@ export interface ParsedLoad {
   members: Members;
 }
 
+// readRecordVersion reads the delivery_record member that §4.7.10 step 2 reads
+// first, the port of pkg/version readRecordVersion: an absent or null member
+// is a version 2 record, the number 3 is a version 3 record, and any other
+// value, the string "3" and a boolean included, is refused. JSON.parse reads
+// 3.0 and 3e0 as the number 3, as Go compares the number by value.
+//
+// Spec: §4.7.10 (Record version negotiation, Verification procedure step 2)
+function readRecordVersion(m: Members): number {
+  const v = m.get("delivery_record");
+  if (v === undefined || v === null) return RECORD_V2;
+  if (typeof v === "number" && v === RECORD_V3) return RECORD_V3;
+  throw malformed("delivery_record holds a value other than the number 3");
+}
+
 function readRecordMembers(m: Members): Served {
   const record = Object.fromEntries(RECORD_FIELDS.map((name) => [name, optStr(m, name)])) as unknown as DeliveryRecord;
   record.resources = new Map();
+  record.record_version = readRecordVersion(m);
+  // A version 2 record frames no layer, so its layer member stays outside the
+  // record.
+  record.layer = record.record_version === RECORD_V3 ? optStr(m, "layer") : "";
   return { record, hash: optStr(m, "delivery_hash"), signature: optStr(m, "delivery_signature") };
 }
 
@@ -683,10 +715,12 @@ export async function verifyEnvelope(envelope: string, signedHash: string, keys:
   throw signatureInvalid("signature does not verify under any trusted key");
 }
 
-// Verification is a client's resolved §4.7.9 policy and verification key set.
+// Verification is a client's resolved §4.7.9 policy and verification key set,
+// and its §4.7.10 layer verification setting, false when absent.
 export interface Verification {
   policy: VerifyPolicy;
   keys: Uint8Array[];
+  requireLayerVerification?: boolean;
 }
 
 // checkDelivery runs the §4.7.10 step 7 comparison and applies the §4.7.9

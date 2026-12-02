@@ -376,7 +376,7 @@ def test_load_domain_forwards_explicit_depth(stub_server):
 
 # Spec: §7.6.2 — load_artifacts POSTs to /v1/artifacts:batchLoad
 # and returns per-item envelopes; partial failures do not raise. The
-# body carries ids and session_id and selects no harness.
+# body carries ids, session_id, and delivery_record and selects no harness.
 def test_load_artifacts_returns_envelopes(stub_server):
     stub_server.next_response = [
         served({"id": "a", "status": "ok", "version": "1.0.0", "content_hash": "sha256:a"}),
@@ -388,7 +388,7 @@ def test_load_artifacts_returns_envelopes(stub_server):
     assert "/v1/artifacts:batchLoad" in stub_server.last_path
     body = json.loads(stub_server.last_body)
     assert body["ids"] == ["a", "b"]
-    assert set(body) == {"ids", "session_id"} and body["session_id"] == "s"
+    assert set(body) == {"ids", "session_id", "delivery_record"} and body["session_id"] == "s"
     assert len(out) == 2
     assert out[0].status == "ok"
     assert out[1].status == "error"

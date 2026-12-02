@@ -44,6 +44,20 @@ verification needs the `podium-sdk[verify]` extra, and a client that resolves
 `always` without it raises `config.signature_provider_unavailable` at
 construction.
 
+Several layers can hold a copy of one artifact ID. `load_artifact(id,
+layer="team-finance")` loads the named layer's copy, and
+`load_artifacts(ids, layer_pins={"<id>": "<layer-id>"})` names the layer of an
+ID's copy in a bulk load. Every load asks for delivery record version 3, which
+frames the serving layer, and the result reports it in `layer`, the record
+version in `delivery_record`, and the overridden layers that the registry names
+in `overrides`, which the delivery record does not cover. A load that names a layer refuses a version 2
+record, which a registry before 0.8.0 serves, and a record of another layer
+with `materialize.request_mismatch`. The `require_layer_verification` argument
+(a `bool`) makes every load refuse a version 2 record. It resolves ahead of
+`PODIUM_REQUIRE_LAYER_VERIFICATION` and `defaults.require_layer_verification`,
+defaults to `False`, and an invalid value from any source raises `ValueError`
+at construction.
+
 The client checks author attestations under the consumer trust policy of
 §4.7.11 (§7.6.3). On every registry-served record it applies the well-formed
 rule and the request binding, under every mode: a requested ID such as

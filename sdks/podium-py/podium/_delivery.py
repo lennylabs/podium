@@ -48,10 +48,14 @@ POLICY_NEVER = "never"
 POLICY_ALWAYS = "always"
 _POLICIES = (POLICY_NEVER, POLICY_ALWAYS)
 
-# The framed leading value of every delivery stream, and the record's scalar
-# fields in framing order. Both mirror pkg/version.DeliveryHash, and each field
-# name is the wire member §7.2 "Record fields" maps it to.
+# The framed leading value of the delivery stream of each record version, and
+# the record's scalar fields in framing order. Both mirror
+# pkg/version.DeliveryHash, and each field name is the wire member §7.2 "Record
+# fields" maps it to. A version 3 record frames the layer after the ID.
+RECORD_V2 = 2
+RECORD_V3 = 3
 _RECORD_TAG = "podium/delivery-record/2"
+_RECORD_TAG_V3 = "podium/delivery-record/3"
 _RECORD_FIELDS = (
     "id",
     "version",
@@ -312,15 +316,24 @@ def delivery_hash(record: Mapping[str, Any]) -> str:
 
     ``record`` maps each name in ``_RECORD_FIELDS`` to a ``str``, framed as
     its UTF-8 encoding, or ``bytes``, framed as is, and ``resources`` to a
-    path-to-content-hash map. ``sorted`` orders paths by code point, which is
+    path-to-content-hash map. A ``record_version`` of 3 frames the version 3
+    tag and ``layer`` after the ID; any other value frames version 2, which
+    frames no layer. ``sorted`` orders paths by code point, which is
     UTF-8 byte order for text that holds no unpaired surrogate, and the step 1
     JSON rule refuses every body that would carry one.
 
     Spec: §4.7.10
     """
     h = hashlib.sha256()
-    h.update(_framed(_RECORD_TAG))
-    for name in _RECORD_FIELDS:
+    if record.get("record_version") == RECORD_V3:
+        h.update(_framed(_RECORD_TAG_V3))
+        h.update(_framed(record.get("id") or ""))
+        h.update(_framed(record.get("layer") or ""))
+        names = _RECORD_FIELDS[1:]
+    else:
+        h.update(_framed(_RECORD_TAG))
+        names = _RECORD_FIELDS
+    for name in names:
         h.update(_framed(record.get(name) or ""))
     resources = record.get("resources") or {}
     for path in sorted(resources):
@@ -376,8 +389,32 @@ class BatchEntry:
     error: Exception | None = None
 
 
+def _record_version(m: Mapping[str, Any]) -> int:
+    """Read ``delivery_record``, which §4.7.10 step 2 reads first.
+
+    An absent or null member is a version 2 record and the number 3 a version
+    3 record. The number is compared by value, as ``pkg/version`` compares
+    it, so ``3.0`` and ``3e0`` are 3; every other value, ``true`` and the
+    string ``"3"`` included, is refused.
+
+    Spec: §4.7.10 (Record version negotiation, Verification procedure step 2)
+    """
+    v = m.get("delivery_record")
+    if v is None:
+        return RECORD_V2
+    # The JSON parser admitted v.text as a number, so float() reads it; a
+    # literal beyond the double range reads as an infinity, which is not 3.
+    if isinstance(v, _JsonNumber) and float(v.text) == RECORD_V3:
+        return RECORD_V3
+    raise _malformed("delivery_record holds a value other than the number 3")
+
+
 def _read_record_members(m: Mapping[str, Any]) -> Served:
     record: dict[str, Any] = {name: _opt_str(m, name) for name in _RECORD_FIELDS}
+    record["record_version"] = _record_version(m)
+    # A version 2 record frames no layer, so its layer member stays outside
+    # the record whatever it holds.
+    record["layer"] = _opt_str(m, "layer") if record["record_version"] == RECORD_V3 else ""
     return Served(
         record=record,
         members=plain_json(dict(m)),
@@ -806,6 +843,38 @@ def resolve_verification(
     keys = _resolve_keys(verify_keys, environ, home)
     _load_ed25519()
     return Verification(POLICY_ALWAYS, tuple(keys))
+
+
+# The environment variable of the §4.7.10 layer verification setting.
+LAYER_VERIFICATION_ENV = "PODIUM_REQUIRE_LAYER_VERIFICATION"
+
+
+def resolve_layer_verification(explicit: bool | None, environ: Mapping[str, str], cwd: str, home: str) -> bool:
+    """Resolve the §4.7.10 layer verification setting in the SDK order.
+
+    The order is the ``require_layer_verification`` argument,
+    ``PODIUM_REQUIRE_LAYER_VERIFICATION``, ``defaults.require_layer_verification``
+    across the §7.5.2 scopes, and then ``False``. An argument that is not a
+    ``bool`` raises ``ValueError``. The variable takes ``true`` or ``false``;
+    the empty string counts as unset, and any other value raises
+    ``ValueError`` naming it and its source rather than falling through to
+    the next source.
+
+    Spec: §4.7.10 (Layer verification setting), §7.6.3
+    """
+    if explicit is not None:
+        if not isinstance(explicit, bool):
+            raise ValueError(f"require_layer_verification must be a bool, got {explicit!r}")
+        return explicit
+    env = environ.get(LAYER_VERIFICATION_ENV) or ""
+    if env:
+        if env not in ("true", "false"):
+            raise ValueError(
+                f"the layer verification setting must be true | false, got {env!r} from {LAYER_VERIFICATION_ENV}"
+            )
+        return env == "true"
+    value, _ = _config.read_layer_verification(cwd, home)
+    return bool(value)
 
 
 def check_delivery(served: Served, verification: Verification) -> None:

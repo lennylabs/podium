@@ -87,6 +87,12 @@ function recordOf(body: Body): DeliveryRecord {
     RECORD_FIELDS.map((name) => [name, typeof body[name] === "string" ? body[name] : ""]),
   ) as unknown as DeliveryRecord;
   rec.resources = new Map();
+  // A body that carries delivery_record 3 is a version 3 record, which frames
+  // its layer member after the identity.
+  if (body.delivery_record === 3) {
+    rec.record_version = 3;
+    rec.layer = typeof body.layer === "string" ? body.layer : "";
+  }
   return rec;
 }
 
@@ -203,6 +209,7 @@ export const VERIFY_VARIABLES = [
   "PODIUM_SIGNATURE_VERIFY_KEY",
   "PODIUM_SIGN_KEY_PATH",
   "PODIUM_VERIFY_SIGNATURES",
+  "PODIUM_REQUIRE_LAYER_VERIFICATION",
   "PODIUM_ATTESTATION_POLICY",
   "PODIUM_ATTESTATION_POLICY_FILE",
   "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE",

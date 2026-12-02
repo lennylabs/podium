@@ -24,7 +24,9 @@ from . import _skill_document
 from ._attest_failure import (
     C_BATCH_ENTRY,
     C_CONTENT_HASH,
+    C_DELIVERY_RECORD,
     C_ID,
+    C_LAYER,
     C_ID_FORM,
     C_RESOURCE_PATH,
     C_VERSION,
@@ -250,18 +252,37 @@ def _bind_numbers(served: str, want: tuple[int, ...]) -> None:
         raise refuse("the served version does not meet the pin")
 
 
-def bind_request(requested_id: str, pin: str, record: Mapping[str, Any]) -> None:
+# The record versions of §4.7.10, as ``_delivery`` reads them.
+_RECORD_V2 = 2
+_RECORD_V3 = 3
+
+
+def bind_request(
+    requested_id: str,
+    pin: str,
+    record: Mapping[str, Any],
+    layer: str = "",
+    require_layer_verification: bool = False,
+) -> None:
     """Apply the request binding to a record the §4.7.10 procedure verified.
 
-    The served ID equals the requested ID byte for byte, and the served
-    version or content hash meets the pin as the registry's own pin rule reads
-    it. A failure raises ``materialize.request_mismatch`` with the constraint
-    ``id``, ``version``, or ``content_hash``.
+    The served ID equals the requested ID byte for byte, the served version or
+    content hash meets the pin as the registry's own pin rule reads it, the
+    record is of version 3 where the request names a ``layer`` or the client
+    requires layer verification, and the layer a version 3 record frames
+    equals a ``layer`` the request names. A failure raises
+    ``materialize.request_mismatch`` with the constraint ``id``, ``version``,
+    ``content_hash``, ``delivery_record``, or ``layer``.
 
-    Spec: §4.7.11 (Request binding)
+    Spec: §4.7.11 (Request binding), §4.7.10 (Layer verification setting)
     """
     if record.get("id") != requested_id:
         raise fail(CODE_REQUEST_MISMATCH, C_ID, "the served ID differs from the requested ID")
+    _bind_pin(pin, record)
+    _bind_layer(record, layer, require_layer_verification)
+
+
+def _bind_pin(pin: str, record: Mapping[str, Any]) -> None:
     parsed = parse_pin(pin)
     served_version = record.get("version") or ""
     if parsed is None:
@@ -280,8 +301,35 @@ def bind_request(requested_id: str, pin: str, record: Mapping[str, Any]) -> None
     _bind_numbers(served_version, value)  # type: ignore[arg-type]
 
 
+def _bind_layer(record: Mapping[str, Any], layer: str, require_layer_verification: bool) -> None:
+    """Apply the two layer conditions of the binding.
+
+    A version 2 record attests no layer, so a request that needs one refuses
+    it with ``details.served`` 2 and ``details.required`` 3. A registry that
+    runs a release before 0.8.0 serves only version 2, and a party that
+    strips the request header downgrades the answer the same way.
+
+    Spec: §4.7.10 (Record version negotiation), §4.7.11 (Request binding)
+    """
+    if (layer or require_layer_verification) and record.get("record_version") != _RECORD_V3:
+        failure = fail(
+            CODE_REQUEST_MISMATCH,
+            C_DELIVERY_RECORD,
+            "the registry served a version 2 delivery record, which attests no layer; it serves no "
+            "version 3 record because it runs a release before 0.8.0",
+        )
+        failure.details.update({"served": _RECORD_V2, "required": _RECORD_V3})
+        raise failure
+    if layer and (record.get("layer") or "") != layer:
+        raise fail(CODE_REQUEST_MISMATCH, C_LAYER, "the served layer differs from the requested layer")
+
+
 def bind_batch(
-    requested: list[str], pins: Mapping[str, str], entries: list[tuple[bool, Mapping[str, Any] | None]]
+    requested: list[str],
+    pins: Mapping[str, str],
+    entries: list[tuple[bool, Mapping[str, Any] | None]],
+    layer_pins: Mapping[str, str] | None = None,
+    require_layer_verification: bool = False,
 ) -> list[AttestationFailure | None]:
     """Apply the batch rule to the entries of one batch response.
 
@@ -291,7 +339,7 @@ def bind_batch(
     ``id`` the request does not list, and each ``ok`` entry whose ``id``
     occurs in more ``ok`` entries than the request lists it, fail with the
     constraint ``batch_entry``; every other ``ok`` entry is bound by
-    bind_request under the pin of its ID.
+    bind_request under the pin of its ID and its ``layer_pins`` value.
 
     Spec: §4.7.11 (Batch entries), §7.6.2
     """
@@ -307,7 +355,13 @@ def bind_batch(
             out.append(fail(CODE_REQUEST_MISMATCH, C_BATCH_ENTRY, "the entry answers no requested ID, or repeats one"))
             continue
         try:
-            bind_request(entry_id, pins.get(entry_id, ""), rec)
+            bind_request(
+                entry_id,
+                pins.get(entry_id, ""),
+                rec,
+                (layer_pins or {}).get(entry_id, ""),
+                require_layer_verification,
+            )
         except AttestationFailure as exc:
             out.append(exc)
             continue

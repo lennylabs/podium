@@ -756,6 +756,9 @@ const SYNC_CONFIG_SCHEMA: Kind = {
       struct: {
         registry: "scalar", harness: "scalar", target: "scalar", profile: "scalar", identity: "scalar",
         verify_signatures: "scalar", on_unparseable: "scalar", min_server_version: "scalar", attestation: "any",
+        // Go holds the key as an undecoded node, so its type never fails the
+        // decode of the file; readLayerVerification decodes it.
+        require_layer_verification: "any",
       },
     },
     listing_budgets: "any",
@@ -802,7 +805,7 @@ function kindOk(n: Node, k: Kind): boolean {
 
 const TOP_KEYS = ["defaults", "listing_budgets", "profiles", "targets"];
 const DEFAULTS_KEYS = [
-  "registry", "harness", "target", "profile", "identity", "verify_signatures", "on_unparseable", "min_server_version",
+  "registry", "harness", "target", "profile", "identity", "verify_signatures", "require_layer_verification", "on_unparseable", "min_server_version",
   "attestation",
 ];
 const BLOCK_KEYS = ["policy", "policy_file", "trusted_root_file", "root_max_age", "overlay", "layer_roots", "pin_signers"];
@@ -945,4 +948,58 @@ export function readAttestationBlock(content: string | Uint8Array, file: string,
   const block = lookupMerged(defaults, "attestation");
   if (!block || (block.kind === "scalar" && tagOf(block) === "null")) return undefined;
   return decodeBlock(block, file);
+}
+
+// LayerVerificationSetting is the decoded defaults.require_layer_verification
+// of one sync.yaml: set is false when the file leaves the key unset.
+export interface LayerVerificationSetting {
+  required: boolean;
+  set: boolean;
+}
+
+// readLayerVerification reads defaults.require_layer_verification from the
+// text of one sync.yaml, the port of pkg/sync layerVerificationNode. A file
+// the reader or the schema refuses contributes nothing, as Go's
+// ReadConfigFile skips it, and so does a key that is absent, null, or the
+// empty string. A YAML boolean is its value, and a string must be exactly
+// true or false. Any other scalar, a sequence, or a mapping throws an Error
+// that names the value and the file, so the client's resolution fails rather
+// than reading the value as either setting.
+//
+// Spec: §4.7.10 (Layer verification setting), §7.5.2
+export function readLayerVerification(text: string, file: string): LayerVerificationSetting {
+  const unset = { required: false, set: false };
+  let root: Node | undefined;
+  try {
+    root = parseSyncYAML(text);
+  } catch {
+    return unset;
+  }
+  if (!root || !kindOk(root, SYNC_CONFIG_SCHEMA) || root.kind !== "map") return unset;
+  const defaults = lookupMerged(root, "defaults");
+  if (!defaults || defaults.kind !== "map") return unset;
+  const n = lookupMerged(defaults, "require_layer_verification");
+  const source = `defaults.require_layer_verification in ${file}`;
+  if (!n) return unset;
+  if (n.kind !== "scalar") {
+    throw new Error(`the layer verification setting must be true | false, got a YAML ${n.kind === "map" ? "mapping" : "sequence"} from ${source}`);
+  }
+  const tag = tagOf(n);
+  if (tag === "null") return unset;
+  if (tag === "bool") return { required: n.value.toLowerCase() === "true", set: true };
+  if (tag === "str") return parseLayerVerification(n.value, source);
+  throw new Error(`the layer verification setting must be true | false, got ${JSON.stringify(n.value)} from ${source}`);
+}
+
+// parseLayerVerification reads one source of the §4.7.10 layer verification
+// setting, the port of pkg/sync ParseLayerVerification: true and false are
+// the values, the empty string is unset, and every other value throws an
+// Error naming the value and its source.
+//
+// Spec: §4.7.10 (Layer verification setting)
+export function parseLayerVerification(value: string, source: string): LayerVerificationSetting {
+  if (value === "") return { required: false, set: false };
+  if (value === "true") return { required: true, set: true };
+  if (value === "false") return { required: false, set: true };
+  throw new Error(`the layer verification setting must be true | false, got ${JSON.stringify(value)} from ${source}`);
 }

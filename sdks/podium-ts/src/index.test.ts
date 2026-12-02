@@ -505,7 +505,7 @@ describe("Client", () => {
       sessionID: "s",
       harness: "claude-code",
     } as unknown as { sessionID: string });
-    expect(JSON.parse(body)).toEqual({ ids: ["a", "b"], session_id: "s" });
+    expect(JSON.parse(body)).toEqual({ ids: ["a", "b"], session_id: "s", delivery_record: 3 });
     expect(out.length).toBe(2);
     expect(out[0].status).toBe("ok");
     expect(out[1].status).toBe("error");
