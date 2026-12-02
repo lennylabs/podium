@@ -18,7 +18,7 @@ import (
 // PutLayerConfig keeps the stored record whatever the caller passes, so a
 // start, an update, a reorder, a re-registration, an unregister, and a restore
 // leave it as it is. Only WriteLayerAttestation, ClaimLayerIngestWithReset,
-// and MigrateLayerConfig set it.
+// PutLayerConfigWithReset, and MigrateLayerConfig set it.
 //
 // Spec: §4.7.11 (Attestation record), §7.3.1
 type AttestationRecord struct {
