@@ -385,8 +385,9 @@ func TestLayerUpdateReset_RestoreFromASavedObject(t *testing.T) {
 // Spec: §4.7.11 (Mark reset), §7.3.1 (Layer CLI, Patch semantics on the
 // update body) — a saved layer object with no requirement and one with
 // trust_require_types and trust_layer_root each restore every trust policy
-// member, compared member by member with the saved object, after the policy
-// was changed: a member the object holds as null or empty is cleared.
+// member and the attested commit, compared member by member with the saved
+// object, after the policy was changed: a member the object holds as null or
+// empty is cleared, and the restore clears the mark.
 func TestLayerUpdateReset_RestoreComparesEveryMember(t *testing.T) {
 	t.Parallel()
 	f := newResetFixture(t)
@@ -398,6 +399,16 @@ func TestLayerUpdateReset_RestoreComparesEveryMember(t *testing.T) {
 			TrustRequireTypes: []string{"agent", "skill"}, TrustLayerRoot: "finance"},
 	} {
 		if err := f.st.PutLayerConfig(ctx, lc); err != nil {
+			t.Fatal(err)
+		}
+		// Each layer holds a mark, and the git layer a recorded commit.
+		commit := map[string]string{"plain": restoredCommit}[lc.ID]
+		claimed, _, err := f.st.ClaimLayerIngest(ctx, "default", lc.ID, "seed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.st.WriteLayerAttestation(ctx, "default", lc.ID, "seed", store.AttestationWrite{Status: "ok", CheckedAt: f.clock.Now(),
+			Advance: true, Mark: f.h.Clock(), Commit: commit, ReadMark: claimed.Mark, ReadCommit: claimed.Commit}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -416,8 +427,9 @@ func TestLayerUpdateReset_RestoreComparesEveryMember(t *testing.T) {
 		if status, out := f.restore(id, saved[id]); status != http.StatusOK {
 			t.Fatalf("restore %s: %d %s", id, status, out)
 		}
-		if got := policyMembers(f.layerObject(id)); got != policyMembers(saved[id]) {
-			t.Errorf("%s restored\n%s\nsaved\n%s", id, got, policyMembers(saved[id]))
+		restored := f.layerObject(id)
+		if got := policyMembers(restored); got != policyMembers(saved[id]) || restored["attestation_mark"] != nil || saved[id]["attestation_mark"] == nil {
+			t.Errorf("%s restored with mark %s\n%s\nsaved\n%s", id, restored["attestation_mark"], got, policyMembers(saved[id]))
 		}
 	}
 }
