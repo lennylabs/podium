@@ -16,7 +16,10 @@ import (
 // planDigestTag is the framed leading value of every §13.4 plan digest. It
 // separates a plan digest from a content hash and a delivery hash, and its
 // version lets a later change to the covered values change every digest.
-const planDigestTag = "podium/sign-stored-rows-plan/1"
+//
+// Version 2 frames the layer of each row after its tenant, because a row is
+// keyed by its layer as well (§13.4 Key migrations).
+const planDigestTag = "podium/sign-stored-rows-plan/2"
 
 // planDigestPattern is the only form --plan-digest accepts.
 var planDigestPattern = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
@@ -61,12 +64,17 @@ func (h planHeader) mode() string {
 }
 
 // canonicalPlan returns a copy of plan in ascending byte order of (tenant ID,
-// artifact ID, version), the primary key in both SQL stores, so the order is
-// total and independent of the store's listing order and collation.
+// layer, artifact ID, version), the primary key in both SQL stores, so the
+// order is total and independent of the store's listing order and collation.
+//
+// Spec: §13.4 (Key migrations)
 func canonicalPlan(plan []rehashRow) []rehashRow {
 	rows := slices.Clone(plan)
 	slices.SortFunc(rows, func(a, b rehashRow) int {
 		if c := strings.Compare(a.rec.TenantID, b.rec.TenantID); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.rec.Layer, b.rec.Layer); c != 0 {
 			return c
 		}
 		if c := strings.Compare(a.rec.ArtifactID, b.rec.ArtifactID); c != 0 {
@@ -81,14 +89,14 @@ func canonicalPlan(plan []rehashRow) []rehashRow {
 // in canonical order, and the number of rows it covers. Each value is framed
 // with version.WriteFramed into one SHA-256 stream:
 //
-//   - the tag podium/sign-stored-rows-plan/1;
+//   - the tag podium/sign-stored-rows-plan/2;
 //   - the mode, record-present or record-absent;
 //   - include-unsigned as strconv.FormatBool;
 //   - the signing key_id, empty with no signer;
 //   - the decimal count of verification-only key_ids, then each of them;
-//   - for each row not of class migrated: tenant ID, artifact ID, version,
-//     stored content hash, class name, target hash (empty when none), sign as
-//     strconv.FormatBool, and the signature state.
+//   - for each row not of class migrated: tenant ID, layer, artifact ID,
+//     version, stored content hash, class name, target hash (empty when
+//     none), sign as strconv.FormatBool, and the signature state.
 //
 // Each row frames a fixed number of values, so the stream needs no row count.
 // A migrated row is excluded, because the run neither writes nor signs it and
@@ -114,6 +122,7 @@ func planDigest(h planHeader, rows []rehashRow) (string, int) {
 		}
 		covered++
 		frame(row.rec.TenantID)
+		frame(row.rec.Layer)
 		frame(row.rec.ArtifactID)
 		frame(row.rec.Version)
 		frame(row.rec.ContentHash)

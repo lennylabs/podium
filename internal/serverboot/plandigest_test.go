@@ -21,16 +21,16 @@ func goldenPlan() (planHeader, []rehashRow) {
 	}
 	rows := []rehashRow{
 		{
-			rec:   store.ManifestRecord{TenantID: "acme", ArtifactID: "beta", Version: "2.0.0", ContentHash: "sha256:" + strings.Repeat("3", 64)},
+			rec:   store.ManifestRecord{TenantID: "acme", Layer: "team", ArtifactID: "beta", Version: "2.0.0", ContentHash: "sha256:" + strings.Repeat("3", 64)},
 			class: classBodyUnavailable,
 			note:  "resource ref.md: connection reset",
 		},
 		{
-			rec:   store.ManifestRecord{TenantID: "acme", ArtifactID: "gamma", Version: "1.0.0", ContentHash: "sha256:" + strings.Repeat("4", 64)},
+			rec:   store.ManifestRecord{TenantID: "acme", Layer: "org", ArtifactID: "gamma", Version: "1.0.0", ContentHash: "sha256:" + strings.Repeat("4", 64)},
 			class: classMigrated, newHash: "sha256:" + strings.Repeat("4", 64),
 		},
 		{
-			rec:      store.ManifestRecord{TenantID: "acme", ArtifactID: "alpha", Version: "1.0.0", ContentHash: "sha256:" + strings.Repeat("1", 64), Signature: "envelope"},
+			rec:      store.ManifestRecord{TenantID: "acme", Layer: "org", ArtifactID: "alpha", Version: "1.0.0", ContentHash: "sha256:" + strings.Repeat("1", 64), Signature: "envelope"},
 			class:    classUnmigrated,
 			newHash:  "sha256:" + strings.Repeat("2", 64),
 			sign:     true,
@@ -41,13 +41,14 @@ func goldenPlan() (planHeader, []rehashRow) {
 }
 
 // Spec: §13.4 — the golden digest was computed outside Go from the framing
-// rules: the tag, the header values, then each covered row's eight values in
-// canonical order, each as a big-endian uint64 length and the bytes. It pins
-// the tag, every literal encoding, the order, and the migrated-row exclusion.
+// rules: the tag, the header values, then each covered row's nine values in
+// canonical order, the layer after the tenant, each as a big-endian uint64
+// length and the bytes. It pins the tag, every literal encoding, the order by
+// layer before artifact ID, and the migrated-row exclusion.
 func TestPlanDigest_Golden(t *testing.T) {
 	h, rows := goldenPlan()
 	got, covered := planDigest(h, canonicalPlan(rows))
-	const want = "sha256:19d03e5aac065fcc807a6ff764803aa27755e38ed34767724a612409f94495bf"
+	const want = "sha256:46db87945260bdba74dc01f2466a54a503309fc36ba00fe8ad3cf2de739b62b5"
 	if got != want || covered != 2 {
 		t.Errorf("planDigest = %s over %d, want %s over 2", got, covered, want)
 	}
@@ -88,6 +89,7 @@ func TestPlanDigest_ChangesWithEveryCoveredValue(t *testing.T) {
 	}
 	cases := map[string]func(h *planHeader, rows []rehashRow){
 		"tenant":             func(_ *planHeader, r []rehashRow) { alpha(r).rec.TenantID = "globex" },
+		"layer":              func(_ *planHeader, r []rehashRow) { alpha(r).rec.Layer = "team-finance" },
 		"artifact id":        func(_ *planHeader, r []rehashRow) { alpha(r).rec.ArtifactID = "alphb" },
 		"version":            func(_ *planHeader, r []rehashRow) { alpha(r).rec.Version = "1.0.1" },
 		"stored hash":        func(_ *planHeader, r []rehashRow) { alpha(r).rec.ContentHash = "sha256:" + strings.Repeat("5", 64) },
