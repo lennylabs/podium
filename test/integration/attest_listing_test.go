@@ -329,11 +329,14 @@ func TestAttestListing_LoadDomainNotableCarriesServedOutcome(t *testing.T) {
 
 // Spec: §7.2 (Attestation outcome of a listed artifact), §7.3.5 (Attestation
 // coverage), §4.6 (Same-ID copies) — when two layers alice sees each hold a
-// copy of one ID, at a version and with an outcome of its own (a store keeps
-// one layer's row of a version), a search result
-// and a notable entry carry the outcome of the copy their layer member
-// names, and the coverage report counts the artifact once, under that layer
-// and with that outcome.
+// copy of one ID, at a version and with an outcome of its own, a search
+// result and a notable entry carry the outcome of the copy their layer
+// member names, search and load_domain name the same copy, and the coverage
+// report counts the artifact once, under that layer and with that outcome.
+// The test checks the agreement of the three reads. A store keeps one
+// layer's row of a version, so the copies differ in version, and the keying
+// of the outcome lookup is pinned by TestWithOutcomes_ReadsTheCopyTheEntryNames
+// in pkg/registry/core.
 func TestAttestListing_SameIDCopiesCarryTheirOwnOutcome(t *testing.T) {
 	t.Parallel()
 	for _, s := range ingestConvergenceStores(t) {
