@@ -631,10 +631,11 @@ func TestParseFlags_BareRequireLayerVerification(t *testing.T) {
 
 // Spec: §6.5 (Resolution cache) — in always-revalidate a bare `latest` and a
 // bare pin expire after the TTL: within it a load revalidates the cached
-// record with a HEAD, and after it the entry is a miss, so the load fetches
-// the artifact with no validator and records it afresh. A layer-qualified
-// exact version does not expire, and offline-first serves an expired entry
-// without calling the registry.
+// record with a HEAD, and after it the load resolves the reference again
+// with a conditional GET that carries the stored entity tag, which the
+// registry answers with 304 for an unchanged copy, so no body is
+// downloaded. A layer-qualified exact version does not expire, and
+// offline-first serves an expired entry without calling the registry.
 func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
 	t.Parallel()
 	ttl := 30 * time.Second
@@ -679,13 +680,15 @@ func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
 				t.Fatalf("load: %v", out)
 			}
 			after := stub.seen()[before:]
-			var heads, unconditional int
+			var heads, unconditional, conditional int
 			for _, r := range after {
 				switch {
 				case r.Method == http.MethodHead:
 					heads++
 				case r.Header.Get("If-None-Match") == "":
 					unconditional++
+				default:
+					conditional++
 				}
 			}
 			switch {
@@ -694,8 +697,8 @@ func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
 					t.Errorf("offline-first sent %d requests for a present entry", len(after))
 				}
 			case c.refetch:
-				if heads != 0 || unconditional != 1 {
-					t.Errorf("expired entry: %d HEAD, %d unconditional GET; want a full fetch alone", heads, unconditional)
+				if heads != 0 || unconditional != 0 || conditional != 1 {
+					t.Errorf("expired entry: %d HEAD, %d unconditional and %d conditional GET; want one conditional GET", heads, unconditional, conditional)
 				}
 			default:
 				if heads != 1 || unconditional != 0 {
@@ -703,5 +706,33 @@ func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Spec: §6.5 (Resolution cache) — an expired bare entry whose serving copy
+// changed is answered in full by the conditional GET, and the new copy is
+// served and recorded.
+func TestResolutionTTL_ExpiredEntryOfAMovedCopy(t *testing.T) {
+	t.Parallel()
+	stub := twoCopies()
+	s := newCopyBridge(t, stub, "always-revalidate")
+	s.cfg.resolutionTTL = 30 * time.Second
+	wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of alice-personal\n")
+	_ = s.resolutions.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(resolutionBucket)
+		return b.ForEach(func(k, v []byte) error {
+			var e resolutionEntry
+			if json.Unmarshal(v, &e) != nil {
+				return nil
+			}
+			e.FetchedAt = time.Now().Add(-time.Hour)
+			body, _ := json.Marshal(e)
+			return b.Put(append([]byte(nil), k...), body)
+		})
+	})
+	stub.set(func(c *copyStub) { c.serving = "team-finance" })
+	wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of team-finance\n")
+	if hash, ref, ok := s.resolutions.resolveCopy("team/x", "", "", time.Now(), 30*time.Second, false); !ok || ref != "team-finance" || hash == "" {
+		t.Errorf("entry after the move = (%q, %q, %v), want the team-finance copy recorded afresh", hash, ref, ok)
 	}
 }

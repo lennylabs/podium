@@ -208,8 +208,9 @@ type config struct {
 	cacheDir  string
 	cacheMode string
 	// resolutionTTL bounds how long a cached bare `latest`, bare pin, or
-	// layer-qualified `latest` or range resolution is revalidated before a
-	// reachable registry treats it as a miss (§6.5 "30 seconds by default").
+	// layer-qualified `latest` or range resolution is revalidated with a
+	// HEAD; an expired one is resolved again with a conditional GET that
+	// carries the stored entity tag (§6.5 "30 seconds by default").
 	// A layer-qualified exact version or content hash is immutable and
 	// ignores it, and the offline modes serve a present entry whatever its
 	// age. Sourced from PODIUM_CACHE_RESOLUTION_TTL_SECONDS; 0 disables
@@ -1565,10 +1566,11 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	qualRef := layerRefOf(request.Layer)
 	// Spec: §6.5 (Resolution cache) — a bare `latest`, a bare pin, and a
 	// layer-qualified `latest` or range expire after the TTL, because the
-	// copy they resolve to can change. While the registry is reachable an
-	// expired entry is a miss, so the load fetches the artifact in full and
-	// records the answer afresh. The offline modes serve a present entry
-	// whatever its age, because they cannot refresh it.
+	// copy they resolve to can change. An expired entry is resolved again
+	// rather than discarded: always-revalidate skips the HEAD shortcut for
+	// it and sends a conditional GET with the stored entity tag, so the
+	// registry resolves the reference afresh and answers an unchanged copy
+	// with 304. The offline modes serve a present entry whatever its age.
 	resolve := func(now time.Time, allowStale bool) (string, string, bool) {
 		return s.resolutions.resolveCopy(id, version, qualRef, now, s.cfg.resolutionTTL, allowStale)
 	}
@@ -1635,7 +1637,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	// or any other (id, version) sends no validator and fetches normally.
 	condHash, condRef := "", ""
 	if id != "" {
-		if h, ref, ok := resolve(now, false); ok && s.cache.has(h) && !s.cache.hasDeprecationWarning(h, ref, id) {
+		if h, ref, ok := resolve(now, true); ok && s.cache.has(h) && !s.cache.hasDeprecationWarning(h, ref, id) {
 			condHash, condRef = h, ref
 		}
 	}

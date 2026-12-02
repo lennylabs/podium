@@ -227,9 +227,11 @@ hash while their delivery records differ. The MCP server keeps each copy apart:
   A load that names a layer and an exact version, or a content hash, maps to a
   content hash that does not expire, and a named `latest` or range expires after
   the TTL. In `always-revalidate`, a live entry is revalidated with a `HEAD`,
-  and an expired one is a miss, so the load fetches the artifact in full. The
-  `offline-first` and `offline-only` modes and the degraded-network fallback
-  serve a present entry whatever its age, because they cannot refresh it.
+  and an expired one is resolved again with a conditional `GET` that carries
+  the stored entity tag, so an unchanged copy is answered with `304` and no
+  body. The `offline-first` and `offline-only` modes and the degraded-network
+  fallback serve a present entry whatever its age, because they cannot refresh
+  it.
 - Each copy keeps its delivery record in its own delivery directory of the
   content-cache entry, keyed by its layer and its ID. A version 2 record is kept
   under the reserved key.
