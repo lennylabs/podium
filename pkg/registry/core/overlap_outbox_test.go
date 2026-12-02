@@ -133,7 +133,7 @@ func TestRefreshOverlap_SkipsUnwrittenVectors(t *testing.T) {
 	if err := f.st.MarkVectorPendingDone(f.ctx, "t", "L", "c", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.reg.embedAndUpsert(f.ctx, store.ManifestRecord{TenantID: "t", ArtifactID: "c", Version: "1.0.0", Type: "agent", Description: "charlie"}); err != nil {
+	if err := f.reg.embedAndUpsert(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: "c", Version: "1.0.0", Type: "agent", Description: "charlie"}); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := f.reg.RefreshOverlap(f.ctx); err != nil || res != (OverlapSweepResult{OverlapComputeResult: OverlapComputeResult{Computed: 1}}) {

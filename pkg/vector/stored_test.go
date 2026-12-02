@@ -58,16 +58,17 @@ func checkStoredAndCosine(t *testing.T, b collocatedScorer) {
 		t.Errorf("StoredVector of a missing row = %v, want ErrNotFound", err)
 	}
 	sims, err := b.CosineSimilarities(ctx, "t", a, []vector.RowKey{
-		{ArtifactID: "far", Version: "1"}, {ArtifactID: "near", Version: "1"}, {ArtifactID: "missing", Version: "1"},
+		{Layer: "L", ArtifactID: "far", Version: "1"}, {Layer: "L", ArtifactID: "near", Version: "1"}, {Layer: "L", ArtifactID: "missing", Version: "1"},
+		{Layer: "other", ArtifactID: "near", Version: "1"},
 	})
 	if err != nil {
 		t.Fatalf("CosineSimilarities: %v", err)
 	}
 	if len(sims) != 2 {
-		t.Fatalf("CosineSimilarities = %v, want two rows (the missing row is absent)", sims)
+		t.Fatalf("CosineSimilarities = %v, want two rows (the missing row and the row of another layer are absent)", sims)
 	}
 	for id, v := range map[string][]float32{"far": far, "near": near} {
-		if got, want := sims[vector.RowKey{ArtifactID: id, Version: "1"}], exactCosine(a, v); math.Abs(got-want) > 1e-5 {
+		if got, want := sims[vector.RowKey{Layer: "L", ArtifactID: id, Version: "1"}], exactCosine(a, v); math.Abs(got-want) > 1e-5 {
 			t.Errorf("cosine(a, %s) = %v, want %v", id, got, want)
 		}
 	}

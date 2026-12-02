@@ -757,19 +757,8 @@ type Store interface {
 	// absent or soft-deleted, in one store write, and returns ErrLayerLive,
 	// writing nothing, when the row is live (§8.4).
 	PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error
-	// SetVectorLayerMark marks the tenant as possibly holding vectors written
-	// without a layer, or clears the mark (§4.7). Every replica reads the
-	// same mark, so a full re-embed on one replica clears it for all.
-	SetVectorLayerMark(ctx context.Context, tenantID string, marked bool) error
-	// VectorLayerMark reports whether the tenant is marked.
-	VectorLayerMark(ctx context.Context, tenantID string) (bool, error)
-	// SetVectorLayerRepaired records that the tenant's layerless repair
-	// completed or its check found no layerless vector, or drops the record
-	// (§4.7). A start marks only a tenant without the record before its
-	// check.
-	SetVectorLayerRepaired(ctx context.Context, tenantID string, repaired bool) error
-	// VectorLayerRepaired reports whether the tenant holds that record.
-	VectorLayerRepaired(ctx context.Context, tenantID string) (bool, error)
+	// VectorRekey reads and writes the §13.4 re-key work list.
+	VectorRekey
 	// SoftDeleteArtifacts tombstones, at the given time, every live manifest
 	// row of tenantID that layerID contributed for one of artifactIDs: the
 	// §7.3.1 removed-artifact case. Rows of other layers and rows already
@@ -1088,6 +1077,11 @@ type VectorOutbox interface {
 	// the reason, and sets Held. MarkVectorPendingRetry and a new enqueue of
 	// the row clear Held (§4.7).
 	MarkVectorPendingHeld(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, reason string) error
+	// EnqueueVectorPending queues one row for an embedding, replacing the
+	// version's row: a new row with no attempt, held false, and the given
+	// times, which default to now. The §13.4 re-key drain queues through it
+	// a row whose vector it cannot move or may have replaced.
+	EnqueueVectorPending(ctx context.Context, p VectorPending) error
 	// VectorOutboxStats returns the current outbox depth and the oldest
 	// EnqueuedAt across pending rows that are not held (zero time when there
 	// are none), for the §13.8 depth gauge and the vector.outbox_lagging

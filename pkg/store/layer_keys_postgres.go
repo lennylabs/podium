@@ -194,10 +194,12 @@ func pgKeyMigrationRecords(ctx context.Context, q interface {
 }
 
 // MigrateKeys runs every part of layer-keys-1 that lacks its record, the org
-// schemas first and public last.
+// schemas first and public last, and then every part of vector-keys-1 that
+// lacks its record, the tenants first and the key part last. A run that may
+// not change the store checks every missing part before it writes anything.
 //
 // Spec: §13.4 (Key migrations)
-func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigrationReport, error) {
+func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorKeyTarget) (KeyMigrationReport, error) {
 	db := faultable(p.db)
 	recorded, names, err := pgKeyMigrationRecords(ctx, db)
 	if err != nil {
@@ -210,21 +212,10 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigra
 	if err != nil {
 		return KeyMigrationReport{}, fmt.Errorf("store: list the parts of %s: %w", KeyMigrationLayerKeys, err)
 	}
-	var missing []pgKeyPart
-	var pending []KeyPart
-	for _, pt := range parts {
-		if recorded[pt.record] {
-			continue
-		}
-		changes, err := pt.changes(ctx, db)
-		if err != nil {
-			return KeyMigrationReport{}, fmt.Errorf("store: check %s: %w", pt.record, err)
-		}
-		missing = append(missing, pt)
-		pending = append(pending, KeyPart{Record: pt.record, Changes: changes})
-	}
+	missing := missingParts(parts, recorded)
+	vkMissing := missingParts(pgVectorKeysParts(parts), recorded)
 	if !allowChanges {
-		if err := refuseChanges(pending); err != nil {
+		if err := p.refuseKeyChanges(ctx, db, missing, vkMissing, vec); err != nil {
 			return KeyMigrationReport{}, err
 		}
 	}
@@ -238,7 +229,53 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigra
 			report.Parts = append(report.Parts, part)
 		}
 	}
+	for _, pt := range vkMissing {
+		part, ran, err := p.runVectorKeysPart(ctx, pt, allowChanges, vec)
+		if err != nil {
+			return report, err
+		}
+		if ran {
+			report.Parts = append(report.Parts, part)
+		}
+	}
 	return report, nil
+}
+
+// missingParts returns the parts whose record is absent.
+func missingParts(parts []pgKeyPart, recorded map[string]bool) []pgKeyPart {
+	var out []pgKeyPart
+	for _, pt := range parts {
+		if !recorded[pt.record] {
+			out = append(out, pt)
+		}
+	}
+	return out
+}
+
+// refuseKeyChanges returns a KeyMigrationRequiredError naming every missing
+// part that must change the store. The vector-keys-1 parts are checked only
+// when no layer-keys-1 part has anything to change, because their checks read
+// the tables in the per-layer form.
+func (p *Postgres) refuseKeyChanges(ctx context.Context, db keyTx, lk, vk []pgKeyPart, vec VectorKeyTarget) error {
+	var pending []KeyPart
+	for _, pt := range lk {
+		changes, err := pt.changes(ctx, db)
+		if err != nil {
+			return fmt.Errorf("store: check %s: %w", pt.record, err)
+		}
+		pending = append(pending, KeyPart{Record: pt.record, Changes: changes})
+	}
+	if err := refuseChanges(pending); err != nil {
+		return err
+	}
+	for _, pt := range vk {
+		changes, err := p.pgVectorKeysChanges(ctx, pt, vec)
+		if err != nil {
+			return fmt.Errorf("store: check %s: %w", pt.record, err)
+		}
+		pending = append(pending, KeyPart{Record: pt.record, Changes: changes})
+	}
+	return refuseChanges(pending)
 }
 
 // runLayerKeysPart runs one part in one transaction on a connection of its

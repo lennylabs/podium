@@ -35,14 +35,19 @@ func pineconeLayerPrefix(tenantID, layerID string) string {
 }
 
 // pineconeID returns the vector ID of the (tenant, layer, id, version) row: the
-// layer prefix followed by "<artifactID>@<version>". A row written with no
-// layer keeps the "<artifactID>@<version>" form an earlier release wrote, so
-// Delete and StoredVector with an empty layer reach those rows.
+// layer prefix followed by "<artifactID>@<version>" (§4.7 Vector keys). It is
+// also the string whose SHA-256 digest gives the Qdrant and Weaviate IDs.
+//
+// Spec: §4.7
 func pineconeID(tenantID, layerID, artifactID, version string) string {
-	if layerID == "" {
-		return artifactID + "@" + version
-	}
 	return pineconeLayerPrefix(tenantID, layerID) + artifactID + "@" + version
+}
+
+// oldPineconeID returns the vector ID that a release before the layer prefix
+// gave the (id, version) row: "<artifactID>@<version>". The vector-keys-1
+// drain reads and deletes the vectors under those IDs (§13.4).
+func oldPineconeID(artifactID, version string) string {
+	return artifactID + "@" + version
 }
 
 // pineconeDeleteBatch is the most IDs one Pinecone delete request takes.

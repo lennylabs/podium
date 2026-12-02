@@ -21,7 +21,7 @@ type keyMigrationStore struct {
 	allowed []bool
 }
 
-func (s *keyMigrationStore) MigrateKeys(_ context.Context, allow bool) (store.KeyMigrationReport, error) {
+func (s *keyMigrationStore) MigrateKeys(_ context.Context, allow bool, _ store.VectorKeyTarget) (store.KeyMigrationReport, error) {
 	s.allowed = append(s.allowed, allow)
 	if s.err != nil {
 		return store.KeyMigrationReport{}, s.err
@@ -58,7 +58,7 @@ func TestKeyMigrationsAtStart(t *testing.T) {
 		{"other", outside, errors.New("db down"), nil},
 	} {
 		st := &keyMigrationStore{err: c.err}
-		err := keyMigrationsAtStart(context.Background(), st, c.cfg, c.bindErr, "127.0.0.1:8080")
+		err := keyMigrationsAtStart(context.Background(), st, c.cfg, store.VectorKeyTarget{}, c.bindErr, "127.0.0.1:8080")
 		got = append(got, fmt.Sprintf("%s: allowed=%v err=%v", c.name, st.allowed, err))
 	}
 	view := strings.Join(got, "\n")
@@ -121,7 +121,7 @@ func TestLayerKeysMigrateRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetDataMigrationApplied(context.Background(), "vector-keys-1", true); err != nil {
+	if err := st.SetDataMigrationApplied(context.Background(), "layer-copies-1", true); err != nil {
 		t.Fatal(err)
 	}
 	_ = st.Close()

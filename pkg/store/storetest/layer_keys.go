@@ -118,10 +118,10 @@ func keyMigrationsOnANewStore(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	mustCreateTenant(t, s, "t")
-	_, first := s.MigrateKeys(ctx, false)
-	second, secondErr := s.MigrateKeys(ctx, false)
+	_, first := s.MigrateKeys(ctx, false, store.VectorKeyTarget{})
+	second, secondErr := s.MigrateKeys(ctx, false, store.VectorKeyTarget{})
 	must(t, s.SetDataMigrationApplied(ctx, "layer-copies-1", true))
-	_, newer := s.MigrateKeys(ctx, true)
+	_, newer := s.MigrateKeys(ctx, true, store.VectorKeyTarget{})
 	must(t, s.SetDataMigrationApplied(ctx, "layer-copies-1", false))
 	got := fmt.Sprintf("first=%v second=%d %v newer=%v %v", first, len(second.Parts), secondErr,
 		errors.Is(newer, store.ErrStoreFromNewerRelease), newer != nil && strings.Contains(newer.Error(), "layer-copies-1"))

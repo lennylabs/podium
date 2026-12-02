@@ -1083,10 +1083,38 @@ func run(ctx context.Context, stop func()) error {
 		defer func() { _ = closer.Close() }()
 	}
 
+	// §4.7: open the vector backend and embedder before the key migrations,
+	// whose vector-keys-1 parts change a collocated backend's rows, and before
+	// the bootstrap ingest, so a collocated backend (pgvector, sqlite-vec)
+	// computes and writes each artifact's embedding in the same ingest that
+	// commits its manifest, rather than leaving the catalogue BM25-only until
+	// an explicit reembed. The provider handles are reused for the registry
+	// search wiring and the §4.7.2 outbox drain worker below. An open failure
+	// degrades to BM25 with a warning and leaves the closures nil so ingest
+	// writes no vector inline.
+	var vecProvider vector.Provider
+	var embedProvider embedding.Provider
+	// vectorOpenFailed records a configured vector backend that did not open;
+	// the §8.4 layer purge defers rather than leave that backend's vectors.
+	vectorOpenFailed := false
+	v, e, vecErr := openVectorAndEmbedder(cfg)
+	if vecErr != nil {
+		log.Printf("warning: vector search disabled: %v", vecErr)
+		vectorOpenFailed = true
+	} else {
+		vecProvider, embedProvider = v, e
+	}
+	// A graceful shutdown returns from run, so release a DB-backed vector backend
+	// (sqlite-vec, pgvector) and its connection-pool goroutine. The memory and
+	// managed backends close to a no-op.
+	if closer, ok := vecProvider.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
+	}
+
 	// §13.4 Key migrations: refuse a store from a newer release, and run the
 	// parts a start may run, before anything else reads or writes the store,
 	// so a refused start writes nothing.
-	if err := keyMigrationsAtStart(ctx, st, cfg, bindErr, configuredBind); err != nil {
+	if err := keyMigrationsAtStart(ctx, st, cfg, vectorKeyTarget(cfg, vecProvider, vecErr), bindErr, configuredBind); err != nil {
 		return err
 	}
 
@@ -1304,31 +1332,7 @@ func run(ctx context.Context, stop func()) error {
 		}
 	}
 
-	// §4.7: open the vector backend and embedder before the bootstrap ingest so
-	// a collocated backend (pgvector, sqlite-vec) computes and writes each
-	// artifact's embedding in the same ingest that commits its manifest, rather
-	// than leaving the catalogue BM25-only until an explicit reembed. The
-	// provider handles are reused for the registry search wiring and the §4.7.2
-	// outbox drain worker below. An open failure degrades to BM25 with a warning
-	// and leaves the closures nil so ingest writes no vector inline.
-	var vecProvider vector.Provider
-	var embedProvider embedding.Provider
-	// vectorOpenFailed records a configured vector backend that did not open;
-	// the §8.4 layer purge defers rather than leave that backend's vectors.
-	vectorOpenFailed := false
-	if v, e, verr := openVectorAndEmbedder(cfg); verr != nil {
-		log.Printf("warning: vector search disabled: %v", verr)
-		vectorOpenFailed = true
-	} else {
-		vecProvider, embedProvider = v, e
-	}
-	// A graceful shutdown returns from run, so release a DB-backed vector backend
-	// (sqlite-vec, pgvector) and its connection-pool goroutine. The memory and
-	// managed backends close to a no-op.
-	if closer, ok := vecProvider.(io.Closer); ok {
-		defer func() { _ = closer.Close() }()
-	}
-	// The store retention sweep and the legacy vector repair write the store
+	// The store retention sweep and the vector outbox drain write the store
 	// and the vector backend in the background. run returns only after they
 	// have, and before the deferred closes above run, so no write of theirs
 	// outlives run on a closed handle or holds a SQLite write lock that the
@@ -1493,17 +1497,9 @@ func run(ctx context.Context, stop func()) error {
 			// separate embedding provider is wired.
 			log.Printf("hybrid search: vector=%s self-embedding=%s", vecProvider.ID(), cfg.vectorInferenceModel)
 		}
-		// Spec: §4.7 — prepare the backend's schema, then repair or report
-		// the vectors that record no layer in the background, so startup is
-		// not held per tenant. The tenant's mark in the metadata store keeps
-		// its searches degraded until the repair or the check finishes.
+		// Spec: §13.12 — prepare the backend's schema before the registry
+		// serves.
 		prepareVectorBackend(ctx, vecProvider)
-		repair := legacyRepair{
-			st: st, vec: vecProvider, reg: registry, staticLayers: layerIDs(bootLayers),
-			retry:   time.Duration(cfg.vectorLayerCheckInterval) * time.Second,
-			writers: writers,
-		}
-		writers.Go("vector layer repair", func() { repairLegacyVectors(writersCtx, repair) })
 	} else {
 		// §13.10 / §13.12: no vector backend is wired, so the registry serves
 		// BM25-only keyword search. This is the --no-embeddings / empty
@@ -2149,7 +2145,7 @@ func run(ctx context.Context, stop func()) error {
 	// The drain writes the store and the vector backend, so it runs as a
 	// background writer the shutdown waits for (§13.12).
 	if useVectorOutbox {
-		startVectorOutboxWorker(writersCtx, cfg, st, vecProvider, embedProvider, mreg, auditSink, tenantID, overlapOutboxHook(registry), writers)
+		startVectorOutboxWorker(writersCtx, cfg, st, vecProvider, embedProvider, mreg, auditSink, tenantID, overlapOutboxHook(registry), rekeyDrain(registry, cfg.vectorOutboxBatch), writers)
 	}
 	// §7.3.1: the startup pass computes the artifacts the startup ingest
 	// stored, in the background and at once, and the periodic sweep then
@@ -2702,10 +2698,6 @@ type Config struct {
 	// §4.7 / §13.12 PODIUM_VECTOR_SEARCH_MAX_ROWS: the most vector rows one
 	// search reads while it widens its window (default 1000).
 	vectorSearchMaxRows int
-	// §4.7 / §13.12 PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS: the interval
-	// at which a layerless-vector check that could not answer runs again
-	// (default 300).
-	vectorLayerCheckInterval int
 	// §13.10 standalone bootstrap layer path. When non-empty,
 	// Run() opens the filesystem registry at the path, ingests
 	// every resolved layer, and persists a store.LayerConfig per
@@ -3149,8 +3141,6 @@ func LoadConfig() *Config {
 		vectorOutboxLagDepth: envInt("PODIUM_VECTOR_OUTBOX_LAG_DEPTH", 100),
 		vectorOutboxLagAge:   envInt("PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS", 300),
 		vectorSearchMaxRows:  envInt("PODIUM_VECTOR_SEARCH_MAX_ROWS", core.DefaultVectorSearchMaxRows),
-
-		vectorLayerCheckInterval: envInt("PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS", defaultVectorLayerCheckSeconds),
 
 		// §13.10 standalone bootstrap layer path.
 		layerPath: envValue("PODIUM_LAYER_PATH"),

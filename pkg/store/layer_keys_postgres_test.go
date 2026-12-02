@@ -115,9 +115,9 @@ func TestLayerKeys_PostgresFrom070(t *testing.T) {
 	tenant := legacyTenant
 	before := rowsView(t, p, tenant)
 	formBefore := pgForm(t, p)
-	_, refused := p.MigrateKeys(ctx, false)
+	_, refused := p.MigrateKeys(ctx, false, VectorKeyTarget{})
 	formRefused := pgForm(t, p)
-	report, err := p.MigrateKeys(ctx, true)
+	report, err := p.MigrateKeys(ctx, true, VectorKeyTarget{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,12 +125,12 @@ func TestLayerKeys_PostgresFrom070(t *testing.T) {
 	for _, part := range report.Parts {
 		records = append(records, part.Record)
 	}
-	again, againErr := p.MigrateKeys(ctx, false)
+	again, againErr := p.MigrateKeys(ctx, false, VectorKeyTarget{})
 	got := fmt.Sprintf("refused=%v same=%v\nran=%v\nafter=%s\nrows kept=%v\nagain=%d %v",
 		errors.Is(refused, ErrLayerKeysMigrationRequired), formRefused == formBefore, records, pgForm(t, p),
 		rowsView(t, p, tenant) == before && before != "", len(again.Parts), againErr)
-	want := fmt.Sprintf("refused=true same=true\nran=[layer-keys-1/%[1]s layer-keys-1/public]\n"+
-		"after=layer-keys-1/%[1]s=[] layer-keys-1/public=[] records=[layer-keys-1/%[1]s,layer-keys-1/public]\nrows kept=true\nagain=0 <nil>", tenant)
+	want := fmt.Sprintf("refused=true same=true\nran=[layer-keys-1/%[1]s layer-keys-1/public vector-keys-1/%[1]s vector-keys-1/key]\n"+
+		"after=layer-keys-1/%[1]s=[] layer-keys-1/public=[] records=[layer-keys-1/%[1]s,layer-keys-1/public,vector-keys-1/%[1]s,vector-keys-1/key]\nrows kept=true\nagain=0 <nil>", tenant)
 	if got != want {
 		t.Errorf("migration of the 0.7.0 store:\n%s\nwant:\n%s\nbefore: %s", got, want, formBefore)
 	}
@@ -143,7 +143,7 @@ func TestLayerKeys_PostgresFrom070(t *testing.T) {
 func TestLayerKeys_PostgresFromMain(t *testing.T) {
 	ctx := context.Background()
 	p := openPG(t, pgDatabase(t, "postgres-main.sql"))
-	if _, err := p.MigrateKeys(ctx, true); err != nil {
+	if _, err := p.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
 	var linkLayer string
@@ -156,10 +156,10 @@ func TestLayerKeys_PostgresFromMain(t *testing.T) {
 	}
 	sort.Slice(keys, func(i, j int) bool { return keys[i].ArtifactID+keys[i].Version < keys[j].ArtifactID+keys[j].Version })
 	empty := openPG(t, pgDatabase(t, "postgres-main-no-manifests.sql"))
-	_, refused := empty.MigrateKeys(ctx, false)
+	_, refused := empty.MigrateKeys(ctx, false, VectorKeyTarget{})
 	got := fmt.Sprintf("form=%s\nlink=%s\noutbox=%v\nno manifests refused=%v", pgForm(t, p), linkLayer, keys,
 		errors.Is(refused, ErrLayerKeysMigrationRequired))
-	want := "form=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public]\n" +
+	want := "form=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]\n" +
 		"link=team-finance\noutbox=[{org-defaults finance/ap/pay-invoice 1.0.0} {org-defaults finance/ap/pay-invoice 1.2.0} {team-finance finance/close 2.0.0}]\n" +
 		"no manifests refused=true"
 	if got != want {
@@ -183,7 +183,7 @@ func TestLayerKeys_PostgresKilledAndConcurrentRuns(t *testing.T) {
 		}
 		return nil
 	}
-	_, killed := p.MigrateKeys(ctx, true)
+	_, killed := p.MigrateKeys(ctx, true, VectorKeyTarget{})
 	keyPartHook = nil
 	afterKill := pgForm(t, p)
 	q := openPG(t, dsn)
@@ -192,7 +192,7 @@ func TestLayerKeys_PostgresKilledAndConcurrentRuns(t *testing.T) {
 	errs := make([]error, 2)
 	for i, s := range []*Postgres{p, q} {
 		wg.Add(1)
-		go func() { defer wg.Done(); reports[i], errs[i] = s.MigrateKeys(ctx, true) }()
+		go func() { defer wg.Done(); reports[i], errs[i] = s.MigrateKeys(ctx, true, VectorKeyTarget{}) }()
 	}
 	wg.Wait()
 	var ran []string
@@ -206,8 +206,8 @@ func TestLayerKeys_PostgresKilledAndConcurrentRuns(t *testing.T) {
 	want := "killed=killed\n" +
 		"after kill=layer-keys-1/acme=[] layer-keys-1/globex=[manifests key,semantic_overlap_records key,semantic_overlap_computations key,artifact_attestations key,uq_manifests_artifact_version,idx_deps_from] " +
 		"layer-keys-1/public=[vector_pending key] records=[layer-keys-1/acme]\n" +
-		"resumed=[layer-keys-1/globex layer-keys-1/public] errs=<nil> <nil>\n" +
-		"after=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public]"
+		"resumed=[layer-keys-1/globex layer-keys-1/public vector-keys-1/acme vector-keys-1/globex vector-keys-1/key] errs=<nil> <nil>\n" +
+		"after=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
 	if got != want {
 		t.Errorf("killed and concurrent runs:\n%s\nwant:\n%s", got, want)
 	}
@@ -224,7 +224,7 @@ func TestLayerKeys_PostgresNewStoreAndTenantCreation(t *testing.T) {
 	if err := p.CreateTenant(ctx, Tenant{ID: "acme", Name: "acme"}); err != nil {
 		t.Fatal(err)
 	}
-	report, err := p.MigrateKeys(ctx, false)
+	report, err := p.MigrateKeys(ctx, false, VectorKeyTarget{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,8 +246,8 @@ func TestLayerKeys_PostgresNewStoreAndTenantCreation(t *testing.T) {
 	}
 	got, err := p.GetManifest(ctx, "globex", "team", "x", "1.0.0")
 	view := fmt.Sprintf("report=%v\nform=%s\nglobex x=%s %v", report.Parts, pgForm(t, p), got.ContentHash, err)
-	want := "report=[{layer-keys-1/public []}]\n" +
-		"form=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public]\n" +
+	want := "report=[{layer-keys-1/public []} {vector-keys-1/key []}]\n" +
+		"form=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/key]\n" +
 		"globex x=h <nil>"
 	if view != want {
 		t.Errorf("new store:\n%s\nwant:\n%s", view, want)
@@ -281,9 +281,9 @@ func TestLayerKeys_PostgresManyTenants(t *testing.T) {
 	if err := p.db.QueryRow(`SHOW max_locks_per_transaction`).Scan(&locks); err != nil {
 		t.Fatal(err)
 	}
-	report, err := p.MigrateKeys(ctx, true)
+	report, err := p.MigrateKeys(ctx, true, VectorKeyTarget{})
 	got, gerr := p.GetManifest(ctx, "t299", "team", "x", "1.0.0")
-	if err != nil || len(report.Parts) != n+3 || gerr != nil || got.ContentHash != "h" {
+	if err != nil || len(report.Parts) != 2*(n+3) || gerr != nil || got.ContentHash != "h" {
 		t.Errorf("%d tenants under max_locks_per_transaction=%s: %d parts, %v; t299 x = %v %v", n, locks, len(report.Parts), err, got, gerr)
 	}
 }
@@ -308,7 +308,7 @@ func TestLayerKeys_PostgresOverlapTablesKeepGrantsAndViews(t *testing.T) {
 		_, _ = p.db.Exec(`DROP OWNED BY ` + role)
 		_, _ = p.db.Exec(`DROP ROLE ` + role)
 	})
-	_, migrateErr := p.MigrateKeys(ctx, true)
+	_, migrateErr := p.MigrateKeys(ctx, true, VectorKeyTarget{})
 	var records, computations, view bool
 	if err := p.db.QueryRow(`SELECT has_table_privilege($1, 'org_acme.semantic_overlap_records', 'SELECT'),
 		has_table_privilege($1, 'org_acme.semantic_overlap_computations', 'SELECT'),
@@ -317,7 +317,7 @@ func TestLayerKeys_PostgresOverlapTablesKeepGrantsAndViews(t *testing.T) {
 	}
 	got := fmt.Sprintf("migrate=%v grants=%v,%v view=%v form=%s", migrateErr, records, computations, view, pgForm(t, p))
 	want := "migrate=<nil> grants=true,true view=true form=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] " +
-		"records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public]"
+		"records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
 	if got != want {
 		t.Errorf("overlap tables after the migration:\n%s\nwant:\n%s", got, want)
 	}
@@ -340,13 +340,13 @@ func TestLayerKeys_PostgresMissingIndexesAreChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, refused := p.MigrateKeys(ctx, false)
-	report, err := p.MigrateKeys(ctx, true)
+	_, refused := p.MigrateKeys(ctx, false, VectorKeyTarget{})
+	report, err := p.MigrateKeys(ctx, true, VectorKeyTarget{})
 	got := fmt.Sprintf("refused=%v\nran=%v %v\nform=%s", refused, report.Parts, err, pgForm(t, p))
 	want := "refused=store: a key migration must change the store: layer-keys-1/acme (uq_manifests_artifact_version, idx_deps_from); " +
 		"layer-keys-1/public (uq_vector_pending_artifact_version)\n" +
-		"ran=[{layer-keys-1/acme [uq_manifests_artifact_version idx_deps_from]} {layer-keys-1/public [uq_vector_pending_artifact_version]}] <nil>\n" +
-		"form=layer-keys-1/acme=[] layer-keys-1/public=[] records=[layer-keys-1/acme,layer-keys-1/public]"
+		"ran=[{layer-keys-1/acme [uq_manifests_artifact_version idx_deps_from]} {layer-keys-1/public [uq_vector_pending_artifact_version]} {vector-keys-1/acme []} {vector-keys-1/key []}] <nil>\n" +
+		"form=layer-keys-1/acme=[] layer-keys-1/public=[] records=[layer-keys-1/acme,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/key]"
 	if got != want {
 		t.Errorf("missing indexes:\n%s\nwant:\n%s", got, want)
 	}

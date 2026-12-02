@@ -18,7 +18,7 @@ import (
 // search_domains keeps only them (domainVectorRanks), partitioning the two
 // indexes within one vector.Provider per §4.7 ("The same EmbeddingProvider
 // and storage backend serve both artifact and domain indexes").
-const domainVectorVersionPrefix = "@domain:"
+const domainVectorVersionPrefix = vector.DomainVersionPrefix
 
 // DomainVectorVersion returns the reserved version under which the
 // projection embedding of layerID's DOMAIN.md at a path is stored; the
@@ -162,10 +162,8 @@ func (r *Registry) SearchDomains(ctx context.Context, id layer.Identity, opts Se
 	// vector ranks with the lexical ranks via RRF. RRFFuse unions both
 	// lists, so a vector-only domain (semantically related, no lexical
 	// overlap) surfaces — every fused path maps back through byPath.
-	// Spec: §4.7 — a tenant whose backend holds vectors without a layer
-	// reports degraded until a full re-embed completes.
 	active := r.vectorSearchActive()
-	degraded := !active || r.hasLegacyVectors(ctx, r.TenantFor(ctx))
+	degraded := !active
 	if active && opts.Query != "" {
 		vecRanks, vecErr := r.domainVectorRanks(ctx, opts.Query, byPath, sources, opts.TopK)
 		if vecErr != nil {

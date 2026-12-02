@@ -106,13 +106,16 @@ func (r storeRetention) rewriteServedVectors(ctx context.Context, tenant string,
 }
 
 // deleteRemovalVectors deletes the vector of each version, under the layer
-// the version names, the domain embedding of each DOMAIN.md record, under the
-// layer the record names, and, on a backend that keeps them apart, the vector
-// written without a layer under each key. It returns the rows whose
-// deletion it started, the failing one included, because a deletion that
-// failed can have removed part of what it deletes, and the layer of the row
-// whose deletion failed, for the deferral report. A nil backend has nothing
-// to delete unless the configured backend did not open.
+// the version names, and, when the version holds a re-key entry, the vector
+// under the entry's old ID, which the purge then removes with the row; and
+// the domain embedding of each DOMAIN.md record, under the layer the record
+// names. It returns the rows whose deletion it started, the failing one
+// included, because a deletion that failed can have removed part of what it
+// deletes, and the layer of the row whose deletion failed, for the deferral
+// report. A nil backend has nothing to delete unless the configured backend
+// did not open.
+//
+// Spec: §8.4, §13.4 (Key migrations)
 func (r storeRetention) deleteRemovalVectors(ctx context.Context, tenant string, due store.RemovedRows) (store.RemovedRows, string, error) {
 	var deleted store.RemovedRows
 	if len(due.Versions) == 0 && len(due.Domains) == 0 {
@@ -127,32 +130,45 @@ func (r storeRetention) deleteRemovalVectors(ctx context.Context, tenant string,
 		}
 		return deleted, due.Domains[0].Layer, errVectorBackendUnavailable
 	}
-	layerless, _ := r.vec.(vector.LayerlessDeleter)
-	del := func(layerID, key, version, legacyVersion string) error {
-		if err := r.vec.Delete(ctx, tenant, layerID, key, version); err != nil {
-			return fmt.Errorf("delete the vector of %s@%s: %w", key, version, err)
-		}
-		if layerless == nil {
-			return nil
-		}
-		if err := layerless.DeleteLayerless(ctx, tenant, key, legacyVersion); err != nil {
-			return fmt.Errorf("delete the layerless vector of %s@%s: %w", key, legacyVersion, err)
-		}
-		return nil
-	}
+	old, rekeyed := vector.OldIDsOf(r.vec)
 	for _, m := range due.Versions {
 		deleted.Versions = append(deleted.Versions, m)
-		if err := del(m.Layer, m.ArtifactID, m.Version, m.Version); err != nil {
+		if err := r.vec.Delete(ctx, tenant, m.Layer, m.ArtifactID, m.Version); err != nil {
+			return deleted, m.Layer, fmt.Errorf("delete the vector of %s@%s: %w", m.ArtifactID, m.Version, err)
+		}
+		if !rekeyed {
+			continue
+		}
+		if err := r.deleteEntryOldID(ctx, old, tenant, m); err != nil {
 			return deleted, m.Layer, err
 		}
 	}
 	for _, d := range due.Domains {
 		deleted.Domains = append(deleted.Domains, d)
-		if err := del(d.Layer, d.Path, core.DomainVectorVersion(d.Layer), legacyDomainVersion); err != nil {
-			return deleted, d.Layer, err
+		version := core.DomainVectorVersion(d.Layer)
+		if err := r.vec.Delete(ctx, tenant, d.Layer, d.Path, version); err != nil {
+			return deleted, d.Layer, fmt.Errorf("delete the vector of %s@%s: %w", d.Path, version, err)
 		}
 	}
 	return deleted, "", nil
+}
+
+// deleteEntryOldID deletes the vector under the old ID of m's re-key entry,
+// when m holds one.
+//
+// Spec: §8.4, §13.4 (Key migrations)
+func (r storeRetention) deleteEntryOldID(ctx context.Context, old vector.OldIDs, tenant string, m store.ManifestRecord) error {
+	pending, err := r.st.VectorRekeyPending(ctx, tenant, m.Layer, m.ArtifactID, m.Version)
+	if err != nil {
+		return fmt.Errorf("read the re-key entry of %s@%s: %w", m.ArtifactID, m.Version, err)
+	}
+	if !pending {
+		return nil
+	}
+	if err := old.DeleteOldID(ctx, tenant, m.Layer, m.ArtifactID, m.Version); err != nil {
+		return fmt.Errorf("delete the old vector of %s@%s: %w", m.ArtifactID, m.Version, err)
+	}
+	return nil
 }
 
 // retryPendingDomainEmbeddingDeletes deletes, in every tenant, each DOMAIN.md

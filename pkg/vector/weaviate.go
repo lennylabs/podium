@@ -33,12 +33,6 @@ type Weaviate struct {
 	// has read that the collection's layer property is field tokenized.
 	layerFieldMu sync.Mutex
 	layerFieldOK bool
-	// nullStateMu guards nullStateOK, the latch DeleteLayerless sets once it
-	// has read that the collection indexes null state. Weaviate sets
-	// indexNullState only when it creates a collection, so the answer
-	// cannot change from true to false.
-	nullStateMu sync.Mutex
-	nullStateOK bool
 }
 
 // WeaviateConfig is the constructor input.
@@ -137,15 +131,14 @@ func (w *Weaviate) doStatus(ctx context.Context, method, path string, body any) 
 	return resp.StatusCode, respBody, nil
 }
 
-// objectID returns a deterministic UUID-like identifier from the
-// (tenant, id, version) tuple. Weaviate REST treats object IDs as
-// opaque UUIDs; we synthesize one so upserts target the right row.
-func (w *Weaviate) objectID(tenantID, artifactID, version string) string {
-	return weaviateUUID(tenantID + "/" + artifactID + "@" + version)
+// objectID returns the object ID of the (tenant, layer, id, version) row: the
+// per-layer key UUID (§4.7 Vector keys).
+func (w *Weaviate) objectID(tenantID, layerID, artifactID, version string) string {
+	return keyUUID(tenantID, layerID, artifactID, version)
 }
 
-// Put upserts the (tenant, id, version) object with a precomputed vector and
-// the row's layer in the `layer` property.
+// Put upserts the (tenant, layer, id, version) object with a precomputed
+// vector and the row's layer in the `layer` property.
 func (w *Weaviate) Put(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
@@ -153,7 +146,12 @@ func (w *Weaviate) Put(ctx context.Context, tenantID, layerID, artifactID, versi
 	if err := validateDim(vec, w.Dim); err != nil {
 		return err
 	}
-	id := w.objectID(tenantID, artifactID, version)
+	return w.putVector(ctx, tenantID, layerID, artifactID, version, vec)
+}
+
+// putVector upserts the object of the row with vec, whatever its dimension.
+func (w *Weaviate) putVector(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32) error {
+	id := w.objectID(tenantID, layerID, artifactID, version)
 	body := map[string]any{
 		"class":  w.Collection,
 		"id":     id,
@@ -329,7 +327,7 @@ func (w *Weaviate) PutText(ctx context.Context, tenantID, layerID, artifactID, v
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
 	}
-	id := w.objectID(tenantID, artifactID, version)
+	id := w.objectID(tenantID, layerID, artifactID, version)
 	body := map[string]any{
 		"class": w.Collection,
 		"id":    id,
@@ -358,10 +356,14 @@ func (w *Weaviate) QueryText(ctx context.Context, tenantID, text string, topK in
 	return w.graphQLGet(ctx, near, tenantID, topK, filter)
 }
 
-// Delete removes the (tenant, id, version) object via DELETE
+// Delete removes the (tenant, layer, id, version) object via DELETE
 // /v1/objects/<class>/<uuid>.
-func (w *Weaviate) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
-	id := w.objectID(tenantID, artifactID, version)
+func (w *Weaviate) Delete(ctx context.Context, tenantID, layerID, artifactID, version string) error {
+	return w.deleteObject(ctx, w.objectID(tenantID, layerID, artifactID, version))
+}
+
+// deleteObject deletes the object id; a missing object is a no-op.
+func (w *Weaviate) deleteObject(ctx context.Context, id string) error {
 	_, err := w.doJSON(ctx, http.MethodDelete,
 		fmt.Sprintf("/v1/objects/%s/%s", w.Collection, id), nil)
 	// Weaviate returns 404 on missing; convert to nil for SPI
@@ -440,10 +442,9 @@ func (w *Weaviate) batchDelete(ctx context.Context, where map[string]any) (bool,
 // Close is a no-op for HTTP-backed providers.
 func (*Weaviate) Close() error { return nil }
 
-// weaviateUUID synthesizes a UUID-shaped string from a key. Not a
-// real RFC 4122 UUID — but Weaviate accepts any UUID-shaped string
-// as an object ID, and the deterministic mapping lets upserts target
-// the same row.
+// weaviateUUID returns the UUID-shaped object ID that a release before the
+// per-layer keys derived from a key through FNV-64. The vector-keys-1 drain
+// reads and deletes the vectors under those IDs (§13.4).
 func weaviateUUID(key string) string {
 	h := fnv64(key)
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",

@@ -243,7 +243,8 @@ func scoreByDistance(_ context.Context, matches []vector.Match) ([]overlapNeighb
 func cosineNeighbors(ctx context.Context, scorer vector.CosineScorer, tenant string, vec []float32, matches []vector.Match) ([]overlapNeighbor, error) {
 	keys := make([]vector.RowKey, len(matches))
 	for i, m := range matches {
-		keys[i] = vector.RowKey{ArtifactID: m.ArtifactID, Version: m.Version}
+		// Spec: §4.7 (Vector keys) — a stored vector is read by its layer.
+		keys[i] = vector.RowKey{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version}
 	}
 	sims, err := scorer.CosineSimilarities(ctx, tenant, vec, keys)
 	if err != nil {

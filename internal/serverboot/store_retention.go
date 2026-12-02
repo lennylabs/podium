@@ -170,13 +170,14 @@ func (r storeRetention) purgeOne(ctx context.Context, tenant, layerID string, cu
 }
 
 // deleteLayerVectors deletes every vector of the layer: the rows that record
-// the layer, and, on a backend that deletes rows written without a layer by
-// key, the layerless rows keyed by the layer's versions and DOMAIN.md paths.
-// The key deletes run whether or not the backend can answer a layerless
-// check, so a collection without null-state indexing still purges. A nil
-// backend has nothing to delete unless the configured backend did not open.
+// the layer, and, on a managed backend whose IDs the per-layer keys changed,
+// the vector under the old ID of each of the layer's re-key entries, which
+// the purge then removes with the layer's rows. No vector is deleted by its
+// tenant, artifact ID, and version alone, so another layer's copy of a
+// version keeps its vector. A nil backend has nothing to delete unless the
+// configured backend did not open.
 //
-// Spec: §8.4
+// Spec: §8.4, §13.4 (Key migrations)
 func (r storeRetention) deleteLayerVectors(ctx context.Context, tenant, layerID string) error {
 	if r.vec == nil {
 		if r.vecOpenFailed {
@@ -187,40 +188,17 @@ func (r storeRetention) deleteLayerVectors(ctx context.Context, tenant, layerID 
 	if err := r.vec.DeleteLayer(ctx, tenant, layerID); err != nil {
 		return err
 	}
-	d, ok := r.vec.(vector.LayerlessDeleter)
+	old, ok := vector.OldIDsOf(r.vec)
 	if !ok {
 		return nil
 	}
-	return r.deleteLayerlessKeys(ctx, d, tenant, layerID)
-}
-
-// deleteLayerlessKeys deletes the rows written without a layer under the key
-// of each version and each DOMAIN.md path of the layer.
-func (r storeRetention) deleteLayerlessKeys(ctx context.Context, d vector.LayerlessDeleter, tenant, layerID string) error {
-	manifests, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
+	entries, err := r.st.ListLayerVectorRekey(ctx, tenant, layerID)
 	if err != nil {
-		return fmt.Errorf("list manifests: %w", err)
+		return fmt.Errorf("list the layer's re-key entries: %w", err)
 	}
-	for _, m := range manifests {
-		if m.Layer != layerID {
-			continue
-		}
-		if err := d.DeleteLayerless(ctx, tenant, m.ArtifactID, m.Version); err != nil {
-			return err
-		}
-	}
-	// The layer's DOMAIN.md records are tombstoned by its unregister, so the
-	// read includes tombstoned records; ListDomains serves live ones only.
-	domains, err := r.st.ListDomainsIncludingDeleted(ctx, tenant)
-	if err != nil {
-		return fmt.Errorf("list domains: %w", err)
-	}
-	for _, dom := range domains {
-		if dom.Layer != layerID {
-			continue
-		}
-		if err := d.DeleteLayerless(ctx, tenant, dom.Path, legacyDomainVersion); err != nil {
-			return err
+	for _, e := range entries {
+		if err := old.DeleteOldID(ctx, tenant, e.Layer, e.ArtifactID, e.Version); err != nil {
+			return fmt.Errorf("delete the old vector of %s@%s: %w", e.ArtifactID, e.Version, err)
 		}
 	}
 	return nil

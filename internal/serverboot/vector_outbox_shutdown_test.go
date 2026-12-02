@@ -25,7 +25,7 @@ func TestStartVectorOutboxWorker_StopsOnContextCancel(t *testing.T) {
 	writers := &backgroundWriters{}
 	// A long interval parks the goroutine on the ticker after its immediate pass.
 	// The ctx.Done() case in the select must still unblock the worker and return.
-	startVectorOutboxWorker(ctx, &Config{vectorOutboxInterval: 3600}, st, vec, fakeEmbedder{dim: 8}, nil, nil, "t", nil, writers)
+	startVectorOutboxWorker(ctx, &Config{vectorOutboxInterval: 3600}, st, vec, fakeEmbedder{dim: 8}, nil, nil, "t", nil, nil, writers)
 	if got := writers.still(); !slices.Equal(got, []string{"vector outbox drain"}) {
 		t.Errorf("background writers running = %v, want the vector outbox drain", got)
 	}

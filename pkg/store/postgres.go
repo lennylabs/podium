@@ -175,9 +175,6 @@ var orgTableStmts = append([]string{
 		search_hits BIGINT NOT NULL DEFAULT 0,
 		PRIMARY KEY (tenant_id, day, layer, artifact_id, client_kind, harness)
 	)`,
-	// Spec: §4.7 — the layerless-vector mark of the tenant.
-	vectorLayerMarksTable,
-	vectorLayerRepairsTable,
 	domainEmbeddingsPendingTable,
 }, append(attestationTableStmts("BYTEA", "TIMESTAMPTZ"), // Spec: §4.7.11 (Attestation storage)
 	scimTableStmts("BOOLEAN", "TIMESTAMPTZ")...)...) // Spec: §6.3.1
@@ -244,6 +241,9 @@ var sharedTableStmts = append([]string{
 		name TEXT PRIMARY KEY,
 		applied_at TIMESTAMPTZ NOT NULL
 	)`,
+	// Spec: §13.4 (Key migrations) — the re-key work list of the managed
+	// vector backends.
+	pgVectorRekeyTable,
 }, rootRecordTableStmt("public.attestation_roots", "TIMESTAMPTZ")) // Spec: §4.7.11 (Root record)
 
 // sharedIndexStmts index the cross-org tables in public.
@@ -409,7 +409,7 @@ func applySharedSchema(ctx context.Context, ex execContexter) error {
 	if err := applyAdditivePostgresCtx(ctx, ex); err != nil {
 		return err
 	}
-	for _, stmts := range [][]string{sharedIndexStmts, rlsStmts} {
+	for _, stmts := range [][]string{sharedIndexStmts, rlsStmts, pgVectorRekeyRLS} {
 		for _, stmt := range stmts {
 			if _, err := ex.ExecContext(ctx, stmt); err != nil {
 				return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
@@ -499,11 +499,16 @@ func provisionOrgSchema(ctx context.Context, conn *sql.Conn, ident, orgID string
 			return fmt.Errorf("provision org table: %w (statement: %s)", err, stmt)
 		}
 	}
-	if !existed {
+	// A new schema holds no manifest row, so the tenant's vector-keys-1
+	// part has no vector to move and no entry to capture.
+	for _, migration := range knownKeyMigrations {
+		if existed {
+			break
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO public.data_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
-			KeyMigrationLayerKeys+"/"+orgID, recordStamp()); err != nil {
-			return fmt.Errorf("provision org schema %s: record %s: %w", ident, KeyMigrationLayerKeys, err)
+			migration+"/"+orgID, recordStamp()); err != nil {
+			return fmt.Errorf("provision org schema %s: record %s: %w", ident, migration, err)
 		}
 	}
 	return tx.Commit()
@@ -577,6 +582,9 @@ func (p *Postgres) DropOrg(ctx context.Context, orgID string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM public.vector_pending WHERE tenant_id = $1`, orgID); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM public.vector_rekey WHERE tenant_id = $1`, orgID); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -600,7 +608,7 @@ func (p *Postgres) ResetForTest(ctx context.Context) error {
 		}
 	}
 	if _, err := p.db.ExecContext(ctx,
-		`TRUNCATE public.tenants, public.vector_pending, public.data_migrations RESTART IDENTITY`); err != nil {
+		`TRUNCATE public.tenants, public.vector_pending, public.vector_rekey, public.data_migrations RESTART IDENTITY`); err != nil {
 		return err
 	}
 	p.mu.Lock()
@@ -646,6 +654,17 @@ func (p *Postgres) CreateTenant(ctx context.Context, t Tenant) error {
 		t.Quota.StorageBytes, t.Quota.SearchQPS,
 		t.Quota.MaterializeRate, t.Quota.AuditVolumePerDay, t.Quota.MaxUserLayers,
 		nullBoolFromPtr(t.ExposeScopePreview), fm, ft, fs); err != nil {
+		return err
+	}
+	// Spec: §13.4 (Key migrations) — the tenant's vector-keys-1 part has no
+	// work while its schema holds no manifest row, which a schema that an
+	// earlier failed creation left holds none of, so the creation writes the
+	// record. A schema that holds rows keeps the part for the next run of
+	// the migration, which reaches the vector store.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO public.data_migrations (name, applied_at)
+		SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM `+ident+`.manifests)
+		ON CONFLICT (name) DO NOTHING`, KeyMigrationVectorKeys+"/"+t.ID, recordStamp()); err != nil {
 		return err
 	}
 	return tx.Commit()

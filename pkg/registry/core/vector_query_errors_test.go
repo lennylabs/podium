@@ -7,7 +7,6 @@ import (
 
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/core"
-	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
@@ -64,18 +63,5 @@ func TestSearchDomains_RowOfLayerWithoutSourceIgnored(t *testing.T) {
 	}
 	if sdHas(res, "ops") {
 		t.Errorf("ops ranked by pub's row although pub holds no DOMAIN.md there: %v", sdPaths(res))
-	}
-}
-
-// Spec: §4.7 — ReembedDomains needs vector search and a readable store.
-func TestReembedDomains_Errors(t *testing.T) {
-	t.Parallel()
-	if _, err := core.New(store.NewMemory(), "t", nil).ReembedDomains(context.Background()); !errors.Is(err, core.ErrReembedUnavailable) {
-		t.Errorf("ReembedDomains without vector search = %v, want ErrReembedUnavailable", err)
-	}
-	reg := core.New(domainOutageStore{Store: store.NewMemory()}, "t", nil).
-		WithVectorSearch(vector.NewMemory(8), scriptedEmbedder{dim: 8})
-	if _, err := reg.ReembedDomains(context.Background()); err == nil {
-		t.Errorf("ReembedDomains with a failing store returned no error")
 	}
 }

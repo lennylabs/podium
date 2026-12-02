@@ -115,6 +115,12 @@ type sqlQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
+// sqlExecQuerier is the part of *sql.DB and *sql.Conn a mark needs.
+type sqlExecQuerier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 func setDomainPending(ctx context.Context, db sqlExecQuerier, dialect, tenantID string, key DomainKey, pending bool) error {
 	ph := placeholders(dialect, 3)
 	if !pending {

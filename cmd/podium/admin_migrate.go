@@ -162,8 +162,11 @@ func adminMigrateToStandard(args []string) int {
 
 	// Spec: §13.4 (Key migrations), §13.10 — the target's tables are in the
 	// per-layer form before the first row is copied, and a target from a newer
-	// release is refused before anything is written.
-	if _, err := target.MigrateKeys(ctx, true); err != nil {
+	// release is refused before anything is written. The command copies no
+	// vector and no re-key entry: the target's embeddings are computed again
+	// on its first ingest (§13.10), so its vector-keys-1 parts reach no vector
+	// store and write their records.
+	if _, err := target.MigrateKeys(ctx, true, store.VectorKeyTarget{}); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", serverboot.KeyMigrationError("the target store", err))
 		return 1
 	}

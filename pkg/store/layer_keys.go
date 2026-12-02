@@ -26,7 +26,7 @@ const KeyMigrationLayerKeys = "layer-keys-1"
 var keyMigrationPrefixes = []string{"layer-keys-", "vector-keys-", "layer-copies-"}
 
 // knownKeyMigrations are the key migrations this build runs, in order.
-var knownKeyMigrations = []string{KeyMigrationLayerKeys}
+var knownKeyMigrations = []string{KeyMigrationLayerKeys, KeyMigrationVectorKeys}
 
 // ErrLayerKeysMigrationRequired is a refused key migration: a part that must
 // change a key, an index, or rows was found while the caller allowed no
@@ -102,8 +102,9 @@ type KeyMigrations interface {
 	// record, then checks the current form of each key and index, changes
 	// what is still in the old form, and commits. A part another run
 	// committed is skipped. A run that stops leaves its committed parts,
-	// which the next run skips.
-	MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigrationReport, error)
+	// which the next run skips. vec is the vector store the vector-keys-1
+	// parts change.
+	MigrateKeys(ctx context.Context, allowChanges bool, vec VectorKeyTarget) (KeyMigrationReport, error)
 }
 
 // unknownKeyMigrations returns the names among records that carry a key
@@ -191,10 +192,13 @@ func recordStamp() time.Time { return time.Now().UTC() }
 
 // MigrateKeys refuses a store that records a key migration this build does
 // not know. The in-memory store keeps no state across processes, so every
-// table starts in the form of the running build and no part has work.
+// table starts in the form of the running build and layer-keys-1 has no work.
+// Its one vector-keys-1 part captures, on a managed backend, one re-key entry
+// per manifest row the store holds, which a store that starts empty has
+// none of, and records the part.
 //
 // Spec: §13.4 (Key migrations)
-func (s *Memory) MigrateKeys(_ context.Context, _ bool) (KeyMigrationReport, error) {
+func (s *Memory) MigrateKeys(_ context.Context, allowChanges bool, vec VectorKeyTarget) (KeyMigrationReport, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var names []string
@@ -206,5 +210,27 @@ func (s *Memory) MigrateKeys(_ context.Context, _ bool) (KeyMigrationReport, err
 	if unknown := unknownKeyMigrations(names); len(unknown) > 0 {
 		return KeyMigrationReport{}, &NewerReleaseError{Records: unknown}
 	}
-	return KeyMigrationReport{}, nil
+	if s.migrations[KeyMigrationVectorKeys] {
+		return KeyMigrationReport{}, nil
+	}
+	part := KeyPart{Record: KeyMigrationVectorKeys}
+	if vec.Managed && len(s.manifests) > 0 {
+		part.Changes = []string{changeVectorRekey}
+	}
+	if !allowChanges {
+		if err := refuseChanges([]KeyPart{part}); err != nil {
+			return KeyMigrationReport{}, err
+		}
+	}
+	if part.Changes != nil {
+		tenants := map[string]bool{}
+		for _, m := range s.manifests {
+			tenants[m.TenantID] = true
+		}
+		for t := range tenants {
+			s.captureVectorRekeyLocked(t)
+		}
+	}
+	s.migrations[KeyMigrationVectorKeys] = true
+	return KeyMigrationReport{Parts: []KeyPart{part}}, nil
 }

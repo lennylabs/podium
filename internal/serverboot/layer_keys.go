@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/vector"
 )
 
 // keyMigrationsAtStart runs the §13.4 key migrations a start may run, before
@@ -31,12 +32,12 @@ import (
 // config.store_from_newer_release.
 //
 // Spec: §13.4 (Key migrations), §6.10
-func keyMigrationsAtStart(ctx context.Context, st store.Store, cfg *Config, bindErr error, configuredBind string) error {
+func keyMigrationsAtStart(ctx context.Context, st store.Store, cfg *Config, vec store.VectorKeyTarget, bindErr error, configuredBind string) error {
 	coLocated := false
 	if keyPath, err := registrySigningKeyPath(envValue("PODIUM_SIGN_KEY_PATH")); err == nil {
 		coLocated = keyCoLocatedWithStore(cfg, keyPath)
 	}
-	report, err := st.MigrateKeys(ctx, coLocated && bindErr == nil)
+	report, err := st.MigrateKeys(ctx, coLocated && bindErr == nil, vec)
 	var required *store.KeyMigrationRequiredError
 	switch {
 	case errors.As(err, &required) && coLocated && bindErr != nil:
@@ -46,6 +47,32 @@ func keyMigrationsAtStart(ctx context.Context, st store.Store, cfg *Config, bind
 	}
 	logKeyMigrationReport("registry start", report)
 	return nil
+}
+
+// vectorKeyTarget returns the vector store as the vector-keys-1 migration
+// reaches it. A collocated backend (pgvector, sqlite-vec) is changed in place;
+// sqlite-vec shares the SQLite metadata store's file, so its parts' records
+// join their transactions. A managed backend (Pinecone, Qdrant Cloud,
+// Weaviate Cloud) is reached through the re-key work list in the metadata
+// store, so the capture needs no connection to it. A collocated backend that
+// did not open is reported as unavailable, so the migration records no part
+// whose vectors it did not change. No configured backend, or one opened with
+// no embedder, has no vector to change.
+//
+// Spec: §13.4 (Key migrations)
+func vectorKeyTarget(cfg *Config, vec vector.Provider, openErr error) store.VectorKeyTarget {
+	if km, ok := vec.(vector.KeyMigrator); ok {
+		shares := vec.ID() == "sqlite-vec" && cfg.storeType == "sqlite" &&
+			cfg.sqlitePath != "" && cfg.sqlitePath != ":memory:"
+		return store.VectorKeyTarget{Collocated: km, SharesDatabase: shares}
+	}
+	if _, ok := vector.OldIDsOf(vec); ok || isManagedVectorBackend(cfg.vectorBackend) {
+		return store.VectorKeyTarget{Managed: true}
+	}
+	if openErr != nil && (cfg.vectorBackend == "pgvector" || cfg.vectorBackend == "sqlite-vec") {
+		return store.VectorKeyTarget{Unavailable: fmt.Errorf("the vector backend %s did not open: %w", cfg.vectorBackend, openErr)}
+	}
+	return store.VectorKeyTarget{}
 }
 
 // KeyMigrationError renders a refused key migration of the store named label
@@ -144,7 +171,11 @@ func runLayerKeys(ctx context.Context, args []string, stdout io.Writer) error {
 	if closer, ok := st.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
-	report, err := st.MigrateKeys(ctx, true)
+	vec, _, vecErr := openVectorAndEmbedder(cfg)
+	if closer, ok := vec.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
+	}
+	report, err := st.MigrateKeys(ctx, true, vectorKeyTarget(cfg, vec, vecErr))
 	if err != nil {
 		return KeyMigrationError(storeLabel(cfg), err)
 	}

@@ -193,8 +193,9 @@ func (s *SQLite) applySchema() error {
 	)
 	indexStmts = append(indexStmts, scimIndexStmts...)
 	// Spec: §4.7.11 (Attestation storage, Root record).
-	// Spec: §4.7 — the layerless-vector mark of a tenant.
-	tableStmts = append(tableStmts, vectorLayerMarksTable, vectorLayerRepairsTable, domainEmbeddingsPendingTable)
+	// Spec: §13.4 (Key migrations) — the re-key work list of the managed
+	// vector backends.
+	tableStmts = append(tableStmts, domainEmbeddingsPendingTable, sqliteVectorRekeyTable)
 	tableStmts = append(tableStmts, attestationTableStmts("BLOB", "TEXT")...)
 	tableStmts = append(tableStmts, rootRecordTableStmt("attestation_roots", "TEXT"))
 	// Spec: §6.3.1 — the SCIM directory of each tenant.

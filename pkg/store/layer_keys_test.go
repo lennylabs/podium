@@ -113,13 +113,13 @@ func TestLayerKeys_SQLiteFrom070(t *testing.T) {
 		t.Fatal(err)
 	}
 	formBefore := sqliteForm(t, s)
-	_, refused := s.MigrateKeys(ctx, false)
+	_, refused := s.MigrateKeys(ctx, false, VectorKeyTarget{})
 	formRefused := sqliteForm(t, s)
-	report, err := s.MigrateKeys(ctx, true)
+	report, err := s.MigrateKeys(ctx, true, VectorKeyTarget{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, againErr := s.MigrateKeys(ctx, false)
+	again, againErr := s.MigrateKeys(ctx, false, VectorKeyTarget{})
 	keys, err := s.ListVectorPendingKeys(ctx, tenant)
 	if err != nil {
 		t.Fatal(err)
@@ -135,9 +135,9 @@ func TestLayerKeys_SQLiteFrom070(t *testing.T) {
 	var required *KeyMigrationRequiredError
 	got := fmt.Sprintf("refused=%v same=%v\nreport=%v\nafter=%s\nrows kept=%v\noutbox=%v\nagain=%d %v\nclash=%v",
 		errors.As(refused, &required) && errors.Is(refused, ErrLayerKeysMigrationRequired), formRefused == formBefore,
-		len(report.Parts) == 1 && len(report.Parts[0].Changes) > 0, sqliteForm(t, s), rowsView(t, s, tenant) == before,
+		len(report.Parts) == 2 && len(report.Parts[0].Changes) > 0, sqliteForm(t, s), rowsView(t, s, tenant) == before,
 		keys, len(again.Parts), againErr, errors.Is(clashErr, ErrVersionHeldByOtherLayer))
-	want := fmt.Sprintf("refused=true same=true\nreport=true\nafter=%s records=[layer-keys-1]\nrows kept=true\noutbox=[{org-defaults onboarding/welcome 1.0.0}]\nagain=0 <nil>\nclash=true",
+	want := fmt.Sprintf("refused=true same=true\nreport=true\nafter=%s records=[layer-keys-1,vector-keys-1]\nrows kept=true\noutbox=[{org-defaults onboarding/welcome 1.0.0}]\nagain=0 <nil>\nclash=true",
 		newSQLiteForm)
 	if got != want {
 		t.Errorf("migration of the 0.7.0 store:\n%s\nwant:\n%s\nbefore: %s", got, want, formBefore)
@@ -156,7 +156,7 @@ func TestLayerKeys_SQLiteFromMainWithLinks(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	if _, err := s.MigrateKeys(ctx, true); err != nil {
+	if _, err := s.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
 	var linkLayer string
@@ -180,7 +180,7 @@ func TestLayerKeys_SQLiteFromMainWithLinks(t *testing.T) {
 	_, otherErr := s.GetManifest(ctx, "acme", "org-defaults", "finance/close", "2.0.0")
 	view := fmt.Sprintf("form=%s\nlink=%s %d\noutbox=%v\noverlaps=%d\nget=%s %v other=%v",
 		sqliteForm(t, s), linkLayer, len(links), keys, len(overlaps), got.ContentHash, err, errors.Is(otherErr, ErrNotFound))
-	want := "form=" + newSQLiteForm + " records=[layer-keys-1]\nlink=team-finance 1\n" +
+	want := "form=" + newSQLiteForm + " records=[layer-keys-1,vector-keys-1]\nlink=team-finance 1\n" +
 		"outbox=[{org-defaults finance/ap/pay-invoice 1.0.0} {org-defaults finance/ap/pay-invoice 1.2.0} {team-finance finance/close 2.0.0}]\n" +
 		"overlaps=0\nget=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc <nil> other=true"
 	if view != want {
@@ -200,12 +200,12 @@ func TestLayerKeys_SQLiteKilledRunResumes(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	before := sqliteForm(t, s)
 	keyPartHook = func(string) error { return errors.New("killed") }
-	_, killed := s.MigrateKeys(ctx, true)
+	_, killed := s.MigrateKeys(ctx, true, VectorKeyTarget{})
 	keyPartHook = nil
 	afterKill := sqliteForm(t, s)
-	_, err = s.MigrateKeys(ctx, true)
+	_, err = s.MigrateKeys(ctx, true, VectorKeyTarget{})
 	got := fmt.Sprintf("killed=%v unchanged=%v resumed=%v %s", killed, afterKill == before, err, sqliteForm(t, s))
-	want := "killed=killed unchanged=true resumed=<nil> " + newSQLiteForm + " records=[layer-keys-1]"
+	want := "killed=killed unchanged=true resumed=<nil> " + newSQLiteForm + " records=[layer-keys-1,vector-keys-1]"
 	if got != want {
 		t.Errorf("killed run:\n%s\nwant:\n%s", got, want)
 	}
@@ -228,7 +228,10 @@ func TestLayerKeys_SQLiteSecondRunFailsAfterTheBusyTimeout(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = second.Close() })
 	inPart, release := make(chan struct{}), make(chan struct{})
-	keyPartHook = func(string) error {
+	keyPartHook = func(record string) error {
+		if record != KeyMigrationLayerKeys {
+			return nil
+		}
 		close(inPart)
 		<-release
 		return nil
@@ -237,15 +240,15 @@ func TestLayerKeys_SQLiteSecondRunFailsAfterTheBusyTimeout(t *testing.T) {
 	var wg sync.WaitGroup
 	var firstErr error
 	wg.Add(1)
-	go func() { defer wg.Done(); _, firstErr = first.MigrateKeys(ctx, true) }()
+	go func() { defer wg.Done(); _, firstErr = first.MigrateKeys(ctx, true, VectorKeyTarget{}) }()
 	<-inPart
 	start := time.Now()
-	_, secondErr := second.MigrateKeys(ctx, true)
+	_, secondErr := second.MigrateKeys(ctx, true, VectorKeyTarget{})
 	waited := time.Since(start)
 	close(release)
 	wg.Wait()
 	keyPartHook = nil
-	later, laterErr := second.MigrateKeys(ctx, true)
+	later, laterErr := second.MigrateKeys(ctx, true, VectorKeyTarget{})
 	got := fmt.Sprintf("first=%v second locked=%v waited>=4s=%v later=%d %v", firstErr,
 		secondErr != nil && strings.Contains(secondErr.Error(), "locked"), waited >= 4*time.Second, len(later.Parts), laterErr)
 	if want := "first=<nil> second locked=true waited>=4s=true later=0 <nil>"; got != want {
@@ -262,9 +265,9 @@ func TestLayerKeys_SQLiteNewStoreWritesOnlyTheRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	report, err := s.MigrateKeys(context.Background(), false)
+	report, err := s.MigrateKeys(context.Background(), false, VectorKeyTarget{})
 	got := fmt.Sprintf("%v %v %s", report.Parts, err, sqliteForm(t, s))
-	if want := "[{layer-keys-1 []}] <nil> " + newSQLiteForm + " records=[layer-keys-1]"; got != want {
+	if want := "[{layer-keys-1 []} {vector-keys-1 []}] <nil> " + newSQLiteForm + " records=[layer-keys-1,vector-keys-1]"; got != want {
 		t.Errorf("new store: %s, want %s", got, want)
 	}
 }
@@ -274,12 +277,12 @@ func TestLayerKeys_SQLiteNewStoreWritesOnlyTheRecord(t *testing.T) {
 // whatever the caller allows, and the refusal writes nothing.
 func TestLayerKeys_RefusesAStoreFromANewerRelease(t *testing.T) {
 	ctx := context.Background()
-	for _, record := range []string{"layer-copies-1", "vector-keys-1/acme", "layer-keys-2"} {
+	for _, record := range []string{"layer-copies-1", "vector-keys-2/acme", "layer-keys-2"} {
 		for name, s := range map[string]Store{"memory": NewMemory(), "sqlite": openTestSQLite(t)} {
 			if err := s.SetDataMigrationApplied(ctx, record, true); err != nil {
 				t.Fatal(err)
 			}
-			_, err := s.MigrateKeys(ctx, true)
+			_, err := s.MigrateKeys(ctx, true, VectorKeyTarget{})
 			var newer *NewerReleaseError
 			recorded, rerr := s.DataMigrationApplied(ctx, KeyMigrationLayerKeys)
 			if !errors.As(err, &newer) || !errors.Is(err, ErrStoreFromNewerRelease) || strings.Join(newer.Records, ",") != record ||
@@ -321,15 +324,15 @@ func TestLayerKeys_ReadFailuresRecordNothing(t *testing.T) {
 	ctx := context.Background()
 	closed := openTestSQLite(t)
 	_ = closed.Close()
-	_, closedErr := closed.MigrateKeys(ctx, true)
+	_, closedErr := closed.MigrateKeys(ctx, true, VectorKeyTarget{})
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	_, cancelErr := openTestSQLite(t).MigrateKeys(cancelled, true)
+	_, cancelErr := openTestSQLite(t).MigrateKeys(cancelled, true, VectorKeyTarget{})
 	broken := openTestSQLite(t)
 	if _, err := broken.db.Exec(`DROP TABLE vector_pending`); err != nil {
 		t.Fatal(err)
 	}
-	_, brokenErr := broken.MigrateKeys(ctx, true)
+	_, brokenErr := broken.MigrateKeys(ctx, true, VectorKeyTarget{})
 	recorded, err := broken.DataMigrationApplied(ctx, KeyMigrationLayerKeys)
 	if closedErr == nil || cancelErr == nil || brokenErr == nil || !strings.Contains(brokenErr.Error(), "check layer-keys-1") || err != nil || recorded {
 		t.Errorf("SQLite: closed=%v cancelled=%v broken=%v recorded=%v %v", closedErr, cancelErr, brokenErr, recorded, err)
@@ -341,7 +344,7 @@ func TestLayerKeys_ReadFailuresRecordNothing(t *testing.T) {
 	if _, err := p.db.Exec(`DROP TABLE public.vector_pending`); err != nil {
 		t.Fatal(err)
 	}
-	_, pgErr := p.MigrateKeys(ctx, true)
+	_, pgErr := p.MigrateKeys(ctx, true, VectorKeyTarget{})
 	_, names, err := pgKeyMigrationRecords(ctx, p.db)
 	var keyRecords []string
 	for _, n := range names {
@@ -351,7 +354,7 @@ func TestLayerKeys_ReadFailuresRecordNothing(t *testing.T) {
 	}
 	q := openPG(t, pgDatabase(t, ""))
 	_ = q.Close()
-	_, pgClosed := q.MigrateKeys(ctx, true)
+	_, pgClosed := q.MigrateKeys(ctx, true, VectorKeyTarget{})
 	if pgErr == nil || !strings.Contains(pgErr.Error(), "check layer-keys-1/acme") || err != nil || len(keyRecords) != 0 || pgClosed == nil {
 		t.Errorf("Postgres: broken=%v records=%v %v closed=%v", pgErr, keyRecords, err, pgClosed)
 	}
@@ -369,12 +372,12 @@ func TestLayerKeys_MissingIndexesAreChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, refused := s.MigrateKeys(ctx, false)
-	report, err := s.MigrateKeys(ctx, true)
+	_, refused := s.MigrateKeys(ctx, false, VectorKeyTarget{})
+	report, err := s.MigrateKeys(ctx, true, VectorKeyTarget{})
 	got := fmt.Sprintf("refused=%v\nran=%v %v\nform=%s", refused, report.Parts, err, sqliteForm(t, s))
 	want := "refused=store: a key migration must change the store: layer-keys-1 (uq_manifests_artifact_version, uq_vector_pending_artifact_version, idx_deps_from)\n" +
-		"ran=[{layer-keys-1 [uq_manifests_artifact_version uq_vector_pending_artifact_version idx_deps_from]}] <nil>\n" +
-		"form=" + newSQLiteForm + " records=[layer-keys-1]"
+		"ran=[{layer-keys-1 [uq_manifests_artifact_version uq_vector_pending_artifact_version idx_deps_from]} {vector-keys-1 []}] <nil>\n" +
+		"form=" + newSQLiteForm + " records=[layer-keys-1,vector-keys-1]"
 	if got != want {
 		t.Errorf("missing indexes:\n%s\nwant:\n%s", got, want)
 	}

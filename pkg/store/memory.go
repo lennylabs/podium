@@ -24,12 +24,9 @@ type Memory struct {
 	// vectorPending is the §4.7.2 transactional vector outbox, keyed like
 	// manifests (tenant/artifact@version).
 	vectorPending map[string]VectorPending
-	// vectorLayerMarks names the tenants marked as possibly holding vectors
-	// without a layer (§4.7).
-	vectorLayerMarks map[string]bool
-	// vectorLayerRepaired names the tenants whose layerless repair completed
-	// (§4.7).
-	vectorLayerRepaired map[string]bool
+	// vectorRekey is the §13.4 re-key work list of the managed vector
+	// backends, keyed by tenant and row.
+	vectorRekey map[vectorRekeyKey]VectorRekeyEntry
 	// domainEmbeddingsPending names the DOMAIN.md embeddings whose deletion
 	// is pending (§4.7).
 	domainEmbeddingsPending map[domainKey]bool

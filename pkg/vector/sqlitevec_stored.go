@@ -9,9 +9,9 @@ import (
 	"math"
 )
 
-// StoredVector reads the vec0 embedding of the (tenant, id, version) row and
-// the model it is tagged with.
-func (v *SQLiteVec) StoredVector(ctx context.Context, tenantID, _, artifactID, version string) ([]float32, string, error) {
+// StoredVector reads the vec0 embedding of the (tenant, layer, id, version)
+// row and the model it is tagged with.
+func (v *SQLiteVec) StoredVector(ctx context.Context, tenantID, layerID, artifactID, version string) ([]float32, string, error) {
 	var (
 		blob  []byte
 		model string
@@ -20,8 +20,8 @@ func (v *SQLiteVec) StoredVector(ctx context.Context, tenantID, _, artifactID, v
 		SELECT va.embedding, vi.model_id
 		FROM vec_index vi
 		JOIN vec_artifacts va ON va.rowid = vi.rowid
-		WHERE vi.tenant_id = ? AND vi.artifact_id = ? AND vi.version = ?`,
-		tenantID, artifactID, version).Scan(&blob, &model)
+		WHERE vi.tenant_id = ? AND vi.layer = ? AND vi.artifact_id = ? AND vi.version = ?`,
+		tenantID, layerID, artifactID, version).Scan(&blob, &model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, "", ErrNotFound
 	}
@@ -51,8 +51,8 @@ func (v *SQLiteVec) CosineSimilarities(ctx context.Context, tenantID string, vec
 			SELECT vec_distance_cosine(va.embedding, ?)
 			FROM vec_index vi
 			JOIN vec_artifacts va ON va.rowid = vi.rowid
-			WHERE vi.tenant_id = ? AND vi.artifact_id = ? AND vi.version = ?`,
-			blob, tenantID, k.ArtifactID, k.Version).Scan(&dist)
+			WHERE vi.tenant_id = ? AND vi.layer = ? AND vi.artifact_id = ? AND vi.version = ?`,
+			blob, tenantID, k.Layer, k.ArtifactID, k.Version).Scan(&dist)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

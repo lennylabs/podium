@@ -98,6 +98,34 @@ func OpenSQLiteVec(cfg SQLiteVecConfig) (*SQLiteVec, error) {
 	return v, nil
 }
 
+// sqliteVecTransitionalIndex names the transitional unique index over tenant,
+// artifact, and version of vec_index, which keeps one artifact version in one
+// layer until the copies migration drops it.
+//
+// Spec: §13.4 (Key migrations)
+const sqliteVecTransitionalIndex = "uq_vec_index_artifact_version"
+
+// sqliteVecTransitionalIndexStmt creates the transitional index of vec_index.
+const sqliteVecTransitionalIndexStmt = `CREATE UNIQUE INDEX IF NOT EXISTS ` + sqliteVecTransitionalIndex + `
+			ON vec_index(tenant_id, artifact_id, version)`
+
+// sqliteVecIndexTable creates the row-key table named name with the per-layer
+// key. vec0 keys its rows by an opaque rowid and holds no compound key, so
+// this table maps each row's key to its rowid.
+//
+// Spec: §4.7 (Vector keys)
+func sqliteVecIndexTable(name string) string {
+	return `CREATE TABLE IF NOT EXISTS ` + name + ` (
+			tenant_id TEXT NOT NULL,
+			artifact_id TEXT NOT NULL,
+			version TEXT NOT NULL,
+			rowid INTEGER NOT NULL,
+			model_id TEXT NOT NULL DEFAULT '',
+			layer TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (tenant_id, layer, artifact_id, version)
+		)`
+}
+
 func (v *SQLiteVec) applySchema() error {
 	stmts := []string{
 		// vec0 is sqlite-vec's virtual-table module. The float32
@@ -107,30 +135,34 @@ func (v *SQLiteVec) applySchema() error {
 		fmt.Sprintf(`CREATE VIRTUAL TABLE IF NOT EXISTS vec_artifacts USING vec0(
 			embedding float[%d]
 		)`, v.dim),
-		`CREATE TABLE IF NOT EXISTS vec_index (
-			tenant_id TEXT NOT NULL,
-			artifact_id TEXT NOT NULL,
-			version TEXT NOT NULL,
-			rowid INTEGER NOT NULL,
-			model_id TEXT NOT NULL DEFAULT '',
-			layer TEXT NOT NULL DEFAULT '',
-			PRIMARY KEY (tenant_id, artifact_id, version)
-		)`,
+		// A table the setup creates has the per-layer key; one in the form
+		// of an earlier release keeps its key, which the §13.4 vector-keys-1
+		// migration rebuilds.
+		sqliteVecIndexTable("vec_index"),
 		`CREATE INDEX IF NOT EXISTS idx_vec_index_rowid
 			ON vec_index(rowid)`,
+		// The transitional index is over columns the earlier form holds as
+		// well, where the key already makes them unique, so the setup
+		// creates it on both.
+		sqliteVecTransitionalIndexStmt,
 	}
 	for _, s := range stmts {
 		if _, err := v.db.Exec(s); err != nil {
 			return fmt.Errorf("sqlite-vec schema: %w (statement: %s)", err, s)
 		}
 	}
-	// §4.7 model versioning adds model_id, and the §4.7 layer filter adds
-	// layer, to a vec_index created before the column existed. SQLite has no
-	// ADD COLUMN IF NOT EXISTS, so ignore the duplicate-column error on an
-	// already-migrated database. A row written before layer existed keeps the
-	// empty layer, which no layer filter matches.
+	return addVecIndexColumns(v.db)
+}
+
+// addVecIndexColumns adds model_id, which §4.7 model versioning needs, and
+// layer, which the §4.7 layer filter needs, to a vec_index created before the
+// column existed. SQLite has no ADD COLUMN IF NOT EXISTS, so it ignores the
+// duplicate-column error on an already-migrated database. A row written
+// before layer existed keeps the empty layer, which no layer filter matches
+// and the vector-keys-1 migration fills.
+func addVecIndexColumns(db *sql.DB) error {
 	for _, col := range []string{"model_id", "layer"} {
-		if _, err := v.db.Exec(`ALTER TABLE vec_index ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil &&
+		if _, err := db.Exec(`ALTER TABLE vec_index ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil &&
 			!strings.Contains(err.Error(), "duplicate column name") {
 			return fmt.Errorf("sqlite-vec schema: add %s: %w", col, err)
 		}
@@ -161,10 +193,12 @@ func (v *SQLiteVec) Put(ctx context.Context, tenantID, layerID, artifactID, vers
 }
 
 // upsert writes one row in a transaction: it looks up an existing rowid for
-// the (tenant, id, version) tuple and updates the vec0 row and the index row
-// in place, or inserts a fresh vec0 row and records the assigned rowid. A nil
-// modelID leaves the model tag of an existing row unchanged and writes the
-// empty tag on a new one.
+// the (tenant, layer, id, version) key and updates the vec0 row and the index
+// row in place, or inserts a fresh vec0 row and records the assigned rowid. A
+// nil modelID leaves the model tag of an existing row unchanged and writes
+// the empty tag on a new one. While the transitional index stands, a row of
+// another layer at the same artifact version refuses the insert, so the write
+// never replaces another layer's vector (§4.7).
 func (v *SQLiteVec) upsert(ctx context.Context, tenantID, layerID, artifactID, version string, vec []float32, modelID *string) error {
 	if tenantID == "" || artifactID == "" || version == "" {
 		return ErrInvalidArgument
@@ -181,8 +215,8 @@ func (v *SQLiteVec) upsert(ctx context.Context, tenantID, layerID, artifactID, v
 
 	row := tx.QueryRowContext(ctx, `
 		SELECT rowid FROM vec_index
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		tenantID, artifactID, version)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
+		tenantID, layerID, artifactID, version)
 	var rowid int64
 	switch err := row.Scan(&rowid); err {
 	case nil:
@@ -190,8 +224,8 @@ func (v *SQLiteVec) upsert(ctx context.Context, tenantID, layerID, artifactID, v
 			return err
 		}
 		// A NULL model argument keeps the row's model tag.
-		if _, err := tx.ExecContext(ctx, `UPDATE vec_index SET layer = ?, model_id = COALESCE(?, model_id) WHERE rowid = ?`,
-			layerID, modelID, rowid); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE vec_index SET model_id = COALESCE(?, model_id) WHERE rowid = ?`,
+			modelID, rowid); err != nil {
 			return err
 		}
 	case sql.ErrNoRows:
@@ -354,9 +388,9 @@ func (v *SQLiteVec) PurgeModelExcept(ctx context.Context, tenantID, modelID stri
 	return len(rowids), nil
 }
 
-// Delete removes the (tenant, id, version) row from both the index
+// Delete removes the (tenant, layer, id, version) row from both the index
 // and the vec0 table.
-func (v *SQLiteVec) Delete(ctx context.Context, tenantID, _, artifactID, version string) error {
+func (v *SQLiteVec) Delete(ctx context.Context, tenantID, layerID, artifactID, version string) error {
 	tx, err := v.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -364,8 +398,8 @@ func (v *SQLiteVec) Delete(ctx context.Context, tenantID, _, artifactID, version
 	defer func() { _ = tx.Rollback() }()
 	row := tx.QueryRowContext(ctx, `
 		SELECT rowid FROM vec_index
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		tenantID, artifactID, version)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
+		tenantID, layerID, artifactID, version)
 	var rowid int64
 	if err := row.Scan(&rowid); err != nil {
 		if err == sql.ErrNoRows {

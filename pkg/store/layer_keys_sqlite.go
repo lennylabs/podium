@@ -107,11 +107,12 @@ func sqlitePrimaryKey(ctx context.Context, q sqliteQuerier, table string) ([]str
 	return nil, err == nil, err
 }
 
-// MigrateKeys runs layer-keys-1 as the store's one part when its record is
-// absent.
+// MigrateKeys runs layer-keys-1 and then vector-keys-1, each as the store's
+// one part, when its record is absent. A run that may not change the store
+// checks both parts before it writes anything.
 //
 // Spec: §13.4 (Key migrations)
-func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigrationReport, error) {
+func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorKeyTarget) (KeyMigrationReport, error) {
 	db := faultable(s.db)
 	names, err := sqliteKeyMigrationRecords(ctx, db)
 	if err != nil {
@@ -120,23 +121,56 @@ func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigrati
 	if unknown := unknownKeyMigrations(names); len(unknown) > 0 {
 		return KeyMigrationReport{}, &NewerReleaseError{Records: unknown}
 	}
-	if slices.Contains(names, KeyMigrationLayerKeys) {
-		return KeyMigrationReport{}, nil
-	}
-	changes, err := sqliteLayerKeysChanges(ctx, db)
-	if err != nil {
-		return KeyMigrationReport{}, fmt.Errorf("store: check %s: %w", KeyMigrationLayerKeys, err)
-	}
+	lkDone, vkDone := slices.Contains(names, KeyMigrationLayerKeys), slices.Contains(names, KeyMigrationVectorKeys)
 	if !allowChanges {
-		if err := refuseChanges([]KeyPart{{Record: KeyMigrationLayerKeys, Changes: changes}}); err != nil {
+		if err := s.refuseKeyChanges(ctx, db, lkDone, vkDone, vec); err != nil {
 			return KeyMigrationReport{}, err
 		}
 	}
-	part, ran, err := s.runLayerKeysPart(ctx, allowChanges)
-	if err != nil || !ran {
-		return KeyMigrationReport{}, err
+	var report KeyMigrationReport
+	if !lkDone {
+		part, ran, err := s.runLayerKeysPart(ctx, allowChanges)
+		if err != nil {
+			return report, err
+		}
+		if ran {
+			report.Parts = append(report.Parts, part)
+		}
 	}
-	return KeyMigrationReport{Parts: []KeyPart{part}}, nil
+	if !vkDone {
+		part, ran, err := s.runVectorKeysPart(ctx, allowChanges, vec)
+		if err != nil {
+			return report, err
+		}
+		if ran {
+			report.Parts = append(report.Parts, part)
+		}
+	}
+	return report, nil
+}
+
+// refuseKeyChanges returns a KeyMigrationRequiredError when a missing part
+// must change the store. The vector-keys-1 part is checked only when the
+// layer-keys-1 part has nothing to change, because its check reads the
+// tables in the per-layer form.
+func (s *SQLite) refuseKeyChanges(ctx context.Context, db keyTx, lkDone, vkDone bool, vec VectorKeyTarget) error {
+	if !lkDone {
+		changes, err := sqliteLayerKeysChanges(ctx, db)
+		if err != nil {
+			return fmt.Errorf("store: check %s: %w", KeyMigrationLayerKeys, err)
+		}
+		if err := refuseChanges([]KeyPart{{Record: KeyMigrationLayerKeys, Changes: changes}}); err != nil {
+			return err
+		}
+	}
+	if vkDone {
+		return nil
+	}
+	changes, err := s.vectorKeysChanges(ctx, vec)
+	if err != nil {
+		return fmt.Errorf("store: check %s: %w", KeyMigrationVectorKeys, err)
+	}
+	return refuseChanges([]KeyPart{{Record: KeyMigrationVectorKeys, Changes: changes}})
 }
 
 // sqliteKeyMigrationRecords returns the names of the store's data-migration
@@ -176,7 +210,7 @@ func (s *SQLite) runLayerKeysPart(ctx context.Context, allowChanges bool) (KeyPa
 		return part, false, err
 	}
 	if part.Changes, err = sqliteLayerKeysChanges(ctx, ex); err != nil {
-		return part, false, err
+		return part, false, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}
 	if !allowChanges {
 		if err := refuseChanges([]KeyPart{part}); err != nil {

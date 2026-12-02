@@ -31,7 +31,8 @@ func Suite(t *testing.T, dim int, f Factory) {
 	t.Run("TopKBoundedByStoreSize", func(t *testing.T) { topKBoundedByStoreSize(t, f(t), dim) })
 	t.Run("FilterSelectsTopKAmongItsLayers", func(t *testing.T) { filterSelectsTopKAmongItsLayers(t, f(t), dim) })
 	t.Run("ZeroFilterMatchesNoRow", func(t *testing.T) { zeroFilterMatchesNoRow(t, f(t), dim) })
-	t.Run("UpsertReplacesLayer", func(t *testing.T) { upsertReplacesLayer(t, f(t), dim) })
+	t.Run("RowsAreKeyedByLayer", func(t *testing.T) { rowsAreKeyedByLayer(t, f(t), dim) })
+	t.Run("WriteNeverReplacesAnotherLayersRow", func(t *testing.T) { writeNeverReplacesAnotherLayersRow(t, f(t), dim) })
 	t.Run("DeleteLayerRemovesOnlyThatLayer", func(t *testing.T) { deleteLayerRemovesOnlyThatLayer(t, f(t), dim) })
 }
 
@@ -94,18 +95,54 @@ func zeroFilterMatchesNoRow(t *testing.T, p vector.Provider, dim int) {
 	}
 }
 
-// Spec: §4.7 — re-putting a row records the new layer, so the row leaves the
-// old layer's results.
-func upsertReplacesLayer(t *testing.T, p vector.Provider, dim int) {
+// Spec: §4.7 (Vector keys) — a row is keyed by its tenant, layer, artifact
+// ID, and version: a delete or a read under another layer misses it, and a
+// delete under its own layer removes it.
+func rowsAreKeyedByLayer(t *testing.T, p vector.Provider, dim int) {
 	t.Helper()
 	ctx := context.Background()
 	v := unit(dim, 0)
-	err := errors.Join(p.Put(ctx, "t1", "old", "a", "1.0.0", v), p.Put(ctx, "t1", "new", "a", "1.0.0", v))
-	old, oerr := p.Query(ctx, "t1", v, 5, vector.Layers("old"))
-	cur, cerr := p.Query(ctx, "t1", v, 5, vector.Layers("new"))
-	got := fmt.Sprintf("%v|%s|%s", errors.Join(err, oerr, cerr), describe(old), describe(cur))
-	if want := "<nil>||a@new"; got != want {
-		t.Errorf("errors|Layers(old)|Layers(new) = %q, want %q", got, want)
+	err := errors.Join(p.Put(ctx, "t1", "L1", "a", "1.0.0", v), p.Put(ctx, "t1", "L2", "b", "1.0.0", v))
+	err = errors.Join(err, p.Delete(ctx, "t1", "L2", "a", "1.0.0"))
+	kept, kerr := p.Query(ctx, "t1", v, 5, vector.Layers("L1"))
+	missed := true
+	if r, ok := p.(vector.VectorReader); ok {
+		_, _, rerr := r.StoredVector(ctx, "t1", "L2", "a", "1.0.0")
+		missed = errors.Is(rerr, vector.ErrNotFound)
+	}
+	err = errors.Join(err, kerr, p.Delete(ctx, "t1", "L1", "a", "1.0.0"))
+	gone, gerr := p.Query(ctx, "t1", v, 5, vector.Layers("L1"))
+	got := fmt.Sprintf("%v|%s|%v|%s", errors.Join(err, gerr), describe(kept), missed, describe(gone))
+	if want := "<nil>|a@L1|true|"; got != want {
+		t.Errorf("errors|L1 after a delete under L2|a read under L2 missed|L1 after its delete = %q, want %q", got, want)
+	}
+}
+
+// Spec: §4.7 (Vector keys) — the write of one layer's row never replaces
+// another layer's row of the same artifact version. A backend whose key holds
+// the layer alone stores both; a collocated backend whose transitional unique
+// index still keeps one artifact version in one layer (§13.4) refuses the
+// second write and keeps the first row.
+func writeNeverReplacesAnotherLayersRow(t *testing.T, p vector.Provider, dim int) {
+	t.Helper()
+	ctx := context.Background()
+	v := unit(dim, 0)
+	first := p.Put(ctx, "t1", "L1", "a", "1.0.0", v)
+	second := p.Put(ctx, "t1", "L2", "a", "1.0.0", unit(dim, 1))
+	rows, qerr := p.Query(ctx, "t1", v, 5, vector.AnyLayer())
+	layers := map[string]bool{}
+	for _, m := range rows {
+		layers[m.Layer] = true
+	}
+	switch {
+	case first != nil || qerr != nil:
+		t.Fatalf("first write = %v, query = %v", first, qerr)
+	case !layers["L1"]:
+		t.Errorf("rows = %s: the write under L2 replaced the row of L1", describe(rows))
+	case second == nil && !layers["L2"]:
+		t.Errorf("rows = %s: the write under L2 succeeded and stored no row", describe(rows))
+	case second != nil && layers["L2"]:
+		t.Errorf("rows = %s: the write under L2 failed (%v) and stored a row", describe(rows), second)
 	}
 }
 
