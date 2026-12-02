@@ -281,8 +281,11 @@ describe("the artifact viewer's Authorship section", () => {
       payInvoice({ ...verified, attestations: [verifiedLink(digestA, identity, 'https://gitlab.com')] }),
     );
     const summary = section.querySelector<HTMLElement>('.attest-signer > summary');
-    const label = `acme/platform/${'nested-group/'.repeat(8)}skills · ci/attest.gitlab-ci.yml @ release-candidate`;
-    expect(summary?.textContent).toBe(`${label.slice(0, 95)}…`);
+    // The group path takes the cut, and the config file and the ref stay
+    // whole at the end of the line.
+    expect(summary?.textContent?.startsWith('acme/platform/')).toBe(true);
+    expect(summary?.textContent).toContain('…');
+    expect(summary?.textContent?.endsWith('/skills · ci/attest.gitlab-ci.yml @ release-candidate')).toBe(true);
     expect(summary?.getAttribute('title')).toBe(`https://gitlab.com\n${identity}`);
     const detail = within(section).getByTestId('attest-signer-detail');
     const value = [...detail.querySelectorAll('dd')].find((dd) => dd.textContent?.startsWith(identity));
@@ -311,12 +314,16 @@ describe("the artifact viewer's Authorship section", () => {
   });
 
   it('bounds and isolates a long predicate type, keeping it whole on the title', async () => {
-    const type = `https://acme.example/predicates/${'x'.repeat(200)}\u202Ev1`;
+    // The version at the end of a predicate type is what tells one revision
+    // of a predicate from the next, so the cut takes the middle.
+    const type = `https://acme.example/predicates/\u202E${'x'.repeat(200)}/review/v3`;
     const section = await openViewer(
       payInvoice({ ...verified, attestations: [{ ...verifiedLink(), predicate_type: type }] }),
     );
     const name = section.querySelector('.attest-predicate > bdi');
-    expect(name?.textContent).toBe(`${type.slice(0, 95)}…`);
+    expect(Array.from(name?.textContent ?? '')).toHaveLength(96);
+    expect(name?.textContent?.startsWith('https://acme.example/predicates/')).toBe(true);
+    expect(name?.textContent?.endsWith('/review/v3')).toBe(true);
     expect(name?.getAttribute('title')).toBe(type);
   });
 

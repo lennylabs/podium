@@ -123,13 +123,64 @@ describe('the signer line', () => {
     ).toBe('gitlab.evil.example/acme/skills · .gitlab-ci.yml @ main');
   });
 
-  it('bounds a long line and marks the cut', () => {
-    const identity = `https://acme.example/${'a'.repeat(300)}`;
+  it('bounds a long identity in its middle, keeping both ends', () => {
+    const identity = `https://acme.example/${'a'.repeat(300)}/signer@refs/heads/main`;
     const label = signerLabel({ issuer: '', identity });
     expect(Array.from(label)).toHaveLength(displayLimit);
-    expect(label.endsWith('…')).toBe(true);
-    expect(identity.startsWith(label.slice(0, -1))).toBe(true);
+    const [head, tail] = label.split('…');
+    expect(identity.startsWith(head)).toBe(true);
+    expect(identity.endsWith(tail)).toBe(true);
+    expect(label.endsWith('/signer@refs/heads/main')).toBe(true);
     expect(bounded('short')).toBe('short');
+  });
+
+  // The workflow and the ref tell a release from an unreviewed branch, so a
+  // label over the limit is cut inside the repository part alone.
+  it('cuts a long repository and keeps the workflow and the ref whole', () => {
+    const repository = `acme/${'r'.repeat(70)}`;
+    const label = signerLabel({
+      issuer: github,
+      identity: `https://github.com/${repository}/.github/workflows/podium-attest.yml@refs/heads/feature-unreviewed`,
+    });
+    expect(Array.from(label)).toHaveLength(displayLimit);
+    expect(label.endsWith(' · podium-attest.yml @ feature-unreviewed')).toBe(true);
+    const [head, tail] = label.split(' · ')[0].split('…');
+    expect(repository.startsWith(head)).toBe(true);
+    expect(repository.endsWith(tail)).toBe(true);
+  });
+
+  it('cuts a long GitLab group path in its middle and keeps the config file and the ref whole', () => {
+    const project = `acme/platform/${'nested-group/'.repeat(8)}skills`;
+    const label = signerLabel({
+      issuer: gitlab,
+      identity: `https://gitlab.com/${project}//ci/attest.gitlab-ci.yml@refs/heads/release-candidate`,
+    });
+    expect(Array.from(label)).toHaveLength(displayLimit);
+    expect(label.endsWith(' · ci/attest.gitlab-ci.yml @ release-candidate')).toBe(true);
+    expect(label.startsWith('acme/platform/')).toBe(true);
+    expect(label.split(' · ')[0].endsWith('/skills')).toBe(true);
+    expect(label).toContain('…');
+  });
+
+  // Cut from the end, this label read `… @ main…`: the repository is as long
+  // as puts the cut right after the branch's first word.
+  it('never reads a branch main-unreviewed as main', () => {
+    const label = signerLabel({
+      issuer: github,
+      identity: `https://github.com/acme/${'m'.repeat(63)}/.github/workflows/podium-attest.yml@refs/heads/main-unreviewed`,
+    });
+    expect(label.endsWith(' @ main-unreviewed')).toBe(true);
+    expect(label).not.toContain('main…');
+  });
+
+  it('names the identity, cut in its middle, when the workflow and the ref leave the repository no room', () => {
+    const ref = `release-${'x'.repeat(100)}-candidate`;
+    const identity = `https://github.com/acme/ops/.github/workflows/podium-attest.yml@refs/heads/${ref}`;
+    const label = signerLabel({ issuer: github, identity });
+    expect(label).toBe(bounded(identity));
+    expect(label.startsWith('https://github.com/acme/ops/')).toBe(true);
+    expect(label.endsWith('-candidate')).toBe(true);
+    expect(label).not.toContain(' · ');
   });
 });
 

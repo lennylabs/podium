@@ -112,22 +112,48 @@ function shortRef(name: string): string {
  * line's title and in the disclosure under it. */
 export const displayLimit = 96;
 
-/** bounded cuts a value to the display limit, marking the cut. It counts code
- * points, so a cut never splits a surrogate pair. */
-export function bounded(value: string): string {
+/** bounded cuts a value to the display limit by taking out its middle and
+ * marking the cut. The two ends are what a reader tells values apart by: the
+ * start names the scheme and the host, and the end names the version of a
+ * predicate type or the ref of an identity, so neither is the end to lose. It
+ * counts code points, so a cut never splits a surrogate pair. */
+export function bounded(value: string, limit = displayLimit): string {
   const points = Array.from(value);
-  return points.length <= displayLimit ? value : `${points.slice(0, displayLimit - 1).join('')}…`;
+  if (points.length <= limit) {
+    return value;
+  }
+  const head = Math.ceil((limit - 1) / 2);
+  const tail = limit - 1 - head;
+  return `${points.slice(0, head).join('')}…${points.slice(points.length - tail).join('')}`;
 }
+
+/** minRepositoryRoom is the fewest code points the repository part of a
+ * workflow label keeps once it is cut. Below it the part names no repository a
+ * reader could recognize, and the label gives way to the identity. */
+const minRepositoryRoom = 16;
 
 /** signerLabel is the one-line name of a signer: `owner/repo · file @ ref`
  * for a workflow identity on its forge's own host, the same with the host in
- * front for another host, and the identity whole otherwise. The line is
- * bounded, and the caller keeps the whole issuer and identity beside it. */
+ * front for another host, and the identity otherwise.
+ *
+ * A label over the display limit is cut inside its repository part alone.
+ * The workflow and the ref are what tell a release from an unreviewed branch,
+ * so they are never cut: cut from the end, a branch `main-unreviewed` could
+ * read as `main…`. Where the workflow and the ref leave the repository too
+ * little room, the line names the identity instead, cut in its middle, which
+ * keeps the ref at its end. The caller keeps the whole issuer and identity
+ * beside the line. */
 export function signerLabel(signer: SignerName): string {
   const workflow = workflowSigner(signer);
-  return bounded(
-    workflow === null ? signer.identity : `${workflow.repository} · ${workflow.workflow} @ ${workflow.ref}`,
-  );
+  if (workflow === null) {
+    return bounded(signer.identity);
+  }
+  const rest = ` · ${workflow.workflow} @ ${workflow.ref}`;
+  const room = displayLimit - Array.from(rest).length;
+  if (room < minRepositoryRoom) {
+    return bounded(signer.identity);
+  }
+  return `${bounded(workflow.repository, room)}${rest}`;
 }
 
 // The SLSA provenance predicate types, `https://slsa.dev/provenance/v1` and
