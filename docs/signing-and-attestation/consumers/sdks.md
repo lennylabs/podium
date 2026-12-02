@@ -134,6 +134,17 @@ The policy takes `never` or `always`. The SDK resolves it from the first of thes
 
 The SDK default is `always` when a verification key is configured, and `never` otherwise. The resolved policy is exposed as `client.verify_signatures` in Python and `client.verifySignatures` in TypeScript.
 
+### Layer verification
+
+The SDK resolves the layer verification setting with the signature policy, from the first of these sources that is set:
+
+1. The `require_layer_verification` argument in Python, or the `requireLayerVerification` option in TypeScript, a boolean.
+2. `PODIUM_REQUIRE_LAYER_VERIFICATION`.
+3. `defaults.require_layer_verification` in `sync.yaml`.
+4. The default `false`.
+
+Under `true`, every single load and every bulk-load item refuses a version 2 delivery record with `materialize.request_mismatch`, the constraint `delivery_record`, `served: 2`, and `required: 3`. Under `false`, only a load that names a layer refuses it. The resolved setting is exposed as `client.require_layer_verification` in Python and `client.requireLayerVerification` in TypeScript. [Layer verification setting](../../reference/configuration#layer-verification-setting) describes the values and when to turn the setting on.
+
 ### Verification dependencies
 
 The Python SDK verifies Ed25519 signatures through the `cryptography` package, which the `podium-sdk[verify]` extra installs. Hash recomputation needs no extra. A client on the standalone registry's machine resolves `always` from the default key file, so it needs the extra. Install the SDK with `pip install 'podium-sdk[verify]'`.

@@ -344,6 +344,36 @@ These settings are environment variables only. [Delivery signing keys](../signin
 | `PODIUM_SIGN` | string | `registry-key` | Ingest signing mode: `registry-key` or `none`. Any other value refuses startup with `config.invalid_sign_mode`. Flag `--sign`. |
 | `PODIUM_SIGN_KEY_PATH` | string | `~/.podium/standalone/registry-signing.key` | Registry signing key file. The registry generates it on first run. A registry on Postgres, or on a SQLite file outside `~/.podium/standalone/`, refuses to start with signing on and this variable unset. Client processes read the same file, as the [CLI reference](cli#signing-and-verification) lists. |
 
+## Layer verification setting
+
+The layer verification setting is configuration of a consumer: the MCP server, server-source `podium sync`, `podium verify <artifact>`, a marketplace render, and the language SDKs. The registry does not read it. An artifact ID can exist in several layers, and a version 3 delivery record frames the layer whose copy the registry served. Every consumer asks for version 3. A registry before 0.8.0 ignores the request and serves version 2, which frames no layer, and a party on the network path that removes the request header has the same effect.
+
+| Value | Effect |
+|:--|:--|
+| `false` (default) | A request that names a layer refuses a version 2 record. Every other request accepts it. |
+| `true` | Every request refuses a version 2 record with `materialize.request_mismatch`, the constraint `delivery_record`, `served: 2`, and `required: 3`. |
+
+Turn the setting on once every registry a consumer reaches runs 0.8.0 or later, so a removed header cannot hide which layer's copy was served.
+
+Each consumer resolves the setting in one order. The first source that sets it decides.
+
+| Consumer | Order |
+|:--|:--|
+| `podium-mcp` | The `--require-layer-verification` flag, the `require-layer-verification` key of the config file, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification` in `sync.yaml`, then `false`. |
+| `podium sync`, `podium verify`, a marketplace render | `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification` in `sync.yaml`, then `false`. |
+| Python SDK | The `require_layer_verification` constructor argument, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification`, then `False`. |
+| TypeScript SDK | The `requireLayerVerification` constructor option, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification`, then `false`. |
+
+`defaults.require_layer_verification` resolves across the `sync.yaml` scopes as `defaults.verify_signatures` does: the workspace's `.podium/sync.local.yaml`, its `.podium/sync.yaml`, and then `~/.podium/sync.yaml`. The key takes a YAML boolean or the string `"true"` or `"false"`.
+
+The values are `true` and `false`. A variable or key set to the empty string, and a key set to null, count as unset. Any other value fails resolution wherever it comes from, and the message names the value and its source:
+
+- `podium-mcp` refuses to start.
+- `podium sync` and `podium verify` exit 2 before any request to the registry.
+- An SDK client fails its resolution, at construction in Python and before the first registry request in TypeScript.
+
+0.9.0 requires a version 3 delivery record on every response and removes the setting.
+
 ## Author attestation
 
 These settings name the Sigstore instances and the trusted roots that author attestations are verified against. The registry reads them at its start and reports the digest and root time of each root in its log. Every ingest cycle of a layer whose trust mode resolves to `warn` or `require` verifies the layer's bundles under them ([Ingest verification](../signing-and-attestation/registry/ingest)).
