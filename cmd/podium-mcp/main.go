@@ -3446,10 +3446,14 @@ func (c *contentCache) put(hash, frontmatter, body string, resources map[string]
 	if err := os.MkdirAll(bucket, 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(bucket, "frontmatter"), []byte(frontmatter), 0o644); err != nil {
+	// Every file goes through a temporary file in the bucket root and a
+	// rename, so a failed or concurrent write never leaves a truncated file
+	// that a reader of the bucket would take for the cached content. The
+	// temporary files stay out of resources/, which a reader walks whole.
+	if err := writeFileAtomicIn(bucket, filepath.Join(bucket, "frontmatter"), []byte(frontmatter)); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(bucket, "body"), []byte(body), 0o644); err != nil {
+	if err := writeFileAtomicIn(bucket, filepath.Join(bucket, "body"), []byte(body)); err != nil {
 		return err
 	}
 	for path, content := range resources {
@@ -3457,7 +3461,7 @@ func (c *contentCache) put(hash, frontmatter, body string, resources map[string]
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(dest, []byte(content), 0o644); err != nil {
+		if err := writeFileAtomicIn(bucket, dest, []byte(content)); err != nil {
 			return err
 		}
 	}
@@ -3481,7 +3485,7 @@ func (c *contentCache) putExtras(hash string, ex cacheExtras) error {
 		return nil
 	}
 	bucket := filepath.Join(c.dir, sanitizeHash(hash))
-	return os.WriteFile(filepath.Join(bucket, "skill_raw"), []byte(ex.SkillRaw), 0o644)
+	return writeFileAtomicIn(bucket, filepath.Join(bucket, "skill_raw"), []byte(ex.SkillRaw))
 }
 
 // deliveryFiles is the per-ID part of a verified §4.7.10 delivery record: the
@@ -3718,7 +3722,13 @@ func pruneRecords(seg, keep string, now time.Time) {
 // writeFileAtomic writes data to path through a temporary file in the same
 // directory and a rename.
 func writeFileAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	return writeFileAtomicIn(filepath.Dir(path), path, data)
+}
+
+// writeFileAtomicIn is writeFileAtomic with the temporary file in tmpDir,
+// which must be on the file system of path so the rename stays atomic.
+func writeFileAtomicIn(tmpDir, path string, data []byte) error {
+	tmp, err := os.CreateTemp(tmpDir, "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}

@@ -668,3 +668,61 @@ func TestLoadArtifact_PublishFailureStillDelivers(t *testing.T) {
 	s.cfg.cacheMode = "offline-only"
 	wantRefused(t, s.loadArtifact(args), "network.offline_cache_miss")
 }
+
+// Spec: §6.5 (Content cache) — the bucket-level files are replaced through a
+// temporary file and a rename: a reader that races repeated writes of a
+// resource and of a skill's SKILL.md reads each file whole or not at all,
+// never truncated.
+func TestContentCache_BucketFilesNeverTruncated(t *testing.T) {
+	t.Parallel()
+	cache, err := newContentCache(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hash = "sha256:bucket"
+	resource := strings.Repeat("resource line\n", 1<<16)
+	skillRaw := strings.Repeat("skill line\n", 1<<16)
+	bucket := filepath.Join(cache.dir, sanitizeHash(hash))
+	files := map[string]string{
+		filepath.Join(bucket, "resources", "data", "big.txt"): resource,
+		filepath.Join(bucket, "skill_raw"):                    skillRaw,
+	}
+	put := func() error {
+		if err := cache.put(hash, "fm", "body", map[string]string{"data/big.txt": resource}); err != nil {
+			return err
+		}
+		return cache.putExtras(hash, cacheExtras{SkillRaw: skillRaw})
+	}
+	if err := put(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		for i := 0; i < 50; i++ {
+			if err := put(); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, _ := os.ReadDir(filepath.Join(bucket, "resources", "data"))
+			if len(entries) != 1 {
+				t.Errorf("resources/data holds %d entries, want the resource alone", len(entries))
+			}
+			return
+		default:
+		}
+		for path, want := range files {
+			if got, err := os.ReadFile(path); err == nil && string(got) != want {
+				t.Fatalf("read %d of %d bytes of %s during a write", len(got), len(want), filepath.Base(path))
+			}
+		}
+	}
+}
