@@ -3,11 +3,10 @@ package sync
 import (
 	"errors"
 	"fmt"
+	"strings"
 	stdsync "sync"
 
 	"gopkg.in/yaml.v3"
-
-	"github.com/lennylabs/podium/internal/yamlsafe"
 )
 
 // RequireLayerVerificationEnv is the environment variable of the §4.7.10
@@ -58,26 +57,23 @@ func layerVerificationNode(n yaml.Node, path string) (required, set bool, err er
 	case n.ShortTag() == "!!null":
 		return false, false, nil
 	case n.ShortTag() == "!!bool":
-		var b bool
-		if derr := yamlsafe.Decode(&n, &b); derr != nil {
-			return false, false, fmt.Errorf("%w, got %q from %s", ErrInvalidLayerVerification, n.Value, source)
-		}
-		return b, true, nil
+		// The YAML 1.2 core schema resolves only true, True, TRUE, false,
+		// False, and FALSE to a boolean.
+		return strings.EqualFold(n.Value, "true"), true, nil
 	case n.ShortTag() == "!!str":
 		return ParseLayerVerification(n.Value, source)
 	}
 	return false, false, fmt.Errorf("%w, got %q from %s", ErrInvalidLayerVerification, n.Value, source)
 }
 
-// nodeKindName names a non-scalar YAML node kind in a message.
+// nodeKindName names a non-scalar YAML node kind in a message. A sync.yaml
+// that holds an alias does not load (§7.5.2), so the value node is a
+// sequence or a mapping.
 func nodeKindName(k yaml.Kind) string {
-	switch k {
-	case yaml.SequenceNode:
+	if k == yaml.SequenceNode {
 		return "sequence"
-	case yaml.MappingNode:
-		return "mapping"
 	}
-	return "alias"
+	return "mapping"
 }
 
 // LayerVerificationSetting resolves defaults.require_layer_verification
