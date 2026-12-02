@@ -47,7 +47,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("ListManifestsStableOrder", func(t *testing.T) { listManifestsStableOrder(t, factory(t)) })
 	t.Run("DependencyEdges", func(t *testing.T) { dependencyEdges(t, factory(t)) })
 	t.Run("DependentsScopedToTenant", func(t *testing.T) { dependentsScopedToTenant(t, factory(t)) })
-	t.Run("DependencyInDegree", func(t *testing.T) { dependencyInDegree(t, factory(t)) })
+	t.Run("DependencySources", func(t *testing.T) { dependencySources(t, factory(t)) })
 	t.Run("AdminGrants", func(t *testing.T) { adminGrants(t, factory(t)) })
 	t.Run("AdminGrantsAreOrgScoped", func(t *testing.T) { adminGrantsAreOrgScoped(t, factory(t)) })
 	t.Run("RevokeAdmin", func(t *testing.T) { revokeAdmin(t, factory(t)) })
@@ -109,6 +109,7 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("OverlapRecordsScopedToTenant", func(t *testing.T) { overlapRecordsScopedToTenant(t, factory(t)) })
 	t.Run("OverlapSupersededComputation", func(t *testing.T) { overlapSupersededComputation(t, factory(t)) })
 	t.Run("OverlapConcurrentReplace", func(t *testing.T) { overlapConcurrentReplace(t, factory(t)) })
+	t.Run("OverlapRecordsPerCopy", func(t *testing.T) { overlapRecordsPerCopy(t, factory(t)) })
 	t.Run("UsageCountsAdd", func(t *testing.T) { usageCountsAdd(t, factory(t)) })
 	t.Run("UsageCountsScopedToTenant", func(t *testing.T) { usageCountsScopedToTenant(t, factory(t)) })
 	t.Run("UsageCountsInvalid", func(t *testing.T) { usageCountsInvalid(t, factory(t)) })
@@ -676,37 +677,46 @@ func dependencyEdges(t *testing.T, s store.Store) {
 }
 
 // Spec: §4.7.3 "frequently-depended-on artifacts surface higher" —
-// DependencyInDegree counts distinct dependents per target, tenant-scoped,
-// collapsing multiple edge kinds from the same source to one and counting no
-// legacy extends edge.
-func dependencyInDegree(t *testing.T, s store.Store) {
+// DependencySources lists each distinct (target, source, recording layer) of
+// the tenant's served edges, tenant-scoped, collapsing two edge kinds from
+// one source copy to one entry, keeping the two copies of one source ID in
+// two layers apart, and reading no legacy extends edge.
+func dependencySources(t *testing.T, s store.Store) {
 	t.Helper()
 	mustCreateTenant(t, s, "a")
 	mustCreateTenant(t, s, "b")
 	ctx := context.Background()
-	// parent has one counted dependent (agent1): the child edge is a legacy
-	// extends edge, and the third edge is a second kind from agent1 that must
-	// not double-count.
 	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "child", To: "parent", Kind: "extends"}, ""))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to"}, ""))
-	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "mcpServers"}, ""))
-	// lonely has a single dependent; another tenant's edge must not leak in.
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to", Layer: "L2"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "mcpServers", Layer: "L2"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to", Layer: "L1"}, ""))
 	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "lonely", Kind: "delegates_to"}, ""))
 	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "parent", Kind: "delegates_to"}, ""))
+	got, err := s.DependencySources(ctx, "a")
+	must(t, err)
+	want := []store.DependencySource{
+		{Target: "lonely", From: "x"},
+		{Target: "parent", From: "agent1", Layer: "L1"},
+		{Target: "parent", From: "agent1", Layer: "L2"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("DependencySources = %v, want %v", got, want)
+	}
+}
 
-	got, err := s.DependencyInDegree(ctx, "a")
-	if err != nil {
-		t.Fatalf("DependencyInDegree: %v", err)
+// dependentCount returns the number of distinct source IDs that
+// DependencySources lists for target.
+func dependentCount(t *testing.T, s store.Store, tenantID, target string) int {
+	t.Helper()
+	sources, err := s.DependencySources(context.Background(), tenantID)
+	must(t, err)
+	from := map[string]bool{}
+	for _, src := range sources {
+		if src.Target == target {
+			from[src.From] = true
+		}
 	}
-	if got["parent"] != 1 {
-		t.Errorf("parent in-degree = %d, want 1", got["parent"])
-	}
-	if got["lonely"] != 1 {
-		t.Errorf("lonely in-degree = %d, want 1", got["lonely"])
-	}
-	if _, ok := got["child"]; ok {
-		t.Errorf("child has no dependents; should be absent, got %d", got["child"])
-	}
+	return len(from)
 }
 
 // Spec: §4.7.3 — DependentsOf is tenant-scoped.

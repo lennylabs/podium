@@ -156,7 +156,7 @@ func (r *Registry) Reembed(ctx context.Context, opts ReembedOptions) (*ReembedRe
 			continue
 		}
 		res.Succeeded++
-		reembedded = append(reembedded, vector.RowKey{ArtifactID: m.ArtifactID, Version: m.Version})
+		reembedded = append(reembedded, vector.RowKey{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version})
 		if (i+1)%50 == 0 {
 			r.emitReembedProgress(ctx, i+1, res.Total, modelID)
 		}

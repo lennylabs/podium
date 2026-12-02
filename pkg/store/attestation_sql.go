@@ -300,7 +300,7 @@ func (d attSQL) writeVersion(ctx context.Context, tx *sql.Tx, tenantID string, v
 	var updated []AttestationLink
 	for _, u := range v.Updates {
 		l := normalizeLink(u.Link)
-		l.ArtifactID, l.Version = v.ArtifactID, v.Version
+		l.Layer, l.ArtifactID, l.Version = v.Layer, v.ArtifactID, v.Version
 		changed, err := rowsChanged(tx.ExecContext(ctx, d.q(`
 			UPDATE artifact_attestations SET verdict = ?, verified_under = ?, linked_at = ?
 			WHERE tenant_id = ? AND layer_id = ? AND artifact_id = ? AND version = ? AND predicate_type = ? AND instance = ?
@@ -399,7 +399,7 @@ func (d attSQL) listAttestations(ctx context.Context, ex sqlExec, tenantID strin
 
 // listLinks reads the tenant's links that f selects.
 func (d attSQL) listLinks(ctx context.Context, ex sqlExec, tenantID string, f LinkFilter) ([]AttestationLink, error) {
-	query := `SELECT l.artifact_id, l.version, l.predicate_type, l.instance, l.signer_issuer, l.signer_identity,
+	query := `SELECT l.layer_id, l.artifact_id, l.version, l.predicate_type, l.instance, l.signer_issuer, l.signer_identity,
 			l.digest, l.verdict, l.verified_under, l.linked_at, a.attested_at
 		FROM artifact_attestations l LEFT JOIN attestations a ON a.tenant_id = l.tenant_id AND a.digest = l.digest
 		WHERE l.tenant_id = ?`
@@ -424,7 +424,7 @@ func (d attSQL) listLinks(ctx context.Context, ex sqlExec, tenantID string, f Li
 	for rows.Next() {
 		var l AttestationLink
 		var linked, attested timeCol
-		if err := rows.Scan(&l.ArtifactID, &l.Version, &l.PredicateType, &l.Instance, &l.SignerIssuer, &l.SignerIdentity,
+		if err := rows.Scan(&l.Layer, &l.ArtifactID, &l.Version, &l.PredicateType, &l.Instance, &l.SignerIssuer, &l.SignerIdentity,
 			&l.Digest, &l.Verdict, &l.VerifiedUnder, &linked, &attested); err != nil {
 			return nil, err
 		}

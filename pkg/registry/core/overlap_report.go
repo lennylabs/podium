@@ -97,13 +97,17 @@ type OverlapQuery struct {
 	ArtifactID string
 }
 
-// CatalogOverlap builds the §7.3.1 catalog overlap report over the current
-// served version (§4.7.6) of every artifact id can see (§4.6), across layers.
-// It runs lint.thin_description and lint.colliding_descriptions over that set
-// and, when the check is on, reports lint.semantic_overlap from the stored
-// records whose two artifacts id can both see. It reads stored records and
-// descriptions and issues no index query, so a hidden artifact is never named
-// or counted. An out-of-range q.Threshold is ErrInvalidArgument.
+// CatalogOverlap builds the §7.3.1 catalog overlap report over the caller's
+// serving copies (§4.6 Same-ID copies): for each ID id can see, the current
+// served version (§4.7.6) of the copy that serves it, read through the
+// caller's resolved view. It runs lint.thin_description and
+// lint.colliding_descriptions over that set, across layers, and, when the
+// check is on, reports lint.semantic_overlap from the stored records whose
+// two copies both serve id. A record with a copy of a hidden layer, or with
+// an overridden copy, is neither reported nor counted, and computed and total
+// count the serving copies alone. It reads stored records and descriptions
+// and issues no index query, so a hidden artifact is never named or counted.
+// An out-of-range q.Threshold is ErrInvalidArgument.
 //
 // Spec: §7.3.1
 func (r *Registry) CatalogOverlap(ctx context.Context, id layer.Identity, q OverlapQuery) (*OverlapReport, error) {
@@ -144,9 +148,10 @@ func (r *Registry) CatalogOverlap(ctx context.Context, id layer.Identity, q Over
 	return newOverlapReport(state, diags, q.ArtifactID, overlapArtifacts(served)), nil
 }
 
-// computedCount returns how many of served, the current served versions the
-// caller can see, have a last successful computation for that version and
-// model.
+// computedCount returns how many of served, the serving copies the caller can
+// see at their current served versions, have a last successful computation
+// of their own copy for that version and model. The entry of another copy of
+// the same ID counts for nothing.
 //
 // Spec: §7.3.1
 func (r *Registry) computedCount(ctx context.Context, served []store.ManifestRecord, model string) (int, error) {
@@ -154,13 +159,13 @@ func (r *Registry) computedCount(ctx context.Context, served []store.ManifestRec
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	entries := make(map[string]store.OverlapComputation, len(runs))
+	entries := make(map[store.OverlapCopy]store.OverlapComputation, len(runs))
 	for _, c := range runs {
-		entries[c.ArtifactID] = c
+		entries[c.Copy()] = c
 	}
 	n := 0
 	for _, m := range served {
-		if c, ok := entries[m.ArtifactID]; ok && c.Version == m.Version && c.ModelID == model {
+		if c, ok := entries[copyOf(m)]; ok && c.Version == m.Version && c.ModelID == model {
 			n++
 		}
 	}
@@ -243,9 +248,12 @@ func overlapPeers(peers []lint.Peer, artifacts map[string]OverlapArtifact) []Ove
 }
 
 // storedSemanticDiagnostics reads the tenant's overlap records and builds
-// lint.semantic_overlap for subjects. A record is reported only when both of
-// its artifacts are in nameable at their served versions, its model is the
-// configured model, and its similarity is at or above threshold.
+// lint.semantic_overlap for subjects, each a copy (§4.6 Same-ID copies). A
+// record is reported only when both of its copies are in nameable at their
+// served versions, its model is the configured model, and its similarity is
+// at or above threshold. A subject's diagnostic names the peers of the
+// subject's own copy, so a record of another copy of the subject's ID never
+// reaches it. The diagnostics are ordered by artifact identifier.
 //
 // Spec: §7.3.1
 func (r *Registry) storedSemanticDiagnostics(ctx context.Context, subjects, nameable []store.ManifestRecord, threshold float64) ([]lint.Diagnostic, error) {
@@ -253,83 +261,106 @@ func (r *Registry) storedSemanticDiagnostics(ctx context.Context, subjects, name
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	byID := make(map[string]store.ManifestRecord, len(nameable))
+	byCopy := make(map[store.OverlapCopy]store.ManifestRecord, len(nameable))
 	for _, m := range nameable {
-		byID[m.ArtifactID] = m
+		byCopy[copyOf(m)] = m
 	}
-	pairs := reportablePairs(records, byID, r.overlapModel())
-	subs := make([]lint.SemanticSubject, 0, len(subjects))
+	pairsOf := map[store.OverlapCopy][]lint.SemanticPair{}
+	for _, p := range reportablePairs(records, byCopy, r.overlapModel()) {
+		pairsOf[p.a] = append(pairsOf[p.a], lint.SemanticPair{A: p.a.ArtifactID, B: p.b.ArtifactID, Similarity: p.rec.Similarity, ComputedAt: p.rec.ComputedAt})
+		pairsOf[p.b] = append(pairsOf[p.b], lint.SemanticPair{A: p.b.ArtifactID, B: p.a.ArtifactID, Similarity: p.rec.Similarity, ComputedAt: p.rec.ComputedAt})
+	}
+	var out []lint.Diagnostic
 	for _, m := range subjects {
-		subs = append(subs, lint.SemanticSubject{
+		sub := lint.SemanticSubject{
 			ArtifactID: m.ArtifactID,
 			// Only ARTIFACT.md carries lint_suppress (§4.3.4).
 			Suppressed: parsedArtifact(m).Suppresses(lint.SemanticOverlapCode),
-		})
+		}
+		out = append(out, lint.SemanticDiagnostics([]lint.SemanticSubject{sub}, pairsOf[copyOf(m)], threshold)...)
 	}
-	return lint.SemanticDiagnostics(subs, pairs, threshold), nil
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ArtifactID < out[j].ArtifactID })
+	return out, nil
 }
 
-// reportablePairs keeps the records whose owner and peer are in nameable at
-// the served versions nameable holds and whose model is model, and returns
-// one pair per two artifacts. When both artifacts own a record naming the
-// other, the more recently computed record gives the pair its similarity and
-// its computed time; a tie goes to the record whose owner sorts first, so the
-// read is deterministic.
+// reportedPair is one pair of copies a read reports, a sorting before b, with
+// the record that gives it its similarity and computed time.
+type reportedPair struct {
+	a, b store.OverlapCopy
+	rec  store.OverlapRecord
+}
+
+// copyLess orders copies by identifier and then layer.
+func copyLess(a, b store.OverlapCopy) bool {
+	if a.ArtifactID != b.ArtifactID {
+		return a.ArtifactID < b.ArtifactID
+	}
+	return a.Layer < b.Layer
+}
+
+// reportablePairs keeps the records whose owner and peer copies are in
+// nameable at the served versions nameable holds and whose model is model,
+// and returns one pair per two copies, in copy order. When both copies own a
+// record naming the other, the more recently computed record gives the pair
+// its similarity and its computed time; a tie goes to the record whose owner
+// copy sorts first, so the read is deterministic.
 //
 // Spec: §7.3.1
-func reportablePairs(records []store.OverlapRecord, nameable map[string]store.ManifestRecord, model string) []lint.SemanticPair {
-	at := func(id, version string) bool {
-		m, ok := nameable[id]
+func reportablePairs(records []store.OverlapRecord, nameable map[store.OverlapCopy]store.ManifestRecord, model string) []reportedPair {
+	at := func(c store.OverlapCopy, version string) bool {
+		m, ok := nameable[c]
 		return ok && m.Version == version
 	}
-	byPair := map[[2]string]store.OverlapRecord{}
+	byPair := map[[2]store.OverlapCopy]store.OverlapRecord{}
 	for _, rec := range records {
-		if rec.ModelID != model || !at(rec.Owner, rec.OwnerVersion) || !at(rec.Peer, rec.PeerVersion) {
+		owner, peer := rec.OwnerCopy(), rec.PeerCopy()
+		if rec.ModelID != model || !at(owner, rec.OwnerVersion) || !at(peer, rec.PeerVersion) {
 			continue
 		}
-		key := [2]string{min(rec.Owner, rec.Peer), max(rec.Owner, rec.Peer)}
+		key := [2]store.OverlapCopy{owner, peer}
+		if copyLess(peer, owner) {
+			key = [2]store.OverlapCopy{peer, owner}
+		}
 		if prev, seen := byPair[key]; seen && !supersedes(rec, prev) {
 			continue
 		}
 		byPair[key] = rec
 	}
-	keys := make([][2]string, 0, len(byPair))
-	for k := range byPair {
-		keys = append(keys, k)
+	out := make([]reportedPair, 0, len(byPair))
+	for k, rec := range byPair {
+		out = append(out, reportedPair{a: k[0], b: k[1], rec: rec})
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i][0] != keys[j][0] {
-			return keys[i][0] < keys[j][0]
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].a != out[j].a {
+			return copyLess(out[i].a, out[j].a)
 		}
-		return keys[i][1] < keys[j][1]
+		return copyLess(out[i].b, out[j].b)
 	})
-	out := make([]lint.SemanticPair, 0, len(keys))
-	for _, k := range keys {
-		rec := byPair[k]
-		out = append(out, lint.SemanticPair{A: k[0], B: k[1], Similarity: rec.Similarity, ComputedAt: rec.ComputedAt})
-	}
 	return out
 }
 
-// supersedes reports whether rec, a record of the same two artifacts as prev
+// supersedes reports whether rec, a record of the same two copies as prev
 // owned by the other side, is the one a read reports.
 func supersedes(rec, prev store.OverlapRecord) bool {
 	if !rec.ComputedAt.Equal(prev.ComputedAt) {
 		return rec.ComputedAt.After(prev.ComputedAt)
 	}
-	return rec.Owner < prev.Owner
+	return copyLess(rec.OwnerCopy(), prev.OwnerCopy())
 }
 
 // IngestSemanticOverlap computes the overlap records of each row an ingest
 // cycle stored as a new version, after the cycle's writes, and returns
-// lint.semantic_overlap for each artifact it computed. A diagnostic names a
-// peer only when the peer is in the ingested layer or in a layer whose
-// visibility includes public or organization, so a reingest response never
-// names an artifact of a layer restricted to groups or users; a cycle a
-// source webhook triggered (ctx carries ContextWithWebhookTrigger) names only
-// peers in the ingested layer. A failed computation produces no diagnostic
-// for that artifact, and nothing here fails the cycle: a store read that
-// fails is logged and reports nothing.
+// lint.semantic_overlap for each copy it computed. stored names the rows by
+// layer, ID, and version. The computation works per copy, so whether a row is
+// its copy's current version, and so whether it is computed, never depends
+// on another layer's copy of the ID. A diagnostic names a peer only when the
+// peer is in the ingested layer or in a layer whose visibility includes
+// public or organization, so a reingest response never names an artifact of
+// a layer restricted to groups or users, and it never names another copy of
+// the subject's own ID; a cycle a source webhook triggered (ctx carries
+// ContextWithWebhookTrigger) names only peers in the ingested layer. A failed
+// computation produces no diagnostic for that copy, and nothing here fails
+// the cycle: a store read that fails is logged and reports nothing.
 //
 // Spec: §7.3.1
 func (r *Registry) IngestSemanticOverlap(ctx context.Context, layerID string, stored []vector.RowKey) []lint.Diagnostic {
@@ -352,8 +383,8 @@ func (r *Registry) IngestSemanticOverlap(ctx context.Context, layerID string, st
 			nameable = append(nameable, m)
 		}
 	}
-	for _, id := range computed {
-		subjects = append(subjects, served[id])
+	for _, c := range computed {
+		subjects = append(subjects, served[c])
 	}
 	diags, err := r.storedSemanticDiagnostics(ctx, subjects, nameable, r.semanticThreshold())
 	if err != nil {

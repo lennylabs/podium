@@ -35,10 +35,12 @@ func TestSearchArtifacts_DependencyRerank(t *testing.T) {
 	// tools/bbb gains two distinct dependents; its in-degree lifts it over the
 	// alphabetical winner. A second edge kind from the same source must not
 	// inflate the count.
+	fsys["consumer/one/ARTIFACT.md"] = &fstest.MapFile{Data: []byte(agentManifest("routes tickets"))}
+	fsys["consumer/two/ARTIFACT.md"] = &fstest.MapFile{Data: []byte(agentManifest("files reports"))}
 	st := seedDepStore(t, fsys)
-	putDep(t, st, store.DependencyEdge{From: "consumer/one", To: "tools/bbb", Kind: "delegates_to"})
-	putDep(t, st, store.DependencyEdge{From: "consumer/two", To: "tools/bbb", Kind: "delegates_to"})
-	putDep(t, st, store.DependencyEdge{From: "consumer/two", To: "tools/bbb", Kind: "mcpServers"})
+	putDep(t, st, store.DependencyEdge{From: "consumer/one", To: "tools/bbb", Kind: "delegates_to", Layer: "L"})
+	putDep(t, st, store.DependencyEdge{From: "consumer/two", To: "tools/bbb", Kind: "delegates_to", Layer: "L"})
+	putDep(t, st, store.DependencyEdge{From: "consumer/two", To: "tools/bbb", Kind: "mcpServers", Layer: "L"})
 	reg := core.New(st, tenant, depPublicLayers())
 	res, err = reg.SearchArtifacts(ctx, publicID, core.SearchArtifactsOptions{Query: "helper"})
 	if err != nil {

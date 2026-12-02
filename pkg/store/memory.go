@@ -37,10 +37,10 @@ type Memory struct {
 	// other map here.
 	migrations map[string]bool
 	// overlaps holds the §7.3.1 semantic overlap records per tenant, keyed by
-	// (owner, peer), and overlapRuns the computation entries per tenant,
-	// keyed by artifact.
-	overlaps    map[string]map[[2]string]OverlapRecord
-	overlapRuns map[string]map[string]OverlapComputation
+	// the owner's copy and the peer's copy, and overlapRuns the computation
+	// entries per tenant, keyed by copy.
+	overlaps    map[string]map[overlapKey]OverlapRecord
+	overlapRuns map[string]map[OverlapCopy]OverlapComputation
 	// usage holds the §8.7 daily usage rows per tenant.
 	usage map[string]map[usageKey]UsageCount
 	// ingestClaims holds each layer's §7.3.1 ingest claim, keyed like layers.
@@ -66,8 +66,8 @@ func NewMemory() *Memory {
 		domains:       map[domainKey]storedDomain{},
 		vectorPending: map[string]VectorPending{},
 		migrations:    map[string]bool{},
-		overlaps:      map[string]map[[2]string]OverlapRecord{},
-		overlapRuns:   map[string]map[string]OverlapComputation{},
+		overlaps:      map[string]map[overlapKey]OverlapRecord{},
+		overlapRuns:   map[string]map[OverlapCopy]OverlapComputation{},
 		usage:         map[string]map[usageKey]UsageCount{},
 		ingestClaims:  map[string]string{},
 		scim:          memSCIM{dirs: map[string]*memSCIMDir{}},
@@ -606,29 +606,23 @@ func (s *Memory) DependentsOf(_ context.Context, tenantID, artifactID string) ([
 	return out, nil
 }
 
-// DependencyInDegree counts distinct dependents per target artifact (§4.7.3).
-func (s *Memory) DependencyInDegree(_ context.Context, tenantID string) (map[string]int, error) {
+// DependencySources returns each distinct (target, source, layer) of the
+// tenant's served §4.7.3 edges (§4.7.3). An edge of a kind §4.7.3 does not
+// define is not read.
+func (s *Memory) DependencySources(_ context.Context, tenantID string) ([]DependencySource, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Collect the distinct source set per target, then count, so an artifact
-	// that both delegates to a target and names it under mcpServers counts
-	// once. An edge of a kind §4.7.3 does not define is not read.
-	sources := map[string]map[string]struct{}{}
+	seen := map[DependencySource]bool{}
+	var out []DependencySource
 	for _, e := range s.servedEdgesLocked(tenantID) {
-		if e.To == "" || e.From == "" || !isIndexedEdgeKind(e.Kind) {
+		src := DependencySource{Target: e.To, From: e.From, Layer: e.Layer}
+		if !isIndexedEdgeKind(e.Kind) || seen[src] {
 			continue
 		}
-		set := sources[e.To]
-		if set == nil {
-			set = map[string]struct{}{}
-			sources[e.To] = set
-		}
-		set[e.From] = struct{}{}
+		seen[src] = true
+		out = append(out, src)
 	}
-	out := make(map[string]int, len(sources))
-	for to, set := range sources {
-		out[to] = len(set)
-	}
+	sortDependencySources(out)
 	return out, nil
 }
 
@@ -1001,11 +995,11 @@ func (s *Memory) deleteLayerUsageLocked(tenantID, layerID string) {
 	}
 }
 
-// ReplaceOverlapRecords removes the records the computed artifact owns,
-// stores recs, and records the computation, under the store lock so the swap
-// is atomic and concurrent calls for one artifact store one call's records.
-// It returns ErrOverlapSuperseded, changing nothing, when the stored entry
-// supersedes comp.
+// ReplaceOverlapRecords removes the records the computed copy owns, stores
+// recs, and records the computation, under the store lock so the swap is
+// atomic and concurrent calls for one copy store one call's records. It
+// returns ErrOverlapSuperseded, changing nothing, when the copy's stored
+// entry supersedes comp.
 func (s *Memory) ReplaceOverlapRecords(_ context.Context, tenantID string, comp OverlapComputation, recs []OverlapRecord) error {
 	comp, norm, err := normalizeOverlapComputation(tenantID, comp, recs)
 	if err != nil {
@@ -1013,38 +1007,39 @@ func (s *Memory) ReplaceOverlapRecords(_ context.Context, tenantID string, comp 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if prev, ok := s.overlapRuns[tenantID][comp.ArtifactID]; ok && supersededBy(prev, comp) {
+	if prev, ok := s.overlapRuns[tenantID][comp.Copy()]; ok && supersededBy(prev, comp) {
 		return ErrOverlapSuperseded
 	}
 	bucket := s.overlaps[tenantID]
 	if bucket == nil {
-		bucket = map[[2]string]OverlapRecord{}
+		bucket = map[overlapKey]OverlapRecord{}
 		s.overlaps[tenantID] = bucket
 	}
-	s.deleteOwnedLocked(tenantID, comp.ArtifactID)
+	s.deleteOwnedLocked(tenantID, func(owner OverlapCopy) bool { return owner == comp.Copy() })
 	for _, r := range norm {
-		bucket[[2]string{r.Owner, r.Peer}] = r
+		bucket[r.key()] = r
 	}
 	runs := s.overlapRuns[tenantID]
 	if runs == nil {
-		runs = map[string]OverlapComputation{}
+		runs = map[OverlapCopy]OverlapComputation{}
 		s.overlapRuns[tenantID] = runs
 	}
-	runs[comp.ArtifactID] = comp
+	runs[comp.Copy()] = comp
 	return nil
 }
 
-// deleteOwnedLocked removes the records artifactID owns in the tenant. The
-// caller holds s.mu.
-func (s *Memory) deleteOwnedLocked(tenantID, artifactID string) {
+// deleteOwnedLocked removes the records of the tenant whose owner copy owned
+// reports. The caller holds s.mu.
+func (s *Memory) deleteOwnedLocked(tenantID string, owned func(OverlapCopy) bool) {
 	for k := range s.overlaps[tenantID] {
-		if k[0] == artifactID {
+		if owned(k.owner) {
 			delete(s.overlaps[tenantID], k)
 		}
 	}
 }
 
-// ListOverlapRecords returns the tenant's records ordered by owner and peer.
+// ListOverlapRecords returns the tenant's records ordered by owner, peer, and
+// their layers.
 func (s *Memory) ListOverlapRecords(_ context.Context, tenantID string) ([]OverlapRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1057,7 +1052,7 @@ func (s *Memory) ListOverlapRecords(_ context.Context, tenantID string) ([]Overl
 }
 
 // ListOverlapComputations returns the tenant's computation entries ordered by
-// artifact.
+// artifact and layer.
 func (s *Memory) ListOverlapComputations(_ context.Context, tenantID string) ([]OverlapComputation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1070,13 +1065,13 @@ func (s *Memory) ListOverlapComputations(_ context.Context, tenantID string) ([]
 }
 
 // DeleteOverlapArtifacts removes the records owned by and the computation
-// entries of each named artifact, under the store lock.
-func (s *Memory) DeleteOverlapArtifacts(_ context.Context, tenantID string, artifactIDs []string) error {
+// entries of each named copy, under the store lock.
+func (s *Memory) DeleteOverlapArtifacts(_ context.Context, tenantID string, copies []OverlapCopy) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, id := range artifactIDs {
-		s.deleteOwnedLocked(tenantID, id)
-		delete(s.overlapRuns[tenantID], id)
+	for _, c := range copies {
+		s.deleteOwnedLocked(tenantID, func(owner OverlapCopy) bool { return owner == c })
+		delete(s.overlapRuns[tenantID], c)
 	}
 	return nil
 }

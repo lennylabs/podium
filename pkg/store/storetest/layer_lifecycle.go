@@ -210,14 +210,12 @@ func registrationTombstonesEarlierRows(t *testing.T, s store.Store) {
 	edges := func(step string) {
 		deps, err := s.DependentsOf(ctx, "t", "target")
 		must(t, err)
-		deg, err := s.DependencyInDegree(ctx, "t")
-		must(t, err)
 		var from []string
 		for _, e := range deps {
 			from = append(from, e.From+"@"+e.Layer)
 		}
 		sort.Strings(from)
-		got = append(got, fmt.Sprintf("%s edges=%s in-degree=%d", step, strings.Join(from, ","), deg["target"]))
+		got = append(got, fmt.Sprintf("%s edges=%s in-degree=%d", step, strings.Join(from, ","), dependentCount(t, s, "t", "target")))
 	}
 	edges("claimed")
 	must(t, s.DeleteLayerConfig(ctx, "t", "live"))

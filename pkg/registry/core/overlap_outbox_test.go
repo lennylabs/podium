@@ -37,7 +37,7 @@ func TestComputeOverlapAtWrite(t *testing.T) {
 	f.reg.WithVectorSearch(idx, overlapEmbedder{table: overlapVectors, model: "m1"})
 	f.put("a", "1.0.0", "L", "alpha", "", false)
 	f.put("b", "1.0.0", "L", "bravo", "", true)
-	key := vector.RowKey{ArtifactID: "a", Version: "1.0.0"}
+	key := vector.RowKey{Layer: "L", ArtifactID: "a", Version: "1.0.0"}
 
 	res, err := f.reg.ComputeOverlapAtWrite(f.ctx, []OverlapWrite{{Key: key, Vector: overlapVectors["alpha"], Model: "m1"}})
 	if err != nil || res.Computed != 1 || res.Failed != 0 || len(res.Unreadable) != 0 || idx.reads != 0 {

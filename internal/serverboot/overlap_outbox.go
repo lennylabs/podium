@@ -42,10 +42,12 @@ type overlapOutbox struct {
 	retries map[overlapRetryKey]overlapRetry
 }
 
-// overlapRetryKey names an artifact of a tenant. A retry is kept per
-// artifact rather than per version, so a newer version replaces it.
+// overlapRetryKey names a copy (§4.6 Same-ID copies) of a tenant: a layer's
+// rows of an artifact ID. A retry is kept per copy rather than per version,
+// so a newer version of the copy replaces it.
 type overlapRetryKey struct {
 	tenant     string
+	layer      string
 	artifactID string
 }
 
@@ -95,15 +97,15 @@ func (o *overlapOutbox) afterPass(ctx context.Context, written []outboxWrite) {
 func (o *overlapOutbox) passWrites(written []outboxWrite) map[string][]core.OverlapWrite {
 	byTenant := map[string][]core.OverlapWrite{}
 	for _, w := range written {
-		delete(o.retries, overlapRetryKey{tenant: w.row.TenantID, artifactID: w.row.ArtifactID})
+		delete(o.retries, overlapRetryKey{tenant: w.row.TenantID, layer: w.row.Layer, artifactID: w.row.ArtifactID})
 		byTenant[w.row.TenantID] = append(byTenant[w.row.TenantID], core.OverlapWrite{
-			Key:    vector.RowKey{ArtifactID: w.row.ArtifactID, Version: w.row.Version},
+			Key:    vector.RowKey{Layer: w.row.Layer, ArtifactID: w.row.ArtifactID, Version: w.row.Version},
 			Vector: w.vec,
 			Model:  w.model,
 		})
 	}
 	for k, r := range o.retries {
-		byTenant[k.tenant] = append(byTenant[k.tenant], core.OverlapWrite{Key: vector.RowKey{ArtifactID: k.artifactID, Version: r.version}})
+		byTenant[k.tenant] = append(byTenant[k.tenant], core.OverlapWrite{Key: vector.RowKey{Layer: k.layer, ArtifactID: k.artifactID, Version: r.version}})
 	}
 	return byTenant
 }
@@ -120,7 +122,7 @@ func (o *overlapOutbox) settle(tenant string, writes []core.OverlapWrite, unread
 		missing[k] = true
 	}
 	for _, w := range writes {
-		key := overlapRetryKey{tenant: tenant, artifactID: w.Key.ArtifactID}
+		key := overlapRetryKey{tenant: tenant, layer: w.Key.Layer, artifactID: w.Key.ArtifactID}
 		prev, retried := o.retries[key]
 		retried = retried && prev.version == w.Key.Version
 		if !missing[w.Key] {

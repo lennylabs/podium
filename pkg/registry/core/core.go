@@ -1300,6 +1300,9 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 	if err != nil {
 		return nil, err
 	}
+	// The §4.7.3 ranking signal filters edges by the whole view, which the
+	// bridge filter below does not narrow.
+	view := visible
 	// §5: the MCP bridge's search matches no artifact whose latest version
 	// is an mcp-server. The filter runs before ranking, so total_matched, the
 	// page, the §8.1 results context, and the §8.7 search hits describe only
@@ -1406,11 +1409,13 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 	// §4.7.3 search ranking signal: frequently-depended-on artifacts surface
 	// higher. Blend the reverse-dependency in-degree into the ranked order,
 	// restricted to the current result IDs (like the usage rerank) so it
-	// reorders matches without injecting non-matching artifacts. Empty-query
-	// browse keeps the deterministic §4.7 listing.
+	// reorders matches without injecting non-matching artifacts. The
+	// in-degree counts only the edges whose recording layer serves their
+	// source in the view this search read. Empty-query browse keeps the
+	// deterministic §4.7 listing.
 	if opts.Query != "" && len(scored) > 1 {
 		curIDs := scoredIDs(scored)
-		if depRank := r.dependencyRanking(ctx, idSet(curIDs)); len(depRank) > 0 {
+		if depRank := r.dependencyRanking(ctx, idSet(curIDs), view); len(depRank) > 0 {
 			fused := RRFFuse(curIDs, depRank)
 			scored = reorderScored(scored, latestByID(filtered), fused)
 		}
@@ -2208,14 +2213,40 @@ func withDeprecationWarning(r *LoadArtifactResult) *LoadArtifactResult {
 // ----- Visibility ---------------------------------------------------------
 
 // visibleManifests returns every servable manifest from the tenant whose
-// originating layer is visible to id. In standalone / filesystem
-// modes (id.IsPublic), every servable manifest is returned.
+// originating layer is visible to id, after the read-time precedence. In
+// standalone / filesystem modes (id.IsPublic), every servable manifest is
+// returned.
 func (r *Registry) visibleManifests(ctx context.Context, id layer.Identity) ([]store.ManifestRecord, error) {
+	v, err := r.callerView(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return adminPrecedence(v.rows, v.layers), nil
+}
+
+// callerView is what one read of the caller's view holds: rows, the servable
+// rows of every layer in the view, overridden copies included, narrowed by
+// the read scope; layers, the view's layers that the read-time precedence
+// compares; servable, every servable row of the tenant; and inView, which
+// reports whether a layer is in the view.
+type callerView struct {
+	rows     []store.ManifestRecord
+	layers   []layer.Layer
+	servable []store.ManifestRecord
+	inView   func(layerID string) bool
+}
+
+// callerView reads the caller's view from one listing of the tenant's rows. A
+// §4.6 bypass view, and a registry whose store keeps no layer rows, hold
+// every layer.
+//
+// Spec: §4.6, §6.3.1
+func (r *Registry) callerView(ctx context.Context, id layer.Identity) (callerView, error) {
 	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return callerView{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	all = r.servableRows(ctx, all)
+	v := callerView{servable: r.servableRows(ctx, all)}
 	// §6.3.1 fine-grained scopes intersect with layer visibility; the
 	// smaller surface wins. A public-mode caller bypasses layer filtering
 	// but a presented scope still narrows the read surface.
@@ -2224,20 +2255,24 @@ func (r *Registry) visibleManifests(ctx context.Context, id layer.Identity) ([]s
 	// per request rather than from a static boot-time slice.
 	resolved := r.resolveLayers(ctx)
 	if id.IsPublic || r.unfiltered(resolved) {
-		return applyReadScope(adminPrecedence(all, resolved), scopes), nil
+		v.layers, v.inView = resolved, func(string) bool { return true }
+		v.rows = applyReadScope(v.servable, scopes)
+		return v, nil
 	}
-	visible := layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx))
+	v.layers = layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx))
 	allowed := map[string]bool{}
-	for _, l := range visible {
+	for _, l := range v.layers {
 		allowed[l.ID] = true
 	}
-	out := make([]store.ManifestRecord, 0, len(all))
-	for _, m := range all {
+	v.inView = func(layerID string) bool { return allowed[layerID] }
+	out := make([]store.ManifestRecord, 0, len(v.servable))
+	for _, m := range v.servable {
 		if allowed[m.Layer] {
 			out = append(out, m)
 		}
 	}
-	return applyReadScope(adminPrecedence(out, visible), scopes), nil
+	v.rows = applyReadScope(out, scopes)
+	return v, nil
 }
 
 // adminVisibleManifests returns every manifest in the tenant for a §4.7.2

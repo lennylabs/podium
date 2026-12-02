@@ -84,8 +84,13 @@ func (s *Memory) deleteTakenLocked(tenantID, artifactID string, taken []TakenRow
 			}
 		}
 	}
-	s.deleteOwnedLocked(tenantID, artifactID)
-	delete(s.overlapRuns[tenantID], artifactID)
+	ofID := func(owner OverlapCopy) bool { return owner.ArtifactID == artifactID }
+	s.deleteOwnedLocked(tenantID, ofID)
+	for c := range s.overlapRuns[tenantID] {
+		if ofID(c) {
+			delete(s.overlapRuns[tenantID], c)
+		}
+	}
 	kept := s.deps[tenantID][:0]
 	for _, e := range s.deps[tenantID] {
 		if e.edge.From != artifactID || !s.userDefinedLocked(tenantID, e.edge.Layer) {

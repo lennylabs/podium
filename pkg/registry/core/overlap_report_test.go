@@ -32,14 +32,24 @@ func reportFixture(t *testing.T) *overlapFixture {
 }
 
 // writeOwned stores one computation of owner at version, computed at at, with
-// a record for each peer at version 1.0.0 and the given similarity.
+// a record for each peer at version 1.0.0 and the given similarity. Each
+// artifact of these fixtures has one copy, and the records name its layer.
 func (f *overlapFixture) writeOwned(owner, version string, at time.Time, peers map[string]float64) {
 	f.t.Helper()
+	rows, err := f.st.ListManifests(f.ctx, "t")
+	if err != nil {
+		f.t.Fatalf("ListManifests: %v", err)
+	}
+	layerOf := map[string]string{}
+	for _, m := range rows {
+		layerOf[m.ArtifactID] = m.Layer
+	}
 	recs := make([]store.OverlapRecord, 0, len(peers))
 	for peer, sim := range peers {
-		recs = append(recs, store.OverlapRecord{Owner: owner, OwnerVersion: version, Peer: peer, PeerVersion: "1.0.0", Similarity: sim, ModelID: "m1", ComputedAt: at})
+		recs = append(recs, store.OverlapRecord{OwnerLayer: layerOf[owner], Owner: owner, OwnerVersion: version,
+			PeerLayer: layerOf[peer], Peer: peer, PeerVersion: "1.0.0", Similarity: sim, ModelID: "m1", ComputedAt: at})
 	}
-	comp := store.OverlapComputation{ArtifactID: owner, Version: version, ModelID: "m1", ComputedAt: at}
+	comp := store.OverlapComputation{Layer: layerOf[owner], ArtifactID: owner, Version: version, ModelID: "m1", ComputedAt: at}
 	if err := f.st.ReplaceOverlapRecords(f.ctx, "t", comp, recs); err != nil {
 		f.t.Fatalf("ReplaceOverlapRecords: %v", err)
 	}
@@ -179,7 +189,7 @@ func TestIngestSemanticOverlap_NamesOnlyEligibleLayers(t *testing.T) {
 	f.put("a", "1.0.0", "L", "alpha", "", true)
 	f.put("b", "1.0.0", "L", "bravo", "", true)
 	f.put("h", "1.0.0", "R", "delta", "", true)
-	diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}})
+	diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}})
 	if len(diags) != 1 || diags[0].ArtifactID != "a" || peerIDsLint(diags[0]) != "b" {
 		t.Fatalf("ingest diagnostics = %+v, want one for a naming b and not the restricted h", diags)
 	}
@@ -187,18 +197,18 @@ func TestIngestSemanticOverlap_NamesOnlyEligibleLayers(t *testing.T) {
 		t.Errorf("records = %+v, want (a, b) and (a, h) stored whatever the layer", recs)
 	}
 	f.idx.fail = true
-	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}}); len(diags) != 0 {
+	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}); len(diags) != 0 {
 		t.Errorf("failed computation reported %+v", diags)
 	}
 	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", nil); diags != nil {
 		t.Errorf("an empty cycle reported %+v", diags)
 	}
 	f.idx.fail = false
-	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{ArtifactID: "a", Version: "0.9.0"}}); diags != nil {
+	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "0.9.0"}}); diags != nil {
 		t.Errorf("a version that is not served reported %+v", diags)
 	}
 	f.reg.WithOverlapChecks(lint.Thresholds{}, lint.SemanticConfig{})
-	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}}); diags != nil {
+	if diags := f.reg.IngestSemanticOverlap(f.ctx, "L", []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}); diags != nil {
 		t.Errorf("the check off reported %+v", diags)
 	}
 }
@@ -221,7 +231,7 @@ func TestIngestSemanticOverlap_WebhookNamesOnlyIngestedLayer(t *testing.T) {
 	f.put("a", "1.0.0", "L", "alpha", "", true)
 	f.put("d", "1.0.0", "L", "delta", "", true)
 	f.put("b", "1.0.0", "P", "bravo", "", true)
-	key := []vector.RowKey{{ArtifactID: "a", Version: "1.0.0"}}
+	key := []vector.RowKey{{Layer: "L", ArtifactID: "a", Version: "1.0.0"}}
 	manual := f.reg.IngestSemanticOverlap(f.ctx, "L", key)
 	hooked := f.reg.IngestSemanticOverlap(ContextWithWebhookTrigger(f.ctx), "L", key)
 	if len(manual) != 1 || peerIDsLint(manual[0]) != "b,d" || len(hooked) != 1 || peerIDsLint(hooked[0]) != "d" {
@@ -257,12 +267,12 @@ func TestCatalogOverlap_BothDirectionsReportOnce(t *testing.T) {
 // record whose owner sorts first, so the read does not depend on store order.
 func TestReportablePairs_EqualTimesPickTheFirstOwner(t *testing.T) {
 	t.Parallel()
-	served := map[string]store.ManifestRecord{"a": {ArtifactID: "a", Version: "1"}, "b": {ArtifactID: "b", Version: "1"}}
+	served := map[store.OverlapCopy]store.ManifestRecord{{ArtifactID: "a"}: {ArtifactID: "a", Version: "1"}, {ArtifactID: "b"}: {ArtifactID: "b", Version: "1"}}
 	ab := store.OverlapRecord{Owner: "a", OwnerVersion: "1", Peer: "b", PeerVersion: "1", Similarity: 0.91, ModelID: "m1", ComputedAt: overlapNow}
 	ba := store.OverlapRecord{Owner: "b", OwnerVersion: "1", Peer: "a", PeerVersion: "1", Similarity: 0.92, ModelID: "m1", ComputedAt: overlapNow}
 	first := reportablePairs([]store.OverlapRecord{ab, ba}, served, "m1")
 	second := reportablePairs([]store.OverlapRecord{ba, ab}, served, "m1")
-	if len(first) != 1 || len(second) != 1 || first[0] != second[0] || first[0].Similarity != 0.91 || first[0].A != "a" || first[0].B != "b" {
+	if len(first) != 1 || len(second) != 1 || first[0] != second[0] || first[0].rec.Similarity != 0.91 || first[0].a.ArtifactID != "a" || first[0].b.ArtifactID != "b" {
 		t.Errorf("pairs = %+v and %+v, want one (a, b) pair at 0.91 in both orders", first, second)
 	}
 }

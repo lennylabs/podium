@@ -163,6 +163,10 @@ type StoredAttestation struct {
 //
 // Spec: §4.7.11 (Attestation storage)
 type AttestationLink struct {
+	// Layer is the layer of the stored row the link references, which keys
+	// the link with ArtifactID and Version. A read fills it; a write takes
+	// the layer of its VersionAttestations.
+	Layer          string
 	ArtifactID     string
 	Version        string
 	PredicateType  string

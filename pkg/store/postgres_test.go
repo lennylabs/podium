@@ -507,7 +507,7 @@ func TestPostgres_DependencyReadsReturnConnectionErrors(t *testing.T) {
 	if got, err := s.DependentsOf(ctx, "deporg", "parent"); err == nil {
 		t.Errorf("DependentsOf on a canceled context = %v, nil; want an error", got)
 	}
-	if got, err := s.DependencyInDegree(ctx, "deporg"); err == nil {
-		t.Errorf("DependencyInDegree on a canceled context = %v, nil; want an error", got)
+	if got, err := s.DependencySources(ctx, "deporg"); err == nil {
+		t.Errorf("DependencySources on a canceled context = %v, nil; want an error", got)
 	}
 }

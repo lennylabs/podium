@@ -15,9 +15,9 @@ import (
 	"github.com/lennylabs/podium/pkg/store/storetest"
 )
 
-// laterListFails fails every ListManifests call after the first, which is
-// the listing of the served versions the bundle check makes after the
-// caller's visible versions are read.
+// laterListFails fails every ListManifests call while on is set. The bundle
+// read lists the tenant's rows once, for the caller's visible versions and
+// the served versions the subject check compares.
 type laterListFails struct {
 	store.Store
 	calls int
@@ -26,7 +26,7 @@ type laterListFails struct {
 
 func (s *laterListFails) ListManifests(ctx context.Context, tenant string) ([]store.ManifestRecord, error) {
 	s.calls++
-	if s.on && s.calls > 1 {
+	if s.on {
 		return nil, errors.New("connection refused")
 	}
 	return s.Store.ListManifests(ctx, tenant)
@@ -70,7 +70,7 @@ func TestLoadAttestation_SubjectsNamingHiddenVersions(t *testing.T) {
 		links = append(links, store.AttestationLink{PredicateType: "p", Instance: "github", SignerIssuer: "iss",
 			SignerIdentity: string(rune('a' + i)), Digest: d, Verdict: store.VerdictUnverified, LinkedAt: at})
 	}
-	w.Versions = []store.VersionAttestations{{ArtifactID: "pub/x", Version: "1.0.0", Links: links}}
+	w.Versions = []store.VersionAttestations{{Layer: "pub", ArtifactID: "pub/x", Version: "1.0.0", Links: links}}
 	if _, err := mem.WriteAttestations(ctx, "t", "", "", w); err != nil {
 		t.Fatal(err)
 	}

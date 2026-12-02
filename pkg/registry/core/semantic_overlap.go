@@ -102,12 +102,20 @@ func (r *Registry) OverlapReady() error {
 	return nil
 }
 
-// overlapNeighbor is one index row near an artifact's projection with the
-// cosine similarity of the two projection vectors.
+// overlapNeighbor is one index row near an artifact's projection, with the
+// layer it was written for and the cosine similarity of the two projection
+// vectors.
 type overlapNeighbor struct {
+	layer      string
 	artifactID string
 	version    string
 	similarity float64
+}
+
+// copyOf returns the copy (§4.6 Same-ID copies) that m belongs to: its layer
+// and its ID. The §7.3.1 overlap check works per copy.
+func copyOf(m store.ManifestRecord) store.OverlapCopy {
+	return store.OverlapCopy{Layer: m.Layer, ArtifactID: m.ArtifactID}
 }
 
 // overlapQueryRowFactor bounds how far a computation widens its index query:
@@ -232,7 +240,7 @@ func clampSimilarity(s float64) float64 {
 func scoreByDistance(_ context.Context, matches []vector.Match) ([]overlapNeighbor, error) {
 	out := make([]overlapNeighbor, 0, len(matches))
 	for _, m := range matches {
-		out = append(out, overlapNeighbor{artifactID: m.ArtifactID, version: m.Version, similarity: clampSimilarity(1 - float64(m.Distance))})
+		out = append(out, overlapNeighbor{layer: m.Layer, artifactID: m.ArtifactID, version: m.Version, similarity: clampSimilarity(1 - float64(m.Distance))})
 	}
 	return out, nil
 }
@@ -253,20 +261,21 @@ func cosineNeighbors(ctx context.Context, scorer vector.CosineScorer, tenant str
 	out := make([]overlapNeighbor, 0, len(keys))
 	for _, k := range keys {
 		if s, ok := sims[k]; ok {
-			out = append(out, overlapNeighbor{artifactID: k.ArtifactID, version: k.Version, similarity: clampSimilarity(s)})
+			out = append(out, overlapNeighbor{layer: k.Layer, artifactID: k.ArtifactID, version: k.Version, similarity: clampSimilarity(s)})
 		}
 	}
 	return out, nil
 }
 
 // nearestServedPeers finds rec's nearest peers: the configured number of
-// artifacts other than rec's whose current served versions (served maps an
-// identifier to it) have the rows nearest rec's projection, by descending
-// similarity and then by identifier. A peer's nearest row is kept. A non-nil
-// given is rec's vector as the outbox wrote it (neighborSourceFor).
+// copies, other than the copies of rec's own ID in any layer, whose current
+// served versions (served maps a copy to it) have the rows nearest rec's
+// projection, by descending similarity, then by identifier, then by layer. A
+// peer's nearest row is kept. A non-nil given is rec's vector as the outbox
+// wrote it (neighborSourceFor).
 //
 // Spec: §7.3.1
-func (r *Registry) nearestServedPeers(ctx context.Context, rec store.ManifestRecord, served map[string]string, given []float32) ([]overlapNeighbor, error) {
+func (r *Registry) nearestServedPeers(ctx context.Context, rec store.ManifestRecord, served map[store.OverlapCopy]string, given []float32) ([]overlapNeighbor, error) {
 	src, err := r.neighborSourceFor(ctx, rec, given)
 	if err != nil {
 		return nil, &overlapStepError{step: stepStoredVector, err: err}
@@ -280,10 +289,14 @@ func (r *Registry) nearestServedPeers(ctx context.Context, rec store.ManifestRec
 		return nil, &overlapStepError{step: stepScoring, err: err}
 	}
 	sort.Slice(peers, func(i, j int) bool {
-		if peers[i].similarity != peers[j].similarity {
-			return peers[i].similarity > peers[j].similarity
+		a, b := peers[i], peers[j]
+		switch {
+		case a.similarity != b.similarity:
+			return a.similarity > b.similarity
+		case a.artifactID != b.artifactID:
+			return a.artifactID < b.artifactID
 		}
-		return peers[i].artifactID < peers[j].artifactID
+		return a.layer < b.layer
 	})
 	return peers[:min(len(peers), r.overlap.semantic.Neighbors)], nil
 }
@@ -333,12 +346,13 @@ func (r *Registry) overlapRowLimit() int {
 	return limit
 }
 
-// widenedPeerRows returns the served peer rows of self's nearest index rows.
-// The index keeps a row for every ingested version, and rows of earlier
-// versions, self's own included, often lie nearest, so a query of exactly the
-// configured count can come back with no peer at all. The computation
-// therefore starts at one more row than the configured count and doubles the
-// query until it has found that many distinct artifacts, the index returns
+// widenedPeerRows returns the served peer rows of the nearest index rows of
+// self, an artifact ID. The index keeps a row for every ingested version, and
+// rows of earlier versions and of other copies of self's ID often lie
+// nearest, so a query of exactly the configured count can come back with no
+// peer at all. The computation therefore starts at one more row than the
+// configured count and doubles the query until it has found that many
+// distinct copies, the index returns
 // fewer rows than asked, or the query reaches overlapRowLimit. Only the first
 // query's failure fails the computation: a later one ends the widening, and
 // the rows the previous query found are kept, because they are the nearest
@@ -346,7 +360,7 @@ func (r *Registry) overlapRowLimit() int {
 // rows after them.
 //
 // Spec: §7.3.1
-func (r *Registry) widenedPeerRows(ctx context.Context, src neighborSource, self string, served map[string]string) ([]vector.Match, error) {
+func (r *Registry) widenedPeerRows(ctx context.Context, src neighborSource, self string, served map[store.OverlapCopy]string) ([]vector.Match, error) {
 	n := r.overlap.semantic.Neighbors
 	limit := r.overlapRowLimit()
 	var rows []vector.Match
@@ -367,17 +381,19 @@ func (r *Registry) widenedPeerRows(ctx context.Context, src neighborSource, self
 	}
 }
 
-// servedPeerRows keeps the rows that are the served version of an artifact
-// other than self, one per artifact: the first, which the index returned as
-// the nearest.
-func servedPeerRows(matches []vector.Match, self string, served map[string]string) []vector.Match {
-	seen := map[string]bool{}
+// servedPeerRows keeps the rows that are the current served version of a
+// copy of an ID other than self, one per copy: the first, which the index
+// returned as the nearest. A copy of self's own ID in another layer is never
+// a peer (§7.3.1).
+func servedPeerRows(matches []vector.Match, self string, served map[store.OverlapCopy]string) []vector.Match {
+	seen := map[store.OverlapCopy]bool{}
 	out := make([]vector.Match, 0, len(matches))
 	for _, m := range matches {
-		if m.ArtifactID == self || seen[m.ArtifactID] || served[m.ArtifactID] != m.Version {
+		c := store.OverlapCopy{Layer: m.Layer, ArtifactID: m.ArtifactID}
+		if m.ArtifactID == self || seen[c] || served[c] != m.Version {
 			continue
 		}
-		seen[m.ArtifactID] = true
+		seen[c] = true
 		out = append(out, m)
 	}
 	return out
@@ -396,21 +412,21 @@ type pendingOverlap struct {
 }
 
 // storeOverlap stores the overlap records of p, one for each peer, whatever
-// its similarity, owned by p's artifact and stamped now; the store replaces
-// only the records that artifact owns and records the computation's version
-// and model. Each record names the layers of the owner's row and, from
-// served, of the peer's served row, which the per-layer keys store it under.
-// It returns errOverlapSuperseded when the store refuses the computation
-// because a computation of another version stored after now.
+// its similarity, owned by p's copy and stamped now; the store replaces only
+// the records that copy owns and records the computation's version and model.
+// Each record names the layer of the owner's row and of the peer's row, which
+// the per-layer keys store it under. It returns errOverlapSuperseded when the
+// store refuses the computation because a computation of another version of
+// the copy stored after now.
 //
 // Spec: §7.3.1, §13.4 (Key migrations)
-func (r *Registry) storeOverlap(ctx context.Context, p pendingOverlap, now time.Time, served map[string]store.ManifestRecord) error {
+func (r *Registry) storeOverlap(ctx context.Context, p pendingOverlap, now time.Time) error {
 	model := r.overlapModel()
 	recs := make([]store.OverlapRecord, 0, len(p.peers))
 	for _, peer := range p.peers {
 		recs = append(recs, store.OverlapRecord{
 			OwnerLayer: p.rec.Layer, Owner: p.rec.ArtifactID, OwnerVersion: p.rec.Version,
-			PeerLayer: servedLayer(served, peer.artifactID, peer.version), Peer: peer.artifactID, PeerVersion: peer.version,
+			PeerLayer: peer.layer, Peer: peer.artifactID, PeerVersion: peer.version,
 			Similarity: clampSimilarity(peer.similarity), ModelID: model, ComputedAt: now,
 		})
 	}
@@ -425,34 +441,34 @@ func (r *Registry) storeOverlap(ctx context.Context, p pendingOverlap, now time.
 	return nil
 }
 
-// servedLayer returns the layer of the served row of id when served holds it
-// at version, and the empty layer otherwise.
-func servedLayer(served map[string]store.ManifestRecord, id, version string) string {
-	if m, ok := served[id]; ok && m.Version == version {
-		return m.Layer
-	}
-	return ""
-}
-
-// servedArtifacts returns the current served version (§4.7.6) of every
-// servable artifact of the request's tenant, keyed by identifier.
-func (r *Registry) servedArtifacts(ctx context.Context) (map[string]store.ManifestRecord, error) {
+// servedArtifacts returns the current served version of every servable copy
+// (§4.6 Same-ID copies) of the request's tenant, keyed by copy. A copy's
+// current served version is the one a read naming its layer and no pin
+// serves (§4.7.6), so it depends only on the rows of the copy's own layer and
+// never on another layer's copy of the same ID.
+//
+// Spec: §7.3.1
+func (r *Registry) servedArtifacts(ctx context.Context) (map[store.OverlapCopy]store.ManifestRecord, error) {
 	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
-	out := map[string]store.ManifestRecord{}
-	for _, m := range dedupeLatest(r.servableRows(ctx, all)) {
-		out[m.ArtifactID] = m
+	byCopy := map[store.OverlapCopy][]store.ManifestRecord{}
+	for _, m := range r.servableRows(ctx, all) {
+		byCopy[copyOf(m)] = append(byCopy[copyOf(m)], m)
+	}
+	out := make(map[store.OverlapCopy]store.ManifestRecord, len(byCopy))
+	for c, rows := range byCopy {
+		out[c] = pickLatest(rows)
 	}
 	return out, nil
 }
 
-// servedVersions projects a served set onto identifier to version.
-func servedVersions(served map[string]store.ManifestRecord) map[string]string {
-	out := make(map[string]string, len(served))
-	for id, m := range served {
-		out[id] = m.Version
+// servedVersions projects a served set onto copy to version.
+func servedVersions(served map[store.OverlapCopy]store.ManifestRecord) map[store.OverlapCopy]string {
+	out := make(map[store.OverlapCopy]string, len(served))
+	for c, m := range served {
+		out[c] = m.Version
 	}
 	return out
 }
@@ -484,11 +500,11 @@ type overlapBatchOptions struct {
 	deferAbsent bool
 }
 
-// overlapBatchOutcome is what a batch did: the identifiers it computed, the
-// count of failures, and, under overlapBatchOptions.deferAbsent, the keys
-// whose stored vector the backend did not return.
+// overlapBatchOutcome is what a batch did: the copies it computed, the count
+// of failures, and, under overlapBatchOptions.deferAbsent, the keys whose
+// stored vector the backend did not return.
 type overlapBatchOutcome struct {
-	computed   []string
+	computed   []store.OverlapCopy
 	failed     int
 	unreadable []vector.RowKey
 }
@@ -500,7 +516,7 @@ type overlapBatchOutcome struct {
 // batch; a cancelled context stops it.
 //
 // Spec: §7.3.1
-func (r *Registry) computeOverlapBatch(ctx context.Context, subjects []store.ManifestRecord, served map[string]store.ManifestRecord, opts overlapBatchOptions) overlapBatchOutcome {
+func (r *Registry) computeOverlapBatch(ctx context.Context, subjects []store.ManifestRecord, served map[store.OverlapCopy]store.ManifestRecord, opts overlapBatchOptions) overlapBatchOutcome {
 	versions := servedVersions(served)
 	var out overlapBatchOutcome
 	for start := 0; start < len(subjects) && ctx.Err() == nil; start += overlapConfirmChunk {
@@ -519,13 +535,13 @@ func (r *Registry) computeOverlapBatch(ctx context.Context, subjects []store.Man
 // with the step that failed and leaves that artifact's stored records and
 // computation entry in place. Under opts.deferAbsent, a stored-vector read
 // the backend answered with no row goes to out.unreadable instead, unlogged.
-func (r *Registry) findOverlapPeers(ctx context.Context, chunk []store.ManifestRecord, versions map[string]string, opts overlapBatchOptions, out *overlapBatchOutcome) []pendingOverlap {
+func (r *Registry) findOverlapPeers(ctx context.Context, chunk []store.ManifestRecord, versions map[store.OverlapCopy]string, opts overlapBatchOptions, out *overlapBatchOutcome) []pendingOverlap {
 	found := make([]pendingOverlap, 0, len(chunk))
 	for _, m := range chunk {
 		if ctx.Err() != nil {
 			break
 		}
-		key := vector.RowKey{ArtifactID: m.ArtifactID, Version: m.Version}
+		key := vector.RowKey{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version}
 		peers, err := r.nearestServedPeers(ctx, m, versions, opts.given[key])
 		if opts.deferAbsent && errors.Is(err, errStoredVectorAbsent) {
 			out.unreadable = append(out.unreadable, key)
@@ -542,8 +558,8 @@ func (r *Registry) findOverlapPeers(ctx context.Context, chunk []store.ManifestR
 }
 
 // storeOverlapChunk stores the records of each computation in pending whose
-// version is still its artifact's current served version, and returns the
-// identifiers stored and the count that failed.
+// version is still its copy's current served version, and returns the copies
+// stored and the count that failed.
 //
 // The served set a batch reads at its start can be stale by the time its
 // computations store, and §7.3.1 requires a computation to store nothing when
@@ -556,7 +572,7 @@ func (r *Registry) findOverlapPeers(ctx context.Context, chunk []store.ManifestR
 // refused computation stored nothing and counts as neither stored nor failed.
 //
 // Spec: §7.3.1
-func (r *Registry) storeOverlapChunk(ctx context.Context, pending []pendingOverlap) ([]string, int) {
+func (r *Registry) storeOverlapChunk(ctx context.Context, pending []pendingOverlap) ([]store.OverlapCopy, int) {
 	if len(pending) == 0 || ctx.Err() != nil {
 		return nil, 0
 	}
@@ -566,14 +582,14 @@ func (r *Registry) storeOverlapChunk(ctx context.Context, pending []pendingOverl
 		log.Printf("%s: confirm the served versions of %d computations: %v", lint.SemanticOverlapCode, len(pending), err)
 		return nil, len(pending)
 	}
-	var stored []string
+	var stored []store.OverlapCopy
 	failed := 0
 	for _, p := range pending {
-		if cur, ok := current[p.rec.ArtifactID]; !ok || cur.Version != p.rec.Version {
+		if cur, ok := current[copyOf(p.rec)]; !ok || cur.Version != p.rec.Version {
 			log.Printf("%s: skipped %s@%s: the version is no longer served", lint.SemanticOverlapCode, p.rec.ArtifactID, p.rec.Version)
 			continue
 		}
-		err := r.storeOverlap(ctx, p, now, current)
+		err := r.storeOverlap(ctx, p, now)
 		if errors.Is(err, errOverlapSuperseded) {
 			log.Printf("%s: skipped: %v", lint.SemanticOverlapCode, err)
 			continue
@@ -583,14 +599,14 @@ func (r *Registry) storeOverlapChunk(ctx context.Context, pending []pendingOverl
 			failed++
 			continue
 		}
-		stored = append(stored, p.rec.ArtifactID)
+		stored = append(stored, copyOf(p.rec))
 	}
 	return stored, failed
 }
 
-// ComputeOverlap computes the §7.3.1 overlap records of each (artifact,
-// version) in keys that is the current served version of its artifact; a key
-// at any other version is skipped. It lists the tenant's served set once for
+// ComputeOverlap computes the §7.3.1 overlap records of each (layer,
+// artifact, version) in keys that is the current served version of its copy;
+// a key at any other version is skipped. It lists the tenant's served set once for
 // all of keys, so the §4.7 outbox drain passes every key one pass wrote to a
 // managed backend in one call, and the ingest cycle calls it through
 // IngestSemanticOverlap on a collocated one. A failure is logged and counted
@@ -648,7 +664,7 @@ func (r *Registry) ComputeOverlapAtWrite(ctx context.Context, writes []OverlapWr
 
 // computeOverlapKeys is ComputeOverlap under opts, returning the batch's
 // outcome and the served set it computed against.
-func (r *Registry) computeOverlapKeys(ctx context.Context, keys []vector.RowKey, opts overlapBatchOptions) (overlapBatchOutcome, map[string]store.ManifestRecord, error) {
+func (r *Registry) computeOverlapKeys(ctx context.Context, keys []vector.RowKey, opts overlapBatchOptions) (overlapBatchOutcome, map[store.OverlapCopy]store.ManifestRecord, error) {
 	if err := r.OverlapReady(); err != nil {
 		return overlapBatchOutcome{}, nil, err
 	}
@@ -657,10 +673,11 @@ func (r *Registry) computeOverlapKeys(ctx context.Context, keys []vector.RowKey,
 		return overlapBatchOutcome{}, nil, err
 	}
 	var subjects []store.ManifestRecord
-	seen := map[string]bool{}
+	seen := map[store.OverlapCopy]bool{}
 	for _, k := range keys {
-		if m, ok := served[k.ArtifactID]; ok && m.Version == k.Version && !seen[k.ArtifactID] {
-			seen[k.ArtifactID] = true
+		c := store.OverlapCopy{Layer: k.Layer, ArtifactID: k.ArtifactID}
+		if m, ok := served[c]; ok && m.Version == k.Version && !seen[c] {
+			seen[c] = true
 			subjects = append(subjects, m)
 		}
 	}
