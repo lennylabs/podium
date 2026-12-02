@@ -1859,7 +1859,7 @@ func run(ctx context.Context, stop func()) error {
 	logUnrequiredTrustLayers(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.layerTrust.mode, log.Printf)
 	// §4.7.11 (Tenant trust floor): name each stored layer whose policy the
 	// floor of its tenant makes invalid.
-	logFloorInvalidLayers(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest.Floors, log.Printf)
+	logFloorInvalidLayers(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest.Floors, cfg.trustInstanceKnown, cfg.layerTrust.mode, log.Printf)
 	// §4.7.11 (Trusted root refresh): a stored policy that verifies on the
 	// public-good instance starts the refresh at the start.
 	startRefreshForStoredPolicies(ctx, st, trustLogTenants(ctx, st, cfg.multiTenant, tenantID), cfg.ingestAttest)

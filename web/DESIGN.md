@@ -189,6 +189,14 @@ of them carry design consequences:
   (`ArtifactDescriptor.FoldedFrom` in `pkg/registry/server/server.go`, and the
   folding rules in §4.5.5). Such an entry is not a direct child of the requested
   domain, and showing it as one misrepresents the hierarchy.
+- An entry carries the attestation outcome the registry serves for the
+  artifact's latest version, absent when the registry has not evaluated it
+  (`ArtifactDescriptor.AttestationOutcome` in `pkg/registry/server/server.go`,
+  §7.2). A row draws the short outcome badge for a verified or a failed
+  outcome and nothing for an unchecked one, the same mark the search results
+  draw. The compact table carries it beside the identifier rather than in a
+  column of its own, because most rows of an unsigned catalog would leave such
+  a column empty.
 
 The directory hierarchy nests to arbitrary depth, and one response does not. The
 rendered subtree is capped by the configured depth ceiling and trimmed further to
@@ -233,6 +241,15 @@ the artifact's frontmatter. Two of those drive design decisions:
   §4.7.4, with the values and their informational meaning in spec §4.3). It needs a treatment that reads as a property of
   the artifact rather than as an alert, and every screen showing it needs an
   unclassified state.
+
+Each result carries the same attestation outcome member a domain entry carries,
+and draws the same short badge. The endpoint also takes an outcome filter
+(§7.2, documented under `search_artifacts` in `docs/reference/http-api.md`),
+which the surface offers as a "Verified only" switch beside the query field.
+The filter runs in the registry before ranking and the cap, so the match count
+counts only verified artifacts; hiding unverified rows on the page would state a
+count that includes rows the reader cannot see. The switch is part of the search
+the address names, as the filters are.
 
 The match count is taken before the result cap truncates the list
 (`SearchArtifacts` in `pkg/registry/core/core.go`). The cap and its default are
@@ -310,8 +327,8 @@ tags of the embedded `store.LayerConfig` (`pkg/store/store.go`) and
 `repo_credential`, which no store field holds because the registry reads it from
 the registered value. `server.LayerObject` is the one enumeration of the field
 list, and the design reads it there rather than from a copy in this brief. The
-webhook secret and the tenant identifier are both absent from the object. Three of
-the record's properties drive design work.
+webhook secret and the tenant identifier are both absent from the object. The
+following properties of the record drive design work.
 
 - **Source.** The built-in source types are a git repository and a local
   filesystem path, listed under "Source types" in spec §4.6, and each carries a
@@ -336,6 +353,21 @@ the record's properties drive design work.
   the overflow within that axis rather than hiding the axis. Spec §4.6 fixes a user-defined
   layer's visibility at registration and forbids widening it, so that case is
   displayed rather than edited.
+- **Trust.** Spec §4.7.11 gives each layer a trust policy and an attestation
+  record, and §13.10 lists what the panel shows of them. The Trust column holds
+  the mode alone, as mono text with a state dot, and a failed last check as one
+  line of danger-toned text with the code on its title. The cell opens a trust
+  detail under the row with the policy, the last check, and the pending
+  visibility of a `--layer-path` layer. Only an outcome badge carries a fill, so
+  a column of modes reads as text rather than as a column of pills, and a
+  failure is a sentence first with its code under it, linked to the
+  troubleshooting page. The next step is the text `podium layer show` prints.
+  The register and edit dialogs carry a Trust section with the same marks:
+  native radios for the mode, each with one line of help, a row of type
+  checkboxes, and a monospaced requirements field with its answer under it.
+  A valid file reads in the ok tone with its counts, and a refused one as the
+  failure sentence with its code under it, so the section draws no box of its
+  own beyond its inputs.
 
 Every operation below runs against the layer-management endpoints the CLI already
 drives, registered in `LayerEndpoint.Handler` (`pkg/registry/server/layers.go`)
@@ -580,6 +612,107 @@ envelope described under Errors below in place of the figures. Everywhere else
 the counts are extra: they arrive from their own request after the page, show
 placeholders while it is in flight, and are left out without an error when it
 fails, because the rest of the page already arrived and stays usable.
+
+### 7. Trust coverage
+
+The page answers one question per layer: how much of what the layer serves the
+registry verified at ingest, and what failed. It hangs under the layer panel,
+which links to it, and it is offered to every caller who can search, an
+anonymous caller included.
+
+The page reads the attestation coverage report. Its route and its response are
+documented under "Attestation coverage" in `docs/reference/http-api.md`, the
+handler is `handleAttestationCoverage` in
+`pkg/registry/server/attestation_coverage.go`, and the response schema is
+`AttestationCoverage` in `pkg/registry/core/attestation_coverage.go`. What each
+part of the response gives the design:
+
+| Part of the response | What it gives the design |
+|:--|:--|
+| `totals` | The catalog's counts by outcome, which the figures above the table state as a verified share, and per type, which is how the failed figure names the hooks and MCP servers among the failures. |
+| `layers` | One entry per layer the caller can see, in precedence order, including a layer that counts nothing. The page orders them by risk instead: a layer with a failed hook or MCP server first, then the lowest verified share, and a layer that counts nothing last. |
+| `failed_artifacts` | The failed artifacts of a layer with their type, which the Failed column lists and links to the artifact viewer, where the failure is stated in full. |
+
+The report carries no trust mode, so the Mode column and the "layers with mode
+none" figure read the layer list the panel reads. That list answers no layers to
+a caller who resolves no verified subject, and the page then draws neither
+rather than a column of unknowns. The figure counts a stored mode of `none` and
+not an empty mode, whose resolved mode no layer read reports.
+
+The figures are type on the page ground rather than tiles, and the verified
+share is a bar in the ok ink beside the count, with the count, the total, and
+the share as its text alternative. A layer that failed nothing reads "none", and
+one the registry evaluated nothing in reads "not checked", so a layer under mode
+`none` does not read as one that passed. The counts include deprecated artifacts
+and artifacts search does not list, so a layer's count can exceed what a search
+returns for it; the page does not state this.
+
+The surface carries no write. A failed read of the report renders the error
+envelope in place of the figures and the table, and a failed read of the layer
+list leaves the page without the modes. The page holds the table for the layer
+list for a short bound once the report has arrived, so the table is usually
+drawn once with its columns; a list that answers later adds the Mode column,
+and a list that stalls never holds the counts back.
+
+A Failed cell lists its first few artifacts, one per line, and a control lists
+more in steps of a fixed size, because the report does not cap a layer's failed
+artifacts. Each press moves focus to the first artifact it listed. On a narrow
+screen the column keeps its own width and the table scrolls sideways inside its
+region, so a row stays a few lines tall.
+
+The layer panel's link to the page stands while the panel's layer list is
+loading and where that read failed, because the page reads a report of its own.
+
+### 8. Trust floor
+
+The page answers two questions for an administrator: what minimum the tenant
+trust floor sets on every layer's trust policy, and which layers' policies that
+floor makes invalid. It is read-only. An operator sets the floor, and the page
+states how rather than offering a control that changes it.
+
+The navigation carries an entry to the page only where the posture read reports
+that the layer endpoints admit the caller on the admin arm, because that is the
+arm on which the trust floor read admits a caller. A reader the read refuses,
+which covers every reader in public mode, and a reader whose posture read did
+not answer see no entry. A reader who opens the address directly is answered by
+the read, and the page states the refusal.
+
+The page reads the trust floor read. Its route and its response are documented
+under "Read the trust floor" in `docs/reference/http-api.md`, and the handler
+is `trustFloor` in `pkg/registry/server/layers_trust_floor.go`. What each part
+of the response gives the design:
+
+| Part of the response | What it gives the design |
+|:--|:--|
+| `source` | Which instruction the page states for changing the floor: the tenant endpoint for a tenant floor, and the deployment setting, read at the next start, for a deployment floor. |
+| The floor members | The mode, the required types, and the signer entries, each entry stated by the members it names. An empty mode with empty lists is no floor, and an empty mode beside a list is a floor that sets no minimum mode, which is a different statement from the `default` an empty layer mode reads as. |
+| `layers_invalid_under_floor` | One entry per layer in the order of the response, with every reason. Each reason is a sentence in the reader's terms followed by its constraint in the quieter mono of a code line. |
+| `declared` | A declared layer's policy is changed in `registry.yaml` and applied at the next start, so it carries that statement and no control. |
+
+The layer list adds what the layer panel's update rule reads for each listed
+layer: its class, its stored owner, its source type, and its path. A listed
+layer that is not declared carries an "Update policy" control where the panel
+would render that layer's Edit control, and the control opens the panel's edit
+dialog over the page. The dialog stands at the page's level rather than inside
+the entry, because an update that meets the floor takes the layer off the list
+when the page reads again, and the dialog can hold a rotated webhook secret it
+shows once. A layer the list does not return, and every layer while the list is
+in flight or where it failed, carries no control. The list also reports a layer
+that `--layer-path` bootstraps, and such a layer carries the statement that the
+requirements file, where one is set, gives it its requirements again at each
+start.
+
+Every value from the response is drawn as its own bidirectional run, with its
+control characters escaped and its length bounded, as on the layer panel's
+trust detail. The floor and the list sit side by side on a wide screen and
+stack on a phone. Structure comes from type, spacing, and hairlines: nothing on
+the page is boxed, and a failure is a sentence followed by its code.
+
+A refused or failed read is a sentence followed by its code where the response
+carried an error envelope, and the page then shows no floor and no layer. A
+refusal is stated as a refusal rather than concealed as a not-found, because
+the page names no artifact. A failure that carried no envelope is stated by its
+status, and a read that did not reach the registry carries no code.
 
 ## The state matrix
 

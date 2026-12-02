@@ -24,10 +24,24 @@ import type {
   IngestedArtifact,
   IngestRejection,
   IngestSummary,
+  MarkReset,
 } from '../api';
 import { ApiError } from '../api';
+import {
+  constraintOf,
+  failureKey,
+  failureSentence,
+  fetchDeadlineOperation,
+  isAttestationCode,
+  isCheckFailure,
+} from '../attestation';
+import { FailureStatement } from '../components/AttestationMarks';
+import { layerAttestationTroubleshootingHref } from '../docs';
 import { abbreviateHash } from '../hash';
 import { clock, elapsed, stopwatch } from '../time';
+import { ReingestAttestation } from './LayerTrust';
+import type { ResetVerdict } from './trustfacts';
+import { nextStep } from './trustfacts';
 
 /** immutableViolation is the §6.10 code the registry answers with when every
  * artifact in the snapshot collided with a published version. Nothing was
@@ -41,7 +55,11 @@ const immutableViolation = 'ingest.immutable_violation';
 const frozen = 'ingest.frozen';
 
 /** ReingestState is what one row's reingest is doing. Every arm is reached
- * from that row's own response. */
+ * from that row's own response. Each arm after idle carries the §4.7.11 mark
+ * reset its request carried, if any. The report states that the reset was
+ * applied, and a refusal states what the layer record read after it says
+ * about the reset (`applied`) and offers the reset's confirmation again in
+ * place of a retry, so no press resends a reset without the confirmation. */
 export type ReingestState =
   | { kind: 'idle' }
   // The running arm carries when the request opened, because the pipeline
@@ -50,16 +68,21 @@ export type ReingestState =
   // held open over the page: a row's own press opens it, "Stop waiting"
   // closes it, and the fan-out never opens it, because the run reports every
   // layer at once rather than one dialog per layer.
-  | { kind: 'running'; startedAt: number; watching: boolean }
+  | { kind: 'running'; startedAt: number; watching: boolean; reset?: MarkReset }
   // The summary arm carries when the request opened and when it returned:
   // the pipeline runs inside the request, so how long the reader waited and
   // when the run finished are facts only the caller holds.
-  | { kind: 'summary'; summary: IngestSummary; startedAt: number; finishedAt: number }
-  | { kind: 'rejected'; error: ApiError }
-  | { kind: 'frozen'; error: ApiError }
-  | { kind: 'refused'; error: unknown };
+  | { kind: 'summary'; summary: IngestSummary; startedAt: number; finishedAt: number; reset?: MarkReset }
+  | { kind: 'rejected'; error: ApiError; reset?: MarkReset; applied?: ResetVerdict }
+  | { kind: 'frozen'; error: ApiError; reset?: MarkReset; applied?: ResetVerdict }
+  | { kind: 'refused'; error: unknown; reset?: MarkReset; applied?: ResetVerdict };
 
 export const idleReingest: ReingestState = { kind: 'idle' };
+
+/** resetOf is the mark reset the state's request carried, if any. */
+export function resetOf(state: ReingestState): MarkReset | undefined {
+  return state.kind === 'idle' ? undefined : state.reset;
+}
 
 /** refusedReingest is whether the state is a refusal the row draws in danger
  * tokens. The panel stacks one Reingest button per layer and draws the
@@ -79,14 +102,14 @@ export function refusedReingest(state: ReingestState): boolean {
  * ingest.public_mode_rejects_sensitive, ingest.source_unreachable, and
  * registry.unavailable, is presented with the envelope's own message and
  * remediation rather than a fixed line. */
-export function reingestRefusal(err: unknown): ReingestState {
+export function reingestRefusal(err: unknown, reset?: MarkReset, applied?: ResetVerdict): ReingestState {
   if (err instanceof ApiError && err.code === immutableViolation) {
-    return { kind: 'rejected', error: err };
+    return { kind: 'rejected', error: err, reset, applied };
   }
   if (err instanceof ApiError && err.code === frozen) {
-    return { kind: 'frozen', error: err };
+    return { kind: 'frozen', error: err, reset, applied };
   }
-  return { kind: 'refused', error: err };
+  return { kind: 'refused', error: err, reset, applied };
 }
 
 /** ReingestButton is the trigger alone. The row's action bar holds a fixed
@@ -152,19 +175,51 @@ export function ReingestButton({
 
 export function ReingestStatus({
   layerID,
+  trustMode,
   state,
   onStart,
+  onReopenReset,
   onDismiss,
   onStopWaiting,
 }: {
   layerID: string;
+  /** trustMode is the layer's stored trust_mode, which says whether the
+   * result has an attestation part to state and under which mode the drops
+   * it reports were made. A caller with no layer record passes none. */
+  trustMode?: string;
   state: ReingestState;
+  /** onStart issues a plain reingest again, as a retry or a freeze-window
+   * override. It never carries a mark reset. */
   onStart: (breakGlass?: BreakGlass) => void;
+  /** onReopenReset opens the mark reset's confirmation again. A refusal of a
+   * request that carried a reset offers it in place of a retry, because the
+   * reset is the write the confirmation guards and the retry would send it
+   * again without that confirmation. */
+  onReopenReset?: () => void;
   onDismiss: () => void;
   /** onStopWaiting closes the wait the press opened. The request stays open,
    * so the row keeps its running annotation and its held trigger. */
   onStopWaiting: () => void;
 }) {
+  // A refusal of a request that carried a reset has a treatment of its own,
+  // because the plain arms state that the layer is unchanged or that the
+  // cycle stored nothing, and the reset can have changed the attestation
+  // record before the cycle failed.
+  if (
+    (state.kind === 'rejected' || state.kind === 'frozen' || state.kind === 'refused') &&
+    state.reset !== undefined
+  ) {
+    return (
+      <ResetRefusedBanner
+        layerID={layerID}
+        error={state.error}
+        reset={state.reset}
+        applied={state.applied ?? 'unknown'}
+        onReopen={onReopenReset}
+        onDone={onDismiss}
+      />
+    );
+  }
   return (
     <>
       {state.kind === 'running' && state.watching && (
@@ -180,9 +235,11 @@ export function ReingestStatus({
       {state.kind === 'summary' && (
         <IngestReport
           layerID={layerID}
+          trustMode={trustMode}
           summary={state.summary}
           startedAt={state.startedAt}
           finishedAt={state.finishedAt}
+          reset={state.reset}
           onDone={onDismiss}
         />
       )}
@@ -190,7 +247,9 @@ export function ReingestStatus({
       {state.kind === 'frozen' && (
         <BreakGlassConfirmation layerID={layerID} error={state.error} onOverride={onStart} onCancel={onDismiss} />
       )}
-      {state.kind === 'refused' && <ReingestRefused error={state.error} onRetry={onStart} onDone={onDismiss} />}
+      {state.kind === 'refused' && (
+        <ReingestRefused layerID={layerID} error={state.error} onRetry={onStart} onDone={onDismiss} />
+      )}
     </>
   );
 }
@@ -212,7 +271,7 @@ function useTick(): number {
 }
 
 /** RunningClock is how long the open request has been running, ticking. */
-function RunningClock({ startedAt }: { startedAt: number }) {
+export function RunningClock({ startedAt }: { startedAt: number }) {
   const now = useTick();
   return <span className="mono">{stopwatch(now - startedAt)}</span>;
 }
@@ -290,15 +349,22 @@ type IngestDetail = 'accepted' | 'rejected' | 'conflicts' | 'advisories';
  * advisory text off the right edge. */
 function IngestReport({
   layerID,
+  trustMode,
   summary,
   startedAt,
   finishedAt,
+  reset,
   onDone,
 }: {
   layerID: string;
+  trustMode?: string;
   summary: IngestSummary;
   startedAt: number;
   finishedAt: number;
+  /** reset is the §4.7.11 mark reset the request carried. The registry
+   * applied it when the cycle claimed the layer, so the report states it
+   * whatever the cycle went on to do. */
+  reset?: MarkReset;
   onDone: () => void;
 }) {
   const rejected = summary.rejected ?? [];
@@ -330,6 +396,7 @@ function IngestReport({
         )}
         {!recorded && detail === null && (
           <>
+            {reset !== undefined && <ResetApplied reset={reset} />}
             {summary.superseded === true && (
               <p data-testid="reingest-superseded">
                 A later ingest of this layer took over before this one finished, so this one stopped there and
@@ -337,6 +404,11 @@ function IngestReport({
                 layer up to date.
               </p>
             )}
+            {/* The attestation part leads, because a drop it reports is the
+                one rejection that says the layer's content failed its trust
+                policy rather than a rule an author fixes in the source
+                (§13.10). */}
+            <ReingestAttestation summary={summary} mode={trustMode} />
             <div className="stats" aria-label="Ingest counts">
               <Stat
                 label="accepted"
@@ -403,7 +475,7 @@ function IngestReport({
       </section>
       <div className="modal-foot">
         <span className="modal-foot-note mono quiet">finished {clock(finishedAt)}</span>
-        {!recorded && <CopyButton value={summaryText(layerID, summary, finishedAt)} label="Copy summary" />}
+        {!recorded && <CopyButton value={summaryText(layerID, summary, finishedAt, reset)} label="Copy summary" />}
         {detail !== null && <BackToSummary onBack={setDetail} />}
         {/* Done is the press that closes the report, so it carries the primary
             fill. Beside an identically outlined copy control neither button
@@ -413,6 +485,27 @@ function IngestReport({
         </button>
       </div>
     </Modal>
+  );
+}
+
+/** resetText states the mark reset a reingest applied, with the commit it
+ * recorded where it named one. The report and its copied text share it. */
+function resetText(reset: MarkReset): string {
+  if (reset.toCommit === '') {
+    return 'The attestation mark was reset when this ingest claimed the layer, so any signed state passes the mark.';
+  }
+  return `The attestation mark was reset to commit ${reset.toCommit} when this ingest claimed the layer, so a signed commit passes when it equals that commit or descends from it.`;
+}
+
+/** ResetApplied states the §4.7.11 mark reset the reingest carried. The
+ * registry applies the reset in the write that claims the layer, before the
+ * cycle runs, so the statement holds for a superseded cycle as well, and the
+ * attestation part below states what the cycle then accepted. */
+function ResetApplied({ reset }: { reset: MarkReset }) {
+  return (
+    <p className="reset-applied" data-testid="reingest-reset">
+      {resetText(reset)}
+    </p>
   );
 }
 
@@ -575,7 +668,12 @@ function NeedsAttention({
  * outcome into an issue or a chat message. It states the counts and itemises
  * what the response itemised, so the copied text says what the surface says
  * rather than a subset of it. */
-export function summaryText(layerID: string, summary: IngestSummary, finishedAt: number): string {
+export function summaryText(
+  layerID: string,
+  summary: IngestSummary,
+  finishedAt: number,
+  reset?: MarkReset,
+): string {
   const rejected = summary.rejected ?? [];
   const conflicts = summary.conflicts ?? [];
   const advisories = summary.advisories ?? [];
@@ -583,6 +681,9 @@ export function summaryText(layerID: string, summary: IngestSummary, finishedAt:
     `Reingest ${layerID} finished ${clock(finishedAt)}`,
     `${summary.accepted ?? 0} accepted, ${summary.idempotent ?? 0} unchanged, ${rejected.length} rejected, ${conflicts.length} conflicts, ${summary.lint_failures ?? 0} lint failures, ${advisories.length} advisories`,
   ];
+  if (reset !== undefined) {
+    lines.push(resetText(reset));
+  }
   if (summary.superseded === true) {
     lines.push('superseded by a later ingest of the layer before it finished; this ingest stopped there and recorded no reference');
   }
@@ -854,6 +955,81 @@ function SnapshotRejected({ error, onDone }: { error: ApiError; onDone: () => vo
   );
 }
 
+/** BreakGlassOverride is the §4.7.2 override as the reader is filling it in:
+ * the three fields and the override they make, which is null until the
+ * justification is set and the two approvers are given and distinct. */
+export interface BreakGlassOverride {
+  justification: string;
+  first: string;
+  second: string;
+  setJustification: (value: string) => void;
+  setFirst: (value: string) => void;
+  setSecond: (value: string) => void;
+  value: BreakGlass | null;
+}
+
+/** useBreakGlass holds the fields of a freeze-window override. The reingest
+ * control's own confirmation and the mark reset's confirmation both take the
+ * override, and both hold the request until it is complete. */
+export function useBreakGlass(): BreakGlassOverride {
+  const [justification, setJustification] = useState('');
+  const [first, setFirst] = useState('');
+  const [second, setSecond] = useState('');
+  const approvers = [first.trim(), second.trim()].filter((approver) => approver !== '');
+  const complete = justification.trim() !== '' && approvers.length === 2 && approvers[0] !== approvers[1];
+  return {
+    justification,
+    first,
+    second,
+    setJustification,
+    setFirst,
+    setSecond,
+    value: complete ? { justification: justification.trim(), approvers } : null,
+  };
+}
+
+/** BreakGlassFields are the justification and the two approvers an override
+ * of a freeze window takes. */
+export function BreakGlassFields({ override, disabled = false }: { override: BreakGlassOverride; disabled?: boolean }) {
+  return (
+    <>
+      <label className="field">
+        <span className="label">Justification</span>
+        <input
+          type="text"
+          value={override.justification}
+          disabled={disabled}
+          onChange={(event) => {
+            override.setJustification(event.target.value);
+          }}
+        />
+      </label>
+      <label className="field">
+        <span className="label">First approver</span>
+        <input
+          type="text"
+          value={override.first}
+          disabled={disabled}
+          onChange={(event) => {
+            override.setFirst(event.target.value);
+          }}
+        />
+      </label>
+      <label className="field">
+        <span className="label">Second approver</span>
+        <input
+          type="text"
+          value={override.second}
+          disabled={disabled}
+          onChange={(event) => {
+            override.setSecond(event.target.value);
+          }}
+        />
+      </label>
+    </>
+  );
+}
+
 /** BreakGlassConfirmation is the freeze-window arm. §4.7.2 lets an operator
  * run inside a freeze window with a justification and two distinct approvers,
  * and the endpoint reads all three off the same request, so the refusal
@@ -871,11 +1047,7 @@ function BreakGlassConfirmation({
   onOverride: (breakGlass: BreakGlass) => void;
   onCancel: () => void;
 }) {
-  const [justification, setJustification] = useState('');
-  const [first, setFirst] = useState('');
-  const [second, setSecond] = useState('');
-  const approvers = [first.trim(), second.trim()].filter((approver) => approver !== '');
-  const complete = justification.trim() !== '' && approvers.length === 2 && approvers[0] !== approvers[1];
+  const override = useBreakGlass();
   return (
     <div className="confirm" role="dialog" aria-label={`Reingest ${layerID} during a freeze window`}>
       <p className="banner-title">A freeze window is open</p>
@@ -885,41 +1057,14 @@ function BreakGlassConfirmation({
         Reingesting {layerID} now overrides that window. It takes a justification and two distinct approvers, and the
         registry records the override in the audit log.
       </p>
-      <label className="field">
-        <span className="label">Justification</span>
-        <input
-          type="text"
-          value={justification}
-          onChange={(event) => {
-            setJustification(event.target.value);
-          }}
-        />
-      </label>
-      <label className="field">
-        <span className="label">First approver</span>
-        <input
-          type="text"
-          value={first}
-          onChange={(event) => {
-            setFirst(event.target.value);
-          }}
-        />
-      </label>
-      <label className="field">
-        <span className="label">Second approver</span>
-        <input
-          type="text"
-          value={second}
-          onChange={(event) => {
-            setSecond(event.target.value);
-          }}
-        />
-      </label>
+      <BreakGlassFields override={override} />
       <button
         type="button"
-        disabled={!complete}
+        disabled={override.value === null}
         onClick={() => {
-          onOverride({ justification: justification.trim(), approvers });
+          if (override.value !== null) {
+            onOverride(override.value);
+          }
         }}
       >
         Reingest during the freeze
@@ -942,8 +1087,24 @@ function BreakGlassConfirmation({
  * words beside it, and the recovery at the band's right edge on the
  * statement's own line. Stacking those under each other gave one row's
  * refusal the height and the weight of a page-level failure. */
-function ReingestRefused({ error, onRetry, onDone }: { error: unknown; onRetry: () => void; onDone: () => void }) {
+function ReingestRefused({
+  layerID,
+  error,
+  onRetry,
+  onDone,
+}: {
+  layerID: string;
+  error: unknown;
+  onRetry: () => void;
+  onDone: () => void;
+}) {
   const envelope = error instanceof ApiError ? error : null;
+  if (envelope !== null && isCheckFailure(envelope.code, envelope.details)) {
+    return <AttestationRefused layerID={layerID} error={envelope} onRetry={onRetry} onDone={onDone} />;
+  }
+  if (envelope !== null && fetchDeadlineOperation(envelope.code, envelope.details) !== null) {
+    return <FetchDeadlineRefused error={envelope} onRetry={onRetry} onDone={onDone} />;
+  }
   return (
     <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reingest refused">
       <Badge tone="danger">REFUSED</Badge>
@@ -970,6 +1131,240 @@ function ReingestRefused({ error, onRetry, onDone }: { error: unknown; onRetry: 
         )}
         {/* Dismiss closes the band and changes nothing, so it is drawn
             without a border beside the bordered recovery. */}
+        <button type="button" className="button-plain" onClick={onDone}>
+          Dismiss
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** AttestationRefused is a reingest the §4.7.11 layer step refused under
+ * `require`, one whose trust policy could not be applied, or one whose
+ * lineage query reached PODIUM_GIT_FETCH_TIMEOUT. It states the failure the way the
+ * layer's trust detail does: the sentence first, the code under it linked to
+ * the page that gives the fix, and the next step `podium layer show` prints
+ * for the same code and constraint. The envelope's message is the registry's
+ * own wording of the same failure, and it stays on the band for a reader
+ * comparing it with a log line (§13.10).
+ *
+ * Apart from the attestation record, an attestation refusal stored nothing,
+ * so the band says that. A lineage query that reached its deadline stored
+ * no artifact either, and the served artifacts are unaffected (§7.3.1), but
+ * under `warn` or `require` the cycle wrote the layer's attestation record
+ * with the failure (§4.7.11), so the band does not say the layer is
+ * unchanged. */
+function AttestationRefused({
+  layerID,
+  error,
+  onRetry,
+  onDone,
+}: {
+  layerID: string;
+  error: ApiError;
+  onRetry: () => void;
+  onDone: () => void;
+}) {
+  const constraint = constraintOf(error.details);
+  const key = failureKey(error.code, error.details);
+  const step = nextStep(error.code, key).replaceAll('<id>', layerID);
+  return (
+    <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reingest refused">
+      <Badge tone="danger">REFUSED</Badge>
+      <div className="banner-text">
+        <p className="banner-title">
+          {isAttestationCode(error.code)
+            ? 'The registry refused this reingest and stored nothing.'
+            : 'The registry refused this reingest and stored no artifact.'}
+        </p>
+        <FailureStatement
+          code={error.code}
+          constraint={constraint}
+          sentence={failureSentence(error.code, key)}
+          href={layerAttestationTroubleshootingHref}
+        />
+        {step !== '' && (
+          <p className="banner-detail" data-testid="reingest-next-step">
+            {step}
+          </p>
+        )}
+        <p className="banner-detail quiet">{error.message}</p>
+      </div>
+      <RefusalActions retryable={error.retryable} onRetry={onRetry} onDone={onDone} />
+    </div>
+  );
+}
+
+/** FetchDeadlineRefused is a reingest whose snapshot clone reached
+ * PODIUM_GIT_FETCH_TIMEOUT, or whose deadline names an operation this UI does
+ * not know. A clone runs under every trust mode, so the band names no lineage
+ * check and no mark: a snapshot deadline is stated by its cause with the next
+ * step `podium layer show` prints for it, and a deadline of an unknown
+ * operation is stated in the registry's own message. The cycle stored no
+ * artifact. Under `warn` or `require` it wrote the failure into the layer's
+ * attestation record (§4.7.11), so the band does not say the layer is
+ * unchanged.
+ *
+ * Spec: §7.3.1 (Git fetch: Deadline), §13.10 */
+function FetchDeadlineRefused({
+  error,
+  onRetry,
+  onDone,
+}: {
+  error: ApiError;
+  onRetry: () => void;
+  onDone: () => void;
+}) {
+  const known = fetchDeadlineOperation(error.code, error.details) === 'snapshot';
+  const key = failureKey(error.code, error.details);
+  const step = known ? nextStep(error.code, key) : '';
+  return (
+    <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reingest refused">
+      <Badge tone="danger">REFUSED</Badge>
+      <div className="banner-text">
+        <p className="banner-title">The registry refused this reingest and stored no artifact.</p>
+        <FailureStatement
+          code={error.code}
+          constraint={constraintOf(error.details)}
+          sentence={known ? failureSentence(error.code, key) : error.message}
+          href={layerAttestationTroubleshootingHref}
+        />
+        {step !== '' && (
+          <p className="banner-detail" data-testid="reingest-next-step">
+            {step}
+          </p>
+        )}
+        {known && <p className="banner-detail quiet">{error.message}</p>}
+      </div>
+      <RefusalActions retryable={error.retryable} onRetry={onRetry} onDone={onDone} />
+    </div>
+  );
+}
+
+/** RefusalActions is the recovery of a refusal band that states a failure:
+ * a retry where the envelope says the condition clears, and Dismiss. */
+function RefusalActions({
+  retryable,
+  onRetry,
+  onDone,
+}: {
+  retryable: boolean;
+  onRetry: () => void;
+  onDone: () => void;
+}) {
+  return (
+    <div className="banner-actions">
+      {retryable && (
+        <button
+          type="button"
+          onClick={() => {
+            onRetry();
+          }}
+        >
+          Try again
+        </button>
+      )}
+      <button type="button" className="button-plain" onClick={onDone}>
+        Dismiss
+      </button>
+    </div>
+  );
+}
+
+/** resetOutcomeText states what the layer record read after a refused reset
+ * says about the reset. The refusal code does not settle it, because the
+ * registry applies the reset in the write that claims the layer and some
+ * refusals come after that write, so the panel states what the record
+ * shows (§4.7.11). */
+export function resetOutcomeText(applied: ResetVerdict, reset: MarkReset): string {
+  if (applied === 'applied') {
+    return reset.toCommit === ''
+      ? "The registry applied the reset before the cycle failed. The layer's attestation record now holds no mark and no attested commit."
+      : `The registry applied the reset before the cycle failed. The layer's attestation record now holds no mark and records commit ${reset.toCommit}.`;
+  }
+  if (applied === 'unchanged') {
+    return "The layer's attestation record reads as it did before the request, so the reset did not take effect.";
+  }
+  return "The layer's record does not show whether the registry applied the reset. The trust detail shows the record as it stands.";
+}
+
+/** ResetRefusal states a refused request that carried a mark reset: the
+ * failure as a sentence with its code linked to the troubleshooting section,
+ * and then what the layer record read after the refusal says about the
+ * reset. An attestation code, a lineage query that reached its deadline, and
+ * a snapshot clone that reached its deadline take their own sentence and keep
+ * the registry's message under it, a freeze window is named as one, and any
+ * other code, including a deadline of an operation this UI does not know, is
+ * a refusal whose message is the sentence. The reset's confirmation and the row's refusal band both draw
+ * it, so a refused reset reads the same in both. */
+export function ResetRefusal({
+  error,
+  reset,
+  applied,
+}: {
+  error: unknown;
+  reset: MarkReset;
+  applied: ResetVerdict;
+}) {
+  const envelope = error instanceof ApiError ? error : null;
+  const code = envelope?.label ?? 'registry.unavailable';
+  const message = envelope !== null ? envelope.message : String(error);
+  const keyed =
+    envelope !== null &&
+    (isCheckFailure(envelope.code, envelope.details) ||
+      fetchDeadlineOperation(envelope.code, envelope.details) === 'snapshot');
+  let sentence = envelope?.code === frozen ? 'A freeze window is open.' : message;
+  if (keyed) {
+    sentence = failureSentence(envelope.code, failureKey(envelope.code, envelope.details));
+  }
+  return (
+    <>
+      <FailureStatement
+        code={code}
+        constraint={constraintOf(envelope?.details)}
+        href={layerAttestationTroubleshootingHref}
+        sentence={sentence}
+      />
+      {(keyed || envelope?.code === frozen) && <p className="quiet">{message}</p>}
+      <p data-testid="reset-outcome">{resetOutcomeText(applied, reset)}</p>
+    </>
+  );
+}
+
+/** ResetRefusedBanner is the row's band for a refused request that carried
+ * a mark reset, which the row draws when the reader closed the reset's
+ * confirmation before the request returned. It states the refusal the way
+ * the confirmation does. It offers the confirmation again in place of a
+ * retry, so a reset is never sent again without the typed confirmation, and
+ * a freeze window's override is taken there as well. */
+function ResetRefusedBanner({
+  layerID,
+  error,
+  reset,
+  applied,
+  onReopen,
+  onDone,
+}: {
+  layerID: string;
+  error: unknown;
+  reset: MarkReset;
+  applied: ResetVerdict;
+  onReopen?: () => void;
+  onDone: () => void;
+}) {
+  return (
+    <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reset refused">
+      <Badge tone="danger">REFUSED</Badge>
+      <div className="banner-text reset-refusal-band">
+        <p className="banner-title">The registry refused the reset and reingest of {layerID}.</p>
+        <ResetRefusal error={error} reset={reset} applied={applied} />
+      </div>
+      <div className="banner-actions">
+        {onReopen !== undefined && (
+          <button type="button" onClick={onReopen}>
+            Open the reset confirmation
+          </button>
+        )}
         <button type="button" className="button-plain" onClick={onDone}>
           Dismiss
         </button>

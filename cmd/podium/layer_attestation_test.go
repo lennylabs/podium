@@ -46,8 +46,13 @@ func TestWriteAttestationNotes(t *testing.T) {
 		},
 		`{"id":"L","attestation_status":"ok","attestation_dropped":2}`:                        {"the last cycle dropped 2 artifacts; `podium layer reingest L`"},
 		`{"id":"L","trust_mode":"none","attestation_status":"ingest.attestation_root_stale"}`: {"no cycle updates its attestation record", "PODIUM_ATTESTATION_TRUSTED_ROOT_FILE"},
-		`{"id":"L","attestation_status":"ingest.source_unreachable","attestation_details":{"constraint":"fetch_deadline"}}`: {
-			"Raise PODIUM_GIT_FETCH_TIMEOUT",
+		`{"id":"L","attestation_status":"ingest.source_unreachable","attestation_details":{"constraint":"fetch_deadline","operation":"lineage_query"}}`: {
+			`(constraint "fetch_deadline")`, "Raise PODIUM_GIT_FETCH_TIMEOUT until a cycle reports the underlying result, or reset the mark",
+		},
+		// Spec: §7.3.1 (Git fetch: Deadline). A snapshot clone that reached
+		// the deadline has neither a lineage check nor a mark to reset.
+		`{"id":"L","attestation_status":"ingest.source_unreachable","attestation_details":{"constraint":"fetch_deadline","operation":"snapshot"}}`: {
+			`(constraint "fetch_deadline")`, "The Git snapshot of this layer did not finish within PODIUM_GIT_FETCH_TIMEOUT. Raise PODIUM_GIT_FETCH_TIMEOUT",
 		},
 		`{"id":"L","attestation_status":"ingest.attestation_mismatch","attestation_details":{"constraint":"layer_digest"}}`: {
 			"a changed .layer-config that admits fewer callers has taken effect",
@@ -66,6 +71,21 @@ func TestWriteAttestationNotes(t *testing.T) {
 			if !strings.Contains(out.String(), w) {
 				t.Errorf("%s: output %q, want %q", raw, out.String(), w)
 			}
+		}
+	}
+	// A snapshot deadline names no mark reset, and a deadline whose operation
+	// is absent or unknown gets no step, because either step would name a
+	// cause the record does not state.
+	notWant := map[string]string{
+		`{"id":"L","attestation_status":"ingest.source_unreachable","attestation_details":{"constraint":"fetch_deadline","operation":"snapshot"}}`: "reset",
+		`{"id":"L","attestation_status":"ingest.source_unreachable","attestation_details":{"constraint":"fetch_deadline"}}`:                        "next step",
+		`{"id":"L","attestation_status":"ingest.source_unreachable","attestation_details":{"constraint":"fetch_deadline","operation":"clone"}}`:    "next step",
+	}
+	for raw, bad := range notWant {
+		var out bytes.Buffer
+		writeAttestationNotes(&out, json.RawMessage(raw))
+		if strings.Contains(out.String(), bad) {
+			t.Errorf("%s: output %q contains %q", raw, out.String(), bad)
 		}
 	}
 	var out bytes.Buffer

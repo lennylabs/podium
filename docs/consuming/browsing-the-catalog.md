@@ -246,6 +246,12 @@ The response includes `total_matched`, so the caller knows when more results
 exist than were returned. When more exist, the agent can narrow with filters,
 drill into a subdomain, or run a more specific query.
 
+The registry's HTTP response, which the SDKs and the web UI read, also carries
+each result's attestation outcome, and the HTTP endpoint takes an
+`attestation_outcome` filter that keeps only the artifacts with that outcome.
+The meta-tool result carries neither. See
+[Attestation outcome of a listed artifact](../reference/http-api#attestation-outcome-of-a-listed-artifact).
+
 > [!NOTE]
 > The registry computes an artifact's embedding at ingest from its `name`,
 > `description`, `when_to_use`, and `tags`. The SQL metadata stores persist

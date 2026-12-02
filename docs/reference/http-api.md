@@ -139,16 +139,16 @@ GET /v1/ui/session
 | `browser_auth.sign_in_path`, `browser_auth.sign_out_path` | Present only when the browser flow is enabled, because the flow's routes are registered only then. |
 | `subject` | The verified subject of the request that asked. Present only when one resolves. |
 | `email` | The requesting caller's own email as the configured identity provider recorded it, which under `oidc-jwt` and `injected-session-token` is the token's email only when its `email_verified` claim is `true`, unless `PODIUM_ACCEPT_UNVERIFIED_EMAIL` is set. Present only where one resolves and is non-empty. It belongs to the caller that asked and to no other caller. |
-| `layer_capabilities.manage_any_layer` | Whether this deployment's layer endpoints admit this caller on the `admin` arm. See the notes below. |
+| `layer_capabilities.manage_any_layer` | Whether this deployment's layer endpoints admit this caller on the `admin` arm, which is also whether the [trust floor read](#read-the-trust-floor) admits this caller. See the notes below. |
 
 The response carries no other field. In particular, it carries no issuer, client identifier, endpoint, filesystem path, or other configuration value. It carries no subject, email, or authorization belonging to any caller other than the one that asked.
 
 Notes on `layer_capabilities`:
 
-- The `admin` arm decides a write on a layer the caller does not own and every operation the [local-source authorization rule](#local-source-authorization) governs.
+- The `admin` arm decides a write on a layer the caller does not own, every operation the [local-source authorization rule](#local-source-authorization) governs, and the [trust floor read](#read-the-trust-floor).
 - On a registry started with no identity provider configured, the layer endpoints admit every caller on that arm. The member is true there, including on a request that resolves no subject.
 - On a registry started in public mode, the member is true only for a request that carries the [operator token](#operator-token-in-public-mode). A browser sends no such header, so the member is false for the web UI, and the web UI offers no layer control.
-- On a multi-tenant registry, the member is evaluated in the tenant the caller's organization selects. It is false for a request that resolves to no tenant.
+- On a multi-tenant registry, the member is evaluated in the tenant the caller's organization selects. It is false for a request that resolves to no tenant, which every layer write and the trust floor read refuse.
 - A caller that the layer endpoints reject with `401 auth.tenant_unknown` is answered `200` with the member false.
 - The object and its member are always present. Where the deployment determines no capability for the request, the member is false.
 - The object predicts a server decision rather than reporting a grant. It is a snapshot taken when the read was answered, and an operation a client offers on the strength of it can still be refused. The envelope the operation's own endpoint returns remains the authority.
@@ -268,14 +268,15 @@ GET /v1/load_domain?path={path}&depth={n}
       "layer": "team-finance",
       "summary": "...",
       "source": "featured",
-      "folded_from": "<canonical subpath; omitted when not folded>"
+      "folded_from": "<canonical subpath; omitted when not folded>",
+      "attestation_outcome": {"outcome": "verified", "evaluated_at": "2026-11-20T09:14:05Z"}
     }
   ],
   "note": "Notable list reduced from 10 to 4 to fit the response budget."
 }
 ```
 
-`note` is omitted when no reduction occurred. Each notable entry carries `layer`, the layer whose copy of the artifact the caller is served. An entry for a row that a release before layers were recorded stored carries no `layer`.
+`note` is omitted when no reduction occurred. Each notable entry carries `layer`, the layer whose copy of the artifact the caller is served. An entry for a row that a release before layers were recorded stored carries no `layer`. Each notable entry also carries the [attestation outcome](#attestation-outcome-of-a-listed-artifact) of the version it names, and omits it when the registry has not evaluated that version.
 
 **Errors.**
 
@@ -333,7 +334,7 @@ GET /v1/search_domains?query={q}&scope={path}&top_k={n}
 Runs hybrid retrieval over artifact frontmatter.
 
 ```
-GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&top_k={n}&session_id={uuid}&as_admin={bool}
+GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&top_k={n}&session_id={uuid}&as_admin={bool}&attestation_outcome={outcome}
 ```
 
 **Authorization.** Any caller. `as_admin` requires the admin role.
@@ -349,6 +350,7 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
 | `top_k` | The number of results. Defaults to 10. The maximum is 50. |
 | `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
 | `as_admin` | `1` or `true` requests the admin diagnostic visibility override, which searches across every layer regardless of the caller's visibility. |
+| `attestation_outcome` | `verified`, `failed`, or `not_evaluated`. The search matches only artifacts whose latest version the registry serves with that outcome. The filter applies before ranking and before `top_k` cuts the page, so `total_matched` counts only the matching artifacts. |
 
 **Response.**
 
@@ -363,7 +365,8 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
       "version": "1.2.0",
       "layer": "team-finance",
       "score": 0.83,
-      "frontmatter": "name: run-variance-analysis\ntype: skill\nversion: 1.2.0\n..."
+      "frontmatter": "name: run-variance-analysis\ntype: skill\nversion: 1.2.0\n...",
+      "attestation_outcome": {"outcome": "verified", "evaluated_at": "2026-11-20T09:14:05Z"}
     }
   ]
 }
@@ -371,12 +374,20 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
 
 Each result's `frontmatter` is the frontmatter block of the artifact's served `ARTIFACT.md` document, as a string. For a skill with no `ARTIFACT.md`, it is the frontmatter block of the synthesized document that `load_artifact` serves for it, `---\ntype: skill\nversion: <version>\n---\n`, where `<version>` is the result's `version`. When the block cannot be read, the result carries no `frontmatter` key and is still returned. Each result carries `layer`, the layer whose copy of the artifact the caller is served, and a result for a row that a release before layers were recorded stored carries no `layer`.
 
+#### Attestation outcome of a listed artifact
+
+Each `search_artifacts` result and each `load_domain` notable entry carries `attestation_outcome` for the version it names, which is the artifact's latest version. The member has the format of the [`load_artifact` member](#load_artifact): `outcome` is `verified` or `failed`, `failure` carries the code, the scope, the constraint, and the requirement of a failed outcome, and `evaluated_at` is the time of the evaluation. The member is absent for a version the registry has not evaluated. While a layer's trust policy is invalid, a `verified` version of the layer is listed as `failed` with `ingest.attestation_policy_invalid`, as a load serves it. A listed entry carries no `attestations` member: load the artifact to read its links.
+
+The registry asserts the outcome, which states the check the registry made at ingest. A consumer that has to rely on it verifies the attestations under its own [consumer attestation policy](../signing-and-attestation/consumers/attestation-policy).
+
+The MCP server removes the member from the `search_artifacts` and `load_domain` meta-tool results, and the `search_artifacts` meta-tool declares no `attestation_outcome` argument.
+
 **Errors.**
 
 | Code | When |
 |:--|:--|
 | `403 auth.forbidden` | `as_admin` was requested by a caller without the admin role. |
-| `400 registry.invalid_argument` | `top_k` is above 50. |
+| `400 registry.invalid_argument` | `top_k` is above 50, or `attestation_outcome` is not `verified`, `failed`, or `not_evaluated`. |
 | `429 quota.search_qps_exceeded` | The tenant's search QPS budget is exhausted. |
 
 ---
@@ -719,6 +730,74 @@ GET /v1/attestations/{digest}
 The response carries `Cache-Control: private, no-cache` and the `ETag` `"<digest>"`. A request whose `If-None-Match` matches the tag is answered with `304` only for a caller the authorization above admits, so a caller whose request would be answered `404` never receives `304`. Apply your own size limit to the response.
 
 **Errors.** `404 registry.not_found` for a caller who sees no linked version, for a digest the registry does not store, and for a `{digest}` that is not in the form above, so a caller who sees no linked version cannot tell whether the bundle exists.
+
+### Attestation coverage
+
+Counts the artifacts the caller can see by the attestation outcome the registry serves for their latest version, for the catalog, for each layer, and for each type.
+
+```
+GET /v1/attestation_coverage
+```
+
+**Authorization.** Any caller that can search the registry. The request passes through the identity verification, tenant routing, and browser-session handling of `search_artifacts`. The report counts only the artifacts the caller can see, and when the caller's token carries read scopes, only the artifacts the scopes allow. A layer the caller cannot see is absent, so the report reveals nothing about it.
+
+**Parameters.** None.
+
+**Response.**
+
+```json
+{
+  "totals": {
+    "artifacts": 70, "verified": 50, "failed": 3, "not_evaluated": 17,
+    "by_type": {
+      "hook": {"artifacts": 4, "verified": 3, "failed": 1, "not_evaluated": 0},
+      "skill": {"artifacts": 66, "verified": 47, "failed": 2, "not_evaluated": 17}
+    }
+  },
+  "layers": [
+    {
+      "layer": "team-ops",
+      "artifacts": 12, "verified": 9, "failed": 3, "not_evaluated": 0,
+      "by_type": {
+        "hook": {"artifacts": 4, "verified": 3, "failed": 1, "not_evaluated": 0},
+        "skill": {"artifacts": 8, "verified": 6, "failed": 2, "not_evaluated": 0}
+      },
+      "failed_artifacts": [
+        {
+          "id": "ops/hooks/rotate-keys",
+          "type": "hook",
+          "version": "1.0.0",
+          "failure": {"code": "ingest.attestation_missing", "scope": "artifact", "requirement": 0}
+        },
+        {
+          "id": "ops/skills/drain-node",
+          "type": "skill",
+          "version": "2.1.0",
+          "failure": {"code": "ingest.attestation_missing", "scope": "artifact", "requirement": 0}
+        },
+        {
+          "id": "ops/skills/restart-pool",
+          "type": "skill",
+          "version": "1.4.2",
+          "failure": {"code": "ingest.attestation_mismatch", "scope": "artifact", "constraint": "digest", "requirement": 0}
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Each artifact counts once, at its latest version, under the outcome a load of that version serves. `verified`, `failed`, and `not_evaluated` sum to `artifacts`. A `verified` version of a layer whose trust policy is invalid counts as `failed`.
+- The report counts deprecated artifacts and artifacts whose `search_visibility` is `direct-only`, which `search_artifacts` leaves out by default, so its totals can exceed the `total_matched` of a search over the same artifacts, the `attestation_outcome` filter included.
+- `by_type` holds one entry for each type a counted artifact has.
+- `layers` holds one entry for each layer the caller can see, in the precedence order the [usage report](#usage-report) lists, including a layer with no artifacts. `failed_artifacts` lists the layer's artifacts whose outcome is `failed`, in order of ID, with the failure in the format of the `load_artifact` member.
+- The report carries no trust mode. Read a layer's mode from [the layer object](#the-layer-object).
+
+**Errors.**
+
+| Code | When |
+|:--|:--|
+| `405 registry.invalid_argument` | The method is not `GET`. |
 
 ## Catalog and sync
 
@@ -1083,12 +1162,13 @@ These write operations are gated: `POST /v1/layers`, `DELETE /v1/layers`, `/v1/l
 
 ### Operator token in public mode
 
-A registry started in public mode admits a request on the admin arm only when `PODIUM_OPERATOR_TOKEN` is set on the registry and the request carries the same value in the `X-Podium-Operator-Token` header. The registry compares the values in constant time. The rule decides the admin arm of the layer write authorization, local-source authorization, and admin-only registration fields rules, and the admin check of [Erase a user](#erase-a-user-gdpr).
+A registry started in public mode admits a request on the admin arm only when `PODIUM_OPERATOR_TOKEN` is set on the registry and the request carries the same value in the `X-Podium-Operator-Token` header. The registry compares the values in constant time. The rule decides the admin arm of the layer write authorization, local-source authorization, and admin-only registration fields rules, the admin check of [Erase a user](#erase-a-user-gdpr), and the admission of the [trust floor read](#read-the-trust-floor).
 
 - A request that carries the token is admitted on the admin arm as a tenant admin is.
 - No request resolves a verified subject on such a registry, so a layer write or an erasure request without the token is refused with `403 auth.forbidden` with no `details.constraint`. Every such request is refused while the variable is unset.
 - The refusal is evaluated after the read-only refusal and the no-data tenant refusal of [Tenant selection](#tenant-selection), and before the request body or any stored layer is read. It takes precedence over every other refusal of those operations, including `local_source`, `admin_only_fields`, `url_credential`, `404`, and a malformed body, and it discloses nothing about the stored layers.
 - `GET /v1/layers` is unchanged and returns the whole layer list to every caller.
+- `GET /v1/layers/trust_floor` admits only a request that carries the token.
 - An inbound webhook delivery carries the per-layer secret and no operator token, so a webhook-triggered reingest of a layer that names a filesystem path is refused.
 - The `podium layer` commands and `podium admin erase` send the variable's value when it is set in their environment.
 
@@ -1118,8 +1198,8 @@ Notes:
 On a multi-tenant registry, each layer endpoint acts in the tenant the caller's organization selects. The admin check, the layer list, the user-defined layer cap, and the tenant whose change-event subscribers receive the operation's event all use that tenant.
 
 - A request the registry rejects on its other endpoints with `401 auth.tenant_unknown`, because its verified organization names no provisioned tenant, receives the same rejection on every layer endpoint.
-- Any other request that resolves to no tenant lists no layers, and every layer write is refused with `403 auth.forbidden`.
-- A credential that fails verification on `list` or `reorder` keeps its own error envelope.
+- Any other request that resolves to no tenant lists no layers, and every layer write and the trust floor read are refused with `403 auth.forbidden` before the floor or any layer is read. The refusal applies on a registry with no identity provider and in public mode as well.
+- A credential that fails verification on `list`, `reorder`, or the trust floor read keeps its own error envelope.
 - `POST /v1/admin/erase` follows the same tenant selection, as [Erase a user](#erase-a-user-gdpr) states.
 
 ### The layer object
@@ -1635,6 +1715,84 @@ DELETE /v1/layers?id={id}
 
 An unregister of a layer declared in `registry.yaml` is refused with `400 registry.invalid_argument`, because the next start registers the layer again. Remove the entry from `registry.yaml` and restart the registry first.
 
+### Read the trust floor
+
+Reports the [tenant trust floor](../signing-and-attestation/registry/tenant-floor) of the request's tenant and the live layers of that tenant whose stored trust policy the floor makes invalid. The read changes neither: an operator sets the floor.
+
+```
+GET /v1/layers/trust_floor
+```
+
+**Authorization.** The read admits a caller on the admin arm of [layer write authorization](#layer-write-authorization):
+
+- a tenant admin;
+- every caller on a registry started with no identity provider configured;
+- on a registry started in public mode, a request that carries the [operator token](#operator-token-in-public-mode).
+
+Any other caller is refused with `403 auth.forbidden` before the floor or any layer is read. That covers the owner of a user-defined layer, a caller that resolves no verified subject, every caller on a registry whose identity provider is `external`, and an operator that holds no admin grant in the tenant. A credential that fails verification is refused first, with the envelope `GET /v1/layers` returns for the same failure. On a multi-tenant registry, a request whose verified organization names no provisioned tenant is refused with `401 auth.tenant_unknown`, and a request that resolves to no tenant is refused under [Tenant selection](#tenant-selection). The [session posture](#session-posture) member `layer_capabilities.manage_any_layer` is true exactly where this read admits the caller.
+
+**Response.**
+
+```json
+{
+  "source": "tenant",
+  "trust_floor_mode": "warn",
+  "trust_floor_require_types": ["hook"],
+  "trust_floor_signers": [
+    {
+      "issuer": "https://token.actions.githubusercontent.com",
+      "source_repository_owner": "https://github.com/acme",
+      "source_repository_ref": "refs/heads/main"
+    }
+  ],
+  "layers_invalid_under_floor": [
+    {"id": "org-defaults", "declared": true, "reasons": [
+      {"constraint": "below_floor", "trust_mode": "none"},
+      {"constraint": "missing_required_type", "type": "hook"}
+    ]},
+    {"id": "alice-personal", "declared": false, "reasons": [
+      {"constraint": "missing_required_type", "type": "hook"},
+      {"constraint": "signer_outside_floor", "requirement": 0, "signer": 1}
+    ]}
+  ]
+}
+```
+
+| Field | Meaning |
+|:--|:--|
+| `source` | `tenant` on a multi-tenant registry, whose floor is held in the [tenant object](#tenant-management), and `deployment` on a single-tenant registry, whose floor is the setting `PODIUM_LAYER_TRUST_FLOOR_FILE` or the `registry.yaml` key `trust_floor` of the running process. The response names no file path. |
+| `trust_floor_mode`, `trust_floor_require_types`, `trust_floor_signers` | The floor in force at the time of the read, under the member names and reporting rules of the tenant object. An empty mode is `""` and an empty list is `null`. |
+| `layers_invalid_under_floor` | Each live layer of the tenant whose stored policy the floor makes invalid, in the order `GET /v1/layers` returns the layers. An array, `[]` when no layer is listed. |
+| `layers_invalid_under_floor[].declared` | `true` for a layer declared in `registry.yaml`, whose trust policy is changed in its declaration and applied at the next start, and `false` for every other layer. |
+| `layers_invalid_under_floor[].reasons` | At least one object, one for each case in the table below, in the order an ingest cycle checks the cases. `constraint` is the `details.constraint` that a refused cycle carries for the case. |
+
+The read evaluates the stored policy of each layer against the floor in force at the time of the read, as the served outcome does. It reads no attestation record, so it lists a layer that no ingest cycle has evaluated since the floor changed. For a layer that only the floor makes invalid, the first reason is the constraint with which a cycle of the layer is refused, and the constraint the tenant `PATCH`'s `invalid_layers` reports for it.
+
+The floor raises a layer's mode when the layer's `trust_mode` is empty, the floor's mode is `warn` or `require`, and `PODIUM_LAYER_TRUST_DEFAULT` is `none`. The reasons, in order:
+
+| `constraint` | Case | Other members |
+|:--|:--|:--|
+| `no_requirements` | The floor raises the layer's mode, and the layer has no requirement. | |
+| `unknown_instance` | The floor raises the layer's mode, once for each certificate signer whose Sigstore instance the registry does not configure. | `requirement`, `signer` |
+| `below_floor` | The layer's `trust_mode` is not empty and is below the floor's mode in the order `none`, `warn`, `require`. A stored mode the registry cannot read raises no `below_floor`. | `trust_mode` |
+| `missing_required_type` | Once for each type the floor requires that `trust_require_types` does not list, in the floor's order. | `type` |
+| `signer_outside_floor` | Once for each signer, a key-based signer included, that matches no entry of a non-empty floor signer list. | `requirement`, `signer` |
+| `policy_rule` | The floor raises the layer's mode, and the policy breaks another policy rule. | |
+
+`requirement` and `signer` are the positions of the signer in `trust_requirements` and in that requirement's `signers`, each counted from zero.
+
+A layer whose policy is invalid only under another rule is absent. That covers a `trust_mode` the registry cannot read, a signer of a layer with an explicit mode that names an instance the registry does not configure, and a rule that applies above `none` on a layer whose empty mode `PODIUM_LAYER_TRUST_DEFAULT` raises. The layer's attestation record and its served outcome report those rules. Soft-deleted layers are absent.
+
+The response is a snapshot: a write or a floor change after the read can move a layer onto or off the list. A read-only registry serves the read, and the read records no audit event.
+
+**Errors.**
+
+| Code | When |
+|:--|:--|
+| `403 auth.forbidden` | The caller is outside the admin arm, or a multi-tenant request resolves to no tenant. |
+| `401 auth.tenant_unknown` | A multi-tenant request whose verified organization names no provisioned tenant. |
+| `500 registry.unavailable` | The registry cannot read the floor, such as a stored floor whose mode it cannot read, or the layers could not be read. The response carries no floor and no layer. |
+
 ### List soft-deleted layers and restore
 
 Lists soft-deleted layers, and restores one.
@@ -2026,7 +2184,7 @@ DELETE /v1/admin/tenants/{id}
 }
 ```
 
-`trust_floor_mode`, `trust_floor_require_types`, and `trust_floor_signers` hold the [tenant trust floor](../signing-and-attestation/registry/tenant-floor). An empty mode is reported as `""` and an empty list as `null`.
+`trust_floor_mode`, `trust_floor_require_types`, and `trust_floor_signers` hold the [tenant trust floor](../signing-and-attestation/registry/tenant-floor). An empty mode is reported as `""` and an empty list as `null`. A tenant admin reads the floor of its own tenant through [`GET /v1/layers/trust_floor`](#read-the-trust-floor), which reads no other tenant.
 
 | Method | Behavior |
 |:--|:--|

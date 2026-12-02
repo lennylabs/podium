@@ -57,7 +57,17 @@ updates:
       time: '08:00'
       timezone: Etc/UTC
     groups:
+      # The @sigstore/* packages are exact-pinned peer dependencies whose
+      # behaviour the attestation check depends on, and the SDK refuses any
+      # other installed release. An update to them also moves LIBRARY_VERSIONS
+      # in sdks/podium-ts/src/attest/verify.ts and the documents that name the
+      # versions (the SDK README, docs/signing-and-attestation/consumers/sdks.md,
+      # the upgrade notes, and CHANGELOG.md), so they arrive in their own PR.
+      npm-sigstore:
+        patterns: ['@sigstore/*']
+        update-types: [minor, patch]
       npm-minor-patch:
+        exclude-patterns: ['@sigstore/*']
         update-types: [minor, patch]
     labels: [dependencies, typescript]
 

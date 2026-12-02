@@ -52,6 +52,8 @@ package_digest: sha256:9f8e…
 requirement 1: bundle sha256:5a6b… signer instance="public-good" issuer="https://token.actions.githubusercontent.com" identity="https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main" attested_time=2026-11-20T10:00:00Z
 ```
 
+The web UI's artifact viewer shows this command, with a copy control, beside a version the registry verified at ingest. [In the web UI](../registry/ingest#in-the-web-ui) describes that section.
+
 It loads the policy that `podium sync` loads before anything
 else, so a policy that does not load exits with status 2. It exits with status
 1 when the response does not decode, the binding or the delivery signature

@@ -179,11 +179,57 @@ func TestLogFloorInvalidLayers(t *testing.T) {
 	}
 	var lines []string
 	logf := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
-	logFloorInvalidLayers(ctx, mem, []string{"acme", "globex", "fail"}, floors, logf)
-	logFloorInvalidLayers(ctx, listFailStore{mem}, []string{"listfail"}, floors, logf)
-	if len(lines) != 3 || !strings.Contains(lines[0], "layer low (tenant acme) does not meet the tenant trust floor (below_floor)") ||
+	logFloorInvalidLayers(ctx, mem, []string{"acme", "globex", "fail"}, floors, nil, "", logf)
+	logFloorInvalidLayers(ctx, listFailStore{mem}, []string{"listfail"}, floors, nil, "", logf)
+	if len(lines) != 3 || !strings.Contains(lines[0], `the tenant trust floor makes the trust policy of layer low (tenant acme) invalid (below_floor (trust_mode "none"))`) ||
 		!strings.Contains(lines[1], "trust floor of tenant fail") || !strings.Contains(lines[2], "list the layers of tenant listfail") {
 		t.Errorf("start log:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// Spec: §4.7.11 (Tenant trust floor, Policy changes), §13.12 — the start
+// log names each layer whose policy the floor makes invalid, with every
+// case in the order a cycle checks them. A stored trust_mode the registry
+// cannot read is no mode below the floor, so under a floor whose signer
+// list it meets it is not named, even where the floor's mode is empty, and
+// under a list it does not meet it is named for its signer alone. A layer
+// whose empty mode the trust default already raises is left to the
+// default's own warning.
+func TestLogFloorInvalidLayers_FloorCases(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mem := store.NewMemory()
+	signer := store.TrustSigner{Issuer: "i", Identity: "alice@acme.com"}
+	for _, lc := range []store.LayerConfig{
+		{TenantID: "acme", ID: "unreadable", SourceType: "local", TrustMode: "REQUIRE",
+			TrustRequirements: []store.TrustRequirement{{Signers: []store.TrustSigner{signer}}}},
+		{TenantID: "acme", ID: "raised", SourceType: "local", TrustRequireTypes: []string{"hook"}},
+		{TenantID: "globex", ID: "met", SourceType: "local", TrustMode: "REQUIRE",
+			TrustRequirements: []store.TrustRequirement{{Signers: []store.TrustSigner{signer}}}},
+		{TenantID: "globex", ID: "outside", SourceType: "local", TrustMode: "REQUIRE",
+			TrustRequirements: []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "other", Identity: "bob@acme.com"}}}}},
+	} {
+		if err := mem.PutLayerConfig(ctx, lc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	floors := func(_ context.Context, tenant string) (store.TrustFloor, error) {
+		if tenant == "acme" {
+			return store.TrustFloor{Mode: "warn"}, nil
+		}
+		return store.TrustFloor{Signers: []store.TrustFloorSigner{{Issuer: "i"}}}, nil
+	}
+	var lines []string
+	logf := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	logFloorInvalidLayers(ctx, mem, []string{"acme", "globex"}, floors, nil, "", logf)
+	if len(lines) != 2 || !strings.Contains(lines[0], "layer raised (tenant acme) invalid (no_requirements, policy_rule)") ||
+		!strings.Contains(lines[1], "layer outside (tenant globex) invalid (signer_outside_floor (trust_requirements[0].signers[0]))") {
+		t.Errorf("start log:\n%s", strings.Join(lines, "\n"))
+	}
+	lines = nil
+	logFloorInvalidLayers(ctx, mem, []string{"acme"}, floors, nil, "warn", logf)
+	if len(lines) != 0 {
+		t.Errorf("start log under a default of warn:\n%s", strings.Join(lines, "\n"))
 	}
 }
 

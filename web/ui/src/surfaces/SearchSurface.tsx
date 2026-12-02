@@ -55,9 +55,13 @@ export const firstClassTypes = [
 
 export function SearchSurface({
   query,
+  verified: verifiedSeed = false,
   onError,
 }: {
   query: string;
+  /** verified is the route's "Verified only" switch, which the surface
+   * seeds its own state from as it seeds the filters from the query. */
+  verified?: boolean;
   onError: (err: unknown) => void;
 }) {
   // The route query carries the same line the palette types, so the surface
@@ -71,6 +75,11 @@ export function SearchSurface({
   const [scope, setScope] = useState(seed.scope);
   const [tags, setTags] = useState<string[]>(seed.tags);
   const [text, setText] = useState(seed.query);
+  // The "Verified only" switch. It sends the §7.2 attestation_outcome filter
+  // rather than hiding rows on the page, so the registry ranks, cuts, and
+  // counts the verified artifacts alone, and the match count beside the
+  // filters states how many verified artifacts matched (§13.10).
+  const [verified, setVerified] = useState(verifiedSeed);
 
   // The field takes the same line the palette and the route take, so the
   // inline syntax the palette teaches applies wherever it is typed. A
@@ -141,6 +150,7 @@ export function SearchSurface({
       setScope(landed.scope);
       setTags(landed.tags);
       setText(landed.query);
+      setVerified(entered.verified);
     };
     window.addEventListener("hashchange", onNavigate);
     return () => {
@@ -166,7 +176,8 @@ export function SearchSurface({
   // one press, so only the typed text rests (§13.10).
   const settledText = useDebounced(text);
   const filters: SearchFilters = { query: settledText, type, scope, tags };
-  const key = JSON.stringify(filters);
+  const outcome = verified ? "verified" : "";
+  const key = JSON.stringify({ ...filters, outcome });
   // The continuation raises the cap on the same request rather than paging,
   // because §5 search takes a result count and no offset. A new request is a
   // new result set, so the cap drops back to the first page when the query or
@@ -178,7 +189,7 @@ export function SearchSurface({
     setCapKey(key);
     setCap(resultCap);
   }
-  const read = useAsync(() => searchArtifacts(filters, cap), [key, cap]);
+  const read = useAsync(() => searchArtifacts(filters, cap, outcome), [key, cap]);
   // While the query is still resting, the read for what the field shows has
   // not gone out yet, so the surface holds the state it holds for a read in
   // flight. Settling the previous query's result set under the line on screen
@@ -230,11 +241,14 @@ export function SearchSurface({
   // reader was looking at before the search under one step per character.
   const line = formatQueryLine(filters);
   useEffect(() => {
-    replaceRoute(searchHref(line));
-  }, [line]);
+    replaceRoute(searchHref(line, verified));
+  }, [line, verified]);
   useErrorReport(search.error, onError);
   const body = search.value;
-  const filtered = type !== "" || scope !== "" || tags.length > 0;
+  // The switch narrows the request as a filter does, so an empty result under
+  // it is a narrowed request rather than evidence of an empty registry.
+  const pilled = type !== "" || scope !== "" || tags.length > 0;
+  const filtered = pilled || verified;
   const queried = text !== "";
   // A query that matched nothing is offered the nearest spelling the catalog
   // holds, which is the recovery the palette offers over the same query and
@@ -298,6 +312,7 @@ export function SearchSurface({
           as the query field the way the top bar's trigger and the palette's
           own field do, and the border belongs to the row so the icon sits
           inside it. */}
+      <div className="search-head">
       <div className="search-field">
         <Magnifier />
         <input
@@ -316,6 +331,8 @@ export function SearchSurface({
             }
           }}
         />
+      </div>
+        <VerifiedSwitch on={verified} onChange={setVerified} />
       </div>
       <div className="filter-row">
         <span className="filter-label mono">Filters</span>
@@ -391,7 +408,8 @@ export function SearchSurface({
       </p>
       <SearchResults
         search={search}
-        filtered={filtered}
+        pilled={pilled}
+        verified={verified}
         bareCatalog={bareCatalog}
         correction={correction}
         onCorrect={(corrected) => {
@@ -437,6 +455,40 @@ function searchAnnouncement(
   }
   const matched = search.value.total_matched;
   return `${results.length} of ${matched} artifact${matched === 1 ? "" : "s"} matched.`;
+}
+
+/** emptyRemedy is the way out of an empty result set, naming only what the
+ * reader can act on: the query, a filter pill on the row, and the "Verified
+ * only" switch where it is on. */
+function emptyRemedy(pilled: boolean, verified: boolean): string {
+  if (pilled && verified) {
+    return "Widen the query, clear a filter, or turn off Verified only.";
+  }
+  if (pilled) {
+    return "Widen the query or clear a filter.";
+  }
+  return verified ? "Widen the query or turn off Verified only." : "Widen the query.";
+}
+
+/** VerifiedSwitch is the "Verified only" switch beside the query field. It
+ * is a native checkbox in the switch role, so it is reached and toggled from
+ * the keyboard as any checkbox is and is announced as on or off.
+ *
+ * Spec: §13.10 */
+function VerifiedSwitch({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <label className="verified-switch" title="Show only artifacts this registry verified at ingest">
+      <input
+        type="checkbox"
+        role="switch"
+        checked={on}
+        onChange={(event) => {
+          onChange(event.target.checked);
+        }}
+      />
+      Verified only
+    </label>
+  );
 }
 
 /** FilterPill is one applied filter. It names the filter it applies as well
@@ -609,7 +661,8 @@ function TokenEntry({
 
 function SearchResults({
   search,
-  filtered,
+  pilled,
+  verified,
   bareCatalog,
   correction,
   continuing,
@@ -617,7 +670,9 @@ function SearchResults({
   onCorrect,
 }: {
   search: Async<SearchResponse>;
-  filtered: boolean;
+  /** pilled reports a type, scope, or tag filter, and verified the switch. */
+  pilled: boolean;
+  verified: boolean;
   bareCatalog: boolean;
   correction: string | null;
   continuing: boolean;
@@ -660,9 +715,7 @@ function SearchResults({
     }
     return (
       <EmptyState title="Nothing matched">
-        {filtered
-          ? "Widen the query or clear a filter."
-          : "Widen the query."}
+        {emptyRemedy(pilled, verified)}
         {/* The correction answers a misspelling, which widening the query
             does not: a reader who typed the word wrong has no shorter way in.
             It is drawn only when the catalog holds a spelling near the typed
