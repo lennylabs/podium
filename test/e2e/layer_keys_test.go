@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -145,14 +144,15 @@ func TestLayerKeys_StartOver070PostgresStoreIsRefusedUntilMigrated(t *testing.T)
 // wrote the default tenant and stopped before its records serves as well.
 func TestLayerKeys_NewPostgresStoreStartsWriteOnlyRecords(t *testing.T) {
 	dsn := lkPostgres(t, "")
-	var wg sync.WaitGroup
+	// Both processes start before either is awaited, so their starts
+	// overlap; the test goroutine waits for each in turn.
 	srvs := make([]*serverProc, 2)
 	for i := range srvs {
-		env := lkEnv(t, dsn)
-		wg.Add(1)
-		go func() { defer wg.Done(); srvs[i] = launchServer(t, env, "serve", "--bind", "127.0.0.1:0") }()
+		srvs[i] = spawnServer(t, lkEnv(t, dsn), "serve", "--bind", "127.0.0.1:0")
 	}
-	wg.Wait()
+	for _, s := range srvs {
+		s.awaitReady(t)
+	}
 	for _, s := range srvs {
 		stopProc(s.cmd)
 	}

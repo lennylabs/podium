@@ -373,25 +373,47 @@ func (p *Postgres) ReplicationLagSeconds(ctx context.Context) (int, error) {
 // forward in place without a separate migration step. Per-org tables are
 // created on demand by ensureOrg.
 func (p *Postgres) applySchema() error {
+	ctx := context.Background()
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("schema: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	// Two processes that create one table of public at once race on the
+	// catalog, and Postgres refuses one of them with a unique violation of
+	// pg_type, so two registries starting on a new store, such as the pods of
+	// a new install, would fail one start. A session lock on a fixed key,
+	// the one ensureOrg takes with the schema name, serializes the setup;
+	// the second process waits and finds every table in place.
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('podium.provision'), hashtext('public'))`); err != nil {
+		return fmt.Errorf("schema: lock the public setup: %w", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('podium.provision'), hashtext('public'))`)
+	}()
+	return applySharedSchema(ctx, conn)
+}
+
+// applySharedSchema runs the public setup statements on ex: the shared
+// tables, their additive columns, their indexes, and their row-level
+// security.
+func applySharedSchema(ctx context.Context, ex execContexter) error {
 	for _, stmt := range sharedTableStmts {
-		if _, err := p.db.Exec(stmt); err != nil {
+		if _, err := ex.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
 		}
 	}
-	// §13.4 additive migration for the shared tables. applyAdditivePostgres
-	// also names the org tables, which do not exist in public; those ALTERs are
-	// skipped as undefined_table.
-	if err := applyAdditivePostgres(p.db); err != nil {
+	// §13.4 additive migration for the shared tables. The list also names
+	// the org tables, which do not exist in public; those ALTERs are skipped
+	// as undefined_table.
+	if err := applyAdditivePostgresCtx(ctx, ex); err != nil {
 		return err
 	}
-	for _, stmt := range sharedIndexStmts {
-		if _, err := p.db.Exec(stmt); err != nil {
-			return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
-		}
-	}
-	for _, stmt := range rlsStmts {
-		if _, err := p.db.Exec(stmt); err != nil {
-			return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
+	for _, stmts := range [][]string{sharedIndexStmts, rlsStmts} {
+		for _, stmt := range stmts {
+			if _, err := ex.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
+			}
 		}
 	}
 	return nil

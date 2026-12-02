@@ -424,6 +424,16 @@ func startServerArgs(t testing.TB, env []string, args ...string) *serverProc {
 // server's own report of what it bound is the address the test then reaches.
 func launchServer(t testing.TB, env []string, args ...string) *serverProc {
 	t.Helper()
+	s := spawnServer(t, env, args...)
+	s.awaitReady(t)
+	return s
+}
+
+// spawnServer starts `podium <args>` as launchServer does and returns without
+// waiting for it to serve, so a test can start several processes at once from
+// its own goroutine and then call awaitReady on each.
+func spawnServer(t testing.TB, env []string, args ...string) *serverProc {
+	t.Helper()
 	logf, err := os.CreateTemp(t.TempDir(), "server-*.log")
 	if err != nil {
 		t.Fatalf("server log: %v", err)
@@ -443,7 +453,6 @@ func launchServer(t testing.TB, env []string, args ...string) *serverProc {
 		}
 	}
 	t.Cleanup(func() { stopProc(s.cmd) })
-	s.awaitReady(t)
 	return s
 }
 
