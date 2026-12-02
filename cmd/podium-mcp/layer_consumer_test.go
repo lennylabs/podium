@@ -706,33 +706,30 @@ func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// Spec: §6.5 (Resolution cache) — an expired bare entry whose serving copy
-// changed is answered in full by the conditional GET, and the new copy is
-// served and recorded.
-func TestResolutionTTL_ExpiredEntryOfAMovedCopy(t *testing.T) {
-	t.Parallel()
-	stub := twoCopies()
-	s := newCopyBridge(t, stub, "always-revalidate")
-	s.cfg.resolutionTTL = 30 * time.Second
-	wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of alice-personal\n")
-	_ = s.resolutions.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(resolutionBucket)
-		return b.ForEach(func(k, v []byte) error {
-			var e resolutionEntry
-			if json.Unmarshal(v, &e) != nil {
-				return nil
-			}
-			e.FetchedAt = time.Now().Add(-time.Hour)
-			body, _ := json.Marshal(e)
-			return b.Put(append([]byte(nil), k...), body)
+	} // An expired bare entry whose serving copy moved is answered in full by
+	// the conditional GET, and the new copy is served and recorded.
+	t.Run("expired entry of a moved copy", func(t *testing.T) {
+		t.Parallel()
+		stub := twoCopies()
+		s := newCopyBridge(t, stub, "always-revalidate")
+		s.cfg.resolutionTTL = 30 * time.Second
+		wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of alice-personal\n")
+		_ = s.resolutions.db.Update(func(tx *bolt.Tx) error {
+			b := tx.Bucket(resolutionBucket)
+			return b.ForEach(func(k, v []byte) error {
+				var e resolutionEntry
+				if json.Unmarshal(v, &e) != nil {
+					return nil
+				}
+				e.FetchedAt = time.Now().Add(-time.Hour)
+				body, _ := json.Marshal(e)
+				return b.Put(append([]byte(nil), k...), body)
+			})
 		})
+		stub.set(func(c *copyStub) { c.serving = "team-finance" })
+		wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of team-finance\n")
+		if hash, ref, ok := s.resolutions.resolveCopy("team/x", "", "", time.Now(), 30*time.Second, false); !ok || ref != "team-finance" || hash == "" {
+			t.Errorf("entry after the move = (%q, %q, %v), want the team-finance copy recorded afresh", hash, ref, ok)
+		}
 	})
-	stub.set(func(c *copyStub) { c.serving = "team-finance" })
-	wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of team-finance\n")
-	if hash, ref, ok := s.resolutions.resolveCopy("team/x", "", "", time.Now(), 30*time.Second, false); !ok || ref != "team-finance" || hash == "" {
-		t.Errorf("entry after the move = (%q, %q, %v), want the team-finance copy recorded afresh", hash, ref, ok)
-	}
 }
