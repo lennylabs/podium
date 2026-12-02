@@ -177,7 +177,13 @@ func cacheServer(t *testing.T, dir, registry, mode string) *mcpServer {
 
 // deliveryDir returns the per-ID delivery directory of rec in the cache at dir.
 func deliveryDir(dir string, rec loadArtifactResponse) string {
-	return filepath.Join(dir, sanitizeHash(rec.ContentHash), "delivery", deliverySegment(revmark.ReservedLayer, rec.ID))
+	return filepath.Join(dir, sanitizeHash(rec.ContentHash), "delivery", deliverySegment(revmark.ReservedLayer, rec.ID), recordName(rec.DeliveryHash, rec.Attestations))
+}
+
+// readCached reads the cached record of rec's copy that carries rec's
+// delivery hash and attestation members.
+func readCached(s *mcpServer, rec loadArtifactResponse) (*loadArtifactResponse, error) {
+	return s.loadCopyFromCache(rec.ContentHash, copyRefOf(rec), rec.ID, rec.DeliveryHash, rec.Attestations)
 }
 
 // wantServed fails unless out is a successful load result carrying body.
@@ -216,7 +222,7 @@ func primeLive(t *testing.T, s *mcpServer, rec loadArtifactResponse, args map[st
 
 // ----- the cache-served record ---------------------------------------------
 
-// Spec: §6.5 — loadArtifactFromCache reads the per-ID delivery files and the
+// Spec: §6.5 — loadCopyFromCache reads the per-ID delivery files and the
 // bucket-level resources putDelivery and put wrote.
 func TestLoadArtifactFromCache_RecoversBytes(t *testing.T) {
 	t.Parallel()
@@ -227,9 +233,9 @@ func TestLoadArtifactFromCache_RecoversBytes(t *testing.T) {
 	if err := s.cacheVerifiedRecord(rec); err != nil {
 		t.Fatalf("cacheVerifiedRecord: %v", err)
 	}
-	got, err := s.loadArtifactFromCache(rec.ContentHash, "team/x")
+	got, err := readCached(s, rec)
 	if err != nil {
-		t.Fatalf("loadArtifactFromCache: %v", err)
+		t.Fatalf("readCached: %v", err)
 	}
 	if got.ID != "team/x" || got.Version != "1.0.0" || got.Type != "agent" {
 		t.Errorf("identity = %q %q %q, want team/x 1.0.0 context", got.ID, got.Version, got.Type)
@@ -266,9 +272,9 @@ func TestLoadArtifactFromCache_SkillRawRoundTrip(t *testing.T) {
 	if err := s.cacheVerifiedRecord(rec); err != nil {
 		t.Fatalf("cacheVerifiedRecord: %v", err)
 	}
-	got, err := s.loadArtifactFromCache(rec.ContentHash, "team/runbook")
+	got, err := readCached(s, rec)
 	if err != nil {
-		t.Fatalf("loadArtifactFromCache: %v", err)
+		t.Fatalf("readCached: %v", err)
 	}
 	if got.SkillRaw != skillRaw {
 		t.Errorf("SkillRaw not restored from cache:\n got %q\nwant %q", got.SkillRaw, skillRaw)
@@ -305,9 +311,9 @@ func TestVerifyDeliveryHash_CacheServedSkillWithoutSkillRawFails(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("putDelivery: %v", err)
 	}
-	got, err := s.loadArtifactFromCache(rec.ContentHash, "x")
+	got, err := readCached(s, rec)
 	if err != nil {
-		t.Fatalf("loadArtifactFromCache: %v", err)
+		t.Fatalf("readCached: %v", err)
 	}
 	if err := checkDeliveryHash(*got); err == nil || !strings.Contains(err.Error(), "content_hash_mismatch") {
 		t.Errorf("err = %v, want content_hash_mismatch for a skill cached without skill_raw", err)
@@ -343,9 +349,9 @@ func TestEnforceSignaturePolicy_CacheServedSignedSkill(t *testing.T) {
 	if err := s.cacheVerifiedRecord(rec); err != nil {
 		t.Fatalf("cacheVerifiedRecord: %v", err)
 	}
-	got, err := s.loadArtifactFromCache(rec.ContentHash, "signed")
+	got, err := readCached(s, rec)
 	if err != nil {
-		t.Fatalf("loadArtifactFromCache: %v", err)
+		t.Fatalf("readCached: %v", err)
 	}
 	if got.Sensitivity != "high" || got.DeliverySignature != rec.DeliverySignature {
 		t.Errorf("cache-served sensitivity %q signature %q, want the served values", got.Sensitivity, got.DeliverySignature)
@@ -368,9 +374,9 @@ func TestEnforceSignaturePolicy_CacheServedHighSensitivityUnsignedRefused(t *tes
 	if err := s.cacheVerifiedRecord(rec); err != nil {
 		t.Fatalf("cacheVerifiedRecord: %v", err)
 	}
-	got, err := s.loadArtifactFromCache(rec.ContentHash, "x")
+	got, err := readCached(s, rec)
 	if err != nil {
-		t.Fatalf("loadArtifactFromCache: %v", err)
+		t.Fatalf("readCached: %v", err)
 	}
 	if got.Sensitivity != "high" {
 		t.Fatalf("Sensitivity = %q, want high from the per-ID file", got.Sensitivity)
@@ -380,13 +386,13 @@ func TestEnforceSignaturePolicy_CacheServedHighSensitivityUnsignedRefused(t *tes
 	}
 }
 
-// Spec: §6.5 — loadArtifactFromCache returns an error on missing
+// Spec: §6.5 — loadCopyFromCache returns an error on missing
 // bucket so offline-only mode can surface the network.offline_cache_miss
 // envelope (§7.4 / §6.10).
 func TestLoadArtifactFromCache_Missing(t *testing.T) {
 	t.Parallel()
 	srv := &mcpServer{cfg: &config{cacheDir: t.TempDir()}}
-	_, err := srv.loadArtifactFromCache("sha256:absent", "x")
+	_, err := srv.loadCopyFromCache("sha256:absent", revmark.ReservedLayer, "x", "sha256:d", nil)
 	if err == nil || !strings.Contains(err.Error(), "cache miss") {
 		t.Errorf("err = %v, want cache miss", err)
 	}
@@ -666,7 +672,6 @@ func TestDeliverLoadArtifact_CacheWriteFailureRecordsNothing(t *testing.T) {
 		"bucket":    "",
 		"skill_raw": "skill_raw",
 		"delivery":  "delivery",
-		"id file":   "id file",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -675,11 +680,6 @@ func TestDeliverLoadArtifact_CacheWriteFailureRecordsNothing(t *testing.T) {
 			switch block {
 			case "":
 				if err := os.WriteFile(bucket, nil, 0o644); err != nil {
-					t.Fatal(err)
-				}
-			case "id file":
-				// A directory where the per-ID id file belongs blocks it.
-				if err := os.MkdirAll(filepath.Join(bucket, "delivery", deliverySegment(revmark.ReservedLayer, rec.ID), "id", "occupied"), 0o755); err != nil {
 					t.Fatal(err)
 				}
 			default:
@@ -889,9 +889,9 @@ func TestCache_RevalidatedRecordKeepsCachedSensitivity(t *testing.T) {
 	if n := gets.Load(); n != 0 {
 		t.Errorf("registry GETs = %d after a matching HEAD, want 0", n)
 	}
-	cached, err := s.loadArtifactFromCache(earlier.ContentHash, earlier.ID)
+	cached, err := readCached(s, earlier)
 	if err != nil {
-		t.Fatalf("loadArtifactFromCache: %v", err)
+		t.Fatalf("readCached: %v", err)
 	}
 	if cached.Sensitivity != "" || cached.DeliveryHash != earlier.DeliveryHash {
 		t.Errorf("cached sensitivity %q delivery_hash %q, want the earlier empty value and %q",

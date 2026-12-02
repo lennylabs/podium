@@ -241,7 +241,7 @@ func TestCache_DeliveryDirectoryPerCopy(t *testing.T) {
 	}
 	bucket := filepath.Join(s.cfg.cacheDir, sanitizeHash(shared.ContentHash), "delivery")
 	for _, ref := range []string{"alice-personal", "team-finance"} {
-		if _, err := os.Stat(filepath.Join(bucket, deliverySegment(ref, "team/x"), "layer")); err != nil {
+		if entries, err := os.ReadDir(filepath.Join(bucket, deliverySegment(ref, "team/x"))); err != nil || len(entries) != 1 {
 			t.Errorf("no delivery directory for %s: %v", ref, err)
 		}
 	}
@@ -250,14 +250,16 @@ func TestCache_DeliveryDirectoryPerCopy(t *testing.T) {
 	if off["layer"] != "team-finance" {
 		t.Errorf("offline qualified load = %v, want the cached team-finance copy", off)
 	}
-	if _, err := s.loadCopyFromCache(shared.ContentHash, "alice-personal", "team/x"); err != nil {
+	bareEntry, _ := s.resolutions.resolveCopy("team/x", "", "", time.Now(), 0, true)
+	if _, err := s.loadCopyFromCache(shared.ContentHash, "alice-personal", "team/x", bareEntry.members.DeliveryHash, nil); err != nil {
 		t.Errorf("cached alice-personal copy: %v", err)
 	}
 	// The directory of one copy never answers a lookup of another.
 	if err := os.Rename(filepath.Join(bucket, deliverySegment("team-finance", "team/x")), filepath.Join(bucket, deliverySegment("other", "team/x"))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.loadCopyFromCache(shared.ContentHash, "other", "team/x"); err == nil {
+	namedEntry, _ := s.resolutions.resolveCopy("team/x", "1.0.0", "team-finance", time.Now(), 0, true)
+	if _, err := s.loadCopyFromCache(shared.ContentHash, "other", "team/x", namedEntry.members.DeliveryHash, nil); err == nil {
 		t.Error("a directory holding another copy's record was read")
 	}
 }
@@ -593,7 +595,7 @@ func TestCache_CopyEntriesThatDoNotRead(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(ddir, file), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.loadArtifactFromCache(rec.ContentHash, "team/x"); err == nil {
+		if _, err := readCached(s, rec); err == nil {
 			t.Errorf("a %s file of %q read", file, body)
 		}
 		_ = os.WriteFile(filepath.Join(ddir, file), orig, 0o644)

@@ -419,5 +419,11 @@ func onlyDeliveryDir(t *testing.T, cacheDir, hash string) string {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("delivery directories under %s = %v (%v), want one", dir, entries, err)
 	}
-	return filepath.Join(dir, entries[0].Name())
+	// The copy's directory holds one published record.
+	seg := filepath.Join(dir, entries[0].Name())
+	records, err := os.ReadDir(seg)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("records under %s = %v (%v), want one", seg, records, err)
+	}
+	return filepath.Join(seg, records[0].Name())
 }

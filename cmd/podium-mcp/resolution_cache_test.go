@@ -188,8 +188,8 @@ func TestLoadArtifactFromCache_TouchesBucketOnRead(t *testing.T) {
 	_ = os.Chtimes(filepath.Join(bucket, "body"), past, past)
 
 	srv := &mcpServer{cfg: &config{cacheDir: dir}}
-	if _, err := srv.loadArtifactFromCache(hash, "team/x"); err != nil {
-		t.Fatalf("loadArtifactFromCache: %v", err)
+	if _, err := srv.loadCopyFromCache(hash, revmark.ReservedLayer, "team/x", "sha256:d", nil); err != nil {
+		t.Fatalf("loadCopyFromCache: %v", err)
 	}
 	fi, err := os.Stat(filepath.Join(bucket, "frontmatter"))
 	if err != nil {

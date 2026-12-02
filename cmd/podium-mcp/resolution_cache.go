@@ -1037,12 +1037,9 @@ func (s *mcpServer) cachedCopy(c cachedRef, id string) (*loadArtifactResponse, e
 	if m == nil || m.DeliveryHash == "" {
 		return nil, fmt.Errorf("cache miss for %s: the resolution entry records no delivery hash", c.hash)
 	}
-	rec, err := s.loadCopyFromCache(c.hash, c.ref, id)
+	rec, err := s.loadCopyFromCache(c.hash, c.ref, id, m.DeliveryHash, m.Attestations)
 	if err != nil {
 		return nil, err
-	}
-	if rec.DeliveryHash != m.DeliveryHash || !sameJSON(rec.Attestations, m.Attestations) {
-		return nil, fmt.Errorf("cache miss for %s: the delivery directory holds another record", c.hash)
 	}
 	rec.ETag = m.ETag
 	rec.Overrides = m.Overrides
@@ -1066,22 +1063,26 @@ func sameJSON(a, b json.RawMessage) bool {
 	return bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
-// loadArtifactFromCache reads the copy of a version 2 answer, which keeps its
-// files under the reserved layer component.
+// loadCopyFromCache reconstructs a loadArtifactResponse from the content
+// cache at contentHash for the record of the copy of layerRef and idHint
+// whose delivery hash and attestation members are deliveryHash and
+// attestations. Used by the offline-first / offline-only cache modes, the
+// always-revalidate HEAD-revalidated hit, the 304 path, and the
+// degraded-network fallback, each through cachedCopy. The record is read
+// from the directory recordName names, which a writer publishes whole, and
+// the files read must hold that delivery hash and those members, so a
+// reader never takes a record it did not look up.
 //
-// Spec: §6.5, §6.6 step 2, §4.7.10
-func (s *mcpServer) loadArtifactFromCache(contentHash, idHint string) (*loadArtifactResponse, error) {
-	return s.loadCopyFromCache(contentHash, revmark.ReservedLayer, idHint)
-}
-
-// loadCopyFromCache is loadArtifactFromCache for the copy of layerRef.
-//
-// Spec: §6.5 (Content cache)
-func (s *mcpServer) loadCopyFromCache(contentHash, layerRef, idHint string) (*loadArtifactResponse, error) {
+// Spec: §6.5 (Content cache, Resolution cache), §6.6 step 2, §4.7.10
+func (s *mcpServer) loadCopyFromCache(contentHash, layerRef, idHint, deliveryHash string, attestations json.RawMessage) (*loadArtifactResponse, error) {
 	bucket := filepath.Join(s.cfg.cacheDir, sanitizeHash(contentHash))
-	d, err := readDeliveryFiles(filepath.Join(bucket, "delivery", deliverySegment(layerRef, idHint)), idHint)
+	dir := filepath.Join(bucket, "delivery", deliverySegment(layerRef, idHint), recordName(deliveryHash, attestations))
+	d, err := readDeliveryFiles(dir, idHint)
 	if err != nil {
 		return nil, fmt.Errorf("cache miss for %s: %w", contentHash, err)
+	}
+	if d.DeliveryHash != deliveryHash || !sameJSON(json.RawMessage(d.Attestations), attestations) {
+		return nil, fmt.Errorf("cache miss for %s: the delivery directory holds another record", contentHash)
 	}
 	resp := &loadArtifactResponse{
 		RecordVersion:     d.RecordVersion,

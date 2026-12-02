@@ -3518,31 +3518,66 @@ type deliveryFiles struct {
 	Attestations string
 }
 
-// putDelivery writes d under delivery/<deliverySegment(layerRef, id)>/ in
-// the bucket for hash, with an id file holding the canonical ID verbatim so a
-// reader can refuse a directory another ID's record occupies, and a layer
-// file and a record_version file so a reader can refuse a directory of
+// putDelivery writes d as one record of the copy of layerRef and id in the
+// bucket for hash: the files of the record go into a directory
+// delivery/<deliverySegment(layerRef, id)>/<recordName>/, named by the
+// delivery hash and the attestation members, with an id file holding the
+// canonical ID verbatim so a reader can refuse a record of another ID, and a
+// layer file and a record_version file so a reader can refuse a record of
 // another copy. The signature, sensitivity, artifact_revision, version, and
 // type files are written even when empty. Call only with a record that
 // passed verification.
+//
+// The record is written into a fresh temporary directory and published with
+// one rename, so a reader, in this process or in another one that shares
+// the cache directory, sees a record whole or not at all, and two writers
+// never mix their files. Publishing removes the other records of the copy,
+// so the directory holds the record of the latest write (§6.5 Resolution
+// cache); a lookup whose entry names a removed record is a miss.
+//
+// Spec: §6.5 (Content cache, Resolution cache)
 func (c *contentCache) putDelivery(hash, layerRef, id string, d deliveryFiles) error {
 	if c.dir == "" || hash == "" {
 		return nil
 	}
-	dir := filepath.Join(c.dir, sanitizeHash(hash), "delivery", deliverySegment(layerRef, id))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	seg := filepath.Join(c.dir, sanitizeHash(hash), "delivery", deliverySegment(layerRef, id))
+	if err := os.MkdirAll(seg, 0o755); err != nil {
 		return err
 	}
+	tmp, err := os.MkdirTemp(seg, stagingPrefix+"*")
+	if err != nil {
+		return err
+	}
+	if err := writeRecordFiles(tmp, id, d); err != nil {
+		_ = os.RemoveAll(tmp)
+		return err
+	}
+	name := recordName(d.DeliveryHash, json.RawMessage(d.Attestations))
+	if err := publishRecord(seg, tmp, name); err != nil {
+		_ = os.RemoveAll(tmp)
+		return err
+	}
+	pruneRecords(seg, name, time.Now())
+	return nil
+}
+
+// stagingPrefix starts the name of a directory a writer has not published:
+// a record being written, or a published record being replaced. Readers
+// never name such a directory, and pruning leaves it to its writer until it
+// is older than stagingMaxAge.
+const stagingPrefix = ".staging-"
+
+// stagingMaxAge is the age after which a staging directory is taken for the
+// leftover of a writer that stopped, and removed.
+const stagingMaxAge = 10 * time.Minute
+
+// writeRecordFiles writes the files of the record d of id into dir.
+func writeRecordFiles(dir, id string, d deliveryFiles) error {
 	// A record that names no version is a version 2 record, and only a
 	// version 3 record frames a layer the directory may keep.
 	recordVersion, layer := version.DeliveryRecordV2, ""
 	if d.RecordVersion == version.DeliveryRecordV3 {
 		recordVersion, layer = version.DeliveryRecordV3, d.Layer
-	}
-	// The delivery hash goes first, so while the other files are rewritten
-	// no entry matches the directory and a concurrent lookup is a miss.
-	if err := os.Remove(filepath.Join(dir, "delivery_hash")); err != nil && !os.IsNotExist(err) {
-		return err
 	}
 	for name, content := range map[string]string{
 		"record_version":     strconv.Itoa(recordVersion),
@@ -3550,6 +3585,7 @@ func (c *contentCache) putDelivery(hash, layerRef, id string, d deliveryFiles) e
 		"id":                 id,
 		"frontmatter":        d.Frontmatter,
 		"body":               d.Body,
+		"delivery_hash":      d.DeliveryHash,
 		"delivery_signature": d.DeliverySignature,
 		"sensitivity":        d.Sensitivity,
 		"artifact_revision":  d.ArtifactRevision,
@@ -3561,23 +3597,78 @@ func (c *contentCache) putDelivery(hash, layerRef, id string, d deliveryFiles) e
 			return err
 		}
 	}
-	// Spec: §6.5 — the members that depend on the caller's view are kept in
-	// the scoped resolution entry, so the files an earlier release wrote for
-	// them are removed and never read.
-	for _, name := range callerMemberFiles {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	// The delivery hash, which the scoped entry matches the directory by,
-	// is written last, through a temporary file and a rename, so a reader
-	// never matches a record whose other files are partly written.
-	return writeFileAtomic(filepath.Join(dir, "delivery_hash"), []byte(d.DeliveryHash))
+	return nil
 }
 
-// callerMemberFiles are the delivery-directory files in which an earlier
-// release kept members that depend on the caller's view.
-var callerMemberFiles = []string{"etag", "overrides", "deprecated", "replaced_by", "deprecation_warning"}
+// recordName is the directory name of the record with deliveryHash and the
+// attestation members attestations: the hexadecimal SHA-256 digest of the
+// two, with the members in compact form, so a lookup finds the record its
+// entry confirms by name alone.
+//
+// Spec: §6.5 (Resolution cache)
+func recordName(deliveryHash string, attestations json.RawMessage) string {
+	var compact bytes.Buffer
+	if len(attestations) > 0 && json.Compact(&compact, attestations) != nil {
+		compact.Reset()
+		compact.Write(attestations)
+	}
+	sum := sha256.Sum256([]byte(deliveryHash + "\x00" + compact.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// publishRecord renames the written directory tmp to name in seg. A record
+// already published under name is moved aside first and removed, because a
+// directory rename does not replace a directory that holds files on any
+// platform the cache runs on. Two records under one name share their
+// delivery hash, which frames every file but the signature, so a reader
+// that reads across the swap reads one record's files; between the two
+// renames a reader misses. A concurrent writer of the same name can take
+// the slot between them, which is retried a bounded number of times.
+func publishRecord(seg, tmp, name string) error {
+	final := filepath.Join(seg, name)
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = os.Rename(tmp, final); err == nil {
+			return nil
+		}
+		if _, serr := os.Stat(final); serr != nil {
+			continue
+		}
+		// tmp is a name MkdirTemp made unique, so the record moved aside
+		// takes a name no other writer uses, under the staging prefix.
+		aside := tmp + ".replaced-" + strconv.Itoa(attempt)
+		if os.Rename(final, aside) == nil {
+			defer func() { _ = os.RemoveAll(aside) }()
+		}
+	}
+	return err
+}
+
+// pruneRecords removes from seg every entry but the record named keep,
+// leaving the staging directories younger than stagingMaxAge to the writers
+// that own them. The work is bounded by the entries of one copy's
+// directory, which a write leaves at one record and the staging
+// directories of concurrent writers. Removal failures are left for a later
+// write, since a reader of a record removed or left behind reads a whole
+// record or misses.
+func pruneRecords(seg, keep string, now time.Time) {
+	entries, err := os.ReadDir(seg)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.Name() == keep {
+			continue
+		}
+		if strings.HasPrefix(e.Name(), stagingPrefix) {
+			info, err := e.Info()
+			if err != nil || now.Sub(info.ModTime()) < stagingMaxAge {
+				continue
+			}
+		}
+		_ = os.RemoveAll(filepath.Join(seg, e.Name()))
+	}
+}
 
 // writeFileAtomic writes data to path through a temporary file in the same
 // directory and a rename.

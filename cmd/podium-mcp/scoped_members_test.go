@@ -390,20 +390,185 @@ func TestSameJSON(t *testing.T) {
 	}
 }
 
-// Spec: §6.5 (Content cache) — a delivery directory whose delivery hash, or
-// whose file of a member an earlier release kept there, cannot be removed
-// fails the write rather than leaving a record that an entry could match.
-func TestPutDelivery_RemovalFailures(t *testing.T) {
+// Spec: §6.5 (Content cache) — a write publishes the record whole under
+// its name and removes everything else in the copy's directory: an earlier
+// record, the flat files an earlier build kept, and a staging directory
+// left behind long ago. A staging directory a concurrent writer may still
+// own stays. A second write under the same name replaces the record.
+func TestPutDelivery_PublishesOneRecord(t *testing.T) {
 	t.Parallel()
-	rec := cachedRecord("team/x", "---\ntype: agent\nversion: 1.0.0\n---\n", "b\n", nil)
-	for _, name := range []string{"delivery_hash", "etag"} {
-		dir := t.TempDir()
-		s := cacheServer(t, dir, "", "")
-		if err := os.MkdirAll(filepath.Join(deliveryDir(dir, rec), name, "inner"), 0o755); err != nil {
+	dir := t.TempDir()
+	s := cacheServer(t, dir, "", "")
+	old := sealDelivery(sharedRecord(100))
+	if err := s.cacheVerifiedRecord(old); err != nil {
+		t.Fatal(err)
+	}
+	seg := filepath.Dir(deliveryDir(dir, old))
+	fresh, stale := filepath.Join(seg, stagingPrefix+"fresh"), filepath.Join(seg, stagingPrefix+"stale")
+	for _, d := range []string{fresh, stale} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.cacheVerifiedRecord(rec); err == nil {
-			t.Errorf("a %s that cannot be removed was accepted", name)
+	}
+	long := time.Now().Add(-2 * stagingMaxAge)
+	if err := os.Chtimes(stale, long, long); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seg, "etag"), []byte(`"x"`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := sealDelivery(sharedRecord(200))
+	if err := s.cacheVerifiedRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(seg)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	want := []string{stagingPrefix + "fresh", recordName(rec.DeliveryHash, nil)}
+	if fmt.Sprint(names) != fmt.Sprint(want) {
+		t.Errorf("entries = %v, want %v", names, want)
+	}
+	if _, err := readCached(s, old); err == nil {
+		t.Error("the replaced record still reads")
+	}
+	rec.DeliverySignature = "resigned"
+	if err := s.cacheVerifiedRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readCached(s, rec)
+	if err != nil || got.DeliverySignature != "resigned" {
+		t.Errorf("record after a write under the same name = %+v, %v", got, err)
+	}
+}
+
+// Spec: §6.5 (Content cache) — a record that cannot be written or
+// published fails the write.
+func TestPutDelivery_WriteFailures(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := writeRecordFiles(filepath.Join(dir, "missing"), "team/x", deliveryFiles{}); err == nil {
+		t.Error("a record written into a missing directory passed")
+	}
+	if err := publishRecord(dir, filepath.Join(dir, "missing"), "name"); err == nil {
+		t.Error("publishing a missing directory passed")
+	}
+}
+
+// Spec: §6.5 (Content cache, Resolution cache) — two writers that store
+// two version 2 records of one ID with one content hash at the same time,
+// as two MCP servers sharing a cache do, never leave or show a mixed
+// record: every read that succeeds, during the writes and after them,
+// returns one writer's record whole, which passes the delivery check. The
+// review's reproduction mixed the records in most runs.
+func TestPutDelivery_ConcurrentWritersAndReaders(t *testing.T) {
+	t.Parallel()
+	recs := []loadArtifactResponse{sealDelivery(sharedRecord(100)), sealDelivery(sharedRecord(200))}
+	if recs[0].ContentHash != recs[1].ContentHash || recs[0].DeliveryHash == recs[1].DeliveryHash {
+		t.Fatal("the records must share a content hash and differ in their delivery hash")
+	}
+	s := cacheServer(t, t.TempDir(), "", "")
+	check := func(want loadArtifactResponse) error {
+		got, err := s.cachedCopy(cachedRef{hash: want.ContentHash, ref: copyRefOf(want), members: membersOf(want)}, want.ID)
+		if err != nil {
+			return nil // a miss is allowed; a mixed record is not
 		}
+		if got.ArtifactRevision != want.ArtifactRevision || got.ManifestBody != want.ManifestBody {
+			return fmt.Errorf("read the record of %s, want %s", got.ArtifactRevision, want.ArtifactRevision)
+		}
+		return s.verifyCachedRecord(*got, deliverOpts{})
+	}
+	for run := 0; run < 100; run++ {
+		var writers, readers sync.WaitGroup
+		stop := make(chan struct{})
+		errs := make(chan error, 64)
+		report := func(err error) {
+			select {
+			case errs <- err:
+			default:
+			}
+		}
+		for _, rec := range recs {
+			writers.Add(1)
+			go func(rec loadArtifactResponse) {
+				defer writers.Done()
+				for i := 0; i < 3; i++ {
+					if err := s.cacheVerifiedRecord(rec); err != nil {
+						report(err)
+					}
+				}
+			}(rec)
+		}
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				for _, rec := range recs {
+					if err := check(rec); err != nil {
+						report(fmt.Errorf("concurrent read: %w", err))
+					}
+				}
+			}
+		}()
+		writers.Wait()
+		close(stop)
+		readers.Wait()
+		for _, rec := range recs {
+			if err := check(rec); err != nil {
+				report(fmt.Errorf("final read: %w", err))
+			}
+		}
+		close(errs)
+		for err := range errs {
+			t.Fatalf("run %d: %v", run, err)
+		}
+	}
+}
+
+// Spec: §6.5 (Resolution cache) — a record's name does not depend on the
+// whitespace of its attestation members, and members that do not parse
+// still name a record of their own.
+func TestRecordName(t *testing.T) {
+	t.Parallel()
+	if recordName("sha256:d", json.RawMessage(`[{"digest": "a"}]`)) != recordName("sha256:d", json.RawMessage(`[{"digest":"a"}]`)) {
+		t.Error("whitespace changed the name")
+	}
+	names := map[string]bool{}
+	for _, a := range []string{"", `[`, `[{"digest":"a"}]`} {
+		names[recordName("sha256:d", json.RawMessage(a))] = true
+	}
+	if len(names) != 3 || recordName("sha256:d", nil) == recordName("sha256:e", nil) {
+		t.Errorf("records with different members or hashes share a name: %v", names)
+	}
+}
+
+// Spec: §6.5 (Content cache) — a copy's directory that cannot take a new
+// record fails the write, and pruning a directory that is gone does
+// nothing.
+func TestPutDelivery_UnwritableDirectory(t *testing.T) {
+	t.Parallel()
+	pruneRecords(filepath.Join(t.TempDir(), "missing"), "keep", time.Now())
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	dir := t.TempDir()
+	s := cacheServer(t, dir, "", "")
+	rec := sealDelivery(sharedRecord(100))
+	if err := s.cacheVerifiedRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	seg := filepath.Dir(deliveryDir(dir, rec))
+	if err := os.Chmod(seg, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(seg, 0o755) })
+	if err := s.cacheVerifiedRecord(sealDelivery(sharedRecord(200))); err == nil {
+		t.Error("a record was written into a read-only directory")
 	}
 }
