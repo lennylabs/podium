@@ -837,6 +837,18 @@ type Store interface {
 	// returns the layer as stored after the reset, the claim it replaced, and
 	// the attestation record before the reset.
 	ClaimLayerIngestWithReset(ctx context.Context, tenantID, layerID, claim, toCommit string) (LayerConfig, string, AttestationRecord, error)
+	// PutLayerConfigWithReset writes cfg over the live row of the layer, as
+	// PutLayerConfigIfTrust does under the conditions cond carries, and in
+	// the same store write applies the §4.7.11 mark reset of a layer update:
+	// it clears the mark and sets the recorded commit to toCommit, empty for
+	// none. It takes no ingest claim and keeps the rest of the record, so a
+	// cycle that claimed the layer earlier keeps its claim, and its record
+	// write that advances the mark fails the comparison of
+	// WriteLayerAttestation. It returns the attestation record before the
+	// reset, and ErrNotFound, ErrTrustRequirementsChanged, or
+	// ErrVisibilityChanged, writing nothing, when the store holds no live row
+	// of cfg's registration or a condition fails.
+	PutLayerConfigWithReset(ctx context.Context, cfg LayerConfig, toCommit string, cond LayerWriteConditions) (AttestationRecord, error)
 	// MigrateLayerConfig writes cfg as PutLayerConfig does and applies the
 	// §13.4 copy rule to its attestation record in the same store write:
 	// a target that holds no row for the layer, live or soft-deleted, takes

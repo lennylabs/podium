@@ -443,37 +443,53 @@ func (s *Memory) PutLayerConfigIfTrust(_ context.Context, cfg LayerConfig, expec
 	if err != nil {
 		return err
 	}
-	want, err := trustRequirementsColumn(expect)
-	if err != nil {
-		return err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, ok := s.liveLayerLocked(cfg)
-	if !ok {
-		return ErrNotFound
-	}
-	got, err := trustRequirementsColumn(held.TrustRequirements)
+	cfg, _, err = s.conditionalLayerLocked(cfg, LayerWriteConditions{Trust: &expect, Visibility: vis})
 	if err != nil {
 		return err
-	}
-	if got != want {
-		return ErrTrustRequirementsChanged
-	}
-	if vis == nil {
-		cfg.Public, cfg.Organization, cfg.Groups, cfg.Users = held.Public, held.Organization, held.Groups, held.Users
-		cfg.VisibilitySource, cfg.VisibilityPending = held.VisibilitySource, held.VisibilityPending
-	} else {
-		same, err := sameStoredVisibility(held, *vis)
-		if err != nil {
-			return err
-		}
-		if !same {
-			return ErrVisibilityChanged
-		}
 	}
 	s.putLiveLayerLocked(cfg)
 	return nil
+}
+
+// conditionalLayerLocked checks the conditions of a conditional write of cfg
+// against the live row the store holds, and returns cfg with the held
+// visibility members when cond carries no visibility, and the held row. It
+// returns ErrNotFound when the store holds no live row of cfg's registration,
+// and ErrTrustRequirementsChanged or ErrVisibilityChanged when a condition
+// fails. The caller holds s.mu.
+func (s *Memory) conditionalLayerLocked(cfg LayerConfig, cond LayerWriteConditions) (LayerConfig, LayerConfig, error) {
+	held, ok := s.liveLayerLocked(cfg)
+	if !ok {
+		return cfg, held, ErrNotFound
+	}
+	if cond.Trust != nil {
+		want, err := trustRequirementsColumn(*cond.Trust)
+		if err != nil {
+			return cfg, held, err
+		}
+		got, err := trustRequirementsColumn(held.TrustRequirements)
+		if err != nil {
+			return cfg, held, err
+		}
+		if got != want {
+			return cfg, held, ErrTrustRequirementsChanged
+		}
+	}
+	if cond.Visibility == nil {
+		cfg.Public, cfg.Organization, cfg.Groups, cfg.Users = held.Public, held.Organization, held.Groups, held.Users
+		cfg.VisibilitySource, cfg.VisibilityPending = held.VisibilitySource, held.VisibilityPending
+		return cfg, held, nil
+	}
+	same, err := sameStoredVisibility(held, *cond.Visibility)
+	if err != nil {
+		return cfg, held, err
+	}
+	if !same {
+		return cfg, held, ErrVisibilityChanged
+	}
+	return cfg, held, nil
 }
 
 // heldTrustMatches compares the trust_requirements column a row holds, read
@@ -500,36 +516,46 @@ func heldTrustMatches(row *sql.Row, expect []TrustRequirement) error {
 // takes the write lock before it reads the held trust requirements and
 // visibility columns.
 func (s *SQLite) PutLayerConfigIfTrust(ctx context.Context, cfg LayerConfig, expect []TrustRequirement, vis *VisibilityState) error {
-	assignments := layerKeepVisibilityAssignments
-	if vis != nil {
-		assignments = layerLiveWriteAssignments
-	}
-	return s.writeLiveLayer(ctx, cfg, assignments, func(tx *sql.Tx) error {
-		if err := heldTrustMatches(tx.QueryRowContext(ctx, `SELECT trust_requirements FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID), expect); err != nil {
+	cond := LayerWriteConditions{Trust: &expect, Visibility: vis}
+	return s.writeLiveLayer(ctx, cfg, cond.assignments(), func(tx *sql.Tx) error {
+		return sqliteWriteConditions(ctx, tx, cfg, cond)
+	})
+}
+
+// sqliteWriteConditions checks the conditions of a conditional write of cfg
+// against the row the transaction holds.
+func sqliteWriteConditions(ctx context.Context, tx *sql.Tx, cfg LayerConfig, cond LayerWriteConditions) error {
+	if cond.Trust != nil {
+		if err := heldTrustMatches(tx.QueryRowContext(ctx, `SELECT trust_requirements FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID), *cond.Trust); err != nil {
 			return err
 		}
-		if vis == nil {
-			return nil
-		}
-		return sqliteHeldVisibilityMatches(ctx, tx, cfg, *vis)
-	})
+	}
+	if cond.Visibility == nil {
+		return nil
+	}
+	return sqliteHeldVisibilityMatches(ctx, tx, cfg, *cond.Visibility)
 }
 
 // PutLayerConfigIfTrust writes cfg over the live row in one transaction with
 // the row locked.
 func (p *Postgres) PutLayerConfigIfTrust(ctx context.Context, cfg LayerConfig, expect []TrustRequirement, vis *VisibilityState) error {
-	assignments := layerKeepVisibilityAssignments
-	if vis != nil {
-		assignments = layerLiveWriteAssignments
-	}
-	return p.writeLiveLayer(ctx, cfg, assignments, func(tx *sql.Tx) error {
+	cond := LayerWriteConditions{Trust: &expect, Visibility: vis}
+	return p.writeLiveLayer(ctx, cfg, cond.assignments(), func(tx *sql.Tx) error {
+		return pgWriteConditions(ctx, tx, cfg, cond)
+	})
+}
+
+// pgWriteConditions checks the conditions of a conditional write of cfg
+// against the row the transaction locked.
+func pgWriteConditions(ctx context.Context, tx *sql.Tx, cfg LayerConfig, cond LayerWriteConditions) error {
+	if cond.Trust != nil {
 		if err := heldTrustMatches(tx.QueryRowContext(ctx, `
-			SELECT trust_requirements FROM layer_configs WHERE tenant_id = $1 AND id = $2`, cfg.TenantID, cfg.ID), expect); err != nil {
+			SELECT trust_requirements FROM layer_configs WHERE tenant_id = $1 AND id = $2`, cfg.TenantID, cfg.ID), *cond.Trust); err != nil {
 			return err
 		}
-		if vis == nil {
-			return nil
-		}
-		return pgHeldVisibilityMatches(ctx, tx, cfg, *vis)
-	})
+	}
+	if cond.Visibility == nil {
+		return nil
+	}
+	return pgHeldVisibilityMatches(ctx, tx, cfg, *cond.Visibility)
 }
