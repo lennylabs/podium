@@ -798,6 +798,7 @@ GET /v1/dependents?id={id}
 - An edge is returned only when the caller can see both of its endpoints: the artifact that declared the relation and the artifact it names. The layer whose version recorded the edge must serve the declaring artifact to the caller, so an edge of a removed artifact, or of an unregistered layer, is not returned for another layer that publishes the same ID.
 - A query against an artifact the caller cannot see answers `200 {"edges":[]}`. That is the same response as a query against an artifact that does not exist or that nothing depends on. The endpoint filters rather than refuses, so it returns no `visibility.denied` error.
 - The search ranking signal applies the same filter: it counts an edge only when the layer that recorded it serves the depending artifact to the caller. A dependent in a layer the caller cannot see, or in a copy that another of the caller's layers overrides, does not raise the rank of the artifact it names.
+- A load that names no layer currently resolves its version over the versions of every layer the caller sees that holds the ID, after the override of a user-defined layer's copy by an admin-defined layer's copy. Until that resolution changes, a layer serves the declaring artifact to the caller when it holds a visible version of it, so both the endpoint and the ranking signal count the edges of every visible layer that holds the declaring artifact.
 
 ### Catalog overlap report
 
