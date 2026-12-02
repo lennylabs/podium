@@ -65,7 +65,7 @@ A `session_id` is at most 256 bytes. The registry refuses a longer one with `reg
 
 ### Copies in several layers
 
-An artifact ID can exist in several registry layers, and a load that names no layer returns the copy of the highest-precedence layer the caller can see.
+An artifact ID can exist in several registry layers, and a load that names no layer returns the copy of the caller's serving layer, in the order [Copies of one ID in several layers](../deployment/content/layers#copies-of-one-id-in-several-layers) gives. A pinned version resolves within that copy.
 
 - `load_artifact(id, layer="team-finance")` in Python and `loadArtifact(id, undefined, { layer: "team-finance" })` in TypeScript load the named layer's copy, and the version resolves within that copy. The client sends the raw layer ID in the `layer` query parameter. An empty value loads the serving copy.
 - `load_artifacts(ids, layer_pins={...})` in Python and `loadArtifacts(ids, { layerPins })` in TypeScript map an ID to the layer of its copy, and the client sends the map as `layer_pins`.

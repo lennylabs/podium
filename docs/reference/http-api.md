@@ -410,8 +410,8 @@ GET /v1/load_artifact?id={id}&layer={layer}&version={v}&session_id={uuid}&as_adm
 |:--|:--|:--|
 | `id` | Yes | The artifact ID, as a bare canonical ID. An `id` that holds `@` is refused with `400 registry.invalid_argument`, so a layer-qualified reference such as `finance/ap/pay-invoice@layer:team-finance@1.2.0` is sent as its parts: `id`, `layer`, and `version`. |
 | `layer` | No | The ID of the layer whose copy to load, in ordinary query encoding, such as `team%20finance` for the layer `team finance`. The version resolves over that layer's versions alone. An empty value is treated as absent, and an absent `layer` loads the copy of the caller's serving layer. [Layer-qualified loads](#layer-qualified-loads) describes the answer. |
-| `version` | No | The version to load. Defaults to `latest`. |
-| `session_id` | No | The session identifier, at most 256 bytes; a longer one is refused with `400 registry.invalid_argument`. The first `latest` lookup within a session is recorded and reused for subsequent same-id lookups in the session, so the host sees a consistent snapshot. A load that names a `layer` neither reuses nor records the session's lookup. The registry records the lookup under the caller's tenant, the caller's subject (or one anonymous caller for every unauthenticated request), and the `session_id`, so another caller that sends the same `session_id` does not reuse it. A recorded version is served only while it is visible to the caller. The registry keeps a bounded number of these records per tenant and drops one no load has used for a while, as `PODIUM_SESSION_PIN_LIMIT` and `PODIUM_SESSION_PIN_IDLE_TIMEOUT` set; a session whose record was dropped resolves `latest` again on its next load. |
+| `version` | No | The version to load. Defaults to `latest`. The version resolves within one layer's copy: the named `layer`, or the caller's serving layer. [Copies in several layers](#copies-in-several-layers) describes the serving layer. |
+| `session_id` | No | The session identifier, at most 256 bytes; a longer one is refused with `400 registry.invalid_argument`. The first `latest` lookup within a session records the serving layer and the version, and subsequent same-id lookups in the session reuse that copy, so the host sees a consistent snapshot. A load that names a `layer` neither reuses nor records the session's lookup. The registry records the lookup under the caller's tenant, the caller's subject (or one anonymous caller for every unauthenticated request), and the `session_id`, so another caller that sends the same `session_id` does not reuse it. A recorded copy is served only while its layer is visible to the caller and its version is still served, including after another layer of the caller's view gains the ID. The registry keeps a bounded number of these records per tenant and drops one no load has used for a while, as `PODIUM_SESSION_PIN_LIMIT` and `PODIUM_SESSION_PIN_IDLE_TIMEOUT` set; a session whose record was dropped resolves `latest` again on its next load. |
 | `as_admin` | No | `1` or `true` requests the admin diagnostic visibility override. |
 
 **Request headers.**
@@ -420,6 +420,12 @@ GET /v1/load_artifact?id={id}&layer={layer}&version={v}&session_id={uuid}&as_adm
 |:--|:--|
 | `X-Podium-Delivery-Record` | `3` requests a version 3 delivery record, which names the serving layer. Every other value, and an absent header, selects version 2. [Delivery record version](#delivery-record-version) describes both. |
 | `If-None-Match` | The entity tag of a cached response, for [revalidation](#revalidation). |
+
+#### Copies in several layers
+
+Several layers can hold an artifact with the same ID. A load that names no `layer` serves the copy of the caller's serving layer: the first layer that holds the ID in the order of the caller's own user-defined layers, then the admin-defined layers, then every other user-defined layer the caller sees, then the rows an earlier release stored with no layer. Within each group a higher stored layer order ranks higher, and two layers of one order rank by layer ID, the greater ID higher. A caller sees another user's layer, and the rows with no layer, only under `as_admin` or on a registry that does not enforce visibility, and on such a registry no caller owns a layer. [Copies of one ID in several layers](../deployment/content/layers#copies-of-one-id-in-several-layers) gives examples.
+
+The version resolves within the serving layer's copy. A pin that the serving layer's versions cannot meet, an exact version, a range, or a content hash, is answered with `404 registry.not_found`, even when another layer the caller sees holds a matching version. The response names the serving layer in `layer` and the visible layers below it that hold the ID in `overrides`.
 
 #### Layer-qualified loads
 
@@ -460,6 +466,7 @@ A `GET` that carries a matching `If-None-Match` is answered `304 Not Modified`. 
 The tag changes, and a revalidation is answered with the full response, when any of these change:
 
 - The serving layer. Two layers whose copies of an ID share a content hash, such as a verbatim fork, never share a tag.
+- `overrides`, for example when a lower layer the caller sees publishes the ID or leaves the caller's view. A load that names the serving layer carries no `overrides`, so its tag differs from the tag of the same copy served to a load that names no layer while another layer is overridden.
 - The time the registry stored the served version.
 - The record version: a record cached as version 2 and revalidated by a request for version 3 is answered with the full response, and so is the reverse.
 - A link or the served outcome of the [attestation members](#load_artifact).
@@ -476,6 +483,7 @@ A load that returns a deprecation warning is the exception: its `HEAD` also carr
   "type": "skill",
   "version": "1.2.0",
   "layer": "team-finance",
+  "overrides": ["org-defaults"],
   "content_hash": "sha256:...",
   "frontmatter": "---\ntype: skill\nversion: 1.2.0\n---\n<!-- Skill body lives in SKILL.md. -->\n",
   "manifest_body": "...",
@@ -517,6 +525,7 @@ The example answers a request that sent `X-Podium-Delivery-Record: 3`. The respo
 
   The registry does not store this document. `delivery_hash` covers it, and `content_hash` does not. A batch entry carries the same bytes. Read the version from the `version` member, because an authored `ARTIFACT.md` overlay may omit `version`.
 - `layer` names the serving layer: the layer the request named, or the caller's serving layer. It is absent for a row that a release before layers were recorded stored. A version 3 record frames it, and a version 2 record does not.
+- `overrides` lists the layers below the serving layer that the caller sees and that hold the ID, highest precedence first, as in `"overrides": ["team-finance", "org-defaults"]`. It is absent when no layer is overridden and on every response to a request that names a `layer`, and it never names the rows an earlier release stored with no layer. Within a session, a load served from the session's recorded copy lists the layers below that copy's layer. No record version covers it, and the entity tag does.
 - `delivery_record` is `3` when the response carries a version 3 record and absent for version 2.
 - `content_hash` names the stored artifact. It is the resolution-cache key, the `sync.lock` value, and the target of an `@sha256:` pin.
 - `delivery_hash` is a SHA-256 digest over the record this response delivers. The record covers the identity, version, type, content hash, sensitivity, ingest time, served `ARTIFACT.md` document, manifest body, `SKILL.md`, and each bundled resource's path and content hash. A version 3 record also covers the serving layer. It is present on every response, for every artifact. The record is framed under the tag `podium/delivery-record/2` or `podium/delivery-record/3`, so a verifying consumer must frame the record version the response carries, or the load fails with `materialize.content_hash_mismatch`.
@@ -539,7 +548,7 @@ The entity tag covers both members, so a revalidation after a link changed or th
 | `replaced_by` | The upgrade target: the served version's `replaced_by`, or, when a `latest` load serves an older version because the newest is deprecated and the served version names none, the newest version's. Absent when none applies. |
 | `deprecation_warning` | A human-readable warning. Absent when none applies. |
 
-A load of a deprecated version warns, for example `artifact is deprecated; replaced_by finance/ap/pay-invoice`. A `latest` load also warns when the newest version visible to the caller is deprecated and the load serves an older one, for example `version 2.0.0 of finance/ap/pay-vendor is deprecated; replaced_by finance/ap/pay-invoice; this load serves version 1.4.0`. A load pinned to a version, a range, or a content hash warns only when the version it serves is deprecated. Each `ok` item of [`load_artifacts`](#load_artifacts-bulk) carries the same members.
+A load of a deprecated version warns, for example `artifact is deprecated; replaced_by finance/ap/pay-invoice`. A `latest` load also warns when the newest version of the serving layer is deprecated and the load serves an older one, for example `version 2.0.0 of finance/ap/pay-vendor is deprecated; replaced_by finance/ap/pay-invoice; this load serves version 1.4.0`. A load pinned to a version, a range, or a content hash warns only when the version it serves is deprecated. Each `ok` item of [`load_artifacts`](#load_artifacts-bulk) carries the same members.
 
 The response carries no `raw_frontmatter` or `signature` field. A registry configured with a signer verifies the signature it stored at ingest before it serves a row, and no registry serves that stored signature.
 
@@ -665,6 +674,7 @@ POST /v1/artifacts:batchLoad
     "status": "ok",
     "version": "1.2.0",
     "layer": "team-finance",
+    "overrides": ["org-defaults"],
     "delivery_record": 3,
     "content_hash": "sha256:...",
     "manifest_body": "...",
@@ -684,7 +694,7 @@ POST /v1/artifacts:batchLoad
 
 Each entry of an item's `resources` array carries `path` and `content_hash`. It also carries either `presigned_url` or, for a resource the registry holds inline, `inline`, with `inline_base64: true` when the bytes are not valid UTF-8. On a deployment with an object store, a resource at or below the inline cutoff arrives in `inline`. Only a resource the registry read from object storage carries a `presigned_url`.
 
-Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revision`, composed and signed by the same code as the `load_artifact` response, so both endpoints serve one delivery hash per artifact. Each `ok` item also carries `sensitivity`, absent when the artifact declares none, so a client rebuilds the item's delivery record from the item alone. Each `ok` item carries the `attestations` and `attestation_outcome` members of the `load_artifact` response, and no `package_digest`. Each `ok` item carries `layer`, the serving layer, whichever record version it carries, absent for a row that a release before layers were recorded stored, and `"delivery_record": 3` when it carries a version 3 record.
+Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revision`, composed and signed by the same code as the `load_artifact` response, so both endpoints serve one delivery hash per artifact. Each `ok` item also carries `sensitivity`, absent when the artifact declares none, so a client rebuilds the item's delivery record from the item alone. Each `ok` item carries the `attestations` and `attestation_outcome` members of the `load_artifact` response, and no `package_digest`. Each `ok` item carries `layer`, the serving layer, whichever record version it carries, absent for a row that a release before layers were recorded stored, `overrides` as the `load_artifact` response carries it, absent for an item whose ID has a `layer_pins` entry, and `"delivery_record": 3` when it carries a version 3 record.
 
 **Errors.** The batch status stays `200` when individual items fail. Item-level codes:
 
@@ -787,10 +797,11 @@ GET /v1/attestation_coverage
 }
 ```
 
-- Each artifact counts once, at its latest version, under the outcome a load of that version serves. `verified`, `failed`, and `not_evaluated` sum to `artifacts`. A `verified` version of a layer whose trust policy is invalid counts as `failed`.
+- Each artifact ID counts once, as the copy of the caller's serving layer at that copy's latest version, under the outcome a load of that version serves. A copy that another layer overrides counts nowhere. `verified`, `failed`, and `not_evaluated` sum to `artifacts`. A `verified` version of a layer whose trust policy is invalid counts as `failed`.
+- An artifact served from the rows an earlier release stored with no layer counts in `totals` and in no `layers` entry, so the `layers` entries can sum to fewer artifacts than `totals`. Only a registry that does not enforce visibility serves such rows here.
 - The report counts deprecated artifacts and artifacts whose `search_visibility` is `direct-only`, which `search_artifacts` leaves out by default, so its totals can exceed the `total_matched` of a search over the same artifacts, the `attestation_outcome` filter included.
 - `by_type` holds one entry for each type a counted artifact has.
-- `layers` holds one entry for each layer the caller can see, in the precedence order the [usage report](#usage-report) lists, including a layer with no artifacts. `failed_artifacts` lists the layer's artifacts whose outcome is `failed`, in order of ID, with the failure in the format of the `load_artifact` member.
+- `layers` holds one entry for each layer the caller can see, in the precedence order the [usage report](#usage-report) lists, including a layer with no artifacts. An entry counts the artifacts whose serving layer it is. `failed_artifacts` lists the layer's artifacts whose outcome is `failed`, in order of ID, with the failure in the format of the `load_artifact` member.
 - The report carries no trust mode. Read a layer's mode from [the layer object](#the-layer-object).
 
 **Errors.**
@@ -845,6 +856,7 @@ GET /v1/sync/manifest
 **Notes.**
 
 - `podium sync` in server-source mode walks this list to discover which artifacts to load, then materializes each one through `load_artifact`.
+- Each entry is one artifact ID: the copy of the caller's serving layer at its latest version, with `id`, `type`, `version`, `layer`, `content_hash`, and `deprecated`, and with `overrides`, the overridden layers as the `load_artifact` response lists them, absent when the entry overrides no layer.
 - The list carries no relevance ranking and no `top_k` cap, so a sync of more than 50 artifacts enumerates in one request.
 
 ### `dependents`
@@ -877,7 +889,7 @@ GET /v1/dependents?id={id}
 - An edge is returned only when the caller can see both of its endpoints: the artifact that declared the relation and the artifact it names. The layer whose version recorded the edge must serve the declaring artifact to the caller, so an edge of a removed artifact, or of an unregistered layer, is not returned for another layer that publishes the same ID.
 - A query against an artifact the caller cannot see answers `200 {"edges":[]}`. That is the same response as a query against an artifact that does not exist or that nothing depends on. The endpoint filters rather than refuses, so it returns no `visibility.denied` error.
 - The search ranking signal applies the same filter: it counts an edge only when the layer that recorded it serves the depending artifact to the caller. A dependent in a layer the caller cannot see, or in a copy that another of the caller's layers overrides, does not raise the rank of the artifact it names.
-- A load that names no layer currently resolves its version over the versions of every layer the caller sees that holds the ID, after the override of a user-defined layer's copy by an admin-defined layer's copy. Until that resolution changes, a layer serves the declaring artifact to the caller when it holds a visible version of it, so both the endpoint and the ranking signal count the edges of every visible layer that holds the declaring artifact.
+- The layer that serves the declaring artifact is the caller's serving layer of its ID, as [Copies in several layers](#copies-in-several-layers) describes. When two layers the caller sees hold the declaring artifact, only the edges that the serving layer's copy recorded count.
 
 ### Catalog overlap report
 

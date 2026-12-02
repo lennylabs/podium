@@ -30,6 +30,25 @@ Every deployment mode applies the same rules. The deployment modes differ in whe
 | [Single node](../modes/single-node) | `registry.layers:` in `~/.podium/registry.yaml`, plus layers registered at runtime | Applied when an identity provider is configured |
 | [Clustered](../modes/clustered) | The tenant's layer config | Always applied |
 
+### Copies of one ID in several layers
+
+Several registry layers can hold a copy of the same artifact ID. A load that names no layer serves the copy of the caller's serving layer, the first layer of the caller's resolution order that holds the ID. The order, highest first, is:
+
+1. The user-defined layers the caller owns. A caller owns a user-defined layer when its verified subject equals the layer's stored owner.
+2. The admin-defined layers.
+3. Every other user-defined layer the caller sees. A caller sees another user's personal layer only through the admin diagnostic override (`as_admin`) or on a registry that does not enforce visibility.
+4. The rows that an earlier release stored with no layer. Only the admin diagnostic override and a registry that does not enforce visibility read them.
+
+Within each group, a layer with a higher stored order ranks higher, and two layers that store the same order rank by layer ID, compared byte by byte, the greater ID higher.
+
+- A personal copy overrides an admin copy for its owner and for no other caller. Every other caller who sees an admin copy of the ID is served the admin copy.
+- An admin who loads with `as_admin` is served the admin copy ahead of another user's personal copy, and reaches that personal copy by naming its layer. The admin's own personal layers still rank above the admin-defined layers.
+- A registry that does not enforce visibility resolves every caller as anonymous, so no caller owns a layer, and every personal layer ranks below the admin-defined layers.
+- The version resolves within the serving layer's copy. A pinned version that the serving layer does not hold is answered with `registry.not_found`, even when another layer the caller sees holds it. Name the layer, as in `load_artifact(id, layer="team-finance", version="1.2.0")`, to load another layer's copy.
+- The response names the serving layer in `layer` and the visible layers below it that hold the ID in `overrides`, highest first.
+
+Ingest still refuses most second copies, as [Collisions](#collisions) describes. A second copy exists when a layer is restored after another layer published the ID, when two layers stored the ID in concurrent first ingests, and when a release before 0.6.0 admitted it.
+
 ---
 
 ## Collisions
@@ -53,7 +72,7 @@ Any authenticated user can register a user-defined layer, so an admin-defined la
 - The deletion is permanent, and restoring the user-defined layer does not bring those versions back. Each takeover records an [`artifact.taken`](../../reference/audit-events) audit event that names the artifact, both layers, and the deleted versions.
 - The user-defined layer's source still holds the package, so the layer's next ingest reports it with `ingest.collision`. Rename the artifact in the personal layer to keep it.
 
-After the takeover, the owner of the user-defined layer sees the admin-defined layer's artifact when the owner can see that layer, and no artifact of that ID otherwise. When copies from both classes are stored at once, for example because the two ingests ran concurrently, a caller who can see the admin-defined layer is served only its copy.
+After the takeover, the owner of the user-defined layer sees the admin-defined layer's artifact when the owner can see that layer, and no artifact of that ID otherwise. When copies from both classes are stored at once, for example because the two ingests ran concurrently, the owner is served the personal copy and every other caller who sees the admin-defined layer is served its copy, as [Copies of one ID in several layers](#copies-of-one-id-in-several-layers) describes.
 
 The `ingest.collision` rejection is the same whichever layer holds the other copy and whether or not the caller can see that layer. It names no layer, version, or content hash of the other copy. Artifact IDs and versions are unique across the tenant, so a rejection still tells the owner of a personal layer that some layer of the tenant holds the ID.
 

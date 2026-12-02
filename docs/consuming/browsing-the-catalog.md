@@ -230,10 +230,7 @@ Results that rank close together are also reordered by how many artifacts
 depend on each one through `delegates_to:` or `mcpServers:`. A dependent counts
 only when the layer that recorded the reference serves the depending artifact to
 the caller, so a dependent in a layer the caller cannot see, or in a copy that
-another of the caller's layers overrides, does not raise the rank. A load that
-names no layer currently resolves over every visible layer that holds the ID,
-so until that resolution changes, the reference of each visible layer that
-holds the depending artifact counts.
+another of the caller's layers overrides, does not raise the rank.
 
 When `query` is omitted, the tool returns artifacts matching the filters in
 default order. This is how an agent lists everything in a domain, when the
@@ -285,8 +282,8 @@ on-disk layout matches what the harness expects.
 |:--|:--|
 | `id` | Required. The artifact ID. |
 | `layer` | Optional. The tool describes it to the model as "Layer ID to load from. Default: the highest-precedence layer you can see that holds the ID." It names the layer whose copy to load, as the raw layer ID, and the version resolves within that layer's copy. A layer that holds no copy the caller can see answers `registry.not_found`. A load that names a layer neither reuses nor records the session's copy. |
-| `version` | Optional. Default is `latest`, resolved to the most recently ingested non-deprecated version visible to the caller. |
-| `session_id` | Optional, at most 256 bytes; a longer one is refused with `registry.invalid_argument`. The first `latest` lookup within a session is recorded and reused for all subsequent same-id lookups, so the host sees a consistent snapshot across the session. A session belongs to one tenant and one caller, so another caller that sends the same `session_id` does not reuse the recorded version. |
+| `version` | Optional. Default is `latest`, resolved to the most recently ingested non-deprecated version of the caller's serving layer. A pinned version resolves within the same layer, so a version that only another layer holds is not found. |
+| `session_id` | Optional, at most 256 bytes; a longer one is refused with `registry.invalid_argument`. The first `latest` lookup within a session records the serving layer and the version, and later lookups of the same ID in the session reuse that copy while its layer stays visible to the caller, so the host sees a consistent snapshot across the session. A session belongs to one tenant and one caller, so another caller that sends the same `session_id` does not reuse the recorded copy. |
 | `harness` | Optional. Per-call adapter override. Pass `none` to get the canonical layout regardless of the server's default `PODIUM_HARNESS`. |
 | `destination` | Optional. Materialization root for this call, overriding the server's `PODIUM_MATERIALIZE_ROOT`. |
 
@@ -306,8 +303,14 @@ consumer-side action for each field.
 ### Copies in several layers
 
 An artifact ID can exist in several registry layers, and a load that names no
-layer serves the copy of the highest-precedence layer the caller can see. The MCP
-server applies these rules to the copies it receives:
+layer serves the copy of the caller's serving layer: the caller's own personal
+layers come first, then the admin-defined layers. The version resolves within
+that copy, so `load_artifact("finance/ap/pay-invoice", version="1.2.0")` is
+answered with `registry.not_found` when the serving layer does not hold 1.2.0,
+even when another layer the caller sees does.
+[Copies of one ID in several layers](../deployment/content/layers#copies-of-one-id-in-several-layers)
+gives the full order. The MCP server applies these rules to the copies it
+receives:
 
 - A load that names a layer explicitly refuses a version 2 delivery record, which a registry
   before 0.8.0 serves, with `materialize.request_mismatch`, the constraint
