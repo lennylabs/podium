@@ -138,8 +138,8 @@ type pgKeyPart struct {
 
 // pgLayerKeysParts lists the parts of layer-keys-1: one per org schema that
 // holds a manifest table, by schema name, and then public.
-func (p *Postgres) pgLayerKeysParts(ctx context.Context) ([]pgKeyPart, error) {
-	rows, err := p.db.QueryContext(ctx, `
+func (p *Postgres) pgLayerKeysParts(ctx context.Context, q keyTx) ([]pgKeyPart, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT n.nspname FROM pg_namespace n JOIN pg_class c ON c.relnamespace = n.oid
 		WHERE n.nspname LIKE 'org\_%' ESCAPE '\' AND c.relname = 'manifests' AND c.relkind IN ('r', 'p')
 		ORDER BY n.nspname`)
@@ -198,14 +198,15 @@ func pgKeyMigrationRecords(ctx context.Context, q interface {
 //
 // Spec: §13.4 (Key migrations)
 func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigrationReport, error) {
-	recorded, names, err := pgKeyMigrationRecords(ctx, p.db)
+	db := faultable(p.db)
+	recorded, names, err := pgKeyMigrationRecords(ctx, db)
 	if err != nil {
 		return KeyMigrationReport{}, err
 	}
 	if unknown := unknownKeyMigrations(names); len(unknown) > 0 {
 		return KeyMigrationReport{}, &NewerReleaseError{Records: unknown}
 	}
-	parts, err := p.pgLayerKeysParts(ctx)
+	parts, err := p.pgLayerKeysParts(ctx, db)
 	if err != nil {
 		return KeyMigrationReport{}, fmt.Errorf("store: list the parts of %s: %w", KeyMigrationLayerKeys, err)
 	}
@@ -215,7 +216,7 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigra
 		if recorded[pt.record] {
 			continue
 		}
-		changes, err := pt.changes(ctx, p.db)
+		changes, err := pt.changes(ctx, db)
 		if err != nil {
 			return KeyMigrationReport{}, fmt.Errorf("store: check %s: %w", pt.record, err)
 		}
@@ -252,20 +253,21 @@ func (p *Postgres) runLayerKeysPart(ctx context.Context, pt pgKeyPart, allowChan
 		return part, false, fmt.Errorf("store: begin %s: %w", pt.record, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	ex := faultable(tx)
 	// A statement timeout of the role or the database shorter than a large
 	// key build would fail the part on every run, so the part lifts it for
 	// its own transaction. It keeps any lock timeout: a part that waits on
 	// a lock past it fails without writing, and the next run resumes.
-	if _, err := tx.ExecContext(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
+	if _, err := ex.ExecContext(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
 		return part, false, fmt.Errorf("store: begin %s: %w", pt.record, err)
 	}
-	claimed, err := rowsChanged(tx.ExecContext(ctx, `
+	claimed, err := rowsChanged(ex.ExecContext(ctx, `
 		INSERT INTO public.data_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
 		pt.record, recordStamp()))
 	if err != nil || !claimed {
 		return part, false, err
 	}
-	if part.Changes, err = pt.changes(ctx, tx); err != nil {
+	if part.Changes, err = pt.changes(ctx, ex); err != nil {
 		return part, false, fmt.Errorf("store: check %s: %w", pt.record, err)
 	}
 	if !allowChanges {
@@ -277,11 +279,11 @@ func (p *Postgres) runLayerKeysPart(ctx context.Context, pt pgKeyPart, allowChan
 	// use, which the start check precedes, so the part adds them in its own
 	// transaction before it changes a key or an index over them.
 	if pt.ident != "" && len(part.Changes) > 0 {
-		if err := pgAddOrgColumns(ctx, tx, pt.ident); err != nil {
+		if err := pgAddOrgColumns(ctx, ex, pt.ident); err != nil {
 			return part, false, fmt.Errorf("store: %s: %w", pt.record, err)
 		}
 	}
-	if err := pgApplyLayerKeys(ctx, tx, pt, part.Changes); err != nil {
+	if err := pgApplyLayerKeys(ctx, ex, pt, part.Changes); err != nil {
 		return part, false, fmt.Errorf("store: %s: %w", pt.record, err)
 	}
 	if err := beforeKeyPartCommit(pt.record); err != nil {
@@ -296,7 +298,7 @@ func (p *Postgres) runLayerKeysPart(ctx context.Context, pt pgKeyPart, allowChan
 // pgApplyLayerKeys changes, in tx, each item changes names in the part pt.
 // The constraint name of a primary key is read from pg_constraint rather than
 // assumed to be <table>_pkey.
-func pgApplyLayerKeys(ctx context.Context, tx *sql.Tx, pt pgKeyPart, changes []string) error {
+func pgApplyLayerKeys(ctx context.Context, tx keyTx, pt pgKeyPart, changes []string) error {
 	q := func(table string) string {
 		if pt.ident == "" {
 			return "public." + table
@@ -368,6 +370,8 @@ func pgApplyLayerKeys(ctx context.Context, tx *sql.Tx, pt pgKeyPart, changes []s
 				WHERE v.tenant_id = '` + strings.ReplaceAll(pt.tenantID, "'", "''") + `' AND v.layer = '' AND m.tenant_id = v.tenant_id
 					AND m.artifact_id = v.artifact_id AND m.version = v.version AND m.layer <> ''`}
 		default:
+			// The checks above name only the changes of this switch, so a
+			// change it does not know is a programming error.
 			return fmt.Errorf("unknown change %q", c)
 		}
 		for _, stmt := range stmts {
@@ -381,7 +385,7 @@ func pgApplyLayerKeys(ctx context.Context, tx *sql.Tx, pt pgKeyPart, changes []s
 
 // pgSwapKey returns the statement that replaces the primary key of rel with
 // one over cols.
-func pgSwapKey(ctx context.Context, tx *sql.Tx, rel, cols string) (string, error) {
+func pgSwapKey(ctx context.Context, tx keyTx, rel, cols string) (string, error) {
 	name, _, _, err := pgPrimaryKey(ctx, tx, rel)
 	if err != nil {
 		return "", err
@@ -395,7 +399,7 @@ func pgSwapKey(ctx context.Context, tx *sql.Tx, rel, cols string) (string, error
 // pgAddOrgColumns adds, in tx, each §13.4 additive column of a table the org
 // schema ident holds. A table the schema does not hold is skipped by a check
 // rather than by the error of its ALTER, which would abort tx.
-func pgAddOrgColumns(ctx context.Context, tx *sql.Tx, ident string) error {
+func pgAddOrgColumns(ctx context.Context, tx keyTx, ident string) error {
 	for _, c := range additiveColumns {
 		exists, err := pgRelationExists(ctx, tx, ident+"."+c.table)
 		if err != nil {

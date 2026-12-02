@@ -79,7 +79,7 @@ func openPG(t *testing.T, dsn string) *Postgres {
 func pgForm(t *testing.T, p *Postgres) string {
 	t.Helper()
 	ctx := context.Background()
-	parts, err := p.pgLayerKeysParts(ctx)
+	parts, err := p.pgLayerKeysParts(ctx, p.db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,5 +320,34 @@ func TestLayerKeys_PostgresOverlapTablesKeepGrantsAndViews(t *testing.T) {
 		"records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public]"
 	if got != want {
 		t.Errorf("overlap tables after the migration:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Spec: §13.4 (Key migrations) — the Postgres form of
+// TestLayerKeys_MissingIndexesAreChanges: an org schema and public whose
+// indexes are missing are changed by the run that may change the store.
+func TestLayerKeys_PostgresMissingIndexesAreChanges(t *testing.T) {
+	ctx := context.Background()
+	p := openPG(t, pgDatabase(t, ""))
+	if err := p.CreateTenant(ctx, Tenant{ID: "acme", Name: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`DROP INDEX org_acme.` + manifestsTransitionalIndex, `DROP INDEX org_acme.` + depsFromIndex,
+		`DROP INDEX public.` + vectorPendingTransitionalIndex, `DELETE FROM public.data_migrations`,
+	} {
+		if _, err := p.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, refused := p.MigrateKeys(ctx, false)
+	report, err := p.MigrateKeys(ctx, true)
+	got := fmt.Sprintf("refused=%v\nran=%v %v\nform=%s", refused, report.Parts, err, pgForm(t, p))
+	want := "refused=store: a key migration must change the store: layer-keys-1/acme (uq_manifests_artifact_version, idx_deps_from); " +
+		"layer-keys-1/public (uq_vector_pending_artifact_version)\n" +
+		"ran=[{layer-keys-1/acme [uq_manifests_artifact_version idx_deps_from]} {layer-keys-1/public [uq_vector_pending_artifact_version]}] <nil>\n" +
+		"form=layer-keys-1/acme=[] layer-keys-1/public=[] records=[layer-keys-1/acme,layer-keys-1/public]"
+	if got != want {
+		t.Errorf("missing indexes:\n%s\nwant:\n%s", got, want)
 	}
 }

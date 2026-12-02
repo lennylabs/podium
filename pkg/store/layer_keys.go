@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -151,6 +152,26 @@ func refuseChanges(pending []KeyPart) error {
 		return nil
 	}
 	return &KeyMigrationRequiredError{Parts: must}
+}
+
+// keyTx is the subset of *sql.DB and *sql.Tx through which a key-migration
+// run issues every statement, its reads before the parts included.
+type keyTx interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// keyTxFault, when a test sets it, wraps every handle a key-migration run
+// issues statements through, so a test can fail any one of them.
+var keyTxFault func(keyTx) keyTx
+
+// faultable returns ex, wrapped by keyTxFault when a test set it.
+func faultable(ex keyTx) keyTx {
+	if keyTxFault != nil {
+		return keyTxFault(ex)
+	}
+	return ex
 }
 
 // keyPartHook, when a test sets it, runs before each part commits; an error

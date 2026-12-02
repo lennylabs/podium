@@ -112,7 +112,8 @@ func sqlitePrimaryKey(ctx context.Context, q sqliteQuerier, table string) ([]str
 //
 // Spec: §13.4 (Key migrations)
 func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigrationReport, error) {
-	names, err := sqliteKeyMigrationRecords(ctx, s.db)
+	db := faultable(s.db)
+	names, err := sqliteKeyMigrationRecords(ctx, db)
 	if err != nil {
 		return KeyMigrationReport{}, err
 	}
@@ -122,7 +123,7 @@ func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigrati
 	if slices.Contains(names, KeyMigrationLayerKeys) {
 		return KeyMigrationReport{}, nil
 	}
-	changes, err := sqliteLayerKeysChanges(ctx, s.db)
+	changes, err := sqliteLayerKeysChanges(ctx, db)
 	if err != nil {
 		return KeyMigrationReport{}, fmt.Errorf("store: check %s: %w", KeyMigrationLayerKeys, err)
 	}
@@ -168,12 +169,13 @@ func (s *SQLite) runLayerKeysPart(ctx context.Context, allowChanges bool) (KeyPa
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	claimed, err := rowsChanged(tx.ExecContext(ctx, `INSERT OR IGNORE INTO data_migrations (name, applied_at) VALUES (?, ?)`,
+	ex := faultable(tx)
+	claimed, err := rowsChanged(ex.ExecContext(ctx, `INSERT OR IGNORE INTO data_migrations (name, applied_at) VALUES (?, ?)`,
 		part.Record, recordStamp().Format(time.RFC3339Nano)))
 	if err != nil || !claimed {
 		return part, false, err
 	}
-	if part.Changes, err = sqliteLayerKeysChanges(ctx, tx); err != nil {
+	if part.Changes, err = sqliteLayerKeysChanges(ctx, ex); err != nil {
 		return part, false, err
 	}
 	if !allowChanges {
@@ -181,7 +183,7 @@ func (s *SQLite) runLayerKeysPart(ctx context.Context, allowChanges bool) (KeyPa
 			return part, false, err
 		}
 	}
-	if err := sqliteApplyLayerKeys(ctx, tx, part.Changes); err != nil {
+	if err := sqliteApplyLayerKeys(ctx, ex, part.Changes); err != nil {
 		return part, false, fmt.Errorf("store: %s: %w", part.Record, err)
 	}
 	if err := beforeKeyPartCommit(part.Record); err != nil {
@@ -194,7 +196,7 @@ func (s *SQLite) runLayerKeysPart(ctx context.Context, allowChanges bool) (KeyPa
 }
 
 // sqliteApplyLayerKeys changes, in tx, each item changes names.
-func sqliteApplyLayerKeys(ctx context.Context, tx *sql.Tx, changes []string) error {
+func sqliteApplyLayerKeys(ctx context.Context, tx keyTx, changes []string) error {
 	for _, c := range changes {
 		var stmts []string
 		switch c {
@@ -220,6 +222,8 @@ func sqliteApplyLayerKeys(ctx context.Context, tx *sql.Tx, changes []string) err
 			// The fill runs after every rebuild below, so it is applied once.
 			continue
 		default:
+			// The checks above name only the changes of this switch, so a
+			// change it does not know is a programming error.
 			return fmt.Errorf("unknown change %q", c)
 		}
 		for _, stmt := range stmts {

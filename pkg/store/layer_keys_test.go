@@ -356,3 +356,26 @@ func TestLayerKeys_ReadFailuresRecordNothing(t *testing.T) {
 		t.Errorf("Postgres: broken=%v records=%v %v closed=%v", pgErr, keyRecords, err, pgClosed)
 	}
 }
+
+// Spec: §13.4 (Key migrations) — a store whose keys are in the new form and
+// whose transitional unique indexes or dependency index are missing needs a
+// change: a run that may not change the store refuses, naming the indexes,
+// and a run that may creates them.
+func TestLayerKeys_MissingIndexesAreChanges(t *testing.T) {
+	ctx := context.Background()
+	s := openTestSQLite(t)
+	for _, stmt := range []string{`DROP INDEX ` + manifestsTransitionalIndex, `DROP INDEX ` + vectorPendingTransitionalIndex, `DROP INDEX ` + depsFromIndex} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, refused := s.MigrateKeys(ctx, false)
+	report, err := s.MigrateKeys(ctx, true)
+	got := fmt.Sprintf("refused=%v\nran=%v %v\nform=%s", refused, report.Parts, err, sqliteForm(t, s))
+	want := "refused=store: a key migration must change the store: layer-keys-1 (uq_manifests_artifact_version, uq_vector_pending_artifact_version, idx_deps_from)\n" +
+		"ran=[{layer-keys-1 [uq_manifests_artifact_version uq_vector_pending_artifact_version idx_deps_from]}] <nil>\n" +
+		"form=" + newSQLiteForm + " records=[layer-keys-1]"
+	if got != want {
+		t.Errorf("missing indexes:\n%s\nwant:\n%s", got, want)
+	}
+}
