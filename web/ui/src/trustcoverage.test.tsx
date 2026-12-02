@@ -625,8 +625,16 @@ describe('the trust coverage page', () => {
     await screen.findAllByTestId('coverage-row');
     const ops = screen.getByRole('rowheader', { name: 'team-ops' }).closest('tr') as HTMLElement;
     const mode = within(ops).getAllByRole('cell')[0];
-    expect(mode.textContent).toBe('–');
     expect(within(mode).queryByTestId('trust-mode')).toBeNull();
+    // Spec: §13.10. The page states that the layer list does not include the
+    // layer as text a screen reader reaches, rather than only as a title on
+    // a dash that no keyboard or touch reader can open.
+    const statement = within(mode).getByText('The layer list does not include this layer.');
+    expect(statement.className).toBe('assistive-only');
+    expect(statement.closest('[aria-hidden="true"]')).toBeNull();
+    const dash = within(mode).getByText('–');
+    expect(dash.getAttribute('aria-hidden')).toBe('true');
+    expect(mode.textContent).toBe('–The layer list does not include this layer.');
   });
 
   it('states an empty catalog instead of a share of nothing', async () => {

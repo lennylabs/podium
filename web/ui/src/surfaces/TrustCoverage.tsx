@@ -168,6 +168,10 @@ function CoverageBody({ report, modes }: { report: AttestationCoverage; modes: M
   );
 }
 
+/** notListed is what the Mode column states for a layer the report names and
+ * the layer list does not. */
+const notListed = 'The layer list does not include this layer.';
+
 function CoverageRow({ layer, modes }: { layer: LayerCoverage; modes: Map<string, string> | null }) {
   const mode = modes?.get(layer.layer);
   return (
@@ -180,10 +184,19 @@ function CoverageRow({ layer, modes }: { layer: LayerCoverage; modes: Map<string
           {mode === undefined ? (
             // The list answered other layers and not this one, which a write
             // between the two reads can cause. Drawing the empty mode would
-            // state `default`, a mode the list did not report.
-            <span className="quiet" title="The layer list does not include this layer.">
-              –
-            </span>
+            // state `default`, a mode the list did not report. The statement
+            // is text in the cell, because a title on a dash reaches neither
+            // a keyboard nor a touch reader nor most screen readers; the dash
+            // is hidden from assistive technology, which reads the statement
+            // (§13.10).
+            <>
+              <span className="quiet" aria-hidden="true" title={notListed}>
+                –
+              </span>
+              <span className="assistive-only" data-testid="coverage-mode-unlisted">
+                {notListed}
+              </span>
+            </>
           ) : (
             <TrustModeMark mode={mode} />
           )}
