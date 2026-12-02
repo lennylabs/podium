@@ -260,7 +260,7 @@ describe('the trust detail', () => {
     expect(entries[2].querySelector('.trust-req-role')?.textContent).toBe('Required · any predicate type');
     const signer = within(entries[0]).getByTestId('trust-signer');
     const summary = signer.querySelector('summary') as HTMLElement;
-    expect(summary.textContent).toBe('acme/ops-skills · podium-attest.yml @ main');
+    expect(summary.textContent).toBe('Signer 0: acme/ops-skills · podium-attest.yml @ main');
     // The full issuer and identity are on the line for a reader who hovers,
     // and in the signer's expanded detail for one who cannot.
     expect(summary.title).toBe(`${issuer}\n${attestIdentity}`);
@@ -275,11 +275,49 @@ describe('the trust detail', () => {
     ]);
     // A binding that admits any ref is stated beside the signer it widens.
     expect(within(entries[1]).getByTestId('trust-signer').querySelector('summary')?.textContent).toBe(
-      'acme/ops-skills · review.yml @ main (any ref)',
+      'Signer 0: acme/ops-skills · review.yml @ main (any ref)',
     );
     expect(within(entries[2]).getByTestId('trust-signer-label').textContent).toBe('scanner@acme.com');
     // Each entry is set off by a hairline rather than boxed.
     expect(policy.querySelector('.trust-reqs')).not.toBeNull();
+  });
+
+  it('numbers each signer within its requirement from zero, as the trust floor page does', async () => {
+    // Spec: §7.3.1 (Trust floor read). A floor reason names a signer by its
+    // position in its requirement's signers, counted from zero, so the trust
+    // detail numbers the signers the same way and a reason such as "Signer 2
+    // of requirement 1" leads to one entry.
+    stubRegistry([
+      gitLayer('team-ops', {
+        trust_mode: 'require',
+        trust_requirements: [
+          { covers_layer: true, signers: [{ issuer, identity: attestIdentity }] },
+          {
+            signers: [
+              { issuer: 'https://accounts.google.com', identity: 'alice@acme.com' },
+              { issuer: 'https://accounts.google.com', identity: 'bob@acme.com' },
+              { issuer: 'https://accounts.google.com', identity: 'carol@acme.com' },
+            ],
+          },
+        ],
+      }),
+    ]);
+    renderPanel();
+    const entries = within(within(await openDetail('team-ops')).getByTestId('trust-policy')).getAllByTestId(
+      'trust-requirement',
+    );
+    const positions = (entry: HTMLElement) =>
+      within(entry)
+        .getAllByTestId('trust-signer')
+        .map((signer) => signer.querySelector('summary')?.textContent);
+    expect(positions(entries[0])).toEqual(['Signer 0: acme/ops-skills · podium-attest.yml @ main']);
+    expect(positions(entries[1])).toEqual([
+      'Signer 0: alice@acme.com',
+      'Signer 1: bob@acme.com',
+      'Signer 2: carol@acme.com',
+    ]);
+    const position = within(entries[1]).getAllByTestId('trust-signer')[2].querySelector('.trust-signer-pos');
+    expect(position?.getAttribute('title')).toBe("Its position in the requirement's signers, counted from zero");
   });
 
   it('bounds a long identity it draws and keeps the whole value on its title and in its detail', async () => {

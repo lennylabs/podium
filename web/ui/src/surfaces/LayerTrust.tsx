@@ -161,7 +161,7 @@ function TrustPolicy({ layer }: { layer: LayerRecord }) {
                 {roleText[requirementRole(requirements, index)]} · <PredicateText type={requirement.predicate_type} />
               </span>
               {(requirement.signers ?? []).map((signer, at) => (
-                <SignerText key={at} signer={signer} />
+                <SignerText key={at} signer={signer} position={at} />
               ))}
             </li>
           ))}
@@ -199,14 +199,17 @@ const signerFacts: [keyof TrustSigner, string][] = [
 ];
 
 /** SignerText states one signer under the short-form rule of signerLine, as
- * a disclosure whose summary is the label and whose body is every member the
- * signer names, whole. The full issuer and identity are on the summary's
+ * a disclosure whose summary is the signer's position and its label and whose
+ * body is every member the signer names, whole. The position counts from
+ * zero within the requirement's signers, as the trust floor page and
+ * `podium layer show` count it, so a reason such as "Signer 2 of requirement
+ * 0" leads to one entry here (§7.3.1, Trust floor read). The full issuer and identity are on the summary's
  * title as well, and the body is what a keyboard or touch reader reaches and
  * copies, because a title is only on hover. Each drawn value is isolated as
  * its own bidirectional run. A binding that widens the signer to any source
  * or any ref is stated beside the label, because it is the part of the policy
  * that admits more than the identity suggests. */
-function SignerText({ signer }: { signer: TrustSigner }) {
+function SignerText({ signer, position }: { signer: TrustSigner; position: number }) {
   const line = signerLine(signer);
   const widened = [signer.any_source === true ? 'any source' : '', signer.any_ref === true ? 'any ref' : ''].filter(
     (part) => part !== '',
@@ -214,6 +217,10 @@ function SignerText({ signer }: { signer: TrustSigner }) {
   return (
     <details className="trust-signer" data-testid="trust-signer">
       <summary title={line.full}>
+        <span className="trust-signer-pos" title="Its position in the requirement's signers, counted from zero">
+          Signer {position}
+        </span>
+        {': '}
         <bdi data-testid="trust-signer-label">{line.label}</bdi>
         {widened.length > 0 && <span className="quiet"> ({widened.join(', ')})</span>}
       </summary>
