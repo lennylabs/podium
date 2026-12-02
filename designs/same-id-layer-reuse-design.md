@@ -2,10 +2,10 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft for sign-off, revision 14 |
+| Status | Draft for sign-off, revision 15 |
 | Date | 2026-12-02 |
 | Branch | `design/same-id-layer-reuse` |
-| Decision | Option B, chosen on 2026-11-30, for every pair of layers. Rollback by backup restore only, with no downgrade command, decided on 2026-12-01 ([OQ-7](#oq-7-rollback)). Every other question of [Decisions](#decisions) was decided on 2026-12-01; the admin signal and control of [OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides) is dropped. |
+| Decision | Option B, chosen on 2026-11-30, for every pair of layers. Rollback by backup restore only, with no downgrade command, decided on 2026-12-01 ([OQ-7](#oq-7-rollback)). Every other question of [Decisions](#decisions) was decided on 2026-12-01; the admin signal and control of [OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides) is dropped. Sync against a registry before 0.8.0 follows option B of 2026-12-02 ([OQ-11](#oq-11-the-delivery-record-version)). |
 | Replaces | Proposal 0064 decision D-2, the takeover of PR #302, and the stopgaps of PR #308 |
 | Extends | §4.6, §4.7, §4.7.3, §4.7.6, §4.7.10, §4.7.11, §6.3.1, §6.5, §7.2, §7.3.1, §7.3.5, §7.5, §7.6, §13.4, §13.10, §13.11.3 |
 | Related | PR #301, PR #305, PR #314, PR #318, PR #325 (merged), PR #326 (merged), PR #336 (merged), PR #337 (merged), PR #339 (merged), `designs/author-attestation-design.md` (revision 10, branch `design/author-attestation-rev3`) |
@@ -24,6 +24,13 @@ The key change makes 0.8.0 a rollback floor. The operator stops every 0.7.0 proc
 PR #302, PR #308, PR #314, and PR #318 are unreleased: `CHANGELOG.md` lists them under `[Unreleased]`, and `internal/buildinfo/buildinfo.go` holds `Version = "0.7.0"`. When this design lands in 0.8.0, the takeover, the stopgaps, and the PR #314 background vector repair never ship, and the upgrade path that matters is the one from 0.7.0.
 
 Every question that earlier revisions left open was decided on 2026-12-01 and is recorded under [Decisions](#decisions). The design ships no admin control over personal copies: it has no layer key that blocks them, no admin shadow report, and no shadow audit event ([OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides)).
+
+## Changes in revision 15
+
+Revision 15 records the user's decision of 2026-12-02 (option B) on sync against a registry before 0.8.0, which spec PR #368 states. It supersedes the earlier answer to OQ-11 for the layer that sync takes from its manifest.
+
+- **OQ-11, D6, and D4, implicit layer names.** A layer that comes from a registry response, the `layer` of a sync-manifest entry, is named implicitly. Server-source sync, its override, and a render accept a version 2 record for it while `require_layer_verification` is `false`, so a 0.8.0 consumer syncs from a 0.7.0 registry (D16 row 8). A layer from the caller or configuration, including a qualified include, a qualified `--add`, and the toggle it records, is named explicitly and refuses version 2.
+- **D4, the checks on such a record.** Sync refuses a version 2 record whose `layer` member names another layer than the entry. The lock records the record version floor `delivery_record: 3` once the target has written an artifact from a version 3 record, and while it is set every version 2 record fails the target before it writes. Within one materialization of a target, a version 2 record is also refused when another load of that materialization received version 3.
 
 ## Changes in revision 14
 
@@ -562,7 +569,7 @@ toggles:
       added_at: 2026-11-30T14:35:00Z
 ```
 
-- **Server-source sync.** Sync loads each entry of `/v1/sync/manifest` with the entry's `layer` as the request's layer, so the record it writes is the copy the manifest named, and the binding checks it. When an entry's layer differs from the layer the previous lock recorded for that ID, sync prints `finance/ap/pay-invoice: served from alice-personal (was team-finance)` on standard error and continues. `--dry-run --json` entries carry `overrides`.
+- **Server-source sync.** Sync loads each entry of `/v1/sync/manifest` with the entry's `layer` as the request's layer, so the record it writes is the copy the manifest named, and the binding checks a version 3 record against it. That layer is named implicitly, so under `require_layer_verification: false` sync accepts the version 2 record of a 0.7.0 registry, refuses one whose `layer` member names another layer, and refuses every version 2 record on a target whose lock records the record version floor `delivery_record: 3` and within a materialization that also received version 3 (decision of 2026-12-02, [OQ-11](#oq-11-the-delivery-record-version)). A qualified include, a qualified `--add`, and its toggle name their layer explicitly and refuse version 2. When an entry's layer differs from the layer the previous lock recorded for that ID, sync prints `finance/ap/pay-invoice: served from alice-personal (was team-finance)` on standard error and continues. `--dry-run --json` entries carry `overrides`.
 - **CI reproducibility (§14.11).** The lock records `(artifact_id, layer, version, content_hash)`. A pipeline that needs one copy qualifies its includes.
 
 ### D5. Dependency references
@@ -602,7 +609,7 @@ Authored references stay bare IDs with optional pins, because a layer ID is depl
 - A consumer whose `require_layer_verification` setting is `true` (§4.7.10 *Layer verification setting*) requires version 3 on every response. The setting is `false` by default. The MCP server, `podium sync`, `podium verify <artifact>`, a §7.8 render, and the language SDKs resolve it from their own configuration, then `PODIUM_REQUIRE_LAYER_VERIFICATION`, then `defaults.require_layer_verification`. It is independent of `min_server_version` (§7.5.2), and 0.9.0 requires version 3 on every response and removes the setting (issue #345).
 - Every other 0.8.0 consumer requests version 3 and accepts version 2, which a 0.7.0 registry sends because it ignores the header.
 
-A 0.7.0 consumer sends no header and keeps receiving version 2. A party on the network path that strips the header downgrades the response to version 2, which leaves the layer unverified, as it is today. A consumer that names a layer or sets `require_layer_verification` to `true` is not exposed to that downgrade ([OQ-11](#oq-11-the-delivery-record-version)). A 0.7.0 podium-mcp keeps one revision mark per ID, so against a registry that serves several copies of an ID it can refuse a legitimate move to a lower layer's older copy with `materialize.stale_resolution`; the upgrade notes name the remedy, `podium cache reset-revisions <id>` or an upgrade of podium-mcp.
+A 0.7.0 consumer sends no header and keeps receiving version 2. A party on the network path that strips the header downgrades the response to version 2, which leaves the layer unverified, as it is today. A consumer that names a layer explicitly or sets `require_layer_verification` to `true` is not exposed to that downgrade. Sync, which names each manifest entry's layer implicitly, accepts version 2 under `false` (decision of 2026-12-02); on a target whose lock records the record version floor, and within a materialization that also received version 3, it refuses version 2, so the downgrade reaches only a target that has not yet written a version 3 record ([OQ-11](#oq-11-the-delivery-record-version)). A 0.7.0 podium-mcp keeps one revision mark per ID, so against a registry that serves several copies of an ID it can refuse a legitimate move to a lower layer's older copy with `materialize.stale_resolution`; the upgrade notes name the remedy, `podium cache reset-revisions <id>` or an upgrade of podium-mcp.
 
 ### D7. Vectors
 
@@ -1064,6 +1071,14 @@ Per-layer copies make it easy for `bob` to raise the rank of an ID in `alice`'s 
 A flag day on version 3 breaks old consumers against a new registry and new consumers against an old one.
 
 **Decision of 2026-12-01:** negotiate per request ([D6](#d6-naming-the-serving-layer-and-revalidation)). A client receives version 3 when it asks for it; a consumer that names a layer, or whose `require_layer_verification` setting is `true`, requires it and reports a version 2 answer with `details.constraint: "delivery_record"`, which names an older registry; every other consumer accepts version 2. The setting is `false` by default and independent of `min_server_version`. 0.9.0 requires version 3 on every response and removes the setting (issue #345). The entity tag covers the version, so a cache that holds version 2 records refetches them.
+
+**Decision of 2026-12-02 (option B), which supersedes the answer above for sync:** the decision of 2026-12-01 made server-source sync, which names each manifest entry's layer, refuse every record of a 0.7.0 registry, which contradicts D16 row 8. A layer is now named explicitly when it comes from the consumer's caller or configuration, and implicitly when the consumer takes it from a registry response, which is the `layer` of a sync-manifest entry. An explicit name requires version 3 as before. An implicit name accepts a version 2 record while `require_layer_verification` is `false`, under three checks of sync:
+
+- A version 2 response whose `layer` member names another layer than the entry is refused with the constraint `layer`, which catches a registry whose rows changed between the manifest read and the load.
+- The record version floor: a target whose lock records the top-level `delivery_record: 3`, which it gains once it writes an artifact from a version 3 record and keeps through manual syncs and removals, refuses every version 2 record. A rollback of the registry by restore is recovered by removing that one lock member.
+- Within one materialization of a target (a one-shot sync, one `--config` target, one watch cycle, one override, or one render), a version 2 record is refused when another load of that materialization received version 3 from the same source, whichever arrived first.
+
+The floor and the in-materialization rule fail the target before it writes, and each has its own §6.10 message. `true` still refuses every version 2 record. The layer that sync records from a version 2 record is the manifest's, which no record attests, and the choice of copy follows the unsigned manifest under either setting.
 
 ### OQ-12. A personal copy under a consumer `require` rule
 
