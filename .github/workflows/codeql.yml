@@ -6,9 +6,9 @@ name: codeql
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "feature/**"]
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   schedule:
     - cron: '0 4 * * 1'   # Mondays at 04:00 UTC
 
