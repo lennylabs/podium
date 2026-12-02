@@ -172,7 +172,7 @@ const LOAD_OPTIONS = {
 
 /**
  * Queries a reader types, and queries derived from the index's own terms. The
- * derived set takes every twentieth term whole and as a short prefix, which
+ * derived set takes every fifth term whole and as a short prefix, which
  * exercises prefix expansion over terms shared by several sections, and pairs
  * terms into two-word queries. A two-letter prefix matches hundreds of terms,
  * so the scores it sums depend on the order the terms were loaded in.
@@ -206,7 +206,7 @@ function equivalenceQueries(index: SerializedIndex): string[] {
   ];
   const terms = index.index.map(([term]) => term);
   const derived: string[] = [];
-  for (let position = 0; position < terms.length; position += 20) {
+  for (let position = 0; position < terms.length; position += 5) {
     const term = terms[position]!;
     derived.push(term, term.slice(0, 3));
     const partner = terms[(position * 7 + 13) % terms.length]!;
