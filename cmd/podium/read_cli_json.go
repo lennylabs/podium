@@ -295,11 +295,11 @@ func printLayer(w io.Writer, body []byte) {
 	if err := json.Unmarshal(body, &m); err != nil || m.Layer == "" {
 		return
 	}
-	line := "layer: " + string(escapeControls([]byte(m.Layer)))
+	line := "layer: " + escapeLine(m.Layer)
 	if len(m.Overrides) > 0 {
 		names := make([]string, len(m.Overrides))
 		for i, o := range m.Overrides {
-			names[i] = string(escapeControls([]byte(o)))
+			names[i] = escapeLine(o)
 		}
 		line += " (overrides " + strings.Join(names, ", ") + ")"
 	}

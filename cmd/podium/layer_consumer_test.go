@@ -70,8 +70,8 @@ func TestArtifactShow_Layer(t *testing.T) {
 		t.Errorf("--json = %s (%v), want layer and overrides", out, err)
 	}
 	var buf bytes.Buffer
-	printLayer(&buf, []byte(`{"layer":"evil\u001b[2Jlayer"}`))
-	if strings.ContainsRune(buf.String(), 0x1b) {
+	printLayer(&buf, []byte(`{"layer":"evil\u001b[2J\nlayer","overrides":["a\tb"]}`))
+	if strings.ContainsAny(buf.String(), "\x1b\t") || strings.Count(buf.String(), "\n") != 1 {
 		t.Errorf("printLayer wrote a control character: %q", buf.String())
 	}
 	buf.Reset()
@@ -161,6 +161,11 @@ func TestSyncCLI_LayerChangeAndScopeError(t *testing.T) {
 	reportLayerChanges(&buf, []sync.LayerChange{{ID: "finance/ap/pay-invoice", Layer: "alice-personal", Previous: "team-finance"}})
 	if buf.String() != "finance/ap/pay-invoice: served from alice-personal (was team-finance)\n" {
 		t.Errorf("line = %q", buf.String())
+	}
+	buf.Reset()
+	reportLayerChanges(&buf, []sync.LayerChange{{ID: "a", Layer: "evil\x1b[2J\nlayer", Previous: "old\u202elayer"}})
+	if got := buf.String(); strings.ContainsAny(got, "\x1b\u202e") || strings.Count(got, "\n") != 1 {
+		t.Errorf("layer-change line %q carries a control or format character", got)
 	}
 	var reported bool
 	stderr := captureStderr(t, func() {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/lennylabs/podium/pkg/sync"
 )
@@ -24,12 +25,24 @@ func newSyncLayerVerification(startDir string) sync.LayerVerificationFunc {
 // reportLayerChanges writes one line on w for each ID whose record a run took
 // from another layer than the target's previous lock records, such as
 // `finance/ap/pay-invoice: served from alice-personal (was team-finance)`.
+// A layer ID is free-form operator text, so each value is written with its
+// control and format characters escaped, as podium artifact show writes
+// them, and cannot split or rewrite the line.
 //
-// Spec: §7.5
+// Spec: §7.5, §4.7.11 (Reported strings)
 func reportLayerChanges(w io.Writer, changes []sync.LayerChange) {
 	for _, c := range changes {
-		_, _ = fmt.Fprintln(w, c.String())
+		_, _ = fmt.Fprintf(w, "%s: served from %s (was %s)\n", escapeLine(c.ID), escapeLine(c.Layer), escapeLine(c.Previous))
 	}
+}
+
+// escapeLine is escapeControls for a value printed inside one line: it also
+// escapes a line feed and a tab, which escapeControls keeps for a JSON
+// document, so a layer ID cannot end the line it is printed on.
+//
+// Spec: §4.7.11 (Reported strings)
+func escapeLine(s string) string {
+	return strings.NewReplacer("\n", `\u000a`, "\t", `\u0009`).Replace(string(escapeControls([]byte(s))))
 }
 
 // overrideToken is the caller credential of the re-materialization an

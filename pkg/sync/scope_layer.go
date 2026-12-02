@@ -164,13 +164,6 @@ type LayerChange struct {
 	Previous string
 }
 
-// String is the standard-error line of the change.
-//
-// Spec: §7.5
-func (c LayerChange) String() string {
-	return fmt.Sprintf("%s: served from %s (was %s)", c.ID, c.Layer, c.Previous)
-}
-
 // layerChanges compares the layer of each record the run materializes with
 // the layer the previous lock records for its ID. An ID the previous lock
 // does not record, and a record whose layer is unknown on either side, is no

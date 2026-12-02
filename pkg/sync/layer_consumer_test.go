@@ -321,9 +321,6 @@ func TestRun_LayerChangeLine(t *testing.T) {
 	if !reflect.DeepEqual(res.LayerChanges, want) {
 		t.Fatalf("changes = %+v, want %+v", res.LayerChanges, want)
 	}
-	if got := want[0].String(); got != "finance/ap/pay-invoice: served from alice-personal (was team-finance)" {
-		t.Errorf("line = %q", got)
-	}
 	if layerChanges(res.Artifacts, nil) != nil {
 		t.Error("a run with no previous lock reported a change")
 	}
