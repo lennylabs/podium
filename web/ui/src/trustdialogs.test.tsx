@@ -735,7 +735,12 @@ describe('the layer dialogs under a deep file or a render error', () => {
     );
     expect(screen.getByText('panel underneath')).toBeTruthy();
     const failure = screen.getByTestId('dialog-failure');
-    expect(failure.textContent).toContain('This dialog stopped because of an error in the page, and nothing was sent.');
+    expect(failure.textContent).toContain(
+      "This dialog stopped because of an error in the page. Check the layer's current state before trying again.",
+    );
+    // The error can follow a request the dialog already sent, so the
+    // statement makes no claim about whether one was sent.
+    expect(failure.textContent).not.toMatch(/sent/);
     expect(failure.textContent).toContain('Error: the section failed');
     // The footer's Close, beside the dialog's own close control.
     fireEvent.click(screen.getByText('Close', { selector: '.modal-foot button' }));

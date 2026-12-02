@@ -18,6 +18,7 @@ export const paths = {
   layers: '/v1/layers',
   quota: '/v1/quota',
   attestations: '/v1/attestations',
+  attestationCoverage: '/v1/attestation_coverage',
 } as const;
 
 /** ApiError carries the §6.10 error envelope: the machine-readable code the
@@ -270,6 +271,10 @@ export interface ArtifactDescriptor {
   folded_from?: string;
   source?: string;
   summary?: string;
+  /** attestation_outcome is the §7.2 outcome the registry serves for the
+   * latest version, on a search result and on a `load_domain` notable entry,
+   * and absent for `not_evaluated`. A row draws it and verifies nothing. */
+  attestation_outcome?: AttestationOutcome;
 }
 
 export interface LoadDomainResponse {
@@ -586,7 +591,13 @@ export function loadDomain(path: string, depth?: number): Promise<LoadDomainResp
   return body;
 }
 
-export function searchArtifacts(filters: SearchFilters, topK?: number): Promise<SearchResponse> {
+/** searchArtifacts runs a search. `attestationOutcome` is the §7.2 filter,
+ * which the registry applies before ranking and the result cut, so
+ * `total_matched` counts only the artifacts that pass it; an empty value
+ * sends no filter.
+ *
+ * Spec: §7.2 (Attestation outcome filter), §13.10 */
+export function searchArtifacts(filters: SearchFilters, topK?: number, attestationOutcome = ''): Promise<SearchResponse> {
   return request<SearchResponse>(
     paths.searchArtifacts +
       query({
@@ -595,6 +606,7 @@ export function searchArtifacts(filters: SearchFilters, topK?: number): Promise<
         scope: filters.scope,
         tags: filters.tags.join(','),
         top_k: topK,
+        attestation_outcome: attestationOutcome,
       }),
   );
 }
@@ -805,6 +817,73 @@ export async function usageReport(params: UsageQuery = {}): Promise<UsageReport>
     artifacts: body.artifacts ?? [],
     artifact_count: body.artifact_count ?? 0,
     next_cursor: body.next_cursor ?? null,
+  };
+}
+
+/** CoverageCounts counts artifacts by the attestation outcome the registry
+ * serves for their latest version. The three outcomes sum to `artifacts`. */
+export interface CoverageCounts {
+  artifacts: number;
+  verified: number;
+  failed: number;
+  not_evaluated: number;
+}
+
+/** CoverageTotals is a set of counts with the counts of each type. */
+export interface CoverageTotals extends CoverageCounts {
+  by_type: Record<string, CoverageCounts>;
+}
+
+/** FailedArtifact is an artifact whose latest version the registry serves as
+ * failed, with the failure it serves. */
+export interface FailedArtifact {
+  id: string;
+  type: string;
+  version: string;
+  failure?: AttestationFailure;
+}
+
+/** LayerCoverage is one layer of the coverage report. `failed_artifacts` is
+ * in ascending order of ID. */
+export interface LayerCoverage extends CoverageTotals {
+  layer: string;
+  failed_artifacts: FailedArtifact[];
+}
+
+/** AttestationCoverage is the /v1/attestation_coverage response. `layers`
+ * holds each layer of the caller's effective view in precedence order. */
+export interface AttestationCoverage {
+  totals: CoverageTotals;
+  layers: LayerCoverage[];
+}
+
+/** coverageTotals fills the members a response left out, so a surface reads
+ * zero rather than undefined. */
+function coverageTotals(body: Partial<CoverageTotals> | undefined): CoverageTotals {
+  return {
+    artifacts: body?.artifacts ?? 0,
+    verified: body?.verified ?? 0,
+    failed: body?.failed ?? 0,
+    not_evaluated: body?.not_evaluated ?? 0,
+    by_type: body?.by_type ?? {},
+  };
+}
+
+/** attestationCoverage reads the §7.3.5 coverage report with the caller's
+ * identity, so every count covers only the artifacts the caller can see.
+ *
+ * Spec: §7.3.5 (Attestation coverage), §13.10 */
+export async function attestationCoverage(): Promise<AttestationCoverage> {
+  const body = await request<{ totals?: Partial<CoverageTotals>; layers?: Partial<LayerCoverage>[] | null }>(
+    paths.attestationCoverage,
+  );
+  return {
+    totals: coverageTotals(body.totals),
+    layers: (body.layers ?? []).map((entry) => ({
+      ...coverageTotals(entry),
+      layer: entry.layer ?? '',
+      failed_artifacts: entry.failed_artifacts ?? [],
+    })),
   };
 }
 

@@ -16,6 +16,7 @@
 
 import type { ReactNode } from 'react';
 
+import type { AttestationOutcome } from '../api';
 import { escapeControls, failureSentence } from '../attestation';
 
 /** OutcomeName is the outcome a badge states. `not_evaluated` is the outcome
@@ -71,6 +72,44 @@ export function OutcomeBadge({ outcome, short = false }: { outcome: OutcomeName;
     <span className={classes.join(' ')} data-outcome={outcome}>
       {!short && <span aria-hidden="true">{glyph[outcome]}</span>}
       {short ? shortText[outcome] : fullText[outcome]}
+    </span>
+  );
+}
+
+/**
+ * RowOutcome is the outcome mark of an artifact row in a list: the search
+ * results and the domain browser's rows, which read the outcome from the
+ * result or the notable entry. It draws the short badge for a verified or a
+ * failed outcome and nothing for an unchecked one, because a list where most
+ * rows carry "Not checked" buries the two outcomes a reader scans for.
+ *
+ * The short form drops the word that says what was checked, so the full form
+ * is on the mark's title and leads it for assistive technology. A failed
+ * outcome adds the sentence of its failure and its code to the title; the
+ * artifact viewer states them in full, linked to the troubleshooting page.
+ *
+ * Spec: §13.10, §7.2
+ */
+export function RowOutcome({ outcome }: { outcome: AttestationOutcome | undefined }) {
+  const name = outcomeName(outcome?.outcome);
+  if (name === 'not_evaluated') {
+    return null;
+  }
+  const failure = outcome?.failure;
+  const title =
+    name === 'failed'
+      ? [
+          fullText.failed,
+          failureSentence(failure?.code ?? '', failure?.constraint ?? ''),
+          failure?.code === undefined || failure.code === '' ? '' : escapeControls(failure.code),
+        ]
+          .filter((part) => part !== '')
+          .join('\n')
+      : fullText.verified;
+  return (
+    <span className="row-outcome" title={title} data-testid="row-outcome">
+      <span className="assistive-only">Attestation: </span>
+      <OutcomeBadge outcome={name} short />
     </span>
   );
 }
