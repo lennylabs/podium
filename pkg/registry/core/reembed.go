@@ -231,16 +231,24 @@ func (r *Registry) emitReembedProgress(ctx context.Context, done, total int, mod
 }
 
 // ReembedOne re-embeds a single (artifact_id, version). Used by the
-// `podium admin reembed --artifact <id>` path.
+// `podium admin reembed --artifact <id>` path. The request names no layer, so
+// it re-embeds the live row of the version in whichever layer holds it, which
+// the transitional unique index of the per-layer keys keeps to one row
+// (§13.4 Key migrations).
 func (r *Registry) ReembedOne(ctx context.Context, artifactID, version string) error {
 	if !r.vectorSearchActive() {
 		return ErrReembedUnavailable
 	}
-	m, err := r.store.GetManifest(ctx, r.TenantFor(ctx), artifactID, version)
+	rows, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
 	if err != nil {
 		return fmt.Errorf("reembed: get manifest: %w", err)
 	}
-	return r.embedAndUpsert(ctx, m)
+	for _, m := range rows {
+		if m.ArtifactID == artifactID && m.Version == version {
+			return r.embedAndUpsert(ctx, m)
+		}
+	}
+	return fmt.Errorf("reembed: get manifest: %w", store.ErrNotFound)
 }
 
 // RewriteServedVectors writes again, in tenantID, the vector of each version
@@ -261,8 +269,8 @@ func (r *Registry) RewriteServedVectors(ctx context.Context, tenantID string, ro
 	}
 	var failed []ReembedFailure
 	for _, v := range rows.Versions {
-		m, err := r.store.GetManifest(ctx, tenantID, v.ArtifactID, v.Version)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && m.Layer != v.Layer) {
+		m, err := r.store.GetManifest(ctx, tenantID, v.Layer, v.ArtifactID, v.Version)
+		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err == nil {

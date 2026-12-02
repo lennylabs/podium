@@ -45,7 +45,7 @@ func TestIngestCycles_LintFailedCycleKeepsItsClaim(t *testing.T) {
 			if got.err != nil || !got.res.Superseded || got.res.Accepted != 0 || got.res.Idempotent != 0 {
 				t.Errorf("older cycle = %+v, %v; want superseded before any write", got.res, got.err)
 			}
-			if _, err := stA.GetManifest(ctx, "t", "ops/gone", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+			if _, err := stA.GetManifest(ctx, "t", "team", "ops/gone", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("GetManifest(ops/gone) = %v, want it still removed", err)
 			}
 			if lc, err := stA.GetLayerConfig(ctx, "t", "team"); err != nil || lc.LastIngestedRef == "r1" {

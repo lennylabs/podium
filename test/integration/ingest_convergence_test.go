@@ -254,7 +254,7 @@ func assertSingleDurableManifest(t *testing.T, st store.Store, tenant, id, versi
 	t.Helper()
 	ctx := context.Background()
 
-	rec, err := st.GetManifest(ctx, tenant, id, version)
+	rec, err := st.GetManifest(ctx, tenant, "L", id, version)
 	if err != nil {
 		t.Fatalf("GetManifest after race: %v", err)
 	}
@@ -292,7 +292,7 @@ func assertSingleDurableManifest(t *testing.T, st store.Store, tenant, id, versi
 		rg.Add(1)
 		go func(r int) {
 			defer rg.Done()
-			got, err := st.GetManifest(ctx, tenant, id, version)
+			got, err := st.GetManifest(ctx, tenant, "L", id, version)
 			if err != nil {
 				t.Errorf("concurrent reader %d GetManifest: %v", r, err)
 				return
@@ -331,7 +331,7 @@ func contentHashIsACandidate(t *testing.T, hash string) bool {
 		}); err != nil {
 			t.Fatalf("probe ingest %d: %v", i, err)
 		}
-		rec, err := st.GetManifest(ctx, "probe", "x", "1.0.0")
+		rec, err := st.GetManifest(ctx, "probe", "L", "x", "1.0.0")
 		if err != nil {
 			t.Fatalf("probe GetManifest %d: %v", i, err)
 		}

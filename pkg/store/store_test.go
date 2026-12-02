@@ -25,10 +25,10 @@ func TestMemory_TenantIsolation(t *testing.T) {
 	if err := s.PutManifest(ctx, rec); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
-	if _, err := s.GetManifest(ctx, "b", "x", "1.0.0"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetManifest(ctx, "b", "", "x", "1.0.0"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expected ErrNotFound for tenant b, got %v", err)
 	}
-	if _, err := s.GetManifest(ctx, "a", "x", "1.0.0"); err != nil {
+	if _, err := s.GetManifest(ctx, "a", "", "x", "1.0.0"); err != nil {
 		t.Errorf("tenant a Get: %v", err)
 	}
 }

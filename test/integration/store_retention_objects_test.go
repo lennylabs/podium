@@ -221,22 +221,22 @@ func assertDeprecatedPurge(t *testing.T, st store.Store, legacyPin legacyPinFunc
 	if purged != 2 {
 		t.Errorf("purged %d versions, want 2 (both deprecated versions, the extends: parent included)", purged)
 	}
-	if _, err := st.GetManifest(ctx, tenant, idA, "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetManifest(ctx, tenant, "team", idA, "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("deprecated version %s@1.0.0 after purge: err = %v, want store.ErrNotFound", idA, err)
 	}
-	if _, err := st.GetManifest(ctx, tenant, idP, "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetManifest(ctx, tenant, "platform", idP, "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("deprecated extends: parent %s@1.0.0 after purge: err = %v, want store.ErrNotFound", idP, err)
 	}
 
 	// The non-deprecated successor A@2.0.0 survives.
-	if _, err := st.GetManifest(ctx, tenant, idA, "2.0.0"); err != nil {
+	if _, err := st.GetManifest(ctx, tenant, "team", idA, "2.0.0"); err != nil {
 		t.Errorf("non-deprecated successor %s@2.0.0 was wrongly purged: %v", idA, err)
 	}
 
 	// The child row stays in the store, because the purge removes deprecated
 	// versions only, and the registry treats it as retired: a load answers
 	// registry.not_found rather than resolving a parent.
-	if _, err := st.GetManifest(ctx, tenant, idC, "1.0.0"); err != nil {
+	if _, err := st.GetManifest(ctx, tenant, "team", idC, "1.0.0"); err != nil {
 		t.Errorf("child row %s@1.0.0 was removed by the purge: %v", idC, err)
 	}
 	reg := core.New(st, tenant, []layer.Layer{

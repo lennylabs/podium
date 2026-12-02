@@ -88,7 +88,7 @@ func TestErase_SQLitePurgesLayersAndRedactsAudit(t *testing.T) {
 	if _, err := st.GetLayerConfig(ctx, "t", "alice-personal"); err == nil {
 		t.Errorf("layer still visible after erase")
 	}
-	if _, err := st.GetManifest(ctx, "t", "skill/a", "1.0.0"); err == nil {
+	if _, err := st.GetManifest(ctx, "t", "alice-personal", "skill/a", "1.0.0"); err == nil {
 		t.Errorf("artifact still visible after erase")
 	}
 	// Layer recoverable within the §8.4 window (soft-delete, not hard-delete).
@@ -172,13 +172,13 @@ func TestErase_SQLiteTwoTenantsScopedToRoutedTenant(t *testing.T) {
 	if _, err := st.GetLayerConfig(ctx, "A", "alice-personal"); err == nil {
 		t.Errorf("A layer still visible after erase")
 	}
-	if _, err := st.GetManifest(ctx, "A", "skill/a", "1.0.0"); err == nil {
+	if _, err := st.GetManifest(ctx, "A", "alice-personal", "skill/a", "1.0.0"); err == nil {
 		t.Errorf("A artifact still visible after erase")
 	}
 	if _, err := st.GetLayerConfig(ctx, "B", "alice-personal"); err != nil {
 		t.Errorf("B layer purged by A's erase: %v", err)
 	}
-	if _, err := st.GetManifest(ctx, "B", "skill/a", "1.0.0"); err != nil {
+	if _, err := st.GetManifest(ctx, "B", "alice-personal", "skill/a", "1.0.0"); err != nil {
 		t.Errorf("B artifact purged by A's erase: %v", err)
 	}
 	assertAuditScopedTo(t, sinkPath, "A", "alice@acme.com")

@@ -636,7 +636,7 @@ func TestServerOps_RollbackBeforeFinalize(t *testing.T) {
 		t.Fatalf("re-open migrated Postgres: %v", err)
 	}
 	t.Cleanup(func() { _ = pg.Close() })
-	m, err := pg.GetManifest(context.Background(), lcDefaultOrgID(), rolledBackID, "2.0.0")
+	m, err := pg.GetManifest(context.Background(), lcDefaultOrgID(), "", rolledBackID, "2.0.0")
 	if err != nil {
 		t.Fatalf("store read of the rolled-back binary's row (scan-safety after legacy insert): %v", err)
 	}

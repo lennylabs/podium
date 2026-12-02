@@ -379,7 +379,7 @@ func TestPostgres_DropOrg_RemovesExactlyOneOrg(t *testing.T) {
 	if _, err := s.GetTenant(ctx, "orgb"); err != nil {
 		t.Errorf("GetTenant(orgb) after dropping org A = %v, want intact", err)
 	}
-	got, err := s.GetManifest(ctx, "orgb", "skill/b", "1.0.0")
+	got, err := s.GetManifest(ctx, "orgb", "team", "skill/b", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest(orgb) after dropping org A: %v", err)
 	}

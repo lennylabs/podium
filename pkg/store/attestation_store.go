@@ -205,8 +205,12 @@ type LinkFilter struct {
 	Digest     string
 }
 
-// VersionAttestations is the attestation write of one version.
+// VersionAttestations is the attestation write of one version. Layer is the
+// layer whose row holds the version: a link is keyed by the layer with the
+// artifact and version (§13.4 Key migrations), and the write applies only to
+// that layer's row.
 type VersionAttestations struct {
+	Layer      string
 	ArtifactID string
 	Version    string
 	// ReplaceLinks replaces every stored link of the version with Links.

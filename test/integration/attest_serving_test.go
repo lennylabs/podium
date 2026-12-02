@@ -312,7 +312,7 @@ func TestAttestServing_InvalidPolicyServesFailed(t *testing.T) {
 		o.Failure.Constraint != "unknown_instance" || o.Failure.Scope != "layer" || o.Failure.Requirement != nil {
 		t.Fatalf("outcome %+v failure %+v", o, o.Failure)
 	}
-	if rec, _ := f.st.GetManifest(ctx, "default", "finance/pay", "1.0.0"); rec.AttestationOutcome != store.OutcomeVerified {
+	if rec, _ := f.st.GetManifest(ctx, "default", "team", "finance/pay", "1.0.0"); rec.AttestationOutcome != store.OutcomeVerified {
 		t.Errorf("stored outcome %s", rec.AttestationOutcome)
 	}
 	if err := f.st.PutLayerConfig(ctx, valid); err != nil {
@@ -361,7 +361,7 @@ func TestAttestServing_RevalidationCoversTheMembers(t *testing.T) {
 	ctx := context.Background()
 	f := newServingFixture(t, store.NewMemory())
 	status, etag, first := f.revalidate(t, http.MethodGet, "")
-	rec, err := f.st.GetManifest(ctx, "default", "finance/pay", "1.0.0")
+	rec, err := f.st.GetManifest(ctx, "default", "team", "finance/pay", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

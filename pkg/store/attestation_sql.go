@@ -48,7 +48,8 @@ func attestationTableStmts(blob, ts string) []string {
 			verdict TEXT NOT NULL,
 			verified_under TEXT NOT NULL DEFAULT '',
 			linked_at ` + ts + ` NOT NULL,
-			PRIMARY KEY (tenant_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity)
+			layer_id TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (tenant_id, layer_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_artifact_attestations_digest
 			ON artifact_attestations(tenant_id, digest)`,
@@ -200,8 +201,8 @@ func (d attSQL) contributes(ctx context.Context, tx *sql.Tx, tenantID, layerID s
 	// takeover, so a takeover cannot commit between this read and the link
 	// insert and leave this layer's link on the admin-defined layer's version.
 	var owner string
-	err := tx.QueryRowContext(ctx, d.q(`SELECT layer FROM manifests WHERE tenant_id = ? AND artifact_id = ? AND version = ?`),
-		tenantID, v.ArtifactID, v.Version).Scan(&owner)
+	err := tx.QueryRowContext(ctx, d.q(`SELECT layer FROM manifests WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`),
+		tenantID, v.Layer, v.ArtifactID, v.Version).Scan(&owner)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("store: read the layer of %s@%s: %w", v.ArtifactID, v.Version, err)
 	}
@@ -261,21 +262,21 @@ func (d attSQL) insertBundle(ctx context.Context, tx *sql.Tx, tenantID string, b
 func (d attSQL) writeVersion(ctx context.Context, tx *sql.Tx, tenantID string, v VersionAttestations) ([]AttestationLink, error) {
 	if v.ReplaceLinks {
 		if _, err := tx.ExecContext(ctx, d.q(`
-			DELETE FROM artifact_attestations WHERE tenant_id = ? AND artifact_id = ? AND version = ?`),
-			tenantID, v.ArtifactID, v.Version); err != nil {
+			DELETE FROM artifact_attestations WHERE tenant_id = ? AND layer_id = ? AND artifact_id = ? AND version = ?`),
+			tenantID, v.Layer, v.ArtifactID, v.Version); err != nil {
 			return nil, err
 		}
 	}
 	for _, l := range v.Links {
 		l = normalizeLink(l)
 		if _, err := tx.ExecContext(ctx, d.q(`
-			INSERT INTO artifact_attestations (tenant_id, artifact_id, version, predicate_type, instance,
+			INSERT INTO artifact_attestations (tenant_id, layer_id, artifact_id, version, predicate_type, instance,
 				signer_issuer, signer_identity, digest, verdict, verified_under, linked_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (tenant_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (tenant_id, layer_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity)
 			DO UPDATE SET digest = excluded.digest, verdict = excluded.verdict,
 				verified_under = excluded.verified_under, linked_at = excluded.linked_at`),
-			tenantID, v.ArtifactID, v.Version, l.PredicateType, l.Instance, l.SignerIssuer, l.SignerIdentity,
+			tenantID, v.Layer, v.ArtifactID, v.Version, l.PredicateType, l.Instance, l.SignerIssuer, l.SignerIdentity,
 			l.Digest, l.Verdict, l.VerifiedUnder, d.tm(l.LinkedAt)); err != nil {
 			return nil, err
 		}
@@ -286,10 +287,10 @@ func (d attSQL) writeVersion(ctx context.Context, tx *sql.Tx, tenantID string, v
 		l.ArtifactID, l.Version = v.ArtifactID, v.Version
 		changed, err := rowsChanged(tx.ExecContext(ctx, d.q(`
 			UPDATE artifact_attestations SET verdict = ?, verified_under = ?, linked_at = ?
-			WHERE tenant_id = ? AND artifact_id = ? AND version = ? AND predicate_type = ? AND instance = ?
+			WHERE tenant_id = ? AND layer_id = ? AND artifact_id = ? AND version = ? AND predicate_type = ? AND instance = ?
 				AND signer_issuer = ? AND signer_identity = ? AND digest = ? AND verdict = ? AND verified_under = ?`),
 			l.Verdict, l.VerifiedUnder, d.tm(l.LinkedAt),
-			tenantID, v.ArtifactID, v.Version, l.PredicateType, l.Instance, l.SignerIssuer, l.SignerIdentity, l.Digest,
+			tenantID, v.Layer, v.ArtifactID, v.Version, l.PredicateType, l.Instance, l.SignerIssuer, l.SignerIdentity, l.Digest,
 			u.ReadVerdict, u.ReadVerifiedUnder))
 		if err != nil {
 			return nil, err
@@ -317,8 +318,8 @@ func (d attSQL) writeOutcome(ctx context.Context, tx *sql.Tx, tenantID string, v
 		evaluated = d.tm(*o.EvaluatedAt)
 	}
 	query := `UPDATE manifests SET attestation_outcome = ?, attestation_failure = ?, attestation_evaluated_at = ?
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?`
-	args := []any{o.Outcome, failure, evaluated, tenantID, v.ArtifactID, v.Version}
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`
+	args := []any{o.Outcome, failure, evaluated, tenantID, v.Layer, v.ArtifactID, v.Version}
 	if v.OutcomeIf != "" {
 		query += ` AND attestation_outcome = ?`
 		args = append(args, v.OutcomeIf)
@@ -460,8 +461,8 @@ func (d attSQL) replaceRoot(ctx context.Context, ex sqlExec, prev *RootRecord, n
 // Spec: §4.7.11 (Attestation storage), §8.4
 var sweepStmts = []string{
 	`DELETE FROM artifact_attestations WHERE NOT EXISTS (SELECT 1 FROM manifests m
-		WHERE m.tenant_id = artifact_attestations.tenant_id AND m.artifact_id = artifact_attestations.artifact_id
-			AND m.version = artifact_attestations.version)`,
+		WHERE m.tenant_id = artifact_attestations.tenant_id AND m.layer = artifact_attestations.layer_id
+			AND m.artifact_id = artifact_attestations.artifact_id AND m.version = artifact_attestations.version)`,
 	`DELETE FROM attestations WHERE NOT EXISTS (SELECT 1 FROM artifact_attestations l
 		WHERE l.tenant_id = attestations.tenant_id AND l.digest = attestations.digest)`,
 }

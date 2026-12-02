@@ -16,7 +16,7 @@ type digestFailStore struct {
 	sets int
 }
 
-func (d *digestFailStore) SetPackageDigest(context.Context, string, string, string, string, string) error {
+func (d *digestFailStore) SetPackageDigest(context.Context, string, string, string, string, string, string) error {
 	d.sets++
 	return errors.New("store down")
 }
@@ -65,7 +65,7 @@ func TestIngest_UnchangedVersionGainsItsPackageDigest(t *testing.T) {
 	}
 	first := rowDigests(t, st)
 	for _, r := range first {
-		if err := st.SetPackageDigest(ctx, "t", r.ArtifactID, r.Version, r.ContentHash, ""); err != nil {
+		if err := st.SetPackageDigest(ctx, "t", "L", r.ArtifactID, r.Version, r.ContentHash, ""); err != nil {
 			t.Fatalf("clear %s: %v", r.ArtifactID, err)
 		}
 	}

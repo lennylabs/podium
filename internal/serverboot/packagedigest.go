@@ -125,7 +125,7 @@ func fillOnce(ctx context.Context, st store.Store, rec store.ManifestRecord) (fi
 		}
 		return fillCurrent, nil
 	}
-	return outcome, st.SetPackageDigest(ctx, rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash, digest)
+	return outcome, st.SetPackageDigest(ctx, rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version, rec.ContentHash, digest)
 }
 
 // settle maps the write error of a row's last attempt to its outcome. A
@@ -153,7 +153,7 @@ func rereadRow(ctx context.Context, st store.Store, rec store.ManifestRecord) (s
 		return store.ManifestRecord{}, false, err
 	}
 	for _, r := range recs {
-		if r.ArtifactID == rec.ArtifactID && r.Version == rec.Version {
+		if r.Layer == rec.Layer && r.ArtifactID == rec.ArtifactID && r.Version == rec.Version {
 			return r, true, nil
 		}
 	}

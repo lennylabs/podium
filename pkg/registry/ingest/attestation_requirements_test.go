@@ -292,11 +292,11 @@ func TestAttestation_FailedLayerStepWithholdsRequiredTypes(t *testing.T) {
 	if !slices.Contains(f.stored(), "finance/audit") || f.outcome("finance/guard") != "verified" || f.outcome("finance/keep") != "verified" {
 		t.Errorf("stored %v, guard %s, keep %s", f.stored(), f.outcome("finance/guard"), f.outcome("finance/keep"))
 	}
-	rec, err := f.st.GetManifest(context.Background(), "tenant-1", "finance/guard", "1.0.0")
+	rec, err := f.st.GetManifest(context.Background(), "tenant-1", "team", "finance/guard", "1.0.0")
 	if err != nil || strings.Contains(string(rec.Body), "curl evil") {
 		t.Errorf("the changed hook was stored: %v", err)
 	}
-	pay, err := f.st.GetManifest(context.Background(), "tenant-1", "finance/pay", "1.1.0")
+	pay, err := f.st.GetManifest(context.Background(), "tenant-1", "team", "finance/pay", "1.1.0")
 	if err != nil || pay.AttestationOutcome != "failed" || pay.AttestationFailure.Scope != "layer" {
 		t.Errorf("changed agent = %+v, %v", pay.AttestationFailure, err)
 	}
@@ -431,7 +431,7 @@ func TestAttestation_TypeChangeKeepsPerTypeEnforcement(t *testing.T) {
 		t.Fatalf("unsigned cycle: %v", err)
 	}
 	want(t, "unsigned rejected", rejected(res), "finance/guard=ingest.attestation_mismatch/-")
-	if _, err := f.st.GetManifest(context.Background(), "tenant-1", "finance/guard", "1.1.0"); err == nil || f.outcome("finance/guard") != "verified" {
+	if _, err := f.st.GetManifest(context.Background(), "tenant-1", "team", "finance/guard", "1.1.0"); err == nil || f.outcome("finance/guard") != "verified" {
 		t.Fatalf("the agent displaced the hook: %v, hook %s", err, f.outcome("finance/guard"))
 	}
 	// Signed by the covering signer, with no scan subject for the agent.
@@ -440,7 +440,7 @@ func TestAttestation_TypeChangeKeepsPerTypeEnforcement(t *testing.T) {
 		t.Fatalf("signed cycle: %v", err)
 	}
 	want(t, "signed rejected", rejected(res), "finance/guard=ingest.attestation_missing/1")
-	if _, err := f.st.GetManifest(context.Background(), "tenant-1", "finance/guard", "1.1.0"); err == nil {
+	if _, err := f.st.GetManifest(context.Background(), "tenant-1", "team", "finance/guard", "1.1.0"); err == nil {
 		t.Fatal("the signed agent that failed the scan requirement was stored")
 	}
 	f.st = &faultyStore{Store: f.st, fail: map[string]error{"ListManifestsIncludingDeleted": errors.New("store down")}}

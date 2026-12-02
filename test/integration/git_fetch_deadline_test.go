@@ -79,7 +79,7 @@ func TestGitFetchDeadline_TimedOutCycleLeavesTheLayerServed(t *testing.T) {
 			if res != nil && len(res.Removed) != 0 {
 				t.Errorf("timed-out cycle removed %v, want nothing", res.Removed)
 			}
-			if _, err := st.GetManifest(ctx, "t", "a", "1.0.0"); err != nil {
+			if _, err := st.GetManifest(ctx, "t", "team", "a", "1.0.0"); err != nil {
 				t.Errorf("GetManifest(a) = %v, want a still served after the timed-out cycle", err)
 			}
 			if lc, err := st.GetLayerConfig(ctx, "t", "team"); err != nil || lc.LastIngestedRef != "r0" {

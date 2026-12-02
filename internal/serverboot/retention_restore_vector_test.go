@@ -100,7 +100,7 @@ func TestStoreRetention_RewritesVectorsOfRowsStoredAgainMidSweep(t *testing.T) {
 	r := storeRetention{st: f.st, vec: f.vec, rewrite: reg, layerWindow: 30 * 24 * time.Hour}
 	r.runOnce(context.Background())
 
-	if _, err := f.st.GetManifest(context.Background(), "t", "live/a", "1.0.0"); err != nil {
+	if _, err := f.st.GetManifest(context.Background(), "t", "live", "live/a", "1.0.0"); err != nil {
 		t.Fatalf("control: the version stored again is not served: %v", err)
 	}
 	keys := f.vectorKeys(t)
@@ -123,7 +123,7 @@ func TestStoreRetention_LogsAVectorItCannotWriteAgain(t *testing.T) {
 	logs := captureLog(t)
 	r.runOnce(context.Background())
 
-	if _, err := f.st.GetManifest(context.Background(), "t", "live/a", "1.0.0"); err != nil {
+	if _, err := f.st.GetManifest(context.Background(), "t", "live", "live/a", "1.0.0"); err != nil {
 		t.Fatalf("the version stored again is not served: %v", err)
 	}
 	out := logs.String()
@@ -220,7 +220,7 @@ func TestStoreRetention_RewritesOnEveryPurgeOutcome(t *testing.T) {
 			r := storeRetention{st: st, vec: vec, rewrite: reg, layerWindow: 30 * 24 * time.Hour, shutdownDeadline: (&backgroundWriters{timeout: 5 * time.Second}).deadline}
 			r.purgeExpiredRemovals(ctx, time.Now().UTC().Add(-30*24*time.Hour))
 
-			if _, err := st.GetManifest(bg, "t", "live/a", "1.0.0"); err != nil {
+			if _, err := st.GetManifest(bg, "t", "live", "live/a", "1.0.0"); err != nil {
 				t.Fatalf("control: live/a is not served: %v", err)
 			}
 			got, err := vec.Query(bg, "t", unit, 10, vector.Layers("live"))

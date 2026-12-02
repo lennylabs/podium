@@ -92,8 +92,14 @@ func storedRow(t *testing.T, st *store.SQLite, id string) (store.ManifestRecord,
 		t.Fatalf("list tenants: %v", err)
 	}
 	for _, tenant := range tenants {
-		if rec, err := st.GetManifest(context.Background(), tenant.ID, id, "1.0.0"); err == nil {
-			return rec, true
+		rows, err := st.ListManifests(context.Background(), tenant.ID)
+		if err != nil {
+			t.Fatalf("list manifests: %v", err)
+		}
+		for _, rec := range rows {
+			if rec.ArtifactID == id && rec.Version == "1.0.0" {
+				return rec, true
+			}
 		}
 	}
 	return store.ManifestRecord{}, false

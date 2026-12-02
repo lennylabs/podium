@@ -8,8 +8,9 @@ import (
 )
 
 // refusingTakeStore stores a user-defined layer's row at the placed version
-// and refuses the first takeover with an immutability refusal, as a user put
-// that commits after the store's last takeover round does.
+// and refuses the first takeover as the store refuses a put of a version
+// another layer holds, as a user put that commits after the store's last
+// takeover round does.
 type refusingTakeStore struct {
 	store.Store
 	refused bool
@@ -24,7 +25,7 @@ func (s *refusingTakeStore) TakeArtifact(ctx context.Context, tenantID, artifact
 		if err := s.PutManifest(ctx, racing); err != nil {
 			return nil, err
 		}
-		return nil, store.ErrImmutableViolation
+		return nil, store.ErrVersionHeldByOtherLayer
 	}
 	return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending, claim)
 }

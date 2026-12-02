@@ -289,26 +289,39 @@ func (s *Memory) ListVectorPendingKeys(_ context.Context, tenantID string) ([]Ve
 	var out []VectorPendingKey
 	for _, p := range s.vectorPending {
 		if p.TenantID == tenantID {
-			out = append(out, VectorPendingKey{ArtifactID: p.ArtifactID, Version: p.Version})
+			out = append(out, VectorPendingKey{Layer: p.Layer, ArtifactID: p.ArtifactID, Version: p.Version})
 		}
 	}
 	return out, nil
 }
 
+// pendingLocked returns the outbox row of the key, which includes its layer.
+// The map is keyed by tenant, artifact, and version, as the transitional
+// unique index keys the SQL outbox, so a row of another layer is not the
+// key's row. The caller holds s.mu.
+//
+// Spec: §13.4 (Key migrations)
+func (s *Memory) pendingLocked(tenantID, layerID, artifactID, version string) (VectorPending, bool) {
+	p, ok := s.vectorPending[mkey(tenantID, artifactID, version)]
+	return p, ok && p.Layer == layerID
+}
+
 // MarkVectorPendingDone removes a drained outbox row.
-func (s *Memory) MarkVectorPendingDone(_ context.Context, tenantID, artifactID, version string) error {
+func (s *Memory) MarkVectorPendingDone(_ context.Context, tenantID, layerID, artifactID, version string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.vectorPending, mkey(tenantID, artifactID, version))
+	if _, ok := s.pendingLocked(tenantID, layerID, artifactID, version); ok {
+		delete(s.vectorPending, mkey(tenantID, artifactID, version))
+	}
 	return nil
 }
 
 // MarkVectorPendingRetry records a failed drain attempt with backoff.
-func (s *Memory) MarkVectorPendingRetry(_ context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
+func (s *Memory) MarkVectorPendingRetry(_ context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := mkey(tenantID, artifactID, version)
-	p, ok := s.vectorPending[key]
+	p, ok := s.pendingLocked(tenantID, layerID, artifactID, version)
 	if !ok {
 		return nil
 	}
@@ -324,11 +337,11 @@ func (s *Memory) MarkVectorPendingRetry(_ context.Context, tenantID, artifactID,
 // unregistered layer.
 //
 // Spec: §4.7
-func (s *Memory) MarkVectorPendingHeld(_ context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error {
+func (s *Memory) MarkVectorPendingHeld(_ context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := mkey(tenantID, artifactID, version)
-	p, ok := s.vectorPending[key]
+	p, ok := s.pendingLocked(tenantID, layerID, artifactID, version)
 	if !ok {
 		return nil
 	}
@@ -359,12 +372,17 @@ func (s *Memory) VectorOutboxStats(_ context.Context) (int, time.Time, error) {
 	return depth, oldest, nil
 }
 
-// GetManifest returns the manifest or ErrNotFound.
-func (s *Memory) GetManifest(_ context.Context, tenantID, artifactID, version string) (ManifestRecord, error) {
+// GetManifest returns the manifest or ErrNotFound. The manifests map is keyed
+// by tenant, artifact, and version, which models the per-layer key together
+// with the transitional unique index over tenant, artifact, and version, so a
+// row of another layer is not the requested copy.
+//
+// Spec: §13.4 (Key migrations)
+func (s *Memory) GetManifest(_ context.Context, tenantID, layerID, artifactID, version string) (ManifestRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.manifests[mkey(tenantID, artifactID, version)]
-	if !ok || rec.DeletedAt != nil || s.layerUnregisteredLocked(tenantID, rec.Layer) {
+	if !ok || rec.Layer != layerID || rec.DeletedAt != nil || s.layerUnregisteredLocked(tenantID, rec.Layer) {
 		// A soft-deleted manifest, and one of an unregistered layer, is
 		// hidden from normal reads (§8.4).
 		return ManifestRecord{}, ErrNotFound
@@ -386,11 +404,11 @@ func (s *Memory) layerUnregisteredLocked(tenantID, layerID string) bool {
 // compare-and-swap the Store interface documents. It reaches a soft-deleted
 // row, because the §13.4 migration rewrites the rows a restore would bring
 // back.
-func (s *Memory) RehashManifest(_ context.Context, tenantID, artifactID, version, oldHash, oldSignature, newHash, signature string) error {
+func (s *Memory) RehashManifest(_ context.Context, tenantID, layerID, artifactID, version, oldHash, oldSignature, newHash, signature string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.manifests[mkey(tenantID, artifactID, version)]
-	if !ok {
+	if !ok || rec.Layer != layerID {
 		return ErrNotFound
 	}
 	if rec.ContentHash != oldHash || rec.Signature != oldSignature {
@@ -405,12 +423,12 @@ func (s *Memory) RehashManifest(_ context.Context, tenantID, artifactID, version
 // SetPackageDigest stores one row's package digest under the content-hash
 // condition the Store interface documents. It reaches a soft-deleted row,
 // because the §13.4 fill covers the rows a restore would bring back.
-func (s *Memory) SetPackageDigest(_ context.Context, tenantID, artifactID, version, contentHash, digest string) error {
+func (s *Memory) SetPackageDigest(_ context.Context, tenantID, layerID, artifactID, version, contentHash, digest string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := mkey(tenantID, artifactID, version)
 	rec, ok := s.manifests[key]
-	if !ok {
+	if !ok || rec.Layer != layerID {
 		return ErrNotFound
 	}
 	if rec.ContentHash != contentHash {
@@ -455,11 +473,17 @@ func (s *Memory) SetDataMigrationApplied(_ context.Context, name string, applied
 }
 
 func (s *Memory) listManifests(tenantID string, includeDeleted bool) ([]ManifestRecord, error) {
+	return s.selectManifests(tenantID, includeDeleted, func(ManifestRecord) bool { return true }), nil
+}
+
+// selectManifests returns the tenant's rows that keep admits, live rows only
+// unless includeDeleted, ordered by artifact ID, version, and layer.
+func (s *Memory) selectManifests(tenantID string, includeDeleted bool, keep func(ManifestRecord) bool) []ManifestRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []ManifestRecord
 	for _, rec := range s.manifests {
-		if rec.TenantID == tenantID && (includeDeleted || (rec.DeletedAt == nil && !s.layerUnregisteredLocked(tenantID, rec.Layer))) {
+		if rec.TenantID == tenantID && keep(rec) && (includeDeleted || (rec.DeletedAt == nil && !s.layerUnregisteredLocked(tenantID, rec.Layer))) {
 			out = append(out, rec)
 		}
 	}
@@ -467,9 +491,12 @@ func (s *Memory) listManifests(tenantID string, includeDeleted bool) ([]Manifest
 		if out[i].ArtifactID != out[j].ArtifactID {
 			return out[i].ArtifactID < out[j].ArtifactID
 		}
-		return out[i].Version < out[j].Version
+		if out[i].Version != out[j].Version {
+			return out[i].Version < out[j].Version
+		}
+		return out[i].Layer < out[j].Layer
 	})
-	return out, nil
+	return out
 }
 
 // PurgeDeprecatedManifests removes deprecated versions whose

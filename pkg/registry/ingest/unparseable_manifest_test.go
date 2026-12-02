@@ -116,7 +116,7 @@ func TestIngest_NestedMetadataAccepted(t *testing.T) {
 	if res.Accepted != 1 || len(res.Rejected) != 0 || len(res.LintFailures) != 0 {
 		t.Fatalf("result = %+v, want the nested-metadata skill accepted", res)
 	}
-	rec, err := st.GetManifest(context.Background(), erTenant, "ops/nested", "1.0.0")
+	rec, err := st.GetManifest(context.Background(), erTenant, "team", "ops/nested", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}

@@ -53,7 +53,7 @@ func checkHeldRows(t *testing.T, ob heldOutbox, tenant string, checkOldest bool)
 	put("team/old", old)
 	put("team/young", young)
 	want("queued", 2, old)
-	if err := ob.MarkVectorPendingHeld(ctx, tenant, "team/old", "1.0.0", young, "held"); err != nil {
+	if err := ob.MarkVectorPendingHeld(ctx, tenant, "team", "team/old", "1.0.0", young, "held"); err != nil {
 		t.Fatal(err)
 	}
 	want("held", 1, young)
@@ -67,11 +67,11 @@ func checkHeldRows(t *testing.T, ob heldOutbox, tenant string, checkOldest bool)
 	if !held {
 		t.Errorf("held row not listed for the drain with its attempt and reason: %+v", rows)
 	}
-	if err := ob.MarkVectorPendingRetry(ctx, tenant, "team/old", "1.0.0", young, "failed"); err != nil {
+	if err := ob.MarkVectorPendingRetry(ctx, tenant, "team", "team/old", "1.0.0", young, "failed"); err != nil {
 		t.Fatal(err)
 	}
 	want("retried", 2, old)
-	if err := ob.MarkVectorPendingHeld(ctx, tenant, "team/old", "1.0.0", young, "held"); err != nil {
+	if err := ob.MarkVectorPendingHeld(ctx, tenant, "team", "team/old", "1.0.0", young, "held"); err != nil {
 		t.Fatal(err)
 	}
 	// Unregistering the layer soft-deletes the manifest; ingesting it again
@@ -82,7 +82,7 @@ func checkHeldRows(t *testing.T, ob heldOutbox, tenant string, checkOldest bool)
 	put("team/old", old)
 	want("re-enqueued", 2, old)
 	for _, id := range []string{"team/old", "team/young"} {
-		_ = ob.MarkVectorPendingDone(ctx, tenant, id, "1.0.0")
+		_ = ob.MarkVectorPendingDone(ctx, tenant, "team", id, "1.0.0")
 	}
 }
 

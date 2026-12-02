@@ -625,7 +625,7 @@ func planAttestations(ctx context.Context, src store.Store, tenantID string, man
 		for _, l := range ls {
 			linked[l.Digest] = true
 		}
-		w.Versions = append(w.Versions, store.VersionAttestations{ArtifactID: m.ArtifactID, Version: m.Version, ReplaceLinks: true, Links: ls})
+		w.Versions = append(w.Versions, store.VersionAttestations{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version, ReplaceLinks: true, Links: ls})
 	}
 	for _, b := range bundles {
 		if linked[b.Digest] {

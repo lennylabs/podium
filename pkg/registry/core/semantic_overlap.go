@@ -397,21 +397,23 @@ type pendingOverlap struct {
 // storeOverlap stores the overlap records of p, one for each peer, whatever
 // its similarity, owned by p's artifact and stamped now; the store replaces
 // only the records that artifact owns and records the computation's version
-// and model. It returns errOverlapSuperseded when the store refuses the
-// computation because a computation of another version stored after now.
+// and model. Each record names the layers of the owner's row and, from
+// served, of the peer's served row, which the per-layer keys store it under.
+// It returns errOverlapSuperseded when the store refuses the computation
+// because a computation of another version stored after now.
 //
-// Spec: §7.3.1
-func (r *Registry) storeOverlap(ctx context.Context, p pendingOverlap, now time.Time) error {
+// Spec: §7.3.1, §13.4 (Key migrations)
+func (r *Registry) storeOverlap(ctx context.Context, p pendingOverlap, now time.Time, served map[string]store.ManifestRecord) error {
 	model := r.overlapModel()
 	recs := make([]store.OverlapRecord, 0, len(p.peers))
 	for _, peer := range p.peers {
 		recs = append(recs, store.OverlapRecord{
-			Owner: p.rec.ArtifactID, OwnerVersion: p.rec.Version,
-			Peer: peer.artifactID, PeerVersion: peer.version,
+			OwnerLayer: p.rec.Layer, Owner: p.rec.ArtifactID, OwnerVersion: p.rec.Version,
+			PeerLayer: servedLayer(served, peer.artifactID, peer.version), Peer: peer.artifactID, PeerVersion: peer.version,
 			Similarity: clampSimilarity(peer.similarity), ModelID: model, ComputedAt: now,
 		})
 	}
-	comp := store.OverlapComputation{ArtifactID: p.rec.ArtifactID, Version: p.rec.Version, ModelID: model, ComputedAt: now}
+	comp := store.OverlapComputation{Layer: p.rec.Layer, ArtifactID: p.rec.ArtifactID, Version: p.rec.Version, ModelID: model, ComputedAt: now}
 	err := r.store.ReplaceOverlapRecords(ctx, r.TenantFor(ctx), comp, recs)
 	if errors.Is(err, store.ErrOverlapSuperseded) {
 		return fmt.Errorf("%w: %s@%s", errOverlapSuperseded, p.rec.ArtifactID, p.rec.Version)
@@ -420,6 +422,15 @@ func (r *Registry) storeOverlap(ctx context.Context, p pendingOverlap, now time.
 		return fmt.Errorf("store overlap records for %s: %w", p.rec.ArtifactID, err)
 	}
 	return nil
+}
+
+// servedLayer returns the layer of the served row of id when served holds it
+// at version, and the empty layer otherwise.
+func servedLayer(served map[string]store.ManifestRecord, id, version string) string {
+	if m, ok := served[id]; ok && m.Version == version {
+		return m.Layer
+	}
+	return ""
 }
 
 // servedArtifacts returns the current served version (§4.7.6) of every
@@ -561,7 +572,7 @@ func (r *Registry) storeOverlapChunk(ctx context.Context, pending []pendingOverl
 			log.Printf("%s: skipped %s@%s: the version is no longer served", lint.SemanticOverlapCode, p.rec.ArtifactID, p.rec.Version)
 			continue
 		}
-		err := r.storeOverlap(ctx, p, now)
+		err := r.storeOverlap(ctx, p, now, current)
 		if errors.Is(err, errOverlapSuperseded) {
 			log.Printf("%s: skipped: %v", lint.SemanticOverlapCode, err)
 			continue

@@ -5,16 +5,14 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/ingest"
 	"github.com/lennylabs/podium/pkg/store"
 )
 
 // racingStore stores row, a row of another layer, the first time the cycle
-// reads the key row names: after the listing for a lookup made by the
-// pre-check (onGet false is the listing), or in place of the pre-check's
-// answer (onGet true), which is a concurrent ingest that commits between the
-// pre-check and the commit.
+// reads the key row names: after the listing (onGet false), or after the
+// pre-check's read of the artifact's rows (onGet true), which is a concurrent
+// ingest that commits between the pre-check and the commit.
 type racingStore struct {
 	store.Store
 	row   store.ManifestRecord
@@ -31,22 +29,21 @@ func (s *racingStore) ListManifestsIncludingDeleted(ctx context.Context, tenantI
 	return rows, err
 }
 
-func (s *racingStore) GetManifest(ctx context.Context, tenantID, artifactID, version string) (store.ManifestRecord, error) {
-	if s.onGet && !s.done && artifactID == s.row.ArtifactID && version == s.row.Version {
+func (s *racingStore) ListManifestsInLayers(ctx context.Context, tenantID string, layerIDs []string, artifactID string) ([]store.ManifestRecord, error) {
+	rows, err := s.Store.ListManifestsInLayers(ctx, tenantID, layerIDs, artifactID)
+	if err == nil && s.onGet && !s.done && artifactID == s.row.ArtifactID {
 		s.done = true
-		if err := s.PutManifest(ctx, s.row); err != nil {
-			return store.ManifestRecord{}, err
-		}
-		return store.ManifestRecord{}, store.ErrNotFound
+		err = s.PutManifest(ctx, s.row)
 	}
-	return s.Store.GetManifest(ctx, tenantID, artifactID, version)
+	return rows, err
 }
 
-// Spec: §7.3.1 (A version another layer holds), §4.6 (Collisions) — a row of
-// another layer that a concurrent ingest stores at the cycle's version, found
-// by the pre-check or by the commit, answers an authored version with the
-// collision rejection, which carries no hash of that row. A registry-assigned
-// version is assigned again and stored.
+// Spec: §7.3.1 (A version another layer holds), §13.4 (Key migrations) — a
+// row of another layer that a concurrent ingest stores at the cycle's version
+// after the cycle listed the rows refuses the commit through the transitional
+// unique index, which answers an authored version with a concurrent conflict
+// that carries no hash of that row. A registry-assigned version is assigned
+// again and stored.
 func TestIngest_VersionTakenByAnotherLayerConcurrently(t *testing.T) {
 	t.Parallel()
 	other := store.ManifestRecord{TenantID: "tenant-1", Layer: "other", Type: "agent", ContentHash: "sha256:other"}
@@ -57,9 +54,9 @@ func TestIngest_VersionTakenByAnotherLayerConcurrently(t *testing.T) {
 		want    string
 	}{
 		"authored, pre-check": {files: fstest.MapFS{"ops/a/ARTIFACT.md": {Data: []byte(agentArtifact("a"))}},
-			id: "ops/a", ver: "1.0.0", want: "rejected"},
+			id: "ops/a", ver: "1.0.0", want: "concurrent"},
 		"authored, commit": {files: fstest.MapFS{"ops/a/ARTIFACT.md": {Data: []byte(agentArtifact("a"))}},
-			id: "ops/a", ver: "1.0.0", onGet: true, want: "rejected"},
+			id: "ops/a", ver: "1.0.0", onGet: true, want: "concurrent"},
 		"assigned, pre-check": {files: fstest.MapFS{"ops/s/SKILL.md": {Data: []byte(skillBody("s"))}},
 			id: "ops/s", ver: "0.0.0-auto.0", want: "0.0.0-auto.1"},
 	} {
@@ -71,15 +68,13 @@ func TestIngest_VersionTakenByAnotherLayerConcurrently(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Ingest: %v", err)
 			}
-			if len(res.Conflicts) != 0 {
-				t.Fatalf("Conflicts = %+v, want none", res.Conflicts)
-			}
-			got := "rejected"
-			if res.Accepted == 1 && len(res.Ingested) == 1 {
+			got := "unexpected"
+			switch {
+			case res.Accepted == 1 && len(res.Ingested) == 1 && len(res.Conflicts) == 0:
 				got = res.Ingested[0].Version
-			} else if len(res.Rejected) != 1 || res.Rejected[0].Code != "ingest.collision" ||
-				res.Rejected[0].Reason != (layer.Collision{ArtifactID: tc.id}).Reason() {
-				got = "unexpected"
+			case len(res.Conflicts) == 1 && res.Conflicts[0].Concurrent && res.Conflicts[0].OldHash == "" &&
+				!res.Conflicts[0].Removed && len(res.Rejected) == 0:
+				got = "concurrent"
 			}
 			if got != tc.want {
 				t.Errorf("result = %+v, want %s", res, tc.want)

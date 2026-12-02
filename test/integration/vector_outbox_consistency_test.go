@@ -132,12 +132,12 @@ func drainOutboxOnce(t *testing.T, ctx context.Context, ob store.VectorOutbox, v
 		err := drainOneRow(ctx, vec, emb, p)
 		if err != nil {
 			backoff := backoffFor(base, p.Attempts)
-			if e := ob.MarkVectorPendingRetry(ctx, p.TenantID, p.ArtifactID, p.Version, now.Add(backoff), err.Error()); e != nil {
+			if e := ob.MarkVectorPendingRetry(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version, now.Add(backoff), err.Error()); e != nil {
 				t.Fatalf("MarkVectorPendingRetry: %v", e)
 			}
 			continue
 		}
-		if e := ob.MarkVectorPendingDone(ctx, p.TenantID, p.ArtifactID, p.Version); e != nil {
+		if e := ob.MarkVectorPendingDone(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version); e != nil {
 			t.Fatalf("MarkVectorPendingDone: %v", e)
 		}
 	}

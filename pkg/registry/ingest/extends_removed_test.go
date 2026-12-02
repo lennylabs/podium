@@ -156,8 +156,14 @@ func erAssertNotIngested(t *testing.T, res *ingest.Result, id string) {
 // erAssertNotStored fails unless id@ver is absent from the store.
 func erAssertNotStored(t *testing.T, st store.Store, id, ver string) {
 	t.Helper()
-	if _, err := st.GetManifest(context.Background(), erTenant, id, ver); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("GetManifest(%s@%s) err = %v, want store.ErrNotFound", id, ver, err)
+	rows, err := st.ListManifests(context.Background(), erTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.ArtifactID == id && r.Version == ver {
+			t.Errorf("%s@%s is stored in layer %q, want it absent", id, ver, r.Layer)
+		}
 	}
 }
 
@@ -461,7 +467,7 @@ func TestIngest_SkillMDExtendsKeyIsServed(t *testing.T) {
 	}
 	reg := erRegistry(st, "team")
 	for id, ver := range want {
-		if _, err := st.GetManifest(context.Background(), erTenant, id, ver); err != nil {
+		if _, err := st.GetManifest(context.Background(), erTenant, "team", id, ver); err != nil {
 			t.Errorf("GetManifest(%s@%s): %v", id, ver, err)
 		}
 		erAssertServes(t, reg, id, "", ver)

@@ -166,7 +166,7 @@ func (e *psEnv) rows(t *testing.T, id string) []store.ManifestRecord {
 // row returns the non-deleted stored row id@v.
 func (e *psEnv) row(t *testing.T, id, v string) store.ManifestRecord {
 	t.Helper()
-	m, err := e.st.GetManifest(context.Background(), psTenant, id, v)
+	m, err := e.st.GetManifest(context.Background(), psTenant, "L", id, v)
 	if err != nil {
 		t.Fatalf("GetManifest %s@%s: %v", id, v, err)
 	}

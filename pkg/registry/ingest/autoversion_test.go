@@ -52,26 +52,27 @@ func avRow(layerID, v, hash string, at time.Time) store.ManifestRecord {
 	}
 }
 
-// interveningStore wraps a store and runs a hook before each GetManifest,
-// PutManifestClaimed, and ListManifestsIncludingDeleted, so a test can place a
-// competing row between the ingest's listing and its write deterministically,
-// as a concurrent ingest would. Ingest calls the store from one goroutine, so
-// the counters need no lock.
+// interveningStore wraps a store and runs a hook before each read of the
+// pre-check (ListManifestsInLayers), PutManifestClaimed, and
+// ListManifestsIncludingDeleted, so a test can place a competing row between
+// the ingest's listing and its write deterministically, as a concurrent
+// ingest would. Ingest calls the store from one goroutine, so the counters
+// need no lock.
 type interveningStore struct {
 	store.Store
-	beforeGet  func(ctx context.Context, id, v string)
+	beforeGet  func(ctx context.Context, id string)
 	beforePut  func(ctx context.Context, mr store.ManifestRecord) error
 	beforeList func(call int) error
 	gets, puts int
 	lists      int
 }
 
-func (s *interveningStore) GetManifest(ctx context.Context, tenantID, id, v string) (store.ManifestRecord, error) {
+func (s *interveningStore) ListManifestsInLayers(ctx context.Context, tenantID string, layerIDs []string, id string) ([]store.ManifestRecord, error) {
 	s.gets++
 	if s.beforeGet != nil {
-		s.beforeGet(ctx, id, v)
+		s.beforeGet(ctx, id)
 	}
-	return s.Store.GetManifest(ctx, tenantID, id, v)
+	return s.Store.ListManifestsInLayers(ctx, tenantID, layerIDs, id)
 }
 
 func (s *interveningStore) PutManifest(ctx context.Context, mr store.ManifestRecord) error {
@@ -121,7 +122,7 @@ func avIngest(t *testing.T, st store.Store, layerID string, files fstest.MapFS) 
 // assertStoredHash fails unless x@v is stored with hash.
 func assertStoredHash(t *testing.T, st store.Store, v, hash string) {
 	t.Helper()
-	got, err := st.GetManifest(context.Background(), avTenant, "x", v)
+	got, err := st.GetManifest(context.Background(), avTenant, "L", "x", v)
 	if err != nil {
 		t.Fatalf("GetManifest x@%s: %v", v, err)
 	}
@@ -166,7 +167,7 @@ func TestIngest_AutoVersionLifecycle(t *testing.T) {
 		t.Fatalf("changed ingest = %+v, want x@0.0.0-auto.1 accepted", res)
 	}
 	assertDuplicateRejection(t, avIngest(t, st, "L", avPlainFS(first)))
-	if _, err := st.GetManifest(context.Background(), avTenant, "x", "0.0.0-auto.2"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetManifest(context.Background(), avTenant, "L", "x", "0.0.0-auto.2"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("revert stored x@0.0.0-auto.2 (err=%v), want no row", err)
 	}
 }
@@ -179,9 +180,9 @@ func TestIngest_AutoVersionPreCheckConflictRederives(t *testing.T) {
 	t.Parallel()
 	skill := avSkill("mine")
 	st := &interveningStore{Store: avStore(t)}
-	st.beforeGet = func(_ context.Context, id, v string) {
-		if st.gets == 1 && id == "x" && v == "0.0.0-auto.0" {
-			st.seed(t, avRow("L", v, "sha256:competing", time.Now()))
+	st.beforeGet = func(_ context.Context, id string) {
+		if st.gets == 1 && id == "x" {
+			st.seed(t, avRow("L", "0.0.0-auto.0", "sha256:competing", time.Now()))
 		}
 	}
 
@@ -235,7 +236,7 @@ func TestIngest_AutoVersionCommitConflictRederives(t *testing.T) {
 	if st.puts != 2 || signs != 1 || uploads != 2 {
 		t.Errorf("puts=%d signs=%d uploads=%d, want 2 commits, 1 signature, and 2 resource uploads", st.puts, signs, uploads)
 	}
-	got, err := st.GetManifest(context.Background(), avTenant, "x", "0.0.0-auto.1")
+	got, err := st.GetManifest(context.Background(), avTenant, "L", "x", "0.0.0-auto.1")
 	if err != nil || got.Signature != "envelope" {
 		t.Errorf("x@0.0.0-auto.1 = %+v (err=%v), want the signed row", got, err)
 	}
@@ -278,7 +279,7 @@ func TestIngest_AutoVersionExhaustedAttemptsReportConflict(t *testing.T) {
 		t.Errorf("puts=%d lists=%d, want %d commits and %d listings",
 			st.puts, st.lists, autoVersionAttempts, autoVersionAttempts)
 	}
-	if _, err := st.GetManifest(context.Background(), avTenant, "x", "0.0.0-auto.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetManifest(context.Background(), avTenant, "L", "x", "0.0.0-auto.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("x@0.0.0-auto.0 stored (err=%v), want no row", err)
 	}
 }
@@ -309,9 +310,9 @@ func TestIngest_AutoVersionListingErrorAborts(t *testing.T) {
 				return nil
 			}
 			if tc.compete {
-				st.beforeGet = func(_ context.Context, id, v string) {
+				st.beforeGet = func(_ context.Context, id string) {
 					if st.gets == 1 {
-						st.seed(t, avRow("L", v, "sha256:competing", time.Now()))
+						st.seed(t, avRow("L", "0.0.0-auto.0", "sha256:competing", time.Now()))
 					}
 				}
 			}
@@ -332,7 +333,7 @@ func TestIngest_AutoVersionDuplicateRevealedByReread(t *testing.T) {
 	t.Parallel()
 	skill := avSkill("mine")
 	st := &interveningStore{Store: avStore(t)}
-	st.beforeGet = func(_ context.Context, id, v string) {
+	st.beforeGet = func(_ context.Context, id string) {
 		if st.gets == 1 {
 			now := time.Now()
 			st.seed(t, avRow("M", "0.0.0-auto.0", "sha256:competing", now))

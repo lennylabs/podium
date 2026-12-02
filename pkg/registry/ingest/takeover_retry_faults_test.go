@@ -13,7 +13,8 @@ import (
 // retry. lateHolder stores a row of an unknown layer at the placed version
 // once the cycle has listed the rows, and failReclass then fails the second
 // read of the layer classes. refuse makes every takeover with a put refuse,
-// and failHolderRead fails the read of the holder that follows a refusal.
+// and failHolderRead makes the refusal name another layer's row and fails the
+// listing that reads the holder after it.
 type retryFaultStore struct {
 	store.Store
 	lateHolder, failReclass, refuse, failHolderRead bool
@@ -24,6 +25,9 @@ type retryFaultStore struct {
 var errRetryFault = errors.New("store unavailable")
 
 func (s *retryFaultStore) ListManifestsIncludingDeleted(ctx context.Context, tenantID string) ([]store.ManifestRecord, error) {
+	if s.refused && s.failHolderRead {
+		return nil, errRetryFault
+	}
 	rows, err := s.Store.ListManifestsIncludingDeleted(ctx, tenantID)
 	s.lists++
 	if err == nil && s.lateHolder && s.lists == 1 {
@@ -44,16 +48,12 @@ func (s *retryFaultStore) ListDeletedLayerConfigs(ctx context.Context, tenantID 
 func (s *retryFaultStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending, claim store.LayerClaim) ([]store.TakenRow, error) {
 	if put != nil && s.refuse {
 		s.refused = true
+		if s.failHolderRead {
+			return nil, store.ErrVersionHeldByOtherLayer
+		}
 		return nil, store.ErrImmutableViolation
 	}
 	return s.Store.TakeArtifact(ctx, tenantID, artifactID, put, pending, claim)
-}
-
-func (s *retryFaultStore) GetManifest(ctx context.Context, tenantID, artifactID, version string) (store.ManifestRecord, error) {
-	if s.refused && s.failHolderRead {
-		return store.ManifestRecord{}, errRetryFault
-	}
-	return s.Store.GetManifest(ctx, tenantID, artifactID, version)
 }
 
 // Spec: §7.3.1 (A version another layer holds), §4.6 (Collisions) — the

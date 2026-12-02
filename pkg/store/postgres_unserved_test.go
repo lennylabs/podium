@@ -42,7 +42,7 @@ func TestPostgres_PassAndPurgeSkipAHalfMadeSchema(t *testing.T) {
 	}
 	n, passErr := p.TombstoneUnservedRows(ctx, UnservedManifestRows, time.Now())
 	_, purgeErr := purgeExpiredForTest(ctx, p, time.Now().Add(time.Hour))
-	_, getErr := p.GetManifest(ctx, "t", "gone/a", "1.0.0")
+	_, getErr := p.GetManifest(ctx, "t", "gone", "gone/a", "1.0.0")
 	got := fmt.Sprintf("pass=%v %+v purge=%v hidden=%v", passErr, n, purgeErr, getErr != nil)
 	if got != "pass=<nil> {OnUnregisteredLayer:0 WithoutLayer:1} purge=<nil> hidden=true" {
 		t.Errorf("pass and purge over a half-made schema: %s", got)
@@ -75,7 +75,7 @@ func TestPostgres_PassFailureInOneSchemaLeavesTheOthers(t *testing.T) {
 	}
 	ident, _ := orgSchemaIdent("b")
 	n, passErr := p.TombstoneUnservedRows(ctx, UnservedManifestRows, time.Now())
-	_, getErr := p.GetManifest(ctx, "a", "gone/a", "1.0.0")
+	_, getErr := p.GetManifest(ctx, "a", "gone", "gone/a", "1.0.0")
 	got := fmt.Sprintf("counts=%+v names-b=%v a-hidden=%v", n, passErr != nil && strings.Contains(passErr.Error(), ident), getErr != nil)
 	if got != "counts={OnUnregisteredLayer:0 WithoutLayer:1} names-b=true a-hidden=true" {
 		t.Errorf("pass with one failing schema: %s (%v)", got, passErr)
@@ -170,7 +170,7 @@ func TestPostgres_PassWaitsForARegistration(t *testing.T) {
 	must(tx1.Commit())
 	must(<-passDone)
 	must(<-regDone)
-	if _, err := p.GetManifest(ctx, "t", "r", "1.0.0"); err != nil {
+	if _, err := p.GetManifest(ctx, "t", "b", "r", "1.0.0"); err != nil {
 		t.Errorf("b's version after its re-registration and first ingest: %v", err)
 	}
 }

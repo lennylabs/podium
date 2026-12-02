@@ -109,7 +109,7 @@ func TestTakeArtifact_RacingSameBytesUserPut(t *testing.T) {
 					errs++
 					sample = terr
 				}
-				if m, err := s.st.GetManifest(ctx, s.tenant, id, "1.0.0"); err == nil && m.Layer == "u" {
+				if m, err := s.st.GetManifest(ctx, s.tenant, "u", id, "1.0.0"); err == nil && m.Layer == "u" {
 					userKept++
 				}
 			}
@@ -155,7 +155,7 @@ func TestTakeArtifact_RacingUserLinkWrite(t *testing.T) {
 					sample = fmt.Errorf("write=%v take=%v", werr, terr)
 					continue
 				}
-				m, err := s.st.GetManifest(ctx, s.tenant, id, "1.0.0")
+				m, err := s.st.GetManifest(ctx, s.tenant, "org", id, "1.0.0")
 				links, lerr := s.st.ListAttestationLinks(ctx, s.tenant, store.LinkFilter{ArtifactID: id})
 				if err == nil && m.Layer == "org" && lerr == nil && len(links) > 0 {
 					leaks++

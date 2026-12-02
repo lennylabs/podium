@@ -114,7 +114,7 @@ func TestTakeArtifact_PostgresRacingUserPut(t *testing.T) {
 			refused++
 			sample = terr
 		}
-		if m, err := st.GetManifest(ctx, tenant, id, "1.0.0"); err == nil && m.Layer == "u" {
+		if m, err := st.GetManifest(ctx, tenant, "u", id, "1.0.0"); err == nil && m.Layer == "u" {
 			userKept++
 		}
 	}

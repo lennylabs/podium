@@ -104,7 +104,7 @@ func (p *linkPlan) version(rec *filesystem.ArtifactRecord, id, version string, o
 	}
 	k := [2]string{id, version}
 	p.written[k] = true
-	w := store.VersionAttestations{ArtifactID: id, Version: version}
+	w := store.VersionAttestations{Layer: p.cycle.layer.ID, ArtifactID: id, Version: version}
 	stored := p.stored[k]
 	if row == nil {
 		stored = nil
@@ -162,7 +162,7 @@ func (p *linkPlan) outcome(row store.ManifestRecord, o *store.VersionOutcome) {
 		return
 	}
 	p.written[[2]string{row.ArtifactID, row.Version}] = true
-	p.versions = append(p.versions, store.VersionAttestations{ArtifactID: row.ArtifactID, Version: row.Version, Outcome: o})
+	p.versions = append(p.versions, store.VersionAttestations{Layer: row.Layer, ArtifactID: row.ArtifactID, Version: row.Version, Outcome: o})
 }
 
 // links returns the links rec's version holds after the cycle, and whether

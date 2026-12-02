@@ -11,8 +11,9 @@ import (
 )
 
 // racingUserStore stores bob's row at every version the admin layer's
-// takeover places and refuses the takeover, as a user put that keeps
-// committing after the takeover's last round does.
+// takeover places and refuses the takeover as the store refuses a put of a
+// version another layer holds, as a user put that keeps committing after the
+// takeover's last round does.
 type racingUserStore struct{ store.Store }
 
 func (s racingUserStore) TakeArtifact(ctx context.Context, tenantID, artifactID string, put *store.ManifestRecord, pending *store.VectorPending, claim store.LayerClaim) ([]store.TakenRow, error) {
@@ -24,7 +25,7 @@ func (s racingUserStore) TakeArtifact(ctx context.Context, tenantID, artifactID 
 	if err := s.PutManifest(ctx, racing); err != nil {
 		return nil, err
 	}
-	return nil, store.ErrImmutableViolation
+	return nil, store.ErrVersionHeldByOtherLayer
 }
 
 // Spec: §7.3.1 (A version another layer holds) — a conflict that another
