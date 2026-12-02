@@ -1,6 +1,7 @@
 name: codeql
 
-# GitHub's built-in static analysis. Runs on every PR + push to main,
+# GitHub's built-in static analysis. Runs on every PR into and push to main
+# or a feature/** branch,
 # plus a weekly scan so advisories that affect previously-clean code
 # surface even on quiet weeks.
 
