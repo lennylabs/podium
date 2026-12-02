@@ -24,6 +24,7 @@ import type {
   IngestedArtifact,
   IngestRejection,
   IngestSummary,
+  MarkReset,
 } from '../api';
 import { ApiError } from '../api';
 import { constraintOf, isAttestationCode } from '../attestation';
@@ -45,7 +46,10 @@ const immutableViolation = 'ingest.immutable_violation';
 const frozen = 'ingest.frozen';
 
 /** ReingestState is what one row's reingest is doing. Every arm is reached
- * from that row's own response. */
+ * from that row's own response. Each arm after idle carries the §4.7.11 mark
+ * reset its request carried, if any, so a retry or a freeze-window override
+ * sends the reset again rather than a plain reingest, and the report states
+ * that the reset was applied. */
 export type ReingestState =
   | { kind: 'idle' }
   // The running arm carries when the request opened, because the pipeline
@@ -54,16 +58,21 @@ export type ReingestState =
   // held open over the page: a row's own press opens it, "Stop waiting"
   // closes it, and the fan-out never opens it, because the run reports every
   // layer at once rather than one dialog per layer.
-  | { kind: 'running'; startedAt: number; watching: boolean }
+  | { kind: 'running'; startedAt: number; watching: boolean; reset?: MarkReset }
   // The summary arm carries when the request opened and when it returned:
   // the pipeline runs inside the request, so how long the reader waited and
   // when the run finished are facts only the caller holds.
-  | { kind: 'summary'; summary: IngestSummary; startedAt: number; finishedAt: number }
-  | { kind: 'rejected'; error: ApiError }
-  | { kind: 'frozen'; error: ApiError }
-  | { kind: 'refused'; error: unknown };
+  | { kind: 'summary'; summary: IngestSummary; startedAt: number; finishedAt: number; reset?: MarkReset }
+  | { kind: 'rejected'; error: ApiError; reset?: MarkReset }
+  | { kind: 'frozen'; error: ApiError; reset?: MarkReset }
+  | { kind: 'refused'; error: unknown; reset?: MarkReset };
 
 export const idleReingest: ReingestState = { kind: 'idle' };
+
+/** resetOf is the mark reset the state's request carried, if any. */
+export function resetOf(state: ReingestState): MarkReset | undefined {
+  return state.kind === 'idle' ? undefined : state.reset;
+}
 
 /** refusedReingest is whether the state is a refusal the row draws in danger
  * tokens. The panel stacks one Reingest button per layer and draws the
@@ -83,14 +92,14 @@ export function refusedReingest(state: ReingestState): boolean {
  * ingest.public_mode_rejects_sensitive, ingest.source_unreachable, and
  * registry.unavailable, is presented with the envelope's own message and
  * remediation rather than a fixed line. */
-export function reingestRefusal(err: unknown): ReingestState {
+export function reingestRefusal(err: unknown, reset?: MarkReset): ReingestState {
   if (err instanceof ApiError && err.code === immutableViolation) {
-    return { kind: 'rejected', error: err };
+    return { kind: 'rejected', error: err, reset };
   }
   if (err instanceof ApiError && err.code === frozen) {
-    return { kind: 'frozen', error: err };
+    return { kind: 'frozen', error: err, reset };
   }
-  return { kind: 'refused', error: err };
+  return { kind: 'refused', error: err, reset };
 }
 
 /** ReingestButton is the trigger alone. The row's action bar holds a fixed
@@ -168,12 +177,19 @@ export function ReingestStatus({
    * it reports were made. A caller with no layer record passes none. */
   trustMode?: string;
   state: ReingestState;
-  onStart: (breakGlass?: BreakGlass) => void;
+  /** onStart issues the reingest again. A retry and a freeze-window override
+   * pass the mark reset the refused request carried, so the reset is sent
+   * again rather than dropped. */
+  onStart: (breakGlass?: BreakGlass, reset?: MarkReset) => void;
   onDismiss: () => void;
   /** onStopWaiting closes the wait the press opened. The request stays open,
    * so the row keeps its running annotation and its held trigger. */
   onStopWaiting: () => void;
 }) {
+  const reset = resetOf(state);
+  const again = (breakGlass?: BreakGlass) => {
+    onStart(breakGlass, reset);
+  };
   return (
     <>
       {state.kind === 'running' && state.watching && (
@@ -193,14 +209,29 @@ export function ReingestStatus({
           summary={state.summary}
           startedAt={state.startedAt}
           finishedAt={state.finishedAt}
+          reset={state.reset}
           onDone={onDismiss}
         />
       )}
       {state.kind === 'rejected' && <SnapshotRejected error={state.error} onDone={onDismiss} />}
       {state.kind === 'frozen' && (
-        <BreakGlassConfirmation layerID={layerID} error={state.error} onOverride={onStart} onCancel={onDismiss} />
+        <BreakGlassConfirmation
+          layerID={layerID}
+          error={state.error}
+          reset={reset !== undefined}
+          onOverride={again}
+          onCancel={onDismiss}
+        />
       )}
-      {state.kind === 'refused' && <ReingestRefused error={state.error} onRetry={onStart} onDone={onDismiss} />}
+      {state.kind === 'refused' && (
+        <ReingestRefused
+          error={state.error}
+          onRetry={() => {
+            again();
+          }}
+          onDone={onDismiss}
+        />
+      )}
     </>
   );
 }
@@ -222,7 +253,7 @@ function useTick(): number {
 }
 
 /** RunningClock is how long the open request has been running, ticking. */
-function RunningClock({ startedAt }: { startedAt: number }) {
+export function RunningClock({ startedAt }: { startedAt: number }) {
   const now = useTick();
   return <span className="mono">{stopwatch(now - startedAt)}</span>;
 }
@@ -304,6 +335,7 @@ function IngestReport({
   summary,
   startedAt,
   finishedAt,
+  reset,
   onDone,
 }: {
   layerID: string;
@@ -311,6 +343,10 @@ function IngestReport({
   summary: IngestSummary;
   startedAt: number;
   finishedAt: number;
+  /** reset is the §4.7.11 mark reset the request carried. The registry
+   * applied it when the cycle claimed the layer, so the report states it
+   * whatever the cycle went on to do. */
+  reset?: MarkReset;
   onDone: () => void;
 }) {
   const rejected = summary.rejected ?? [];
@@ -342,6 +378,7 @@ function IngestReport({
         )}
         {!recorded && detail === null && (
           <>
+            {reset !== undefined && <ResetApplied reset={reset} />}
             {summary.superseded === true && (
               <p data-testid="reingest-superseded">
                 A later ingest of this layer took over before this one finished, so this one stopped there and
@@ -420,7 +457,7 @@ function IngestReport({
       </section>
       <div className="modal-foot">
         <span className="modal-foot-note mono quiet">finished {clock(finishedAt)}</span>
-        {!recorded && <CopyButton value={summaryText(layerID, summary, finishedAt)} label="Copy summary" />}
+        {!recorded && <CopyButton value={summaryText(layerID, summary, finishedAt, reset)} label="Copy summary" />}
         {detail !== null && <BackToSummary onBack={setDetail} />}
         {/* Done is the press that closes the report, so it carries the primary
             fill. Beside an identically outlined copy control neither button
@@ -430,6 +467,27 @@ function IngestReport({
         </button>
       </div>
     </Modal>
+  );
+}
+
+/** resetText states the mark reset a reingest applied, with the commit it
+ * recorded where it named one. The report and its copied text share it. */
+function resetText(reset: MarkReset): string {
+  if (reset.toCommit === '') {
+    return 'The attestation mark was reset when this ingest claimed the layer, so any signed state passes the mark.';
+  }
+  return `The attestation mark was reset to commit ${reset.toCommit} when this ingest claimed the layer, so a signed commit passes when it equals that commit or descends from it.`;
+}
+
+/** ResetApplied states the §4.7.11 mark reset the reingest carried. The
+ * registry applies the reset in the write that claims the layer, before the
+ * cycle runs, so the statement holds for a superseded cycle as well, and the
+ * attestation part below states what the cycle then accepted. */
+function ResetApplied({ reset }: { reset: MarkReset }) {
+  return (
+    <p className="reset-applied" data-testid="reingest-reset">
+      {resetText(reset)}
+    </p>
   );
 }
 
@@ -592,7 +650,12 @@ function NeedsAttention({
  * outcome into an issue or a chat message. It states the counts and itemises
  * what the response itemised, so the copied text says what the surface says
  * rather than a subset of it. */
-export function summaryText(layerID: string, summary: IngestSummary, finishedAt: number): string {
+export function summaryText(
+  layerID: string,
+  summary: IngestSummary,
+  finishedAt: number,
+  reset?: MarkReset,
+): string {
   const rejected = summary.rejected ?? [];
   const conflicts = summary.conflicts ?? [];
   const advisories = summary.advisories ?? [];
@@ -600,6 +663,9 @@ export function summaryText(layerID: string, summary: IngestSummary, finishedAt:
     `Reingest ${layerID} finished ${clock(finishedAt)}`,
     `${summary.accepted ?? 0} accepted, ${summary.idempotent ?? 0} unchanged, ${rejected.length} rejected, ${conflicts.length} conflicts, ${summary.lint_failures ?? 0} lint failures, ${advisories.length} advisories`,
   ];
+  if (reset !== undefined) {
+    lines.push(resetText(reset));
+  }
   if (summary.superseded === true) {
     lines.push('superseded by a later ingest of the layer before it finished; this ingest stopped there and recorded no reference');
   }
@@ -871,6 +937,81 @@ function SnapshotRejected({ error, onDone }: { error: ApiError; onDone: () => vo
   );
 }
 
+/** BreakGlassOverride is the §4.7.2 override as the reader is filling it in:
+ * the three fields and the override they make, which is null until the
+ * justification is set and the two approvers are given and distinct. */
+export interface BreakGlassOverride {
+  justification: string;
+  first: string;
+  second: string;
+  setJustification: (value: string) => void;
+  setFirst: (value: string) => void;
+  setSecond: (value: string) => void;
+  value: BreakGlass | null;
+}
+
+/** useBreakGlass holds the fields of a freeze-window override. The reingest
+ * control's own confirmation and the mark reset's confirmation both take the
+ * override, and both hold the request until it is complete. */
+export function useBreakGlass(): BreakGlassOverride {
+  const [justification, setJustification] = useState('');
+  const [first, setFirst] = useState('');
+  const [second, setSecond] = useState('');
+  const approvers = [first.trim(), second.trim()].filter((approver) => approver !== '');
+  const complete = justification.trim() !== '' && approvers.length === 2 && approvers[0] !== approvers[1];
+  return {
+    justification,
+    first,
+    second,
+    setJustification,
+    setFirst,
+    setSecond,
+    value: complete ? { justification: justification.trim(), approvers } : null,
+  };
+}
+
+/** BreakGlassFields are the justification and the two approvers an override
+ * of a freeze window takes. */
+export function BreakGlassFields({ override, disabled = false }: { override: BreakGlassOverride; disabled?: boolean }) {
+  return (
+    <>
+      <label className="field">
+        <span className="label">Justification</span>
+        <input
+          type="text"
+          value={override.justification}
+          disabled={disabled}
+          onChange={(event) => {
+            override.setJustification(event.target.value);
+          }}
+        />
+      </label>
+      <label className="field">
+        <span className="label">First approver</span>
+        <input
+          type="text"
+          value={override.first}
+          disabled={disabled}
+          onChange={(event) => {
+            override.setFirst(event.target.value);
+          }}
+        />
+      </label>
+      <label className="field">
+        <span className="label">Second approver</span>
+        <input
+          type="text"
+          value={override.second}
+          disabled={disabled}
+          onChange={(event) => {
+            override.setSecond(event.target.value);
+          }}
+        />
+      </label>
+    </>
+  );
+}
+
 /** BreakGlassConfirmation is the freeze-window arm. §4.7.2 lets an operator
  * run inside a freeze window with a justification and two distinct approvers,
  * and the endpoint reads all three off the same request, so the refusal
@@ -880,19 +1021,19 @@ function SnapshotRejected({ error, onDone }: { error: ApiError; onDone: () => vo
 function BreakGlassConfirmation({
   layerID,
   error,
+  reset = false,
   onOverride,
   onCancel,
 }: {
   layerID: string;
   error: ApiError;
+  /** reset is whether the refused request carried a mark reset, which the
+   * override sends again. */
+  reset?: boolean;
   onOverride: (breakGlass: BreakGlass) => void;
   onCancel: () => void;
 }) {
-  const [justification, setJustification] = useState('');
-  const [first, setFirst] = useState('');
-  const [second, setSecond] = useState('');
-  const approvers = [first.trim(), second.trim()].filter((approver) => approver !== '');
-  const complete = justification.trim() !== '' && approvers.length === 2 && approvers[0] !== approvers[1];
+  const override = useBreakGlass();
   return (
     <div className="confirm" role="dialog" aria-label={`Reingest ${layerID} during a freeze window`}>
       <p className="banner-title">A freeze window is open</p>
@@ -901,42 +1042,16 @@ function BreakGlassConfirmation({
       <p>
         Reingesting {layerID} now overrides that window. It takes a justification and two distinct approvers, and the
         registry records the override in the audit log.
+        {reset && ' The registry applied no attestation mark reset, and the override sends the reset again.'}
       </p>
-      <label className="field">
-        <span className="label">Justification</span>
-        <input
-          type="text"
-          value={justification}
-          onChange={(event) => {
-            setJustification(event.target.value);
-          }}
-        />
-      </label>
-      <label className="field">
-        <span className="label">First approver</span>
-        <input
-          type="text"
-          value={first}
-          onChange={(event) => {
-            setFirst(event.target.value);
-          }}
-        />
-      </label>
-      <label className="field">
-        <span className="label">Second approver</span>
-        <input
-          type="text"
-          value={second}
-          onChange={(event) => {
-            setSecond(event.target.value);
-          }}
-        />
-      </label>
+      <BreakGlassFields override={override} />
       <button
         type="button"
-        disabled={!complete}
+        disabled={override.value === null}
         onClick={() => {
-          onOverride({ justification: justification.trim(), approvers });
+          if (override.value !== null) {
+            onOverride(override.value);
+          }
         }}
       >
         Reingest during the freeze

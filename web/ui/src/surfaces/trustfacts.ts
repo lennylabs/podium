@@ -113,7 +113,7 @@ function plainSegment(part: string): boolean {
  * in its https form and its `git@host:owner/repo` form, with no userinfo and
  * no port. */
 export function commitHref(layer: LayerRecord, commit: string): string {
-  if (layer.source_type !== 'git' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
+  if (layer.source_type !== 'git' || !fullCommitName(commit)) {
     return '';
   }
   const repo = layer.repo ?? '';
@@ -136,4 +136,45 @@ export function commitHref(layer: LayerRecord, commit: string): string {
  * rather than for lint, a collision, or another rule. */
 export function attestationDrops(rejected: IngestRejection[]): IngestRejection[] {
   return rejected.filter((rejection) => isAttestationCode(rejection.code));
+}
+
+/** fullCommit is a full lowercase hexadecimal Git object name: 40 digits
+ * under SHA-1 and 64 under SHA-256. */
+const fullCommit = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** fullCommitName reports whether a value is a full lowercase commit name.
+ * The registry also reads uppercase digits and stores the name in lowercase.
+ * The panel asks for the form the registry stores, so the value the reader
+ * typed is the value the record holds. */
+export function fullCommitName(value: string): boolean {
+  return fullCommit.test(value);
+}
+
+/** holdsAttestationRecord reports whether the layer object carries the
+ * §4.7.11 attestation record, which is what a mark reset clears. A layer no
+ * cycle has checked carries none, and the panel offers no reset there.
+ *
+ * Spec: §13.10 */
+export function holdsAttestationRecord(layer: LayerRecord): boolean {
+  return (
+    (layer.attestation_mark ?? '') !== '' ||
+    (layer.attested_commit ?? '') !== '' ||
+    (layer.attestation_status ?? '') !== ''
+  );
+}
+
+/** answersLineage reports whether the layer's source answers a lineage
+ * query, which is what lets a mark reset name a commit. The built-in `git`
+ * provider answers one, the built-in `local` provider does not, and the
+ * registry refuses `to_commit` for every source type other than `git`.
+ *
+ * Spec: §4.7.11 (Mark reset), §9.1 (Lineage query) */
+export function answersLineage(layer: Pick<LayerRecord, 'source_type'>): boolean {
+  return layer.source_type === 'git';
+}
+
+/** stepNamesReset reports whether a next step names the mark reset, which is
+ * where the trust detail offers the reset control beside the command. */
+export function stepNamesReset(step: string): boolean {
+  return step.includes('reset the mark');
 }
