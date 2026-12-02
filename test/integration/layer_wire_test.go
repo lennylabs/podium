@@ -417,8 +417,14 @@ func TestLayerWire_DeliveryRecordNegotiationOnLoad(t *testing.T) {
 			t.Fatalf("load %v = %d %s (%v)", c.header, r.status, r.body, err)
 		}
 		rec := lwServedRecord(t, served)
-		if rec.RecordVersion != c.want && !(c.want == version.DeliveryRecordV2 && rec.RecordVersion == 0) {
-			t.Errorf("header %v: record version %d, want %d", c.header, rec.RecordVersion, c.want)
+		// A version 2 record carries no delivery_record member, which the
+		// rebuilt record reads as the zero value.
+		got := rec.RecordVersion
+		if got == 0 {
+			got = version.DeliveryRecordV2
+		}
+		if got != c.want {
+			t.Errorf("header %v: record version %d, want %d", c.header, got, c.want)
 		}
 		if got := version.DeliveryHash(rec); got != served.Hash {
 			t.Errorf("header %v: recomputed delivery hash %s, served %s", c.header, got, served.Hash)

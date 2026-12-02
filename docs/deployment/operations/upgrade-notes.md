@@ -355,6 +355,15 @@ From 0.8.0, Podium refuses a `.git` path segment, and a segment that a filesyste
 - The Python and TypeScript SDKs skip a workspace overlay that holds such a package, with a warning, and `materialize()` raises `MaterializeError` for a canonical ID or a resource path with a segment that names `.git`.
 - A consumer or `podium lint` rolled back to 0.7.0 needs no step.
 
+### Entity tags and layer-qualified loads
+
+From 0.8.0, the entity tag of a `load_artifact` response names the served copy: it is `"<content_hash>+<fingerprint>"` on every response, where the fingerprint covers the delivery record version, the serving layer, the time the registry stored the version, and the attestation members. 0.7.0 sent `"<content_hash>"`.
+
+- A tag that 0.7.0 sent matches no 0.8.0 response, so each record that `podium-mcp` or another client cached under it is answered with the full response at its first revalidation after the upgrade, and with `304` again from then on. Expect one full load per cached artifact.
+- A `GET /v1/load_artifact` whose `id` holds `@` is answered with `400 registry.invalid_argument`. 0.7.0 answered `404 registry.not_found`. A script that sends a pinned reference such as `finance/ap/pay-invoice@1.2.0` in `id` sends the version in `version` instead.
+- `load_artifact` takes a `layer` parameter and `artifacts:batchLoad` a `layer_pins` member, which load one layer's copy of an ID. A request selects a version 3 delivery record, which frames the serving layer, with the `X-Podium-Delivery-Record: 3` header or the `delivery_record: 3` body member. A 0.7.0 registry ignores both and serves version 2. The [HTTP API reference](../../reference/http-api#layer-qualified-loads) describes them.
+- `search_artifacts` results, `load_domain` notable entries, and batch items carry `layer`, and a `HEAD` of `load_artifact` carries `X-Podium-Layer` and `X-Podium-Artifact-Revision`. A client that rejects unknown members or headers accepts them.
+
 ### Private cache headers on registry responses
 
 From 0.8.0, every registry response under `/v1/`, under `/scim/v2/`, and on the filesystem backend's `/objects/` route carries the `private` cache directive. The `/objects/` route sent `Cache-Control: public, max-age=31536000, immutable` in 0.7.0, so a CDN or a caching proxy in front of the registry could serve resource bytes to a caller the registry refuses, and the JSON responses carried no `Cache-Control` header.

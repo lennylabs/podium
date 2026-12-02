@@ -634,16 +634,18 @@ func TestCoreConcept_SyncNoRegistry(t *testing.T) {
 	}
 }
 
-// version pinning via @semver in the artifact ID.
-// Doc-accuracy: inline @<semver> in the id is not resolved (404); the
-// ?version= query parameter is the working pin.
+// version pinning via @semver in the artifact ID. The id parameter holds a
+// bare canonical ID, so an inline @<semver> is refused with 400, and the
+// ?version= query parameter is the pin.
+//
+// Spec: §7.2 (Load request)
 func TestCoreConcept_VersionPinInID(t *testing.T) {
 	t.Parallel()
 	srv := startServer(t, writeRegistry(t, map[string]string{
 		"finance/glossary/ARTIFACT.md": agentArtifact("glossary"),
 	}))
-	if st := getStatus(t, srv.BaseURL+"/v1/load_artifact?id=finance/glossary@1.0.0"); st != 404 {
-		t.Errorf("inline @1.0.0 in id = HTTP %d; the implementation does not resolve inline pins (want 404 documenting the gap)", st)
+	if st := getStatus(t, srv.BaseURL+"/v1/load_artifact?id=finance/glossary@1.0.0"); st != 400 {
+		t.Errorf("inline @1.0.0 in id = HTTP %d, want 400 registry.invalid_argument", st)
 	}
 	var pinned map[string]any
 	getJSON(t, srv.BaseURL+"/v1/load_artifact?id=finance/glossary&version=1.0.0", &pinned)

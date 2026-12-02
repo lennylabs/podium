@@ -2061,6 +2061,8 @@ Most read commands accept `--json` for piping into other tools. The read CLI's e
 | `podium search --json` and `podium artifact show --json` | Deliver `frontmatter` as a parsed object. The wire response delivers a raw string. |
 | `podium artifact show --json` | Renames the wire's `manifest_body` to `body`. |
 
+In `podium search --json`, each result carries `layer`, the layer whose copy the caller is served, as the wire response does. `podium domain show --json` prints the wire response, whose notable entries carry `layer` the same way. A result or entry for a row that a release before layers were recorded stored carries no `layer`.
+
 The following pipeline searches for skills, keeps the results that score above 0.5, and syncs each one into a Claude Code target:
 
 ```bash
