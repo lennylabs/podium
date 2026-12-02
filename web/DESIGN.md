@@ -660,6 +660,60 @@ artifacts. Each press moves focus to the first artifact it listed. On a narrow
 screen the column keeps its own width and the table scrolls sideways inside its
 region, so a row stays a few lines tall.
 
+The layer panel's link to the page stands while the panel's layer list is
+loading and where that read failed, because the page reads a report of its own.
+
+### 8. Trust floor
+
+The page answers two questions for an administrator: what minimum the tenant
+trust floor sets on every layer's trust policy, and which layers' policies that
+floor makes invalid. It is read-only. An operator sets the floor, and the page
+states how rather than offering a control that changes it.
+
+The navigation carries an entry to the page only where the posture read reports
+that the layer endpoints admit the caller on the admin arm, because that is the
+arm on which the trust floor read admits a caller. A reader the read refuses,
+which covers every reader in public mode, and a reader whose posture read did
+not answer see no entry. A reader who opens the address directly is answered by
+the read, and the page states the refusal.
+
+The page reads the trust floor read. Its route and its response are documented
+under "Read the trust floor" in `docs/reference/http-api.md`, and the handler
+is `trustFloor` in `pkg/registry/server/layers_trust_floor.go`. What each part
+of the response gives the design:
+
+| Part of the response | What it gives the design |
+|:--|:--|
+| `source` | Which instruction the page states for changing the floor: the tenant endpoint for a tenant floor, and the deployment setting, read at the next start, for a deployment floor. |
+| The floor members | The mode, the required types, and the signer entries, each entry stated by the members it names. An empty mode with empty lists is no floor, and an empty mode beside a list is a floor that sets no minimum mode, which is a different statement from the `default` an empty layer mode reads as. |
+| `layers_invalid_under_floor` | One entry per layer in the order of the response, with every reason. Each reason is a sentence in the reader's terms followed by its constraint in the quieter mono of a code line. |
+| `declared` | A declared layer's policy is changed in `registry.yaml` and applied at the next start, so it carries that statement and no control. |
+
+The layer list adds what the layer panel's update rule reads for each listed
+layer: its class, its stored owner, its source type, and its path. A listed
+layer that is not declared carries an "Update policy" control where the panel
+would render that layer's Edit control, and the control opens the panel's edit
+dialog over the page. The dialog stands at the page's level rather than inside
+the entry, because an update that meets the floor takes the layer off the list
+when the page reads again, and the dialog can hold a rotated webhook secret it
+shows once. A layer the list does not return, and every layer while the list is
+in flight or where it failed, carries no control. The list also reports a layer
+that `--layer-path` bootstraps, and such a layer carries the statement that the
+requirements file, where one is set, gives it its requirements again at each
+start.
+
+Every value from the response is drawn as its own bidirectional run, with its
+control characters escaped and its length bounded, as on the layer panel's
+trust detail. The floor and the list sit side by side on a wide screen and
+stack on a phone. Structure comes from type, spacing, and hairlines: nothing on
+the page is boxed, and a failure is a sentence followed by its code.
+
+A refused or failed read is a sentence followed by its code where the response
+carried an error envelope, and the page then shows no floor and no layer. A
+refusal is stated as a refusal rather than concealed as a not-found, because
+the page names no artifact. A failure that carried no envelope is stated by its
+status, and a read that did not reach the registry carries no code.
+
 ## The state matrix
 
 Most of the design work is here rather than in the happy path.
