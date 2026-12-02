@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	stdsync "sync"
 	"testing"
 
 	"github.com/lennylabs/podium/internal/testharness"
@@ -226,7 +227,8 @@ func TestLayerConsumers_MCP_E2E(t *testing.T) {
 // §7.5 — against a registry before 0.8.0, podium-mcp accepts the version 2
 // record of a bare load under the default setting and refuses it under true,
 // podium verify binds it under the default, and podium sync, which names the
-// manifest entry's layer, refuses it with delivery_record.
+// manifest entry's layer implicitly, writes it under the manifest's layer and
+// records no record version floor.
 func TestLayerConsumers_AgainstPre080Registry_E2E(t *testing.T) {
 	t.Parallel()
 	legacy := lcLegacyRegistry(t)
@@ -242,10 +244,15 @@ func TestLayerConsumers_AgainstPre080Registry_E2E(t *testing.T) {
 	if got["code"] != "materialize.request_mismatch" || details["constraint"] != "delivery_record" || details["served"] != float64(2) {
 		t.Errorf("true = %v, want request_mismatch (delivery_record) served 2", got)
 	}
+	target := t.TempDir()
 	res := runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_VERIFY_SIGNATURES=never"},
-		"sync", "--registry", legacy, "--target", t.TempDir(), "--harness", "none")
-	if res.Exit != 1 || !strings.Contains(res.Stderr, "delivery_record") {
-		t.Errorf("sync exit=%d stderr=%s, want 1 with delivery_record", res.Exit, res.Stderr)
+		"sync", "--registry", legacy, "--target", target, "--harness", "none")
+	if res.Exit != 0 {
+		t.Errorf("sync exit=%d stderr=%s, want the version 2 record written", res.Exit, res.Stderr)
+	}
+	lock := readFile(t, filepath.Join(target, ".podium", "sync.lock"))
+	if !strings.Contains(lock, "layer: team") || strings.Contains(lock, "delivery_record") {
+		t.Errorf("lock = %s, want the manifest's layer and no floor", lock)
 	}
 	res = runPodium(t, "", []string{"HOME=" + t.TempDir()}, "verify", "--registry", legacy, "--provider", "noop", "team/glossary")
 	if !strings.Contains(res.Stdout, "request binding: ok") {
@@ -266,5 +273,107 @@ func TestLayerConsumers_Pre080ClientAgainstRegistry_E2E(t *testing.T) {
 	}
 	if served.Record.RecordVersion != version.DeliveryRecordV2 || version.DeliveryHash(served.Record) != served.Hash {
 		t.Errorf("record version %d, hash %s; want a version 2 record whose hash verifies", served.Record.RecordVersion, served.Hash)
+	}
+}
+
+// lcMixedRegistry is a stub registry whose sync manifest lists legacy/a and
+// modern/b. It answers a load as a 0.8.0 registry does when v3 reports true
+// for the ID and the number of sync manifests served so far, and otherwise
+// with a version 2 record whatever the request asks for, as a request whose
+// header a party on the path removed is answered.
+func lcMixedRegistry(t *testing.T, v3 func(id string, manifests int) bool) string {
+	t.Helper()
+	var mu stdsync.Mutex
+	manifests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/v1/sync/manifest":
+			manifests++
+			_, _ = w.Write([]byte(`{"artifacts":[{"id":"legacy/a","type":"agent","version":"1.0.0","layer":"team"},{"id":"modern/b","type":"agent","version":"1.0.0","layer":"team"}]}`))
+		case "/v1/load_artifact":
+			id := r.URL.Query().Get("id")
+			fm := "---\ntype: agent\nversion: 1.0.0\ndescription: " + id + "\n---\n\nbody\n"
+			resp := map[string]any{
+				"id": id, "type": "agent", "version": "1.0.0", "layer": "team",
+				"content_hash": "sha256:" + version.CanonicalContentHash([]byte(fm), nil, nil),
+				"frontmatter":  fm, "manifest_body": "body\n",
+			}
+			if v3(id, manifests) {
+				testharness.NegotiateDelivery(r.Header, resp, "team")
+			}
+			_ = json.NewEncoder(w).Encode(testharness.SealDelivery(resp))
+		default:
+			http.Error(w, `{"code":"registry.not_found","message":"x"}`, http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// Spec: §7.5 (Record version floor), §7.5.3, §6.10 — through the podium
+// binary: a materialization that loads a version 3 record refuses the
+// version 2 record it also loads and writes nothing; a --config run whose
+// earlier target receives only version 2 writes it, and its later target
+// writes its version 3 record and records the floor; that target then
+// refuses a version 2 record of an ID it does not hold, until the operator
+// removes the top-level member, after which the entries are unchanged and
+// the version 2 record is written.
+// Matrix: §6.10 (materialize.request_mismatch)
+func TestLayerConsumers_RecordVersionFloor_E2E(t *testing.T) {
+	t.Parallel()
+	env := []string{"HOME=" + t.TempDir(), "PODIUM_VERIFY_SIGNATURES=never"}
+	// Every load of modern/b is answered with version 3, and every load of
+	// legacy/a with version 2.
+	perID := lcMixedRegistry(t, func(id string, _ int) bool { return id == "modern/b" })
+	fresh := t.TempDir()
+	res := runPodium(t, "", env, "sync", "--registry", perID, "--target", fresh, "--harness", "none")
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "served version 3 to other requests of this materialization") {
+		t.Errorf("mixed sync exit=%d stderr=%s, want 1 with the in-materialization message", res.Exit, res.Stderr)
+	}
+	if entries, _ := os.ReadDir(fresh); len(entries) != 0 {
+		t.Errorf("the refused sync wrote %v", entries)
+	}
+
+	// The first materialization's requests all lose the header; every later
+	// one is answered with version 3.
+	mixed := lcMixedRegistry(t, func(_ string, manifests int) bool { return manifests > 1 })
+	ws := t.TempDir()
+	early, late := filepath.Join(ws, "early"), filepath.Join(ws, "late")
+	cfg := writeWorkspaceConfig(t, ws, "defaults:\n  registry: "+mixed+"\ntargets:\n"+
+		"  - id: early\n    kind: workspace\n    harness: none\n    target: "+early+"\n    include: [legacy/a]\n"+
+		"  - id: late\n    kind: workspace\n    harness: none\n    target: "+late+"\n    include: [modern/b]\n")
+	res = runPodium(t, "", env, "sync", "--config", cfg)
+	if res.Exit != 0 {
+		t.Fatalf("--config exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	if lock := readFile(t, filepath.Join(early, ".podium", "sync.lock")); !strings.Contains(lock, "legacy/a") || strings.Contains(lock, "delivery_record") {
+		t.Errorf("early lock = %s, want legacy/a and no floor", lock)
+	}
+	lateLock := filepath.Join(late, ".podium", "sync.lock")
+	if lock := readFile(t, lateLock); !strings.Contains(lock, "modern/b") || !strings.Contains(lock, "delivery_record: 3") || strings.Contains(lock, "legacy/a") {
+		t.Errorf("late lock = %s, want modern/b and the floor", lock)
+	}
+
+	// Against a registry that answers every load with version 2, the floor
+	// refuses legacy/a, which the target does not hold.
+	legacyOnly := lcMixedRegistry(t, func(string, int) bool { return false })
+	res = runPodium(t, "", env, "sync", "--registry", legacyOnly, "--target", late, "--harness", "none", "--include", "legacy/a")
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "version 3 record floor") || !strings.Contains(res.Stderr, "delivery_record") {
+		t.Errorf("floor sync exit=%d stderr=%s, want 1 with the floor message", res.Exit, res.Stderr)
+	}
+	held := readFile(t, lateLock)
+	removed := strings.Replace(held, "delivery_record: 3\n", "", 1)
+	if err := os.WriteFile(lateLock, []byte(removed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res = runPodium(t, "", env, "sync", "--registry", legacyOnly, "--target", late, "--harness", "none", "--include", "legacy/a")
+	if res.Exit != 0 {
+		t.Errorf("sync after removing the floor exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	if lock := readFile(t, lateLock); !strings.Contains(lock, "legacy/a") || strings.Contains(lock, "delivery_record") {
+		t.Errorf("lock after the recovery = %s, want legacy/a and no floor", lock)
 	}
 }

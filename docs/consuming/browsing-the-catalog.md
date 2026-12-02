@@ -303,7 +303,7 @@ An artifact ID can exist in several registry layers, and a load that names no
 layer serves the copy of the highest-precedence layer the caller can see. The MCP
 server applies these rules to the copies it receives:
 
-- A load that names a layer refuses a version 2 delivery record, which a registry
+- A load that names a layer explicitly refuses a version 2 delivery record, which a registry
   before 0.8.0 serves, with `materialize.request_mismatch`, the constraint
   `delivery_record`, `served: 2`, and `required: 3`. It refuses a version 3
   record of another layer with the constraint `layer`.

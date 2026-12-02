@@ -350,7 +350,7 @@ The layer verification setting is configuration of a consumer: the MCP server, s
 
 | Value | Effect |
 |:--|:--|
-| `false` (default) | A request that names a layer refuses a version 2 record. Every other request accepts it. |
+| `false` (default) | A request that names a layer explicitly refuses a version 2 record. Every other request accepts it, including a `podium sync` load of a sync-manifest entry, whose layer comes from the registry; `podium sync` applies its layer member check and record version floor to such a record (see the [CLI reference](cli#record-version-floor)). |
 | `true` | Every request refuses a version 2 record with `materialize.request_mismatch`, the constraint `delivery_record`, `served: 2`, and `required: 3`. |
 
 Turn the setting on once every registry a consumer reaches runs 0.8.0 or later, so a removed header cannot hide which layer's copy was served.

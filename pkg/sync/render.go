@@ -14,6 +14,7 @@ import (
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/materialize"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // This file implements the §7.8 render phase of a kind: marketplace target: it
@@ -125,6 +126,10 @@ func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("publish %q: %w", opts.OutputID, err)
 	}
+	// Spec: §7.8, §7.5 (Record version floor) — the render's previous lock
+	// decides the version 2 records of the render as a target's lock does.
+	prior, _ := ReadLock(opts.Workdir)
+	floor := prior != nil && prior.DeliveryRecord == version.DeliveryRecordV3
 	view, err := fetchView(Options{
 		RegistryPath:      opts.Registry,
 		Token:             opts.Token,
@@ -133,6 +138,7 @@ func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
 		Attestation:       opts.Attestation,
 		LayerVerification: opts.LayerVerification,
 		Scope:             scope,
+		recordFloor:       floor,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("publish %q: fetch effective view: %w", opts.OutputID, err)
@@ -169,7 +175,7 @@ func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
 		return nil, fmt.Errorf("publish %q: %w", opts.OutputID, err)
 	}
 
-	res, err := reconcile(opts.Workdir, opts.OutputID, rendered)
+	res, err := reconcile(opts.Workdir, opts.OutputID, rendered, renderFloor(floor, view.records, assignments))
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +429,7 @@ func pluginsInOrder(assignments []assigned) []PluginFilter {
 // against the checkout"). This holds for a fresh actions/checkout that carries no
 // prior-render lock: an unchanged tree reports Changed=false even though no lock
 // is present, which the lock-based comparison could not do.
-func reconcile(workdir, outputID string, rendered []renderedFile) (*RenderResult, error) {
+func reconcile(workdir, outputID string, rendered []renderedFile, floor int) (*RenderResult, error) {
 	// The prior lock is committed to the marketplace repository, so the
 	// §7.5.3 recorded-path rule drops every entry the cleanup must not touch
 	// before the comparison or the cleanup reads it. A committed .podium link
@@ -496,7 +502,7 @@ func reconcile(workdir, outputID string, rendered []renderedFile) (*RenderResult
 		return nil, fmt.Errorf("publish %q: read checkout after render: %w", outputID, err)
 	}
 
-	if err := writeLock(workdir, currentPaths, merge, afterDigests); err != nil {
+	if err := writeLock(workdir, currentPaths, merge, afterDigests, floor); err != nil {
 		return nil, err
 	}
 
@@ -569,8 +575,8 @@ func digest(content []byte) string {
 // content hash everywhere else in pkg/sync, stays unset.
 //
 // Spec: §7.5.3, §7.8
-func writeLock(workdir string, paths map[string]bool, merge, hashes map[string]string) error {
-	lock := &LockFile{Target: workdir}
+func writeLock(workdir string, paths map[string]bool, merge, hashes map[string]string, floor int) error {
+	lock := &LockFile{Target: workdir, DeliveryRecord: floor}
 	for _, p := range sortedKeys(paths) {
 		lock.Artifacts = append(lock.Artifacts, LockArtifact{
 			MaterializedPath: p,
@@ -667,4 +673,25 @@ func pluginLayerScope(plugins []PluginFilter) (ScopeFilter, error) {
 		}
 	}
 	return scope, nil
+}
+
+// renderFloor returns the record version floor of the lock a render writes:
+// 3 when the previous lock records it or a plugin selects a record that a
+// version 3 delivery record served, which the render writes.
+//
+// Spec: §7.5.3 (Record version floor), §7.8
+func renderFloor(prior bool, records []materialRecord, assignments []assigned) int {
+	if prior {
+		return version.DeliveryRecordV3
+	}
+	served := make(map[string]int, len(records))
+	for _, rec := range records {
+		served[rec.ID] = rec.recordVersion
+	}
+	for _, a := range assignments {
+		if served[a.record.ID] == version.DeliveryRecordV3 {
+			return version.DeliveryRecordV3
+		}
+	}
+	return 0
 }

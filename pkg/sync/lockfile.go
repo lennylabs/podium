@@ -39,14 +39,20 @@ type LockFile struct {
 	// Profile is the active profile for this target. It is written without
 	// omitempty so a target synced with no active profile records the explicit
 	// `profile: null` the §7.5.3 schema documents rather than dropping the key.
-	Profile      nullProfile    `yaml:"profile"`
-	Scope        LockScope      `yaml:"scope,omitempty"`
-	Harness      string         `yaml:"harness,omitempty"`
-	Target       string         `yaml:"target,omitempty"`
-	LastSyncedAt time.Time      `yaml:"last_synced_at,omitempty"`
-	LastSyncedBy string         `yaml:"last_synced_by,omitempty"`
-	Artifacts    []LockArtifact `yaml:"artifacts,omitempty"`
-	Toggles      LockToggles    `yaml:"toggles,omitempty"`
+	Profile      nullProfile `yaml:"profile"`
+	Scope        LockScope   `yaml:"scope,omitempty"`
+	Harness      string      `yaml:"harness,omitempty"`
+	Target       string      `yaml:"target,omitempty"`
+	LastSyncedAt time.Time   `yaml:"last_synced_at,omitempty"`
+	LastSyncedBy string      `yaml:"last_synced_by,omitempty"`
+	// DeliveryRecord is the §7.5 record version floor: 3 once the target has
+	// written an artifact from a version 3 delivery record, which every later
+	// write keeps until the operator removes it, and 0 (omitted) before.
+	//
+	// Spec: §7.5.3 (Record version floor)
+	DeliveryRecord int            `yaml:"delivery_record,omitempty"`
+	Artifacts      []LockArtifact `yaml:"artifacts,omitempty"`
+	Toggles        LockToggles    `yaml:"toggles,omitempty"`
 }
 
 // LockScope captures the resolved scope from the active profile or CLI

@@ -3,6 +3,8 @@ package attest
 import (
 	"errors"
 	"fmt"
+
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // The §6.10 codes of consumer verification (§4.7.11).
@@ -141,4 +143,16 @@ func FailureOf(err error) (*Failure, bool) {
 // text.
 func NewFailure(code, constraint, detail string) *Failure {
 	return fail(code, constraint, detail, nil)
+}
+
+// NewVersion2Failure returns the materialize.request_mismatch Failure of a
+// refused version 2 delivery record: the constraint delivery_record with
+// details.served 2 and details.required 3, and detail as the message, which
+// names the cause of the refusal (§6.10).
+//
+// Spec: §4.7.11 (Request binding), §6.10, §7.5 (Record version floor)
+func NewVersion2Failure(detail string) *Failure {
+	f := fail(CodeRequestMismatch, ConstraintDeliveryRecord, detail, nil)
+	f.details = map[string]any{"served": version.DeliveryRecordV2, "required": version.DeliveryRecordV3}
+	return f
 }

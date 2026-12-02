@@ -66,6 +66,32 @@ func TestBindRequest_Layer(t *testing.T) {
 	}
 }
 
+// Spec: §4.7.11 (Request binding), §4.7.10 (Record version negotiation) — a
+// layer named implicitly, the layer of a sync-manifest entry, accepts a
+// version 2 record under the default setting and refuses it under true; a
+// version 3 record must still frame that layer.
+// Matrix: §6.10 (materialize.request_mismatch)
+func TestBindRequest_ImplicitLayer(t *testing.T) {
+	t.Parallel()
+	v2 := version.DeliveryRecord{ID: "team/x", RecordVersion: version.DeliveryRecordV2}
+	v3 := version.DeliveryRecord{ID: "team/x", RecordVersion: version.DeliveryRecordV3, Layer: "other"}
+	implicit := attest.Request{ID: "team/x", Layer: "team", ImplicitLayer: true}
+	if err := attest.BindRequest(implicit, v2); err != nil {
+		t.Errorf("implicit name, version 2 = %v, want accepted", err)
+	}
+	if implicit.RequiresRecordV3() {
+		t.Error("an implicit name requires version 3 under the default setting")
+	}
+	strict := implicit
+	strict.RequireLayerVerification = true
+	if f, ok := attest.FailureOf(attest.BindRequest(strict, v2)); !ok || f.Constraint != attest.ConstraintDeliveryRecord {
+		t.Errorf("implicit name under true = %v, want delivery_record", f)
+	}
+	if f, ok := attest.FailureOf(attest.BindRequest(implicit, v3)); !ok || f.Constraint != attest.ConstraintLayer {
+		t.Errorf("implicit name, version 3 of another layer = %v, want layer", f)
+	}
+}
+
 // Spec: §4.7.11 (Batch entries) — the requested layer of a batch entry is
 // the layer_pins value of its ID, and the setting applies to every entry.
 // Matrix: §6.10 (materialize.request_mismatch)

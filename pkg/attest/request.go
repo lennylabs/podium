@@ -21,15 +21,21 @@ type Request struct {
 	// setting. When it is set, the binding refuses a version 2 record on a
 	// request that names no layer, as it does on one that names a layer.
 	RequireLayerVerification bool
+	// ImplicitLayer reports that Layer came from a registry response, the
+	// layer of a sync-manifest entry, rather than from the consumer's caller
+	// or configuration. Such a request accepts a version 2 record while
+	// RequireLayerVerification is false; the consumer applies its own checks
+	// to that record (§7.5).
+	ImplicitLayer bool
 }
 
 // RequiresRecordV3 reports whether the binding refuses a version 2 delivery
-// record for r: the request names a layer, or the consumer's layer
-// verification setting is true.
+// record for r: the request names a layer explicitly, or the consumer's
+// layer verification setting is true.
 //
 // Spec: §4.7.10 (Record version negotiation), §4.7.11 (Request binding)
 func (r Request) RequiresRecordV3() bool {
-	return r.Layer != "" || r.RequireLayerVerification
+	return (r.Layer != "" && !r.ImplicitLayer) || r.RequireLayerVerification
 }
 
 // CheckRequestedID applies the §4.7.11 well-formed rule to a requested ID.
@@ -159,12 +165,11 @@ func BindRequest(req Request, rec version.DeliveryRecord) error {
 // §4.7.11 (Request binding)
 func bindLayer(req Request, rec version.DeliveryRecord) error {
 	if req.RequiresRecordV3() && rec.RecordVersion != version.DeliveryRecordV3 {
-		f := fail(CodeRequestMismatch, ConstraintDeliveryRecord,
-			"the registry served a version 2 delivery record, which attests no layer; it serves no version 3 record because it runs a release before 0.8.0", nil)
-		f.details = map[string]any{"served": version.DeliveryRecordV2, "required": version.DeliveryRecordV3}
-		return f
+		return NewVersion2Failure("the registry served a version 2 delivery record, which attests no layer; it serves no version 3 record because it runs a release before 0.8.0")
 	}
-	if req.Layer != "" && rec.Layer != req.Layer {
+	// Only a version 3 record frames a layer. A version 2 record reaches
+	// here only for a request that names no layer or names it implicitly.
+	if rec.RecordVersion == version.DeliveryRecordV3 && req.Layer != "" && rec.Layer != req.Layer {
 		return fail(CodeRequestMismatch, ConstraintLayer, "the served layer differs from the requested layer", nil)
 	}
 	return nil

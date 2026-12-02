@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	stdsync "sync"
 	"testing"
@@ -29,6 +30,18 @@ type copiesStub struct {
 	// overrides maps an ID to the overrides member of its manifest entry.
 	overrides map[string][]string
 	legacy    bool
+	// v2IDs answers the load of each listed ID with a version 2 record, as
+	// a request whose header a party on the path removed is answered.
+	v2IDs map[string]bool
+	// loadServing, when it lists an ID, is the layer a legacy load serves
+	// in place of serving, as when the registry's rows changed between the
+	// manifest read and the load.
+	loadServing map[string]string
+	// omitMember leaves the layer member out of a version 2 response.
+	omitMember bool
+	// forceLayer, when set, is the layer every version 3 record frames,
+	// whatever the request named.
+	forceLayer string
 
 	mu    stdsync.Mutex
 	loads []copiesLoad
@@ -54,8 +67,15 @@ func (c *copiesStub) handler(t *testing.T) http.Handler {
 		var out struct {
 			Artifacts []entry `json:"artifacts"`
 		}
-		for id, layer := range c.serving {
-			out.Artifacts = append(out.Artifacts, entry{ID: id, Type: "agent", Version: "1.0.0", Layer: layer, Overrides: c.overrides[id]})
+		// The entries are listed in ID order, so the loads run in a known
+		// order.
+		ids := make([]string, 0, len(c.serving))
+		for id := range c.serving {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			out.Artifacts = append(out.Artifacts, entry{ID: id, Type: "agent", Version: "1.0.0", Layer: c.serving[id], Overrides: c.overrides[id]})
 		}
 		writeJSONTest(w, out)
 	})
@@ -66,10 +86,14 @@ func (c *copiesStub) handler(t *testing.T) http.Handler {
 		c.loads = append(c.loads, copiesLoad{id: id, layer: layer, recordHeader: r.Header.Get("X-Podium-Delivery-Record")})
 		c.mu.Unlock()
 		header := r.Header
+		legacy := c.legacy || c.v2IDs[id]
 		if c.legacy || layer == "" {
 			layer = c.serving[id]
+			if moved, ok := c.loadServing[id]; ok && c.legacy {
+				layer = moved
+			}
 		}
-		if c.legacy {
+		if legacy {
 			header = http.Header{}
 		}
 		a, ok := c.copies[layer][id]
@@ -79,6 +103,12 @@ func (c *copiesStub) handler(t *testing.T) http.Handler {
 			return
 		}
 		a.layer = layer
+		if legacy && c.omitMember {
+			a.layer = ""
+		}
+		if !legacy && c.forceLayer != "" {
+			a.layer = c.forceLayer
+		}
 		writeJSONTest(w, stubLoadResponse(t, base, id, a, nil, header))
 	})
 	return mux
@@ -154,24 +184,38 @@ func TestRun_ServerSourceLoadsByManifestLayer(t *testing.T) {
 	}
 }
 
-// Spec: §7.5, §4.7.11 (Request binding) — the request names the manifest
-// layer, so a registry before 0.8.0, which serves a version 2 record, is
-// refused with delivery_record under the default setting.
-// Matrix: §6.10 (materialize.request_mismatch)
-func TestRun_ServerSourceRefusesVersion2ForNamedLayer(t *testing.T) {
+// Spec: §7.5, §4.7.10 (Record version negotiation) — the manifest entry's
+// layer is an implicit layer name, so under the default setting sync
+// accepts the version 2 record that a registry before 0.8.0 serves, after
+// asking for version 3 with the entry's layer, writes it, and records the
+// manifest's layer in the lock with no record version floor.
+func TestRun_ServerSourceAcceptsVersion2ForManifestLayer(t *testing.T) {
 	t.Parallel()
 	stub := payInvoiceCopies()
 	stub.legacy = true
-	res, err := Run(Options{RegistryPath: stub.start(t), Delivery: neverDelivery, Target: t.TempDir(), AdapterID: "none"})
+	target := t.TempDir()
+	res, err := Run(Options{RegistryPath: stub.start(t), Delivery: neverDelivery, Target: target, AdapterID: "none"})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if len(res.Artifacts) != 0 || len(res.Dropped) != 2 {
-		t.Fatalf("artifacts %v dropped %v, want every record refused", res.Artifacts, res.Dropped)
+	if len(res.Dropped) != 0 {
+		t.Fatalf("dropped %v, want every record accepted", res.Dropped)
 	}
-	for _, d := range res.Dropped {
-		if d.Code != attest.CodeRequestMismatch || d.Details["constraint"] != attest.ConstraintDeliveryRecord {
-			t.Errorf("drop %+v, want request_mismatch (delivery_record)", d)
+	if got := layersOf(res); !reflect.DeepEqual(got, map[string]string{"finance/ap/pay-invoice": "alice-personal", "finance/close": "team-finance"}) {
+		t.Errorf("layers = %v, want the manifest's layers", got)
+	}
+	for _, l := range stub.seen() {
+		if l.layer != stub.serving[l.id] || l.recordHeader != "3" {
+			t.Errorf("load %+v, want the manifest layer and X-Podium-Delivery-Record: 3", l)
+		}
+	}
+	lock := mustLock(t, target)
+	if lock.DeliveryRecord != 0 {
+		t.Errorf("lock floor = %d, want none after version 2 records", lock.DeliveryRecord)
+	}
+	for _, a := range lock.Artifacts {
+		if a.Layer != stub.serving[a.ID] {
+			t.Errorf("lock entry %s layer %q, want the manifest's %q", a.ID, a.Layer, stub.serving[a.ID])
 		}
 	}
 }

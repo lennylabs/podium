@@ -139,6 +139,9 @@ type Options struct {
 	// the first request to a server source. A nil LayerVerification is the
 	// default setting, false.
 	LayerVerification LayerVerificationFunc
+	// recordFloor reports that the target's previous lock records the
+	// §7.5 record version floor. Run and Render set it from the lock.
+	recordFloor bool
 	// toggleLayers maps an ID to the layer its toggles.add entry names
 	// (§7.5.5). Run fills it from the prior lock when it preserves the
 	// toggles, so the server-source load fetches that layer's copy.
@@ -195,6 +198,9 @@ type materialRecord struct {
 	// serving copy of the ID (§4.6 Same-ID copies), empty for a copy that a
 	// qualifier or a toggle named and for a filesystem source.
 	Overrides []string
+	// recordVersion is the version of the delivery record a server source
+	// served, 0 for a filesystem source and for an overlay record (§4.7.10).
+	recordVersion int
 }
 
 // Result describes what a Run actually did. Used by callers (CLI, tests)
@@ -278,6 +284,9 @@ type ArtifactResult struct {
 	// Overrides are the record's overridden layers, which the --dry-run
 	// --json envelope carries (§7.5).
 	Overrides []string
+	// recordVersion is the delivery record version the artifact was written
+	// from, which sets the lock's record version floor (§7.5.3).
+	recordVersion int
 }
 
 // listingEntry returns the §7.5.8 listing type and description of rec. A
@@ -353,10 +362,12 @@ func Run(opts Options) (*Result, error) {
 	// first; scope and toggles narrow it below.
 	// Spec: §7.5.5 — a toggles.add entry that records a layer loads that
 	// layer's copy, so the server-source load reads the toggles first.
-	if opts.PreserveToggles {
-		if prior, _ := ReadLock(opts.Target); prior != nil {
-			opts.toggleLayers = toggleLayersOf(prior.Toggles.Add)
-		}
+	// Spec: §7.5 (Record version floor) — the floor the previous lock
+	// records decides the version 2 records of this materialization.
+	prior, _ := ReadLock(opts.Target)
+	opts.recordFloor = prior != nil && prior.DeliveryRecord == version.DeliveryRecordV3
+	if opts.PreserveToggles && prior != nil {
+		opts.toggleLayers = toggleLayersOf(prior.Toggles.Add)
 	}
 	view, err := resolveRecords(opts)
 	if err != nil {
@@ -471,6 +482,7 @@ func Run(opts Options) (*Result, error) {
 			PackageDigest:      rec.PackageDigest,
 			Attestations:       rec.Attestations,
 			Overrides:          rec.Overrides,
+			recordVersion:      rec.recordVersion,
 		})
 		allFiles = append(allFiles, out...)
 	}
@@ -559,9 +571,10 @@ func Run(opts Options) (*Result, error) {
 			Exclude: opts.Scope.Exclude,
 			Type:    opts.Scope.Types,
 		},
-		LastSyncedAt: time.Now().UTC(),
-		LastSyncedBy: syncedBy,
-		Toggles:      toggles,
+		LastSyncedAt:   time.Now().UTC(),
+		LastSyncedBy:   syncedBy,
+		DeliveryRecord: recordFloor(opts.recordFloor, res.Artifacts),
+		Toggles:        toggles,
 	}
 	for _, art := range res.Artifacts {
 		for _, p := range art.Files {
@@ -1307,4 +1320,23 @@ func reconcileOrphanConfig(target, rel, merge string, keep func(id string) bool)
 	if err := materialize.RewriteStale(target, rel, strip); err != nil {
 		fmt.Fprintf(os.Stderr, "sync: config reconcile: skipping %q: %v\n", rel, err)
 	}
+}
+
+// recordFloor returns the top-level delivery_record value of the lock a run
+// writes: 3 when the previous lock records the floor or the run wrote an
+// artifact from a version 3 record, and 0, which the lock omits, otherwise.
+// A manual sync and a run that removes every artifact keep a floor the
+// previous lock records.
+//
+// Spec: §7.5.3 (Record version floor)
+func recordFloor(prior bool, written []ArtifactResult) int {
+	if prior {
+		return version.DeliveryRecordV3
+	}
+	for _, a := range written {
+		if a.recordVersion == version.DeliveryRecordV3 {
+			return version.DeliveryRecordV3
+		}
+	}
+	return 0
 }
