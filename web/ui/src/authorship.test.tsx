@@ -208,7 +208,7 @@ describe("the artifact viewer's Authorship section", () => {
     const failure = within(section).getByTestId('attest-failure');
     const [sentence, codeLine] = [...failure.querySelectorAll('p')];
     expect(sentence.textContent).toBe(
-      "A change of the layer's trust policy left a requirement without a verified attestation for this version.",
+      "A re-evaluation under the layer's trust policy, the trusted roots, or the tenant trust floor left a requirement without a verified attestation for this version.",
     );
     expect(codeLine.textContent).toBe('ingest.attestation_missing · link_downgraded · requirement 0');
     expect(within(codeLine).getByRole('link', { name: 'ingest.attestation_missing' }).getAttribute('href')).toBe(

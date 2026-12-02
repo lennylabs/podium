@@ -145,6 +145,14 @@ describe('the predicate name', () => {
 });
 
 describe('the failure sentence', () => {
+  // A local layer has no tracked ref, so the sentence names the directory
+  // every layer under a trust mode reads its bundles from.
+  it('states a missing bundle in words that fit a local layer', () => {
+    expect(failureSentence({ code: 'ingest.attestation_missing', scope: 'layer', constraint: 'no_bundle' })).toBe(
+      "The layer's attestation directory holds no bundle.",
+    );
+  });
+
   it('states a code and constraint, a code alone, and an unknown code', () => {
     expect(failureSentence({ code: 'ingest.attestation_stale', scope: 'layer', constraint: 'mark' })).toBe(
       'The newest bundle is older than the one the registry last accepted.',

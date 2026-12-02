@@ -147,12 +147,12 @@ export function predicateName(predicateType: string): string {
 // screen. A key is `code/constraint`, and a code alone covers a failure whose
 // constraint has no sentence of its own.
 const failureSentences: Record<string, string> = {
-  'ingest.attestation_missing/no_bundle': "The layer's tracked ref holds no attestation bundle.",
+  'ingest.attestation_missing/no_bundle': "The layer's attestation directory holds no bundle.",
   'ingest.attestation_missing/no_accepted_bundle': "No bundle comes from a signer the layer's trust policy accepts.",
   'ingest.attestation_missing/no_layer_subject': 'No accepted bundle covers this layer.',
   'ingest.attestation_missing/incomplete': 'The accepted bundles do not list this artifact.',
   'ingest.attestation_missing/link_downgraded':
-    "A change of the layer's trust policy left a requirement without a verified attestation for this version.",
+    "A re-evaluation under the layer's trust policy, the trusted roots, or the tenant trust floor left a requirement without a verified attestation for this version.",
   'ingest.attestation_missing': 'No accepted bundle of a required attestation lists this artifact.',
   'ingest.attestation_mismatch/layer_digest': "The layer's content differs from the state its authors signed.",
   'ingest.attestation_mismatch/version': 'The signed version of this artifact differs from the version the registry ingested.',
