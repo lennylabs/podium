@@ -578,7 +578,7 @@ func rtAssertMemoKeyedByContentHash(t *testing.T, cause string) {
 	if res, err := reg.LoadArtifact(ctx, publicID, toRetired, core.LoadArtifactOptions{}); err != nil || res.Version != "1.0.0" {
 		t.Fatalf("load of the plain row = %+v, %v; want 1.0.0", res, err)
 	}
-	if _, err := st.PurgeDeprecatedManifests(ctx, time.Now().Add(time.Hour)); err != nil {
+	if _, err := purgeDeprecated(ctx, st, time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("PurgeDeprecatedManifests: %v", err)
 	}
 	rtPut(t, st, rtRetired(cause, toRetired, "1.0.0", "base", 21, rtP, "", "Reused body.\n"))
@@ -591,7 +591,7 @@ func rtAssertMemoKeyedByContentHash(t *testing.T, cause string) {
 	rtPut(t, st, retired)
 	_, err = reg.LoadArtifact(ctx, publicID, toPlain, core.LoadArtifactOptions{})
 	rtWantNotFound(t, "the retired row before reuse", err)
-	if _, err := st.PurgeDeprecatedManifests(ctx, time.Now().Add(time.Hour)); err != nil {
+	if _, err := purgeDeprecated(ctx, st, time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("PurgeDeprecatedManifests: %v", err)
 	}
 	stored := rtPut(t, st, rtPlain(toPlain, "1.0.0", "base", 23))
@@ -674,7 +674,7 @@ func TestServableRows_ConcurrentListingsAndIngest(t *testing.T) {
 			rtPutConcurrent(t, st, rtRow(fmt.Sprintf("ops/new-retired-%d", i), "1.0.0", "team", 40+i,
 				rtDoc(fmt.Sprintf("type: agent\nversion: 1.0.0\nextends: %s\nnote: %d\n", rtP, i), "New retired.\n")))
 			if i == writes/2 {
-				if _, err := st.PurgeDeprecatedManifests(ctx, time.Now().Add(time.Hour)); err != nil {
+				if _, err := purgeDeprecated(ctx, st, time.Now().Add(time.Hour)); err != nil {
 					t.Errorf("PurgeDeprecatedManifests: %v", err)
 				}
 				rtPutConcurrent(t, st, rtRow(reused, "1.0.0", "base", 31,

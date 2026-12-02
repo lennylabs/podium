@@ -9,6 +9,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/store/storetest"
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
@@ -130,7 +131,7 @@ func TestRefreshOverlap_SkipsUnwrittenVectors(t *testing.T) {
 		t.Errorf("RefreshOverlap with a failing outbox listing = %v, want the listing error", err)
 	}
 
-	if err := f.st.MarkVectorPendingDone(f.ctx, "t", "L", "c", "1.0.0"); err != nil {
+	if err := storetest.MarkPendingDone(f.ctx, f.st, "t", "L", "c", "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.reg.embedAndUpsert(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: "c", Version: "1.0.0", Type: "agent", Description: "charlie"}); err != nil {

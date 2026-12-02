@@ -208,7 +208,7 @@ func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
 		layerID, action, err := w.rowLayer(ctx, p)
 		if err == nil && action == rowDrop {
 			log.Printf("vector outbox: dropped %s@%s: its layer %q is not registered", p.ArtifactID, p.Version, p.Layer)
-			_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version)
+			_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version, p.EnqueueID)
 			continue
 		}
 		if err == nil && action == rowHold {
@@ -231,7 +231,10 @@ func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
 				p.ArtifactID, p.Version, p.Attempts+1, msg, backoff)
 			continue
 		}
-		_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, keyLayer, p.ArtifactID, p.Version)
+		// Spec: §4.7 — the completion removes the row only while it is still
+		// the enqueue this attempt read, so a row the re-key drain queued again
+		// during the attempt is written again.
+		_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, keyLayer, p.ArtifactID, p.Version, p.EnqueueID)
 		written = append(written, out)
 	}
 	if w.onWritten != nil {
@@ -246,6 +249,14 @@ func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
 // carries it so the §7.3.1 overlap computation queries with it rather than
 // reading it back.
 func (w *vectorDrainWorker) drainRow(ctx context.Context, p store.VectorPending) (outboxWrite, error) {
+	// Spec: §13.4 (Key migrations) — the write marks the row's re-key entry
+	// before its backend write, so a re-key drain whose last step follows
+	// queues the row again.
+	if w.rekey != nil {
+		if err := core.MarkVectorRekey(ctx, w.rekey, p.TenantID, p.Layer, p.ArtifactID, p.Version); err != nil {
+			return outboxWrite{}, err
+		}
+	}
 	out, err := w.writeRow(ctx, p)
 	if err != nil {
 		return out, err

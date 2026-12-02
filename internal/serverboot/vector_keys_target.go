@@ -7,57 +7,101 @@ import (
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
-// vectorKeyTarget returns the collocated vector table that the vector-keys-1
-// migration reaches. The table is found from the store's databases rather
-// than from the vector settings, so a start or a command that runs with
-// vectors disabled, with another backend, or without the vector DSN still
-// migrates the table, or refuses to record its parts:
+// vectorKeyTarget returns the collocated vector tables that the
+// vector-keys-1 migration reaches, and the databases where it looks that did
+// not open. The migration looks in the store's databases whatever the vector
+// settings say, so a start or a command that runs with vectors disabled, with
+// another backend, or without the vector DSN still migrates a table there,
+// or refuses to record its parts:
 //
 //   - A collocated backend the registry opened (pgvector, sqlite-vec) is used
-//     as it is; sqlite-vec in the SQLite store's file shares its
-//     transactions.
-//   - Otherwise, on a SQLite store, the store's file is opened for its
-//     sqlite-vec table, and on a Postgres store, the pgvector database, which
-//     PODIUM_PGVECTOR_DSN names and PODIUM_POSTGRES_DSN names when it is
-//     unset, is opened for vec_artifacts. The open runs no schema setup, so a
-//     database that holds no vector table has nothing to change.
-//   - A database that cannot be opened makes the target unavailable: every
-//     part that must run fails without a record.
+//     as it is, so the checks read the table it serves; sqlite-vec in the
+//     SQLite store's file shares its transactions.
+//   - On a SQLite store, the store's file is opened for its sqlite-vec table.
+//   - On a Postgres store, the metadata database (PODIUM_POSTGRES_DSN) and,
+//     when it names another database, the PODIUM_PGVECTOR_DSN database are
+//     opened for vec_artifacts.
 //
-// A store whose parts are recorded still has the key of a table it reaches
-// checked (store.MigrateKeys), so a record that a run without the right DSN
-// wrote is caught at the next start or command that reaches the table. The
-// returned func closes what this call opened.
+// The opens run no schema setup, so a database that holds no vector table
+// has nothing to change. A database that does not open is reported in
+// Unreachable: while a vector-keys-1 part lacks its record the run refuses
+// with config.vector_store_unavailable, and afterwards it skips the database.
+// The returned func closes what this call opened.
 //
 // Spec: §13.4 (Key migrations)
 func vectorKeyTarget(cfg *Config, vec vector.Provider) (store.VectorKeyTarget, func()) {
+	var target store.VectorKeyTarget
+	var closers []func()
 	sqliteFile := cfg.storeType == "sqlite" && cfg.sqlitePath != "" && cfg.sqlitePath != ":memory:"
+	opened := ""
 	if km, ok := vec.(vector.KeyMigrator); ok {
-		return store.VectorKeyTarget{Collocated: km, SharesDatabase: sqliteFile && vec.ID() == "sqlite-vec"}, func() {}
+		target.Tables = append(target.Tables, store.VectorTable{Migrator: km, SharesDatabase: sqliteFile && vec.ID() == "sqlite-vec"})
+		opened = openedDatabase(cfg, vec.ID())
 	}
-	switch {
-	case sqliteFile:
-		keys, err := vector.OpenSQLiteVecForKeys(cfg.sqlitePath)
+	for _, db := range vectorDatabases(cfg, sqliteFile) {
+		if db.id == opened {
+			continue
+		}
+		keys, err := db.open()
 		if err != nil {
-			return store.VectorKeyTarget{Unavailable: vectorDatabaseError("the SQLite file "+cfg.sqlitePath, "PODIUM_SQLITE_PATH", err)}, func() {}
+			target.Unreachable = append(target.Unreachable, vectorDatabaseError(db.what, db.setting, db.table, err))
+			continue
 		}
-		return store.VectorKeyTarget{Collocated: keys, SharesDatabase: true}, func() { _ = keys.Close() }
-	case cfg.storeType == "postgres":
-		dsn, setting := cfg.pgvectorDSN, "PODIUM_PGVECTOR_DSN"
-		if dsn == "" || dsn == cfg.postgresDSN {
-			dsn, setting = cfg.postgresDSN, "PODIUM_POSTGRES_DSN, with PODIUM_PGVECTOR_DSN unset,"
-		}
-		keys, err := vector.OpenPgVectorForKeys(dsn)
-		if err != nil {
-			return store.VectorKeyTarget{Unavailable: vectorDatabaseError("the pgvector database", setting, err)}, func() {}
-		}
-		return store.VectorKeyTarget{Collocated: keys}, func() { _ = keys.Close() }
+		target.Tables = append(target.Tables, store.VectorTable{Migrator: keys, SharesDatabase: db.shares})
+		closers = append(closers, func() { _ = keys.Close() })
 	}
-	return store.VectorKeyTarget{}, func() {}
+	return target, func() {
+		for _, c := range closers {
+			c()
+		}
+	}
 }
 
-// vectorDatabaseError names the database the key migration could not open
-// and the setting that locates it.
-func vectorDatabaseError(what, setting string, err error) error {
-	return fmt.Errorf("%s, which %s locates, did not open: %w", what, setting, err)
+// keyMigratorCloser is a vector table opened for the key migration alone.
+type keyMigratorCloser interface {
+	vector.KeyMigrator
+	Close() error
+}
+
+// vectorDatabase is one database where the key migration looks for a
+// collocated vector table.
+type vectorDatabase struct {
+	id, what, setting, table string
+	shares                   bool
+	open                     func() (keyMigratorCloser, error)
+}
+
+// vectorDatabases lists the databases where the key migration looks.
+func vectorDatabases(cfg *Config, sqliteFile bool) []vectorDatabase {
+	if sqliteFile {
+		return []vectorDatabase{{id: "sqlite:" + cfg.sqlitePath, what: "the SQLite file " + cfg.sqlitePath, setting: "PODIUM_SQLITE_PATH",
+			table: "vec_index", shares: true, open: func() (keyMigratorCloser, error) { return vector.OpenSQLiteVecForKeys(cfg.sqlitePath) }}}
+	}
+	if cfg.storeType != "postgres" {
+		return nil
+	}
+	pg := func(dsn, what, setting string) vectorDatabase {
+		return vectorDatabase{id: "pg:" + dsn, what: what, setting: setting, table: "vec_artifacts",
+			open: func() (keyMigratorCloser, error) { return vector.OpenPgVectorForKeys(dsn) }}
+	}
+	out := []vectorDatabase{pg(cfg.postgresDSN, "the metadata database", "PODIUM_POSTGRES_DSN")}
+	if cfg.pgvectorDSN != "" && cfg.pgvectorDSN != cfg.postgresDSN {
+		out = append(out, pg(cfg.pgvectorDSN, "the pgvector database", "PODIUM_PGVECTOR_DSN"))
+	}
+	return out
+}
+
+// openedDatabase names the database a configured collocated backend opened,
+// as vectorDatabases names it.
+func openedDatabase(cfg *Config, backend string) string {
+	if backend == "sqlite-vec" {
+		return "sqlite:" + cfg.sqlitePath
+	}
+	return "pg:" + cfg.pgvectorDSN
+}
+
+// vectorDatabaseError names the database the key migration could not open,
+// the setting that locates it, and the table it looks for.
+func vectorDatabaseError(what, setting, table string, err error) error {
+	return fmt.Errorf("%s, which %s locates and where the key migration looks for the %s table, did not open: %w", what, setting, table, err)
 }

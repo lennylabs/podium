@@ -13,8 +13,9 @@ import (
 // keys) — the backfill plan keeps a held vector, gives a layerless one its
 // manifest row's layer, keeps a layerless vector whose row records no layer,
 // keeps and labels a per-layer DOMAIN.md vector whose record exists, and
-// deletes a vector no row holds, a DOMAIN.md vector at "@domain", one whose
-// record is gone, and one labelled with another layer than its version names.
+// deletes a vector no row holds, a layerless vector that two layers' rows
+// hold, a DOMAIN.md vector at "@domain", one whose record is gone, and one
+// labelled with another layer than its version names.
 func TestPlanTenantVectors(t *testing.T) {
 	rows := []vector.RowKey{
 		{Layer: "L", ArtifactID: "held", Version: "1"},
@@ -22,6 +23,7 @@ func TestPlanTenantVectors(t *testing.T) {
 		{ArtifactID: "bare", Version: "1"},
 		{ArtifactID: "nolayer", Version: "1"},
 		{ArtifactID: "ghost", Version: "1"},
+		{ArtifactID: "copied", Version: "1"},
 		{ArtifactID: "d", Version: vector.LegacyDomainVersion},
 		{ArtifactID: "d", Version: vector.DomainVersionPrefix + "L"},
 		{Layer: "L", ArtifactID: "d", Version: vector.DomainVersionPrefix + "L"},
@@ -32,14 +34,16 @@ func TestPlanTenantVectors(t *testing.T) {
 		{Layer: "L", ArtifactID: "held", Version: "1"},
 		{Layer: "L", ArtifactID: "bare", Version: "1"},
 		{ArtifactID: "nolayer", Version: "1"},
+		{Layer: "L", ArtifactID: "copied", Version: "1"},
+		{Layer: "M", ArtifactID: "copied", Version: "1"},
 	}
 	domains := map[[2]string]bool{{"L", "d"}: true, {"L", "e"}: true}
 	plan := planTenantVectors("t", rows, manifests, domains)
 	got := fmt.Sprintf("assign=%v drop=%v changes=%v none=%v", plan.assign, plan.drop, plan.changes(),
 		planTenantVectors("t", nil, nil, nil).changes())
 	want := "assign=[{{ bare 1} L} {{ d @domain:L} L}] " +
-		"drop=[{M held 1} { ghost 1} { d @domain} {M e @domain:L} { gone @domain:L}] " +
-		"changes=[vector layers (2 assigned, 5 deleted)] none=[]"
+		"drop=[{M held 1} { ghost 1} { copied 1} { d @domain} {M e @domain:L} { gone @domain:L}] " +
+		"changes=[vector layers (2 assigned, 6 deleted)] none=[]"
 	if got != want {
 		t.Errorf("plan:\n%s\nwant:\n%s", got, want)
 	}
@@ -84,8 +88,8 @@ func TestVectorKeys_SQLiteWithAVectorFileOfItsOwn(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	const tenant = "c9339ace-3628-5d75-9fce-9131b6e93305"
 	v := sqliteOldVectors(t, filepath.Join(t.TempDir(), "vectors.db"), vkSeeds(tenant))
-	report, err := s.MigrateKeys(ctx, true, VectorKeyTarget{Collocated: v})
-	again, againErr := s.MigrateKeys(ctx, true, VectorKeyTarget{Collocated: v})
+	report, err := s.MigrateKeys(ctx, true, VectorKeyTarget{Tables: []VectorTable{{Migrator: v}}})
+	again, againErr := s.MigrateKeys(ctx, true, VectorKeyTarget{Tables: []VectorTable{{Migrator: v}}})
 	got := fmt.Sprintf("parts=%d %v rows=%s key=%v records=%v again=%d %v", len(report.Parts), err,
 		vkRows(t, v.DB(), "vec_index"), vkKeyChanges(t, v), sqliteRecords(t, s), len(again.Parts), againErr)
 	want := fmt.Sprintf("parts=2 <nil> rows=%s key=[] records=[layer-keys-1 vector-keys-1] again=0 <nil>",

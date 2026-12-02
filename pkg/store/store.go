@@ -590,12 +590,14 @@ type Store interface {
 	// ListManifestsIncludingDeleted is ListManifests without the deleted_at
 	// filter, so a migration reaches the rows a restored layer would serve.
 	ListManifestsIncludingDeleted(ctx context.Context, tenantID string) ([]ManifestRecord, error)
-	// PurgeDeprecatedManifests hard-deletes deprecated manifest versions
-	// whose DeprecatedAt predates `before`, implementing the §8.4
-	// "Deprecated artifact versions: 90 days after the deprecation flag
-	// is set" rule. Returns the number of versions removed. Non-deprecated
-	// and not-yet-expired versions are left untouched.
-	PurgeDeprecatedManifests(ctx context.Context, before time.Time) (int, error)
+	// PurgeDeprecatedVersions hard-deletes, in one tenant, each of the given
+	// versions that is still deprecated with a DeprecatedAt before `before`,
+	// implementing the §8.4 "Deprecated artifact versions: 90 days after the
+	// deprecation flag is set" rule, with the §13.4 re-key entries of the
+	// versions it removes. SelectExpiredDeprecated selects the versions; the
+	// sweep deletes their vectors first. Returns the number of versions
+	// removed.
+	PurgeDeprecatedVersions(ctx context.Context, tenantID string, versions []ManifestRecord, before time.Time) (int, error)
 
 	// Domains (§4.5 DOMAIN.md composition). A DOMAIN.md record follows the
 	// lifecycle of the manifest rows of its layer (§7.3.1 Removed artifacts,
@@ -1026,6 +1028,12 @@ type VectorPending struct {
 	// unregistered but not purged (§4.7). VectorOutboxStats leaves held rows
 	// out, so they never raise vector.outbox_lagging.
 	Held bool
+	// EnqueueID identifies the enqueue that wrote the row. Each enqueue of
+	// the row writes a new one, and MarkVectorPendingDone removes the row
+	// only while it still carries the identity the attempt read, so a row
+	// queued again during an attempt stays queued (§4.7). A row an earlier
+	// build queued reads back empty.
+	EnqueueID string
 }
 
 // VectorPendingKey identifies one row of a tenant's §4.7.2 vector outbox by
@@ -1065,10 +1073,11 @@ type VectorOutbox interface {
 	// startup pass and sweep read it once per pass to skip the artifacts
 	// whose vectors the outbox has not written yet.
 	ListVectorPendingKeys(ctx context.Context, tenantID string) ([]VectorPendingKey, error)
-	// MarkVectorPendingDone removes the row after a successful backend write.
-	// The row is addressed by its key, whose layer is the Layer
+	// MarkVectorPendingDone removes the row after a successful backend write,
+	// only while the row still carries enqueueID, the EnqueueID the attempt
+	// read. The row is addressed by its key, whose layer is the Layer
 	// ListVectorPending returned for it.
-	MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version string) error
+	MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version, enqueueID string) error
 	// MarkVectorPendingRetry records a failed attempt: it increments Attempts,
 	// sets NextRetryAt, and stores the error.
 	MarkVectorPendingRetry(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, errMsg string) error

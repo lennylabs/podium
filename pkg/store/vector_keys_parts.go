@@ -10,20 +10,19 @@ import (
 )
 
 // The parts of vector-keys-1. Each part captures the re-key work list of its
-// tenants, backfills the collocated vector table that the store's databases
-// hold, and, as the key part, rebuilds that table's key. A part is recorded
-// only after it reached and checked that table. A run whose parts are all
-// recorded still checks the key of a collocated table it reaches, and runs
-// the parts again when the key is in the old form, so a record written
-// without the table, by a run that could not see it, does not leave the
-// table in the old form for good.
+// tenants, backfills the collocated vector tables the run reached, and, as the
+// key part, rebuilds their keys. A part is recorded only after the run reached
+// and checked those tables. A run whose parts are all recorded still checks
+// the key of every collocated table it reaches, and runs every part again
+// when a key is in the old form, so a record written by a run that could not
+// see a table does not leave that table in the old form for good.
 
 // dropRepairTables are the tables of the per-tenant marks of the vector
 // repair that the per-layer keys replace. No build reads them.
 var dropRepairTables = []string{"vector_layer_marks", "vector_layer_repairs"}
 
-// collocatedKeyChanges returns what the key part of the collocated table
-// would change, read without writing.
+// collocatedKeyChanges returns what the key part of a collocated table would
+// change, read without writing.
 func collocatedKeyChanges(ctx context.Context, km vector.KeyMigrator) ([]string, error) {
 	vtx, err := km.BeginKeyPart(ctx)
 	if err != nil {
@@ -31,6 +30,61 @@ func collocatedKeyChanges(ctx context.Context, km vector.KeyMigrator) ([]string,
 	}
 	defer rollbackTx(vtx)
 	return vtx.KeyChanges(ctx)
+}
+
+// oldVectorKey returns what the key parts of the tables the run reached would
+// change, so a run whose vector-keys-1 records exist runs every part again
+// when a table still holds the old key. A database the run did not reach is
+// skipped (§13.4).
+//
+// Spec: §13.4 (Key migrations)
+func oldVectorKey(ctx context.Context, vec VectorKeyTarget) ([]string, error) {
+	var out []string
+	for _, tb := range vec.Tables {
+		changes, err := collocatedKeyChanges(ctx, tb.Migrator)
+		if err != nil {
+			return nil, fmt.Errorf("store: check the vector key: %w", err)
+		}
+		out = append(out, changes...)
+	}
+	return out, nil
+}
+
+// sharedTable returns the table in the SQLite store's database, if any.
+func (v VectorKeyTarget) sharedTable() *VectorTable {
+	for i := range v.Tables {
+		if v.Tables[i].SharesDatabase {
+			return &v.Tables[i]
+		}
+	}
+	return nil
+}
+
+// claimPart claims a part through ex: it inserts the part's record and, for a
+// re-run, deletes the record first, so a concurrent run waits on the record
+// and then finds the part's work done. It reports whether this run holds the
+// part.
+func claimPart(ctx context.Context, ex keyTx, dialect, record string, rerun bool) (bool, error) {
+	ph := placeholders(dialect, 2)
+	table := "data_migrations"
+	stamp := any(recordStamp())
+	conflict := ` ON CONFLICT (name) DO NOTHING`
+	if dialect == `?` {
+		stamp = recordStamp().Format(time.RFC3339Nano)
+		conflict = ""
+	} else {
+		table = "public.data_migrations"
+	}
+	if rerun {
+		if _, err := ex.ExecContext(ctx, `DELETE FROM `+table+` WHERE name = `+ph[0], record); err != nil {
+			return false, err
+		}
+	}
+	insert := `INSERT INTO ` + table + ` (name, applied_at) VALUES (` + ph[0] + `, ` + ph[1] + `)` + conflict
+	if dialect == `?` {
+		insert = `INSERT OR IGNORE INTO ` + table + ` (name, applied_at) VALUES (?, ?)`
+	}
+	return rowsChanged(ex.ExecContext(ctx, insert, record, stamp))
 }
 
 // sqliteCapture reports the capture of the work list when the store holds a
@@ -63,24 +117,34 @@ func sqliteCapture(ctx context.Context, q keyTx, write bool) ([]string, error) {
 // vectorKeysChanges lists what the SQLite store's vector-keys-1 part must
 // change, read without writing.
 func (s *SQLite) vectorKeysChanges(ctx context.Context, vec VectorKeyTarget) ([]string, error) {
-	if err := vec.unavailable(KeyMigrationVectorKeys); err != nil {
+	changes, err := sqliteCapture(ctx, faultable(s.db), false)
+	if err != nil {
 		return nil, err
 	}
-	captured, err := sqliteCapture(ctx, faultable(s.db), false)
-	if err != nil || vec.Collocated == nil {
-		return captured, err
+	for _, tb := range vec.Tables {
+		c, err := s.tableChanges(ctx, tb)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, c...)
 	}
-	vtx, err := vec.Collocated.BeginKeyPart(ctx)
+	return changes, nil
+}
+
+// tableChanges lists what the part must change in one table, read without
+// writing.
+func (s *SQLite) tableChanges(ctx context.Context, tb VectorTable) ([]string, error) {
+	vtx, err := tb.Migrator.BeginKeyPart(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer rollbackTx(vtx)
 	q := keyTx(faultable(s.db))
-	if vec.SharesDatabase {
+	if tb.SharesDatabase {
 		q = faultable(vtx)
 	}
 	changes, _, _, err := sqliteCollocatedWork(ctx, vtx, q)
-	return append(changes, captured...), err
+	return changes, err
 }
 
 // sqliteCollocatedWork plans the backfill of every tenant that holds a vector
@@ -110,78 +174,106 @@ func sqliteCollocatedWork(ctx context.Context, vtx vector.KeyPartTx, q keyTx) ([
 	return append(changes, keyChanges...), plans, keyChanges, nil
 }
 
-// runVectorKeysPart runs the SQLite store's one part of vector-keys-1. With
-// sqlite-vec in the store's database, the claim, the capture, the backfill
-// of every tenant, the key rebuild, and the record are one transaction of
-// that database. With a collocated table in another database, the part
-// commits there first and then claims, captures, and records in the store.
-// Without one, one store transaction claims, captures, and records. A rerun,
-// which finds the record present, runs the part's work again.
+// runVectorKeysPart runs the SQLite store's one part of vector-keys-1. Each
+// table in a database of its own commits there first. Then, with sqlite-vec
+// in the store's database, the claim, the capture, the backfill, the key
+// rebuild, and the record are one transaction of that database; without it,
+// one store transaction claims, captures, and records. A re-run claims the
+// part again although its record exists.
 //
 // Spec: §13.4 (Key migrations)
 func (s *SQLite) runVectorKeysPart(ctx context.Context, allowChanges, rerun bool, vec VectorKeyTarget) (KeyPart, bool, error) {
 	part := KeyPart{Record: KeyMigrationVectorKeys}
-	if err := vec.unavailable(part.Record); err != nil {
-		return part, false, err
+	var changes []string
+	for _, tb := range vec.Tables {
+		if tb.SharesDatabase {
+			continue
+		}
+		c, err := s.runSeparateTable(ctx, part, allowChanges, tb)
+		if err != nil {
+			return part, false, err
+		}
+		changes = append(changes, c...)
 	}
-	capture := func(ex keyTx) ([]string, error) { return sqliteCapture(ctx, ex, true) }
-	if vec.Collocated == nil {
-		return s.runRecordPart(ctx, part, allowChanges, rerun, capture)
+	if shared := vec.sharedTable(); shared != nil {
+		return s.runSharedPart(ctx, part, allowChanges, rerun, *shared, changes)
 	}
-	vtx, err := vec.Collocated.BeginKeyPart(ctx)
+	return s.runRecordPart(ctx, part, allowChanges, rerun, func(ex keyTx) ([]string, error) {
+		captured, err := sqliteCapture(ctx, ex, true)
+		return append(changes, captured...), err
+	})
+}
+
+// runSeparateTable backfills a table in a database other than the store's,
+// reading the keys from the store, rebuilds its key, and commits there.
+func (s *SQLite) runSeparateTable(ctx context.Context, part KeyPart, allowChanges bool, tb VectorTable) ([]string, error) {
+	vtx, err := tb.Migrator.BeginKeyPart(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("store: begin %s: %w", part.Record, err)
+	}
+	defer rollbackTx(vtx)
+	changes, plans, keyChanges, err := sqliteCollocatedWork(ctx, vtx, faultable(s.db))
+	if err != nil {
+		return nil, fmt.Errorf("store: check %s: %w", part.Record, err)
+	}
+	return changes, commitTablePart(ctx, vtx, KeyPart{Record: part.Record, Changes: changes}, allowChanges, func() error {
+		return applyVectorPlans(ctx, vtx, plans, keyChanges)
+	})
+}
+
+// commitTablePart refuses a part with changes when allowChanges is false, and
+// otherwise applies the part's work in vtx and commits it.
+func commitTablePart(ctx context.Context, vtx vector.KeyPartTx, part KeyPart, allowChanges bool, apply func() error) error {
+	if !allowChanges {
+		if err := refuseChanges([]KeyPart{part}); err != nil {
+			return err
+		}
+	}
+	if err := apply(); err != nil {
+		return fmt.Errorf("store: %s: %w", part.Record, err)
+	}
+	if err := beforeKeyPartCommit(part.Record); err != nil {
+		return err
+	}
+	if err := vtx.Commit(); err != nil {
+		return fmt.Errorf("store: commit %s: %w", part.Record, err)
+	}
+	return nil
+}
+
+// runSharedPart runs the part in one transaction of the store's database,
+// which holds the sqlite-vec table: the claim, the backfill, the key rebuild,
+// the capture, and the record. earlier are the changes of the tables in other
+// databases.
+func (s *SQLite) runSharedPart(ctx context.Context, part KeyPart, allowChanges, rerun bool, tb VectorTable, earlier []string) (KeyPart, bool, error) {
+	vtx, err := tb.Migrator.BeginKeyPart(ctx)
 	if err != nil {
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer rollbackTx(vtx)
-	q := keyTx(faultable(s.db))
-	if vec.SharesDatabase {
-		q = faultable(vtx)
-		claimed, err := rowsChanged(q.ExecContext(ctx, `INSERT OR IGNORE INTO data_migrations (name, applied_at) VALUES (?, ?)`,
-			part.Record, recordStamp().Format(time.RFC3339Nano)))
-		if err != nil || (!claimed && !rerun) {
-			return part, false, err
-		}
+	q := faultable(vtx)
+	claimed, err := claimPart(ctx, q, `?`, part.Record, rerun)
+	if err != nil || !claimed {
+		return part, false, err
 	}
 	changes, plans, keyChanges, err := sqliteCollocatedWork(ctx, vtx, q)
 	if err != nil {
 		return part, false, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}
-	if vec.SharesDatabase {
-		captured, err := capture(q)
-		if err != nil {
-			return part, false, fmt.Errorf("store: %s: %w", part.Record, err)
-		}
-		changes = append(changes, captured...)
-	}
-	part.Changes = changes
-	if !allowChanges {
-		if err := refuseChanges([]KeyPart{part}); err != nil {
-			return part, false, err
-		}
-	}
-	if err := applyVectorPlans(ctx, vtx, plans, keyChanges); err != nil {
+	captured, err := sqliteCapture(ctx, q, true)
+	if err != nil {
 		return part, false, fmt.Errorf("store: %s: %w", part.Record, err)
 	}
-	if err := beforeKeyPartCommit(part.Record); err != nil {
-		return part, false, err
-	}
-	if err := vtx.Commit(); err != nil {
-		return part, false, fmt.Errorf("store: commit %s: %w", part.Record, err)
-	}
-	if vec.SharesDatabase {
-		return part, true, nil
-	}
-	return s.runRecordPart(ctx, KeyPart{Record: part.Record}, allowChanges, rerun, func(ex keyTx) ([]string, error) {
-		captured, err := capture(ex)
-		return append(changes, captured...), err
-	})
+	part.Changes = append(append(earlier, changes...), captured...)
+	err = commitTablePart(ctx, vtx, part, allowChanges, func() error { return applyVectorPlans(ctx, vtx, plans, keyChanges) })
+	return part, err == nil, err
 }
 
 // runRecordPart runs a part whose work is in the metadata store: one
-// transaction claims the part by inserting its record, runs work, which
-// returns what it changed, and commits. A part another run committed is
-// skipped unless rerun is set. With allowChanges false a part with work is
-// refused and its transaction rolled back.
+// transaction claims the part, runs work, which returns what it changed, and
+// commits. A part another run committed is skipped unless rerun is set. With
+// allowChanges false a part with work is refused and its transaction rolled
+// back.
 func (s *SQLite) runRecordPart(ctx context.Context, part KeyPart, allowChanges, rerun bool, work func(keyTx) ([]string, error)) (KeyPart, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -189,9 +281,8 @@ func (s *SQLite) runRecordPart(ctx context.Context, part KeyPart, allowChanges, 
 	}
 	defer func() { _ = tx.Rollback() }()
 	ex := faultable(tx)
-	claimed, err := rowsChanged(ex.ExecContext(ctx, `INSERT OR IGNORE INTO data_migrations (name, applied_at) VALUES (?, ?)`,
-		part.Record, recordStamp().Format(time.RFC3339Nano)))
-	if err != nil || (!claimed && !rerun) {
+	claimed, err := claimPart(ctx, ex, `?`, part.Record, rerun)
+	if err != nil || !claimed {
 		return part, false, err
 	}
 	return finishRecordPart(ctx, tx, ex, part, allowChanges, work)
@@ -277,20 +368,30 @@ func pgCapture(ctx context.Context, q keyTx, pt pgKeyPart, write bool) ([]string
 // pgVectorKeysChanges lists what one Postgres part of vector-keys-1 must
 // change, read without writing.
 func (p *Postgres) pgVectorKeysChanges(ctx context.Context, pt pgKeyPart, vec VectorKeyTarget, schemas map[string]bool) ([]string, error) {
-	if err := vec.unavailable(pt.record); err != nil {
+	changes, err := pgCapture(ctx, faultable(p.db), pt, false)
+	if err != nil {
 		return nil, err
 	}
-	captured, err := pgCapture(ctx, faultable(p.db), pt, false)
-	if err != nil || vec.Collocated == nil {
-		return captured, err
+	for _, tb := range vec.Tables {
+		c, err := pgTableChanges(ctx, tb.Migrator, faultable(p.db), pt, schemas)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, c...)
 	}
-	vtx, err := vec.Collocated.BeginKeyPart(ctx)
+	return changes, nil
+}
+
+// pgTableChanges lists what one part must change in one table, read without
+// writing.
+func pgTableChanges(ctx context.Context, km vector.KeyMigrator, q keyTx, pt pgKeyPart, schemas map[string]bool) ([]string, error) {
+	vtx, err := km.BeginKeyPart(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer rollbackTx(vtx)
-	changes, _, err := pgCollocatedWork(ctx, vtx, faultable(p.db), pt, schemas)
-	return append(changes, captured...), err
+	changes, _, err := pgCollocatedWork(ctx, vtx, q, pt, schemas)
+	return changes, err
 }
 
 // pgCollocatedWork plans one Postgres part on a collocated table: the
@@ -333,57 +434,49 @@ func pgCollocatedWork(ctx context.Context, vtx vector.KeyPartTx, q keyTx, pt pgK
 	return append(changes, keyChanges...), func() error { return applyVectorPlans(ctx, vtx, plans, keyChanges) }, nil
 }
 
-// runVectorKeysPart runs one Postgres part of vector-keys-1. On a collocated
-// table the part's vector work commits in the vector database under its
-// advisory lock; then one metadata transaction claims the part, captures the
-// tenant's work list, and records the part. A part another run committed is
-// skipped unless rerun is set.
+// runVectorKeysPart runs one Postgres part of vector-keys-1. On each
+// collocated table the part's vector work commits in the vector database
+// under its advisory lock; then one metadata transaction claims the part,
+// captures the tenant's work list, and records the part. A part another run
+// committed is skipped unless rerun is set, which claims it again.
 //
 // Spec: §13.4 (Key migrations)
 func (p *Postgres) runVectorKeysPart(ctx context.Context, pt pgKeyPart, allowChanges, rerun bool, vec VectorKeyTarget, schemas map[string]bool) (KeyPart, bool, error) {
 	part := KeyPart{Record: pt.record}
-	if err := vec.unavailable(part.Record); err != nil {
-		return part, false, err
-	}
 	var changes []string
-	if vec.Collocated != nil {
-		vtx, err := vec.Collocated.BeginKeyPart(ctx)
+	for _, tb := range vec.Tables {
+		c, err := p.runPgTable(ctx, part, pt, allowChanges, tb, schemas)
 		if err != nil {
-			return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
-		}
-		defer rollbackTx(vtx)
-		c, apply, err := pgCollocatedWork(ctx, vtx, faultable(p.db), pt, schemas)
-		if err != nil {
-			return part, false, fmt.Errorf("store: check %s: %w", part.Record, err)
-		}
-		part.Changes = c
-		if !allowChanges {
-			if err := refuseChanges([]KeyPart{part}); err != nil {
-				return part, false, err
-			}
-		}
-		if err := apply(); err != nil {
-			return part, false, fmt.Errorf("store: %s: %w", part.Record, err)
-		}
-		if err := beforeKeyPartCommit(part.Record); err != nil {
 			return part, false, err
 		}
-		if err := vtx.Commit(); err != nil {
-			return part, false, fmt.Errorf("store: commit %s: %w", part.Record, err)
-		}
-		changes = c
+		changes = append(changes, c...)
 	}
-	return p.runPgRecordPart(ctx, KeyPart{Record: part.Record}, allowChanges, rerun, func(ex keyTx) ([]string, error) {
+	return p.runPgRecordPart(ctx, part, allowChanges, rerun, func(ex keyTx) ([]string, error) {
 		captured, err := pgCapture(ctx, ex, pt, true)
 		return append(changes, captured...), err
 	})
 }
 
+// runPgTable runs one Postgres part's work on one table and commits it in the
+// vector database.
+func (p *Postgres) runPgTable(ctx context.Context, part KeyPart, pt pgKeyPart, allowChanges bool, tb VectorTable, schemas map[string]bool) ([]string, error) {
+	vtx, err := tb.Migrator.BeginKeyPart(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("store: begin %s: %w", part.Record, err)
+	}
+	defer rollbackTx(vtx)
+	changes, apply, err := pgCollocatedWork(ctx, vtx, faultable(p.db), pt, schemas)
+	if err != nil {
+		return nil, fmt.Errorf("store: check %s: %w", part.Record, err)
+	}
+	return changes, commitTablePart(ctx, vtx, KeyPart{Record: part.Record, Changes: changes}, allowChanges, apply)
+}
+
 // runPgRecordPart runs a part whose work is in the metadata store: one
-// transaction lifts the statement timeout, claims the part by inserting its
-// record, runs work, and commits. A part another run committed is skipped
-// unless rerun is set. With allowChanges false a part with work is refused
-// and its transaction rolled back.
+// transaction lifts the statement timeout, claims the part, runs work, and
+// commits. A part another run committed is skipped unless rerun is set. With
+// allowChanges false a part with work is refused and its transaction rolled
+// back.
 func (p *Postgres) runPgRecordPart(ctx context.Context, part KeyPart, allowChanges, rerun bool, work func(keyTx) ([]string, error)) (KeyPart, bool, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -394,25 +487,9 @@ func (p *Postgres) runPgRecordPart(ctx context.Context, part KeyPart, allowChang
 	if _, err := ex.ExecContext(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
-	claimed, err := rowsChanged(ex.ExecContext(ctx, `
-		INSERT INTO public.data_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
-		part.Record, recordStamp()))
-	if err != nil || (!claimed && !rerun) {
+	claimed, err := claimPart(ctx, ex, `$`, part.Record, rerun)
+	if err != nil || !claimed {
 		return part, false, err
 	}
 	return finishRecordPart(ctx, tx, ex, part, allowChanges, work)
-}
-
-// oldVectorKey reports whether a collocated table the run reaches holds its
-// key in the old form although the store records vector-keys-1, and returns
-// what the key part would change.
-func oldVectorKey(ctx context.Context, vec VectorKeyTarget) ([]string, error) {
-	if vec.Collocated == nil || vec.Unavailable != nil {
-		return nil, nil
-	}
-	changes, err := collocatedKeyChanges(ctx, vec.Collocated)
-	if err != nil {
-		return nil, fmt.Errorf("store: check the vector key: %w", err)
-	}
-	return changes, nil
 }

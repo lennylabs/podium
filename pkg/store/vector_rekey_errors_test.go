@@ -29,7 +29,8 @@ func rekeyCallsSilent(s Store, tenant string) []string {
 	note("DeleteVectorRekey", s.DeleteVectorRekey(ctx, tenant, "L", "a", "1.0.0"))
 	_, err = s.VectorRekeyRowExists(ctx, e)
 	note("VectorRekeyRowExists", err)
-	_, _, err = s.FinishVectorRekey(ctx, e)
+	note("MarkVectorRekey", s.MarkVectorRekey(ctx, tenant, "L", "a", "1.0.0"))
+	_, err = s.FinishVectorRekey(ctx, e, nil)
 	note("FinishVectorRekey", err)
 	note("EnqueueVectorPending", s.(VectorOutbox).EnqueueVectorPending(ctx, VectorPending{TenantID: tenant, Layer: "L", ArtifactID: "a", Version: "1.0.0"}))
 	return silent
@@ -51,7 +52,7 @@ func TestVectorRekey_UnreachableStoreIsReported(t *testing.T) {
 	p := openPG(t, pgDatabase(t, ""))
 	ctx := context.Background()
 	_, rowErr := p.VectorRekeyRowExists(ctx, VectorRekeyEntry{TenantID: "NOT a valid org!"})
-	_, _, finishErr := p.FinishVectorRekey(ctx, VectorRekeyEntry{TenantID: "NOT a valid org!"})
+	_, finishErr := p.FinishVectorRekey(ctx, VectorRekeyEntry{TenantID: "NOT a valid org!"}, nil)
 	_ = p.Close()
 	got = fmt.Sprint(rekeyCallsSilent(p, "t"))
 	if got != "[]" || rowErr == nil || finishErr == nil {

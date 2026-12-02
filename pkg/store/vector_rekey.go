@@ -51,11 +51,32 @@ type VectorRekey interface {
 	// layer, artifact ID, version, and content hash exists, a soft-deleted
 	// one included.
 	VectorRekeyRowExists(ctx context.Context, e VectorRekeyEntry) (bool, error)
-	// FinishVectorRekey removes the entry in one transaction and reports
-	// whether the entry was still present and whether its row still exists
-	// in that transaction. On Postgres the transaction locks the entry
-	// first, so a concurrent write that deletes it waits.
-	FinishVectorRekey(ctx context.Context, e VectorRekeyEntry) (entry, row bool, err error)
+	// MarkVectorRekey marks the row's entry, when one exists, before a write
+	// of the row's vector under its new ID, so the drain's last step queues
+	// the row (§13.4).
+	MarkVectorRekey(ctx context.Context, tenantID, layerID, artifactID, version string) error
+	// FinishVectorRekey is step 4 of the drain: in one transaction it reads
+	// the entry and the manifest rows again and removes the entry. When the
+	// entry's row exists and the entry is marked or gone, it queues that row
+	// for an embedding; when the row is gone, it queues the served row that
+	// now holds the entry's layer, artifact ID, and version, if any. texts
+	// maps a content hash to the embedding text of the row that carries it;
+	// a row whose hash has no text is not queued. On Postgres the transaction
+	// locks the entry first, so a concurrent writer that marks or deletes it
+	// waits.
+	FinishVectorRekey(ctx context.Context, e VectorRekeyEntry, texts map[string]string) (VectorRekeyFinish, error)
+}
+
+// VectorRekeyFinish is what FinishVectorRekey found and did.
+type VectorRekeyFinish struct {
+	// Entry reports that the entry was present.
+	Entry bool
+	// Marked reports that a writer marked the entry.
+	Marked bool
+	// Row reports that the entry's row exists with its content hash.
+	Row bool
+	// Queued reports that the transaction queued a row for an embedding.
+	Queued bool
 }
 
 // sqliteVectorRekeyTable creates the SQLite work list.
@@ -65,6 +86,7 @@ const sqliteVectorRekeyTable = `CREATE TABLE IF NOT EXISTS vector_rekey (
 		artifact_id TEXT NOT NULL,
 		version TEXT NOT NULL,
 		content_hash TEXT NOT NULL,
+		marked INTEGER NOT NULL DEFAULT 0,
 		PRIMARY KEY (tenant_id, layer, artifact_id, version)
 	)`
 
@@ -76,6 +98,7 @@ const pgVectorRekeyTable = `CREATE TABLE IF NOT EXISTS public.vector_rekey (
 		artifact_id TEXT NOT NULL,
 		version TEXT NOT NULL,
 		content_hash TEXT NOT NULL,
+		marked BOOLEAN NOT NULL DEFAULT FALSE,
 		PRIMARY KEY (tenant_id, layer, artifact_id, version)
 	)`
 
@@ -152,7 +175,7 @@ func (s *Memory) VectorRekeyPending(_ context.Context, tenantID, layerID, artifa
 func (s *Memory) DeleteVectorRekey(_ context.Context, tenantID, layerID, artifactID, version string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.vectorRekey, vectorRekeyKey{tenantID, layerID, artifactID, version})
+	s.deleteRekeyKeyLocked(vectorRekeyKey{tenantID, layerID, artifactID, version})
 	return nil
 }
 
@@ -168,15 +191,6 @@ func (s *Memory) VectorRekeyRowExists(_ context.Context, e VectorRekeyEntry) (bo
 func (s *Memory) rekeyRowLocked(e VectorRekeyEntry) bool {
 	rec, ok := s.manifests[mkey(e.TenantID, e.ArtifactID, e.Version)]
 	return ok && rec.Layer == e.Layer && rec.ContentHash == e.ContentHash
-}
-
-// FinishVectorRekey removes the entry under the store's lock.
-func (s *Memory) FinishVectorRekey(_ context.Context, e VectorRekeyEntry) (bool, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, present := s.vectorRekey[e.key()]
-	delete(s.vectorRekey, e.key())
-	return present, s.rekeyRowLocked(e), nil
 }
 
 // captureVectorRekeyLocked writes one entry per manifest row of the tenant.
@@ -198,7 +212,7 @@ func (s *Memory) captureVectorRekeyLocked(tenantID string) {
 func (s *Memory) deleteRekeyLocked(match func(vectorRekeyKey) bool) {
 	for k := range s.vectorRekey {
 		if match(k) {
-			delete(s.vectorRekey, k)
+			s.deleteRekeyKeyLocked(k)
 		}
 	}
 }
@@ -272,11 +286,6 @@ func (s *SQLite) VectorRekeyRowExists(ctx context.Context, e VectorRekeyEntry) (
 	return rekeyRowExists(ctx, s.db, `?`, e)
 }
 
-// FinishVectorRekey removes the entry in an immediate transaction.
-func (s *SQLite) FinishVectorRekey(ctx context.Context, e VectorRekeyEntry) (bool, bool, error) {
-	return finishRekey(ctx, s.db, `?`, e)
-}
-
 // rekeyPending reports whether the row holds an entry, read through q.
 func rekeyPending(ctx context.Context, q queryRower, dialect, tenantID, layerID, artifactID, version string) (bool, error) {
 	ph := placeholders(dialect, 4)
@@ -301,38 +310,6 @@ func rekeyRowExists(ctx context.Context, q queryRower, dialect string, e VectorR
 		return false, nil
 	}
 	return err == nil, err
-}
-
-// finishRekey removes the entry in one transaction on db: it locks the entry
-// on Postgres, reads whether the entry and its row exist, and deletes the
-// entry.
-func finishRekey(ctx context.Context, db txBeginner, dialect string, e VectorRekeyEntry) (bool, bool, error) {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	ph := placeholders(dialect, 4)
-	lock := ""
-	if dialect == `$` {
-		lock = ` FOR UPDATE`
-	}
-	var one int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM vector_rekey WHERE tenant_id = `+ph[0]+` AND layer = `+ph[1]+
-		` AND artifact_id = `+ph[2]+` AND version = `+ph[3]+lock, e.TenantID, e.Layer, e.ArtifactID, e.Version).Scan(&one)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, false, err
-	}
-	present := err == nil
-	row, err := rekeyRowExists(ctx, tx, dialect, e)
-	if err != nil {
-		return present, false, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM vector_rekey WHERE tenant_id = `+ph[0]+` AND layer = `+ph[1]+
-		` AND artifact_id = `+ph[2]+` AND version = `+ph[3], e.TenantID, e.Layer, e.ArtifactID, e.Version); err != nil {
-		return present, row, err
-	}
-	return present, row, tx.Commit()
 }
 
 // ListVectorRekey returns up to limit entries of every tenant in key order.
@@ -382,18 +359,6 @@ func (p *Postgres) VectorRekeyRowExists(ctx context.Context, e VectorRekeyEntry)
 	return rekeyRowExists(ctx, conn, `$`, e)
 }
 
-// FinishVectorRekey removes the entry in a transaction on the tenant's
-// schema, whose search path reaches public.vector_rekey, after it locks the
-// entry.
-func (p *Postgres) FinishVectorRekey(ctx context.Context, e VectorRekeyEntry) (bool, bool, error) {
-	conn, release, err := p.org(ctx, e.TenantID)
-	if err != nil {
-		return false, false, err
-	}
-	defer release()
-	return finishRekey(ctx, conn, `$`, e)
-}
-
 // EnqueueVectorPending queues the row in the memory store's outbox.
 func (s *Memory) EnqueueVectorPending(_ context.Context, p VectorPending) error {
 	s.mu.Lock()
@@ -402,9 +367,11 @@ func (s *Memory) EnqueueVectorPending(_ context.Context, p VectorPending) error 
 	return nil
 }
 
-// queuedRow returns p as a new outbox row: no attempt, no error, not held.
+// queuedRow returns p as a new outbox row: no attempt, no error, not held,
+// and a new enqueue identity.
 func queuedRow(p VectorPending) VectorPending {
 	p.Attempts, p.LastError, p.Held = 0, "", false
+	p.EnqueueID = newEnqueueID()
 	if p.EnqueuedAt.IsZero() {
 		p.EnqueuedAt = time.Now().UTC()
 	}
@@ -417,22 +384,12 @@ func queuedRow(p VectorPending) VectorPending {
 // EnqueueVectorPending queues the row in the SQLite outbox, replacing the
 // version's row as the put does.
 func (s *SQLite) EnqueueVectorPending(ctx context.Context, p VectorPending) error {
-	p = queuedRow(p)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM vector_pending WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		p.TenantID, p.ArtifactID, p.Version); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO vector_pending
-			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, held)
-		VALUES (?, ?, ?, ?, ?, ?, 0, ?, '', 0)`,
-		p.TenantID, p.ArtifactID, p.Version, p.Layer, []byte(p.Text),
-		p.EnqueuedAt.UTC().Format(time.RFC3339Nano), p.NextRetryAt.UTC().Format(time.RFC3339Nano)); err != nil {
+	if err := sqliteQueueVector(ctx, tx, p); err != nil {
 		return err
 	}
 	return tx.Commit()

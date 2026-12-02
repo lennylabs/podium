@@ -100,11 +100,7 @@ func (r storeRetention) runOnce(ctx context.Context) {
 	}
 	r.retryPendingDomainEmbeddingDeletes(ctx)
 	if r.deprecatedWindow > 0 {
-		if n, err := r.st.PurgeDeprecatedManifests(ctx, now.Add(-r.deprecatedWindow)); err != nil {
-			logRetentionErr("purge deprecated versions", err)
-		} else if n > 0 {
-			log.Printf("store retention: purged %d deprecated artifact version(s)", n)
-		}
+		r.purgeExpiredDeprecated(ctx, now.Add(-r.deprecatedWindow))
 	}
 	if r.layerWindow <= 0 {
 		return
@@ -238,6 +234,9 @@ const (
 	// purgeOfRemovedVersions is the purge of a tenant's expired versions that
 	// were soft-deleted while their layer stayed registered.
 	purgeOfRemovedVersions purgeKind = "removed_versions"
+	// purgeOfDeprecatedVersions is the purge of a tenant's versions
+	// deprecated before the end of their retention window.
+	purgeOfDeprecatedVersions purgeKind = "deprecated_versions"
 	// purgeOfRegistration is the deletion of a layer ID's vectors that a
 	// registration over a row the store does not hold live runs first.
 	purgeOfRegistration purgeKind = "registration"
@@ -253,6 +252,8 @@ func (r storeRetention) deferPurge(ctx context.Context, kind purgeKind, tenant, 
 	switch kind {
 	case purgeOfRemovedVersions:
 		log.Printf("store retention: purge of the removed versions of tenant %s deferred (a version of layer %s kept its vector): %s", tenant, layerID, reason)
+	case purgeOfDeprecatedVersions:
+		log.Printf("store retention: purge of the deprecated versions of tenant %s deferred (a version of layer %s kept its vector): %s", tenant, layerID, reason)
 	case purgeOfRegistration:
 		log.Printf("store retention: deletion of the vectors of layer %s in tenant %s before its registration deferred: %s", layerID, tenant, reason)
 	default:

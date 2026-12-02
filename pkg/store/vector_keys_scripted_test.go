@@ -72,12 +72,12 @@ func TestVectorKeys_CheckAndRunSeeTheVectorTable(t *testing.T) {
 		stores["postgres"] = func(t *testing.T) Store { return openPG(t, pgDatabase(t, "")) }
 	}
 	for name, open := range stores {
-		_, beginErr := open(t).MigrateKeys(ctx, false, VectorKeyTarget{Collocated: &scriptedKeys{failBegin: true}})
-		_, runBeginErr := open(t).MigrateKeys(ctx, true, VectorKeyTarget{Collocated: &scriptedKeys{failBegin: true}})
+		_, beginErr := open(t).MigrateKeys(ctx, false, VectorKeyTarget{Tables: []VectorTable{{Migrator: &scriptedKeys{failBegin: true}}}})
+		_, runBeginErr := open(t).MigrateKeys(ctx, true, VectorKeyTarget{Tables: []VectorTable{{Migrator: &scriptedKeys{failBegin: true}}}})
 		// A new store has one vector part to check, on SQLite the store's
 		// one part and on Postgres the key part, so the second begin is the
 		// part's own, which then finds the key in the old form.
-		_, raceErr := open(t).MigrateKeys(ctx, false, VectorKeyTarget{Collocated: &scriptedKeys{changesFrom: 2}})
+		_, raceErr := open(t).MigrateKeys(ctx, false, VectorKeyTarget{Tables: []VectorTable{{Migrator: &scriptedKeys{changesFrom: 2}}}})
 		got := fmt.Sprintf("begin=%v run begin=%v race=%v", beginErr != nil, runBeginErr != nil, errors.Is(raceErr, ErrLayerKeysMigrationRequired))
 		if got != "begin=true run begin=true race=true" {
 			t.Errorf("%s: %s (%v %v %v)", name, got, beginErr, runBeginErr, raceErr)
@@ -107,7 +107,7 @@ func TestVectorKeys_CheckAndPurgeFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		`INSERT INTO vector_rekey VALUES ('t', 'L', 'a', '1', 'h')`,
+		`INSERT INTO vector_rekey (tenant_id, layer, artifact_id, version, content_hash) VALUES ('t', 'L', 'a', '1', 'h')`,
 		`CREATE TRIGGER refuse BEFORE DELETE ON vector_rekey BEGIN SELECT RAISE(FAIL, 'refused'); END`,
 		`UPDATE manifests SET deleted_at = '2020-01-01T00:00:00Z'`,
 	} {

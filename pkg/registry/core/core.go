@@ -339,6 +339,9 @@ func (r *Registry) upsertVector(ctx context.Context, tenantID, layerID, artifact
 	if text == "" {
 		return nil
 	}
+	if err := MarkVectorRekey(ctx, r.store, tenantID, layerID, artifactID, version); err != nil {
+		return err
+	}
 	if err := r.putVector(ctx, tenantID, layerID, artifactID, version, text); err != nil {
 		return err
 	}

@@ -24,17 +24,20 @@ func rekeyKeys(entries []store.VectorRekeyEntry) string {
 // reads list it in key order, by limit, and by layer, the drain's last step
 // removes the entry and reports whether the entry and its row (by content
 // hash) were there, a newer write removes an entry, the drain queues a row in the
-// outbox, and the purge of removed artifacts removes the entries of the rows
-// it removes and keeps the others.
+// outbox, and the purges of removed and of deprecated versions remove the
+// entries of the rows they remove and keep the others.
 //
 // Spec: §4.7 (Vectors written before per-layer keys), §13.4 (Key migrations), §8.4
 func vectorRekeyWorkList(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	mustCreateTenant(t, s, "t")
-	for _, r := range []struct{ layer, id string }{{"L", "a"}, {"L", "b"}, {"M", "c"}} {
+	for _, r := range []struct{ layer, id string }{{"L", "a"}, {"L", "b"}, {"M", "c"}, {"L", "d"}} {
 		rec := manifestRec("t", r.id, "1.0.0", "sha:"+r.id)
 		rec.Layer = r.layer
+		if r.id == "d" {
+			rec.Deprecated, rec.IngestedAt = true, time.Now().UTC().Add(-100*24*time.Hour)
+		}
 		mustPut(t, s, rec)
 	}
 	_, err := s.MigrateKeys(ctx, true, store.VectorKeyTarget{})
@@ -75,16 +78,21 @@ func vectorRekeyWorkList(t *testing.T, s store.Store) {
 	must(t, err)
 	note("row a|other hash", fmt.Sprint(rowA, rowStale))
 
-	entry1, row1, err := s.FinishVectorRekey(ctx, entryA)
+	texts := map[string]string{"sha:a": "embed a", "sha:c": "embed c"}
+	f1, err := s.FinishVectorRekey(ctx, entryA, texts)
 	must(t, err)
-	entry2, row2, err := s.FinishVectorRekey(ctx, entryA)
+	f2, err := s.FinishVectorRekey(ctx, entryA, texts)
 	must(t, err)
-	_, staleRow, err := s.FinishVectorRekey(ctx, stale)
+	fStale, err := s.FinishVectorRekey(ctx, stale, texts)
 	must(t, err)
-	note("finish twice", fmt.Sprint(entry1, row1, entry2, row2))
-	note("finish of another hash", staleRow)
-
-	must(t, s.DeleteVectorRekey(ctx, "t", "M", "c", "1.0.0"))
+	note("finish twice", fmt.Sprintf("%+v %+v", f1, f2))
+	note("finish of another hash", fmt.Sprintf("%+v", fStale))
+	must(t, s.MarkVectorRekey(ctx, "t", "M", "c", "1.0.0"))
+	must(t, s.MarkVectorRekey(ctx, "t", "M", "x", "1.0.0"))
+	entryC := store.VectorRekeyEntry{TenantID: "t", Layer: "M", ArtifactID: "c", Version: "1.0.0", ContentHash: "sha:c"}
+	fc, err := s.FinishVectorRekey(ctx, entryC, map[string]string{})
+	must(t, err)
+	note("finish of a marked entry without text", fmt.Sprintf("%+v", fc))
 	must(t, s.DeleteVectorRekey(ctx, "t", "M", "c", "1.0.0"))
 	if ob, ok := s.(store.VectorOutbox); ok {
 		must(t, ob.EnqueueVectorPending(ctx, store.VectorPending{TenantID: "t", Layer: "L", ArtifactID: "b", Version: "1.0.0", Text: "embed b"}))
@@ -105,10 +113,20 @@ func vectorRekeyWorkList(t *testing.T, s store.Store) {
 	left, err := s.ListVectorRekey(ctx, nil, 0)
 	must(t, err)
 	note("after the purge", rekeyKeys(left))
+	cutoff := time.Now().UTC().Add(-90 * 24 * time.Hour)
+	deprecated, err := store.SelectExpiredDeprecated(ctx, s, "t", cutoff)
+	must(t, err)
+	_, err = s.PurgeDeprecatedVersions(ctx, "t", deprecated, cutoff)
+	must(t, err)
+	left, err = s.ListVectorRekey(ctx, nil, 0)
+	must(t, err)
+	note("after the deprecated purge", rekeyKeys(left))
 
-	want := "captured=[L/a@1.0.0#sha:a L/b@1.0.0#sha:b M/c@1.0.0#sha:c] limit 2=2 after the first=[L/b@1.0.0#sha:b] layer L=2 pending a under L|M=true false " +
-		"row a|other hash=true false finish twice=true true false true finish of another hash=false " +
-		"queued=[L/b:embed b] after the purge=[]"
+	want := "captured=[L/a@1.0.0#sha:a L/b@1.0.0#sha:b L/d@1.0.0#sha:d M/c@1.0.0#sha:c] limit 2=2 after the first=[L/b@1.0.0#sha:b] layer L=3 pending a under L|M=true false " +
+		"row a|other hash=true false finish twice={Entry:true Marked:false Row:true Queued:false} {Entry:false Marked:false Row:true Queued:true} " +
+		"finish of another hash={Entry:false Marked:false Row:false Queued:true} " +
+		"finish of a marked entry without text={Entry:true Marked:true Row:true Queued:false} " +
+		"queued=[L/a:embed a L/b:embed b] after the purge=[L/d@1.0.0#sha:d] after the deprecated purge=[]"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("re-key work list:\n%s\nwant:\n%s", g, want)
 	}

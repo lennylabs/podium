@@ -216,17 +216,22 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec Vecto
 	vkParts := pgVectorKeysParts(parts)
 	vkMissing := missingParts(vkParts, recorded)
 	schemas := schemaTenants(parts)
-	// A recorded key part whose collocated table still holds the old key, as
-	// a run that could not see the table recorded it, runs every part again.
-	rerun := false
-	if recorded[vectorKeysKeyRecord] {
-		old, err := oldVectorKey(ctx, vec)
-		if err != nil {
+	// A part is recorded only after the run reached every database where it
+	// looks for a vector table. A collocated table that still holds the old
+	// key, as a run that could not see the table recorded its parts, runs
+	// every part again.
+	if len(vkMissing) > 0 {
+		if err := vec.unavailable(vkMissing[0].record); err != nil {
 			return KeyMigrationReport{}, err
 		}
-		if len(old) > 0 {
-			vkMissing, rerun = vkParts, true
-		}
+	}
+	old, err := oldVectorKey(ctx, vec)
+	if err != nil {
+		return KeyMigrationReport{}, err
+	}
+	rerun := len(old) > 0
+	if rerun {
+		vkMissing = vkParts
 	}
 	if !allowChanges {
 		if err := p.refuseKeyChanges(ctx, db, missing, vkMissing, vec, schemas); err != nil {

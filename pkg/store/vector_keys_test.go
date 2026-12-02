@@ -173,7 +173,7 @@ func TestVectorKeys_SQLiteFrom070(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	const tenant = "c9339ace-3628-5d75-9fce-9131b6e93305"
 	v := sqliteOldVectors(t, path, vkSeeds(tenant))
-	target := VectorKeyTarget{Collocated: v, SharesDatabase: true}
+	target := VectorKeyTarget{Tables: []VectorTable{{Migrator: v, SharesDatabase: true}}}
 	before := vkRows(t, v.DB(), "vec_index")
 	_, refused := s.MigrateKeys(ctx, false, target)
 	unchanged := vkRows(t, v.DB(), "vec_index") == before
@@ -233,7 +233,7 @@ func TestVectorKeys_SQLiteRefusedAndKilledRunResumes(t *testing.T) {
 	}
 	const tenant = "c9339ace-3628-5d75-9fce-9131b6e93305"
 	v := sqliteOldVectors(t, path, vkSeeds(tenant))
-	target := VectorKeyTarget{Collocated: v, SharesDatabase: true}
+	target := VectorKeyTarget{Tables: []VectorTable{{Migrator: v, SharesDatabase: true}}}
 	before := vkRows(t, v.DB(), "vec_index")
 	_, refused := s.MigrateKeys(ctx, false, target)
 	var required *KeyMigrationRequiredError
@@ -317,7 +317,7 @@ func TestVectorKeys_PostgresFrom070(t *testing.T) {
 	p := openPG(t, dsn)
 	const tenant = "c9339ace-3628-5d75-9fce-9131b6e93305"
 	v := pgOldVectors(t, dsn, vkSeeds(tenant))
-	target := VectorKeyTarget{Collocated: v}
+	target := VectorKeyTarget{Tables: []VectorTable{{Migrator: v}}}
 	_, refused := p.MigrateKeys(ctx, false, target)
 	report, err := p.MigrateKeys(ctx, true, target)
 	again, againErr := p.MigrateKeys(ctx, false, target)
@@ -358,7 +358,7 @@ func TestVectorKeys_PostgresKilledAndConcurrentRunsOnASeparateVectorDatabase(t *
 		}
 		return nil
 	}
-	_, killed := p.MigrateKeys(ctx, true, VectorKeyTarget{Collocated: v})
+	_, killed := p.MigrateKeys(ctx, true, VectorKeyTarget{Tables: []VectorTable{{Migrator: v}}})
 	keyPartHook = nil
 	afterKill := vkRows(t, v.DB(), "vec_artifacts")
 	var wg sync.WaitGroup
@@ -374,7 +374,7 @@ func TestVectorKeys_PostgresKilledAndConcurrentRunsOnASeparateVectorDatabase(t *
 				return
 			}
 			defer func() { _ = vi.Close() }()
-			_, errs[i] = pi.MigrateKeys(ctx, true, VectorKeyTarget{Collocated: vi})
+			_, errs[i] = pi.MigrateKeys(ctx, true, VectorKeyTarget{Tables: []VectorTable{{Migrator: vi}}})
 		}()
 	}
 	wg.Wait()
@@ -415,17 +415,22 @@ func TestVectorKeys_PostgresManagedCapture(t *testing.T) {
 	}
 }
 
-// Spec: §13.4 (Key migrations) — a configured collocated backend that did not
-// open fails every missing vector-keys-1 part and writes no record of it, so
-// no part is recorded whose vectors it did not change.
+// Spec: §13.4 (Key migrations), §6.10 — while a vector-keys-1 part lacks its
+// record, a run that cannot reach a database where the migration looks for a
+// vector table refuses with config.vector_store_unavailable and writes no
+// record; once every part is recorded, a run skips that database.
 func TestVectorKeys_UnavailableBackendRecordsNothing(t *testing.T) {
 	ctx := context.Background()
-	down := VectorKeyTarget{Unavailable: errors.New("pgvector: connection refused")}
+	down := VectorKeyTarget{Unreachable: []error{errors.New("pgvector: connection refused")}}
 	s := openTestSQLite(t)
 	_, sqliteErr := s.MigrateKeys(ctx, true, down)
 	_, sqliteCheck := s.MigrateKeys(ctx, false, down)
-	got := fmt.Sprintf("%v|%v|%v", sqliteErr, sqliteCheck, sqliteRecords(t, s))
-	want := "store: vector-keys-1: pgvector: connection refused|store: check vector-keys-1: store: vector-keys-1: pgvector: connection refused|[layer-keys-1]"
+	records := sqliteRecords(t, s)
+	_, recordErr := s.MigrateKeys(ctx, true, VectorKeyTarget{})
+	_, skipErr := s.MigrateKeys(ctx, false, down)
+	var refusal *VectorUnavailableError
+	got := fmt.Sprintf("%v|%v|%v|%v|%v %v", sqliteErr, errors.As(sqliteCheck, &refusal), records, sqliteRecords(t, s), recordErr, skipErr)
+	want := "store: vector-keys-1: pgvector: connection refused|true|[]|[layer-keys-1 vector-keys-1]|<nil> <nil>"
 	if got != want {
 		t.Errorf("SQLite: %s, want %s", got, want)
 	}
@@ -435,7 +440,10 @@ func TestVectorKeys_UnavailableBackendRecordsNothing(t *testing.T) {
 	p := openPG(t, pgDatabase(t, ""))
 	_, pgErr := p.MigrateKeys(ctx, true, down)
 	_, pgCheck := p.MigrateKeys(ctx, false, down)
-	if pgErr == nil || pgCheck == nil || strings.Contains(pgForm(t, p), "vector-keys-1") {
-		t.Errorf("Postgres: %v|%v|%s; want both refused and no vector-keys-1 record", pgErr, pgCheck, pgForm(t, p))
+	noRecord := !strings.Contains(pgForm(t, p), "vector-keys-1")
+	_, recordErr = p.MigrateKeys(ctx, true, VectorKeyTarget{})
+	_, skipErr = p.MigrateKeys(ctx, false, down)
+	if !errors.As(pgErr, &refusal) || !errors.As(pgCheck, &refusal) || !noRecord || recordErr != nil || skipErr != nil {
+		t.Errorf("Postgres: %v|%v|%v|%v %v; want both refused, no vector-keys-1 record, and a skip once recorded", pgErr, pgCheck, noRecord, recordErr, skipErr)
 	}
 }

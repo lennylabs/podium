@@ -1019,9 +1019,11 @@ func layerConfigDelete(t *testing.T, s store.Store) {
 }
 
 // Spec: §8.4 — a deprecated version is stamped with DeprecatedAt at put
-// time, and PurgeDeprecatedManifests removes only those whose stamp
-// predates the cutoff ("90 days after the deprecation flag is set"). A
-// non-deprecated version and a freshly deprecated one are left intact.
+// time, SelectExpiredDeprecated selects only those whose stamp predates the
+// cutoff ("90 days after the deprecation flag is set"), and
+// PurgeDeprecatedVersions removes only those among the versions it is given,
+// so a non-deprecated version and a freshly deprecated one are left intact
+// even when they are passed.
 func deprecatedAtStampedAndPurged(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1058,9 +1060,13 @@ func deprecatedAtStampedAndPurged(t *testing.T, s store.Store) {
 
 	// Purge versions deprecated more than 90 days ago.
 	cutoff := time.Now().UTC().Add(-90 * 24 * time.Hour)
-	n, err := s.PurgeDeprecatedManifests(ctx, cutoff)
+	due, err := store.SelectExpiredDeprecated(ctx, s, "t", cutoff)
+	if err != nil || len(due) != 1 || due[0].Version != "1.0.0" {
+		t.Fatalf("SelectExpiredDeprecated = %+v, %v; want 1.0.0 alone", due, err)
+	}
+	n, err := s.PurgeDeprecatedVersions(ctx, "t", []store.ManifestRecord{oldDep, freshDep, live}, cutoff)
 	if err != nil {
-		t.Fatalf("PurgeDeprecatedManifests: %v", err)
+		t.Fatalf("PurgeDeprecatedVersions: %v", err)
 	}
 	if n != 1 {
 		t.Errorf("purged = %d, want 1", n)

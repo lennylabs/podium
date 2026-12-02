@@ -287,7 +287,7 @@ func TestLayerKeys_PostgresManyTenants(t *testing.T) {
 	if err := p.db.QueryRow(`SHOW max_locks_per_transaction`).Scan(&locks); err != nil {
 		t.Fatal(err)
 	}
-	report, err := p.MigrateKeys(ctx, true, VectorKeyTarget{Collocated: v})
+	report, err := p.MigrateKeys(ctx, true, VectorKeyTarget{Tables: []VectorTable{{Migrator: v}}})
 	got, gerr := p.GetManifest(ctx, "t299", "team", "x", "1.0.0")
 	var layered int
 	if err := v.DB().QueryRow(`SELECT COUNT(*) FROM vec_artifacts WHERE layer = 'team'`).Scan(&layered); err != nil {

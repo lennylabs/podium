@@ -510,11 +510,11 @@ func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pe
 	}
 	_, err = ex.ExecContext(ctx, `
 		INSERT INTO vector_pending
-			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, held)
-		VALUES (?, ?, ?, ?, ?, ?, 0, ?, '', 0)`,
+			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, held, enqueue_id)
+		VALUES (?, ?, ?, ?, ?, ?, 0, ?, '', 0, ?)`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
 		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano),
-		pending.NextRetryAt.UTC().Format(time.RFC3339Nano))
+		pending.NextRetryAt.UTC().Format(time.RFC3339Nano), newEnqueueID())
 	return err
 }
 
@@ -697,7 +697,7 @@ func (s *SQLite) PutManifestWithVectorPending(ctx context.Context, rec ManifestR
 // idx_vector_pending_due indexes, so a drain pass reads the due rows rather
 // than the whole table.
 var sqliteDueVectorPending = `
-		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error
+		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, enqueue_id
 		FROM vector_pending
 		WHERE ` + timeKey(`?`, "next_retry_at") + ` <= ?
 		ORDER BY ` + timeKey(`?`, "enqueued_at") + ` ASC
@@ -719,7 +719,7 @@ func (s *SQLite) ListVectorPending(ctx context.Context, limit int, now time.Time
 		var text []byte
 		var enqueued, nextRetry string
 		if err := rows.Scan(&p.TenantID, &p.ArtifactID, &p.Version, &p.Layer, &text,
-			&enqueued, &p.Attempts, &nextRetry, &p.LastError); err != nil {
+			&enqueued, &p.Attempts, &nextRetry, &p.LastError, &p.EnqueueID); err != nil {
 			return nil, err
 		}
 		p.Text = string(text)
@@ -756,11 +756,11 @@ func scanVectorPendingKeys(rows *sql.Rows) ([]VectorPendingKey, error) {
 }
 
 // MarkVectorPendingDone removes a drained outbox row.
-func (s *SQLite) MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version string) error {
+func (s *SQLite) MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version, enqueueID string) error {
 	_, err := s.db.ExecContext(ctx, `
 		DELETE FROM vector_pending
-		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
-		tenantID, layerID, artifactID, version)
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ? AND enqueue_id = ?`,
+		tenantID, layerID, artifactID, version, enqueueID)
 	return err
 }
 
@@ -960,34 +960,6 @@ func (s *SQLite) selectManifests(ctx context.Context, tenantID string, includeDe
 		out = append(out, rec)
 	}
 	return out, rows.Err()
-}
-
-// PurgeDeprecatedManifests removes deprecated versions whose
-// DeprecatedAt predates `before` (§8.4 90-day window). Timestamps are
-// stored as RFC3339Nano UTC text, which sorts lexicographically.
-func (s *SQLite) PurgeDeprecatedManifests(ctx context.Context, before time.Time) (int, error) {
-	// Spec: §4.7.11 (Attestation storage) — the removal and the sweep of its
-	// links and bundles are one transaction.
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE deprecated = 1 AND deprecated_at IS NOT NULL AND `+timeKey(`?`, "deprecated_at")+` < ?`,
-		timeBound(`?`, before))
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if err := sweepAttestations(ctx, tx); err != nil {
-		return 0, err
-	}
-	return int(n), tx.Commit()
 }
 
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/registry/core"
@@ -40,31 +41,68 @@ func (r storeRetention) purgeExpiredRemovals(ctx context.Context, cutoff time.Ti
 			logRetentionErr("purge removed artifacts of tenant "+t.ID, err)
 			continue
 		}
-		purged += r.purgeTenantRemovals(ctx, t.ID, due)
+		purged += r.purgeTenantRows(ctx, purgeOfRemovedVersions, t.ID, due, func() (int, error) {
+			return r.st.PurgeExpiredArtifactRemovals(ctx, t.ID, due)
+		})
 	}
 	if purged > 0 {
 		log.Printf("store retention: purged %d removed artifact version(s)", purged)
 	}
 }
 
-// purgeTenantRemovals deletes the vectors of one tenant's selected rows,
-// purges exactly those rows, and returns the number of versions it purged.
+// purgeExpiredDeprecated purges, tenant by tenant, the versions deprecated
+// before cutoff, after it deletes their vectors, as purgeExpiredRemovals
+// purges removed versions: each version's vector under its layer, the vector
+// under the old ID of its re-key entry on a managed backend, and the entry
+// with the row. A tenant whose deletion fails, or whose purge meets a backend
+// that did not open, is deferred alone with the purge kind
+// deprecated_versions.
+//
+// Spec: §8.4, §13.4 (Key migrations)
+func (r storeRetention) purgeExpiredDeprecated(ctx context.Context, cutoff time.Time) {
+	tenants, err := r.st.ListTenants(ctx)
+	if err != nil {
+		logRetentionErr("purge deprecated versions: list tenants", err)
+		return
+	}
+	purged := 0
+	for _, t := range tenants {
+		if ctx.Err() != nil {
+			return
+		}
+		versions, err := store.SelectExpiredDeprecated(ctx, r.st, t.ID, cutoff)
+		if err != nil {
+			logRetentionErr("purge deprecated versions of tenant "+t.ID, err)
+			continue
+		}
+		purged += r.purgeTenantRows(ctx, purgeOfDeprecatedVersions, t.ID, store.RemovedRows{Versions: versions}, func() (int, error) {
+			return r.st.PurgeDeprecatedVersions(ctx, t.ID, versions, cutoff)
+		})
+	}
+	if purged > 0 {
+		log.Printf("store retention: purged %d deprecated artifact version(s)", purged)
+	}
+}
+
+// purgeTenantRows deletes the vectors of one tenant's selected rows, purges
+// exactly those rows through purge, and returns the number of versions it
+// purged. A deletion that fails defers the tenant's purge of that kind.
 // Whatever the outcome (a purge, a deferral, a purge error, or a shutdown that
 // cancelled ctx), it then writes again the vectors of the rows whose vectors
 // it deleted and that the store serves, because no later sweep selects a
 // served row.
 //
 // Spec: §8.4
-func (r storeRetention) purgeTenantRemovals(ctx context.Context, tenant string, due store.RemovedRows) int {
+func (r storeRetention) purgeTenantRows(ctx context.Context, kind purgeKind, tenant string, due store.RemovedRows, purge func() (int, error)) int {
 	deleted, layerID, err := r.deleteRemovalVectors(ctx, tenant, due)
 	defer r.rewriteServedVectors(ctx, tenant, deleted)
 	if err != nil {
-		r.deferPurge(ctx, purgeOfRemovedVersions, tenant, layerID, err)
+		r.deferPurge(ctx, kind, tenant, layerID, err)
 		return 0
 	}
-	n, err := r.st.PurgeExpiredArtifactRemovals(ctx, tenant, due)
+	n, err := purge()
 	if err != nil {
-		logRetentionErr("purge removed artifacts of tenant "+tenant, err)
+		logRetentionErr(fmt.Sprintf("purge the %s of tenant %s", strings.ReplaceAll(string(kind), "_", " "), tenant), err)
 		return 0
 	}
 	if n > 0 {

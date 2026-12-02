@@ -24,7 +24,7 @@ func TestVectorRekey_StatementFailuresInsideTheTransaction(t *testing.T) {
 		{"outbox insert", `CREATE TRIGGER no_insert BEFORE INSERT ON vector_pending BEGIN SELECT RAISE(FAIL, 'refused'); END`},
 	} {
 		s := openTestSQLite(t)
-		if _, err := s.db.Exec(`INSERT INTO vector_rekey VALUES ('t', 'L', 'a', '1.0.0', 'h')`); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO vector_rekey (tenant_id, layer, artifact_id, version, content_hash) VALUES ('t', 'L', 'a', '1.0.0', 'h')`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.db.Exec(`INSERT INTO vector_pending (tenant_id, artifact_id, version, layer, text, enqueued_at, next_retry_at)
@@ -34,7 +34,7 @@ func TestVectorRekey_StatementFailuresInsideTheTransaction(t *testing.T) {
 		if _, err := s.db.Exec(tc.stmt); err != nil {
 			t.Fatal(err)
 		}
-		_, _, finishErr := s.FinishVectorRekey(ctx, e)
+		_, finishErr := s.FinishVectorRekey(ctx, e, nil)
 		enqueueErr := s.EnqueueVectorPending(ctx, p)
 		got = append(got, fmt.Sprintf("%s:%v,%v", tc.name, finishErr != nil, enqueueErr != nil))
 	}

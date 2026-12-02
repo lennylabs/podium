@@ -130,8 +130,8 @@ func runVectorKeyFaults(t *testing.T, c vkFaultCase) (int, []string) {
 			}
 		}()
 		keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: calls, failAt: failAt} }
-		if target.Collocated != nil {
-			target.Collocated = vecFault{inner: v, calls: calls, failAt: failAt}
+		if len(target.Tables) > 0 {
+			target.Tables[0].Migrator = vecFault{inner: v, calls: calls, failAt: failAt}
 		}
 		_, err := s.MigrateKeys(ctx, true, target)
 		keyTxFault = nil
@@ -141,9 +141,8 @@ func runVectorKeyFaults(t *testing.T, c vkFaultCase) (int, []string) {
 		if err == nil {
 			return fmt.Errorf("no error")
 		}
-		target.Collocated = v
-		if v == nil {
-			target.Collocated = nil
+		if len(target.Tables) > 0 {
+			target.Tables[0].Migrator = v
 		}
 		if _, err := s.MigrateKeys(ctx, true, target); err != nil || !c.migrated(t, s, v) {
 			return fmt.Errorf("resume %v", err)
@@ -194,7 +193,7 @@ func TestVectorKeys_EveryCallFailureIsReportedSQLite(t *testing.T) {
 			open: func(t *testing.T) (Store, vector.KeyMigrator, VectorKeyTarget) {
 				s, path := openPR4(t)
 				v := sqliteOldVectors(t, path, vkSeeds(tenant))
-				return s, v, VectorKeyTarget{Collocated: v, SharesDatabase: true}
+				return s, v, VectorKeyTarget{Tables: []VectorTable{{Migrator: v, SharesDatabase: true}}}
 			},
 			migrated: func(t *testing.T, s Store, v vector.KeyMigrator) bool {
 				db := v.(*vector.SQLiteVec).DB()
@@ -205,7 +204,7 @@ func TestVectorKeys_EveryCallFailureIsReportedSQLite(t *testing.T) {
 			open: func(t *testing.T) (Store, vector.KeyMigrator, VectorKeyTarget) {
 				s, _ := openPR4(t)
 				v := sqliteOldVectors(t, filepath.Join(t.TempDir(), "vectors.db"), vkSeeds(tenant))
-				return s, v, VectorKeyTarget{Collocated: v}
+				return s, v, VectorKeyTarget{Tables: []VectorTable{{Migrator: v}}}
 			},
 			migrated: func(t *testing.T, s Store, v vector.KeyMigrator) bool {
 				db := v.(*vector.SQLiteVec).DB()
@@ -257,7 +256,7 @@ func TestVectorKeys_EveryCallFailureIsReportedPostgres(t *testing.T) {
 			open: func(t *testing.T) (Store, vector.KeyMigrator, VectorKeyTarget) {
 				p := openPR4(t)
 				v := pgOldVectors(t, pgDatabase(t, ""), seeds)
-				return p, v, VectorKeyTarget{Collocated: v}
+				return p, v, VectorKeyTarget{Tables: []VectorTable{{Migrator: v}}}
 			},
 			migrated: func(t *testing.T, s Store, v vector.KeyMigrator) bool {
 				return vkRows(t, v.(*vector.PgVector).DB(), "vec_artifacts") == "acme org-defaults/finance/ap/pay-invoice@1.0.0" &&

@@ -76,11 +76,11 @@ func layerAddressedRows(t *testing.T, s store.Store) {
 		r.Layer = "M"
 		must(t, ob.PutManifestWithVectorPending(ctx, r, store.VectorPending{TenantID: "t", ArtifactID: "q", Version: "1.0.0",
 			Text: "q", EnqueuedAt: now, NextRetryAt: now}, ""))
-		must(t, ob.MarkVectorPendingDone(ctx, "t", "L", "q", "1.0.0"))
+		must(t, MarkPendingDone(ctx, ob, "t", "L", "q", "1.0.0"))
 		keys, err := ob.ListVectorPendingKeys(ctx, "t")
 		must(t, err)
 		note("outbox after done of another layer", keys)
-		must(t, ob.MarkVectorPendingDone(ctx, "t", "M", "q", "1.0.0"))
+		must(t, MarkPendingDone(ctx, ob, "t", "M", "q", "1.0.0"))
 		keys, err = ob.ListVectorPendingKeys(ctx, "t")
 		must(t, err)
 		note("outbox after done", len(keys))

@@ -13,26 +13,41 @@ import (
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
-// ReleaseOldVectorID runs after every write of a row's vector under its new
-// ID on a managed backend whose IDs the per-layer keys changed. For an
-// artifact row that holds a re-key entry it deletes the vector under the
-// row's old ID and then the entry, so the drain never moves the older vector
-// over the newer one. For a DOMAIN.md row it deletes the vector under the
-// old ID on a backend where an earlier build wrote per-layer DOMAIN.md
-// vectors under other IDs, so a full re-embed leaves one vector per layer and
-// path. It deletes no old ID of an artifact row without an entry: after the
-// capture another layer's copy of the version can hold an entry whose old ID
-// is the same, and only that entry's drain or purge deletes it. A failed
-// delete fails the write's caller, which retries it.
+// MarkVectorRekey runs before every write of an artifact row's vector under
+// its new ID: it marks the row's re-key entry, when one exists, so a drain
+// whose last step comes after the mark queues the row and the queued
+// embedding writes the current vector after the drain's move. A DOMAIN.md row
+// holds no entry.
+//
+// Spec: §4.7 (Vectors written before per-layer keys), §13.4 (Key migrations)
+func MarkVectorRekey(ctx context.Context, st store.VectorRekey, tenantID, layerID, artifactID, version string) error {
+	if IsDomainVectorVersion(version) {
+		return nil
+	}
+	if err := st.MarkVectorRekey(ctx, tenantID, layerID, artifactID, version); err != nil {
+		return fmt.Errorf("mark the re-key entry: %w", err)
+	}
+	return nil
+}
+
+// ReleaseOldVectorID runs after every successful write of a row's vector
+// under its new ID. For an artifact row that holds a re-key entry it deletes,
+// on a managed backend whose IDs the per-layer keys changed, the vector under
+// the row's old ID, and then, on every backend, the entry, so on pgvector and
+// sqlite-vec the entries wait only for the rows no write reached. For a
+// DOMAIN.md row it deletes the vector under the old ID on a backend where an
+// earlier build wrote per-layer DOMAIN.md vectors under other IDs, so a full
+// re-embed leaves one vector per layer and path. It deletes no old ID of an
+// artifact row without an entry: after the capture another layer's copy of
+// the version can hold an entry whose old ID is the same, and only that
+// entry's drain or purge deletes it. A failed delete fails the write's
+// caller, which retries it, and the entry stays marked.
 //
 // Spec: §4.7 (Vectors written before per-layer keys), §13.4 (Key migrations)
 func ReleaseOldVectorID(ctx context.Context, st store.VectorRekey, vec vector.Provider, tenantID, layerID, artifactID, version string) error {
-	old, ok := vector.OldIDsOf(vec)
-	if !ok {
-		return nil
-	}
+	old, managed := vector.OldIDsOf(vec)
 	if IsDomainVectorVersion(version) {
-		if !old.DomainOldIDs() {
+		if !managed || !old.DomainOldIDs() {
 			return nil
 		}
 		if err := old.DeleteOldID(ctx, tenantID, layerID, artifactID, version); err != nil {
@@ -44,8 +59,10 @@ func ReleaseOldVectorID(ctx context.Context, st store.VectorRekey, vec vector.Pr
 	if err != nil || !pending {
 		return err
 	}
-	if err := old.DeleteOldID(ctx, tenantID, layerID, artifactID, version); err != nil {
-		return fmt.Errorf("vector delete of the old ID: %w", err)
+	if managed {
+		if err := old.DeleteOldID(ctx, tenantID, layerID, artifactID, version); err != nil {
+			return fmt.Errorf("vector delete of the old ID: %w", err)
+		}
 	}
 	return st.DeleteVectorRekey(ctx, tenantID, layerID, artifactID, version)
 }
@@ -133,17 +150,21 @@ func (r *Registry) nextRekeyEntries(ctx context.Context, limit int) ([]store.Vec
 	return entries, nil
 }
 
-// rekeyEntry takes one entry in three steps. It first checks that the row
-// the entry was captured from exists; when it does not, it deletes the old ID
-// and the entry and writes nothing. Otherwise it writes the vector stored
-// under the old ID under the new ID with the row's layer, or, when the old ID
-// holds none and the new ID holds none either, queues the row for an
-// embedding. Last, it deletes the old ID and then, in the transaction that
-// removes the entry, checks the row again, and deletes the new vector as well
-// when the row went between the steps. A step that fails before the entry is
-// removed keeps the entry for a later pass. A row whose entry a newer write removed while the
-// move ran, so that the move may have replaced the newer vector, is queued
-// for an embedding.
+// rekeyEntry takes one entry in the §13.4 steps:
+//
+//  1. When the row the entry was captured from is gone, it deletes the old
+//     ID and the entry and writes nothing.
+//  2. Otherwise it keeps a vector the new ID already holds, or writes the
+//     vector stored under the old ID under the new ID, or, when the old ID
+//     holds none, queues the row for an embedding.
+//  3. It deletes the old ID.
+//  4. FinishVectorRekey reads the entry and the rows again in the transaction
+//     that removes the entry, and queues the row that holds the entry's key
+//     when the entry is marked or gone or when its row was replaced.
+//  5. When the row went in the meantime, it deletes the vector under the new
+//     ID and then queues the row that holds the key at that time again.
+//
+// A step that fails before step 4 keeps the entry for a later pass.
 func (r *Registry) rekeyEntry(ctx context.Context, old vector.OldIDs, e store.VectorRekeyEntry, res *RekeyResult) error {
 	exists, err := r.store.VectorRekeyRowExists(ctx, e)
 	if err != nil {
@@ -153,65 +174,84 @@ func (r *Registry) rekeyEntry(ctx context.Context, old vector.OldIDs, e store.Ve
 		if err := r.deleteOldID(ctx, old, e); err != nil {
 			return err
 		}
-		if _, _, err := r.store.FinishVectorRekey(ctx, e); err != nil {
-			return err
+		if err := r.store.DeleteVectorRekey(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version); err != nil {
+			return fmt.Errorf("delete the entry: %w", err)
 		}
 		res.Dropped++
 		return nil
 	}
-	// A vector already under the new ID, which an earlier build or a newer
-	// write put there, is kept: the old vector is never moved over it.
-	present := r.newVectorPresent(ctx, e)
-	moved := false
-	if !present {
-		if moved, err = r.moveOldVector(ctx, old, e); err != nil {
-			return err
-		}
-		// When the old ID holds no vector either, the row is queued before the
-		// entry is removed, so a failed queueing keeps the entry for a later
-		// pass.
-		if !moved {
-			if err := r.queueEmbedding(ctx, e, res); err != nil {
-				return err
-			}
-		}
-	}
-	// The old ID is deleted before the transaction that removes the entry, so
-	// a failed delete keeps the entry for a later pass. It belongs to this
-	// entry alone, because the capture ran while the transitional index kept
-	// one artifact version in one layer, so the delete reaches no vector of
-	// another copy; when a newer write or a purge removed the entry, it
-	// deleted the old ID already and this delete is a no-op.
-	if err := r.deleteOldID(ctx, old, e); err != nil {
-		return err
-	}
-	entry, row, err := r.store.FinishVectorRekey(ctx, e)
+	written, queued, err := r.writeNewVector(ctx, old, e)
 	if err != nil {
 		return err
 	}
-	if !row && moved {
-		// The row went between the check and the removal, so no row needs
-		// the vector the move wrote.
-		if err := r.vector.Delete(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version); err != nil {
-			return fmt.Errorf("delete the moved vector of a removed row: %w", err)
-		}
+	if err := r.deleteOldID(ctx, old, e); err != nil {
+		return err
+	}
+	texts, err := r.rowTexts(ctx, e)
+	if err != nil {
+		return err
+	}
+	f, err := r.store.FinishVectorRekey(ctx, e, texts)
+	if err != nil {
+		return fmt.Errorf("remove the entry: %w", err)
+	}
+	if !f.Row {
+		res.Dropped++
+		return r.replaceRemovedRowVector(ctx, e)
 	}
 	switch {
-	case !moved:
-		if present {
-			res.Moved++
-		}
-	case !row:
-		res.Dropped++
-	case !entry:
-		// A newer write removed the entry while the move ran, so the move
-		// may have replaced the newer vector: queue the row so its current
-		// vector is written again.
-		return r.queueEmbedding(ctx, e, res)
-	default:
+	case queued || f.Queued:
+		res.Queued++
+	case written:
 		res.Moved++
 	}
 	return nil
+}
+
+// writeNewVector is step 2: it keeps a vector the new ID already holds, as on
+// Pinecone, where an earlier build wrote the prefixed ID that the per-layer
+// key keeps, or as a later write put there, so the old vector is never
+// written over it; otherwise it moves the old vector, or queues the row when
+// the old ID holds none. It reports whether the new ID holds a vector and
+// whether it queued the row.
+func (r *Registry) writeNewVector(ctx context.Context, old vector.OldIDs, e store.VectorRekeyEntry) (bool, bool, error) {
+	if r.newVectorPresent(ctx, e) {
+		return true, false, nil
+	}
+	moved, err := r.moveOldVector(ctx, old, e)
+	if err != nil || moved {
+		return moved, false, err
+	}
+	// The row is queued before the entry is removed, so a failed queueing
+	// keeps the entry for a later pass.
+	queued, err := r.queueEmbedding(ctx, e)
+	return false, queued, err
+}
+
+// replaceRemovedRowVector is step 5: the entry's row went between the steps,
+// so it deletes the vector under the new ID, which the move or another write
+// put there, and then queues again the row that now holds the entry's layer,
+// artifact ID, and version, so that row's embedding follows the deletion.
+func (r *Registry) replaceRemovedRowVector(ctx context.Context, e store.VectorRekeyEntry) error {
+	if err := r.vector.Delete(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version); err != nil {
+		return fmt.Errorf("delete the vector of a removed row: %w", err)
+	}
+	_, err := r.queueEmbedding(ctx, e)
+	return err
+}
+
+// rowTexts returns the embedding text of the served row that holds the
+// entry's layer, artifact ID, and version, keyed by its content hash, for
+// FinishVectorRekey to queue.
+func (r *Registry) rowTexts(ctx context.Context, e store.VectorRekeyEntry) (map[string]string, error) {
+	m, err := r.store.GetManifest(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version)
+	if errors.Is(err, store.ErrNotFound) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the row: %w", err)
+	}
+	return map[string]string{m.ContentHash: projection.Artifact(r.withProjectionFields(m))}, nil
 }
 
 // deleteOldID deletes the vector under the entry's old ID.
@@ -250,28 +290,28 @@ func (r *Registry) newVectorPresent(ctx context.Context, e store.VectorRekeyEntr
 	return err == nil
 }
 
-// queueEmbedding queues the entry's row in the outbox for an embedding when
-// the store serves it. A row that is soft-deleted or gone needs no vector.
-func (r *Registry) queueEmbedding(ctx context.Context, e store.VectorRekeyEntry, res *RekeyResult) error {
+// queueEmbedding queues for an embedding the served row that holds the
+// entry's layer, artifact ID, and version, and reports whether it queued
+// one. A row that is soft-deleted or gone needs no vector.
+func (r *Registry) queueEmbedding(ctx context.Context, e store.VectorRekeyEntry) (bool, error) {
 	ob, ok := r.store.(store.VectorOutbox)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	m, err := r.store.GetManifest(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("read the row to queue it: %w", err)
+		return false, fmt.Errorf("read the row to queue it: %w", err)
 	}
 	text := projection.Artifact(r.withProjectionFields(m))
 	if err := ob.EnqueueVectorPending(ctx, store.VectorPending{
 		TenantID: e.TenantID, Layer: e.Layer, ArtifactID: e.ArtifactID, Version: e.Version, Text: text,
 	}); err != nil {
-		return fmt.Errorf("queue the row for an embedding: %w", err)
+		return false, fmt.Errorf("queue the row for an embedding: %w", err)
 	}
-	res.Queued++
-	return nil
+	return true, nil
 }
 
 // reembedDomainRecords re-embeds each DOMAIN.md record into the domain index

@@ -31,8 +31,8 @@ func newRekeyFixture(t *testing.T, names []string, oldless ...string) rekeyFixtu
 }
 
 // newRekeyFixtureDeprecated is newRekeyFixture with the rows of deprecated
-// marked deprecated an hour ago, so PurgeDeprecatedManifests removes them
-// and leaves their entries for the drain.
+// marked deprecated an hour ago, so purgeDeprecated removes them with their
+// entries.
 func newRekeyFixtureDeprecated(t *testing.T, names, deprecated []string, oldless ...string) rekeyFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -105,49 +105,44 @@ func (f rekeyFixture) queued(t *testing.T) string {
 // — the drain moves each entry's vector from its old ID to its new ID and
 // deletes the old ID and the entry; it queues for an embedding a row whose
 // old ID holds no vector, and takes as moved one whose new ID already holds
-// one; an entry whose row no longer exists with its content hash, as after
-// its layer was unregistered, purged, and registered again, deletes the old
-// ID and the entry and writes nothing.
+// one; an entry whose row no longer exists with its content hash, as when a
+// purge lands between the listing and the first step, deletes the old ID and
+// the entry and writes nothing.
 func TestDrainVectorRekey_MovesQueuesAndDrops(t *testing.T) {
-	f := newRekeyFixtureDeprecated(t, []string{"moved", "present", "missing", "replaced"}, []string{"replaced"}, "present", "missing")
+	f := newRekeyFixture(t, []string{"moved", "present", "missing", "gone"}, "present", "missing")
 	if err := f.vec.Put(f.ctx, "t", "L", "present", "1.0.0", basis(rekeyDim, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.PurgeDeprecatedManifests(f.ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.st.PutManifest(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: "replaced", Version: "1.0.0",
-		ContentHash: "sha256:other", Type: "agent", Description: "replaced"}); err != nil {
-		t.Fatal(err)
-	}
-	res, err := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
-	again, againErr := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
+	reg := core.New(failingRekeyStore{Memory: f.st, gone: "gone"}, "t", pubLayer).WithVectorSearch(f.vec, scriptedEmbedder{dim: rekeyDim})
+	res, err := reg.DrainVectorRekey(f.ctx, 0, time.Minute)
+	again, againErr := reg.DrainVectorRekey(f.ctx, 0, time.Minute)
 	got := fmt.Sprintf("%+v %v\n%s\nqueued=%s\nagain=%+v %v", res, err,
-		f.state(t, "moved", "present", "missing", "replaced"), f.queued(t), again, againErr)
+		f.state(t, "moved", "present", "missing", "gone"), f.queued(t), again, againErr)
 	want := "{Moved:2 Queued:1 Dropped:1 Failed:0} <nil>\n" +
-		"moved:new=true,old=false,entry=false present:new=true,old=false,entry=false missing:new=false,old=false,entry=false replaced:new=false,old=false,entry=false\n" +
+		"moved:new=true,old=false,entry=false present:new=true,old=false,entry=false missing:new=false,old=false,entry=false gone:new=false,old=false,entry=false\n" +
 		"queued=[L/missing]\nagain={Moved:0 Queued:0 Dropped:0 Failed:0} <nil>"
 	if got != want {
 		t.Errorf("drain:\n%s\nwant:\n%s", got, want)
 	}
 }
 
-// Spec: §13.4 (Key migrations) — a row removed between the drain's check and
-// its last step, while its entry stays, loses the new vector the drain wrote
-// as well as its old ID; a removal that took the entry with the row, as a
-// purge does, also leaves no new vector; and a row stored again under the
-// entry's key with other content during the drain keeps no vector the drain
-// moved.
+// Spec: §13.4 (Key migrations) — a row that a purge removes, with its entry,
+// between the drain's check and its last step loses the new vector the drain
+// wrote as well as its old ID (step 5), for the purge of removed versions and
+// the purge of deprecated versions; and a row stored again under the entry's
+// key with other content during the drain keeps no vector the drain moved and
+// is queued for its own embedding (steps 4 and 5).
 func TestDrainVectorRekey_RowRemovedOrReplacedDuringTheDrain(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		after func(f rekeyFixture) error
+		name   string
+		after  func(f rekeyFixture) error
+		queued string
 	}{
-		{"row removed, entry kept", func(f rekeyFixture) error {
-			_, err := f.st.PurgeDeprecatedManifests(f.ctx, time.Now())
+		{"deprecated version purged", func(f rekeyFixture) error {
+			_, err := purgeDeprecated(f.ctx, f.st, time.Now())
 			return err
-		}},
-		{"row and entry purged", func(f rekeyFixture) error {
+		}, "[]"},
+		{"removed version purged", func(f rekeyFixture) error {
 			if err := f.st.SoftDeleteArtifacts(f.ctx, "t", "L", []string{"a"}, time.Now().Add(-time.Hour), ""); err != nil {
 				return err
 			}
@@ -157,14 +152,14 @@ func TestDrainVectorRekey_RowRemovedOrReplacedDuringTheDrain(t *testing.T) {
 			}
 			_, err = f.st.PurgeExpiredArtifactRemovals(f.ctx, "t", due)
 			return err
-		}},
+		}, "[]"},
 		{"re-registered with other content", func(f rekeyFixture) error {
-			if _, err := f.st.PurgeDeprecatedManifests(f.ctx, time.Now()); err != nil {
+			if _, err := purgeDeprecated(f.ctx, f.st, time.Now()); err != nil {
 				return err
 			}
 			return f.st.PutManifest(f.ctx, store.ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: "a", Version: "1.0.0",
 				ContentHash: "sha256:new", Type: "agent", Description: "a"})
-		}},
+		}, "[L/a]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRekeyFixtureDeprecated(t, []string{"a"}, []string{"a"})
@@ -176,7 +171,7 @@ func TestDrainVectorRekey_RowRemovedOrReplacedDuringTheDrain(t *testing.T) {
 			}
 			res, err := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
 			got := fmt.Sprintf("%v failed=%d %s queued=%s", err, res.Failed, f.state(t, "a"), f.queued(t))
-			if want := "<nil> failed=0 a:new=false,old=false,entry=false queued=[]"; got != want {
+			if want := "<nil> failed=0 a:new=false,old=false,entry=false queued=" + tc.queued; got != want {
 				t.Errorf("%s: %s, want %s", tc.name, got, want)
 			}
 		})
@@ -202,10 +197,13 @@ func TestDrainVectorRekey_ReembedDuringTheDrainQueuesTheRow(t *testing.T) {
 	}
 }
 
-// failingRekeyStore fails one work-list or outbox operation by name.
+// failingRekeyStore fails one work-list or outbox operation by name, and
+// reports the row of the artifact gone missing, as a purge that lands between
+// the drain's listing and its first step leaves it.
 type failingRekeyStore struct {
 	*store.Memory
 	fail string
+	gone string
 }
 
 var errRekeyStore = errors.New("store down")
@@ -221,7 +219,17 @@ func (s failingRekeyStore) VectorRekeyRowExists(ctx context.Context, e store.Vec
 	if s.fail == "row" {
 		return false, errRekeyStore
 	}
+	if e.ArtifactID == s.gone {
+		return false, nil
+	}
 	return s.Memory.VectorRekeyRowExists(ctx, e)
+}
+
+func (s failingRekeyStore) DeleteVectorRekey(ctx context.Context, tenantID, layerID, artifactID, version string) error {
+	if s.fail == "delete" {
+		return errRekeyStore
+	}
+	return s.Memory.DeleteVectorRekey(ctx, tenantID, layerID, artifactID, version)
 }
 
 func (s failingRekeyStore) EnqueueVectorPending(ctx context.Context, p store.VectorPending) error {
@@ -231,11 +239,11 @@ func (s failingRekeyStore) EnqueueVectorPending(ctx context.Context, p store.Vec
 	return s.Memory.EnqueueVectorPending(ctx, p)
 }
 
-func (s failingRekeyStore) FinishVectorRekey(ctx context.Context, e store.VectorRekeyEntry) (bool, bool, error) {
+func (s failingRekeyStore) FinishVectorRekey(ctx context.Context, e store.VectorRekeyEntry, texts map[string]string) (store.VectorRekeyFinish, error) {
 	if s.fail == "finish" || s.fail == "finish:"+e.ArtifactID {
-		return false, false, errRekeyStore
+		return store.VectorRekeyFinish{}, errRekeyStore
 	}
-	return s.Memory.FinishVectorRekey(ctx, e)
+	return s.Memory.FinishVectorRekey(ctx, e, texts)
 }
 
 func (s failingRekeyStore) VectorRekeyPending(ctx context.Context, tenantID, layerID, artifactID, version string) (bool, error) {
@@ -280,28 +288,23 @@ func TestDrainVectorRekey_StoreAndBackendCapabilities(t *testing.T) {
 // next entry; and a write whose entry read fails, or whose DOMAIN.md old-ID
 // delete fails, fails the re-embed.
 func TestDrainVectorRekey_RemovalFailures(t *testing.T) {
-	gone := newRekeyFixtureDeprecated(t, []string{"a"}, []string{"a"})
-	if _, err := gone.st.PurgeDeprecatedManifests(gone.ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	gone := newRekeyFixture(t, []string{"a"})
 	gone.vec.Fail["delete-old"] = errors.New("backend down")
-	dropFail, _ := gone.reg.DrainVectorRekey(gone.ctx, 0, time.Minute)
+	goneReg := core.New(failingRekeyStore{Memory: gone.st, gone: "a"}, "t", pubLayer).WithVectorSearch(gone.vec, scriptedEmbedder{dim: rekeyDim})
+	dropFail, _ := goneReg.DrainVectorRekey(gone.ctx, 0, time.Minute)
 
 	finish := newRekeyFixture(t, []string{"a"})
 	finishReg := core.New(failingRekeyStore{Memory: finish.st, fail: "finish"}, "t", pubLayer).WithVectorSearch(finish.vec, scriptedEmbedder{dim: rekeyDim})
 	finishFail, _ := finishReg.DrainVectorRekey(finish.ctx, 0, time.Minute)
-	dropFinish := newRekeyFixtureDeprecated(t, []string{"a"}, []string{"a"})
-	if _, err := dropFinish.st.PurgeDeprecatedManifests(dropFinish.ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	dropFinishReg := core.New(failingRekeyStore{Memory: dropFinish.st, fail: "finish"}, "t", pubLayer).WithVectorSearch(dropFinish.vec, scriptedEmbedder{dim: rekeyDim})
+	dropFinish := newRekeyFixture(t, []string{"a"})
+	dropFinishReg := core.New(failingRekeyStore{Memory: dropFinish.st, fail: "delete", gone: "a"}, "t", pubLayer).WithVectorSearch(dropFinish.vec, scriptedEmbedder{dim: rekeyDim})
 	dropFinishFail, _ := dropFinishReg.DrainVectorRekey(dropFinish.ctx, 0, time.Minute)
 
 	moved := newRekeyFixtureDeprecated(t, []string{"a"}, []string{"a"})
 	moved.vec.Fail["delete"] = errors.New("backend down")
 	moved.vec.BeforeMove = func() {
 		moved.vec.BeforeMove = nil
-		if _, err := moved.st.PurgeDeprecatedManifests(moved.ctx, time.Now()); err != nil {
+		if _, err := purgeDeprecated(moved.ctx, moved.st, time.Now()); err != nil {
 			t.Error(err)
 		}
 	}

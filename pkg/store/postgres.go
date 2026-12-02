@@ -231,6 +231,7 @@ var sharedTableStmts = append([]string{
 		last_error TEXT NOT NULL DEFAULT '',
 		layer TEXT NOT NULL DEFAULT '',
 		held BOOLEAN NOT NULL DEFAULT FALSE,
+		enqueue_id TEXT NOT NULL DEFAULT '',
 		PRIMARY KEY (tenant_id, layer, artifact_id, version)
 	)`,
 	`CREATE TABLE IF NOT EXISTS public.operator_grants (
@@ -995,10 +996,10 @@ func pgQueueVector(ctx context.Context, ex sqlExec, rec ManifestRecord, pending 
 	}
 	_, err := ex.ExecContext(ctx, `
 		INSERT INTO public.vector_pending
-			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, held)
-		VALUES ($1, $2, $3, $4, $5, $6, 0, $7, '', FALSE)`,
+			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, held, enqueue_id)
+		VALUES ($1, $2, $3, $4, $5, $6, 0, $7, '', FALSE, $8)`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
-		pending.EnqueuedAt.UTC(), pending.NextRetryAt.UTC())
+		pending.EnqueuedAt.UTC(), pending.NextRetryAt.UTC(), newEnqueueID())
 	return err
 }
 
@@ -1190,7 +1191,7 @@ func (p *Postgres) ListVectorPending(ctx context.Context, limit int, now time.Ti
 		limit = 100
 	}
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error
+		SELECT tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, enqueue_id
 		FROM public.vector_pending
 		WHERE next_retry_at <= $1
 		ORDER BY enqueued_at ASC
@@ -1204,7 +1205,7 @@ func (p *Postgres) ListVectorPending(ctx context.Context, limit int, now time.Ti
 		var pend VectorPending
 		var text []byte
 		if err := rows.Scan(&pend.TenantID, &pend.ArtifactID, &pend.Version, &pend.Layer, &text,
-			&pend.EnqueuedAt, &pend.Attempts, &pend.NextRetryAt, &pend.LastError); err != nil {
+			&pend.EnqueuedAt, &pend.Attempts, &pend.NextRetryAt, &pend.LastError, &pend.EnqueueID); err != nil {
 			return nil, err
 		}
 		pend.Text = string(text)
@@ -1227,11 +1228,11 @@ func (p *Postgres) ListVectorPendingKeys(ctx context.Context, tenantID string) (
 }
 
 // MarkVectorPendingDone removes a drained outbox row.
-func (p *Postgres) MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version string) error {
+func (p *Postgres) MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version, enqueueID string) error {
 	_, err := p.db.ExecContext(ctx, `
 		DELETE FROM public.vector_pending
-		WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3 AND version = $4`,
-		tenantID, layerID, artifactID, version)
+		WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3 AND version = $4 AND enqueue_id = $5`,
+		tenantID, layerID, artifactID, version, enqueueID)
 	return err
 }
 
@@ -1456,58 +1457,6 @@ func (p *Postgres) selectManifests(ctx context.Context, tenantID string, include
 		out = append(out, rec)
 	}
 	return out, rows.Err()
-}
-
-// PurgeDeprecatedManifests removes deprecated versions whose
-// deprecated_at predates `before` (§8.4 90-day window). It is a cross-org
-// maintenance scan, so it iterates every provisioned org schema.
-func (p *Postgres) PurgeDeprecatedManifests(ctx context.Context, before time.Time) (int, error) {
-	idents, err := p.listOrgSchemas(ctx)
-	if err != nil {
-		return 0, err
-	}
-	total := 0
-	for _, ident := range idents {
-		n, err := p.purgeDeprecatedInSchema(ctx, ident, before)
-		if err != nil {
-			return total, err
-		}
-		total += n
-	}
-	return total, nil
-}
-
-func (p *Postgres) purgeDeprecatedInSchema(ctx context.Context, ident string, before time.Time) (int, error) {
-	conn, err := p.db.Conn(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `SET search_path TO `+ident+`, public`); err != nil {
-		return 0, err
-	}
-	// Spec: §4.7.11 (Attestation storage) — the removal and the sweep of its
-	// links and bundles are one transaction.
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `
-		DELETE FROM manifests
-		WHERE deprecated = TRUE AND deprecated_at IS NOT NULL AND deprecated_at < $1`,
-		before.UTC())
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if err := pgSweepAttestations(ctx, tx); err != nil {
-		return 0, err
-	}
-	return int(n), tx.Commit()
 }
 
 // PutDomain upserts the DOMAIN.md record for a (tenant, layer, path).

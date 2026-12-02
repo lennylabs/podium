@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -19,32 +20,42 @@ const KeyMigrationVectorKeys = "vector-keys-1"
 // vectorKeysKeyRecord is the record of the Postgres key part.
 const vectorKeysKeyRecord = KeyMigrationVectorKeys + "/key"
 
-// VectorKeyTarget is the collocated vector table as the vector-keys-1
-// migration reaches it. Every part captures the re-key work list of its
-// tenants whatever the vector settings, because the entries wait harmlessly
-// until a managed backend drains them. The zero value reaches no collocated
-// table, which is right only where the store's databases hold none, such as
-// the in-process memory store.
+// VectorKeyTarget is what the vector-keys-1 migration reaches of the
+// collocated vector tables: the tables it found in the databases where it
+// looks, and the databases it could not open or read. Every part captures the
+// re-key work list of its tenants whatever the vector settings, because the
+// entries wait harmlessly until a managed backend drains them. The zero value
+// reaches every database and finds no table, which is right only where the
+// store's databases hold none, such as the in-process memory store.
+//
+// Spec: §13.4 (Key migrations)
 type VectorKeyTarget struct {
-	// Collocated is the collocated vector table (pgvector, sqlite-vec) that
-	// the store's databases hold, found from the database rather than from
-	// the vector settings; each tenant's part backfills its rows in place and
-	// the key part rebuilds its key.
-	Collocated vector.KeyMigrator
-	// SharesDatabase reports that Collocated's tables live in the metadata
-	// store's SQLite database, so the part's record joins the part's
-	// transaction there. Otherwise each part commits in the vector database
-	// and then writes its record.
-	SharesDatabase bool
-	// Unavailable, when set, is why the collocated vector database cannot be
-	// reached to check for its table. Every part of vector-keys-1 that must
-	// run then fails with it and writes nothing, so no part is recorded
-	// whose table it did not check.
-	Unavailable error
+	// Tables are the collocated vector tables (pgvector, sqlite-vec) found
+	// in the databases where the migration looks; each tenant part backfills
+	// their rows in place and the key part rebuilds their keys.
+	Tables []VectorTable
+	// Unreachable holds, for each database where the migration looks and
+	// that could not be opened or read, why. While a vector-keys-1 part
+	// lacks its record, the run refuses and records no part; once every part
+	// is recorded, the run skips those databases.
+	Unreachable []error
 }
 
-// VectorUnavailableError reports a vector-keys-1 part that could not reach
-// the collocated vector database. The run recorded nothing.
+// VectorTable is one collocated vector table the migration reached.
+type VectorTable struct {
+	// Migrator changes the table's rows and key.
+	Migrator vector.KeyMigrator
+	// SharesDatabase reports that the table lives in the metadata store's
+	// SQLite database, so the part's claim, capture, and record join the
+	// part's transaction there. Otherwise the part commits in the vector
+	// database and then writes its record.
+	SharesDatabase bool
+}
+
+// VectorUnavailableError reports a run that, while a vector-keys-1 part
+// lacked its record, could not reach a database where the migration looks
+// for a collocated vector table. The run recorded nothing (§6.10
+// config.vector_store_unavailable).
 //
 // Spec: §13.4 (Key migrations)
 type VectorUnavailableError struct {
@@ -60,13 +71,13 @@ func (e *VectorUnavailableError) Error() string {
 // Unwrap returns the cause.
 func (e *VectorUnavailableError) Unwrap() error { return e.Err }
 
-// unavailable returns the error of a part that cannot reach its vector
-// database, or nil.
+// unavailable returns the refusal of a run that must record record while a
+// database where the migration looks cannot be reached, or nil.
 func (v VectorKeyTarget) unavailable(record string) error {
-	if v.Unavailable == nil {
+	if len(v.Unreachable) == 0 {
 		return nil
 	}
-	return &VectorUnavailableError{Record: record, Err: v.Unavailable}
+	return &VectorUnavailableError{Record: record, Err: errors.Join(v.Unreachable...)}
 }
 
 // The change names a vector-keys-1 part reports.
@@ -100,9 +111,10 @@ func (p tenantVectorPlan) changes() []string {
 //     record at the path exists, and receives the layer when it records none;
 //     otherwise it is deleted.
 //   - An artifact vector that records no layer receives the layer of the one
-//     manifest row that holds its artifact ID and version, which the
-//     transitional unique index makes one row, and is deleted when no row
-//     holds it.
+//     manifest row that holds its artifact ID and version, and is deleted
+//     when no row or more than one row holds it, as a re-run can find once
+//     the store admits copies; the next embedding of each copy writes its
+//     vector.
 //   - An artifact vector that records a layer is kept while a manifest row
 //     of that layer holds it, and is deleted otherwise.
 //
@@ -111,9 +123,11 @@ func planTenantVectors(tenantID string, rows, manifests []vector.RowKey, domains
 	plan := tenantVectorPlan{tenantID: tenantID}
 	held := make(map[vector.RowKey]bool, len(manifests))
 	layerOf := make(map[[2]string]string, len(manifests))
+	copies := make(map[[2]string]int, len(manifests))
 	for _, m := range manifests {
 		held[m] = true
 		layerOf[[2]string{m.ArtifactID, m.Version}] = m.Layer
+		copies[[2]string{m.ArtifactID, m.Version}]++
 	}
 	for _, r := range rows {
 		if r.Version == vector.LegacyDomainVersion {
@@ -137,7 +151,7 @@ func planTenantVectors(tenantID string, rows, manifests []vector.RowKey, domains
 		}
 		layer, ok := layerOf[[2]string{r.ArtifactID, r.Version}]
 		switch {
-		case !ok:
+		case !ok || copies[[2]string{r.ArtifactID, r.Version}] > 1:
 			plan.drop = append(plan.drop, r)
 		case layer != "":
 			plan.assign = append(plan.assign, vector.LayerAssignment{Row: r, Layer: layer})
