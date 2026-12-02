@@ -1415,7 +1415,7 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 	// deterministic §4.7 listing.
 	if opts.Query != "" && len(scored) > 1 {
 		curIDs := scoredIDs(scored)
-		if depRank := r.dependencyRanking(ctx, idSet(curIDs), view); len(depRank) > 0 {
+		if depRank := r.dependencyRanking(ctx, curIDs, view); len(depRank) > 0 {
 			fused := RRFFuse(curIDs, depRank)
 			scored = reorderScored(scored, latestByID(filtered), fused)
 		}
@@ -1526,15 +1526,6 @@ func scoredIDs(scored []scoredRecord) []string {
 		out[i] = sc.rec.ArtifactID
 	}
 	return out
-}
-
-// idSet builds a membership set over a slice of artifact IDs.
-func idSet(ids []string) map[string]bool {
-	set := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		set[id] = true
-	}
-	return set
 }
 
 // reorderScored reorders the BM25 score slice to match the order of

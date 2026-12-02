@@ -680,7 +680,9 @@ func dependencyEdges(t *testing.T, s store.Store) {
 // DependencySources lists each distinct (target, source, recording layer) of
 // the tenant's served edges, tenant-scoped, collapsing two edge kinds from
 // one source copy to one entry, keeping the two copies of one source ID in
-// two layers apart, and reading no legacy extends edge.
+// two layers apart, and reading no legacy extends edge. It reads only the
+// edges whose target is one of the targets it is given, however many targets
+// that is, and an empty target list reads nothing.
 func dependencySources(t *testing.T, s store.Store) {
 	t.Helper()
 	mustCreateTenant(t, s, "a")
@@ -691,16 +693,26 @@ func dependencySources(t *testing.T, s store.Store) {
 	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "mcpServers", Layer: "L2"}, ""))
 	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "agent1", To: "parent", Kind: "delegates_to", Layer: "L1"}, ""))
 	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "x", To: "lonely", Kind: "delegates_to"}, ""))
+	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "z", To: "outside", Kind: "delegates_to"}, ""))
 	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "parent", Kind: "delegates_to"}, ""))
-	got, err := s.DependencySources(ctx, "a")
+	// Many targets that hold no edge precede the ones that do, so a store
+	// that reads the targets in parts reads more than one part.
+	targets := make([]string, 0, 1003)
+	for i := 0; i < 1000; i++ {
+		targets = append(targets, fmt.Sprintf("none/%d", i))
+	}
+	targets = append(targets, "parent", "lonely", "child")
+	got, err := s.DependencySources(ctx, "a", targets)
+	must(t, err)
+	none, err := s.DependencySources(ctx, "a", nil)
 	must(t, err)
 	want := []store.DependencySource{
 		{Target: "lonely", From: "x"},
 		{Target: "parent", From: "agent1", Layer: "L1"},
 		{Target: "parent", From: "agent1", Layer: "L2"},
 	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("DependencySources = %v, want %v", got, want)
+	if fmt.Sprint(got) != fmt.Sprint(want) || len(none) != 0 {
+		t.Errorf("DependencySources = %v and %v with no target, want %v and none", got, none, want)
 	}
 }
 
@@ -708,7 +720,7 @@ func dependencySources(t *testing.T, s store.Store) {
 // DependencySources lists for target.
 func dependentCount(t *testing.T, s store.Store, tenantID, target string) int {
 	t.Helper()
-	sources, err := s.DependencySources(context.Background(), tenantID)
+	sources, err := s.DependencySources(context.Background(), tenantID, []string{target})
 	must(t, err)
 	from := map[string]bool{}
 	for _, src := range sources {

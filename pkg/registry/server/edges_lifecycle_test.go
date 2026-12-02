@@ -45,7 +45,7 @@ func TestIngest_DependencyEdgesFollowTheLayer(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				sources, err := st.DependencySources(ctx, "t")
+				sources, err := st.DependencySources(ctx, "t", []string{"finance/target"})
 				if err != nil {
 					t.Fatal(err)
 				}

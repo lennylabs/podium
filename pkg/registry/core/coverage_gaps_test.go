@@ -139,11 +139,11 @@ func (s gapFailingStore) GetTenant(ctx context.Context, id string) (store.Tenant
 	return s.Store.GetTenant(ctx, id)
 }
 
-func (s gapFailingStore) DependencySources(ctx context.Context, tenantID string) ([]store.DependencySource, error) {
+func (s gapFailingStore) DependencySources(ctx context.Context, tenantID string, targets []string) ([]store.DependencySource, error) {
 	if s.inDegreeErr != nil {
 		return nil, s.inDegreeErr
 	}
-	return s.Store.DependencySources(ctx, tenantID)
+	return s.Store.DependencySources(ctx, tenantID, targets)
 }
 
 // sourceRows returns a visible row of each ID in the empty layer, the layer
@@ -360,7 +360,7 @@ func TestDependencyRanking_OrdersByInDegreeTiesById(t *testing.T) {
 		}
 	}
 	reg := New(st, "t", nil)
-	got := reg.dependencyRanking(context.Background(), idSet([]string{"high", "mid-a", "mid-b", "zero"}), sourceRows("c1", "c2"))
+	got := reg.dependencyRanking(context.Background(), []string{"high", "mid-a", "mid-b", "zero"}, sourceRows("c1", "c2"))
 	// high first (degree 2), then the degree-1 pair in ascending-ID order.
 	want := []string{"high", "mid-a", "mid-b"}
 	if !reflect.DeepEqual(got, want) {
@@ -382,7 +382,7 @@ func TestDependencyRanking_RespectsAllowedSet(t *testing.T) {
 		}
 	}
 	reg := New(st, "t", nil)
-	got := reg.dependencyRanking(context.Background(), map[string]bool{"visible": true}, sourceRows("c1"))
+	got := reg.dependencyRanking(context.Background(), []string{"visible"}, sourceRows("c1"))
 	if !reflect.DeepEqual(got, []string{"visible"}) {
 		t.Errorf("ranking = %v, want only [visible] (hidden excluded by allowed set)", got)
 	}
@@ -392,7 +392,7 @@ func TestDependencyRanking_RespectsAllowedSet(t *testing.T) {
 func TestDependencyRanking_NoDependentsReturnsNil(t *testing.T) {
 	t.Parallel()
 	reg := New(gapMemStore(t), "t", nil)
-	if got := reg.dependencyRanking(context.Background(), map[string]bool{"x": true}, sourceRows("c1")); got != nil {
+	if got := reg.dependencyRanking(context.Background(), []string{"x"}, sourceRows("c1")); got != nil {
 		t.Errorf("ranking = %v, want nil when nothing has dependents", got)
 	}
 }
@@ -408,7 +408,7 @@ func TestDependencyRanking_AllowedExcludesEverythingReturnsNil(t *testing.T) {
 		t.Fatalf("PutDependency: %v", err)
 	}
 	reg := New(st, "t", nil)
-	if got := reg.dependencyRanking(context.Background(), map[string]bool{"other": true}, sourceRows("c1")); got != nil {
+	if got := reg.dependencyRanking(context.Background(), []string{"other"}, sourceRows("c1")); got != nil {
 		t.Errorf("ranking = %v, want nil when allowed excludes every candidate", got)
 	}
 }
@@ -419,7 +419,7 @@ func TestDependencyRanking_StoreErrorReturnsNil(t *testing.T) {
 	t.Parallel()
 	st := gapFailingStore{Store: gapMemStore(t), inDegreeErr: errors.New("simulated db outage")}
 	reg := New(st, "t", nil)
-	if got := reg.dependencyRanking(context.Background(), map[string]bool{"x": true}, sourceRows("c1")); got != nil {
+	if got := reg.dependencyRanking(context.Background(), []string{"x"}, sourceRows("c1")); got != nil {
 		t.Errorf("ranking = %v, want nil on store error", got)
 	}
 }

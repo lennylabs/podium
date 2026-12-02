@@ -58,7 +58,7 @@ func runLayerRowFaults(t *testing.T, fresh func(t *testing.T) (Store, func(strin
 	c.note("purge", err)
 	_, err = s.DependentsOf(ctx, "t", "b")
 	c.note("dependents", err)
-	_, err = s.DependencySources(ctx, "t")
+	_, err = s.DependencySources(ctx, "t", []string{"b"})
 	c.note("in-degree", err)
 
 	// Without the manifests table, a claimed put fails after its claim check,

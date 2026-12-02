@@ -607,16 +607,20 @@ func (s *Memory) DependentsOf(_ context.Context, tenantID, artifactID string) ([
 }
 
 // DependencySources returns each distinct (target, source, layer) of the
-// tenant's served §4.7.3 edges (§4.7.3). An edge of a kind §4.7.3 does not
-// define is not read.
-func (s *Memory) DependencySources(_ context.Context, tenantID string) ([]DependencySource, error) {
+// tenant's served §4.7.3 edges that end at one of targets (§4.7.3). An edge
+// of a kind §4.7.3 does not define is not read.
+func (s *Memory) DependencySources(_ context.Context, tenantID string, targets []string) ([]DependencySource, error) {
+	want := make(map[string]bool, len(targets))
+	for _, id := range targets {
+		want[id] = true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seen := map[DependencySource]bool{}
 	var out []DependencySource
 	for _, e := range s.servedEdgesLocked(tenantID) {
 		src := DependencySource{Target: e.To, From: e.From, Layer: e.Layer}
-		if !isIndexedEdgeKind(e.Kind) || seen[src] {
+		if !want[e.To] || !isIndexedEdgeKind(e.Kind) || seen[src] {
 			continue
 		}
 		seen[src] = true

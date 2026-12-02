@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // Postgres is a Store implementation backed by Postgres via lib/pq.
@@ -1612,8 +1612,9 @@ func (p *Postgres) DependentsOf(ctx context.Context, tenantID, artifactID string
 }
 
 // DependencySources returns each distinct (target, source, layer) of the
-// tenant's served §4.7.3 edges (§4.7.3).
-func (p *Postgres) DependencySources(ctx context.Context, tenantID string) ([]DependencySource, error) {
+// tenant's served §4.7.3 edges that end at one of targets (§4.7.3). The
+// targets travel as one array parameter.
+func (p *Postgres) DependencySources(ctx context.Context, tenantID string, targets []string) ([]DependencySource, error) {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -1622,8 +1623,8 @@ func (p *Postgres) DependencySources(ctx context.Context, tenantID string) ([]De
 	return scanDependencySources(conn.QueryContext(ctx, `
 		SELECT DISTINCT to_artifact, from_artifact, layer
 		FROM dependencies
-		WHERE tenant_id = $1 AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL,
-		tenantID))
+		WHERE tenant_id = $1 AND to_artifact = ANY($2) AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL,
+		tenantID, pq.Array(targets)))
 }
 
 // GrantAdmin records an admin grant.

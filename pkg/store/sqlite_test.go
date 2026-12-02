@@ -307,7 +307,7 @@ func TestSQLite_DependencyReadsReturnQueryErrors(t *testing.T) {
 	if got, err := s.DependentsOf(ctx, "a", "parent"); err == nil {
 		t.Errorf("DependentsOf on a canceled context = %v, nil; want an error", got)
 	}
-	if got, err := s.DependencySources(ctx, "a"); err == nil {
+	if got, err := s.DependencySources(ctx, "a", []string{"parent"}); err == nil {
 		t.Errorf("DependencySources on a canceled context = %v, nil; want an error", got)
 	}
 }

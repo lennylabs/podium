@@ -685,13 +685,16 @@ type Store interface {
 	PutDependency(ctx context.Context, tenantID string, edge DependencyEdge, claim string) error
 	DependentsOf(ctx context.Context, tenantID, artifactID string) ([]DependencyEdge, error)
 	// DependencySources returns each distinct (target, source, layer) of the
-	// tenant's served edges of the §4.7.3 kinds delegates_to and mcpServers,
-	// ordered by target, source, and layer, for the "frequently-depended-on
-	// artifacts surface higher" ranking signal. The kind is dropped, so a
-	// source that names a target under both kinds appears once per recording
-	// layer. A stored edge of any other kind is not read. The registry counts
-	// the sources a caller's view serves (§4.7.3 Visibility).
-	DependencySources(ctx context.Context, tenantID string) ([]DependencySource, error)
+	// tenant's served edges of the §4.7.3 kinds delegates_to and mcpServers
+	// whose target is one of targets, ordered by target, source, and layer,
+	// for the "frequently-depended-on artifacts surface higher" ranking
+	// signal. A search passes the IDs it ranks, so the read grows with those
+	// IDs rather than with the tenant's edges, and an empty targets reads
+	// nothing. The kind is dropped, so a source that names a target under
+	// both kinds appears once per recording layer. A stored edge of any other
+	// kind is not read. The registry counts the sources a caller's view
+	// serves (§4.7.3 Visibility).
+	DependencySources(ctx context.Context, tenantID string, targets []string) ([]DependencySource, error)
 
 	// Admin grants
 	GrantAdmin(ctx context.Context, g AdminGrant) error

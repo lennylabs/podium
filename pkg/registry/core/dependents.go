@@ -86,9 +86,11 @@ func servedSources(visible []store.ManifestRecord) func(layerID, from string) bo
 }
 
 // dependencyRanking returns the §4.7.3 "frequently-depended-on artifacts
-// surface higher" signal restricted to the allowed candidate set: the IDs
+// surface higher" signal over candidates, the IDs a search ranks: those IDs
 // ordered by descending reverse-dependency in-degree, ties broken by ID for
-// determinism. The in-degree of an ID counts the distinct source IDs of the
+// determinism. It reads only the edges that end at a candidate, so the read
+// grows with the ranked IDs rather than with the tenant's edges. The
+// in-degree of an ID counts the distinct source IDs of the
 // edges that end at it and whose recording layer serves their source to the
 // caller (servedSources over visible), so a dependent in a layer the caller
 // cannot see, or in a copy that another of the caller's layers overrides,
@@ -99,17 +101,24 @@ func servedSources(visible []store.ManifestRecord) func(layerID, from string) bo
 // fail the search.
 //
 // Spec: §4.7.3 (Visibility)
-func (r *Registry) dependencyRanking(ctx context.Context, allowed map[string]bool, visible []store.ManifestRecord) []string {
-	sources, err := r.store.DependencySources(ctx, r.TenantFor(ctx))
+func (r *Registry) dependencyRanking(ctx context.Context, candidates []string, visible []store.ManifestRecord) []string {
+	sources, err := r.store.DependencySources(ctx, r.TenantFor(ctx), candidates)
 	if err != nil {
 		return nil
+	}
+	// The store reads the candidates' edges alone; the membership check keeps
+	// an ID the search does not rank out of the fused order whatever a store
+	// returns.
+	candidate := make(map[string]bool, len(candidates))
+	for _, id := range candidates {
+		candidate[id] = true
 	}
 	serves := servedSources(visible)
 	counted := map[[2]string]bool{}
 	inDegree := map[string]int{}
 	for _, s := range sources {
 		key := [2]string{s.Target, s.From}
-		if !allowed[s.Target] || counted[key] || !serves(s.Layer, s.From) {
+		if !candidate[s.Target] || counted[key] || !serves(s.Layer, s.From) {
 			continue
 		}
 		counted[key] = true

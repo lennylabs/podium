@@ -1093,14 +1093,37 @@ func (s *SQLite) DependentsOf(ctx context.Context, tenantID, artifactID string) 
 }
 
 // DependencySources returns each distinct (target, source, layer) of the
-// tenant's served §4.7.3 edges (§4.7.3).
-func (s *SQLite) DependencySources(ctx context.Context, tenantID string) ([]DependencySource, error) {
-	return scanDependencySources(s.db.QueryContext(ctx, `
-		SELECT DISTINCT to_artifact, from_artifact, layer
-		FROM dependencies
-		WHERE tenant_id = ? AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL,
-		tenantID))
+// tenant's served §4.7.3 edges that end at one of targets (§4.7.3). It reads
+// the targets in chunks of sqliteTargetChunk, so a long candidate list stays
+// under the statement's variable limit.
+func (s *SQLite) DependencySources(ctx context.Context, tenantID string, targets []string) ([]DependencySource, error) {
+	var out []DependencySource
+	for start := 0; start < len(targets); start += sqliteTargetChunk {
+		chunk := targets[start:min(start+sqliteTargetChunk, len(targets))]
+		marks := strings.Repeat(", ?", len(chunk))[2:]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, tenantID)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		part, err := scanDependencySources(s.db.QueryContext(ctx, `
+			SELECT DISTINCT to_artifact, from_artifact, layer
+			FROM dependencies
+			WHERE tenant_id = ? AND to_artifact IN (`+marks+`) AND `+indexedEdgeKindsSQL+` AND `+servedEdgeSQL,
+			args...))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, part...)
+	}
+	sortDependencySources(out)
+	return out, nil
 }
+
+// sqliteTargetChunk is the number of target IDs one DependencySources
+// statement binds on SQLite, well under the default variable limit of 32766.
+// It sets no observable result, so it is not operator-tunable.
+const sqliteTargetChunk = 500
 
 // GrantAdmin records an admin grant.
 func (s *SQLite) GrantAdmin(ctx context.Context, g AdminGrant) error {
