@@ -12,25 +12,58 @@ import (
 
 // attestationNextSteps is the next step `podium layer show` prints under a
 // layer's attestation status, keyed by the status and the constraint of the
-// details. A status with no constraint of its own is keyed with "".
+// details. A status with no constraint of its own is keyed with "". A fetch
+// deadline is keyed by its operation as well (stepConstraint), because a
+// snapshot clone and a lineage query that reach PODIUM_GIT_FETCH_TIMEOUT
+// have different causes and remedies: only the lineage query belongs to the
+// attestation steps, and only it has a mark to reset.
 //
 // Spec: §4.7.11 (Attestation record), §7.3.1
 var attestationNextSteps = map[[2]string]string{
-	{"ingest.attestation_missing", "no_bundle"}:          "Check that the tracked ref is the signed ref and that the last run of the signing workflow succeeded.",
-	{"ingest.attestation_missing", "no_accepted_bundle"}: "The listed bundles were refused. Compare each certificate's identity, source repository, and source ref with the layer's signers.",
-	{"ingest.attestation_missing", "incomplete"}:         "The attestation directory on the tracked ref lacks a statement of the covering signer, and the listed artifacts have no subject from that signer. Compare the tip of the tracked ref with the signed ref of the repository, and run the signing workflow again. A recipe written by hand signs every file that `podium attest` writes.",
-	{"ingest.attestation_missing", "no_layer_subject"}:   "The accepted bundles carry no layer subject for this layer's root. Check the --root the workflow passes to `podium attest`. For a local layer, check the layer's trust_layer_root.",
-	{"ingest.attestation_mismatch", "layer_digest"}:      "The tracked ref holds content that no bundle covers. Check the last run of the signing workflow, and compare the listed subjects when the podium version in CI differs from the registry's. When no subject is listed, a DOMAIN.md or the .layer-config file differs from the signed state. For a layer that --layer-path loads, a changed .layer-config that admits fewer callers has taken effect, and one that admits more waits for a cycle that passes the layer step; visibility_pending shows it. When a listed subject carries fields, compare them with the output of `podium attest check` run with the registry's release of podium.",
-	{"ingest.attestation_stale", "mark"}:                 "The newest bundle on the tracked ref is older than the last accepted one. Run the signing workflow on the current tip of the main branch. After a change of the layer's source, reset the mark with `podium layer reingest <id> --reset-attestation-mark`.",
-	{"ingest.attestation_stale", "not_descendant"}:       "The signed commit does not descend from the last accepted one. After a re-run of an old workflow run, run the workflow on the current tip of the main branch. After a rewrite of the main branch, or a change of the layer's source, reset the mark with `podium layer reingest <id> --reset-attestation-mark --to-commit <sha>`, naming the new tip.",
-	{"ingest.attestation_stale", "signed_time_ahead"}:    "The signed time of the key-signed layer subject is later than the registry's clock plus PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE. Check the clock of the machine that ran `podium attest --signed-time` and the clock of the registry, and sign again.",
-	{"ingest.attestation_stale", "not_in_history"}:       "The signed commit is not in the history of the tracked ref. A recipe that publishes to a separate ref gives each published commit the source commit as a parent.",
-	{"ingest.source_unreachable", "fetch_deadline"}:      "The Git fetch for this layer reached PODIUM_GIT_FETCH_TIMEOUT at the reported depth before the history decided an answer. A cycle needs that much history after a rewritten history, after a recreated signed ref, and for a signed commit that does not descend from the last accepted one. Raise PODIUM_GIT_FETCH_TIMEOUT until a cycle reports the underlying result, or reset the mark when the cause is known.",
-	{"ingest.attestation_invalid", "subject_name"}:       "A package directory on the tracked ref has a name with a control character, a white space character, or a backslash, and no statement can name it. Rename the listed directories.",
-	{"ingest.attestation_invalid", "unreadable"}:         "The attestation directory on the tracked ref, or the bundle entry the details name, cannot be read as a directory of regular files. Replace a directory, a dangling symbolic link, or a link to a directory with the bundle file, and run the signing workflow again.",
-	{"ingest.attestation_invalid", "limits"}:             "The attestation directory on the tracked ref exceeds the limits. Run the signing workflow with recover, which rebuilds the directory from that run's bundles.",
-	{"ingest.attestation_policy_invalid", ""}:            "The layer's trust policy does not meet the registry default, or names an instance the registry no longer configures. Update the policy with `podium layer update`.",
-	{"ingest.attestation_root_stale", ""}:                "The registry's trusted root for the public-good instance is past its maximum age. Check the registry's access to the Sigstore TUF repository, or set PODIUM_ATTESTATION_TRUSTED_ROOT_FILE.",
+	{"ingest.attestation_missing", "no_bundle"}:                   "Check that the tracked ref is the signed ref and that the last run of the signing workflow succeeded.",
+	{"ingest.attestation_missing", "no_accepted_bundle"}:          "The listed bundles were refused. Compare each certificate's identity, source repository, and source ref with the layer's signers.",
+	{"ingest.attestation_missing", "incomplete"}:                  "The attestation directory on the tracked ref lacks a statement of the covering signer, and the listed artifacts have no subject from that signer. Compare the tip of the tracked ref with the signed ref of the repository, and run the signing workflow again. A recipe written by hand signs every file that `podium attest` writes.",
+	{"ingest.attestation_missing", "no_layer_subject"}:            "The accepted bundles carry no layer subject for this layer's root. Check the --root the workflow passes to `podium attest`. For a local layer, check the layer's trust_layer_root.",
+	{"ingest.attestation_mismatch", "layer_digest"}:               "The tracked ref holds content that no bundle covers. Check the last run of the signing workflow, and compare the listed subjects when the podium version in CI differs from the registry's. When no subject is listed, a DOMAIN.md or the .layer-config file differs from the signed state. For a layer that --layer-path loads, a changed .layer-config that admits fewer callers has taken effect, and one that admits more waits for a cycle that passes the layer step; visibility_pending shows it. When a listed subject carries fields, compare them with the output of `podium attest check` run with the registry's release of podium.",
+	{"ingest.attestation_stale", "mark"}:                          "The newest bundle on the tracked ref is older than the last accepted one. Run the signing workflow on the current tip of the main branch. After a change of the layer's source, reset the mark with `podium layer reingest <id> --reset-attestation-mark`.",
+	{"ingest.attestation_stale", "not_descendant"}:                "The signed commit does not descend from the last accepted one. After a re-run of an old workflow run, run the workflow on the current tip of the main branch. After a rewrite of the main branch, or a change of the layer's source, reset the mark with `podium layer reingest <id> --reset-attestation-mark --to-commit <sha>`, naming the new tip.",
+	{"ingest.attestation_stale", "signed_time_ahead"}:             "The signed time of the key-signed layer subject is later than the registry's clock plus PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE. Check the clock of the machine that ran `podium attest --signed-time` and the clock of the registry, and sign again.",
+	{"ingest.attestation_stale", "not_in_history"}:                "The signed commit is not in the history of the tracked ref. A recipe that publishes to a separate ref gives each published commit the source commit as a parent.",
+	{"ingest.source_unreachable", "fetch_deadline:snapshot"}:      "The Git snapshot of this layer did not finish within PODIUM_GIT_FETCH_TIMEOUT. Raise PODIUM_GIT_FETCH_TIMEOUT, or check the size of the repository and the network between the registry and the remote.",
+	{"ingest.source_unreachable", "fetch_deadline:lineage_query"}: "The Git fetch for this layer reached PODIUM_GIT_FETCH_TIMEOUT at the reported depth before the history decided an answer. A cycle needs that much history after a rewritten history, after a recreated signed ref, and for a signed commit that does not descend from the last accepted one. Raise PODIUM_GIT_FETCH_TIMEOUT until a cycle reports the underlying result, or reset the mark when the cause is known.",
+	{"ingest.attestation_invalid", "subject_name"}:                "A package directory on the tracked ref has a name with a control character, a white space character, or a backslash, and no statement can name it. Rename the listed directories.",
+	{"ingest.attestation_invalid", "unreadable"}:                  "The attestation directory on the tracked ref, or the bundle entry the details name, cannot be read as a directory of regular files. Replace a directory, a dangling symbolic link, or a link to a directory with the bundle file, and run the signing workflow again.",
+	{"ingest.attestation_invalid", "limits"}:                      "The attestation directory on the tracked ref exceeds the limits. Run the signing workflow with recover, which rebuilds the directory from that run's bundles.",
+	{"ingest.attestation_policy_invalid", ""}:                     "The layer's trust policy does not meet the registry default, or names an instance the registry no longer configures. Update the policy with `podium layer update`.",
+	{"ingest.attestation_root_stale", ""}:                         "The registry's trusted root for the public-good instance is past its maximum age. Check the registry's access to the Sigstore TUF repository, or set PODIUM_ATTESTATION_TRUSTED_ROOT_FILE.",
+}
+
+// The details of an ingest.source_unreachable failure whose Git call reached
+// PODIUM_GIT_FETCH_TIMEOUT, and the operations that name the call.
+//
+// Spec: §7.3.1 (Git fetch: Deadline)
+const (
+	codeSourceUnreachable   = "ingest.source_unreachable"
+	constraintFetchDeadline = "fetch_deadline"
+)
+
+// stepConstraint is the constraint the next step is keyed by: the details'
+// constraint, with the operation appended for a fetch deadline whose
+// operation is snapshot or lineage_query. A fetch deadline that names no
+// operation, or one this release does not know, keeps the bare constraint,
+// which has no step: the step of either operation would name a cause the
+// record does not state.
+func stepConstraint(status string, details map[string]any) string {
+	constraint, _ := details["constraint"].(string)
+	if status != codeSourceUnreachable || constraint != constraintFetchDeadline {
+		return constraint
+	}
+	switch op, _ := details["operation"].(string); op {
+	case "snapshot", "lineage_query":
+		return constraint + ":" + op
+	default:
+		return constraint
+	}
 }
 
 // layerRecordView is the part of a layer object the attestation notes read.
@@ -67,7 +100,7 @@ func writeAttestationNotes(w io.Writer, raw json.RawMessage) {
 	}
 	if l.AttestationStatus != "" && l.AttestationStatus != "ok" {
 		constraint, _ := l.AttestationDetails["constraint"].(string)
-		key := [2]string{l.AttestationStatus, constraint}
+		key := [2]string{l.AttestationStatus, stepConstraint(l.AttestationStatus, l.AttestationDetails)}
 		if _, ok := attestationNextSteps[key]; !ok {
 			key[1] = ""
 		}

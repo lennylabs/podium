@@ -2638,6 +2638,12 @@ input[type="search"]::-webkit-search-cancel-button {
   cursor: pointer;
 }
 
+/* The signer's position leads its label in the label's quieter tone, as a
+   requirement's number leads its entry. */
+.trust-signer-pos {
+  color: var(--meta);
+}
+
 .trust-signer-facts {
   margin: 4px 0 4px 14px;
 }

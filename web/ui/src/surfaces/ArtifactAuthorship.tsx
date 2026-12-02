@@ -22,8 +22,8 @@ import { useState } from 'react';
 
 import type { AttestationOutcome, AttestationReference, AttestationSigner, LoadArtifactResponse } from '../api';
 import { ApiError, loadAttestation } from '../api';
-import { bounded, bundleFileName, predicateName, signerLabel } from '../attestation';
-import { FailureStatement, OutcomeBadge, outcomeName } from '../components/AttestationMarks';
+import { bundleFileName, predicateName, signerLine } from '../attestation';
+import { BoundedValue, FailureStatement, OutcomeBadge, outcomeName } from '../components/AttestationMarks';
 import { ContentHash } from '../components/ContentHash';
 import { CopyButton, formatVersion } from '../components/primitives';
 import { attestationTroubleshootingHref } from '../docs';
@@ -113,17 +113,17 @@ function AttestationList({ links }: { links: AttestationReference[] }) {
  * the bundle download. An unverified link carries no signer, because the
  * registry reports the signer of a link a requirement accepted and of no
  * other. The predicate URI stays on the name's title where the name was
- * shortened or bounded, so the exact type is one hover away. The type is
- * isolated in `bdi`, because it comes from the signed statement and a
- * bidirectional control inside it would otherwise reorder the verdict beside
- * it. */
+ * shortened or bounded, so the exact type is one hover away. The type comes
+ * from the signed statement, so it is drawn through BoundedValue, as the
+ * layer panel's trust detail and the trust floor page draw such a value: a
+ * control character in it is escaped on the line and on the title, and the
+ * `bdi` keeps it from reordering the verdict beside it. */
 function AttestationLine({ link }: { link: AttestationReference }) {
   const verified = link.verdict === 'verified';
-  const name = bounded(predicateName(link.predicate_type));
   return (
     <li className="attest-item">
       <span className="attest-predicate">
-        <bdi title={name === link.predicate_type ? undefined : link.predicate_type}>{name}</bdi>
+        <BoundedValue text={predicateName(link.predicate_type)} full={link.predicate_type} />
         <span className={verified ? 'attest-verdict attest-verdict-ok' : 'attest-verdict attest-verdict-failed'}>
           {link.verdict}
         </span>
@@ -145,26 +145,31 @@ function AttestationLine({ link }: { link: AttestationReference }) {
 /** Signer names who signed in one line, `owner/repo · workflow @ ref` for a
  * workflow certificate under its forge's issuer, with the host in front where
  * it is not the forge's own, and the identity whole for any other, and it
- * discloses the full issuer and identity beneath it with a copy control on
- * each. The line also carries both on its title, so a pointer reader reads
- * them without opening anything. The line is bounded in length, and the
- * disclosure is what a reader copies into a consumer policy, because a signer
- * rule matches the identity exactly. Every value from the certificate is
- * isolated in `bdi`, so a bidirectional control inside it reorders nothing
- * around it. */
+ * discloses the instance, the issuer, and the identity beneath it with a copy
+ * control on the issuer and the identity. The line also carries both on its
+ * title, so a pointer reader reads them without opening anything. The copy
+ * controls are what a reader takes into a consumer policy, and they copy the
+ * value as the certificate holds it, because a signer rule matches the
+ * identity exactly. Every drawn value from the certificate goes through the
+ * helpers the layer panel's trust detail and the trust floor page use: each
+ * control character is escaped on the line and on the title, each value is
+ * bounded in length with the whole escaped value on its title, and each is
+ * isolated in `bdi`. The `bdi` keeps a value from reordering what is around
+ * it, and the escape keeps a control inside the value, such as U+202E, from
+ * reordering the value itself. */
 function Signer({ signer }: { signer: AttestationSigner }) {
-  const title = signer.issuer === '' ? signer.identity : `${signer.issuer}\n${signer.identity}`;
+  const line = signerLine(signer);
   return (
     <details className="attest-signer">
-      <summary className="mono" title={title}>
-        <bdi>{signerLabel(signer)}</bdi>
+      <summary className="mono" title={line.full}>
+        <bdi>{line.label}</bdi>
       </summary>
       <dl className="attest-signer-detail" data-testid="attest-signer-detail">
         {signer.instance !== '' && (
           <div>
             <dt className="mono">instance</dt>
             <dd className="mono">
-              <bdi>{signer.instance}</bdi>
+              <BoundedValue text={signer.instance} />
             </dd>
           </div>
         )}
@@ -172,14 +177,14 @@ function Signer({ signer }: { signer: AttestationSigner }) {
           <div>
             <dt className="mono">issuer</dt>
             <dd className="mono">
-              <bdi>{signer.issuer}</bdi> <CopyButton value={signer.issuer} subject="signer issuer" />
+              <BoundedValue text={signer.issuer} /> <CopyButton value={signer.issuer} subject="signer issuer" />
             </dd>
           </div>
         )}
         <div>
           <dt className="mono">identity</dt>
           <dd className="mono">
-            <bdi>{signer.identity}</bdi> <CopyButton value={signer.identity} subject="signer identity" />
+            <BoundedValue text={signer.identity} /> <CopyButton value={signer.identity} subject="signer identity" />
           </dd>
         </div>
       </dl>

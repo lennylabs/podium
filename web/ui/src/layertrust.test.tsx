@@ -260,7 +260,7 @@ describe('the trust detail', () => {
     expect(entries[2].querySelector('.trust-req-role')?.textContent).toBe('Required · any predicate type');
     const signer = within(entries[0]).getByTestId('trust-signer');
     const summary = signer.querySelector('summary') as HTMLElement;
-    expect(summary.textContent).toBe('acme/ops-skills · podium-attest.yml @ main');
+    expect(summary.textContent).toBe('Signer 0: acme/ops-skills · podium-attest.yml @ main');
     // The full issuer and identity are on the line for a reader who hovers,
     // and in the signer's expanded detail for one who cannot.
     expect(summary.title).toBe(`${issuer}\n${attestIdentity}`);
@@ -275,11 +275,49 @@ describe('the trust detail', () => {
     ]);
     // A binding that admits any ref is stated beside the signer it widens.
     expect(within(entries[1]).getByTestId('trust-signer').querySelector('summary')?.textContent).toBe(
-      'acme/ops-skills · review.yml @ main (any ref)',
+      'Signer 0: acme/ops-skills · review.yml @ main (any ref)',
     );
     expect(within(entries[2]).getByTestId('trust-signer-label').textContent).toBe('scanner@acme.com');
     // Each entry is set off by a hairline rather than boxed.
     expect(policy.querySelector('.trust-reqs')).not.toBeNull();
+  });
+
+  it('numbers each signer within its requirement from zero, as the trust floor page does', async () => {
+    // Spec: §7.3.1 (Trust floor read). A floor reason names a signer by its
+    // position in its requirement's signers, counted from zero, so the trust
+    // detail numbers the signers the same way and a reason such as "Signer 2
+    // of requirement 1" leads to one entry.
+    stubRegistry([
+      gitLayer('team-ops', {
+        trust_mode: 'require',
+        trust_requirements: [
+          { covers_layer: true, signers: [{ issuer, identity: attestIdentity }] },
+          {
+            signers: [
+              { issuer: 'https://accounts.google.com', identity: 'alice@acme.com' },
+              { issuer: 'https://accounts.google.com', identity: 'bob@acme.com' },
+              { issuer: 'https://accounts.google.com', identity: 'carol@acme.com' },
+            ],
+          },
+        ],
+      }),
+    ]);
+    renderPanel();
+    const entries = within(within(await openDetail('team-ops')).getByTestId('trust-policy')).getAllByTestId(
+      'trust-requirement',
+    );
+    const positions = (entry: HTMLElement) =>
+      within(entry)
+        .getAllByTestId('trust-signer')
+        .map((signer) => signer.querySelector('summary')?.textContent);
+    expect(positions(entries[0])).toEqual(['Signer 0: acme/ops-skills · podium-attest.yml @ main']);
+    expect(positions(entries[1])).toEqual([
+      'Signer 0: alice@acme.com',
+      'Signer 1: bob@acme.com',
+      'Signer 2: carol@acme.com',
+    ]);
+    const position = within(entries[1]).getAllByTestId('trust-signer')[2].querySelector('.trust-signer-pos');
+    expect(position?.getAttribute('title')).toBe("Its position in the requirement's signers, counted from zero");
   });
 
   it('bounds a long identity it draws and keeps the whole value on its title and in its detail', async () => {
@@ -355,9 +393,173 @@ describe('the reingest result', () => {
     const failure = within(band).getByTestId('attest-failure');
     expect(failure.children[0].textContent).toBe("The layer's attestation directory holds no bundle.");
     expect(failure.children[1].textContent).toBe('ingest.attestation_missing · no_bundle');
+    expect(within(band).getByTestId('reingest-next-step').textContent).toBe(
+      'Check that the tracked ref is the signed ref and that the last run of the signing workflow succeeded.',
+    );
     expect(within(failure).getByRole('link').getAttribute('href')).toContain('signing-and-attestation/troubleshooting');
     // The envelope does not say the condition clears, so no retry is offered.
     expect(within(band).queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it('states a fetch that reached its deadline the way the trust detail states it', async () => {
+    // Spec: §4.7.11 (Attestation record), §7.3.1 (Git fetch). The record
+    // holds this failure as a failed check, so the refusal carries the same
+    // sentence, the same linked code, and the same next step as the layer's
+    // trust detail.
+    const details = {
+      constraint: 'fetch_deadline',
+      setting: 'PODIUM_GIT_FETCH_TIMEOUT',
+      operation: 'lineage_query',
+      depth: 64,
+    };
+    stubRegistry(
+      [
+        gitLayer('team-finance', {
+          trust_mode: 'require',
+          trust_requirements: covering,
+          attestation_status: 'ingest.source_unreachable',
+          attestation_details: details,
+          attestation_checked_at: new Date().toISOString(),
+        }),
+      ],
+      {
+        status: 502,
+        body: {
+          code: 'ingest.source_unreachable',
+          message: 'ingest.source_unreachable: the Git fetch reached PODIUM_GIT_FETCH_TIMEOUT',
+          retryable: false,
+          details,
+        },
+      },
+    );
+    renderPanel();
+    await row('team-finance');
+    fireEvent.click(screen.getByRole('button', { name: 'Reingest team-finance' }));
+    const band = await screen.findByLabelText('Reingest refused');
+    // The cycle stored no artifact, but it wrote the failure into the layer's
+    // attestation record, so the band does not say the layer is unchanged.
+    expect(within(band).getByText('The registry refused this reingest and stored no artifact.')).toBeTruthy();
+    expect(band.textContent).not.toContain('the layer is unchanged');
+    const failure = within(band).getByTestId('attest-failure');
+    expect(failure.children[0].textContent).toBe(
+      'The Git fetch reached its deadline before the history answered the lineage check.',
+    );
+    expect(failure.children[1].textContent).toBe('ingest.source_unreachable · fetch_deadline');
+    const href = within(failure).getByRole('link').getAttribute('href') ?? '';
+    expect(href).toContain('signing-and-attestation/troubleshooting');
+    const step = within(band).getByTestId('reingest-next-step').textContent ?? '';
+    expect(step).toContain('Raise PODIUM_GIT_FETCH_TIMEOUT');
+    // The trust detail of the same layer states the record in the same words.
+    const detail = await openDetail('team-finance');
+    const recorded = within(within(detail).getByTestId('trust-last-check')).getByTestId('attest-failure');
+    expect(recorded.children[0].textContent).toBe(failure.children[0].textContent);
+    expect(within(recorded).getByRole('link').getAttribute('href')).toBe(href);
+    expect(within(detail).getByTestId('trust-next-step').textContent).toBe(step);
+  });
+
+  it('states a snapshot deadline on a none layer with no lineage check and no mark', async () => {
+    // Spec: §7.3.1 (Git fetch: Deadline). The clone runs under every mode,
+    // and a layer under none has no lineage check and no mark to reset.
+    stubRegistry([gitLayer('team-docs', { trust_mode: 'none' })], {
+      status: 502,
+      body: {
+        code: 'ingest.source_unreachable',
+        message: 'git snapshot did not finish within PODIUM_GIT_FETCH_TIMEOUT (10m0s)',
+        retryable: false,
+        details: { constraint: 'fetch_deadline', setting: 'PODIUM_GIT_FETCH_TIMEOUT', operation: 'snapshot', depth: 8 },
+      },
+    });
+    renderPanel();
+    await row('team-docs');
+    fireEvent.click(screen.getByRole('button', { name: 'Reingest team-docs' }));
+    const band = await screen.findByLabelText('Reingest refused');
+    expect(within(band).getByText('The registry refused this reingest and stored no artifact.')).toBeTruthy();
+    const failure = within(band).getByTestId('attest-failure');
+    expect(failure.children[0].textContent).toBe(
+      "The Git clone of the layer's snapshot reached PODIUM_GIT_FETCH_TIMEOUT before it finished.",
+    );
+    expect(failure.children[1].textContent).toBe('ingest.source_unreachable · fetch_deadline');
+    expect(within(failure).getByRole('link').getAttribute('href')).toContain('signing-and-attestation/troubleshooting');
+    expect(within(band).getByTestId('reingest-next-step').textContent).toBe(
+      'The Git snapshot of this layer did not finish within PODIUM_GIT_FETCH_TIMEOUT. Raise PODIUM_GIT_FETCH_TIMEOUT, or check the size of the repository and the network between the registry and the remote.',
+    );
+    expect(band.textContent).toContain('git snapshot did not finish within PODIUM_GIT_FETCH_TIMEOUT (10m0s)');
+    expect(band.textContent).not.toContain('lineage');
+    expect(band.textContent).not.toContain('reset');
+    expect(band.textContent).not.toContain('the layer is unchanged');
+  });
+
+  it('states a deadline of an unknown operation in the registry message, with no next step', async () => {
+    stubRegistry([gitLayer('team-docs', { trust_mode: 'warn', trust_requirements: covering })], {
+      status: 502,
+      body: {
+        code: 'ingest.source_unreachable',
+        message: 'git call did not finish within PODIUM_GIT_FETCH_TIMEOUT (10m0s)',
+        retryable: false,
+        details: { constraint: 'fetch_deadline', operation: 'archive' },
+      },
+    });
+    renderPanel();
+    await row('team-docs');
+    fireEvent.click(screen.getByRole('button', { name: 'Reingest team-docs' }));
+    const band = await screen.findByLabelText('Reingest refused');
+    const failure = within(band).getByTestId('attest-failure');
+    expect(failure.children[0].textContent).toBe('git call did not finish within PODIUM_GIT_FETCH_TIMEOUT (10m0s)');
+    expect(failure.children[1].textContent).toBe('ingest.source_unreachable · fetch_deadline');
+    expect(within(band).queryByTestId('reingest-next-step')).toBeNull();
+    expect(band.textContent).not.toContain('lineage');
+    expect(band.textContent).not.toContain('reset');
+  });
+
+  it('states a recorded snapshot deadline in the trust detail without a lineage check or a reset', async () => {
+    stubRegistry([
+      gitLayer('team-ops', {
+        trust_mode: 'warn',
+        trust_requirements: covering,
+        attestation_status: 'ingest.source_unreachable',
+        attestation_details: { constraint: 'fetch_deadline', operation: 'snapshot', depth: 8 },
+        attestation_checked_at: new Date().toISOString(),
+      }),
+      gitLayer('team-docs', {
+        trust_mode: 'warn',
+        trust_requirements: covering,
+        attestation_status: 'ingest.source_unreachable',
+        attestation_details: { constraint: 'fetch_deadline' },
+        attestation_checked_at: new Date().toISOString(),
+      }),
+    ]);
+    renderPanel();
+    const snapshot = within(await openDetail('team-ops')).getByTestId('trust-last-check');
+    expect(within(snapshot).getByTestId('attest-failure').children[0].textContent).toBe(
+      "The Git clone of the layer's snapshot reached PODIUM_GIT_FETCH_TIMEOUT before it finished.",
+    );
+    expect(within(snapshot).getByTestId('trust-next-step').textContent).toContain('Raise PODIUM_GIT_FETCH_TIMEOUT');
+    expect(snapshot.textContent).not.toContain('reset');
+    expect(within(snapshot).queryByRole('button', { name: /Reset the attestation mark/ })).toBeNull();
+    // A record that names no operation states the deadline alone, with no
+    // next step, because either step names a cause the record does not.
+    const bare = within(await openDetail('team-docs')).getByTestId('trust-last-check');
+    expect(within(bare).getByTestId('attest-failure').children[0].textContent).toBe(
+      'The Git fetch for this layer reached PODIUM_GIT_FETCH_TIMEOUT.',
+    );
+    expect(within(bare).queryByTestId('trust-next-step')).toBeNull();
+  });
+
+  it('keeps the plain refusal for a source failure the attestation record does not hold', async () => {
+    stubRegistry([gitLayer('team-finance', { trust_mode: 'require', trust_requirements: covering })], {
+      status: 502,
+      body: {
+        code: 'ingest.source_unreachable',
+        message: 'ingest.source_unreachable: the remote refused the connection',
+        retryable: true,
+      },
+    });
+    renderPanel();
+    await row('team-finance');
+    fireEvent.click(screen.getByRole('button', { name: 'Reingest team-finance' }));
+    const band = await screen.findByLabelText('Reingest refused');
+    expect(within(band).getByText('The registry refused this reingest and the layer is unchanged.')).toBeTruthy();
+    expect(within(band).queryByTestId('attest-failure')).toBeNull();
   });
 
   it('states the drops of a cycle under warn and lists each dropped artifact', async () => {

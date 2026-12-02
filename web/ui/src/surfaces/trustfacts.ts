@@ -10,9 +10,10 @@ import { isAttestationCode } from '../attestation';
 /** nextSteps is the next step `podium layer show` prints under a failed
  * check, keyed by the status and the constraint of the details the way that
  * command keys it, with a status that has no constraint of its own keyed
- * with the empty constraint. The text is the command's own, character for
- * character: trustfacts.test.ts reads cmd/podium/layer_attestation.go and
- * fails when the two differ.
+ * with the empty constraint. A fetch deadline is keyed with its operation
+ * appended (failureKey), as the command keys it. The text is the command's
+ * own, character for character: trustfacts.test.ts reads
+ * cmd/podium/layer_attestation.go and fails when the two differ.
  *
  * Spec: §4.7.11 (Attestation record), §7.3.1 */
 export const nextSteps: Record<string, string> = {
@@ -34,7 +35,9 @@ export const nextSteps: Record<string, string> = {
     "The signed time of the key-signed layer subject is later than the registry's clock plus PODIUM_ATTESTATION_SIGNED_TIME_ALLOWANCE. Check the clock of the machine that ran `podium attest --signed-time` and the clock of the registry, and sign again.",
   'ingest.attestation_stale|not_in_history':
     'The signed commit is not in the history of the tracked ref. A recipe that publishes to a separate ref gives each published commit the source commit as a parent.',
-  'ingest.source_unreachable|fetch_deadline':
+  'ingest.source_unreachable|fetch_deadline:snapshot':
+    'The Git snapshot of this layer did not finish within PODIUM_GIT_FETCH_TIMEOUT. Raise PODIUM_GIT_FETCH_TIMEOUT, or check the size of the repository and the network between the registry and the remote.',
+  'ingest.source_unreachable|fetch_deadline:lineage_query':
     'The Git fetch for this layer reached PODIUM_GIT_FETCH_TIMEOUT at the reported depth before the history decided an answer. A cycle needs that much history after a rewritten history, after a recreated signed ref, and for a signed commit that does not descend from the last accepted one. Raise PODIUM_GIT_FETCH_TIMEOUT until a cycle reports the underlying result, or reset the mark when the cause is known.',
   'ingest.attestation_invalid|subject_name':
     'A package directory on the tracked ref has a name with a control character, a white space character, or a backslash, and no statement can name it. Rename the listed directories.',

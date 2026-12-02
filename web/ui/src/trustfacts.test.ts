@@ -19,7 +19,7 @@ const gitlabIssuer = 'https://gitlab.com';
  * source, keyed the way trustfacts keys it. */
 function cliNextSteps(): Record<string, string> {
   const table: Record<string, string> = {};
-  const entry = /\{"(ingest\.[a-z_]+)", "([a-z_]*)"\}:\s*"((?:[^"\\]|\\.)*)",/g;
+  const entry = /\{"(ingest\.[a-z_]+)", "([a-z_:]*)"\}:\s*"((?:[^"\\]|\\.)*)",/g;
   for (const match of cliSource.matchAll(entry)) {
     table[`${match[1]}|${match[2]}`] = JSON.parse(`"${match[3]}"`) as string;
   }
@@ -53,8 +53,14 @@ describe('a failure sentence', () => {
     expect(failureSentence('ingest.attestation_stale', 'not_descendant')).toBe(
       'The signed commit does not descend from the commit already accepted.',
     );
-    expect(failureSentence('ingest.source_unreachable', 'fetch_deadline')).toBe(
+    expect(failureSentence('ingest.source_unreachable', 'fetch_deadline:lineage_query')).toBe(
       'The Git fetch reached its deadline before the history answered the lineage check.',
+    );
+    expect(failureSentence('ingest.source_unreachable', 'fetch_deadline:snapshot')).toBe(
+      "The Git clone of the layer's snapshot reached PODIUM_GIT_FETCH_TIMEOUT before it finished.",
+    );
+    expect(failureSentence('ingest.source_unreachable', 'fetch_deadline')).toBe(
+      'The Git fetch for this layer reached PODIUM_GIT_FETCH_TIMEOUT.',
     );
     expect(failureSentence('ingest.attestation_policy_invalid', 'unknown_instance')).toBe(
       "The layer's trust policy cannot be applied.",

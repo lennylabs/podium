@@ -20,8 +20,8 @@ import type { RefObject } from 'react';
 
 import type { FloorInvalidLayer, LayerRecord, TrustFloorRead, TrustFloorSigner } from '../api';
 import { listLayers, readTrustFloor } from '../api';
-import { bounded, escapeControls } from '../attestation';
-import { FailureStatement, TrustModeMark } from '../components/AttestationMarks';
+import { escapeControls } from '../attestation';
+import { BoundedValue, FailureStatement, TrustModeMark } from '../components/AttestationMarks';
 import { Loading } from '../components/primitives';
 import { errorCodesHref, tenantFloorHref } from '../docs';
 import type { LayerCapabilities } from '../session';
@@ -121,19 +121,6 @@ export function TrustFloor({
   );
 }
 
-/** Value draws one value from the response as its own bidirectional run,
- * with each control character escaped and its length bounded, and the whole
- * value on its title where the bound cut it. */
-function Value({ text, mono = true }: { text: string; mono?: boolean }) {
-  const escaped = escapeControls(text);
-  const shown = bounded(escaped);
-  return (
-    <bdi className={mono ? 'mono' : undefined} title={shown === escaped ? undefined : escaped}>
-      {shown}
-    </bdi>
-  );
-}
-
 /** ReadFailed states a refused or failed read as a sentence and, where the
  * response carried an envelope, its code, and offers the retry where the
  * condition clears on its own. The page then shows no floor and no layer. */
@@ -197,7 +184,7 @@ function FloorPart({ read }: { read: TrustFloorRead }) {
                 read.requireTypes.map((type, index) => (
                   <span key={index}>
                     {index > 0 && ', '}
-                    <Value text={type} />
+                    <BoundedValue text={type} className="mono" />
                   </span>
                 ))
               )}
@@ -257,7 +244,7 @@ function SignerEntry({ entry }: { entry: TrustFloorSigner }) {
           <div className="rail-fact" key={member}>
             <dt className="mono">{label}</dt>
             <dd>
-              <Value text={entry[member] ?? ''} />
+              <BoundedValue text={entry[member] ?? ''} className="mono" />
             </dd>
           </div>
         ))}
@@ -363,7 +350,7 @@ function InvalidLayer({
   return (
     <li className="floor-layer" data-testid="floor-layer">
       <p className="floor-layer-id">
-        <Value text={entry.id} />
+        <BoundedValue text={entry.id} className="mono" />
       </p>
       <ul className="floor-reasons" aria-label={`Reasons for ${escapeControls(entry.id)}`}>
         {entry.reasons.map((reason, index) => (
@@ -372,7 +359,7 @@ function InvalidLayer({
               <ReasonText parts={reasonParts(reason, floorMode)} />
             </span>{' '}
             <span className="floor-constraint" data-testid="floor-constraint">
-              <Value text={reason.constraint} />
+              <BoundedValue text={reason.constraint} className="mono" />
             </span>
           </li>
         ))}
@@ -414,7 +401,11 @@ function ReasonText({ parts }: { parts: ReasonPart[] }) {
   return (
     <>
       {parts.map((part, index) =>
-        typeof part === 'string' ? <span key={index}>{part}</span> : <Value key={index} text={part.value} />,
+        typeof part === 'string' ? (
+          <span key={index}>{part}</span>
+        ) : (
+          <BoundedValue key={index} text={part.value} className="mono" />
+        ),
       )}
     </>
   );
