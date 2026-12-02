@@ -267,14 +267,15 @@ GET /v1/load_domain?path={path}&depth={n}
       "type": "skill",
       "summary": "...",
       "source": "featured",
-      "folded_from": "<canonical subpath; omitted when not folded>"
+      "folded_from": "<canonical subpath; omitted when not folded>",
+      "attestation_outcome": {"outcome": "verified", "evaluated_at": "2026-11-20T09:14:05Z"}
     }
   ],
   "note": "Notable list reduced from 10 to 4 to fit the response budget."
 }
 ```
 
-`note` is omitted when no reduction occurred.
+`note` is omitted when no reduction occurred. Each notable entry carries the [attestation outcome](#attestation-outcome-of-a-listed-artifact) of the version it names, and omits it when the registry has not evaluated that version.
 
 **Errors.**
 
@@ -332,7 +333,7 @@ GET /v1/search_domains?query={q}&scope={path}&top_k={n}
 Runs hybrid retrieval over artifact frontmatter.
 
 ```
-GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&top_k={n}&session_id={uuid}&as_admin={bool}
+GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&top_k={n}&session_id={uuid}&as_admin={bool}&attestation_outcome={outcome}
 ```
 
 **Authorization.** Any caller. `as_admin` requires the admin role.
@@ -348,6 +349,7 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
 | `top_k` | The number of results. Defaults to 10. The maximum is 50. |
 | `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
 | `as_admin` | `1` or `true` requests the admin diagnostic visibility override, which searches across every layer regardless of the caller's visibility. |
+| `attestation_outcome` | `verified`, `failed`, or `not_evaluated`. The search matches only artifacts whose latest version the registry serves with that outcome. The filter applies before ranking and before `top_k` cuts the page, so `total_matched` counts only the matching artifacts. |
 
 **Response.**
 
@@ -361,7 +363,8 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
       "type": "skill",
       "version": "1.2.0",
       "score": 0.83,
-      "frontmatter": "name: run-variance-analysis\ntype: skill\nversion: 1.2.0\n..."
+      "frontmatter": "name: run-variance-analysis\ntype: skill\nversion: 1.2.0\n...",
+      "attestation_outcome": {"outcome": "verified", "evaluated_at": "2026-11-20T09:14:05Z"}
     }
   ]
 }
@@ -369,12 +372,20 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
 
 Each result's `frontmatter` is the frontmatter block of the artifact's served `ARTIFACT.md` document, as a string. For a skill with no `ARTIFACT.md`, it is the frontmatter block of the synthesized document that `load_artifact` serves for it, `---\ntype: skill\nversion: <version>\n---\n`, where `<version>` is the result's `version`. When the block cannot be read, the result carries no `frontmatter` key and is still returned.
 
+#### Attestation outcome of a listed artifact
+
+Each `search_artifacts` result and each `load_domain` notable entry carries `attestation_outcome` for the version it names, which is the artifact's latest version. The member has the format of the [`load_artifact` member](#load_artifact): `outcome` is `verified` or `failed`, `failure` carries the code, the scope, the constraint, and the requirement of a failed outcome, and `evaluated_at` is the time of the evaluation. The member is absent for a version the registry has not evaluated. While a layer's trust policy is invalid, a `verified` version of the layer is listed as `failed` with `ingest.attestation_policy_invalid`, as a load serves it. A listed entry carries no `attestations` member: load the artifact to read its links.
+
+The registry asserts the outcome, which states the check the registry made at ingest. A consumer that has to rely on it verifies the attestations under its own [consumer attestation policy](../signing-and-attestation/consumers/attestation-policy).
+
+The MCP server removes the member from the `search_artifacts` and `load_domain` meta-tool results, and the `search_artifacts` meta-tool declares no `attestation_outcome` argument.
+
 **Errors.**
 
 | Code | When |
 |:--|:--|
 | `403 auth.forbidden` | `as_admin` was requested by a caller without the admin role. |
-| `400 registry.invalid_argument` | `top_k` is above 50. |
+| `400 registry.invalid_argument` | `top_k` is above 50, or `attestation_outcome` is not `verified`, `failed`, or `not_evaluated`. |
 | `429 quota.search_qps_exceeded` | The tenant's search QPS budget is exhausted. |
 
 ---
@@ -652,6 +663,74 @@ GET /v1/attestations/{digest}
 The response carries `Cache-Control: private, no-cache` and the `ETag` `"<digest>"`. A request whose `If-None-Match` matches the tag is answered with `304` only for a caller the authorization above admits, so a caller whose request would be answered `404` never receives `304`. Apply your own size limit to the response.
 
 **Errors.** `404 registry.not_found` for a caller who sees no linked version, for a digest the registry does not store, and for a `{digest}` that is not in the form above, so a caller who sees no linked version cannot tell whether the bundle exists.
+
+### Attestation coverage
+
+Counts the artifacts the caller can see by the attestation outcome the registry serves for their latest version, for the catalog, for each layer, and for each type.
+
+```
+GET /v1/attestation_coverage
+```
+
+**Authorization.** Any caller that can search the registry. The request passes through the identity verification, tenant routing, and browser-session handling of `search_artifacts`. The report counts only the artifacts the caller can see, and when the caller's token carries read scopes, only the artifacts the scopes allow. A layer the caller cannot see is absent, so the report reveals nothing about it.
+
+**Parameters.** None.
+
+**Response.**
+
+```json
+{
+  "totals": {
+    "artifacts": 70, "verified": 50, "failed": 3, "not_evaluated": 17,
+    "by_type": {
+      "hook": {"artifacts": 4, "verified": 3, "failed": 1, "not_evaluated": 0},
+      "skill": {"artifacts": 66, "verified": 47, "failed": 2, "not_evaluated": 17}
+    }
+  },
+  "layers": [
+    {
+      "layer": "team-ops",
+      "artifacts": 12, "verified": 9, "failed": 3, "not_evaluated": 0,
+      "by_type": {
+        "hook": {"artifacts": 4, "verified": 3, "failed": 1, "not_evaluated": 0},
+        "skill": {"artifacts": 8, "verified": 6, "failed": 2, "not_evaluated": 0}
+      },
+      "failed_artifacts": [
+        {
+          "id": "ops/hooks/rotate-keys",
+          "type": "hook",
+          "version": "1.0.0",
+          "failure": {"code": "ingest.attestation_missing", "scope": "artifact", "constraint": "no_accepted_bundle", "requirement": 0}
+        },
+        {
+          "id": "ops/skills/drain-node",
+          "type": "skill",
+          "version": "2.1.0",
+          "failure": {"code": "ingest.attestation_missing", "scope": "artifact", "constraint": "no_accepted_bundle", "requirement": 0}
+        },
+        {
+          "id": "ops/skills/restart-pool",
+          "type": "skill",
+          "version": "1.4.2",
+          "failure": {"code": "ingest.attestation_mismatch", "scope": "artifact", "constraint": "digest", "requirement": 0}
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Each artifact counts once, at its latest version, under the outcome a load of that version serves. `verified`, `failed`, and `not_evaluated` sum to `artifacts`. A `verified` version of a layer whose trust policy is invalid counts as `failed`.
+- The report counts deprecated artifacts and artifacts whose `search_visibility` is `direct-only`, which `search_artifacts` leaves out by default, so its totals can exceed the `total_matched` of a search over the same artifacts, the `attestation_outcome` filter included.
+- `by_type` holds one entry for each type a counted artifact has.
+- `layers` holds one entry for each layer the caller can see, in the precedence order the [usage report](#usage-report) lists, including a layer with no artifacts. `failed_artifacts` lists the layer's artifacts whose outcome is `failed`, in order of ID, with the failure in the format of the `load_artifact` member.
+- The report carries no trust mode. Read a layer's mode from [the layer object](#the-layer-object).
+
+**Errors.**
+
+| Code | When |
+|:--|:--|
+| `405 registry.invalid_argument` | The method is not `GET`. |
 
 ## Catalog and sync
 

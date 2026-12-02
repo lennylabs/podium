@@ -885,6 +885,8 @@ Prints the domain map for a path, or for the root when no path is given.
 podium domain show [<path>] [--json]
 ```
 
+Under `--json` the command prints the registry's `load_domain` response as it arrives. Each notable entry carries `attestation_outcome`, the outcome the registry serves for the version the entry names, absent for a version the registry has not evaluated. [Attestation outcome of a listed artifact](http-api#attestation-outcome-of-a-listed-artifact) describes the member. `podium search --json` carries no outcome.
+
 ### `podium domain search`
 
 Runs a hybrid search over domains.

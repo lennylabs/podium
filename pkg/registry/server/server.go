@@ -430,6 +430,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/load_artifact", s.handleLoadArtifact)
 	mux.HandleFunc("/v1/artifacts:batchLoad", s.handleBatchLoad)
 	mux.HandleFunc("GET /v1/attestations/{digest}", s.handleAttestation)
+	mux.HandleFunc("/v1/attestation_coverage", s.handleAttestationCoverage)
 	mux.HandleFunc("/v1/sync/manifest", s.handleSyncManifest)
 	mux.HandleFunc("/v1/dependents", s.handleDependents)
 	mux.HandleFunc("/v1/scope/preview", s.handleScopePreview)
@@ -688,6 +689,10 @@ type ArtifactDescriptor struct {
 	// entries per the §7.6.1 schema. Omitted on search results, which carry
 	// Frontmatter instead.
 	Summary string `json:"summary,omitempty"`
+	// AttestationOutcome is the §7.2 attestation_outcome member of the
+	// version the entry names, on search results and load_domain notable
+	// entries. Omitted for not_evaluated.
+	AttestationOutcome *core.ServedOutcome `json:"attestation_outcome,omitempty"`
 }
 
 // SearchResponse is the common envelope for both search endpoints.
@@ -1009,6 +1014,8 @@ func (s *Server) handleSearchArtifacts(w http.ResponseWriter, r *http.Request) {
 		// spec: §7.6 — search_artifacts accepts session_id.
 		SessionID: q.Get("session_id"),
 		AsAdmin:   asAdmin,
+		// spec: §7.2 — the attestation outcome filter.
+		AttestationOutcome: q.Get("attestation_outcome"),
 	})
 	if err != nil {
 		s.writeCoreError(w, r, err)
@@ -1719,6 +1726,8 @@ func descriptorOf(a core.ArtifactDescriptor) ArtifactDescriptor {
 		// notable entries; each is omitempty so it appears only where set.
 		Frontmatter: a.Frontmatter,
 		Summary:     a.Summary,
+		// spec: §7.2 — the served attestation outcome of the listed version.
+		AttestationOutcome: a.AttestationOutcome,
 	}
 }
 

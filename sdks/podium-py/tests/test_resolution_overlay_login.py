@@ -148,6 +148,33 @@ def test_search_artifacts_fuses_overlay(artifacts_server, tmp_path):
     assert res.total_matched == 2  # overlay-only id enlarges the count
 
 
+# Spec: §7.2 (Attestation outcome of a listed artifact), §6.4 — fusing the
+# overlay keeps the outcome the registry serves on a registry hit, and an
+# overlay hit carries none.
+def test_search_artifacts_fused_keeps_registry_outcome(artifacts_server, tmp_path):
+    overlay = tmp_path / "overlay"
+    _overlay_artifact(str(overlay), "drafts/routing-helper", desc="validate routing numbers")
+    verified = {"outcome": "verified", "evaluated_at": "2026-11-20T10:05:00Z"}
+    artifacts_server.next_response = {
+        "query": "routing",
+        "total_matched": 1,
+        "results": [
+            {
+                "id": "shared/legacy-router",
+                "type": "skill",
+                "description": "old router",
+                "attestation_outcome": verified,
+            }
+        ],
+    }
+    base = f"http://127.0.0.1:{artifacts_server.server_address[1]}"
+    client = Client(registry=base, overlay_path=str(overlay))
+    res = client.search_artifacts("routing")
+    by_id = {r.id: r for r in res.results}
+    assert by_id["shared/legacy-router"].attestation_outcome == verified
+    assert by_id["drafts/routing-helper"].attestation_outcome is None
+
+
 # the SDK overlay search honors the `scope` prefix filter so a
 # scoped query excludes out-of-scope overlay artifacts (spec §6.4).
 def test_overlay_search_scope_filters_out_of_scope(tmp_path):

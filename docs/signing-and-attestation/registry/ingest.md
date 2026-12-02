@@ -112,6 +112,8 @@ attestation: "sha256:5a6b…" "verified" predicate_type="https://slsa.dev/proven
 
 The [HTTP API](../../reference/http-api#load_artifact) describes the members, and `GET /v1/attestations/{digest}` serves a linked bundle to a caller who can see a version that links it. A consumer with its own policy fetches the bundles from there, as [Consumer attestation policy](../consumers/attestation-policy) describes.
 
+The outcome also appears across the catalog. Each `search_artifacts` result and each `load_domain` notable entry of the HTTP API carries the outcome of the artifact's latest version, and `search_artifacts` takes an `attestation_outcome` filter, such as `attestation_outcome=verified`. [`GET /v1/attestation_coverage`](../../reference/http-api#attestation-coverage) counts, for each layer and each type, how many artifacts are verified, failed, and not evaluated, and lists the failed ones. Each of these reads covers only the artifacts the caller can see. The SDKs carry the outcome on each search result, and the MCP server leaves it out of the meta-tool results.
+
 ### In the web UI
 
 The artifact viewer of the web UI states the same members in the Authorship section of the rail beside the document. The browser verifies no bundle and no signature, so the section reports what the registry asserts:

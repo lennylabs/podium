@@ -52,7 +52,7 @@ func (s *mcpServer) searchArtifacts(args map[string]any) any {
 		// out of the bridge's search itself (§5, §7.2.2); the drop covers a
 		// registry that does not.
 		decoded := jsonAny(body)
-		stripSearchResultFrontmatter(decoded)
+		stripRegistryOnlyMembers(decoded, "results")
 		lowerTotalMatched(decoded, dropHiddenDescriptors(decoded, "results"))
 		return decoded
 	}
@@ -61,7 +61,9 @@ func (s *mcpServer) searchArtifacts(args map[string]any) any {
 		if typ, _ := r["type"].(string); hiddenFromBridge(typ) {
 			continue
 		}
-		delete(r, "frontmatter")
+		for _, member := range registryOnlyMembers {
+			delete(r, member)
+		}
 		visible = append(visible, r)
 	}
 	registry.TotalMatched = max(registry.TotalMatched-(len(registry.Results)-len(visible)), 0)
@@ -139,22 +141,36 @@ func fusedTotalMatched(registryTotal int, registryResults []map[string]any, loca
 	return registryTotal + overlayOnly
 }
 
-// stripSearchResultFrontmatter removes the "frontmatter" key from each search
-// descriptor in a jsonAny-decoded /v1/search_artifacts response. spec: §3.2/§5
-// — the MCP meta-tool surface is lean; the frontmatter rides the §7.6.1
-// read-CLI/SDK schema only.
-func stripSearchResultFrontmatter(decoded any) {
+// registryOnlyMembers are the members of a registry descriptor that the
+// meta-tool results leave out. The frontmatter rides the §7.6.1 read-CLI/SDK
+// schema only, and the attestation outcome of a listed artifact belongs to the
+// HTTP response; the §5 meta-tool surface is lean and the MCP server checks
+// attestations itself at load under its consumer trust policy.
+//
+// Spec: §3.2, §5, §7.2 (Attestation outcome of a listed artifact)
+var registryOnlyMembers = []string{"frontmatter", "attestation_outcome"}
+
+// stripRegistryOnlyMembers removes the registryOnlyMembers from each
+// descriptor in the list under key of a jsonAny-decoded registry response: the
+// results of /v1/search_artifacts and the notable entries of /v1/load_domain.
+// A value that is not an object, or a key that holds no list, is left
+// unchanged.
+//
+// Spec: §5, §7.2 (Attestation outcome of a listed artifact)
+func stripRegistryOnlyMembers(decoded any, key string) {
 	m, ok := decoded.(map[string]any)
 	if !ok {
 		return
 	}
-	results, ok := m["results"].([]any)
+	list, ok := m[key].([]any)
 	if !ok {
 		return
 	}
-	for _, r := range results {
-		if rm, ok := r.(map[string]any); ok {
-			delete(rm, "frontmatter")
+	for _, el := range list {
+		if d, ok := el.(map[string]any); ok {
+			for _, member := range registryOnlyMembers {
+				delete(d, member)
+			}
 		}
 	}
 }

@@ -120,6 +120,13 @@ class ArtifactDescriptor:
     # frontmatter (the documented {id, type, version, score, frontmatter}
     # schema). Empty for load_domain notable entries.
     frontmatter: str = ""
+    # spec: §7.2 (Attestation outcome of a listed artifact) — the outcome the
+    # registry serves for the version the result names, as the registry sends
+    # it: ``outcome`` (``verified`` or ``failed``), ``failure`` on a failed
+    # outcome, and ``evaluated_at``. None for not_evaluated and for a
+    # workspace-overlay hit. The registry asserts it; the SDK checks
+    # attestations at load under its own consumer trust policy.
+    attestation_outcome: dict[str, Any] | None = None
 
 
 @dataclass
@@ -1551,6 +1558,8 @@ class Client:
                 # spec: §7.6.1 — surface the artifact frontmatter the registry
                 # carries on each search result.
                 frontmatter=r.get("frontmatter", ""),
+                # spec: §7.2 — the served attestation outcome of the result.
+                attestation_outcome=r.get("attestation_outcome"),
             )
             for r in body.get("results", []) or []
         ]

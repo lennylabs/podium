@@ -12,6 +12,7 @@ import {
   DeviceCodeError,
   PendingLogin,
   RegistryError,
+  type AttestationOutcome,
   type DeviceCodeErrorReason,
 } from "./index.js";
 import { resolveRegistry } from "./config.js";
@@ -114,6 +115,28 @@ describe("overlay merge", () => {
     expect(ids).toContain("drafts/routing-helper");
     expect(ids).toContain("shared/legacy-router");
     expect(res.total_matched).toBe(2);
+  });
+
+  // Spec: §7.2 (Attestation outcome of a listed artifact), §6.4 — fusing the
+  // overlay keeps the outcome the registry serves on a registry hit, and an
+  // overlay hit, which the registry never evaluated, carries none.
+  it("keeps the registry's attestation outcome when it fuses overlay hits", async () => {
+    const overlay = join(dir, "overlay");
+    await overlayArtifact(overlay, "drafts/routing-helper", { desc: "validate routing numbers" });
+    const verified: AttestationOutcome = { outcome: "verified", evaluated_at: "2026-11-20T10:05:00Z" };
+    const fetcher: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          total_matched: 1,
+          results: [{ id: "shared/legacy-router", type: "skill", description: "old", attestation_outcome: verified }],
+        }),
+        { status: 200 },
+      );
+    const c = new Client({ registry: "http://reg", overlayPath: overlay, fetcher });
+    const res = await c.searchArtifacts("routing");
+    const byID = new Map((res.results ?? []).map((r) => [r.id, r]));
+    expect(byID.get("shared/legacy-router")?.attestation_outcome).toEqual(verified);
+    expect(byID.get("drafts/routing-helper")?.attestation_outcome).toBeUndefined();
   });
 
   // Spec: §4.7.10 — a §6.4 overlay load is exempt from the delivery check: it
