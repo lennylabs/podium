@@ -623,6 +623,12 @@ type ArtifactDescriptor struct {
 	//
 	// Spec: §5, §4.6 (Same-ID copies)
 	Layer string
+	// AttestationOutcome is the outcome the registry serves for the version
+	// the entry names, nil for not_evaluated. Search results and load_domain
+	// notable entries carry it.
+	//
+	// Spec: §7.2 (Attestation outcome of a listed artifact)
+	AttestationOutcome *ServedOutcome
 }
 
 // LoadDomainOptions are the optional knobs from §5.
@@ -872,6 +878,10 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 			notable = notable[:len(notable)-1]
 			notableTo = len(notable)
 		}
+	}
+	// §7.2: each notable entry carries the served outcome of its version.
+	if err := r.outcomeReader(r.TenantFor(ctx)).withOutcomes(ctx, notable, visible); err != nil {
+		return nil, err
 	}
 	res.Notable = notable
 
@@ -1242,6 +1252,12 @@ type SearchArtifactsOptions struct {
 	// the admin role; the override is itself audited via
 	// admin.visibility_override.
 	AsAdmin bool
+	// AttestationOutcome, when set, matches only the artifacts whose latest
+	// version the registry serves with that outcome: verified, failed, or
+	// not_evaluated. Any other non-empty value is refused.
+	//
+	// Spec: §7.2 (Attestation outcome filter)
+	AttestationOutcome string
 }
 
 // SearchResult is the common envelope for both search functions.
@@ -1284,6 +1300,10 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 	if opts.TopK <= 0 {
 		opts.TopK = 10
 	}
+	if err := checkOutcomeFilter(opts.AttestationOutcome); err != nil {
+		return nil, err
+	}
+	outcomes := r.outcomeReader(r.TenantFor(ctx))
 
 	// spec: §4.7.2 — an admin diagnostic search overrides per-layer
 	// visibility (audited inside the helper); otherwise it enumerates only
@@ -1346,6 +1366,19 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 		// via load_artifact for a caller that knows its ID.
 		if m.SearchVisibility == string(manifest.SearchVisibilityDirectOnly) {
 			continue
+		}
+		// §7.2: the attestation outcome filter judges the outcome the
+		// registry serves for the latest version, among the artifacts the
+		// caller can see, before ranking and the top_k cut, so total_matched
+		// counts only the artifacts that pass it.
+		if opts.AttestationOutcome != "" {
+			name, err := outcomes.outcomeName(ctx, m)
+			if err != nil {
+				return nil, err
+			}
+			if name != opts.AttestationOutcome {
+				continue
+			}
 		}
 		filtered = append(filtered, m)
 	}
@@ -1435,6 +1468,10 @@ func (r *Registry) SearchArtifacts(ctx context.Context, id layer.Identity, opts 
 		d.Score = sc.score
 		// spec: §4.7.4 — surface the sensitivity label in search results.
 		d.Sensitivity = sc.rec.Sensitivity
+		// spec: §7.2 — each result carries the served outcome of its version.
+		if d.AttestationOutcome, err = outcomes.served(ctx, sc.rec); err != nil {
+			return nil, err
+		}
 		res.Results = append(res.Results, d)
 	}
 	ev.ResultSize = len(res.Results)

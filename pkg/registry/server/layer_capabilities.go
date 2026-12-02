@@ -16,18 +16,33 @@ type LayerCapabilities struct {
 }
 
 // Capabilities evaluates the caller's layer capabilities from the same tenant
-// resolver and the same authAdmin callback the layer writes read, so the
-// value a client renders on and the gate this endpoint applies are one
-// expression. On a multi-tenant endpoint a request routed to no tenant reports
-// every member false, because requireTenant refuses that request on every
-// write before the admin callback runs.
+// resolver and the same admin arm the layer writes and the trust floor read
+// apply, so the value a client renders on and the gate this endpoint applies
+// are one expression. On a multi-tenant endpoint a request routed to no
+// tenant reports every member false, because requireTenant refuses that
+// request on every write and on the trust floor read before the admin arm
+// runs.
 //
-// Spec: §7.3.4, §7.3.1 (Tenant selection)
+// Spec: §7.3.4, §7.3.1 (Tenant selection, Trust floor read)
 func (e *LayerEndpoint) Capabilities(r *http.Request) LayerCapabilities {
 	if _, routed := e.tenant(r.Context()); !routed {
 		return LayerCapabilities{}
 	}
-	return LayerCapabilities{ManageAnyLayer: e.authAdmin(r) == nil}
+	return LayerCapabilities{ManageAnyLayer: e.admitsAdminArm(r)}
+}
+
+// admitsAdminArm reports whether the §4.7.2 admin arm admits r. On a
+// public-mode endpoint the request also carries the operator token, which a
+// write checks in refuseWithoutOperatorToken before the admin callback, so
+// an endpoint whose callback admits every caller still refuses a request
+// without the token there.
+//
+// Spec: §7.3.1 (Operator token in public mode, Trust floor read), §7.3.4
+func (e *LayerEndpoint) admitsAdminArm(r *http.Request) bool {
+	if e.publicMode && CheckOperatorToken(r, e.operatorToken) != nil {
+		return false
+	}
+	return e.authAdmin(r) == nil
 }
 
 // namesHostPath reports whether an operation names or re-reads a filesystem

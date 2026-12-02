@@ -17,6 +17,9 @@ export const paths = {
   usage: '/v1/usage',
   layers: '/v1/layers',
   quota: '/v1/quota',
+  attestations: '/v1/attestations',
+  attestationCoverage: '/v1/attestation_coverage',
+  trustFloor: '/v1/layers/trust_floor',
 } as const;
 
 /** ApiError carries the §6.10 error envelope: the machine-readable code the
@@ -269,6 +272,10 @@ export interface ArtifactDescriptor {
   folded_from?: string;
   source?: string;
   summary?: string;
+  /** attestation_outcome is the §7.2 outcome the registry serves for the
+   * latest version, on a search result and on a `load_domain` notable entry,
+   * and absent for `not_evaluated`. A row draws it and verifies nothing. */
+  attestation_outcome?: AttestationOutcome;
 }
 
 export interface LoadDomainResponse {
@@ -319,6 +326,57 @@ export interface LoadArtifactResponse {
   deprecated?: boolean;
   replaced_by?: string;
   deprecation_warning?: string;
+  /** package_digest is the §4.7.6 package digest the registry stores for the
+   * served version, absent when it stores none. */
+  package_digest?: string;
+  /** attestations and attestation_outcome are the §7.2 attestation members:
+   * the links of the served version, absent when it has none, and the
+   * outcome the registry serves for it, absent for `not_evaluated`. Both are
+   * the registry's assertion. The UI renders them and verifies nothing, so a
+   * reader who has to check them runs `podium verify` (§13.10). */
+  attestations?: AttestationReference[];
+  attestation_outcome?: AttestationOutcome;
+}
+
+/** AttestationSigner is the signer of a `verified` link: the Sigstore
+ * instance under which its bundle verified and the issuer and identity of its
+ * certificate. A key-signed bundle carries an empty instance and issuer and
+ * the key's identifier as the identity (§7.2). */
+export interface AttestationSigner {
+  instance: string;
+  issuer: string;
+  identity: string;
+}
+
+/** AttestationReference is one element of the §7.2 `attestations` member.
+ * `verdict` is `verified` or `unverified`, and `signer` and `attested_at`
+ * arrive on a `verified` link alone. */
+export interface AttestationReference {
+  digest: string;
+  predicate_type: string;
+  verdict: string;
+  signer?: AttestationSigner;
+  attested_at?: string;
+}
+
+/** AttestationFailure is the failure of a `failed` outcome: the §6.10 code,
+ * the scope (`layer` or `artifact`), the constraint where the code carries
+ * one, and, for the scope `artifact`, the position of the failed requirement
+ * in the layer's `trust_requirements`, counted from zero (§4.7.11). */
+export interface AttestationFailure {
+  code: string;
+  scope: string;
+  constraint?: string;
+  requirement?: number;
+}
+
+/** AttestationOutcome is the §7.2 `attestation_outcome` member. `outcome` is
+ * `verified` or `failed`, and `evaluated_at` is the time of the evaluation
+ * that produced the stored outcome. */
+export interface AttestationOutcome {
+  outcome: string;
+  failure?: AttestationFailure;
+  evaluated_at?: string;
 }
 
 /** DependencyEdge is one graph edge served by the dependents endpoint. */
@@ -360,6 +418,69 @@ export interface LayerRecord {
    * it on every other layer, and a 0.6.0 replica's response omits it on every
    * layer. It is true while a credential is stored (§7.3.1). */
   repo_credential?: boolean;
+  /** trust_mode, trust_requirements, trust_require_types, and
+   * trust_layer_root are the §4.7.11 trust policy, carried on every layer.
+   * An empty trust_mode resolves to the stricter of the tenant trust floor
+   * and PODIUM_LAYER_TRUST_DEFAULT, which no layer read reports. The two
+   * lists are null on a layer that holds none. */
+  trust_mode?: string;
+  trust_requirements?: TrustRequirement[] | null;
+  trust_require_types?: string[] | null;
+  trust_layer_root?: string;
+  /** The read-only §4.7.11 attestation record. Each member is omitted while
+   * it holds no value. attestation_status is `ok` or the §6.10 code of the
+   * last cycle's failure, and attestation_details is that failure's details
+   * object, whose `constraint` keys the next step `podium layer show` prints. */
+  attestation_mark?: string;
+  attested_commit?: string;
+  attestation_status?: string;
+  attestation_details?: Record<string, unknown> | null;
+  attestation_dropped?: number;
+  attestation_checked_at?: string;
+  /** The read-only members of a layer that --layer-path bootstraps: whether
+   * its visibility was last set from a declaration or from the deployment
+   * default, and a directory visibility that waits for a cycle that passes
+   * the layer step (§4.7.11). Both are omitted on every other layer. */
+  visibility_source?: string;
+  visibility_pending?: LayerVisibility | null;
+}
+
+/** LayerVisibility is the four visibility members of a layer, as
+ * visibility_pending carries them. */
+export interface LayerVisibility {
+  public?: boolean;
+  organization?: boolean;
+  groups?: string[] | null;
+  users?: string[] | null;
+}
+
+/** TrustRequirement is one requirement of a §4.7.11 trust policy. A policy
+ * with one requirement treats it as the covering requirement, and a policy
+ * with several marks the covering one with covers_layer. The registry
+ * stores a signer's derived source binding, so the members are the ones it
+ * applies. */
+export interface TrustRequirement {
+  signers?: TrustSigner[] | null;
+  predicate_type?: string;
+  covers_layer?: boolean;
+  optional?: boolean;
+}
+
+/** TrustSigner is a signer of a requirement: an OIDC issuer and a
+ * certificate identity with their source binding, or, for a key-based
+ * signer, the public key alone (§4.7.11). */
+export interface TrustSigner {
+  issuer?: string;
+  identity?: string;
+  source_repository?: string;
+  source_repository_owner?: string;
+  source_repository_id?: string;
+  source_repository_owner_id?: string;
+  any_source?: boolean;
+  source_repository_ref?: string;
+  any_ref?: boolean;
+  instance?: string;
+  public_key?: string;
 }
 
 /** IngestSummary is the §7.3.1 reingest result. The registry runs the whole
@@ -408,6 +529,10 @@ export interface IngestRejection {
   artifact_id: string;
   code: string;
   reason: string;
+  /** details is carried where the rule that dropped the artifact defines
+   * one, which includes the §4.7.11 artifact step: an attestation drop
+   * carries the details of the requirement it failed. */
+  details?: Record<string, unknown>;
 }
 
 export interface IngestAdvisory {
@@ -467,7 +592,13 @@ export function loadDomain(path: string, depth?: number): Promise<LoadDomainResp
   return body;
 }
 
-export function searchArtifacts(filters: SearchFilters, topK?: number): Promise<SearchResponse> {
+/** searchArtifacts runs a search. `attestationOutcome` is the §7.2 filter,
+ * which the registry applies before ranking and the result cut, so
+ * `total_matched` counts only the artifacts that pass it; an empty value
+ * sends no filter.
+ *
+ * Spec: §7.2 (Attestation outcome filter), §13.10 */
+export function searchArtifacts(filters: SearchFilters, topK?: number, attestationOutcome = ''): Promise<SearchResponse> {
   return request<SearchResponse>(
     paths.searchArtifacts +
       query({
@@ -476,6 +607,7 @@ export function searchArtifacts(filters: SearchFilters, topK?: number): Promise<
         scope: filters.scope,
         tags: filters.tags.join(','),
         top_k: topK,
+        attestation_outcome: attestationOutcome,
       }),
   );
 }
@@ -492,6 +624,24 @@ export async function catalogArtifactIDs(scope: string): Promise<string[]> {
 
 export function loadArtifact(id: string, version?: string): Promise<LoadArtifactResponse> {
   return request<LoadArtifactResponse>(paths.loadArtifact + query({ id, version }));
+}
+
+/** loadAttestation reads one stored bundle through the §7.3.5 bundle read
+ * and returns its bytes. The read goes through the same request path as every
+ * other read of the page, so it carries the caller's identity exactly as the
+ * artifact read beside it did, and the registry answers a caller who sees no
+ * version linking the bundle as it answers a digest it does not store. The
+ * response holds the bundle in base64, which is decoded here so the caller
+ * saves the bytes the registry verified rather than the envelope around
+ * them. */
+export async function loadAttestation(digest: string): Promise<Uint8Array<ArrayBuffer>> {
+  const body = await request<{ bundle?: string }>(`${paths.attestations}/${encodeURIComponent(digest)}`);
+  const binary = atob(body.bundle ?? '');
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
 }
 
 export async function dependentsOf(id: string): Promise<DependencyEdge[]> {
@@ -671,9 +821,148 @@ export async function usageReport(params: UsageQuery = {}): Promise<UsageReport>
   };
 }
 
+/** CoverageCounts counts artifacts by the attestation outcome the registry
+ * serves for their latest version. The three outcomes sum to `artifacts`. */
+export interface CoverageCounts {
+  artifacts: number;
+  verified: number;
+  failed: number;
+  not_evaluated: number;
+}
+
+/** CoverageTotals is a set of counts with the counts of each type. */
+export interface CoverageTotals extends CoverageCounts {
+  by_type: Record<string, CoverageCounts>;
+}
+
+/** FailedArtifact is an artifact whose latest version the registry serves as
+ * failed, with the failure it serves. */
+export interface FailedArtifact {
+  id: string;
+  type: string;
+  version: string;
+  failure?: AttestationFailure;
+}
+
+/** LayerCoverage is one layer of the coverage report. `failed_artifacts` is
+ * in ascending order of ID. */
+export interface LayerCoverage extends CoverageTotals {
+  layer: string;
+  failed_artifacts: FailedArtifact[];
+}
+
+/** AttestationCoverage is the /v1/attestation_coverage response. `layers`
+ * holds each layer of the caller's effective view in precedence order. */
+export interface AttestationCoverage {
+  totals: CoverageTotals;
+  layers: LayerCoverage[];
+}
+
+/** coverageTotals fills the members a response left out, so a surface reads
+ * zero rather than undefined. */
+function coverageTotals(body: Partial<CoverageTotals> | undefined): CoverageTotals {
+  return {
+    artifacts: body?.artifacts ?? 0,
+    verified: body?.verified ?? 0,
+    failed: body?.failed ?? 0,
+    not_evaluated: body?.not_evaluated ?? 0,
+    by_type: body?.by_type ?? {},
+  };
+}
+
+/** attestationCoverage reads the §7.3.5 coverage report with the caller's
+ * identity, so every count covers only the artifacts the caller can see.
+ *
+ * Spec: §7.3.5 (Attestation coverage), §13.10 */
+export async function attestationCoverage(): Promise<AttestationCoverage> {
+  const body = await request<{ totals?: Partial<CoverageTotals>; layers?: Partial<LayerCoverage>[] | null }>(
+    paths.attestationCoverage,
+  );
+  return {
+    totals: coverageTotals(body.totals),
+    layers: (body.layers ?? []).map((entry) => ({
+      ...coverageTotals(entry),
+      layer: entry.layer ?? '',
+      failed_artifacts: entry.failed_artifacts ?? [],
+    })),
+  };
+}
+
 export async function listLayers(): Promise<LayerRecord[]> {
   const body = await request<{ layers?: LayerRecord[] | null }>(paths.layers);
   return body.layers ?? [];
+}
+
+/** TrustFloorSigner is one entry of the §4.7.11 tenant trust floor's signer
+ * list. The registry omits each member the entry does not name, and an entry
+ * with no instance names the public-good instance. */
+export interface TrustFloorSigner {
+  issuer?: string;
+  instance?: string;
+  source_repository_owner?: string;
+  source_repository_owner_id?: string;
+  source_repository_ref?: string;
+  identity?: string;
+}
+
+/** FloorReason is one case of a layer policy that the floor makes invalid.
+ * `constraint` is the `details.constraint` a refused cycle carries for the
+ * case, and the other members are present only on the cases that name them.
+ * `requirement` and `signer` are positions counted from zero. */
+export interface FloorReason {
+  constraint: string;
+  trust_mode?: string;
+  type?: string;
+  requirement?: number;
+  signer?: number;
+}
+
+/** FloorInvalidLayer is one entry of `layers_invalid_under_floor`. */
+export interface FloorInvalidLayer {
+  id: string;
+  /** declared is true for a layer declared in registry.yaml, whose policy is
+   * changed in its declaration and applied at the next start. */
+  declared: boolean;
+  reasons: FloorReason[];
+}
+
+/** TrustFloorRead is the §7.3.1 trust floor read with its empty members
+ * filled: the registry reports an empty mode as "" and an empty list as
+ * null, and the page reads both as empty. */
+export interface TrustFloorRead {
+  /** source is `tenant` on a multi-tenant registry and `deployment` on a
+   * single-tenant one. */
+  source: string;
+  mode: string;
+  requireTypes: string[];
+  signers: TrustFloorSigner[];
+  invalidLayers: FloorInvalidLayer[];
+}
+
+/** readTrustFloor reads the tenant trust floor and the layers whose policy it
+ * makes invalid, with the caller's identity. It admits the caller the posture
+ * read's manage_any_layer reports, and the registry refuses every other one.
+ *
+ * Spec: §7.3.1 (Trust floor read), §13.10 */
+export async function readTrustFloor(): Promise<TrustFloorRead> {
+  const body = await request<{
+    source?: string;
+    trust_floor_mode?: string;
+    trust_floor_require_types?: string[] | null;
+    trust_floor_signers?: TrustFloorSigner[] | null;
+    layers_invalid_under_floor?: Partial<FloorInvalidLayer>[] | null;
+  }>(paths.trustFloor);
+  return {
+    source: body.source ?? '',
+    mode: body.trust_floor_mode ?? '',
+    requireTypes: body.trust_floor_require_types ?? [],
+    signers: body.trust_floor_signers ?? [],
+    invalidLayers: (body.layers_invalid_under_floor ?? []).map((entry) => ({
+      id: entry.id ?? '',
+      declared: entry.declared === true,
+      reasons: entry.reasons ?? [],
+    })),
+  };
 }
 
 // Every write below is state-changing, so the §6.3.4 browser-origin gate
@@ -708,6 +997,13 @@ export interface LayerRegistration {
    * reports either value (§7.3.1). */
   repo_username?: string;
   repo_token?: string;
+  /** trust_mode, trust_requirements, and trust_require_types set the
+   * §4.7.11 trust policy. The registration dialog carries each one only
+   * where the reader set it, so an unset mode stays empty and resolves to the
+   * default (§13.10). */
+  trust_mode?: string;
+  trust_requirements?: TrustRequirement[];
+  trust_require_types?: string[];
 }
 
 /** LayerSecretResult carries the one-time credential. A git source returns a
@@ -763,6 +1059,17 @@ export interface LayerUpdate {
   repo_username?: string;
   repo_token?: string;
   clear_repo_credential?: boolean;
+  /** The trust policy members are applied by presence: a member the patch
+   * carries replaces the stored value, an empty list removes it, and an
+   * omitted member keeps it. A patch that carries one is checked against the
+   * tenant trust floor, so the update dialog carries only the members the
+   * reader changed. expected_trust_requirements names the requirements the
+   * dialog opened on, and the registry refuses the update when the layer no
+   * longer stores them (§7.3.1). */
+  trust_mode?: string;
+  trust_requirements?: TrustRequirement[];
+  trust_require_types?: string[];
+  expected_trust_requirements?: TrustRequirement[];
 }
 
 /** updateLayer patches one layer. A rotation returns the fresh HMAC secret
@@ -823,24 +1130,44 @@ export interface BreakGlass {
   approvers: string[];
 }
 
+/** MarkReset is the §4.7.11 mark reset a reingest carries. The registry
+ * applies it in the store write that claims the layer for the reingest, so it
+ * travels on the reingest request rather than on a request of its own.
+ * `toCommit` is the commit the reset records, and an empty value records none.
+ *
+ * Spec: §4.7.11 (Mark reset), §7.3.1 */
+export interface MarkReset {
+  toCommit: string;
+}
+
 /** reingestLayer runs the ingest pipeline for one layer. The request carries
- * a body only where the caller is overriding a freeze window, because the
- * endpoint reads break_glass, justification, and approvers there and reads
- * nothing from the body otherwise. */
-export function reingestLayer(id: string, breakGlass?: BreakGlass): Promise<IngestSummary> {
+ * a body only where the caller is overriding a freeze window or resetting the
+ * attestation mark, because the endpoint reads break_glass, justification,
+ * approvers, reset_attestation_mark, and to_commit there and reads nothing
+ * from the body otherwise. An empty commit is left out, because the registry
+ * refuses a to_commit it cannot read as a commit name. */
+export function reingestLayer(id: string, breakGlass?: BreakGlass, reset?: MarkReset): Promise<IngestSummary> {
   const path = `${paths.layers}/reingest${query({ id })}`;
-  if (breakGlass === undefined) {
+  if (breakGlass === undefined && reset === undefined) {
     return request<IngestSummary>(path, { ...write, method: 'POST' });
+  }
+  const body: Record<string, unknown> = {};
+  if (breakGlass !== undefined) {
+    body.break_glass = true;
+    body.justification = breakGlass.justification;
+    body.approvers = breakGlass.approvers;
+  }
+  if (reset !== undefined) {
+    body.reset_attestation_mark = true;
+    if (reset.toCommit !== '') {
+      body.to_commit = reset.toCommit;
+    }
   }
   return request<IngestSummary>(path, {
     ...write,
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      break_glass: true,
-      justification: breakGlass.justification,
-      approvers: breakGlass.approvers,
-    }),
+    body: JSON.stringify(body),
   });
 }
 

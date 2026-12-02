@@ -256,6 +256,8 @@ skills = client.search_artifacts("style guide", type="skill")
 mcp_servers = client.search_artifacts(type="mcp-server")
 ```
 
+Each search result carries `attestation_outcome`, the outcome the registry serves for the result's version, as the registry sends it: a mapping in Python and an object in TypeScript with `outcome`, `failure` on a failed outcome, and `evaluated_at`. It is `None` in Python and absent in TypeScript for a version the registry has not evaluated and for a workspace-overlay hit. The registry asserts the value, and the SDK checks attestations at load under the consumer attestation policy it is configured with. See [Attestation outcome of a listed artifact](../reference/http-api#attestation-outcome-of-a-listed-artifact).
+
 The same operations are available to shell pipelines as read-only CLI commands: `podium search`, `podium domain show`, `podium domain search`, and `podium artifact show`. See [Reference → CLI](../reference/cli).
 
 ---

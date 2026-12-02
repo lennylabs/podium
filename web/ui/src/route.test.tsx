@@ -55,6 +55,7 @@ describe("parseRoute", () => {
     expect(parseRoute(searchHref("deploy"))).toEqual({
       name: "search",
       query: "deploy",
+      verified: false,
     });
     expect(parseRoute(layersHref)).toEqual({ name: "layers", deleted: false });
   });
@@ -239,7 +240,7 @@ describe("routeTitle", () => {
   it("names each surface the way the surface heads its own page", () => {
     expect(routeTitle({ name: "domain", path: "" })).toBe("All domains");
     expect(routeTitle({ name: "domain", path: "platform/ci" })).toBe("ci");
-    expect(routeTitle({ name: "search", query: "deploy" })).toBe("Search");
+    expect(routeTitle({ name: "search", query: "deploy", verified: false })).toBe("Search");
     expect(
       routeTitle({ name: "artifact", id: "platform/ci/deploy", version: "" }),
     ).toBe("deploy");

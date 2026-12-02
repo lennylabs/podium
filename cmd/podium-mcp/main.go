@@ -3111,6 +3111,13 @@ func (s *mcpServer) newRegistryRequest(method, path string, args map[string]any)
 		if k == "layer" && argLayer(args) == "" {
 			continue
 		}
+		// §7.2: attestation_outcome filters the registry's HTTP search, and
+		// the search_artifacts meta-tool declares no such argument, so a
+		// host that sends one gets the search §5 states rather than a
+		// filtered registry stream fused with unfiltered overlay hits.
+		if k == "attestation_outcome" {
+			continue
+		}
 		q.Set(k, fmt.Sprintf("%v", v))
 	}
 	// §3.3 / §4.7.6 — correlate every meta-tool call in this bridge

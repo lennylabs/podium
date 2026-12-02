@@ -95,6 +95,30 @@ func (r *Registry) attachProvenance(ctx context.Context, res *LoadArtifactResult
 }
 
 // servedOutcome returns the outcome the registry serves for rec, nil for
+// not_evaluated.
+//
+// Spec: §4.7.11 (Served outcome)
+func (r *Registry) servedOutcome(ctx context.Context, tenant string, rec store.ManifestRecord) (*ServedOutcome, error) {
+	return r.outcomeReader(tenant).served(ctx, rec)
+}
+
+// outcomeReader decides the served outcomes of the versions of one read. It
+// decides the policy of each layer once, so a search or a coverage report
+// that reads many versions of one layer reads the layer once.
+type outcomeReader struct {
+	r      *Registry
+	tenant string
+	// constraints holds the constraint each decided layer's policy breaks,
+	// the empty string for a valid policy.
+	constraints map[string]string
+}
+
+// outcomeReader returns a reader for the versions of tenant.
+func (r *Registry) outcomeReader(tenant string) *outcomeReader {
+	return &outcomeReader{r: r, tenant: tenant, constraints: map[string]string{}}
+}
+
+// served returns the outcome the registry serves for rec, nil for
 // not_evaluated. While the resolved policy of the version's layer is
 // invalid, a verified version is served as failed with
 // ingest.attestation_policy_invalid, the constraint of the rule that fails,
@@ -104,33 +128,95 @@ func (r *Registry) attachProvenance(ctx context.Context, res *LoadArtifactResult
 // under policy_rule, which fails closed.
 //
 // Spec: §4.7.11 (Served outcome)
-func (r *Registry) servedOutcome(ctx context.Context, tenant string, rec store.ManifestRecord) (*ServedOutcome, error) {
-	o := rec.Outcome()
-	if o.Outcome == "" || o.Outcome == store.OutcomeNotEvaluated {
+func (o *outcomeReader) served(ctx context.Context, rec store.ManifestRecord) (*ServedOutcome, error) {
+	so := rec.Outcome()
+	if so.Outcome == "" || so.Outcome == store.OutcomeNotEvaluated {
 		return nil, nil
 	}
-	out := &ServedOutcome{Outcome: o.Outcome, Failure: o.Failure}
-	if o.EvaluatedAt != nil {
-		out.EvaluatedAt = o.EvaluatedAt.UTC().Format(time.RFC3339Nano)
+	out := &ServedOutcome{Outcome: so.Outcome, Failure: so.Failure}
+	if so.EvaluatedAt != nil {
+		out.EvaluatedAt = so.EvaluatedAt.UTC().Format(time.RFC3339Nano)
 	}
-	if o.Outcome != store.OutcomeVerified || r.attestationPolicy == nil {
+	if so.Outcome != store.OutcomeVerified || o.r.attestationPolicy == nil {
 		return out, nil
 	}
-	constraint := "policy_rule"
-	lc, err := r.store.GetLayerConfig(ctx, tenant, rec.Layer)
-	switch {
-	case err == nil:
-		if constraint, err = r.attestationPolicy(ctx, lc); err != nil {
-			return nil, fmt.Errorf("%w: decide the trust policy of layer %s: %v", ErrUnavailable, rec.Layer, err)
-		}
-	case !errors.Is(err, store.ErrNotFound):
-		return nil, fmt.Errorf("%w: read layer %s: %v", ErrUnavailable, rec.Layer, err)
+	constraint, err := o.constraint(ctx, rec.Layer)
+	if err != nil {
+		return nil, err
 	}
 	if constraint != "" {
 		out.Outcome = store.OutcomeFailed
 		out.Failure = &store.AttestationFailure{Code: codeAttestationPolicyInvalid, Scope: "layer", Constraint: constraint}
 	}
 	return out, nil
+}
+
+// outcomeName returns the name of the outcome the registry serves for rec:
+// verified, failed, or not_evaluated.
+//
+// Spec: §4.7.11 (Served outcome), §7.2 (Attestation outcome filter)
+func (o *outcomeReader) outcomeName(ctx context.Context, rec store.ManifestRecord) (string, error) {
+	so, err := o.served(ctx, rec)
+	if err != nil || so == nil {
+		return store.OutcomeNotEvaluated, err
+	}
+	return so.Outcome, nil
+}
+
+// constraint returns the constraint of the policy rule that the stored
+// policy of layerID breaks, the empty string for a valid policy, and
+// policy_rule for a layer the store does not hold.
+func (o *outcomeReader) constraint(ctx context.Context, layerID string) (string, error) {
+	if c, ok := o.constraints[layerID]; ok {
+		return c, nil
+	}
+	constraint := "policy_rule"
+	lc, err := o.r.store.GetLayerConfig(ctx, o.tenant, layerID)
+	switch {
+	case err == nil:
+		if constraint, err = o.r.attestationPolicy(ctx, lc); err != nil {
+			return "", fmt.Errorf("%w: decide the trust policy of layer %s: %v", ErrUnavailable, layerID, err)
+		}
+	case !errors.Is(err, store.ErrNotFound):
+		return "", fmt.Errorf("%w: read layer %s: %v", ErrUnavailable, layerID, err)
+	}
+	o.constraints[layerID] = constraint
+	return constraint, nil
+}
+
+// checkOutcomeFilter refuses a search attestation outcome filter that names
+// no outcome. The empty value sets no filter.
+//
+// Spec: §7.2 (Attestation outcome filter), §6.10
+func checkOutcomeFilter(v string) error {
+	switch v {
+	case "", store.OutcomeVerified, store.OutcomeFailed, store.OutcomeNotEvaluated:
+		return nil
+	}
+	return fmt.Errorf("%w: attestation_outcome must be verified, failed, or not_evaluated: %q", ErrInvalidArgument, v)
+}
+
+// withOutcomes sets the served outcome of each descriptor in ds from the
+// stored row of the copy it names among rows: the row of the descriptor's
+// layer, ID, and version. Keying by the layer reads the outcome of the copy
+// the entry names, so another layer's copy of the same ID and version, which
+// holds an outcome of its own, never supplies it. A descriptor whose row rows
+// does not hold reads the zero row, whose outcome is not_evaluated.
+//
+// Spec: §7.2 (Attestation outcome of a listed artifact), §4.6 (Same-ID copies)
+func (o *outcomeReader) withOutcomes(ctx context.Context, ds []ArtifactDescriptor, rows []store.ManifestRecord) error {
+	byCopy := make(map[[3]string]store.ManifestRecord, len(rows))
+	for _, m := range rows {
+		byCopy[[3]string{m.Layer, m.ArtifactID, m.Version}] = m
+	}
+	for i := range ds {
+		so, err := o.served(ctx, byCopy[[3]string{ds[i].Layer, ds[i].ID, ds[i].Version}])
+		if err != nil {
+			return err
+		}
+		ds[i].AttestationOutcome = so
+	}
+	return nil
 }
 
 // LoadAttestation returns the bytes of the stored bundle digest to a caller

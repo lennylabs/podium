@@ -3220,11 +3220,17 @@ describe("search", () => {
     // draws is still the field itself.
     expect(title.className).toBe("assistive-only");
     expect(surface.firstElementChild).toBe(title);
-    expect(title.nextElementSibling?.className).toBe("search-field");
+    // The field shares its line with the "Verified only" switch, and it
+    // leads that line.
+    expect(title.nextElementSibling?.className).toBe("search-head");
+    expect(title.nextElementSibling?.firstElementChild?.className).toBe("search-field");
 
     // The layer panel is the surface the design does draw a title on, so the
     // treatment above reads as this surface's own rule rather than as a shell
-    // that hides every heading.
+    // that hides every heading. The first shell is unmounted first: it
+    // follows the hash change to the panel too, and two panels in the
+    // document leave the label query matching both.
+    cleanup();
     goTo("#/layers");
     render(<App />);
     const panel = await screen.findByLabelText("Layer panel");
@@ -3248,6 +3254,8 @@ describe("search", () => {
     await screen.findByLabelText("Search");
     expect(document.title).toBe("Search · Podium");
 
+    // The first shell is unmounted first, so one panel answers the query.
+    cleanup();
     goTo("#/layers");
     render(<App />);
     await screen.findByLabelText("Layer panel");
@@ -7448,11 +7456,11 @@ describe("the layer panel", () => {
       headers.map(
         (header) => header.querySelector(".label")?.textContent ?? "",
       ),
-    ).toEqual(["", "Layer", "Source", "Visibility", "Last ingest", ""]);
+    ).toEqual(["", "Layer", "Source", "Visibility", "Trust", "Last ingest", ""]);
     // The handle column and the actions column each carry a control that
     // names itself, so neither takes a column title.
     expect(headers[0].textContent).toBe("");
-    expect(headers[5].textContent).toBe("");
+    expect(headers[6].textContent).toBe("");
   });
 
   // The table's columns are fixed proportions floored at the width they are
@@ -7748,12 +7756,12 @@ describe("the layer panel", () => {
     expect(cell?.className).not.toContain("row-actions");
     // The card spans the table in a row of its own, which is what leaves the
     // layer's own cells at their own height.
-    expect((cell as HTMLTableCellElement).colSpan).toBe(6);
+    expect((cell as HTMLTableCellElement).colSpan).toBe(7);
     const detail = cell?.closest("tr");
     expect(detail?.className).toContain("row-detail");
     // The layer's own row keeps its cells and its action cluster.
     const row = layerRow("alice-personal");
-    expect(row.querySelectorAll("td").length).toBe(6);
+    expect(row.querySelectorAll("td").length).toBe(7);
     expect(row.contains(card)).toBe(false);
     const bar = row.querySelector(".row-action-bar");
     expect(bar?.querySelectorAll("button").length).toBe(2);
@@ -9672,7 +9680,7 @@ describe("the layer write flows", () => {
     const row = screen
       .getByRole("button", { name: "More actions for alice-personal" })
       .closest("tr");
-    expect(row?.querySelectorAll("td").length).toBe(6);
+    expect(row?.querySelectorAll("td").length).toBe(7);
     expect(row?.contains(menu)).toBe(false);
   });
 
@@ -14890,7 +14898,7 @@ function details(row: HTMLElement): string[] {
  * positions after the drag handle, the layer, the source, and the
  * visibility. */
 function lastIngestCell(id: string): HTMLElement {
-  return layerRow(id).querySelectorAll("td")[4] as HTMLElement;
+  return layerRow(id).querySelectorAll("td")[5] as HTMLElement;
 }
 
 function adminLayer(owner = ""): Record<string, unknown> {
@@ -18478,13 +18486,14 @@ describe("a refused layer write", () => {
     const tones = badge.className.split(" ");
     expect(tones).toContain("badge-count");
     expect(tones).not.toContain("badge-quiet");
-    // It is the first control in the action row, ahead of the primary
-    // Register layer and the secondary Reingest all.
+    // It is the first control in the action row, ahead of the trust coverage
+    // link, the primary Register layer, and the secondary Reingest all.
     const actions = Array.from(
       (link.parentElement as HTMLElement).children,
     ) as HTMLElement[];
     expect(actions.map((control) => control.textContent?.slice(0, 8))).toEqual([
       "↺ Recent",
+      "Trust co",
       "Register",
       "Reingest",
     ]);
@@ -20495,7 +20504,10 @@ describe("similarity", () => {
       const rail = await screen.findByLabelText("Artifact details");
       const facts = await within(rail).findByTestId("rail-similarity");
       const sections = [...rail.querySelectorAll(":scope > section")].map((s) => s.getAttribute("aria-label"));
-      expect(sections.indexOf("Similarity")).toBe(sections.indexOf("Provenance") + 1);
+      // Authorship states where the bytes came from beside provenance, so the
+      // overlap follows the two of them.
+      expect(sections.indexOf("Authorship")).toBe(sections.indexOf("Provenance") + 1);
+      expect(sections.indexOf("Similarity")).toBe(sections.indexOf("Authorship") + 1);
       expect(facts.textContent).toContain("1 overlapping artifact, at 0.91");
       expect(facts.textContent).toContain("1 with 80% word overlap");
       expect(facts.textContent).toContain("Description length is fine");

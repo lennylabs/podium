@@ -41,14 +41,18 @@ func (f TrustFloors) Floor(ctx context.Context, tenantID string) (store.TrustFlo
 	return floor, nil
 }
 
-// The §4.7.11 constraints of a policy that the tenant floor makes invalid,
-// with no_requirements for a mode the floor raises over a layer with no
-// requirement.
+// The §4.7.11 constraints of a policy that the tenant floor makes invalid:
+// no_requirements, unknown_instance, and policy_rule for the rules a cycle
+// applies above none, which a floor that raises an empty mode exposes, and
+// the floor's own below_floor, missing_required_type, and
+// signer_outside_floor.
 const (
 	ConstraintNoRequirements      = "no_requirements"
+	ConstraintUnknownInstance     = "unknown_instance"
 	ConstraintBelowFloor          = "below_floor"
 	ConstraintMissingRequiredType = "missing_required_type"
 	ConstraintSignerOutsideFloor  = "signer_outside_floor"
+	ConstraintPolicyRule          = "policy_rule"
 )
 
 // FloorRefusal is a layer trust policy that does not meet the tenant floor.
@@ -127,10 +131,12 @@ func CheckTrustFloor(f store.TrustFloor, instances TrustInstances) error {
 // CheckFloor applies the §4.7.11 floor of a tenant to the trust policy of
 // one of its layers, with def the trust default an empty mode also
 // resolves to. It returns nil when the policy meets the floor, and
-// otherwise the refusal of the first rule it breaks: a mode the floor
-// raises over a layer with no requirement, an explicit mode below the
-// floor's mode, a required type the layer does not list, and a signer that
-// matches no entry of a non-empty signer list. Callers derive the source
+// otherwise the refusal of the first rule it breaks: a resolved mode above
+// none over a layer with no requirement, an explicit mode below the floor's
+// mode, a required type the layer does not list, and a signer that matches
+// no entry of a non-empty signer list. A stored mode the registry cannot
+// read is not below the floor, because it has no place in the order; the
+// trust_mode policy rule refuses it instead. Callers derive the source
 // binding first, because the signer rule reads the derived members.
 //
 // Spec: §4.7.11 (Tenant trust floor, Policy that became invalid)
@@ -146,33 +152,177 @@ func CheckFloor(cfg store.LayerConfig, f store.TrustFloor, def string) *FloorRef
 	if modeRank(mode) > 0 && len(cfg.TrustRequirements) == 0 {
 		return &FloorRefusal{Constraint: ConstraintNoRequirements, Message: noRequirementText(cfg.TrustMode, mode, f.Mode, def)}
 	}
-	if modeRank(mode) < modeRank(f.Mode) {
+	if belowFloor(cfg.TrustMode, f.Mode) {
 		return &FloorRefusal{Constraint: ConstraintBelowFloor, Message: fmt.Sprintf(
 			"trust_mode %q is below the tenant trust floor's mode %s", cfg.TrustMode, f.Mode)}
 	}
-	for _, t := range f.RequireTypes {
-		if !slices.Contains(cfg.TrustRequireTypes, t) {
-			return &FloorRefusal{Constraint: ConstraintMissingRequiredType, Message: fmt.Sprintf(
-				"trust_require_types does not list %q, which the tenant trust floor requires", t)}
+	if missing := missingFloorTypes(cfg, f); len(missing) > 0 {
+		return &FloorRefusal{Constraint: ConstraintMissingRequiredType, Message: fmt.Sprintf(
+			"trust_require_types does not list %q, which the tenant trust floor requires", missing[0])}
+	}
+	outside := signersOutsideFloor(cfg, f)
+	if len(outside) == 0 {
+		return nil
+	}
+	i, j := outside[0].requirement, outside[0].signer
+	s := cfg.TrustRequirements[i].Signers[j]
+	if IsKeySigner(s) {
+		return &FloorRefusal{Constraint: ConstraintSignerOutsideFloor, Message: fmt.Sprintf(
+			"trust_requirements[%d].signers[%d] is a key-based signer, which matches no signer entry of the tenant trust floor, because every entry names an issuer", i, j)}
+	}
+	return &FloorRefusal{Constraint: ConstraintSignerOutsideFloor, Message: fmt.Sprintf(
+		"trust_requirements[%d].signers[%d] (issuer %q, identity %q) matches no signer entry of the tenant trust floor%s",
+		i, j, s.Issuer, s.Identity, ownerIDHint(f.Signers, s))}
+}
+
+// FloorReason is one case in which the §4.7.11 tenant trust floor makes the
+// trust policy of a layer invalid, as the §7.3.1 trust floor read reports
+// it. Constraint is the details.constraint of a cycle refused on that case.
+// TrustMode is the stored mode of below_floor, Type the required type of
+// missing_required_type, and Requirement and Signer the zero-based
+// positions of unknown_instance and signer_outside_floor. The positions are
+// pointers so that position 0 is encoded.
+//
+// Spec: §7.3.1 (Trust floor read)
+type FloorReason struct {
+	Constraint  string `json:"constraint"`
+	TrustMode   string `json:"trust_mode,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Requirement *int   `json:"requirement,omitempty"`
+	Signer      *int   `json:"signer,omitempty"`
+}
+
+// String describes the reason for a log line: the constraint and the
+// member it names.
+func (r FloorReason) String() string {
+	switch {
+	case r.TrustMode != "":
+		return fmt.Sprintf("%s (trust_mode %q)", r.Constraint, r.TrustMode)
+	case r.Type != "":
+		return fmt.Sprintf("%s (type %q)", r.Constraint, r.Type)
+	case r.Requirement != nil && r.Signer != nil:
+		return fmt.Sprintf("%s (trust_requirements[%d].signers[%d])", r.Constraint, *r.Requirement, *r.Signer)
+	}
+	return r.Constraint
+}
+
+// FloorReasons returns every case in which the floor f makes the stored
+// trust policy of cfg invalid, in the order a cycle checks them, and nil
+// when it makes the policy invalid in none. no_requirements, each
+// unknown_instance, and policy_rule apply only where the floor raises the
+// layer's empty mode (floorRaisesMode). below_floor, each
+// missing_required_type, and each signer_outside_floor apply in every mode.
+// instances and def are the configured Sigstore instances and
+// PODIUM_LAYER_TRUST_DEFAULT that the cycle reads, so for a layer the floor
+// alone makes invalid the first reason is the constraint a cycle of the
+// layer is refused with. f is a floor TrustFloors.Floor returned, whose
+// mode the registry can read.
+//
+// Spec: §4.7.11 (Tenant trust floor, Policy that became invalid), §7.3.1 (Trust floor read)
+func FloorReasons(cfg store.LayerConfig, f store.TrustFloor, instances TrustInstances, def string) []FloorReason {
+	var out []FloorReason
+	raised := floorRaisesMode(cfg.TrustMode, f.Mode, def)
+	if raised {
+		if len(cfg.TrustRequirements) == 0 {
+			out = append(out, FloorReason{Constraint: ConstraintNoRequirements})
+		}
+		for _, p := range unknownInstanceSigners(cfg, instances) {
+			out = append(out, FloorReason{Constraint: ConstraintUnknownInstance, Requirement: p.req(), Signer: p.sig()})
 		}
 	}
+	if belowFloor(cfg.TrustMode, f.Mode) {
+		out = append(out, FloorReason{Constraint: ConstraintBelowFloor, TrustMode: cfg.TrustMode})
+	}
+	for _, t := range missingFloorTypes(cfg, f) {
+		out = append(out, FloorReason{Constraint: ConstraintMissingRequiredType, Type: t})
+	}
+	for _, p := range signersOutsideFloor(cfg, f) {
+		out = append(out, FloorReason{Constraint: ConstraintSignerOutsideFloor, Requirement: p.req(), Signer: p.sig()})
+	}
+	// policy_rule is its own case, reported beside no_requirements and
+	// unknown_instance rather than only where a cycle would reach the check.
+	// CheckTrustPolicy with every instance known and an empty default skips
+	// the two rules those cases report, so a refusal here is another rule.
+	if raised && CheckTrustPolicy(cfg, everyInstance, "") != nil {
+		out = append(out, FloorReason{Constraint: ConstraintPolicyRule})
+	}
+	return out
+}
+
+// everyInstance knows every Sigstore instance name, so CheckTrustPolicy
+// applies no instance rule under it.
+func everyInstance(string) bool { return true }
+
+// floorRaisesMode reports whether the floor raises the layer's mode: the
+// layer's trust_mode is empty, the floor's mode is warn or require, and the
+// trust default is none, so the empty mode resolves above none because of
+// the floor alone.
+//
+// Spec: §4.7.11 (Tenant trust floor)
+func floorRaisesMode(own, floorMode, def string) bool {
+	return own == "" && modeRank(floorMode) > 0 && (def == "" || def == TrustModeNone)
+}
+
+// belowFloor reports whether the stored mode own is an explicit mode below
+// the floor's mode. An empty mode resolves to at least the floor's mode, and
+// a stored mode the registry cannot read has no place in the order, so
+// neither is below it.
+//
+// Spec: §4.7.11 (Tenant trust floor)
+func belowFloor(own, floorMode string) bool {
+	return own != "" && ValidTrustMode(own) && modeRank(own) < modeRank(floorMode)
+}
+
+// missingFloorTypes returns the types the floor requires that the layer's
+// trust_require_types does not list, in the order of the floor.
+func missingFloorTypes(cfg store.LayerConfig, f store.TrustFloor) []string {
+	var out []string
+	for _, t := range f.RequireTypes {
+		if !slices.Contains(cfg.TrustRequireTypes, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// signerPos is the position of a signer: its requirement in
+// trust_requirements and its place in that requirement's signers.
+type signerPos struct{ requirement, signer int }
+
+func (p signerPos) req() *int { i := p.requirement; return &i }
+func (p signerPos) sig() *int { j := p.signer; return &j }
+
+// signersOutsideFloor returns the position of each signer of the policy, in
+// its order, that matches no entry of the floor's signer list, a key-based
+// signer included, and none when the list is empty.
+func signersOutsideFloor(cfg store.LayerConfig, f store.TrustFloor) []signerPos {
 	if len(f.Signers) == 0 {
 		return nil
 	}
+	var out []signerPos
 	for i, req := range cfg.TrustRequirements {
 		for j, s := range req.Signers {
-			if !floorAdmits(f.Signers, s) && IsKeySigner(s) {
-				return &FloorRefusal{Constraint: ConstraintSignerOutsideFloor, Message: fmt.Sprintf(
-					"trust_requirements[%d].signers[%d] is a key-based signer, which matches no signer entry of the tenant trust floor, because every entry names an issuer", i, j)}
-			}
 			if !floorAdmits(f.Signers, s) {
-				return &FloorRefusal{Constraint: ConstraintSignerOutsideFloor, Message: fmt.Sprintf(
-					"trust_requirements[%d].signers[%d] (issuer %q, identity %q) matches no signer entry of the tenant trust floor%s",
-					i, j, s.Issuer, s.Identity, ownerIDHint(f.Signers, s))}
+				out = append(out, signerPos{i, j})
 			}
 		}
 	}
-	return nil
+	return out
+}
+
+// unknownInstanceSigners returns the position of each certificate signer of
+// the policy, in its order, whose instance the registry does not configure.
+// A key-based signer names no instance, as the cycle reads it.
+func unknownInstanceSigners(cfg store.LayerConfig, instances TrustInstances) []signerPos {
+	var out []signerPos
+	for i, req := range cfg.TrustRequirements {
+		for j, s := range req.Signers {
+			if !IsKeySigner(s) && !instances.known(s.Instance) {
+				out = append(out, signerPos{i, j})
+			}
+		}
+	}
+	return out
 }
 
 // noRequirementText is the message of a mode above none with no

@@ -19,6 +19,7 @@ import type { ReactNode, RefObject } from 'react';
 import { ArtifactBody } from '../components/ArtifactBody';
 import { Breadcrumb } from '../components/Breadcrumb';
 import { CodeBlock, codeLines } from '../components/CodeBlock';
+import { ContentHash } from '../components/ContentHash';
 import { usePopupDismiss } from '../components/focus';
 import { Lead } from '../components/Lead';
 import type { TabCountTone } from '../components/primitives';
@@ -35,12 +36,12 @@ import {
 } from '../components/primitives';
 import { PropertyTable } from '../components/PropertyTable';
 import { parseFrontmatter, splitDocument } from '../frontmatter';
-import { splitHash } from '../hash';
 import type { DependencyEdge, LargeResourceLink, LayerRecord, LoadArtifactResponse } from '../api';
 import { dependentsOf, listLayers, loadArtifact } from '../api';
 import { artifactHref } from '../route';
 import { since } from '../time';
 import { useAsync, useErrorReport } from '../useAsync';
+import { Authorship } from './ArtifactAuthorship';
 import { RailSimilarity, SimilarityTab, similarityCount } from './ArtifactSimilarity';
 import { ingestedRef, visibilitySummary } from './layerfacts';
 import type { OverlapRead } from './overlapread';
@@ -329,6 +330,7 @@ export function ArtifactViewer({
         overlap={overlap}
         usage={railUsage}
         description={description}
+        latest={older ? latest : ''}
       />
     </section>
   );
@@ -681,7 +683,7 @@ async function fetchText(link: LargeResourceLink): Promise<string> {
 }
 
 /** ArtifactRail carries what came with the registry's response: where the
- * artifact came from, its frontmatter, what depends on it, and what it
+ * artifact came from, who the registry says built it, its frontmatter, what depends on it, and what it
  * bundles. Each section has an absent state, and the frontmatter section is
  * the exception the design fixes: where the response yields no pairs, or
  * where the Frontmatter tab is already showing the same pairs full width in
@@ -695,6 +697,7 @@ function ArtifactRail({
   overlap,
   usage,
   description,
+  latest,
 }: {
   artifact: LoadArtifactResponse;
   layer: LayerRecord | null;
@@ -704,6 +707,9 @@ function ArtifactRail({
   /** usage is the rail's usage section, absent where its read failed. */
   usage: RailUsage | undefined;
   description: string;
+  /** latest is the latest version where an older one is on screen, and empty
+   * otherwise. The Authorship section's command reads it. */
+  latest: string;
 }) {
   const pairs = parseFrontmatter(frontmatter);
   const hasFrontmatter = showFrontmatter && (pairs.error !== '' || pairs.properties.length > 0);
@@ -749,6 +755,11 @@ function ArtifactRail({
           </div>
         </dl>
       </section>
+      {/* Authorship follows provenance because both state where the bytes
+          came from: provenance names the layer and the run that ingested
+          them, and authorship states what the registry asserts about who
+          built them (§13.10). */}
+      <Authorship artifact={artifact} latest={latest} />
       {/* The usage and similarity sections follow provenance on every tab,
           because how the artifact is used and what it overlaps are properties
           of the artifact rather than of the panel being read. A usage read
@@ -802,42 +813,6 @@ function ArtifactRail({
         )}
       </section>
     </aside>
-  );
-}
-
-/** ContentHash draws a §6.4 content hash as the three runs the rail elides it
- * through: the lead, which names the algorithm and opens the digest, the
- * middle, which the rail takes out, and the last digest characters, which stay
- * drawn because they are the other end a reader compares against another copy.
- * The runs together are the whole hash, so a reader who has to check the
- * digest gets it out of the page by selecting or copying the row.
- *
- * The elided run is in the document at no width, and the marker beside it is
- * what says the digest was cut. Left to the container's own ellipsis the run
- * had to hold a width that drew the ellipsis and nothing else, and against a
- * 173px rail no width did both (§13.10). The marker is out of the
- * accessibility tree because the run it marks is read out whole. */
-function ContentHash({ hash }: { hash: string }) {
-  const runs = splitHash(hash);
-  return (
-    <>
-      <span className="rail-hash-lead">
-        <bdi>{runs.lead}</bdi>
-      </span>
-      <span className="rail-hash-middle">
-        <bdi>{runs.middle}</bdi>
-      </span>
-      {/* A digest short enough to stand whole leaves the elided run empty,
-          and a marker over nothing states a cut that did not happen. */}
-      {runs.middle !== '' && (
-        <span className="rail-hash-ellipsis" aria-hidden="true">
-          …
-        </span>
-      )}
-      <span className="rail-hash-tail">
-        <bdi>{runs.tail}</bdi>
-      </span>
-    </>
   );
 }
 

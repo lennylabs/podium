@@ -55,8 +55,8 @@ func TestTrustFloor_SingleTenantSetting(t *testing.T) {
 			}
 			srv, _ := floorServer(t, tc.key, env...)
 			log := srv.log()
-			cliContains(t, log, "layer finance (tenant ", "start log layer")
-			cliContains(t, log, "does not meet the tenant trust floor (below_floor)", "start log constraint")
+			cliContains(t, log, "the tenant trust floor makes the trust policy of layer finance (tenant ", "start log layer")
+			cliContains(t, log, `invalid (below_floor (trust_mode "none"))`, "start log constraint")
 			cliContains(t, log, `the startup ingest of layer finance was refused with ingest.attestation_policy_invalid (constraint "below_floor")`, "startup refusal")
 
 			obj := shownLayer(t, srv.BaseURL, "finance")

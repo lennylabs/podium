@@ -71,6 +71,9 @@ func (s *mcpServer) loadDomain(args map[string]any) any {
 		// entries dropped from the notable list.
 		out := s.proxyGet("/v1/load_domain", args, nil)
 		dropHiddenDescriptors(out, "notable")
+		// §7.2: the attestation outcome of a notable entry belongs to the
+		// HTTP response; the merge path below drops it through ldArtifact.
+		stripRegistryOnlyMembers(out, "notable")
 		return out
 	}
 
