@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -271,7 +272,9 @@ func TestLayerKeys_MigrateToStandardFrom070Source(t *testing.T) {
 // Spec: §13.4 (Key migrations) — on the default single-node layout, the
 // SQLite store in the directory of the signing key file, a start migrates a
 // store that the v0.7.0 registry wrote and serves; the same store outside that
-// directory is refused with config.layer_keys_migration_required.
+// directory is refused with config.layer_keys_migration_required; and a start
+// on that layout whose listener cannot bind, because another process holds the
+// address, exits with the bind error and leaves the store unmigrated.
 func TestLayerKeys_SQLiteStartMigratesOnlyInTheKeyDirectory(t *testing.T) {
 	keyDir := t.TempDir()
 	inDir := filepath.Join(keyDir, "podium.db")
@@ -288,9 +291,51 @@ func TestLayerKeys_SQLiteStartMigratesOnlyInTheKeyDirectory(t *testing.T) {
 	if refused.Exit == 0 || !strings.Contains(out, "config.layer_keys_migration_required") {
 		t.Errorf("start outside the key directory exit=%d, want config.layer_keys_migration_required\n%s", refused.Exit, out)
 	}
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	unbound := runPodium(t, "", env(inDir), "serve", "--standalone", "--bind", held.Addr().String())
+	unboundOut := unbound.Stdout + unbound.Stderr
+	key, recorded := lkSQLiteState(t, inDir)
+	if unbound.Exit != 1 || !strings.Contains(unboundOut, "serve: bind "+held.Addr().String()) ||
+		key != "tenant_id,artifact_id,version" || recorded {
+		t.Errorf("start in the key directory with the address held: exit=%d manifests key=%s layer-keys-1 recorded=%v; want exit 1 with the bind error, the old key, and no record\n%s",
+			unbound.Exit, key, recorded, unboundOut)
+	}
 	srv := startServerArgs(t, env(inDir), "serve", "--standalone")
 	stopProc(srv.cmd)
 	if !strings.Contains(srv.log(), "key migration part layer-keys-1 migrated") {
 		t.Errorf("start in the key directory did not migrate the store\n%s", srv.log())
 	}
+}
+
+// lkSQLiteState returns the primary-key columns of the manifests table of
+// the SQLite store at path and whether it records layer-keys-1.
+func lkSQLiteState(t *testing.T, path string) (string, bool) {
+	t.Helper()
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('manifests') WHERE pk > 0 ORDER BY pk`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cols []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		cols = append(cols, c)
+	}
+	_ = rows.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM data_migrations WHERE name = 'layer-keys-1'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(cols, ","), n > 0
 }
