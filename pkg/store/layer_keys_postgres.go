@@ -1,0 +1,350 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/lib/pq"
+)
+
+// On Postgres each org schema is one part of layer-keys-1, recorded as
+// layer-keys-1/<tenant-id>, and public is one more, recorded as
+// layer-keys-1/public. A part changes its tables in place in one transaction,
+// which locks a fixed number of relations, so the number of tenants does not
+// bear on the lock table.
+
+// pgKeyedTables are the tables of an org schema whose key layer-keys-1
+// changes, with the key in the new form.
+var pgKeyedTables = []struct {
+	table string
+	key   []string
+}{
+	{"manifests", []string{"tenant_id", "layer", "artifact_id", "version"}},
+	{"semantic_overlap_records", []string{"tenant_id", "owner_layer", "owner_id", "peer_layer", "peer_id"}},
+	{"semantic_overlap_computations", []string{"tenant_id", "layer", "artifact_id"}},
+	{"artifact_attestations", []string{"tenant_id", "layer_id", "artifact_id", "version", "predicate_type", "instance", "signer_issuer", "signer_identity"}},
+}
+
+// pgVectorPendingKey is the key of public.vector_pending in the new form.
+var pgVectorPendingKey = []string{"tenant_id", "layer", "artifact_id", "version"}
+
+// pgPrimaryKey returns the name and the columns, in key order, of the primary
+// key of the relation rel, a qualified name, and whether rel exists.
+func pgPrimaryKey(ctx context.Context, q queryRower, rel string) (string, []string, bool, error) {
+	var exists bool
+	if err := q.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, rel).Scan(&exists); err != nil || !exists {
+		return "", nil, false, err
+	}
+	var name string
+	var cols []string
+	err := q.QueryRowContext(ctx, `
+		SELECT c.conname, array_agg(a.attname::text ORDER BY k.ord)
+		FROM pg_constraint c
+		CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+		JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+		WHERE c.contype = 'p' AND c.conrelid = to_regclass($1)
+		GROUP BY c.conname`, rel).Scan(&name, pq.Array(&cols))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, true, nil
+	}
+	return name, cols, true, err
+}
+
+// pgRelationExists reports whether the qualified relation rel exists.
+func pgRelationExists(ctx context.Context, q queryRower, rel string) (bool, error) {
+	var exists bool
+	err := q.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, rel).Scan(&exists)
+	return exists, err
+}
+
+// pgOrgLayerKeysChanges lists what the part of the org schema ident (quoted)
+// for tenantID must change.
+//
+// Spec: §13.4 (Key migrations)
+func pgOrgLayerKeysChanges(ctx context.Context, q queryRower, ident, tenantID string) ([]string, error) {
+	var out []string
+	for _, k := range pgKeyedTables {
+		_, cols, exists, err := pgPrimaryKey(ctx, q, ident+"."+k.table)
+		if err != nil {
+			return nil, err
+		}
+		if exists && !slices.Equal(cols, k.key) {
+			out = append(out, k.table+" key")
+		}
+	}
+	for _, index := range []string{manifestsTransitionalIndex, depsFromIndex} {
+		exists, err := pgRelationExists(ctx, q, ident+"."+index)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			out = append(out, index)
+		}
+	}
+	var unlayered bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (`+pgUnlayeredOutboxRows(ident)+`)`, tenantID).Scan(&unlayered); err != nil {
+		return nil, err
+	}
+	if unlayered {
+		out = append(out, "vector_pending layers")
+	}
+	return out, nil
+}
+
+// pgUnlayeredOutboxRows selects the tenant's outbox rows that record no layer
+// and whose manifest row in the org schema ident names one.
+func pgUnlayeredOutboxRows(ident string) string {
+	return `SELECT 1 FROM public.vector_pending v JOIN ` + ident + `.manifests m
+		ON m.tenant_id = v.tenant_id AND m.artifact_id = v.artifact_id AND m.version = v.version
+		WHERE v.tenant_id = $1 AND v.layer = '' AND m.layer <> ''`
+}
+
+// pgPublicLayerKeysChanges lists what the public part must change.
+func pgPublicLayerKeysChanges(ctx context.Context, q queryRower) ([]string, error) {
+	var out []string
+	_, cols, exists, err := pgPrimaryKey(ctx, q, "public.vector_pending")
+	if err != nil {
+		return nil, err
+	}
+	if exists && !slices.Equal(cols, pgVectorPendingKey) {
+		out = append(out, "vector_pending key")
+	}
+	idx, err := pgRelationExists(ctx, q, "public."+vectorPendingTransitionalIndex)
+	if err != nil {
+		return nil, err
+	}
+	if !idx {
+		out = append(out, vectorPendingTransitionalIndex)
+	}
+	return out, nil
+}
+
+// pgKeyPart is one Postgres part: its record, and the org schema it changes,
+// empty for public.
+type pgKeyPart struct {
+	record, ident, tenantID string
+}
+
+// pgLayerKeysParts lists the parts of layer-keys-1: one per org schema that
+// holds a manifest table, by schema name, and then public.
+func (p *Postgres) pgLayerKeysParts(ctx context.Context) ([]pgKeyPart, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT n.nspname FROM pg_namespace n JOIN pg_class c ON c.relnamespace = n.oid
+		WHERE n.nspname LIKE 'org\_%' ESCAPE '\' AND c.relname = 'manifests' AND c.relkind IN ('r', 'p')
+		ORDER BY n.nspname`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var parts []pgKeyPart
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		tenant := strings.TrimPrefix(name, "org_")
+		parts = append(parts, pgKeyPart{record: KeyMigrationLayerKeys + "/" + tenant, ident: quoteIdent(name), tenantID: tenant})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return append(parts, pgKeyPart{record: KeyMigrationLayerKeys + "/public"}), nil
+}
+
+// changes lists what part must change, read through q.
+func (pt pgKeyPart) changes(ctx context.Context, q queryRower) ([]string, error) {
+	if pt.ident == "" {
+		return pgPublicLayerKeysChanges(ctx, q)
+	}
+	return pgOrgLayerKeysChanges(ctx, q, pt.ident, pt.tenantID)
+}
+
+// pgKeyMigrationRecords returns the names of the store's data-migration
+// records.
+func pgKeyMigrationRecords(ctx context.Context, q interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}) (map[string]bool, []string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name FROM public.data_migrations`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("store: read the data-migration records: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	set := map[string]bool{}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, nil, err
+		}
+		set[name] = true
+		names = append(names, name)
+	}
+	return set, names, rows.Err()
+}
+
+// MigrateKeys runs every part of layer-keys-1 that lacks its record, the org
+// schemas first and public last.
+//
+// Spec: §13.4 (Key migrations)
+func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool) (KeyMigrationReport, error) {
+	recorded, names, err := pgKeyMigrationRecords(ctx, p.db)
+	if err != nil {
+		return KeyMigrationReport{}, err
+	}
+	if unknown := unknownKeyMigrations(names); len(unknown) > 0 {
+		return KeyMigrationReport{}, &NewerReleaseError{Records: unknown}
+	}
+	parts, err := p.pgLayerKeysParts(ctx)
+	if err != nil {
+		return KeyMigrationReport{}, fmt.Errorf("store: list the parts of %s: %w", KeyMigrationLayerKeys, err)
+	}
+	var missing []pgKeyPart
+	var pending []KeyPart
+	for _, pt := range parts {
+		if recorded[pt.record] {
+			continue
+		}
+		changes, err := pt.changes(ctx, p.db)
+		if err != nil {
+			return KeyMigrationReport{}, fmt.Errorf("store: check %s: %w", pt.record, err)
+		}
+		missing = append(missing, pt)
+		pending = append(pending, KeyPart{Record: pt.record, Changes: changes})
+	}
+	if !allowChanges {
+		if err := refuseChanges(pending); err != nil {
+			return KeyMigrationReport{}, err
+		}
+	}
+	var report KeyMigrationReport
+	for _, pt := range missing {
+		part, ran, err := p.runLayerKeysPart(ctx, pt, allowChanges)
+		if err != nil {
+			return report, err
+		}
+		if ran {
+			report.Parts = append(report.Parts, part)
+		}
+	}
+	return report, nil
+}
+
+// runLayerKeysPart runs one part in one transaction on a connection of its
+// own: it claims the part by inserting its record, which makes a concurrent
+// run wait on the insert and then find the record, checks the form of each
+// table, changes what is still in the old form, and commits. It reports false
+// when another run committed the record first.
+func (p *Postgres) runLayerKeysPart(ctx context.Context, pt pgKeyPart, allowChanges bool) (KeyPart, bool, error) {
+	part := KeyPart{Record: pt.record}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return part, false, fmt.Errorf("store: begin %s: %w", pt.record, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	claimed, err := rowsChanged(tx.ExecContext(ctx, `
+		INSERT INTO public.data_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
+		pt.record, recordStamp()))
+	if err != nil || !claimed {
+		return part, false, err
+	}
+	if part.Changes, err = pt.changes(ctx, tx); err != nil {
+		return part, false, fmt.Errorf("store: check %s: %w", pt.record, err)
+	}
+	if !allowChanges {
+		if err := refuseChanges([]KeyPart{part}); err != nil {
+			return part, false, err
+		}
+	}
+	if err := pgApplyLayerKeys(ctx, tx, pt, part.Changes); err != nil {
+		return part, false, fmt.Errorf("store: %s: %w", pt.record, err)
+	}
+	if err := beforeKeyPartCommit(pt.record); err != nil {
+		return part, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return part, false, fmt.Errorf("store: commit %s: %w", pt.record, err)
+	}
+	return part, true, nil
+}
+
+// pgApplyLayerKeys changes, in tx, each item changes names in the part pt.
+// The constraint name of a primary key is read from pg_constraint rather than
+// assumed to be <table>_pkey.
+func pgApplyLayerKeys(ctx context.Context, tx *sql.Tx, pt pgKeyPart, changes []string) error {
+	q := func(table string) string {
+		if pt.ident == "" {
+			return "public." + table
+		}
+		return pt.ident + "." + table
+	}
+	for _, c := range changes {
+		var stmts []string
+		switch c {
+		case "manifests key":
+			stmts = []string{strings.Replace(manifestsTransitionalIndexStmt, "ON manifests", "ON "+q("manifests"), 1)}
+			swap, err := pgSwapKey(ctx, tx, q("manifests"), "tenant_id, layer, artifact_id, version")
+			if err != nil {
+				return err
+			}
+			stmts = append(stmts, swap)
+		case "vector_pending key":
+			stmts = []string{pgVectorPendingTransitionalIndexStmt}
+			swap, err := pgSwapKey(ctx, tx, "public.vector_pending", "tenant_id, layer, artifact_id, version")
+			if err != nil {
+				return err
+			}
+			stmts = append(stmts, swap)
+		case "semantic_overlap_records key":
+			stmts = []string{`DROP TABLE ` + q("semantic_overlap_records"), pgOverlapRecordsTable(q("semantic_overlap_records"))}
+		case "semantic_overlap_computations key":
+			stmts = []string{`DROP TABLE ` + q("semantic_overlap_computations"), pgOverlapComputationsTable(q("semantic_overlap_computations"))}
+		case "artifact_attestations key":
+			swap, err := pgSwapKey(ctx, tx, q("artifact_attestations"),
+				"tenant_id, layer_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity")
+			if err != nil {
+				return err
+			}
+			stmts = []string{
+				`ALTER TABLE ` + q("artifact_attestations") + ` ADD COLUMN IF NOT EXISTS layer_id TEXT NOT NULL DEFAULT ''`,
+				`UPDATE ` + q("artifact_attestations") + ` l SET layer_id = m.layer FROM ` + q("manifests") + ` m
+					WHERE m.tenant_id = l.tenant_id AND m.artifact_id = l.artifact_id AND m.version = l.version`,
+				swap,
+			}
+		case manifestsTransitionalIndex:
+			stmts = []string{strings.Replace(manifestsTransitionalIndexStmt, "ON manifests", "ON "+q("manifests"), 1)}
+		case vectorPendingTransitionalIndex:
+			stmts = []string{pgVectorPendingTransitionalIndexStmt}
+		case depsFromIndex:
+			stmts = []string{strings.Replace(depsFromIndexStmt, "ON dependencies", "ON "+q("dependencies"), 1)}
+		case "vector_pending layers":
+			stmts = []string{`UPDATE public.vector_pending v SET layer = m.layer FROM ` + q("manifests") + ` m
+				WHERE v.tenant_id = '` + strings.ReplaceAll(pt.tenantID, "'", "''") + `' AND v.layer = '' AND m.tenant_id = v.tenant_id
+					AND m.artifact_id = v.artifact_id AND m.version = v.version AND m.layer <> ''`}
+		default:
+			return fmt.Errorf("unknown change %q", c)
+		}
+		for _, stmt := range stmts {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("%s: %w", c, err)
+			}
+		}
+	}
+	return nil
+}
+
+// pgSwapKey returns the statement that replaces the primary key of rel with
+// one over cols.
+func pgSwapKey(ctx context.Context, tx *sql.Tx, rel, cols string) (string, error) {
+	name, _, _, err := pgPrimaryKey(ctx, tx, rel)
+	if err != nil {
+		return "", err
+	}
+	if name == "" {
+		return `ALTER TABLE ` + rel + ` ADD PRIMARY KEY (` + cols + `)`, nil
+	}
+	return `ALTER TABLE ` + rel + ` DROP CONSTRAINT ` + quoteIdent(name) + `, ADD PRIMARY KEY (` + cols + `)`, nil
+}

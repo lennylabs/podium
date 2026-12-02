@@ -425,7 +425,7 @@ func (p *Postgres) ensureOrg(ctx context.Context, orgID string) (string, error) 
 	defer func() {
 		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('podium.provision'), hashtext($1))`, ident)
 	}()
-	if err := provisionOrgSchema(ctx, conn, ident); err != nil {
+	if err := provisionOrgSchema(ctx, conn, ident, orgID); err != nil {
 		return "", err
 	}
 	// Org tables resolve to the org schema (first on the path); shared tables
@@ -446,24 +446,42 @@ func (p *Postgres) ensureOrg(ctx context.Context, orgID string) (string, error) 
 }
 
 // provisionOrgSchema creates the org schema and its tables in one
-// transaction, so no other process sees the schema without its tables.
+// transaction, so no other process sees the schema without its tables. A
+// schema this transaction creates holds every keyed table in the per-layer
+// form, so the transaction also creates the transitional unique index and
+// writes the record of the schema's part of each key migration.
 //
-// Spec: §8.4
-func provisionOrgSchema(ctx context.Context, conn *sql.Conn, ident string) error {
+// Spec: §8.4, §13.4 (Key migrations)
+func provisionOrgSchema(ctx context.Context, conn *sql.Conn, ident, orgID string) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var existed bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regnamespace($1) IS NOT NULL`, ident).Scan(&existed); err != nil {
+		return fmt.Errorf("provision org schema %s: %w", ident, err)
+	}
 	if _, err := tx.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS `+ident); err != nil {
 		return fmt.Errorf("provision org schema %s: %w", ident, err)
 	}
 	if _, err := tx.ExecContext(ctx, `SET LOCAL search_path TO `+ident+`, public`); err != nil {
 		return err
 	}
-	for _, stmt := range orgTableStmts {
+	stmts := orgTableStmts
+	if !existed {
+		stmts = append(append([]string{}, orgTableStmts...), manifestsTransitionalIndexStmt, depsFromIndexStmt)
+	}
+	for _, stmt := range stmts {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("provision org table: %w (statement: %s)", err, stmt)
+		}
+	}
+	if !existed {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO public.data_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
+			KeyMigrationLayerKeys+"/"+orgID, recordStamp()); err != nil {
+			return fmt.Errorf("provision org schema %s: record %s: %w", ident, KeyMigrationLayerKeys, err)
 		}
 	}
 	return tx.Commit()
@@ -577,7 +595,14 @@ func (p *Postgres) CreateTenant(ctx context.Context, t Tenant) error {
 	if err := checkTenantFloor(t); err != nil {
 		return err
 	}
-	if _, err := p.ensureOrg(ctx, t.ID); err != nil {
+	ident, err := p.ensureOrg(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	// Spec: §13.4 (Key migrations) — a schema that an earlier failed creation
+	// left in the old form is migrated before the tenant's records are
+	// written; a part another run committed is skipped.
+	if _, _, err := p.runLayerKeysPart(ctx, pgKeyPart{record: KeyMigrationLayerKeys + "/" + t.ID, ident: ident, tenantID: t.ID}, true); err != nil {
 		return err
 	}
 	tx, err := p.db.BeginTx(ctx, nil)

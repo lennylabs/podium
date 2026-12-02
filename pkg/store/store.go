@@ -498,6 +498,8 @@ func stampDeprecation(rec *ManifestRecord) {
 type Store interface {
 	// SCIMDirectoryStore holds the §6.3.1 SCIM directory of each tenant.
 	SCIMDirectoryStore
+	// KeyMigrations runs the §13.4 key migrations.
+	KeyMigrations
 
 	// Tenants
 	CreateTenant(ctx context.Context, t Tenant) error

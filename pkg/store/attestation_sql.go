@@ -36,7 +36,26 @@ func attestationTableStmts(blob, ts string) []string {
 			stored_at ` + ts + ` NOT NULL,
 			PRIMARY KEY (tenant_id, digest)
 		)`,
-		`CREATE TABLE IF NOT EXISTS artifact_attestations (
+		artifactAttestationsTable("artifact_attestations", ts),
+		artifactAttestationsDigestIndexStmt,
+	}
+}
+
+// artifactAttestationsColumns lists the columns of a link, in the order the
+// key migration's rebuild copies them; layer_id is filled apart.
+const artifactAttestationsColumns = `tenant_id, artifact_id, version, predicate_type, instance,
+	signer_issuer, signer_identity, digest, verdict, verified_under, linked_at`
+
+// artifactAttestationsDigestIndexStmt indexes the links by bundle.
+const artifactAttestationsDigestIndexStmt = `CREATE INDEX IF NOT EXISTS idx_artifact_attestations_digest
+			ON artifact_attestations(tenant_id, digest)`
+
+// artifactAttestationsTable creates the §4.7.11 links table named name, keyed
+// by the layer of the linked row with its artifact and version.
+//
+// Spec: §4.7.11 (Attestation storage), §13.4 (Key migrations)
+func artifactAttestationsTable(name, ts string) string {
+	return `CREATE TABLE IF NOT EXISTS ` + name + ` (
 			tenant_id TEXT NOT NULL,
 			artifact_id TEXT NOT NULL,
 			version TEXT NOT NULL,
@@ -50,10 +69,7 @@ func attestationTableStmts(blob, ts string) []string {
 			linked_at ` + ts + ` NOT NULL,
 			layer_id TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (tenant_id, layer_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity)
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_artifact_attestations_digest
-			ON artifact_attestations(tenant_id, digest)`,
-	}
+		)`
 }
 
 // rootRecordTableStmt creates the §4.7.11 root records. An instance is
