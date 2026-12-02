@@ -103,13 +103,19 @@ type AttestationWrite struct {
 	CheckedAt time.Time
 	// Advance sets the mark to Mark and, when Commit is not empty, the
 	// recorded commit to Commit. A write that advances applies only while
-	// the stored mark and commit equal ReadMark and ReadCommit, the values
-	// the cycle read when it claimed the layer.
+	// the stored mark and commit equal ReadMark and ReadCommit, and the
+	// stored trust policy equals ReadPolicy in its stored form: the values
+	// the cycle read when it claimed the layer. So no cycle sets a mark it
+	// obtained under a policy the layer no longer stores, which a mark reset
+	// that leaves the record as stored would otherwise let through.
+	//
+	// Spec: §4.7.11 (Attestation mark, Mark reset)
 	Advance    bool
 	Mark       time.Time
 	Commit     string
 	ReadMark   *time.Time
 	ReadCommit string
+	ReadPolicy TrustPolicy
 	// Visibility, when not nil, is written in the same store write: the
 	// visibility of a layer that --layer-path bootstraps, which the record
 	// write of its cycle carries (§4.7.11).
@@ -240,6 +246,13 @@ func (s *Memory) WriteLayerAttestation(_ context.Context, tenantID, layerID, cla
 	rec := cfg.AttestationRecord
 	if w.Advance {
 		if !marksEqual(rec.Mark, w.ReadMark) || rec.Commit != w.ReadCommit {
+			return ErrIngestSuperseded
+		}
+		same, err := s.storesPolicyLocked(tenantID, layerID, w.ReadPolicy)
+		if err != nil {
+			return err
+		}
+		if !same {
 			return ErrIngestSuperseded
 		}
 		mark := normalizeMark(w.Mark)

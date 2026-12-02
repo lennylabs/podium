@@ -30,9 +30,10 @@ func layerUpdateWithReset(t *testing.T, s store.Store) {
 		TrustMode: "require", TrustRequirements: alice, CreatedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)}))
 	t1 := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	at := t1.Add(time.Hour)
-	_, _, err := s.ClaimLayerIngest(ctx, "t", "L", "c1")
+	first, _, err := s.ClaimLayerIngest(ctx, "t", "L", "c1")
 	must(t, err)
-	must(t, s.WriteLayerAttestation(ctx, "t", "L", "c1", store.AttestationWrite{Status: "ok", CheckedAt: at, Advance: true, Mark: t1, Commit: "aaa"}))
+	must(t, s.WriteLayerAttestation(ctx, "t", "L", "c1", store.AttestationWrite{Status: "ok", CheckedAt: at, Advance: true, Mark: t1, Commit: "aaa",
+		ReadPolicy: store.PolicyOf(first)}))
 	// The cycle c2 claims the layer and reads the mark and the commit before
 	// the update.
 	claimed, _, err := s.ClaimLayerIngest(ctx, "t", "L", "c2")
@@ -62,7 +63,7 @@ func layerUpdateWithReset(t *testing.T, s store.Store) {
 	// c2 still holds the claim: its advancing record write fails the
 	// comparison, and a write that does not advance the mark applies.
 	view("advance", s.WriteLayerAttestation(ctx, "t", "L", "c2", store.AttestationWrite{Status: "ok", CheckedAt: at, Advance: true,
-		Mark: t1.Add(time.Minute), Commit: "ccc", ReadMark: claimed.Mark, ReadCommit: claimed.Commit}))
+		Mark: t1.Add(time.Minute), Commit: "ccc", ReadMark: claimed.Mark, ReadCommit: claimed.Commit, ReadPolicy: store.PolicyOf(claimed)}))
 	view("status", s.WriteLayerAttestation(ctx, "t", "L", "c2", store.AttestationWrite{Status: "ingest.attestation_stale", CheckedAt: at}))
 	// With a visibility condition the write applies the visibility it
 	// carries.
@@ -91,6 +92,63 @@ func layerUpdateWithReset(t *testing.T, s store.Store) {
 		"status: <nil> -|bbb|ingest.attestation_stale|map[]|0|" + checked + " mode=warn types=[skill] root=skills path=/y groups=[g]",
 		"with visibility: <nil> -||ingest.attestation_stale|map[]|0|" + checked + " mode=warn types=[skill] root=skills path=/y groups=[]",
 		"true true true",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// layerRecordWriteComparesPolicy covers the policy comparison of a record
+// write that advances the mark: with the stored mark and commit equal to
+// the values the cycle read, the write applies while the layer stores the
+// policy the cycle read at its claim, in its stored form, and is refused
+// as superseded, writing nothing, once another policy is stored, as after a
+// mark reset that leaves the record as stored and changes the policy. A
+// write that does not advance the mark compares no policy.
+//
+// Spec: §4.7.11 (Attestation mark, Mark reset)
+func layerRecordWriteComparesPolicy(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	alice := []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "i", Identity: "alice@acme.com", AnySource: true, AnyRef: true}}}}
+	must(t, s.PutLayerConfig(ctx, store.LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x",
+		TrustMode: "require", TrustRequirements: alice, TrustRequireTypes: []string{"skill"}, TrustLayerRoot: "skills"}))
+	t1 := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	claimed, _, err := s.ClaimLayerIngest(ctx, "t", "L", "c1")
+	must(t, err)
+	advance := store.AttestationWrite{Status: "ok", CheckedAt: t1, Advance: true, Mark: t1, ReadMark: claimed.Mark, ReadCommit: claimed.Commit,
+		ReadPolicy: store.PolicyOf(claimed)}
+	var got []string
+	note := func(label string, err error) {
+		cfg, gerr := s.GetLayerConfig(ctx, "t", "L")
+		must(t, gerr)
+		got = append(got, fmt.Sprintf("%s: %v %s", label, errors.Is(err, store.ErrIngestSuperseded), recordView(cfg)))
+	}
+	// A reset that leaves the mark empty and the commit as stored, with
+	// each policy member changed in turn.
+	for _, change := range []func(*store.LayerConfig){
+		func(c *store.LayerConfig) { c.TrustMode = "warn" },
+		func(c *store.LayerConfig) { c.TrustRequirements = nil },
+		func(c *store.LayerConfig) { c.TrustRequireTypes = []string{"hook"} },
+		func(c *store.LayerConfig) { c.TrustLayerRoot = "other" },
+	} {
+		next := claimed
+		change(&next)
+		_, err := s.PutLayerConfigWithReset(ctx, next, "", store.LayerWriteConditions{})
+		must(t, err)
+		note("changed", s.WriteLayerAttestation(ctx, "t", "L", "c1", advance))
+		_, err = s.PutLayerConfigWithReset(ctx, claimed, "", store.LayerWriteConditions{})
+		must(t, err)
+	}
+	note("failure", s.WriteLayerAttestation(ctx, "t", "L", "c1", store.AttestationWrite{Status: "ingest.attestation_missing", CheckedAt: t1}))
+	note("kept", s.WriteLayerAttestation(ctx, "t", "L", "c1", advance))
+	mark := t1.Format(time.RFC3339Nano)
+	checked := t1.Format(time.RFC3339Nano)
+	want := []string{
+		"changed: true -|||map[]|0|-", "changed: true -|||map[]|0|-", "changed: true -|||map[]|0|-", "changed: true -|||map[]|0|-",
+		"failure: false -||ingest.attestation_missing|map[]|0|" + checked,
+		"kept: false " + mark + "||ok|map[]|0|" + checked,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

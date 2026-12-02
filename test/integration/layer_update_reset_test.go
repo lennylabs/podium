@@ -52,9 +52,12 @@ var (
 // the base of each query.
 type lineageSource struct {
 	dir string
-	// mu guards bases, which the cycles append to from their goroutines.
+	// mu guards bases and ref, which the cycles read and append to from
+	// their goroutines.
 	mu    sync.Mutex
 	bases []string
+	// ref is the snapshot reference, a run of f when empty.
+	ref string
 }
 
 func (s *lineageSource) ID() string                   { return "lineage" }
@@ -62,7 +65,20 @@ func (s *lineageSource) Trigger() source.TriggerModel { return source.TriggerMan
 func (s *lineageSource) AnswersLineage() bool         { return true }
 
 func (s *lineageSource) Snapshot(context.Context, source.LayerConfig) (*source.Snapshot, error) {
-	return &source.Snapshot{Reference: strings.Repeat("f", 40), Files: source.ConfinedFS(s.dir)}, nil
+	s.mu.Lock()
+	ref := s.ref
+	s.mu.Unlock()
+	if ref == "" {
+		ref = strings.Repeat("f", 40)
+	}
+	return &source.Snapshot{Reference: ref, Files: source.ConfinedFS(s.dir)}, nil
+}
+
+// setRef sets the snapshot reference of the next cycles.
+func (s *lineageSource) setRef(ref string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ref = ref
 }
 
 // Lineage answers in_lineage for a commit that equals the base, for the tip,
@@ -91,13 +107,15 @@ func (s *lineageSource) lastBase() string {
 	return s.bases[len(s.bases)-1]
 }
 
-// pausingStore runs hooks around the next attestation record write, so a
-// test can land an update before or after a running cycle's record write.
+// pausingStore runs hooks around the next attestation record write and the
+// next link write, so a test can land an update before or after a running
+// cycle's record write or link write.
 type pausingStore struct {
 	*store.Memory
-	// mu guards before and after, which a test sets while a cycle may run.
-	mu            sync.Mutex
-	before, after func()
+	// mu guards the hooks, which a test sets while a cycle may run.
+	mu                      sync.Mutex
+	before, after           func()
+	linksBefore, linksAfter func()
 }
 
 // pauseNext installs hooks for the next record write.
@@ -105,6 +123,13 @@ func (s *pausingStore) pauseNext(before, after func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.before, s.after = before, after
+}
+
+// pauseLinks installs hooks for the next link write.
+func (s *pausingStore) pauseLinks(before, after func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.linksBefore, s.linksAfter = before, after
 }
 
 func (s *pausingStore) WriteLayerAttestation(ctx context.Context, tenantID, layerID, claim string, w store.AttestationWrite) error {
@@ -120,6 +145,25 @@ func (s *pausingStore) WriteLayerAttestation(ctx context.Context, tenantID, laye
 		after()
 	}
 	return err
+}
+
+func (s *pausingStore) WriteAttestations(ctx context.Context, tenantID, layerID, claim string, w store.AttestationWrites) (store.AttestationWriteResult, error) {
+	s.mu.Lock()
+	before, after := s.linksBefore, s.linksAfter
+	if claim != "" {
+		s.linksBefore, s.linksAfter = nil, nil
+	} else {
+		before, after = nil, nil
+	}
+	s.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	res, err := s.Memory.WriteAttestations(ctx, tenantID, layerID, claim, w)
+	if after != nil {
+		after()
+	}
+	return res, err
 }
 
 // resetFixture is the git layer team under require, signed by a GitHub
@@ -281,7 +325,8 @@ func (f *resetFixture) restore(id string, saved map[string]json.RawMessage) (int
 			body[name] = v
 		}
 	}
-	if v, ok := saved["attested_commit"]; ok {
+	// A local layer's commit is not sent (§7.3.1 Layer CLI).
+	if v, ok := saved["attested_commit"]; ok && string(saved["source_type"]) != `"local"` {
 		var commit string
 		if err := json.Unmarshal(v, &commit); err != nil {
 			f.t.Fatal(err)
@@ -408,7 +453,7 @@ func TestLayerUpdateReset_RestoreComparesEveryMember(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := f.st.WriteLayerAttestation(ctx, "default", lc.ID, "seed", store.AttestationWrite{Status: "ok", CheckedAt: f.clock.Now(),
-			Advance: true, Mark: f.h.Clock(), Commit: commit, ReadMark: claimed.Mark, ReadCommit: claimed.Commit}); err != nil {
+			Advance: true, Mark: f.h.Clock(), Commit: commit, ReadMark: claimed.Mark, ReadCommit: claimed.Commit, ReadPolicy: store.PolicyOf(claimed)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -507,7 +552,7 @@ func TestLayerUpdateReset_BreakGlassDuringAFreeze(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := f.st.WriteLayerAttestation(ctx, "default", "team", "seed", store.AttestationWrite{Status: "ok", CheckedAt: f.clock.Now(),
-				Advance: true, Mark: f.h.Clock(), Commit: earlierCommit, ReadMark: claimed.Mark, ReadCommit: claimed.Commit}); err != nil {
+				Advance: true, Mark: f.h.Clock(), Commit: earlierCommit, ReadMark: claimed.Mark, ReadCommit: claimed.Commit, ReadPolicy: store.PolicyOf(claimed)}); err != nil {
 				t.Fatal(err)
 			}
 			now := f.clock.Now()
