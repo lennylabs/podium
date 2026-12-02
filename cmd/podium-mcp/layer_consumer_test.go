@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"encoding/hex"
 	"log"
 	"net/http"
@@ -625,5 +626,82 @@ func TestParseFlags_BareRequireLayerVerification(t *testing.T) {
 	}
 	if out, _ := parseFlags([]string{"--metrics-addr"}); len(out) != 0 {
 		t.Errorf("a bare flag that is not a switch set %v", out)
+	}
+}
+
+// Spec: §6.5 (Resolution cache) — in always-revalidate a bare `latest` and a
+// bare pin expire after the TTL: within it a load revalidates the cached
+// record with a HEAD, and after it the entry is a miss, so the load fetches
+// the artifact with no validator and records it afresh. A layer-qualified
+// exact version does not expire, and offline-first serves an expired entry
+// without calling the registry.
+func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
+	t.Parallel()
+	ttl := 30 * time.Second
+	for _, c := range []struct {
+		name    string
+		args    map[string]any
+		mode    string
+		age     time.Duration
+		refetch bool
+	}{
+		{"bare latest within the TTL", map[string]any{"id": "team/x"}, "always-revalidate", 0, false},
+		{"bare latest past the TTL", map[string]any{"id": "team/x"}, "always-revalidate", time.Hour, true},
+		{"bare pin past the TTL", map[string]any{"id": "team/x", "version": "1.3.0"}, "always-revalidate", time.Hour, true},
+		{"qualified exact version past the TTL", map[string]any{"id": "team/x", "layer": "team-finance", "version": "1.2.0"}, "always-revalidate", time.Hour, false},
+		{"qualified latest past the TTL", map[string]any{"id": "team/x", "layer": "team-finance"}, "always-revalidate", time.Hour, true},
+		{"offline-first past the TTL", map[string]any{"id": "team/x"}, "offline-first", time.Hour, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			stub := twoCopies()
+			s := newCopyBridge(t, stub, "")
+			s.cfg.resolutionTTL = ttl
+			if out := envelope(t, s.loadArtifact(c.args)); out["error"] != nil {
+				t.Fatalf("prime: %v", out)
+			}
+			// Age every resolution entry the prime wrote.
+			_ = s.resolutions.db.Update(func(tx *bolt.Tx) error {
+				b := tx.Bucket(resolutionBucket)
+				return b.ForEach(func(k, v []byte) error {
+					var e resolutionEntry
+					if json.Unmarshal(v, &e) != nil {
+						return nil
+					}
+					e.FetchedAt = time.Now().Add(-c.age)
+					body, _ := json.Marshal(e)
+					return b.Put(append([]byte(nil), k...), body)
+				})
+			})
+			before := len(stub.seen())
+			s.cfg.cacheMode = c.mode
+			if out := envelope(t, s.loadArtifact(c.args)); out["error"] != nil {
+				t.Fatalf("load: %v", out)
+			}
+			after := stub.seen()[before:]
+			var heads, unconditional int
+			for _, r := range after {
+				switch {
+				case r.Method == http.MethodHead:
+					heads++
+				case r.Header.Get("If-None-Match") == "":
+					unconditional++
+				}
+			}
+			switch {
+			case c.mode == "offline-first":
+				if len(after) != 0 {
+					t.Errorf("offline-first sent %d requests for a present entry", len(after))
+				}
+			case c.refetch:
+				if heads != 0 || unconditional != 1 {
+					t.Errorf("expired entry: %d HEAD, %d unconditional GET; want a full fetch alone", heads, unconditional)
+				}
+			default:
+				if heads != 1 || unconditional != 0 {
+					t.Errorf("live entry: %d HEAD, %d unconditional GET; want a HEAD revalidation", heads, unconditional)
+				}
+			}
+		})
 	}
 }

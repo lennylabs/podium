@@ -207,10 +207,13 @@ type config struct {
 	harness   string
 	cacheDir  string
 	cacheMode string
-	// resolutionTTL bounds how long a cached `(id, "latest")` resolution is
-	// served before it is treated as a miss (§6.5 "TTL 30s by default").
-	// Pinned versions are immutable and ignore this. Sourced from
-	// PODIUM_CACHE_RESOLUTION_TTL_SECONDS; 0 disables expiry.
+	// resolutionTTL bounds how long a cached bare `latest`, bare pin, or
+	// layer-qualified `latest` or range resolution is revalidated before a
+	// reachable registry treats it as a miss (§6.5 "30 seconds by default").
+	// A layer-qualified exact version or content hash is immutable and
+	// ignores it, and the offline modes serve a present entry whatever its
+	// age. Sourced from PODIUM_CACHE_RESOLUTION_TTL_SECONDS; 0 disables
+	// expiry.
 	resolutionTTL    time.Duration
 	materializeRoot  string
 	sessionToken     string
@@ -1560,8 +1563,14 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	// The layer reference of a qualified request names its cache keys
 	// (§6.5); a bare request reaches the copy through its own entry.
 	qualRef := layerRefOf(request.Layer)
-	resolve := func(now time.Time) (string, string, bool) {
-		return s.resolutions.resolveCopy(id, version, qualRef, now, s.cfg.resolutionTTL, true)
+	// Spec: §6.5 (Resolution cache) — a bare `latest`, a bare pin, and a
+	// layer-qualified `latest` or range expire after the TTL, because the
+	// copy they resolve to can change. While the registry is reachable an
+	// expired entry is a miss, so the load fetches the artifact in full and
+	// records the answer afresh. The offline modes serve a present entry
+	// whatever its age, because they cannot refresh it.
+	resolve := func(now time.Time, allowStale bool) (string, string, bool) {
+		return s.resolutions.resolveCopy(id, version, qualRef, now, s.cfg.resolutionTTL, allowStale)
 	}
 
 	// §6.5 cache modes: in offline-first / offline-only modes, try
@@ -1573,11 +1582,10 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 		// if present; only call the registry on miss" and offline-only "never
 		// call the registry; cache only", so a present-but-stale `latest`
 		// resolution is served without a registry call. The resolution TTL
-		// governs HEAD revalidation, which the spec scopes to always-revalidate
-		// ("Revalidated via HEAD on hit when PODIUM_CACHE_MODE=always-revalidate").
-		// A genuine miss (no entry at all) still falls through to the registry
-		// in offline-first. Pinned versions are immutable and never expire.
-		if hash, ref, ok := resolve(now); ok {
+		// governs the entries a reachable registry revalidates, in
+		// always-revalidate below. A genuine miss (no entry at all) still
+		// falls through to the registry in offline-first.
+		if hash, ref, ok := resolve(now, true); ok {
 			opts := deliverOpts{harness: harnessFromArgs(s.cfg.harness, args), destination: destFromArgs(args), request: request}
 			if s.cfg.cacheMode == "offline-first" {
 				if out, served := s.cachedOrRefetch(hash, ref, id, args, opts); served {
@@ -1603,7 +1611,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	// members, so any change, a HEAD failure, or a record cached without a
 	// tag falls through to a full fetch.
 	if s.cfg.cacheMode == "always-revalidate" && id != "" {
-		if hash, ref, ok := resolve(now); ok && s.cache.has(hash) && !s.cache.hasDeprecationWarning(hash, ref, id) {
+		if hash, ref, ok := resolve(now, false); ok && s.cache.has(hash) && !s.cache.hasDeprecationWarning(hash, ref, id) {
 			if tag, scope, herr := s.headETag("/v1/load_artifact", args); herr == nil && tag != "" && tag == s.cache.storedTag(hash, ref, id) {
 				// Revalidated: restart the TTL window once the cached record
 				// passes verification.
@@ -1627,7 +1635,7 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	// or any other (id, version) sends no validator and fetches normally.
 	condHash, condRef := "", ""
 	if id != "" {
-		if h, ref, ok := resolve(now); ok && s.cache.has(h) && !s.cache.hasDeprecationWarning(h, ref, id) {
+		if h, ref, ok := resolve(now, false); ok && s.cache.has(h) && !s.cache.hasDeprecationWarning(h, ref, id) {
 			condHash, condRef = h, ref
 		}
 	}

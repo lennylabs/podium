@@ -625,7 +625,7 @@ func TestRevalidatedLatest_RefreshesOnlyAfterVerification(t *testing.T) {
 				args := map[string]any{"id": "team/x"}
 				primeLive(t, s, rec, args)
 				stub.notModified = path.notModified
-				past := time.Now().Add(-time.Hour).Truncate(time.Second)
+				past := time.Now().Add(-10 * time.Second).Truncate(time.Second)
 				putLatest(s.resolutions, "team/x", "1.0.0", rec.ContentHash, past)
 				if tamper {
 					fm := filepath.Join(deliveryDir(dir, rec), "frontmatter")
