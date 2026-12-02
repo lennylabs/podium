@@ -88,6 +88,16 @@ attestation: "sha256:5a6b…" "verified" predicate_type="https://slsa.dev/proven
 
 The [HTTP API](../../reference/http-api#load_artifact) describes the members, and `GET /v1/attestations/{digest}` serves a linked bundle to a caller who can see a version that links it. A consumer with its own policy fetches the bundles from there, as [Consumer attestation policy](../consumers/attestation-policy) describes.
 
+### In the web UI
+
+The artifact viewer of the web UI states the same members in the Authorship section of the rail beside the document. The browser verifies no bundle and no signature, so the section reports what the registry asserts:
+
+- A `verified` outcome reads "Verified by this registry at ingest", with the time of the evaluation, and stands beside the `podium verify <id>` command and a control that copies it. The command checks the claim under the reader's own [consumer attestation policy](../consumers/attestation-policy). It takes no version, so beside an older version the section states that it checks the latest one.
+- A `failed` outcome reads "Attestation failed". A sentence states the failure, and the code, the constraint, and the requirement position follow it in smaller type. The code links to [Troubleshooting](../troubleshooting#a-podium-artifact-show-outcome).
+- A version without an outcome reads "Not checked", and the section shows nothing else.
+
+Under a `verified` or `failed` outcome, the section lists each linked attestation with its predicate type and its verdict. The SLSA provenance types read "Build provenance", and any other type keeps its URI. A `verified` link names its signer as `owner/repo · workflow-file @ ref` when the certificate's issuer is the GitHub Actions or the GitLab.com issuer and its identity is a workflow identity of that forge, with the host in front when it is not `github.com` or `gitlab.com`. Any other signer is named by its identity, and an identity longer than the line is cut in its middle. A workflow name longer than the line is cut in the middle of the repository name, which is a GitHub repository or a GitLab project directly under its top-level group, and the host, the owner or group, the workflow file, and the ref stay whole. When the project sits in a GitLab subgroup, or when those parts alone do not fit on the line, the line shows the whole workflow identity. The full issuer and identity are on the signer's tooltip and in a disclosure under it, each with a copy control. Each link offers its bundle through "Download bundle", which reads `GET /v1/attestations/{digest}` as the reader, signed in or anonymous, so the download follows the reader's own read rule and a reader who cannot see a version that links the bundle cannot download it. The section also shows the package digest with a copy control. It never shows the delivery hash or the delivery signature.
+
 ---
 
 ## Variants

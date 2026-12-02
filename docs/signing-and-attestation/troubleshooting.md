@@ -16,7 +16,7 @@ A layer's `attestation_status` and a refused `podium layer reingest` carry the c
 
 | Code | Constraint | Cause | Fix |
 |:--|:--|:--|:--|
-| [`ingest.attestation_missing`](../reference/error-codes#attestation-codes) | `no_bundle` | The attestation directory on the tracked ref holds no bundle. | Check that the tracked ref is the signed ref, such as `podium/signed`, and that the last run of the signing workflow succeeded. |
+| [`ingest.attestation_missing`](../reference/error-codes#attestation-codes) | `no_bundle` | The layer's attestation directory holds no bundle. | For a `git` layer, check that the tracked ref is the signed ref, such as `podium/signed`, and that the last run of the signing workflow succeeded. For a `local` layer, check that `.podium/attestations/` holds the bundles of the last signing run. |
 | [`ingest.attestation_missing`](../reference/error-codes#attestation-codes) | `no_accepted_bundle` | No signer of the covering requirement accepts a bundle. `details.bundles` lists the refused bundles with their reasons, such as `identity` or `ref_binding`. | Compare each certificate's identity, source repository, and source ref with the layer's signers. `podium attest check --requirements` prints the same reasons before a push. |
 | [`ingest.attestation_missing`](../reference/error-codes#attestation-codes) | `no_layer_subject` | The accepted bundles carry no layer subject for this layer's root. | Check the `--root` the workflow passes to `podium attest`. For a `local` layer, check the layer's `trust_layer_root`. |
 | [`ingest.attestation_missing`](../reference/error-codes#attestation-codes) | `incomplete` | The listed artifacts have no subject from the covering signer, so the directory is no state a signing run produced. | Compare the tip of the tracked ref with the signed ref, and run the signing workflow again. A recipe written by hand signs every file that `podium attest` writes. |
@@ -39,11 +39,11 @@ A `podium layer show` line that reports dropped artifacts means the last cycle d
 
 ## A `podium artifact show` outcome
 
-A served version's `attestation_outcome` is `failed` with the code of the ingest check it failed, and the `ingest.attestation_*` rows above apply. Two cases appear only in an outcome:
+A served version's `attestation_outcome` is `failed` with the code of the ingest check it failed, and the `ingest.attestation_*` rows above apply. The Authorship section of the web UI's artifact viewer shows the same outcome as "Attestation failed", with the code under a sentence that states the failure, and links the code to this section. Two cases appear only in an outcome:
 
 | Code | Constraint | Cause | Fix |
 |:--|:--|:--|:--|
-| [`ingest.attestation_missing`](../reference/error-codes#attestation-codes) | `link_downgraded` | A change of the layer's trust policy left a requirement with no verified link for the version. The version keeps serving. | The next cycle that passes the layer step links the version under the new policy. Run the signing workflow for the new signer, or restore the signer to the policy. |
+| [`ingest.attestation_missing`](../reference/error-codes#attestation-codes) | `link_downgraded` | A re-evaluation after a change of the layer's trust policy, of a trusted root, or of the tenant trust floor left a requirement with no verified link for the version. The version keeps serving. | The next cycle that passes the layer step links the version again. Run the signing workflow for a signer the current policy accepts, or restore the signer to the policy. |
 | [`ingest.attestation_policy_invalid`](../reference/error-codes#attestation-codes) | | The layer's policy is invalid now, so its `verified` versions are served as `failed`. | Repair the policy, or lower the floor. The stored outcome is served again afterwards. |
 
 ---

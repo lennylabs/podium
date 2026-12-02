@@ -1,0 +1,13 @@
+// Links from the UI into the documentation site. The documentation is a site
+// of its own rather than anything the registry serves, so every link here
+// leaves the origin.
+
+/** docsHref is the root of the documentation site, which the shell's Docs
+ * link opens. */
+export const docsHref = 'https://lennylabs.github.io/podium';
+
+/** attestationTroubleshootingHref is the troubleshooting section for an
+ * attestation outcome the registry serves as failed. It lists the cause and
+ * the fix of each code and constraint a served outcome carries, which is what
+ * a reader of a failed Authorship section has to act on. */
+export const attestationTroubleshootingHref = `${docsHref}/signing-and-attestation/troubleshooting#a-podium-artifact-show-outcome`;
