@@ -8,7 +8,10 @@
 // tenant trust floor, and a declared layer's policy) is left to the registry,
 // and its refusal is stated in the same place. Each rule here refuses exactly
 // what the registry refuses on that rule, so the section never holds a policy
-// the registry would store.
+// the registry would store. The one rule stricter than the registry's file
+// reader is the refusal of a member named twice (readObject), which keeps a
+// repeated member from making the section send a weaker policy than a reader
+// of the file takes it to state.
 //
 // The Go sources this mirrors are layer.ParseRequirementsFile and
 // layer.CheckTrustPolicy (pkg/layer), store.TrustRequirement.UnmarshalJSON
@@ -88,28 +91,131 @@ function memberOf<T extends Record<string, MemberKind>>(members: T, key: string)
   return null;
 }
 
-/** kindOf names the JSON kind of a parsed value. */
-function kindOf(value: unknown): string {
+/** JsonObject is an object of the file with its members in the order the
+ * text writes them, a repeated name included. JSON.parse keeps one value per
+ * name, the last, at the place of the first, so a reader of its result
+ * cannot see a member the text repeats. */
+class JsonObject {
+  constructor(readonly entries: [string, JsonValue][]) {}
+}
+
+type JsonValue = null | boolean | number | string | JsonValue[] | JsonObject;
+
+/** maxDepth is the deepest nesting Go's encoding/json reads; it refuses a
+ * deeper text with "exceeded max depth". */
+const maxDepth = 10000;
+
+/** skipString returns the position after the string that opens at i. */
+function skipString(text: string, i: number): number {
+  let at = i + 1;
+  while (text[at] !== '"') {
+    at += text[at] === '\\' ? 2 : 1;
+  }
+  return at + 1;
+}
+
+/** nestingDepth returns the deepest nesting of a valid JSON text. */
+function nestingDepth(text: string): number {
+  let depth = 0;
+  let deepest = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      i = skipString(text, i) - 1;
+    } else if (c === '{' || c === '[') {
+      depth++;
+      deepest = Math.max(deepest, depth);
+    } else if (c === '}' || c === ']') {
+      depth--;
+    }
+  }
+  return deepest;
+}
+
+/** readJSON reads a text that JSON.parse has admitted, keeping every member
+ * of every object. The text is valid, so the reader only tells the tokens
+ * apart; a string goes back through JSON.parse for its escapes, and a number
+ * through Number. */
+function readJSON(text: string): JsonValue {
+  let i = 0;
+  const space = () => {
+    while (i < text.length && ' \t\n\r'.includes(text[i])) {
+      i++;
+    }
+  };
+  const string = (): string => {
+    const start = i;
+    i = skipString(text, i);
+    return JSON.parse(text.slice(start, i)) as string;
+  };
+  const value = (): JsonValue => {
+    space();
+    const c = text[i];
+    if (c === '{' || c === '[') {
+      i++;
+      const entries: [string, JsonValue][] = [];
+      const items: JsonValue[] = [];
+      const close = c === '{' ? '}' : ']';
+      space();
+      while (text[i] !== close) {
+        if (c === '{') {
+          const name = string();
+          space();
+          i++;
+          entries.push([name, value()]);
+        } else {
+          items.push(value());
+        }
+        space();
+        if (text[i] === ',') {
+          i++;
+          space();
+        }
+      }
+      i++;
+      return c === '{' ? new JsonObject(entries) : items;
+    }
+    if (c === '"') {
+      return string();
+    }
+    for (const [word, literal] of [
+      ['true', true],
+      ['false', false],
+      ['null', null],
+    ] as const) {
+      if (text.startsWith(word, i)) {
+        i += word.length;
+        return literal;
+      }
+    }
+    const start = i;
+    while (i < text.length && /[-+0-9.eE]/.test(text[i])) {
+      i++;
+    }
+    return Number(text.slice(start, i));
+  };
+  return value();
+}
+
+/** kindOf names the JSON kind of a value. */
+function kindOf(value: JsonValue): string {
   if (value === null) {
     return 'null';
   }
   if (Array.isArray(value)) {
     return 'an array';
   }
+  if (value instanceof JsonObject) {
+    return 'an object';
+  }
   switch (typeof value) {
     case 'string':
       return 'a string';
     case 'number':
       return 'a number';
-    case 'boolean':
-      return 'a boolean';
     default:
-      return 'an object';
+      return 'a boolean';
   }
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** FileRefusal carries the sentence of a requirements text the file rules
@@ -118,20 +224,32 @@ class FileRefusal extends Error {}
 
 /** readObject reads one object of the file into the defined members. A JSON
  * null leaves a member at its zero value, as it does in Go, and a value of
- * another kind is refused with the path of the member. */
+ * another kind is refused with the path of the member.
+ *
+ * A member named twice, in any letter case, is refused. Go's decoder applies
+ * the members in order, so the last value wins except that a null leaves the
+ * value before it in place, while JSON.parse keeps the last value whatever it
+ * is. The two readings differ, and either can drop a predicate type, a
+ * binding, or an instance that the other keeps, so a file that repeats a
+ * member states no one policy. The registry refuses a request body that
+ * carries one trust policy member under two spellings on the same ground
+ * (§7.3.1). This is stricter than ParseRequirementsFile, which reads such a
+ * file. The value of layer_roots is never read, so its names are not
+ * checked. */
 function readObject<T extends Record<string, MemberKind>>(
-  value: unknown,
+  value: JsonValue,
   members: T,
   path: string,
-): Partial<Record<keyof T, unknown>> {
+): Partial<Record<keyof T, JsonValue>> {
   if (value === null) {
     return {};
   }
-  if (!isObject(value)) {
+  if (!(value instanceof JsonObject)) {
     throw new FileRefusal(`${path} is ${kindOf(value)}, and it holds an object.`);
   }
-  const out: Partial<Record<keyof T, unknown>> = {};
-  for (const [key, member] of Object.entries(value)) {
+  const out: Partial<Record<keyof T, JsonValue>> = {};
+  const seen = new Set<string>();
+  for (const [key, member] of value.entries) {
     const name = memberOf(members, key);
     if (name === null) {
       const names = Object.keys(members);
@@ -139,20 +257,26 @@ function readObject<T extends Record<string, MemberKind>>(
         `${path} holds the member "${key}", which it does not define. Its members are ${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}.`,
       );
     }
+    if (seen.has(name)) {
+      throw new FileRefusal(`${path} holds the member ${name} more than once, so the file states no one value for it.`);
+    }
+    seen.add(name);
     const kind = members[name];
     if (member === null || kind === 'any') {
       out[name] = member === null ? undefined : member;
       continue;
     }
     if ((kind === 'array' && !Array.isArray(member)) || (kind !== 'array' && typeof member !== kind)) {
-      throw new FileRefusal(`${path}.${name} is ${kindOf(member)}, and it holds ${kind === 'array' ? 'an array' : `a ${kind}`}.`);
+      throw new FileRefusal(
+        `${path}.${name} is ${kindOf(member)}, and it holds ${kind === 'array' ? 'an array' : `a ${kind}`}.`,
+      );
     }
     out[name] = member;
   }
   return out;
 }
 
-function readSigner(value: unknown, path: string): TrustSigner {
+function readSigner(value: JsonValue, path: string): TrustSigner {
   const read = readObject(value, signerMembers, path);
   const signer: TrustSigner = {};
   for (const name of Object.keys(signerMembers) as (keyof typeof signerMembers)[]) {
@@ -163,9 +287,9 @@ function readSigner(value: unknown, path: string): TrustSigner {
   return signer;
 }
 
-function readRequirement(value: unknown, path: string): TrustRequirement {
+function readRequirement(value: JsonValue, path: string): TrustRequirement {
   const read = readObject(value, requirementMembers, path);
-  const signers = (read.signers as unknown[] | undefined) ?? [];
+  const signers = (read.signers as JsonValue[] | undefined) ?? [];
   const requirement: TrustRequirement = {
     signers: signers.map((signer, j) => readSigner(signer, `${path}.signers[${j}]`)),
   };
@@ -182,24 +306,29 @@ function readRequirement(value: unknown, path: string): TrustRequirement {
 }
 
 /** parseRequirements reads the requirements text. An empty text holds no
- * requirement, which is how the section removes the stored ones. Any other
- * text is a requirements file: one JSON object with a trust_requirements
- * array and an optional layer_roots, which is not read, and no member of
- * another name at any level.
+ * requirement, which is how the section removes the stored ones. Only JSON's
+ * own white space counts as empty, so a text of other spaces is read as a
+ * file and refused, as the CLI refuses it. Any other text is a requirements
+ * file: one JSON object with a trust_requirements array and an optional
+ * layer_roots, which is not read, and no member of another name, or named
+ * twice, at any level.
  *
- * Spec: §4.7.11 (Requirements file) */
+ * Spec: §4.7.11 (Requirements file), §13.10 */
 export function parseRequirements(text: string): ParsedRequirements {
-  if (text.trim() === '') {
+  if (/^[ \t\n\r]*$/.test(text)) {
     return { ok: true, requirements: [] };
   }
-  let value: unknown;
   try {
-    value = JSON.parse(text);
+    JSON.parse(text);
   } catch {
     return { ok: false, message: 'The requirements file is not valid JSON.' };
   }
+  if (nestingDepth(text) > maxDepth) {
+    return { ok: false, message: `The requirements file nests deeper than ${maxDepth} levels.` };
+  }
+  const value = readJSON(text);
   try {
-    if (value !== null && !isObject(value)) {
+    if (value !== null && !(value instanceof JsonObject)) {
       throw new FileRefusal(`The requirements file is ${kindOf(value)}, and it is a JSON object.`);
     }
     const file = readObject(value, fileMembers, 'The requirements file');
@@ -351,11 +480,117 @@ function canonicalRequirement(r: TrustRequirement): unknown {
 /** requirementsEqual compares two requirement lists as the registry compares
  * a policy for its lifecycle event (layer.TrustPolicyEqual): member by
  * member, in order, with an empty instance equal to public-good. The registry
- * compares after it derives the source binding, so a list that derives to
- * the stored one reads as a change here; the patch then restates the policy,
- * which the registry admits. */
+ * compares after it derives the source binding, so a caller compares the
+ * list deriveSourceBinding returns. */
 export function requirementsEqual(a: readonly TrustRequirement[], b: readonly TrustRequirement[]): boolean {
   return JSON.stringify(a.map(canonicalRequirement)) === JSON.stringify(b.map(canonicalRequirement));
+}
+
+/** ComparablePolicy is a trust policy as a layer object reports it. */
+export interface ComparablePolicy {
+  mode: string;
+  requirements: readonly TrustRequirement[];
+  types: readonly string[];
+  layerRoot?: string;
+}
+
+/** policyEqual compares two policies as layer.TrustPolicyEqual does: the
+ * mode, the layer root, the type list in order, and the requirements. */
+export function policyEqual(a: ComparablePolicy, b: ComparablePolicy): boolean {
+  return (
+    a.mode === b.mode &&
+    (a.layerRoot ?? '') === (b.layerRoot ?? '') &&
+    a.types.length === b.types.length &&
+    a.types.every((t, i) => b.types[i] === t) &&
+    requirementsEqual(a.requirements, b.requirements)
+  );
+}
+
+// The parts of a repository URL that layer.DeriveSourceBinding derives a
+// binding from: a host of dot-separated labels of letters, digits, and inner
+// hyphens, and an owner and a repository of letters, digits, `.`, `_`, and
+// `-`, neither of them `.` or `..`.
+const hostLabel = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
+const segmentChars = /^[A-Za-z0-9._-]+$/;
+
+/** derivableRepository mirrors layer.derivableRepository: the
+ * source_repository a git layer's repository URL derives, which is
+ * `https://<host>/<owner>/<repo>` without a trailing `.git` or `/`, or null
+ * for a URL of any other form, which derives nothing. Go reads the URL
+ * through net/url, and every form net/url reads differently from this split
+ * (user information, a port, a query, a fragment, a percent-escape, or a
+ * character outside the classes above) is one the rule refuses either way.
+ *
+ * Spec: §4.7.11 (Derived source binding) */
+function derivableRepository(repo: string): string | null {
+  if (!repo.startsWith('https://') || /[%#?]/.test(repo)) {
+    return null;
+  }
+  const rest = repo.slice('https://'.length);
+  const slash = rest.indexOf('/');
+  const host = slash < 0 ? rest : rest.slice(0, slash);
+  let path = slash < 0 ? '' : rest.slice(slash);
+  if (host === '' || !host.split('.').every((label) => hostLabel.test(label))) {
+    return null;
+  }
+  if (path.endsWith('.git')) {
+    path = path.slice(0, -'.git'.length);
+  } else if (path.endsWith('/')) {
+    path = path.slice(0, -1);
+  }
+  if (path.toLowerCase().endsWith('.git')) {
+    return null;
+  }
+  const segs = path.slice(1).split('/');
+  const valid = (seg: string) => seg !== '.' && seg !== '..' && segmentChars.test(seg);
+  if (!path.startsWith('/') || segs.length !== 2 || !segs.every(valid)) {
+    return null;
+  }
+  return `https://${host}${path}`;
+}
+
+/** deriveSourceBinding mirrors layer.DeriveSourceBinding: a signer of a git
+ * layer with a URI identity under the layer's repository's workflows, with no
+ * source binding and no any_source, takes the repository as its
+ * source_repository and, with no ref binding, the part of the identity after
+ * its last `@` as its source_repository_ref. It returns null where the layer
+ * object carries no repository to derive from, because the registry derives
+ * from the stored one.
+ *
+ * Spec: §4.7.11 (Derived source binding) */
+export function deriveSourceBinding(
+  sourceType: string,
+  repo: string | undefined,
+  reqs: readonly TrustRequirement[],
+): TrustRequirement[] | null {
+  const copied = reqs.map((r) => ({ ...r, signers: (r.signers ?? []).map((s) => ({ ...s })) }));
+  if (sourceType !== 'git') {
+    return copied;
+  }
+  if (repo === undefined) {
+    return null;
+  }
+  const base = derivableRepository(repo);
+  if (base === null) {
+    return copied;
+  }
+  for (const req of copied) {
+    for (const s of req.signers) {
+      if (bound(s) || s.any_source === true || !(s.identity ?? '').startsWith(`${base}/.github/workflows/`)) {
+        continue;
+      }
+      s.source_repository = base;
+      if ((s.source_repository_ref ?? '') !== '' || s.any_ref === true) {
+        continue;
+      }
+      const identity = s.identity ?? '';
+      const at = identity.lastIndexOf('@');
+      if (at >= 0 && at + 1 < identity.length) {
+        s.source_repository_ref = identity.slice(at + 1);
+      }
+    }
+  }
+  return copied;
 }
 
 /** requirementsFileText writes requirements as the requirements file

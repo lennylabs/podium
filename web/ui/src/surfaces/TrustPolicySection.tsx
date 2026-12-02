@@ -16,17 +16,18 @@
 // hold.
 
 import type { ChangeEvent } from 'react';
-import { useId, useState } from 'react';
+import { useCallback, useId, useMemo, useState } from 'react';
 
 import type { TrustRequirement } from '../api';
 import { escapeControls } from '../attestation';
 import { defaultModeNote, FailureStatement } from '../components/AttestationMarks';
 import { trustPolicyRefusalHref } from '../docs';
 import { firstClassTypes } from './SearchSurface';
-import type { PolicyDraft } from './trustpolicy';
 import {
+  deriveSourceBinding,
   isTrustRefusal,
   parseRequirements,
+  policyEqual,
   policyRefusal,
   refusalSentence,
   requirementsEqual,
@@ -42,6 +43,14 @@ export interface StoredPolicy {
   mode: string;
   requirements: TrustRequirement[];
   types: string[];
+  layerRoot?: string;
+}
+
+/** LayerSource is what the registry derives a signer's source binding from:
+ * the stored source type and repository, which an update never changes. */
+export interface LayerSource {
+  sourceType: string;
+  repo?: string;
 }
 
 /** TrustAnswer is what the section states under the requirements text. */
@@ -50,6 +59,12 @@ type TrustAnswer =
   | { kind: 'valid'; requirements: number; signers: number }
   | { kind: 'refused'; sentence: string; code: string };
 
+/** Cycle is whether saving the update requests an ingest cycle: `yes` where
+ * the policy changes as the registry compares it, `no` where the patch
+ * carries no trust member, and `unknown` where the patch carries requirements
+ * the section cannot derive the binding of. */
+export type Cycle = 'yes' | 'no' | 'unknown';
+
 /** TrustPolicy is the section's state and what the dialog reads from it. */
 export interface TrustPolicy {
   mode: string;
@@ -57,21 +72,29 @@ export interface TrustPolicy {
   text: string;
   choices: string[];
   answer: TrustAnswer;
+  /** notice states that the section was reset to a policy the registry
+   * reported after the reader began, which the reader has to know before
+   * making the change again. */
+  notice: string | null;
   /** invalid holds the dialog's submit: the text breaks a rule, or the
    * registry refused the policy and the reader has not changed it since. */
   invalid: boolean;
-  /** changed reports whether the policy differs from the stored one, which
-   * on an update requests an ingest cycle (§4.7.11). */
-  changed: boolean;
+  /** cycle decides the update control's label (§4.7.11). */
+  cycle: Cycle;
+  /** opened is the policy the section was opened or last reset on, which the
+   * update's expectation and the outcome read. */
+  opened: StoredPolicy;
   setMode: (mode: string) => void;
   setType: (type: string, on: boolean) => void;
   setText: (text: string) => void;
   /** refuse takes a refused write and reports whether it was a trust policy
    * refusal, which the section then states. */
   refuse: (err: unknown) => boolean;
-  /** clearRefusal drops the registry's refusal, for a dialog whose other
-   * fields the policy reads, such as the repository a binding derives from. */
-  clearRefusal: () => void;
+  /** adopt takes the policy a fresh read of the layer reports. A policy
+   * other than the one the section opened on resets the section to it, and
+   * so does every read after a raced refusal, with a notice where the reader
+   * had already begun or was refused. */
+  adopt: (fresh: StoredPolicy, raced: boolean) => void;
   /** registration returns the trust members of a registration. */
   registration: () => Pick<PolicyMembers, 'trust_mode' | 'trust_requirements' | 'trust_require_types'>;
   /** patch returns the trust members of an update: only those the reader
@@ -92,42 +115,108 @@ export function storedPolicy(layer: {
   trust_mode?: string;
   trust_requirements?: TrustRequirement[] | null;
   trust_require_types?: string[] | null;
+  trust_layer_root?: string;
 }): StoredPolicy {
   return {
     mode: layer.trust_mode ?? '',
     requirements: layer.trust_requirements ?? [],
     types: layer.trust_require_types ?? [],
+    layerRoot: layer.trust_layer_root ?? '',
   };
+}
+
+/** policyChanged reports whether a layer the registry returned holds another
+ * policy than the one the section opened on, which is what the registry
+ * compares before it requests an ingest cycle. */
+export function policyChanged(opened: StoredPolicy, returned: StoredPolicy): boolean {
+  return !policyEqual(opened, returned);
 }
 
 const noPolicy: StoredPolicy = { mode: '', requirements: [], types: [] };
 
+/** resetNotice is the notice of a section reset to the registry's policy. */
+const resetNotice =
+  'The trust policy of this layer changed since the dialog read it. The section now shows the stored policy; make the change again.';
+
+interface SectionState {
+  opened: StoredPolicy;
+  mode: string;
+  types: string[];
+  text: string;
+  refusal: { message: string; code: string } | null;
+  notice: string | null;
+  edited: boolean;
+}
+
+function stateOf(policy: StoredPolicy, notice: string | null): SectionState {
+  return {
+    opened: policy,
+    mode: policy.mode,
+    types: policy.types,
+    text: requirementsFileText(policy.requirements),
+    refusal: null,
+    notice,
+    edited: false,
+  };
+}
+
 /**
  * useTrustPolicy holds the section's state for a dialog. `stored` is the
- * layer's policy on an update and null on a registration. On an update the
- * policy is checked only where the patch would carry a trust member, as the
- * registry checks it: a stored policy that a later configuration made
- * invalid does not hold an update of another member.
+ * layer's policy on an update and null on a registration, and `source` is
+ * the layer's source on an update. On an update the policy is checked only
+ * where the patch would carry a trust member, as the registry checks it: a
+ * stored policy that a later configuration made invalid does not hold an
+ * update of another member.
  *
- * Spec: §13.10, §7.3.1 (Layer trust policy)
+ * The parse and the rules run once per text and policy, so a keystroke in
+ * another field of the dialog does not read the requirements again.
+ *
+ * Spec: §13.10, §7.3.1 (Layer trust policy), §4.7.11 (Derived source binding)
  */
-export function useTrustPolicy(stored: StoredPolicy | null): TrustPolicy {
-  const base = stored ?? noPolicy;
-  const [mode, setModeState] = useState(base.mode);
-  const [types, setTypes] = useState<string[]>(base.types);
-  const [text, setTextState] = useState(() => requirementsFileText(base.requirements));
-  const [refusal, setRefusal] = useState<{ message: string; code: string } | null>(null);
+export function useTrustPolicy(stored: StoredPolicy | null, source?: LayerSource): TrustPolicy {
+  const [state, setState] = useState<SectionState>(() => stateOf(stored ?? noPolicy, null));
+  const { opened, mode, types, text, refusal } = state;
+  const update = stored !== null;
+  const sourceType = source?.sourceType ?? '';
+  const repo = source?.repo;
 
-  const choices = [...firstClassTypes, ...base.types.filter((t) => !firstClassTypes.includes(t))];
-  const parsed = parseRequirements(text);
-  const modeChanged = mode !== base.mode;
-  const typesChanged = !sameTypes(types, base.types);
-  const requirementsChanged = parsed.ok && !requirementsEqual(parsed.requirements, base.requirements);
-  const changed = modeChanged || typesChanged || requirementsChanged;
+  const parsed = useMemo(() => parseRequirements(text), [text]);
+  const choices = useMemo(
+    () => [...firstClassTypes, ...opened.types.filter((t) => !firstClassTypes.includes(t))],
+    [opened.types],
+  );
+  const modeChanged = mode !== opened.mode;
+  const typesChanged = !sameTypes(types, opened.types);
+  // The registry derives the source binding before it compares, so a
+  // hand-written file that derives to the stored requirements is no change.
+  // Where the layer object carries no repository the derivation is unknown,
+  // and a requirement list that differs as written is sent and named neither
+  // way.
+  const requirements = useMemo(() => {
+    if (!parsed.ok) {
+      return { changed: false, known: true };
+    }
+    const derived = update ? deriveSourceBinding(sourceType, repo, parsed.requirements) : parsed.requirements;
+    return {
+      changed: !requirementsEqual(derived ?? parsed.requirements, opened.requirements),
+      known: derived !== null,
+    };
+  }, [parsed, update, sourceType, repo, opened.requirements]);
+  const changed = modeChanged || typesChanged || requirements.changed;
+  let cycle: Cycle = 'no';
+  if (modeChanged || typesChanged || (requirements.changed && requirements.known)) {
+    cycle = 'yes';
+  } else if (requirements.changed) {
+    cycle = 'unknown';
+  }
   // A registration is checked whatever it carries, and an update only where
   // its patch carries a trust member; a text that does not parse is a change
   // the reader made, which the patch cannot carry.
-  const checked = stored === null || changed || !parsed.ok;
+  const checked = !update || changed || !parsed.ok;
+  const broken = useMemo(
+    () => (parsed.ok && checked ? policyRefusal({ mode, requirements: parsed.requirements, types }) : null),
+    [parsed, checked, mode, types],
+  );
 
   // A text that is no requirements file never reaches the registry, which
   // reads the requirements the dialog sends rather than the file, so its
@@ -137,57 +226,61 @@ export function useTrustPolicy(stored: StoredPolicy | null): TrustPolicy {
   let answer: TrustAnswer;
   if (!parsed.ok) {
     answer = { kind: 'refused', sentence: parsed.message, code: '' };
+  } else if (broken !== null) {
+    answer = { kind: 'refused', sentence: refusalSentence(broken), code: 'registry.invalid_argument' };
+  } else if (refusal !== null) {
+    answer = { kind: 'refused', sentence: refusalSentence(refusal.message), code: refusal.code };
+  } else if (parsed.requirements.length > 0) {
+    answer = { kind: 'valid', requirements: parsed.requirements.length, signers: signerCount(parsed.requirements) };
   } else {
-    const draft: PolicyDraft = { mode, requirements: parsed.requirements, types };
-    const broken = checked ? policyRefusal(draft) : null;
-    if (broken !== null) {
-      answer = { kind: 'refused', sentence: refusalSentence(broken), code: 'registry.invalid_argument' };
-    } else if (refusal !== null) {
-      answer = { kind: 'refused', sentence: refusalSentence(refusal.message), code: refusal.code };
-    } else if (parsed.requirements.length > 0) {
-      answer = { kind: 'valid', requirements: parsed.requirements.length, signers: signerCount(parsed.requirements) };
-    } else {
-      answer = { kind: 'empty' };
-    }
+    answer = { kind: 'empty' };
   }
 
-  const requirements = parsed.ok ? parsed.requirements : [];
+  const sent = parsed.ok ? parsed.requirements : [];
   // A type list is sent in the order the checkboxes draw it, which the
   // registry stores as sent.
   const typeList = choices.filter((t) => types.includes(t));
+  const edit = (change: Partial<SectionState>) => {
+    setState((prev) => ({ ...prev, ...change, refusal: null, notice: null, edited: true }));
+  };
+  const adopt = useCallback((fresh: StoredPolicy, raced: boolean) => {
+    setState((prev) => {
+      if (!raced && policyEqual(fresh, prev.opened)) {
+        return prev;
+      }
+      return stateOf(fresh, raced || prev.edited ? resetNotice : null);
+    });
+  }, []);
   return {
     mode,
     types,
     text,
     choices,
     answer,
+    notice: state.notice,
     invalid: answer.kind === 'refused',
-    changed,
+    cycle,
+    opened,
     setMode: (next) => {
-      setRefusal(null);
-      setModeState(next);
+      edit({ mode: next });
     },
     setType: (type, on) => {
-      setRefusal(null);
-      setTypes((current) => (on ? [...current.filter((t) => t !== type), type] : current.filter((t) => t !== type)));
+      edit({ types: on ? [...types.filter((t) => t !== type), type] : types.filter((t) => t !== type) });
     },
     setText: (next) => {
-      setRefusal(null);
-      setTextState(next);
+      edit({ text: next });
     },
     refuse: (err) => {
       if (!isTrustRefusal(err)) {
         return false;
       }
-      setRefusal({ message: err.message, code: err.label });
+      setState((prev) => ({ ...prev, refusal: { message: err.message, code: err.label } }));
       return true;
     },
-    clearRefusal: () => {
-      setRefusal(null);
-    },
+    adopt,
     registration: () => ({
       trust_mode: mode === '' ? undefined : mode,
-      trust_requirements: requirements.length > 0 ? requirements : undefined,
+      trust_requirements: sent.length > 0 ? sent : undefined,
       trust_require_types: typeList.length > 0 ? typeList : undefined,
     }),
     patch: () => {
@@ -198,9 +291,9 @@ export function useTrustPolicy(stored: StoredPolicy | null): TrustPolicy {
       if (typesChanged) {
         out.trust_require_types = typeList;
       }
-      if (requirementsChanged) {
-        out.trust_requirements = requirements;
-        out.expected_trust_requirements = base.requirements;
+      if (requirements.changed) {
+        out.trust_requirements = sent;
+        out.expected_trust_requirements = opened.requirements;
       }
       return out;
     },
@@ -221,7 +314,7 @@ export function TrustPolicySection({ policy }: { policy: TrustPolicy }) {
   const textID = useId();
   const answerID = useId();
   const uploadID = useId();
-  const [unreadable, setUnreadable] = useState(false);
+  const [uploadProblem, setUploadProblem] = useState<string | null>(null);
 
   const upload = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -232,13 +325,17 @@ export function TrustPolicySection({ policy }: { policy: TrustPolicy }) {
     if (file === undefined) {
       return;
     }
+    if (file.size > maxUploadBytes) {
+      setUploadProblem('The chosen file is larger than 1 MiB, so it is not read. A requirements file is a few kilobytes.');
+      return;
+    }
     readText(file).then(
       (content) => {
-        setUnreadable(false);
+        setUploadProblem(null);
         policy.setText(content);
       },
       () => {
-        setUnreadable(true);
+        setUploadProblem('The chosen file cannot be read.');
       },
     );
   };
@@ -316,14 +413,19 @@ export function TrustPolicySection({ policy }: { policy: TrustPolicy }) {
           aria-describedby={answerID}
           placeholder='{"trust_requirements": [{"signers": [{"issuer": "…", "identity": "…"}]}]}'
           onChange={(event) => {
-            setUnreadable(false);
+            setUploadProblem(null);
             policy.setText(event.target.value);
           }}
         />
         <div className="trust-answer-row">
           <div id={answerID} className="trust-answer" role="status" aria-live="polite" data-testid="trust-answer">
+            {policy.notice !== null && (
+              <p className="trust-notice" data-testid="trust-notice">
+                {policy.notice}
+              </p>
+            )}
             <TrustAnswerLine answer={policy.answer} />
-            {unreadable && <p className="attest-fail">The chosen file cannot be read.</p>}
+            {uploadProblem !== null && <p className="attest-fail">{uploadProblem}</p>}
           </div>
           <label className="trust-upload" htmlFor={uploadID}>
             <input
@@ -365,6 +467,13 @@ function TrustAnswerLine({ answer }: { answer: TrustAnswer }) {
       return <p className="quiet trust-note">No requirement.</p>;
   }
 }
+
+/** maxUploadBytes bounds a chosen requirements file. The layer endpoints
+ * read a request body whole and set no bound of their own, so the section
+ * takes the bound the registry sets on the other JSON body it reads with one,
+ * the usage report's 1 MiB. A requirements file of several requirements is a
+ * few kilobytes, and a larger file would stall the dialog's parse. */
+const maxUploadBytes = 1 << 20;
 
 /** readText reads a chosen file as UTF-8 text through FileReader, which
  * every browser the UI serves carries. */

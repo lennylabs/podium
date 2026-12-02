@@ -384,7 +384,10 @@ describe('the Trust section of the layer dialogs', () => {
   // expected_trust_requirements. An update that changes no trust member
   // carries none, so the floor does not check it.
   it('names the ingest cycle a policy change requests and carries only the changed members', async () => {
-    const sent = stubWrites(updated(opsLayer()));
+    const changedLayer = opsLayer({
+      trust_requirements: [{ signers: [{ ...storedRequirement.signers[0], source_repository_ref: 'refs/heads/release' }] }],
+    });
+    const sent = stubWrites(updated(changedLayer));
     renderUpdate(opsLayer());
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeTruthy();
     expect(requirementsField().value).toBe(`${fileOf([storedRequirement])}\n`);
@@ -511,5 +514,180 @@ describe('the Trust section of the layer dialogs', () => {
     fireEvent.click(radios[2]);
     expect(radios[2].checked).toBe(true);
     expect(document.activeElement).toBe(radios[2]);
+  });
+});
+
+/** registryOf answers the layer list with `layers()`, read at each request,
+ * and every write with `write`. */
+function registryOf(layers: () => LayerRecord[], write: (sent: Sent) => Answer): Sent[] {
+  return stubWrites((call) =>
+    call.method === 'GET' && call.url === '/v1/layers' ? { body: { layers: layers() } } : write(call),
+  );
+}
+
+function reads(sent: Sent[]): number {
+  return sent.filter((call) => call.method === 'GET' && call.url === '/v1/layers').length;
+}
+
+describe('the Trust section after review', () => {
+  // Spec: §13.10, §7.3.1 (Patch semantics on the update body) — the dialog
+  // reads the layer again after a trust_requirements_changed refusal and
+  // resets the section to that read, so the second save carries the
+  // registry's current requirements as its expectation.
+  it('re-reads the layer after a raced refusal and sends the fresh expectation on the next save', async () => {
+    const other = { signers: [{ issuer: 'https://accounts.acme.com', identity: 'scan-bot@acme.com' }] };
+    let stored: LayerRecord = opsLayer();
+    let puts = 0;
+    const sent = registryOf(
+      () => [stored],
+      (call) => {
+        puts++;
+        if (puts === 1) {
+          // Another writer replaced the requirements after the dialog read
+          // them.
+          stored = opsLayer({ trust_requirements: [other] });
+          return {
+            status: 400,
+            body: {
+              code: 'registry.invalid_argument',
+              message:
+                'the trust requirements of layer team-ops changed since the client read them; read the layer again and repeat the update',
+              details: { constraint: 'trust_requirements_changed' },
+            },
+          };
+        }
+        const requirements = call.body.trust_requirements as LayerRecord['trust_requirements'];
+        return { body: { layer: opsLayer({ trust_requirements: requirements }) } };
+      },
+    );
+    renderUpdate(opsLayer());
+    await waitFor(() => {
+      expect(reads(sent)).toBe(1);
+    });
+    const mine = { signers: [{ ...storedRequirement.signers[0], source_repository_ref: 'refs/heads/release' }] };
+    setRequirements(fileOf([mine]));
+    fireEvent.click(screen.getByRole('button', { name: 'Save and reingest' }));
+    await screen.findByTestId('trust-notice');
+    expect(reads(sent)).toBe(2);
+    expect(requirementsField().value).toBe(`${fileOf([other])}\n`);
+    setRequirements(fileOf([mine]));
+    fireEvent.click(screen.getByRole('button', { name: 'Save and reingest' }));
+    await screen.findByText('Layer team-ops is updated. An ingest cycle under the new trust policy is requested.');
+    const saves = writes(sent);
+    expect(saves).toHaveLength(2);
+    expect(saves[0].body.expected_trust_requirements).toEqual([storedRequirement]);
+    expect(saves[1].body.expected_trust_requirements).toEqual([other]);
+  });
+
+  // Spec: §13.10 — the dialog reads the layer when it opens, so a panel list
+  // older than the stored policy does not become the expectation.
+  it('opens on the policy the layer read reports rather than the panel’s copy', async () => {
+    const other = { signers: [{ issuer: 'https://accounts.acme.com', identity: 'scan-bot@acme.com' }] };
+    const sent = registryOf(
+      () => [opsLayer({ trust_requirements: [other] })],
+      () => ({ body: { layer: opsLayer() } }),
+    );
+    renderUpdate(opsLayer());
+    await waitFor(() => {
+      expect(requirementsField().value).toBe(`${fileOf([other])}\n`);
+    });
+    expect(screen.queryByTestId('trust-notice')).toBeNull();
+    setRequirements(fileOf([storedRequirement]));
+    fireEvent.click(screen.getByRole('button', { name: 'Save and reingest' }));
+    await waitFor(() => {
+      expect(writes(sent)).toHaveLength(1);
+    });
+    expect(writes(sent)[0].body.expected_trust_requirements).toEqual([other]);
+  });
+
+  // Spec: §13.10, §4.7.11 (Derived source binding) — the hand-written file
+  // an operator first registered with derives to the stored requirements, so
+  // it is no change: the control keeps Save changes, no trust member is sent,
+  // and the outcome names no cycle.
+  it('reads a hand-written file that derives to the stored policy as no change', async () => {
+    const sent = registryOf(
+      () => [opsLayer()],
+      () => ({ body: { layer: opsLayer() } }),
+    );
+    renderUpdate(opsLayer());
+    setRequirements(fileOf([{ signers: [{ issuer, identity }] }]));
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByText('Layer team-ops is updated.');
+    expect(screen.queryByText(/An ingest cycle/)).toBeNull();
+    for (const member of ['trust_mode', 'trust_requirements', 'trust_require_types', 'expected_trust_requirements']) {
+      expect(writes(sent)[0].body).not.toHaveProperty(member);
+    }
+  });
+
+  // Spec: §13.10 — where the layer object carries no repository, the dialog
+  // cannot derive the binding, so a changed list claims no cycle, and the
+  // outcome states the cycle from the registry's answer, which here holds the
+  // stored policy.
+  it('labels the save Save where it cannot derive, and states the cycle from the registry’s answer', async () => {
+    const noRepo = opsLayer({ repo: undefined });
+    registryOf(
+      () => [noRepo],
+      () => ({ body: { layer: noRepo } }),
+    );
+    renderUpdate(noRepo);
+    setRequirements(fileOf([{ signers: [{ issuer, identity }] }]));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByText('Layer team-ops is updated.');
+    expect(screen.queryByText(/An ingest cycle/)).toBeNull();
+  });
+
+  // Spec: §13.10 — the registry's refusal of a registration's policy holds
+  // the submit until the reader changes the policy, and a change to another
+  // field does not release it.
+  it('holds a refused registration until the policy changes', async () => {
+    stubWrites(() => ({
+      status: 400,
+      body: {
+        code: 'registry.invalid_argument',
+        message: 'layer trust policy: trust_mode is below the tenant trust floor’s mode require',
+      },
+    }));
+    renderRegister();
+    fillRegistration();
+    fireEvent.click(within(trustSection()).getByRole('radio', { name: 'warn' }));
+    setRequirements(fileOf([storedRequirement]));
+    fireEvent.click(screen.getByRole('button', { name: 'Register' }));
+    await waitFor(() => {
+      expect(answer().textContent).toContain('below the tenant trust floor');
+    });
+    fireEvent.change(screen.getByLabelText('Layer ID'), { target: { value: 'team-ops-2' } });
+    expect((screen.getByRole('button', { name: 'Register' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(answer().textContent).toContain('below the tenant trust floor');
+    fireEvent.click(within(trustSection()).getByRole('radio', { name: 'require' }));
+    expect((screen.getByRole('button', { name: 'Register' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  // Spec: §13.10 — a chosen file is read only up to 1 MiB.
+  it('refuses an uploaded file over 1 MiB and leaves the field as it was', async () => {
+    stubWrites(() => ({}));
+    renderUpdate(opsLayer());
+    const before = requirementsField().value;
+    const file = new File([new Uint8Array((1 << 20) + 1)], 'big.json', { type: 'application/json' });
+    fireEvent.change(screen.getByLabelText('Upload a file'), { target: { files: [file] } });
+    await screen.findByText(
+      'The chosen file is larger than 1 MiB, so it is not read. A requirements file is a few kilobytes.',
+    );
+    expect(requirementsField().value).toBe(before);
+  });
+
+  // Spec: §13.10 — a member named twice, in any letter case, is refused with
+  // a sentence and no code, because the file states no one value for it.
+  it('refuses a member named twice with a sentence and no code', () => {
+    stubWrites(() => ({}));
+    renderUpdate(opsLayer());
+    setRequirements(
+      '{"trust_requirements":[{"signers":[{"issuer":"https://accounts.acme.com","identity":"a@acme.com"}],' +
+        '"predicate_type":"https://slsa.dev/provenance/v1","predicate_type":null}]}',
+    );
+    expect(answer().textContent).toContain(
+      'trust_requirements[0] holds the member predicate_type more than once, so the file states no one value for it.',
+    );
+    expect(within(answer()).queryByRole('link')).toBeNull();
+    expect((screen.getByRole('button', { name: /^Save/ }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

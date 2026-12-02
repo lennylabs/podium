@@ -308,10 +308,10 @@ export function RegisterLayerForm({
         data-testid="register-form"
         onSubmit={submit}
         onChange={() => {
-          // The registry reads the policy against the registration's source,
-          // so a change to any field can answer its refusal of the policy.
+          // The registry's refusal of the policy stays until the reader
+          // changes the policy (§13.10); the Trust section's own controls
+          // drop it.
           setRefusal(null);
-          trust.clearRefusal();
           setEngaged(true);
         }}
         // Leaving a field is beginning too: the reader who tabs out of the

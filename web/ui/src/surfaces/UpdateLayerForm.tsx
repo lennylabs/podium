@@ -14,17 +14,18 @@
 // the submit says so.
 
 import type { FormEvent } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { SecretReveal, useSecretAcknowledgement } from "./SecretReveal";
 import { members, without } from "./members";
 import { RepoCredentialFields, TokenInput } from "./RegisterLayerForm";
 import { mayTake } from "./layerrights";
-import { TrustPolicySection, storedPolicy, useTrustPolicy } from "./TrustPolicySection";
+import { TrustPolicySection, policyChanged, storedPolicy, useTrustPolicy } from "./TrustPolicySection";
 import type { LayerCapabilities } from "../session";
 import { Badge, ErrorState, Modal } from "../components/primitives";
 import type { LayerRecord, LayerSecretResult, LayerUpdate } from "../api";
-import { updateLayer } from "../api";
+import { ApiError, listLayers, updateLayer } from "../api";
+import { constraintOf } from "../attestation";
 
 export function UpdateLayerForm({
   layer,
@@ -80,12 +81,47 @@ export function UpdateLayerForm({
     caps,
     subject,
   );
-  const trust = useTrustPolicy(storedPolicy(layer));
+  const trust = useTrustPolicy(storedPolicy(layer), {
+    sourceType: layer.source_type,
+    repo: layer.repo,
+  });
   const trustHeld = maySetTrust && trust.invalid;
-  const requestsCycle = maySetTrust && trust.changed;
-  // cycleRequested is whether the patch that was answered changed the policy,
-  // which the outcome states; the live value moves as the reader edits.
+  const cycle = maySetTrust ? trust.cycle : "no";
+  // cycleRequested is whether the registry's answer holds another policy than
+  // the one the section opened on, which is when the registry requests an
+  // ingest cycle (§4.7.11); the outcome states it from that answer rather
+  // than from the label's prediction.
   const [cycleRequested, setCycleRequested] = useState(false);
+  // §13.10: the dialog reads the layer when it opens, and again after a
+  // trust_requirements_changed refusal, so the expectation the patch carries
+  // is the registry's current one. The panel's list can be older than the
+  // dialog: a refused save reloads nothing, so reopening the dialog would
+  // otherwise send the same stale expectation again. A read that fails keeps
+  // the policy the panel held.
+  const mounted = useRef(true);
+  const { adopt } = trust;
+  const reread = (raced: boolean) => {
+    listLayers().then(
+      (layers) => {
+        const fresh = layers.find((candidate) => candidate.id === layer.id);
+        if (mounted.current && fresh !== undefined) {
+          adopt(storedPolicy(fresh), raced);
+        }
+      },
+      () => undefined,
+    );
+  };
+  const rereadRef = useRef(reread);
+  rereadRef.current = reread;
+  useEffect(() => {
+    mounted.current = true;
+    if (maySetTrust) {
+      rereadRef.current(false);
+    }
+    return () => {
+      mounted.current = false;
+    };
+  }, [maySetTrust]);
   // A patch carrying a rotation issues a fresh webhook secret on every call,
   // and the reveal presents that secret as shown once. A second patch sent
   // while the first is still open rotates again and replaces the value the
@@ -138,14 +174,14 @@ export function UpdateLayerForm({
     if (maySetTrust) {
       Object.assign(patch, trust.patch());
     }
-    const changesTrust = requestsCycle;
+    const opened = trust.opened;
     setPending(true);
     updateLayer(layer.id, patch).then(
       (next) => {
         setPending(false);
         setRefusal(null);
         setRepoSecret("");
-        setCycleRequested(changesTrust);
+        setCycleRequested(maySetTrust && policyChanged(opened, storedPolicy(next.layer)));
         setResult(next);
         onUpdated();
       },
@@ -154,7 +190,15 @@ export function UpdateLayerForm({
         setResult(null);
         // A refusal of the trust policy is stated under the requirements,
         // where the reader changes it; every other refusal keeps its place.
-        setRefusal(maySetTrust && trust.refuse(err) ? null : err);
+        const trustRefused = maySetTrust && trust.refuse(err);
+        setRefusal(trustRefused ? null : err);
+        if (
+          trustRefused &&
+          err instanceof ApiError &&
+          constraintOf(err.details) === "trust_requirements_changed"
+        ) {
+          reread(true);
+        }
       },
     );
   };
@@ -395,13 +439,22 @@ export function UpdateLayerForm({
           >
             {/* §4.7.11: an update that changes the trust policy requests an
                 ingest cycle of the layer, so the control names it. */}
-            {requestsCycle ? "Save and reingest" : "Save changes"}
+            {cycleLabel[cycle]}
           </button>
         </div>
       </form>
     </Modal>
   );
 }
+
+/** cycleLabel is the update control's label for whether saving requests an
+ * ingest cycle (§4.7.11). Where the section cannot derive the binding the
+ * registry compares, the label claims neither. */
+const cycleLabel = {
+  yes: "Save and reingest",
+  no: "Save changes",
+  unknown: "Save",
+} as const;
 
 /** credentialPatch is the credential half of the patch. §7.3.1 refuses
  * repo_token sent with clear_repo_credential, and a disabled input keeps the

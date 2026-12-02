@@ -4340,6 +4340,13 @@ label:has(> input:disabled) {
   margin: 0;
 }
 
+/* The notice of a section reset to the registry's policy is a statement the
+   reader acts on rather than a refusal, so it takes the text tone. */
+.trust-notice {
+  color: var(--ink);
+  font-weight: 600;
+}
+
 /* The file input stays in the Tab order and in the accessibility tree behind
    its label, which reads as a link. It is clipped rather than hidden, because
    a hidden input takes no keyboard focus, and the label draws the focus ring
