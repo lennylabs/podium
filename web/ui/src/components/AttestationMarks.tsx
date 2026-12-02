@@ -125,6 +125,7 @@ export function FailureStatement({
   constraint = '',
   requirement,
   href,
+  sentence,
   children,
 }: {
   code: string;
@@ -132,11 +133,15 @@ export function FailureStatement({
   requirement?: number;
   /** href is the troubleshooting section for the place the code appears. */
   href: string;
+  /** sentence replaces the attestation sentence for a failure whose code is
+   * no attestation check, such as a refused request, whose envelope message
+   * is the sentence that states it. */
+  sentence?: string;
   children?: ReactNode;
 }) {
   return (
     <div className="attest-reason" data-testid="attest-failure">
-      <p className="attest-fail">{failureSentence(code, constraint)}</p>
+      <p className="attest-fail">{sentence ?? failureSentence(code, constraint)}</p>
       {code !== '' && (
         <p className="attest-code">
           <a className="mono" href={href} target="_blank" rel="noreferrer">

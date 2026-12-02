@@ -960,24 +960,44 @@ export interface BreakGlass {
   approvers: string[];
 }
 
+/** MarkReset is the §4.7.11 mark reset a reingest carries. The registry
+ * applies it in the store write that claims the layer for the reingest, so it
+ * travels on the reingest request rather than on a request of its own.
+ * `toCommit` is the commit the reset records, and an empty value records none.
+ *
+ * Spec: §4.7.11 (Mark reset), §7.3.1 */
+export interface MarkReset {
+  toCommit: string;
+}
+
 /** reingestLayer runs the ingest pipeline for one layer. The request carries
- * a body only where the caller is overriding a freeze window, because the
- * endpoint reads break_glass, justification, and approvers there and reads
- * nothing from the body otherwise. */
-export function reingestLayer(id: string, breakGlass?: BreakGlass): Promise<IngestSummary> {
+ * a body only where the caller is overriding a freeze window or resetting the
+ * attestation mark, because the endpoint reads break_glass, justification,
+ * approvers, reset_attestation_mark, and to_commit there and reads nothing
+ * from the body otherwise. An empty commit is left out, because the registry
+ * refuses a to_commit it cannot read as a commit name. */
+export function reingestLayer(id: string, breakGlass?: BreakGlass, reset?: MarkReset): Promise<IngestSummary> {
   const path = `${paths.layers}/reingest${query({ id })}`;
-  if (breakGlass === undefined) {
+  if (breakGlass === undefined && reset === undefined) {
     return request<IngestSummary>(path, { ...write, method: 'POST' });
+  }
+  const body: Record<string, unknown> = {};
+  if (breakGlass !== undefined) {
+    body.break_glass = true;
+    body.justification = breakGlass.justification;
+    body.approvers = breakGlass.approvers;
+  }
+  if (reset !== undefined) {
+    body.reset_attestation_mark = true;
+    if (reset.toCommit !== '') {
+      body.to_commit = reset.toCommit;
+    }
   }
   return request<IngestSummary>(path, {
     ...write,
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      break_glass: true,
-      justification: breakGlass.justification,
-      approvers: breakGlass.approvers,
-    }),
+    body: JSON.stringify(body),
   });
 }
 

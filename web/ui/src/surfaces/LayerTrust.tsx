@@ -22,7 +22,19 @@ import {
   nextStep,
   requirementRole,
   roleText,
+  stepNamesReset,
 } from './trustfacts';
+
+/** ResetOffer is the mark reset control the trust detail draws beside a next
+ * step that names the reset. The row passes it only where the §13.10 rule
+ * admits the caller on the layer's reingest, and a caller it does not admit
+ * reads the command in the step alone. */
+export interface ResetOffer {
+  onOpen: () => void;
+  /** disabled is the §13.2.1 read-only marker, which disables the control
+   * the rule leaves present. */
+  disabled: boolean;
+}
 
 /** TrustCell is the Trust column's cell. The column header names the fact,
  * so the cell holds the mode alone, with no prefix. A failed last check adds
@@ -82,12 +94,12 @@ function trustSummary(layer: LayerRecord): string {
 /** LayerTrustDetail is the trust detail a row opens: the trust policy on one
  * side, and the last check with the visibility of a path-bootstrapped layer
  * on the other. */
-export function LayerTrustDetail({ layer, id }: { layer: LayerRecord; id: string }) {
+export function LayerTrustDetail({ layer, id, reset }: { layer: LayerRecord; id: string; reset?: ResetOffer }) {
   return (
     <section className="trust-detail" id={id} aria-label={`Trust detail for ${layer.id}`}>
       <TrustPolicy layer={layer} />
       <div className="trust-detail-col">
-        <LastCheck layer={layer} />
+        <LastCheck layer={layer} reset={reset} />
         <PendingVisibility layer={layer} />
       </div>
     </section>
@@ -223,8 +235,10 @@ function SignerText({ signer }: { signer: TrustSigner }) {
 
 /** LastCheck states the attestation record. A failure leads with its sentence
  * and its code, then the facts the record carries, then the next step that
- * `podium layer show` prints for the same status and constraint. */
-function LastCheck({ layer }: { layer: LayerRecord }) {
+ * `podium layer show` prints for the same status and constraint. A step that
+ * names the mark reset carries the reset control beside its command where the
+ * row offers one. */
+function LastCheck({ layer, reset }: { layer: LayerRecord; reset?: ResetOffer }) {
   const status = layer.attestation_status ?? '';
   const checkedAt = layer.attestation_checked_at ?? '';
   const commit = layer.attested_commit ?? '';
@@ -269,8 +283,24 @@ function LastCheck({ layer }: { layer: LayerRecord }) {
         </dl>
       )}
       {step !== '' && (
-        <p className="trust-note" data-testid="trust-next-step">
-          {step}
+        // The step is the text `podium layer show` prints, so it stands as
+        // its own run, and the control follows it in the same line.
+        <p className="trust-note">
+          <span data-testid="trust-next-step">{step}</span>
+          {reset !== undefined && stepNamesReset(step) && (
+            <>
+              {' '}
+              <button
+                type="button"
+                className="trust-reset"
+                aria-label={`Reset the attestation mark of ${layer.id}`}
+                disabled={reset.disabled}
+                onClick={reset.onOpen}
+              >
+                Reset the attestation mark
+              </button>
+            </>
+          )}
         </p>
       )}
       {/* Spec: §7.3.1. Under mode none no cycle writes the record, so a

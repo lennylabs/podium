@@ -113,7 +113,7 @@ function plainSegment(part: string): boolean {
  * in its https form and its `git@host:owner/repo` form, with no userinfo and
  * no port. */
 export function commitHref(layer: LayerRecord, commit: string): string {
-  if (layer.source_type !== 'git' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
+  if (layer.source_type !== 'git' || !fullCommitName(commit)) {
     return '';
   }
   const repo = layer.repo ?? '';
@@ -136,4 +136,90 @@ export function commitHref(layer: LayerRecord, commit: string): string {
  * rather than for lint, a collision, or another rule. */
 export function attestationDrops(rejected: IngestRejection[]): IngestRejection[] {
   return rejected.filter((rejection) => isAttestationCode(rejection.code));
+}
+
+/** fullCommit is a full lowercase hexadecimal Git object name: 40 digits
+ * under SHA-1 and 64 under SHA-256. */
+const fullCommit = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** fullCommitName reports whether a value is a full lowercase commit name.
+ * The registry also reads uppercase digits and stores the name in lowercase.
+ * The panel asks for the form the registry stores, so the value the reader
+ * typed is the value the record holds. */
+export function fullCommitName(value: string): boolean {
+  return fullCommit.test(value);
+}
+
+/** holdsAttestationRecord reports whether the layer object carries the
+ * §4.7.11 attestation record, which is what a mark reset clears. A layer no
+ * cycle has checked carries none, and the panel offers no reset there.
+ *
+ * Spec: §13.10 */
+export function holdsAttestationRecord(layer: LayerRecord): boolean {
+  return (
+    (layer.attestation_mark ?? '') !== '' ||
+    (layer.attested_commit ?? '') !== '' ||
+    (layer.attestation_status ?? '') !== ''
+  );
+}
+
+/** answersLineage reports whether the layer's source answers a lineage
+ * query, which is what lets a mark reset name a commit. The built-in `git`
+ * provider answers one, the built-in `local` provider does not, and the
+ * registry refuses `to_commit` for every source type other than `git`.
+ *
+ * Spec: §4.7.11 (Mark reset), §9.1 (Lineage query) */
+export function answersLineage(layer: Pick<LayerRecord, 'source_type'>): boolean {
+  return layer.source_type === 'git';
+}
+
+/** ResetVerdict is what the layer record read after a refused reset says
+ * about the reset: the record holds the values a reset writes and did not
+ * before (`applied`), the record reads as it did before the request
+ * (`unchanged`), or the record cannot tell the two apart (`unknown`). */
+export type ResetVerdict = 'applied' | 'unchanged' | 'unknown';
+
+/** AttestationMarkState is the part of the attestation record a reset
+ * writes: the mark, which it clears, and the attested commit, which it sets
+ * to the reset's commit or clears. */
+export type AttestationMarkState = Pick<LayerRecord, 'attestation_mark' | 'attested_commit'>;
+
+/** resetVerdict decides whether a refused reset took effect by comparing the
+ * layer record read before the request with the one read after the refusal.
+ * The registry applies the reset in the write that claims the layer, and
+ * some refusals, including `registry.invalid_argument` for a source
+ * configuration the layer lacks and `ingest.frozen` from a window that opens
+ * while the cycle runs, come after that write. The refusal code therefore
+ * does not settle it, and the record does. A record that already held the
+ * values a reset writes, a record that changed to other values, and a read
+ * that failed cannot tell an applied reset from one that was not, so they
+ * are `unknown`.
+ *
+ * Spec: §4.7.11 (Mark reset) */
+export function resetVerdict(
+  before: AttestationMarkState | undefined,
+  after: AttestationMarkState | undefined,
+  toCommit: string,
+): ResetVerdict {
+  if (before === undefined || after === undefined) {
+    return 'unknown';
+  }
+  const was = { mark: before.attestation_mark ?? '', commit: before.attested_commit ?? '' };
+  const now = { mark: after.attestation_mark ?? '', commit: after.attested_commit ?? '' };
+  if (was.mark === '' && was.commit === toCommit) {
+    return 'unknown';
+  }
+  if (now.mark === was.mark && now.commit === was.commit) {
+    return 'unchanged';
+  }
+  if (now.mark === '' && now.commit === toCommit) {
+    return 'applied';
+  }
+  return 'unknown';
+}
+
+/** stepNamesReset reports whether a next step names the mark reset, which is
+ * where the trust detail offers the reset control beside the command. */
+export function stepNamesReset(step: string): boolean {
+  return step.includes('reset the mark');
 }
