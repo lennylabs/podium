@@ -726,3 +726,23 @@ func TestContentCache_BucketFilesNeverTruncated(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §6.5 (Content cache) — a resource whose file name is 255 bytes, the
+// limit of the common file systems, is cached and read back: the temporary
+// file each write renames into place does not lengthen the name.
+func TestContentCache_LongResourceName(t *testing.T) {
+	t.Parallel()
+	name := "scripts/" + strings.Repeat("r", 255)
+	rec := cachedRecord("team/x", "---\ntype: agent\nversion: 1.0.0\n---\n", "body\n", map[string]string{name: "print('x')\n"})
+	s := cacheServer(t, t.TempDir(), "", "")
+	if err := s.cacheVerifiedRecord(rec); err != nil {
+		t.Fatalf("cacheVerifiedRecord: %v", err)
+	}
+	got, err := readCached(s, rec)
+	if err != nil {
+		t.Fatalf("readCached: %v", err)
+	}
+	if got.Resources[name] != "print('x')\n" {
+		t.Errorf("resources = %v, want %s", got.Resources, name)
+	}
+}

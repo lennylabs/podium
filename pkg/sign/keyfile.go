@@ -151,7 +151,9 @@ func WriteKeyFile(path string, kf KeyFile) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("sign: write key file %s: %w", path, err)
 	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	// A short fixed temporary name, so a key file whose name is near the file
+	// system's limit can still be written.
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return fmt.Errorf("sign: write key file %s: %w", path, err)
 	}

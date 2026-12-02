@@ -3728,7 +3728,10 @@ func writeFileAtomic(path string, data []byte) error {
 // writeFileAtomicIn is writeFileAtomic with the temporary file in tmpDir,
 // which must be on the file system of path so the rename stays atomic.
 func writeFileAtomicIn(tmpDir, path string, data []byte) error {
-	tmp, err := os.CreateTemp(tmpDir, "."+filepath.Base(path)+".*")
+	// The temporary name is short and fixed rather than derived from the
+	// target's, so a target whose name is near the file system's limit
+	// (255 bytes on the common ones) can still be written.
+	tmp, err := os.CreateTemp(tmpDir, ".tmp-*")
 	if err != nil {
 		return err
 	}
