@@ -24,10 +24,10 @@ export const layerAttestationTroubleshootingHref = `${docsHref}/signing-and-atte
 export const trustPolicyRefusalHref = `${docsHref}/signing-and-attestation/troubleshooting#a-refused-layer-trust-policy`;
 
 /** tenantFloorHref is the section of the tenant trust floor page that states
- * how the floor is read, how it is changed on each kind of registry, and what
- * the trust floor page shows. The trust floor page links its change
- * instructions there. */
-export const tenantFloorHref = `${docsHref}/signing-and-attestation/registry/tenant-floor#read-the-floor`;
+ * how the floor is set on a single-tenant and on a multi-tenant registry. The
+ * trust floor page links its change instructions there, under the label "How
+ * the floor is set". */
+export const tenantFloorHref = `${docsHref}/signing-and-attestation/registry/tenant-floor#set-the-floor`;
 
 /** errorCodesHref is the error code reference. The trust floor page links
  * the code of a refused read there, because a refused admin read is no

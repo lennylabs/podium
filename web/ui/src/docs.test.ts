@@ -93,16 +93,17 @@ describe('the troubleshooting links', () => {
 });
 
 // Spec: §13.10 (Trust floor). The trust floor page links its change
-// instructions to the section of the tenant floor page that states how the
-// floor is read and changed, and the code of a refused read to the error code
-// reference.
+// instructions, under "How the floor is set", to the section of the tenant
+// floor page that states how the floor is set on each kind of registry, and
+// the code of a refused read to the error code reference.
 describe('the trust floor page links', () => {
-  it('name a section of the tenant floor page that describes the page', () => {
+  it('name the section of the tenant floor page that states how the floor is set', () => {
     const base = `${docsHref}/signing-and-attestation/registry/tenant-floor#`;
     expect(tenantFloorHref.startsWith(base)).toBe(true);
     const section = sections(tenantFloor).get(tenantFloorHref.slice(base.length));
     expect(section).toBeDefined();
-    expect(section).toContain('### In the web UI');
+    expect(section).toContain('### On a single-tenant registry');
+    expect(section).toContain('### On a multi-tenant registry');
     expect(section).toContain('PATCH /v1/admin/tenants/{id}');
     expect(section).toContain('PODIUM_LAYER_TRUST_FLOOR_FILE');
   });

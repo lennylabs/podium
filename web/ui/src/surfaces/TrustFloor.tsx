@@ -58,7 +58,12 @@ export function TrustFloor({
   // Focus returns to the control that opened the dialog. Where the update
   // took that control's layer off the list, the control is gone and focus
   // would be left on the document body, so it moves to the list's heading.
+  // Where the re-read after the update failed, the list is gone with the
+  // floor, so focus moves to the retry the failure offers, or to the page's
+  // heading where it offers none.
+  const pageHeading = useRef<HTMLHeadingElement>(null);
   const listHeading = useRef<HTMLHeadingElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
   const owed = useRef(false);
   useEffect(() => {
     if (editing !== null || !owed.current) {
@@ -67,7 +72,7 @@ export function TrustFloor({
     owed.current = false;
     const held = document.activeElement;
     if (held === null || held === document.body) {
-      listHeading.current?.focus();
+      (listHeading.current ?? retry.current ?? pageHeading.current)?.focus();
     }
   }, [editing]);
   const reload = () => {
@@ -76,12 +81,14 @@ export function TrustFloor({
   };
   return (
     <section className="surface trust-floor" aria-label="Trust floor">
-      <h1>Trust floor</h1>
+      <h1 ref={pageHeading} tabIndex={-1}>
+        Trust floor
+      </h1>
       <p className="lead">
-        The minimum that the trust policy of every layer of this tenant meets, and the layers whose policy it makes
-        invalid. An operator sets the floor, and this page changes nothing.
+        The minimum that the trust policy of each layer of this tenant must meet, and the layers whose policy it makes
+        invalid. An operator sets the floor, and this page does not change it.
       </p>
-      {floor.error !== null && <ReadFailed error={floor.error} onRetry={reload} />}
+      {floor.error !== null && <ReadFailed error={floor.error} onRetry={reload} retryRef={retry} />}
       {floor.error === null && floor.value === null && <Loading label="Loading the trust floor." />}
       {floor.value !== null && (
         <div className="floor-grid">
@@ -130,13 +137,23 @@ function Value({ text, mono = true }: { text: string; mono?: boolean }) {
 /** ReadFailed states a refused or failed read as a sentence and, where the
  * response carried an envelope, its code, and offers the retry where the
  * condition clears on its own. The page then shows no floor and no layer. */
-function ReadFailed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+function ReadFailed({
+  error,
+  onRetry,
+  retryRef,
+}: {
+  error: unknown;
+  onRetry: () => void;
+  /** retryRef is where the page finds the retry when focus has nowhere else
+   * to go. */
+  retryRef: RefObject<HTMLButtonElement | null>;
+}) {
   const failure = readFailure(error);
   return (
     <div className="floor-failed" role="alert" data-testid="floor-failed">
       <FailureStatement code={failure.code} href={errorCodesHref} sentence={failure.sentence} />
       {failure.retryable && (
-        <button type="button" className="floor-retry" onClick={onRetry}>
+        <button type="button" ref={retryRef} className="floor-retry" onClick={onRetry}>
           Try again
         </button>
       )}

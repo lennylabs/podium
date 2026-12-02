@@ -283,7 +283,7 @@ describe('the floor', () => {
     );
     expect(change.textContent).not.toContain('PATCH');
     expect(within(change).getByRole('link', { name: 'How the floor is set' }).getAttribute('href')).toBe(
-      'https://lennylabs.github.io/podium/signing-and-attestation/registry/tenant-floor#read-the-floor',
+      'https://lennylabs.github.io/podium/signing-and-attestation/registry/tenant-floor#set-the-floor',
     );
   });
 
@@ -300,6 +300,19 @@ describe('the floor', () => {
     expect(change.textContent).toContain('An operator sets this floor; this page cannot change it.');
     expect(change.textContent).not.toContain('PATCH');
     expect(change.textContent).not.toContain('PODIUM_LAYER_TRUST_FLOOR_FILE');
+  });
+
+  // The lead states the floor as a minimum each layer must meet, because the
+  // page lists layers that do not meet it, and it says the page does not
+  // change the floor rather than that it changes nothing, because its
+  // Update policy control saves a layer's policy.
+  it('states the floor as a minimum the page does not change', async () => {
+    renderPage({ body: floor() }, { body: { layers: [] } });
+    await screen.findByTestId('floor-setting');
+    const lead = document.querySelector('.trust-floor .lead');
+    expect(lead?.textContent).toBe(
+      'The minimum that the trust policy of each layer of this tenant must meet, and the layers whose policy it makes invalid. An operator sets the floor, and this page does not change it.',
+    );
   });
 
   it('offers no control that changes the floor', async () => {
@@ -536,6 +549,45 @@ describe('the update control', () => {
     });
     expect(document.activeElement?.textContent).toBe('Layers the floor makes invalid');
   });
+
+  /** updateThenFail opens the update dialog, submits it, and presses Done,
+   * where the floor read answers the first time and then fails with
+   * `failure`, so the re-read after the update takes the list away. */
+  async function updateThenFail(failure: Stub): Promise<void> {
+    let reads = 0;
+    stubRegistry({
+      '/v1/layers/trust_floor': () => {
+        reads++;
+        return reads === 1 ? { body: floor([invalid('team-tools')]) } : failure;
+      },
+      '/v1/layers': { body: { layers: [layerRecord('team-tools')] } },
+      '/v1/layers/update': () => ({ body: { layer: layerRecord('team-tools', { trust_mode: 'warn' }) } }),
+    });
+    render(<TrustFloor caps={admin} subject="alice@acme.com" readOnly={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Update policy of team-tools' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit team-tools' });
+    fireEvent.submit(dialog.querySelector('form') as HTMLFormElement);
+    await screen.findByTestId('floor-failed');
+    const done = await screen.findByRole('dialog', { name: 'Layer updated' });
+    fireEvent.click(within(done).getByRole('button', { name: 'Done' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  }
+
+  // A re-read that fails after the update replaces the list with the
+  // failure, so the list's heading is gone too, and focus moves to the retry
+  // the failure offers rather than to the document body.
+  it('moves focus to the retry when the re-read after an update fails', async () => {
+    await updateThenFail({ status: 503, body: { code: 'registry.unavailable', message: 'down', retryable: true } });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Try again' }));
+  });
+
+  it('moves focus to the page heading when the failed re-read offers no retry', async () => {
+    await updateThenFail({ status: 403, body: { code: 'auth.forbidden', message: 'refused' } });
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Trust floor' }));
+  });
 });
 
 describe('a refused or failed read', () => {
@@ -711,6 +763,18 @@ describe("the layer panel's coverage link", () => {
     await screen.findByText('Loading the layers.');
     expect(screen.getByRole('heading', { level: 1, name: 'Layers' })).toBeTruthy();
     expect(screen.getByTestId('coverage-link').getAttribute('href')).toBe('#/layers/coverage');
+  });
+
+  // The "Layer panel" region names the panel with its rows, so a reader or a
+  // case that waits for it waits for the list. The heading and the link
+  // stand in a busy section that carries no such name until the list
+  // answers.
+  it('names no Layer panel region until the list answers', async () => {
+    stubRegistry({ '/v1/layers': { hangs: true } });
+    panel();
+    const loading = await screen.findByText('Loading the layers.');
+    expect(screen.queryByLabelText('Layer panel')).toBeNull();
+    expect(loading.closest('section')?.getAttribute('aria-busy')).toBe('true');
   });
 
   it('stands where the layer list failed', async () => {
