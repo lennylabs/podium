@@ -83,6 +83,13 @@
   --danger-bd: #f0c4b8;
   --on-danger: #ffffff;
   --ok: #3f8f66;
+  /* The ok wash and edge a verified attestation badge is drawn in, the ok
+     counterpart of the danger wash and edge above. The badge's text takes
+     its own deeper tone: `ok` is a mark colour, and on the wash it falls
+     short of the contrast small text needs, as it does on the rail. */
+  --ok-bg: #e7f3ea;
+  --ok-bd: #b9dcc6;
+  --ok-ink: #2f7a55;
   --scrim: rgba(20, 19, 15, 0.42);
   /* The raised card's shadow. It is a token because the dark theme deepens it
      against its darker ground. */
@@ -121,6 +128,9 @@
     --danger-bd: #5c2a1e;
     --on-danger: #14130f;
     --ok: #5fbf8f;
+    --ok-bg: rgba(95, 191, 143, 0.12);
+    --ok-bd: #2f5a45;
+    --ok-ink: #5fbf8f;
     --scrim: rgba(6, 8, 13, 0.62);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
   }
@@ -152,6 +162,9 @@
   --danger-bd: #5c2a1e;
   --on-danger: #14130f;
   --ok: #5fbf8f;
+  --ok-bg: rgba(95, 191, 143, 0.12);
+  --ok-bd: #2f5a45;
+  --ok-ink: #5fbf8f;
   --scrim: rgba(6, 8, 13, 0.62);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
@@ -6440,6 +6453,47 @@ a.overlap-id:hover {
   font-size: 14px;
   line-height: 1.55;
   color: var(--sec);
+}
+
+/* The attestation outcome badge. It is the one filled mark of the
+   attestation design: the lines around it take their structure from type,
+   spacing, and hairlines, so the outcome reads as the only box on the rail.
+   It is set in the UI face rather than the badge's mono, because it carries a
+   sentence rather than a token. The verified badge takes the ok wash, the
+   failed badge the danger wash, and the unchecked badge the neutral chip, so
+   an unchecked artifact reads as neither good nor bad (§13.10). */
+.outcome-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  background: var(--chip);
+  color: var(--sec);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.outcome-badge-verified {
+  background: var(--ok-bg);
+  border-color: var(--ok-bd);
+  color: var(--ok-ink);
+}
+
+.outcome-badge-failed {
+  background: var(--danger-bg);
+  border-color: var(--danger-bd);
+  color: var(--danger);
+}
+
+/* The short form a row in a list draws, tighter so it sits on the row's
+   line beside the type and the version. */
+.outcome-badge-short {
+  padding: 0 6px;
+  font-size: 11px;
 }
 
 /* The rail's similarity section: one line per fact, each led by the mark of
