@@ -17,3 +17,8 @@ export const attestationTroubleshootingHref = `${docsHref}/signing-and-attestati
  * is what `podium layer show` and `podium layer reingest` print. The layer
  * panel's trust detail and its reingest result link their codes here. */
 export const layerAttestationTroubleshootingHref = `${docsHref}/signing-and-attestation/troubleshooting#podium-layer-show-and-podium-layer-reingest`;
+
+/** trustPolicyRefusalHref is the troubleshooting section for a layer trust
+ * policy that a registration or an update is refused for, which the layer
+ * dialogs' Trust section links its refusals to. */
+export const trustPolicyRefusalHref = `${docsHref}/signing-and-attestation/troubleshooting#a-refused-layer-trust-policy`;

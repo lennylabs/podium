@@ -168,7 +168,7 @@ The registry applies the `registry.layers` list at every start. The start rewrit
 
 ## Layer trust policy
 
-Each layer carries a trust policy that states which signers' author attestations its content needs, and every ingest of a layer under `warn` or `require` verifies the layer's signatures against it, as [Layer trust policy](../../signing-and-attestation/registry/trust-policy) describes. The web UI's layer panel shows each layer's trust mode in its Trust column, and the policy and the last check in the layer's trust detail.
+Each layer carries a trust policy that states which signers' author attestations its content needs, and every ingest of a layer under `warn` or `require` verifies the layer's signatures against it, as [Layer trust policy](../../signing-and-attestation/registry/trust-policy) describes. The web UI's layer panel shows each layer's trust mode in its Trust column, and the policy and the last check in the layer's trust detail. Its register and edit dialogs set the policy in a Trust section, as [Set the policy in the web UI](../../signing-and-attestation/registry/trust-policy#set-the-policy-in-the-web-ui) describes.
 
 ---
 

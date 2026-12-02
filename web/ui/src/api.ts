@@ -845,6 +845,13 @@ export interface LayerRegistration {
    * reports either value (§7.3.1). */
   repo_username?: string;
   repo_token?: string;
+  /** trust_mode, trust_requirements, and trust_require_types set the
+   * §4.7.11 trust policy. The registration dialog carries each one only
+   * where the reader set it, so an unset mode stays empty and resolves to the
+   * default (§13.10). */
+  trust_mode?: string;
+  trust_requirements?: TrustRequirement[];
+  trust_require_types?: string[];
 }
 
 /** LayerSecretResult carries the one-time credential. A git source returns a
@@ -900,6 +907,17 @@ export interface LayerUpdate {
   repo_username?: string;
   repo_token?: string;
   clear_repo_credential?: boolean;
+  /** The trust policy members are applied by presence: a member the patch
+   * carries replaces the stored value, an empty list removes it, and an
+   * omitted member keeps it. A patch that carries one is checked against the
+   * tenant trust floor, so the update dialog carries only the members the
+   * reader changed. expected_trust_requirements names the requirements the
+   * dialog opened on, and the registry refuses the update when the layer no
+   * longer stores them (§7.3.1). */
+  trust_mode?: string;
+  trust_requirements?: TrustRequirement[];
+  trust_require_types?: string[];
+  expected_trust_requirements?: TrustRequirement[];
 }
 
 /** updateLayer patches one layer. A rotation returns the fresh HMAC secret

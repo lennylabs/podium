@@ -345,6 +345,12 @@ following properties of the record drive design work.
   a column of modes reads as text rather than as a column of pills, and a
   failure is a sentence first with its code under it, linked to the
   troubleshooting page. The next step is the text `podium layer show` prints.
+  The register and edit dialogs carry a Trust section with the same marks:
+  native radios for the mode, each with one line of help, a row of type
+  checkboxes, and a monospaced requirements field with its answer under it.
+  A valid file reads in the ok tone with its counts, and a refused one as the
+  failure sentence with its code under it, so the section draws no box of its
+  own beyond its inputs.
 
 Every operation below runs against the layer-management endpoints the CLI already
 drives, registered in `LayerEndpoint.Handler` (`pkg/registry/server/layers.go`)
