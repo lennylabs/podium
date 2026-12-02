@@ -41,10 +41,12 @@ type Layer struct {
 	Precedence int
 	// UserDefined marks a §7.3.1 user-defined layer. Its implicit users
 	// entry is the registrant's verified subject, so the evaluator matches
-	// that entry against the caller's subject alone (§4.6). A row of an ID
-	// that a visible admin-defined layer also contributes is not served from
-	// it (§4.6 Collisions, Read-time precedence).
+	// that entry against the caller's subject alone (§4.6).
 	UserDefined bool
+	// Owner is the stored owner of a user-defined layer. A caller whose
+	// verified subject equals it owns the layer, which then ranks above the
+	// admin-defined layers in that caller's resolution order (§4.6).
+	Owner string
 }
 
 // GroupResolver expands a layer's `groups:` filter into the set of

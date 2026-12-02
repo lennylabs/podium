@@ -428,10 +428,12 @@ References can pin versions in these forms:
 See [Skill versions](../authoring/frontmatter-reference#skill-versions).
 
 `load_artifact(id)` without a version pin resolves to the most recently
-ingested non-deprecated version visible to the caller. For session
+ingested non-deprecated version of the caller's serving layer, the
+highest-precedence layer the caller sees that holds the ID. For session
 consistency, the meta-tools accept a `session_id` argument. The first `latest`
-lookup within a session is recorded and reused for every later lookup of the
-same ID, so the host sees a consistent snapshot. A session belongs to one
+lookup within a session records the serving layer and the version, and every
+later lookup of the same ID reuses them, so the host sees a consistent
+snapshot. A session belongs to one
 tenant and one caller: another caller that sends the same `session_id` resolves
 `latest` on its own.
 

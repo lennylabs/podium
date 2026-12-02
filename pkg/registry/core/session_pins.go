@@ -135,14 +135,23 @@ type tenantPins struct {
 	index map[sessionKey]*list.Element
 }
 
-// pinEntry is one pin: the version a session resolved `latest` to, when a
-// lookup last recorded or reused it, and its element on the list of every
-// tenant.
-type pinEntry struct {
-	key     sessionKey
+// sessionCopy is the value of a pin: the serving layer and the version a
+// session's first `latest` lookup of an ID resolved to.
+//
+// Spec: §4.7.6
+type sessionCopy struct {
+	layer   string
 	version string
-	used    time.Time
-	global  *list.Element
+}
+
+// pinEntry is one pin: the copy and version a session resolved `latest` to,
+// when a lookup last recorded or reused it, and its element on the list of
+// every tenant.
+type pinEntry struct {
+	key    sessionKey
+	pinned sessionCopy
+	used   time.Time
+	global *list.Element
 }
 
 // newSessionPins returns an empty memo under b with its defaults applied.
@@ -159,34 +168,34 @@ func newSessionPins(b SessionPinBounds) *sessionPins {
 	return &sessionPins{bounds: b, tenants: map[string]*tenantPins{}, all: list.New()}
 }
 
-// lookup returns the pinned version for k and marks the pin used. It first
+// lookup returns the pinned copy for k and marks the pin used. It first
 // drops up to maxSweepPerCall idle pins of any tenant, so a quiet tenant's
 // pins leave the memo over the lookups that follow, and an idle pin of k is
 // reported absent and the lookup resolves `latest` afresh.
 //
 // Spec: §4.7.6
-func (p *sessionPins) lookup(k sessionKey) (string, bool) {
+func (p *sessionPins) lookup(k sessionKey) (sessionCopy, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.bounds.Clock.Now()
 	p.sweepLocked(now)
 	t := p.tenants[k.tenant]
 	if t == nil {
-		return "", false
+		return sessionCopy{}, false
 	}
 	el, ok := t.index[k]
 	if !ok {
-		return "", false
+		return sessionCopy{}, false
 	}
 	e := el.Value.(*pinEntry)
 	if p.idle(e, now) {
 		// The sweep stops at its per-call bound, so an idle pin it has not
 		// reached yet is dropped here rather than reused.
 		p.removeLocked(t, el)
-		return "", false
+		return sessionCopy{}, false
 	}
 	p.touchLocked(t, el, now)
-	return e.version, true
+	return e.pinned, true
 }
 
 // idle reports whether e went unused for longer than the idle timeout at now.
@@ -194,11 +203,11 @@ func (p *sessionPins) idle(e *pinEntry, now time.Time) bool {
 	return now.Sub(e.used) > p.bounds.IdleTimeout
 }
 
-// record pins k to ver, drops idle pins up to the sweep bound, and evicts the least recently
-// used pins of k's tenant beyond the limit.
+// record pins k to c, drops idle pins up to the sweep bound, and evicts the
+// least recently used pins of k's tenant beyond the limit.
 //
 // Spec: §4.7.6
-func (p *sessionPins) record(k sessionKey, ver string) {
+func (p *sessionPins) record(k sessionKey, c sessionCopy) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.bounds.Clock.Now()
@@ -209,10 +218,10 @@ func (p *sessionPins) record(k sessionKey, ver string) {
 		p.tenants[k.tenant] = t
 	}
 	if el, ok := t.index[k]; ok {
-		el.Value.(*pinEntry).version = ver
+		el.Value.(*pinEntry).pinned = c
 		p.touchLocked(t, el, now)
 	} else {
-		e := &pinEntry{key: k, version: ver, used: now}
+		e := &pinEntry{key: k, pinned: c, used: now}
 		e.global = p.all.PushFront(e)
 		t.index[k] = t.order.PushFront(e)
 	}

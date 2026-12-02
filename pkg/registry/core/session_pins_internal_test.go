@@ -29,10 +29,10 @@ func TestSessionPins_LimitPerTenantEvictsLeastRecentlyUsed(t *testing.T) {
 	t.Parallel()
 	c := clock.NewFrozen(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
 	p := newSessionPins(SessionPinBounds{Limit: 3, IdleTimeout: time.Hour, Clock: c})
-	p.record(pinKey("globex", "g"), "9.0.0")
+	p.record(pinKey("globex", "g"), sessionCopy{layer: "L", version: "9.0.0"})
 	for i := range 3 {
 		c.Advance(time.Second)
-		p.record(pinKey("acme", fmt.Sprint("s", i)), "1.0.0")
+		p.record(pinKey("acme", fmt.Sprint("s", i)), sessionCopy{layer: "L", version: "1.0.0"})
 	}
 	c.Advance(time.Second)
 	if _, ok := p.lookup(pinKey("acme", "s0")); !ok {
@@ -40,7 +40,7 @@ func TestSessionPins_LimitPerTenantEvictsLeastRecentlyUsed(t *testing.T) {
 	}
 	for i := 3; i < 1000; i++ {
 		c.Advance(time.Second)
-		p.record(pinKey("acme", fmt.Sprint("s", i)), "1.0.0")
+		p.record(pinKey("acme", fmt.Sprint("s", i)), sessionCopy{layer: "L", version: "1.0.0"})
 		if n := p.count("acme"); n > 3 {
 			t.Fatalf("after %d records acme holds %d pins, want at most 3", i+1, n)
 		}
@@ -58,14 +58,14 @@ func TestSessionPins_LimitPerTenantEvictsLeastRecentlyUsed(t *testing.T) {
 			t.Errorf("recent pin %s was evicted", s)
 		}
 	}
-	if v, ok := p.lookup(pinKey("globex", "g")); !ok || v != "9.0.0" {
+	if v, ok := p.lookup(pinKey("globex", "g")); !ok || v.version != "9.0.0" {
 		t.Errorf("globex pin = (%q, %v), want 9.0.0 kept", v, ok)
 	}
 
 	// A lookup refreshes recency: s997 is used, so the next record evicts s998.
 	p.lookup(pinKey("acme", "s997"))
 	c.Advance(time.Second)
-	p.record(pinKey("acme", "s1000"), "1.0.0")
+	p.record(pinKey("acme", "s1000"), sessionCopy{layer: "L", version: "1.0.0"})
 	if _, ok := p.lookup(pinKey("acme", "s997")); !ok {
 		t.Error("the pin a lookup used was evicted before an older one")
 	}
@@ -77,8 +77,8 @@ func TestSessionPins_IdleTimeout(t *testing.T) {
 	t.Parallel()
 	c := clock.NewFrozen(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
 	p := newSessionPins(SessionPinBounds{Limit: 100, IdleTimeout: time.Hour, Clock: c})
-	p.record(pinKey("acme", "a"), "1.0.0")
-	p.record(pinKey("acme", "b"), "1.0.0")
+	p.record(pinKey("acme", "a"), sessionCopy{layer: "L", version: "1.0.0"})
+	p.record(pinKey("acme", "b"), sessionCopy{layer: "L", version: "1.0.0"})
 	c.Advance(time.Hour)
 	if _, ok := p.lookup(pinKey("acme", "a")); !ok {
 		t.Fatal("a pin used exactly at the idle timeout was dropped")
@@ -87,13 +87,13 @@ func TestSessionPins_IdleTimeout(t *testing.T) {
 	if _, ok := p.lookup(pinKey("acme", "a")); ok {
 		t.Error("a pin idle past the timeout was reused")
 	}
-	p.record(pinKey("acme", "c"), "1.0.0")
+	p.record(pinKey("acme", "c"), sessionCopy{layer: "L", version: "1.0.0"})
 	if n := p.count("acme"); n != 1 {
 		t.Errorf("acme holds %d pins after a record, want 1 (idle b dropped)", n)
 	}
 
 	// A tenant whose last pin is dropped leaves the memo.
-	p.record(pinKey("globex", "g"), "1.0.0")
+	p.record(pinKey("globex", "g"), sessionCopy{layer: "L", version: "1.0.0"})
 	c.Advance(2 * time.Hour)
 	if _, ok := p.lookup(pinKey("globex", "g")); ok {
 		t.Error("globex's idle pin was reused")
@@ -114,7 +114,7 @@ func TestSessionPins_ConcurrentStaysWithinLimit(t *testing.T) {
 			tenant := []string{"acme", "globex"}[g%2]
 			for i := range 200 {
 				k := pinKey(tenant, fmt.Sprint(g, "-", i))
-				p.record(k, "1.0.0")
+				p.record(k, sessionCopy{layer: "L", version: "1.0.0"})
 				p.lookup(k)
 			}
 		})
@@ -136,9 +136,9 @@ func TestSessionPins_QuietTenantSweptByAnotherTenantsLookup(t *testing.T) {
 	c := clock.NewFrozen(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
 	p := newSessionPins(SessionPinBounds{Limit: 100_000, IdleTimeout: time.Hour, Clock: c})
 	for i := range 500 {
-		p.record(pinKey("acme", fmt.Sprint("s", i)), "1.0.0")
+		p.record(pinKey("acme", fmt.Sprint("s", i)), sessionCopy{layer: "L", version: "1.0.0"})
 	}
-	p.record(pinKey("globex", "g"), "1.0.0")
+	p.record(pinKey("globex", "g"), sessionCopy{layer: "L", version: "1.0.0"})
 	c.Advance(30 * time.Minute)
 	if _, ok := p.lookup(pinKey("globex", "g")); !ok {
 		t.Fatal("globex's pin within the timeout was dropped")
@@ -171,7 +171,7 @@ func TestSessionPins_SweepBoundedPerCall(t *testing.T) {
 	p := newSessionPins(SessionPinBounds{Limit: 100_000, IdleTimeout: time.Hour, Clock: c})
 	const idle = 3*maxSweepPerCall + 10
 	for i := range idle {
-		p.record(pinKey("acme", fmt.Sprint("s", i)), "1.0.0")
+		p.record(pinKey("acme", fmt.Sprint("s", i)), sessionCopy{layer: "L", version: "1.0.0"})
 	}
 	c.Advance(2 * time.Hour)
 	p.lookup(pinKey("globex", "probe"))

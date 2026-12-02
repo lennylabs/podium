@@ -366,6 +366,25 @@ From 0.8.0, the entity tag of a `load_artifact` response names the served copy: 
 - `load_artifact` takes a `layer` parameter and `artifacts:batchLoad` a `layer_pins` member, which load one layer's copy of an ID. A request selects a version 3 delivery record, which frames the serving layer, with the `X-Podium-Delivery-Record: 3` header or the `delivery_record: 3` body member. A 0.7.0 registry ignores both and serves version 2. The [HTTP API reference](../../reference/http-api#layer-qualified-loads) describes them.
 - `search_artifacts` results, `load_domain` notable entries, and batch items carry `layer`, and a `HEAD` of `load_artifact` carries `X-Podium-Layer` and `X-Podium-Artifact-Revision`. A client that rejects unknown members or headers accepts them.
 
+### Resolution of copies in several layers
+
+From 0.8.0, a load that names no layer serves the copy of the caller's serving layer when several layers hold one artifact ID. 0.7.0 resolved the version over the versions of every visible layer that held the ID, so the newest version of any of them was served. The order, highest first, is the caller's own user-defined layers, the admin-defined layers, every other user-defined layer the caller sees, and the rows an earlier release stored with no layer. [Copies of one ID in several layers](../content/layers#copies-of-one-id-in-several-layers) describes it.
+
+Only copies that a store already holds are affected, because ingest still refuses an artifact whose ID another layer holds. Such copies exist after a layer is restored while another layer published the ID in the meantime, after concurrent first ingests of two layers, and for IDs that a release before 0.6.0 admitted. For each such ID:
+
+- The owner of a personal layer that holds a copy is served that copy. Every other caller who sees an admin-defined layer that holds the ID is served the copy of the highest-precedence such layer, whatever version another layer holds.
+- Two admin-defined layers that hold one ID serve the copy of the layer with the higher order, or with the greater layer ID when both store one order.
+- A version resolves within the serving layer. A `latest` load serves that layer's newest version rather than the newest version of every visible layer, and a pinned version, range, or content hash that only another layer holds is answered with `registry.not_found`. A consumer that pins a version another layer holds names the layer: the `layer` parameter, a `layer_pins` entry, or a reference that ends in `@layer:<layer-ref>`.
+- A `latest` load warns about a deprecated newest version of the serving layer alone.
+- A session records the serving layer with the version. A session that started before the upgrade starts afresh, because the registry keeps session records in memory.
+- A tenant admin who loads with `as_admin` is served the admin copy ahead of another user's personal copy, and the admin's own personal copy ahead of both.
+- A registry that does not enforce visibility, which is one with no identity provider, one with `PODIUM_IDENTITY_PROVIDER=external`, or one in public mode, resolves every caller as anonymous, so no caller owns a layer, and ranks every user-defined layer below the admin-defined layers.
+- The `load_artifact` response, each batch item, and each sync-manifest entry carry `overrides`, the layers below the serving layer that the caller sees and that hold the ID. The entity tag covers `overrides`, so a cached response of such an ID is answered in full at its first revalidation after the upgrade, and again whenever a lower layer gains or loses the ID.
+- Search, `load_domain`, the catalog, the sync manifest, `dependents_of`, the dependency ranking signal, the scope preview, the visible storage figure, and the usage, overlap, and coverage reports read the serving copy. `dependents_of` and the ranking signal count an edge only when the layer that recorded it serves the declaring artifact, so the edges of an overridden copy no longer count. The coverage report counts an artifact served from the rows with no layer in `totals` and in no `layers` entry.
+- `podium sync` against a target whose lock names another layer for such an ID writes `<id>: served from <layer> (was <layer>)` on standard error and loads the new copy, and `podium-mcp` writes a similar line when the serving layer of a `latest` load changes.
+
+A rollback to 0.7.0 restores the backup the upgrade took, as [Rollback to 0.7.0](#rollback-to-070) describes, and with it the 0.7.0 resolution.
+
 ### Consumers of copies in several layers
 
 From 0.8.0, `podium-mcp`, `podium sync`, `podium verify`, `podium artifact show`, and the language SDKs handle an artifact ID that several layers hold. Every load asks the registry for a version 3 delivery record, which frames the serving layer, and a load that names a layer is bound to a record of that layer. [Copies in several layers](../../consuming/browsing-the-catalog#copies-in-several-layers) describes the behavior.

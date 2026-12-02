@@ -95,6 +95,13 @@ type BatchLoadEnvelope struct {
 	//
 	// Spec: §7.6.2 (Delivery record)
 	Layer string `json:"layer,omitempty"`
+	// Overrides lists the layers below the serving layer in the caller's
+	// resolution order that hold a copy of the ID, highest first. It is
+	// absent when no layer is overridden and on an entry that layer_pins
+	// names a layer for.
+	//
+	// Spec: §7.6.2 (Delivery record), §7.2 (Other response members)
+	Overrides []string `json:"overrides,omitempty"`
 	// DeliveryRecord is 3 on an ok entry that carries a version 3 record and
 	// absent on one that carries version 2 (§7.2 Delivery record version).
 	DeliveryRecord     int    `json:"delivery_record,omitempty"`
@@ -238,6 +245,7 @@ func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifac
 		Frontmatter:        string(res.Frontmatter),
 		SkillRaw:           string(res.SkillRaw),
 		Layer:              res.Layer,
+		Overrides:          res.Overrides,
 		Deprecated:         res.Deprecated,
 		ReplacedBy:         res.ReplacedBy,
 		DeprecationWarning: res.DeprecationWarning,
