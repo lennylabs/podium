@@ -222,13 +222,11 @@ func (r FloorReason) String() string {
 func FloorReasons(cfg store.LayerConfig, f store.TrustFloor, instances TrustInstances, def string) []FloorReason {
 	var out []FloorReason
 	raised := floorRaisesMode(cfg.TrustMode, f.Mode, def)
-	var unknown []signerPos
 	if raised {
 		if len(cfg.TrustRequirements) == 0 {
 			out = append(out, FloorReason{Constraint: ConstraintNoRequirements})
 		}
-		unknown = unknownInstanceSigners(cfg, instances)
-		for _, p := range unknown {
+		for _, p := range unknownInstanceSigners(cfg, instances) {
 			out = append(out, FloorReason{Constraint: ConstraintUnknownInstance, Requirement: p.req(), Signer: p.sig()})
 		}
 	}
@@ -241,16 +239,19 @@ func FloorReasons(cfg store.LayerConfig, f store.TrustFloor, instances TrustInst
 	for _, p := range signersOutsideFloor(cfg, f) {
 		out = append(out, FloorReason{Constraint: ConstraintSignerOutsideFloor, Requirement: p.req(), Signer: p.sig()})
 	}
-	// A cycle applies the other policy rules after the floor, and only to a
-	// policy that passed the requirement and instance rules, which report
-	// themselves above. CheckTrustPolicy's own requirement rule reads def,
-	// which is none here, and its instance rule finds no unconfigured
-	// certificate signer, so a refusal here is another rule.
-	if raised && len(cfg.TrustRequirements) > 0 && len(unknown) == 0 && CheckTrustPolicy(cfg, instances, def) != nil {
+	// policy_rule is its own case, reported beside no_requirements and
+	// unknown_instance rather than only where a cycle would reach the check.
+	// CheckTrustPolicy with every instance known and an empty default skips
+	// the two rules those cases report, so a refusal here is another rule.
+	if raised && CheckTrustPolicy(cfg, everyInstance, "") != nil {
 		out = append(out, FloorReason{Constraint: ConstraintPolicyRule})
 	}
 	return out
 }
+
+// everyInstance knows every Sigstore instance name, so CheckTrustPolicy
+// applies no instance rule under it.
+func everyInstance(string) bool { return true }
 
 // floorRaisesMode reports whether the floor raises the layer's mode: the
 // layer's trust_mode is empty, the floor's mode is warn or require, and the

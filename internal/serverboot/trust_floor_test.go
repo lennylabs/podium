@@ -222,7 +222,7 @@ func TestLogFloorInvalidLayers_FloorCases(t *testing.T) {
 	var lines []string
 	logf := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 	logFloorInvalidLayers(ctx, mem, []string{"acme", "globex"}, floors, nil, "", logf)
-	if len(lines) != 2 || !strings.Contains(lines[0], "layer raised (tenant acme) invalid (no_requirements)") ||
+	if len(lines) != 2 || !strings.Contains(lines[0], "layer raised (tenant acme) invalid (no_requirements, policy_rule)") ||
 		!strings.Contains(lines[1], "layer outside (tenant globex) invalid (signer_outside_floor (trust_requirements[0].signers[0]))") {
 		t.Errorf("start log:\n%s", strings.Join(lines, "\n"))
 	}

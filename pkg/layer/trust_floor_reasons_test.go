@@ -86,7 +86,10 @@ func TestFloorReasons_Cases(t *testing.T) {
 		{"every case in order", two("", []store.TrustSigner{otherInstance}, []store.TrustSigner{boundSigner(), keySigner}),
 			store.TrustFloor{Mode: "require", RequireTypes: []string{"hook"}, Signers: []store.TrustFloorSigner{owner}}, "",
 			`[{"constraint":"unknown_instance","requirement":0,"signer":0},{"constraint":"missing_required_type","type":"hook"},` +
-				`{"constraint":"signer_outside_floor","requirement":0,"signer":0},{"constraint":"signer_outside_floor","requirement":1,"signer":1}]`},
+				`{"constraint":"signer_outside_floor","requirement":0,"signer":0},{"constraint":"signer_outside_floor","requirement":1,"signer":1},` +
+				// The key signer's public_key is no PEM block, which breaks
+				// another policy rule.
+				`{"constraint":"policy_rule"}]`},
 		{"below, type, and signer", policy("none", keySigner), store.TrustFloor{Mode: "warn", RequireTypes: []string{"hook"}, Signers: []store.TrustFloorSigner{owner}}, "",
 			`[{"constraint":"below_floor","trust_mode":"none"},{"constraint":"missing_required_type","type":"hook"},{"constraint":"signer_outside_floor","requirement":0,"signer":0}]`},
 		{"no requirement before the type", policy(""), store.TrustFloor{Mode: "warn", RequireTypes: []string{"hook"}}, "",
