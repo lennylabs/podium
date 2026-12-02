@@ -1832,7 +1832,7 @@ HEAD /objects/{key}
 **Notes.**
 
 - The `presigned_url` a `load_artifact` response returns for the filesystem backend points here, in `large_resources` and in `manifest_body_url`.
-- The route serves a bundled resource to a caller who can see an artifact that bundles it.
+- The route serves a bundled resource to a caller who can see an artifact that bundles it. That includes a copy that another of the caller's layers overrides in a load without a `layer` parameter, because a load that names the copy's layer hands the caller its URLs.
 - It serves a manifest document to a caller who can see an artifact that serves that document through `manifest_body_url`: a skill's `SKILL.md`, or another type's stored `ARTIFACT.md`.
 - A key the caller can see no owner of is answered as a key that does not exist.
 - The S3 backend returns its own presigned URLs instead and does not use this route.

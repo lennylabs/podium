@@ -2125,15 +2125,19 @@ func ManifestBodyKey(doc []byte) string {
 // document it serves: the stored SKILL.md for a skill and the stored
 // ARTIFACT.md otherwise. The candidates are the caller's servable rows, so a
 // row the §4.1 removed-type rule or the §4.6 no-inheritance rule retires owns
-// nothing. Only documents above the inline cutoff are stored externally, so
-// the hash is computed for those alone.
+// nothing. The candidates include the rows of a copy that another of the
+// caller's layers overrides in a load without a layer (§4.6 Same-ID copies),
+// because the caller loads that copy, and is handed its URLs, by naming its
+// layer. Only documents above the inline cutoff are stored externally, so the
+// hash is computed for those alone.
 //
 // Spec: §13.12 filesystem backend, §4.1, §4.6.
 func (r *Registry) ResolveResourceOwner(ctx context.Context, id layer.Identity, key string) (string, bool) {
-	visible, err := r.visibleManifests(ctx, id)
+	view, err := r.callerView(ctx, id)
 	if err != nil {
 		return "", false
 	}
+	visible := view.rows
 	want := "sha256:" + key
 	for _, m := range visible {
 		for _, ref := range m.Resources {
