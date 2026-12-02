@@ -389,7 +389,6 @@ func TestLoadArtifact_RevalidationSkipsAdmission(t *testing.T) {
 	t.Parallel()
 	e := newAdmEnv(t, false)
 	rec := admObjectRow(t, e)
-	etag := `"` + rec.ContentHash + `"`
 
 	e.objects.failing.Store(true)
 	status, body, _ := e.request(t, http.MethodGet, "ops/r", nil)
@@ -402,6 +401,8 @@ func TestLoadArtifact_RevalidationSkipsAdmission(t *testing.T) {
 	if status != http.StatusOK || hdr.Get("X-Podium-Content-Hash") != rec.ContentHash {
 		t.Fatalf("HEAD = %d %q, want 200 with the stored hash", status, hdr.Get("X-Podium-Content-Hash"))
 	}
+	// Spec: §7.2 — the HEAD carries the entity tag a conditional GET sends.
+	etag := hdr.Get("ETag")
 	status, _, _ = e.request(t, http.MethodGet, "ops/r", map[string]string{"If-None-Match": etag})
 	if status != http.StatusNotModified {
 		t.Fatalf("matching conditional GET = %d, want 304", status)

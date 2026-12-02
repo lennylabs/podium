@@ -31,6 +31,7 @@ import (
 	"github.com/lennylabs/podium/pkg/scim"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/version"
 	"github.com/lennylabs/podium/pkg/webhook"
 )
 
@@ -688,6 +689,12 @@ type ArtifactDescriptor struct {
 	// entries per the §7.6.1 schema. Omitted on search results, which carry
 	// Frontmatter instead.
 	Summary string `json:"summary,omitempty"`
+	// Layer names the caller's serving layer of the artifact on a
+	// search_artifacts result and a load_domain notable entry, absent when
+	// the row records no layer.
+	//
+	// Spec: §5, §4.6 (Same-ID copies)
+	Layer string `json:"layer,omitempty"`
 }
 
 // SearchResponse is the common envelope for both search endpoints.
@@ -736,6 +743,10 @@ type LoadArtifactResponse struct {
 	Deprecated         bool   `json:"deprecated,omitempty"`
 	ReplacedBy         string `json:"replaced_by,omitempty"`
 	DeprecationWarning string `json:"deprecation_warning,omitempty"`
+	// DeliveryRecord is 3 on a response that carries a version 3 delivery
+	// record and absent on one that carries version 2 (§7.2 Delivery record
+	// version).
+	DeliveryRecord int `json:"delivery_record,omitempty"`
 	// DeliveryHash is the §4.7.10 digest over the record this response
 	// delivers. It is present on every response.
 	DeliveryHash string `json:"delivery_hash"`
@@ -744,7 +755,7 @@ type LoadArtifactResponse struct {
 	DeliverySignature string `json:"delivery_signature,omitempty"`
 	// ArtifactRevision is the §4.7.10 ingest time of the served version in
 	// the §7.2.1 timestamp layout. It is present on every response because
-	// DeliveryHash frames it, and it stays out of the §12 entity tag.
+	// DeliveryHash frames it, and the §7.2 entity tag covers it.
 	ArtifactRevision string `json:"artifact_revision"`
 	// PackageDigest is the §4.7.6 package digest the registry stores for the
 	// served version, absent when it stores none. It is a member the §4.7.10
@@ -1193,6 +1204,16 @@ func (s *Server) handleScopePreview(w http.ResponseWriter, r *http.Request) {
 // revalidation of a load that returns one (§7.2).
 const DeprecationWarningHeader = "X-Podium-Deprecation-Warning"
 
+// The §7.2 load_artifact headers. DeliveryRecordHeader is the request header
+// that selects the delivery record version; the others report, on a HEAD, the
+// serving layer and the served version's ingest time beside
+// X-Podium-Content-Hash and X-Podium-Version.
+const (
+	DeliveryRecordHeader   = "X-Podium-Delivery-Record"
+	LayerHeader            = "X-Podium-Layer"
+	ArtifactRevisionHeader = "X-Podium-Artifact-Revision"
+)
+
 func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 	varyByClient(w)
 	// §6.5: GET materializes; HEAD revalidates the MCP resolution cache by
@@ -1211,6 +1232,13 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "id is required")
 		return
 	}
+	// Spec: §7.2 (Load request) — id is a bare canonical ID, so a client
+	// sends a layer-qualified reference as its parts rather than in id.
+	if strings.Contains(id, "@") {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument",
+			"id must be a bare canonical ID: send the layer in layer and the version in version")
+		return
+	}
 	// spec: §4.7.2 — as_admin=1 requests the admin diagnostic visibility
 	// override. Gate it at the handler so a non-admin caller gets a 403
 	// auth.forbidden rather than a silent normal-visibility load; core
@@ -1222,9 +1250,13 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	recordVersion := headerRecordVersion(r.Header.Get(DeliveryRecordHeader))
 	ifNoneMatch := r.Header.Get("If-None-Match")
 	res, err := s.core.LoadArtifact(r.Context(), s.identity(r), id, core.LoadArtifactOptions{
 		Version: q.Get("version"),
+		// Spec: §7.2 (Load request) — a non-empty layer reads that layer's
+		// copy; an empty one is treated as absent.
+		Layer:   q.Get("layer"),
 		AsAdmin: asAdmin,
 		// Spec: §13.4 — a HEAD, and a GET the ETag branch below answers 304,
 		// return no content and are answered from the resolved row without
@@ -1234,7 +1266,7 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodHead {
 				return true
 			}
-			etag := validatorFor(res)
+			etag := validatorFor(res, recordVersion)
 			return etag != "" && strings.TrimSpace(ifNoneMatch) != "*" && ifNoneMatchHit(ifNoneMatch, etag) &&
 				res.DeprecationWarning == ""
 		},
@@ -1250,19 +1282,19 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeCoreError(w, r, err)
 		return
 	}
-	// §12 ETag caching of immutable artifact versions: the content hash is a
-	// strong validator for a resolved (id, version) pair, so it is published
-	// as the response ETag. A request that carries a matching If-None-Match is
-	// served 304 Not Modified with no body, letting the MCP client read its
-	// content-addressed cache instead of re-downloading the manifest body and
-	// re-presigning resources. The check runs for GET and HEAD alike and
-	// before any resource presigning so a revalidated hit avoids that work.
+	// Spec: §7.2 (Response caching) — the entity tag names the served copy
+	// and the record version the request asked for. A request that carries a
+	// matching If-None-Match is served 304 Not Modified with no body, letting
+	// the MCP client read its content-addressed cache instead of
+	// re-downloading the manifest body and re-presigning resources. The check
+	// runs for GET and HEAD alike and before any resource presigning so a
+	// revalidated hit avoids that work.
 	// Spec: §7.2 (Deprecation members) — a load that carries a §4.7.4 warning
 	// is answered in full even when the validator matches. The warning can
 	// change while the content hash does not, when a newer version is
 	// deprecated, and a 304 would let the consumer serve its cached record
 	// without it.
-	if etag := validatorFor(res); etag != "" {
+	if etag := validatorFor(res, recordVersion); etag != "" {
 		w.Header().Set("ETag", etag)
 		if ifNoneMatchHit(ifNoneMatch, etag) && res.DeprecationWarning == "" {
 			w.WriteHeader(http.StatusNotModified)
@@ -1277,6 +1309,12 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 		if res.Version != "" {
 			w.Header().Set("X-Podium-Version", res.Version)
 		}
+		// Spec: §7.2 (Load request) — the serving layer, absent for a row
+		// that records none, and the served version's ingest time.
+		if res.Layer != "" {
+			w.Header().Set(LayerHeader, res.Layer)
+		}
+		w.Header().Set(ArtifactRevisionHeader, res.ArtifactRevision)
 		// Spec: §7.2, §6.5 — the warning tells a revalidating consumer that
 		// its cached record does not carry the lifecycle signal of this load.
 		if res.DeprecationWarning != "" {
@@ -1303,10 +1341,14 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 		Attestations:       res.Attestations,
 		AttestationOutcome: res.AttestationOutcome,
 	}
+	// Spec: §7.2 (Delivery record version) — a version 3 response says so.
+	if recordVersion == version.DeliveryRecordV3 {
+		resp.DeliveryRecord = recordVersion
+	}
 	// Spec: §4.7.10 — attest the record before the manifest-body channel
 	// clears the inline document, because the record frames the served
 	// document whichever channel carries it.
-	deliveryHash, deliverySig, err := s.attestDelivery(r.Context(), res)
+	deliveryHash, deliverySig, err := s.attestDelivery(r.Context(), res, recordVersion)
 	if err != nil {
 		writeUnavailable(w, r, err)
 		return
@@ -1328,51 +1370,80 @@ func (s *Server) handleLoadArtifact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// validatorFor returns the HTTP validator a load_artifact response carries:
-// the content-hash ETag, on a full response, a HEAD, and a 304 alike. The
-// Revalidate predicate and the ETag branch both read it, so the §13.4
-// admission bypass is taken for a GET only when the ETag branch answers
-// 304. A change to the validator lands in both decisions at once.
+// validatorFor returns the entity tag of a load_artifact response that serves
+// res with a delivery record of recordVersion, on a full response, a HEAD,
+// and a 304 alike: the content hash followed by `+` and the fingerprint of the
+// per-copy members. The Revalidate predicate and the ETag branch both read it,
+// so the §13.4 admission bypass is taken for a GET only when the ETag branch
+// answers 304. A change to the validator lands in both decisions at once. A
+// revalidation whose attestation members could not be read, and a result with
+// no content hash, have no tag.
 //
-// Spec: §7.2, §13.4.
-//
-// Spec: §7.2 — the entity tag covers the attestation members: a response that
-// carries either appends a fingerprint of both to the content hash, so a
-// changed link or served outcome is answered in full.
-func validatorFor(res *core.LoadArtifactResult) string {
-	if res.ProvenanceUnavailable {
+// Spec: §7.2 (Response caching), §13.4
+func validatorFor(res *core.LoadArtifactResult, recordVersion int) string {
+	if res.ProvenanceUnavailable || res.ContentHash == "" {
 		return ""
 	}
-	etag := contentHashETag(res.ContentHash)
-	if etag == "" || (len(res.Attestations) == 0 && res.AttestationOutcome == nil) {
-		return etag
-	}
-	return strings.TrimSuffix(etag, `"`) + "+" + attestationFingerprint(res) + `"`
+	return `"` + res.ContentHash + "+" + responseFingerprint(res, recordVersion) + `"`
 }
 
-// attestationFingerprint is the first 32 hexadecimal digits of the SHA-256
-// digest of the JSON encoding of the attestation members as the response
-// serves them.
+// fingerprintMembers is the object whose JSON encoding the entity tag's
+// fingerprint digests: the members in the order §7.2 fixes, each as the
+// response serves it and null when the response omits it. Overrides is always
+// null here, because no response names an overridden layer yet.
+type fingerprintMembers struct {
+	DeliveryRecord     int                         `json:"delivery_record"`
+	Layer              *string                     `json:"layer"`
+	ArtifactRevision   *string                     `json:"artifact_revision"`
+	Overrides          []string                    `json:"overrides"`
+	Attestations       []core.AttestationReference `json:"attestations"`
+	AttestationOutcome *core.ServedOutcome         `json:"attestation_outcome"`
+}
+
+// responseFingerprint is the first 32 hexadecimal digits of the SHA-256 digest
+// of the per-copy members of a response that serves res with a delivery record
+// of recordVersion. Two copies that share a content hash differ in the layer
+// or the ingest time, so their tags differ; a record cached as version 2 and
+// revalidated by a request for version 3 differs in delivery_record.
 //
-// Spec: §7.2
-func attestationFingerprint(res *core.LoadArtifactResult) string {
-	b, _ := json.Marshal(struct {
-		Attestations       []core.AttestationReference `json:"attestations,omitempty"`
-		AttestationOutcome *core.ServedOutcome         `json:"attestation_outcome,omitempty"`
-	}{res.Attestations, res.AttestationOutcome})
+// Spec: §7.2 (Response caching)
+func responseFingerprint(res *core.LoadArtifactResult, recordVersion int) string {
+	m := fingerprintMembers{
+		DeliveryRecord:     recordVersion,
+		Layer:              presentString(res.Layer),
+		ArtifactRevision:   presentString(res.ArtifactRevision),
+		AttestationOutcome: res.AttestationOutcome,
+	}
+	if len(res.Attestations) > 0 {
+		m.Attestations = res.Attestations
+	}
+	// The members are strings, a number, and plain structs of strings and
+	// integers, which encoding/json always encodes, so Marshal returns no
+	// error.
+	b, _ := json.Marshal(m)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:16])
 }
 
-// contentHashETag formats a resolved content hash as a strong HTTP ETag
-// (a quoted opaque string). spec: §12 ETag caching of immutable artifact
-// versions. An empty hash yields an empty ETag so the caller skips the
-// header rather than emitting `""`.
-func contentHashETag(contentHash string) string {
-	if contentHash == "" {
-		return ""
+// presentString returns nil for a member the response omits and a pointer to
+// v otherwise, so the fingerprint encodes an omitted member as null.
+func presentString(v string) *string {
+	if v == "" {
+		return nil
 	}
-	return `"` + contentHash + `"`
+	return &v
+}
+
+// headerRecordVersion returns the delivery record version a load_artifact
+// request selects with the X-Podium-Delivery-Record header: version 3 for the
+// value 3 and version 2 for every other value, an absent header included.
+//
+// Spec: §7.2 (Delivery record version), §4.7.10
+func headerRecordVersion(v string) int {
+	if strings.TrimSpace(v) == "3" {
+		return version.DeliveryRecordV3
+	}
+	return version.DeliveryRecordV2
 }
 
 // ifNoneMatchHit reports whether an If-None-Match request header matches the
@@ -1719,6 +1790,7 @@ func descriptorOf(a core.ArtifactDescriptor) ArtifactDescriptor {
 		// notable entries; each is omitempty so it appears only where set.
 		Frontmatter: a.Frontmatter,
 		Summary:     a.Summary,
+		Layer:       a.Layer,
 	}
 }
 

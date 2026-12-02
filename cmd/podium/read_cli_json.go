@@ -21,13 +21,15 @@ import (
 // printing the raw body so output is never lost.
 
 // readSearchResult is one §7.6.1 `podium search --json` result:
-// {id, type, version, score, frontmatter}. The descriptive summary the
-// §3.2 sketch labels `summary` lives inside the frontmatter object's
-// `description` field.
+// {id, type, version, layer, score, frontmatter}, where layer is the serving
+// layer the registry names, absent when the row records none. The descriptive
+// summary the §3.2 sketch labels `summary` lives inside the frontmatter
+// object's `description` field.
 type readSearchResult struct {
 	ID          string         `json:"id"`
 	Type        string         `json:"type"`
 	Version     string         `json:"version"`
+	Layer       string         `json:"layer,omitempty"`
 	Score       float64        `json:"score"`
 	Frontmatter map[string]any `json:"frontmatter"`
 }
@@ -50,6 +52,7 @@ func emitSearchJSON(body []byte) {
 			ID          string  `json:"id"`
 			Type        string  `json:"type"`
 			Version     string  `json:"version"`
+			Layer       string  `json:"layer"`
 			Score       float64 `json:"score"`
 			Frontmatter string  `json:"frontmatter"`
 		} `json:"results"`
@@ -68,6 +71,7 @@ func emitSearchJSON(body []byte) {
 			ID:          r.ID,
 			Type:        r.Type,
 			Version:     r.Version,
+			Layer:       r.Layer,
 			Score:       r.Score,
 			Frontmatter: parseFrontmatterObject(r.Frontmatter),
 		})

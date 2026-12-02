@@ -617,6 +617,12 @@ type ArtifactDescriptor struct {
 	// notable entries per the §7.6.1 schema ({id, type, summary, source,
 	// folded_from}). Empty for search results, which carry Frontmatter.
 	Summary string
+	// Layer is the layer of the row the descriptor describes, which is the
+	// caller's serving layer of the artifact. Empty for a row that an earlier
+	// release stored with no layer.
+	//
+	// Spec: §5, §4.6 (Same-ID copies)
+	Layer string
 }
 
 // LoadDomainOptions are the optional knobs from §5.
@@ -1625,9 +1631,16 @@ type LoadArtifactResult struct {
 // "latest" per §4.7.6.
 type LoadArtifactOptions struct {
 	Version string
+	// Layer names the layer whose copy the load reads, a §4.6 layer-qualified
+	// read: the version resolves over that layer's servable rows alone, and a
+	// layer that does not exist, that the caller cannot see, or that holds no
+	// servable row of the ID meeting the pin answers ErrNotFound alike. Empty
+	// reads the copy of the caller's serving layer.
+	Layer string
 	// SessionID enables consistent latest resolution within a session
 	// (§4.7.6). The first latest lookup within a session is recorded
-	// and reused for all subsequent same-id lookups in the session.
+	// and reused for all subsequent same-id lookups in the session. A load
+	// that names a Layer neither reuses nor records the session's pin.
 	SessionID string
 	// AsAdmin requests the §4.7.2 admin diagnostic override: the read
 	// ignores per-layer visibility so an admin can inspect an artifact in
@@ -1660,6 +1673,13 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		ResolvedLayers: r.effectiveLayerComposition(ctx, id),
 	}
 	defer func() {
+		// Spec: §8.1 (Usage in audit events) — a load that names a layer
+		// records the named layer beside the serving one. The value is the
+		// caller's own request, so it reads the same whether the layer
+		// exists, is hidden, or serves the ID.
+		if opts.Layer != "" {
+			ev.Context["requested_layer"] = opts.Layer
+		}
 		if res != nil {
 			ev.ResultSize = 1
 			// §8.7 usage counts: a resolved load counts under the layer
@@ -1688,23 +1708,9 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	if err := CheckSessionID(opts.SessionID); err != nil {
 		return nil, err
 	}
-	// spec: §4.7.2 — an admin diagnostic load overrides per-layer
-	// visibility (the override is itself audited inside the helper);
-	// otherwise the read sees only the caller's effective view.
-	var visible []store.ManifestRecord
-	if opts.AsAdmin {
-		visible, err = r.adminVisibleManifests(ctx, id, artifactID)
-	} else {
-		visible, err = r.visibleManifests(ctx, id)
-	}
+	candidates, err := r.loadCandidates(ctx, id, artifactID, opts)
 	if err != nil {
 		return nil, err
-	}
-	candidates := make([]store.ManifestRecord, 0, 4)
-	for _, m := range visible {
-		if m.ArtifactID == artifactID {
-			candidates = append(candidates, m)
-		}
 	}
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
@@ -1810,8 +1816,12 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	// The pin is keyed by tenant and caller as well, and it is served only
 	// when byVersion, the caller's current view, still holds it; assemble
 	// then applies the scope and bridge checks to it as to any resolution.
+	//
+	// Spec: §4.7.6, §7.6.2 — a load that names a layer resolves within that
+	// layer and neither reuses nor records the session's pin.
 	sessionPin := r.sessionKeyFor(ctx, id, opts.SessionID, artifactID)
-	if pin.Kind == version.PinLatest && opts.SessionID != "" {
+	sessionLatest := pin.Kind == version.PinLatest && opts.SessionID != "" && opts.Layer == ""
+	if sessionLatest {
 		if pinned, ok := r.lookupSessionPin(sessionPin); ok {
 			if rec, ok := byVersion[pinned]; ok {
 				return assemble(rec)
@@ -1850,10 +1860,87 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	// §5: a load the bridge filter refuses resolves nothing, as a load of an
 	// ID that does not exist, so it leaves no session pin; a later ingest of
 	// another type is then the session's latest.
-	if pin.Kind == version.PinLatest && opts.SessionID != "" && !bridgeRefuses(ctx, rec) {
+	if sessionLatest && !bridgeRefuses(ctx, rec) {
 		r.recordSessionPin(sessionPin, resolved)
 	}
 	return assemble(rec)
+}
+
+// loadCandidates returns the servable rows of artifactID that a load resolves
+// its version over, narrowed by the caller's read scope. A load that names no
+// layer reads the caller's view: the rows of every visible layer, or of every
+// layer under the §4.7.2 admin diagnostic override, after the read-time
+// precedence. A load that names a layer reads that layer's rows alone.
+//
+// Spec: §4.6 (Same-ID copies), §4.7.2
+func (r *Registry) loadCandidates(ctx context.Context, id layer.Identity, artifactID string, opts LoadArtifactOptions) ([]store.ManifestRecord, error) {
+	if opts.Layer != "" {
+		return r.layerCandidates(ctx, id, artifactID, opts.Layer, opts.AsAdmin)
+	}
+	// spec: §4.7.2 — an admin diagnostic load overrides per-layer
+	// visibility (the override is itself audited inside the helper);
+	// otherwise the read sees only the caller's effective view.
+	var visible []store.ManifestRecord
+	var err error
+	if opts.AsAdmin {
+		visible, err = r.adminVisibleManifests(ctx, id, artifactID)
+	} else {
+		visible, err = r.visibleManifests(ctx, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]store.ManifestRecord, 0, 4)
+	for _, m := range visible {
+		if m.ArtifactID == artifactID {
+			candidates = append(candidates, m)
+		}
+	}
+	return candidates, nil
+}
+
+// layerCandidates returns the servable rows of artifactID in layerID for a
+// layer-qualified load, narrowed by the caller's read scope. It reads the key
+// range of layerID only after it has found the layer in the caller's view, so
+// a layer that does not exist and a layer the caller cannot see both return
+// no row and read no row, and the load answers both as a missing ID. Under the
+// §4.7.2 admin diagnostic override every layer is in the view, and the
+// override is audited before any row is read. No read-time precedence applies,
+// because the caller chose the copy.
+//
+// Spec: §4.6 (Layer-qualified reads), §4.7.2
+func (r *Registry) layerCandidates(ctx context.Context, id layer.Identity, artifactID, layerID string, asAdmin bool) ([]store.ManifestRecord, error) {
+	if asAdmin {
+		if err := r.authorizeVisibilityOverride(ctx, id, artifactID); err != nil {
+			return nil, err
+		}
+	} else if !r.layerInView(ctx, id, layerID) {
+		return nil, nil
+	}
+	rows, err := r.store.ListManifestsInLayers(ctx, r.TenantFor(ctx), []string{layerID}, artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	return applyReadScope(r.servableRows(ctx, rows), layer.ParseScopes(id.Scopes)), nil
+}
+
+// layerInView reports whether layerID is a layer of the caller's view. A §4.6
+// bypass view, and a registry whose store keeps no layer rows, admit every
+// layer, as visibleManifests does; otherwise the layer must be one of the
+// caller's effective layers.
+//
+// Spec: §4.6
+func (r *Registry) layerInView(ctx context.Context, id layer.Identity, layerID string) bool {
+	resolved := r.resolveLayers(ctx)
+	if id.IsPublic || r.unfiltered(resolved) {
+		return true
+	}
+	for _, l := range layer.EffectiveLayersWith(resolved, id, r.groupsFor(ctx)) {
+		if l.ID == layerID {
+			return true
+		}
+	}
+	return false
 }
 
 // lookupSessionPin returns the version the caller's session previously
@@ -2162,8 +2249,25 @@ func (r *Registry) visibleManifests(ctx context.Context, id layer.Identity) ([]s
 // itself audited" clause. OAuth read scopes (§6.3.1) still narrow the
 // surface, so a scoped admin token does not silently widen its read grant.
 func (r *Registry) adminVisibleManifests(ctx context.Context, id layer.Identity, target string) ([]store.ManifestRecord, error) {
-	if err := r.AdminAuthorize(ctx, id); err != nil {
+	if err := r.authorizeVisibilityOverride(ctx, id, target); err != nil {
 		return nil, err
+	}
+	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	rows := adminPrecedence(r.servableRows(ctx, all), r.resolveLayers(ctx))
+	return applyReadScope(rows, layer.ParseScopes(id.Scopes)), nil
+}
+
+// authorizeVisibilityOverride admits a §4.7.2 admin diagnostic read of target
+// and records admin.visibility_override before the read touches any row. A
+// caller without the admin role is refused with the AdminAuthorize error.
+//
+// Spec: §4.7.2
+func (r *Registry) authorizeVisibilityOverride(ctx context.Context, id layer.Identity, target string) error {
+	if err := r.AdminAuthorize(ctx, id); err != nil {
+		return err
 	}
 	r.emit(ctx, AuditEvent{
 		Type:    "admin.visibility_override",
@@ -2171,12 +2275,7 @@ func (r *Registry) adminVisibleManifests(ctx context.Context, id layer.Identity,
 		Target:  target,
 		Context: map[string]string{"override": "visibility"},
 	})
-	all, err := r.store.ListManifests(ctx, r.TenantFor(ctx))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	rows := adminPrecedence(r.servableRows(ctx, all), r.resolveLayers(ctx))
-	return applyReadScope(rows, layer.ParseScopes(id.Scopes)), nil
+	return nil
 }
 
 // applyReadScope narrows a visible-manifest set to the records the
@@ -2204,6 +2303,9 @@ func descriptorOf(m store.ManifestRecord) ArtifactDescriptor {
 		Version:     m.Version,
 		Description: m.Description,
 		Tags:        append([]string(nil), m.Tags...),
+		// Spec: §5 — each search result and notable entry names the layer
+		// of the row it describes.
+		Layer: m.Layer,
 		// spec: §5 / §7.6.1 — search_artifacts results carry the artifact's
 		// frontmatter block for the read-CLI/SDK JSON schema ({..., frontmatter}).
 		// Only the frontmatter metadata travels; the served bytes are the full

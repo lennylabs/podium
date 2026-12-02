@@ -10,11 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/store/storetest"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // newDeprecationServer stores team/a at 1.0.0 and, ingested later, a
@@ -38,7 +40,7 @@ func newDeprecationServer(t *testing.T) (*httptest.Server, string) {
 	reg := core.New(st, "default", []layer.Layer{{ID: "L", Precedence: 1, Visibility: layer.Visibility{Public: true}}})
 	ts := httptest.NewServer(server.New(reg).Handler())
 	t.Cleanup(ts.Close)
-	return ts, `"` + live + `"`
+	return ts, testharness.EntityTag(live, "L", version.FormatArtifactRevision(now.Add(-time.Hour)), version.DeliveryRecordV2)
 }
 
 func doLoad(t *testing.T, method, url, ifNoneMatch string) (*http.Response, map[string]any) {

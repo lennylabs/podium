@@ -1,22 +1,46 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
-// Spec: §7.2, §13.4 — the load_artifact validator is the bare content-hash
-// ETag, and it is empty for an empty content hash so the response carries no
-// ETag header.
-func TestValidatorFor_IsTheContentHashETag(t *testing.T) {
+// specTag computes the §7.2 entity tag from the literal JSON object the spec
+// text describes, independently of responseFingerprint.
+func specTag(contentHash, members string) string {
+	sum := sha256.Sum256([]byte(members))
+	return `"` + contentHash + "+" + hex.EncodeToString(sum[:])[:32] + `"`
+}
+
+// Spec: §7.2 (Response caching) — the entity tag is the content hash followed
+// by `+` and the first 32 hexadecimal digits of the SHA-256 digest of the JSON
+// object of delivery_record, layer, artifact_revision, overrides,
+// attestations, and attestation_outcome, in that order, with a member the
+// response omits as null. A result with no content hash carries no tag.
+func TestValidatorFor_IsTheSpecEntityTag(t *testing.T) {
 	t.Parallel()
 	const h = "sha256:abc"
-	if got := validatorFor(&core.LoadArtifactResult{ContentHash: h}); got != contentHashETag(h) || got == "" {
-		t.Errorf("validatorFor = %q, want %q", got, contentHashETag(h))
+	res := &core.LoadArtifactResult{ContentHash: h, Layer: "team-finance", ArtifactRevision: "2025-01-01T00:00:00.000000Z"}
+	want := specTag(h, `{"delivery_record":2,"layer":"team-finance","artifact_revision":"2025-01-01T00:00:00.000000Z","overrides":null,"attestations":null,"attestation_outcome":null}`)
+	if got := validatorFor(res, version.DeliveryRecordV2); got != want {
+		t.Errorf("version 2 tag = %s, want %s", got, want)
 	}
-	if got := validatorFor(&core.LoadArtifactResult{}); got != "" {
+	want3 := specTag(h, `{"delivery_record":3,"layer":"team-finance","artifact_revision":"2025-01-01T00:00:00.000000Z","overrides":null,"attestations":null,"attestation_outcome":null}`)
+	if got := validatorFor(res, version.DeliveryRecordV3); got != want3 {
+		t.Errorf("version 3 tag = %s, want %s", got, want3)
+	}
+	// A row that records no layer omits the member, which the tag reads as
+	// null, and an empty attestation list is omitted as well.
+	bare := &core.LoadArtifactResult{ContentHash: h, ArtifactRevision: "1970-01-01T00:00:00.000000Z", Attestations: []core.AttestationReference{}}
+	wantBare := specTag(h, `{"delivery_record":2,"layer":null,"artifact_revision":"1970-01-01T00:00:00.000000Z","overrides":null,"attestations":null,"attestation_outcome":null}`)
+	if got := validatorFor(bare, version.DeliveryRecordV2); got != wantBare {
+		t.Errorf("tag of a row with no layer = %s, want %s", got, wantBare)
+	}
+	if got := validatorFor(&core.LoadArtifactResult{}, version.DeliveryRecordV2); got != "" {
 		t.Errorf("validatorFor with no content hash = %q, want empty", got)
 	}
 }
@@ -26,12 +50,48 @@ func TestValidatorFor_IsTheContentHashETag(t *testing.T) {
 func TestDeliveryRecordOf_FramesTheArtifactRevision(t *testing.T) {
 	t.Parallel()
 	res := &core.LoadArtifactResult{ID: "team/x", ArtifactRevision: "2026-01-02T03:04:05.000006Z"}
-	if got := deliveryRecordOf(res).ArtifactRevision; got != res.ArtifactRevision {
+	if got := deliveryRecordOf(res, version.DeliveryRecordV2).ArtifactRevision; got != res.ArtifactRevision {
 		t.Errorf("ArtifactRevision = %q, want %q", got, res.ArtifactRevision)
 	}
 	other := *res
 	other.ArtifactRevision = "2026-01-02T03:04:05.000007Z"
-	if version.DeliveryHash(deliveryRecordOf(res)) == version.DeliveryHash(deliveryRecordOf(&other)) {
+	if version.DeliveryHash(deliveryRecordOf(res, version.DeliveryRecordV2)) == version.DeliveryHash(deliveryRecordOf(&other, version.DeliveryRecordV2)) {
 		t.Error("two revisions produced one delivery hash")
+	}
+}
+
+// Spec: §4.7.10 — a version 3 record frames the serving layer, so the
+// delivery hashes of two copies that differ only in their layer differ under
+// version 3 and agree under version 2.
+func TestDeliveryRecordOf_Version3FramesTheLayer(t *testing.T) {
+	t.Parallel()
+	a := &core.LoadArtifactResult{ID: "team/x", Layer: "team-finance", ContentHash: "sha256:c"}
+	b := *a
+	b.Layer = "alice-personal"
+	if rec := deliveryRecordOf(a, version.DeliveryRecordV3); rec.Layer != "team-finance" || rec.RecordVersion != version.DeliveryRecordV3 {
+		t.Errorf("record = %+v, want layer team-finance at version 3", rec)
+	}
+	if version.DeliveryHash(deliveryRecordOf(a, version.DeliveryRecordV3)) == version.DeliveryHash(deliveryRecordOf(&b, version.DeliveryRecordV3)) {
+		t.Error("two layers produced one version 3 delivery hash")
+	}
+	if version.DeliveryHash(deliveryRecordOf(a, version.DeliveryRecordV2)) != version.DeliveryHash(deliveryRecordOf(&b, version.DeliveryRecordV2)) {
+		t.Error("a version 2 delivery hash changed with the layer")
+	}
+}
+
+// Spec: §7.2 (Delivery record version) — the header value 3 selects version
+// 3, and every other value, an absent header included, selects version 2.
+// The batch member selects version 3 only for the number 3.
+func TestRecordVersionSelection(t *testing.T) {
+	t.Parallel()
+	for v, want := range map[string]int{"3": 3, " 3 ": 3, "": 2, "2": 2, "4": 2, "3.0": 2, "three": 2} {
+		if got := headerRecordVersion(v); got != want {
+			t.Errorf("headerRecordVersion(%q) = %d, want %d", v, got, want)
+		}
+	}
+	for raw, want := range map[string]int{"3": 3, "3.0": 3, "": 2, "null": 2, "2": 2, `"3"`: 2, "[3]": 2, "true": 2} {
+		if got := bodyRecordVersion([]byte(raw)); got != want {
+			t.Errorf("bodyRecordVersion(%s) = %d, want %d", raw, got, want)
+		}
 	}
 }
