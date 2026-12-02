@@ -258,3 +258,20 @@ func TestCheckReviewedPlan(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §13.4 — the plan is ordered by layer before artifact ID: the two
+// covered rows of this plan sort one way by layer and the other way by
+// artifact ID, and the golden digest, computed outside Go from the framing
+// rules, frames org/alpha before zeta/aaron.
+func TestPlanDigest_GoldenOrdersByLayer(t *testing.T) {
+	h, rows := goldenPlan()
+	rows = append([]rehashRow{{
+		rec:   store.ManifestRecord{TenantID: "acme", Layer: "zeta", ArtifactID: "aaron", Version: "1.0.0", ContentHash: "sha256:" + strings.Repeat("5", 64)},
+		class: classBodyUnavailable,
+	}}, rows[2])
+	got, covered := planDigest(h, canonicalPlan(rows))
+	const want = "sha256:b6e62653e326a6da1e49bbfc11c544c5d84c8397d4c4a689a31c66d8e55285cf"
+	if got != want || covered != 2 {
+		t.Errorf("planDigest = %s over %d, want %s over 2", got, covered, want)
+	}
+}
