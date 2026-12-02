@@ -219,3 +219,35 @@ func TestFloorReason_String(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §7.3.1 (Trust floor read), §4.7.11 (Policy that became invalid) —
+// policy_rule is its own case under a mode the floor raises, so it is
+// listed beside no_requirements and unknown_instance when the policy also
+// breaks another policy rule: a policy with no requirement that lists a
+// type, and a git layer whose signer names an unconfigured instance and
+// that sets trust_layer_root. The same git layer with a public-good signer
+// is listed with policy_rule alone.
+func TestFloorReasons_PolicyRuleBesideRaisedCases(t *testing.T) {
+	t.Parallel()
+	floor := store.TrustFloor{Mode: "warn"}
+	noReq := store.LayerConfig{ID: "a", SourceType: "local", TrustRequireTypes: []string{"hook"}}
+	gone := boundSigner()
+	gone.Instance = "gone"
+	rooted := policy("", gone)
+	rooted.TrustLayerRoot = "sub"
+	control := policy("", boundSigner())
+	control.TrustLayerRoot = "sub"
+	for _, tc := range []struct {
+		name string
+		cfg  store.LayerConfig
+		want string
+	}{
+		{"no requirement and a listed type", noReq, `[{"constraint":"no_requirements"},{"constraint":"policy_rule"}]`},
+		{"unconfigured instance and a git trust_layer_root", rooted, `[{"constraint":"unknown_instance","requirement":0,"signer":0},{"constraint":"policy_rule"}]`},
+		{"public-good signer and a git trust_layer_root", control, `[{"constraint":"policy_rule"}]`},
+	} {
+		if got := reasonsJSON(t, layer.FloorReasons(tc.cfg, floor, nil, "none")); got != tc.want {
+			t.Errorf("%s: FloorReasons = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
