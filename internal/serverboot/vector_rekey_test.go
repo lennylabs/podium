@@ -100,6 +100,34 @@ func TestVectorOutbox_WriteReleasesTheOldID(t *testing.T) {
 	}
 }
 
+// Spec: §8.4, §13.4 (Key migrations) — a removed version whose re-key entry
+// cannot be read, or whose old ID cannot be deleted, defers its tenant's
+// purge, which keeps the entry for the next sweep.
+func TestStoreRetention_RemovalPurgeDefersOnEntryFailures(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ name, storeFail, vecFail string }{
+		{"entry read", "rekey", ""},
+		{"old ID delete", "", "delete-old"},
+	} {
+		vec := vectortest.NewManaged(8)
+		st := rekeyStore(t, vec, [2]string{"live", "live/removed"})
+		if tc.vecFail != "" {
+			vec.Fail[tc.vecFail] = errors.New("backend down")
+		}
+		if err := st.SoftDeleteArtifacts(ctx, "t", "live", []string{"live/removed"}, time.Now().Add(-2*time.Hour), ""); err != nil {
+			t.Fatal(err)
+		}
+		deferred := 0
+		now := time.Now().UTC().Add(time.Hour)
+		storeRetention{st: retentionFaults{Store: st, fail: tc.storeFail}, vec: vec, layerWindow: time.Minute,
+			onDeferred: func() { deferred++ }, now: func() time.Time { return now }}.runOnce(ctx)
+		pending, _ := st.VectorRekeyPending(ctx, "t", "live", "live/removed", "1.0.0")
+		if deferred != 1 || !pending {
+			t.Errorf("%s: deferrals %d, entry kept %v; want the purge deferred and the entry kept", tc.name, deferred, pending)
+		}
+	}
+}
+
 // Spec: §8.4, §13.4 (Key migrations) — the purge of an unregistered layer
 // deletes the old IDs of its own entries and removes those entries, and
 // deletes no other old ID; the purge of a removed artifact deletes the old

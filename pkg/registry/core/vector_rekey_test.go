@@ -231,6 +231,80 @@ func (s failingRekeyStore) EnqueueVectorPending(ctx context.Context, p store.Vec
 	return s.Memory.EnqueueVectorPending(ctx, p)
 }
 
+func (s failingRekeyStore) FinishVectorRekey(ctx context.Context, e store.VectorRekeyEntry) (bool, bool, error) {
+	if s.fail == "finish" {
+		return false, false, errRekeyStore
+	}
+	return s.Memory.FinishVectorRekey(ctx, e)
+}
+
+func (s failingRekeyStore) VectorRekeyPending(ctx context.Context, tenantID, layerID, artifactID, version string) (bool, error) {
+	if s.fail == "pending" {
+		return false, errRekeyStore
+	}
+	return s.Memory.VectorRekeyPending(ctx, tenantID, layerID, artifactID, version)
+}
+
+// Spec: §13.4 (Key migrations) — the drain's steps around a removed row fail
+// as the others do: the old-ID delete of an entry whose row is gone, the
+// removal of the entry, and the delete of a moved vector whose row went
+// during the move each count as a failure; a cancelled pass stops before its
+// next entry; and a write whose entry read fails, or whose DOMAIN.md old-ID
+// delete fails, fails the re-embed.
+func TestDrainVectorRekey_RemovalFailures(t *testing.T) {
+	gone := newRekeyFixtureDeprecated(t, []string{"a"}, []string{"a"})
+	if _, err := gone.st.PurgeDeprecatedManifests(gone.ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	gone.vec.Fail["delete-old"] = errors.New("backend down")
+	dropFail, _ := gone.reg.DrainVectorRekey(gone.ctx, 0, time.Minute)
+
+	finish := newRekeyFixture(t, []string{"a"})
+	finishReg := core.New(failingRekeyStore{Memory: finish.st, fail: "finish"}, "t", pubLayer).WithVectorSearch(finish.vec, scriptedEmbedder{dim: rekeyDim})
+	finishFail, _ := finishReg.DrainVectorRekey(finish.ctx, 0, time.Minute)
+	dropFinish := newRekeyFixtureDeprecated(t, []string{"a"}, []string{"a"})
+	if _, err := dropFinish.st.PurgeDeprecatedManifests(dropFinish.ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	dropFinishReg := core.New(failingRekeyStore{Memory: dropFinish.st, fail: "finish"}, "t", pubLayer).WithVectorSearch(dropFinish.vec, scriptedEmbedder{dim: rekeyDim})
+	dropFinishFail, _ := dropFinishReg.DrainVectorRekey(dropFinish.ctx, 0, time.Minute)
+
+	moved := newRekeyFixtureDeprecated(t, []string{"a"}, []string{"a"})
+	moved.vec.Fail["delete"] = errors.New("backend down")
+	moved.vec.BeforeMove = func() {
+		moved.vec.BeforeMove = nil
+		if _, err := moved.st.PurgeDeprecatedManifests(moved.ctx, time.Now()); err != nil {
+			t.Error(err)
+		}
+	}
+	movedFail, _ := moved.reg.DrainVectorRekey(moved.ctx, 0, 0)
+
+	cancelled := newRekeyFixture(t, []string{"a"})
+	ctx, cancel := context.WithCancel(cancelled.ctx)
+	cancel()
+	stopped, stopErr := cancelled.reg.DrainVectorRekey(ctx, 0, time.Minute)
+
+	pending := newRekeyFixture(t, []string{"a"})
+	pendingReg := core.New(failingRekeyStore{Memory: pending.st, fail: "pending"}, "t", pubLayer).WithVectorSearch(pending.vec, scriptedEmbedder{dim: rekeyDim})
+	pendingRes, perr := pendingReg.Reembed(pending.ctx, core.ReembedOptions{})
+
+	domain := newRekeyFixture(t, nil)
+	if err := domain.st.PutDomain(domain.ctx, store.DomainRecord{TenantID: "t", Layer: "L", Path: "fin",
+		Raw: []byte("---\ndescription: finance\n---\n")}, ""); err != nil {
+		t.Fatal(err)
+	}
+	domain.vec.Fail["delete-old"] = errors.New("backend down")
+	domainRes, derr := domain.reg.Reembed(domain.ctx, core.ReembedOptions{})
+
+	got := fmt.Sprintf("drop=%d finish=%d drop finish=%d moved=%d cancelled=%+v %v pending=%d %v domain=%d %v",
+		dropFail.Failed, finishFail.Failed, dropFinishFail.Failed, movedFail.Failed, stopped, stopErr,
+		len(pendingRes.Failed), perr, len(domainRes.Failed), derr)
+	want := "drop=1 finish=1 drop finish=1 moved=1 cancelled={Moved:0 Queued:0 Dropped:0 Failed:0} <nil> pending=1 <nil> domain=1 <nil>"
+	if got != want {
+		t.Errorf("removal failures: %s, want %s", got, want)
+	}
+}
+
 func (s failingRekeyStore) GetManifest(ctx context.Context, tenantID, layerID, artifactID, version string) (store.ManifestRecord, error) {
 	if s.fail == "get" {
 		return store.ManifestRecord{}, errRekeyStore
