@@ -63,7 +63,7 @@ A multi-tenant registry refuses to start when `trust_floor` or `PODIUM_LAYER_TRU
 
 ### Check that it worked
 
-The response of the tenant update lists in `invalid_layers` each layer of the tenant that the new floor makes invalid, with the rule it breaks. Each start logs such a layer with every reason the floor makes its policy invalid. [Read the floor](#read-the-floor) lists the same layers at any time. `podium layer show <id>` of such a layer shows the status `ingest.attestation_policy_invalid` after its next cycle.
+The response of the tenant update lists in `invalid_layers` each layer of the tenant whose trust policy is invalid under the new floor, with the rule it breaks, including a layer whose policy is invalid for a reason other than the floor. Each start logs each layer whose policy the floor makes invalid, with every reason. [Read the floor](#read-the-floor) lists at any time the layers whose policy the floor makes invalid, and leaves out a layer that is invalid only under another rule. `podium layer show <id>` of such a layer shows the status `ingest.attestation_policy_invalid` after its next cycle.
 
 ---
 
@@ -96,7 +96,10 @@ A tenant admin reads the floor of the tenant, and the layers whose policy it mak
       {"constraint": "below_floor", "trust_mode": "none"},
       {"constraint": "missing_required_type", "type": "hook"}
     ]},
-    {"id": "team-tools", "declared": false, "reasons": [{"constraint": "no_requirements"}]}
+    {"id": "team-tools", "declared": false, "reasons": [
+      {"constraint": "no_requirements"},
+      {"constraint": "missing_required_type", "type": "hook"}
+    ]}
   ]
 }
 ```

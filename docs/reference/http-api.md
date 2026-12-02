@@ -1661,7 +1661,10 @@ Any other caller is refused with `403 auth.forbidden` before the floor or any la
     }
   ],
   "layers_invalid_under_floor": [
-    {"id": "org-defaults", "declared": true, "reasons": [{"constraint": "below_floor", "trust_mode": "none"}]},
+    {"id": "org-defaults", "declared": true, "reasons": [
+      {"constraint": "below_floor", "trust_mode": "none"},
+      {"constraint": "missing_required_type", "type": "hook"}
+    ]},
     {"id": "alice-personal", "declared": false, "reasons": [
       {"constraint": "missing_required_type", "type": "hook"},
       {"constraint": "signer_outside_floor", "requirement": 0, "signer": 1}
