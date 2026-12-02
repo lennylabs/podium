@@ -282,7 +282,7 @@ The code applies when `PODIUM_AUDIT_ANCHOR_INTERVAL_SECONDS` is above 0 and the 
 | `ingest.attestation_mismatch` | Under a layer trust policy, no accepted bundle carries the snapshot's layer digest, or an artifact's subject differs. See [attestation codes](#attestation-codes). |
 | `ingest.attestation_stale` | Under a layer trust policy, the layer subject is older than the attestation mark or its commit is outside the layer's lineage. See [attestation codes](#attestation-codes). |
 | `ingest.attestation_invalid` | Under a layer trust policy, the attestation directory exceeds its limits or a package ID cannot be named by a subject. See [attestation codes](#attestation-codes). |
-| `ingest.attestation_policy_invalid` | The layer's trust policy resolves to `warn` or `require` with no requirement, or names a Sigstore instance the registry does not configure. Update it with `podium layer update`. |
+| `ingest.attestation_policy_invalid` | The layer's trust policy cannot be applied: it holds a `trust_mode` the registry cannot read, resolves to `warn` or `require` with no requirement (`no_requirements`), names a Sigstore instance the registry does not configure (`unknown_instance`), breaks another policy rule (`policy_rule`), or does not meet the [tenant trust floor](../signing-and-attestation/registry/tenant-floor) (`below_floor`, `missing_required_type`, or `signer_outside_floor`). Update it with `podium layer update`. See [attestation codes](#attestation-codes). |
 | `ingest.attestation_root_stale` | The policy names the `public-good` instance, and its trusted root is older than `PODIUM_SIGSTORE_ROOT_MAX_AGE`. The envelope is retryable: a later refresh clears it. |
 
 #### Attestation codes
