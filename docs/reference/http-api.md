@@ -708,7 +708,7 @@ GET /v1/attestations/{digest}
 
 `{digest}` is the attestation digest that the `attestations` member of a `load_artifact` response names, in the form `sha256:` followed by 64 lowercase hexadecimal digits.
 
-**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. The registry reads the layer from each linked version. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists. The registry also withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see. A subject that matches no served version, such as an artifact removed after the bundle was signed, withholds nothing. A withheld bundle is answered as a digest the registry does not store.
+**Authorization.** A caller who can see a version that links the bundle: a served version of the caller's tenant whose layer is visible to the caller under the caller's read scope. A link names the layer, the ID, and the version of the stored version it references, and the registry matches it to the caller's visible versions by all three, so a visible version with the same ID and version in another layer does not admit the link of a hidden layer's version. The visible versions include those of a copy that another layer overrides in a load without a `layer` parameter, because the caller can load that copy by naming its layer. A bundle's statement can list every artifact of a layer, so a caller whose token carries a narrowed read scope is served the bundle only when that scope admits the ID of every artifact subject the statement lists. The registry also withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see, unless a version the caller sees carries the same ID and package digest. A subject that matches no served version, such as an artifact removed after the bundle was signed, withholds nothing. A withheld bundle is answered as a digest the registry does not store.
 
 **Response.** `200` with the bundle bytes in canonical base64 (standard alphabet with padding):
 
@@ -797,7 +797,7 @@ GET /v1/dependents?id={id}
 - A stored edge of any other kind is never returned and never counts toward the search ranking signal.
 - An edge is returned only when the caller can see both of its endpoints: the artifact that declared the relation and the artifact it names. The layer whose version recorded the edge must serve the declaring artifact to the caller, so an edge of a removed artifact, or of an unregistered layer, is not returned for another layer that publishes the same ID.
 - A query against an artifact the caller cannot see answers `200 {"edges":[]}`. That is the same response as a query against an artifact that does not exist or that nothing depends on. The endpoint filters rather than refuses, so it returns no `visibility.denied` error.
-- The search ranking signal counts dependents across the tenant and is not filtered.
+- The search ranking signal applies the same filter: it counts an edge only when the layer that recorded it serves the depending artifact to the caller. A dependent in a layer the caller cannot see, or in a copy that another of the caller's layers overrides, does not raise the rank of the artifact it names.
 
 ### Catalog overlap report
 
@@ -818,9 +818,10 @@ GET /v1/overlap?threshold={n}&artifact={id}
 
 **Behavior.**
 
-- The registry runs `lint.thin_description` and `lint.colliding_descriptions` over the current served version of every artifact the caller can see, across layers.
-- When the registry runs with `PODIUM_LINT_SEMANTIC_OVERLAP=on`, it also reports `lint.semantic_overlap` from its stored overlap records. A record is reported when the caller can see both of its artifacts, both of its versions are the current served versions, its embedding model is the configured model, and its similarity is at or above the read's threshold. When both artifacts own a reported record naming the other, the pair is reported once, with the similarity of the more recently computed record.
-- A record with an artifact the caller cannot see is not reported and is not counted in an abbreviated peer list, so the report names only artifacts the caller can load.
+- The report reads the copy that serves each artifact ID to the caller. When several layers hold one ID, each layer's versions of it are a separate copy, and the report covers the copy of the layer that serves the ID to the caller.
+- The registry runs `lint.thin_description` and `lint.colliding_descriptions` over the current served version of every such copy, across layers.
+- When the registry runs with `PODIUM_LINT_SEMANTIC_OVERLAP=on`, it also reports `lint.semantic_overlap` from its stored overlap records. The registry computes the records per copy, so a copy is computed at its own layer's current version whatever another layer holds, and a copy is never compared with another copy of its own ID. A record is reported when both of its copies serve the caller, both of its versions are the current served versions, its embedding model is the configured model, and its similarity is at or above the read's threshold. When both copies own a reported record naming the other, the pair is reported once, with the similarity of the more recently computed record.
+- A record with a copy that does not serve the caller, such as a copy in a layer the caller cannot see or a copy that another of the caller's layers overrides, is not reported and is not counted in an abbreviated peer list, so the report names only artifacts the caller can load. `computed` and `total` count the copies that serve the caller.
 - The endpoint reads stored records and descriptions and issues no index query, so a request costs no embedding call.
 - The report reads descriptions alone, so it omits `lint.near_duplicate_content`, which `podium lint` reports over a checkout of the layer sources.
 

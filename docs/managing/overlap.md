@@ -103,6 +103,8 @@ The web UI reads the report with the caller's identity, so it shows only what [W
 
 The report names only artifacts the caller can see. A semantic record with an artifact the caller cannot see is not reported and is not counted in an abbreviated peer list, so the report names only artifacts the caller can load. Two callers with different views therefore read different reports. Run the report as an identity whose view covers the layers under review.
 
+When several layers hold one artifact ID, each layer's versions of the ID are a separate copy. The registry computes semantic overlap per copy: each copy is computed at the current version of its own layer, and a copy is never reported as overlapping another copy of its own ID. The report reads, for each ID, the copy of the layer that serves the ID to the caller. A record of a copy that another of the caller's layers overrides is not reported, and `computed` and `total` count only the serving copies. A copy that a layer the caller cannot see holds changes nothing in the caller's report.
+
 [`podium overlap`](../reference/cli#podium-overlap) gives the command's exit codes, and [Catalog overlap report](../reference/http-api#catalog-overlap-report) gives every response field and error.
 
 ---

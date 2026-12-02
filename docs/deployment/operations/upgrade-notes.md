@@ -195,7 +195,7 @@ From 0.8.0, `GET /v1/quota` and `podium quota` report the tenant's storage usage
 
 ### Attestation bundles that name another layer's versions
 
-From 0.8.0, `GET /v1/attestations/{digest}` withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see. 0.7.0 served such a bundle to every caller who could see one version that links it, which disclosed the hidden version's ID and digest.
+From 0.8.0, `GET /v1/attestations/{digest}` withholds a bundle whose statement lists an artifact subject that matches, by ID and package digest, a served version in a layer the caller cannot see, unless a version the caller sees carries the same ID and package digest. 0.7.0 served such a bundle to every caller who could see one version that links it, which disclosed the hidden version's ID and digest. A link admits a bundle only through the version of its own layer, ID, and version.
 
 - A bundle that covers artifacts of two layers with different visibility, such as one statement signed over two repositories, is withheld from a caller who sees only one of them, and that caller's attestation check reports the bundle as missing. Sign each layer's artifacts in a bundle of their own.
 - An ingest cycle that finds the same bytes at the same `(id, version)` stored by another layer, which another layer's cycle stored after this cycle's collision check, now rejects that artifact as a collision (`ingest.collision`) and links nothing to it. 0.7.0 counted the other layer's row as its own unchanged version.
