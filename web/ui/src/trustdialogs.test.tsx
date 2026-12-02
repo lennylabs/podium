@@ -11,6 +11,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { LayerRecord } from './api';
+import { DialogBoundary } from './components/DialogBoundary';
 import { RegisterLayerForm } from './surfaces/RegisterLayerForm';
 import { UpdateLayerForm } from './surfaces/UpdateLayerForm';
 
@@ -689,5 +690,55 @@ describe('the Trust section after review', () => {
     );
     expect(within(answer()).queryByRole('link')).toBeNull();
     expect((screen.getByRole('button', { name: /^Save/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('the layer dialogs under a deep file or a render error', () => {
+  const deep = (levels: number) =>
+    `{"trust_requirements":[${JSON.stringify(storedRequirement)}],"layer_roots":${'['.repeat(levels - 1)}${']'.repeat(levels - 1)}}`;
+
+  // Spec: §13.10 — a pasted file nested 5000 levels deep, within the depth
+  // the registry reads, leaves the dialog mounted and is read as valid.
+  it('keeps the register dialog mounted when a 5000-level file is pasted', () => {
+    stubWrites(() => ({}));
+    renderRegister();
+    fillRegistration();
+    setRequirements(deep(5000));
+    expect(screen.getByTestId('register-form')).toBeTruthy();
+    expect(answer().textContent).toContain('Valid. 1 requirement, 1 signer.');
+    expect((screen.getByRole('button', { name: 'Register' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('keeps the edit dialog mounted when a 9999-level file is pasted', () => {
+    stubWrites(() => ({}));
+    renderUpdate(opsLayer());
+    setRequirements(deep(9999));
+    expect(screen.getByRole('form', { name: 'Update team-ops' })).toBeTruthy();
+    expect(answer().textContent).toContain('Valid. 1 requirement, 1 signer.');
+  });
+
+  // Spec: §13.10 — a render error inside a dialog closes into a statement of
+  // it instead of unmounting the page.
+  it('confines a render error to the dialog and closes it on request', () => {
+    const closed = vi.fn();
+    const Broken = (): never => {
+      throw new Error('the section failed');
+    };
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    render(
+      <div>
+        <p>panel underneath</p>
+        <DialogBoundary title="Edit team-ops" onClose={closed}>
+          <Broken />
+        </DialogBoundary>
+      </div>,
+    );
+    expect(screen.getByText('panel underneath')).toBeTruthy();
+    const failure = screen.getByTestId('dialog-failure');
+    expect(failure.textContent).toContain('This dialog stopped because of an error in the page, and nothing was sent.');
+    expect(failure.textContent).toContain('Error: the section failed');
+    // The footer's Close, beside the dialog's own close control.
+    fireEvent.click(screen.getByText('Close', { selector: '.modal-foot button' }));
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 });

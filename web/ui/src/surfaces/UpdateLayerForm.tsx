@@ -22,12 +22,24 @@ import { RepoCredentialFields, TokenInput } from "./RegisterLayerForm";
 import { mayTake } from "./layerrights";
 import { TrustPolicySection, policyChanged, storedPolicy, useTrustPolicy } from "./TrustPolicySection";
 import type { LayerCapabilities } from "../session";
+import { DialogBoundary } from "../components/DialogBoundary";
 import { Badge, ErrorState, Modal } from "../components/primitives";
 import type { LayerRecord, LayerSecretResult, LayerUpdate } from "../api";
 import { ApiError, listLayers, updateLayer } from "../api";
 import { constraintOf } from "../attestation";
 
-export function UpdateLayerForm({
+/** UpdateLayerForm is the update dialog inside an error boundary, so a
+ * render error closes into a statement of it rather than unmounting the
+ * panel. */
+export function UpdateLayerForm(props: Parameters<typeof UpdateLayerFormBody>[0]) {
+  return (
+    <DialogBoundary title={`Edit ${props.layer.id}`} onClose={props.onClose}>
+      <UpdateLayerFormBody {...props} />
+    </DialogBoundary>
+  );
+}
+
+function UpdateLayerFormBody({
   layer,
   caps,
   subject,

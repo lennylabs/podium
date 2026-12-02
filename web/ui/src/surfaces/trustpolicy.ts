@@ -132,12 +132,27 @@ function nestingDepth(text: string): number {
   return deepest;
 }
 
+/** Frame is an object or an array the reader is inside of. An object frame
+ * holds the name of the member whose value comes next, and whether the next
+ * token is a name. */
+type Frame =
+  | { kind: 'object'; entries: [string, JsonValue][]; name: string; expectName: boolean }
+  | { kind: 'array'; items: JsonValue[] };
+
 /** readJSON reads a text that JSON.parse has admitted, keeping every member
  * of every object. The text is valid, so the reader only tells the tokens
  * apart; a string goes back through JSON.parse for its escapes, and a number
- * through Number. */
+ * through Number.
+ *
+ * The reader keeps the objects and arrays it is inside of on a stack of its
+ * own rather than on the call stack. A file nests as deep as Go reads it,
+ * 10,000 levels, and a reader that called itself once per level ran out of
+ * call stack near 3,000, throwing during the dialog's render and taking the
+ * page down with it. */
 function readJSON(text: string): JsonValue {
   let i = 0;
+  const stack: Frame[] = [];
+  let result: JsonValue = null;
   const space = () => {
     while (i < text.length && ' \t\n\r'.includes(text[i])) {
       i++;
@@ -148,34 +163,8 @@ function readJSON(text: string): JsonValue {
     i = skipString(text, i);
     return JSON.parse(text.slice(start, i)) as string;
   };
-  const value = (): JsonValue => {
-    space();
-    const c = text[i];
-    if (c === '{' || c === '[') {
-      i++;
-      const entries: [string, JsonValue][] = [];
-      const items: JsonValue[] = [];
-      const close = c === '{' ? '}' : ']';
-      space();
-      while (text[i] !== close) {
-        if (c === '{') {
-          const name = string();
-          space();
-          i++;
-          entries.push([name, value()]);
-        } else {
-          items.push(value());
-        }
-        space();
-        if (text[i] === ',') {
-          i++;
-          space();
-        }
-      }
-      i++;
-      return c === '{' ? new JsonObject(entries) : items;
-    }
-    if (c === '"') {
+  const scalar = (): JsonValue => {
+    if (text[i] === '"') {
       return string();
     }
     for (const [word, literal] of [
@@ -194,7 +183,58 @@ function readJSON(text: string): JsonValue {
     }
     return Number(text.slice(start, i));
   };
-  return value();
+  // put places a finished value in the container it belongs to, and reports
+  // whether it was the whole text.
+  const put = (value: JsonValue): boolean => {
+    const top = stack.at(-1);
+    if (top === undefined) {
+      result = value;
+      return true;
+    }
+    if (top.kind === 'array') {
+      top.items.push(value);
+    } else {
+      top.entries.push([top.name, value]);
+      top.expectName = true;
+    }
+    return false;
+  };
+  for (;;) {
+    space();
+    const top = stack.at(-1);
+    if (top !== undefined) {
+      if (text[i] === ',') {
+        i++;
+        continue;
+      }
+      if (text[i] === (top.kind === 'object' ? '}' : ']')) {
+        i++;
+        stack.pop();
+        if (put(top.kind === 'object' ? new JsonObject(top.entries) : top.items)) {
+          return result;
+        }
+        continue;
+      }
+      if (top.kind === 'object' && top.expectName) {
+        top.name = string();
+        space();
+        // The colon after the name.
+        i++;
+        top.expectName = false;
+        continue;
+      }
+    }
+    const c = text[i];
+    if (c === '{') {
+      i++;
+      stack.push({ kind: 'object', entries: [], name: '', expectName: true });
+    } else if (c === '[') {
+      i++;
+      stack.push({ kind: 'array', items: [] });
+    } else if (put(scalar())) {
+      return result;
+    }
+  }
 }
 
 /** kindOf names the JSON kind of a value. */
@@ -326,8 +366,8 @@ export function parseRequirements(text: string): ParsedRequirements {
   if (nestingDepth(text) > maxDepth) {
     return { ok: false, message: `The requirements file nests deeper than ${maxDepth} levels.` };
   }
-  const value = readJSON(text);
   try {
+    const value = readJSON(text);
     if (value !== null && !(value instanceof JsonObject)) {
       throw new FileRefusal(`The requirements file is ${kindOf(value)}, and it is a JSON object.`);
     }
@@ -343,8 +383,16 @@ export function parseRequirements(text: string): ParsedRequirements {
     if (err instanceof FileRefusal) {
       return { ok: false, message: err.message };
     }
-    throw err;
+    // The reader runs during the dialog's render, so an exception it did not
+    // expect would unmount the page. It refuses the text instead, which fails
+    // closed: nothing is sent, and the reader is told why.
+    return { ok: false, message: `This page cannot read the requirements file (${unexpected(err)}), so it is not sent.` };
   }
+}
+
+/** unexpected names an exception the reader did not expect. */
+function unexpected(err: unknown): string {
+  return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
 }
 
 /** PolicyDraft is the policy a dialog would leave the layer with: the mode,

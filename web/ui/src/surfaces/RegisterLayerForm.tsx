@@ -25,11 +25,23 @@ import { fragment, matchGroups, members, replaceFragment, without } from './memb
 import { mayTake } from './layerrights';
 import { TrustPolicySection, useTrustPolicy } from './TrustPolicySection';
 import type { LayerCapabilities } from '../session';
+import { DialogBoundary } from '../components/DialogBoundary';
 import { ErrorState, Modal } from '../components/primitives';
 import type { LayerRegistration, LayerSecretResult } from '../api';
 import { ApiError, registerLayer } from '../api';
 
-export function RegisterLayerForm({
+/** RegisterLayerForm is the register dialog inside an error boundary, so a
+ * render error closes into a statement of it rather than unmounting the
+ * panel. */
+export function RegisterLayerForm(props: Parameters<typeof RegisterLayerFormBody>[0]) {
+  return (
+    <DialogBoundary title="Register a layer" onClose={props.onClose}>
+      <RegisterLayerFormBody {...props} />
+    </DialogBoundary>
+  );
+}
+
+function RegisterLayerFormBody({
   subject,
   caps,
   knownGroups,

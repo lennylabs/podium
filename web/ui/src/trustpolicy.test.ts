@@ -8,7 +8,7 @@
 //
 // Spec: §13.10, §4.7.11 (Requirements file, Policy rules)
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import mirror from '../../../pkg/layer/testdata/trust_policy_mirror.json?raw';
 import { ApiError } from './api';
@@ -220,5 +220,44 @@ describe('the Trust section’s derivation of a source binding', () => {
     expect(deriveSourceBinding('local', repo, reqs)).toEqual(reqs);
     expect(deriveSourceBinding('git', undefined, reqs)).toBeNull();
     expect(reqs[0].signers[2]).not.toHaveProperty('source_repository');
+  });
+});
+
+// A file may nest as deep as Go reads it, and the section reads it during
+// the dialog's render, so neither a deep file nor an exception the reader
+// did not expect may throw out of it.
+describe('the Trust section’s reading of a deep or unreadable file', () => {
+  const signer = { issuer: 'https://accounts.acme.com', identity: 'a@acme.com' };
+  const deep = (levels: number) =>
+    `{"trust_requirements":[{"signers":[${JSON.stringify(signer)}]}],"layer_roots":${'['.repeat(levels - 1)}${']'.repeat(levels - 1)}}`;
+
+  // Spec: §4.7.11 (Requirements file), §13.10 — a file nested up to Go's
+  // limit reads to its requirements, and one past it is refused.
+  it.each([3000, 5000, 9999, 10000])('reads a file nested %i levels deep', (levels) => {
+    expect(parseRequirements(deep(levels))).toEqual({ ok: true, requirements: [{ signers: [signer] }] });
+  });
+
+  it('refuses a file nested 10001 levels deep', () => {
+    expect(parseRequirements(deep(10001))).toEqual({
+      ok: false,
+      message: 'The requirements file nests deeper than 10000 levels.',
+    });
+  });
+
+  // Spec: §13.10 — an exception the reader did not expect refuses the text
+  // rather than escaping the render.
+  it('refuses the text when the reader throws an exception it did not expect', () => {
+    const parse = JSON.parse.bind(JSON);
+    const spy = vi.spyOn(JSON, 'parse');
+    spy.mockImplementationOnce(parse).mockImplementationOnce(() => {
+      throw new RangeError('Maximum call stack size exceeded');
+    });
+    const parsed = parseRequirements(deep(2));
+    spy.mockRestore();
+    expect(parsed).toEqual({
+      ok: false,
+      message:
+        'This page cannot read the requirements file (RangeError: Maximum call stack size exceeded), so it is not sent.',
+    });
   });
 });
