@@ -18,53 +18,10 @@
 import { useId, useState } from 'react';
 
 import type { BreakGlass, LayerRecord, MarkReset } from '../api';
-import { ApiError } from '../api';
-import { constraintOf, isAttestationCode } from '../attestation';
-import { FailureStatement } from '../components/AttestationMarks';
 import { Modal } from '../components/primitives';
-import { layerAttestationTroubleshootingHref } from '../docs';
 import type { ReingestState } from './ReingestControl';
-import { BreakGlassFields, resetOf, RunningClock, useBreakGlass } from './ReingestControl';
+import { BreakGlassFields, ResetRefusal, resetOf, RunningClock, useBreakGlass } from './ReingestControl';
 import { answersLineage, fullCommitName } from './trustfacts';
-
-/** preClaimRefusal reports whether a refusal is one the registry answers
- * before the cycle claims the layer, which applies no reset. The reingest
- * endpoint checks the request, the caller's authority, and the commit before
- * it claims the layer; every later failure follows the claim, and the claim
- * is the write that applies the reset (§4.7.11). */
-function preClaimRefusal(error: unknown): boolean {
-  return error instanceof ApiError && (error.code === 'registry.invalid_argument' || error.code.startsWith('auth.'));
-}
-
-/** ResetRefusal states a refused reset request the way the panel states
- * every failure: a sentence, then the code linked to the troubleshooting
- * section. An attestation code takes its own sentence and keeps the
- * registry's message under it. Any other code is a refusal of the request,
- * whose message is the sentence. A last line states whether the reset was
- * applied, which turns on whether the refusal came before the cycle claimed
- * the layer. */
-function ResetRefusal({ error }: { error: unknown }) {
-  const envelope = error instanceof ApiError ? error : null;
-  const code = envelope?.label ?? 'registry.unavailable';
-  const message = envelope !== null ? envelope.message : String(error);
-  const attestation = envelope !== null && isAttestationCode(envelope.code);
-  return (
-    <div className="reset-refusal" role="alert" data-testid="reset-refusal">
-      <FailureStatement
-        code={code}
-        constraint={constraintOf(envelope?.details)}
-        href={layerAttestationTroubleshootingHref}
-        sentence={attestation ? undefined : message}
-      />
-      {attestation && <p className="quiet">{message}</p>}
-      <p className="quiet" data-testid="reset-refusal-applied">
-        {preClaimRefusal(error)
-          ? 'The registry refused the request before it claimed the layer, so it applied no reset.'
-          : "The registry applies the reset when the cycle claims the layer, so a cycle that failed after its claim leaves the reset applied. The layer's last check shows the record."}
-      </p>
-    </div>
-  );
-}
 
 /** ResetMarkDialog is the confirmation. `state` is the row's reingest state,
  * which belongs to this dialog's request only while it carries a reset. */
@@ -94,17 +51,25 @@ export function ResetMarkDialog({
   const ours = resetOf(state) !== undefined;
   const running = ours && state.kind === 'running';
   const frozen = ours && state.kind === 'frozen' ? state.error : null;
-  const refusal = ours && (state.kind === 'refused' || state.kind === 'rejected') ? state.error : null;
-  // A pasted commit or ID often carries a trailing space or newline that the
-  // field does not show, so both are compared with their edges trimmed. The
-  // trimmed value still has to be the whole commit name or the whole ID.
+  // A refusal carries what the layer record read after it says about the
+  // reset, which the panel compared with the record read before the request.
+  const refusal =
+    ours && (state.kind === 'refused' || state.kind === 'rejected' || state.kind === 'frozen')
+      ? { error: state.error as unknown, applied: state.applied ?? 'unknown' }
+      : null;
+  const sentReset = resetOf(state);
+  // A pasted commit often carries a trailing space or newline that the field
+  // does not show, so the commit is compared with its edges trimmed; the
+  // trimmed value still has to be the whole commit name.
   const toCommit = lineage ? commit.trim() : '';
   const commitInvalid = toCommit !== '' && !fullCommitName(toCommit);
-  const entered = typed.trim();
-  const held = entered !== layer.id;
+  // The typed ID is compared exactly. The registry stores an ID with edge
+  // white space as given, so a trimmed comparison would leave such a layer
+  // with no way to confirm its reset.
+  const held = typed !== layer.id;
   // The hold is stated once the reader has typed something that does not
   // match, so the dialog does not open on a sentence in the refusal colour.
-  const stated = held && entered !== '';
+  const stated = held && typed !== '';
   const ready = !held && !commitInvalid && !running && !readOnly && (frozen === null || override.value !== null);
   const submit = () => {
     if (!ready) {
@@ -179,22 +144,24 @@ export function ResetMarkDialog({
             }}
           />
         </label>
-        {frozen !== null && (
-          <div className="reset-frozen" role="alert" data-testid="reset-frozen">
-            <FailureStatement
-              code={frozen.label}
-              href={layerAttestationTroubleshootingHref}
-              sentence="A freeze window is open, so the registry applied no reset."
-            />
-            <p className="quiet">{frozen.message}</p>
-            <p>
-              Resetting now overrides the window. The override takes a justification and two distinct approvers, and
-              the audit log records it.
-            </p>
-            <BreakGlassFields override={override} />
+        {refusal !== null && sentReset !== undefined && (
+          <div
+            className={frozen !== null ? 'reset-frozen' : 'reset-refusal'}
+            role="alert"
+            data-testid={frozen !== null ? 'reset-frozen' : 'reset-refusal'}
+          >
+            <ResetRefusal error={refusal.error} reset={sentReset} applied={refusal.applied} />
+            {frozen !== null && (
+              <>
+                <p>
+                  Resetting now overrides the window. The override takes a justification and two distinct approvers,
+                  and the audit log records it.
+                </p>
+                <BreakGlassFields override={override} />
+              </>
+            )}
           </div>
         )}
-        {refusal !== null && <ResetRefusal error={refusal} />}
         {running && state.kind === 'running' && (
           <p className="loading" role="status" data-testid="reset-running">
             <span className="spinner" aria-hidden="true" />

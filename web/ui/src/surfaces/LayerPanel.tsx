@@ -38,7 +38,7 @@ import {
 import { UpdateLayerForm } from "./UpdateLayerForm";
 import { LayerTrustDetail, TrustCell } from "./LayerTrust";
 import { ResetMarkDialog } from "./ResetMarkDialog";
-import { holdsAttestationRecord } from "./trustfacts";
+import { holdsAttestationRecord, resetVerdict } from "./trustfacts";
 import {
   Badge,
   Banner,
@@ -417,6 +417,10 @@ export function LayerPanel({
     watching = true,
   ): Promise<void> => {
     const startedAt = Date.now();
+    // The attestation record before the request is what a refusal of a reset
+    // is compared against, so it is taken from the rows the press was made
+    // on.
+    const before = (layers.value ?? []).find((row) => row.id === id);
     // A row's own press opens the wait over the page, because the reader who
     // made it has nothing else to read until the request returns.
     setRowReingest(id, { kind: "running", startedAt, watching, reset });
@@ -432,13 +436,21 @@ export function LayerPanel({
       clearRefusal(id);
       afterWrite();
     } catch (err: unknown) {
-      setRowReingest(id, reingestRefusal(err, reset));
-      // The registry applies a reset in the write that claims the layer, so
-      // a cycle that failed after its claim has changed the attestation
-      // record. The layer is read again so the trust detail states it.
-      if (reset !== undefined) {
-        afterWrite();
+      if (reset === undefined) {
+        setRowReingest(id, reingestRefusal(err));
+        return;
       }
+      // The registry applies a reset in the write that claims the layer, and
+      // some refusals come after that write, so the refusal code does not
+      // say whether the reset took effect. The layer is read again and its
+      // record compared with the one before the request, and the row stays
+      // running until the comparison is made.
+      const after = await readLayer(id);
+      setRowReingest(
+        id,
+        reingestRefusal(err, reset, resetVerdict(before, after, reset.toCommit)),
+      );
+      afterWrite();
     }
   };
 
@@ -1071,6 +1083,18 @@ function unregisteredNote(id: string): string {
   return `${id} is unregistered. It is restorable from Recently unregistered until ${erasesOn(new Date())}.`;
 }
 
+/** readLayer reads one layer's record from the layer list, or returns
+ * undefined where the read fails or no longer lists the layer. A refused
+ * reset is judged from it, and a failed read leaves that judgment open
+ * rather than failing the row. */
+async function readLayer(id: string): Promise<LayerRecord | undefined> {
+  try {
+    return (await listLayers()).find((row) => row.id === id);
+  } catch {
+    return undefined;
+  }
+}
+
 /** resetMarkLabel is the row menu's entry for the §4.7.11 mark reset. */
 const resetMarkLabel = "Reset attestation mark";
 
@@ -1542,10 +1566,13 @@ function LayerRow({
             layerID={layer.id}
             trustMode={layer.trust_mode}
             state={reingest}
-            onStart={(breakGlass, reset) => {
+            onStart={(breakGlass) => {
               oweFocus();
-              onReingest(breakGlass, reset);
+              onReingest(breakGlass);
             }}
+            // A refused reset offers its confirmation again in place of a
+            // retry, so the reset is never resent without the typed ID.
+            onReopenReset={mayReset ? openReset : undefined}
             onDismiss={() => {
               oweFocus();
               onDismissReingest();

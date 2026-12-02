@@ -16,7 +16,7 @@ import { ApiError } from './api';
 import { layerAttestationTroubleshootingHref } from './docs';
 import { LayerPanel } from './surfaces/LayerPanel';
 import { ReingestStatus } from './surfaces/ReingestControl';
-import { answersLineage, holdsAttestationRecord, nextSteps, stepNamesReset } from './surfaces/trustfacts';
+import { answersLineage, holdsAttestationRecord, nextSteps, resetVerdict, stepNamesReset } from './surfaces/trustfacts';
 
 import './index.css';
 
@@ -26,6 +26,19 @@ interface Stub {
   /** hangs never answers, which is what a reingest the registry holds open
    * looks like to the page. */
   hangs?: boolean;
+  /** held answers once the case settles it, which lets a case act while the
+   * request is open and then choose what it returns. */
+  held?: Promise<Stub>;
+}
+
+/** heldStub returns a stub whose answer the case settles later, and the
+ * function that settles it. */
+function heldStub(): { stub: Stub; answer: (stub: Stub) => void } {
+  let answer: (stub: Stub) => void = () => undefined;
+  const held = new Promise<Stub>((resolve) => {
+    answer = resolve;
+  });
+  return { stub: { held }, answer };
 }
 
 interface Sent {
@@ -59,12 +72,15 @@ function stubRegistry(lists: Record<string, unknown>[][], reingest?: Stub): void
       if (stub.hangs === true) {
         return new Promise<Response>(() => undefined);
       }
-      return Promise.resolve(
-        new Response(JSON.stringify(stub.body ?? {}), {
-          status: stub.status ?? 200,
+      const respond = (answer: Stub) =>
+        new Response(JSON.stringify(answer.body ?? {}), {
+          status: answer.status ?? 200,
           headers: { 'content-type': 'application/json' },
-        }),
-      );
+        });
+      if (stub.held !== undefined) {
+        return stub.held.then(respond);
+      }
+      return Promise.resolve(respond(stub));
     }),
   );
 }
@@ -279,10 +295,36 @@ describe('the confirmation', () => {
     expect(button.disabled).toBe(true);
     expect(confirm.getAttribute('aria-invalid')).toBe('true');
     expect(within(dialog).getByTestId('reset-foot-note').textContent).toBe('Type the layer ID to confirm the reset.');
-    typeInto(confirm, 'team-ops ');
+    typeInto(confirm, 'team-ops');
     expect(button.disabled).toBe(false);
     expect(confirm.getAttribute('aria-invalid')).toBeNull();
     expect(reingestBodies()).toEqual([]);
+  });
+
+  it('compares the typed ID with the layer ID exactly', async () => {
+    stubRegistry([[staleLayer('team-ops'), staleLayer(' edge ', { order: 20 })]]);
+    renderPanel();
+    let dialog = await openFromMenu('team-ops');
+    let confirm = within(dialog).getByLabelText('Type team-ops to confirm');
+    // A text field drops line breaks from its value, so a pasted trailing
+    // newline is no part of what is compared; spaces and tabs are.
+    for (const typed of ['team-ops ', ' team-ops', '\tteam-ops', 'Team-ops']) {
+      typeInto(confirm, typed);
+      expect(confirmButton(dialog).disabled, JSON.stringify(typed)).toBe(true);
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    // A layer whose ID carries edge white space is confirmed by typing the
+    // ID as stored, which a trimmed comparison could never match.
+    const trigger = screen.getByRole('button', { name: 'More actions for edge' });
+    fireEvent.click(trigger);
+    const entry = screen.getAllByRole('menuitem').find((item) => item.textContent === 'Reset attestation mark');
+    fireEvent.click(entry as HTMLElement);
+    dialog = screen.getByRole('dialog', { name: /^Reset the attestation mark of edge \?$/ });
+    confirm = within(dialog).getByRole('textbox', { name: 'Type edge to confirm' });
+    typeInto(confirm, 'edge');
+    expect(confirmButton(dialog).disabled).toBe(true);
+    typeInto(confirm, ' edge ');
+    expect(confirmButton(dialog).disabled).toBe(false);
   });
 
   it('takes full lowercase hex of 40 or 64 digits, or nothing, for the commit', async () => {
@@ -383,7 +425,7 @@ describe('the request', () => {
 });
 
 describe('a refusal', () => {
-  it('states the registry refusal in the confirmation as a sentence and its linked code', async () => {
+  it('states a refusal that left the record unchanged as a reset that did not take effect', async () => {
     stubRegistry([[staleLayer('team-ops')]], {
       status: 400,
       body: {
@@ -403,30 +445,58 @@ describe('a refusal', () => {
     );
     const code = within(statement).getByRole('link', { name: 'registry.invalid_argument' });
     expect(code.getAttribute('href')).toBe(layerAttestationTroubleshootingHref);
-    expect(within(refusal).getByTestId('reset-refusal-applied').textContent).toBe(
-      'The registry refused the request before it claimed the layer, so it applied no reset.',
+    expect(within(refusal).getByTestId('reset-outcome').textContent).toBe(
+      "The layer's attestation record reads as it did before the request, so the reset did not take effect.",
     );
     // The confirmation keeps what the reader entered, and the row does not
     // state the same refusal a second time under itself.
     expect((within(dialog).getByLabelText('Type team-ops to confirm') as HTMLInputElement).value).toBe('team-ops');
     expect(confirmButton(dialog).disabled).toBe(false);
     expect(screen.queryByRole('alert', { name: 'Reingest refused' })).toBeNull();
+    expect(screen.queryByRole('alert', { name: 'Reset refused' })).toBeNull();
     // Cancel closes the refusal with the confirmation.
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByTestId('reset-refusal')).toBeNull();
-    expect(screen.queryByRole('alert', { name: 'Reingest refused' })).toBeNull();
+    expect(screen.queryByRole('alert', { name: 'Reset refused' })).toBeNull();
+  });
+
+  // The review's first reproduction: a git layer stored with no ref is
+  // refused with registry.invalid_argument by the source after the claim,
+  // and the claim applied the reset.
+  it('states a registry.invalid_argument that came after the claim as an applied reset', async () => {
+    const noRef = staleLayer('noref', { ref: '' });
+    stubRegistry(
+      [[noRef], [staleLayer('noref', { ref: '', attestation_mark: undefined, attested_commit: commit40 })]],
+      {
+        status: 400,
+        body: { code: 'registry.invalid_argument', message: 'source: invalid_config: git source requires ref' },
+      },
+    );
+    renderPanel();
+    const dialog = await openFromMenu('noref');
+    typeInto(within(dialog).getByLabelText('Accept from commit (optional, full hex)'), commit40);
+    typeInto(within(dialog).getByLabelText('Type noref to confirm'), 'noref');
+    fireEvent.click(confirmButton(dialog));
+    const refusal = await within(dialog).findByTestId('reset-refusal');
+    expect(refusal.textContent).not.toContain('applied no reset');
+    expect(within(refusal).getByTestId('reset-outcome').textContent).toBe(
+      `The registry applied the reset before the cycle failed. The layer's attestation record now holds no mark and records commit ${commit40}.`,
+    );
   });
 
   it('states a cycle refused after its claim in the attestation form and reads the layer again', async () => {
-    stubRegistry([[staleLayer('team-ops')], [staleLayer('team-ops', { attestation_mark: undefined })]], {
-      status: 422,
-      body: {
-        code: 'ingest.attestation_missing',
-        message: 'layer team-ops: no bundle of the covering requirement is accepted',
-        details: { constraint: 'no_accepted_bundle' },
+    stubRegistry(
+      [[staleLayer('team-ops')], [staleLayer('team-ops', { attestation_mark: undefined, attested_commit: undefined })]],
+      {
+        status: 422,
+        body: {
+          code: 'ingest.attestation_missing',
+          message: 'layer team-ops: no bundle of the covering requirement is accepted',
+          details: { constraint: 'no_accepted_bundle' },
+        },
       },
-    });
+    );
     renderPanel();
     const dialog = await openFromMenu('team-ops');
     const before = layerReads();
@@ -438,18 +508,21 @@ describe('a refusal', () => {
     );
     expect(refusal.textContent).toContain('ingest.attestation_missing · no_accepted_bundle');
     expect(refusal.textContent).toContain('layer team-ops: no bundle of the covering requirement is accepted');
-    expect(within(refusal).getByTestId('reset-refusal-applied').textContent).toContain(
-      'a cycle that failed after its claim leaves the reset applied',
+    expect(within(refusal).getByTestId('reset-outcome').textContent).toBe(
+      "The registry applied the reset before the cycle failed. The layer's attestation record now holds no mark and no attested commit.",
     );
     await waitFor(() => {
       expect(layerReads()).toBeGreaterThan(before);
     });
   });
 
-  it('offers the freeze-window override in place and sends the reset with it', async () => {
-    stubRegistry([[staleLayer('team-ops')]], {
+  // The review's second reproduction: a freeze window that opens while the
+  // cycle runs refuses it after the claim applied the reset. The
+  // confirmation then offers the override in place.
+  it('states a freeze window from the record, offers the override in place, and sends the reset with it', async () => {
+    stubRegistry([[staleLayer('team-ops')], [staleLayer('team-ops', { attestation_mark: undefined })]], {
       status: 409,
-      body: { code: 'ingest.frozen', message: 'a freeze window is active until 18:00' },
+      body: { code: 'ingest.frozen', message: 'window "evening" active' },
     });
     renderPanel();
     const dialog = await openFromMenu('team-ops');
@@ -457,10 +530,12 @@ describe('a refusal', () => {
     typeInto(within(dialog).getByLabelText('Type team-ops to confirm'), 'team-ops');
     fireEvent.click(confirmButton(dialog));
     const frozen = await within(dialog).findByTestId('reset-frozen');
-    expect(frozen.querySelector('.attest-fail')?.textContent).toBe(
-      'A freeze window is open, so the registry applied no reset.',
+    expect(frozen.querySelector('.attest-fail')?.textContent).toBe('A freeze window is open.');
+    expect(frozen.textContent).toContain('window "evening" active');
+    expect(frozen.textContent).not.toContain('applied no reset');
+    expect(within(frozen).getByTestId('reset-outcome').textContent).toBe(
+      `The registry applied the reset before the cycle failed. The layer's attestation record now holds no mark and records commit ${commit40}.`,
     );
-    expect(frozen.textContent).toContain('a freeze window is active until 18:00');
     const button = confirmButton(dialog);
     expect(button.textContent).toBe('Reset and reingest during the freeze');
     expect(button.disabled).toBe(true);
@@ -483,6 +558,57 @@ describe('a refusal', () => {
         to_commit: commit40,
       },
     ]);
+  });
+});
+
+describe('a refused reset the row states', () => {
+  /** stopWaitingThenRefuse sends a reset, closes its wait, and then answers
+   * the request with the given refusal. */
+  async function stopWaitingThenRefuse(lists: Record<string, unknown>[][], refusal: Stub): Promise<HTMLElement> {
+    const { stub, answer } = heldStub();
+    stubRegistry(lists, stub);
+    renderPanel();
+    const dialog = await openFromMenu('team-ops');
+    typeInto(within(dialog).getByLabelText('Type team-ops to confirm'), 'team-ops');
+    fireEvent.click(confirmButton(dialog));
+    await within(dialog).findByTestId('reset-running');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop waiting' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    answer(refusal);
+    return screen.findByRole('alert', { name: 'Reset refused' });
+  }
+
+  it('states a failure after the claim from the record and offers the confirmation in place of a retry', async () => {
+    const band = await stopWaitingThenRefuse(
+      [[staleLayer('team-ops')], [staleLayer('team-ops', { attestation_mark: undefined, attested_commit: undefined })]],
+      { status: 502, body: { code: 'ingest.source_unreachable', message: 'fetch failed', retryable: true } },
+    );
+    expect(band.textContent).not.toContain('the layer is unchanged');
+    expect(band.textContent).not.toContain('stored nothing');
+    expect(within(band).getByTestId('reset-outcome').textContent).toBe(
+      "The registry applied the reset before the cycle failed. The layer's attestation record now holds no mark and no attested commit.",
+    );
+    expect(within(band).queryByRole('button', { name: 'Try again' })).toBeNull();
+    fireEvent.click(within(band).getByRole('button', { name: 'Open the reset confirmation' }));
+    const dialog = screen.getByRole('dialog', { name: 'Reset the attestation mark of team-ops?' });
+    // The confirmation opens fresh: the reset is not sent again until the
+    // layer ID is typed again.
+    expect((within(dialog).getByLabelText('Type team-ops to confirm') as HTMLInputElement).value).toBe('');
+    expect(confirmButton(dialog).disabled).toBe(true);
+    expect(screen.queryByRole('alert', { name: 'Reset refused' })).toBeNull();
+    expect(reingestBodies()).toEqual([{ reset_attestation_mark: true }]);
+  });
+
+  it('states an attestation refusal with an unchanged record without claiming nothing changed', async () => {
+    const band = await stopWaitingThenRefuse([[staleLayer('team-ops')]], {
+      status: 422,
+      body: { code: 'ingest.attestation_missing', message: 'no bundle', details: { constraint: 'no_bundle' } },
+    });
+    expect(band.textContent).not.toContain('stored nothing');
+    expect(within(band).getByTestId('reset-outcome').textContent).toBe(
+      "The layer's attestation record reads as it did before the request, so the reset did not take effect.",
+    );
+    expect(within(band).getByRole('button', { name: 'Open the reset confirmation' })).toBeTruthy();
   });
 });
 
@@ -580,40 +706,48 @@ describe('keyboard and labels', () => {
 });
 
 describe('a retry from the row', () => {
-  it('sends the reset again on Try again and on the freeze-window override', () => {
+  it('offers the reset confirmation in place of a retry or an override for a request that carried a reset', () => {
     const onStart = vi.fn();
+    const onReopenReset = vi.fn();
     const reset = { toCommit: commit40 };
     const { unmount } = render(
       <ReingestStatus
         layerID="team-ops"
-        state={{ kind: 'refused', error: new ApiError(503, 'registry.unavailable', 'busy', true, ''), reset }}
+        state={{
+          kind: 'refused',
+          error: new ApiError(503, 'registry.unavailable', 'busy', true, ''),
+          reset,
+          applied: 'unknown',
+        }}
         onStart={onStart}
+        onReopenReset={onReopenReset}
         onDismiss={() => undefined}
         onStopWaiting={() => undefined}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(onStart).toHaveBeenLastCalledWith(undefined, reset);
+    let band = screen.getByRole('alert', { name: 'Reset refused' });
+    expect(within(band).queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(within(band).getByTestId('reset-outcome').textContent).toBe(
+      "The layer's record does not show whether the registry applied the reset. The trust detail shows the record as it stands.",
+    );
+    fireEvent.click(within(band).getByRole('button', { name: 'Open the reset confirmation' }));
+    expect(onReopenReset).toHaveBeenCalledTimes(1);
     unmount();
     render(
       <ReingestStatus
         layerID="team-ops"
         state={{ kind: 'frozen', error: new ApiError(409, 'ingest.frozen', 'frozen', false, ''), reset }}
         onStart={onStart}
+        onReopenReset={onReopenReset}
         onDismiss={() => undefined}
         onStopWaiting={() => undefined}
       />,
     );
-    const confirmation = screen.getByRole('dialog', { name: 'Reingest team-ops during a freeze window' });
-    expect(confirmation.textContent).toContain('The registry applied no attestation mark reset');
-    typeInto(within(confirmation).getByLabelText('Justification'), 'roll back');
-    typeInto(within(confirmation).getByLabelText('First approver'), 'bob@acme.com');
-    typeInto(within(confirmation).getByLabelText('Second approver'), 'carol@acme.com');
-    fireEvent.click(within(confirmation).getByRole('button', { name: 'Reingest during the freeze' }));
-    expect(onStart).toHaveBeenLastCalledWith(
-      { justification: 'roll back', approvers: ['bob@acme.com', 'carol@acme.com'] },
-      reset,
-    );
+    expect(screen.queryByRole('dialog', { name: 'Reingest team-ops during a freeze window' })).toBeNull();
+    band = screen.getByRole('alert', { name: 'Reset refused' });
+    fireEvent.click(within(band).getByRole('button', { name: 'Open the reset confirmation' }));
+    expect(onReopenReset).toHaveBeenCalledTimes(2);
+    expect(onStart).not.toHaveBeenCalled();
   });
 });
 
@@ -639,5 +773,24 @@ describe('where the trust detail offers the reset', () => {
     expect(answersLineage({ source_type: 'git' })).toBe(true);
     expect(answersLineage({ source_type: 'local' })).toBe(false);
     expect(answersLineage({ source_type: 's3' })).toBe(false);
+  });
+
+  it('judges a refused reset from the record before and after it', () => {
+    const before = { attestation_mark: '2026-11-30T10:00:00Z', attested_commit: commit40 };
+    // The record changed to the values the reset writes.
+    expect(resetVerdict(before, { attestation_mark: '', attested_commit: '' }, '')).toBe('applied');
+    expect(resetVerdict(before, {}, '')).toBe('applied');
+    expect(resetVerdict(before, { attested_commit: commit64 }, commit64)).toBe('applied');
+    // The record reads as before.
+    expect(resetVerdict(before, { ...before }, commit64)).toBe('unchanged');
+    // The record cannot tell the two apart: a failed read, a record that
+    // already held the reset's values, and a record that changed to other
+    // values.
+    expect(resetVerdict(before, undefined, '')).toBe('unknown');
+    expect(resetVerdict(undefined, before, '')).toBe('unknown');
+    expect(resetVerdict({ attested_commit: commit40 }, { attested_commit: commit40 }, commit40)).toBe('unknown');
+    expect(resetVerdict(before, { attestation_mark: '2026-12-01T00:00:00Z', attested_commit: commit64 }, '')).toBe(
+      'unknown',
+    );
   });
 });
