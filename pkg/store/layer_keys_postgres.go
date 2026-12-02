@@ -76,13 +76,20 @@ func pgOrgLayerKeysChanges(ctx context.Context, q queryRower, ident, tenantID st
 			out = append(out, k.table+" key")
 		}
 	}
-	for _, index := range []string{manifestsTransitionalIndex, depsFromIndex} {
-		exists, err := pgRelationExists(ctx, q, ident+"."+index)
+	// An index is checked only on a table the schema holds: a schema an
+	// earlier release provisioned in part gets its absent tables, in the new
+	// form and with their indexes, on its first use.
+	for _, index := range []struct{ name, table string }{{manifestsTransitionalIndex, "manifests"}, {depsFromIndex, "dependencies"}} {
+		table, err := pgRelationExists(ctx, q, ident+"."+index.table)
 		if err != nil {
 			return nil, err
 		}
-		if !exists {
-			out = append(out, index)
+		exists, err := pgRelationExists(ctx, q, ident+"."+index.name)
+		if err != nil {
+			return nil, err
+		}
+		if table && !exists {
+			out = append(out, index.name)
 		}
 	}
 	var unlayered bool
@@ -259,6 +266,14 @@ func (p *Postgres) runLayerKeysPart(ctx context.Context, pt pgKeyPart, allowChan
 			return part, false, err
 		}
 	}
+	// A schema an earlier release wrote gets its additive columns on its first
+	// use, which the start check precedes, so the part adds them in its own
+	// transaction before it changes a key or an index over them.
+	if pt.ident != "" && len(part.Changes) > 0 {
+		if err := pgAddOrgColumns(ctx, tx, pt.ident); err != nil {
+			return part, false, fmt.Errorf("store: %s: %w", pt.record, err)
+		}
+	}
 	if err := pgApplyLayerKeys(ctx, tx, pt, part.Changes); err != nil {
 		return part, false, fmt.Errorf("store: %s: %w", pt.record, err)
 	}
@@ -347,4 +362,24 @@ func pgSwapKey(ctx context.Context, tx *sql.Tx, rel, cols string) (string, error
 		return `ALTER TABLE ` + rel + ` ADD PRIMARY KEY (` + cols + `)`, nil
 	}
 	return `ALTER TABLE ` + rel + ` DROP CONSTRAINT ` + quoteIdent(name) + `, ADD PRIMARY KEY (` + cols + `)`, nil
+}
+
+// pgAddOrgColumns adds, in tx, each §13.4 additive column of a table the org
+// schema ident holds. A table the schema does not hold is skipped by a check
+// rather than by the error of its ALTER, which would abort tx.
+func pgAddOrgColumns(ctx context.Context, tx *sql.Tx, ident string) error {
+	for _, c := range additiveColumns {
+		exists, err := pgRelationExists(ctx, tx, ident+"."+c.table)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		stmt := `ALTER TABLE ` + ident + `.` + c.table + ` ADD COLUMN IF NOT EXISTS ` + c.pgDef
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("schema: %s: %w", stmt, err)
+		}
+	}
+	return nil
 }

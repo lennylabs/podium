@@ -1083,6 +1083,13 @@ func run(ctx context.Context, stop func()) error {
 		defer func() { _ = closer.Close() }()
 	}
 
+	// §13.4 Key migrations: refuse a store from a newer release, and run the
+	// parts a start may run, before anything else reads or writes the store,
+	// so a refused start writes nothing.
+	if err := keyMigrationsAtStart(ctx, st, cfg, bindErr, configuredBind); err != nil {
+		return err
+	}
+
 	// §13.10 Identity provider removed between starts: refuse a start without
 	// a request-time verifier over a store that recorded verified identity
 	// before the bootstrap below writes anything. A verified replica still

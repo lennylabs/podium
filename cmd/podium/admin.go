@@ -40,6 +40,7 @@ func adminCmd(args []string) int {
 			{"migrate-to-standard", "Pump standalone state into a standard deployment."},
 			{"sign-stored-rows", "Rewrite stored content hashes under the current release's rules or, once that rewrite is recorded, re-sign the rows a verification-only key verifies, signing under the registry signing key when signing is on."},
 			{"signing-key", "Generate or rotate the registry signing key file."},
+			{"layer-keys", "Run the per-layer key migrations that the store lacks, with no registry process of the previous release running."},
 		})
 		if len(args) == 0 {
 			return 2
@@ -72,6 +73,9 @@ func adminCmd(args []string) int {
 	case "sign-stored-rows":
 		err := serverboot.RunSignStoredRows(context.Background(), args[1:])
 		return serverboot.SignStoredRowsExitCode(os.Stderr, err)
+	case "layer-keys":
+		err := serverboot.RunLayerKeys(context.Background(), args[1:])
+		return serverboot.LayerKeysExitCode(os.Stderr, err)
 	case "signing-key":
 		return adminSigningKeyCmd(args[1:])
 	default:
