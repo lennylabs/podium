@@ -721,6 +721,7 @@ GET /v1/attestation_coverage
 ```
 
 - Each artifact counts once, at its latest version, under the outcome a load of that version serves. `verified`, `failed`, and `not_evaluated` sum to `artifacts`. A `verified` version of a layer whose trust policy is invalid counts as `failed`.
+- The report counts deprecated artifacts and artifacts whose `search_visibility` is `direct-only`, which `search_artifacts` leaves out by default, so its totals can exceed the `total_matched` of a search over the same artifacts, the `attestation_outcome` filter included.
 - `by_type` holds one entry for each type a counted artifact has.
 - `layers` holds one entry for each layer the caller can see, in the precedence order the [usage report](#usage-report) lists, including a layer with no artifacts. `failed_artifacts` lists the layer's artifacts whose outcome is `failed`, in order of ID, with the failure in the format of the `load_artifact` member.
 - The report carries no trust mode. Read a layer's mode from [the layer object](#the-layer-object).
