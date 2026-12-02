@@ -252,6 +252,13 @@ func (p *Postgres) runLayerKeysPart(ctx context.Context, pt pgKeyPart, allowChan
 		return part, false, fmt.Errorf("store: begin %s: %w", pt.record, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// A statement timeout of the role or the database shorter than a large
+	// key build would fail the part on every run, so the part lifts it for
+	// its own transaction. It keeps any lock timeout: a part that waits on
+	// a lock past it fails without writing, and the next run resumes.
+	if _, err := tx.ExecContext(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
+		return part, false, fmt.Errorf("store: begin %s: %w", pt.record, err)
+	}
 	claimed, err := rowsChanged(tx.ExecContext(ctx, `
 		INSERT INTO public.data_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
 		pt.record, recordStamp()))
@@ -314,9 +321,30 @@ func pgApplyLayerKeys(ctx context.Context, tx *sql.Tx, pt pgKeyPart, changes []s
 			}
 			stmts = append(stmts, swap)
 		case "semantic_overlap_records key":
-			stmts = []string{`DROP TABLE ` + q("semantic_overlap_records"), pgOverlapRecordsTable(q("semantic_overlap_records"))}
+			// The overlap tables are emptied and re-keyed in place, as the
+			// other tables are, so their privileges and the objects that
+			// depend on them stay; the startup pass computes the records
+			// again.
+			swap, err := pgSwapKey(ctx, tx, q("semantic_overlap_records"), "tenant_id, owner_layer, owner_id, peer_layer, peer_id")
+			if err != nil {
+				return err
+			}
+			stmts = []string{
+				`TRUNCATE ` + q("semantic_overlap_records"),
+				`ALTER TABLE ` + q("semantic_overlap_records") + ` ADD COLUMN IF NOT EXISTS owner_layer TEXT NOT NULL DEFAULT '',
+					ADD COLUMN IF NOT EXISTS peer_layer TEXT NOT NULL DEFAULT ''`,
+				swap,
+			}
 		case "semantic_overlap_computations key":
-			stmts = []string{`DROP TABLE ` + q("semantic_overlap_computations"), pgOverlapComputationsTable(q("semantic_overlap_computations"))}
+			swap, err := pgSwapKey(ctx, tx, q("semantic_overlap_computations"), "tenant_id, layer, artifact_id")
+			if err != nil {
+				return err
+			}
+			stmts = []string{
+				`TRUNCATE ` + q("semantic_overlap_computations"),
+				`ALTER TABLE ` + q("semantic_overlap_computations") + ` ADD COLUMN IF NOT EXISTS layer TEXT NOT NULL DEFAULT ''`,
+				swap,
+			}
 		case "artifact_attestations key":
 			swap, err := pgSwapKey(ctx, tx, q("artifact_attestations"),
 				"tenant_id, layer_id, artifact_id, version, predicate_type, instance, signer_issuer, signer_identity")

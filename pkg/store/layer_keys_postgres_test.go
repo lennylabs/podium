@@ -287,3 +287,38 @@ func TestLayerKeys_PostgresManyTenants(t *testing.T) {
 		t.Errorf("%d tenants under max_locks_per_transaction=%s: %d parts, %v; t299 x = %v %v", n, locks, len(report.Parts), err, got, gerr)
 	}
 }
+
+// Spec: §13.4 (Key migrations) — a part re-keys the overlap tables in place,
+// so a privilege granted on them and a view over them survive the migration.
+func TestLayerKeys_PostgresOverlapTablesKeepGrantsAndViews(t *testing.T) {
+	ctx := context.Background()
+	p := openPG(t, pgDatabase(t, "postgres-main.sql"))
+	role := fmt.Sprintf("lk_reader_%d", time.Now().UnixNano())
+	for _, stmt := range []string{
+		`CREATE ROLE ` + role,
+		`GRANT USAGE ON SCHEMA org_acme TO ` + role,
+		`GRANT SELECT ON ALL TABLES IN SCHEMA org_acme TO ` + role,
+		`CREATE VIEW org_acme.overlap_report AS SELECT owner_id, peer_id FROM org_acme.semantic_overlap_records`,
+	} {
+		if _, err := p.db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = p.db.Exec(`DROP OWNED BY ` + role)
+		_, _ = p.db.Exec(`DROP ROLE ` + role)
+	})
+	_, migrateErr := p.MigrateKeys(ctx, true)
+	var records, computations, view bool
+	if err := p.db.QueryRow(`SELECT has_table_privilege($1, 'org_acme.semantic_overlap_records', 'SELECT'),
+		has_table_privilege($1, 'org_acme.semantic_overlap_computations', 'SELECT'),
+		to_regclass('org_acme.overlap_report') IS NOT NULL`, role).Scan(&records, &computations, &view); err != nil {
+		t.Fatal(err)
+	}
+	got := fmt.Sprintf("migrate=%v grants=%v,%v view=%v form=%s", migrateErr, records, computations, view, pgForm(t, p))
+	want := "migrate=<nil> grants=true,true view=true form=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] " +
+		"records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public]"
+	if got != want {
+		t.Errorf("overlap tables after the migration:\n%s\nwant:\n%s", got, want)
+	}
+}
