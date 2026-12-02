@@ -13,55 +13,121 @@ import type { AttestationFailure } from './api';
 
 /** WorkflowSigner is a certificate identity read as the CI workflow that
  * signed: the repository or project, the workflow file, and the ref it ran
- * on. */
+ * on. `repository` carries the host in front of the path whenever the host is
+ * not the forge's own, so an identity on another host never reads as one on
+ * github.com or gitlab.com. */
 export interface WorkflowSigner {
   repository: string;
   workflow: string;
   ref: string;
 }
 
+/** SignerName is what a signer line reads from: the certificate's issuer and
+ * identity as the registry serves them. */
+export interface SignerName {
+  issuer: string;
+  identity: string;
+}
+
+// The issuers whose certificates name a workflow in a layout this file reads,
+// with the host the forge itself serves. A layout is read only under its own
+// issuer: the identity string is whatever the certificate says, and the same
+// path shape under another issuer is a claim no forge made. A GitHub
+// Enterprise or self-managed GitLab issuer is not listed, so its identity is
+// shown whole.
+const githubIssuer = 'https://token.actions.githubusercontent.com';
+const githubHost = 'github.com';
+const gitlabIssuer = 'https://gitlab.com';
+const gitlabHost = 'gitlab.com';
+
+// The parts of an identity, held to the characters the forges allow in each.
+// Anything else, such as userinfo before the host, percent-encoding, a
+// non-ASCII look-alike, a bidirectional control, a `.` or `..` segment, or an
+// empty segment, fails the match and leaves the identity shown whole. A host
+// takes no userinfo and no port.
+const host = '([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)';
+const segment = '(?!\\.\\.?(?:/|$|@))[A-Za-z0-9._-]+';
+const ref = '(refs/(?:heads|tags|pull)/[A-Za-z0-9._/-]+)';
+
 // A GitHub Actions certificate names the workflow file by its URL inside the
-// repository, `https://<host>/<owner>/<repo>/.github/workflows/<file>@<ref>`.
-// The host is left open because a GitHub Enterprise Server instance issues
-// the same layout under its own host.
-const githubWorkflow = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/\.github\/workflows\/([^@]+)@(.+)$/;
+// repository: `https://<host>/<owner>/<repo>/.github/workflows/<file>@<ref>`.
+const githubWorkflow = new RegExp(
+  `^https://${host}/(${segment}/${segment})/\\.github/workflows/(${segment}\\.ya?ml)@${ref}$`,
+);
 
-// A GitLab CI certificate names the pipeline configuration file after a
+// A GitLab CI certificate names the pipeline configuration file after the
 // double slash that ends the project path, which can nest groups:
-// `https://<host>/<group>/<project>//<config path>@<ref>`.
-const gitlabWorkflow = /^https:\/\/[^/]+\/([^/].*?)\/\/([^@]+)@(.+)$/;
+// `https://<host>/<group>/<project>//<config path>@<ref>`. Each path holds
+// single slashes alone, so the double slash is the only boundary.
+const gitlabWorkflow = new RegExp(
+  `^https://${host}/(${segment}(?:/${segment})+)//(${segment}(?:/${segment})*)@${ref}$`,
+);
 
-/** workflowSigner reads a certificate identity as a GitHub or GitLab
- * workflow identity, and returns null for any other identity: an email
- * address, a key identifier, or a URI of another layout. A caller then shows
- * the identity whole, because a part of an identity it cannot parse states
- * less than the certificate does and can mislead. */
-export function workflowSigner(identity: string): WorkflowSigner | null {
-  const match = githubWorkflow.exec(identity) ?? gitlabWorkflow.exec(identity);
-  if (match === null) {
-    return null;
+/** workflowSigner reads a certificate identity as a GitHub Actions or GitLab
+ * CI workflow identity, and returns null for any other signer: another
+ * issuer, an email address, a key identifier, or an identity whose layout
+ * does not hold exactly. A caller then shows the identity whole, because a
+ * part of an identity it cannot parse states less than the certificate does
+ * and can mislead. */
+export function workflowSigner(signer: SignerName): WorkflowSigner | null {
+  const layouts: [string, RegExp, string][] = [
+    [githubIssuer, githubWorkflow, githubHost],
+    [gitlabIssuer, gitlabWorkflow, gitlabHost],
+  ];
+  for (const [issuer, layout, forgeHost] of layouts) {
+    if (signer.issuer !== issuer) {
+      continue;
+    }
+    const match = layout.exec(signer.identity);
+    if (match === null) {
+      return null;
+    }
+    const [, at, repository, workflow, signedRef] = match;
+    return {
+      repository: at.toLowerCase() === forgeHost ? repository : `${at}/${repository}`,
+      workflow,
+      ref: shortRef(signedRef),
+    };
   }
-  return { repository: match[1], workflow: match[2], ref: shortRef(match[3]) };
+  return null;
 }
 
 /** shortRef drops the namespace of a branch or tag ref, which is how the ref
  * reads in the repository's own interface. Any other ref, such as a pull
  * request's merge ref, keeps its whole name, because its namespace is what
  * says it is not a branch. */
-function shortRef(ref: string): string {
+function shortRef(name: string): string {
   for (const prefix of ['refs/heads/', 'refs/tags/']) {
-    if (ref.startsWith(prefix) && ref.length > prefix.length) {
-      return ref.slice(prefix.length);
+    if (name.startsWith(prefix) && name.length > prefix.length) {
+      return name.slice(prefix.length);
     }
   }
-  return ref;
+  return name;
+}
+
+/** displayLimit is the most characters a value from a certificate or a
+ * statement takes on a line. The registry bounds such a value only by the
+ * size of the bundle that carries it, and one that runs to kilobytes would
+ * push every line under it out of the rail. The whole value stays on the
+ * line's title and in the disclosure under it. */
+export const displayLimit = 96;
+
+/** bounded cuts a value to the display limit, marking the cut. It counts code
+ * points, so a cut never splits a surrogate pair. */
+export function bounded(value: string): string {
+  const points = Array.from(value);
+  return points.length <= displayLimit ? value : `${points.slice(0, displayLimit - 1).join('')}…`;
 }
 
 /** signerLabel is the one-line name of a signer: `owner/repo · file @ ref`
- * for a workflow identity, and the identity whole otherwise. */
-export function signerLabel(identity: string): string {
-  const workflow = workflowSigner(identity);
-  return workflow === null ? identity : `${workflow.repository} · ${workflow.workflow} @ ${workflow.ref}`;
+ * for a workflow identity on its forge's own host, the same with the host in
+ * front for another host, and the identity whole otherwise. The line is
+ * bounded, and the caller keeps the whole issuer and identity beside it. */
+export function signerLabel(signer: SignerName): string {
+  const workflow = workflowSigner(signer);
+  return bounded(
+    workflow === null ? signer.identity : `${workflow.repository} · ${workflow.workflow} @ ${workflow.ref}`,
+  );
 }
 
 // The SLSA provenance predicate types, `https://slsa.dev/provenance/v1` and

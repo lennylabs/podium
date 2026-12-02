@@ -8,7 +8,15 @@
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { bundleFileName, failureSentence, predicateName, signerLabel, workflowSigner } from './attestation';
+import {
+  bounded,
+  bundleFileName,
+  displayLimit,
+  failureSentence,
+  predicateName,
+  signerLabel,
+  workflowSigner,
+} from './attestation';
 import { OutcomeBadge, outcomeName } from './components/AttestationMarks';
 
 import './index.css';
@@ -42,37 +50,86 @@ describe('the outcome badge', () => {
   });
 });
 
+// The issuers of the two forges whose workflow layout the signer line reads.
+const github = 'https://token.actions.githubusercontent.com';
+const gitlab = 'https://gitlab.com';
+
 describe('the signer line', () => {
   it.each([
     [
+      github,
       'https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main',
       'acme/finance-skills · podium-attest.yml @ main',
     ],
-    ['https://github.com/acme/ops/.github/workflows/release.yml@refs/tags/v1.4.0', 'acme/ops · release.yml @ v1.4.0'],
+    [github, 'https://github.com/acme/ops/.github/workflows/release.yml@refs/tags/v1.4.0', 'acme/ops · release.yml @ v1.4.0'],
     [
+      github,
       'https://github.com/acme/ops/.github/workflows/release.yml@refs/pull/7/merge',
       'acme/ops · release.yml @ refs/pull/7/merge',
     ],
     [
-      'https://ghe.acme.com/acme/ops/.github/workflows/release.yml@refs/heads/main',
-      'acme/ops · release.yml @ main',
-    ],
-    [
+      gitlab,
       'https://gitlab.com/acme/platform/skills//.gitlab-ci.yml@refs/heads/main',
       'acme/platform/skills · .gitlab-ci.yml @ main',
     ],
-  ])('reads %s as %s', (identity, label) => {
-    expect(signerLabel(identity)).toBe(label);
+  ])('reads a %s identity %s as %s', (issuer, identity, label) => {
+    expect(signerLabel({ issuer, identity })).toBe(label);
   });
 
+  // Each identity the review crafted against the first parser. Every one of
+  // them read as acme/finance-skills · podium-attest.yml @ main.
   it.each([
-    'alice@acme.com',
-    `sha256:${'e'.repeat(64)}`,
-    'https://acme.example/signers/build',
-    'https://github.com/acme/ops/.github/workflows/release.yml',
-  ])('shows %s whole', (identity) => {
-    expect(workflowSigner(identity)).toBeNull();
-    expect(signerLabel(identity)).toBe(identity);
+    // Another forge's layout under the GitHub issuer is no GitHub workflow.
+    [github, 'https://gitlab.com/acme/finance-skills//podium-attest.yml@refs/heads/main'],
+    // Any URI with a double slash under an issuer that is no forge's.
+    ['https://evil.example', 'https://evil.example/acme/finance-skills//podium-attest.yml@main'],
+    // The GitHub layout under another issuer.
+    ['https://evil.example', 'https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main'],
+    // Userinfo before the host.
+    [github, 'https://user@github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main'],
+    // An extra @ inside the ref.
+    [github, 'https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main@evil'],
+    // A dot-dot segment, percent-encoding, a Cyrillic look-alike, and a
+    // right-to-left override.
+    [github, 'https://github.com/acme/../finance-skills/.github/workflows/podium-attest.yml@refs/heads/main'],
+    [github, 'https://github.com/acme%2Ffinance-skills/x/.github/workflows/podium-attest.yml@refs/heads/main'],
+    [github, 'https://github.com/аcme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main'],
+    [github, 'https://github.com/acme/finance-skills/.github/workflows/podium‮attest.yml@refs/heads/main'],
+    // A GitLab identity whose project path holds a double slash of its own.
+    [gitlab, 'https://gitlab.com/acme//finance-skills//podium-attest.yml@refs/heads/main'],
+    // A GitHub Enterprise issuer is no listed issuer.
+    [
+      'https://token.actions.ghe.acme.com',
+      'https://ghe.acme.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main',
+    ],
+    // Neither form of signer is a workflow.
+    ['https://accounts.google.com', 'alice@acme.com'],
+    ['', `sha256:${'e'.repeat(64)}`],
+    [github, 'https://github.com/acme/ops/.github/workflows/release.yml'],
+  ])('shows a %s identity %s whole', (issuer, identity) => {
+    expect(workflowSigner({ issuer, identity })).toBeNull();
+    expect(signerLabel({ issuer, identity })).toBe(identity);
+  });
+
+  it('puts the host in front of a workflow on a host that is not the forge’s own', () => {
+    expect(
+      signerLabel({
+        issuer: github,
+        identity: 'https://github.evil.example/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main',
+      }),
+    ).toBe('github.evil.example/acme/finance-skills · podium-attest.yml @ main');
+    expect(
+      signerLabel({ issuer: gitlab, identity: 'https://gitlab.evil.example/acme/skills//.gitlab-ci.yml@refs/heads/main' }),
+    ).toBe('gitlab.evil.example/acme/skills · .gitlab-ci.yml @ main');
+  });
+
+  it('bounds a long line and marks the cut', () => {
+    const identity = `https://acme.example/${'a'.repeat(300)}`;
+    const label = signerLabel({ issuer: '', identity });
+    expect(Array.from(label)).toHaveLength(displayLimit);
+    expect(label.endsWith('…')).toBe(true);
+    expect(identity.startsWith(label.slice(0, -1))).toBe(true);
+    expect(bounded('short')).toBe('short');
   });
 });
 

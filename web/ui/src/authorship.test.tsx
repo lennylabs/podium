@@ -87,12 +87,12 @@ function payInvoice(members: Record<string, unknown> = {}): Record<string, unkno
   };
 }
 
-function verifiedLink(digest = digestA, identity = githubIdentity): Record<string, unknown> {
+function verifiedLink(digest = digestA, identity = githubIdentity, issuer = githubIssuer): Record<string, unknown> {
   return {
     digest,
     predicate_type: 'https://slsa.dev/provenance/v1',
     verdict: 'verified',
-    signer: { instance: 'public-good', issuer: githubIssuer, identity },
+    signer: { instance: 'public-good', issuer, identity },
     attested_at: daysAgo(3),
   };
 }
@@ -275,18 +275,49 @@ describe("the artifact viewer's Authorship section", () => {
     expect(section.querySelector('.attest-signer > summary')?.textContent).toBe('alice@acme.com');
   });
 
-  it('keeps a long identity whole and wraps it inside the rail', async () => {
+  it('bounds a long identity on the line and keeps it whole on the title and in the detail', async () => {
     const identity = `https://gitlab.com/acme/platform/${'nested-group/'.repeat(8)}skills//ci/attest.gitlab-ci.yml@refs/heads/release-candidate`;
-    const section = await openViewer(payInvoice({ ...verified, attestations: [verifiedLink(digestA, identity)] }));
-    const summary = section.querySelector<HTMLElement>('.attest-signer > summary');
-    expect(summary?.textContent).toBe(
-      `acme/platform/${'nested-group/'.repeat(8)}skills · ci/attest.gitlab-ci.yml @ release-candidate`,
+    const section = await openViewer(
+      payInvoice({ ...verified, attestations: [verifiedLink(digestA, identity, 'https://gitlab.com')] }),
     );
+    const summary = section.querySelector<HTMLElement>('.attest-signer > summary');
+    const label = `acme/platform/${'nested-group/'.repeat(8)}skills · ci/attest.gitlab-ci.yml @ release-candidate`;
+    expect(summary?.textContent).toBe(`${label.slice(0, 95)}…`);
+    expect(summary?.getAttribute('title')).toBe(`https://gitlab.com\n${identity}`);
     const detail = within(section).getByTestId('attest-signer-detail');
     const value = [...detail.querySelectorAll('dd')].find((dd) => dd.textContent?.startsWith(identity));
     expect(value).toBeDefined();
     expect(window.getComputedStyle(value as HTMLElement).overflowWrap).toBe('anywhere');
     expect(window.getComputedStyle(summary as HTMLElement).overflowWrap).toBe('anywhere');
+  });
+
+  it('names the host of a workflow on another host and isolates the identity', async () => {
+    const identity = 'https://github.evil.example/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/main';
+    const section = await openViewer(payInvoice({ ...verified, attestations: [verifiedLink(digestA, identity)] }));
+    const summary = section.querySelector('.attest-signer > summary');
+    expect(summary?.textContent).toBe('github.evil.example/acme/finance-skills · podium-attest.yml @ main');
+    // The label and every value from the certificate sit in bdi, so a
+    // bidirectional control inside one reorders nothing around it.
+    expect(summary?.firstElementChild?.tagName).toBe('BDI');
+    const values = [...within(section).getByTestId('attest-signer-detail').querySelectorAll('dd')];
+    expect(values.map((dd) => dd.firstElementChild?.tagName)).toEqual(['BDI', 'BDI', 'BDI']);
+  });
+
+  it('shows the GitHub layout under another issuer whole', async () => {
+    const section = await openViewer(
+      payInvoice({ ...verified, attestations: [verifiedLink(digestA, githubIdentity, 'https://evil.example')] }),
+    );
+    expect(section.querySelector('.attest-signer > summary')?.textContent).toBe(githubIdentity);
+  });
+
+  it('bounds and isolates a long predicate type, keeping it whole on the title', async () => {
+    const type = `https://acme.example/predicates/${'x'.repeat(200)}\u202Ev1`;
+    const section = await openViewer(
+      payInvoice({ ...verified, attestations: [{ ...verifiedLink(), predicate_type: type }] }),
+    );
+    const name = section.querySelector('.attest-predicate > bdi');
+    expect(name?.textContent).toBe(`${type.slice(0, 95)}…`);
+    expect(name?.getAttribute('title')).toBe(type);
   });
 
   it('copies the package digest, the command, and the signer issuer and identity whole', async () => {

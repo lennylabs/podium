@@ -22,7 +22,7 @@ import { useState } from 'react';
 
 import type { AttestationOutcome, AttestationReference, AttestationSigner, LoadArtifactResponse } from '../api';
 import { ApiError, loadAttestation } from '../api';
-import { bundleFileName, failureSentence, predicateName, signerLabel } from '../attestation';
+import { bounded, bundleFileName, failureSentence, predicateName, signerLabel } from '../attestation';
 import { OutcomeBadge, outcomeName } from '../components/AttestationMarks';
 import { ContentHash } from '../components/ContentHash';
 import { CopyButton, formatVersion } from '../components/primitives';
@@ -129,14 +129,17 @@ function AttestationList({ links }: { links: AttestationReference[] }) {
  * the bundle download. An unverified link carries no signer, because the
  * registry reports the signer of a link a requirement accepted and of no
  * other. The predicate URI stays on the name's title where the name was
- * shortened, so the exact type is one hover away. */
+ * shortened or bounded, so the exact type is one hover away. The type is
+ * isolated in `bdi`, because it comes from the signed statement and a
+ * bidirectional control inside it would otherwise reorder the verdict beside
+ * it. */
 function AttestationLine({ link }: { link: AttestationReference }) {
   const verified = link.verdict === 'verified';
-  const name = predicateName(link.predicate_type);
+  const name = bounded(predicateName(link.predicate_type));
   return (
     <li className="attest-item">
       <span className="attest-predicate">
-        <span title={name === link.predicate_type ? undefined : link.predicate_type}>{name}</span>
+        <bdi title={name === link.predicate_type ? undefined : link.predicate_type}>{name}</bdi>
         <span className={verified ? 'attest-verdict attest-verdict-ok' : 'attest-verdict attest-verdict-failed'}>
           {link.verdict}
         </span>
@@ -156,38 +159,43 @@ function AttestationLine({ link }: { link: AttestationReference }) {
 }
 
 /** Signer names who signed in one line, `owner/repo · workflow @ ref` for a
- * workflow certificate and the identity whole for any other, and discloses the
- * full issuer and identity beneath it with a copy control on each. The line
- * also carries both on its title, so a pointer reader reads them without
- * opening anything. The short line is derived from the identity alone, and
- * the disclosure is what a reader copies into a consumer policy, because a
- * signer rule matches the identity exactly. */
+ * workflow certificate under its forge's issuer, with the host in front where
+ * it is not the forge's own, and the identity whole for any other, and it
+ * discloses the full issuer and identity beneath it with a copy control on
+ * each. The line also carries both on its title, so a pointer reader reads
+ * them without opening anything. The line is bounded in length, and the
+ * disclosure is what a reader copies into a consumer policy, because a signer
+ * rule matches the identity exactly. Every value from the certificate is
+ * isolated in `bdi`, so a bidirectional control inside it reorders nothing
+ * around it. */
 function Signer({ signer }: { signer: AttestationSigner }) {
   const title = signer.issuer === '' ? signer.identity : `${signer.issuer}\n${signer.identity}`;
   return (
     <details className="attest-signer">
       <summary className="mono" title={title}>
-        {signerLabel(signer.identity)}
+        <bdi>{signerLabel(signer)}</bdi>
       </summary>
       <dl className="attest-signer-detail" data-testid="attest-signer-detail">
         {signer.instance !== '' && (
           <div>
             <dt className="mono">instance</dt>
-            <dd className="mono">{signer.instance}</dd>
+            <dd className="mono">
+              <bdi>{signer.instance}</bdi>
+            </dd>
           </div>
         )}
         {signer.issuer !== '' && (
           <div>
             <dt className="mono">issuer</dt>
             <dd className="mono">
-              {signer.issuer} <CopyButton value={signer.issuer} subject="signer issuer" />
+              <bdi>{signer.issuer}</bdi> <CopyButton value={signer.issuer} subject="signer issuer" />
             </dd>
           </div>
         )}
         <div>
           <dt className="mono">identity</dt>
           <dd className="mono">
-            {signer.identity} <CopyButton value={signer.identity} subject="signer identity" />
+            <bdi>{signer.identity}</bdi> <CopyButton value={signer.identity} subject="signer identity" />
           </dd>
         </div>
       </dl>
