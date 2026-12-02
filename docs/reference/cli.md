@@ -1666,7 +1666,7 @@ These combinations are usage errors, which the command refuses before it opens t
 - A malformed digest.
 - `--include-unsigned` given without `--dry-run` and without `--plan-digest`.
 
-The digest depends on the completion-record mode, the `--include-unsigned` setting, the signing `key_id` and the verification-only `key_id`s, and each covered row's tenant, ID, version, stored hash, outcome, target, sign decision, and signature state. A store, DSN, bucket, or Secret change that leaves those values identical does not change it.
+The digest depends on the completion-record mode, the `--include-unsigned` setting, the signing `key_id` and the verification-only `key_id`s, and each covered row's tenant, layer, ID, version, stored hash, outcome, target, sign decision, and signature state. A store, DSN, bucket, or Secret change that leaves those values identical does not change it.
 
 | Change between the dry run and the run | Effect |
 |:--|:--|
@@ -1747,7 +1747,7 @@ A tenant other than the `default` org receives requests on the target only when 
 
 #### Key migrations of the target
 
-Before it copies the first row, the command runs on the target store every part of the per-layer key migrations that the target lacks, which on an empty target writes only their records, and copies each row with its layer. It reads a source store that 0.7.0 or a later release wrote. It refuses a target that records a key migration its build does not know with `config.store_from_newer_release`, writing nothing.
+Stop every registry that serves the target store, and the source registry, before the command runs: the command changes the keys of a target that an earlier release wrote, and no registry may serve the store while its keys change. Before it copies the first row, the command runs on the target store every part of the per-layer key migrations that the target lacks, which on an empty target writes only their records, and copies each row with its layer. It reads a source store that 0.7.0 or a later release wrote. It refuses a target that records a key migration its build does not know with `config.store_from_newer_release`, writing nothing.
 
 #### Content hashes and signing
 

@@ -18,7 +18,10 @@ several problems reports.
 No guard stands between a serving render and an unmigrated store. In either
 signing mode, a registry pod over a store that holds manifest rows and no §13.4
 completion record exits at start, and it rewrites no manifest row, signs no
-row, and records no completion. Its log names sign-stored-rows.
+row, and records no completion. Its log names sign-stored-rows. A registry pod
+over a store that still needs a key migration exits at start with
+config.layer_keys_migration_required and writes nothing; its log names
+podium-server layer-keys migrate, which the layer-keys mode runs.
 
 Spec: §13.4
 */}}
