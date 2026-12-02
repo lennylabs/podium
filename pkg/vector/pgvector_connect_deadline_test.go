@@ -39,6 +39,17 @@ func silentListener(t *testing.T) string {
 	return "postgres://nobody@" + ln.Addr().String() + "/none?sslmode=disable"
 }
 
+// Spec: §13.12 — a connection string that does not parse fails both opens
+// before any connection.
+func TestPgVector_OpenRejectsAnInvalidConnectionString(t *testing.T) {
+	const bad = "postgres://nobody@127.0.0.1:5432/none?sslmode=nonsense"
+	_, openErr := vector.OpenPgVector(vector.PgVectorConfig{DSN: bad, Dimensions: 4})
+	_, keysErr := vector.OpenPgVectorForKeys(context.Background(), bad)
+	if openErr == nil || keysErr == nil {
+		t.Errorf("open %v, open for the key migration %v; want both refused", openErr, keysErr)
+	}
+}
+
 // Spec: §13.12 — PODIUM_PGVECTOR_SETUP_TIMEOUT_SECONDS bounds the connection
 // as well as the schema setup: the open of pgvector and the migration-only
 // open of a database that accepts the connection and never answers fail by

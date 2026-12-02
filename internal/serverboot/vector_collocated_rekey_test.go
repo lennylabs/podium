@@ -35,9 +35,12 @@ func TestCollocatedIngest_WriteDeletesTheReKeyEntry(t *testing.T) {
 	civ := buildCollocatedVectorIngest(vec, fakeEmbedder{dim: 8}, false, st)
 	putErr := civ.VectorPut(ctx, "t", "L", "a", "1.0.0", make([]float32, 8))
 	after, _ := st.VectorRekeyPending(ctx, "t", "L", "a", "1.0.0")
-	got := fmt.Sprintf("entry before=%v mark failure=%v written=%v put=%v entry after=%v", before, markErr != nil,
-		!errors.Is(unwritten, vector.ErrNotFound), putErr, after)
-	if want := "entry before=true mark failure=true written=false put=<nil> entry after=false"; got != want {
+	// A backend that records no model per row writes through Put.
+	plain := buildCollocatedVectorIngest(plainProvider{vector.NewMemory(8)}, fakeEmbedder{dim: 8}, false, st)
+	plainErr := plain.VectorPut(ctx, "t", "L", "b", "1.0.0", make([]float32, 8))
+	got := fmt.Sprintf("entry before=%v mark failure=%v written=%v put=%v entry after=%v plain=%v", before, markErr != nil,
+		!errors.Is(unwritten, vector.ErrNotFound), putErr, after, plainErr)
+	if want := "entry before=true mark failure=true written=false put=<nil> entry after=false plain=<nil>"; got != want {
 		t.Errorf("%s, want %s", got, want)
 	}
 }
