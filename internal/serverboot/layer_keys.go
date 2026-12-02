@@ -18,13 +18,14 @@ import (
 // the per-layer form writes only its record, so every start runs it. A part
 // that must change a key, an index, or rows runs at a start only on the SQLite
 // store in the directory of the signing key file, and only when the start's
-// listener bound. A listener that did not bind usually means another registry
-// process, often the previous release, holds the configured address and serves
-// that file; rebuilding its tables under it would change the store a running
-// process reads and writes. The §13.4 content-hash rewrite applies the same
-// condition ("the first start of the new version that binds its listen
-// address"). The check does not detect a process that serves the file on
-// another address. Such a start reports the bind failure. Every other such start exits with
+// listener bound. Such a start whose listener did not bind runs no such part
+// and reports the bind failure. A listener that did not bind usually means
+// another registry process, often the previous release, holds the configured
+// address and serves that file; rebuilding its tables under it would change
+// the store a running process reads and writes. The §13.4 content-hash
+// rewrite applies the same condition ("the first start of the new version
+// that binds its listen address"). The check does not detect a process that
+// serves the file on another address. Every other such start exits with
 // config.layer_keys_migration_required and writes nothing. A store that
 // records a key migration this build does not know is refused with
 // config.store_from_newer_release.
