@@ -2,16 +2,56 @@
 // verification setting of the TypeScript client (spec §4.7.10, §4.7.11,
 // §7.2, §7.6.2, §7.6.3).
 
+import { readFileSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { mkdir, writeFile } from "node:fs/promises";
+import * as path from "node:path";
 import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
 import { readLayerVerification } from "./attest/syncyaml.js";
+import { resolveLayerVerification } from "./config.js";
 import { Client, RegistryError } from "./index.js";
 import { isolateVerification, served } from "./test_support.js";
 
 const iso = isolateVerification();
+
+// The Go-generated layer_verification_yaml cases: the text of a workspace
+// .podium/sync.yaml and how defaults.require_layer_verification resolves
+// from it, true, false, unset, or error.
+const YAML_CASES: Array<{ name: string; text: string; outcome: string }> = JSON.parse(
+  readFileSync(new URL("../../../test/vectors/attestation-consumer.json", import.meta.url), "utf-8"),
+).layer_verification_yaml;
+
+describe("layer_verification_yaml vectors", () => {
+  it("has cases", () => {
+    expect(YAML_CASES.length).toBeGreaterThan(0);
+  });
+  for (const c of YAML_CASES) {
+    // Spec: §4.7.10
+    it(c.name, async () => {
+      await writeSyncYAML(c.text);
+      // No home file: the workspace file is the only scope.
+      const resolved = resolveLayerVerification({}, {}, iso.cwd, undefined, { fs, path });
+      if (c.outcome === "error") {
+        await expect(resolved).rejects.toThrow(/the layer verification setting must be true \| false/);
+        return;
+      }
+      const want = c.outcome === "unset" ? undefined : c.outcome === "true";
+      expect(await resolveLayerVerificationValue(c.text)).toEqual(want);
+      // An unset key resolves to the default.
+      expect(await resolved).toBe(want ?? false);
+    });
+  }
+});
+
+// resolveLayerVerificationValue reads the key of one file text, undefined
+// when the file leaves it unset.
+async function resolveLayerVerificationValue(text: string): Promise<boolean | undefined> {
+  const s = readLayerVerification(text, "sync.yaml");
+  return s.set ? s.required : undefined;
+}
 
 const V2_MESSAGE = /registry served a version 2 delivery record.*release before 0\.8\.0/;
 
@@ -243,6 +283,20 @@ describe("readLayerVerification", () => {
       required: true,
       set: true,
     });
+  });
+
+  // Spec: §4.7.10 (Layer verification setting)
+  it("reads a file that the tag reader does not admit as one that does not load", () => {
+    expect(read("!!bool !!bool true").set).toBe(false);
+    expect(read("!!bool[true]").set).toBe(false);
+    expect(
+      readLayerVerification("defaults:\n  require_layer_verification: !!seq\n    - true\n", "f.yaml").set,
+    ).toBe(false);
+    // A tag with no scalar after it tags the empty scalar, which no tag
+    // admits.
+    expect(() => read("!!bool # a comment")).toThrow(/got "" from/);
+    expect(() => read("!!bool [true]")).toThrow(/a YAML sequence/);
+    expect(() => read('!<tag:example.com,2026:x> "true"')).toThrow(/"true"/);
   });
 
   // Spec: §4.7.10 (Layer verification setting)

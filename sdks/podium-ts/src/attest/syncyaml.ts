@@ -32,6 +32,10 @@ export interface Scalar {
   kind: "scalar";
   value: string;
   quoted: boolean;
+  // tag is the explicit tag of the scalar in short form ("!!bool",
+  // "!custom"), set only by a parse that admits tags (parseSyncYAML with
+  // tags) and only when the text carries one.
+  tag?: string;
 }
 
 class Unsupported extends Error {}
@@ -149,6 +153,27 @@ function stripComment(s: string): string {
 function refuseIndicator(s: string): void {
   if (/^[&*]/.test(s)) throw new AnchorConstruct(`the construct ${JSON.stringify(s[0])}`);
   if (/^[!|>%@`?]/.test(s)) throw new Unsupported(`the construct ${JSON.stringify(s[0])}`);
+}
+
+// YAML_CORE_PREFIX is the prefix of the tags of the YAML core schema, which
+// a verbatim tag spells out and the "!!" shorthand abbreviates.
+const YAML_CORE_PREFIX = "tag:yaml.org,2002:";
+
+// takeTag splits an explicit tag from the start of s, a node's text: "!!x",
+// a local "!x", or a verbatim "!<...>". It returns the tag in short form, as
+// yaml.v3's Node.ShortTag writes it, so a verbatim core tag reads as its
+// "!!" form, and the text after the tag and its blanks. A tag that a blank
+// or the end does not follow is no tag, and the reader refuses it.
+function takeTag(s: string): { tag: string; rest: string } {
+  const m = /^!(<[^>]*>|[^ \t,[\]{}]*)/.exec(s) as RegExpExecArray;
+  const after = s.slice(m[0].length);
+  if (after !== "" && !isBlank(after[0])) throw new Unsupported("a tag that no blank follows");
+  let tag = m[0];
+  if (tag.startsWith("!<")) {
+    const verbatim = tag.slice(2, -1);
+    tag = verbatim.startsWith(YAML_CORE_PREFIX) ? "!!" + verbatim.slice(YAML_CORE_PREFIX.length) : tag;
+  }
+  return { tag, rest: trimBlankStart(after) };
 }
 
 // MAX_SIMPLE_KEY is the most characters that gopkg.in/yaml.v3 (and PyYAML)
@@ -327,7 +352,11 @@ interface Line {
 class Block {
   pos = 0;
   private depth = 0;
-  constructor(private readonly lines: Line[]) {}
+  // tags admits an explicit tag before a block mapping value.
+  constructor(
+    private readonly lines: Line[],
+    private readonly tags = false,
+  ) {}
 
   peek(): Line | undefined {
     return this.lines[this.pos];
@@ -352,7 +381,23 @@ class Block {
     // as in "defaults: # shared" above an indented block. The # follows a
     // blank here, because a key ends at a ":" followed by a blank.
     const blank = trimBlank(rest);
-    const text = blank.startsWith("#") ? "" : blank;
+    let text = blank.startsWith("#") ? "" : blank;
+    if (this.tags && text[0] === "!") {
+      // A tagged value: the tag applies to the scalar after it on the line,
+      // and an empty one when nothing but a comment follows.
+      const { tag, rest: body } = takeTag(text);
+      text = body.startsWith("#") ? "" : body;
+      if (text[0] === "!") throw new Unsupported("a second tag");
+      if (text === "" || (text[0] !== "{" && text[0] !== "[")) {
+        const n = text === "" ? (this.pos++, scalar("", false)) : this.value(text, parentIndent, seqAllowedAtParent);
+        if (text === "") {
+          const next = this.peek();
+          if (next && next.indent > parentIndent) throw new Unsupported("a tagged collection");
+        }
+        if (n.kind !== "scalar") throw new Unsupported("a tagged collection");
+        return { ...n, tag };
+      }
+    }
     if (text !== "") {
       this.pos++;
       const next = this.peek();
@@ -500,7 +545,10 @@ export function holdsAnchor(text: string): boolean {
 }
 
 // parseSyncYAML parses a sync.yaml in the subset, or throws Unsupported.
-export function parseSyncYAML(text: string): Node | undefined {
+// tags admits an explicit tag on a block mapping value, which the reader of
+// defaults.require_layer_verification decodes; every other reader refuses
+// a tag.
+export function parseSyncYAML(text: string, tags = false): Node | undefined {
   if (NOT_PRINTABLE.test(text)) throw new Unsupported("a character that YAML does not allow in a stream");
   const lines: Line[] = [];
   let started = false;
@@ -536,7 +584,7 @@ export function parseSyncYAML(text: string): Node | undefined {
     lines.push({ indent: raw.length - trimBlankStart(raw).length, text: trimmed });
   }
   if (lines.length === 0) return undefined;
-  const b = new Block(lines);
+  const b = new Block(lines, tags);
   const first = lines[0];
   let root: Node;
   if (first.text[0] === "{" || first.text[0] === "[") {
@@ -971,7 +1019,7 @@ export function readLayerVerification(text: string, file: string): LayerVerifica
   const unset = { required: false, set: false };
   let root: Node | undefined;
   try {
-    root = parseSyncYAML(text);
+    root = parseSyncYAML(text, true);
   } catch {
     return unset;
   }
@@ -984,12 +1032,27 @@ export function readLayerVerification(text: string, file: string): LayerVerifica
   if (n.kind !== "scalar") {
     throw new Error(`the layer verification setting must be true | false, got a YAML ${n.kind === "map" ? "mapping" : "sequence"} from ${source}`);
   }
+  const invalid = () => new Error(`the layer verification setting must be true | false, got ${JSON.stringify(n.value)} from ${source}`);
+  // An explicitly tagged value is accepted only as a !!bool with a core
+  // spelling, whatever its style, so a tag never reads as unset or as a
+  // string.
+  if (n.tag !== undefined) {
+    if (n.tag === "!!bool" && CORE_BOOLEANS.has(n.value)) return { required: CORE_BOOLEANS.get(n.value) as boolean, set: true };
+    throw invalid();
+  }
   const tag = tagOf(n);
   if (tag === "null") return unset;
-  if (tag === "bool") return { required: n.value.toLowerCase() === "true", set: true };
+  if (tag === "bool") return { required: CORE_BOOLEANS.get(n.value) as boolean, set: true };
   if (tag === "str") return parseLayerVerification(n.value, source);
-  throw new Error(`the layer verification setting must be true | false, got ${JSON.stringify(n.value)} from ${source}`);
+  throw invalid();
 }
+
+// CORE_BOOLEANS are the YAML core schema spellings of a boolean, the only
+// ones the layer verification setting reads.
+const CORE_BOOLEANS = new Map<string, boolean>([
+  ["true", true], ["True", true], ["TRUE", true],
+  ["false", false], ["False", false], ["FALSE", false],
+]);
 
 // parseLayerVerification reads one source of the §4.7.10 layer verification
 // setting, the port of pkg/sync ParseLayerVerification: true and false are

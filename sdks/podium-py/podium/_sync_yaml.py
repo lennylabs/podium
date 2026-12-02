@@ -664,11 +664,12 @@ def layer_verification_node(raw: bytes) -> tuple[bool, Any]:
 def layer_verification_value(node: Any, source: str) -> bool | None:
     """Read the node of ``defaults.require_layer_verification``.
 
-    A null or empty-string value is unset (``None``). A YAML boolean is its
-    value, and a string is ``true`` or ``false`` exactly, so a quoted
-    ``"true"`` reads as true. Every other scalar, a sequence, and a mapping
-    raise ``ValueError`` naming the value and ``source``, as
-    ``pkg/sync.layerVerificationNode`` refuses them.
+    The port of ``pkg/sync.layerVerificationNode``. An untagged null and an
+    untagged empty string are unset (``None``). An untagged YAML boolean is its
+    value, and an untagged string is ``true`` or ``false`` exactly. A scalar
+    with an explicit tag is accepted only as ``!!bool`` with a core spelling.
+    Every other scalar, a sequence, and a mapping raise ``ValueError`` naming
+    the value and ``source``.
 
     Spec: §4.7.10 (Layer verification setting)
     """
@@ -678,18 +679,24 @@ def layer_verification_value(node: Any, source: str) -> bool | None:
     if _is_sequence(node) or _is_mapping(node):
         kind = "sequence" if _is_sequence(node) else "mapping"
         raise ValueError(f"{prefix}, got a YAML {kind} from {source}")
-    if node.tag == _NULL:
+    core = _CORE_BOOLEANS.get(node.value)
+    if getattr(node, "explicit", False):
+        if node.tag == _BOOL and core is not None:
+            return core
+    elif node.tag == _NULL:
         return None
-    if node.tag == _BOOL:
-        # An explicit !!bool on another value, such as !!bool yes, fails
-        # yaml.v3's decode of the value.
-        if go_tag(node.value) != _BOOL:
-            raise ValueError(f"{prefix}, got {node.value!r} from {source}")
-        return node.value in ("true", "True", "TRUE")
-    if node.tag == _STR:
+    elif node.tag == _BOOL and core is not None:
+        return core
+    elif node.tag == _STR:
         if node.value == "":
             return None
         if node.value in ("true", "false"):
             return node.value == "true"
     raise ValueError(f"{prefix}, got {node.value!r} from {source}")
 
+
+# The YAML 1.2 core spellings of a boolean, which yaml.v3 decodes.
+_CORE_BOOLEANS = {
+    **{v: True for v in ("true", "True", "TRUE")},
+    **{v: False for v in ("false", "False", "FALSE")},
+}

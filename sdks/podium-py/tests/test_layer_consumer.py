@@ -343,3 +343,27 @@ def test_batch_reports_overrides(stub_server):
     ]
     out = _client(stub_server).load_artifacts(["a", "b"])
     assert out[0].overrides == ["team-finance"] and out[1].overrides == []
+
+
+_YAML_OUTCOMES = {"true": True, "false": False, "unset": None}
+
+
+def _yaml_cases():
+    from conftest import VECTORS_PATH
+
+    path = VECTORS_PATH.parent / "attestation-consumer.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))["layer_verification_yaml"]
+    return pytest.mark.parametrize("case", cases, ids=[c["name"] for c in cases])
+
+
+@_yaml_cases()
+# Spec: §4.7.10
+def test_layer_verification_yaml_vectors(case, tmp_path):
+    (tmp_path / ".podium").mkdir()
+    (tmp_path / ".podium" / "sync.yaml").write_text(case["text"], encoding="utf-8")
+    if case["outcome"] == "error":
+        with pytest.raises(ValueError, match="layer verification setting must be true"):
+            _config.read_layer_verification(str(tmp_path), None)
+        return
+    value, _ = _config.read_layer_verification(str(tmp_path), None)
+    assert value is _YAML_OUTCOMES[case["outcome"]]
