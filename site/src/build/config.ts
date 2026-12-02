@@ -53,11 +53,15 @@ export function loadConfig(overrides: Partial<SiteConfig> = {}): SiteConfig {
     // quarter of the raw size and grows correspondingly more slowly. The
     // budget was 256kB until the Signing and attestation section added its
     // concept, tutorial, and troubleshooting pages, which took the index from
-    // about 251kB to about 263kB; 288kB leaves room for routine
-    // documentation growth. When the compressed index reaches it, split the
+    // about 251kB to about 263kB; 288kB left room for routine
+    // documentation growth. The per-layer vector keys took the index to
+    // about 288.1kB after their prose had been trimmed of the passages the
+    // upgrade notes and the backend page repeated, because what remains
+    // documents new settings and refusals; 292kB keeps the margin small, so
+    // the split below stays the next step. When the compressed index reaches it, split the
     // index per section, which is the other fix the check's own message
     // names.
-    searchIndexLimitGzipBytes: 288 * 1024,
+    searchIndexLimitGzipBytes: 292 * 1024,
     ...overrides,
   };
 }
