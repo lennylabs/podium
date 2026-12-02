@@ -58,14 +58,14 @@ func TestResolutionCache_PinExpiry(t *testing.T) {
 	}
 	const tf = "team-finance"
 	for _, pin := range []string{"1.2.3", "0.0.0-auto.4", "sha256:" + strings.Repeat("ab", 32)} {
-		r.putVersionIn("", "team/x", true, tf, pin, "sha256:q", base)
-		hash, ref, ok := r.resolveCopy("team/x", pin, tf, later, 30*time.Second, false)
-		if !ok || hash != "sha256:q" || ref != tf {
-			t.Errorf("qualified %s = (%q, %q, %v), want (sha256:q, %s, true)", pin, hash, ref, ok, tf)
+		r.putVersionIn("", "team/x", true, tf, pin, "sha256:q", nil, base)
+		c, ok := r.resolveCopy("team/x", pin, tf, later, 30*time.Second, false)
+		if !ok || c.hash != "sha256:q" || c.ref != tf {
+			t.Errorf("qualified %s = (%q, %q, %v), want (sha256:q, %s, true)", pin, c.hash, c.ref, ok, tf)
 		}
 	}
-	r.putVersionIn("", "team/x", true, tf, "1.x", "sha256:range", base)
-	if _, _, ok := r.resolveCopy("team/x", "1.x", tf, later, 30*time.Second, false); ok {
+	r.putVersionIn("", "team/x", true, tf, "1.x", "sha256:range", nil, base)
+	if _, ok := r.resolveCopy("team/x", "1.x", tf, later, 30*time.Second, false); ok {
 		t.Error("qualified range past the TTL resolved; want a miss")
 	}
 }
@@ -95,28 +95,26 @@ func TestResolutionCache_LatestMapsToSemver(t *testing.T) {
 	now := time.Now()
 	putLatest(r, "team/x", "2.0.0", "sha256:abc", now)
 
-	// The latest key stores the semver, not the hash, directly.
+	// The latest key stores the semver, the serving layer, and the content
+	// hash of the answer it was recorded from.
 	e, ok := r.getEntry(resolutionKey("", "team/x", ""))
 	if !ok {
 		t.Fatal("missing latest entry")
 	}
-	if e.ResolvedVersion != "2.0.0" {
-		t.Errorf("latest ResolvedVersion = %q, want 2.0.0", e.ResolvedVersion)
+	if e.ResolvedVersion != "2.0.0" || e.ContentHash != "sha256:abc" {
+		t.Errorf("latest entry = %+v, want 2.0.0 and sha256:abc", e)
 	}
-	if e.ContentHash != "" {
-		t.Errorf("latest entry should not carry a content hash directly, got %q", e.ContentHash)
-	}
-	// Resolution still recovers the content hash via the version chain.
 	if got, ok := r.Resolve("team/x", "", now, 30*time.Second, false); !ok || got != "sha256:abc" {
 		t.Errorf("Resolve(latest) = %q ok=%v, want sha256:abc, true", got, ok)
 	}
-	// The version entry lives under the copy key of the answer's layer, the
-	// reserved component for a version 2 answer.
-	if e, ok := r.getEntry(copyKey("", "team/x", revmark.ReservedLayer, "2.0.0")); !ok || e.ContentHash != "sha256:abc" {
-		t.Errorf("copy key entry = %+v ok=%v, want sha256:abc", e, ok)
-	}
 	if e.Layer == nil || *e.Layer != revmark.ReservedLayer {
 		t.Errorf("latest entry layer = %v, want the reserved component", e.Layer)
+	}
+	// A latest write leaves the copy key of the resolved version alone,
+	// because a layer-qualified exact-version load keeps its own members
+	// there (§6.5 Resolution cache).
+	if e, ok := r.getEntry(copyKey("", "team/x", revmark.ReservedLayer, "2.0.0")); ok {
+		t.Errorf("a latest write wrote the copy key: %+v", e)
 	}
 }
 

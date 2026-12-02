@@ -444,7 +444,7 @@ A `HEAD` request revalidates the consumer's resolution cache. It carries no body
 | `X-Podium-Layer` | The serving layer. Absent for a row that a release before layers were recorded stored. |
 | `X-Podium-Artifact-Revision` | The time the registry stored the served version, in the form of `artifact_revision`. |
 
-A `GET` that carries a matching `If-None-Match` is answered `304 Not Modified`. The entity tag is `"<content_hash>+<fingerprint>"`, where the fingerprint covers the record version, the serving layer, `artifact_revision`, and the attestation members. It is the same on a full response, a `HEAD`, and a `304`. The fingerprint is opaque: send back the entity tag the registry returned rather than computing one.
+A `GET` that carries a matching `If-None-Match` is answered `304 Not Modified`. The entity tag is `"<content_hash>+<fingerprint>"`, where the fingerprint covers the record version, the serving layer, `artifact_revision`, `overrides`, and the attestation members. It is the same on a full response, a `HEAD`, and a `304`. The fingerprint is opaque: send back the entity tag the registry returned rather than computing one.
 
 The tag changes, and a revalidation is answered with the full response, when any of these change:
 

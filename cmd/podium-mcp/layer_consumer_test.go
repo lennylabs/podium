@@ -569,9 +569,9 @@ func TestRevisionMarks_InMemoryAnyLayer(t *testing.T) {
 	nilCache.refreshKey("x", now)
 }
 
-// Spec: §6.5 (Resolution cache, Content cache) — a bare latest entry whose
-// chained copy key is gone is a miss, and a delivery directory whose record
-// version or overrides file does not read is a miss.
+// Spec: §6.5 (Resolution cache, Content cache) — a bare latest entry that
+// records no content hash, which an earlier release wrote, is a miss, and a
+// delivery directory whose record version file does not read is a miss.
 func TestCache_CopyEntriesThatDoNotRead(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -579,8 +579,8 @@ func TestCache_CopyEntriesThatDoNotRead(t *testing.T) {
 	defer func() { _ = r.Close() }()
 	ref := "team-finance"
 	r.putEntry(resolutionKey("", "team/x", ""), resolutionEntry{ResolvedVersion: "1.0.0", Layer: &ref, FetchedAt: time.Now()})
-	if _, _, ok := r.resolveCopy("team/x", "", "", time.Now(), 30*time.Second, false); ok {
-		t.Error("a latest entry without its copy key resolved")
+	if _, ok := r.resolveCopy("team/x", "", "", time.Now(), 30*time.Second, false); ok {
+		t.Error("a latest entry without a content hash resolved")
 	}
 	s := cacheServer(t, t.TempDir(), "", "")
 	rec := cachedRecord("team/x", "---\ntype: agent\nversion: 1.0.0\n---\n", "b\n", nil)
@@ -588,7 +588,7 @@ func TestCache_CopyEntriesThatDoNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	ddir := deliveryDir(s.cfg.cacheDir, rec)
-	for file, body := range map[string]string{"record_version": "4", "overrides": "{"} {
+	for file, body := range map[string]string{"record_version": "4"} {
 		orig, _ := os.ReadFile(filepath.Join(ddir, file))
 		if err := os.WriteFile(filepath.Join(ddir, file), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
@@ -635,7 +635,11 @@ func TestParseFlags_BareRequireLayerVerification(t *testing.T) {
 // with a conditional GET that carries the stored entity tag, which the
 // registry answers with 304 for an unchanged copy, so no body is
 // downloaded. A layer-qualified exact version does not expire, and
-// offline-first serves an expired entry without calling the registry.
+// offline-first and offline-only serve an expired entry without calling the
+// registry. A revalidation match and a 304 restart the time to live of the
+// entry they confirm, so the next load revalidates with a HEAD. The
+// conditional GET carries the entity tag that the entry stores, never one
+// that a delivery directory holds.
 func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
 	t.Parallel()
 	ttl := 30 * time.Second
@@ -648,10 +652,12 @@ func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
 	}{
 		{"bare latest within the TTL", map[string]any{"id": "team/x"}, "always-revalidate", 0, false},
 		{"bare latest past the TTL", map[string]any{"id": "team/x"}, "always-revalidate", time.Hour, true},
+		{"bare pin within the TTL", map[string]any{"id": "team/x", "version": "1.3.0"}, "always-revalidate", 0, false},
 		{"bare pin past the TTL", map[string]any{"id": "team/x", "version": "1.3.0"}, "always-revalidate", time.Hour, true},
 		{"qualified exact version past the TTL", map[string]any{"id": "team/x", "layer": "team-finance", "version": "1.2.0"}, "always-revalidate", time.Hour, false},
 		{"qualified latest past the TTL", map[string]any{"id": "team/x", "layer": "team-finance"}, "always-revalidate", time.Hour, true},
 		{"offline-first past the TTL", map[string]any{"id": "team/x"}, "offline-first", time.Hour, false},
+		{"offline-only past the TTL", map[string]any{"id": "team/x"}, "offline-only", time.Hour, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -692,10 +698,11 @@ func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
 				}
 			}
 			switch {
-			case c.mode == "offline-first":
+			case c.mode != "always-revalidate":
 				if len(after) != 0 {
-					t.Errorf("offline-first sent %d requests for a present entry", len(after))
+					t.Errorf("%s sent %d requests for a present entry", c.mode, len(after))
 				}
+				return
 			case c.refetch:
 				if heads != 0 || unconditional != 0 || conditional != 1 {
 					t.Errorf("expired entry: %d HEAD, %d unconditional and %d conditional GET; want one conditional GET", heads, unconditional, conditional)
@@ -705,8 +712,44 @@ func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
 					t.Errorf("live entry: %d HEAD, %d unconditional GET; want a HEAD revalidation", heads, unconditional)
 				}
 			}
+			// The match or the 304 restarted the time to live.
+			n := len(stub.seen())
+			if out := envelope(t, s.loadArtifact(c.args)); out["error"] != nil {
+				t.Fatalf("second load: %v", out)
+			}
+			if next := stub.seen()[n:]; len(next) != 1 || next[0].Method != http.MethodHead {
+				t.Errorf("load after the revalidation sent %d requests, want one HEAD", len(next))
+			}
 		})
-	} // An expired bare entry whose serving copy moved is answered in full by
+	}
+	// An expired entry sends the tag it stores, which the registry answers
+	// with 304, and not a tag that an earlier release left in the delivery
+	// directory.
+	t.Run("expired entry sends the tag of its entry", func(t *testing.T) {
+		t.Parallel()
+		stub := twoCopies()
+		s := newCopyBridge(t, stub, "always-revalidate")
+		s.cfg.resolutionTTL = 30 * time.Second
+		wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of alice-personal\n")
+		expireEntries(t, s.resolutions, false)
+		served := stub.copies["alice-personal"]
+		served.RecordVersion, served.Layer = version.DeliveryRecordV3, "alice-personal"
+		ddir := filepath.Join(s.cfg.cacheDir, sanitizeHash(served.ContentHash), "delivery", deliverySegment("alice-personal", "team/x"))
+		planted := `"` + served.ContentHash + "+" + strings.Repeat("0", 32) + `"`
+		if err := os.WriteFile(filepath.Join(ddir, "etag"), []byte(planted), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		n := len(stub.seen())
+		wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of alice-personal\n")
+		reqs := stub.seen()[n:]
+		if len(reqs) != 1 {
+			t.Fatalf("expired load sent %d requests, want one conditional GET", len(reqs))
+		}
+		if got := reqs[0].Header.Get("If-None-Match"); got != copyTag(served) {
+			t.Errorf("If-None-Match = %q, want the tag of the entry %q", got, copyTag(served))
+		}
+	})
+	// An expired bare entry whose serving copy moved is answered in full by
 	// the conditional GET, and the new copy is served and recorded.
 	t.Run("expired entry of a moved copy", func(t *testing.T) {
 		t.Parallel()
@@ -714,22 +757,11 @@ func TestResolutionTTL_AppliesWhileTheRegistryIsReachable(t *testing.T) {
 		s := newCopyBridge(t, stub, "always-revalidate")
 		s.cfg.resolutionTTL = 30 * time.Second
 		wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of alice-personal\n")
-		_ = s.resolutions.db.Update(func(tx *bolt.Tx) error {
-			b := tx.Bucket(resolutionBucket)
-			return b.ForEach(func(k, v []byte) error {
-				var e resolutionEntry
-				if json.Unmarshal(v, &e) != nil {
-					return nil
-				}
-				e.FetchedAt = time.Now().Add(-time.Hour)
-				body, _ := json.Marshal(e)
-				return b.Put(append([]byte(nil), k...), body)
-			})
-		})
+		expireEntries(t, s.resolutions, false)
 		stub.set(func(c *copyStub) { c.serving = "team-finance" })
 		wantServed(t, s.loadArtifact(loadArgs("team/x", "")), "body of team-finance\n")
-		if hash, ref, ok := s.resolutions.resolveCopy("team/x", "", "", time.Now(), 30*time.Second, false); !ok || ref != "team-finance" || hash == "" {
-			t.Errorf("entry after the move = (%q, %q, %v), want the team-finance copy recorded afresh", hash, ref, ok)
+		if c, ok := s.resolutions.resolveCopy("team/x", "", "", time.Now(), 30*time.Second, false); !ok || c.ref != "team-finance" || c.hash == "" {
+			t.Errorf("entry after the move = (%q, %q, %v), want the team-finance copy recorded afresh", c.hash, c.ref, ok)
 		}
 	})
 }

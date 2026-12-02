@@ -208,6 +208,7 @@ From 0.8.0, `podium-mcp` records each resolution under the registry URL, the `PO
 - The content cache is unchanged and is not re-downloaded when the registry confirms the content hash.
 - An identity provider that adds a claim which changes on every refresh, other than the ones `podium-mcp` leaves out, makes each refreshed token a new identity, so each refresh starts with empty resolutions.
 - In `offline-first` and `offline-only`, and when the registry is unreachable, an identity keeps receiving its own earlier resolutions after it loses access to an artifact, until the cache entry is removed.
+- The resolution entry also keeps the members of the answer that depend on the identity's view: the entity tag, `overrides`, the `layer` member of a version 2 answer, and the deprecation members. 0.7.0 kept the entity tag and the deprecation members beside the cached record, which every identity shares, so a load served from the cache could carry another identity's deprecation warning or revalidate with another identity's entity tag. 0.8.0 reads none of these members from the content cache.
 - A rollback to 0.7.0 reads none of the resolutions 0.8.0 recorded, and the first load of each artifact goes to the registry.
 
 ### Session pins per tenant and caller
@@ -357,7 +358,7 @@ From 0.8.0, Podium refuses a `.git` path segment, and a segment that a filesyste
 
 ### Entity tags and layer-qualified loads
 
-From 0.8.0, the entity tag of a `load_artifact` response names the served copy: it is `"<content_hash>+<fingerprint>"` on every response, where the fingerprint covers the delivery record version, the serving layer, the time the registry stored the version, and the attestation members. 0.7.0 sent `"<content_hash>"`.
+From 0.8.0, the entity tag of a `load_artifact` response names the served copy: it is `"<content_hash>+<fingerprint>"` on every response, where the fingerprint covers the delivery record version, the serving layer, the time the registry stored the version, `overrides`, and the attestation members. 0.7.0 sent `"<content_hash>"`.
 
 - A tag that 0.7.0 sent matches no 0.8.0 response. A client that sends back the tag it received, such as a 0.8.0 `podium-mcp`, gets the full response at its first revalidation of each cached record after the upgrade, and `304` from then on.
 - A 0.7.0 `podium-mcp` sends `"<content_hash>"` and does not store the tag it receives, so it never gets `304` from a 0.8.0 registry. Its routine loads are unaffected in both cache modes: `always-revalidate` revalidates with a `HEAD` and compares `X-Podium-Content-Hash`, and `offline-first` serves a cached artifact without a request. Its conditional `GET` after a failed `HEAD`, or for a cached record it cannot read, received `304` from a 0.7.0 registry when the content was unchanged, and now gets the full response until `podium-mcp` is upgraded.

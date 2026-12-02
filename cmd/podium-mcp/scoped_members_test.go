@@ -1,0 +1,409 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+// callerView is the answer a callerStub serves one caller: the record and
+// the members outside it that depend on the caller's view.
+type callerView struct {
+	rec     loadArtifactResponse
+	members map[string]any
+}
+
+// callerRequest is one request a callerStub received.
+type callerRequest struct {
+	caller, method, ifNoneMatch string
+}
+
+// callerStub is a registry before 0.8.0 whose answer depends on the caller:
+// it serves each JWT subject the version 2 record and the members of that
+// subject's view, under an entity tag that covers those members, as the
+// registry's tag covers `overrides` and the layer (§7.2 Response caching).
+// A conditional GET that sends the caller's current tag is answered 304.
+type callerStub struct {
+	t        *testing.T
+	mu       sync.Mutex
+	views    map[string]callerView
+	requests []callerRequest
+}
+
+// tag is the entity tag the stub serves for v.
+func (c *callerStub) tag(v callerView) string {
+	b, _ := json.Marshal(v.members)
+	sum := sha256.Sum256(append(b, v.rec.ArtifactRevision...))
+	return `"` + v.rec.ContentHash + "+" + hex.EncodeToString(sum[:])[:32] + `"`
+}
+
+func (c *callerStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var claims map[string]any
+	if payload, ok := decodeJWTPayload(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); ok {
+		_ = json.Unmarshal(payload, &claims)
+	}
+	caller, _ := claims["sub"].(string)
+	c.requests = append(c.requests, callerRequest{caller: caller, method: r.Method, ifNoneMatch: r.Header.Get("If-None-Match")})
+	v, ok := c.views[caller]
+	if !ok || v.rec.ID != r.URL.Query().Get("id") {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"code":"registry.not_found","message":"not found"}`))
+		return
+	}
+	tag := c.tag(v)
+	w.Header().Set("ETag", tag)
+	w.Header().Set("X-Podium-Content-Hash", v.rec.ContentHash)
+	if r.Method == http.MethodHead {
+		return
+	}
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(servedJSON(c.t, sealDelivery(v.rec), v.members)))
+}
+
+// since returns the requests after the first n.
+func (c *callerStub) since(n int) []callerRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]callerRequest(nil), c.requests[n:]...)
+}
+
+func (c *callerStub) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.requests)
+}
+
+// callerBridge is one MCP server over one cache directory whose credential
+// a test switches between callers.
+type callerBridge struct {
+	s         *mcpServer
+	ts        *httptest.Server
+	stub      *callerStub
+	dir       string
+	tokenFile string
+}
+
+// newCallerBridge starts a callerStub serving views and a bridge against it.
+func newCallerBridge(t *testing.T, views map[string]callerView) *callerBridge {
+	t.Helper()
+	stub := &callerStub{t: t, views: views}
+	ts := httptest.NewServer(stub)
+	t.Cleanup(ts.Close)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	writeToken(t, tokenFile, jwtFor(t, "https://idp.acme.com", "alice", "l"))
+	return &callerBridge{s: tokenFileBridge(t, ts.URL, dir, tokenFile), ts: ts, stub: stub, dir: dir, tokenFile: tokenFile}
+}
+
+// load runs a load of args in mode under caller's credential and returns
+// the result with the requests the stub received for it.
+func (b *callerBridge) load(t *testing.T, caller, mode string, args map[string]any) (map[string]any, []callerRequest) {
+	t.Helper()
+	writeToken(t, b.tokenFile, jwtFor(t, "https://idp.acme.com", caller, "l"))
+	b.s.cfg.cacheMode = mode
+	n := b.stub.count()
+	return envelope(t, b.s.loadArtifact(args)), b.stub.since(n)
+}
+
+// countRequests returns the HEADs, the GETs without a validator, and the
+// GETs with one among reqs.
+func countRequests(reqs []callerRequest) (heads, unconditional, conditional int) {
+	for _, r := range reqs {
+		switch {
+		case r.method == http.MethodHead:
+			heads++
+		case r.ifNoneMatch == "":
+			unconditional++
+		default:
+			conditional++
+		}
+	}
+	return heads, unconditional, conditional
+}
+
+// callerMembers are the result members that depend on the caller's view.
+var callerMembers = []string{"layer", "overrides", "deprecated", "replaced_by", "deprecation_warning"}
+
+// wantCallerMembers fails unless out carries exactly the caller-dependent
+// members of want.
+func wantCallerMembers(t *testing.T, who string, out map[string]any, want map[string]any) {
+	t.Helper()
+	if out["error"] != nil {
+		t.Fatalf("%s: load refused: %v", who, out)
+	}
+	for _, k := range callerMembers {
+		got, ok := out[k]
+		w, wok := want[k]
+		if ok != wok || fmt.Sprint(got) != fmt.Sprint(w) {
+			t.Errorf("%s: %s = %v (present %v), want %v (present %v)", who, k, got, ok, w, wok)
+		}
+	}
+}
+
+// sharedRecord is a copy of team/x served at ingest time n. Two copies
+// built from it carry one content hash.
+func sharedRecord(n int64) loadArtifactResponse {
+	rec := cachedRecord("team/x", "---\ntype: agent\nversion: 1.0.0\n---\n", "shared body\n", nil)
+	rec.ArtifactRevision = rev(n)
+	return rec
+}
+
+// expireEntries ages every resolution entry past any time to live, and,
+// when dropMembers is set, removes the members an entry records, as an
+// entry that an earlier release wrote records none. It edits the stored
+// JSON, so it reads entries of any release.
+func expireEntries(t *testing.T, r *resolutionCache, dropMembers bool) {
+	t.Helper()
+	err := r.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(resolutionBucket)
+		return b.ForEach(func(k, v []byte) error {
+			var e map[string]json.RawMessage
+			if json.Unmarshal(v, &e) != nil || e["fetched_at"] == nil {
+				return nil
+			}
+			e["fetched_at"], _ = json.Marshal(time.Now().Add(-time.Hour))
+			if dropMembers {
+				delete(e, "members")
+			}
+			body, _ := json.Marshal(e)
+			return b.Put(append([]byte(nil), k...), body)
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Spec: §6.5 (Resolution cache), §7.2 (Response caching), §5 — two
+// credentials whose views of team/x differ in the serving layer, in
+// `overrides`, and in the deprecation members load one version 2 record
+// through one cache directory. A load the cache serves under each
+// credential carries that credential's own members in offline-first and
+// offline-only, each credential revalidates with its own entity tag in
+// always-revalidate, and the delivery directory keeps none of the members.
+func TestCache_PerCallerMembers(t *testing.T) {
+	t.Parallel()
+	shared := sharedRecord(100)
+	alice := map[string]any{
+		"layer": "alice-personal", "overrides": []string{"team-finance"},
+		"deprecated": true, "replaced_by": "team/y", "deprecation_warning": "team/x is deprecated; use team/y",
+	}
+	bob := map[string]any{"layer": "team-finance"}
+	args := map[string]any{"id": "team/x"}
+
+	t.Run("offline modes", func(t *testing.T) {
+		t.Parallel()
+		b := newCallerBridge(t, map[string]callerView{"alice": {shared, alice}, "bob": {shared, bob}})
+		for caller, want := range map[string]map[string]any{"alice": alice, "bob": bob} {
+			out, _ := b.load(t, caller, "always-revalidate", args)
+			wantCallerMembers(t, caller+" fresh", out, want)
+		}
+		for _, mode := range []string{"offline-first", "offline-only"} {
+			for caller, want := range map[string]map[string]any{"alice": alice, "bob": bob} {
+				out, reqs := b.load(t, caller, mode, args)
+				if len(reqs) != 0 {
+					t.Errorf("%s %s: %d registry requests for a present entry", mode, caller, len(reqs))
+				}
+				wantCallerMembers(t, mode+" "+caller, out, want)
+			}
+		}
+		ddir := deliveryDir(b.dir, shared)
+		for _, name := range []string{"overrides", "deprecated", "replaced_by", "deprecation_warning", "etag"} {
+			if _, err := os.Stat(filepath.Join(ddir, name)); !os.IsNotExist(err) {
+				t.Errorf("the delivery directory holds %s (%v)", name, err)
+			}
+		}
+		if layer, _ := os.ReadFile(filepath.Join(ddir, "layer")); len(layer) != 0 {
+			t.Errorf("the delivery directory holds the version 2 layer member %q", layer)
+		}
+	})
+
+	t.Run("each credential sends its own entity tag", func(t *testing.T) {
+		t.Parallel()
+		alice := map[string]any{"layer": "alice-personal", "overrides": []string{"team-finance"}}
+		views := map[string]callerView{"alice": {shared, alice}, "bob": {shared, bob}}
+		b := newCallerBridge(t, views)
+		for _, caller := range []string{"alice", "bob"} {
+			b.load(t, caller, "always-revalidate", args)
+		}
+		for _, caller := range []string{"alice", "bob"} {
+			out, reqs := b.load(t, caller, "always-revalidate", args)
+			wantCallerMembers(t, caller+" HEAD match", out, views[caller].members)
+			if h, u, c := countRequests(reqs); h != 1 || u+c != 0 {
+				t.Errorf("%s within the TTL: %d HEAD, %d GET; want a HEAD match", caller, h, u+c)
+			}
+		}
+		expireEntries(t, b.s.resolutions, false)
+		for _, caller := range []string{"alice", "bob"} {
+			out, reqs := b.load(t, caller, "always-revalidate", args)
+			wantCallerMembers(t, caller+" 304", out, views[caller].members)
+			if len(reqs) != 1 || reqs[0].ifNoneMatch != b.stub.tag(views[caller]) {
+				t.Errorf("%s past the TTL: requests %+v, want one GET with its own tag %s", caller, reqs, b.stub.tag(views[caller]))
+			}
+		}
+	})
+
+	// Two copies with one content hash share the reserved version 2
+	// delivery directory. Once bob's load replaced the record there, the
+	// entry of alice's reference confirms another record, so alice's lookup
+	// is a miss: a fetch with no validator, or the cache-miss error offline.
+	t.Run("replaced record", func(t *testing.T) {
+		t.Parallel()
+		later := sharedRecord(200)
+		b := newCallerBridge(t, map[string]callerView{
+			"alice": {shared, map[string]any{"layer": "alice-personal"}},
+			"bob":   {later, map[string]any{"layer": "team-finance"}},
+		})
+		b.load(t, "alice", "always-revalidate", args)
+		for _, step := range []struct {
+			name, mode string
+			expire     bool
+		}{
+			{"revalidation match", "always-revalidate", false},
+			{"expired entry", "always-revalidate", true},
+			{"offline-first", "offline-first", false},
+			{"offline-only", "offline-only", false},
+		} {
+			if out, _ := b.load(t, "bob", "always-revalidate", args); out["error"] != nil {
+				t.Fatalf("%s: bob's load: %v", step.name, out)
+			}
+			if step.expire {
+				expireEntries(t, b.s.resolutions, false)
+			}
+			out, reqs := b.load(t, "alice", step.mode, args)
+			if step.mode == "offline-only" {
+				wantRefused(t, out, "network.offline_cache_miss")
+				continue
+			}
+			wantCallerMembers(t, step.name, out, map[string]any{"layer": "alice-personal"})
+			if h, u, c := countRequests(reqs); h != 0 || u != 1 || c != 0 {
+				t.Errorf("%s: %d HEAD, %d unconditional, %d conditional GET; want one GET with no validator", step.name, h, u, c)
+			}
+		}
+	})
+
+	// An entry that records none of the members, as a release before the
+	// scoped members wrote it, is a miss in every cache mode and in the
+	// degraded-network fallback, whatever the delivery directory holds.
+	t.Run("entry without members", func(t *testing.T) {
+		t.Parallel()
+		for _, mode := range []string{"always-revalidate", "offline-first", "offline-only", "unreachable"} {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				b := newCallerBridge(t, map[string]callerView{"alice": {shared, bob}})
+				b.load(t, "alice", "always-revalidate", args)
+				expireEntries(t, b.s.resolutions, true)
+				// The files an earlier release kept beside the record.
+				ddir := deliveryDir(b.dir, shared)
+				_ = os.WriteFile(filepath.Join(ddir, "etag"), []byte(b.stub.tag(callerView{shared, bob})), 0o644)
+				_ = os.WriteFile(filepath.Join(ddir, "layer"), []byte("team-finance"), 0o644)
+				switch mode {
+				case "offline-only":
+					out, _ := b.load(t, "alice", mode, args)
+					wantRefused(t, out, "network.offline_cache_miss")
+				case "unreachable":
+					// The registry stops answering at the URL the entry was
+					// recorded against, which the scope names.
+					b.ts.Close()
+					out, _ := b.load(t, "alice", "always-revalidate", args)
+					wantRefused(t, out, "network.registry_unreachable")
+				default:
+					_, reqs := b.load(t, "alice", mode, args)
+					if h, u, c := countRequests(reqs); h != 0 || u != 1 || c != 0 {
+						t.Errorf("%d HEAD, %d unconditional, %d conditional GET; want one GET with no validator", h, u, c)
+					}
+				}
+			})
+		}
+	})
+}
+
+// Spec: §6.5 (Resolution cache), §7.2 (Response caching) — a load that
+// names a layer and is served from the cache carries no `overrides`, even
+// after a bare load of the same copy, whose answer carried them, wrote the
+// copy's delivery directory; the bare load served from the cache keeps its
+// own. The bare `latest` write also leaves alone the entry that the
+// layer-qualified exact-version load recorded on the copy key of the
+// resolved version, so that entry still serves the named load offline.
+func TestCache_LayerNamedLoadCarriesNoOverrides(t *testing.T) {
+	t.Parallel()
+	stub := twoCopies()
+	stub.set(func(c *copyStub) { c.overrides = []string{"team-finance"} })
+	s := newCopyBridge(t, stub, "always-revalidate")
+	named := map[string]any{"id": "team/x", "layer": "alice-personal", "version": "1.3.0"}
+	bare := map[string]any{"id": "team/x"}
+	for _, args := range []map[string]any{named, bare} {
+		if out := envelope(t, s.loadArtifact(args)); out["error"] != nil {
+			t.Fatalf("prime %v: %v", args, out)
+		}
+	}
+	for _, mode := range []string{"offline-first", "offline-only"} {
+		s.cfg.cacheMode = mode
+		out := envelope(t, s.loadArtifact(named))
+		if out["error"] != nil || out["layer"] != "alice-personal" {
+			t.Fatalf("%s named load: %v", mode, out)
+		}
+		if o, ok := out["overrides"]; ok {
+			t.Errorf("%s: a load that names a layer carries overrides %v", mode, o)
+		}
+		if o, _ := envelope(t, s.loadArtifact(bare))["overrides"].([]string); len(o) != 1 || o[0] != "team-finance" {
+			t.Errorf("%s: the bare load carries overrides %v, want [team-finance]", mode, o)
+		}
+	}
+}
+
+// Spec: §6.5 (Resolution cache) — the attestation members an entry records
+// match a delivery directory that holds the same members, an absent member
+// matches only an absent one, and members that do not parse match nothing.
+func TestSameJSON(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"", "", true},
+		{"", "[]", false},
+		{`[{"digest": "sha256:a"}]`, `[{"digest":"sha256:a"}]`, true},
+		{`[{"digest":"sha256:a"}]`, `[{"digest":"sha256:b"}]`, false},
+		{`[`, `[`, false},
+	} {
+		if got := sameJSON(json.RawMessage(c.a), json.RawMessage(c.b)); got != c.want {
+			t.Errorf("sameJSON(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// Spec: §6.5 (Content cache) — a delivery directory whose delivery hash, or
+// whose file of a member an earlier release kept there, cannot be removed
+// fails the write rather than leaving a record that an entry could match.
+func TestPutDelivery_RemovalFailures(t *testing.T) {
+	t.Parallel()
+	rec := cachedRecord("team/x", "---\ntype: agent\nversion: 1.0.0\n---\n", "b\n", nil)
+	for _, name := range []string{"delivery_hash", "etag"} {
+		dir := t.TempDir()
+		s := cacheServer(t, dir, "", "")
+		if err := os.MkdirAll(filepath.Join(deliveryDir(dir, rec), name, "inner"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.cacheVerifiedRecord(rec); err == nil {
+			t.Errorf("a %s that cannot be removed was accepted", name)
+		}
+	}
+}

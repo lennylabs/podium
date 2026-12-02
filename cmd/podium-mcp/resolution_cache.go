@@ -145,6 +145,46 @@ type resolutionEntry struct {
 	Layer           *string   `json:"layer,omitempty"`
 	ContentHash     string    `json:"content_hash,omitempty"`
 	FetchedAt       time.Time `json:"fetched_at"`
+	// Members are the members of the answer the entry was recorded from
+	// that the delivery directory does not keep, nil on an entry that
+	// records none, which no cache delivery reads.
+	Members *entryMembers `json:"members,omitempty"`
+}
+
+// entryMembers are the members of one answer that the entry of the
+// reference a load names keeps under the credential scope (§6.5 Resolution
+// cache): the members that depend on the caller's view, which the content
+// cache, carrying no scope, never keeps, and the delivery hash and the
+// attestation members of the answer, which name the record the entry
+// confirms. A member the answer omits is recorded as absent.
+type entryMembers struct {
+	// DeliveryHash and Attestations name the record a cache delivery may
+	// read: the delivery directory must hold a record with this delivery
+	// hash and these attestation members.
+	DeliveryHash string          `json:"delivery_hash"`
+	Attestations json.RawMessage `json:"attestations,omitempty"`
+	// ETag is the entity tag of the answer, sent back as the validator.
+	ETag string `json:"etag,omitempty"`
+	// Overrides is the overrides member of the answer.
+	Overrides []string `json:"overrides,omitempty"`
+	// ServedLayer is the layer member of an answer that carries a version 2
+	// record, which lies outside the record; empty for a version 3 record,
+	// whose layer the delivery directory keeps with the record.
+	ServedLayer string `json:"served_layer,omitempty"`
+	// Deprecated, ReplacedBy, and DeprecationWarning are the deprecation
+	// members of the answer.
+	Deprecated         bool   `json:"deprecated,omitempty"`
+	ReplacedBy         string `json:"replaced_by,omitempty"`
+	DeprecationWarning string `json:"deprecation_warning,omitempty"`
+}
+
+// cachedRef is the result of a resolution lookup: the content hash and the
+// layer reference of the copy the reference resolved to, and the members
+// the entry recorded, nil when it recorded none.
+type cachedRef struct {
+	hash    string
+	ref     string
+	members *entryMembers
 }
 
 func newResolutionCache(cacheDir string) *resolutionCache {
@@ -531,26 +571,28 @@ func (r *resolutionCache) PutLatestAdvancing(k revmark.Key, session, id, version
 	// a keychain read, and it touches no state mu guards. An unreadable
 	// credential records no resolution and still advances the mark.
 	scope, ok := r.currentScope()
-	r.putLatestAdvancing(scope, ok, false, k, session, id, version, contentHash, revision, now)
+	r.putLatestAdvancing(scope, ok, false, k, session, id, version, contentHash, nil, revision, now)
 }
 
 // PutLatestAdvancingIn is PutLatestAdvancing under the scope of the
-// credential the registry call sent (writeScope).
+// credential the registry call sent (writeScope). It records no answer
+// members, so no cache delivery reads the entry it writes.
 func (r *resolutionCache) PutLatestAdvancingIn(scope string, k revmark.Key, session, id, version, contentHash string, revision uint64, now time.Time) {
-	r.putLatestAdvancing(scope, true, false, k, session, id, version, contentHash, revision, now)
+	r.putLatestAdvancing(scope, true, false, k, session, id, version, contentHash, nil, revision, now)
 }
 
-// putQualifiedLatestIn is PutLatestAdvancingIn for a `latest` request that
-// named the layer of k: the entries go to the copy keys of that layer.
+// putLatestIn is PutLatestAdvancingIn that also records the members of the
+// answer on the entry of the reference: the bare latest key, or the copy
+// key of the layer k names when qualified is set.
 //
 // Spec: §6.5 (Resolution cache)
-func (r *resolutionCache) putQualifiedLatestIn(scope string, k revmark.Key, session, id, version, contentHash string, revision uint64, now time.Time) {
-	r.putLatestAdvancing(scope, true, true, k, session, id, version, contentHash, revision, now)
+func (r *resolutionCache) putLatestIn(scope string, qualified bool, k revmark.Key, session, id, version, contentHash string, members *entryMembers, revision uint64, now time.Time) {
+	r.putLatestAdvancing(scope, true, qualified, k, session, id, version, contentHash, members, revision, now)
 }
 
 // putLatestAdvancing advances the mark and, when record is set, records the
-// `latest` resolution entries under scope.
-func (r *resolutionCache) putLatestAdvancing(scope string, record, qualified bool, k revmark.Key, session, id, version, contentHash string, revision uint64, now time.Time) {
+// `latest` resolution entry under scope.
+func (r *resolutionCache) putLatestAdvancing(scope string, record, qualified bool, k revmark.Key, session, id, version, contentHash string, members *entryMembers, revision uint64, now time.Time) {
 	if r == nil {
 		return
 	}
@@ -576,7 +618,7 @@ func (r *resolutionCache) putLatestAdvancing(scope string, record, qualified boo
 		r.mem[string(key)] = stored
 		return
 	}
-	entries, err := latestEntries(scope, id, qualified, k.Layer, version, contentHash, now)
+	entries, err := latestEntries(scope, id, qualified, k.Layer, version, contentHash, members, now)
 	if err != nil {
 		return
 	}
@@ -792,11 +834,14 @@ func capMemMarks(mem map[string]storedMark, prefix []byte) {
 	}
 }
 
-// latestEntries returns the encoded resolution entries a `latest` resolution
+// latestEntries returns the encoded resolution entry a `latest` resolution
 // of the copy of layerRef writes, keyed by resolution key. A bare request
 // records the layer on its latest entry; a qualified request's latest key
-// names the layer. Both chain to the copy key of the resolved version.
-func latestEntries(scope, id string, qualified bool, layerRef, version, contentHash string, now time.Time) (map[string][]byte, error) {
+// names the layer. The entry holds the resolved version, the content hash,
+// and the answer's members itself, so a `latest` write never touches the
+// copy key of the resolved version, which a layer-qualified exact-version
+// load records its own members on.
+func latestEntries(scope, id string, qualified bool, layerRef, version, contentHash string, members *entryMembers, now time.Time) (map[string][]byte, error) {
 	want := map[string]resolutionEntry{}
 	latestKey := resolutionKey(scope, id, "")
 	var layer *string
@@ -805,12 +850,7 @@ func latestEntries(scope, id string, qualified bool, layerRef, version, contentH
 	} else {
 		layer = &layerRef
 	}
-	if version == "" {
-		want[latestKey] = resolutionEntry{ContentHash: contentHash, Layer: layer, FetchedAt: now}
-	} else {
-		want[latestKey] = resolutionEntry{ResolvedVersion: version, Layer: layer, FetchedAt: now}
-		want[copyKey(scope, id, layerRef, version)] = resolutionEntry{ContentHash: contentHash, FetchedAt: now}
-	}
+	want[latestKey] = resolutionEntry{ResolvedVersion: version, ContentHash: contentHash, Layer: layer, Members: members, FetchedAt: now}
 	out := make(map[string][]byte, len(want))
 	for k, e := range want {
 		body, err := json.Marshal(e)
@@ -826,7 +866,7 @@ func latestEntries(scope, id string, qualified bool, layerRef, version, contentH
 // of a version 2 answer, under the lookup scope.
 func (r *resolutionCache) PutVersion(id, version, contentHash string, now time.Time) {
 	if scope, ok := r.currentScope(); ok {
-		r.putVersionIn(scope, id, false, revmark.ReservedLayer, version, contentHash, now)
+		r.putVersionIn(scope, id, false, revmark.ReservedLayer, version, contentHash, nil, now)
 	}
 }
 
@@ -836,18 +876,17 @@ func (r *resolutionCache) PutVersion(id, version, contentHash string, now time.T
 // otherwise.
 //
 // Spec: §6.5 (Resolution cache)
-func (r *resolutionCache) putVersionIn(scope, id string, qualified bool, layerRef, version, contentHash string, now time.Time) {
+func (r *resolutionCache) putVersionIn(scope, id string, qualified bool, layerRef, version, contentHash string, members *entryMembers, now time.Time) {
 	if qualified {
-		r.putEntry(copyKey(scope, id, layerRef, version), resolutionEntry{ContentHash: contentHash, FetchedAt: now})
+		r.putEntry(copyKey(scope, id, layerRef, version), resolutionEntry{ContentHash: contentHash, Members: members, FetchedAt: now})
 		return
 	}
-	r.putEntry(resolutionKey(scope, id, version), resolutionEntry{ContentHash: contentHash, Layer: &layerRef, FetchedAt: now})
+	r.putEntry(resolutionKey(scope, id, version), resolutionEntry{ContentHash: contentHash, Layer: &layerRef, Members: members, FetchedAt: now})
 }
 
 // RefreshLatest bumps the (id, "latest") entry's fetch timestamp after a
 // successful HEAD revalidation (§6.5 always-revalidate), restarting the TTL
-// window without rewriting the resolved-version chain. A no-op when no latest
-// entry exists.
+// window without rewriting the entry. A no-op when no latest entry exists.
 func (r *resolutionCache) RefreshLatest(id string, now time.Time) {
 	if scope, ok := r.currentScope(); ok {
 		r.refreshLatestIn(scope, id, now)
@@ -868,8 +907,8 @@ func (r *resolutionCache) refreshLatestIn(scope, id string, now time.Time) {
 // Resolve returns the cached content hash for a bare (id, version), the
 // reference a request that names no layer resolves.
 func (r *resolutionCache) Resolve(id, version string, now time.Time, ttl time.Duration, allowStale bool) (hash string, hit bool) {
-	hash, _, hit = r.resolveCopy(id, version, "", now, ttl, allowStale)
-	return hash, hit
+	c, hit := r.resolveCopy(id, version, "", now, ttl, allowStale)
+	return c.hash, hit
 }
 
 // resolveCopy returns the cached content hash for (id, version) and the
@@ -881,10 +920,11 @@ func (r *resolutionCache) Resolve(id, version string, now time.Time, ttl time.Du
 // degraded-network fallback serve a stale entry because they cannot refresh
 // it. A layer-qualified exact version or content hash is immutable and never
 // expires. A bare entry that records no layer, which an earlier release
-// wrote, is a miss.
+// wrote, is a miss. The members the entry recorded come back with the hit;
+// a cache delivery reads none from an entry that recorded none.
 //
 // Spec: §6.5 (Resolution cache)
-func (r *resolutionCache) resolveCopy(id, version, layerRef string, now time.Time, ttl time.Duration, allowStale bool) (hash, copyRef string, hit bool) {
+func (r *resolutionCache) resolveCopy(id, version, layerRef string, now time.Time, ttl time.Duration, allowStale bool) (c cachedRef, hit bool) {
 	// §13.8: report the lookup outcome once, on the way out, but only when the
 	// cache is operational so a disabled cache does not inflate the miss count.
 	if r != nil && r.db != nil && r.observe != nil {
@@ -892,35 +932,27 @@ func (r *resolutionCache) resolveCopy(id, version, layerRef string, now time.Tim
 	}
 	scope, readable := r.currentScope()
 	if !readable {
-		return "", "", false
+		return cachedRef{}, false
 	}
 	key, copyRef := copyKey(scope, id, layerRef, version), layerRef
 	if layerRef == "" {
 		key = resolutionKey(scope, id, version)
 	}
 	e, ok := r.getEntry(key)
-	if !ok {
-		return "", "", false
+	if !ok || e.ContentHash == "" {
+		return cachedRef{}, false
 	}
 	if layerRef == "" {
 		if e.Layer == nil {
-			return "", "", false
+			return cachedRef{}, false
 		}
 		copyRef = *e.Layer
 	}
 	expires := version == "" || layerRef == "" || !immutablePin(version)
 	if expires && !allowStale && ttl > 0 && now.Sub(e.FetchedAt) > ttl {
-		return "", "", false
+		return cachedRef{}, false
 	}
-	if e.ContentHash != "" {
-		return e.ContentHash, copyRef, true
-	}
-	if version == "" && e.ResolvedVersion != "" {
-		if ve, ok := r.getEntry(copyKey(scope, id, copyRef, e.ResolvedVersion)); ok && ve.ContentHash != "" {
-			return ve.ContentHash, copyRef, true
-		}
-	}
-	return "", "", false
+	return cachedRef{hash: e.ContentHash, ref: copyRef, members: e.Members}, true
 }
 
 // immutablePin reports whether a pin names one version of a copy for good:
@@ -968,6 +1000,72 @@ func (r *resolutionCache) Len() int {
 // whose id file names another artifact or whose layer and record version
 // name another copy.
 //
+// membersOf returns the members of resp that the entry of the reference
+// it answered keeps (§6.5 Resolution cache). The layer member is recorded
+// only for a version 2 record, whose layer lies outside the record.
+//
+// Spec: §6.5 (Resolution cache), §7.2
+func membersOf(resp loadArtifactResponse) *entryMembers {
+	m := &entryMembers{
+		DeliveryHash:       resp.DeliveryHash,
+		ETag:               resp.ETag,
+		Overrides:          resp.Overrides,
+		Deprecated:         resp.Deprecated,
+		ReplacedBy:         resp.ReplacedBy,
+		DeprecationWarning: resp.DeprecationWarning,
+	}
+	if len(resp.Attestations) > 0 {
+		m.Attestations = append(json.RawMessage(nil), resp.Attestations...)
+	}
+	if resp.RecordVersion != version.DeliveryRecordV3 {
+		m.ServedLayer = resp.Layer
+	}
+	return m
+}
+
+// cachedCopy reads the cached record the resolution entry c confirms: the
+// record in the delivery directory of c's copy, served with the members
+// the entry recorded. The lookup is a miss when the entry records no
+// delivery hash, which an entry an earlier release wrote does not, and
+// when the directory holds a record with another delivery hash or other
+// attestation members, so a revalidation that confirmed the entry's entity
+// tag delivers only the record that tag names.
+//
+// Spec: §6.5 (Resolution cache)
+func (s *mcpServer) cachedCopy(c cachedRef, id string) (*loadArtifactResponse, error) {
+	m := c.members
+	if m == nil || m.DeliveryHash == "" {
+		return nil, fmt.Errorf("cache miss for %s: the resolution entry records no delivery hash", c.hash)
+	}
+	rec, err := s.loadCopyFromCache(c.hash, c.ref, id)
+	if err != nil {
+		return nil, err
+	}
+	if rec.DeliveryHash != m.DeliveryHash || !sameJSON(rec.Attestations, m.Attestations) {
+		return nil, fmt.Errorf("cache miss for %s: the delivery directory holds another record", c.hash)
+	}
+	rec.ETag = m.ETag
+	rec.Overrides = m.Overrides
+	rec.Deprecated, rec.ReplacedBy, rec.DeprecationWarning = m.Deprecated, m.ReplacedBy, m.DeprecationWarning
+	if rec.RecordVersion != version.DeliveryRecordV3 {
+		rec.Layer = m.ServedLayer
+	}
+	return rec, nil
+}
+
+// sameJSON reports whether two raw JSON members hold the same text once
+// insignificant whitespace is removed; two absent members match.
+func sameJSON(a, b json.RawMessage) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == len(b)
+	}
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, a) != nil || json.Compact(&cb, b) != nil {
+		return false
+	}
+	return bytes.Equal(ca.Bytes(), cb.Bytes())
+}
+
 // loadArtifactFromCache reads the copy of a version 2 answer, which keeps its
 // files under the reserved layer component.
 //
@@ -986,24 +1084,19 @@ func (s *mcpServer) loadCopyFromCache(contentHash, layerRef, idHint string) (*lo
 		return nil, fmt.Errorf("cache miss for %s: %w", contentHash, err)
 	}
 	resp := &loadArtifactResponse{
-		RecordVersion:      d.RecordVersion,
-		Layer:              d.Layer,
-		Overrides:          d.Overrides,
-		ID:                 idHint,
-		ContentHash:        contentHash,
-		Frontmatter:        d.Frontmatter,
-		ManifestBody:       d.Body,
-		Sensitivity:        d.Sensitivity,
-		DeliveryHash:       d.DeliveryHash,
-		DeliverySignature:  d.DeliverySignature,
-		ArtifactRevision:   d.ArtifactRevision,
-		Version:            d.Version,
-		Type:               d.Type,
-		Resources:          map[string]string{},
-		Deprecated:         d.Deprecated,
-		ReplacedBy:         d.ReplacedBy,
-		DeprecationWarning: d.DeprecationWarning,
-		ETag:               d.ETag,
+		RecordVersion:     d.RecordVersion,
+		Layer:             d.Layer,
+		ID:                idHint,
+		ContentHash:       contentHash,
+		Frontmatter:       d.Frontmatter,
+		ManifestBody:      d.Body,
+		Sensitivity:       d.Sensitivity,
+		DeliveryHash:      d.DeliveryHash,
+		DeliverySignature: d.DeliverySignature,
+		ArtifactRevision:  d.ArtifactRevision,
+		Version:           d.Version,
+		Type:              d.Type,
+		Resources:         map[string]string{},
 	}
 	// The directory of one copy never holds the record of another: the
 	// record version and the layer it holds must name the copy it was looked
@@ -1071,29 +1164,25 @@ func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 	if err != nil || (recordVersion != version.DeliveryRecordV2 && recordVersion != version.DeliveryRecordV3) {
 		return deliveryFiles{}, fmt.Errorf("delivery record_version %q is not 2 or 3", required["record_version"])
 	}
-	var overrides []string
-	if o := optional("overrides"); o != "" && o != "null" {
-		if err := json.Unmarshal([]byte(o), &overrides); err != nil {
-			return deliveryFiles{}, fmt.Errorf("delivery overrides: %w", err)
-		}
+	// Spec: §6.5 — the layer file holds the layer a version 3 record
+	// frames; the layer member of a version 2 answer depends on the caller
+	// and is never read from the directory.
+	layer := ""
+	if recordVersion == version.DeliveryRecordV3 {
+		layer = optional("layer")
 	}
 	return deliveryFiles{
-		RecordVersion:      recordVersion,
-		Layer:              optional("layer"),
-		Overrides:          overrides,
-		Frontmatter:        required["frontmatter"],
-		Body:               required["body"],
-		DeliveryHash:       required["delivery_hash"],
-		DeliverySignature:  optional("delivery_signature"),
-		Sensitivity:        optional("sensitivity"),
-		ArtifactRevision:   required["artifact_revision"],
-		Version:            required["version"],
-		Type:               required["type"],
-		Deprecated:         optional("deprecated") == "true",
-		ReplacedBy:         optional("replaced_by"),
-		DeprecationWarning: optional("deprecation_warning"),
-		ETag:               optional("etag"),
-		Attestations:       optional("attestations"),
+		RecordVersion:     recordVersion,
+		Layer:             layer,
+		Frontmatter:       required["frontmatter"],
+		Body:              required["body"],
+		DeliveryHash:      required["delivery_hash"],
+		DeliverySignature: optional("delivery_signature"),
+		Sensitivity:       optional("sensitivity"),
+		ArtifactRevision:  required["artifact_revision"],
+		Version:           required["version"],
+		Type:              required["type"],
+		Attestations:      optional("attestations"),
 	}, nil
 }
 

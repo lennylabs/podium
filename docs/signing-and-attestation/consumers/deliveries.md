@@ -236,10 +236,11 @@ hash while their delivery records differ. The MCP server keeps each copy apart:
   content-cache entry, keyed by its layer and its ID. A version 2 record is kept
   under the reserved key.
 - A `HEAD` revalidation keeps a cached record only when the full entity tag of
-  the `HEAD` equals the tag stored with the record. The tag covers the content
-  hash, the serving layer, the ingest time, the overridden layers, the record
-  version, and the attestation members, so a move between two copies with one
-  content hash is answered with a full fetch.
+  the `HEAD` equals the tag that the resolution entry of the reference stores
+  under the identity of the load. The tag covers the content hash, the serving
+  layer, the ingest time, the overridden layers, the record version, and the
+  attestation members, so a move between two copies with one content hash is
+  answered with a full fetch.
 - Cache entries, delivery directories, and marks that a release before 0.8.0
   wrote are not read, so the first load of each artifact after the upgrade
   fetches it again and starts its marks afresh.

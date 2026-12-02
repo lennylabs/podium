@@ -626,7 +626,7 @@ func TestRevalidatedLatest_RefreshesOnlyAfterVerification(t *testing.T) {
 				primeLive(t, s, rec, args)
 				stub.notModified = path.notModified
 				past := time.Now().Add(-10 * time.Second).Truncate(time.Second)
-				putLatest(s.resolutions, "team/x", "1.0.0", rec.ContentHash, past)
+				putCachedLatest(s.resolutions, rec, past)
 				if tamper {
 					fm := filepath.Join(deliveryDir(dir, rec), "frontmatter")
 					if err := os.WriteFile(fm, []byte(rec.Frontmatter+"tampered\n"), 0o644); err != nil {
