@@ -37,8 +37,10 @@ type copiesStub struct {
 	// in place of serving, as when the registry's rows changed between the
 	// manifest read and the load.
 	loadServing map[string]string
-	// omitMember leaves the layer member out of a version 2 response.
-	omitMember bool
+	// omitMember leaves the layer member out of a version 2 response, and
+	// emptyMember sends it as the empty string.
+	omitMember  bool
+	emptyMember bool
 	// forceLayer, when set, is the layer every version 3 record frames,
 	// whatever the request named.
 	forceLayer string
@@ -103,13 +105,19 @@ func (c *copiesStub) handler(t *testing.T) http.Handler {
 			return
 		}
 		a.layer = layer
-		if legacy && c.omitMember {
-			a.layer = ""
-		}
 		if !legacy && c.forceLayer != "" {
 			a.layer = c.forceLayer
 		}
-		writeJSONTest(w, stubLoadResponse(t, base, id, a, nil, header))
+		resp := stubLoadResponse(t, base, id, a, nil, header)
+		// The layer member of a version 2 response lies outside the record,
+		// so changing it leaves the delivery hash valid.
+		switch {
+		case legacy && c.omitMember:
+			delete(resp, "layer")
+		case legacy && c.emptyMember:
+			resp["layer"] = ""
+		}
+		writeJSONTest(w, resp)
 	})
 	return mux
 }

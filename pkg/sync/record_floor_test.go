@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"errors"
 	"os"
 	"reflect"
@@ -39,8 +40,8 @@ func wantVersion2Refusal(t *testing.T, err error, phrase string) {
 // Spec: §7.5 (Layer member check) — a version 2 response whose layer member
 // names another layer than the manifest entry, as when the registry's rows
 // changed between the manifest read and the load, is refused with the
-// constraint layer; a response that omits the member is accepted under the
-// entry's layer.
+// constraint layer, and so is an empty member, which is present; a response
+// that omits the member is accepted under the entry's layer.
 // Matrix: §6.10 (materialize.request_mismatch)
 func TestRun_LayerMemberCheck(t *testing.T) {
 	t.Parallel()
@@ -56,6 +57,21 @@ func TestRun_LayerMemberCheck(t *testing.T) {
 	}
 	if got := layersOf(res); !reflect.DeepEqual(got, map[string]string{"finance/close": "team-finance"}) {
 		t.Errorf("written = %v, want finance/close alone", got)
+	}
+
+	empty := payInvoiceCopies()
+	empty.legacy, empty.emptyMember = true, true
+	res, err = Run(Options{RegistryPath: empty.start(t), Delivery: neverDelivery, Target: t.TempDir(), AdapterID: "none"})
+	if err != nil {
+		t.Fatalf("Run with an empty member: %v", err)
+	}
+	if len(res.Artifacts) != 0 || len(res.Dropped) != 2 {
+		t.Fatalf("empty member: artifacts %v dropped %v, want both refused", res.Artifacts, res.Dropped)
+	}
+	for _, d := range res.Dropped {
+		if d.Details["constraint"] != attest.ConstraintLayer {
+			t.Errorf("empty member drop %+v, want layer", d)
+		}
 	}
 
 	omitted := payInvoiceCopies()
@@ -382,5 +398,117 @@ func TestRun_ImplicitLayerVersion3OfAnotherLayer(t *testing.T) {
 				t.Errorf("required %v: drop %+v, want layer", required, d)
 			}
 		}
+	}
+}
+
+// Spec: §4.7.10 (Record version negotiation), §7.5, §7.5.5 — against a
+// registry before 0.8.0, a qualified include and a qualified override --add
+// name their layer explicitly and refuse the version 2 record with
+// delivery_record under the default setting.
+// Matrix: §6.10 (materialize.request_mismatch)
+func TestRun_ExplicitLayerRefusesVersion2(t *testing.T) {
+	t.Parallel()
+	stub := payInvoiceCopies()
+	stub.legacy = true
+	url := stub.start(t)
+	target := t.TempDir()
+	res, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: target, AdapterID: "none",
+		Scope: ScopeFilter{Include: []string{"finance/ap/pay-invoice@layer:team-finance", "finance/close"}}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if d := dropOf(t, res, "finance/ap/pay-invoice"); d.Details["constraint"] != attest.ConstraintDeliveryRecord {
+		t.Errorf("qualified include drop %+v, want delivery_record", d)
+	}
+	overTarget := t.TempDir()
+	if _, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: overTarget, AdapterID: "none",
+		Scope: ScopeFilter{Include: []string{"finance/close"}}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	over, err := Override(OverrideOptions{Target: overTarget, Add: []string{"finance/ap/pay-invoice@layer:team-finance"},
+		RegistryPath: url, AdapterID: "none", Delivery: neverDelivery})
+	if err != nil {
+		t.Fatalf("Override: %v", err)
+	}
+	if d := dropOf(t, over.Materialized, "finance/ap/pay-invoice"); d.Details["constraint"] != attest.ConstraintDeliveryRecord {
+		t.Errorf("qualified --add drop %+v, want delivery_record", d)
+	}
+}
+
+// Spec: §4.7.10 (Layer verification setting), §7.5.5 — under true the
+// override's re-materialization refuses the version 2 record of a manifest
+// entry too.
+// Matrix: §6.10 (materialize.request_mismatch)
+func TestOverride_RefusesVersion2UnderTrue(t *testing.T) {
+	t.Parallel()
+	stub := payInvoiceCopies()
+	stub.legacy = true
+	url := stub.start(t)
+	target := t.TempDir()
+	if _, err := Run(Options{RegistryPath: url, Delivery: neverDelivery, Target: target, AdapterID: "none",
+		Scope: ScopeFilter{Include: []string{"finance/close"}}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	over, err := Override(OverrideOptions{Target: target, Add: []string{"finance/ap/pay-invoice"}, RegistryPath: url, AdapterID: "none",
+		Delivery: neverDelivery, LayerVerification: func() (bool, error) { return true, nil }})
+	if err != nil {
+		t.Fatalf("Override: %v", err)
+	}
+	if d := dropOf(t, over.Materialized, "finance/ap/pay-invoice"); d.Details["constraint"] != attest.ConstraintDeliveryRecord {
+		t.Errorf("drop %+v, want delivery_record", d)
+	}
+}
+
+// Spec: §7.5.3 (Record version floor), §7.5.4, §7.5.5 — an override and a
+// --watch cycle that write an artifact from a version 3 record write the
+// floor into a lock that recorded none.
+func TestOverrideAndWatch_WriteTheFloor(t *testing.T) {
+	t.Parallel()
+	stub := payInvoiceCopies()
+	url := stub.start(t)
+	clear := func(target string) {
+		t.Helper()
+		lock := mustLock(t, target)
+		lock.DeliveryRecord = 0
+		if err := WriteLock(target, lock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := Options{RegistryPath: url, Delivery: neverDelivery, AdapterID: "none", Scope: ScopeFilter{Include: []string{"finance/close"}}}
+
+	overTarget := t.TempDir()
+	o := base
+	o.Target = overTarget
+	if _, err := Run(o); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	clear(overTarget)
+	if _, err := Override(OverrideOptions{Target: overTarget, Add: []string{"finance/ap/pay-invoice"}, RegistryPath: url, AdapterID: "none", Delivery: neverDelivery}); err != nil {
+		t.Fatalf("Override: %v", err)
+	}
+	if got := mustLock(t, overTarget).DeliveryRecord; got != 3 {
+		t.Errorf("floor after the override = %d, want 3", got)
+	}
+
+	watchTarget := t.TempDir()
+	w := base
+	w.Target = watchTarget
+	if _, err := Run(w); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	clear(watchTarget)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	events, err := Watch(ctx, WatchOptions{Sync: w})
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	first := <-events
+	cancel()
+	if first.Err != nil {
+		t.Fatalf("watch cycle: %v", first.Err)
+	}
+	if got := mustLock(t, watchTarget); got.DeliveryRecord != 3 || got.LastSyncedBy != "watch" {
+		t.Errorf("lock after the watch cycle = floor %d, by %q; want 3 and watch", got.DeliveryRecord, got.LastSyncedBy)
 	}
 }

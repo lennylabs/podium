@@ -316,17 +316,28 @@ func (f serverFetcher) fetchServerRecord(ctx context.Context, id, layerID string
 	// for id, or it is refused and nothing of it is read.
 	recordVersion := served.Record.RecordVersion
 	if err := bindServed(request, served.Record); err != nil {
-		return materialRecord{ID: id, LayerID: layerID, refusal: err, recordVersion: recordVersion}, nil
+		// A refused record lists under the layer the request named, which
+		// the scope filter and the toggles select it by, so the refusal is
+		// reported for the include or toggle that asked for it; a version 2
+		// record would otherwise list under its unattested layer member.
+		listed := layerID
+		if requested != "" {
+			listed = requested
+		}
+		return materialRecord{ID: id, LayerID: listed, refusal: err, recordVersion: recordVersion}, nil
 	}
 	if implicit && recordVersion != version.DeliveryRecordV3 {
 		// Spec: §7.5 (Layer member check) — the layer member lies outside
-		// the record; a member that names another layer than the manifest
-		// entry is refused, and the lock records the entry's layer.
-		if layerID != requested {
+		// the record; a present member that names another layer than the
+		// manifest entry, an empty string included, is refused, and the
+		// lock records the entry's layer.
+		member, present := servedLayerMember(served.Members)
+		if present && member != requested {
 			return materialRecord{ID: id, LayerID: layerID, recordVersion: recordVersion,
 				refusal: attest.NewFailure(attest.CodeRequestMismatch, attest.ConstraintLayer,
-					fmt.Sprintf("the version 2 response's layer member names %q, not the sync-manifest entry's layer %q", layerID, requested))}, nil
+					fmt.Sprintf("the version 2 response's layer member names %q, not the sync-manifest entry's layer %q", member, requested))}, nil
 		}
+		layerID = requested
 	}
 	rec := recordFromServed(served.Record, id, layerID, resources)
 	rec.recordVersion = recordVersion
@@ -377,6 +388,19 @@ func bindServed(req attest.Request, rec version.DeliveryRecord) error {
 		return err
 	}
 	return attest.BindRequest(req, rec)
+}
+
+// servedLayerMember reads the layer member by exact name and reports
+// whether it is present. A null is absent, as §4.7.10 step 2 reads every
+// member, and an empty string is present. recordLayer has already refused a
+// member of another JSON type, so the read here does not fail.
+func servedLayerMember(members map[string]json.RawMessage) (string, bool) {
+	raw, ok := members["layer"]
+	if !ok || string(raw) == "null" {
+		return "", false
+	}
+	layer, _ := servedLayer(members)
+	return layer, true
 }
 
 // servedLayer reads the layer member by exact name. An absent member or a
