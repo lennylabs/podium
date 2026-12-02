@@ -40,16 +40,60 @@ type replicaStore interface {
 	store.VectorOutbox
 }
 
-// twoReplicas runs the two-replica sequence over st, whose tenant holds the
+// sharedListLimit bounds the listings tenantScoped reads before it narrows
+// them, well above what the tests sharing a database hold at once.
+const sharedListLimit = 100000
+
+// tenantScoped narrows the outbox and the re-key work list of a shared store
+// to one tenant. A drain worker and a re-key drain take the eligible rows of
+// every tenant, as one deployment does. The store of the two-replica sequence
+// can hold other tenants' rows: the Postgres database is shared with the
+// tests of other packages and with this package's parallel tests. Without the
+// narrowing, replica A's outbox pass also wrote another tenant's row, its Put
+// hook ran a second time and closed its channel again, and both replicas
+// changed rows that other tests own.
+type tenantScoped struct {
+	replicaStore
+	tenant string
+}
+
+// ListVectorPending lists the tenant's eligible outbox rows, up to limit.
+func (s tenantScoped) ListVectorPending(ctx context.Context, limit int, now time.Time) ([]store.VectorPending, error) {
+	rows, err := s.replicaStore.ListVectorPending(ctx, sharedListLimit, now)
+	out := make([]store.VectorPending, 0, len(rows))
+	for _, p := range rows {
+		if p.TenantID == s.tenant && len(out) < limit {
+			out = append(out, p)
+		}
+	}
+	return out, err
+}
+
+// ListVectorRekey lists the tenant's re-key entries after after, up to limit,
+// or all of them when limit is below 1.
+func (s tenantScoped) ListVectorRekey(ctx context.Context, after *store.VectorRekeyEntry, limit int) ([]store.VectorRekeyEntry, error) {
+	entries, err := s.replicaStore.ListVectorRekey(ctx, after, 0)
+	out := make([]store.VectorRekeyEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.TenantID == s.tenant && (limit < 1 || len(out) < limit) {
+			out = append(out, e)
+		}
+	}
+	return out, err
+}
+
+// twoReplicas runs the two-replica sequence over the rows of tenant in
+// shared, whose tenant holds the
 // row team/team/a at 1.0.0 with a re-key entry and a vector under its old ID
 // on vec, and an outbox row for it: replica B's re-key drain reads no vector
 // under the row's new ID, replica A's outbox attempt marks the entry and
 // writes the current vector, B's move then writes the old vector over it,
 // and B's last step queues the row again before A completes. It returns what
 // the sequence left.
-func twoReplicas(t *testing.T, st replicaStore, tenant string, vec *vectortest.Managed) string {
+func twoReplicas(t *testing.T, shared replicaStore, tenant string, vec *vectortest.Managed) string {
 	t.Helper()
 	ctx := context.Background()
+	st := tenantScoped{replicaStore: shared, tenant: tenant}
 	emb := fakeEmbedder{dim: 8}
 	regB := core.New(st, tenant, []layer.Layer{{ID: "team", Precedence: 1, Visibility: layer.Visibility{Public: true}}}).WithVectorSearch(vec, emb)
 	putDone, bDone, aDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -129,7 +173,9 @@ func TestVectorOutbox_CompletionKeepsARowTheDrainQueuedAgain(t *testing.T) {
 // Spec: §4.7, §13.4 (Key migrations) — the two-replica sequence on the SQL
 // stores, whose completion compares the enqueue identity in its DELETE: on
 // SQLite, and on Postgres when PODIUM_POSTGRES_DSN names a database the test
-// may write.
+// may write. Each store also holds another tenant's row with an outbox row
+// and a re-key entry, as the shared Postgres database does while other tests
+// run, and the sequence acts on its own tenant's row alone.
 func TestVectorOutbox_CompletionKeepsARowTheDrainQueuedAgainOnSQL(t *testing.T) {
 	ctx := context.Background()
 	sq, err := store.OpenSQLite(filepath.Join(t.TempDir(), "podium.db"))
@@ -139,6 +185,7 @@ func TestVectorOutbox_CompletionKeepsARowTheDrainQueuedAgainOnSQL(t *testing.T) 
 	t.Cleanup(func() { _ = sq.Close() })
 	vec := vectortest.NewManaged(8)
 	seedReplicaRow(t, sq, "t", vec)
+	seedReplicaRow(t, sq, "other", vectortest.NewManaged(8))
 	if _, err := sq.MigrateKeys(ctx, true, store.VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +207,9 @@ func TestVectorOutbox_CompletionKeepsARowTheDrainQueuedAgainOnSQL(t *testing.T) 
 	// read every tenant's rows, so the tenant goes with the test.
 	t.Cleanup(func() { _ = pg.DropOrg(context.Background(), tenant) })
 	seedReplicaRow(t, pg, tenant, pvec)
+	other := tenant + "-other"
+	t.Cleanup(func() { _ = pg.DropOrg(context.Background(), other) })
+	seedReplicaRow(t, pg, other, vectortest.NewManaged(8))
 	// A new tenant's schema records vector-keys-1, so its entry is written
 	// as the capture writes it.
 	if _, err := pg.DB().Exec(`INSERT INTO public.vector_rekey (tenant_id, layer, artifact_id, version, content_hash)
