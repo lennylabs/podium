@@ -336,10 +336,12 @@ export function LayerPanel({
   // The heading and the coverage link stand while the first read is in
   // flight, as they do when it fails: the coverage page reads a report of its
   // own, so a slow or refused layer list is no reason to withhold the way to
-  // it.
+  // it. The section carries no "Layer panel" name until the list answers, as
+  // the bare loading line did before it: that region names the panel with
+  // its rows, and a reader or a test that waits for it waits for the rows.
   if (layers.loading && layers.value === null) {
     return (
-      <section className="surface" aria-label="Layer panel">
+      <section className="surface" aria-busy="true">
         <PanelHead heading={heading}>
           <CoverageLink />
         </PanelHead>
