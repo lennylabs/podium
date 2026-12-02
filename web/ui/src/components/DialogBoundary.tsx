@@ -48,7 +48,13 @@ export class DialogBoundary extends Component<Props, State> {
     return (
       <Modal title={this.props.title} onClose={this.props.onClose}>
         <div className="modal-body" data-testid="dialog-failure">
-          <p className="attest-fail">This dialog stopped because of an error in the page, and nothing was sent.</p>
+          {/* The error can follow a request the dialog already sent, so the
+              statement says nothing about whether one reached the registry
+              and sends the reader to the layer's state instead. */}
+          <p className="attest-fail">
+            This dialog stopped because of an error in the page. Check the layer&apos;s current state before trying
+            again.
+          </p>
           <p className="quiet mono">{escapeControls(`${error.name}: ${error.message}`)}</p>
         </div>
         <div className="modal-foot">
