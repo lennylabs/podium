@@ -276,7 +276,7 @@ GET /v1/load_domain?path={path}&depth={n}
 }
 ```
 
-`note` is omitted when no reduction occurred. Each notable entry carries `layer`, the layer whose copy of the artifact the caller is served. An entry for a row that a release before layers were recorded stored carries no `layer`. Each notable entry also carries the [attestation outcome](#attestation-outcome-of-a-listed-artifact) of the version it names, and omits it when the registry has not evaluated that version.
+`note` is omitted when no reduction occurred. Each notable entry carries `layer`, the layer whose copy of the artifact the caller is served. An entry for a row that a release before layers were recorded stored carries no `layer`. Each notable entry also carries the [attestation outcome](#attestation-outcome-of-a-listed-artifact) of the version it names in that copy, and omits it when the registry has not evaluated that version.
 
 **Errors.**
 
@@ -376,7 +376,7 @@ Each result's `frontmatter` is the frontmatter block of the artifact's served `A
 
 #### Attestation outcome of a listed artifact
 
-Each `search_artifacts` result and each `load_domain` notable entry carries `attestation_outcome` for the version it names, which is the artifact's latest version. The member has the format of the [`load_artifact` member](#load_artifact): `outcome` is `verified` or `failed`, `failure` carries the code, the scope, the constraint, and the requirement of a failed outcome, and `evaluated_at` is the time of the evaluation. The member is absent for a version the registry has not evaluated. While a layer's trust policy is invalid, a `verified` version of the layer is listed as `failed` with `ingest.attestation_policy_invalid`, as a load serves it. A listed entry carries no `attestations` member: load the artifact to read its links.
+Each `search_artifacts` result and each `load_domain` notable entry carries `attestation_outcome` for the version it names, which is the artifact's latest version, in the copy of the layer its `layer` member names. The member has the format of the [`load_artifact` member](#load_artifact): `outcome` is `verified` or `failed`, `failure` carries the code, the scope, the constraint, and the requirement of a failed outcome, and `evaluated_at` is the time of the evaluation. The member is absent for a version the registry has not evaluated. While a layer's trust policy is invalid, a `verified` version of the layer is listed as `failed` with `ingest.attestation_policy_invalid`, as a load serves it. A listed entry carries no `attestations` member: load the artifact to read its links.
 
 The registry asserts the outcome, which states the check the registry made at ingest. A consumer that has to rely on it verifies the attestations under its own [consumer attestation policy](../signing-and-attestation/consumers/attestation-policy).
 

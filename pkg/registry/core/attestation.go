@@ -197,17 +197,20 @@ func checkOutcomeFilter(v string) error {
 }
 
 // withOutcomes sets the served outcome of each descriptor in ds from the
-// stored row of the version it names among rows. A descriptor whose version
-// rows does not hold reads the zero row, whose outcome is not_evaluated.
+// stored row of the copy it names among rows: the row of the descriptor's
+// layer, ID, and version. Keying by the layer reads the outcome of the copy
+// the entry names, so another layer's copy of the same ID and version, which
+// holds an outcome of its own, never supplies it. A descriptor whose row rows
+// does not hold reads the zero row, whose outcome is not_evaluated.
 //
-// Spec: §7.2 (Attestation outcome of a listed artifact)
+// Spec: §7.2 (Attestation outcome of a listed artifact), §4.6 (Same-ID copies)
 func (o *outcomeReader) withOutcomes(ctx context.Context, ds []ArtifactDescriptor, rows []store.ManifestRecord) error {
-	byVersion := make(map[[2]string]store.ManifestRecord, len(rows))
+	byCopy := make(map[[3]string]store.ManifestRecord, len(rows))
 	for _, m := range rows {
-		byVersion[[2]string{m.ArtifactID, m.Version}] = m
+		byCopy[[3]string{m.Layer, m.ArtifactID, m.Version}] = m
 	}
 	for i := range ds {
-		so, err := o.served(ctx, byVersion[[2]string{ds[i].ID, ds[i].Version}])
+		so, err := o.served(ctx, byCopy[[3]string{ds[i].Layer, ds[i].ID, ds[i].Version}])
 		if err != nil {
 			return err
 		}

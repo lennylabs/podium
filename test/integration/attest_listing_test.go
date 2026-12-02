@@ -159,6 +159,7 @@ func (f *listingFixture) get(t *testing.T, path, user, scopes string) (int, stri
 type listedEntry struct {
 	ID                 string              `json:"id"`
 	Version            string              `json:"version"`
+	Layer              string              `json:"layer"`
 	AttestationOutcome *core.ServedOutcome `json:"attestation_outcome"`
 }
 
@@ -323,6 +324,80 @@ func TestAttestListing_LoadDomainNotableCarriesServedOutcome(t *testing.T) {
 	}
 	if got := outcomesByID(res.Notable); !equalOutcomes(got, want) {
 		t.Errorf("notable outcomes %v, want %v", got, want)
+	}
+}
+
+// Spec: §7.2 (Attestation outcome of a listed artifact), §7.3.5 (Attestation
+// coverage), §4.6 (Same-ID copies) — when two layers alice sees each hold a
+// copy of one ID, at a version and with an outcome of its own (a store keeps
+// one layer's row of a version), a search result
+// and a notable entry carry the outcome of the copy their layer member
+// names, and the coverage report counts the artifact once, under that layer
+// and with that outcome.
+func TestAttestListing_SameIDCopiesCarryTheirOwnOutcome(t *testing.T) {
+	t.Parallel()
+	for _, s := range ingestConvergenceStores(t) {
+		t.Run(s.name, func(t *testing.T) {
+			st := s.open(t)
+			f := newListingFixture(t, st, false)
+			outcomes := map[string]string{"org": store.OutcomeVerified, "team": store.OutcomeFailed}
+			versions := map[string]string{"org": "1.0.0", "team": "1.1.0"}
+			for l, o := range outcomes {
+				if err := st.PutManifest(context.Background(), listingRecord(listingRow{l, "finance/ap/shared-copy", versions[l], "skill", o})); err != nil {
+					t.Fatalf("PutManifest %s: %v", l, err)
+				}
+			}
+			check := func(where string, entries []listedEntry) string {
+				t.Helper()
+				for _, e := range entries {
+					if e.ID != "finance/ap/shared-copy" {
+						continue
+					}
+					got := store.OutcomeNotEvaluated
+					if e.AttestationOutcome != nil {
+						got = e.AttestationOutcome.Outcome
+					}
+					if want, ok := outcomes[e.Layer]; !ok || got != want || e.Version != versions[e.Layer] {
+						t.Errorf("%s: the entry of layer %q at %s carries %s, want the version and the outcome of that copy, %s at %s",
+							where, e.Layer, e.Version, got, want, versions[e.Layer])
+					}
+					return e.Layer
+				}
+				t.Fatalf("%s lists no finance/ap/shared-copy", where)
+				return ""
+			}
+			served := check("search", f.search(t, "query=invoice&top_k=50").Results)
+			code, body := f.get(t, "/v1/load_domain?path=finance/ap", "alice", "")
+			if code != http.StatusOK {
+				t.Fatalf("load_domain: %d %s", code, body)
+			}
+			var dom struct {
+				Notable []listedEntry `json:"notable"`
+			}
+			if err := json.Unmarshal([]byte(body), &dom); err != nil {
+				t.Fatal(err)
+			}
+			if l := check("load_domain", dom.Notable); l != served {
+				t.Errorf("load_domain serves the copy of %s, search the copy of %s", l, served)
+			}
+			code, body = f.get(t, "/v1/attestation_coverage", "alice", "")
+			if code != http.StatusOK {
+				t.Fatalf("coverage: %d %s", code, body)
+			}
+			r := coverageReport(t, body)
+			if r.Totals.Artifacts != len(listingWant)+1 {
+				t.Errorf("coverage counts %d artifacts, want %d: the shared ID counts once", r.Totals.Artifacts, len(listingWant)+1)
+			}
+			for _, l := range r.Layers {
+				failed := false
+				for _, fa := range l.FailedArtifacts {
+					failed = failed || fa.ID == "finance/ap/shared-copy"
+				}
+				if want := l.Layer == served && outcomes[served] == store.OutcomeFailed; failed != want {
+					t.Errorf("layer %s lists the shared ID as failed: %v, want %v", l.Layer, failed, want)
+				}
+			}
+		})
 	}
 }
 
