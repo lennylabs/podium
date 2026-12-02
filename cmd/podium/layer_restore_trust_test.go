@@ -82,11 +82,11 @@ func TestLayerUpdateCmd_RestoreTrustFromRefusals(t *testing.T) {
 	for _, c := range []struct {
 		name, file, msg string
 	}{
-		{"empty file", ``, "holds no JSON object"},
-		{"invalid JSON", `not json`, "holds no JSON object"},
-		{"array", `[{"id": "finance", "source_type": "git"}]`, "holds no JSON object"},
+		{"empty file", ``, "holds no single JSON object"},
+		{"invalid JSON", `not json`, "holds no single JSON object"},
+		{"array", `[{"id": "finance", "source_type": "git"}]`, "holds no single JSON object"},
 		{"null", `null`, "holds null"},
-		{"trailing data", `{"id": "finance", "source_type": "git"} {}`, "more than one JSON value"},
+		{"trailing data", `{"id": "finance", "source_type": "git"} {}`, "holds no single JSON object"},
 		{"empty object", `{}`, "has no id"},
 		{"layer list output", `{"layers": [{"id": "finance", "source_type": "git"}]}`, "has no id"},
 		{"requirements file", `{"trust_requirements": [{"signers": [{"issuer": "i", "identity": "alice@acme.com"}]}]}`, "has no id"},

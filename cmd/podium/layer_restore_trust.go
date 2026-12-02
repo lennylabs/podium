@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"sort"
 	"strings"
@@ -153,18 +152,14 @@ func restoredTrustMembers(raw []byte, id string) (map[string]any, error) {
 }
 
 // oneJSONObject decodes raw as exactly one JSON object, with nothing after
-// it but white space.
+// it but white space, which json.Unmarshal refuses otherwise.
 func oneJSONObject(raw []byte) (map[string]json.RawMessage, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
 	var obj map[string]json.RawMessage
-	if err := dec.Decode(&obj); err != nil {
-		return nil, fmt.Errorf("the file holds no JSON object: %w", err)
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, fmt.Errorf("the file holds no single JSON object: %w", err)
 	}
 	if obj == nil {
 		return nil, errors.New("the file holds null, not a layer object")
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("the file holds more than one JSON value")
 	}
 	return obj, nil
 }
