@@ -43,6 +43,12 @@ func applyFlagsAndConfig(c *config, args []string) error {
 	return nil
 }
 
+// switchFlags are the boolean flags that a bare switch, written without a
+// value, sets to true.
+//
+// Spec: §6.2 (PODIUM_REQUIRE_LAYER_VERIFICATION)
+var switchFlags = map[string]bool{"require-layer-verification": true}
+
 // parseFlags returns the recognized flag assignments and the --config
 // path (empty when absent). It accepts both --key=value and --key value
 // forms and a single- or double-dash prefix. Unknown flags are kept in
@@ -66,6 +72,12 @@ func parseFlags(args []string) (map[string]string, string) {
 			i++
 		}
 		if !hasVal {
+			// A boolean flag written as a bare switch is true, as a Go
+			// flag.Bool reads it, so `--require-layer-verification` turns
+			// the setting on rather than leaving it unset.
+			if switchFlags[key] {
+				out[key] = "true"
+			}
 			continue
 		}
 		if key == "config" {

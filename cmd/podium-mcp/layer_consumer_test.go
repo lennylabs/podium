@@ -598,3 +598,32 @@ func TestCache_CopyEntriesThatDoNotRead(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(ddir, file), orig, 0o644)
 	}
 }
+
+// Spec: §6.2 (PODIUM_REQUIRE_LAYER_VERIFICATION), §4.7.10 (Layer
+// verification setting) — a bare --require-layer-verification switch turns
+// the setting on, alone or followed by another flag, and an explicit value
+// keeps its meaning.
+func TestParseFlags_BareRequireLayerVerification(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--require-layer-verification"}, "true"},
+		{[]string{"--require-layer-verification", "--registry", "http://r"}, "true"},
+		{[]string{"-require-layer-verification"}, "true"},
+		{[]string{"--require-layer-verification=false"}, "false"},
+		{[]string{"--require-layer-verification", "false"}, "false"},
+		{[]string{"--registry", "http://r"}, ""},
+	} {
+		c2 := &config{}
+		if err := applyFlagsAndConfig(c2, c.args); err != nil {
+			t.Fatalf("%v: %v", c.args, err)
+		}
+		if c2.requireLayerVerificationValue != c.want {
+			t.Errorf("%v: value = %q, want %q", c.args, c2.requireLayerVerificationValue, c.want)
+		}
+	}
+	if out, _ := parseFlags([]string{"--metrics-addr"}); len(out) != 0 {
+		t.Errorf("a bare flag that is not a switch set %v", out)
+	}
+}
