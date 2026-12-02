@@ -300,3 +300,59 @@ func openTestSQLite(t *testing.T) *SQLite {
 	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
+
+// Spec: §13.4 (Key migrations), §6.10 — the refusals name every part and
+// record they refuse over, and unwrap to their §6.10 sentinels.
+func TestLayerKeys_RefusalTexts(t *testing.T) {
+	required := &KeyMigrationRequiredError{Parts: []KeyPart{{Record: "layer-keys-1/acme", Changes: []string{"manifests key", "idx_deps_from"}}}}
+	newer := &NewerReleaseError{Records: []string{"layer-copies-1", "vector-keys-1/acme"}}
+	got := fmt.Sprintf("%v|%v|%v|%v", required, errors.Is(required, ErrLayerKeysMigrationRequired), newer, errors.Is(newer, ErrStoreFromNewerRelease))
+	want := "store: a key migration must change the store: layer-keys-1/acme (manifests key, idx_deps_from)|true|" +
+		"store: the store records a key migration this build does not know: layer-copies-1, vector-keys-1/acme|true"
+	if got != want {
+		t.Errorf("refusal texts:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Spec: §13.4 (Key migrations) — a run whose store cannot be read fails
+// without recording a part: a closed store, a cancelled run, and a store
+// whose outbox table is gone, on SQLite and on Postgres.
+func TestLayerKeys_ReadFailuresRecordNothing(t *testing.T) {
+	ctx := context.Background()
+	closed := openTestSQLite(t)
+	_ = closed.Close()
+	_, closedErr := closed.MigrateKeys(ctx, true)
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, cancelErr := openTestSQLite(t).MigrateKeys(cancelled, true)
+	broken := openTestSQLite(t)
+	if _, err := broken.db.Exec(`DROP TABLE vector_pending`); err != nil {
+		t.Fatal(err)
+	}
+	_, brokenErr := broken.MigrateKeys(ctx, true)
+	recorded, err := broken.DataMigrationApplied(ctx, KeyMigrationLayerKeys)
+	if closedErr == nil || cancelErr == nil || brokenErr == nil || !strings.Contains(brokenErr.Error(), "check layer-keys-1") || err != nil || recorded {
+		t.Errorf("SQLite: closed=%v cancelled=%v broken=%v recorded=%v %v", closedErr, cancelErr, brokenErr, recorded, err)
+	}
+	if os.Getenv("PODIUM_POSTGRES_DSN") == "" {
+		return
+	}
+	p := openPG(t, pgDatabase(t, "postgres-main.sql"))
+	if _, err := p.db.Exec(`DROP TABLE public.vector_pending`); err != nil {
+		t.Fatal(err)
+	}
+	_, pgErr := p.MigrateKeys(ctx, true)
+	_, names, err := pgKeyMigrationRecords(ctx, p.db)
+	var keyRecords []string
+	for _, n := range names {
+		if hasKeyMigrationPrefix(n) {
+			keyRecords = append(keyRecords, n)
+		}
+	}
+	q := openPG(t, pgDatabase(t, ""))
+	_ = q.Close()
+	_, pgClosed := q.MigrateKeys(ctx, true)
+	if pgErr == nil || !strings.Contains(pgErr.Error(), "check layer-keys-1/acme") || err != nil || len(keyRecords) != 0 || pgClosed == nil {
+		t.Errorf("Postgres: broken=%v records=%v %v closed=%v", pgErr, keyRecords, err, pgClosed)
+	}
+}

@@ -33,7 +33,7 @@ func keyMigrationsAtStart(ctx context.Context, st store.Store, cfg *Config, bind
 	report, err := st.MigrateKeys(ctx, coLocated && bindErr == nil)
 	var required *store.KeyMigrationRequiredError
 	switch {
-	case errors.As(err, &required) && coLocated:
+	case errors.As(err, &required) && coLocated && bindErr != nil:
 		return fmt.Errorf("serve: bind %s: %w", configuredBind, bindErr)
 	case err != nil:
 		return KeyMigrationError(storeLabel(cfg), err)
