@@ -136,6 +136,13 @@ func layerUpdate(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: --group cannot be combined with --clear-groups, and --user cannot be combined with --clear-users")
 		return 2
 	}
+	// Spec: §7.3.1 (Layer CLI) — a misuse of the reset flags exits 2 before
+	// any flag reads a file, so a conflicting flag whose file is missing
+	// still reports the conflict.
+	if err := reset.usage(set); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
 	body, err := cred.members(set)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
@@ -154,7 +161,7 @@ func layerUpdate(args []string) int {
 	// Spec: §7.3.1 (Layer CLI), §4.7.11 (Mark reset) — the reset travels in
 	// the update's body, so the registry stores it in the update's one write
 	// with the policy.
-	resetBody, err := reset.body(set)
+	resetBody, err := reset.body(set, *id)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return trustBodyExit(err)
@@ -705,8 +712,9 @@ type ingestReport struct {
 	EmbeddingFailures []ingestEmbeddingFailure `json:"embedding_failures"`
 	// Removed names the artifacts the cycle soft-deleted (§7.3.1).
 	Removed []string `json:"removed"`
-	// Superseded reports that a later cycle of the layer claimed it and this
-	// cycle stopped at a check (§7.3.1).
+	// Superseded reports that a later claim, an unregister, or a change of
+	// the attestation record or trust policy stopped this cycle at a check
+	// (§7.3.1).
 	Superseded bool `json:"superseded"`
 }
 
@@ -770,8 +778,11 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 	// §7.3.1 (Removed artifacts): supersession is reported without changing
 	// the exit status. The later cycle ingests the source, so this one is not
 	// a failure, but an empty report would read as a source with nothing new.
+	// Spec: §7.3.1 (Removed artifacts) — a later claim, an unregister, and a
+	// change of the attestation record or the trust policy each supersede a
+	// cycle, and the response does not say which one did.
 	if report.Superseded {
-		_, _ = fmt.Fprintf(stderr, "superseded: a later ingest cycle of layer %s took over before this cycle finished; this cycle stopped there and recorded no reference\n", layer)
+		_, _ = fmt.Fprintf(stderr, "superseded: a later ingest cycle of layer %s, an unregister of the layer, or a change of its attestation record or trust policy stopped this cycle before it finished; this cycle stopped there and recorded no reference\n", layer)
 	}
 	// §4.7: the artifact is stored and served, so a failed embedding call is
 	// reported without changing the exit status.

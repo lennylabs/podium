@@ -7,8 +7,11 @@ package e2e
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -77,4 +80,63 @@ func TestLayerUpdate_RestoreTrustFromShownLayer(t *testing.T) {
 	res = runPodium(t, "", env, "layer", "update", "--id", "notes", "--reset-attestation-mark", "--to-commit", commit)
 	cliWantExit(t, res, 1, "--to-commit on a local layer")
 	cliContains(t, res.Stderr, "registry.invalid_argument", "to-commit refusal")
+}
+
+// recordingRegistry is a registry stand-in that records the method and the
+// path of each request it receives and answers every request with body.
+func recordingRegistry(t *testing.T, body string) (*httptest.Server, func() []string) {
+	t.Helper()
+	// mu guards paths, which the server goroutine appends to.
+	var mu sync.Mutex
+	var paths []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(ts.Close)
+	return ts, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), paths...)
+	}
+}
+
+// Spec: §7.3.1 (Layer CLI) — `podium layer update --restore-trust-from`
+// refuses, with exit status 1 and before any request reaches the registry,
+// a file that holds no layer object of the layer --id names: the output of
+// `podium layer list`, the object of another layer, a requirements file,
+// and an object whose attested_commit is not a lowercase full commit name.
+func TestLayerUpdate_RestoreTrustFromRefusesOtherFiles(t *testing.T) {
+	t.Parallel()
+	ts, requests := recordingRegistry(t, `{}`)
+	env := brEnv(ts.URL)
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"list.json":         `{"layers": [{"id": "finance", "source_type": "git", "trust_mode": "require"}]}`,
+		"other.json":        `{"id": "other", "source_type": "git", "trust_mode": "require"}`,
+		"requirements.json": `{"trust_requirements": [{"signers": [{"issuer": "i", "identity": "alice@acme.com"}]}]}`,
+		"upper.json":        `{"id": "finance", "source_type": "git", "attested_commit": "` + strings.Repeat("A", 40) + `"}`,
+	} {
+		res := runPodium(t, "", env, "layer", "update", "--id", "finance", "--restore-trust-from", writeE2EFile(t, dir, name, []byte(content)))
+		cliWantExit(t, res, 1, name)
+	}
+	if got := requests(); len(got) != 0 {
+		t.Errorf("refused restores reached the registry: %v", got)
+	}
+}
+
+// Spec: §7.3.1 (Removed artifacts) — `podium layer reingest` answers a
+// reingest response that carries superseded: true with a line on standard
+// error naming each cause of supersession, a later ingest cycle, an
+// unregister, and a change of the attestation record or trust policy, and
+// exits 0.
+func TestLayerReingest_SupersededLineNamesEveryCause(t *testing.T) {
+	t.Parallel()
+	ts, _ := recordingRegistry(t, `{"accepted": 0, "layer": "finance", "lint_failures": 0, "removed": [], "superseded": true}`)
+	res := runPodium(t, "", brEnv(ts.URL), "layer", "reingest", "finance")
+	cliWantExit(t, res, 0, "superseded reingest")
+	cliContains(t, res.Stderr, "superseded: a later ingest cycle of layer finance, an unregister of the layer, or a change of its attestation record or trust policy stopped this cycle before it finished", "supersession line")
 }
