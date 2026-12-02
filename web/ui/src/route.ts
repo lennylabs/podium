@@ -36,7 +36,11 @@ export type Route =
   | { name: 'layers'; deleted: boolean }
   // The trust coverage page hangs under the panel as the recovery page does,
   // and like the usage page it reads a report of its own.
-  | { name: 'coverage' };
+  | { name: 'coverage' }
+  // The trust floor page is an admin page, addressed under its own head
+  // rather than under the panel: it reports the tenant's floor, which no
+  // layer row carries.
+  | { name: 'trustFloor' };
 
 /** catalogRoute is the registry root, addressed by the empty path. It is the
  * route the page opens on and the one an unrecognized hash is corrected to. */
@@ -68,6 +72,8 @@ export function parseRoute(hash: string): Route | null {
       return { name: 'usage', query: tail };
     case 'domain':
       return { name: 'domain', path: tail };
+    case 'admin':
+      return tail === 'trust' ? { name: 'trustFloor' } : null;
     default:
       return null;
   }
@@ -202,6 +208,9 @@ export const deletedLayersHref = '#/layers/deleted';
  * panel because it reports on the layers the panel lists. */
 export const coverageHref = '#/layers/coverage';
 
+/** trustFloorHref addresses the trust floor page. */
+export const trustFloorHref = '#/admin/trust';
+
 /**
  * replaceRoute rewrites the current history entry to `href` without pushing a
  * new one and without firing `hashchange`, so a surface can hold its state in
@@ -232,6 +241,8 @@ export function routeKey(route: Route): string {
       return route.deleted ? 'layers/deleted' : 'layers';
     case 'coverage':
       return 'layers/coverage';
+    case 'trustFloor':
+      return 'admin/trust';
     case 'similarity':
       return `similarity/${route.selected}`;
     case 'usage':
@@ -270,6 +281,8 @@ export function routeTitle(route: Route): string {
       return route.deleted ? 'Recently unregistered' : 'Layers';
     case 'coverage':
       return 'Trust coverage';
+    case 'trustFloor':
+      return 'Trust floor';
     case 'similarity':
       return 'Similarity analysis';
     case 'usage':
@@ -437,6 +450,7 @@ export function routeAnnouncement(route: Route): string {
     }
     case 'layers':
     case 'coverage':
+    case 'trustFloor':
       return routeTitle(route);
     case 'similarity':
       return route.selected === '' ? routeTitle(route) : `${routeTitle(route)} for ${route.selected}`;

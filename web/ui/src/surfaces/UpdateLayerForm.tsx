@@ -19,7 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import { SecretReveal, useSecretAcknowledgement } from "./SecretReveal";
 import { members, without } from "./members";
 import { RepoCredentialFields, TokenInput } from "./RegisterLayerForm";
-import { mayTake } from "./layerrights";
+import { mayTake, updateTarget } from "./layerrights";
 import { TrustPolicySection, policyChanged, storedPolicy, useTrustPolicy } from "./TrustPolicySection";
 import type { LayerCapabilities } from "../session";
 import { DialogBoundary } from "../components/DialogBoundary";
@@ -87,12 +87,7 @@ function UpdateLayerFormBody({
   // §7.3.1 sets a layer's trust policy through the operations on its class,
   // so the section is drawn where the update rule admits this caller on the
   // stored class and owner. The trust members name no filesystem path.
-  const maySetTrust = mayTake(
-    "update",
-    { user_defined: layer.user_defined, owner: layer.owner },
-    caps,
-    subject,
-  );
+  const maySetTrust = mayTake("update", updateTarget(layer), caps, subject);
   const trust = useTrustPolicy(storedPolicy(layer), {
     sourceType: layer.source_type,
     repo: layer.repo,

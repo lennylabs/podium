@@ -76,6 +76,15 @@ export function newLayerTarget(subject: string): LayerTarget {
   return { user_defined: true, owner: subject };
 }
 
+/** updateTarget is the target of an update whose patch names no filesystem
+ * path: the stored layer's class and owner, with the source type omitted. The
+ * layer panel's Edit control and the trust floor page's Update policy control
+ * open the same dialog on the same target, so both read it from here. The
+ * dialog's Local path field patches a path and builds its own target. */
+export function updateTarget(layer: LayerTarget): LayerTarget {
+  return { user_defined: layer.user_defined, owner: layer.owner };
+}
+
 /** mayTake reports whether the registry would admit this caller on this
  * operation against this target. Presence of every control that would take a
  * §7.3.1 layer write is decided by it and by nothing else; the present
