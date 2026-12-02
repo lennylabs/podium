@@ -17,28 +17,30 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 )
 
-// raceStore runs hook once, the first time a cycle reads the stored row of
-// shared/tool, which is the moment between that cycle's collision check and
-// its placement of the version.
+// raceStore runs hook once, the first time a cycle's pre-check reads the
+// stored rows of shared/tool, which is the moment between that cycle's
+// collision check and its placement of the version.
 type raceStore struct {
 	store.Store
 	hook func()
 }
 
-func (r *raceStore) GetManifest(ctx context.Context, tenantID, id, version string) (store.ManifestRecord, error) {
+func (r *raceStore) ListManifestsInLayers(ctx context.Context, tenantID string, layerIDs []string, id string) ([]store.ManifestRecord, error) {
 	if id == "shared/tool" && r.hook != nil {
 		h := r.hook
 		r.hook = nil
 		h()
 	}
-	return r.Store.GetManifest(ctx, tenantID, id, version)
+	return r.Store.ListManifestsInLayers(ctx, tenantID, layerIDs, id)
 }
 
-// Spec: §4.7.11 (Link ownership), §4.6, §7.3.5 (Serving bundles) — a cycle
-// whose collision check ran before another layer stored the same bytes at the
-// same (id, version) rejects that version as a collision instead of counting
-// it unchanged, so the hidden layer's bundle links no version of the visible
-// layer and its readers are not served it, also after later cycles of both.
+// Spec: §4.7.11 (Link ownership), §4.6, §7.3.5 (Serving bundles), §13.4 (Key
+// migrations) — a cycle whose collision check ran before another layer stored
+// the same bytes at the same (id, version) answers that version with the
+// hash-free concurrent conflict the transitional unique index gives instead of
+// counting it unchanged, so the hidden layer's bundle links no version of the
+// visible layer and its readers are not served it, also after later cycles of
+// both.
 func TestAttestationLinks_RacedSameBytesRowOfAnotherLayerIsACollision(t *testing.T) {
 	f := newAttestFixture(t, "none")
 	ctx := context.Background()
@@ -87,12 +89,12 @@ func TestAttestationLinks_RacedSameBytesRowOfAnotherLayerIsACollision(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	rejected := false
-	for _, r := range res.Rejected {
-		rejected = rejected || r.ArtifactID == "shared/tool" && r.Code == layer.CollisionCode
+	conflicted := false
+	for _, c := range res.Conflicts {
+		conflicted = conflicted || c.ArtifactID == "shared/tool" && c.Concurrent && c.OldHash == ""
 	}
-	if !rejected || res.Idempotent != 0 {
-		t.Errorf("hidden cycle: idempotent=%d rejected=%+v, want shared/tool rejected as a collision", res.Idempotent, res.Rejected)
+	if !conflicted || res.Idempotent != 0 {
+		t.Errorf("hidden cycle: idempotent=%d conflicts=%+v, want shared/tool answered as a concurrent conflict", res.Idempotent, res.Conflicts)
 	}
 	for _, ing := range res.Ingested {
 		if ing.ArtifactID == "shared/tool" {

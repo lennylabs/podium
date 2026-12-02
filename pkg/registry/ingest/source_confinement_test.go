@@ -119,7 +119,7 @@ func TestSourceIngest_EscapingResourceFailsTheLayer(t *testing.T) {
 	if _, err := ingest.Ingest(ctx, st, req()); err != nil {
 		t.Fatalf("clean cycle: %v", err)
 	}
-	if _, err := st.GetManifest(ctx, "tenant-1", "finance/pay-invoice", "1.0.0"); err != nil {
+	if _, err := st.GetManifest(ctx, "tenant-1", "team-shared", "finance/pay-invoice", "1.0.0"); err != nil {
 		t.Errorf("clean cycle did not land the artifact: %v", err)
 	}
 }

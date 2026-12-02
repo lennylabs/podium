@@ -46,7 +46,7 @@ func TestSQLite_PersistsAcrossOpens(t *testing.T) {
 	}
 	defer func() { _ = s2.Close() }()
 
-	got, err := s2.GetManifest(ctx, "a", "x", "1.0.0")
+	got, err := s2.GetManifest(ctx, "a", "", "x", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest after reopen: %v", err)
 	}

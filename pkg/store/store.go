@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/spi"
@@ -497,6 +498,8 @@ func stampDeprecation(rec *ManifestRecord) {
 type Store interface {
 	// SCIMDirectoryStore holds the §6.3.1 SCIM directory of each tenant.
 	SCIMDirectoryStore
+	// KeyMigrations runs the §13.4 key migrations.
+	KeyMigrations
 
 	// Tenants
 	CreateTenant(ctx context.Context, t Tenant) error
@@ -548,9 +551,21 @@ type Store interface {
 	PutManifestClaimed(ctx context.Context, rec ManifestRecord, claim string) error
 	// GetManifest and ListManifests return the live rows only: they exclude
 	// a soft-deleted row and every row whose layer the store holds
-	// soft-deleted (§8.4).
-	GetManifest(ctx context.Context, tenantID, artifactID, version string) (ManifestRecord, error)
+	// soft-deleted (§8.4). GetManifest addresses one version of one layer's
+	// copy, because a manifest row is keyed by tenant, layer, artifact, and
+	// version (§13.4 Key migrations).
+	GetManifest(ctx context.Context, tenantID, layerID, artifactID, version string) (ManifestRecord, error)
 	ListManifests(ctx context.Context, tenantID string) ([]ManifestRecord, error)
+	// ListLayerManifests returns the rows layerID contributed to tenantID,
+	// ordered by artifact ID and then version. Without includeDeleted it
+	// returns the live rows only, as ListManifests does; with it, every row
+	// of the layer, soft-deleted ones included.
+	ListLayerManifests(ctx context.Context, tenantID, layerID string, includeDeleted bool) ([]ManifestRecord, error)
+	// ListManifestsInLayers returns the live rows of tenantID that the
+	// layers in layerIDs contributed, of artifactID only when it is not
+	// empty, ordered by artifact ID, version, and layer. It reads the key
+	// ranges of the named layers alone, so an empty layerIDs returns no row.
+	ListManifestsInLayers(ctx context.Context, tenantID string, layerIDs []string, artifactID string) ([]ManifestRecord, error)
 	// RehashManifest replaces the content_hash and signature of one manifest
 	// row, including a soft-deleted one, only when the stored content_hash
 	// equals oldHash and the stored signature equals oldSignature. It returns
@@ -564,14 +579,14 @@ type Store interface {
 	// It is the only write to a stored content_hash after PutManifest, which
 	// is the immutability anchor and refuses a differing hash for an
 	// existing key, so no ingest path can repair a stored value.
-	RehashManifest(ctx context.Context, tenantID, artifactID, version, oldHash, oldSignature, newHash, signature string) error
+	RehashManifest(ctx context.Context, tenantID, layerID, artifactID, version, oldHash, oldSignature, newHash, signature string) error
 	// SetPackageDigest stores the §4.7.6 package digest of one manifest row,
 	// including a soft-deleted one, only when the stored content_hash equals
 	// contentHash, and changes no other column. It returns ErrNotFound when
 	// no row exists for the key and ErrImmutableViolation when the stored
 	// hash differs, so the §13.4 fill never writes a digest over a row whose
 	// bytes changed after it read them.
-	SetPackageDigest(ctx context.Context, tenantID, artifactID, version, contentHash, digest string) error
+	SetPackageDigest(ctx context.Context, tenantID, layerID, artifactID, version, contentHash, digest string) error
 	// ListManifestsIncludingDeleted is ListManifests without the deleted_at
 	// filter, so a migration reaches the rows a restored layer would serve.
 	ListManifestsIncludingDeleted(ctx context.Context, tenantID string) ([]ManifestRecord, error)
@@ -1025,8 +1040,13 @@ type VectorPending struct {
 }
 
 // VectorPendingKey identifies one row of a tenant's §4.7.2 vector outbox by
-// the artifact and version whose vector is not yet written.
+// the layer, artifact, and version whose vector is not yet written. A row a
+// release before the per-layer keys queued, and that no manifest row named
+// when the key migration ran, keeps an empty Layer.
+//
+// Spec: §13.4 (Key migrations)
 type VectorPendingKey struct {
+	Layer      string
 	ArtifactID string
 	Version    string
 }
@@ -1057,15 +1077,17 @@ type VectorOutbox interface {
 	// whose vectors the outbox has not written yet.
 	ListVectorPendingKeys(ctx context.Context, tenantID string) ([]VectorPendingKey, error)
 	// MarkVectorPendingDone removes the row after a successful backend write.
-	MarkVectorPendingDone(ctx context.Context, tenantID, artifactID, version string) error
+	// The row is addressed by its key, whose layer is the Layer
+	// ListVectorPending returned for it.
+	MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version string) error
 	// MarkVectorPendingRetry records a failed attempt: it increments Attempts,
 	// sets NextRetryAt, and stores the error.
-	MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error
+	MarkVectorPendingRetry(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, errMsg string) error
 	// MarkVectorPendingHeld records that the drain held the row for an
 	// unregistered layer: it increments Attempts, sets NextRetryAt, stores
 	// the reason, and sets Held. MarkVectorPendingRetry and a new enqueue of
 	// the row clear Held (§4.7).
-	MarkVectorPendingHeld(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error
+	MarkVectorPendingHeld(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, reason string) error
 	// VectorOutboxStats returns the current outbox depth and the oldest
 	// EnqueuedAt across pending rows that are not held (zero time when there
 	// are none), for the §13.8 depth gauge and the vector.outbox_lagging
@@ -1073,20 +1095,33 @@ type VectorOutbox interface {
 	VectorOutboxStats(ctx context.Context) (depth int, oldest time.Time, err error)
 }
 
+// ErrVersionHeldByOtherLayer is the put of a version that a row of another
+// layer holds, served or tombstoned. The transitional unique index over
+// tenant, artifact, and version refuses it until the copies migration drops
+// that index (§13.4 Key migrations). It wraps ErrImmutableViolation, so a
+// caller that matches that error keeps refusing the put, and ingest answers it
+// as a conflict that another layer's concurrent cycle caused.
+var ErrVersionHeldByOtherLayer = fmt.Errorf("%w: a row of another layer holds the version", ErrImmutableViolation)
+
 // classifyExistingManifest decides a put that found rec's (tenant, artifact,
 // version) already stored and did not revive it. A different content hash is
-// an immutability violation. So is any row another layer contributed, served
-// or tombstoned, whatever its hash: §7.3.1 lets only the contributing layer
-// restore a version the removed-artifact rule tombstoned, and the identical
-// bytes in another layer's served row are that layer's version, which the
-// put did not store. Reporting either put as idempotent would count an
-// artifact as stored for this layer that belongs to another, and would let a
-// §4.6 takeover round leave a user-defined row holding the version. The same
-// layer's identical bytes put again are a no-op.
+// an immutability violation. A row another layer contributed, served or
+// tombstoned, whatever its hash, is ErrVersionHeldByOtherLayer: §7.3.1 lets
+// only the contributing layer restore a version the removed-artifact rule
+// tombstoned, and the identical bytes in another layer's served row are that
+// layer's version, which the put did not store. Reporting either put as
+// idempotent would count an artifact as stored for this layer that belongs to
+// another, and would let a §4.6 takeover round leave a user-defined row
+// holding the version. The same layer's identical bytes put again are a
+// no-op.
 //
-// Spec: §7.3.1 (Ingest cases, Removed artifacts), §4.6 (Collisions)
+// Spec: §7.3.1 (Ingest cases, Removed artifacts), §4.6 (Collisions), §13.4
+// (Key migrations)
 func classifyExistingManifest(rec ManifestRecord, hash, layer string) error {
-	if hash != rec.ContentHash || layer != rec.Layer {
+	if layer != rec.Layer {
+		return ErrVersionHeldByOtherLayer
+	}
+	if hash != rec.ContentHash {
 		return ErrImmutableViolation
 	}
 	return nil

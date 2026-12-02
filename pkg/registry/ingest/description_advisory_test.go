@@ -152,7 +152,7 @@ func TestIngest_NearDuplicateAdvisory(t *testing.T) {
 		if !hasAdvisory(res, "lint.near_duplicate_content", id) {
 			t.Errorf("near-duplicate body not flagged on %s: %+v", id, res.Advisories)
 		}
-		if _, err := st.GetManifest(context.Background(), "tenant-1", id, "1.0.0"); err != nil {
+		if _, err := st.GetManifest(context.Background(), "tenant-1", "L1", id, "1.0.0"); err != nil {
 			t.Errorf("GetManifest(%s): %v; the advisory must not keep the artifact out of the store", id, err)
 		}
 	}

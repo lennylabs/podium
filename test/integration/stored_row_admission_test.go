@@ -313,7 +313,7 @@ func admIngested(t *testing.T, e *admEnv) store.ManifestRecord {
 	}); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-	rec, err := e.st.GetManifest(context.Background(), "default", "ops/run", "1.0.0")
+	rec, err := e.st.GetManifest(context.Background(), "default", "L", "ops/run", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}

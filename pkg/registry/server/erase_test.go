@@ -139,7 +139,7 @@ func TestErase_PurgesLayersAndRedactsRegistryStream(t *testing.T) {
 	if _, err := st.GetLayerConfig(ctx, "t", "alice-personal"); err == nil {
 		t.Errorf("alice's layer still visible after erase")
 	}
-	if _, err := st.GetManifest(ctx, "t", "skill/a", "1.0.0"); err == nil {
+	if _, err := st.GetManifest(ctx, "t", "alice-personal", "skill/a", "1.0.0"); err == nil {
 		t.Errorf("artifact still visible after erase (no soft-delete)")
 	}
 	// bob's layer survives.

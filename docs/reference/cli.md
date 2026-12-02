@@ -55,6 +55,7 @@ Subcommands:
   migrate-to-standard  Pump standalone state into a standard deployment.
   sign-stored-rows     Rewrite stored content hashes under the current release's rules or, once that rewrite is recorded, re-sign the rows a verification-only key verifies, signing under the registry signing key when signing is on.
   signing-key          Generate or rotate the registry signing key file.
+  layer-keys           Run the per-layer key migrations that the store lacks, with no registry process of the previous release running.
 ```
 
 ---
@@ -1648,6 +1649,17 @@ Both subcommands print the following:
 
 The registry loads the key file once, at start, so a running registry picks a rotated key up at its next start. [Rotating the signing key](../signing-and-attestation/registry/delivery-keys#rotating-the-signing-key) gives the procedure.
 
+### `podium admin layer-keys`
+
+Runs every part of the per-layer key migrations that the store lacks, in order, and exits without binding a listen address. The same command runs as `podium-server layer-keys migrate`, which is the form the container image carries and the form the chart's migrate Job runs in its `layer-keys` mode. It reads the configuration a registry start reads. [Rollback floor for per-layer keys](../deployment/operations/upgrade-notes#rollback-floor-for-per-layer-keys) gives the upgrade procedure: stop every registry process of the previous release and back up the store before the first run.
+
+```
+podium admin layer-keys migrate
+podium-server layer-keys migrate
+```
+
+The command prints one line per part it committed, with what the part changed, and a last line with the number of parts. A run that finds every part recorded commits none. A run that stops partway leaves the parts it committed, and the next run skips them. It refuses a store that records a key migration this build does not know with `config.store_from_newer_release`, writing nothing. It exits with status 0 on success, 2 on a usage error, and 1 on any other error.
+
 ### `podium admin sign-stored-rows`
 
 Rewrites stored content hashes under the current release's rules or, once that rewrite is recorded, re-signs the rows a verification-only key verifies, signing under the registry signing key when signing is on. [The `sign-stored-rows` command](../signing-and-attestation/registry/delivery-keys#the-sign-stored-rows-command) describes when to run it. The same command runs as `podium-server sign-stored-rows`, which is the form the container image carries, and both forms share one implementation. It reads the configuration a registry start reads, opens the same store and object storage, binds no listen address, and exits.
@@ -1667,7 +1679,7 @@ podium-server sign-stored-rows [--include-unsigned] [--dry-run | --plan-digest=<
 
 A dry run prints these lines, in order:
 
-1. One `dry-run:` line per planned row, in ascending order of tenant, artifact ID, and version: `<tenant>/<artifact>@<version> class=<class> target=<hash> write=<bool> sign=<bool> signed_by=<state> stored=<hash>`.
+1. One `dry-run:` line per planned row, in ascending order of tenant, layer, artifact ID, and version: `<tenant>/<artifact>@<version> class=<class> target=<hash> write=<bool> sign=<bool> signed_by=<state> stored=<hash>`.
 2. A header line: `dry-run: plan mode=<mode> include_unsigned=<bool> signing_key=<key_id> verify_keys=<key_id,...>`.
 3. The totals a run would report.
 4. Last, `dry-run: plan digest sha256:<hex> over <K> row(s)`.
@@ -1686,7 +1698,7 @@ These combinations are usage errors, which the command refuses before it opens t
 - A malformed digest.
 - `--include-unsigned` given without `--dry-run` and without `--plan-digest`.
 
-The digest depends on the completion-record mode, the `--include-unsigned` setting, the signing `key_id` and the verification-only `key_id`s, and each covered row's tenant, ID, version, stored hash, outcome, target, sign decision, and signature state. A store, DSN, bucket, or Secret change that leaves those values identical does not change it.
+The digest depends on the completion-record mode, the `--include-unsigned` setting, the signing `key_id` and the verification-only `key_id`s, and each covered row's tenant, layer, ID, version, stored hash, outcome, target, sign decision, and signature state. A store, DSN, bucket, or Secret change that leaves those values identical does not change it.
 
 | Change between the dry run and the run | Effect |
 |:--|:--|
@@ -1764,6 +1776,10 @@ The SCIM directory is copied exactly, with its ids. When the target tenant alrea
 When the target store already holds a tenant under a source tenant's ID, the command writes the source's quotas, `expose_scope_preview` setting, and active state over it. Apart from its record of the rewrite of stored content hashes, which the next section describes, the command removes nothing from the target store.
 
 A tenant other than the `default` org receives requests on the target only when the target runs in multi-tenant mode with an identity provider it verifies (see `PODIUM_MULTI_TENANT` in [Configuration](configuration#tenancy-and-administrators)).
+
+#### Key migrations of the target
+
+Stop every registry that serves the target store, and the source registry, before the command runs: the command changes the keys of a target that an earlier release wrote, and no registry may serve the store while its keys change. Before it copies the first row, the command runs on the target store every part of the per-layer key migrations that the target lacks, which on an empty target writes only their records, and copies each row with its layer. It reads a source store that 0.7.0 or a later release wrote. It refuses a target that records a key migration its build does not know with `config.store_from_newer_release`, writing nothing.
 
 #### Content hashes and signing
 

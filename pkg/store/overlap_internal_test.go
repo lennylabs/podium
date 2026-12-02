@@ -68,8 +68,8 @@ func TestSQLite_OverlapStatementFailures(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	exec(`INSERT INTO semantic_overlap_records VALUES ('bad', 'a', '1', 'b', '1', 0.9, 'm1', 'not a time')`)
-	exec(`INSERT INTO semantic_overlap_computations VALUES ('bad', 'a', '1', 'm1', 'not a time')`)
+	exec(`INSERT INTO semantic_overlap_records VALUES ('bad', '', 'a', '1', '', 'b', '1', 0.9, 'm1', 'not a time')`)
+	exec(`INSERT INTO semantic_overlap_computations VALUES ('bad', '', 'a', '1', 'm1', 'not a time')`)
 	_, recErr := s.ListOverlapRecords(ctx, "bad")
 	_, runErr := s.ListOverlapComputations(ctx, "bad")
 	if recErr == nil || runErr == nil {

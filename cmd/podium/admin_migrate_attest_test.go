@@ -70,7 +70,7 @@ func TestPumpStore_CopiesAttestationsOfMigratedVersions(t *testing.T) {
 	must(err)
 	bundles, err := target.ListAttestations(ctx, "default")
 	must(err)
-	alpha, err := target.GetManifest(ctx, "default", "alpha", "1.0.0")
+	alpha, err := target.GetManifest(ctx, "default", "team", "alpha", "1.0.0")
 	must(err)
 	var got []string
 	for _, l := range links {

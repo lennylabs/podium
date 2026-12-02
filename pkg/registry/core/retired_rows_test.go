@@ -614,7 +614,7 @@ func TestSearchArtifacts_RetiredRowVectorsDoNotSurface(t *testing.T) {
 	query := basis(dim, 0)
 	vec := vector.NewMemory(dim)
 	for _, row := range [][2]string{{rtC, "2.0.0"}, {rtX, "2.0.0"}, {rtG, "1.0.0"}} {
-		rec, err := st.GetManifest(ctx, rtTenant, row[0], row[1])
+		rec, err := rtServedRow(ctx, st, row[0], row[1])
 		if err != nil {
 			t.Fatalf("GetManifest %s@%s: %v", row[0], row[1], err)
 		}
@@ -760,4 +760,18 @@ func TestServableRows_ConcurrentListingsAndIngest(t *testing.T) {
 	}
 	_, err := reg.LoadArtifact(ctx, publicID, reused, core.LoadArtifactOptions{})
 	rtWantNotFound(t, "the retired row under the reused key", err)
+}
+
+// rtServedRow returns the live row of id@version in whichever layer holds it.
+func rtServedRow(ctx context.Context, st store.Store, id, version string) (store.ManifestRecord, error) {
+	rows, err := st.ListManifests(ctx, rtTenant)
+	if err != nil {
+		return store.ManifestRecord{}, err
+	}
+	for _, r := range rows {
+		if r.ArtifactID == id && r.Version == version {
+			return r, nil
+		}
+	}
+	return store.ManifestRecord{}, store.ErrNotFound
 }

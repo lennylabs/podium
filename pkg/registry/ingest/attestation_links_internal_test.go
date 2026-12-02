@@ -157,7 +157,7 @@ func TestIngest_DroppedUnchangedVersionTakesTheFailedOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row, err := st.GetManifest(ctx, "t", "finance/pay", "1.0.0")
+	row, err := st.GetManifest(ctx, "t", "L", "finance/pay", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

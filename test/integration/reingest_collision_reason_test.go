@@ -358,7 +358,7 @@ func TestReingest_ExtendsRemovedUnderLintEnvelope(t *testing.T) {
 	if strings.Contains(string(body), "extends_removed") {
 		t.Errorf("422 envelope reports the extends_removed refusal: %s", body)
 	}
-	if _, err := st.GetManifest(context.Background(), "t", "mine/child", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := st.GetManifest(context.Background(), "t", "alice-personal", "mine/child", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("GetManifest(mine/child) err = %v, want store.ErrNotFound", err)
 	}
 }

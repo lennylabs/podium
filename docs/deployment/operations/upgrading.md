@@ -1,7 +1,7 @@
 ---
 title: Upgrading
 nav_order: 4
-description: "Upgrade a registry: how migrations run, the procedure for a single node and for a rolling clustered upgrade, mixed-version replicas, releases that migrate stored values, and rollback."
+description: "Upgrade a registry: how migrations run, key migrations, the procedure for a single node and for a rolling clustered upgrade, mixed-version replicas, releases that migrate stored values, and rollback."
 ---
 
 # Upgrading
@@ -10,7 +10,9 @@ This page gives the general upgrade procedure for each deployment mode. A releas
 
 ## How migrations run
 
-The registry binary carries its schema migrations and applies them additively at startup. A new version creates tables and columns when they are absent and never drops or rewrites existing ones, so an upgrade migrates the database forward in place with no separate migration step.
+The registry binary carries its schema migrations and applies them additively at startup. A new version creates tables and columns when they are absent, so an upgrade migrates the database forward in place with no separate migration step.
+
+A release whose changelog names a key migration is the exception: it changes the primary keys of stored tables and rebuilds them before it serves. The default single-node layout, the SQLite store in the directory of the signing key file, runs the migration at the first start of the new version. Every other store runs it with `podium-server layer-keys migrate` before that start, and a start over a store that still needs it exits with `config.layer_keys_migration_required`. 0.8.0 is such a release, and [Rollback floor for per-layer keys](upgrade-notes#rollback-floor-for-per-layer-keys) gives its procedure.
 
 The additive guarantee covers the database schema and does not cover the values stored under it. A release whose changelog names a migration of stored values computes those values differently from the previous release and rewrites the stored rows once. Such a release follows [Releases that migrate stored values](#releases-that-migrate-stored-values) in place of the procedure below.
 
@@ -35,6 +37,7 @@ Replicas on the previous and the new version run together during a rolling upgra
 
 - A release whose changelog names a migration of stored values does not permit mixed-version replicas.
 - A release whose changelog names a rollback floor permits mixed-version replicas only at or above that floor. [Rollback floor for the layer credential columns](upgrade-notes#rollback-floor-for-the-layer-credential-columns) describes such a release.
+- A release whose changelog names a key migration permits no mixed-version replicas: every process of the previous release stops before the first process of the new release starts. 0.8.0 is such a release.
 
 ## Releases that migrate stored values
 
@@ -60,7 +63,7 @@ A Helm chart deployment runs this procedure through the chart's migrate Job, in 
 
 ## Rolling back
 
-Roll back by reverting the binary. The additive schema stays forward-compatible with the previous version's binary, so an older binary continues to run against a schema-migrated database.
+Roll back by reverting the binary. The additive schema stays forward-compatible with the previous version's binary, so an older binary continues to run against a schema-migrated database. A release whose rollback restores the backup taken before its upgrade is the exception, and 0.8.0 is such a release: no 0.7.0 process runs on a store that 0.8.0 has written, and [Rollback to 0.7.0](upgrade-notes#rollback-to-070) restores the backup.
 
 A release that migrates stored values is reverted differently. Restore the store from the backup that the release's upgrade procedure takes, revert the registry and its consumers together, and clear each reverted consumer's cache as the changelog entry states.
 

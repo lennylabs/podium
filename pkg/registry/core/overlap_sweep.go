@@ -93,7 +93,7 @@ func (r *Registry) RefreshOverlap(ctx context.Context) (OverlapSweepResult, erro
 	stale := staleOverlapArtifacts(served, records, runs, r.overlapModel())
 	pending := 0
 	for id := range stale {
-		if unwritten[store.VectorPendingKey{ArtifactID: id, Version: served[id].Version}] {
+		if unwritten[store.VectorPendingKey{Layer: served[id].Layer, ArtifactID: id, Version: served[id].Version}] {
 			delete(stale, id)
 			pending++
 		}

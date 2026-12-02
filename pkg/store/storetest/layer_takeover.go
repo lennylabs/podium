@@ -75,8 +75,8 @@ func takeArtifact(t *testing.T, s store.Store) {
 	_, err := s.WriteAttestations(ctx, "t", "", "", store.AttestationWrites{
 		Bundles: []store.StoredAttestation{bundle("d-bob"), bundle("d-org")},
 		Versions: []store.VersionAttestations{
-			{ArtifactID: "x", Version: "1.0.0", Links: link("d-bob")},
-			{ArtifactID: "x", Version: "3.0.0", Links: link("d-org")},
+			{Layer: "bob", ArtifactID: "x", Version: "1.0.0", Links: link("d-bob")},
+			{Layer: "org", ArtifactID: "x", Version: "3.0.0", Links: link("d-org")},
 		},
 	})
 	must(t, err)
@@ -152,7 +152,7 @@ func takeArtifact(t *testing.T, s store.Store) {
 		tv = append(tv, r.Layer+"@"+r.Version)
 	}
 	sort.Strings(tv)
-	rec, err := s.GetManifest(ctx, "t", "x", "1.0.0")
+	rec, err := s.GetManifest(ctx, "t", "org", "x", "1.0.0")
 	must(t, err)
 	got += "\n" + strings.Join(tv, ",") + "\n" + view() + "\nx@1.0.0 is the put: " + fmt.Sprint(rec.ContentHash == put.ContentHash)
 	want := strings.Join([]string{

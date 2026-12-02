@@ -85,7 +85,7 @@ func TestIngest_NewArtifactAccepted(t *testing.T) {
 	if res.Accepted != 1 || res.Idempotent != 0 {
 		t.Errorf("Accepted=%d, Idempotent=%d", res.Accepted, res.Idempotent)
 	}
-	got, err := st.GetManifest(context.Background(), "tenant-1", "company-glossary", "1.0.0")
+	got, err := st.GetManifest(context.Background(), "tenant-1", "team-shared", "company-glossary", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestIngest_ImmutabilityViolation(t *testing.T) {
 		t.Errorf("Conflict.ArtifactID = %q", res.Conflicts[0].ArtifactID)
 	}
 	// The previously-stored bytes are preserved.
-	got, err := st.GetManifest(context.Background(), "tenant-1", "x", "1.0.0")
+	got, err := st.GetManifest(context.Background(), "tenant-1", "L", "x", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
@@ -302,7 +302,7 @@ func TestIngest_ContentHashCoversBundledResources(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("first ingest: %v", err)
 	}
-	rec1, err := st1.GetManifest(context.Background(), "tenant-1", "finance/run", "1.0.0")
+	rec1, err := st1.GetManifest(context.Background(), "tenant-1", "L", "finance/run", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest #1: %v", err)
 	}
@@ -315,7 +315,7 @@ func TestIngest_ContentHashCoversBundledResources(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("second ingest: %v", err)
 	}
-	rec2, err := st2.GetManifest(context.Background(), "tenant-1", "finance/run", "1.0.0")
+	rec2, err := st2.GetManifest(context.Background(), "tenant-1", "L", "finance/run", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest #2: %v", err)
 	}
@@ -420,7 +420,7 @@ func TestIngest_BatchPartialFailure(t *testing.T) {
 		t.Errorf("expected y to be idempotent, got Idempotent=%d", res.Idempotent)
 	}
 	// x is preserved at its original bytes.
-	got, err := st.GetManifest(context.Background(), "tenant-1", "x", "1.0.0")
+	got, err := st.GetManifest(context.Background(), "tenant-1", "L", "x", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest x: %v", err)
 	}
@@ -551,7 +551,7 @@ func TestIngest_DotGitLeftOutOfBundledSet(t *testing.T) {
 		if _, err := ingest.Ingest(context.Background(), st, ingest.Request{TenantID: "tenant-1", LayerID: "team-shared", Files: fsys}); err != nil {
 			t.Fatalf("Ingest(%s) = %v", name, err)
 		}
-		got, err := st.GetManifest(context.Background(), "tenant-1", "skills/pdf", "1.0.0")
+		got, err := st.GetManifest(context.Background(), "tenant-1", "team-shared", "skills/pdf", "1.0.0")
 		if err != nil {
 			t.Fatalf("GetManifest(%s): %v", name, err)
 		}
@@ -620,7 +620,7 @@ func TestIngest_NestedArtifactsIngestedSeparately(t *testing.T) {
 		t.Fatalf("Accepted=%d, want 2 (parent + nested)", res.Accepted)
 	}
 	for _, id := range []string{"outer", "outer/inner"} {
-		if _, err := st.GetManifest(context.Background(), "tenant-1", id, "1.0.0"); err != nil {
+		if _, err := st.GetManifest(context.Background(), "tenant-1", "team-shared", id, "1.0.0"); err != nil {
 			t.Errorf("GetManifest(%q): %v", id, err)
 		}
 	}
@@ -691,7 +691,7 @@ func TestIngest_SubdirectorySkillRowIsNotRepairableByReingest(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed ingest: %v", err)
 	}
-	seeded, err := st.GetManifest(context.Background(), "tenant-1", "finance/run", "1.0.0")
+	seeded, err := st.GetManifest(context.Background(), "tenant-1", "L", "finance/run", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest (seed): %v", err)
 	}
@@ -716,7 +716,7 @@ func TestIngest_SubdirectorySkillRowIsNotRepairableByReingest(t *testing.T) {
 		t.Errorf("conflict = %+v, want finance/run with OldHash %q and NewHash %q",
 			c, seeded.ContentHash, wantNew)
 	}
-	got, err := st.GetManifest(context.Background(), "tenant-1", "finance/run", "1.0.0")
+	got, err := st.GetManifest(context.Background(), "tenant-1", "L", "finance/run", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}

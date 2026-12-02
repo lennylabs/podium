@@ -112,7 +112,7 @@ func TestSQLite_AdditiveMigration_BackfillsManifestColumns(t *testing.T) {
 
 	// The soft-delete read path (deleted_at IS NULL) that the finding names
 	// now runs against the migrated row instead of erroring.
-	got, err := s.GetManifest(ctx, "t", "a/x", "1.0.0")
+	got, err := s.GetManifest(ctx, "t", "", "a/x", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest on migrated legacy row: %v", err)
 	}

@@ -1,7 +1,7 @@
 ---
 title: Upgrade notes
 nav_order: 5
-description: "Release-specific upgrade steps, newest release first: the 0.8.0 layer write and webhook refusals, the protected metrics endpoint, the storage usage in the quota read, the private cache headers on registry responses, the attestation bundles that name another layer's versions, the resolution cache of podium-mcp per identity, the session pins per tenant and caller and their bound, the revision marks of podium-mcp per identity, the Git snapshot deadline and bounded Git fetch, the bounded trust of a cached JWKS during an issuer outage, the email_verified requirement for email matching, the expected organization of a single-tenant registry, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
+description: "Release-specific upgrade steps, newest release first: the 0.8.0 rollback floor for per-layer keys, the layer write and webhook refusals, the protected metrics endpoint, the storage usage in the quota read, the private cache headers on registry responses, the attestation bundles that name another layer's versions, the resolution cache of podium-mcp per identity, the session pins per tenant and caller and their bound, the revision marks of podium-mcp per identity, the Git snapshot deadline and bounded Git fetch, the bounded trust of a cached JWKS during an issuer outage, the email_verified requirement for email matching, the expected organization of a single-tenant registry, the store changes and start refusals that the signing and attestation features bring, the attestation checks of podium-mcp and the SDKs, the refusal of a workspace .podium symbolic link, the refusal of YAML anchors and aliases in sync.yaml and sync.lock, the file hashes in the sync lock, the author attestation check of podium sync, marketplace renders, and podium verify with lock version 2, the refusal of an empty or control-character visibility entry, the refusal of names that resolve to .git or .podium, the per-artifact refusal of a skill whose SKILL.md is missing or does not parse, the refusal of frontmatter that does not decode as YAML data, the unreadable files of an unparseable package, an ARTIFACT.md below a dot-prefixed directory, symbolic-link layer paths, the removal of mcp-server artifacts from the MCP server, the refusal of an unrecognized identity provider value, the refusal of a start without the identity provider a registry ran with, the Sigstore keyless signature as a Sigstore bundle, and the package digest of stored versions, the 0.7.0 layer credential columns, skill metadata fields in stored rows, catalog lint advisories and listing budgets, per-artifact manifest refusal and skill lint severities, the semantic overlap check, and command and context removal, the 0.6.0 extends removal, and the 0.5.0 rewrite of stored content hashes."
 ---
 
 # Upgrade notes
@@ -12,6 +12,142 @@ This page lists the upgrade steps that belong to one release, newest release fir
 
 The current release is 0.7.0. The notes in this section describe behavior on `main` that ships in 0.8.0.
 
+0.8.0 is a rollback floor. Every 0.7.0 process stops before the first 0.8.0 process starts, and a rollback to 0.7.0 restores the backup that the upgrade takes, as [Rollback floor for per-layer keys](#rollback-floor-for-per-layer-keys) describes. The rollback notes below concern consumers, such as podium-mcp, `podium sync`, the SDKs, and the CLI, which roll back on their own.
+
+### Rollback floor for per-layer keys
+
+0.8.0 adds the layer to the keys of the stored artifact versions, the vector outbox, the attestation links, and the semantic overlap records, through the key migration `layer-keys-1`. The lowest version that runs against a store 0.8.0 has written to is 0.8.0, both for a rollback and for mixed-version replicas. A rollback to 0.7.0 restores the backup taken before the upgrade, and it loses every write that 0.8.0 made to the metadata store after the upgrade. 0.8.0 ships no downgrade command.
+
+#### What the key migration changes
+
+- The stored versions and the vector outbox are keyed by tenant, layer, artifact ID, and version. A unique index over tenant, artifact ID, and version keeps one artifact version in one layer, so 0.8.0 serves the copies that 0.7.0 serves.
+- Each attestation link records the layer of the version it links, taken from the stored version that holds the link's artifact ID and version. A link whose version no row holds records no layer.
+- An outbox row that 0.7.0 queued without a layer takes the layer of its stored version.
+- The overlap records and overlap computations are emptied and created again with the layers of their artifacts. The startup pass of the semantic overlap check computes them again.
+- The dependency edges gain an index by layer and depending artifact.
+
+The migration runs as parts, each in one transaction: the whole store on SQLite, and each tenant's schema and then the `public` schema on Postgres. Each part writes a record, `layer-keys-1` on SQLite and `layer-keys-1/<tenant-id>` or `layer-keys-1/public` on Postgres, to the store's table of completed data migrations. A run that stops partway leaves the parts it committed, and the next run skips them. On Postgres a second run that starts at the same time waits for each part the first run holds and then skips it. On SQLite a second run waits up to 5 seconds, then fails without writing, and a later run finds the record.
+
+- **Where a start runs it.** A part whose tables are already in the new form writes only its record, so a new store migrates at any start. A part that must change a key, an index, or rows runs at a start only on the SQLite store in the directory of the signing key file, which is the default single-node layout, and only after the start binds its listen address. Such a start whose bind fails runs no such part and exits with the bind error, because a failed bind can mean that another registry process, such as a 0.7.0 process that was not stopped, holds the address and serves the same file; the check does not detect a process that serves the file on another address. On every other store, the start exits before it serves, writes nothing, and reports `config.layer_keys_migration_required` with a message that names `podium-server layer-keys migrate`. A store that 0.7.0 wrote is refused whatever rows it holds, including one that holds tenants and layers and no artifact.
+- **The command.** `podium-server layer-keys migrate`, or `podium admin layer-keys migrate` where the `podium` binary is installed, reads the configuration a registry start reads, runs every missing part, prints one line per part it committed, and exits without binding a listen address. A rerun prints that it committed no part.
+- **A store from a newer release.** A start, `layer-keys migrate`, and `podium admin migrate-to-standard` on its target exit with `config.store_from_newer_release` when the store records a `layer-keys-`, `vector-keys-`, or `layer-copies-` migration that the build does not know. The refusal writes nothing and names the record. Run the release that wrote the record, or restore the backup taken before its upgrade.
+- **`podium admin migrate-to-standard`.** The command runs the migration on its target before it copies the first row, which on an empty target writes only the records, and copies each row with its layer. It reads a source that 0.7.0 or 0.8.0 wrote.
+- **`sign-stored-rows`.** The plan digest of a dry run covers each row's layer under a new tag, so a dry run of 0.7.0 and a run of 0.8.0 compute different digests. Run the dry run and the run with one release.
+
+#### Upgrade procedure
+
+Run the upgrade in a maintenance window. No 0.7.0 process may run beside a 0.8.0 process or start on the migrated store.
+
+On Helm, every `helm upgrade` below passes the release's values file with `-f` and its per-step values with `--set`, and none passes `--reuse-values`, so a per-step value set in one step does not carry over to the next.
+
+1. **Stop.** Stop every 0.7.0 process that uses the store. On Helm, run `helm upgrade` with this release's image, `--set replicaCount=0`, and `--set migration.previousImage=<the 0.7.0 image>`, and wait until no registry pod remains. A standalone registry stops its process.
+2. **Back up.** Back up the metadata store and, for pgvector or sqlite-vec, the vector store, with the registry signing key that signs the store, as [Backup and restore](backup-restore) describes. On a single node this is the snapshot of the standalone directory. Back up the configuration as well: `registry.yaml`, the registry's environment, and on Helm the values file. Object storage needs no backup for this rollback, because objects are content-addressed and the registry deletes none. A managed vector backend needs no backup, because the rollback rebuilds it. The webhook receiver file stays as it is.
+3. **Migrate.** On Helm, run `helm upgrade` again with this release's image, `--set replicaCount=0`, `--set migration.previousImage=<the 0.7.0 image>`, and `--set migration.mode=layer-keys`, which renders the migrate Job with `podium-server layer-keys migrate`. Helm waits on a hook Job only up to `--timeout`, 5 minutes by default, so pass a `--timeout` larger than the migration takes and larger than `migration.activeDeadlineSeconds` when that value is set. When Helm marks the release failed while the Job still runs, let the Job finish and run the step again, which skips the committed parts. Pass neither `--rollback-on-failure` (Helm v4) nor `--atomic` (Helm v3), because either reinstalls 0.7.0 over the migrated store, and never run `helm rollback` before the restore of the step 2 backup. A standalone registry runs `podium-server layer-keys migrate`, except on the default single-node layout, whose first start runs the migration.
+4. **Start.** On Helm, run `helm upgrade` with the serving values, without `migration.mode`, at the usual replica count. Elsewhere, start 0.8.0.
+5. **Later upgrades.** An upgrade from 0.8.0 rolls as usual, unless a later release names a rollback floor of its own.
+
+A render that skips steps 1 to 3 starts no pod that serves 0.8.0: under the default `RollingUpdate` and under `Recreate`, a 0.8.0 pod over a store that 0.7.0 wrote exits at start with `config.layer_keys_migration_required`, and the rollout does not progress.
+
+0.8.0 needs only the `layer-keys` mode of the migrate Job. A release whose upgrade also needs `sign-stored-rows` runs the two modes as separate steps.
+
+**GitOps controllers.** Argo CD runs the migrate Job as a PostSync hook. Run the upgrade as these value commits, and let each sync finish before the next commit:
+
+1. Commit `replicaCount: 0` with this release's image and `migration.previousImage`. After the sync, wait until no registry pod remains, note the commit that held the 0.7.0 values, and take the backup of step 2.
+2. Commit `migration.mode: layer-keys`, and capture the Job's log with the `kubectl` lines that [GitOps controllers](#gitops-controllers) gives for the dry run, writing it to `layer-keys.log`.
+3. Commit the serving values, without `migration.mode`.
+
+A sync that repeats the hook runs the migration again, which skips every committed part and writes nothing more.
+
+**Docker Compose evaluation stack.** The stack's store is Postgres, so its first 0.8.0 start exits with `config.layer_keys_migration_required`. Stop the registry, back up the stack's database, for example with `docker compose exec postgres pg_dump`, rebuild the image, run the migration once through the registry service, and start the stack:
+
+```bash
+docker compose stop registry
+docker compose build registry
+docker compose run --rm registry layer-keys migrate
+docker compose up -d
+```
+
+The stack's rollback follows [Rollback to 0.7.0](#rollback-to-070) with Compose commands: `docker compose stop registry`, a restore of the database from that backup, a checkout of the 0.7.0 tree, `docker compose build registry`, and `docker compose up -d`. The stack publishes the registry on `127.0.0.1:8080` only, which keeps its routes closed; a stack that publishes it further removes that mapping until the rollback opens the routes.
+
+#### Closed routes
+
+The rollback and the return to 0.8.0 run with the registry unreachable to clients and to Git webhooks, and the closure holds through every release operation of the procedure:
+
+- **Helm.** Every `helm upgrade` of the procedure passes `--set ingress.enabled=false --set service.type=ClusterIP`, which the chart renders in place of the values file's routes. The procedure uses `helm upgrade` with the 0.7.0 chart from the `v0.7.0` tag, because `helm rollback` applies the Ingress and the Service of the earlier revision again.
+- **Argo CD.** The same two values are committed, and stay committed until the procedure opens the routes.
+- **Outside the release.** Remove every route that the release does not render, such as a gateway route, an external load balancer, or a DNS name.
+- **Operator access.** Reach the registry with `kubectl port-forward` or from the registry host. The CLI keys its keychain tokens by the registry URL, which through the forward is `localhost`, so run the commands with `PODIUM_SESSION_TOKEN` or `PODIUM_SESSION_TOKEN_FILE` set.
+- **SCIM.** The identity provider pushes a provisioning cycle, so the step that needs one adds, outside the release, a route that admits only the identity provider and only `/scim/v2/`, and removes it when the cycle ends.
+
+#### Rollback to 0.7.0
+
+The restore returns access control to the backup: grants revoked after the upgrade, tenants deactivated, visibility narrowed, users that SCIM deprovisioned, and rotated credentials and webhook secrets all return. The procedure keeps every route closed until each such change is applied again, and it runs 0.7.0 with one replica until then, because 0.7.0 keeps the SCIM directory per process.
+
+1. **Record.** While 0.8.0 still runs:
+   - List the security changes made after the backup from the audit sinks: the events `admin.granted`, which a revocation also emits, `layer.config_changed`, `layer.user_registered`, `tenant.managed`, `user.erased`, and `layer.attestation_mark_reset` with a time after the backup. Add the operator's own change records for any change those events do not cover.
+   - For the return to 0.8.0, save each layer's object with `podium layer show <id> > <id>.json`, each tenant's trust floor from `podium admin tenant list --json`, which prints the floor members, and a copy of the 0.8.0 configuration.
+2. **Stop, close, and restore.** Close the routes and stop every 0.8.0 process: on Helm, `helm upgrade` with `replicaCount=0` and the closed values. Restore the metadata store and, for pgvector or sqlite-vec, the vector store from the upgrade's backup, with the signing key that the backup pairs with the store. Restore the 0.7.0 configuration from the same backup, because 0.8.0 reads `registry.yaml` references and empty environment values differently. Keep the live webhook receiver file, whose format 0.7.0 reads, so a receiver deleted under 0.8.0 stays deleted. On Pinecone, Qdrant, or Weaviate, create the index or collection again. On a registry whose SCIM file the 0.8.0 start set aside, rename the newest `<path>.imported.<time>` file on a single-tenant registry, or the newest `<path>.unimported.<time>` file on a multi-tenant registry, back to the path `PODIUM_SCIM_STORE_PATH` names, and set `PODIUM_SCIM_TOKENS` to its 0.7.0 form with bare tokens.
+3. **Start 0.7.0, closed, with one replica.** On Helm, run `helm upgrade` with the 0.7.0 chart from the `v0.7.0` tag, the restored values file, `replicaCount=1`, and the closed values. Delete the completed migrate Job, which a hook Job outside the release manifest leaves behind:
+
+   ```bash
+   kubectl delete job -l app.kubernetes.io/instance=podium,app.kubernetes.io/component=migrate
+   ```
+
+   Under Argo CD, commit the same values. Elsewhere, start one 0.7.0 process with no published route. Outbound delivery to the receivers that 0.8.0 last held starts here.
+4. **Apply the changes again.** Through the operator's access, from the list of step 1:
+   - Revoke the grants with `podium admin revoke`, deactivate the tenants with `podium admin tenant deactivate`, narrow the visibility with `podium layer update`, unregister each layer that step 1 lists as unregistered after the backup with `podium layer unregister <id>`, and repeat each erasure with `podium admin erase`. Run these before the reingests below, so no reingest serves a layer that 0.8.0 had removed.
+   - Rotate again every Git credential and webhook secret rotated after the backup, with `podium layer update --repo-token-file` and `--rotate-webhook-secret`, and give each Git provider its new secret.
+   - Open the SCIM route of [Closed routes](#closed-routes), run a full provisioning cycle from each identity provider, which removes the users and memberships deprovisioned after the upgrade, and close the route again.
+   - Reingest every layer with `podium layer reingest <id>`. On Pinecone, Qdrant, or Weaviate, run `podium admin reembed` once per tenant, with an admin credential of that tenant, because the 0.7.0 command takes no tenant flag.
+
+   Every command of this step exists in 0.7.0.
+5. **Open.** Before a second replica starts, give it a copy of the first replica's SCIM file at its `PODIUM_SCIM_STORE_PATH`, because a 0.7.0 replica starts from its own file; where that cannot be arranged, keep one replica. Then open the routes: on Helm, `helm upgrade` with the restored values file and no closed values; under Argo CD, commit the restored values; restore the routes outside the release.
+6. **Consumers.** On each consumer whose podium-mcp accepted a `latest` answer after the upgrade, stop podium-mcp and run `podium cache reset-revisions`, because a registry restored from an earlier backup serves earlier ingest times.
+
+After step 5, the replicas of a 0.7.0 registry again keep separate SCIM directories that each provisioning push updates only where it lands. That is a 0.7.0 limit that the rollback restores.
+
+The rollback also returns the 0.7.0 behavior of controls that 0.8.0 added, whatever the configuration sets:
+
+- 0.7.0 serves `/metrics` to every caller that reaches the API ([Protected metrics endpoint](#protected-metrics-endpoint)).
+- 0.7.0 ignores `PODIUM_IDP_GROUP_MAPPING_STRICT`, so a group claim value with no entry in the mapping table passes through ([Strict group mapping](#strict-group-mapping)).
+- 0.7.0 grants a deactivated SCIM user every group it belongs to ([SCIM deactivation and PATCH](#scim-deactivation-and-patch)).
+- On a single-tenant registry, 0.7.0 ignores `PODIUM_EXPECTED_ORGANIZATION` and admits callers of every organization through `organization: true` ([Organization visibility on a single-tenant registry](#organization-visibility-on-a-single-tenant-registry)).
+
+#### What a rollback loses
+
+The restored store holds the state of the backup, and every write that 0.8.0 made to the metadata store after the upgrade is lost.
+
+| Data | After the rollback |
+|:--|:--|
+| Artifact versions, `DOMAIN.md` records, and dependency edges ingested after the upgrade | Return when rollback step 4 ingests each layer's source again, in the form the source then holds. A version the source no longer holds does not return. A registry-assigned version is assigned again from the restored rows, so `0.0.0-auto.<N>` can name other bytes; a `sha256:` pin names the same bytes or nothing. |
+| Layer registrations, updates, reorders, unregistrations, and restores made through the API | Lost. Layers declared in `registry.yaml` are written again at each start. A lost layer is registered again, and the registration generates a new webhook secret for the Git provider. |
+| Tenants created, quota and trust-floor changes, and tenant deactivations | Lost. Rollback step 4 applies the deactivations again. |
+| Admin and operator grants | Back to the backup. Rollback step 4 applies the revocations again. |
+| The SCIM directory | Dropped with the restore. 0.7.0 reads the file that rollback step 2 renames back, and step 4 provisions the current state. |
+| Usage counts | Lost for the days after the upgrade. |
+| Attestation records, links, and root records | Dropped with the restore. 0.7.0 reads none of them. The return to 0.8.0 sets the policies and marks again. |
+| Overlap records, pending embeddings, and migration records | Back to the backup. 0.7.0 computes overlap records and embeddings again from the rows it holds. |
+| Removals and erasures made after the upgrade | Undone. A row, a layer, or a user's layers that 0.8.0 removed return as of the backup, and the next ingest of each source applies the removed-artifact rule again. Rollback step 4 unregisters the layers and repeats the erasures. Their audit redaction stays, because audit events live in their sinks. |
+| Vectors | Collocated vectors return with the backup. Rollback step 4 rebuilds a managed backend. |
+| Webhook receivers | Kept as 0.8.0 left them. A receiver of a tenant that the restore removes receives nothing. |
+
+Audit events stay in their sinks, and object storage keeps every object. Consumer binaries and lock files roll back on their own, and podium-mcp caches need the reset of rollback step 6.
+
+#### Return to 0.8.0 after a rollback
+
+The restored store is a 0.7.0 store, so the return is a new upgrade from 0.7.0. The trust policies, tenant floors, attestation marks, and attested commits that 0.8.0 stored through the API were dropped with the restore, so each layer falls back to `PODIUM_LAYER_TRUST_DEFAULT`, `none` by default, and the first cycle of a layer with no mark accepts any signed state.
+
+1. **Upgrade, closed.** Run the [upgrade procedure](#upgrade-procedure) with the closed values on every `helm upgrade` and with the 0.8.0 configuration that rollback step 1 saved. Its step 2 takes a new backup of the restored store. The startup ingest runs only for `local` layers and takes their policy from that configuration, so confirm the source directory of each such layer that carries a policy before the start, because its first cycle has no mark.
+2. **Apply the floors, then the policies and marks.** In this order:
+   - On a multi-tenant registry, set each saved tenant floor with `PATCH /v1/admin/tenants/{id}`. A floor update re-evaluates every live layer of the tenant and requests no cycle, so it runs first: a layer whose own `trust_mode` is empty resolves its mode through the floor. A single-tenant registry takes its floor from `PODIUM_LAYER_TRUST_FLOOR_FILE` or `trust_floor` in the restored configuration and skips this item.
+   - For each saved layer, run `podium layer update --id <id> --restore-trust-from <id>.json` with a 0.8.0 `podium` CLI, the release that adds `--restore-trust-from`. The update applies the saved policy, clears the attestation mark, and records the saved `attested_commit`, in one store write. It requests an ingest cycle of the layer only when it changes the stored trust policy, and that cycle reads the policy, the cleared mark, and the recorded commit. When the stored policy already equals the saved one, such as for a layer declared in `registry.yaml` with that policy, or for a layer whose saved policy is empty, no cycle runs: run `podium layer reingest <id>` for that layer. That cycle sets the mark again when the layer's mode resolves to `warn` or `require`; under `none`, the default, a cycle runs no attestation step and sets no mark.
+     - The command reads only the object that `podium layer show` wrote for the layer that `--id` names: its `id` equals the `--id` value and its `source_type` is a non-empty string. It sends `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root`, clearing each that the object omits or holds as null, with the reset.
+     - It sends the saved `attested_commit` only for a layer whose `source_type` is not `local`. For a `local` layer it sends no commit, and the reset clears the layer's recorded commit, which the layer's next cycle that passes the layer step records again.
+     - It exits with status 1, sending nothing, when the file cannot be read or its content is refused: content that is not one JSON object, another layer's object, an object with no `source_type`, a member of the wrong type, or an `attested_commit` that the command would send and that is not 40 or 64 lowercase hexadecimal digits. The command sends no commit for a `local` layer, so this refusal never applies to one. Edit the file and run the command again: lower the commit name, or remove the member. A layer of a custom source type whose provider answers no lineage query refuses a commit; remove `attested_commit` from its file.
+   - Check each layer: the policy members `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root` of `podium layer show <id>` equal those of the saved object, for example with `jq '{trust_mode, trust_requirements, trust_require_types, trust_layer_root, attested_commit}'` on both. For a layer that is not `local`, `attested_commit` equals the saved commit or names a commit that descends from it, because the requested cycle records the attested commit of the source's current signed state. A `local` layer's `attested_commit` stays empty until its next cycle. Check each tenant's floor in `podium admin tenant list --json` the same way.
+   - On a single-tenant registry, the start imports the SCIM file again. Open the SCIM route, run a full provisioning cycle from each identity provider, and close it.
+3. **Open.** Open the routes with the serving values, and restore the routes outside the release.
+
 ### Layer write and webhook refusals
 
 From 0.8.0, the layer write routes and the inbound webhook route disclose no layer that the caller cannot list.
@@ -21,7 +157,6 @@ From 0.8.0, the layer write routes and the inbound webhook route disclose no lay
 - The `403 auth.forbidden` message of a refused admin check no longer names the tenant identifier.
 - A `github` layer reads the signature from `X-Hub-Signature-256` alone and accepts only its `sha256=` form. GitHub sends that header on every delivery. A sender that signs only with the legacy `X-Hub-Signature` (`sha1=`) header, such as a proxy or a test script, is refused with `401 ingest.webhook_invalid` after the upgrade; have it send `X-Hub-Signature-256`. The same holds for a layer of a custom Git provider plugin: the registry passes the plugin the signature from `X-Hub-Signature-256` alone, so a sender that signs a custom provider's deliveries in `X-Hub-Signature` switches to `X-Hub-Signature-256`.
 - The registry drops a group value that holds a control character, from a token's groups claim and from `X-Podium-User-Groups`. No `groups:` visibility entry can name such a value, so no layer's visibility changes.
-- A rollback to 0.7.0 needs no step.
 
 ### Messages of failures inside the registry
 
@@ -35,7 +170,6 @@ From 0.8.0, no response carries the text of an error from the metadata store, it
 - A SCIM read of a user, a group, or a list that the metadata store fails is answered `500` with the detail `scim: the directory could not be read`. In 0.7.0 a failed read of one user or group answered `404`. An identity provider retries the `500`.
 - A webhook receiver lookup that fails answers `404 registry.not_found` with the message `no such webhook`.
 - `ingest.source_unreachable` keeps its message, which describes the failure to read the layer's own source to the caller that requested the ingest.
-- A rollback to 0.7.0 needs no step.
 
 ### Protected metrics endpoint
 
@@ -49,7 +183,6 @@ From 0.8.0, the registry serves `/metrics` without a credential only on a loopba
 - The `visibility.denied` audit event is now recorded for every `load_artifact` request and bulk-load item answered as not found, including an ID that does not exist, and it carries no field that tells the two apart. In 0.7.0 it was recorded only for an ID that exists, which a reader of the audit delivery metrics could observe. A SIEM rule that treats each event as a blocked access counts missing IDs as well after the upgrade; confirm a target with an `as_admin=1` load. That load tells whether the ID resolves now, not whether it resolved when the event was written.
 - `podium_visibility_denied_total` now counts every `load_artifact` request and bulk-load item answered as not found, including IDs that do not exist. Alert thresholds on this counter rise accordingly. The reference Grafana dashboard titles the panel "Not-found load rate".
 - A token shorter than 32 characters, a token with whitespace, and a `PODIUM_METRICS_ADDR` that is not `host:port` refuse the start with `config.invalid`.
-- A rollback to 0.7.0 ignores both variables and serves `/metrics` to every caller again.
 
 ### Storage usage in the quota read
 
@@ -58,7 +191,6 @@ From 0.8.0, `GET /v1/quota` and `podium quota` report the tenant's storage usage
 - The response carries a new `usage.scope` member, `tenant` or `visible`, that names which figure `usage.storage_bytes` holds.
 - A dashboard or script that reads `usage.storage_bytes` to track tenant storage runs as a tenant admin with an unscoped token after the upgrade, or reads `scope` and treats `visible` as a partial figure.
 - A quota read that cannot read the stored usage answers `503 registry.unavailable` with a fixed message. 0.7.0 answered `404 registry.not_found` and returned the store's error text.
-- A rollback to 0.7.0 needs no step.
 
 ### Attestation bundles that name another layer's versions
 
@@ -66,7 +198,6 @@ From 0.8.0, `GET /v1/attestations/{digest}` withholds a bundle whose statement l
 
 - A bundle that covers artifacts of two layers with different visibility, such as one statement signed over two repositories, is withheld from a caller who sees only one of them, and that caller's attestation check reports the bundle as missing. Sign each layer's artifacts in a bundle of their own.
 - An ingest cycle that finds the same bytes at the same `(id, version)` stored by another layer, which another layer's cycle stored after this cycle's collision check, now rejects that artifact as a collision (`ingest.collision`) and links nothing to it. 0.7.0 counted the other layer's row as its own unchanged version.
-- A rollback to 0.7.0 needs no step.
 
 ### Resolution cache of podium-mcp per identity
 
@@ -88,7 +219,6 @@ From 0.8.0, the registry records the first `latest` lookup of a `session_id` und
 - The registry now keeps at most `PODIUM_SESSION_PIN_LIMIT` pins per tenant in each registry process, 100000 by default, and drops a pin no load has used for `PODIUM_SESSION_PIN_IDLE_TIMEOUT`, 24 hours by default. 0.7.0 kept every pin until the registry restarted, so any caller could grow its memory by sending a new `session_id` on each load. A pin is one caller, `session_id`, and artifact. A session whose pin was evicted or dropped resolves `latest` again on its next load and can see a newer version than its earlier loads did. A deployment whose sessions last longer than a day, or that keeps more pins (sessions times the artifacts each one loads) than the limit allows, raises the values. A value that is not valid refuses the start with `config.invalid`.
 - `search_artifacts`, `load_artifact`, and the bulk load refuse a `session_id` longer than 256 bytes with `400 registry.invalid_argument`. `podium-mcp` forwards the `session_id` the host passes, so a host that passes one longer than 256 bytes is refused; when the host passes none, `podium-mcp` sends a UUID of its own.
 - Each replica keeps its own pins. A session keeps one snapshot only while its loads reach one replica, as in 0.7.0; route by `session_id` at the load balancer to keep a session on one replica.
-- A rollback to 0.7.0 needs no step, and 0.7.0 ignores both variables.
 
 ### Revision marks of podium-mcp per identity
 
@@ -148,7 +278,6 @@ From 0.8.0, every ingest of a `git` layer clones under the deadline that `PODIUM
 - A clone that takes longer than the deadline fails that ingest with `ingest.source_unreachable`, and the message names the setting. The layer keeps serving the artifacts of its last completed ingest.
 - The deadline covers the clone and every deeper fetch of one ingest (*Bounded Git fetch* below). The longest ingest of a layer is one that fetches the complete history: after a force push, or when the last ingested commit lies far behind the tip. Before the upgrade, compare the full clone time of the largest `git` layer with the default, and set `PODIUM_GIT_FETCH_TIMEOUT` above it where it is longer.
 - A value that is not a duration above zero, such as `0s` or `600`, refuses startup with `config.invalid`.
-- A rollback to 0.7.0 needs no step. 0.7.0 does not read the variable and ignores the key.
 
 ### Signing and attestation in the registry
 
@@ -163,8 +292,7 @@ From 0.8.0, a layer carries a trust policy, and every ingest of a layer whose mo
 - A read that cannot read the layer rows now uses the rows of the tenant's last successful read, and a tenant with no successful read sees no layer. 0.7.0 used the layers of the start for every tenant.
 - `podium layer reorder` and a `podium layer update` without a visibility flag no longer write the visibility of every layer they touch; they keep the stored one.
 - `podium admin migrate-to-standard` copies the outcome of each migrated version, its links, and the bundles they reference. It copies no root record, because each target process writes the record of the trusted roots it uses.
-- Set a layer's `trust_mode` to `warn` or `require`, `PODIUM_LAYER_TRUST_DEFAULT` to either, a tenant floor, or a key-based signer only after every replica that shares the store runs 0.8.0. A 0.7.0 replica ignores the policy and the floor: its cycles run no attestation step, store unsigned content, and write no attestation record, so a rolling upgrade with mixed replicas accepts what 0.8.0 replicas refuse. A version that a 0.7.0 replica stores is `not_evaluated` and has no link until a 0.8.0 cycle finds it unchanged and evaluates it.
-- A rollback to 0.7.0 starts on the migrated store, leaves the new tables and columns in place, and does not read them. On SQLite, a layer write under 0.7.0, such as an update, a reorder, or the re-seed of a declared or `--layer-path` layer at each start, replaces the row and clears its trust policy, its attestation mark, and its recorded commit. On Postgres the columns keep their values, and a floor that the tenant endpoints set is kept on either store. After a rollback and a return to 0.8.0, check each policy with `podium layer show <id>`. The first cycle of a layer whose mark was cleared accepts any signed state, as a first ingest does, so reset the mark to the current signed commit with `podium layer reingest <id> --reset-attestation-mark --to-commit <sha>`. A version that 0.7.0 stored after the rollback reads as `not_evaluated` until a cycle evaluates it. 0.7.0 ignores the `sigstore/` directory beside the store, which can be deleted.
+- A rollback to 0.7.0 restores the backup taken before the upgrade, which holds no trust policy, tenant floor, or attestation record. [Return to 0.8.0 after a rollback](#return-to-080-after-a-rollback) sets each policy again with its mark in one update.
 
 ### Bounded Git fetch
 
@@ -173,7 +301,6 @@ From 0.8.0, each ingest of a `git` layer clones the tracked ref alone, with no t
 - A remote that cannot serve the history the check needs fails the ingest with `ingest.source_unreachable`. Such a remote is a shallow mirror whose history does not reach the layer's last ingested commit. 0.7.0 reported such an ingest as a rewritten history, which emitted `layer.history_rewritten` and, under `force_push_policy: strict`, refused the ingest. Before the upgrade, point each layer that tracks a shallow mirror at a repository with the full history, or deepen the mirror so that it holds the last ingested commit.
 - A value of `PODIUM_GIT_FETCH_DEPTH` or `git_fetch_depth` that is not an integer from 1 to 2147483646 refuses startup with `config.invalid`.
 - An ingest that reaches `PODIUM_GIT_FETCH_TIMEOUT` reports `details.constraint: "fetch_deadline"` in the reingest response, with the depth of the fetch that was running.
-- A rollback to 0.7.0 needs no step. 0.7.0 does not read the variable and ignores the key.
 
 ### Workspace `.podium` that is a symbolic link
 
@@ -225,7 +352,7 @@ From 0.8.0, Podium refuses a `.git` path segment, and a segment that a filesyste
 - A version that 0.7.0 stored with resources under `.git/` cannot be written by the MCP server's `load_artifact` or by the SDKs' `materialize()`, which refuse the path, and `podium sync` leaves those files out with a warning. Reingest the layer to store the package without `.git`. The content hash changes, so an artifact that declares its version needs a new version: at the stored version, ingest rejects the new bytes with `ingest.immutable_violation`. A skill that declares no version receives a new registry-assigned version.
 - `podium sync` and a `kind: marketplace` render do not write an output path with such a segment, and they skip a lock entry that names one, with a warning on standard error that names the path.
 - The Python and TypeScript SDKs skip a workspace overlay that holds such a package, with a warning, and `materialize()` raises `MaterializeError` for a canonical ID or a resource path with a segment that names `.git`.
-- A rollback to 0.7.0 needs no step.
+- A consumer or `podium lint` rolled back to 0.7.0 needs no step.
 
 ### Private cache headers on registry responses
 
@@ -236,7 +363,6 @@ From 0.8.0, every registry response under `/v1/`, under `/scim/v2/`, and on the 
 - Web UI sign-out sends `Clear-Site-Data: "cache"`, so the browser discards what it cached for the registry.
 - A CDN or a caching proxy in front of the registry stops storing these responses. A cache rule that overrides the origin's `Cache-Control` for `/objects/` or `/v1/` serves one caller's response to another; remove such a rule before the upgrade.
 - Objects fetched through presigned S3 URLs keep `public, max-age=31536000, immutable`, so a CDN in front of the bucket is unaffected.
-- A rollback to 0.7.0 needs no step.
 
 ### `mcp-server` artifacts through the MCP server
 
@@ -270,11 +396,10 @@ From 0.8.0, the declared `name` of an `mcp-server` artifact is 1 to 64 ASCII let
 From 0.8.0, a stored `DOMAIN.md` follows the lifecycle of its layer's artifacts. In 0.7.0, a `DOMAIN.md` record was never removed: one deleted from the source, and every one of an unregistered or purged layer, stayed served.
 
 - The first start of 0.8.0 adds a `deleted_at` column to the `domains` table of the SQLite and Postgres stores.
-- Each start and each store retention sweep soft-delete the `DOMAIN.md` records 0.7.0 kept behind an unregister, including those a 0.7.0 replica writes during a rolling upgrade or after a rollback. A record of a layer that is unregistered takes the layer's unregister time, so a restore of the layer serves it again and a registration under its ID does not. A record of a layer the store no longer holds, because the purge removed the layer, takes the time of the pass, and the purge deletes it at the end of the recovery window. A pass that changes a record logs the counts in a line that begins `unserved domains:`.
+- Each start and each store retention sweep soft-delete the `DOMAIN.md` records 0.7.0 kept behind an unregister. A record of a layer that is unregistered takes the layer's unregister time, so a restore of the layer serves it again and a registration under its ID does not. A record of a layer the store no longer holds, because the purge removed the layer, takes the time of the pass, and the purge deletes it at the end of the recovery window. A pass that changes a record logs the counts in a line that begins `unserved domains:`.
 - A registration under the ID of an unregistered layer, or of a layer the store does not hold, soft-deletes every `DOMAIN.md` record still served under that ID before it registers the layer.
 - An ingest that cannot read a `DOMAIN.md` of its source, or cannot walk a directory of it, fails before it stores or removes anything, as one that cannot read a package does. In 0.7.0 it skipped the file.
 - A `DOMAIN.md` that was deleted from the source before the upgrade is removed by the first completed ingest of its layer on 0.8.0. Reingest the layers whose `DOMAIN.md` files changed.
-- A rollback to 0.7.0 needs no step. 0.7.0 ignores the `deleted_at` column and serves every record again, the removed ones included. On Postgres, a `DOMAIN.md` that 0.8.0 removed and that returns to the source while 0.7.0 runs keeps its tombstone, because the 0.7.0 Postgres store rewrites only the record's text; after returning to 0.8.0, reingest the layers whose `DOMAIN.md` files came back. The SQLite store clears the tombstone in that case.
 
 ### Writes on declared layers
 
@@ -283,13 +408,9 @@ From 0.8.0, the layer endpoints refuse the writes that the next start would undo
 - An update or a registration that would change a declared layer's visibility, `repo` or its credential, `ref`, `root`, `local_path`, `git_provider`, `force_push_policy`, or owner is refused with `400 registry.invalid_argument`. Change the entry in `registry.yaml` and restart the registry instead. Automation that changes a declared layer through the API stops working and moves to the file.
 - A reorder that names a declared layer and would write it another order is refused with `400 registry.invalid_argument`, and writes no order. Change the order of the entries in `registry.yaml`. A reorder that names no declared layer is never refused for this reason.
 - The first start of 0.8.0 multiplies the order of every stored layer, live or unregistered, by ten once, logs a line that begins `layer order scale:`, and records that it ran. The record and the multiplication are one store transaction, so a start that fails during the pass changes no order, and of several replicas that start together only one multiplies. The start then writes the declared layers 10, 20, 30, and so on by their place in `registry.yaml`, and the `--layer-path` layers on the same scale, which is the scale a reorder writes. The precedence of the stored layers among themselves is unchanged. A `layer list` reports the larger order values.
-- During a rolling upgrade, a 0.7.0 replica writes the same order values as 0.8.0 for a reorder and a registration. Two differences remain until every replica runs 0.8.0:
-  - A 0.7.0 replica that restarts writes the declared layers the orders 1, 2, 3, and so on again. Until the next 0.8.0 start writes them 10, 20, 30, 0.8.0 refuses a reorder that names a declared layer, including one that restates its position. Restart a 0.8.0 replica, or reorder after the rollout ends.
-  - A 0.7.0 replica still accepts changes to a declared layer that 0.8.0 refuses (an update, a registration under the layer's ID, a reorder, and an unregister), and the next 0.8.0 start rewrites the layer from `registry.yaml`. Send such changes to `registry.yaml` during the rollout.
 - `podium admin migrate-to-standard` copies the source's record of the multiplication to the target, so the target's first start multiplies the copied orders only when the source's start would have.
 - An unregister of a declared layer is refused with `400 registry.invalid_argument`. Delete the entry from `registry.yaml`, restart the registry, and then unregister the layer, which stays registered with its stored visibility until then.
 - The first start of 0.8.0 adds a `declared` column to the layer table of the SQLite and Postgres stores and sets it on each declared layer. From then on, each start logs a warning for a registered layer whose entry was removed from `registry.yaml`, until it is unregistered or registered again under its ID after its entry was removed. A layer whose entry was removed before the upgrade carries no marker and draws no warning.
-- A rollback to 0.7.0 needs no step.
 
 ### Ingests that an unregister overtakes
 
@@ -297,14 +418,13 @@ From 0.8.0, an ingest checks its claim on the layer in the store write of each a
 
 - An ingest whose layer is unregistered while it runs stops at its next version and reports `superseded: true`. `podium layer reingest` prints the superseded line and exits as before.
 - No read serves a version of an unregistered layer, also on a registry in public mode or with no identity provider.
-- Each start and each store retention sweep soft-delete the versions and dependency edges that 0.7.0 left live behind an unregister, including those a 0.7.0 replica writes during a rolling upgrade or after a rollback. A row of a layer that is unregistered takes the layer's unregister time, so a restore of the layer serves it again. A row of a layer the store no longer holds, because the purge removed the layer, takes the time of the pass, and the purge deletes it at the end of the recovery window. A pass that changes a row logs the counts in a line that begins `unserved manifests:` or `unserved dependencies:`. The sweeps run every `PODIUM_STORE_RETENTION_INTERVAL_SECONDS`; with the sweeps turned off, only a start applies the rules. A start whose pass fails retries it with jittered backoff for up to five minutes before it serves, logging each failure in a line that begins `warning:`. If the pass still fails, the start serves, logs a line that begins `error:`, and retries the pass every minute until it succeeds. Until then, the rows 0.7.0 left on an unregistered or purged layer stay served, also to public callers; the `error:` line marks that window.
+- Each start and each store retention sweep soft-delete the versions and dependency edges that 0.7.0 left live behind an unregister. A row of a layer that is unregistered takes the layer's unregister time, so a restore of the layer serves it again. A row of a layer the store no longer holds, because the purge removed the layer, takes the time of the pass, and the purge deletes it at the end of the recovery window. A pass that changes a row logs the counts in a line that begins `unserved manifests:` or `unserved dependencies:`. The sweeps run every `PODIUM_STORE_RETENTION_INTERVAL_SECONDS`; with the sweeps turned off, only a start applies the rules. A start whose pass fails retries it with jittered backoff for up to five minutes before it serves, logging each failure in a line that begins `warning:`. If the pass still fails, the start serves, logs a line that begins `error:`, and retries the pass every minute until it succeeds. Until then, the rows 0.7.0 left on an unregistered or purged layer stay served, also to public callers; the `error:` line marks that window.
 - A registration under an ID whose layer is unregistered, or that the store does not hold, soft-deletes every version still served under that ID before it registers the layer, so a layer registered again serves none of the earlier registration's versions.
 - The dependency edges an ingest records name their layer and follow it: an unregister hides them from `dependents_of` and the dependency ranking, a restore brings them back, and the purge deletes them. Removing an artifact from its source hides the edges it recorded. `dependents_of` returns an edge only when the layer that recorded it serves the depending artifact to the caller.
 - An edge that 0.7.0 recorded names no layer and no version. In a tenant that holds such an edge, each start and each sweep delete those edges and record the edges of every stored version again from its stored `ARTIFACT.md`, each under the version's layer and with its soft-delete. The pass logs a line that begins `unserved dependencies: tenant`. Until it runs, `dependents_of` does not return an edge that names no layer. An edge of an artifact whose stored version names no layer stays as it is.
-- On Postgres, the registry creates a tenant's schema and its tables in one transaction, and the pass and the purge skip a schema that another process, such as a 0.7.0 replica, has created without its tables yet.
+- On Postgres, the registry creates a tenant's schema and its tables in one transaction, and the pass and the purge skip a schema that another process has created without its tables yet.
 - The purge at the end of the recovery window deletes every version stored under the layer's ID, a live one included.
 - The first start adds a `layer` and a `deleted_at` column to the `dependencies` table of the SQLite and Postgres stores.
-- A rollback to 0.7.0 needs no step. 0.7.0 ignores the new columns and serves none of the versions 0.8.0 soft-deleted. 0.7.0 reads no edge's soft-delete, so after a rollback `dependents_of` and the dependency ranking read again the edges 0.8.0 soft-deleted, among them the edges of removed artifacts and of unregistered layers, subject to the rule that the caller sees both artifacts of an edge.
 
 ### Writes on an unregistered layer
 
@@ -316,7 +436,6 @@ From 0.8.0, a layer update and a layer reorder write a layer only while it is re
 - A start that bootstraps a `--layer-path` layer keeps the layer's `created_at` when the layer is registered, where 0.7.0 set it to the start time. When the layer is unregistered while the start runs, the start registers it again.
 - A layer that 0.7.0 resurrected this way stays registered. Unregister it again if it should not be served.
 - A restore, a registration under the layer's ID, and a registry start that seeds the layer from `registry.yaml` or `--layer-path` register an unregistered layer again, as in 0.7.0.
-- A rollback to 0.7.0 needs no step.
 
 ### Visibility entries that are empty or hold a control character
 
@@ -326,11 +445,6 @@ From 0.8.0, a layer's `users` and `groups` entries are non-empty strings that co
 - A layer registration or update that carries such an entry, or an `owner` with a control character, is refused with `400 registry.invalid_argument`. A registration is refused the same way when the caller's subject, which the registry stores as the owner and `users` entry of a user-defined layer, contains a control character.
 - A layer that 0.7.0 stored keeps its entries. Where its stored `users` or `groups` holds an empty entry, an update that sends that list back unchanged, as a client that returns the layer object it read does, is refused; send the list without the empty entry, or omit the member. The web UI's Edit dialog sends both lists on every update of an admin-defined layer, so such a layer cannot have its ref changed or its webhook secret rotated there until the empty entry is removed. The dialog shows the entry as a token labelled `(empty entry)`; remove that token, then save.
 - White space around an entry is kept and matched as written, as in 0.7.0.
-- A rollback to 0.7.0 needs no step.
-
-### Tenant creation during a rolling upgrade
-
-On a multi-tenant registry with a Postgres metadata store, create tenants before a rolling upgrade from 0.7.0 starts or after every replica runs 0.8.0. A tenant creation, `podium admin tenant create` or `POST /v1/admin/tenants`, creates the tenant's schema in the metadata store before it records the tenant. A 0.8.0 replica creates the schema under a lock and in one transaction, and a 0.7.0 replica takes no lock. When the same tenant is created on a 0.7.0 replica and on a 0.8.0 replica at the same moment, one of the two requests fails with HTTP 500 and the error code `registry.unavailable`, on either version, and the other creates the tenant. Repeating the failed request returns HTTP 200 with the tenant. Every other request reads the tenant's record, which exists only after its schema, so it is unaffected, and so is a creation that does not overlap another creation of the same tenant.
 
 ### SCIM resource ids and name uniqueness
 
@@ -340,7 +454,6 @@ From 0.8.0, the SCIM receiver assigns each new user and group a random id, such 
 - A `userName` is compared without regard to letter case, both for uniqueness and in a `userName` list filter. A `POST /scim/v2/Users` whose `userName` differs from a stored one only in case returns HTTP 409 with the SCIM error type `uniqueness`.
 - A `PUT /scim/v2/Users/{id}` that gives a user the `userName` of another user, and a `PUT /scim/v2/Groups/{id}` that gives a group the `displayName` of another group, now return HTTP 409 with the SCIM error type `uniqueness`. A directory that 0.7.0 left holding two users whose `userName` values differ at most in letter case, or two groups with one `displayName`, refuses the next `PUT` that keeps the shared name on either resource. List the directory with `GET /scim/v2/Users` and `GET /scim/v2/Groups` before the upgrade, and delete the duplicate the identity provider no longer manages.
 - If the directory ever held two users under one id, a group that named the first user resolved to the second. Re-push the groups from the identity provider after the upgrade so their `members` name the intended users.
-- A rollback to 0.7.0 needs no step.
 
 ### SCIM directories per tenant
 
@@ -350,8 +463,8 @@ From 0.8.0, the registry keeps one SCIM directory for each tenant, and each SCIM
 - A single-tenant registry needs no configuration step. Its tokens keep working. The first 0.8.0 start that finds a file at `PODIUM_SCIM_STORE_PATH` imports it into the `default` org, which is empty at the upgrade, and renames it to `<path>.imported.<time>`. Users whose `userName` values differ only in letter case become one user, and the start log names every such merge and every record it did not import. [Directory files of earlier releases](../identity/groups#directory-files-of-earlier-releases) gives the rule. After that import the identity provider is the source of truth: a replica whose file has the same content sets it aside as imported, and a replica whose file differs finds the directory populated, imports nothing, renames its file to `<path>.unimported.<time>`, and logs a warning. To add such a file's records, run `podium admin scim import --org default --merge <file>`; the merge only adds records and memberships, and it neither removes a membership nor deactivates a user. After every replica has started, run a full provisioning cycle from the identity provider so the directory matches the provider's current state, and remove the variable.
 - On a multi-tenant registry, rewrite `PODIUM_SCIM_TOKENS` so that each entry binds a token to one organization, as in `acme=<token>,globex=<token>`. Give each tenant's identity provider its own token of at least 16 characters. A start with an entry that binds no tenant, or whose token is shorter, fails with `config.invalid_scim_tokens`.
 - On a multi-tenant registry, the start renames a 0.7.0 file at `PODIUM_SCIM_STORE_PATH` to `<path>.unimported.<time>` and imports nothing. The 0.7.0 file holds the records of every tenant and carries no tenant field, so importing it into one tenant gives that tenant every user and group of the file. Run a full provisioning cycle from each tenant's identity provider instead, which repopulates that tenant's directory. `podium admin scim import --org <org> --all-records-into-this-tenant <file>` imports every record of the file into one tenant, for a registry whose records all belong to that tenant.
-- A rollback to 0.7.0 needs the 0.7.0 form of `PODIUM_SCIM_TOKENS`, with bare tokens. 0.7.0 does not read the directory from the metadata store, and the 0.8.0 metadata store does not hold the directory in a form 0.7.0 reads. To roll back, stop the registry and rename the set-aside file back to the path `PODIUM_SCIM_STORE_PATH` names: the newest `<path>.imported.<time>` file on a single-tenant registry, and the newest `<path>.unimported.<time>` file on a multi-tenant registry. That file holds the directory as of the upgrade. Start 0.7.0, and run a full provisioning cycle from each identity provider, because changes the providers pushed after the upgrade are not in the file.
-- To return to 0.8.0 after a rollback, start 0.8.0 with the same metadata store. The store still holds the directory as of the rollback, so a single-tenant start finds it populated, does not import the file that 0.7.0 kept, renames the file to `<path>.unimported.<time>`, and logs a warning. Run a full provisioning cycle from each identity provider to bring the directory up to date. To carry changes made under 0.7.0 that the providers no longer push, run `podium admin scim import --org default --merge <file>`, which only adds records and memberships.
+- A rollback to 0.7.0 restores the backup taken before the upgrade; step 2 of [Rollback to 0.7.0](#rollback-to-070) renames the set-aside file back and sets the 0.7.0 form of `PODIUM_SCIM_TOKENS`, with bare tokens.
+- The store that a rollback restores is a 0.7.0 store, so a return to 0.8.0 is a new upgrade: its first single-tenant start imports the file that 0.7.0 kept, as above. Run a full provisioning cycle from each identity provider after it.
 
 ### SCIM deactivation and PATCH
 
@@ -362,7 +475,6 @@ From 0.8.0, a SCIM user whose `active` is `false` grants nothing through a group
 - A `PATCH` path for an attribute the directory does not hold, such as Entra ID's `phoneNumbers[type eq "work"].value`, is ignored, so the rest of the request applies.
 - A SCIM request body over 1 MiB returns HTTP 413. Raise `PODIUM_SCIM_MAX_BODY_BYTES` if an identity provider pushes larger groups in one request.
 - A SCIM write that the metadata store does not commit changes nothing and returns HTTP 500. 0.7.0 kept a write that it could not save to its file in memory until the next restart and returned 400.
-- A rollback to 0.7.0 needs no step, and 0.7.0 again grants deactivated users their groups.
 
 ### Admin-defined layers take an ID from user-defined layers
 
@@ -372,7 +484,6 @@ From 0.8.0, an artifact ID that a user-defined layer holds no longer keeps an ad
 - The first ingest of each admin-defined layer after the upgrade applies this to the IDs that 0.7.0 rejected. Each such artifact is reported as accepted, and the user-defined copy is gone.
 - A user-defined layer's next ingest reports a taken artifact with `ingest.collision` and does not count it as removed. Its owner renames the artifact to keep a personal copy.
 - Collisions between two admin-defined layers, or between two user-defined layers, are rejected as in 0.7.0.
-- A rollback to 0.7.0 needs no step. The deleted user-defined versions do not return, and the user-defined layer's next ingest under 0.7.0 is rejected with `ingest.collision` while the admin-defined layer holds the ID.
 
 ### Versions another layer holds
 
@@ -383,7 +494,6 @@ From 0.8.0, an ingest of an `(artifact_id, version)` that a row of another layer
 - The collision is decided before the quota checks, the signing, and the resource upload, so such an artifact is no longer signed, uploaded, or reported with a quota code, and an admin-defined layer's ingest no longer answers a row of a user-defined layer with `ingest.collision`.
 - A skill with no declared version whose bytes another layer stored is no longer rejected with `auto_version_duplicate_content`. It is stored under a new registry-assigned version. The duplicate-content check reads only the ingesting layer's rows.
 - A conflict that another layer's concurrent ingest causes carries the new member `concurrent: true` in the `conflicts` list of the reingest response, and its error message says that the layer's next ingest stores the artifact. `podium layer reingest` prints `another layer's ingest stored this version while the cycle ran, and the layer's next ingest stores the artifact` for it where it printed `bump the version`. A script that matches the old line matches the `concurrent` member instead.
-- A rollback to 0.7.0 needs no step.
 
 ### `DOMAIN.md` files that do not parse
 
@@ -393,7 +503,6 @@ From 0.8.0, the registry treats a `DOMAIN.md` whose frontmatter does not parse a
 - A `DOMAIN.md` with no frontmatter block does not parse either, so a folder that held a `DOMAIN.md` with prose only is hidden from enumeration after the upgrade. Add a frontmatter block, such as one that sets `description`, to list it again.
 - Each reingest reports such a file as the warning `lint.domain_unparseable`, and `podium lint` reports it. Before the upgrade, run `podium lint` on each layer's source to find the files.
 - Each reingest and `podium lint` also report a key that `DOMAIN.md` does not define, such as a misspelled `Unlisted`, as the warning `lint.domain_unknown_field`. Such a key sets nothing, so a folder whose only `unlisted` key is misspelled stays listed.
-- A rollback to 0.7.0 needs no step.
 
 ### Malformed `podium:` scopes
 
@@ -403,7 +512,6 @@ From 0.8.0, a token scope that begins with `podium:`, in any letter case, narrow
 - `podium:read:/*` no longer names the whole catalog, and a grant with an empty version pin, such as `podium:load:finance/*@`, no longer covers every version. Both are malformed and grant nothing. Write `podium:read:*` for the whole catalog, and write the pin or drop the `@`.
 - The registry splits each element of an array `scope` or `scp` claim on white space, as it splits a string claim. A `podium:` scope inside an element such as `"openid podium:load:finance/*"` now narrows the caller; 0.7.0 ignored it.
 - A scope whose version part begins with `layer:`, in any letter case, or contains a second `@`, such as `podium:read:finance/*@layer:team-finance` or `podium:load:finance/*@1.x@2`, is malformed and grants nothing. 0.7.0 read the text after the first `@` as a version pin that discovery ignored, so such a `read` grant listed its resource in every layer the caller could see. Scopes have no layer qualifier. Issue the grant without the qualifier, and confine the caller to a layer through the layer's visibility.
-- A rollback to 0.7.0 needs no step.
 
 ### Strict group mapping
 
@@ -412,7 +520,6 @@ From 0.8.0, a token scope that begins with `podium:`, in any letter case, narrow
 - A registry whose IdP lets a user or an application choose a value that the group claim carries passes that value through and matches it against layer `groups:` filters. Set `PODIUM_IDP_GROUP_MAPPING_STRICT=true` on such a registry, and give the table an entry for each group name layer visibility uses, mapped from an identifier the IdP controls and a user cannot set, such as the group object ID.
 - An entry that maps a name to itself, such as `engineering=engineering`, admits every token whose claim carries that name, including a value a user set, so strict mode gives that name no protection. Configure the IdP to emit group object IDs where it offers them, and replace self-mappings with entries from those IDs.
 - The setting accepts `true`, `1`, `yes`, or `on` and `false`, `0`, `no`, or `off`, in any letter case. Any other value, and a true value with no `PODIUM_IDP_GROUP_MAPPING` table, fails startup with `config.invalid_idp_group_mapping`. `podium config show --server` prints the refusal as a warning.
-- A rollback to 0.7.0 ignores the setting, so unmapped claim values pass through again.
 
 ### Users entry of a user-defined layer and the `users` default visibility
 
@@ -423,7 +530,6 @@ From 0.8.0, the registry matches the implicit `users` entry of a user-defined la
 - On a registry with an identity provider, the registrant keeps access to its own layers, because the registry stored its subject as the entry.
 - A registry with no identity provider verifies no caller and stores the `owner` the registration request names, which can be an email address. Such a registry applies no layer visibility, so nothing changes while it runs without a provider. Once an identity provider is configured, a stored owner that is not the owner's subject under that provider, such as an email address where the provider issues opaque subjects, admits no caller, the owner included. Before or after enabling the provider, list the user-defined layers with `podium layer list` and compare each owner with the subject the provider issues for that user. For each layer whose owner differs, a tenant admin either re-registers the layer's ID as an admin-defined layer whose `users` names the owner, or unregisters it so that the owner registers it again while signed in.
 - A `users` entry of an admin-defined layer still matches a caller's subject or verified email. Review each admin-defined layer's `users` entries when the identity provider lets an account choose its subject or set its email, because an entry that equals one account's subject and another account's email admits both.
-- A rollback to 0.7.0 needs no step.
 
 ### Skills whose `SKILL.md` is missing or does not parse
 
@@ -436,7 +542,7 @@ Stored-row admission no longer serves a skill row from its `ARTIFACT.md` alone w
 
 - To find an affected skill, reingest each layer. A skill whose `SKILL.md` does not parse is listed in `rejected` with a reason that names its `SKILL.md`, and the registry keeps serving the version it stored.
 - To serve resolved values again, correct the `SKILL.md` and publish the skill at a new version.
-- A rollback to 0.7.0 needs no step.
+- A consumer or `podium lint` rolled back to 0.7.0 needs no step.
 
 ### Frontmatter that does not decode as YAML data
 
@@ -446,14 +552,14 @@ From 0.8.0, ingest refuses an artifact whose `ARTIFACT.md` frontmatter parses fo
 - `podium lint` lists the artifact among its refused artifacts and exits 1. A filesystem-source `podium sync` drops it, names it on standard error, writes the other artifacts, and exits 1, and by default keeps the output an earlier run wrote for it. Run `podium lint` against each layer before the upgrade and correct the frontmatter it reports.
 - The package digest of such an artifact is unchanged, so an author attestation that lists it still matches.
 - With hooks configured, `podium-mcp` fails the load of a record whose frontmatter does not decode with `materialize.hook_failed` before any hook runs, and writes nothing. This covers a workspace overlay artifact and a version stored before the upgrade. For a skill, a hook now receives the resolved values of the fields that `SKILL.md` metadata can set, such as `sensitivity` and `tags`.
-- A rollback to 0.7.0 needs no step.
+- A consumer or `podium lint` rolled back to 0.7.0 needs no step.
 
 ### Files of an unparseable package that cannot be read
 
 From 0.8.0, ingest, `podium lint`, and a filesystem-source `podium sync` read every file of a package whose manifest does not parse, because the package digest of every package in a layer covers its files. 0.7.0 refused such a package without reading its other files. A file of such a package that cannot be read, such as a symbolic link that leaves a `local` layer's directory, a dangling symbolic link, or a file without read permission, now fails the ingest of the whole layer, as an unreadable file of a package whose manifest parses already did in 0.7.0. 0.7.0 refused the unparseable artifact alone and ingested the rest of the layer. A symbolic link that leaves the directory fails with `ingest.source_unreachable`.
 
 - Before the upgrade, run `podium lint --registry <path>` on each filesystem layer and fix or remove each package it refuses as `manifest_unparseable`, or remove the unreadable files from it.
-- A rollback to 0.7.0 needs no step.
+- A consumer or `podium lint` rolled back to 0.7.0 needs no step.
 
 ### `ARTIFACT.md` below a dot-prefixed directory of a package
 
@@ -461,7 +567,6 @@ From 0.8.0, a directory that carries an `ARTIFACT.md` below a dot-prefixed direc
 
 - The content hash of an affected package changes at its next ingest. A package that declares its version is refused with `ingest.immutable_violation` at the version 0.7.0 stored, so publish it at a new version. A skill that declares no version receives a new registry-assigned version.
 - To keep such files out of the package, delete them before ingest. Podium reads no ignore file.
-- A rollback to 0.7.0 changes the content hash back. A package that 0.8.0 stored at a version with the newly bundled files is refused with `ingest.immutable_violation` when 0.7.0 ingests it again at that version, because 0.7.0 leaves those files out. After a rollback, publish each affected package at a new version, or remove the dot-prefixed directory's `ARTIFACT.md`.
 
 ### Filesystem layer paths that are symbolic links
 
@@ -489,7 +594,6 @@ From 0.8.0, under `oidc-jwt` and `injected-session-token`, the registry records 
 - A runtime that mints injected session tokens adds `email_verified: true` to a token whose `email` it has verified.
 - `PODIUM_ACCEPT_UNVERIFIED_EMAIL=true`, or `identity_provider.accept_unverified_email: true`, restores the 0.7.0 matching. Set it only when the identity provider issues no unverified address.
 - The audit record and the `GET /v1/ui/session` response carry the verified email only, so they carry no email for a token without `email_verified: true`, unless the registry sets `PODIUM_ACCEPT_UNVERIFIED_EMAIL`.
-- A rollback to 0.7.0 needs no step. 0.7.0 ignores the setting.
 
 ### Organization visibility on a single-tenant registry
 
@@ -498,7 +602,6 @@ From 0.8.0, under `oidc-jwt` and `injected-session-token`, the registry records 
 - The setting is unset by default, so the upgrade changes no visibility.
 - Before setting it, confirm that the tokens or gateway identities of operators, administrators, and service accounts carry the expected organization value. A caller without it is anonymous and loses its admin and instance-operator roles.
 - A multi-tenant registry with the setting refuses to start with `config.invalid`.
-- A rollback to 0.7.0 needs no step. 0.7.0 ignores the setting, so it admits callers of every organization again.
 
 ### Identity provider values the registry does not recognize
 
@@ -508,7 +611,6 @@ From 0.8.0, the registry starts only with a `PODIUM_IDENTITY_PROVIDER` or `ident
 - A registry with `external` refuses a non-loopback bind with `config.public_bind_refused` unless `PODIUM_ALLOW_PUBLIC_BIND=true` or `--allow-public-bind` is set. A registry behind a proxy that binds `0.0.0.0` sets the variable.
 - A registry that set a mistyped provider name served with visibility unenforced. Correct the name; the registry then applies layer visibility, so a caller that saw every layer under 0.7.0 sees only the layers its identity admits.
 - A multi-tenant registry with an unrecognized value now fails with `config.identity_provider_unverified` rather than `config.multitenant_no_verifier`.
-- A rollback to 0.7.0 needs no step. 0.7.0 starts with `external` as it started with any free-form label.
 
 ### Start without the identity provider a registry ran with
 
@@ -519,7 +621,6 @@ From 0.8.0, each start under `oidc-jwt`, `trusted-headers`, or `injected-session
 - The refused start writes nothing to the metadata store, so during a rolling update the pods that still run with the identity provider keep serving with their layer visibility unchanged.
 - `podium admin migrate-to-standard` copies the record from its source to its target.
 - A start that exits with the code after an upgrade, where no removal was intended, has lost an identity-provider setting. Restore it, as [Removing an identity provider](../identity/#removing-an-identity-provider) describes.
-- A rollback to 0.7.0 needs no step. 0.7.0 ignores the record and the variable.
 
 ### Package digest of stored versions
 
@@ -529,10 +630,9 @@ From 0.8.0, the registry stores the package digest of each version it ingests an
 - The computed digest reflects the files that the earlier release stored for the version. For a package that the changes in this release to dot-prefixed directories inside a package and to symbolic-link layer paths affect, it can differ from the digest of the current tree, which `podium attest` computes. Ingesting such a package at a new version stores the digest of the current tree.
 - A stored skill whose `SKILL.md` does not parse receives the digest of an unresolved package, which matches the stored values the registry serves for it, as [Skills whose `SKILL.md` is missing or does not parse](#skills-whose-skillmd-is-missing-or-does-not-parse) describes.
 - A version whose stored files do not form a package, such as one with two resources under one path, receives no digest, and the start logs its ID. Ingest stores no such version.
-- The computation does not require every 0.7.0 process to stop first. A version that a 0.7.0 process stores after the computation, during a rolling upgrade or after a rollback, has no digest, and a load of it carries no `package_digest` member. A 0.8.0 ingest that finds the version unchanged stores its digest, so `podium layer reingest <id>` on the layer fills it.
+- A version that has no digest, such as one the fill could not compute, carries no `package_digest` member. A 0.8.0 ingest that finds the version unchanged stores its digest, so `podium layer reingest <id>` on the layer fills it.
 - When the write of one version's digest fails, the start logs it and continues, and the next start computes the digests again. A version whose content hash another replica rewrites during the computation is read again and computed from its current bytes. When its hash changes a second time, the next start computes the digests again.
 - `podium admin migrate-to-standard` copies each version's digest and removes the target's completion record, so the target's next start computes the digest of each version that the source stored without one.
-- A rollback to 0.7.0 needs no step. 0.7.0 ignores the `package_digest` column.
 
 ### Sigstore keyless signatures as Sigstore bundles
 
@@ -549,7 +649,6 @@ From 0.8.0, `podium sign --provider sigstore-keyless` prints a Sigstore bundle o
 From 0.8.0, the vector index holds one `DOMAIN.md` embedding per layer and path, and `search_domains` ranks a domain only by the embeddings of the layers the caller can see. 0.7.0 held one embedding per path, written by the layer that ingested last, so a `DOMAIN.md` in a layer the caller could not see could rank a domain the caller could see.
 
 - 0.8.0 does not read the domain embeddings that 0.7.0 wrote. Until each layer is ingested again or a full re-embed runs, `search_domains` ranks domains by their text alone. Run `podium admin reembed` with no flags in each tenant after the upgrade to rebuild the domain embeddings. The domain embeddings that 0.7.0 wrote stay in the vector index and are not read.
-- A rollback to 0.7.0 needs no step. 0.7.0 does not read the embeddings that 0.8.0 writes, and it reads the domain embeddings it wrote before the upgrade, which miss a `DOMAIN.md` change made under 0.8.0 until 0.7.0 ingests the layer again.
 
 ### Vector search restricted to visible layers
 
@@ -562,7 +661,6 @@ From 0.8.0, every vector records the layer of the artifact or `DOMAIN.md` it emb
 - At startup the registry creates a missing Weaviate Cloud collection, and adds a missing `tenantId` or `layer` property to an existing one, with `field` tokenization, which matches a filter on the whole value. A collection that 0.7.0 created through auto-schema holds `tenantId` with `word` tokenization, and Weaviate cannot change the tokenization of an existing property. The startup log names each such property. Re-create the collection, either by deleting it and letting the registry create it at the next start or by creating it with the properties that [Weaviate Cloud](../services/vector-backends#weaviate-cloud) lists, and then run `podium admin reembed` with no flags in every tenant. Until then a filter on a layer whose identifier shares a word with another layer's identifier also reads that layer's vectors, which the registry still removes from the results.
 - On Qdrant Cloud the registry creates the keyword payload indexes on `tenant_id` and `layer` at startup.
 - An ingest does not rewrite the vector of an unchanged version. An outbox row that 0.7.0 queued is written with no layer and is repaired as above.
-- A rollback to 0.7.0 needs no step: 0.7.0 ignores the `layer` column and the layer fields. A vector that 0.7.0 writes records no layer and is repaired, or reported, again at the next start of 0.8.0.
 
 ### Layer purge deletes the layer's vectors
 
@@ -574,13 +672,12 @@ From 0.8.0, the store retention sweep deletes an unregistered layer's search vec
 - A registration under a new ID or an unregistered one writes the layer row only while the store does not hold it live, and then deletes every vector the vector backend holds for the layer ID, before the layer's first ingest, so a layer registered again starts with no vector of an earlier registration. A restore that commits first keeps the layer's vectors, and the registration then writes over the restored row. When the backend does not confirm the deletion, the registration proceeds, the deferral is counted in `podium_layer_purge_deferred_total` and recorded as a `layer.purge_deferred` event whose `purge` field is `registration`, and the earlier registration's soft-deleted rows lose their vectors at their own purge. No search reads those vectors in the meantime: search reads only the vectors of served versions, and a `DOMAIN.md` the new registration stores again at the same path has its embedding marked as pending deletion, as the next item describes.
 - On Pinecone, Weaviate Cloud, and Qdrant Cloud an ingest embeds no `DOMAIN.md`. Before it stores a `DOMAIN.md` that the layer did not serve or whose source changed, including one an earlier registration of the layer's ID left, it marks the layer's embedding for the path as pending deletion; it then deletes the embedding and clears the mark. `search_domains` reads no embedding marked as pending deletion. When the backend is down, the mark stays, the ingest reports the path among its embedding failures, and each later ingest of the layer and each store retention sweep retries the deletion until it succeeds. The path ranks by text alone for that layer until `podium admin reembed` writes the embedding again, which also clears a mark.
 - `PODIUM_SHUTDOWN_TIMEOUT`, 15 seconds by default, sets how long a stopping registry drains its requests and waits for its background work, which 0.7.0 fixed at 15 seconds. A stopping registry now also waits, within that deadline, for the work it runs in the background that writes its stores, such as the store retention sweep, the vector layer repair, the vector outbox drain, the semantic overlap startup pass and sweep, the usage flush and retention pass, the retry of the unserved-row pass, and webhook deliveries, before it closes the metadata store, and logs what was still running when the deadline ends the wait. Webhook deliveries run until the deadline, including those for events that requests drained during the shutdown publish, and the open debounce windows are delivered when the wait begins. A delivery still unfinished at the deadline is cancelled, logged, not retried, and does not count as a failure of its receiver. A rollback to 0.7.0 needs no step.
-- On SQLite the vector outbox reads its due rows through a new index, `idx_vector_pending_due`, which the start creates, and the start drops the index `idx_vector_pending_next_retry`, which no query reads. A rollback to 0.7.0 needs no step.
+- On SQLite the vector outbox reads its due rows through a new index, `idx_vector_pending_due`, which the start creates, and the start drops the index `idx_vector_pending_next_retry`, which no query reads.
 - On Pinecone the registry writes vector IDs that carry the tenant and the layer as a prefix, so the sweep lists a layer's IDs and deletes them by ID, which a serverless index accepts. A pod-based index that does not list by prefix is purged with a delete by metadata filter. A vector that 0.7.0 wrote keeps its `<artifact>@<version>` ID until the re-embed that the previous section describes, which deletes the old ID after it writes the vector under the new one. A re-embed whose embedding fails therefore leaves the vector that 0.7.0 wrote in place.
 - On Weaviate Cloud the sweep deletes by layer only from a collection whose `layer` property has `field` tokenization. A collection that 0.7.0 created has no `layer` property, and the registry adds it with `field` tokenization at startup, so such a collection purges. On a collection whose `layer` property has another tokenization, every layer purge is deferred until you re-create the collection as [Vector search restricted to visible layers](#vector-search-restricted-to-visible-layers) describes.
 - On Pinecone, Weaviate Cloud, and Qdrant Cloud the sweep also deletes the layer's vectors that 0.7.0 wrote, by the key of each of its versions and `DOMAIN.md` paths. It deletes a vector under such a key only when the vector records no layer, and it does not need the startup check for vectors without a layer, so a Weaviate Cloud collection without null-state indexing purges as well. A vector without a layer whose artifact the registry no longer holds stays in the index; re-create the index or collection and run `podium admin reembed` with no flags in every tenant to remove it. On pgvector and sqlite-vec the startup repair already deletes such vectors.
 - The outbox drain writes a row with the layer of its artifact, and drops, without writing, a row whose layer has no record, purged or never registered, and a row whose version is no longer served, such as a version a registration over the layer's ID soft-deleted. A row whose layer is unregistered stays queued until the layer is restored, when the drain writes its vector, or purged, when the purge deletes the row. While it waits, it is left out of `podium_vector_outbox_depth` and of the depth and age that raise `vector.outbox_lagging`. The `vector_pending` table gains a `held` column through the additive schema migration.
 - `podium layer restore` and `podium layer list --deleted` stop at the recovery window. A restore of a layer unregistered more than `PODIUM_LAYER_RECOVERY_DAYS` days ago fails with `registry.not_found`, because the sweep can already have deleted its vectors.
-- A rollback to 0.7.0 needs no step. 0.7.0 does not read the prefixed Pinecone IDs that 0.8.0 writes, so run a full re-embed under 0.7.0 on Pinecone.
 
 ### `${NAME}` references in `registry.yaml` (backward-incompatible)
 
@@ -998,7 +1095,7 @@ The chart renders the Job as a Helm `post-install` and `post-upgrade` hook when 
 - With `signing.mode=none` it requires `migration.includeUnsigned=false`.
 - A `run` render requires `migration.planDigest`, the value on the reviewed dry run's last line.
 
-The chart reads nothing from the cluster, so the binding between the reviewed dry run and the run lives in the command. Given the plan digest, the run refuses with exit status 3 and writes nothing when any value the digest covers differs from the dry run's. The digest covers the completion-record mode, the `--include-unsigned` setting, the signing and verification `key_id`s, and each covered row's tenant, ID, version, stored hash, outcome, target, sign decision, and signature state. It covers every row except a row the dry run reports as `class=migrated`: one whose stored bytes reproduce its stored hash, whose signature is absent or verifies under the signing key (with signing off, whose signature is not checked), and that the run neither writes nor signs. The digest does not detect a store, DSN, bucket, or Secret change that leaves those values identical.
+The chart reads nothing from the cluster, so the binding between the reviewed dry run and the run lives in the command. Given the plan digest, the run refuses with exit status 3 and writes nothing when any value the digest covers differs from the dry run's. The digest covers the completion-record mode, the `--include-unsigned` setting, the signing and verification `key_id`s, and each covered row's tenant, layer, ID, version, stored hash, outcome, target, sign decision, and signature state. It covers every row except a row the dry run reports as `class=migrated`: one whose stored bytes reproduce its stored hash, whose signature is absent or verifies under the signing key (with signing off, whose signature is not checked), and that the run neither writes nor signs. The digest does not detect a store, DSN, bucket, or Secret change that leaves those values identical.
 
 Nothing checks that registry processes are stopped, so step 2 waits for them. A registry process on the same store under another release name, in another namespace, or outside Kubernetes is outside that wait, so stop every such process before step 3. A process that writes a row the digest covers between the dry run and the run changes the plan, and the run refuses. A process that writes after the run builds its plan leaves its rows at the previous content hash, and admission refuses them with `materialize.content_hash_mismatch`.
 
@@ -1196,12 +1293,14 @@ kubectl logs -f job/podium-podium-migrate --pod-running-timeout=10m > dry-run.lo
 
 A sync that repeats a hook reruns the committed step. A repeated dry run writes nothing, and a repeated run after a successful one exits with status 3 and writes nothing, because the recorded completion changes its plan.
 
+An upgrade from 0.7.0 to 0.8.0 runs the `layer-keys` mode of the Job as the value commits of the 0.8.0 [upgrade procedure](#upgrade-procedure) list, beside this sequence.
+
 #### Later upgrades
 
-A later upgrade runs `helm upgrade podium ./deploy/helm/podium -f podium-values.yaml` with the new image tag. No Job renders, and the default rolling update applies.
+A later upgrade runs `helm upgrade podium ./deploy/helm/podium -f podium-values.yaml` with the new image tag. No Job renders, and the default rolling update applies, except across a rollback floor of the per-layer keys: an upgrade from 0.7.0 to 0.8.0 scales to zero and runs the migrate Job in the `layer-keys` mode, as [Rollback floor for per-layer keys](#rollback-floor-for-per-layer-keys) describes.
 
 - A release whose changelog names a new stored-value migration follows this procedure again.
-- A release whose changelog names a rollback floor rolls with the default rolling update from a version at or above the floor. From a version below the floor, scale the Deployment to zero replicas before the upgrade, and pass neither `--rollback-on-failure` nor `--atomic`. [Rollback floor for the layer credential columns](#rollback-floor-for-the-layer-credential-columns) states the floor for 0.7.0.
+- A release whose changelog names a rollback floor rolls with the default rolling update from a version at or above the floor. From a version below the floor, scale the Deployment to zero replicas before the upgrade, and pass neither `--rollback-on-failure` nor `--atomic`. [Rollback floor for the layer credential columns](#rollback-floor-for-the-layer-credential-columns) states the floor for 0.7.0, and [Rollback floor for per-layer keys](#rollback-floor-for-per-layer-keys) the floor for 0.8.0, whose rollback restores the upgrade's backup.
 
 Key rotation runs `sign-stored-rows` on a serving pod with `kubectl exec`, as [Rotating the signing key across replicas](../../signing-and-attestation/registry/delivery-keys#rotating-the-signing-key-across-replicas) shows. A rerun of the migration command after step 5 takes the same route, with a dry run first and its plan digest passed to the run:
 
@@ -1227,6 +1326,8 @@ docker compose up -d
 ```
 
 Review the dry run's report before the run, and pass the `sha256:` value from its last line, `dry-run: plan digest <digest> over <K> row(s)`, as `<digest>`. The service environment carries `PODIUM_SIGN: "none"`, so the command rewrites without signing and needs no other setting. A stack started on a new volume holds no manifest row at its first start and records the migration then.
+
+An upgrade of the stack from 0.7.0 to 0.8.0 also runs `docker compose run --rm registry layer-keys migrate` before `docker compose up -d`, and its rollback restores the stack's database, as the 0.8.0 [upgrade procedure](#upgrade-procedure) describes.
 
 ### Layers and webhooks registered before 0.5.0
 

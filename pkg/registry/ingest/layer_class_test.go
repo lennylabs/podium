@@ -73,7 +73,7 @@ func TestIngest_LayerClassFailuresFailTheCycle(t *testing.T) {
 			if !errors.Is(err, errClassStore) {
 				t.Fatalf("err = %v, want the store error", err)
 			}
-			got, err := base.GetManifest(ctx, "tenant-1", "ops/runbook", "1.0.0")
+			got, err := base.GetManifest(ctx, "tenant-1", "bob-notes", "ops/runbook", "1.0.0")
 			if err != nil || got.Layer != "bob-notes" {
 				t.Errorf("stored row = %+v, %v; want bob-notes's row untouched", got, err)
 			}

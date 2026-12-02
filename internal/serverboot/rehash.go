@@ -593,7 +593,7 @@ func (a *rehashApplier) tally(row rehashRow) bool {
 // write replaces the row through the store's compare-and-swap on the stored
 // hash and signature the plan read, and reports whether it landed.
 func (a *rehashApplier) write(ctx context.Context, row rehashRow, signature string) bool {
-	err := a.deps.Store.RehashManifest(ctx, row.rec.TenantID, row.rec.ArtifactID, row.rec.Version, row.rec.ContentHash, row.rec.Signature, row.newHash, signature)
+	err := a.deps.Store.RehashManifest(ctx, row.rec.TenantID, row.rec.Layer, row.rec.ArtifactID, row.rec.Version, row.rec.ContentHash, row.rec.Signature, row.newHash, signature)
 	switch {
 	case err == nil:
 		a.counts.rewritten++

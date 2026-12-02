@@ -54,7 +54,7 @@ func TestIngest_AuditEmitterPanicDoesNotPreventCommit(t *testing.T) {
 			res.Accepted)
 	}
 	// Confirm the manifest is in the store.
-	if _, err := st.GetManifest(context.Background(), "t", "x", "1.0.0"); err != nil {
+	if _, err := st.GetManifest(context.Background(), "t", "L", "x", "1.0.0"); err != nil {
 		t.Errorf("manifest missing after panicking emitter: %v", err)
 	}
 }

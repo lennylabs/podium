@@ -89,7 +89,7 @@ func (s *Memory) contributesLocked(tenantID, layerID string, v VersionAttestatio
 		return true
 	}
 	rec, ok := s.manifests[mkey(tenantID, v.ArtifactID, v.Version)]
-	return ok && rec.Layer == layerID
+	return ok && rec.Layer == layerID && rec.Layer == v.Layer
 }
 
 // writeVersionLocked applies the write of one version and returns the link
@@ -123,7 +123,7 @@ func (s *Memory) writeVersionLocked(tenantID string, v VersionAttestations) []At
 		return updated
 	}
 	rec, ok := s.manifests[vk]
-	if !ok || v.OutcomeIf != "" && rec.AttestationOutcome != v.OutcomeIf {
+	if !ok || rec.Layer != v.Layer || v.OutcomeIf != "" && rec.AttestationOutcome != v.OutcomeIf {
 		return updated
 	}
 	o := normalizedOutcome(*v.Outcome)

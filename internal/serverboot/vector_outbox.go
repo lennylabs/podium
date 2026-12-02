@@ -56,7 +56,7 @@ type vectorDrainWorker struct {
 type outboxLayerStore interface {
 	GetLayerConfig(ctx context.Context, tenantID, id string) (store.LayerConfig, error)
 	ListDeletedLayerConfigs(ctx context.Context, tenantID string) ([]store.LayerConfig, error)
-	GetManifest(ctx context.Context, tenantID, artifactID, version string) (store.ManifestRecord, error)
+	GetManifest(ctx context.Context, tenantID, layerID, artifactID, version string) (store.ManifestRecord, error)
 }
 
 // rowAction is what a drain pass does with one outbox row.
@@ -86,7 +86,10 @@ func (w *vectorDrainWorker) rowLayer(ctx context.Context, p store.VectorPending)
 	}
 	layerID := p.Layer
 	if layerID == "" {
-		m, err := w.layers.GetManifest(ctx, p.TenantID, p.ArtifactID, p.Version)
+		// Spec: §13.4 (Key migrations) — the key migration gave every row
+		// whose manifest names a layer that layer, so a row that records none
+		// can only belong to a manifest stored with no layer.
+		m, err := w.layers.GetManifest(ctx, p.TenantID, "", p.ArtifactID, p.Version)
 		if errors.Is(err, store.ErrNotFound) {
 			return "", rowDrop, nil
 		}
@@ -143,7 +146,7 @@ func (w *vectorDrainWorker) layerAction(ctx context.Context, tenantID, layerID s
 func (w *vectorDrainWorker) hold(ctx context.Context, p store.VectorPending, layerID string, now time.Time) {
 	backoff := w.backoff(p.Attempts)
 	msg := fmt.Sprintf("layer %q is unregistered; the row waits for a restore or the purge", layerID)
-	_ = w.outbox.MarkVectorPendingHeld(ctx, p.TenantID, p.ArtifactID, p.Version, now.Add(backoff), msg)
+	_ = w.outbox.MarkVectorPendingHeld(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version, now.Add(backoff), msg)
 	log.Printf("vector outbox: held %s@%s: %s; next check in %s", p.ArtifactID, p.Version, msg, backoff)
 }
 
@@ -154,7 +157,7 @@ func (w *vectorDrainWorker) hold(ctx context.Context, p store.VectorPending, lay
 //
 // Spec: §4.7, §8.4
 func (w *vectorDrainWorker) servedRow(ctx context.Context, p store.VectorPending, layerID string) (string, rowAction, error) {
-	_, err := w.layers.GetManifest(ctx, p.TenantID, p.ArtifactID, p.Version)
+	_, err := w.layers.GetManifest(ctx, p.TenantID, layerID, p.ArtifactID, p.Version)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		// An unregister that landed after the layer read soft-deletes the
@@ -193,13 +196,16 @@ func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
 		layerID, action, err := w.rowLayer(ctx, p)
 		if err == nil && action == rowDrop {
 			log.Printf("vector outbox: dropped %s@%s: its layer %q is not registered", p.ArtifactID, p.Version, p.Layer)
-			_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, p.ArtifactID, p.Version)
+			_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, p.Layer, p.ArtifactID, p.Version)
 			continue
 		}
 		if err == nil && action == rowHold {
 			w.hold(ctx, p, layerID, now)
 			continue
 		}
+		// The row stays addressed by the layer its key holds, which is empty
+		// for a row of a manifest stored with no layer.
+		keyLayer := p.Layer
 		p.Layer = layerID
 		out := outboxWrite{}
 		if err == nil {
@@ -208,12 +214,12 @@ func (w *vectorDrainWorker) runOnce(ctx context.Context, now time.Time) {
 		if err != nil {
 			backoff := w.backoff(p.Attempts)
 			msg := w.redact.text(err)
-			_ = w.outbox.MarkVectorPendingRetry(ctx, p.TenantID, p.ArtifactID, p.Version, now.Add(backoff), msg)
+			_ = w.outbox.MarkVectorPendingRetry(ctx, p.TenantID, keyLayer, p.ArtifactID, p.Version, now.Add(backoff), msg)
 			log.Printf("vector outbox: drain %s@%s failed (attempt %d): %s; retry in %s",
 				p.ArtifactID, p.Version, p.Attempts+1, msg, backoff)
 			continue
 		}
-		_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, p.ArtifactID, p.Version)
+		_ = w.outbox.MarkVectorPendingDone(ctx, p.TenantID, keyLayer, p.ArtifactID, p.Version)
 		written = append(written, out)
 	}
 	if w.onWritten != nil {

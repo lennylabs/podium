@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/lennylabs/podium/internal/serverboot"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -158,6 +159,14 @@ func adminMigrateToStandard(args []string) int {
 		return 1
 	}
 	defer closer()
+
+	// Spec: §13.4 (Key migrations), §13.10 — the target's tables are in the
+	// per-layer form before the first row is copied, and a target from a newer
+	// release is refused before anything is written.
+	if _, err := target.MigrateKeys(ctx, true); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", serverboot.KeyMigrationError("the target store", err))
+		return 1
+	}
 
 	if err := pumpStore(ctx, plan, target); err != nil {
 		fmt.Fprintf(os.Stderr, "error: pump store: %v\n", err)
@@ -625,7 +634,7 @@ func planAttestations(ctx context.Context, src store.Store, tenantID string, man
 		for _, l := range ls {
 			linked[l.Digest] = true
 		}
-		w.Versions = append(w.Versions, store.VersionAttestations{ArtifactID: m.ArtifactID, Version: m.Version, ReplaceLinks: true, Links: ls})
+		w.Versions = append(w.Versions, store.VersionAttestations{Layer: m.Layer, ArtifactID: m.ArtifactID, Version: m.Version, ReplaceLinks: true, Links: ls})
 	}
 	for _, b := range bundles {
 		if linked[b.Digest] {

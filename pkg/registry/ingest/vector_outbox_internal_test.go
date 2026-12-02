@@ -32,7 +32,7 @@ func TestCommitManifest_OutboxEnqueue(t *testing.T) {
 	if depth != 1 {
 		t.Errorf("outbox depth = %d, want 1 (row not enqueued)", depth)
 	}
-	if _, err := st.GetManifest(ctx, "default", "a/x", "1.0.0"); err != nil {
+	if _, err := st.GetManifest(ctx, "default", "", "a/x", "1.0.0"); err != nil {
 		t.Errorf("manifest not committed: %v", err)
 	}
 }

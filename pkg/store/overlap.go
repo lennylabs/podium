@@ -42,9 +42,14 @@ func supersededBy(prev, comp OverlapComputation) bool {
 //
 // Spec: §7.3.1
 type OverlapRecord struct {
-	TenantID     string
+	TenantID string
+	// OwnerLayer and PeerLayer are the layers whose rows hold the owner's and
+	// the peer's version. The record is stored under them with the owner and
+	// the peer (§13.4 Key migrations).
+	OwnerLayer   string
 	Owner        string
 	OwnerVersion string
+	PeerLayer    string
 	Peer         string
 	PeerVersion  string
 	Similarity   float64
@@ -61,7 +66,11 @@ type OverlapRecord struct {
 //
 // Spec: §7.3.1
 type OverlapComputation struct {
-	TenantID   string
+	TenantID string
+	// Layer is the layer whose row holds the computed version. The entry is
+	// stored under it with the artifact (§13.4 Key migrations). An artifact
+	// keeps one entry, so a computation replaces the entry of every layer.
+	Layer      string
 	ArtifactID string
 	Version    string
 	ModelID    string

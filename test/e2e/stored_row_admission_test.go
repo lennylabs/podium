@@ -29,8 +29,14 @@ func editStoredRow(t *testing.T, sqlitePath, id string, frontmatter []byte) {
 	}
 	var rec store.ManifestRecord
 	for _, tenant := range tenants {
-		if r, gerr := st.GetManifest(context.Background(), tenant.ID, id, "1.0.0"); gerr == nil {
-			rec = r
+		rows, lerr := st.ListManifests(context.Background(), tenant.ID)
+		if lerr != nil {
+			t.Fatalf("list manifests: %v", lerr)
+		}
+		for _, r := range rows {
+			if r.ArtifactID == id && r.Version == "1.0.0" {
+				rec = r
+			}
 		}
 	}
 	_ = st.Close()

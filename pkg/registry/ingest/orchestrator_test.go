@@ -266,7 +266,7 @@ func TestSourceIngest_SignerThreadsThrough(t *testing.T) {
 	if res.Accepted != 1 {
 		t.Fatalf("Accepted = %d, want 1", res.Accepted)
 	}
-	stored, err := st.GetManifest(context.Background(), "t", "g", "1.0.0")
+	stored, err := st.GetManifest(context.Background(), "t", "L", "g", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}

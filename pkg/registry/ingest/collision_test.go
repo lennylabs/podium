@@ -38,7 +38,7 @@ func TestIngest_CrossLayerCollisionRejected(t *testing.T) {
 		t.Errorf("code = %q, want ingest.collision", res.Rejected[0].Code)
 	}
 	// The base record is untouched; the shadow is not stored.
-	if _, err := st.GetManifest(context.Background(), "tenant-1", "finance/pay", "2.0.0"); err == nil {
+	if _, err := st.GetManifest(context.Background(), "tenant-1", "", "finance/pay", "2.0.0"); err == nil {
 		t.Errorf("silent-shadow record must not be stored")
 	}
 }

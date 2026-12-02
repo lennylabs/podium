@@ -58,7 +58,7 @@ func TestIngest_PersistsResourcesWithObjectStore(t *testing.T) {
 		t.Fatalf("ingest: %v", err)
 	}
 
-	mr, err := st.GetManifest(context.Background(), "t", "finance/run", "1.0.0")
+	mr, err := st.GetManifest(context.Background(), "t", "L", "finance/run", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestIngest_InlineCutoffBoundary(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("ingest: %v", err)
 			}
-			mr, err := st.GetManifest(context.Background(), "t", "finance/run", "1.0.0")
+			mr, err := st.GetManifest(context.Background(), "t", "L", "finance/run", "1.0.0")
 			if err != nil {
 				t.Fatalf("GetManifest: %v", err)
 			}
@@ -157,7 +157,7 @@ func TestIngest_PersistsResourcesInlineWithoutObjectStore(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
-	mr, err := st.GetManifest(context.Background(), "t", "finance/run", "1.0.0")
+	mr, err := st.GetManifest(context.Background(), "t", "L", "finance/run", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestIngest_NoResourcesYieldsNoRefs(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
-	mr, err := st.GetManifest(context.Background(), "t", "finance/glossary", "1.0.0")
+	mr, err := st.GetManifest(context.Background(), "t", "L", "finance/glossary", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestIngest_ContentHashCoversTheFullBodyOfAnObjectStoreResource(t *testing.T
 	}); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
-	mr, err := st.GetManifest(context.Background(), "t", "finance/run", "1.0.0")
+	mr, err := st.GetManifest(context.Background(), "t", "L", "finance/run", "1.0.0")
 	if err != nil {
 		t.Fatalf("GetManifest: %v", err)
 	}

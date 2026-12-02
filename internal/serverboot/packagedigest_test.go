@@ -59,12 +59,12 @@ func (d *digestStore) ListManifestsIncludingDeleted(ctx context.Context, tenantI
 	return d.Store.ListManifestsIncludingDeleted(ctx, tenantID)
 }
 
-func (d *digestStore) SetPackageDigest(ctx context.Context, tenantID, artifactID, version, contentHash, digest string) error {
+func (d *digestStore) SetPackageDigest(ctx context.Context, tenantID, layerID, artifactID, version, contentHash, digest string) error {
 	d.sets++
 	if d.setErr != nil {
 		return d.setErr
 	}
-	return d.Store.SetPackageDigest(ctx, tenantID, artifactID, version, contentHash, digest)
+	return d.Store.SetPackageDigest(ctx, tenantID, layerID, artifactID, version, contentHash, digest)
 }
 
 // attestCorpus is the committed attestation corpus layer, whose packages
@@ -118,7 +118,7 @@ func clearDigests(t *testing.T, st store.Store) {
 		t.Fatalf("ListManifestsIncludingDeleted: %v", err)
 	}
 	for _, r := range rows {
-		if err := st.SetPackageDigest(ctx, r.TenantID, r.ArtifactID, r.Version, r.ContentHash, ""); err != nil {
+		if err := st.SetPackageDigest(ctx, r.TenantID, r.Layer, r.ArtifactID, r.Version, r.ContentHash, ""); err != nil {
 			t.Fatalf("clear %s: %v", r.ArtifactID, err)
 		}
 	}
@@ -262,7 +262,7 @@ func TestFillPackageDigests_LegacyRows(t *testing.T) {
 	putLegacyRow(t, st, "rules/dup", []byte("---\ntype: rule\n---\n"), nil, map[string][]byte{"a.txt": notes}, dup)
 	stale := putLegacyRow(t, st, "rules/upper", []byte("---\ntype: rule\n---\n"), nil, map[string][]byte{"a.txt": notes},
 		[]store.ResourceRef{{Path: "a.txt", ContentHash: "sha256:" + "AB" + sumHex(notes)[9:], Size: int64(len(notes))}})
-	if err := st.SetPackageDigest(ctx, "t", stale.ArtifactID, stale.Version, stale.ContentHash, "sha256:stale"); err != nil {
+	if err := st.SetPackageDigest(ctx, "t", stale.Layer, stale.ArtifactID, stale.Version, stale.ContentHash, "sha256:stale"); err != nil {
 		t.Fatalf("seed stale digest: %v", err)
 	}
 
@@ -362,10 +362,10 @@ func (r *rewritingStore) ListManifestsIncludingDeleted(ctx context.Context, tena
 	return r.Store.ListManifestsIncludingDeleted(ctx, tenantID)
 }
 
-func (r *rewritingStore) SetPackageDigest(ctx context.Context, tenantID, artifactID, version, contentHash, digest string) error {
+func (r *rewritingStore) SetPackageDigest(ctx context.Context, tenantID, layerID, artifactID, version, contentHash, digest string) error {
 	if artifactID == r.target && !r.rewrote {
 		r.rewrote = true
-		rec, err := r.GetManifest(ctx, tenantID, artifactID, version)
+		rec, err := r.GetManifest(ctx, tenantID, layerID, artifactID, version)
 		if err != nil {
 			return err
 		}
@@ -373,7 +373,7 @@ func (r *rewritingStore) SetPackageDigest(ctx context.Context, tenantID, artifac
 			return err
 		}
 	}
-	return r.Store.SetPackageDigest(ctx, tenantID, artifactID, version, contentHash, digest)
+	return r.Store.SetPackageDigest(ctx, tenantID, layerID, artifactID, version, contentHash, digest)
 }
 
 // Spec: §13.4 — a row whose content hash another writer rewrote between the
@@ -385,7 +385,7 @@ func TestFillPackageDigests_RowRewrittenBetweenReadAndWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rehash := func(ctx context.Context, s store.Store, rec store.ManifestRecord) error {
-		return s.RehashManifest(ctx, rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Signature, rec.ContentHash+"-rewritten", rec.Signature)
+		return s.RehashManifest(ctx, rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Signature, rec.ContentHash+"-rewritten", rec.Signature)
 	}
 	cases := []struct {
 		name     string

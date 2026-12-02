@@ -68,7 +68,7 @@ func TestLayerRecovery_SQLiteSoftDeleteRestoreAndPurge(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("unregister status %d", resp.StatusCode)
 	}
-	if _, err := st.GetManifest(ctx, "t", "skill/a", "1.0.0"); err == nil {
+	if _, err := st.GetManifest(ctx, "t", "alice-personal", "skill/a", "1.0.0"); err == nil {
 		t.Errorf("artifact still visible after unregister (no soft-delete)")
 	}
 	deleted, _ := st.ListDeletedLayerConfigs(ctx, "t")
@@ -86,7 +86,7 @@ func TestLayerRecovery_SQLiteSoftDeleteRestoreAndPurge(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("restore status %d, body=%s", resp.StatusCode, out)
 	}
-	if _, err := st.GetManifest(ctx, "t", "skill/a", "1.0.0"); err != nil {
+	if _, err := st.GetManifest(ctx, "t", "alice-personal", "skill/a", "1.0.0"); err != nil {
 		t.Errorf("artifact not recovered: %v", err)
 	}
 

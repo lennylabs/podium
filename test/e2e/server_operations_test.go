@@ -1288,16 +1288,14 @@ func TestServerOps_ClockSkewTokenExpired(t *testing.T) {
 }
 
 // ---- rolling upgrade coexistence ---------------------
-// ---- rollback before finalize is safe ----------------
 //
-// TestServerOps_RollingUpgradeCoexistence and
-// TestServerOps_RollbackBeforeFinalize live in
-// server_ops_rolling_upgrade_test.go. They drive the §13.4 additive upgrade
-// over a live Postgres metadata store: a database written
-// by an earlier binary's schema is migrated forward in place by the current
-// binary, two server processes coexist against the one Postgres during the
-// overlap, and reverting to the earlier binary's column set still reads and
-// writes the migrated database.
+// TestServerOps_RollingUpgradeCoexistence lives in
+// server_ops_rolling_upgrade_test.go. It drives the §13.4 upgrade over a live
+// Postgres metadata store: a database written by an earlier binary's schema
+// is refused until layer-keys migrate moves its keys, is then migrated forward
+// in place by the current binary, and two replicas of the current binary
+// coexist against the one Postgres. The release names a rollback floor, so no
+// earlier binary runs on the migrated database.
 
 // ---- restore verification content_hash matches ------
 

@@ -98,12 +98,12 @@ func (f *FaultVectorStore) ListVectorPendingKeys(ctx context.Context, tenantID s
 	return f.outbox.ListVectorPendingKeys(ctx, tenantID)
 }
 
-func (f *FaultVectorStore) MarkVectorPendingDone(ctx context.Context, tenantID, artifactID, version string) error {
-	return f.outbox.MarkVectorPendingDone(ctx, tenantID, artifactID, version)
+func (f *FaultVectorStore) MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version string) error {
+	return f.outbox.MarkVectorPendingDone(ctx, tenantID, layerID, artifactID, version)
 }
 
-func (f *FaultVectorStore) MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
-	return f.outbox.MarkVectorPendingRetry(ctx, tenantID, artifactID, version, nextRetryAt, errMsg)
+func (f *FaultVectorStore) MarkVectorPendingRetry(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
+	return f.outbox.MarkVectorPendingRetry(ctx, tenantID, layerID, artifactID, version, nextRetryAt, errMsg)
 }
 
 func (f *FaultVectorStore) VectorOutboxStats(ctx context.Context) (int, time.Time, error) {

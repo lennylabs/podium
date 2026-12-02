@@ -27,13 +27,15 @@ func (deletedLayersFail) ListDeletedLayerConfigs(context.Context, string) ([]sto
 // manifestReadFails fails the manifest read.
 type manifestReadFails struct{ *store.Memory }
 
-func (manifestReadFails) GetManifest(context.Context, string, string, string) (store.ManifestRecord, error) {
+func (manifestReadFails) GetManifest(context.Context, string, string, string, string) (store.ManifestRecord, error) {
 	return store.ManifestRecord{}, errors.New("db down")
 }
 
-// Spec: §4.7 — a row queued with no layer is written with its manifest's
-// layer, and dropped when its manifest is gone; a store read that fails keeps
-// the row for a retry rather than writing or dropping it.
+// Spec: §4.7, §13.4 (Key migrations) — a row queued with no layer belongs to
+// a manifest stored with no layer, because the key migration gave every
+// other such row its manifest's layer: it is written with no layer, and
+// dropped when that manifest is gone; a store read that fails keeps the row
+// for a retry rather than writing or dropping it.
 func TestVectorOutbox_RowLayerResolution(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemory()
@@ -47,17 +49,28 @@ func TestVectorOutbox_RowLayerResolution(t *testing.T) {
 		ContentHash: "sha256:a", Type: "agent", Description: "d", Layer: "pub"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "t", ArtifactID: "bare", Version: "1.0.0",
+		ContentHash: "sha256:bare", Type: "agent", Description: "d"}); err != nil {
+		t.Fatal(err)
+	}
 	w := &vectorDrainWorker{layers: st}
-	legacy := store.VectorPending{TenantID: "t", ArtifactID: "a", Version: "1.0.0"}
-	if l, action, err := w.rowLayer(ctx, legacy); l != "pub" || action != rowWrite || err != nil {
-		t.Errorf("legacy row = %q, %v, %v; want written for pub", l, action, err)
+	legacy := store.VectorPending{TenantID: "t", ArtifactID: "bare", Version: "1.0.0"}
+	if l, action, err := w.rowLayer(ctx, legacy); l != "" || action != rowWrite || err != nil {
+		t.Errorf("legacy row = %q, %v, %v; want written with no layer", l, action, err)
+	}
+	keyed := store.VectorPending{TenantID: "t", ArtifactID: "a", Version: "1.0.0", Layer: "pub"}
+	if l, action, err := w.rowLayer(ctx, keyed); l != "pub" || action != rowWrite || err != nil {
+		t.Errorf("row of pub = %q, %v, %v; want written for pub", l, action, err)
 	}
 	if _, action, err := w.rowLayer(ctx, store.VectorPending{TenantID: "t", ArtifactID: "gone", Version: "1.0.0"}); action != rowDrop || err != nil {
 		t.Errorf("row without a manifest: action=%v err=%v; want dropped", action, err)
 	}
 	for name, ls := range map[string]outboxLayerStore{"layer": layerReadFails{st}, "manifest": manifestReadFails{st}, "deleted layers": deletedLayersFail{st}} {
 		w := &vectorDrainWorker{layers: ls}
-		row := legacy
+		row := keyed
+		if name == "manifest" {
+			row = legacy
+		}
 		if name == "deleted layers" {
 			row = store.VectorPending{TenantID: "t", ArtifactID: "a", Version: "1.0.0", Layer: "never"}
 		}

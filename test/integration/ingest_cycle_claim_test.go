@@ -88,7 +88,7 @@ func TestIngestCycles_OlderCycleRemovesNothingWhileANewerCycleRecords(t *testing
 			if b.err != nil || b.res.Superseded {
 				t.Errorf("newer cycle = %+v, %v; want completed", b.res, b.err)
 			}
-			if _, err := stA.GetManifest(ctx, "t", "b", "1.0.0"); err != nil {
+			if _, err := stA.GetManifest(ctx, "t", "team", "b", "1.0.0"); err != nil {
 				t.Errorf("GetManifest(b) = %v, want b served: the newer snapshot holds it", err)
 			}
 			if lc, err := stA.GetLayerConfig(ctx, "t", "team"); err != nil || lc.LastIngestedRef != "r2" {
@@ -129,7 +129,7 @@ func TestIngestCycles_SupersededCycleRestoresNothing(t *testing.T) {
 			if a.err != nil || !a.res.Superseded || a.res.Accepted != 0 || a.res.Idempotent != 0 {
 				t.Errorf("older cycle = %+v, %v; want superseded before any write", a.res, a.err)
 			}
-			if _, err := stA.GetManifest(ctx, "t", "b", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+			if _, err := stA.GetManifest(ctx, "t", "team", "b", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("GetManifest(b) = %v, want b still removed", err)
 			}
 		})
@@ -180,7 +180,7 @@ func TestIngestCycles_WaitingCycleAfterUnregisterRunsNothing(t *testing.T) {
 			if _, err := st.GetLayerConfig(ctx, "t", "team"); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("GetLayerConfig after the unregister = %v, want the layer still unregistered", err)
 			}
-			if _, err := st.GetManifest(ctx, "t", "a", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+			if _, err := st.GetManifest(ctx, "t", "team", "a", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("GetManifest(a) = %v, want the unregistered layer's artifact still removed", err)
 			}
 		})

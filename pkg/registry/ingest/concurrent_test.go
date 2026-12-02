@@ -105,7 +105,7 @@ func TestIngest_ConcurrentSameContentEmitsOnce(t *testing.T) {
 	if auditCount.Load() != 1 {
 		t.Errorf("artifact.published audit emissions = %d, want 1", auditCount.Load())
 	}
-	if _, err := st.GetManifest(ctx, "t", "x", "1.0.0"); err != nil {
+	if _, err := st.GetManifest(ctx, "t", "L", "x", "1.0.0"); err != nil {
 		t.Errorf("GetManifest after the cycles: %v, want the version stored", err)
 	}
 }

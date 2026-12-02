@@ -68,6 +68,8 @@ func orgSchemaIdent(orgID string) (string, error) {
 // additional physical isolation on top of the existing key scoping rather than
 // a rewrite of every query.
 var orgTableStmts = append([]string{
+	// Spec: §13.4 (Key migrations) — a manifest row is keyed by its layer
+	// after the tenant.
 	`CREATE TABLE IF NOT EXISTS manifests (
 		tenant_id TEXT NOT NULL,
 		artifact_id TEXT NOT NULL,
@@ -92,7 +94,7 @@ var orgTableStmts = append([]string{
 		attestation_outcome TEXT NOT NULL DEFAULT 'not_evaluated',
 		attestation_failure TEXT NOT NULL DEFAULT '',
 		attestation_evaluated_at TIMESTAMPTZ,
-		PRIMARY KEY (tenant_id, artifact_id, version)
+		PRIMARY KEY (tenant_id, layer, artifact_id, version)
 	)`,
 	`CREATE TABLE IF NOT EXISTS domains (
 		tenant_id TEXT NOT NULL,
@@ -157,25 +159,8 @@ var orgTableStmts = append([]string{
 	)`,
 	// §7.3.1 semantic overlap records, keyed by owner and peer, and the
 	// per-artifact computation entries.
-	`CREATE TABLE IF NOT EXISTS semantic_overlap_records (
-		tenant_id TEXT NOT NULL,
-		owner_id TEXT NOT NULL,
-		owner_version TEXT NOT NULL,
-		peer_id TEXT NOT NULL,
-		peer_version TEXT NOT NULL,
-		similarity DOUBLE PRECISION NOT NULL,
-		model_id TEXT NOT NULL DEFAULT '',
-		computed_at TIMESTAMPTZ NOT NULL,
-		PRIMARY KEY (tenant_id, owner_id, peer_id)
-	)`,
-	`CREATE TABLE IF NOT EXISTS semantic_overlap_computations (
-		tenant_id TEXT NOT NULL,
-		artifact_id TEXT NOT NULL,
-		version TEXT NOT NULL,
-		model_id TEXT NOT NULL DEFAULT '',
-		computed_at TIMESTAMPTZ NOT NULL,
-		PRIMARY KEY (tenant_id, artifact_id)
-	)`,
+	pgOverlapRecordsTable("semantic_overlap_records"),
+	pgOverlapComputationsTable("semantic_overlap_computations"),
 	// §8.7 daily usage totals, one row per day, layer, artifact, client, and client
 	// harness.
 	`CREATE TABLE IF NOT EXISTS usage_daily (
@@ -206,10 +191,12 @@ var orgIndexStmts = append([]string{
 		ON manifests(tenant_id, type)`,
 	`CREATE INDEX IF NOT EXISTS idx_manifests_tenant_layer
 		ON manifests(tenant_id, layer)`,
+	manifestsTransitionalIndexStmt,
 	`CREATE INDEX IF NOT EXISTS idx_domains_tenant_path
 		ON domains(tenant_id, path)`,
 	`CREATE INDEX IF NOT EXISTS idx_deps_to
 		ON dependencies(tenant_id, to_artifact)`,
+	depsFromIndexStmt,
 	// The §8.7 report sums one page of artifacts over the window.
 	`CREATE INDEX IF NOT EXISTS idx_usage_daily_artifact
 		ON usage_daily(tenant_id, artifact_id, day)`,
@@ -234,6 +221,8 @@ var sharedTableStmts = append([]string{
 		trust_floor_require_types TEXT NOT NULL DEFAULT '',
 		trust_floor_signers TEXT NOT NULL DEFAULT ''
 	)`,
+	// Spec: §13.4 (Key migrations) — an outbox row is keyed by its layer
+	// after the tenant.
 	`CREATE TABLE IF NOT EXISTS public.vector_pending (
 		tenant_id TEXT NOT NULL,
 		artifact_id TEXT NOT NULL,
@@ -245,7 +234,7 @@ var sharedTableStmts = append([]string{
 		last_error TEXT NOT NULL DEFAULT '',
 		layer TEXT NOT NULL DEFAULT '',
 		held BOOLEAN NOT NULL DEFAULT FALSE,
-		PRIMARY KEY (tenant_id, artifact_id, version)
+		PRIMARY KEY (tenant_id, layer, artifact_id, version)
 	)`,
 	`CREATE TABLE IF NOT EXISTS public.operator_grants (
 		identity TEXT PRIMARY KEY,
@@ -261,6 +250,7 @@ var sharedTableStmts = append([]string{
 var sharedIndexStmts = []string{
 	`CREATE INDEX IF NOT EXISTS idx_vector_pending_next_retry
 		ON public.vector_pending(next_retry_at)`,
+	pgVectorPendingTransitionalIndexStmt,
 }
 
 // rlsStmts enable §4.7.1 row-level security on the cross-org tables, keyed on
@@ -383,25 +373,47 @@ func (p *Postgres) ReplicationLagSeconds(ctx context.Context) (int, error) {
 // forward in place without a separate migration step. Per-org tables are
 // created on demand by ensureOrg.
 func (p *Postgres) applySchema() error {
+	ctx := context.Background()
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("schema: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	// Two processes that create one table of public at once race on the
+	// catalog, and Postgres refuses one of them with a unique violation of
+	// pg_type, so two registries starting on a new store, such as the pods of
+	// a new install, would fail one start. A session lock on a fixed key,
+	// the one ensureOrg takes with the schema name, serializes the setup;
+	// the second process waits and finds every table in place.
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('podium.provision'), hashtext('public'))`); err != nil {
+		return fmt.Errorf("schema: lock the public setup: %w", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('podium.provision'), hashtext('public'))`)
+	}()
+	return applySharedSchema(ctx, conn)
+}
+
+// applySharedSchema runs the public setup statements on ex: the shared
+// tables, their additive columns, their indexes, and their row-level
+// security.
+func applySharedSchema(ctx context.Context, ex execContexter) error {
 	for _, stmt := range sharedTableStmts {
-		if _, err := p.db.Exec(stmt); err != nil {
+		if _, err := ex.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
 		}
 	}
-	// §13.4 additive migration for the shared tables. applyAdditivePostgres
-	// also names the org tables, which do not exist in public; those ALTERs are
-	// skipped as undefined_table.
-	if err := applyAdditivePostgres(p.db); err != nil {
+	// §13.4 additive migration for the shared tables. The list also names
+	// the org tables, which do not exist in public; those ALTERs are skipped
+	// as undefined_table.
+	if err := applyAdditivePostgresCtx(ctx, ex); err != nil {
 		return err
 	}
-	for _, stmt := range sharedIndexStmts {
-		if _, err := p.db.Exec(stmt); err != nil {
-			return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
-		}
-	}
-	for _, stmt := range rlsStmts {
-		if _, err := p.db.Exec(stmt); err != nil {
-			return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
+	for _, stmts := range [][]string{sharedIndexStmts, rlsStmts} {
+		for _, stmt := range stmts {
+			if _, err := ex.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("schema: %w (statement: %s)", err, stmt)
+			}
 		}
 	}
 	return nil
@@ -435,7 +447,7 @@ func (p *Postgres) ensureOrg(ctx context.Context, orgID string) (string, error) 
 	defer func() {
 		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtext('podium.provision'), hashtext($1))`, ident)
 	}()
-	if err := provisionOrgSchema(ctx, conn, ident); err != nil {
+	if err := provisionOrgSchema(ctx, conn, ident, orgID); err != nil {
 		return "", err
 	}
 	// Org tables resolve to the org schema (first on the path); shared tables
@@ -456,24 +468,42 @@ func (p *Postgres) ensureOrg(ctx context.Context, orgID string) (string, error) 
 }
 
 // provisionOrgSchema creates the org schema and its tables in one
-// transaction, so no other process sees the schema without its tables.
+// transaction, so no other process sees the schema without its tables. A
+// schema this transaction creates holds every keyed table in the per-layer
+// form, so the transaction also creates the transitional unique index and
+// writes the record of the schema's part of each key migration.
 //
-// Spec: §8.4
-func provisionOrgSchema(ctx context.Context, conn *sql.Conn, ident string) error {
+// Spec: §8.4, §13.4 (Key migrations)
+func provisionOrgSchema(ctx context.Context, conn *sql.Conn, ident, orgID string) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var existed bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regnamespace($1) IS NOT NULL`, ident).Scan(&existed); err != nil {
+		return fmt.Errorf("provision org schema %s: %w", ident, err)
+	}
 	if _, err := tx.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS `+ident); err != nil {
 		return fmt.Errorf("provision org schema %s: %w", ident, err)
 	}
 	if _, err := tx.ExecContext(ctx, `SET LOCAL search_path TO `+ident+`, public`); err != nil {
 		return err
 	}
-	for _, stmt := range orgTableStmts {
+	stmts := orgTableStmts
+	if !existed {
+		stmts = append(append([]string{}, orgTableStmts...), manifestsTransitionalIndexStmt, depsFromIndexStmt)
+	}
+	for _, stmt := range stmts {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("provision org table: %w (statement: %s)", err, stmt)
+		}
+	}
+	if !existed {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO public.data_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
+			KeyMigrationLayerKeys+"/"+orgID, recordStamp()); err != nil {
+			return fmt.Errorf("provision org schema %s: record %s: %w", ident, KeyMigrationLayerKeys, err)
 		}
 	}
 	return tx.Commit()
@@ -587,7 +617,14 @@ func (p *Postgres) CreateTenant(ctx context.Context, t Tenant) error {
 	if err := checkTenantFloor(t); err != nil {
 		return err
 	}
-	if _, err := p.ensureOrg(ctx, t.ID); err != nil {
+	ident, err := p.ensureOrg(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	// Spec: §13.4 (Key migrations) — a schema that an earlier failed creation
+	// left in the old form is migrated before the tenant's records are
+	// written; a part another run committed is skipped.
+	if _, _, err := p.runLayerKeysPart(ctx, pgKeyPart{record: KeyMigrationLayerKeys + "/" + t.ID, ident: ident, tenantID: t.ID}, true); err != nil {
 		return err
 	}
 	tx, err := p.db.BeginTx(ctx, nil)
@@ -880,7 +917,7 @@ func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, 
 			 signature, search_visibility, resources, deprecated_at, deleted_at, skill_raw, package_digest,
 			 attestation_outcome, attestation_failure, attestation_evaluated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
-		ON CONFLICT (tenant_id, artifact_id, version) DO NOTHING`,
+		ON CONFLICT DO NOTHING`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash,
 		rec.Type, rec.Description,
 		strings.Join(rec.Tags, "\n"),
@@ -919,15 +956,30 @@ func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, 
 	if pending == nil {
 		return nil
 	}
-	_, err = ex.ExecContext(ctx, `
+	return pgQueueVector(ctx, ex, rec, *pending)
+}
+
+// pgQueueVector writes the outbox row of rec's version as a new row: it
+// deletes the version's row of every layer and inserts one. The put calls it
+// only after it inserted or restored the manifest row in the same
+// transaction, which holds that row, so a second put of the version waits
+// for this one and then writes nothing. The delete and the insert name no
+// conflict target, so neither the primary key nor the transitional unique
+// index over tenant, artifact, and version can refuse the write.
+//
+// Spec: §4.7, §13.4 (Key migrations)
+func pgQueueVector(ctx context.Context, ex sqlExec, rec ManifestRecord, pending VectorPending) error {
+	if _, err := ex.ExecContext(ctx, `
+		DELETE FROM public.vector_pending WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
+		rec.TenantID, rec.ArtifactID, rec.Version); err != nil {
+		return err
+	}
+	_, err := ex.ExecContext(ctx, `
 		INSERT INTO public.vector_pending
-			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '')
-		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
-			layer = EXCLUDED.layer, text = EXCLUDED.text, enqueued_at = EXCLUDED.enqueued_at,
-			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = '', held = FALSE`,
+			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, held)
+		VALUES ($1, $2, $3, $4, $5, $6, 0, $7, '', FALSE)`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
-		pending.EnqueuedAt.UTC(), pending.Attempts, pending.NextRetryAt.UTC())
+		pending.EnqueuedAt.UTC(), pending.NextRetryAt.UTC())
 	return err
 }
 
@@ -1147,7 +1199,7 @@ func (p *Postgres) ListVectorPending(ctx context.Context, limit int, now time.Ti
 // reads it.
 func (p *Postgres) ListVectorPendingKeys(ctx context.Context, tenantID string) ([]VectorPendingKey, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT artifact_id, version FROM public.vector_pending WHERE tenant_id = $1`, tenantID)
+		SELECT layer, artifact_id, version FROM public.vector_pending WHERE tenant_id = $1`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -1156,21 +1208,21 @@ func (p *Postgres) ListVectorPendingKeys(ctx context.Context, tenantID string) (
 }
 
 // MarkVectorPendingDone removes a drained outbox row.
-func (p *Postgres) MarkVectorPendingDone(ctx context.Context, tenantID, artifactID, version string) error {
+func (p *Postgres) MarkVectorPendingDone(ctx context.Context, tenantID, layerID, artifactID, version string) error {
 	_, err := p.db.ExecContext(ctx, `
 		DELETE FROM public.vector_pending
-		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-		tenantID, artifactID, version)
+		WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3 AND version = $4`,
+		tenantID, layerID, artifactID, version)
 	return err
 }
 
 // MarkVectorPendingRetry records a failed drain attempt with backoff.
-func (p *Postgres) MarkVectorPendingRetry(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
+func (p *Postgres) MarkVectorPendingRetry(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
 	_, err := p.db.ExecContext(ctx, `
 		UPDATE public.vector_pending
 		SET attempts = attempts + 1, next_retry_at = $1, last_error = $2, held = FALSE
-		WHERE tenant_id = $3 AND artifact_id = $4 AND version = $5`,
-		nextRetryAt.UTC(), errMsg, tenantID, artifactID, version)
+		WHERE tenant_id = $3 AND layer = $4 AND artifact_id = $5 AND version = $6`,
+		nextRetryAt.UTC(), errMsg, tenantID, layerID, artifactID, version)
 	return err
 }
 
@@ -1178,12 +1230,12 @@ func (p *Postgres) MarkVectorPendingRetry(ctx context.Context, tenantID, artifac
 // unregistered layer.
 //
 // Spec: §4.7
-func (p *Postgres) MarkVectorPendingHeld(ctx context.Context, tenantID, artifactID, version string, nextRetryAt time.Time, reason string) error {
+func (p *Postgres) MarkVectorPendingHeld(ctx context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, reason string) error {
 	_, err := p.db.ExecContext(ctx, `
 		UPDATE public.vector_pending
 		SET attempts = attempts + 1, next_retry_at = $1, last_error = $2, held = TRUE
-		WHERE tenant_id = $3 AND artifact_id = $4 AND version = $5`,
-		nextRetryAt.UTC(), reason, tenantID, artifactID, version)
+		WHERE tenant_id = $3 AND layer = $4 AND artifact_id = $5 AND version = $6`,
+		nextRetryAt.UTC(), reason, tenantID, layerID, artifactID, version)
 	return err
 }
 
@@ -1204,7 +1256,7 @@ func (p *Postgres) VectorOutboxStats(ctx context.Context) (int, time.Time, error
 }
 
 // GetManifest returns the manifest or ErrNotFound.
-func (p *Postgres) GetManifest(ctx context.Context, tenantID, artifactID, version string) (ManifestRecord, error) {
+func (p *Postgres) GetManifest(ctx context.Context, tenantID, layerID, artifactID, version string) (ManifestRecord, error) {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return ManifestRecord{}, err
@@ -1216,8 +1268,8 @@ func (p *Postgres) GetManifest(ctx context.Context, tenantID, artifactID, versio
 		       signature, search_visibility, resources, deprecated_at, deleted_at, skill_raw, package_digest,
 		       attestation_outcome, attestation_failure, attestation_evaluated_at
 		FROM manifests
-		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3 AND deleted_at IS NULL AND `+manifestLayerLive,
-		tenantID, artifactID, version)
+		WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3 AND version = $4 AND deleted_at IS NULL AND `+manifestLayerLive,
+		tenantID, layerID, artifactID, version)
 	rec, err := scanManifestPG(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ManifestRecord{}, ErrNotFound
@@ -1229,7 +1281,7 @@ func (p *Postgres) GetManifest(ctx context.Context, tenantID, artifactID, versio
 // compare-and-swap the Store interface documents. It carries no deleted_at
 // condition, because the §13.4 migration rewrites a soft-deleted row a
 // restore would bring back.
-func (p *Postgres) RehashManifest(ctx context.Context, tenantID, artifactID, version, oldHash, oldSignature, newHash, signature string) error {
+func (p *Postgres) RehashManifest(ctx context.Context, tenantID, layerID, artifactID, version, oldHash, oldSignature, newHash, signature string) error {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return err
@@ -1237,10 +1289,10 @@ func (p *Postgres) RehashManifest(ctx context.Context, tenantID, artifactID, ver
 	defer release()
 	stmt := `
 		UPDATE manifests SET content_hash = $1, signature = $2
-		WHERE tenant_id = $3 AND artifact_id = $4 AND version = $5
-		  AND content_hash = $6 AND signature = $7`
+		WHERE tenant_id = $3 AND layer = $4 AND artifact_id = $5 AND version = $6
+		  AND content_hash = $7 AND signature = $8`
 	res, err := conn.ExecContext(ctx, stmt,
-		newHash, signature, tenantID, artifactID, version, oldHash, oldSignature)
+		newHash, signature, tenantID, layerID, artifactID, version, oldHash, oldSignature)
 	if err != nil {
 		return fmt.Errorf("store: rehash %s/%s@%s: %w", tenantID, artifactID, version, err)
 	}
@@ -1256,8 +1308,8 @@ func (p *Postgres) RehashManifest(ctx context.Context, tenantID, artifactID, ver
 	var existing string
 	err = conn.QueryRowContext(ctx, `
 		SELECT content_hash FROM manifests
-		WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-		tenantID, artifactID, version).Scan(&existing)
+		WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3 AND version = $4`,
+		tenantID, layerID, artifactID, version).Scan(&existing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -1271,7 +1323,7 @@ func (p *Postgres) RehashManifest(ctx context.Context, tenantID, artifactID, ver
 // condition the Store interface documents. It carries no deleted_at
 // condition, because the §13.4 fill covers a soft-deleted row a restore would
 // bring back.
-func (p *Postgres) SetPackageDigest(ctx context.Context, tenantID, artifactID, version, contentHash, digest string) error {
+func (p *Postgres) SetPackageDigest(ctx context.Context, tenantID, layerID, artifactID, version, contentHash, digest string) error {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return err
@@ -1279,8 +1331,8 @@ func (p *Postgres) SetPackageDigest(ctx context.Context, tenantID, artifactID, v
 	defer release()
 	res, err := conn.ExecContext(ctx, `
 		UPDATE manifests SET package_digest = $1
-		WHERE tenant_id = $2 AND artifact_id = $3 AND version = $4 AND content_hash = $5`,
-		digest, tenantID, artifactID, version, contentHash)
+		WHERE tenant_id = $2 AND layer = $3 AND artifact_id = $4 AND version = $5 AND content_hash = $6`,
+		digest, tenantID, layerID, artifactID, version, contentHash)
 	changed, err := rowsChanged(res, err)
 	if err != nil {
 		return fmt.Errorf("store: set package digest %s/%s@%s: %w", tenantID, artifactID, version, err)
@@ -1290,8 +1342,8 @@ func (p *Postgres) SetPackageDigest(ctx context.Context, tenantID, artifactID, v
 	}
 	var found int
 	err = conn.QueryRowContext(ctx, `
-		SELECT 1 FROM manifests WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-		tenantID, artifactID, version).Scan(&found)
+		SELECT 1 FROM manifests WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3 AND version = $4`,
+		tenantID, layerID, artifactID, version).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -1348,6 +1400,13 @@ func (p *Postgres) ListManifestsIncludingDeleted(ctx context.Context, tenantID s
 }
 
 func (p *Postgres) listManifests(ctx context.Context, tenantID string, includeDeleted bool) ([]ManifestRecord, error) {
+	return p.selectManifests(ctx, tenantID, includeDeleted, "")
+}
+
+// selectManifests returns the tenant's rows that the predicate where admits,
+// with args bound from $2 on, live rows only unless includeDeleted, ordered by
+// artifact ID, version, and layer in byte order.
+func (p *Postgres) selectManifests(ctx context.Context, tenantID string, includeDeleted bool, where string, args ...any) ([]ManifestRecord, error) {
 	conn, release, err := p.org(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -1363,8 +1422,8 @@ func (p *Postgres) listManifests(ctx context.Context, tenantID string, includeDe
 		       signature, search_visibility, resources, deprecated_at, deleted_at, skill_raw, package_digest,
 		       attestation_outcome, attestation_failure, attestation_evaluated_at
 		FROM manifests
-		WHERE tenant_id = $1 `+tombstone+`
-		ORDER BY artifact_id ASC, version ASC`, tenantID)
+		WHERE tenant_id = $1 `+where+` `+tombstone+`
+		ORDER BY artifact_id ASC, version ASC, layer COLLATE "C" ASC`, append([]any{tenantID}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -2211,22 +2270,24 @@ func (p *Postgres) ReplaceOverlapRecords(ctx context.Context, tenantID string, c
 	for _, r := range norm {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO semantic_overlap_records
-				(tenant_id, owner_id, owner_version, peer_id, peer_version, similarity, model_id, computed_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			ON CONFLICT (tenant_id, owner_id, peer_id) DO UPDATE SET
-				owner_version = EXCLUDED.owner_version, peer_version = EXCLUDED.peer_version,
-				similarity = EXCLUDED.similarity, model_id = EXCLUDED.model_id,
-				computed_at = EXCLUDED.computed_at`,
-			r.TenantID, r.Owner, r.OwnerVersion, r.Peer, r.PeerVersion, r.Similarity, r.ModelID, r.ComputedAt); err != nil {
+				(tenant_id, owner_layer, owner_id, owner_version, peer_layer, peer_id, peer_version, similarity, model_id, computed_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			r.TenantID, r.OwnerLayer, r.Owner, r.OwnerVersion, r.PeerLayer, r.Peer, r.PeerVersion, r.Similarity, r.ModelID, r.ComputedAt); err != nil {
 			return err
 		}
 	}
+	// The artifact keeps one entry: the computation replaces the entry of
+	// every layer, as the key over the artifact alone did before the
+	// per-layer keys.
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO semantic_overlap_computations (tenant_id, artifact_id, version, model_id, computed_at)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (tenant_id, artifact_id) DO UPDATE SET
-			version = EXCLUDED.version, model_id = EXCLUDED.model_id, computed_at = EXCLUDED.computed_at`,
-		comp.TenantID, comp.ArtifactID, comp.Version, comp.ModelID, comp.ComputedAt); err != nil {
+		DELETE FROM semantic_overlap_computations WHERE tenant_id = $1 AND artifact_id = $2`,
+		comp.TenantID, comp.ArtifactID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO semantic_overlap_computations (tenant_id, layer, artifact_id, version, model_id, computed_at)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		comp.TenantID, comp.Layer, comp.ArtifactID, comp.Version, comp.ModelID, comp.ComputedAt); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -2253,10 +2314,10 @@ func (p *Postgres) ListOverlapRecords(ctx context.Context, tenantID string) ([]O
 	}
 	defer release()
 	rows, err := conn.QueryContext(ctx, `
-		SELECT tenant_id, owner_id, owner_version, peer_id, peer_version, similarity, model_id, computed_at
+		SELECT tenant_id, owner_layer, owner_id, owner_version, peer_layer, peer_id, peer_version, similarity, model_id, computed_at
 		FROM semantic_overlap_records
 		WHERE tenant_id = $1
-		ORDER BY owner_id, peer_id`, tenantID)
+		ORDER BY owner_id, peer_id, owner_layer, peer_layer`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -2264,7 +2325,7 @@ func (p *Postgres) ListOverlapRecords(ctx context.Context, tenantID string) ([]O
 	out := []OverlapRecord{}
 	for rows.Next() {
 		var r OverlapRecord
-		if err := rows.Scan(&r.TenantID, &r.Owner, &r.OwnerVersion, &r.Peer, &r.PeerVersion, &r.Similarity, &r.ModelID, &r.ComputedAt); err != nil {
+		if err := rows.Scan(&r.TenantID, &r.OwnerLayer, &r.Owner, &r.OwnerVersion, &r.PeerLayer, &r.Peer, &r.PeerVersion, &r.Similarity, &r.ModelID, &r.ComputedAt); err != nil {
 			return nil, err
 		}
 		r.ComputedAt = r.ComputedAt.UTC()
@@ -2282,10 +2343,10 @@ func (p *Postgres) ListOverlapComputations(ctx context.Context, tenantID string)
 	}
 	defer release()
 	rows, err := conn.QueryContext(ctx, `
-		SELECT tenant_id, artifact_id, version, model_id, computed_at
+		SELECT tenant_id, layer, artifact_id, version, model_id, computed_at
 		FROM semantic_overlap_computations
 		WHERE tenant_id = $1
-		ORDER BY artifact_id`, tenantID)
+		ORDER BY artifact_id, layer`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -2293,7 +2354,7 @@ func (p *Postgres) ListOverlapComputations(ctx context.Context, tenantID string)
 	out := []OverlapComputation{}
 	for rows.Next() {
 		var c OverlapComputation
-		if err := rows.Scan(&c.TenantID, &c.ArtifactID, &c.Version, &c.ModelID, &c.ComputedAt); err != nil {
+		if err := rows.Scan(&c.TenantID, &c.Layer, &c.ArtifactID, &c.Version, &c.ModelID, &c.ComputedAt); err != nil {
 			return nil, err
 		}
 		c.ComputedAt = c.ComputedAt.UTC()

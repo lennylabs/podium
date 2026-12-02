@@ -110,7 +110,7 @@ func TestPutLayerConfigUnlessLive(t *testing.T) {
 			if got, err := s.GetLayerConfig(ctx, tenant, "L"); err != nil || got.LocalPath != "/y" {
 				t.Errorf("registration over the soft-deleted row = %+v, %v", got, err)
 			}
-			if _, err := s.GetManifest(ctx, tenant, "L/a", "1.0.0"); !errors.Is(err, ErrNotFound) {
+			if _, err := s.GetManifest(ctx, tenant, "L", "L/a", "1.0.0"); !errors.Is(err, ErrNotFound) {
 				t.Errorf("the earlier registration's version is served after the registration: %v", err)
 			}
 		})

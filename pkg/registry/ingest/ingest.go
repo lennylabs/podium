@@ -1256,7 +1256,7 @@ func (p *manifestPlacer) place(ctx context.Context, rowsByID map[string][]store.
 // the commit refuses.
 func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecord) (out placement, taken bool, err error) {
 	mr := p.mr
-	existing, err := p.st.GetManifest(ctx, p.req.TenantID, mr.ArtifactID, mr.Version)
+	existing, err := p.liveVersion(ctx, rows)
 	if err == nil {
 		// Spec: §4.6 (Collisions) — a user-defined layer's row at the version
 		// is taken by the commit below, so the version counts as free.
@@ -1307,6 +1307,9 @@ func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecor
 		if !errors.Is(err, store.ErrImmutableViolation) {
 			return placement{}, false, err
 		}
+		if !errors.Is(err, store.ErrVersionHeldByOtherLayer) {
+			return p.commitConflict(ctx, rows), true, nil
+		}
 		// Spec: §7.3.1 (A version another layer holds), §4.6 — a user-defined
 		// layer's row that committed after the takeover's last round is taken
 		// in another round rather than answered as a collision.
@@ -1315,9 +1318,48 @@ func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecor
 			return placement{}, false, rerr
 		}
 		if !raced || round == commitRounds {
-			return p.commitConflict(ctx, rows), true, nil
+			return p.concurrentConflict(), true, nil
 		}
 	}
+}
+
+// liveVersion returns the live row that holds the record's version, in the
+// ingesting layer or in another layer whose row of the ID rows lists. The
+// transitional unique index of the per-layer keys keeps one artifact version
+// in one layer, so at most one such row exists. A row another layer's cycle
+// stored after rows were read is not found here, and the commit's put
+// refuses it with store.ErrVersionHeldByOtherLayer.
+//
+// Spec: §7.3.1 (A version another layer holds), §13.4 (Key migrations)
+func (p *manifestPlacer) liveVersion(ctx context.Context, rows []store.ManifestRecord) (store.ManifestRecord, error) {
+	layers := []string{p.req.LayerID}
+	for _, r := range rows {
+		if r.Version == p.mr.Version && r.Layer != p.req.LayerID {
+			layers = append(layers, r.Layer)
+		}
+	}
+	live, err := p.st.ListManifestsInLayers(ctx, p.req.TenantID, layers, p.mr.ArtifactID)
+	if err != nil {
+		return store.ManifestRecord{}, err
+	}
+	for _, r := range live {
+		if r.Version == p.mr.Version {
+			return r, nil
+		}
+	}
+	return store.ManifestRecord{}, store.ErrNotFound
+}
+
+// concurrentConflict answers a record whose put the transitional unique index
+// refused because a row of another layer took the version after the cycle
+// read the rows: a version another ingest took between this cycle's read and
+// its write, which the caller retries. The report carries no hash and no
+// removal state of the holding row.
+//
+// Spec: §7.3.1 (A version another layer holds), §13.4 (Key migrations)
+func (p *manifestPlacer) concurrentConflict() placement {
+	mr := p.mr
+	return placement{conflict: &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash, Concurrent: true}}
 }
 
 // commitRounds bounds the commits of one attempt that a racing user-defined
@@ -1325,15 +1367,20 @@ func (p *manifestPlacer) attempt(ctx context.Context, rows []store.ManifestRecor
 // row; the bound guards against a livelock and is not a deployment setting.
 const commitRounds = 3
 
-// racedByUserRow reports whether the row that refused the commit belongs to
-// a user-defined layer, reading the layer classes again for a holder the
-// cycle does not know.
+// racedByUserRow reports whether the live row of another layer that refused
+// the commit belongs to a user-defined layer, reading the tenant's rows again
+// to find a holder the cycle's rows do not list and the layer classes again
+// for a holder the cycle does not know.
 func (p *manifestPlacer) racedByUserRow(ctx context.Context) (bool, error) {
 	if !p.takes() {
 		return false, nil
 	}
-	existing, err := p.st.GetManifest(ctx, p.req.TenantID, p.mr.ArtifactID, p.mr.Version)
-	if errors.Is(err, store.ErrNotFound) {
+	reread, err := listManifestRows(ctx, p.st, p.req.TenantID)
+	if err != nil {
+		return false, err
+	}
+	existing, err := p.liveVersion(ctx, reread[p.mr.ArtifactID])
+	if errors.Is(err, store.ErrNotFound) || (err == nil && existing.Layer == p.req.LayerID) {
 		return false, nil
 	}
 	if err != nil {
@@ -1382,29 +1429,27 @@ func (p *manifestPlacer) fillPackageDigest(ctx context.Context, existing store.M
 	if existing.PackageDigest != "" || p.mr.PackageDigest == "" {
 		return
 	}
-	err := p.st.SetPackageDigest(ctx, p.req.TenantID, existing.ArtifactID, existing.Version, existing.ContentHash, p.mr.PackageDigest)
+	err := p.st.SetPackageDigest(ctx, p.req.TenantID, existing.Layer, existing.ArtifactID, existing.Version, existing.ContentHash, p.mr.PackageDigest)
 	if err != nil {
 		log.Printf("ingest: tenant=%s layer=%s artifact=%s@%s: store the package digest: %v",
 			p.req.TenantID, p.req.LayerID, existing.ArtifactID, existing.Version, err)
 	}
 }
 
-// commitConflict describes a version the commit refused although the
-// pre-check found no served row at it. Either a concurrent cycle stored a
-// row there in between, which a second read finds, or a soft-deleted row
-// holds it: a removed version, which another layer's cycle and a different
-// content hash cannot restore. A row of another layer is answered as a
-// collision (heldByOtherLayer), so its hash and its removal state reach only
-// the layer that holds it.
+// commitConflict describes a version of the ingesting layer that the commit
+// refused although the pre-check found no served row at it. Either a
+// concurrent cycle of the layer stored a row there in between, which a second
+// read finds, or a soft-deleted row holds it: a removed version, which a
+// different content hash cannot restore. A row of another layer refuses the
+// commit with store.ErrVersionHeldByOtherLayer, which concurrentConflict
+// answers, so its hash and its removal state reach only the layer that holds
+// it.
 //
 // Spec: §7.3.1 (Removed artifacts, A version another layer holds)
 func (p *manifestPlacer) commitConflict(ctx context.Context, rows []store.ManifestRecord) placement {
 	mr := p.mr
 	out := &ConflictReport{ArtifactID: mr.ArtifactID, Version: mr.Version, NewHash: mr.ContentHash}
-	if existing, err := p.st.GetManifest(ctx, p.req.TenantID, mr.ArtifactID, mr.Version); err == nil {
-		if existing.Layer != p.req.LayerID {
-			return p.heldByOtherLayer(existing.Layer)
-		}
+	if existing, err := p.st.GetManifest(ctx, p.req.TenantID, p.req.LayerID, mr.ArtifactID, mr.Version); err == nil {
 		out.OldHash = existing.ContentHash
 		return placement{conflict: out}
 	}
