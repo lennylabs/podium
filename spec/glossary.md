@@ -1,7 +1,9 @@
 # Glossary
 
 - **Artifact**: a packaged authoring unit (skill, agent, rule, hook, MCP-server registration, or extension type). Distinct from "build artifact" or "ML artifact."
-- **Canonical artifact ID**: the directory path under the registry root (e.g., `finance/ap/pay-invoice`). All references use this ID, optionally suffixed with `@<semver>` or `@sha256:<hash>`.
+- **Canonical artifact ID**: the directory path under the registry root (e.g., `finance/ap/pay-invoice`). All references use this ID, optionally suffixed with `@<semver>` or `@sha256:<hash>`. A request may also name the layer of the copy it addresses with `@layer:<layer-ref>` before the pin (§4.2).
+- **Copy**: the stored rows of one artifact ID that one registry-side layer contributes. Several layers can each hold a copy of one ID (§4.6).
+- **Serving layer**: for a caller and an artifact ID, the first layer in the caller's resolution order that holds a servable row of the ID; a read that names the ID alone serves that layer's copy (§4.6).
 - **Domain**: a node in the catalog hierarchy. Distinct from DNS domain or DDD domain.
 - **Effective view**: the composition of every layer (admin-defined, user-defined, and the workspace local overlay) visible to the caller's identity, in precedence order.
 - **Harness**: the AI runtime hosting an agent (Claude Code, Claude Desktop, Claude Cowork, Cursor, Codex, Gemini CLI, OpenCode, Pi, Hermes, etc.). Used interchangeably with "host" when the runtime context matters. The full roster with documentation links is in §6.7.

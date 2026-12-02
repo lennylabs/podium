@@ -167,7 +167,7 @@ A build pipeline materializes a deterministic artifact set into a deploy artifac
    export PODIUM_SIGNATURE_VERIFY_KEY="$(cat /run/secrets/podium-verify-key)"
    podium sync --harness claude-code --profile production --target ./build/.claude/
    ```
-3. The lock file (`./build/.claude/.podium/sync.lock`) captures exactly which `(artifact_id, version, content_hash)` triples landed in the image. Commit it alongside the build for reproducibility.
+3. The lock file (`./build/.claude/.podium/sync.lock`) records the `(artifact_id, layer, version, content_hash)` of each artifact that landed in the image. Commit it alongside the build for reproducibility. A pipeline that needs one layer's copy of an ID whatever the build identity's view serves qualifies its `include` entries with that layer (§7.5.1).
 
 `podium sync --dry-run --json` is useful in pre-flight to sanity-check what the build will include. The pipeline sets `PODIUM_SIGNATURE_VERIFY_KEY`, because a server-source sync, `--dry-run` included, verifies every record it loads and exits with status 2 before its first registry request when no verification key material resolves (§7.5). Against a registry with signing off, the pipeline sets `PODIUM_VERIFY_SIGNATURES=never` instead.
 
