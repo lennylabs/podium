@@ -700,13 +700,13 @@ GET /v1/attestation_coverage
           "id": "ops/hooks/rotate-keys",
           "type": "hook",
           "version": "1.0.0",
-          "failure": {"code": "ingest.attestation_missing", "scope": "artifact", "constraint": "no_accepted_bundle", "requirement": 0}
+          "failure": {"code": "ingest.attestation_missing", "scope": "artifact", "requirement": 0}
         },
         {
           "id": "ops/skills/drain-node",
           "type": "skill",
           "version": "2.1.0",
-          "failure": {"code": "ingest.attestation_missing", "scope": "artifact", "constraint": "no_accepted_bundle", "requirement": 0}
+          "failure": {"code": "ingest.attestation_missing", "scope": "artifact", "requirement": 0}
         },
         {
           "id": "ops/skills/restart-pool",
