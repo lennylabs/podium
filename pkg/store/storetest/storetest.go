@@ -682,7 +682,8 @@ func dependencyEdges(t *testing.T, s store.Store) {
 // one source copy to one entry, keeping the two copies of one source ID in
 // two layers apart, and reading no legacy extends edge. It reads only the
 // edges whose target is one of the targets it is given, however many targets
-// that is, and an empty target list reads nothing.
+// that is, returns each row once when the list repeats a target, and reads
+// nothing for an empty target list.
 func dependencySources(t *testing.T, s store.Store) {
 	t.Helper()
 	mustCreateTenant(t, s, "a")
@@ -696,13 +697,14 @@ func dependencySources(t *testing.T, s store.Store) {
 	must(t, s.PutDependency(ctx, "a", store.DependencyEdge{From: "z", To: "outside", Kind: "delegates_to"}, ""))
 	must(t, s.PutDependency(ctx, "b", store.DependencyEdge{From: "y", To: "parent", Kind: "delegates_to"}, ""))
 	// Many targets that hold no edge precede the ones that do, so a store
-	// that reads the targets in parts reads more than one part.
+	// that reads the targets in parts reads more than one part. The list is
+	// given twice, so the repeated targets fall in different parts.
 	targets := make([]string, 0, 1003)
 	for i := 0; i < 1000; i++ {
 		targets = append(targets, fmt.Sprintf("none/%d", i))
 	}
 	targets = append(targets, "parent", "lonely", "child")
-	got, err := s.DependencySources(ctx, "a", targets)
+	got, err := s.DependencySources(ctx, "a", append(targets, targets...))
 	must(t, err)
 	none, err := s.DependencySources(ctx, "a", nil)
 	must(t, err)

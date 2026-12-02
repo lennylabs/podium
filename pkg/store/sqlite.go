@@ -1095,8 +1095,11 @@ func (s *SQLite) DependentsOf(ctx context.Context, tenantID, artifactID string) 
 // DependencySources returns each distinct (target, source, layer) of the
 // tenant's served §4.7.3 edges that end at one of targets (§4.7.3). It reads
 // the targets in chunks of sqliteTargetChunk, so a long candidate list stays
-// under the statement's variable limit.
+// under the statement's variable limit. Each statement's DISTINCT covers its
+// own chunk alone, so the targets are made distinct before they are chunked;
+// otherwise an ID that two chunks repeat would return its rows twice.
 func (s *SQLite) DependencySources(ctx context.Context, tenantID string, targets []string) ([]DependencySource, error) {
+	targets = distinctTargets(targets)
 	var out []DependencySource
 	for start := 0; start < len(targets); start += sqliteTargetChunk {
 		chunk := targets[start:min(start+sqliteTargetChunk, len(targets))]
@@ -1118,6 +1121,21 @@ func (s *SQLite) DependencySources(ctx context.Context, tenantID string, targets
 	}
 	sortDependencySources(out)
 	return out, nil
+}
+
+// distinctTargets returns targets without repeats, in first-seen order. The
+// Memory store matches targets through a set and Postgres reads them in one
+// DISTINCT statement, so only the chunked SQLite read needs it.
+func distinctTargets(targets []string) []string {
+	seen := make(map[string]bool, len(targets))
+	out := make([]string, 0, len(targets))
+	for _, id := range targets {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // sqliteTargetChunk is the number of target IDs one DependencySources
