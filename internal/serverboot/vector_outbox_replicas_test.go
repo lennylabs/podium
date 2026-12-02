@@ -156,6 +156,9 @@ func TestVectorOutbox_CompletionKeepsARowTheDrainQueuedAgainOnSQL(t *testing.T) 
 	t.Cleanup(func() { _ = pg.Close() })
 	tenant := fmt.Sprintf("replicas-%d", time.Now().UnixNano())
 	pvec := vectortest.NewManaged(8)
+	// The database is shared with the other packages' tests, some of which
+	// read every tenant's rows, so the tenant goes with the test.
+	t.Cleanup(func() { _ = pg.DropOrg(context.Background(), tenant) })
 	seedReplicaRow(t, pg, tenant, pvec)
 	// A new tenant's schema records vector-keys-1, so its entry is written
 	// as the capture writes it.
