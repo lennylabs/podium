@@ -315,7 +315,8 @@ server applies these rules to the copies it receives:
   copy, is served rather than refused. [Revision marks](../signing-and-attestation/consumers/deliveries)
   covers the comparison.
 - When the serving layer of a `latest` answer differs from the layer of the
-  previous one for the same artifact and credential, the MCP server writes a line
+  previous one for the same artifact and credential since the MCP server
+  process started, the MCP server writes a line
   such as `podium-mcp: finance/ap/pay-invoice: served from layer "team-finance" (was "alice-personal")`
   on standard error.
 

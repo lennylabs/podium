@@ -199,7 +199,8 @@ a valid signature.
   layer of the previous one for the same artifact and account, the MCP server
   writes a line such as
   `podium-mcp: finance/ap/pay-invoice: served from layer "team-finance" (was "alice-personal")`
-  on standard error.
+  on standard error. The comparison covers the loads since the MCP server
+  process started, so the first load after a restart writes no line.
 - Within one session, the reference is the first `latest` load of the artifact
   that the MCP server accepted in that session, including one served from the
   cache after the registry confirmed it. When the session has no reference for
@@ -225,7 +226,10 @@ hash while their delivery records differ. The MCP server keeps each copy apart:
   seconds by default, because the serving layer of a bare reference can change.
   A load that names a layer and an exact version, or a content hash, maps to a
   content hash that does not expire, and a named `latest` or range expires after
-  the TTL.
+  the TTL. In `always-revalidate`, a live entry is revalidated with a `HEAD`,
+  and an expired one is a miss, so the load fetches the artifact in full. The
+  `offline-first` and `offline-only` modes and the degraded-network fallback
+  serve a present entry whatever its age, because they cannot refresh it.
 - Each copy keeps its delivery record in its own delivery directory of the
   content-cache entry, keyed by its layer and its ID. A version 2 record is kept
   under the reserved key.

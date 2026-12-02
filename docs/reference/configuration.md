@@ -364,7 +364,7 @@ Each consumer resolves the setting in one order. The first source that sets it d
 | Python SDK | The `require_layer_verification` constructor argument, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification`, then `False`. |
 | TypeScript SDK | The `requireLayerVerification` constructor option, `PODIUM_REQUIRE_LAYER_VERIFICATION`, `defaults.require_layer_verification`, then `false`. |
 
-`defaults.require_layer_verification` resolves across the `sync.yaml` scopes as `defaults.verify_signatures` does: the workspace's `.podium/sync.local.yaml`, its `.podium/sync.yaml`, and then `~/.podium/sync.yaml`. The key takes a YAML boolean or the string `"true"` or `"false"`.
+`defaults.require_layer_verification` resolves across the `sync.yaml` scopes as `defaults.verify_signatures` does: the workspace's `.podium/sync.local.yaml`, its `.podium/sync.yaml`, and then `~/.podium/sync.yaml`. The key takes an untagged YAML boolean or the string `"true"` or `"false"`. A value with an explicit YAML tag is accepted only as `!!bool true` or `!!bool false`, in the spellings `true`, `True`, `TRUE`, `false`, `False`, and `FALSE`; any other tagged value, such as `!!str true` or `!!bool yes`, fails resolution. The `podium-mcp` flag written alone, `--require-layer-verification`, sets `true`.
 
 The values are `true` and `false`. A variable or key set to the empty string, and a key set to null, count as unset. Any other value fails resolution wherever it comes from, and the message names the value and its source:
 
