@@ -41,22 +41,25 @@ const consumerDescription = "Cross-language vectors for the §4.7.11 consumer pr
 	"and the outcome of the requirement. sync_yaml_block cases give the text of a sync.yaml and how its " +
 	"defaults.attestation block decodes: code is config.attestation_policy_unavailable for a file that does not load, " +
 	"and otherwise the members give the decoded block, with policy_file and trusted_root_file as the file names them " +
-	"and root_max_age_ns in nanoseconds when root_max_age_set."
+	"and root_max_age_ns in nanoseconds when root_max_age_set. layer_verification_yaml cases give the text of a " +
+	"workspace sync.yaml and how defaults.require_layer_verification resolves from it: outcome is true, false, unset " +
+	"(no value, so the next source applies), or error (resolution fails)."
 
 // consumerFile is the layout of attestation-consumer.json. Every section is
 // sorted by case name.
 type consumerFile struct {
-	Description      string                  `json:"description"`
-	WellFormed       []wellFormedVector      `json:"well_formed"`
-	RequestBinding   []requestBindingVector  `json:"request_binding"`
-	BatchBinding     []batchBindingVector    `json:"batch_binding"`
-	PatternMatch     []patternMatchVector    `json:"pattern_match"`
-	RecordChecks     []recordCheckVector     `json:"record_checks"`
-	PolicyResolution []policyResolutionCase  `json:"policy_resolution"`
-	References       []referencesVector      `json:"references"`
-	FetchOutcome     []fetchOutcomeVector    `json:"fetch_outcome"`
-	RequirementCodes []requirementCodeVector `json:"requirement_codes"`
-	SyncYAMLBlock    []syncYAMLBlockVector   `json:"sync_yaml_block"`
+	Description       string                        `json:"description"`
+	WellFormed        []wellFormedVector            `json:"well_formed"`
+	RequestBinding    []requestBindingVector        `json:"request_binding"`
+	BatchBinding      []batchBindingVector          `json:"batch_binding"`
+	PatternMatch      []patternMatchVector          `json:"pattern_match"`
+	RecordChecks      []recordCheckVector           `json:"record_checks"`
+	PolicyResolution  []policyResolutionCase        `json:"policy_resolution"`
+	References        []referencesVector            `json:"references"`
+	FetchOutcome      []fetchOutcomeVector          `json:"fetch_outcome"`
+	RequirementCodes  []requirementCodeVector       `json:"requirement_codes"`
+	SyncYAMLBlock     []syncYAMLBlockVector         `json:"sync_yaml_block"`
+	LayerVerification []layerVerificationYAMLVector `json:"layer_verification_yaml"`
 }
 
 type wellFormedVector struct {
@@ -639,17 +642,18 @@ func ruleIndexes(sources []attest.Source, r attest.Resolution) []int {
 func TestAttestationConsumerVectors_MatchGo(t *testing.T) {
 	t.Parallel()
 	file := consumerFile{
-		Description:      consumerDescription,
-		WellFormed:       sortByName(wellFormedVectors(t), func(v wellFormedVector) string { return v.Name }),
-		RequestBinding:   sortByName(requestBindingVectors(t), func(v requestBindingVector) string { return v.Name }),
-		BatchBinding:     sortByName(batchBindingVectors(t), func(v batchBindingVector) string { return v.Name }),
-		PatternMatch:     sortByName(patternMatchVectors(), func(v patternMatchVector) string { return v.Name }),
-		RecordChecks:     sortByName(recordCheckVectors(t), func(v recordCheckVector) string { return v.Name }),
-		PolicyResolution: sortByName(policyResolutionVectors(t), func(v policyResolutionCase) string { return v.Name }),
-		References:       sortByName(referencesVectors(t), func(v referencesVector) string { return v.Name }),
-		FetchOutcome:     sortByName(fetchOutcomeVectors(t), func(v fetchOutcomeVector) string { return v.Name }),
-		RequirementCodes: sortByName(requirementCodeVectors(t), func(v requirementCodeVector) string { return v.Name }),
-		SyncYAMLBlock:    sortByName(syncYAMLBlockVectors(t), func(v syncYAMLBlockVector) string { return v.Name }),
+		Description:       consumerDescription,
+		WellFormed:        sortByName(wellFormedVectors(t), func(v wellFormedVector) string { return v.Name }),
+		RequestBinding:    sortByName(requestBindingVectors(t), func(v requestBindingVector) string { return v.Name }),
+		BatchBinding:      sortByName(batchBindingVectors(t), func(v batchBindingVector) string { return v.Name }),
+		PatternMatch:      sortByName(patternMatchVectors(), func(v patternMatchVector) string { return v.Name }),
+		RecordChecks:      sortByName(recordCheckVectors(t), func(v recordCheckVector) string { return v.Name }),
+		PolicyResolution:  sortByName(policyResolutionVectors(t), func(v policyResolutionCase) string { return v.Name }),
+		References:        sortByName(referencesVectors(t), func(v referencesVector) string { return v.Name }),
+		FetchOutcome:      sortByName(fetchOutcomeVectors(t), func(v fetchOutcomeVector) string { return v.Name }),
+		RequirementCodes:  sortByName(requirementCodeVectors(t), func(v requirementCodeVector) string { return v.Name }),
+		SyncYAMLBlock:     sortByName(syncYAMLBlockVectors(t), func(v syncYAMLBlockVector) string { return v.Name }),
+		LayerVerification: sortByName(layerVerificationYAMLVectors(t), func(v layerVerificationYAMLVector) string { return v.Name }),
 	}
 	testharness.AssertGoldenFile(t, filepath.Join(".", consumerFileName), encodeVectors(t, file))
 }

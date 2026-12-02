@@ -3,7 +3,6 @@ package sync
 import (
 	"errors"
 	"fmt"
-	"strings"
 	stdsync "sync"
 
 	"gopkg.in/yaml.v3"
@@ -39,31 +38,48 @@ func ParseLayerVerification(value, source string) (required, set bool, err error
 	return false, false, fmt.Errorf("%w, got %q from %s", ErrInvalidLayerVerification, value, source)
 }
 
+// coreBooleans are the YAML 1.2 core schema spellings of a boolean and
+// their values.
+var coreBooleans = map[string]bool{"true": true, "True": true, "TRUE": true, "false": false, "False": false, "FALSE": false}
+
 // layerVerificationNode reads defaults.require_layer_verification from the
 // undecoded node of one sync.yaml. A file that does not hold the key, and a
-// key that holds null or the empty string, leave the setting unset. A YAML
-// boolean is its value, and a string reads by ParseLayerVerification, so a
-// quoted "true" is true and every other scalar, sequence, or mapping is an
-// error that names the file.
+// key that holds an untagged null or the empty string, leave the setting
+// unset. An untagged YAML boolean is its value, and an untagged string reads
+// by ParseLayerVerification, so a quoted "true" is true. A scalar with an
+// explicit tag is accepted only as !!bool with a core spelling, because a
+// tag changes how a reader resolves the text and the SDK readers resolve
+// such tags differently; every other tagged scalar, every other untagged
+// scalar, and a sequence or mapping fail resolution and name the file, so a
+// value an operator meant as true never reads as false.
 //
 // Spec: §4.7.10 (Layer verification setting), §7.5.2
 func layerVerificationNode(n yaml.Node, path string) (required, set bool, err error) {
 	source := requireLayerVerificationKey + " in " + path
+	invalid := func() (bool, bool, error) {
+		return false, false, fmt.Errorf("%w, got %q from %s", ErrInvalidLayerVerification, n.Value, source)
+	}
 	switch {
 	case n.Kind == 0:
 		return false, false, nil
 	case n.Kind != yaml.ScalarNode:
 		return false, false, fmt.Errorf("%w, got a YAML %s from %s", ErrInvalidLayerVerification, nodeKindName(n.Kind), source)
+	case n.Style&yaml.TaggedStyle != 0:
+		if b, ok := coreBooleans[n.Value]; ok && n.ShortTag() == "!!bool" {
+			return b, true, nil
+		}
+		return invalid()
 	case n.ShortTag() == "!!null":
 		return false, false, nil
 	case n.ShortTag() == "!!bool":
-		// The YAML 1.2 core schema resolves only true, True, TRUE, false,
-		// False, and FALSE to a boolean.
-		return strings.EqualFold(n.Value, "true"), true, nil
+		if b, ok := coreBooleans[n.Value]; ok {
+			return b, true, nil
+		}
+		return invalid()
 	case n.ShortTag() == "!!str":
 		return ParseLayerVerification(n.Value, source)
 	}
-	return false, false, fmt.Errorf("%w, got %q from %s", ErrInvalidLayerVerification, n.Value, source)
+	return invalid()
 }
 
 // nodeKindName names a non-scalar YAML node kind in a message. A sync.yaml
