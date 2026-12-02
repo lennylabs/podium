@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"sync"
 	"testing"
 )
@@ -32,5 +33,18 @@ func TestPostgres_ConcurrentOpensOfANewStore(t *testing.T) {
 				t.Fatalf("open %d of %d on a new store: %v", i+1, opens, err)
 			}
 		}
+	}
+}
+
+// Spec: §13.4 — a setup that cannot take a connection for its lock fails
+// with the schema prefix and runs no statement unlocked.
+func TestPostgres_ApplySchemaWithoutAConnection(t *testing.T) {
+	p, err := OpenPostgres(pgDatabase(t, ""))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	_ = p.Close()
+	if err := p.applySchema(); err == nil || !strings.HasPrefix(err.Error(), "schema: ") {
+		t.Fatalf("applySchema on a closed pool = %v, want a schema: error", err)
 	}
 }
