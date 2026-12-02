@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -126,5 +127,52 @@ func keyMigrationsOnANewStore(t *testing.T, s store.Store) {
 		errors.Is(newer, store.ErrStoreFromNewerRelease), newer != nil && strings.Contains(newer.Error(), "layer-copies-1"))
 	if want := "first=<nil> second=0 <nil> newer=true true"; got != want {
 		t.Errorf("key migrations on a new store: %s, want %s", got, want)
+	}
+}
+
+// concurrentIdenticalPuts pins that puts of one record that race each other
+// are idempotent: each returns nil whichever commits first, and the store
+// holds the version once, through PutManifest and through the outbox put.
+// A put whose conflict target names only one of the unique indexes over the
+// key lets a racing insert of the same key fail with a raw unique violation.
+//
+// Spec: §4.7 (immutability under concurrent ingest), §13.4 (Key migrations)
+func concurrentIdenticalPuts(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	mustCreateTenant(t, s, "t")
+	ob, _ := s.(store.VectorOutbox)
+	const rounds, writers = 20, 16
+	var failures []string
+	var mu sync.Mutex
+	for round := range rounds {
+		rec := manifestRec("t", fmt.Sprintf("race/%02d", round), "1.0.0", "sha:race")
+		rec.Layer = "L"
+		var wg sync.WaitGroup
+		for w := range writers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var err error
+				if ob != nil && w%2 == 1 {
+					now := time.Now().UTC()
+					err = ob.PutManifestWithVectorPending(ctx, rec, store.VectorPending{TenantID: "t", ArtifactID: rec.ArtifactID,
+						Version: rec.Version, Text: "x", EnqueuedAt: now, NextRetryAt: now}, "")
+				} else {
+					err = s.PutManifest(ctx, rec)
+				}
+				if err != nil {
+					mu.Lock()
+					failures = append(failures, err.Error())
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	rows, err := s.ListLayerManifests(ctx, "t", "L", false)
+	must(t, err)
+	if len(failures) != 0 || len(rows) != rounds {
+		t.Errorf("concurrent identical puts: %d failures %v, %d rows; want none and %d rows", len(failures), failures, len(rows), rounds)
 	}
 }

@@ -895,7 +895,7 @@ func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, 
 			 signature, search_visibility, resources, deprecated_at, deleted_at, skill_raw, package_digest,
 			 attestation_outcome, attestation_failure, attestation_evaluated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
-		ON CONFLICT (tenant_id, artifact_id, version) DO NOTHING`,
+		ON CONFLICT DO NOTHING`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash,
 		rec.Type, rec.Description,
 		strings.Join(rec.Tags, "\n"),
@@ -934,15 +934,30 @@ func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, 
 	if pending == nil {
 		return nil
 	}
-	_, err = ex.ExecContext(ctx, `
+	return pgQueueVector(ctx, ex, rec, *pending)
+}
+
+// pgQueueVector writes the outbox row of rec's version as a new row: it
+// deletes the version's row of every layer and inserts one. The put calls it
+// only after it inserted or restored the manifest row in the same
+// transaction, which holds that row, so a second put of the version waits
+// for this one and then writes nothing. The delete and the insert name no
+// conflict target, so neither the primary key nor the transitional unique
+// index over tenant, artifact, and version can refuse the write.
+//
+// Spec: §4.7, §13.4 (Key migrations)
+func pgQueueVector(ctx context.Context, ex sqlExec, rec ManifestRecord, pending VectorPending) error {
+	if _, err := ex.ExecContext(ctx, `
+		DELETE FROM public.vector_pending WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
+		rec.TenantID, rec.ArtifactID, rec.Version); err != nil {
+		return err
+	}
+	_, err := ex.ExecContext(ctx, `
 		INSERT INTO public.vector_pending
-			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '')
-		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
-			layer = EXCLUDED.layer, text = EXCLUDED.text, enqueued_at = EXCLUDED.enqueued_at,
-			attempts = 0, next_retry_at = EXCLUDED.next_retry_at, last_error = '', held = FALSE`,
+			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, held)
+		VALUES ($1, $2, $3, $4, $5, $6, 0, $7, '', FALSE)`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
-		pending.EnqueuedAt.UTC(), pending.Attempts, pending.NextRetryAt.UTC())
+		pending.EnqueuedAt.UTC(), pending.NextRetryAt.UTC())
 	return err
 }
 

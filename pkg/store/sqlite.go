@@ -460,7 +460,7 @@ func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pe
 			 signature, search_visibility, resources, deprecated_at, deleted_at, package_digest,
 			 attestation_outcome, attestation_failure, attestation_evaluated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (tenant_id, artifact_id, version) DO NOTHING`,
+		ON CONFLICT DO NOTHING`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash,
 		rec.Type, rec.Description,
 		strings.Join(rec.Tags, "\n"),
@@ -500,15 +500,19 @@ func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pe
 	if pending == nil {
 		return nil
 	}
+	// The outbox row is written as a new row, with no conflict target, as
+	// pgQueueVector writes it.
+	if _, err := ex.ExecContext(ctx, `
+		DELETE FROM vector_pending WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
+		rec.TenantID, rec.ArtifactID, rec.Version); err != nil {
+		return err
+	}
 	_, err = ex.ExecContext(ctx, `
 		INSERT INTO vector_pending
-			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '')
-		ON CONFLICT (tenant_id, artifact_id, version) DO UPDATE SET
-			layer = excluded.layer, text = excluded.text, enqueued_at = excluded.enqueued_at,
-			attempts = 0, next_retry_at = excluded.next_retry_at, last_error = '', held = 0`,
+			(tenant_id, artifact_id, version, layer, text, enqueued_at, attempts, next_retry_at, last_error, held)
+		VALUES (?, ?, ?, ?, ?, ?, 0, ?, '', 0)`,
 		rec.TenantID, rec.ArtifactID, rec.Version, rec.Layer, []byte(pending.Text),
-		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano), pending.Attempts,
+		pending.EnqueuedAt.UTC().Format(time.RFC3339Nano),
 		pending.NextRetryAt.UTC().Format(time.RFC3339Nano))
 	return err
 }
