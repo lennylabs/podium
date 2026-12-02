@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/objectstore"
 	"github.com/lennylabs/podium/pkg/registry/core"
@@ -24,6 +25,7 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 	"github.com/lennylabs/podium/pkg/store/storetest"
 	"github.com/lennylabs/podium/pkg/vector"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // The retired-row fixtures. Each ID names the fixture it belongs to in the
@@ -408,9 +410,10 @@ func rtHTTP(t *testing.T, method, url, ifNoneMatch string, body []byte) (int, st
 	return resp.StatusCode, resp.Header.Get("ETag"), raw
 }
 
-// rtETag formats a stored row's content hash as its load_artifact ETag.
+// rtETag is the entity tag a version 2 load_artifact response that serves rec
+// carries (§7.2): the fixtures carry no attestation member.
 func rtETag(rec store.ManifestRecord) string {
-	return `"` + rec.ContentHash + `"`
+	return testharness.EntityTag(rec.ContentHash, rec.Layer, version.FormatArtifactRevision(rec.IngestedAt), version.DeliveryRecordV2)
 }
 
 // rtServer serves a registry over every fixture, retired by cause, through

@@ -212,7 +212,7 @@ Every response under `/v1/`, under `/scim/v2/`, and on the [`/objects/{key}` rou
 
 Under `no-cache`, a cache that belongs to the caller keeps a response only to revalidate it, and the registry evaluates the caller's visibility again before it answers `304`. A browser that kept a response therefore receives it again only while the caller is still entitled to it.
 
-`GET` and `HEAD` on `/objects/{key}` and a served [attestation bundle](#get-an-attestation) also carry an `ETag` that names their content: `"sha256:<key>"` for an object, and `"<digest>"` for a bundle. A request whose `If-None-Match` matches the tag is answered with `304` and no body after the visibility check, and with the route's not-found response when the caller fails it.
+`GET` and `HEAD` on `/objects/{key}` and a served [attestation bundle](#get-an-attestation) also carry an `ETag` that names their content: `"sha256:<key>"` for an object, and `"<digest>"` for a bundle. A request whose `If-None-Match` matches the tag is answered with `304` and no body after the visibility check, and with the route's not-found response when the caller fails it. A `load_artifact` response carries an entity tag that names the served copy, which [Revalidation](#revalidation) describes.
 
 [Sign-out](#post-v1uiauthsign-out) answers with `Clear-Site-Data: "cache"`, so the browser discards the responses it cached for the registry.
 
@@ -265,6 +265,7 @@ GET /v1/load_domain?path={path}&depth={n}
     {
       "id": "finance/ap/pay-invoice",
       "type": "skill",
+      "layer": "team-finance",
       "summary": "...",
       "source": "featured",
       "folded_from": "<canonical subpath; omitted when not folded>"
@@ -274,7 +275,7 @@ GET /v1/load_domain?path={path}&depth={n}
 }
 ```
 
-`note` is omitted when no reduction occurred.
+`note` is omitted when no reduction occurred. Each notable entry carries `layer`, the layer whose copy of the artifact the caller is served. An entry for a row that a release before layers were recorded stored carries no `layer`.
 
 **Errors.**
 
@@ -360,6 +361,7 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
       "id": "finance/close-reporting/run-variance-analysis",
       "type": "skill",
       "version": "1.2.0",
+      "layer": "team-finance",
       "score": 0.83,
       "frontmatter": "name: run-variance-analysis\ntype: skill\nversion: 1.2.0\n..."
     }
@@ -367,7 +369,7 @@ GET /v1/search_artifacts?query={q}&type={type}&tags={tag1},{tag2}&scope={path}&t
 }
 ```
 
-Each result's `frontmatter` is the frontmatter block of the artifact's served `ARTIFACT.md` document, as a string. For a skill with no `ARTIFACT.md`, it is the frontmatter block of the synthesized document that `load_artifact` serves for it, `---\ntype: skill\nversion: <version>\n---\n`, where `<version>` is the result's `version`. When the block cannot be read, the result carries no `frontmatter` key and is still returned.
+Each result's `frontmatter` is the frontmatter block of the artifact's served `ARTIFACT.md` document, as a string. For a skill with no `ARTIFACT.md`, it is the frontmatter block of the synthesized document that `load_artifact` serves for it, `---\ntype: skill\nversion: <version>\n---\n`, where `<version>` is the result's `version`. When the block cannot be read, the result carries no `frontmatter` key and is still returned. Each result carries `layer`, the layer whose copy of the artifact the caller is served, and a result for a row that a release before layers were recorded stored carries no `layer`.
 
 **Errors.**
 
@@ -386,7 +388,7 @@ Each result's `frontmatter` is the frontmatter block of the artifact's served `A
 Returns one artifact: its manifest, its bundled resources, and the integrity fields a consumer verifies.
 
 ```
-GET /v1/load_artifact?id={id}&version={v}&session_id={uuid}&as_admin={bool}
+GET /v1/load_artifact?id={id}&layer={layer}&version={v}&session_id={uuid}&as_admin={bool}
 ```
 
 **Authorization.** Any caller who can see the artifact. `as_admin` requires the admin role.
@@ -395,12 +397,65 @@ GET /v1/load_artifact?id={id}&version={v}&session_id={uuid}&as_admin={bool}
 
 | Parameter | Required | Description |
 |:--|:--|:--|
-| `id` | Yes | The artifact ID. |
+| `id` | Yes | The artifact ID, as a bare canonical ID. An `id` that holds `@` is refused with `400 registry.invalid_argument`, so a layer-qualified reference such as `finance/ap/pay-invoice@layer:team-finance@1.2.0` is sent as its parts: `id`, `layer`, and `version`. |
+| `layer` | No | The ID of the layer whose copy to load, in ordinary query encoding, such as `team%20finance` for the layer `team finance`. The version resolves over that layer's versions alone. An empty value is treated as absent, and an absent `layer` loads the copy of the caller's serving layer. [Layer-qualified loads](#layer-qualified-loads) describes the answer. |
 | `version` | No | The version to load. Defaults to `latest`. |
-| `session_id` | No | The session identifier, at most 256 bytes; a longer one is refused with `400 registry.invalid_argument`. The first `latest` lookup within a session is recorded and reused for subsequent same-id lookups in the session, so the host sees a consistent snapshot. The registry records the lookup under the caller's tenant, the caller's subject (or one anonymous caller for every unauthenticated request), and the `session_id`, so another caller that sends the same `session_id` does not reuse it. A recorded version is served only while it is visible to the caller. The registry keeps a bounded number of these records per tenant and drops one no load has used for a while, as `PODIUM_SESSION_PIN_LIMIT` and `PODIUM_SESSION_PIN_IDLE_TIMEOUT` set; a session whose record was dropped resolves `latest` again on its next load. |
+| `session_id` | No | The session identifier, at most 256 bytes; a longer one is refused with `400 registry.invalid_argument`. The first `latest` lookup within a session is recorded and reused for subsequent same-id lookups in the session, so the host sees a consistent snapshot. A load that names a `layer` neither reuses nor records the session's lookup. The registry records the lookup under the caller's tenant, the caller's subject (or one anonymous caller for every unauthenticated request), and the `session_id`, so another caller that sends the same `session_id` does not reuse it. A recorded version is served only while it is visible to the caller. The registry keeps a bounded number of these records per tenant and drops one no load has used for a while, as `PODIUM_SESSION_PIN_LIMIT` and `PODIUM_SESSION_PIN_IDLE_TIMEOUT` set; a session whose record was dropped resolves `latest` again on its next load. |
 | `as_admin` | No | `1` or `true` requests the admin diagnostic visibility override. |
 
-**Revalidation.** A `HEAD` request revalidates the consumer's resolution cache. The registry returns the resolved content hash in the `X-Podium-Content-Hash` header and the version in `X-Podium-Version`, with no body. A `GET` that carries a matching `If-None-Match` is answered `304 Not Modified`. The entity tag is the content-hash entity tag, `"<content_hash>"`, for a version that carries no attestation member, and `"<content_hash>+<fingerprint>"` for one that does, where the fingerprint is opaque. It is the same on a full response, a `HEAD`, and a `304`. Send back the entity tag the registry returned: a content-hash entity tag for a version that carries attestation members is answered with the full response. A load that returns a deprecation warning is the exception: its `HEAD` also carries the warning in the `X-Podium-Deprecation-Warning` header, and its `GET` is answered with the full response even when `If-None-Match` matches. The warning can change while the content hash stays the same, when a newer version is deprecated, so a cached copy cannot carry it.
+**Request headers.**
+
+| Header | Description |
+|:--|:--|
+| `X-Podium-Delivery-Record` | `3` requests a version 3 delivery record, which names the serving layer. Every other value, and an absent header, selects version 2. [Delivery record version](#delivery-record-version) describes both. |
+| `If-None-Match` | The entity tag of a cached response, for [revalidation](#revalidation). |
+
+#### Layer-qualified loads
+
+Several layers can hold an artifact with the same ID. A load that names a `layer` reads that layer's copy and resolves the version over that layer's versions alone. A pin that the layer's versions cannot meet is answered with `404 registry.not_found`, even when another layer the caller can see holds a matching version. Under `as_admin`, every layer of the tenant can be named, so an admin reaches another user's personal copy.
+
+A load that names a layer that does not exist, that the caller cannot see, or that was unregistered gets the answer of an artifact that does not exist: the same `404 registry.not_found` body, the same audit events, and no usage count. A caller therefore learns nothing about a layer it cannot see by naming it. A layer of another tenant reads as a layer that does not exist.
+
+Layer IDs are not secret. Layer registration answers differently for a taken ID, so keep confidential names out of layer IDs.
+
+#### Delivery record version
+
+The [delivery record](#verifying-a-response) exists in two versions. Version 3 also frames the serving layer, so a client that verifies a version 3 record knows which copy it received. Version 2 frames no layer. A request selects the version:
+
+| Request | Record version |
+|:--|:--|
+| `load_artifact` with `X-Podium-Delivery-Record: 3` | 3 |
+| `load_artifacts` whose body carries `"delivery_record": 3` | 3, for every item |
+| Every other request, including another header value or body value | 2 |
+
+A response, and each `ok` batch item, that carries a version 3 record carries `"delivery_record": 3`. A response or item that carries a version 2 record carries no `delivery_record` member. A party on the network path that removes the request header makes the registry serve version 2, which leaves the serving layer unattested.
+
+The consumers of this release, `podium-mcp`, `podium sync`, `podium verify`, and the language SDKs, send no `X-Podium-Delivery-Record` header and receive version 2 records.
+
+#### Revalidation
+
+A `HEAD` request revalidates the consumer's resolution cache. It carries no body and these headers:
+
+| Header | Value |
+|:--|:--|
+| `ETag` | The entity tag the `GET` of the same request carries, for the record version the request selects. |
+| `X-Podium-Content-Hash` | The content hash of the served version. |
+| `X-Podium-Version` | The served version. |
+| `X-Podium-Layer` | The serving layer. Absent for a row that a release before layers were recorded stored. |
+| `X-Podium-Artifact-Revision` | The time the registry stored the served version, in the form of `artifact_revision`. |
+
+A `GET` that carries a matching `If-None-Match` is answered `304 Not Modified`. The entity tag is `"<content_hash>+<fingerprint>"`, where the fingerprint covers the record version, the serving layer, `artifact_revision`, and the attestation members. It is the same on a full response, a `HEAD`, and a `304`. The fingerprint is opaque: send back the entity tag the registry returned rather than computing one.
+
+The tag changes, and a revalidation is answered with the full response, when any of these change:
+
+- The serving layer. Two layers whose copies of an ID share a content hash, such as a verbatim fork, never share a tag.
+- The time the registry stored the served version.
+- The record version: a record cached as version 2 and revalidated by a request for version 3 is answered with the full response, and so is the reverse.
+- A link or the served outcome of the [attestation members](#load_artifact).
+
+A tag of the form `"<content_hash>"`, which earlier releases published, matches no response, so a cache that holds one receives the full response once.
+
+A load that returns a deprecation warning is the exception: its `HEAD` also carries the warning in the `X-Podium-Deprecation-Warning` header, and its `GET` is answered with the full response even when `If-None-Match` matches. The warning can change while the content hash stays the same, when a newer version is deprecated, so a cached copy cannot carry it.
 
 **Response.**
 
@@ -409,6 +464,7 @@ GET /v1/load_artifact?id={id}&version={v}&session_id={uuid}&as_admin={bool}
   "id": "...",
   "type": "skill",
   "version": "1.2.0",
+  "layer": "team-finance",
   "content_hash": "sha256:...",
   "frontmatter": "---\ntype: skill\nversion: 1.2.0\n---\n<!-- Skill body lives in SKILL.md. -->\n",
   "manifest_body": "...",
@@ -418,6 +474,7 @@ GET /v1/load_artifact?id={id}&version={v}&session_id={uuid}&as_admin={bool}
   "large_resources": {
     "assets/model.bin": { "presigned_url": "...", "content_hash": "sha256:...", "size": 5242880 }
   },
+  "delivery_record": 3,
   "delivery_hash": "sha256:...",
   "delivery_signature": "...",
   "artifact_revision": "2025-01-01T00:00:00.000000Z",
@@ -435,7 +492,7 @@ GET /v1/load_artifact?id={id}&version={v}&session_id={uuid}&as_admin={bool}
 }
 ```
 
-The response carries these integrity and reference fields:
+The example answers a request that sent `X-Podium-Delivery-Record: 3`. The response carries these integrity and reference fields:
 
 - `frontmatter` is the served `ARTIFACT.md` document. For a skill with no `ARTIFACT.md`, it is a document the registry synthesizes with exactly these bytes, where `<version>` is the response's `version` and each line ends with a single line feed:
 
@@ -448,10 +505,12 @@ The response carries these integrity and reference fields:
   ```
 
   The registry does not store this document. `delivery_hash` covers it, and `content_hash` does not. A batch entry carries the same bytes. Read the version from the `version` member, because an authored `ARTIFACT.md` overlay may omit `version`.
+- `layer` names the serving layer: the layer the request named, or the caller's serving layer. It is absent for a row that a release before layers were recorded stored. A version 3 record frames it, and a version 2 record does not.
+- `delivery_record` is `3` when the response carries a version 3 record and absent for version 2.
 - `content_hash` names the stored artifact. It is the resolution-cache key, the `sync.lock` value, and the target of an `@sha256:` pin.
-- `delivery_hash` is a SHA-256 digest over the record this response delivers. The record covers the identity, version, type, content hash, sensitivity, ingest time, served `ARTIFACT.md` document, manifest body, `SKILL.md`, and each bundled resource's path and content hash. It is present on every response, for every artifact. The record is framed under the tag `podium/delivery-record/2`, so every verifying consumer and the registry must run matching releases, or every load fails with `materialize.content_hash_mismatch`.
+- `delivery_hash` is a SHA-256 digest over the record this response delivers. The record covers the identity, version, type, content hash, sensitivity, ingest time, served `ARTIFACT.md` document, manifest body, `SKILL.md`, and each bundled resource's path and content hash. A version 3 record also covers the serving layer. It is present on every response, for every artifact. The record is framed under the tag `podium/delivery-record/2` or `podium/delivery-record/3`, so a verifying consumer must frame the record version the response carries, or the load fails with `materialize.content_hash_mismatch`.
 - `delivery_signature` is the registry's signature over `delivery_hash`, minted per response with the registry-managed key. It is absent when the registry runs without a signing key. It is a registry-managed envelope whatever key model signed the artifact at ingest, so a consumer verifies it with the registry-managed verifier under its verification key set.
-- `artifact_revision` is the time the registry stored the served version, an RFC 3339 UTC timestamp with six fractional digits, such as `2025-01-01T00:00:00.000000Z`. `delivery_hash` covers it. It is present on every response and on every `ok` batch item, and it does not enter the entity tag.
+- `artifact_revision` is the time the registry stored the served version, an RFC 3339 UTC timestamp with six fractional digits, such as `2025-01-01T00:00:00.000000Z`. `delivery_hash` covers it. It is present on every response and on every `ok` batch item, and the entity tag covers it.
 - `package_digest` is the package digest that the registry stored for the served version, written `sha256:` followed by 64 lowercase hexadecimal digits. It covers the path and SHA-256 digest of every file of the package and the `type`, `sensitivity`, `deprecated`, and `replaced_by` values that the package's documents declare. Ingest stores it, and a registry start fills it once for each version stored before the registry computed it. It is absent for a version the registry holds no digest for, such as one a 0.7.0 process stored after that fill, until an ingest finds that version unchanged and stores its digest. `delivery_hash` does not cover it, and no consumer check reads it. A batch item does not carry it.
 
 **Attestation members.** The response carries the author attestation provenance of the served version in two members that `delivery_hash` does not cover. The registry asserts both, and no consumer check reads them.
@@ -488,9 +547,9 @@ When any inline resource is binary, the whole `resources` map is base64-encoded 
 
 | Code | When |
 |:--|:--|
-| `400 registry.invalid_argument` | `id` is missing. |
+| `400 registry.invalid_argument` | `id` is missing, or it holds `@`. |
 | `403 auth.forbidden` | `as_admin` was requested by a caller without the admin role. |
-| `404 registry.not_found` | The artifact does not exist, or the caller cannot see it. |
+| `404 registry.not_found` | The artifact does not exist, or the caller cannot see it. For a load that names a `layer`, also when the layer does not exist, the caller cannot see it, it was unregistered, or it holds no version of the artifact that meets `version`. |
 | `405 registry.method_not_allowed` | The method is other than `GET` or `HEAD`. |
 | `429 quota.materialize_rate_exceeded` | The tenant's materialization rate is exhausted. |
 | `500 materialize.signature_invalid`, `500 materialize.signature_missing`, `500 materialize.content_hash_mismatch` | The registry's stored-row admission check refused the row. See [Stored-row admission refusals](error-codes#stored-row-admission-refusals). |
@@ -515,13 +574,14 @@ When any inline resource is binary, the whole `resources` map is base64-encoded 
 A client that reads the HTTP API directly verifies a `load_artifact` response body, and each `ok` item of a `load_artifacts` response body, by the steps below. `podium-mcp`, server-source `podium sync`, and both language SDKs follow the same steps. A refusal in steps 1 to 6 is `materialize.content_hash_mismatch`.
 
 1. **JSON rule.** The body is valid UTF-8 JSON with no byte order mark, nests arrays and objects no deeper than 64 levels, and has an object at the top level, or an array of objects for a batch body. The top-level array or object is level 1. `NaN` and `Infinity` are not JSON and fail the rule. A `\u` escape of a UTF-16 surrogate is valid only as a high surrogate escape followed directly by a low surrogate escape. The depth and surrogate conditions apply to the whole text, including a member that a later member of the same name replaces. Of two members with one name, the later is used. A batch body that fails this rule refuses the whole call.
-2. **Members.** Read the record members by exact name:
+2. **Members.** Read `delivery_record` first. Verify the body as a version 3 record when it holds the number 3 and as a version 2 record when it is absent, and refuse a body whose `delivery_record` holds any other value. Then read the record members by exact name:
+   - For a version 3 record, `layer` as a string.
    - `id`, `version`, `type`, `content_hash`, `sensitivity`, `artifact_revision`, `frontmatter`, `manifest_body`, `skill_raw`, `delivery_hash`, and `delivery_signature` as strings.
    - `resources` as an object of strings, with the boolean `resources_base64`.
    - `large_resources` as an object of link objects, and `manifest_body_url` as a link object. A link object carries the strings `presigned_url` and `content_hash`.
    - A batch item's `resources` as an array of reference objects with the strings `path`, `content_hash`, `presigned_url`, and `inline`, and the boolean `inline_base64`.
 
-   Ignore every other member, including a member whose name differs only in letter case, `layer`, and a link's `size` and `content_type`. Treat `null` as absent, an absent string as empty, and an absent boolean as false. Refuse the body when a member has another JSON type, when a link's `presigned_url` is absent or empty, or when a batch reference has no `path`. A batch reference with a non-empty `presigned_url` is a link reference. Every other reference is an inline reference whose body is its `inline` value.
+   Ignore every other member, including a member whose name differs only in letter case, `layer` in a version 2 body, `overrides`, and a link's `size` and `content_type`. Treat `null` as absent, an absent string as empty, and an absent boolean as false. Refuse the body when a member has another JSON type, when a link's `presigned_url` is absent or empty, or when a batch reference has no `path`. A batch reference with a non-empty `presigned_url` is a link reference. Every other reference is an inline reference whose body is its `inline` value.
 3. **Base64.** Accept a base64 value only in canonical form: decoding it with the standard RFC 4648 alphabet and re-encoding the bytes with `=` padding reproduces the value exactly. A line break, whitespace, a URL-safe character, missing padding, or a non-zero pad bit is refused. Every `resources` value is base64 when `resources_base64` is true. An inline reference's `inline` value is base64 when its `inline_base64` is true.
 4. **Paths.** Compare resource paths as the bytes of their UTF-8 encoding, without normalization. Refuse a `load_artifact` body whose `resources` and `large_resources` name the same path. Refuse a batch item whose `resources` array names a path more than once.
 5. **Record.** Build the record from the members of step 2.
@@ -531,7 +591,7 @@ A client that reads the HTTP API directly verifies a `load_artifact` response bo
    - When the body carries `manifest_body_url`, fetch the document and check it by step 6. Place its bytes in `skill_raw` for a skill, and in `frontmatter` for every other type. Batch items carry no `manifest_body_url`.
    - Derive the manifest body from the same bytes. The document opens with `---`, an optional CR, and an LF. The frontmatter closes at the earliest later CR-optional LF followed by `---`. The body is every byte after that closing `---`, with leading CR and LF characters removed. A document that does not open and close this way has an empty body.
 6. **Bodies.** Check each body fetched through a link, and the decoded body of each inline batch reference, before returning or writing it. `sha256:` and the lowercase hexadecimal digest of the body must equal the `content_hash` as an exact string. A link or reference with an empty `content_hash` is not checked here. For a large resource or a batch reference, that empty value is the hash the record frames, so step 7 refuses it. A `manifest_body_url` document is framed into the record itself, so step 7 still covers its bytes.
-7. **Compare and verify.** Serialize the record in the order and framing the specification fixes under the tag `podium/delivery-record/2`. Compare `sha256:` and the lowercase hexadecimal digest with `delivery_hash` as exact strings. An absent or empty `delivery_hash`, or any difference including letter case, is refused with `materialize.content_hash_mismatch`. Then apply the signature policy to `delivery_signature`. Decode the envelope by the envelope rule below only when the policy verifies a signature. The `never` policy decodes and checks nothing, including a signature the response carries.
+7. **Compare and verify.** Serialize the record in the order and framing the specification fixes, under the tag `podium/delivery-record/2` for a version 2 record. A version 3 record is framed under the tag `podium/delivery-record/3`, with the layer framed after the identity and an absent layer framed as a zero-length value. Compare `sha256:` and the lowercase hexadecimal digest with `delivery_hash` as exact strings. An absent or empty `delivery_hash`, or any difference including letter case, is refused with `materialize.content_hash_mismatch`. Then apply the signature policy to `delivery_signature`. Decode the envelope by the envelope rule below only when the policy verifies a signature. The `never` policy decodes and checks nothing, including a signature the response carries.
 
 ##### The `delivery_signature` envelope
 
@@ -571,7 +631,9 @@ POST /v1/artifacts:batchLoad
     "finance/close-reporting/policy-doc"
   ],
   "session_id": "...",
-  "version_pins": { "finance/close-reporting/policy-doc": "1.0.0" }
+  "version_pins": { "finance/close-reporting/policy-doc": "1.0.0" },
+  "layer_pins": { "finance/close-reporting/run-variance-analysis": "team-finance" },
+  "delivery_record": 3
 }
 ```
 
@@ -580,6 +642,8 @@ POST /v1/artifacts:batchLoad
 | `ids` | The artifact IDs to load. Hard cap: 50 IDs per batch. |
 | `session_id` | The session identifier, at most 256 bytes. A longer one is refused with `400 registry.invalid_argument`. |
 | `version_pins` | A map of artifact ID to the version to load. |
+| `layer_pins` | A map of artifact ID to the ID of the layer whose copy to load, as the `layer` parameter of [`load_artifact`](#layer-qualified-loads) names it. An ID the map does not name, or maps to an empty string, loads the copy of the caller's serving layer. An ID appears once in `ids`, so one batch loads one copy of an ID. |
+| `delivery_record` | `3` requests a version 3 [delivery record](#delivery-record-version) for every item. Every other value, and an absent member, selects version 2 without refusing the request. |
 
 **Response.** An array of per-item envelopes. Each item has its own `status` (`ok` or `error`) and either the manifest payload or an error envelope.
 
@@ -589,6 +653,8 @@ POST /v1/artifacts:batchLoad
     "id": "finance/close-reporting/run-variance-analysis",
     "status": "ok",
     "version": "1.2.0",
+    "layer": "team-finance",
+    "delivery_record": 3,
     "content_hash": "sha256:...",
     "manifest_body": "...",
     "sensitivity": "low",
@@ -607,13 +673,13 @@ POST /v1/artifacts:batchLoad
 
 Each entry of an item's `resources` array carries `path` and `content_hash`. It also carries either `presigned_url` or, for a resource the registry holds inline, `inline`, with `inline_base64: true` when the bytes are not valid UTF-8. On a deployment with an object store, a resource at or below the inline cutoff arrives in `inline`. Only a resource the registry read from object storage carries a `presigned_url`.
 
-Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revision`, composed and signed by the same code as the `load_artifact` response, so both endpoints serve one delivery hash per artifact. Each `ok` item also carries `sensitivity`, absent when the artifact declares none, so a client rebuilds the item's delivery record from the item alone. Each `ok` item carries the `attestations` and `attestation_outcome` members of the `load_artifact` response, and no `package_digest`.
+Each `ok` item carries `delivery_hash`, `delivery_signature`, and `artifact_revision`, composed and signed by the same code as the `load_artifact` response, so both endpoints serve one delivery hash per artifact. Each `ok` item also carries `sensitivity`, absent when the artifact declares none, so a client rebuilds the item's delivery record from the item alone. Each `ok` item carries the `attestations` and `attestation_outcome` members of the `load_artifact` response, and no `package_digest`. Each `ok` item carries `layer`, the serving layer, whichever record version it carries, absent for a row that a release before layers were recorded stored, and `"delivery_record": 3` when it carries a version 3 record.
 
 **Errors.** The batch status stays `200` when individual items fail. Item-level codes:
 
 | Item code | When |
 |:--|:--|
-| `visibility.denied` | The caller cannot see the artifact. The response does not reveal whether the artifact exists in some hidden layer. |
+| `visibility.denied` | The caller cannot see the artifact. The response does not reveal whether the artifact exists in some hidden layer. An item whose `layer_pins` entry names a layer that does not exist, that the caller cannot see, or that was unregistered gets the same item. |
 | `quota.materialize_rate_exceeded` | The materialization rate refused the item. The item carries `retryable: true`. |
 | `materialize.signature_invalid`, `materialize.signature_missing`, `materialize.content_hash_mismatch` | The registry's [stored-row admission check](error-codes#stored-row-admission-refusals) refused the row. The item carries `retryable: false`. |
 | `registry.unavailable` | A dependency of the registry, such as the metadata store, failed while loading the item. The item carries `retryable: true`. |
@@ -626,6 +692,7 @@ A request rejected as a whole, such as one with more than 50 IDs or with an empt
 **Notes.**
 
 - **Rate accounting.** Each item counts as one load against the materialization rate of the caller's tenant, the budget `load_artifact` also draws on. Items are charged in request order whatever their outcome, so an item that comes back with `visibility.denied` is charged. When the rate refuses an item, that item and every later item come back as `status: "error"` with `quota.materialize_rate_exceeded`. They are not loaded or charged, and the items before them are served as usual. A request rejected as a whole is not charged.
+- **Session consistency.** With `session_id`, the first `latest` item of an ID that has no `layer_pins` entry records the resolved version for the rest of the batch and the session. An item whose ID has a `layer_pins` entry neither reuses nor records it.
 - **SDK verification.** Both language SDKs verify each `ok` item by the [verification procedure](#verifying-a-response). They return an item that fails it with `status: "error"` and the failure's code, while the other items load.
 - **MCP.** The MCP server does not call this endpoint and performs no startup cache warm-up. The endpoint is not exposed as an MCP meta-tool, because bulk loading is a programmatic-runtime concern.
 

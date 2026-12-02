@@ -116,8 +116,8 @@ func TestLoadArtifact_NoDeliverySignerServesTheHashAlone(t *testing.T) {
 
 // Spec: §7.2, §7.6.2, §4.7.10 — the single load and the batch entry serve the
 // same artifact_revision in the §7.2.1 layout and the same delivery_hash over
-// it, the response ETag stays the content-hash validator, and a batch error
-// entry carries no revision key.
+// it, the response entity tag covers that revision, and a batch error entry
+// carries no revision key.
 func TestLoadArtifact_ServesTheArtifactRevisionOnBothPaths(t *testing.T) {
 	t.Parallel()
 	ts := deliveryServer(t, nil)
@@ -134,8 +134,8 @@ func TestLoadArtifact_ServesTheArtifactRevisionOnBothPaths(t *testing.T) {
 	if err != nil || version.FormatArtifactRevision(parsed) != single.ArtifactRevision {
 		t.Errorf("artifact_revision = %q, want the canonical §7.2.1 layout (%v)", single.ArtifactRevision, err)
 	}
-	if got, want := resp.Header.Get("ETag"), `"`+single.ContentHash+`"`; got != want {
-		t.Errorf("ETag = %q, want the content-hash validator %q", got, want)
+	if got, want := resp.Header.Get("ETag"), testharness.EntityTag(single.ContentHash, single.Layer, single.ArtifactRevision, version.DeliveryRecordV2); got != want {
+		t.Errorf("ETag = %q, want %q", got, want)
 	}
 	batch, err := http.Post(ts.URL+"/v1/artifacts:batchLoad", "application/json",
 		strings.NewReader(`{"ids":["team/plain","team/absent"]}`))

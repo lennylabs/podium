@@ -19,15 +19,18 @@ func WithDeliverySigner(p sign.Provider) Option {
 }
 
 // deliveryRecordOf builds the §4.7.10 delivery record of an admitted load
-// result. Every value is the one the response serves before the manifest-body
-// channel moves the document out of line, and each resource contributes the
-// content hash its ref carries rather than its body, so composing the record
-// reads nothing from object storage.
+// result in the record version the request selected. Every value is the one
+// the response serves before the manifest-body channel moves the document out
+// of line, and each resource contributes the content hash its ref carries
+// rather than its body, so composing the record reads nothing from object
+// storage. A version 3 record frames the serving layer.
 //
 // Spec: §4.7.10.
-func deliveryRecordOf(res *core.LoadArtifactResult) version.DeliveryRecord {
+func deliveryRecordOf(res *core.LoadArtifactResult, recordVersion int) version.DeliveryRecord {
 	rec := version.DeliveryRecord{
+		RecordVersion:    recordVersion,
 		ID:               res.ID,
+		Layer:            res.Layer,
 		Version:          res.Version,
 		Type:             res.Type,
 		ContentHash:      res.ContentHash,
@@ -44,13 +47,14 @@ func deliveryRecordOf(res *core.LoadArtifactResult) version.DeliveryRecord {
 	return rec
 }
 
-// attestDelivery returns the delivery hash of res and, under a configured
-// signer, its signature. It runs only over a result core.LoadArtifact admitted,
-// so the registry countersigns only rows §13.4 stored-row admission passed.
+// attestDelivery returns the delivery hash of res in the record version the
+// request selected and, under a configured signer, its signature. It runs only
+// over a result core.LoadArtifact admitted, so the registry countersigns only
+// rows §13.4 stored-row admission passed.
 //
 // Spec: §4.7.10.
-func (s *Server) attestDelivery(ctx context.Context, res *core.LoadArtifactResult) (hash, signature string, err error) {
-	hash = version.DeliveryHash(deliveryRecordOf(res))
+func (s *Server) attestDelivery(ctx context.Context, res *core.LoadArtifactResult, recordVersion int) (hash, signature string, err error) {
+	hash = version.DeliveryHash(deliveryRecordOf(res, recordVersion))
 	if s.deliverySigner == nil {
 		return hash, "", nil
 	}

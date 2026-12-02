@@ -7,8 +7,9 @@ import (
 )
 
 // spec: §7.6.1 — `podium search --json` emits each result as
-// {id, type, version, score, frontmatter} with frontmatter as a parsed object,
-// not the raw ---fenced--- string. Regression for the descriptor-name gap.
+// {id, type, version, layer, score, frontmatter} with frontmatter as a parsed
+// object, not the raw ---fenced--- string, and layer as the serving layer the
+// registry names. Regression for the descriptor-name gap.
 func TestReadCLI_SearchJSONSchema(t *testing.T) {
 	ts := newRegistryStub(t, map[string]any{
 		"/v1/search_artifacts": map[string]any{
@@ -19,6 +20,7 @@ func TestReadCLI_SearchJSONSchema(t *testing.T) {
 					"id":          "team/variance-helper",
 					"type":        "skill",
 					"version":     "1.0.0",
+					"layer":       "team-finance",
 					"score":       0.83,
 					"description": "compute variance",
 					"frontmatter": "---\ntype: skill\nname: variance-helper\ndescription: compute variance\n---\n",
@@ -38,6 +40,7 @@ func TestReadCLI_SearchJSONSchema(t *testing.T) {
 			ID          string         `json:"id"`
 			Type        string         `json:"type"`
 			Version     string         `json:"version"`
+			Layer       string         `json:"layer"`
 			Score       float64        `json:"score"`
 			Frontmatter map[string]any `json:"frontmatter"`
 		} `json:"results"`
@@ -52,7 +55,7 @@ func TestReadCLI_SearchJSONSchema(t *testing.T) {
 		t.Fatalf("results len = %d, want 1", len(got.Results))
 	}
 	r := got.Results[0]
-	if r.ID != "team/variance-helper" || r.Type != "skill" || r.Version != "1.0.0" {
+	if r.ID != "team/variance-helper" || r.Type != "skill" || r.Version != "1.0.0" || r.Layer != "team-finance" {
 		t.Errorf("scalar fields wrong: %+v", r)
 	}
 	if r.Score != 0.83 {

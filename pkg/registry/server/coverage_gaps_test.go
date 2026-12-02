@@ -141,21 +141,6 @@ func TestInlineBytes_InlineThenObjectStoreThenError(t *testing.T) {
 	})
 }
 
-// contentHashETag formats a resolved content hash as a strong HTTP ETag (a
-// quoted opaque string). An empty hash yields an empty ETag so the caller
-// skips the header rather than emitting an empty quoted string.
-//
-// Spec: §12
-func TestContentHashETag_EmptyVsQuoted(t *testing.T) {
-	t.Parallel()
-	if got := contentHashETag(""); got != "" {
-		t.Errorf("empty hash: got %q, want empty string", got)
-	}
-	if got := contentHashETag("sha256:abc"); got != `"sha256:abc"` {
-		t.Errorf("got %q, want %q", got, `"sha256:abc"`)
-	}
-}
-
 // presignResource builds a §7.2 large-resource link. With no object store it
 // returns an error naming the resource. With a store it presigns the bare
 // content-hash key and copies the ref's hash, size, and content type onto the

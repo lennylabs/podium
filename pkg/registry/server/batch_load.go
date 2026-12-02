@@ -11,6 +11,7 @@ import (
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // BatchLoadCap is the §7.6.2 hard cap on batch size. Larger
@@ -28,6 +29,38 @@ type BatchLoadRequest struct {
 	IDs         []string          `json:"ids"`
 	SessionID   string            `json:"session_id,omitempty"`
 	VersionPins map[string]string `json:"version_pins,omitempty"`
+	// LayerPins maps an ID to the raw ID of the layer whose copy its entry
+	// loads (§4.6 Layer-qualified reads). An ID it does not name, and an ID
+	// it maps to the empty string, load the copy of the caller's serving
+	// layer.
+	LayerPins map[string]string `json:"layer_pins,omitempty"`
+	// DeliveryRecord selects the delivery record version of every entry: the
+	// number 3 selects version 3, and every other value, an absent member
+	// included, selects version 2 without refusing the request. It is kept
+	// raw so that a value of another JSON type selects version 2 rather than
+	// failing the decode.
+	DeliveryRecord json.RawMessage `json:"delivery_record,omitempty"`
+}
+
+// bodyRecordVersion returns the delivery record version a batch request
+// selects with its delivery_record member: version 3 for the number 3 and
+// version 2 for every other value, an absent member included.
+//
+// Spec: §7.2 (Delivery record version), §7.6.2
+func bodyRecordVersion(raw json.RawMessage) int {
+	var n float64
+	if json.Unmarshal(raw, &n) == nil && n == version.DeliveryRecordV3 {
+		return version.DeliveryRecordV3
+	}
+	return version.DeliveryRecordV2
+}
+
+// batchItem is what one entry of a batch request asks for beyond its ID.
+type batchItem struct {
+	version       string
+	layer         string
+	sessionID     string
+	recordVersion int
 }
 
 // BatchLoadEnvelope is one per-item response. Status is "ok" or
@@ -55,10 +88,19 @@ type BatchLoadEnvelope struct {
 	// configured. Every other resource travels as a presigned_url the SDK
 	// fetches concurrently afterward, per the §7.6.2 wire example
 	// {path, presigned_url, content_hash}.
-	Resources          []BatchResource `json:"resources,omitempty"`
-	Deprecated         bool            `json:"deprecated,omitempty"`
-	ReplacedBy         string          `json:"replaced_by,omitempty"`
-	DeprecationWarning string          `json:"deprecation_warning,omitempty"`
+	Resources []BatchResource `json:"resources,omitempty"`
+	// Layer names the serving layer of an ok entry, whichever record version
+	// it carries, and is absent when the served row records no layer. A
+	// version 3 record frames it.
+	//
+	// Spec: §7.6.2 (Delivery record)
+	Layer string `json:"layer,omitempty"`
+	// DeliveryRecord is 3 on an ok entry that carries a version 3 record and
+	// absent on one that carries version 2 (§7.2 Delivery record version).
+	DeliveryRecord     int    `json:"delivery_record,omitempty"`
+	Deprecated         bool   `json:"deprecated,omitempty"`
+	ReplacedBy         string `json:"replaced_by,omitempty"`
+	DeprecationWarning string `json:"deprecation_warning,omitempty"`
 	// DeliveryHash and DeliverySignature are the §4.7.10 attestation of the
 	// record this envelope delivers, composed and signed by the same code as
 	// the single-load response, so both paths serve one digest per artifact.
@@ -125,6 +167,7 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.identity(r)
+	recordVersion := bodyRecordVersion(req.DeliveryRecord)
 	admitted := admitPrefix(len(req.IDs), func() bool { return s.allowMaterialize(r.Context()) })
 	out := make([]BatchLoadEnvelope, 0, len(req.IDs))
 	for i, artifactID := range req.IDs {
@@ -132,7 +175,12 @@ func (s *Server) handleBatchLoad(w http.ResponseWriter, r *http.Request) {
 			out = append(out, BatchLoadEnvelope{ID: artifactID, Status: "error", Error: materializeQuotaEnvelope()})
 			continue
 		}
-		out = append(out, s.loadOneForBatch(r.Context(), id, artifactID, req.VersionPins[artifactID], req.SessionID))
+		out = append(out, s.loadOneForBatch(r.Context(), id, artifactID, batchItem{
+			version:       req.VersionPins[artifactID],
+			layer:         req.LayerPins[artifactID],
+			sessionID:     req.SessionID,
+			recordVersion: recordVersion,
+		}))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -160,10 +208,17 @@ func admitPrefix(n int, allow func() bool) int {
 	return n
 }
 
-func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifactID, version, sessionID string) BatchLoadEnvelope {
+// loadOneForBatch loads one batch entry. An entry whose ID has a layer_pins
+// value reads that layer's copy, resolves within it, and neither reuses nor
+// records the session's pin; an entry that cannot be loaded answers alike
+// whether the layer it names is missing or hidden.
+//
+// Spec: §7.6.2, §4.6 (Layer-qualified reads)
+func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifactID string, item batchItem) BatchLoadEnvelope {
 	res, err := s.core.LoadArtifact(ctx, id, artifactID, core.LoadArtifactOptions{
-		Version:   version,
-		SessionID: sessionID,
+		Version:   item.version,
+		Layer:     item.layer,
+		SessionID: item.sessionID,
 	})
 	if err != nil {
 		return BatchLoadEnvelope{
@@ -182,6 +237,7 @@ func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifac
 		ManifestBody:       res.ManifestBody,
 		Frontmatter:        string(res.Frontmatter),
 		SkillRaw:           string(res.SkillRaw),
+		Layer:              res.Layer,
 		Deprecated:         res.Deprecated,
 		ReplacedBy:         res.ReplacedBy,
 		DeprecationWarning: res.DeprecationWarning,
@@ -189,9 +245,12 @@ func (s *Server) loadOneForBatch(ctx context.Context, id layer.Identity, artifac
 		Attestations:       res.Attestations,
 		AttestationOutcome: res.AttestationOutcome,
 	}
+	if item.recordVersion == version.DeliveryRecordV3 {
+		env.DeliveryRecord = item.recordVersion
+	}
 	// Spec: §4.7.10 — the batch entry carries the attestation the single-load
 	// response carries for the same admitted result.
-	deliveryHash, deliverySig, err := s.attestDelivery(ctx, res)
+	deliveryHash, deliverySig, err := s.attestDelivery(ctx, res, item.recordVersion)
 	if err != nil {
 		return BatchLoadEnvelope{
 			ID:     artifactID,
