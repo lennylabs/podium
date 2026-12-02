@@ -322,8 +322,8 @@ These variables tune the outbox through which a managed backend receives vectors
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS` | integer | `5` | Interval between drain passes. |
-| `PODIUM_VECTOR_OUTBOX_BATCH` | integer | `50` | Rows drained per pass. |
+| `PODIUM_VECTOR_OUTBOX_INTERVAL_SECONDS` | integer | `5` | Interval between drain passes. On Pinecone, Weaviate Cloud, and Qdrant Cloud each pass first takes entries of the re-key work list of the key migration `vector-keys-1`. |
+| `PODIUM_VECTOR_OUTBOX_BATCH` | integer | `50` | Rows drained per pass, and entries of the re-key work list taken per pass. |
 | `PODIUM_VECTOR_OUTBOX_LAG_DEPTH` | integer | `100` | Outbox depth at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
 | `PODIUM_VECTOR_OUTBOX_LAG_AGE_SECONDS` | integer | `300` | Age of the oldest row at which the registry records `vector.outbox_lagging`. Rows held for an unregistered layer are not counted. |
 
@@ -331,7 +331,6 @@ This variable bounds the vector backend reads of one search, on every vector bac
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_VECTOR_LAYER_CHECK_INTERVAL_SECONDS` | integer | `300` | The interval at which the registry repeats a check for vectors written without a layer that could not answer, on Pinecone, Qdrant Cloud, and Weaviate Cloud, and a repair of such vectors that failed, on pgvector and sqlite-vec. Search in the tenant reports degraded until the check answers. A value that is not a positive integer, `0` included, refuses the start with `config.invalid`. |
 | `PODIUM_VECTOR_SEARCH_MAX_ROWS` | integer | `1000` | The most vector rows one `search_artifacts` or `search_domains` call reads, across the requests it makes while it widens its window. A value that is not a positive integer, `0` included, refuses the start with `config.invalid`. |
 
 ## Signing
@@ -469,7 +468,7 @@ This setting is an environment variable only. A value that does not parse, or th
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|
-| `PODIUM_SHUTDOWN_TIMEOUT` | duration | `15s` | Longest a stopping registry drains the requests in flight, waits for the ingest cycles that trust policy changes requested, and waits for the work it runs in the background that writes its stores, each in turn, such as the store retention sweep, the vector layer repair, the vector outbox drain, the semantic overlap startup pass and sweep, the usage flush and retention pass, the retry of the unserved-row pass, and webhook deliveries. Webhook deliveries are not cancelled when the shutdown begins: they run until the deadline, the open debounce windows are delivered when the wait begins, and a delivery still unfinished at the deadline is cancelled and logged. The wait for the background work ends one deadline after the earlier of the start of that wait and the first work the retention sweep does after the shutdown stopped it, and that work ends by the same time. When the wait ends at the deadline with work still running, the registry logs a line that starts with `shutdown: stopped waiting` and names it. A call that work still makes fails once the registry closes its stores on SQLite, Postgres, sqlite-vec, and pgvector; on Pinecone, Weaviate Cloud, and Qdrant Cloud it continues until its own deadline or until the process exits. |
+| `PODIUM_SHUTDOWN_TIMEOUT` | duration | `15s` | Longest a stopping registry drains the requests in flight, waits for the ingest cycles that trust policy changes requested, and waits for the work it runs in the background that writes its stores, each in turn, such as the store retention sweep, the vector outbox drain and the vector re-key drain it runs, the semantic overlap startup pass and sweep, the usage flush and retention pass, the retry of the unserved-row pass, and webhook deliveries. Webhook deliveries are not cancelled when the shutdown begins: they run until the deadline, the open debounce windows are delivered when the wait begins, and a delivery still unfinished at the deadline is cancelled and logged. The wait for the background work ends one deadline after the earlier of the start of that wait and the first work the retention sweep does after the shutdown stopped it, and that work ends by the same time. When the wait ends at the deadline with work still running, the registry logs a line that starts with `shutdown: stopped waiting` and names it. A call that work still makes fails once the registry closes its stores on SQLite, Postgres, sqlite-vec, and pgvector; on Pinecone, Weaviate Cloud, and Qdrant Cloud it continues until its own deadline or until the process exits. |
 
 ## Quotas
 

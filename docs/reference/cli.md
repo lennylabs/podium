@@ -1651,7 +1651,7 @@ The registry loads the key file once, at start, so a running registry picks a ro
 
 ### `podium admin layer-keys`
 
-Runs every part of the per-layer key migrations that the store lacks, in order, and exits without binding a listen address. The same command runs as `podium-server layer-keys migrate`, which is the form the container image carries and the form the chart's migrate Job runs in its `layer-keys` mode. It reads the configuration a registry start reads. [Rollback floor for per-layer keys](../deployment/operations/upgrade-notes#rollback-floor-for-per-layer-keys) gives the upgrade procedure: stop every registry process of the previous release and back up the store before the first run.
+Runs every part of the per-layer key migrations that the store lacks, `layer-keys-1` and then `vector-keys-1`, in order, and exits without binding a listen address. The same command runs as `podium-server layer-keys migrate`, which is the form the container image carries and the form the chart's migrate Job runs in its `layer-keys` mode. It reads the configuration a registry start reads and opens the configured vector backend, whose vectors `vector-keys-1` moves to their per-layer keys; a configured pgvector or sqlite-vec backend that does not open fails the run. [Rollback floor for per-layer keys](../deployment/operations/upgrade-notes#rollback-floor-for-per-layer-keys) gives the upgrade procedure: stop every registry process of the previous release and back up the store before the first run.
 
 ```
 podium admin layer-keys migrate
