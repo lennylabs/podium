@@ -2,8 +2,8 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft for sign-off, revision 13 |
-| Date | 2026-12-01 |
+| Status | Draft for sign-off, revision 14 |
+| Date | 2026-12-02 |
 | Branch | `design/same-id-layer-reuse` |
 | Decision | Option B, chosen on 2026-11-30, for every pair of layers. Rollback by backup restore only, with no downgrade command, decided on 2026-12-01 ([OQ-7](#oq-7-rollback)). Every other question of [Decisions](#decisions) was decided on 2026-12-01; the admin signal and control of [OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides) is dropped. |
 | Replaces | Proposal 0064 decision D-2, the takeover of PR #302, and the stopgaps of PR #308 |
@@ -24,6 +24,14 @@ The key change makes 0.8.0 a rollback floor. The operator stops every 0.7.0 proc
 PR #302, PR #308, PR #314, and PR #318 are unreleased: `CHANGELOG.md` lists them under `[Unreleased]`, and `internal/buildinfo/buildinfo.go` holds `Version = "0.7.0"`. When this design lands in 0.8.0, the takeover, the stopgaps, and the PR #314 background vector repair never ship, and the upgrade path that matters is the one from 0.7.0.
 
 Every question that earlier revisions left open was decided on 2026-12-01 and is recorded under [Decisions](#decisions). The design ships no admin control over personal copies: it has no layer key that blocks them, no admin shadow report, and no shadow audit event ([OQ-17](#oq-17-admin-signal-and-control-over-personal-overrides)).
+
+## Changes in revision 14
+
+Revision 14 corrects three errata that PR 6 and PR 7 recorded. The spec is authoritative.
+
+- **D6 and OQ-11, the consumer rule.** A consumer requires delivery record version 3 on every response when its `require_layer_verification` setting is `true` (§4.7.10 *Layer verification setting*), rather than when its `min_server_version` is `0.8.0` or later. The setting is `false` by default and independent of `min_server_version`, and 0.9.0 requires version 3 on every response and removes the setting (issue #345).
+- **D6, the framed value count.** Version 3 frames 11 fixed values and version 2 frames 10, each plus 2 per resource.
+- **D10, neighbour crowding.** The table of pre-existing channels lists the overlap computation's top-N neighbours, which are chosen across the tenant before visibility applies.
 
 ## Changes in revision 13
 
@@ -586,15 +594,15 @@ Authored references stay bare IDs with optional pins, because a layer ID is depl
 
 **HEAD revalidation.** A `HEAD` carries the full entity tag in `ETag`, computed for the record version that the request asked for, beside the `X-Podium-*` headers. podium-mcp keeps a cached record on a `HEAD` only when that tag equals the tag stored with the cached record, which covers the content hash, the layer, the ingest time, `overrides`, the record version, and the attestation members. Any difference is a miss and a full `GET`, so the layer-change log line of [D12](#d12-mid-session-changes-and-revision-marks) fires on the record that podium-mcp delivers.
 
-**Delivery record version 3.** The record gains the layer under the tag `podium/delivery-record/3`. The serialization frames the tag, the ID, the layer, the version, and the remaining fields as version 2 frames them. A row with an empty layer frames a zero-length value. Version 3 frames 12 fixed values plus 2 per resource, against 11 plus 2 per resource in version 2, and the parity argument in the `DeliveryHash` comment is re-derived for that count.
+**Delivery record version 3.** The record gains the layer under the tag `podium/delivery-record/3`. The serialization frames the tag, the ID, the layer, the version, and the remaining fields as version 2 frames them. A row with an empty layer frames a zero-length value. Version 3 frames 11 fixed values plus 2 per resource, against 10 plus 2 per resource in version 2, and the parity argument in the `DeliveryHash` comment is re-derived for that count.
 
 **Negotiation.** A client requests version 3 with the request header `X-Podium-Delivery-Record: 3` on `load_artifact`, or the body member `delivery_record: 3` on `artifacts:batchLoad`. The registry serves version 3 to such a request and version 2 to every other request, and it marks a version 3 response with `delivery_record: 3`. Consumers apply three rules:
 
 - A consumer that names a layer requests version 3 and refuses a version 2 response with `materialize.request_mismatch`, `details.constraint: "delivery_record"`, `details.served: 2`, and `details.required: 3`. The message says that the registry serves no layer-qualified load and runs a release before 0.8.0. `details.constraint: "layer"` is reserved for a version 3 record whose layer differs from the requested one.
-- A consumer whose configured `min_server_version` (§7.5.2) is `0.8.0` or later requires version 3 on every response.
+- A consumer whose `require_layer_verification` setting is `true` (§4.7.10 *Layer verification setting*) requires version 3 on every response. The setting is `false` by default. The MCP server, `podium sync`, `podium verify <artifact>`, a §7.8 render, and the language SDKs resolve it from their own configuration, then `PODIUM_REQUIRE_LAYER_VERIFICATION`, then `defaults.require_layer_verification`. It is independent of `min_server_version` (§7.5.2), and 0.9.0 requires version 3 on every response and removes the setting (issue #345).
 - Every other 0.8.0 consumer requests version 3 and accepts version 2, which a 0.7.0 registry sends because it ignores the header.
 
-A 0.7.0 consumer sends no header and keeps receiving version 2. A party on the network path that strips the header downgrades the response to version 2, which leaves the layer unverified, as it is today. A consumer that names a layer or sets `min_server_version` is not exposed to that downgrade ([OQ-11](#oq-11-the-delivery-record-version)). A 0.7.0 podium-mcp keeps one revision mark per ID, so against a registry that serves several copies of an ID it can refuse a legitimate move to a lower layer's older copy with `materialize.stale_resolution`; the upgrade notes name the remedy, `podium cache reset-revisions <id>` or an upgrade of podium-mcp.
+A 0.7.0 consumer sends no header and keeps receiving version 2. A party on the network path that strips the header downgrades the response to version 2, which leaves the layer unverified, as it is today. A consumer that names a layer or sets `require_layer_verification` to `true` is not exposed to that downgrade ([OQ-11](#oq-11-the-delivery-record-version)). A 0.7.0 podium-mcp keeps one revision mark per ID, so against a registry that serves several copies of an ID it can refuse a legitimate move to a lower layer's older copy with `materialize.stale_resolution`; the upgrade notes name the remedy, `podium cache reset-revisions <id>` or an upgrade of podium-mcp.
 
 ### D7. Vectors
 
@@ -687,6 +695,7 @@ Pre-existing channels that this design leaves unchanged:
 - The storage quota check at ingest compares a tenant-wide total, so its outcome moves with content in hidden layers. It reveals an amount and names no ID.
 - The filesystem object store returns early when a key exists (`Filesystem.Put` in `pkg/objectstore/filesystem.go`), so an upload of bytes that any tenant already stored takes less time. Guessing an object requires its exact bytes.
 - Layer registration answers `403` for a taken layer ID and `201` for an unused one ([OQ-16](#oq-16-layer-ids-as-a-registration-oracle)).
+- Overlap neighbour crowding. A §7.3.1 overlap computation takes the top `PODIUM_LINT_SEMANTIC_NEIGHBORS` semantic neighbours across the tenant before visibility applies, so with a small neighbour count a hidden artifact can take a neighbour slot and leave a visible pair unrecorded. The report never names or counts a hidden artifact. PR 7 extends the channel to hidden copies of a visible ID.
 - From PR 4 to PR 9, the cross-layer ingest rules of `main` and their oracle properties stay in force ([D8](#d8-ingest-under-per-layer-keys)). PR 10 closes them.
 
 ### D11. Migration and rollback floor
@@ -1054,7 +1063,7 @@ Per-layer copies make it easy for `bob` to raise the rank of an ID in `alice`'s 
 
 A flag day on version 3 breaks old consumers against a new registry and new consumers against an old one.
 
-**Decision of 2026-12-01:** negotiate per request ([D6](#d6-naming-the-serving-layer-and-revalidation)). A client receives version 3 when it asks for it; a consumer that names a layer, or whose `min_server_version` is `0.8.0` or later, requires it and reports a version 2 answer with `details.constraint: "delivery_record"`, which names an older registry; every other consumer accepts version 2. The entity tag covers the version, so a cache that holds version 2 records refetches them.
+**Decision of 2026-12-01:** negotiate per request ([D6](#d6-naming-the-serving-layer-and-revalidation)). A client receives version 3 when it asks for it; a consumer that names a layer, or whose `require_layer_verification` setting is `true`, requires it and reports a version 2 answer with `details.constraint: "delivery_record"`, which names an older registry; every other consumer accepts version 2. The setting is `false` by default and independent of `min_server_version`. 0.9.0 requires version 3 on every response and removes the setting (issue #345). The entity tag covers the version, so a cache that holds version 2 records refetches them.
 
 ### OQ-12. A personal copy under a consumer `require` rule
 
