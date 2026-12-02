@@ -189,6 +189,14 @@ of them carry design consequences:
   (`ArtifactDescriptor.FoldedFrom` in `pkg/registry/server/server.go`, and the
   folding rules in §4.5.5). Such an entry is not a direct child of the requested
   domain, and showing it as one misrepresents the hierarchy.
+- An entry carries the attestation outcome the registry serves for the
+  artifact's latest version, absent when the registry has not evaluated it
+  (`ArtifactDescriptor.AttestationOutcome` in `pkg/registry/server/server.go`,
+  §7.2). A row draws the short outcome badge for a verified or a failed
+  outcome and nothing for an unchecked one, the same mark the search results
+  draw. The compact table carries it beside the identifier rather than in a
+  column of its own, because most rows of an unsigned catalog would leave such
+  a column empty.
 
 The directory hierarchy nests to arbitrary depth, and one response does not. The
 rendered subtree is capped by the configured depth ceiling and trimmed further to
@@ -233,6 +241,15 @@ the artifact's frontmatter. Two of those drive design decisions:
   §4.7.4, with the values and their informational meaning in spec §4.3). It needs a treatment that reads as a property of
   the artifact rather than as an alert, and every screen showing it needs an
   unclassified state.
+
+Each result carries the same attestation outcome member a domain entry carries,
+and draws the same short badge. The endpoint also takes an outcome filter
+(§7.2, documented under `search_artifacts` in `docs/reference/http-api.md`),
+which the surface offers as a "Verified only" switch beside the query field.
+The filter runs in the registry before ranking and the cap, so the match count
+counts only verified artifacts; hiding unverified rows on the page would state a
+count that includes rows the reader cannot see. The switch is part of the search
+the address names, as the filters are.
 
 The match count is taken before the result cap truncates the list
 (`SearchArtifacts` in `pkg/registry/core/core.go`). The cap and its default are
@@ -595,6 +612,44 @@ envelope described under Errors below in place of the figures. Everywhere else
 the counts are extra: they arrive from their own request after the page, show
 placeholders while it is in flight, and are left out without an error when it
 fails, because the rest of the page already arrived and stays usable.
+
+### 7. Trust coverage
+
+The page answers one question per layer: how much of what the layer serves the
+registry verified at ingest, and what failed. It hangs under the layer panel,
+which links to it, and it is offered to every caller who can search, an
+anonymous caller included.
+
+The page reads the attestation coverage report. Its route and its response are
+documented under "Attestation coverage" in `docs/reference/http-api.md`, the
+handler is `handleAttestationCoverage` in
+`pkg/registry/server/attestation_coverage.go`, and the response schema is
+`AttestationCoverage` in `pkg/registry/core/attestation_coverage.go`. What each
+part of the response gives the design:
+
+| Part of the response | What it gives the design |
+|:--|:--|
+| `totals` | The catalog's counts by outcome, which the figures above the table state as a verified share, and per type, which is how the failed figure names the hooks and MCP servers among the failures. |
+| `layers` | One entry per layer the caller can see, in precedence order, including a layer that counts nothing. The page orders them by risk instead: a layer with a failed hook or MCP server first, then the lowest verified share, and a layer that counts nothing last. |
+| `failed_artifacts` | The failed artifacts of a layer with their type, which the Failed column lists and links to the artifact viewer, where the failure is stated in full. |
+
+The report carries no trust mode, so the Mode column and the "layers with mode
+none" figure read the layer list the panel reads. That list answers no layers to
+a caller who resolves no verified subject, and the page then draws neither
+rather than a column of unknowns. The figure counts a stored mode of `none` and
+not an empty mode, whose resolved mode no layer read reports.
+
+The figures are type on the page ground rather than tiles, and the verified
+share is a bar in the ok ink beside the count, with the count, the total, and
+the share as its text alternative. A layer that failed nothing reads "none", and
+one the registry evaluated nothing in reads "not checked", so a layer under mode
+`none` does not read as one that passed. The counts include deprecated artifacts
+and artifacts search does not list, so a layer's count can exceed what a search
+returns for it; the page does not state this.
+
+The surface carries no write. A failed read of the report renders the error
+envelope in place of the figures and the table, and a failed read of the layer
+list leaves the page without the modes.
 
 ## The state matrix
 
