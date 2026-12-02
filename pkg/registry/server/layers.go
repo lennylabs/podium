@@ -1775,10 +1775,11 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// Spec: §4.7.11 (Mark reset), §7.3.1 (Local-source authorization) — a
 	// reset needs the authorization of a reset on a reingest, which applies
 	// the local-source rule to a layer whose source is a path on the
-	// registry host. The rule runs here, beside the local_path arm and
-	// before every refusal of the body's other members and the to_commit
-	// refusals, as a reingest applies it before any body-based refusal, so
-	// a body that carries either member gets the same refusal on both paths.
+	// registry host. The rule runs here, beside the local_path arm, after
+	// the syntax checks of the body's members and before the immutable
+	// visibility rule, the visibility entry rule, the trust policy check, and
+	// the to_commit refusals, so a reset with a to_commit gets the same
+	// refusal on both paths.
 	var resetReq markResetRequest
 	if err := json.Unmarshal(body, &resetReq); err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
