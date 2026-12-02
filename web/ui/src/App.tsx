@@ -37,6 +37,7 @@ import { useModalOpen, usePopupDismiss } from './components/focus';
 import {
   ReportFailureTitle,
   artifactDomain,
+  docsHref,
   domainHref,
   layersHref,
   routeKey,
@@ -1296,11 +1297,6 @@ function AuthRecovery({ posture, onRetry }: { posture: SessionPosture | null; on
     </>
   );
 }
-
-/** docsHref is where the shell's Docs link goes. The documentation is a site
- * of its own rather than anything the registry serves, so the link leaves the
- * origin and says so. */
-const docsHref = 'https://lennylabs.github.io/podium';
 
 /** TopBar is the shell's one header: the wordmark, the registry this page is
  * served from, the trigger that opens the palette, the documentation link,

@@ -35,6 +35,7 @@ import {
   reingestRefusal,
 } from "./ReingestControl";
 import { UpdateLayerForm } from "./UpdateLayerForm";
+import { LayerTrustDetail, TrustCell } from "./LayerTrust";
 import {
   Badge,
   Banner,
@@ -693,6 +694,12 @@ export function LayerPanel({
                 <th>
                   <span className="label">Visibility</span>
                 </th>
+                {/* The trust mode, and whether the last check failed, sit
+                    beside the visibility, because both state on what terms
+                    the layer's content reaches a caller (§13.10). */}
+                <th>
+                  <span className="label">Trust</span>
+                </th>
                 <th>
                   <span className="label">Last ingest</span>
                 </th>
@@ -1121,6 +1128,11 @@ function LayerRow({
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
+  // The trust detail is the row's own disclosure, opened from the Trust
+  // cell. It is held per row, so opening one layer's detail leaves every
+  // other row as the reader left it.
+  const [trustOpen, setTrustOpen] = useState(false);
+  const trustDetailID = useId();
   // Each control is present only where the registry would admit the
   // operation it takes on the target it names. Edit names the row's class and
   // owner with the patch's own fields for the rest, so it stays present on a
@@ -1314,6 +1326,16 @@ function LayerRow({
       <td>
         <VisibilityCell layer={layer} />
       </td>
+      <td className="trust-col">
+        <TrustCell
+          layer={layer}
+          open={trustOpen}
+          detailID={trustDetailID}
+          onToggle={() => {
+            setTrustOpen((open) => !open);
+          }}
+        />
+      </td>
       <td className="mono">
         <LastIngestCell layer={layer} />
       </td>
@@ -1408,11 +1430,19 @@ function LayerRow({
         )}
       </td>
     </tr>
+    {trustOpen && (
+      <tr className="row-detail">
+        <td colSpan={7}>
+          <LayerTrustDetail layer={layer} id={trustDetailID} />
+        </td>
+      </tr>
+    )}
     {detail && (
       <tr className="row-detail">
-        <td colSpan={6}>
+        <td colSpan={7}>
           <ReingestStatus
             layerID={layer.id}
+            trustMode={layer.trust_mode}
             state={reingest}
             onStart={(breakGlass) => {
               oweFocus();

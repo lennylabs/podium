@@ -172,6 +172,12 @@ export function domainTitle(path: string): string {
 
 export const layersHref = '#/layers';
 
+/** docsHref is the documentation site. The shell's Docs link goes there, and
+ * a surface that links a code to the page explaining it builds on it. The
+ * documentation is a site of its own rather than anything the registry
+ * serves, so a link to it leaves the origin and says so. */
+export const docsHref = 'https://lennylabs.github.io/podium';
+
 /** deletedLayersHref addresses the recovery surface. It hangs under the panel
  * because a restore is a layer write and the trail above it leads back there. */
 export const deletedLayersHref = '#/layers/deleted';

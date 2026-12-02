@@ -12,7 +12,7 @@ This page is for anyone who meets a signing or attestation refusal. It lists eac
 
 ## `podium layer show` and `podium layer reingest`
 
-A layer's `attestation_status` and a refused `podium layer reingest` carry the code of the failed ingest check, with the constraint in `details.constraint`. `podium layer show` prints the next step for the code on standard error. [Ingest verification](registry/ingest) explains each check.
+A layer's `attestation_status` and a refused `podium layer reingest` carry the code of the failed ingest check, with the constraint in `details.constraint`. `podium layer show` prints the next step for the code on standard error, and the trust detail of the web UI's layer panel shows the same next step and links the code to this section. [Ingest verification](registry/ingest) explains each check.
 
 | Code | Constraint | Cause | Fix |
 |:--|:--|:--|:--|

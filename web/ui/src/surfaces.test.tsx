@@ -7448,11 +7448,11 @@ describe("the layer panel", () => {
       headers.map(
         (header) => header.querySelector(".label")?.textContent ?? "",
       ),
-    ).toEqual(["", "Layer", "Source", "Visibility", "Last ingest", ""]);
+    ).toEqual(["", "Layer", "Source", "Visibility", "Trust", "Last ingest", ""]);
     // The handle column and the actions column each carry a control that
     // names itself, so neither takes a column title.
     expect(headers[0].textContent).toBe("");
-    expect(headers[5].textContent).toBe("");
+    expect(headers[6].textContent).toBe("");
   });
 
   // The table's columns are fixed proportions floored at the width they are
@@ -7748,12 +7748,12 @@ describe("the layer panel", () => {
     expect(cell?.className).not.toContain("row-actions");
     // The card spans the table in a row of its own, which is what leaves the
     // layer's own cells at their own height.
-    expect((cell as HTMLTableCellElement).colSpan).toBe(6);
+    expect((cell as HTMLTableCellElement).colSpan).toBe(7);
     const detail = cell?.closest("tr");
     expect(detail?.className).toContain("row-detail");
     // The layer's own row keeps its cells and its action cluster.
     const row = layerRow("alice-personal");
-    expect(row.querySelectorAll("td").length).toBe(6);
+    expect(row.querySelectorAll("td").length).toBe(7);
     expect(row.contains(card)).toBe(false);
     const bar = row.querySelector(".row-action-bar");
     expect(bar?.querySelectorAll("button").length).toBe(2);
@@ -9672,7 +9672,7 @@ describe("the layer write flows", () => {
     const row = screen
       .getByRole("button", { name: "More actions for alice-personal" })
       .closest("tr");
-    expect(row?.querySelectorAll("td").length).toBe(6);
+    expect(row?.querySelectorAll("td").length).toBe(7);
     expect(row?.contains(menu)).toBe(false);
   });
 
@@ -14890,7 +14890,7 @@ function details(row: HTMLElement): string[] {
  * positions after the drag handle, the layer, the source, and the
  * visibility. */
 function lastIngestCell(id: string): HTMLElement {
-  return layerRow(id).querySelectorAll("td")[4] as HTMLElement;
+  return layerRow(id).querySelectorAll("td")[5] as HTMLElement;
 }
 
 function adminLayer(owner = ""): Record<string, unknown> {

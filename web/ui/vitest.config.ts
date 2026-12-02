@@ -6,6 +6,15 @@ import { defineConfig } from 'vitest/config';
 // the UI's own API calls rather than through a constructed request.
 export default defineConfig({
   plugins: [react()],
+  // A case may read the CLI source it mirrors, which lives outside the UI's
+  // root: the panel states the next step `podium layer show` prints, and the
+  // case compares the two tables. Only cmd/podium is admitted, and only to
+  // the test runner; the bundle's own build config admits nothing outside.
+  server: {
+    fs: {
+      allow: ['.', '../../cmd/podium'],
+    },
+  },
   test: {
     environment: 'jsdom',
     // The stylesheet is processed and injected into the test document, so a

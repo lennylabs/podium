@@ -50,6 +50,18 @@ podium layer reingest finance
 
 [Troubleshooting](../troubleshooting#podium-layer-show-and-podium-layer-reingest) gives the cause and the fix for each code.
 
+### Read the result in the web UI
+
+The web UI's layer panel states the same record. Its Trust column shows each layer's trust mode, as `none`, `warn`, or `require`, and as `default` for a layer whose `trust_mode` is empty, because the mode an empty value resolves to depends on the tenant trust floor and `PODIUM_LAYER_TRUST_DEFAULT`. When the last check failed, the cell also reads "Last check failed", with the code on its title.
+
+Pressing the cell opens the layer's trust detail:
+
+- **Trust policy.** The mode, the required types, and one entry per requirement. Each entry states whether the requirement covers the layer, is required, or is optional, its predicate type, and its signers. A signer whose identity is a GitHub Actions workflow identity reads as `acme/finance-skills · podium-attest.yml @ main`, with the full issuer and identity on its title, and any other signer is shown whole. A policy that lists required types under the mode `none` states that the types have no effect in that mode.
+- **Last check.** A failure leads with a sentence that names its cause, followed by its code and constraint, which link to [Troubleshooting](../troubleshooting#podium-layer-show-and-podium-layer-reingest), and the time of the check. The detail also shows the attested commit, linked to the commit page on GitHub, GitLab, or Bitbucket, the number of artifacts the last cycle dropped, and the next step that `podium layer show` prints for the code.
+- **Visibility.** For a layer that `--layer-path` loads, the visibility in force with its `visibility_source`, and a `visibility_pending` value that waits for a signed state, as [Visibility of a `--layer-path` layer](#visibility-of-a---layer-path-layer) describes.
+
+The result of a reingest from the panel lists each artifact the cycle dropped with an attestation code. A reingest that the registry refuses under `require` states the failure in the same form, with the statement that the cycle stored nothing. The response carries no outcome for the versions a cycle stored, so under `warn` the result names the drops alone, and the trust detail's last check states whether the layer step passed. The web UI verifies no attestation itself: it shows what the registry recorded.
+
 ---
 
 ## Recover from a refusal
