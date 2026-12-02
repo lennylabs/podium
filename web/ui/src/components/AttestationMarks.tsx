@@ -17,7 +17,7 @@
 import type { ReactNode } from 'react';
 
 import type { AttestationOutcome } from '../api';
-import { escapeControls, failureSentence } from '../attestation';
+import { bounded, escapeControls, failureSentence } from '../attestation';
 
 /** OutcomeName is the outcome a badge states. `not_evaluated` is the outcome
  * of a response that carries no `attestation_outcome` member (§7.2). */
@@ -111,6 +111,32 @@ export function RowOutcome({ outcome }: { outcome: AttestationOutcome | undefine
       <span className="assistive-only">Attestation: </span>
       <OutcomeBadge outcome={name} short />
     </span>
+  );
+}
+
+/** BoundedValue draws one value from a response or a certificate as its own
+ * bidirectional run, with each control character escaped and its length
+ * bounded, and the whole escaped value on its title where the drawn text
+ * differs from it. `full` is the value the title carries where it is not the
+ * drawn one, such as the predicate type behind the name a predicate is drawn
+ * by. A `bdi` keeps a value from reordering the text around it, and the
+ * escape keeps a control inside the value from reordering the value itself,
+ * so both are needed (§4.7.11, Reported strings). */
+export function BoundedValue({
+  text,
+  full = text,
+  className,
+}: {
+  text: string;
+  full?: string;
+  className?: string;
+}) {
+  const shown = bounded(escapeControls(text));
+  const whole = escapeControls(full);
+  return (
+    <bdi className={className} title={shown === whole ? undefined : whole}>
+      {shown}
+    </bdi>
   );
 }
 

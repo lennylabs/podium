@@ -299,7 +299,7 @@ describe("the artifact viewer's Authorship section", () => {
     expect(section.querySelector('.attest-signer > summary')?.textContent).toBe('alice@acme.com');
   });
 
-  it('shows a long subgroup identity whole on the line, on the title, and in the detail', async () => {
+  it('shows a long subgroup identity whole on the line and the titles, and bounded in the detail', async () => {
     const identity = `https://gitlab.com/acme/platform/${'nested-group/'.repeat(8)}skills//ci/attest.gitlab-ci.yml@refs/heads/release-candidate`;
     const section = await openViewer(
       payInvoice({ ...verified, attestations: [verifiedLink(digestA, identity, 'https://gitlab.com')] }),
@@ -309,9 +309,13 @@ describe("the artifact viewer's Authorship section", () => {
     // projects apart, so the line shows the identity whole and wraps it.
     expect(summary?.textContent).toBe(identity);
     expect(summary?.getAttribute('title')).toBe(`https://gitlab.com\n${identity}`);
+    // The detail bounds every value from the certificate, as the trust
+    // detail and the trust floor page do, and keeps the whole identity on
+    // the value's title; the copy control beside it copies it whole.
     const detail = within(section).getByTestId('attest-signer-detail');
-    const value = [...detail.querySelectorAll('dd')].find((dd) => dd.textContent?.startsWith(identity));
+    const value = [...detail.querySelectorAll('dd')].find((dd) => dd.querySelector('bdi')?.title === identity);
     expect(value).toBeDefined();
+    expect(Array.from(value?.querySelector('bdi')?.textContent ?? '')).toHaveLength(96);
     expect(window.getComputedStyle(value as HTMLElement).overflowWrap).toBe('anywhere');
     expect(window.getComputedStyle(summary as HTMLElement).overflowWrap).toBe('anywhere');
   });
@@ -346,7 +350,79 @@ describe("the artifact viewer's Authorship section", () => {
     expect(Array.from(name?.textContent ?? '')).toHaveLength(96);
     expect(name?.textContent?.startsWith('https://acme.example/predicates/')).toBe(true);
     expect(name?.textContent?.endsWith('/review/v3')).toBe(true);
-    expect(name?.getAttribute('title')).toBe(type);
+    expect(name?.getAttribute('title')).toBe(type.replace('\u202E', '\\u202e'));
+  });
+
+  it('escapes control characters in the certificate values and the predicate type, text and titles', async () => {
+    // Spec: §4.7.11 (Reported strings), §13.10. A bdi isolates a value from
+    // its neighbours, but a U+202E inside the value still reorders the value
+    // itself, so each control character is written as its escape, the way
+    // the layer panel's trust detail and the trust floor page write it.
+    const controls = ['\u202E', '\u2066', '\u0007', '\u2028', '\u200F'];
+    const escapes = ['\\u202e', '\\u2066', '\\u0007', '\\u2028', '\\u200f'];
+    const raw = controls.join('');
+    const identity = `alice${raw}@acme.com`;
+    const issuer = `https://issuer.acme.example/${raw}`;
+    const instance = `public${raw}-good`;
+    const type = `https://acme.example/review${raw}/v1`;
+    const written = clipboardWrites();
+    const section = await openViewer(
+      payInvoice({
+        ...verified,
+        attestations: [
+          {
+            ...verifiedLink(digestA, identity, issuer),
+            predicate_type: type,
+            signer: { instance, issuer, identity },
+          },
+        ],
+      }),
+    );
+    const titles = [...section.querySelectorAll('[title]')].map((el) => el.getAttribute('title') ?? '');
+    for (const control of controls) {
+      expect(section.textContent).not.toContain(control);
+      for (const title of titles) {
+        expect(title).not.toContain(control);
+      }
+    }
+    const escaped = escapes.join('');
+    const predicate = section.querySelector('.attest-predicate > bdi');
+    expect(predicate?.textContent).toBe(`https://acme.example/review${escaped}/v1`);
+    // The line shows the escaped type whole, so it carries no title.
+    expect(predicate?.getAttribute('title')).toBeNull();
+    const summary = section.querySelector('.attest-signer > summary');
+    expect(summary?.textContent).toBe(`alice${escaped}@acme.com`);
+    expect(summary?.getAttribute('title')).toBe(`https://issuer.acme.example/${escaped}\nalice${escaped}@acme.com`);
+    const values = [...within(section).getByTestId('attest-signer-detail').querySelectorAll('dd > bdi')].map(
+      (bdi) => bdi.textContent,
+    );
+    expect(values).toEqual([
+      `public${escaped}-good`,
+      `https://issuer.acme.example/${escaped}`,
+      `alice${escaped}@acme.com`,
+    ]);
+    // The copy controls take the value as the certificate holds it, because a
+    // consumer policy's signer rule matches it exactly.
+    fireEvent.click(within(section).getByRole('button', { name: 'Copy signer identity' }));
+    await waitFor(() => {
+      expect(written).toEqual([identity]);
+    });
+  });
+
+  it('bounds a long signer instance, issuer, and identity in the detail, whole and escaped on each title', async () => {
+    const identity = `${'a'.repeat(150)}\u202E@acme.com`;
+    const issuer = `https://issuer.acme.example/${'b'.repeat(150)}`;
+    const instance = `inst-${'c'.repeat(150)}`;
+    const section = await openViewer(
+      payInvoice({ ...verified, attestations: [{ ...verifiedLink(), signer: { instance, issuer, identity } }] }),
+    );
+    const values = [...within(section).getByTestId('attest-signer-detail').querySelectorAll('dd > bdi')];
+    expect(values.map((bdi) => Array.from(bdi.textContent ?? '').length)).toEqual([96, 96, 96]);
+    expect(values.map((bdi) => bdi.getAttribute('title'))).toEqual([
+      instance,
+      issuer,
+      identity.replace('\u202E', '\\u202e'),
+    ]);
   });
 
   it('copies the package digest, the command, and the signer issuer and identity whole', async () => {
