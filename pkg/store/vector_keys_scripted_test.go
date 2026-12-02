@@ -100,7 +100,7 @@ func TestVectorKeys_CheckAndPurgeFailures(t *testing.T) {
 	if err := m.PutManifest(ctx, ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: "a", Version: "1", ContentHash: "h", Type: "agent"}); err != nil {
 		t.Fatal(err)
 	}
-	_, memErr := m.MigrateKeys(ctx, false, VectorKeyTarget{Managed: true})
+	_, memErr := m.MigrateKeys(ctx, false, VectorKeyTarget{})
 
 	purge := openTestSQLite(t)
 	if err := purge.PutManifest(ctx, ManifestRecord{TenantID: "t", Layer: "L", ArtifactID: "a", Version: "1", ContentHash: "h", Type: "agent"}); err != nil {
@@ -144,7 +144,7 @@ func TestVectorKeys_CheckAndPurgeFailures(t *testing.T) {
 	t.Cleanup(func() { keyTxFault = nil })
 	calls := 0
 	keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls} }
-	if _, err := open().MigrateKeys(ctx, false, VectorKeyTarget{Managed: true}); !errors.Is(err, ErrLayerKeysMigrationRequired) {
+	if _, err := open().MigrateKeys(ctx, false, VectorKeyTarget{}); !errors.Is(err, ErrLayerKeysMigrationRequired) {
 		t.Fatalf("clean check = %v, want the refusal of the capture", err)
 	}
 	total := calls
@@ -153,7 +153,7 @@ func TestVectorKeys_CheckAndPurgeFailures(t *testing.T) {
 		p := open()
 		calls = 0
 		keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls, failAt: at} }
-		_, err := p.MigrateKeys(ctx, false, VectorKeyTarget{Managed: true})
+		_, err := p.MigrateKeys(ctx, false, VectorKeyTarget{})
 		keyTxFault = nil
 		_ = p.Close()
 		if err == nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -37,7 +36,7 @@ func rekeyStore(t *testing.T, vec *vectortest.Managed, rows ...[2]string) *store
 		}
 		vec.PutOld("t", r[1], "1.0.0", old)
 	}
-	if _, err := st.MigrateKeys(ctx, true, store.VectorKeyTarget{Managed: true}); err != nil {
+	if _, err := st.MigrateKeys(ctx, true, store.VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
 	return st
@@ -60,7 +59,7 @@ func TestRekeyDrain_ReembedDuringTheDrainEndsWithTheNewVector(t *testing.T) {
 		}
 	}
 	w := &vectorDrainWorker{outbox: st, vec: vec, embedder: emb, interval: time.Second, batch: 50, layers: st,
-		rekey: st, drainRekey: rekeyDrain(reg, 50)}
+		rekey: st, drainRekey: rekeyDrain(reg, 50, vectorCallTimeout)}
 	w.runOnce(ctx, time.Now().UTC())
 	w.runOnce(ctx, time.Now().UTC().Add(time.Minute))
 	got, _, err := vec.StoredVector(ctx, "t", "team", "team/a", "1.0.0")
@@ -158,60 +157,18 @@ func TestStoreRetention_PurgesDeleteTheirEntriesOldIDs(t *testing.T) {
 	}
 }
 
-// Spec: §13.4 (Key migrations) — the start and the migrate command reach a
-// collocated backend in place, sqlite-vec in the SQLite store's file sharing
-// its transactions, a managed backend through the work list whether or not
-// it opened, and a collocated backend that did not open as unavailable.
-func TestVectorKeyTarget(t *testing.T) {
-	sqliteVec, err := vector.OpenSQLiteVec(vector.SQLiteVecConfig{Dimensions: 4})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sqliteVec.Close() })
-	down := errors.New("connection refused")
-	file := filepath.Join(t.TempDir(), "podium.db")
-	unreachable := "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
-	for _, tc := range []struct {
-		name string
-		cfg  Config
-		vec  vector.Provider
-		err  error
-		want string
-	}{
-		{"sqlite-vec in the store's file", Config{storeType: "sqlite", sqlitePath: "/x/podium.db", vectorBackend: "sqlite-vec"}, sqliteVec, nil, "collocated shares=true managed=false unavailable=false"},
-		{"sqlite-vec beside Postgres", Config{storeType: "postgres", vectorBackend: "sqlite-vec"}, sqliteVec, nil, "collocated shares=false managed=false unavailable=false"},
-		{"managed", Config{vectorBackend: "qdrant-cloud"}, vectortest.NewManaged(4), nil, "shares=false managed=true unavailable=false"},
-		{"managed that did not open", Config{vectorBackend: "pinecone"}, nil, down, "shares=false managed=true unavailable=false"},
-		{"pgvector that did not open", Config{vectorBackend: "pgvector", pgvectorDSN: unreachable}, nil, down, "shares=false managed=false unavailable=true"},
-		{"sqlite-vec the registry did not open", Config{storeType: "sqlite", sqlitePath: file, vectorBackend: "sqlite-vec"}, nil, down, "collocated shares=true managed=false unavailable=false"},
-		{"sqlite-vec with no SQLite path", Config{storeType: "postgres", vectorBackend: "sqlite-vec"}, nil, nil, "shares=false managed=false unavailable=false"},
-		{"none", Config{vectorBackend: "none"}, nil, nil, "shares=false managed=false unavailable=false"},
-		{"memory", Config{vectorBackend: "memory"}, vector.NewMemory(4), nil, "shares=false managed=false unavailable=false"},
-	} {
-		target, closeTarget := vectorKeyTarget(&tc.cfg, tc.vec, tc.err)
-		closeTarget()
-		got := fmt.Sprintf("shares=%v managed=%v unavailable=%v", target.SharesDatabase, target.Managed, target.Unavailable != nil)
-		if target.Collocated != nil {
-			got = "collocated " + got
-		}
-		if got != tc.want {
-			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
-		}
-	}
-}
-
 // Spec: §13.4 (Key migrations) — a drain pass over a work list that cannot be
 // read logs the failure and returns; a pass over a backend without old IDs
 // does nothing.
 func TestRekeyDrain_UnreadableWorkList(t *testing.T) {
 	reg := core.New(rekeyListFails{store.NewMemory()}, "t", nil).WithVectorSearch(vectortest.NewManaged(8), fakeEmbedder{dim: 8})
-	rekeyDrain(reg, 10)(context.Background())
-	rekeyDrain(core.New(store.NewMemory(), "t", nil).WithVectorSearch(vector.NewMemory(8), fakeEmbedder{dim: 8}), 10)(context.Background())
+	rekeyDrain(reg, 10, vectorCallTimeout)(context.Background())
+	rekeyDrain(core.New(store.NewMemory(), "t", nil).WithVectorSearch(vector.NewMemory(8), fakeEmbedder{dim: 8}), 10, vectorCallTimeout)(context.Background())
 }
 
 // rekeyListFails fails the read of the work list.
 type rekeyListFails struct{ *store.Memory }
 
-func (rekeyListFails) ListVectorRekey(context.Context, int) ([]store.VectorRekeyEntry, error) {
+func (rekeyListFails) ListVectorRekey(context.Context, *store.VectorRekeyEntry, int) ([]store.VectorRekeyEntry, error) {
 	return nil, errors.New("store down")
 }

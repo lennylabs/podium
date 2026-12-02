@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/store"
-	"github.com/lennylabs/podium/pkg/vector"
 )
 
 // keyMigrationsAtStart runs the §13.4 key migrations a start may run, before
@@ -49,52 +48,6 @@ func keyMigrationsAtStart(ctx context.Context, st store.Store, cfg *Config, vec 
 	return nil
 }
 
-// vectorKeyTarget returns the vector store as the vector-keys-1 migration
-// reaches it. A collocated backend (pgvector, sqlite-vec) is changed in place;
-// sqlite-vec shares the SQLite metadata store's file, so its parts' records
-// join their transactions. A managed backend (Pinecone, Qdrant Cloud,
-// Weaviate Cloud) is reached through the re-key work list in the metadata
-// store, so the capture needs no connection to it. A configured collocated
-// backend that the registry did not open, because it or the embedding
-// provider failed or no embedding provider is configured, is opened for the
-// migration alone, with no schema setup, and closed by the returned func;
-// when that open fails too, the target reports it unavailable, so the
-// migration records no part whose vectors it did not change. No configured
-// backend has no vector to change.
-//
-// Spec: §13.4 (Key migrations)
-func vectorKeyTarget(cfg *Config, vec vector.Provider, openErr error) (store.VectorKeyTarget, func()) {
-	shares := cfg.storeType == "sqlite" && cfg.sqlitePath != "" && cfg.sqlitePath != ":memory:"
-	if km, ok := vec.(vector.KeyMigrator); ok {
-		return store.VectorKeyTarget{Collocated: km, SharesDatabase: shares && vec.ID() == "sqlite-vec"}, func() {}
-	}
-	if _, ok := vector.OldIDsOf(vec); ok || isManagedVectorBackend(cfg.vectorBackend) {
-		return store.VectorKeyTarget{Managed: true}, func() {}
-	}
-	var keys interface {
-		vector.KeyMigrator
-		Close() error
-	}
-	var err error
-	switch {
-	case vec != nil:
-		return store.VectorKeyTarget{}, func() {}
-	case cfg.vectorBackend == "pgvector":
-		keys, err = vector.OpenPgVectorForKeys(cfg.pgvectorDSN)
-	case cfg.vectorBackend == "sqlite-vec" && cfg.sqlitePath != "" && cfg.sqlitePath != ":memory:":
-		keys, err = vector.OpenSQLiteVecForKeys(cfg.sqlitePath)
-	default:
-		return store.VectorKeyTarget{}, func() {}
-	}
-	if err != nil {
-		if openErr != nil {
-			err = fmt.Errorf("%w (the registry's own open: %v)", err, openErr)
-		}
-		return store.VectorKeyTarget{Unavailable: fmt.Errorf("the vector backend %s did not open: %w", cfg.vectorBackend, err)}, func() {}
-	}
-	return store.VectorKeyTarget{Collocated: keys, SharesDatabase: shares && cfg.vectorBackend == "sqlite-vec"}, func() { _ = keys.Close() }
-}
-
 // KeyMigrationError renders a refused key migration of the store named label
 // with its §6.10 code and the operator's next step. The registry start, the
 // layer-keys command, and podium admin migrate-to-standard report through it.
@@ -103,7 +56,11 @@ func vectorKeyTarget(cfg *Config, vec vector.Provider, openErr error) (store.Vec
 func KeyMigrationError(label string, err error) error {
 	var required *store.KeyMigrationRequiredError
 	var newer *store.NewerReleaseError
+	var unreachable *store.VectorUnavailableError
 	switch {
+	case errors.As(err, &unreachable):
+		return fmt.Errorf("key migration %s of the store %s cannot run: %v. The part is recorded only after it has checked the vector table, so this run recorded nothing; make the database reachable and start the registry again, or run podium-server layer-keys migrate",
+			unreachable.Record, label, unreachable.Err)
 	case errors.As(err, &newer):
 		return fmt.Errorf("config.store_from_newer_release: the store %s records the key migration %s, which this release does not know, so a newer release has migrated it and this release cannot run on it; run that release, or restore the backup taken before the upgrade to that release and run this one on the restored store; this run wrote nothing",
 			label, strings.Join(newer.Records, ", "))
@@ -122,7 +79,7 @@ func KeyMigrationError(label string, err error) error {
 func logKeyMigrationReport(prefix string, report store.KeyMigrationReport) {
 	for _, p := range report.Parts {
 		if len(p.Changes) == 0 {
-			log.Printf("%s: key migration part %s recorded; its tables were already in the per-layer form", prefix, p.Record)
+			log.Printf("%s: key migration part %s recorded; it checked its tables and found nothing to change", prefix, p.Record)
 			continue
 		}
 		log.Printf("%s: key migration part %s migrated: %s", prefix, p.Record, strings.Join(p.Changes, ", "))
@@ -191,11 +148,11 @@ func runLayerKeys(ctx context.Context, args []string, stdout io.Writer) error {
 	if closer, ok := st.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
-	vec, _, vecErr := openVectorAndEmbedder(cfg)
+	vec, _, _ := openVectorAndEmbedder(cfg)
 	if closer, ok := vec.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
-	target, closeTarget := vectorKeyTarget(cfg, vec, vecErr)
+	target, closeTarget := vectorKeyTarget(cfg, vec)
 	defer closeTarget()
 	report, err := st.MigrateKeys(ctx, true, target)
 	if err != nil {

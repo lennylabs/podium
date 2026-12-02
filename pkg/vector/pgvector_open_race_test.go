@@ -82,3 +82,37 @@ func TestPgVector_OpenOnAnUnreachableServerFails(t *testing.T) {
 		t.Fatal("open on an unreachable server succeeded")
 	}
 }
+
+// Spec: §13.4 — the setup waits for another process's setup only up to its
+// bound: an open that finds the setup lock held for longer than
+// SetupTimeout fails rather than hanging the start, and an open after the
+// lock is released completes.
+func TestPgVector_SetupWaitIsBounded(t *testing.T) {
+	dsn := newPgVectorDatabase(t)
+	holder, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Close() })
+	conn, err := holder.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(t.Context(), `SELECT pg_advisory_lock(hashtext('podium.provision'), hashtext('vec_artifacts'))`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, waitErr := vector.OpenPgVector(vector.PgVectorConfig{DSN: dsn, Dimensions: 4, SetupTimeout: 300 * time.Millisecond})
+	waited := time.Since(start)
+	if _, err := conn.ExecContext(t.Context(), `SELECT pg_advisory_unlock(hashtext('podium.provision'), hashtext('vec_artifacts'))`); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	p, err := vector.OpenPgVector(vector.PgVectorConfig{DSN: dsn, Dimensions: 4, SetupTimeout: 5 * time.Second})
+	if err == nil {
+		_ = p.Close()
+	}
+	if waitErr == nil || !strings.Contains(waitErr.Error(), "pgvector schema: lock the setup") || waited > 5*time.Second || err != nil {
+		t.Errorf("held lock: %v after %v; released: %v; want a setup error within the bound and an open", waitErr, waited, err)
+	}
+}

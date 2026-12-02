@@ -188,7 +188,7 @@ func TestVectorKeys_SQLiteFrom070(t *testing.T) {
 	got := fmt.Sprintf("refused=%v unchanged=%v err=%v\nchanges=%v\nrows=%s\nkey=%v records=%s\nagain=%d %v",
 		errors.Is(refused, ErrLayerKeysMigrationRequired), unchanged, err,
 		vk.Changes, vkRows(t, v.DB(), "vec_index"), vkKeyChanges(t, v), strings.Join(sqliteRecords(t, s), ","), len(again.Parts), againErr)
-	want := fmt.Sprintf("refused=true unchanged=true err=<nil>\nchanges=[%s: vector layers (4 assigned, 3 deleted) vec_index key]\nrows=%s\nkey=[] records=layer-keys-1,vector-keys-1\nagain=0 <nil>",
+	want := fmt.Sprintf("refused=true unchanged=true err=<nil>\nchanges=[%s: vector layers (4 assigned, 3 deleted) vec_index key vector_rekey entries]\nrows=%s\nkey=[] records=layer-keys-1,vector-keys-1\nagain=0 <nil>",
 		tenant, vkWant(t, s.db, `?`, "manifests", tenant))
 	if got != want {
 		t.Errorf("vector-keys-1 on the 0.7.0 SQLite store:\n%s\nwant:\n%s", got, want)
@@ -266,8 +266,8 @@ func slicesContain(s []string, v string) bool {
 	return false
 }
 
-// Spec: §13.4 (Key migrations) — on SQLite with a managed backend, the one
-// part captures one re-key entry per manifest row, soft-deleted ones
+// Spec: §13.4 (Key migrations) — on SQLite, whatever the vector backend, the
+// one part captures one re-key entry per manifest row, soft-deleted ones
 // included, and none for a DOMAIN.md record; a run that may not change the
 // store refuses the capture and writes nothing.
 func TestVectorKeys_SQLiteManagedCapture(t *testing.T) {
@@ -284,10 +284,13 @@ func TestVectorKeys_SQLiteManagedCapture(t *testing.T) {
 	if err := s.SetDataMigrationApplied(ctx, KeyMigrationVectorKeys, false); err != nil {
 		t.Fatal(err)
 	}
-	_, refused := s.MigrateKeys(ctx, false, VectorKeyTarget{Managed: true})
-	none, _ := s.ListVectorRekey(ctx, 0)
-	report, err := s.MigrateKeys(ctx, true, VectorKeyTarget{Managed: true})
-	entries, lerr := s.ListVectorRekey(ctx, 0)
+	if _, err := s.db.Exec(`DELETE FROM vector_rekey`); err != nil {
+		t.Fatal(err)
+	}
+	_, refused := s.MigrateKeys(ctx, false, VectorKeyTarget{})
+	none, _ := s.ListVectorRekey(ctx, nil, 0)
+	report, err := s.MigrateKeys(ctx, true, VectorKeyTarget{})
+	entries, lerr := s.ListVectorRekey(ctx, nil, 0)
 	var manifests int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM manifests`).Scan(&manifests); err != nil {
 		t.Fatal(err)
@@ -325,7 +328,7 @@ func TestVectorKeys_PostgresFrom070(t *testing.T) {
 	got := fmt.Sprintf("refused=%v err=%v\nran=%s\nrows=%s\nkey=%v\nagain=%d %v",
 		errors.Is(refused, ErrLayerKeysMigrationRequired), err, strings.Join(ran[2:], " "), vkRows(t, v.DB(), "vec_artifacts"),
 		vkKeyChanges(t, v), len(again.Parts), againErr)
-	want := fmt.Sprintf("refused=true err=<nil>\nran=vector-keys-1/%[1]s[vector layers (4 assigned, 3 deleted)] vector-keys-1/key[vec_artifacts key]\nrows=%[2]s\nkey=[]\nagain=0 <nil>",
+	want := fmt.Sprintf("refused=true err=<nil>\nran=vector-keys-1/%[1]s[vector layers (4 assigned, 3 deleted) vector_rekey entries] vector-keys-1/key[vec_artifacts key]\nrows=%[2]s\nkey=[]\nagain=0 <nil>",
 		tenant, vkWant(t, p.db, `$`, `"org_`+tenant+`".manifests`, tenant))
 	if got != want {
 		t.Errorf("vector-keys-1 on the 0.7.0 Postgres store:\n%s\nwant:\n%s", got, want)
@@ -391,9 +394,9 @@ func TestVectorKeys_PostgresKilledAndConcurrentRunsOnASeparateVectorDatabase(t *
 func TestVectorKeys_PostgresManagedCapture(t *testing.T) {
 	ctx := context.Background()
 	p := openPG(t, pgDatabase(t, "postgres-main.sql"))
-	_, refused := p.MigrateKeys(ctx, false, VectorKeyTarget{Managed: true})
-	report, err := p.MigrateKeys(ctx, true, VectorKeyTarget{Managed: true})
-	entries, lerr := p.ListVectorRekey(ctx, 0)
+	_, refused := p.MigrateKeys(ctx, false, VectorKeyTarget{})
+	report, err := p.MigrateKeys(ctx, true, VectorKeyTarget{})
+	entries, lerr := p.ListVectorRekey(ctx, nil, 0)
 	var parts []string
 	for _, pt := range report.Parts {
 		if strings.HasPrefix(pt.Record, KeyMigrationVectorKeys) {

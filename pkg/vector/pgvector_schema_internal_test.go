@@ -1,6 +1,7 @@
 package vector
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ func TestPgVector_ApplySchemaWithoutAConnection(t *testing.T) {
 	}
 	_ = db.Close()
 	p := &PgVector{db: db, dim: 2}
-	if err := p.applySchema(); err == nil || !strings.HasPrefix(err.Error(), "pgvector schema: ") {
+	if err := p.applySchema(context.Background()); err == nil || !strings.HasPrefix(err.Error(), "pgvector schema: ") {
 		t.Fatalf("applySchema on a closed pool = %v, want a pgvector schema: error", err)
 	}
 }

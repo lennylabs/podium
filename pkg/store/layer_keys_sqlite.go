@@ -122,6 +122,16 @@ func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorK
 		return KeyMigrationReport{}, &NewerReleaseError{Records: unknown}
 	}
 	lkDone, vkDone := slices.Contains(names, KeyMigrationLayerKeys), slices.Contains(names, KeyMigrationVectorKeys)
+	// A recorded vector-keys-1 whose collocated table still holds the old
+	// key, as a run that could not see the table recorded it, runs again.
+	rerun := false
+	if vkDone {
+		old, err := oldVectorKey(ctx, vec)
+		if err != nil {
+			return KeyMigrationReport{}, err
+		}
+		vkDone, rerun = len(old) == 0, len(old) > 0
+	}
 	if !allowChanges {
 		if err := s.refuseKeyChanges(ctx, db, lkDone, vkDone, vec); err != nil {
 			return KeyMigrationReport{}, err
@@ -138,7 +148,7 @@ func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorK
 		}
 	}
 	if !vkDone {
-		part, ran, err := s.runVectorKeysPart(ctx, allowChanges, vec)
+		part, ran, err := s.runVectorKeysPart(ctx, allowChanges, rerun, vec)
 		if err != nil {
 			return report, err
 		}

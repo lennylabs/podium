@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lib/pq"
 )
@@ -29,6 +30,10 @@ type PgVectorConfig struct {
 	// dimensions requires a full `podium admin reembed` pass and a
 	// schema rebuild.
 	Dimensions int
+	// SetupTimeout bounds the schema setup at open, including the wait for
+	// another process that holds the setup lock. Zero selects
+	// DefaultPgVectorSetupTimeout.
+	SetupTimeout time.Duration
 }
 
 // OpenPgVector dials Postgres, ensures the `vector` extension is
@@ -47,12 +52,23 @@ func OpenPgVector(cfg PgVectorConfig) (*PgVector, error) {
 		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	p := &PgVector{db: db, dim: cfg.Dimensions}
-	if err := p.applySchema(); err != nil {
+	timeout := cfg.SetupTimeout
+	if timeout <= 0 {
+		timeout = DefaultPgVectorSetupTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := p.applySchema(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return p, nil
 }
+
+// DefaultPgVectorSetupTimeout bounds the pgvector schema setup at open when
+// the configuration sets no bound. A process that waits longer for another
+// process's setup fails to open rather than hang the start.
+const DefaultPgVectorSetupTimeout = 60 * time.Second
 
 // pgVecTransitionalIndex names the transitional unique index over tenant,
 // artifact, and version of vec_artifacts. It keeps one artifact version in one
@@ -73,8 +89,8 @@ var pgVecKey = []string{"tenant_id", "layer", "artifact_id", "version"}
 // its own: two processes that create the extension or the table at once race
 // on the catalog, and Postgres refuses one of them with a unique violation of
 // pg_type_typname_nsp_index, so two registries starting on a new database
-// would fail one start. The second process waits and finds everything in
-// place. The key differs from the metadata store's public setup lock, so a
+// would fail one start. The second process waits, up to the deadline of
+// ctx, and finds everything in place. The key differs from the metadata store's public setup lock, so a
 // registry whose vectors share that database takes the two in turn.
 //
 // A table that the setup creates has the per-layer key and the transitional
@@ -82,8 +98,7 @@ var pgVecKey = []string{"tenant_id", "layer", "artifact_id", "version"}
 // §13.4 vector-keys-1 migration changes; the setup only adds its columns.
 //
 // Spec: §4.7, §13.4 (Key migrations)
-func (p *PgVector) applySchema() error {
-	ctx := context.Background()
+func (p *PgVector) applySchema(ctx context.Context) error {
 	conn, err := p.db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("pgvector schema: %w", err)

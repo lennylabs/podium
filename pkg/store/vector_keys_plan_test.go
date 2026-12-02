@@ -59,10 +59,10 @@ func TestVectorRekey_MemoryOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.MigrateKeys(ctx, true, VectorKeyTarget{Managed: true}); err != nil {
+	if _, err := s.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := s.ListVectorRekey(ctx, 0)
+	entries, err := s.ListVectorRekey(ctx, nil, 0)
 	var keys []string
 	for _, e := range entries {
 		keys = append(keys, e.TenantID+"/"+e.Layer+"/"+e.ArtifactID+"@"+e.Version)

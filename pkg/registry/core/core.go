@@ -156,6 +156,9 @@ type Registry struct {
 	// overlap configuration WithOverlapChecks sets. It is written once,
 	// before the registry serves a request, and only read afterwards.
 	overlap overlapSettings
+	// rekey is where the next §13.4 re-key drain pass continues the work
+	// list.
+	rekey rekeyCursor
 }
 
 // DiscoveryDefaults carries the §13.12 tenant-scope discovery knobs from

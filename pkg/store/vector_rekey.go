@@ -37,9 +37,10 @@ func (e VectorRekeyEntry) key() vectorRekeyKey {
 //
 // Spec: §4.7 (Vectors written before per-layer keys), §13.4 (Key migrations)
 type VectorRekey interface {
-	// ListVectorRekey returns up to limit entries of every tenant, in key
-	// order. A limit below 1 returns every entry.
-	ListVectorRekey(ctx context.Context, limit int) ([]VectorRekeyEntry, error)
+	// ListVectorRekey returns up to limit entries of every tenant whose key
+	// follows after, in key order; a nil after starts at the first entry. A
+	// limit below 1 returns every entry.
+	ListVectorRekey(ctx context.Context, after *VectorRekeyEntry, limit int) ([]VectorRekeyEntry, error)
 	// ListLayerVectorRekey returns the entries of one layer of the tenant.
 	ListLayerVectorRekey(ctx context.Context, tenantID, layerID string) ([]VectorRekeyEntry, error)
 	// VectorRekeyPending reports whether the row holds an entry.
@@ -95,31 +96,35 @@ var pgVectorRekeyRLS = []string{
 	END $$`,
 }
 
-// ListVectorRekey returns up to limit entries in key order.
-func (s *Memory) ListVectorRekey(_ context.Context, limit int) ([]VectorRekeyEntry, error) {
+// ListVectorRekey returns up to limit entries after the cursor in key order.
+func (s *Memory) ListVectorRekey(_ context.Context, after *VectorRekeyEntry, limit int) ([]VectorRekeyEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]VectorRekeyEntry, 0, len(s.vectorRekey))
 	for _, e := range s.vectorRekey {
-		out = append(out, e)
+		if after == nil || rekeyLess(after.key(), e.key()) {
+			out = append(out, e)
+		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i].key(), out[j].key()
-		if a.tenantID != b.tenantID {
-			return a.tenantID < b.tenantID
-		}
-		if a.layer != b.layer {
-			return a.layer < b.layer
-		}
-		if a.artifactID != b.artifactID {
-			return a.artifactID < b.artifactID
-		}
-		return a.version < b.version
-	})
+	sort.Slice(out, func(i, j int) bool { return rekeyLess(out[i].key(), out[j].key()) })
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// rekeyLess orders work-list keys by tenant, layer, artifact, and version.
+func rekeyLess(a, b vectorRekeyKey) bool {
+	if a.tenantID != b.tenantID {
+		return a.tenantID < b.tenantID
+	}
+	if a.layer != b.layer {
+		return a.layer < b.layer
+	}
+	if a.artifactID != b.artifactID {
+		return a.artifactID < b.artifactID
+	}
+	return a.version < b.version
 }
 
 // ListLayerVectorRekey returns the layer's entries.
@@ -218,10 +223,22 @@ func scanRekey(rows *sql.Rows, err error) ([]VectorRekeyEntry, error) {
 
 const rekeyColumns = `tenant_id, layer, artifact_id, version, content_hash`
 
-// ListVectorRekey returns up to limit entries in key order.
-func (s *SQLite) ListVectorRekey(ctx context.Context, limit int) ([]VectorRekeyEntry, error) {
-	return scanRekey(s.db.QueryContext(ctx, `SELECT `+rekeyColumns+` FROM vector_rekey
-		ORDER BY tenant_id, layer, artifact_id, version LIMIT ?`, rekeyLimit(limit)))
+// ListVectorRekey returns up to limit entries after the cursor in key order.
+func (s *SQLite) ListVectorRekey(ctx context.Context, after *VectorRekeyEntry, limit int) ([]VectorRekeyEntry, error) {
+	from, args := rekeyAfter(`?`, after)
+	return scanRekey(s.db.QueryContext(ctx, `SELECT `+rekeyColumns+` FROM vector_rekey`+from+`
+		ORDER BY tenant_id, layer, artifact_id, version LIMIT `+placeholders(`?`, len(args)+1)[len(args)], append(args, rekeyLimit(limit))...))
+}
+
+// rekeyAfter returns the condition and the arguments that start a listing
+// after the cursor, or none for a nil cursor.
+func rekeyAfter(dialect string, after *VectorRekeyEntry) (string, []any) {
+	if after == nil {
+		return "", nil
+	}
+	ph := placeholders(dialect, 4)
+	return ` WHERE (tenant_id, layer, artifact_id, version) > (` + ph[0] + `, ` + ph[1] + `, ` + ph[2] + `, ` + ph[3] + `)`,
+		[]any{after.TenantID, after.Layer, after.ArtifactID, after.Version}
 }
 
 // rekeyLimit maps a limit below 1 to no limit.
@@ -321,12 +338,13 @@ func finishRekey(ctx context.Context, db txBeginner, dialect string, e VectorRek
 // ListVectorRekey returns up to limit entries of every tenant in key order.
 // The table owner reads every tenant's rows past the row-level policy, as
 // the outbox drain does.
-func (p *Postgres) ListVectorRekey(ctx context.Context, limit int) ([]VectorRekeyEntry, error) {
-	q := `SELECT ` + rekeyColumns + ` FROM public.vector_rekey ORDER BY tenant_id, layer, artifact_id, version`
+func (p *Postgres) ListVectorRekey(ctx context.Context, after *VectorRekeyEntry, limit int) ([]VectorRekeyEntry, error) {
+	from, args := rekeyAfter(`$`, after)
+	q := `SELECT ` + rekeyColumns + ` FROM public.vector_rekey` + from + ` ORDER BY tenant_id, layer, artifact_id, version`
 	if limit > 0 {
-		return scanRekey(p.db.QueryContext(ctx, q+` LIMIT $1`, limit))
+		return scanRekey(p.db.QueryContext(ctx, q+` LIMIT `+placeholders(`$`, len(args)+1)[len(args)], append(args, limit)...))
 	}
-	return scanRekey(p.db.QueryContext(ctx, q))
+	return scanRekey(p.db.QueryContext(ctx, q, args...))
 }
 
 // ListLayerVectorRekey returns the layer's entries.

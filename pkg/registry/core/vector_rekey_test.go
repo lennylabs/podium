@@ -63,7 +63,7 @@ func newRekeyFixtureDeprecated(t *testing.T, names, deprecated []string, oldless
 			vec.PutOld("t", n, "1.0.0", basis(rekeyDim, 0))
 		}
 	}
-	if _, err := st.MigrateKeys(ctx, true, store.VectorKeyTarget{Managed: true}); err != nil {
+	if _, err := st.MigrateKeys(ctx, true, store.VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
 	emb := scriptedEmbedder{dim: rekeyDim, vecs: map[string][]float32{}}
@@ -210,11 +210,11 @@ type failingRekeyStore struct {
 
 var errRekeyStore = errors.New("store down")
 
-func (s failingRekeyStore) ListVectorRekey(ctx context.Context, limit int) ([]store.VectorRekeyEntry, error) {
+func (s failingRekeyStore) ListVectorRekey(ctx context.Context, after *store.VectorRekeyEntry, limit int) ([]store.VectorRekeyEntry, error) {
 	if s.fail == "list" {
 		return nil, errRekeyStore
 	}
-	return s.Memory.ListVectorRekey(ctx, limit)
+	return s.Memory.ListVectorRekey(ctx, after, limit)
 }
 
 func (s failingRekeyStore) VectorRekeyRowExists(ctx context.Context, e store.VectorRekeyEntry) (bool, error) {
@@ -232,7 +232,7 @@ func (s failingRekeyStore) EnqueueVectorPending(ctx context.Context, p store.Vec
 }
 
 func (s failingRekeyStore) FinishVectorRekey(ctx context.Context, e store.VectorRekeyEntry) (bool, bool, error) {
-	if s.fail == "finish" {
+	if s.fail == "finish" || s.fail == "finish:"+e.ArtifactID {
 		return false, false, errRekeyStore
 	}
 	return s.Memory.FinishVectorRekey(ctx, e)

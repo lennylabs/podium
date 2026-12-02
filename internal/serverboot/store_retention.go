@@ -166,6 +166,9 @@ func (r storeRetention) purgeOne(ctx context.Context, tenant, layerID string, cu
 		logRetentionErr(fmt.Sprintf("purge layer %s of tenant %s", layerID, tenant), err)
 		return false
 	}
+	if ok {
+		r.deleteDrainedVectors(ctx, func() error { return r.vec.DeleteLayer(ctx, tenant, layerID) })
+	}
 	return ok
 }
 
@@ -202,6 +205,27 @@ func (r storeRetention) deleteLayerVectors(ctx context.Context, tenant, layerID 
 		}
 	}
 	return nil
+}
+
+// deleteDrainedVectors runs del again after a purge transaction on a managed
+// backend whose IDs the per-layer keys changed. The re-key drain can write a
+// purged row's vector under its new ID after the purge deleted the row's
+// vectors and finish before the purge transaction removes the row and its
+// entry, which leaves that vector with no row; deleting the purged rows'
+// vectors again once the rows are gone removes it. A failure is logged: such
+// a vector matches no search, because no servable row holds its key.
+//
+// Spec: §8.4, §13.4 (Key migrations)
+func (r storeRetention) deleteDrainedVectors(ctx context.Context, del func() error) {
+	if r.vec == nil {
+		return
+	}
+	if _, ok := vector.OldIDsOf(r.vec); !ok {
+		return
+	}
+	if err := del(); err != nil {
+		log.Printf("store retention: delete the vectors of purged rows again: %s", r.redact.text(err))
+	}
 }
 
 // purgeKind names the purge a deferral holds back, in the layer.purge_deferred

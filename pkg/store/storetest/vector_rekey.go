@@ -44,17 +44,20 @@ func vectorRekeyWorkList(t *testing.T, s store.Store) {
 	for _, name := range []string{"vector-keys-1", "vector-keys-1/t", "vector-keys-1/key"} {
 		must(t, s.SetDataMigrationApplied(ctx, name, false))
 	}
-	_, err = s.MigrateKeys(ctx, true, store.VectorKeyTarget{Managed: true})
+	_, err = s.MigrateKeys(ctx, true, store.VectorKeyTarget{})
 	must(t, err)
 
 	var got []string
 	note := func(label string, v any) { got = append(got, fmt.Sprintf("%s=%v", label, v)) }
-	all, err := s.ListVectorRekey(ctx, 0)
+	all, err := s.ListVectorRekey(ctx, nil, 0)
 	must(t, err)
 	note("captured", rekeyKeys(all))
-	two, err := s.ListVectorRekey(ctx, 2)
+	two, err := s.ListVectorRekey(ctx, nil, 2)
 	must(t, err)
 	note("limit 2", len(two))
+	next, err := s.ListVectorRekey(ctx, &all[0], 1)
+	must(t, err)
+	note("after the first", rekeyKeys(next))
 	layerL, err := s.ListLayerVectorRekey(ctx, "t", "L")
 	must(t, err)
 	note("layer L", len(layerL))
@@ -99,11 +102,11 @@ func vectorRekeyWorkList(t *testing.T, s store.Store) {
 	must(t, err)
 	_, err = s.PurgeExpiredArtifactRemovals(ctx, "t", due)
 	must(t, err)
-	left, err := s.ListVectorRekey(ctx, 0)
+	left, err := s.ListVectorRekey(ctx, nil, 0)
 	must(t, err)
 	note("after the purge", rekeyKeys(left))
 
-	want := "captured=[L/a@1.0.0#sha:a L/b@1.0.0#sha:b M/c@1.0.0#sha:c] limit 2=2 layer L=2 pending a under L|M=true false " +
+	want := "captured=[L/a@1.0.0#sha:a L/b@1.0.0#sha:b M/c@1.0.0#sha:c] limit 2=2 after the first=[L/b@1.0.0#sha:b] layer L=2 pending a under L|M=true false " +
 		"row a|other hash=true false finish twice=true true false true finish of another hash=false " +
 		"queued=[L/b:embed b] after the purge=[]"
 	if g := strings.Join(got, " "); g != want {

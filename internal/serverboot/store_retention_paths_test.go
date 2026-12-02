@@ -79,7 +79,7 @@ func TestStoreRetention_FailurePathsKeepTheLayer(t *testing.T) {
 				ContentHash: "sha256:a", Type: "agent", Description: "d", Layer: "gone"}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := mem.MigrateKeys(ctx, true, store.VectorKeyTarget{Managed: true}); err != nil {
+			if _, err := mem.MigrateKeys(ctx, true, store.VectorKeyTarget{}); err != nil {
 				t.Fatal(err)
 			}
 			if err := mem.DeleteLayerConfig(ctx, "t", "gone"); err != nil {

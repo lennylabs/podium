@@ -193,12 +193,12 @@ func recordStamp() time.Time { return time.Now().UTC() }
 // MigrateKeys refuses a store that records a key migration this build does
 // not know. The in-memory store keeps no state across processes, so every
 // table starts in the form of the running build and layer-keys-1 has no work.
-// Its one vector-keys-1 part captures, on a managed backend, one re-key entry
+// Its one vector-keys-1 part captures one re-key entry
 // per manifest row the store holds, which a store that starts empty has
 // none of, and records the part.
 //
 // Spec: §13.4 (Key migrations)
-func (s *Memory) MigrateKeys(_ context.Context, allowChanges bool, vec VectorKeyTarget) (KeyMigrationReport, error) {
+func (s *Memory) MigrateKeys(_ context.Context, allowChanges bool, _ VectorKeyTarget) (KeyMigrationReport, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var names []string
@@ -214,7 +214,7 @@ func (s *Memory) MigrateKeys(_ context.Context, allowChanges bool, vec VectorKey
 		return KeyMigrationReport{}, nil
 	}
 	part := KeyPart{Record: KeyMigrationVectorKeys}
-	if vec.Managed && len(s.manifests) > 0 {
+	if len(s.manifests) > 0 {
 		part.Changes = []string{changeVectorRekey}
 	}
 	if !allowChanges {

@@ -18,9 +18,9 @@ func rekeyCallsSilent(s Store, tenant string) []string {
 			silent = append(silent, name)
 		}
 	}
-	_, err := s.ListVectorRekey(ctx, 1)
+	_, err := s.ListVectorRekey(ctx, nil, 1)
 	note("ListVectorRekey", err)
-	_, err = s.ListVectorRekey(ctx, 0)
+	_, err = s.ListVectorRekey(ctx, nil, 0)
 	note("ListVectorRekey all", err)
 	_, err = s.ListLayerVectorRekey(ctx, tenant, "L")
 	note("ListLayerVectorRekey", err)

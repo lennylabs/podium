@@ -213,9 +213,23 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec Vecto
 		return KeyMigrationReport{}, fmt.Errorf("store: list the parts of %s: %w", KeyMigrationLayerKeys, err)
 	}
 	missing := missingParts(parts, recorded)
-	vkMissing := missingParts(pgVectorKeysParts(parts), recorded)
+	vkParts := pgVectorKeysParts(parts)
+	vkMissing := missingParts(vkParts, recorded)
+	schemas := schemaTenants(parts)
+	// A recorded key part whose collocated table still holds the old key, as
+	// a run that could not see the table recorded it, runs every part again.
+	rerun := false
+	if recorded[vectorKeysKeyRecord] {
+		old, err := oldVectorKey(ctx, vec)
+		if err != nil {
+			return KeyMigrationReport{}, err
+		}
+		if len(old) > 0 {
+			vkMissing, rerun = vkParts, true
+		}
+	}
 	if !allowChanges {
-		if err := p.refuseKeyChanges(ctx, db, missing, vkMissing, vec); err != nil {
+		if err := p.refuseKeyChanges(ctx, db, missing, vkMissing, vec, schemas); err != nil {
 			return KeyMigrationReport{}, err
 		}
 	}
@@ -230,7 +244,7 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec Vecto
 		}
 	}
 	for _, pt := range vkMissing {
-		part, ran, err := p.runVectorKeysPart(ctx, pt, allowChanges, vec)
+		part, ran, err := p.runVectorKeysPart(ctx, pt, allowChanges, rerun, vec, schemas)
 		if err != nil {
 			return report, err
 		}
@@ -256,7 +270,7 @@ func missingParts(parts []pgKeyPart, recorded map[string]bool) []pgKeyPart {
 // part that must change the store. The vector-keys-1 parts are checked only
 // when no layer-keys-1 part has anything to change, because their checks read
 // the tables in the per-layer form.
-func (p *Postgres) refuseKeyChanges(ctx context.Context, db keyTx, lk, vk []pgKeyPart, vec VectorKeyTarget) error {
+func (p *Postgres) refuseKeyChanges(ctx context.Context, db keyTx, lk, vk []pgKeyPart, vec VectorKeyTarget, schemas map[string]bool) error {
 	var pending []KeyPart
 	for _, pt := range lk {
 		changes, err := pt.changes(ctx, db)
@@ -269,7 +283,7 @@ func (p *Postgres) refuseKeyChanges(ctx context.Context, db keyTx, lk, vk []pgKe
 		return err
 	}
 	for _, pt := range vk {
-		changes, err := p.pgVectorKeysChanges(ctx, pt, vec)
+		changes, err := p.pgVectorKeysChanges(ctx, pt, vec, schemas)
 		if err != nil {
 			return fmt.Errorf("store: check %s: %w", pt.record, err)
 		}

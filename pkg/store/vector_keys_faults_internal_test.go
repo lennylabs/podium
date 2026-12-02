@@ -142,7 +142,7 @@ func runVectorKeyFaults(t *testing.T, c vkFaultCase) (int, []string) {
 			return fmt.Errorf("no error")
 		}
 		target.Collocated = v
-		if target.Managed || v == nil {
+		if v == nil {
 			target.Collocated = nil
 		}
 		if _, err := s.MigrateKeys(ctx, true, target); err != nil || !c.migrated(t, s, v) {
@@ -215,10 +215,10 @@ func TestVectorKeys_EveryCallFailureIsReportedSQLite(t *testing.T) {
 		"managed": {
 			open: func(t *testing.T) (Store, vector.KeyMigrator, VectorKeyTarget) {
 				s, _ := openPR4(t)
-				return s, nil, VectorKeyTarget{Managed: true}
+				return s, nil, VectorKeyTarget{}
 			},
 			migrated: func(t *testing.T, s Store, _ vector.KeyMigrator) bool {
-				entries, err := s.ListVectorRekey(context.Background(), 0)
+				entries, err := s.ListVectorRekey(context.Background(), nil, 0)
 				return recorded(t, s) && err == nil && len(entries) > 0
 			},
 		},
@@ -266,10 +266,10 @@ func TestVectorKeys_EveryCallFailureIsReportedPostgres(t *testing.T) {
 		},
 		"managed": {
 			open: func(t *testing.T) (Store, vector.KeyMigrator, VectorKeyTarget) {
-				return openPR4(t), nil, VectorKeyTarget{Managed: true}
+				return openPR4(t), nil, VectorKeyTarget{}
 			},
 			migrated: func(t *testing.T, s Store, _ vector.KeyMigrator) bool {
-				entries, err := s.ListVectorRekey(context.Background(), 0)
+				entries, err := s.ListVectorRekey(context.Background(), nil, 0)
 				return err == nil && len(entries) == 3 && pgFormHasSuffix(t, s.(*Postgres), complete)
 			},
 		},

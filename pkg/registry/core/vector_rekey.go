@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/registry/projection"
@@ -74,7 +75,7 @@ func (r *Registry) DrainVectorRekey(ctx context.Context, limit int, entryTimeout
 	if !ok {
 		return res, nil
 	}
-	entries, err := r.store.ListVectorRekey(ctx, limit)
+	entries, err := r.nextRekeyEntries(ctx, limit)
 	if err != nil {
 		return res, fmt.Errorf("vector re-key: list entries: %w", err)
 	}
@@ -95,6 +96,41 @@ func (r *Registry) DrainVectorRekey(ctx context.Context, limit int, entryTimeout
 		}
 	}
 	return res, nil
+}
+
+// rekeyCursor is where the next drain pass continues the work list, so the
+// entries that fail on every pass cannot hold the pass back from the entries
+// after them: each pass takes the next window of entries in key order and,
+// at the end of the list, starts again from the first. A zero cursor starts
+// at the first entry. The registry keeps it per process.
+type rekeyCursor struct {
+	mu   sync.Mutex
+	last *store.VectorRekeyEntry
+}
+
+// nextRekeyEntries returns the next window of up to limit entries after the
+// cursor, from the first entry when the cursor reached the end, and moves
+// the cursor to the window's last entry. A limit below 1 lists every entry
+// and keeps no cursor.
+func (r *Registry) nextRekeyEntries(ctx context.Context, limit int) ([]store.VectorRekeyEntry, error) {
+	if limit < 1 {
+		return r.store.ListVectorRekey(ctx, nil, 0)
+	}
+	r.rekey.mu.Lock()
+	defer r.rekey.mu.Unlock()
+	entries, err := r.store.ListVectorRekey(ctx, r.rekey.last, limit)
+	if err == nil && len(entries) == 0 && r.rekey.last != nil {
+		entries, err = r.store.ListVectorRekey(ctx, nil, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.rekey.last = nil
+	if len(entries) > 0 {
+		last := entries[len(entries)-1]
+		r.rekey.last = &last
+	}
+	return entries, nil
 }
 
 // rekeyEntry takes one entry in three steps. It first checks that the row
@@ -123,15 +159,18 @@ func (r *Registry) rekeyEntry(ctx context.Context, old vector.OldIDs, e store.Ve
 		res.Dropped++
 		return nil
 	}
-	moved, err := r.moveOldVector(ctx, old, e)
-	if err != nil {
-		return err
-	}
-	present := false
-	if !moved {
-		// The old ID holds no vector. The row is queued before the entry is
-		// removed, so a failed queueing keeps the entry for a later pass.
-		if present = r.newVectorPresent(ctx, e); !present {
+	// A vector already under the new ID, which an earlier build or a newer
+	// write put there, is kept: the old vector is never moved over it.
+	present := r.newVectorPresent(ctx, e)
+	moved := false
+	if !present {
+		if moved, err = r.moveOldVector(ctx, old, e); err != nil {
+			return err
+		}
+		// When the old ID holds no vector either, the row is queued before the
+		// entry is removed, so a failed queueing keeps the entry for a later
+		// pass.
+		if !moved {
 			if err := r.queueEmbedding(ctx, e, res); err != nil {
 				return err
 			}

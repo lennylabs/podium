@@ -67,7 +67,33 @@ func (r storeRetention) purgeTenantRemovals(ctx context.Context, tenant string, 
 		logRetentionErr("purge removed artifacts of tenant "+tenant, err)
 		return 0
 	}
+	if n > 0 {
+		r.deleteDrainedVectors(ctx, func() error { return r.deletePurgedVersions(ctx, tenant, due) })
+	}
 	return n
+}
+
+// deletePurgedVersions deletes the vector of each selected version that the
+// purge removed, under its layer. A version the purge kept, because an
+// ingest stored it again, keeps its vector.
+func (r storeRetention) deletePurgedVersions(ctx context.Context, tenant string, due store.RemovedRows) error {
+	rows, err := r.st.ListManifestsIncludingDeleted(ctx, tenant)
+	if err != nil {
+		return err
+	}
+	kept := make(map[[3]string]bool, len(rows))
+	for _, m := range rows {
+		kept[[3]string{m.Layer, m.ArtifactID, m.Version}] = true
+	}
+	for _, m := range due.Versions {
+		if kept[[3]string{m.Layer, m.ArtifactID, m.Version}] {
+			continue
+		}
+		if err := r.vec.Delete(ctx, tenant, m.Layer, m.ArtifactID, m.Version); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // servedVectorWriter writes again the vectors of the rows the store serves
