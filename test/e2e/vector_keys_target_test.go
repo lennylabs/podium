@@ -53,6 +53,37 @@ func vkOldPgvectorRows(t *testing.T, dsn, tenant string, keys ...string) {
 		`INSERT INTO vec_artifacts (tenant_id, artifact_id, version, embedding, layer) VALUES `+strings.Join(values, ", "))
 }
 
+// vkDownDSN names a pgvector database that does not answer.
+const vkDownDSN = "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
+
+// Spec: §13.4 (Key migrations), §6.10, §8.4 — while a vector-keys-1 part
+// lacks its record, layer-keys migrate and a start whose PODIUM_PGVECTOR_DSN
+// database does not open refuse with config.vector_store_unavailable, name
+// the database and the table, and write no record; once the parts are
+// recorded, a start whose pgvector database is down serves with BM25 search.
+// Matrix: §6.10 (config.vector_store_unavailable)
+func TestVectorKeys_UnreachableVectorDatabaseRefusesOnlyBeforeTheRecords(t *testing.T) {
+	dsn := vkPR4Store(t)
+	env := lkEnv(t, dsn)
+	down := vkPgvectorEnv(t, env, vkDownDSN)
+	before := lkRecords(t, dsn)
+	server := cmdharness.Bin(t, "podium-server")
+	migrate := runBin(t, server, "", down, nil, 90*time.Second, "layer-keys", "migrate")
+	refused := lkRefusedStart(t, down)
+	for name, res := range map[string]cliResult{"migrate": migrate, "start": refused} {
+		out := res.Stdout + res.Stderr
+		if res.Exit == 0 || !strings.Contains(out, "config.vector_store_unavailable") || !strings.Contains(out, "PODIUM_PGVECTOR_DSN") ||
+			!strings.Contains(out, "vec_artifacts") || lkRecords(t, dsn) != before {
+			t.Fatalf("%s exit=%d records %s (before %s), want the refusal and no record\n%s", name, res.Exit, lkRecords(t, dsn), before, out)
+		}
+	}
+	if done := runBin(t, server, "", env, nil, 90*time.Second, "layer-keys", "migrate"); done.Exit != 0 {
+		t.Fatalf("migrate exit=%d\n%s%s", done.Exit, done.Stdout, done.Stderr)
+	}
+	srv := startServerArgs(t, down, "serve")
+	stopProc(srv.cmd)
+}
+
 // vkMigratedRows is what vkOldPgvectorTable holds after vector-keys-1.
 const vkMigratedRows = "[acme org-defaults/finance/ap/pay-invoice@1.0.0 acme team-finance/finance/close@2.0.0]"
 
@@ -164,7 +195,8 @@ func TestVectorKeys_RecordWithoutTheVectorDatabaseIsCaughtAtTheNextStart(t *test
 // Spec: §13.4 (Key migrations), §4.7 — on the default single-node layout a
 // start with --no-embeddings over a v0.7.0 store whose sqlite-vec table is in
 // the store's file migrates that table: each held vector gets its layer and
-// the vector no manifest row holds is deleted.
+// the vector no manifest row holds is deleted, and a start with sqlite-vec
+// enabled then serves.
 func TestVectorKeys_NoEmbeddingsStartMigratesSqliteVec(t *testing.T) {
 	keyDir := t.TempDir()
 	db := filepath.Join(keyDir, "podium.db")
@@ -204,4 +236,8 @@ func TestVectorKeys_NoEmbeddingsStartMigratesSqliteVec(t *testing.T) {
 	if layered != 1 || all != 1 {
 		t.Errorf("vec_index after a start with no embeddings: %d of %d rows with a layer, want 1 of 1\n%s", layered, all, srv.log())
 	}
+	emb := newControllableEmbedder(t)
+	enabled := startServerArgs(t, append(env, "PODIUM_VECTOR_BACKEND=sqlite-vec", "PODIUM_EMBEDDING_PROVIDER=openai", "OPENAI_API_KEY=sk-test",
+		"PODIUM_OPENAI_BASE_URL="+emb.url()), "serve", "--standalone")
+	stopProc(enabled.cmd)
 }
