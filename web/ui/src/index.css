@@ -6496,6 +6496,183 @@ a.overlap-id:hover {
   font-size: 11px;
 }
 
+/* The Authorship section of the artifact rail. The badge leads and keeps its
+   own width rather than stretching across the rail; everything under it is
+   text separated by space and hairlines. */
+.rail-authorship {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.rail-authorship > * {
+  max-width: 100%;
+}
+
+.rail-authorship > .label {
+  margin: 0;
+}
+
+.rail-authorship p {
+  margin: 0;
+}
+
+.rail-authorship .rail-facts {
+  align-self: stretch;
+  margin: 0;
+}
+
+.attest-note {
+  font-size: 12px;
+}
+
+/* A failure leads with its sentence, and the code under it is smaller and
+   quieter because it is what a reader looks up rather than what they read
+   first. */
+.attest-reason {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.attest-code {
+  color: var(--meta);
+  font-size: 11.5px;
+}
+
+.attest-code .mono {
+  font-size: 11.5px;
+}
+
+.attest-code a {
+  color: var(--link);
+}
+
+/* One attestation per line, divided by hairlines rather than boxed. */
+.attest-list {
+  align-self: stretch;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.attest-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--b2);
+}
+
+.attest-item:last-child {
+  border-bottom: 1px solid var(--b2);
+}
+
+.attest-predicate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.attest-verdict {
+  font-size: 11.5px;
+}
+
+.attest-verdict-ok {
+  color: var(--ok-ink);
+}
+
+.attest-verdict-failed {
+  color: var(--danger);
+}
+
+/* The signer names the workflow on one line and discloses the full issuer
+   and identity under it. A certificate identity is a URL far wider than the
+   rail with no spaces in it, so every part of the signer breaks anywhere
+   rather than running past the rail's edge. */
+.attest-signer {
+  min-width: 0;
+}
+
+.attest-signer > summary {
+  cursor: pointer;
+  color: var(--sec);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.attest-signer-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 2px;
+}
+
+.attest-signer-detail > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.attest-signer-detail dt {
+  color: var(--meta);
+  font-size: 11px;
+}
+
+.attest-signer-detail dd {
+  margin: 0;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.attest-meta {
+  font-size: 12px;
+}
+
+.attest-download-failure {
+  color: var(--danger);
+}
+
+/* A control inside a line of text reads as a link-styled word rather than as
+   a button, so the line stays one line of text. */
+button.text-action {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+button.text-action:disabled {
+  background: transparent;
+  color: var(--faint);
+}
+
+.attest-verify {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.attest-command {
+  overflow-wrap: anywhere;
+}
+
+.attest-command button,
+.attest-signer-detail button {
+  margin: 0 0 0 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+
 /* The rail's similarity section: one line per fact, each led by the mark of
    the score it states. */
 .rail-similarity {
