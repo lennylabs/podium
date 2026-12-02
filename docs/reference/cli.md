@@ -1331,6 +1331,8 @@ podium layer update --id <id>
                     [--group <oidc-group>]... [--user <oidc-sub-or-email>]...
                     [--clear-groups] [--clear-users]
                     [<trust flags>] [--clear-trust-requirements] [--clear-trust-require-types]
+                    [--reset-attestation-mark [--to-commit <sha>]]
+podium layer update --id <id> --restore-trust-from <file>
 ```
 
 | Flag | Effect |
@@ -1354,6 +1356,9 @@ podium layer update --id <id>
 | Trust flags | The [trust policy flags](#trust-policy-flags) of `podium layer register`. |
 | `--clear-trust-requirements` | Remove the layer's trust requirements. Cannot be combined with `--trust-signer`, `--trust-public-key`, or `--trust-requirements-file`. |
 | `--clear-trust-require-types` | Remove the layer's `trust_require_types`. Cannot be combined with `--trust-require-type`. |
+| `--reset-attestation-mark` | Clear the layer's attestation mark and recorded commit in the update's write. See [Mark reset and policy restore](#mark-reset-and-policy-restore). |
+| `--to-commit <sha>` | With `--reset-attestation-mark`, record this full commit name. Refused on a `local` layer. |
+| `--restore-trust-from <file>` | Send the trust policy and the attested commit of a layer object that `podium layer show <id>` wrote, with the mark reset. Cannot be combined with a trust flag, `--clear-trust-requirements`, `--clear-trust-require-types`, `--reset-attestation-mark`, or `--to-commit`. |
 
 #### Trust policy updates
 
@@ -1365,6 +1370,25 @@ podium layer update --id <id>
 - A trust flag that changes the policy of a layer declared in `registry.yaml` is refused with `registry.invalid_argument` and a message stating that the layer's trust policy is declared in `registry.yaml`, because the next start re-applies the declaration. Change the declaration instead.
 - While `PODIUM_LAYER_TRUST_DEFAULT` is `warn` or `require`, an update that leaves the layer with no `trust_mode` and no requirement is refused, and so is a registration without trust flags.
 - Changing the policy of an admin-defined layer requires the per-tenant `admin` role, and the owner of a user-defined layer can change its own.
+
+#### Mark reset and policy restore
+
+`--reset-attestation-mark` applies the [mark reset](../signing-and-attestation/registry/ingest#recover-from-a-refusal) with the update: the registry stores the trust policy the update carries, the cleared mark, and the commit that `--to-commit` names in one write, so the ingest cycle that a policy change requests reads all of them. The update takes no ingest claim.
+
+- The reset needs the [layer write authorization](http-api#layer-write-authorization) of the update, which a reset on `podium layer reingest` also needs.
+- `--to-commit` without `--reset-attestation-mark` exits 2 before any request. The registry refuses a `--to-commit` on a `local` layer, one longer than 128 bytes, and one that is not 40 or 64 hexadecimal digits with `registry.invalid_argument`, and the command exits 1.
+- An update whose only flag is `--reset-attestation-mark` stores the reset, and requests no ingest cycle because the policy is unchanged.
+- An ingest cycle that claimed the layer before the update cannot write its mark over the reset. Its attestation record write reports the cycle superseded, and the content the cycle wrote before that point stays.
+- A freeze window does not block the update. The cycle the update requests is refused until the window ends, and the next cycle reads the stored reset.
+
+`--restore-trust-from <file>` reads a layer object that `podium layer show <id>` wrote and sends its `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root`, with the mark reset. A member that the object omits or holds as `null` is cleared. When the object holds an `attested_commit`, the command sends it as the commit of the reset. A file that the command cannot read, or that holds no JSON object, exits 1. Save a layer's policy and restore it with its mark in one write:
+
+```
+podium layer show finance > finance.json
+podium layer update --id finance --restore-trust-from finance.json
+```
+
+The `to_commit` rules apply to a restored commit, so a `local` layer whose saved object holds an `attested_commit` is refused with `registry.invalid_argument`.
 
 #### Repository credential updates
 

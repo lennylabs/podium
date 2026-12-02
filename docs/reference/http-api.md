@@ -1452,6 +1452,7 @@ PUT  /v1/layers/update?id={id}
 | `repo_token`, `repo_username`, `clear_repo_credential` | See [Repository credential on update](#repository-credential-on-update). |
 | `rotate_webhook_secret` | Requests a webhook-secret rotation. The response then carries the new secret in `webhook_secret`. |
 | `expected_trust_requirements` | A precondition: the requirements, or `null` for none, that the client expects the layer to store. When the stored requirements differ, at the check or at the write, the update is refused with `400 registry.invalid_argument` and `details.constraint: "trust_requirements_changed"`, and nothing is written. |
+| `reset_attestation_mark`, `to_commit` | The [mark reset](../signing-and-attestation/registry/ingest#recover-from-a-refusal). See [Mark reset on update](#mark-reset-on-update). |
 
 **Response.** The layer. An update that requests no secret rotation returns the layer alone, without `webhook_url` and `webhook_secret`. On a registry that verifies no caller, the response carries the [unapplied-visibility warning](#unapplied-visibility-warning) when the layer sets no `public` grant.
 
@@ -1461,6 +1462,7 @@ PUT  /v1/layers/update?id={id}
 |:--|:--|
 | `400 registry.invalid_argument` | `git_provider` names no registered provider, or any `git_provider` is sent for a layer whose stored source type is not `git`; a repository credential refusal applies; or the patched trust policy breaks a [policy rule](../signing-and-attestation/registry/trust-policy#policy-rules). |
 | `400 registry.invalid_argument` with `details.constraint: "immutable_visibility"` | The patch asserts `owner` or a visibility field against a stored user-defined layer. |
+| `400 registry.invalid_argument` | `to_commit` is sent without `reset_attestation_mark`, for a layer whose source answers no lineage query such as a `local` layer, longer than 128 bytes, or not 40 or 64 hexadecimal digits. |
 | `403 auth.forbidden` | Layer write authorization refuses the caller, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `403 auth.forbidden` with `details.constraint: "local_source"` | The patch carries `local_path` and the caller does not hold the `admin` role. |
 | `400 registry.invalid_argument` | The patch would change a member of a layer declared in `registry.yaml` that the next start rewrites: `repo` or its credential, `ref`, `root`, `local_path`, `owner`, `git_provider`, `force_push_policy`, or the visibility. The message names the members and says to change them in the declaration. |
@@ -1476,6 +1478,18 @@ PUT  /v1/layers/update?id={id}
 5. Field application and webhook-secret minting.
 
 A patch that an earlier rule refuses keeps that rule's envelope. Each refusal rejects the whole request, so the stored configuration is unchanged and no other field the same patch carries is applied.
+
+#### Mark reset on update
+
+An update body may carry the boolean `reset_attestation_mark` and the string `to_commit` beside the trust policy members, as the [reingest body](#reingest) does. The registry stores the trust policy the body carries, the cleared attestation mark, and `to_commit` as the recorded commit, in lower case, or no recorded commit without one, in the update's one store write. The update takes no ingest claim, and it needs no ingest pipeline.
+
+- The reset needs the [layer write authorization](#layer-write-authorization) that the update already applies, and `to_commit` is refused as on a reingest, before anything is written.
+- An update whose only member is the reset stores it, and records `layer.attestation_mark_reset` without `layer.config_changed`. An update that also changes the trust policy records both and requests an ingest cycle of the layer, which reads the stored policy and reset.
+- An ingest cycle that claimed the layer before the update cannot write its mark over the reset: its attestation record write reports the cycle superseded, and the content it wrote before that point stays. A cycle whose record write came first keeps its content, and when the update changed the policy it stops as superseded at its link write.
+- A freeze window does not block the update. The cycle the update requests is refused until the window ends.
+- The response's layer object reports the cleared `attestation_mark` and the recorded `attested_commit`.
+
+`podium layer update --restore-trust-from <file>` sends this body for a saved layer object: its four trust policy members, each cleared when the object omits it or holds `null`, `reset_attestation_mark`, and the object's `attested_commit` as `to_commit`.
 
 #### Visibility members
 

@@ -69,6 +69,16 @@ podium layer reingest finance --reset-attestation-mark --to-commit <sha>
 
 `--to-commit` names the commit the next accepted layer subject must equal or descend from, and applies to a `git` layer. The reset needs the same authority as the reingest. The [error codes](../../reference/error-codes#attestation-codes) list each code and constraint.
 
+A layer update carries the same reset beside the trust policy flags. The registry stores the policy, the cleared mark, and the recorded commit in the update's one write, so the ingest cycle that a policy change requests reads all of them. `--restore-trust-from` sends the whole trust policy and the attested commit of a layer object that `podium layer show` saved, with the reset:
+
+```bash
+podium layer update --id finance --trust require --reset-attestation-mark --to-commit <sha>
+podium layer show finance > finance.json
+podium layer update --id finance --restore-trust-from finance.json
+```
+
+The update takes no ingest claim. A cycle that was running when the update stored the reset cannot write its mark over it: the cycle's attestation record write is refused, the cycle stops as superseded, and the content it wrote before that point stays. A cycle whose attestation record write came before the update keeps its content: it finishes under the earlier policy and mark when the update carries the reset alone, and it stops as superseded at its link write when the update also changed the policy. A freeze window does not block the update. The cycle it requests is refused until the window ends, and the next cycle, such as a break-glass reingest, reads the stored reset. [`podium layer update`](../../reference/cli#mark-reset-and-policy-restore) lists the flags and their refusals.
+
 ---
 
 ## What the registry serves

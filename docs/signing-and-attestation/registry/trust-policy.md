@@ -215,3 +215,7 @@ An update that changes no trust member does not re-check the stored policy, so a
 ### Who can change the policy
 
 Changing the policy of an admin-defined layer requires the tenant `admin` role, and the owner of a user-defined layer changes its own. A change is recorded on the layer's audit event with the previous and the new policy. [Trust policy updates](../../reference/cli#trust-policy-updates) in the CLI reference states how `podium layer update` replaces or keeps each member.
+
+### Saving and restoring a policy
+
+The layer object that `podium layer show <id>` prints holds the whole policy and the attested commit. `podium layer update --id <id> --restore-trust-from <file>` sends the policy of such a saved object with a [mark reset](ingest#recover-from-a-refusal) that records its attested commit, and the registry stores them in one write. A member that the saved object omits or holds as `null` is cleared. [Mark reset and policy restore](../../reference/cli#mark-reset-and-policy-restore) in the CLI reference lists the flags and their refusals.
