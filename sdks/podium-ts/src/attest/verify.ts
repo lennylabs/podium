@@ -72,10 +72,11 @@ function exported<T>(mod: Record<string, unknown>, name: string): T {
 // timestamp handling, and the authority limits. @sigstore/core is the one
 // that @sigstore/verify resolves. The design measured @sigstore/verify 4.1.3
 // and @sigstore/core 4.0.1. A comparison of their dist trees with 4.1.4 and
-// 4.0.2 found those behaviours unchanged: the later releases change only the
+// 4.0.2 found those behaviours unchanged. The later releases tighten the
 // Ed25519 handling, with stricter point checks and message signatures
-// verified over the whole artifact, and pass SHA-256 explicitly when an ECDSA
-// or RSA key is verified with no digest named. A new release moves here only
+// verified over the whole artifact, pass SHA-256 explicitly when an ECDSA or
+// RSA key is verified with no digest named, and convert an ArrayBuffer to a
+// Uint8Array before hashing it. A new release moves here only
 // after the same comparison, together with the package.json pins and the
 // documents that name the versions.
 export const LIBRARY_VERSIONS: Record<string, string> = {
