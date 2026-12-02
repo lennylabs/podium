@@ -167,6 +167,10 @@ type LayerEndpoint struct {
 	// declaredLayer reports whether a layer is declared in registry.yaml,
 	// whose declaration alone sets its trust policy. Nil declares none.
 	declaredLayer func(tenantID, id string) bool
+	// sourceProvider resolves the source provider of a layer's source type,
+	// whose lineage declaration decides whether a mark reset takes
+	// to_commit. Nil resolves the built-in providers.
+	sourceProvider func(sourceType string) (source.Provider, error)
 }
 
 // NotificationFunc delivers one §9.1 operational notification. It mirrors
@@ -1825,9 +1829,16 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return
 	}
-	reset, err := markReset(resetReq, cfg)
+	reset, err := markReset(resetReq, cfg, e.answersLineage(cfg.SourceType))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		return
+	}
+	// Spec: §4.7.11 (Mark reset), §7.3.1 (Local-source authorization) — a
+	// reset needs the authorization of a reset on a reingest, which applies
+	// the local-source rule to a layer whose source is a path on the
+	// registry host.
+	if reset != nil && !e.authorizeLocalSource(w, r, cfg.SourceType, cfg.LocalPath, cfg.CloneRepo()) {
 		return
 	}
 	// spec: §7.3.1 — the repository credential rule, read against the stored
@@ -2698,7 +2709,7 @@ func (e *LayerEndpoint) reingest(w http.ResponseWriter, r *http.Request) {
 	}
 	// Spec: §4.7.11 (Mark reset) — the reset needs the layer write
 	// authority above, and the cycle applies it with its claim.
-	reset, err := markReset(body.markResetRequest, cfg)
+	reset, err := markReset(body.markResetRequest, cfg, e.answersLineage(cfg.SourceType))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return

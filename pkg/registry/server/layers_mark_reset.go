@@ -39,15 +39,39 @@ type markResetRequest struct {
 	ToCommit             string `json:"to_commit,omitempty"`
 }
 
+// WithSourceProviders installs the resolver of the source provider of a
+// layer's source type. The endpoint reads the provider's lineage declaration
+// (source.AnswersLineage) to decide whether a mark reset takes to_commit, as
+// the ingest cycle of the layer decides whether to query the lineage.
+// Without it the endpoint resolves the built-in providers.
+//
+// Spec: §4.7.11 (Mark reset), §9.1 (Lineage query)
+func (e *LayerEndpoint) WithSourceProviders(fn func(sourceType string) (source.Provider, error)) *LayerEndpoint {
+	e.sourceProvider = fn
+	return e
+}
+
+// answersLineage reports whether the provider of sourceType declares that it
+// answers lineage queries. A type no provider resolves answers none.
+func (e *LayerEndpoint) answersLineage(sourceType string) bool {
+	resolve := e.sourceProvider
+	if resolve == nil {
+		resolve = func(t string) (source.Provider, error) { return source.BuiltinProvider(t, source.Git{}) }
+	}
+	p, err := resolve(sourceType)
+	return err == nil && source.AnswersLineage(p)
+}
+
 // markReset reads the mark reset of a reingest or update body for the stored
-// layer cfg. to_commit names the commit the reset records, and it is refused for a
-// layer whose source provider answers no lineage query, for a value longer
-// than 128 bytes, and on a git layer for a value that is not a full
+// layer cfg, whose source provider declares lineage answers when
+// answersLineage is set. to_commit names the commit the reset records, and
+// it is refused for a layer whose source provider answers no lineage query,
+// for a value longer than 128 bytes, and for a value that is not a full
 // hexadecimal commit name. A to_commit without reset_attestation_mark is
 // refused, so a reset is never applied by accident.
 //
 // Spec: §4.7.11 (Mark reset), §7.3.1
-func markReset(body markResetRequest, cfg store.LayerConfig) (*ingest.MarkReset, error) {
+func markReset(body markResetRequest, cfg store.LayerConfig, answersLineage bool) (*ingest.MarkReset, error) {
 	if !body.ResetAttestationMark {
 		if body.ToCommit != "" {
 			return nil, fmt.Errorf("to_commit applies only with reset_attestation_mark")
@@ -57,7 +81,7 @@ func markReset(body markResetRequest, cfg store.LayerConfig) (*ingest.MarkReset,
 	commit := body.ToCommit
 	switch {
 	case commit == "":
-	case cfg.SourceType != "git":
+	case !answersLineage:
 		return nil, fmt.Errorf("to_commit applies to a layer whose source answers lineage queries; the %s source of layer %s answers none", cfg.SourceType, cfg.ID)
 	case len(commit) > source.MaxLineageStringBytes:
 		return nil, fmt.Errorf("to_commit holds %d bytes, more than %d", len(commit), source.MaxLineageStringBytes)

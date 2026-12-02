@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/layer/source"
+	"github.com/lennylabs/podium/pkg/registry/ingest"
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -26,7 +29,7 @@ func seedRecord(t *testing.T, st store.Store, id, commit string) {
 		t.Fatal(err)
 	}
 	if err := st.WriteLayerAttestation(ctx, "t", id, "seed", store.AttestationWrite{Status: "ok", CheckedAt: resetMark, Advance: true, Mark: resetMark, Commit: commit,
-		ReadMark: claimed.Mark, ReadCommit: claimed.Commit}); err != nil {
+		ReadMark: claimed.Mark, ReadCommit: claimed.Commit, ReadPolicy: store.PolicyOf(claimed)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -222,6 +225,166 @@ func TestLayerWriteAuth_UpdateMarkReset(t *testing.T) {
 			}
 			if reset := stored.Mark == nil && stored.Commit == strings.Repeat("b", 40); reset != (c.want == http.StatusOK) {
 				t.Errorf("stored record %+v after status %d", stored.AttestationRecord, resp.StatusCode)
+			}
+		})
+	}
+}
+
+// Spec: §4.7.11 (Mark reset), §7.3.1 (Local-source authorization) — a reset
+// on an update needs the authorization of a reset on a reingest, so on a
+// layer whose source is a filesystem path on the registry host, a local
+// layer or a git layer with a file:// repository, the owner of a
+// user-defined layer who is no tenant admin is refused with 403
+// auth.forbidden and the constraint local_source, and nothing is stored. A
+// tenant admin is admitted, and so is the owner's update of the same layer
+// that carries no reset.
+func TestLayerUpdate_MarkResetLocalSource(t *testing.T) {
+	t.Parallel()
+	keep := func(*store.LayerConfig) {}
+	for _, c := range []struct {
+		name  string
+		src   func(*store.LayerConfig)
+		body  map[string]any
+		admin bool
+		want  int
+	}{
+		{"local owner reset", keep, map[string]any{"reset_attestation_mark": true}, false, http.StatusForbidden},
+		{"file-repo owner reset", fileRepo, map[string]any{"reset_attestation_mark": true, "to_commit": strings.Repeat("b", 40)}, false, http.StatusForbidden},
+		{"local admin reset", keep, map[string]any{"reset_attestation_mark": true}, true, http.StatusOK},
+		{"file-repo admin reset", fileRepo, map[string]any{"reset_attestation_mark": true, "to_commit": strings.Repeat("b", 40)}, true, http.StatusOK},
+		{"local owner policy without a reset", keep, map[string]any{"trust_mode": "none"}, false, http.StatusOK},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st := newLayerWriteStore(t)
+			cfg := store.LayerConfig{ID: "own", UserDefined: true, Owner: "alice", Users: []string{"alice"}}
+			c.src(&cfg)
+			seedLayer(t, st, cfg)
+			seedRecord(t, st, "own", strings.Repeat("a", 40))
+			base := newLayerWriteServer(t, st, c.admin, aliceID, nil)
+			resp, body := mustPut(t, base, "/v1/layers/update?id=own", c.body)
+			stored, err := st.GetLayerConfig(context.Background(), "t", "own")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != c.want || (c.want == http.StatusForbidden && (!strings.Contains(string(body), "local_source") || stored.Mark == nil)) {
+				t.Fatalf("status %d, want %d: %s; stored record %+v", resp.StatusCode, c.want, body, stored.AttestationRecord)
+			}
+		})
+	}
+}
+
+// fileRepo seeds a git layer whose repository is a file:// path on the
+// registry host, which the local-source rule reaches.
+func fileRepo(cfg *store.LayerConfig) {
+	cfg.SourceType = "git"
+	cfg.Repo = "file:///srv/repos/own.git"
+}
+
+// lineageDeclaring is a source provider whose lineage declaration a test
+// sets.
+type lineageDeclaring struct {
+	source.Local
+	answers bool
+}
+
+func (p lineageDeclaring) AnswersLineage() bool { return p.answers }
+
+func (lineageDeclaring) Lineage(context.Context, source.LayerConfig, string, string, []string) ([]source.LineageAnswer, error) {
+	return nil, nil
+}
+
+// Spec: §4.7.11 (Mark reset), §9.1 (Lineage query) — a to_commit on an
+// update and on a reingest is decided by the lineage declaration of the
+// layer's source provider: a custom source type whose provider answers
+// lineage queries takes it, and a type whose provider declares none, or
+// that no provider resolves, is refused with registry.invalid_argument.
+//
+// Matrix: §6.10 (registry.invalid_argument)
+func TestLayerUpdate_ToCommitFollowsTheLineageDeclaration(t *testing.T) {
+	t.Parallel()
+	st := newLayerWriteStore(t)
+	for _, id := range []string{"svn-layer", "hg-layer", "cvs-layer"} {
+		seedLayer(t, st, store.LayerConfig{ID: id, SourceType: strings.TrimSuffix(id, "-layer"), Repo: "https://code.acme.com/" + id})
+	}
+	providers := func(sourceType string) (source.Provider, error) {
+		switch sourceType {
+		case "svn":
+			return lineageDeclaring{answers: true}, nil
+		case "hg":
+			return lineageDeclaring{answers: false}, nil
+		}
+		return nil, source.ErrInvalidConfig
+	}
+	ts := httptest.NewServer(server.NewLayerEndpoint(st, "t", server.NewModeTracker()).WithSourceProviders(providers).
+		WithReingestRunner(func(context.Context, store.LayerConfig, *server.BreakGlass) (*ingest.Result, error) {
+			return &ingest.Result{Removed: []string{}}, nil
+		}).Handler())
+	t.Cleanup(ts.Close)
+	commit := strings.Repeat("c", 40)
+	for _, id := range []string{"svn-layer", "hg-layer", "cvs-layer"} {
+		want := map[string]int{"svn-layer": http.StatusOK}[id]
+		if want == 0 {
+			want = http.StatusBadRequest
+		}
+		resp, body := mustPut(t, ts.URL, "/v1/layers/update?id="+id, map[string]any{"reset_attestation_mark": true, "to_commit": commit})
+		stored, err := st.GetLayerConfig(context.Background(), "t", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != want || (want == http.StatusOK) != (stored.Commit == commit) {
+			t.Errorf("update %s: status %d, want %d: %s; stored commit %q", id, resp.StatusCode, want, body, stored.Commit)
+		}
+		if resp, body := mustPost(t, ts.URL, "/v1/layers/reingest?id="+id, map[string]any{"reset_attestation_mark": true, "to_commit": commit}); resp.StatusCode != want {
+			t.Errorf("reingest %s: status %d, want %d: %s", id, resp.StatusCode, want, body)
+		}
+	}
+}
+
+// Spec: §7.3.1 (The layer lifecycle event follows what the write changed),
+// §4.7.11 (Mark reset), §8.1 — the attestation record lies outside the
+// layer's configuration: an update whose only change is a mark reset
+// records layer.attestation_mark_reset alone, on an admin-defined layer and
+// on a user-defined one, and an update that also changes the trust policy
+// records the class event, layer.config_changed or layer.user_registered,
+// and the reset event.
+func TestLayerUpdate_MarkResetEvents(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, class string
+		cfg         store.LayerConfig
+	}{
+		{"admin-defined", "layer.config_changed", store.LayerConfig{TenantID: "t", ID: "L", SourceType: "git", Repo: trustRepo, Ref: "main", Public: true}},
+		{"user-defined", "layer.user_registered", store.LayerConfig{TenantID: "t", ID: "L", SourceType: "git", Repo: trustRepo, Ref: "main",
+			UserDefined: true, Owner: "alice", Users: []string{"alice"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			h := newTrustHarness(t, layer.Identity{Sub: "alice", Email: "alice@acme.com", IsAuthenticated: true}, true, nil)
+			if err := h.st.PutLayerConfig(context.Background(), c.cfg); err != nil {
+				t.Fatal(err)
+			}
+			seedRecord(t, h.st, "L", strings.Repeat("a", 40))
+			var got []string
+			seen := 0
+			for _, body := range []map[string]any{
+				{"reset_attestation_mark": true},
+				{"trust_mode": "none", "reset_attestation_mark": true},
+			} {
+				if resp, out := mustPut(t, h.base, "/v1/layers/update?id=L", body); resp.StatusCode != http.StatusOK {
+					t.Fatalf("%v: %d %s", body, resp.StatusCode, out)
+				}
+				events := auditEvents(t, h)
+				var types []string
+				for _, ev := range events[seen:] {
+					types = append(types, ev.Type)
+				}
+				seen = len(events)
+				got = append(got, strings.Join(types, "+"))
+			}
+			want := "layer.attestation_mark_reset|" + c.class + "+layer.attestation_mark_reset"
+			if strings.Join(got, "|") != want {
+				t.Errorf("events %s, want %s", strings.Join(got, "|"), want)
 			}
 		})
 	}
