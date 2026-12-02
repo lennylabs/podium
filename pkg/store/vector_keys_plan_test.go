@@ -52,7 +52,7 @@ func TestVectorRekey_MemoryOrder(t *testing.T) {
 	ctx := context.Background()
 	s := NewMemory()
 	for _, r := range []struct{ tenant, layer, id, version string }{
-		{"u", "L", "a", "1"}, {"t", "M", "a", "1"}, {"t", "L", "b", "1"}, {"t", "L", "a", "2"}, {"t", "L", "c", "1"},
+		{"u", "L", "a", "1"}, {"t", "M", "z", "1"}, {"t", "L", "b", "1"}, {"t", "L", "a", "2"}, {"t", "L", "c", "1"}, {"t", "L", "a", "1"},
 	} {
 		if err := s.PutManifest(ctx, ManifestRecord{TenantID: r.tenant, Layer: r.layer, ArtifactID: r.id, Version: r.version,
 			ContentHash: "h", Type: "agent"}); err != nil {
@@ -67,7 +67,7 @@ func TestVectorRekey_MemoryOrder(t *testing.T) {
 	for _, e := range entries {
 		keys = append(keys, e.TenantID+"/"+e.Layer+"/"+e.ArtifactID+"@"+e.Version)
 	}
-	if want := "[t/L/a@2 t/L/b@1 t/L/c@1 t/M/a@1 u/L/a@1] <nil>"; fmt.Sprint(keys, " ", err) != want {
+	if want := "[t/L/a@1 t/L/a@2 t/L/b@1 t/L/c@1 t/M/z@1 u/L/a@1] <nil>"; fmt.Sprint(keys, " ", err) != want {
 		t.Errorf("entries = %v %v, want %s", keys, err, want)
 	}
 }

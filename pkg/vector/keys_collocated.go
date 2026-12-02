@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/lib/pq"
 )
@@ -409,30 +410,17 @@ func (t sqliteKeyTx) KeyChanges(ctx context.Context) ([]string, error) {
 	if t.absent {
 		return nil, nil
 	}
-	rows, err := t.QueryContext(ctx, `SELECT name FROM pragma_table_info('vec_index') WHERE pk > 0 ORDER BY pk`)
-	if err != nil {
-		return nil, err
-	}
-	var cols []string
-	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		cols = append(cols, c)
-	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
+	var key string
+	var n int
+	if err := t.QueryRowContext(ctx, `SELECT
+		(SELECT COALESCE(group_concat(name, ','), '') FROM
+			(SELECT name FROM pragma_table_info('vec_index') WHERE pk > 0 ORDER BY pk)),
+		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?)`, sqliteVecTransitionalIndex).Scan(&key, &n); err != nil {
 		return nil, err
 	}
 	var out []string
-	if !slices.Equal(cols, sqliteVecKey) {
+	if key != strings.Join(sqliteVecKey, ",") {
 		out = append(out, sqliteVecKeyChange)
-	}
-	var n int
-	if err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, sqliteVecTransitionalIndex).Scan(&n); err != nil {
-		return nil, err
 	}
 	if n == 0 {
 		out = append(out, sqliteVecTransitionalIndex)
