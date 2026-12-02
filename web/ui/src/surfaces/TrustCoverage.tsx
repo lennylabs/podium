@@ -7,7 +7,7 @@
 // an anonymous caller, leaves the page without the Mode column and the "mode
 // none" figure rather than failing it (§13.10).
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { AttestationCoverage, LayerCoverage, LayerRecord } from '../api';
 import { attestationCoverage, listLayers } from '../api';
@@ -18,9 +18,23 @@ import { artifactHref, layersHref } from '../route';
 import { useAsync, useErrorReport } from '../useAsync';
 
 /** failedShown is how many failed artifacts a layer's cell lists before it
- * offers the rest behind a control, so one layer with many failures does not
- * push every other row off the screen. */
-const failedShown = 5;
+ * offers the rest behind a control. The list wraps inside its cell, so on a
+ * phone, where the Failed column starts off-screen, a longer list makes the
+ * row tall while the reader cannot yet see why. */
+export const failedShown = 3;
+
+/** failedStep is how many more failed artifacts each press of the control
+ * lists. The report does not cap a layer's failed artifacts, so listing all
+ * of them in one press could put thousands of links into one cell. */
+export const failedStep = 50;
+
+/** modeWait is how long, in milliseconds, the page holds the table for the
+ * layer list once the report has arrived. Within it the table is drawn once,
+ * with the columns it keeps; past it the table is drawn without the Mode
+ * column, which joins the table if the list answers later, so a list read
+ * that stalls never holds the counts back. No existing constant covers a
+ * read that one surface waits on for another. */
+export const modeWait = 1000;
 
 /** layerModes reads the layer list into each layer's stored trust mode, and
  * answers null where the list failed or holds no layer, which is how the page
@@ -48,6 +62,20 @@ export function TrustCoverage({ onError }: { onError: (err: unknown) => void }) 
   // outcome goes to the shell, where the catalog-scope rule decides what an
   // identity refusal renders.
   useErrorReport(report.error, onError);
+  const [waited, setWaited] = useState(false);
+  const reportArrived = report.value !== null;
+  useEffect(() => {
+    if (!reportArrived || !modes.loading) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setWaited(true);
+    }, modeWait);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [reportArrived, modes.loading]);
+  const drawn = report.value !== null && (!modes.loading || waited);
   return (
     <section className="surface coverage" aria-label="Trust coverage">
       <nav className="breadcrumb" aria-label="Breadcrumb">
@@ -63,13 +91,14 @@ export function TrustCoverage({ onError }: { onError: (err: unknown) => void }) 
       {report.error !== null && (
         <ErrorState error={report.error} title="The coverage report did not load." onRetry={report.reload} />
       )}
-      {/* The page waits for both reads, so the table is drawn once with
-          the columns it keeps rather than gaining the Mode column under the
-          reader. The layer list read never fails the page, so it settles. */}
-      {report.error === null && (report.value === null || modes.loading) && (
-        <Loading label="Loading the coverage report." />
+      {/* The page holds the table for the layer list for modeWait at most,
+          so in the usual case the table is drawn once with the columns it
+          keeps, and a stalled list leaves the counts readable without the
+          modes. */}
+      {report.error === null && !drawn && <Loading label="Loading the coverage report." />}
+      {report.value !== null && drawn && (
+        <CoverageBody report={report.value} modes={modes.loading ? null : modes.value} />
       )}
-      {report.value !== null && !modes.loading && <CoverageBody report={report.value} modes={modes.value} />}
     </section>
   );
 }
@@ -198,17 +227,31 @@ function VerifiedCell({ layer }: { layer: LayerCoverage }) {
  * none of its artifacts, so a layer under mode none does not read as one
  * that passed. */
 function FailedCell({ layer }: { layer: LayerCoverage }) {
-  const [all, setAll] = useState(false);
+  const [count, setCount] = useState(failedShown);
+  // The index of the first artifact a press listed. The control that was
+  // pressed leaves the page once the list is complete, and the press listed
+  // links the reader has not reached, so focus moves to the first of them, as
+  // the search page's continuation moves it to the first appended result.
+  const [focusFrom, setFocusFrom] = useState<number | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    if (focusFrom === null) {
+      return;
+    }
+    setFocusFrom(null);
+    list.current?.querySelectorAll<HTMLAnchorElement>('a')[focusFrom]?.focus();
+  }, [focusFrom]);
   if (layer.failed === 0) {
     const unchecked = layer.artifacts > 0 && layer.not_evaluated === layer.artifacts;
     return <span className="quiet">{unchecked ? 'not checked' : 'none'}</span>;
   }
-  const listed = all ? layer.failed_artifacts : layer.failed_artifacts.slice(0, failedShown);
+  const listed = layer.failed_artifacts.slice(0, count);
   const rest = layer.failed_artifacts.length - listed.length;
+  const next = Math.min(failedStep, rest);
   return (
     <span className="coverage-failed">
       <span className="mono coverage-failed-count">{layer.failed}</span>
-      <ul className="coverage-failed-list" aria-label={`Failed artifacts in ${layer.layer}`}>
+      <ul className="coverage-failed-list" ref={list} aria-label={`Failed artifacts in ${layer.layer}`}>
         {listed.map((artifact) => (
           <li key={artifact.id}>
             <a className="mono" href={artifactHref(artifact.id)}>
@@ -229,10 +272,11 @@ function FailedCell({ layer }: { layer: LayerCoverage }) {
           type="button"
           className="coverage-more"
           onClick={() => {
-            setAll(true);
+            setFocusFrom(listed.length);
+            setCount(listed.length + next);
           }}
         >
-          Show {rest} more
+          {next === rest ? `Show ${String(rest)} more` : `Show ${String(next)} more of ${String(rest)}`}
         </button>
       )}
     </span>

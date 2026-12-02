@@ -18,7 +18,9 @@ import { ArtifactTable } from './surfaces/DomainAtScale';
 import { DomainBrowser } from './surfaces/DomainBrowser';
 import { LayerPanel } from './surfaces/LayerPanel';
 import { SearchSurface } from './surfaces/SearchSurface';
-import { TrustCoverage } from './surfaces/TrustCoverage';
+import { TrustCoverage, failedShown, failedStep, modeWait } from './surfaces/TrustCoverage';
+
+import stylesheet from './index.css?raw';
 
 import './index.css';
 
@@ -27,6 +29,8 @@ interface Stub {
   body?: unknown;
   /** hangs leaves the request unanswered. */
   hangs?: boolean;
+  /** after holds the answer until the promise settles. */
+  after?: Promise<void>;
 }
 
 type Answer = Stub | ((url: URL) => Stub);
@@ -53,12 +57,12 @@ function stubRegistry(answers: Record<string, Answer>): void {
       if (stub.hangs === true) {
         return new Promise<Response>(() => undefined);
       }
-      return Promise.resolve(
+      const response = () =>
         new Response(JSON.stringify(stub.body ?? {}), {
           status: stub.status ?? 200,
           headers: { 'content-type': 'application/json' },
-        }),
-      );
+        });
+      return stub.after === undefined ? Promise.resolve(response()) : stub.after.then(response);
     }),
   );
 }
@@ -208,7 +212,100 @@ describe('the outcome badge on a domain row', () => {
   });
 });
 
+/** checkboxSelectors lists every selector of the stylesheet that names a
+ * checkbox, with its pseudo-element removed, because an element matches the
+ * rule that paints its pseudo-element through the selector before it. */
+function checkboxSelectors(): string[] {
+  const selectors: string[] = [];
+  const walk = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      if (rule instanceof CSSStyleRule) {
+        for (const part of rule.selectorText.split(',')) {
+          if (part.includes('checkbox')) {
+            selectors.push(part.trim().replace(/::?(after|before)$/, ''));
+          }
+        }
+      } else if ('cssRules' in rule) {
+        walk((rule as CSSGroupingRule).cssRules);
+      }
+    }
+  };
+  for (const sheet of Array.from(document.styleSheets)) {
+    walk(sheet.cssRules);
+  }
+  return selectors;
+}
+
+/** luminance is the WCAG relative luminance of a #rrggbb colour. */
+function luminance(hex: string): number {
+  const channels = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
+  const [r, g, b] = channels.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** tokenValues reads each definition of a token from the stylesheet source,
+ * in source order: the light theme, then the dark theme under the colour
+ * scheme query, then the dark theme the toggle sets. */
+function tokenValues(token: string): string[] {
+  return Array.from(stylesheet.matchAll(new RegExp(`--${token}: (#[0-9a-f]{6});`, 'g')), (m) => m[1]);
+}
+
+/** declarationIn returns a declaration of the rule with exactly this
+ * selector in the stylesheet source. */
+function declarationIn(selector: string, property: string): string {
+  const at = stylesheet.indexOf(`\n${selector} {`);
+  const body = stylesheet.slice(at, stylesheet.indexOf('}', at));
+  return new RegExp(`\\n  ${property}: ([^;]+);`).exec(body)?.[1] ?? '';
+}
+
 describe('the Verified only switch', () => {
+  // WCAG 1.4.11: the knob against its track and the track against the page
+  // reach 3:1 in both states and both themes.
+  it('draws a knob and a track that stand 3:1 apart and from the page', () => {
+    expect(declarationIn('.verified-switch input', 'background')).toBe('var(--meta)');
+    expect(declarationIn('.verified-switch input:checked', 'background')).toBe('var(--ok-ink)');
+    expect(declarationIn('.verified-switch input::after', 'background')).toBe('var(--surf)');
+    const page = tokenValues('page');
+    const surf = tokenValues('surf');
+    const off = tokenValues('meta');
+    const on = tokenValues('ok-ink');
+    expect(page).toHaveLength(3);
+    for (const theme of [0, 1, 2]) {
+      for (const track of [off[theme], on[theme]]) {
+        expect(contrast(track, page[theme])).toBeGreaterThanOrEqual(3);
+        expect(contrast(surf[theme], track)).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  // The page paints every checkbox itself, and the switch is a checkbox in the
+  // switch role with a track and a knob of its own. A checkbox rule that also
+  // reached it drew the accent ring and the tick over the knob, so no rule
+  // outside the switch's own may match it in either state.
+  it('is painted by its own rules alone, in both states', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    const input = (await screen.findByRole('switch', { name: 'Verified only' })) as HTMLInputElement;
+    const selectors = checkboxSelectors();
+    expect(selectors.length).toBeGreaterThan(0);
+    for (const checked of [false, true]) {
+      input.checked = checked;
+      const leaking = selectors.filter((selector) => !selector.includes('verified-switch') && input.matches(selector));
+      expect(leaking).toEqual([]);
+    }
+    // An ordinary checkbox still takes the global rules.
+    const plain = document.createElement('input');
+    plain.type = 'checkbox';
+    document.body.append(plain);
+    expect(selectors.some((selector) => plain.matches(selector))).toBe(true);
+    plain.remove();
+  });
+
   /** filtered answers the unfiltered search with seven matches and the
    * verified one with three, as the registry counts each. */
   const filtered: Answer = (url) =>
@@ -483,14 +580,40 @@ describe('the trust coverage page', () => {
     expect(onError).toHaveBeenLastCalledWith(null);
   });
 
-  it('draws the table once both reads settle, so the Mode column never arrives late', async () => {
+  it('draws the table without the modes once a stalled layer list passes the bound', async () => {
     stubRegistry({ '/v1/attestation_coverage': { body: report() }, '/v1/layers': { hangs: true } });
     coveragePage();
     await waitFor(() => {
       expect(coverageReads()).toBe(1);
     });
-    await screen.findByText('Loading the coverage report.');
+    // Within the bound the page holds the table for the list.
+    expect(screen.getByText('Loading the coverage report.')).toBeTruthy();
     expect(screen.queryByRole('table')).toBeNull();
+    // Past it the counts are drawn without the modes.
+    await screen.findAllByTestId('coverage-row', undefined, { timeout: modeWait + 2000 });
+    expect(screen.queryByText('Loading the coverage report.')).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: 'Mode' })).toBeNull();
+    expect(layerOrder()).toEqual(['team-ops', 'org-defaults', 'team-finance', 'team-empty']);
+  });
+
+  it('adds the modes when the layer list answers after the bound', async () => {
+    let answer: () => void = () => undefined;
+    const late = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    stubRegistry({
+      '/v1/attestation_coverage': { body: report() },
+      '/v1/layers': { body: { layers: modes }, after: late },
+    });
+    coveragePage();
+    await screen.findAllByTestId('coverage-row', undefined, { timeout: modeWait + 2000 });
+    expect(screen.queryByRole('columnheader', { name: 'Mode' })).toBeNull();
+    answer();
+    await screen.findByRole('columnheader', { name: 'Mode' });
+    const ops = screen.getByRole('rowheader', { name: 'team-ops' }).closest('tr') as HTMLElement;
+    expect(within(ops).getAllByRole('cell')[0].textContent).toBe('warn');
+    const items = Array.from(screen.getByTestId('coverage-figures').querySelectorAll('li')).map((li) => li.textContent);
+    expect(items).toContain('2 layers with mode none');
   });
 
   it('marks a layer the list did not return rather than stating a default mode', async () => {
@@ -598,7 +721,7 @@ describe('the trust coverage page', () => {
     expect(region.tabIndex).toBe(0);
   });
 
-  it('lists the first failed artifacts and offers the rest behind a control', async () => {
+  it('keeps a failed cell to the first few artifacts until the control is pressed', async () => {
     const many = Array.from({ length: 8 }, (_, i) => ({ id: `ops/skills/s${String(i)}`, type: 'skill' }));
     stubRegistry({
       '/v1/attestation_coverage': {
@@ -608,9 +731,60 @@ describe('the trust coverage page', () => {
     });
     coveragePage();
     const list = await screen.findByRole('list', { name: 'Failed artifacts in team-ops' });
-    expect(within(list).getAllByRole('listitem')).toHaveLength(5);
-    fireEvent.click(screen.getByRole('button', { name: 'Show 3 more' }));
+    expect(failedShown).toBe(3);
+    expect(within(list).getAllByRole('listitem')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: 'Show 5 more' }));
     expect(within(list).getAllByRole('listitem')).toHaveLength(8);
+    expect(screen.queryByRole('button', { name: /more/ })).toBeNull();
+  });
+
+  it('moves focus to the first artifact a press lists', async () => {
+    const many = Array.from({ length: 8 }, (_, i) => ({ id: `ops/skills/s${String(i)}`, type: 'skill' }));
+    stubRegistry({
+      '/v1/attestation_coverage': {
+        body: report([layerCoverage('team-ops', { artifacts: 8, verified: 0, failed: many })]),
+      },
+      '/v1/layers': { body: { layers: [] } },
+    });
+    coveragePage();
+    const control = await screen.findByRole('button', { name: 'Show 5 more' });
+    control.focus();
+    fireEvent.click(control);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('link', { name: 'ops/skills/s3' }));
+    });
+  });
+
+  it('lists a long failed list in steps, with the count on the control', async () => {
+    const many = Array.from({ length: 120 }, (_, i) => ({
+      id: `ops/skills/s${String(i).padStart(3, '0')}`,
+      type: 'skill',
+    }));
+    stubRegistry({
+      '/v1/attestation_coverage': {
+        body: report([layerCoverage('team-ops', { artifacts: 120, verified: 0, failed: many })]),
+      },
+      '/v1/layers': { body: { layers: [] } },
+    });
+    coveragePage();
+    const list = await screen.findByRole('list', { name: 'Failed artifacts in team-ops' });
+    expect(failedStep).toBe(50);
+    expect(within(list).getAllByRole('link')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: 'Show 50 more of 117' }));
+    expect(within(list).getAllByRole('link')).toHaveLength(53);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('link', { name: 'ops/skills/s003' }));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Show 50 more of 67' }));
+    expect(within(list).getAllByRole('link')).toHaveLength(103);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('link', { name: 'ops/skills/s053' }));
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Show 17 more' }));
+    expect(within(list).getAllByRole('link')).toHaveLength(120);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('link', { name: 'ops/skills/s103' }));
+    });
     expect(screen.queryByRole('button', { name: /more/ })).toBeNull();
   });
 });
@@ -707,6 +881,26 @@ describe('the coverage route', () => {
     expect(within(nav).getByRole('link', { name: /Layers/ }).getAttribute('aria-current')).toBe('page');
     expect(within(screen.getByRole('navigation', { name: 'Breadcrumb' })).getByRole('link').getAttribute('href')).toBe(
       '#/layers',
+    );
+  });
+
+  // The coverage link lengthens the panel's action row, which ran past the
+  // right edge of a phone's page when it could not wrap.
+  it('lets the layer panel action row wrap and shrink', () => {
+    expect(declarationIn('.panel-actions', 'flex-wrap')).toBe('wrap');
+    expect(declarationIn('.panel-actions', 'flex')).toBe('0 1 auto');
+    expect(declarationIn('.panel-actions', 'max-width')).toBe('100%');
+  });
+
+  // On a phone the Failed column starts off-screen, so it holds a width of its
+  // own and lists one artifact per line rather than wrapping each identifier
+  // over many lines in a squeezed column.
+  it('keeps the Failed column wide and its list one artifact per line', () => {
+    expect(declarationIn('.coverage-table td:last-child', 'min-width')).toBe('18rem');
+    expect(declarationIn('.coverage-failed-list', 'flex-direction')).toBe('column');
+    expect(declarationIn('.coverage-failed', 'flex-direction')).toBe('column');
+    expect(stylesheet).toMatch(
+      /@media \(max-width: 900px\) \{\n {2}\.coverage-failed-list li \{\n {4}white-space: nowrap;/,
     );
   });
 
