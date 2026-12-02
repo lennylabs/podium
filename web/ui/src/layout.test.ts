@@ -1483,13 +1483,13 @@ describe("layer table columns", () => {
     // The scroll container names itself so the cells inside it can ask how
     // wide it is.
     expect(ruleText(".table-scroll")).toContain("container: table-scroll / inline-size");
-    const block = containerBlock("table-scroll", "860px");
+    const block = containerBlock("table-scroll", "960px");
     expect(block).toContain("border-left: 1px solid var(--b2)");
     expect(block).toContain("background-color: var(--surf)");
     expect(block).toContain("background-color: var(--chip)");
   });
 
-  // The table's floor is 860px, so a container at least that wide holds every
+  // The table's floor is 960px, so a container at least that wide holds every
   // column and the pinned cell covers nothing. Drawn there as well, the rule
   // ran the full height of a table that does not scroll and the actions cells
   // sat on a ground of their own, so the table read as boxed off one column

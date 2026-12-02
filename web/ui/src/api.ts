@@ -412,6 +412,69 @@ export interface LayerRecord {
    * it on every other layer, and a 0.6.0 replica's response omits it on every
    * layer. It is true while a credential is stored (§7.3.1). */
   repo_credential?: boolean;
+  /** trust_mode, trust_requirements, trust_require_types, and
+   * trust_layer_root are the §4.7.11 trust policy, carried on every layer.
+   * An empty trust_mode resolves to the stricter of the tenant trust floor
+   * and PODIUM_LAYER_TRUST_DEFAULT, which no layer read reports. The two
+   * lists are null on a layer that holds none. */
+  trust_mode?: string;
+  trust_requirements?: TrustRequirement[] | null;
+  trust_require_types?: string[] | null;
+  trust_layer_root?: string;
+  /** The read-only §4.7.11 attestation record. Each member is omitted while
+   * it holds no value. attestation_status is `ok` or the §6.10 code of the
+   * last cycle's failure, and attestation_details is that failure's details
+   * object, whose `constraint` keys the next step `podium layer show` prints. */
+  attestation_mark?: string;
+  attested_commit?: string;
+  attestation_status?: string;
+  attestation_details?: Record<string, unknown> | null;
+  attestation_dropped?: number;
+  attestation_checked_at?: string;
+  /** The read-only members of a layer that --layer-path bootstraps: whether
+   * its visibility was last set from a declaration or from the deployment
+   * default, and a directory visibility that waits for a cycle that passes
+   * the layer step (§4.7.11). Both are omitted on every other layer. */
+  visibility_source?: string;
+  visibility_pending?: LayerVisibility | null;
+}
+
+/** LayerVisibility is the four visibility members of a layer, as
+ * visibility_pending carries them. */
+export interface LayerVisibility {
+  public?: boolean;
+  organization?: boolean;
+  groups?: string[] | null;
+  users?: string[] | null;
+}
+
+/** TrustRequirement is one requirement of a §4.7.11 trust policy. A policy
+ * with one requirement treats it as the covering requirement, and a policy
+ * with several marks the covering one with covers_layer. The registry
+ * stores a signer's derived source binding, so the members are the ones it
+ * applies. */
+export interface TrustRequirement {
+  signers?: TrustSigner[] | null;
+  predicate_type?: string;
+  covers_layer?: boolean;
+  optional?: boolean;
+}
+
+/** TrustSigner is a signer of a requirement: an OIDC issuer and a
+ * certificate identity with their source binding, or, for a key-based
+ * signer, the public key alone (§4.7.11). */
+export interface TrustSigner {
+  issuer?: string;
+  identity?: string;
+  source_repository?: string;
+  source_repository_owner?: string;
+  source_repository_id?: string;
+  source_repository_owner_id?: string;
+  any_source?: boolean;
+  source_repository_ref?: string;
+  any_ref?: boolean;
+  instance?: string;
+  public_key?: string;
 }
 
 /** IngestSummary is the §7.3.1 reingest result. The registry runs the whole
@@ -460,6 +523,10 @@ export interface IngestRejection {
   artifact_id: string;
   code: string;
   reason: string;
+  /** details is carried where the rule that dropped the artifact defines
+   * one, which includes the §4.7.11 artifact step: an attestation drop
+   * carries the details of the requirement it failed. */
+  details?: Record<string, unknown>;
 }
 
 export interface IngestAdvisory {

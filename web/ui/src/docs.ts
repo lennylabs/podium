@@ -11,3 +11,9 @@ export const docsHref = 'https://lennylabs.github.io/podium';
  * the fix of each code and constraint a served outcome carries, which is what
  * a reader of a failed Authorship section has to act on. */
 export const attestationTroubleshootingHref = `${docsHref}/signing-and-attestation/troubleshooting#a-podium-artifact-show-outcome`;
+
+/** layerAttestationTroubleshootingHref is the troubleshooting section for
+ * the codes a layer's attestation record and a refused reingest carry, which
+ * is what `podium layer show` and `podium layer reingest` print. The layer
+ * panel's trust detail and its reingest result link their codes here. */
+export const layerAttestationTroubleshootingHref = `${docsHref}/signing-and-attestation/troubleshooting#podium-layer-show-and-podium-layer-reingest`;

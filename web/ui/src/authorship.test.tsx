@@ -223,6 +223,30 @@ describe("the artifact viewer's Authorship section", () => {
     expect(within(section).queryByTestId('attest-evaluated')).toBeNull();
   });
 
+  // The viewer and the layer panel state a failure through one component, so
+  // the sentence takes the danger tone on both, and a failed outcome served
+  // without its failure object reads as a failed check with no code line.
+  it('states a failure the way the layer panel does, with or without a failure object', async () => {
+    const withCode = await openViewer(
+      payInvoice({
+        attestation_outcome: {
+          outcome: 'failed',
+          failure: { code: 'ingest.attestation_stale', scope: 'layer', constraint: 'not_descendant' },
+        },
+      }),
+    );
+    const failure = within(withCode).getByTestId('attest-failure');
+    const [sentence, codeLine] = [...failure.querySelectorAll('p')];
+    expect(sentence.className).toBe('attest-fail');
+    expect(sentence.textContent).toBe('The signed commit does not descend from the commit already accepted.');
+    expect(codeLine.className).toBe('attest-code');
+    expect(codeLine.textContent).toBe('ingest.attestation_stale · not_descendant');
+    cleanup();
+    const bare = await openViewer(payInvoice({ attestation_outcome: { outcome: 'failed' } }));
+    const statement = within(bare).getByTestId('attest-failure');
+    expect([...statement.querySelectorAll('p')].map((p) => p.textContent)).toEqual(['The attestation check failed.']);
+  });
+
   it.each([
     ['absent', {}],
     ['not_evaluated', { attestation_outcome: { outcome: 'not_evaluated' } }],

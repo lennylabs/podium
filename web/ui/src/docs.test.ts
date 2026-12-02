@@ -1,0 +1,75 @@
+// The documentation links the UI draws beside an attestation code. Each link
+// names a section of the troubleshooting page, and a reader who follows it
+// looks there for the row of the code on screen, so the case reads the page
+// and pins both: the section exists, and it carries a row for every code the
+// surface that links to it shows.
+
+import { describe, expect, it } from 'vitest';
+
+import troubleshooting from '../../../docs/signing-and-attestation/troubleshooting.md?raw';
+import { attestationTroubleshootingHref, docsHref, layerAttestationTroubleshootingHref } from './docs';
+
+const page = `${docsHref}/signing-and-attestation/troubleshooting`;
+
+/** slug is the anchor the documentation site gives a heading: the heading's
+ * text in lower case, with code marks and other punctuation dropped and each
+ * space written as a hyphen, the way GitHub and the site both slug it. */
+function slug(heading: string): string {
+  return heading
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N} _-]/gu, '')
+    .replace(/ /g, '-');
+}
+
+/** sections maps each second-level heading's anchor to the text under it. */
+function sections(markdown: string): Map<string, string> {
+  const found = new Map<string, string>();
+  const parts = markdown.split(/^## /m).slice(1);
+  for (const part of parts) {
+    const newline = part.indexOf('\n');
+    found.set(slug(part.slice(0, newline).trim()), part.slice(newline + 1));
+  }
+  return found;
+}
+
+/** rowsOf lists the code and constraint of each table row in a section. */
+function rowsOf(section: string): string[] {
+  return [...section.matchAll(/^\| \[`([a-z_.]+)`\]\([^)]*\) \|([^|]*)\|/gm)].map(
+    ([, code, constraint]) => `${code}|${constraint.trim()}`,
+  );
+}
+
+/** anchorOf returns the section a link names on the troubleshooting page. */
+function anchorOf(href: string): string {
+  expect(href.startsWith(`${page}#`)).toBe(true);
+  return href.slice(page.length + 1);
+}
+
+describe('the troubleshooting links', () => {
+  const bySection = sections(troubleshooting);
+
+  it('name sections the troubleshooting page has', () => {
+    for (const href of [attestationTroubleshootingHref, layerAttestationTroubleshootingHref]) {
+      expect(bySection.has(anchorOf(href))).toBe(true);
+    }
+  });
+
+  // Spec: §4.7.11 (Artifact step). The artifact step fails an artifact with
+  // ingest.attestation_missing and no constraint, or with
+  // ingest.attestation_mismatch and `digest` or `version`. The layer panel's
+  // drop lines and the viewer's outcome both show those codes, so each
+  // section either links to has a row for them.
+  it('carry a row for each code of the artifact step in both linked sections', () => {
+    const artifactStep = [
+      'ingest.attestation_missing|',
+      'ingest.attestation_mismatch|`digest`',
+      'ingest.attestation_mismatch|`version`',
+    ];
+    for (const href of [attestationTroubleshootingHref, layerAttestationTroubleshootingHref]) {
+      const rows = rowsOf(bySection.get(anchorOf(href)) ?? '');
+      for (const row of artifactStep) {
+        expect(rows).toContain(row);
+      }
+    }
+  });
+});

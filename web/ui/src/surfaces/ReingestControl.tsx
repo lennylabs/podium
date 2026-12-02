@@ -26,8 +26,12 @@ import type {
   IngestSummary,
 } from '../api';
 import { ApiError } from '../api';
+import { constraintOf, isAttestationCode } from '../attestation';
+import { FailureStatement } from '../components/AttestationMarks';
+import { layerAttestationTroubleshootingHref } from '../docs';
 import { abbreviateHash } from '../hash';
 import { clock, elapsed, stopwatch } from '../time';
+import { ReingestAttestation } from './LayerTrust';
 
 /** immutableViolation is the §6.10 code the registry answers with when every
  * artifact in the snapshot collided with a published version. Nothing was
@@ -152,12 +156,17 @@ export function ReingestButton({
 
 export function ReingestStatus({
   layerID,
+  trustMode,
   state,
   onStart,
   onDismiss,
   onStopWaiting,
 }: {
   layerID: string;
+  /** trustMode is the layer's stored trust_mode, which says whether the
+   * result has an attestation part to state and under which mode the drops
+   * it reports were made. A caller with no layer record passes none. */
+  trustMode?: string;
   state: ReingestState;
   onStart: (breakGlass?: BreakGlass) => void;
   onDismiss: () => void;
@@ -180,6 +189,7 @@ export function ReingestStatus({
       {state.kind === 'summary' && (
         <IngestReport
           layerID={layerID}
+          trustMode={trustMode}
           summary={state.summary}
           startedAt={state.startedAt}
           finishedAt={state.finishedAt}
@@ -290,12 +300,14 @@ type IngestDetail = 'accepted' | 'rejected' | 'conflicts' | 'advisories';
  * advisory text off the right edge. */
 function IngestReport({
   layerID,
+  trustMode,
   summary,
   startedAt,
   finishedAt,
   onDone,
 }: {
   layerID: string;
+  trustMode?: string;
   summary: IngestSummary;
   startedAt: number;
   finishedAt: number;
@@ -337,6 +349,11 @@ function IngestReport({
                 layer up to date.
               </p>
             )}
+            {/* The attestation part leads, because a drop it reports is the
+                one rejection that says the layer's content failed its trust
+                policy rather than a rule an author fixes in the source
+                (§13.10). */}
+            <ReingestAttestation summary={summary} mode={trustMode} />
             <div className="stats" aria-label="Ingest counts">
               <Stat
                 label="accepted"
@@ -944,6 +961,9 @@ function BreakGlassConfirmation({
  * refusal the height and the weight of a page-level failure. */
 function ReingestRefused({ error, onRetry, onDone }: { error: unknown; onRetry: () => void; onDone: () => void }) {
   const envelope = error instanceof ApiError ? error : null;
+  if (envelope !== null && isAttestationCode(envelope.code)) {
+    return <AttestationRefused error={envelope} onRetry={onRetry} onDone={onDone} />;
+  }
   return (
     <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reingest refused">
       <Badge tone="danger">REFUSED</Badge>
@@ -970,6 +990,53 @@ function ReingestRefused({ error, onRetry, onDone }: { error: unknown; onRetry: 
         )}
         {/* Dismiss closes the band and changes nothing, so it is drawn
             without a border beside the bordered recovery. */}
+        <button type="button" className="button-plain" onClick={onDone}>
+          Dismiss
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** AttestationRefused is a reingest the §4.7.11 layer step refused under
+ * `require`, or one whose trust policy could not be applied. Apart from the
+ * attestation record the cycle stored nothing, so the band says that, and it
+ * states the failure the way the layer's trust detail does: the sentence
+ * first and the code under it, linked to the page that gives the fix. The
+ * envelope's message is the registry's own wording of the same failure, and
+ * it stays on the band for a reader comparing it with a log line (§13.10). */
+function AttestationRefused({
+  error,
+  onRetry,
+  onDone,
+}: {
+  error: ApiError;
+  onRetry: () => void;
+  onDone: () => void;
+}) {
+  return (
+    <div className="banner banner-danger banner-annotation" role="alert" aria-label="Reingest refused">
+      <Badge tone="danger">REFUSED</Badge>
+      <div className="banner-text">
+        <p className="banner-title">The registry refused this reingest and stored nothing.</p>
+        <FailureStatement
+          code={error.code}
+          constraint={constraintOf(error.details)}
+          href={layerAttestationTroubleshootingHref}
+        />
+        <p className="banner-detail quiet">{error.message}</p>
+      </div>
+      <div className="banner-actions">
+        {error.retryable && (
+          <button
+            type="button"
+            onClick={() => {
+              onRetry();
+            }}
+          >
+            Try again
+          </button>
+        )}
         <button type="button" className="button-plain" onClick={onDone}>
           Dismiss
         </button>

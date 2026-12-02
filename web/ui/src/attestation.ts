@@ -9,7 +9,42 @@
 // has to check the claim runs `podium verify` under their own policy
 // (§13.10).
 
-import type { AttestationFailure } from './api';
+/** isAttestationCode reports whether a §6.10 code is one of the §4.7.11
+ * attestation codes, which a layer step or an artifact step answers with. A
+ * Git fetch that reached its deadline during the lineage check answers with
+ * ingest.source_unreachable instead, and a caller that reads an attestation
+ * record treats that status as a failed check as well. */
+export function isAttestationCode(code: string): boolean {
+  return code.startsWith('ingest.attestation_');
+}
+
+/** constraintOf reads `details.constraint`, which keys the cause and the next
+ * step of a code. A details object that carries none, or carries a value of
+ * another kind, keys the code alone. */
+export function constraintOf(details: Record<string, unknown> | null | undefined): string {
+  const constraint = details?.constraint;
+  return typeof constraint === 'string' ? constraint : '';
+}
+
+/** escapeControls writes each character of the categories Cc, Cf, Zl, and Zp
+ * as a \u escape, the way `podium layer show` prints a layer object. A
+ * bidirectional control in a signer identity would otherwise reorder what the
+ * page shows, so a spoofed identity could read as a trusted one. An escaped
+ * value holds a backslash, which no workflow layout below admits, so an
+ * identity that held a control character is shown whole.
+ *
+ * Spec: §4.7.11 (Reported strings) */
+export function escapeControls(value: string): string {
+  return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (ch) => {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code > 0xffff) {
+      const hi = Math.floor((code - 0x10000) / 0x400) + 0xd800;
+      const lo = ((code - 0x10000) % 0x400) + 0xdc00;
+      return `\\u${hi.toString(16)}\\u${lo.toString(16)}`;
+    }
+    return `\\u${code.toString(16).padStart(4, '0')}`;
+  });
+}
 
 /** WorkflowSigner is a certificate identity read as the CI workflow that
  * signed: the repository or project, the workflow file, and the ref it ran
@@ -155,8 +190,12 @@ const minPathRoom = 8;
  * repository, a file name, and a ref keep it to a few hundred characters,
  * which the rail wraps. An identity the parser does not read has no such
  * bound and is cut in its middle. The caller keeps the whole issuer and
- * identity beside the line. */
-export function signerLabel(signer: SignerName): string {
+ * identity beside the line. Each character of the categories Cc, Cf, Zl, and
+ * Zp is written as an escape before anything else reads the identity. */
+export function signerLabel(name: SignerName): string {
+  // The escape runs before the parse, so a control character fails every
+  // layout rather than reaching a label, and it adds nothing a layout admits.
+  const signer = { issuer: escapeControls(name.issuer), identity: escapeControls(name.identity) };
   const workflow = workflowSigner(signer);
   if (workflow === null) {
     return bounded(signer.identity);
@@ -178,58 +217,107 @@ export function signerLabel(signer: SignerName): string {
   return `${workflow.owner}/${bounded(workflow.path, room)}${rest}`;
 }
 
+/** SignerLine is what a policy signer's line states: the label it draws and
+ * the full issuer and identity it carries on its title. */
+export interface SignerLine {
+  label: string;
+  full: string;
+}
+
+/** signerLine states a signer of a layer trust policy. A key-based signer
+ * names a public key and no identity, so it is stated by its kind with the
+ * key as its full value. Any other signer reads through signerLabel, and its
+ * full value is the escaped issuer and identity.
+ *
+ * Spec: §13.10, §4.7.11 (Key-based signers) */
+export function signerLine(signer: { issuer?: string; identity?: string; public_key?: string }): SignerLine {
+  const issuer = signer.issuer ?? '';
+  const identity = signer.identity ?? '';
+  if (identity === '' && (signer.public_key ?? '') !== '') {
+    return { label: 'Key-based signer', full: escapeControls(signer.public_key ?? '') };
+  }
+  const shown = escapeControls(identity);
+  return {
+    label: signerLabel({ issuer, identity }),
+    full: issuer === '' ? shown : `${escapeControls(issuer)}\n${shown}`,
+  };
+}
+
 // The SLSA provenance predicate types, `https://slsa.dev/provenance/v1` and
 // the pre-1.0 versions before it.
 const slsaProvenance = /^https:\/\/slsa\.dev\/provenance\/v[0-9][0-9.]*$/;
 
+// The subjects type `podium attest` writes by default, which Podium defines.
+const podiumSubjects = 'https://lennylabs.github.io/podium/attestation/subjects/v1';
+
 /** predicateName names an attestation's predicate type for a reader. The SLSA
  * provenance types read as "Build provenance", which is what a build
- * attestation states, and any other type keeps its URI, because a name this
- * UI invented for it would be a claim the predicate does not make. */
-export function predicateName(predicateType: string): string {
-  return slsaProvenance.test(predicateType) ? 'Build provenance' : predicateType;
+ * attestation states, and the subjects type Podium defines reads as "Podium
+ * subjects v1". Any other type keeps its URI, because a name this UI invented
+ * for it would be a claim the predicate does not make. A trust policy
+ * requirement that names no type accepts a bundle of any type (§4.7.11), so
+ * an absent type reads as that. A caller draws the result through bounded. */
+export function predicateName(predicateType: string | undefined): string {
+  const type = predicateType ?? '';
+  if (type === '') {
+    return 'any predicate type';
+  }
+  if (slsaProvenance.test(type)) {
+    return 'Build provenance';
+  }
+  return type === podiumSubjects ? 'Podium subjects v1' : type;
 }
 
-// failureSentences states each §6.10 attestation code and constraint a served
-// outcome carries as what went wrong, from the reader's side of the version on
-// screen. A key is `code/constraint`, and a code alone covers a failure whose
-// constraint has no sentence of its own.
+// failureSentences states each failure as the cause it reports, keyed
+// `code|constraint`, with a code alone keyed by the empty constraint for a
+// failure whose constraint has no sentence of its own. The layer-level
+// sentences name the cause the troubleshooting page indexes the fix by. The
+// artifact-level ones, a missing or mismatched subject and a link a
+// re-evaluation downgraded, read from the side of the version on screen,
+// which is the only side that carries them.
+//
+// Spec: §4.7.11 (Ingest verification), §6.10
 const failureSentences: Record<string, string> = {
-  'ingest.attestation_missing/no_bundle': "The layer's attestation directory holds no bundle.",
-  'ingest.attestation_missing/no_accepted_bundle': "No bundle comes from a signer the layer's trust policy accepts.",
-  'ingest.attestation_missing/no_layer_subject': 'No accepted bundle covers this layer.',
-  'ingest.attestation_missing/incomplete': 'The accepted bundles do not list this artifact.',
-  'ingest.attestation_missing/link_downgraded':
+  'ingest.attestation_missing|no_bundle': "The layer's attestation directory holds no bundle.",
+  'ingest.attestation_missing|no_accepted_bundle': 'No signer of the covering requirement accepts a bundle.',
+  'ingest.attestation_missing|no_layer_subject': "The accepted bundles carry no layer subject for this layer's root.",
+  'ingest.attestation_missing|incomplete': 'Some artifacts have no subject from the covering signer.',
+  'ingest.attestation_missing|link_downgraded':
     "A re-evaluation under the layer's trust policy, the trusted roots, or the tenant trust floor left a requirement without a verified attestation for this version.",
-  'ingest.attestation_missing': 'No accepted bundle of a required attestation lists this artifact.',
-  'ingest.attestation_mismatch/layer_digest': "The layer's content differs from the state its authors signed.",
-  'ingest.attestation_mismatch/version': 'The signed version of this artifact differs from the version the registry ingested.',
-  'ingest.attestation_mismatch/digest': "The signed package digest differs from this version's package.",
-  'ingest.attestation_mismatch': 'The signed content differs from the content the registry ingested.',
-  'ingest.attestation_stale/mark': 'The newest bundle is older than the one the registry last accepted.',
-  'ingest.attestation_stale/not_descendant': 'The signed commit does not descend from the commit the registry last accepted.',
-  'ingest.attestation_stale/not_in_history': "The signed commit is not in the history of the layer's tracked ref.",
-  'ingest.attestation_stale/signed_time_ahead': "The signed time is later than the registry's clock allows.",
-  'ingest.attestation_stale': 'The signed state is older than the one the registry last accepted.',
-  'ingest.attestation_invalid/limits': "The layer's attestation directory exceeds the registry's limits.",
-  'ingest.attestation_invalid/unreadable': "The layer's attestation directory cannot be read.",
-  'ingest.attestation_invalid/subject_name': 'A package name in the layer cannot be named by an attestation subject.',
-  'ingest.attestation_invalid': "The layer's attestation directory is invalid.",
-  'ingest.attestation_policy_invalid': "The layer's trust policy is invalid, so the registry serves this version as failed.",
-  'ingest.attestation_root_stale': "The registry's trusted root for the public-good instance is past its maximum age.",
+  'ingest.attestation_missing|': 'No accepted bundle of a required attestation lists this artifact.',
+  'ingest.attestation_mismatch|layer_digest': 'The tracked ref holds content that no bundle covers.',
+  'ingest.attestation_mismatch|version':
+    'The signed version of this artifact differs from the version the registry ingested.',
+  'ingest.attestation_mismatch|digest': "The signed package digest differs from this version's package.",
+  'ingest.attestation_mismatch|': 'The signed content differs from the content the registry ingested.',
+  'ingest.attestation_stale|mark': 'The newest bundle is older than the one the registry last accepted.',
+  'ingest.attestation_stale|not_descendant': 'The signed commit does not descend from the commit already accepted.',
+  'ingest.attestation_stale|not_in_history': 'The signed commit is not in the history of the tracked ref.',
+  'ingest.attestation_stale|signed_time_ahead': "The signed time is later than the registry's clock allows.",
+  'ingest.attestation_stale|': "The signed state is older than the one already accepted, or outside the layer's history.",
+  'ingest.attestation_invalid|limits': "The attestation directory exceeds the registry's limits.",
+  'ingest.attestation_invalid|subject_name': 'A package directory has a name that no subject can carry.',
+  'ingest.attestation_invalid|unreadable': 'The attestation directory, or a bundle in it, cannot be read.',
+  'ingest.attestation_invalid|': 'The attestation directory cannot be read as a set of bundles.',
+  'ingest.attestation_policy_invalid|below_floor': "The layer's trust policy does not meet the tenant trust floor.",
+  'ingest.attestation_policy_invalid|missing_required_type': "The layer's trust policy does not meet the tenant trust floor.",
+  'ingest.attestation_policy_invalid|signer_outside_floor': "The layer's trust policy does not meet the tenant trust floor.",
+  'ingest.attestation_policy_invalid|': "The layer's trust policy cannot be applied.",
+  'ingest.attestation_root_stale|': "The registry's trusted root for the public-good instance is past its maximum age.",
+  'ingest.source_unreachable|fetch_deadline': 'The Git fetch reached its deadline before the history answered the lineage check.',
 };
 
-/** failureSentence states a failed outcome as a sentence. A code this UI does
- * not know still reads as a refusal, and the code itself, which the caller
- * shows under the sentence, says which one. */
-export function failureSentence(failure: AttestationFailure | undefined): string {
-  if (failure === undefined) {
-    return 'The registry did not accept the attestations of this version.';
-  }
+/** failureSentence states a failure as the cause it reports, from its code
+ * and its constraint, falling back to the code keyed alone. A code this table
+ * does not know is still a failure the registry reported, and a served
+ * outcome that carries no failure object is one too, so both are stated as a
+ * failed check rather than dropped; the code under the sentence, where there
+ * is one, says which. */
+export function failureSentence(code: string, constraint: string): string {
   return (
-    failureSentences[`${failure.code}/${failure.constraint ?? ''}`] ??
-    failureSentences[failure.code] ??
-    'The registry did not accept the attestations of this version.'
+    failureSentences[`${code}|${constraint}`] ??
+    failureSentences[`${code}|`] ??
+    'The attestation check failed.'
   );
 }
 

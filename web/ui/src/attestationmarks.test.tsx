@@ -12,6 +12,7 @@ import {
   bounded,
   bundleFileName,
   displayLimit,
+  escapeControls,
   failureSentence,
   predicateName,
   signerLabel,
@@ -108,7 +109,9 @@ describe('the signer line', () => {
     [github, 'https://github.com/acme/ops/.github/workflows/release.yml'],
   ])('shows a %s identity %s whole', (issuer, identity) => {
     expect(workflowSigner({ issuer, identity })).toBeNull();
-    expect(signerLabel({ issuer, identity })).toBe(identity);
+    // The label writes a control character as an escape, so the identity
+    // with the right-to-left override reads with `\u202e` in its place.
+    expect(signerLabel({ issuer, identity })).toBe(escapeControls(identity));
   });
 
   it('puts the host in front of a workflow on a host that is not the forge’s own', () => {
@@ -250,25 +253,36 @@ describe('the failure sentence', () => {
   // A local layer has no tracked ref, so the sentence names the directory
   // every layer under a trust mode reads its bundles from.
   it('states a missing bundle in words that fit a local layer', () => {
-    expect(failureSentence({ code: 'ingest.attestation_missing', scope: 'layer', constraint: 'no_bundle' })).toBe(
+    expect(failureSentence('ingest.attestation_missing', 'no_bundle')).toBe(
       "The layer's attestation directory holds no bundle.",
     );
   });
 
   it('states a code and constraint, a code alone, and an unknown code', () => {
-    expect(failureSentence({ code: 'ingest.attestation_stale', scope: 'layer', constraint: 'mark' })).toBe(
+    expect(failureSentence('ingest.attestation_stale', 'mark')).toBe(
       'The newest bundle is older than the one the registry last accepted.',
     );
-    expect(failureSentence({ code: 'ingest.attestation_missing', scope: 'artifact', requirement: 1 })).toBe(
+    expect(failureSentence('ingest.attestation_missing', '')).toBe(
       'No accepted bundle of a required attestation lists this artifact.',
     );
-    expect(
-      failureSentence({ code: 'ingest.attestation_policy_invalid', scope: 'layer', constraint: 'below_floor' }),
-    ).toBe("The layer's trust policy is invalid, so the registry serves this version as failed.");
-    expect(failureSentence({ code: 'ingest.attestation_future', scope: 'layer' })).toBe(
-      'The registry did not accept the attestations of this version.',
+    expect(failureSentence('ingest.attestation_mismatch', '')).toBe(
+      'The signed content differs from the content the registry ingested.',
     );
-    expect(failureSentence(undefined)).toBe('The registry did not accept the attestations of this version.');
+    expect(failureSentence('ingest.attestation_mismatch', 'digest')).toBe(
+      "The signed package digest differs from this version's package.",
+    );
+    // The floor constraints name the floor, which is the remedy the
+    // troubleshooting page gives for them.
+    expect(failureSentence('ingest.attestation_policy_invalid', 'below_floor')).toBe(
+      "The layer's trust policy does not meet the tenant trust floor.",
+    );
+    expect(failureSentence('ingest.attestation_policy_invalid', 'unknown_instance')).toBe(
+      "The layer's trust policy cannot be applied.",
+    );
+    // An unknown code, and a failed outcome served with no failure object,
+    // read as a failed check rather than as nothing.
+    expect(failureSentence('ingest.attestation_future', '')).toBe('The attestation check failed.');
+    expect(failureSentence('', '')).toBe('The attestation check failed.');
   });
 });
 

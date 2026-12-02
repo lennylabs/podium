@@ -39,7 +39,7 @@ podium layer register --id finance --repo https://github.com/acme/finance-skills
 podium layer show finance
 ```
 
-The printed layer object carries `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root`, with the binding members the registry derived. After the next ingest it also carries the attestation record, with `"attestation_status": "ok"` once the bundles meet the policy. [Ingest verification](ingest) describes the record.
+The printed layer object carries `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root`, with the binding members the registry derived. After the next ingest it also carries the attestation record, with `"attestation_status": "ok"` once the bundles meet the policy. [Ingest verification](ingest) describes the record. The web UI's layer panel shows the mode in its Trust column and the policy and the record in the layer's trust detail, as [Read the result in the web UI](ingest#read-the-result-in-the-web-ui) describes.
 
 ### 3. Enforce it
 

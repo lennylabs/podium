@@ -22,8 +22,8 @@ import { useState } from 'react';
 
 import type { AttestationOutcome, AttestationReference, AttestationSigner, LoadArtifactResponse } from '../api';
 import { ApiError, loadAttestation } from '../api';
-import { bounded, bundleFileName, failureSentence, predicateName, signerLabel } from '../attestation';
-import { OutcomeBadge, outcomeName } from '../components/AttestationMarks';
+import { bounded, bundleFileName, predicateName, signerLabel } from '../attestation';
+import { FailureStatement, OutcomeBadge, outcomeName } from '../components/AttestationMarks';
 import { ContentHash } from '../components/ContentHash';
 import { CopyButton, formatVersion } from '../components/primitives';
 import { attestationTroubleshootingHref } from '../docs';
@@ -79,33 +79,17 @@ function OutcomeDetail({ outcome }: { outcome: AttestationOutcome }) {
       </p>
     );
   }
+  // The statement is the one the layer panel draws for a failed check, so a
+  // failure reads the same on both surfaces. The requirement position counts
+  // from zero, which is how the registry and `podium artifact show` report it.
   const failure = outcome.failure;
   return (
-    <div className="attest-reason" data-testid="attest-failure">
-      <p>{failureSentence(failure)}</p>
-      {failure !== undefined && (
-        <p className="attest-code">
-          <a className="mono" href={attestationTroubleshootingHref} target="_blank" rel="noreferrer">
-            {failure.code}
-          </a>
-          {failure.constraint !== undefined && failure.constraint !== '' && (
-            <span className="mono"> · {failure.constraint}</span>
-          )}
-          {/* The position counts from zero, which is how the registry and
-              `podium artifact show` report it, so the number matches the one
-              a reader sees there. The title says how to read it. */}
-          {failure.requirement !== undefined && (
-            <span
-              className="mono"
-              title="The position of the requirement in the layer’s trust_requirements, counted from zero."
-            >
-              {' '}
-              · requirement {failure.requirement}
-            </span>
-          )}
-        </p>
-      )}
-    </div>
+    <FailureStatement
+      code={failure?.code ?? ''}
+      constraint={failure?.constraint ?? ''}
+      requirement={failure?.requirement}
+      href={attestationTroubleshootingHref}
+    />
   );
 }
 

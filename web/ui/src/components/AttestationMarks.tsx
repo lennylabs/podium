@@ -1,14 +1,22 @@
-// The attestation marks: the outcome badge and its short form. They are the
-// only filled marks the attestation design draws. Everything around them,
-// such as the attestation lines of the viewer's Authorship section, takes its
-// structure from type, spacing, and hairlines, so the outcome is the one
-// thing on the rail that reads as a box.
+// The attestation marks: the outcome badge and its short form, the trust
+// mode, and the failure statement. The outcome badge is the only filled mark
+// the attestation design draws. Everything around it, such as the attestation
+// lines of the viewer's Authorship section and the layer panel's Trust
+// column, takes its structure from type, spacing, and hairlines, so the
+// outcome is the one thing that reads as a box. The trust mode is plain mono
+// text with a state dot, so a column of layers reads as text rather than as a
+// column of pills, and a failure is a sentence with its code under it rather
+// than a box. The words come from ../attestation, so a failure reads the same
+// on every surface that states it.
 //
-// The badge states the registry's claim and never the page's own: the
-// browser verifies nothing (§13.10). A positive outcome therefore names who
-// verified it and when, "Verified by this registry at ingest", rather than
-// standing as a bare check mark a reader would take for a check this page
-// ran.
+// A mark states the registry's claim and never the page's own: the browser
+// verifies nothing (§13.10). A positive outcome therefore names who verified
+// it and when, "Verified by this registry at ingest", rather than standing as
+// a bare check mark a reader would take for a check this page ran.
+
+import type { ReactNode } from 'react';
+
+import { escapeControls, failureSentence } from '../attestation';
 
 /** OutcomeName is the outcome a badge states. `not_evaluated` is the outcome
  * of a response that carries no `attestation_outcome` member (§7.2). */
@@ -64,5 +72,89 @@ export function OutcomeBadge({ outcome, short = false }: { outcome: OutcomeName;
       {!short && <span aria-hidden="true">{glyph[outcome]}</span>}
       {short ? shortText[outcome] : fullText[outcome]}
     </span>
+  );
+}
+
+/** defaultModeNote is what an empty trust_mode means. The layer read does not
+ * report what it resolves to, so the mark states the rule rather than a mode
+ * the response did not carry (§4.7.11). */
+export const defaultModeNote =
+  'The mode is empty, so it resolves to the stricter of the tenant trust floor and the registry default.';
+
+/** TrustModeMark is a §4.7.11 trust mode as plain mono text with a dot whose
+ * tone names the state: none is neutral, warn is the accent, and require is
+ * the success tone. An empty mode is drawn as `default` with the rule it
+ * resolves by on its title, and a stored value outside the three is drawn as
+ * it stands with the neutral dot, because the registry refuses a policy that
+ * holds one and the mark reports what the record carries. */
+export function TrustModeMark({ mode }: { mode: string | undefined }) {
+  const stored = mode ?? '';
+  const tone = stored === 'warn' || stored === 'require' ? stored : 'none';
+  return (
+    <span
+      className={`trust-mode trust-mode-${tone}`}
+      data-testid="trust-mode"
+      title={stored === '' ? defaultModeNote : undefined}
+    >
+      {stored === '' ? 'default' : escapeControls(stored)}
+    </span>
+  );
+}
+
+/**
+ * FailureStatement states a failed check as a sentence first and the code
+ * under it in smaller type. The sentence names the cause in the reader's
+ * terms and carries the danger tone, and the code is what the troubleshooting
+ * page, the error-code reference, and the CLI index the fix by, so it links
+ * to the section of that page for the place the code appears. The constraint
+ * follows the code, because one code covers causes with different fixes, and
+ * the requirement position follows that, counted from zero as the registry
+ * and `podium artifact show` count it. `children` carries what a surface adds
+ * to the code line, such as when the check ran. A failure that names no code,
+ * such as a failed outcome served without its failure object, states the
+ * sentence alone.
+ *
+ * The artifact viewer's Authorship section, the layer panel's trust detail,
+ * and its reingest result all draw a failure through it, so the three state
+ * one failure the same way.
+ *
+ * Spec: §13.10
+ */
+export function FailureStatement({
+  code,
+  constraint = '',
+  requirement,
+  href,
+  children,
+}: {
+  code: string;
+  constraint?: string;
+  requirement?: number;
+  /** href is the troubleshooting section for the place the code appears. */
+  href: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="attest-reason" data-testid="attest-failure">
+      <p className="attest-fail">{failureSentence(code, constraint)}</p>
+      {code !== '' && (
+        <p className="attest-code">
+          <a className="mono" href={href} target="_blank" rel="noreferrer">
+            {escapeControls(code)}
+          </a>
+          {constraint !== '' && <span className="mono"> · {escapeControls(constraint)}</span>}
+          {requirement !== undefined && (
+            <span
+              className="mono"
+              title="The position of the requirement in the layer’s trust_requirements, counted from zero."
+            >
+              {' '}
+              · requirement {requirement}
+            </span>
+          )}
+          {children}
+        </p>
+      )}
+    </div>
   );
 }
