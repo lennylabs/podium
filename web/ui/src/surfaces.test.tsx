@@ -3220,7 +3220,10 @@ describe("search", () => {
     // draws is still the field itself.
     expect(title.className).toBe("assistive-only");
     expect(surface.firstElementChild).toBe(title);
-    expect(title.nextElementSibling?.className).toBe("search-field");
+    // The field shares its line with the "Verified only" switch, and it
+    // leads that line.
+    expect(title.nextElementSibling?.className).toBe("search-head");
+    expect(title.nextElementSibling?.firstElementChild?.className).toBe("search-field");
 
     // The layer panel is the surface the design does draw a title on, so the
     // treatment above reads as this surface's own rule rather than as a shell
@@ -18478,13 +18481,14 @@ describe("a refused layer write", () => {
     const tones = badge.className.split(" ");
     expect(tones).toContain("badge-count");
     expect(tones).not.toContain("badge-quiet");
-    // It is the first control in the action row, ahead of the primary
-    // Register layer and the secondary Reingest all.
+    // It is the first control in the action row, ahead of the trust coverage
+    // link, the primary Register layer, and the secondary Reingest all.
     const actions = Array.from(
       (link.parentElement as HTMLElement).children,
     ) as HTMLElement[];
     expect(actions.map((control) => control.textContent?.slice(0, 8))).toEqual([
       "↺ Recent",
+      "Trust co",
       "Register",
       "Reingest",
     ]);

@@ -10,7 +10,10 @@ import { heldRoute, takeFocus } from './components/focus';
 
 export type Route =
   | { name: 'domain'; path: string }
-  | { name: 'search'; query: string }
+  // verified holds the search's "Verified only" switch, so the address
+  // names the search on screen: the switch sends a filter to the registry and
+  // changes the result set and its count.
+  | { name: 'search'; query: string; verified: boolean }
   // version pins the artifact read to one stored version, and the empty
   // string is the default read the registry answers with the latest one.
   // Reading an older version is a move between two drawn states of the same
@@ -30,7 +33,10 @@ export type Route =
   // the panel rather than a section inside it: it carries its own table, and
   // stacking that table above the panel's pushes the precedence label and the
   // layer rows off the first screen.
-  | { name: 'layers'; deleted: boolean };
+  | { name: 'layers'; deleted: boolean }
+  // The trust coverage page hangs under the panel as the recovery page does,
+  // and like the usage page it reads a report of its own.
+  | { name: 'coverage' };
 
 /** catalogRoute is the registry root, addressed by the empty path. It is the
  * route the page opens on and the one an unrecognized hash is corrected to. */
@@ -51,11 +57,11 @@ export function parseRoute(hash: string): Route | null {
   const tail = decodeURIComponent(rest.join('/'));
   switch (head) {
     case 'search':
-      return { name: 'search', query: tail };
+      return searchRoute(rest.join('/'));
     case 'artifact':
       return artifactRoute(rest.join('/'));
     case 'layers':
-      return { name: 'layers', deleted: tail === 'deleted' };
+      return tail === 'coverage' ? { name: 'coverage' } : { name: 'layers', deleted: tail === 'deleted' };
     case 'similarity':
       return { name: 'similarity', selected: tail };
     case 'usage':
@@ -140,8 +146,24 @@ export function artifactDomain(id: string): string {
   return cut < 0 ? '' : id.slice(0, cut);
 }
 
-export function searchHref(query: string): string {
-  return `#/search/${encodeURIComponent(query)}`;
+/** verifiedMark follows the encoded query line of a search whose "Verified
+ * only" switch is on. The line is percent-encoded and `encodeURIComponent`
+ * escapes `?`, so the mark cannot occur inside it. */
+const verifiedMark = '?verified';
+
+/** searchRoute reads a search address. The mark is split off before the
+ * line is decoded, so a query whose text ends in the mark's words, which
+ * arrives encoded, does not read as the switch. */
+function searchRoute(encoded: string): Route {
+  const verified = encoded.endsWith(verifiedMark);
+  const line = verified ? encoded.slice(0, -verifiedMark.length) : encoded;
+  return { name: 'search', query: decodeURIComponent(line), verified };
+}
+
+/** searchHref addresses a search, with its "Verified only" switch on where
+ * `verified` is. */
+export function searchHref(query: string, verified = false): string {
+  return `#/search/${encodeURIComponent(query)}${verified ? verifiedMark : ''}`;
 }
 
 /** similarityHref addresses the similarity page, opened on the entry for the
@@ -176,6 +198,10 @@ export const layersHref = '#/layers';
  * because a restore is a layer write and the trail above it leads back there. */
 export const deletedLayersHref = '#/layers/deleted';
 
+/** coverageHref addresses the trust coverage page, which hangs under the
+ * panel because it reports on the layers the panel lists. */
+export const coverageHref = '#/layers/coverage';
+
 /**
  * replaceRoute rewrites the current history entry to `href` without pushing a
  * new one and without firing `hashchange`, so a surface can hold its state in
@@ -199,11 +225,13 @@ export function routeKey(route: Route): string {
     case 'domain':
       return `domain/${route.path}`;
     case 'search':
-      return `search/${route.query}`;
+      return route.verified ? `search/${route.query}${verifiedMark}` : `search/${route.query}`;
     case 'artifact':
       return route.version === '' ? `artifact/${route.id}` : `artifact/${route.id}${versionMark}${route.version}`;
     case 'layers':
       return route.deleted ? 'layers/deleted' : 'layers';
+    case 'coverage':
+      return 'layers/coverage';
     case 'similarity':
       return `similarity/${route.selected}`;
     case 'usage':
@@ -240,6 +268,8 @@ export function routeTitle(route: Route): string {
       return route.id === '' ? 'Artifact' : artifactLeaf(route.id);
     case 'layers':
       return route.deleted ? 'Recently unregistered' : 'Layers';
+    case 'coverage':
+      return 'Trust coverage';
     case 'similarity':
       return 'Similarity analysis';
     case 'usage':
@@ -397,13 +427,16 @@ export function routeAnnouncement(route: Route): string {
   switch (route.name) {
     case 'domain':
       return route.path === '' ? domainTitle('') : `Domain ${route.path}`;
-    case 'search':
-      return route.query === '' ? 'Search' : `Search results for ${route.query}`;
+    case 'search': {
+      const sentence = route.query === '' ? 'Search' : `Search results for ${route.query}`;
+      return route.verified ? `${sentence}, verified only` : sentence;
+    }
     case 'artifact': {
       const name = route.id === '' ? 'Artifact' : `Artifact ${route.id}`;
       return route.version === '' ? name : `${name} at ${route.version}`;
     }
     case 'layers':
+    case 'coverage':
       return routeTitle(route);
     case 'similarity':
       return route.selected === '' ? routeTitle(route) : `${routeTitle(route)} for ${route.selected}`;

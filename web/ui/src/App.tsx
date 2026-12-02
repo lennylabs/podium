@@ -60,6 +60,7 @@ import { SearchSurface } from './surfaces/SearchSurface';
 import { ArtifactViewer } from './surfaces/ArtifactViewer';
 import { LayerPanel } from './surfaces/LayerPanel';
 import { DeletedLayers } from './surfaces/DeletedLayers';
+import { TrustCoverage } from './surfaces/TrustCoverage';
 import { SimilaritySurface } from './surfaces/SimilaritySurface';
 import { UsageSurface } from './surfaces/UsageSurface';
 
@@ -511,7 +512,12 @@ export function App() {
               about the caller: the panel decides which of its own write
               controls it renders, from the posture read's per-operation
               prediction and each target's own fields. */}
-          <SectionLink href={layersHref} current={route.name === 'layers' ? 'page' : false}>
+          {/* The trust coverage page hangs under the panel as the recovery
+              page does, so its route keeps the row filled. */}
+          <SectionLink
+            href={layersHref}
+            current={route.name === 'layers' || route.name === 'coverage' ? 'page' : false}
+          >
             Layers
           </SectionLink>
           {/* The label carries the depth of the catalog beside it. The figure
@@ -656,7 +662,9 @@ function Surface({
       // The surface seeds its filter state from the query, so a fresh query
       // arriving from the palette while the surface is already open remounts
       // it rather than leaving the prior query's pills standing.
-      return <SearchSurface key={route.query} query={route.query} onError={onCatalogOutcome} />;
+      return (
+        <SearchSurface key={route.query} query={route.query} verified={route.verified} onError={onCatalogOutcome} />
+      );
     case 'artifact':
       return <ArtifactViewer id={route.id} viewing={route.version} onError={onCatalogOutcome} />;
     case 'similarity':
@@ -695,6 +703,10 @@ function Surface({
           onReach={onReach}
         />
       );
+    case 'coverage':
+      // The report is a catalog read taken with the caller's identity, as the
+      // usage report is, so its outcome goes to the shell.
+      return <TrustCoverage onError={onCatalogOutcome} />;
     case 'domain':
       return <DomainBrowser path={route.path} onError={onCatalogOutcome} />;
   }

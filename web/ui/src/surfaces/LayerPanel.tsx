@@ -66,7 +66,7 @@ import {
   reorderLayers,
   unregisterLayer,
 } from "../api";
-import { deletedLayersHref } from "../route";
+import { coverageHref, deletedLayersHref } from "../route";
 import { since } from "../time";
 import type { Async } from "../useAsync";
 import { useAsync, useReachReport } from "../useAsync";
@@ -612,6 +612,11 @@ export function LayerPanel({
           >
             ↺ Recently unregistered
             <RecoverableCount read={recoverable} />
+          </a>
+          {/* Every caller who can search can read the coverage report, so the
+              link stands on every posture, as the usage page's row does. */}
+          <a className="button link-action" data-testid="coverage-link" href={coverageHref}>
+            Trust coverage
           </a>
           {mayRegister && (
             <button
