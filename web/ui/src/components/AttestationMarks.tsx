@@ -136,7 +136,9 @@ export function FailureStatement({
   requirement?: number;
   /** href is the troubleshooting section for the place the code appears. */
   href: string;
-  /** sentence replaces the sentence the code and constraint key. */
+  /** sentence replaces the attestation sentence for a failure whose code is
+   * no attestation check, such as a refused request or a refused trust
+   * policy, whose own message is the sentence that states it. */
   sentence?: string;
   children?: ReactNode;
 }) {
