@@ -202,16 +202,18 @@ func (c *Config) trustFloors(st store.Store) layer.TrustFloors {
 }
 
 // logFloorInvalidLayers logs the §4.7.11 start warning for each stored layer
-// of tenants whose trust policy does not meet its tenant's floor, with the
-// rule it breaks. Ingest refuses such a layer's cycles, and serving reports
-// its verified versions as failed; the warning names it before any cycle
-// runs. A failed read is logged and the start proceeds, because the
-// warning refuses nothing. The trust default is not passed, so a layer that
-// only the default leaves with no requirement is left to
-// logUnrequiredTrustLayers.
+// of tenants whose trust policy its tenant's floor makes invalid, with every
+// case the trust floor read reports for it. Ingest refuses such a layer's
+// cycles, and serving reports its verified versions as failed; the warning
+// names it before any cycle runs. A failed read is logged and the start
+// proceeds, because the warning refuses nothing. instances and def are the
+// configured Sigstore instances and the trust default: a layer whose empty
+// mode the default already raises is not one the floor makes invalid, and
+// logUnrequiredTrustLayers names it. A stored mode the registry cannot read
+// is no mode below the floor, so it is named only for its types or signers.
 //
-// Spec: §4.7.11 (Policy changes, Tenant trust floor)
-func logFloorInvalidLayers(ctx context.Context, st store.Store, tenants []string, floors layer.TrustFloors, logf func(string, ...any)) {
+// Spec: §4.7.11 (Policy changes, Tenant trust floor), §13.12
+func logFloorInvalidLayers(ctx context.Context, st store.Store, tenants []string, floors layer.TrustFloors, instances layer.TrustInstances, def string, logf func(string, ...any)) {
 	for _, tenant := range tenants {
 		floor, err := floors.Floor(ctx, tenant)
 		if err != nil {
@@ -227,10 +229,16 @@ func logFloorInvalidLayers(ctx context.Context, st store.Store, tenants []string
 			continue
 		}
 		for _, l := range layers {
-			if r := layer.CheckFloor(l, floor, ""); r != nil {
-				logf("warning: layer trust: layer %s (tenant %s) does not meet the tenant trust floor (%s): %s; its ingest cycles are refused with ingest.attestation_policy_invalid until its policy meets the floor",
-					l.ID, tenant, r.Constraint, r.Message)
+			reasons := layer.FloorReasons(l, floor, instances, def)
+			if len(reasons) == 0 {
+				continue
 			}
+			cases := make([]string, len(reasons))
+			for i, r := range reasons {
+				cases[i] = r.String()
+			}
+			logf("warning: layer trust: the tenant trust floor makes the trust policy of layer %s (tenant %s) invalid (%s); its ingest cycles are refused with ingest.attestation_policy_invalid until its policy is repaired",
+				l.ID, tenant, strings.Join(cases, ", "))
 		}
 	}
 }

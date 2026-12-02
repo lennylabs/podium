@@ -139,16 +139,16 @@ GET /v1/ui/session
 | `browser_auth.sign_in_path`, `browser_auth.sign_out_path` | Present only when the browser flow is enabled, because the flow's routes are registered only then. |
 | `subject` | The verified subject of the request that asked. Present only when one resolves. |
 | `email` | The requesting caller's own email as the configured identity provider recorded it, which under `oidc-jwt` and `injected-session-token` is the token's email only when its `email_verified` claim is `true`, unless `PODIUM_ACCEPT_UNVERIFIED_EMAIL` is set. Present only where one resolves and is non-empty. It belongs to the caller that asked and to no other caller. |
-| `layer_capabilities.manage_any_layer` | Whether this deployment's layer endpoints admit this caller on the `admin` arm. See the notes below. |
+| `layer_capabilities.manage_any_layer` | Whether this deployment's layer endpoints admit this caller on the `admin` arm, which is also whether the [trust floor read](#read-the-trust-floor) admits this caller. See the notes below. |
 
 The response carries no other field. In particular, it carries no issuer, client identifier, endpoint, filesystem path, or other configuration value. It carries no subject, email, or authorization belonging to any caller other than the one that asked.
 
 Notes on `layer_capabilities`:
 
-- The `admin` arm decides a write on a layer the caller does not own and every operation the [local-source authorization rule](#local-source-authorization) governs.
+- The `admin` arm decides a write on a layer the caller does not own, every operation the [local-source authorization rule](#local-source-authorization) governs, and the [trust floor read](#read-the-trust-floor).
 - On a registry started with no identity provider configured, the layer endpoints admit every caller on that arm. The member is true there, including on a request that resolves no subject.
 - On a registry started in public mode, the member is true only for a request that carries the [operator token](#operator-token-in-public-mode). A browser sends no such header, so the member is false for the web UI, and the web UI offers no layer control.
-- On a multi-tenant registry, the member is evaluated in the tenant the caller's organization selects. It is false for a request that resolves to no tenant.
+- On a multi-tenant registry, the member is evaluated in the tenant the caller's organization selects. It is false for a request that resolves to no tenant, which every layer write and the trust floor read refuse.
 - A caller that the layer endpoints reject with `401 auth.tenant_unknown` is answered `200` with the member false.
 - The object and its member are always present. Where the deployment determines no capability for the request, the member is false.
 - The object predicts a server decision rather than reporting a grant. It is a snapshot taken when the read was answered, and an operation a client offers on the strength of it can still be refused. The envelope the operation's own endpoint returns remains the authority.
@@ -1093,12 +1093,13 @@ These write operations are gated: `POST /v1/layers`, `DELETE /v1/layers`, `/v1/l
 
 ### Operator token in public mode
 
-A registry started in public mode admits a request on the admin arm only when `PODIUM_OPERATOR_TOKEN` is set on the registry and the request carries the same value in the `X-Podium-Operator-Token` header. The registry compares the values in constant time. The rule decides the admin arm of the layer write authorization, local-source authorization, and admin-only registration fields rules, and the admin check of [Erase a user](#erase-a-user-gdpr).
+A registry started in public mode admits a request on the admin arm only when `PODIUM_OPERATOR_TOKEN` is set on the registry and the request carries the same value in the `X-Podium-Operator-Token` header. The registry compares the values in constant time. The rule decides the admin arm of the layer write authorization, local-source authorization, and admin-only registration fields rules, the admin check of [Erase a user](#erase-a-user-gdpr), and the admission of the [trust floor read](#read-the-trust-floor).
 
 - A request that carries the token is admitted on the admin arm as a tenant admin is.
 - No request resolves a verified subject on such a registry, so a layer write or an erasure request without the token is refused with `403 auth.forbidden` with no `details.constraint`. Every such request is refused while the variable is unset.
 - The refusal is evaluated after the read-only refusal and the no-data tenant refusal of [Tenant selection](#tenant-selection), and before the request body or any stored layer is read. It takes precedence over every other refusal of those operations, including `local_source`, `admin_only_fields`, `url_credential`, `404`, and a malformed body, and it discloses nothing about the stored layers.
 - `GET /v1/layers` is unchanged and returns the whole layer list to every caller.
+- `GET /v1/layers/trust_floor` admits only a request that carries the token.
 - An inbound webhook delivery carries the per-layer secret and no operator token, so a webhook-triggered reingest of a layer that names a filesystem path is refused.
 - The `podium layer` commands and `podium admin erase` send the variable's value when it is set in their environment.
 
@@ -1128,8 +1129,8 @@ Notes:
 On a multi-tenant registry, each layer endpoint acts in the tenant the caller's organization selects. The admin check, the layer list, the user-defined layer cap, and the tenant whose change-event subscribers receive the operation's event all use that tenant.
 
 - A request the registry rejects on its other endpoints with `401 auth.tenant_unknown`, because its verified organization names no provisioned tenant, receives the same rejection on every layer endpoint.
-- Any other request that resolves to no tenant lists no layers, and every layer write is refused with `403 auth.forbidden`.
-- A credential that fails verification on `list` or `reorder` keeps its own error envelope.
+- Any other request that resolves to no tenant lists no layers, and every layer write and the trust floor read are refused with `403 auth.forbidden` before the floor or any layer is read. The refusal applies on a registry with no identity provider and in public mode as well.
+- A credential that fails verification on `list`, `reorder`, or the trust floor read keeps its own error envelope.
 - `POST /v1/admin/erase` follows the same tenant selection, as [Erase a user](#erase-a-user-gdpr) states.
 
 ### The layer object
@@ -1629,6 +1630,84 @@ DELETE /v1/layers?id={id}
 
 An unregister of a layer declared in `registry.yaml` is refused with `400 registry.invalid_argument`, because the next start registers the layer again. Remove the entry from `registry.yaml` and restart the registry first.
 
+### Read the trust floor
+
+Reports the [tenant trust floor](../signing-and-attestation/registry/tenant-floor) of the request's tenant and the live layers of that tenant whose stored trust policy the floor makes invalid. The read changes neither: an operator sets the floor.
+
+```
+GET /v1/layers/trust_floor
+```
+
+**Authorization.** The read admits a caller on the admin arm of [layer write authorization](#layer-write-authorization):
+
+- a tenant admin;
+- every caller on a registry started with no identity provider configured;
+- on a registry started in public mode, a request that carries the [operator token](#operator-token-in-public-mode).
+
+Any other caller is refused with `403 auth.forbidden` before the floor or any layer is read. That covers the owner of a user-defined layer, a caller that resolves no verified subject, every caller on a registry whose identity provider is `external`, and an operator that holds no admin grant in the tenant. A credential that fails verification is refused first, with the envelope `GET /v1/layers` returns for the same failure. On a multi-tenant registry, a request whose verified organization names no provisioned tenant is refused with `401 auth.tenant_unknown`, and a request that resolves to no tenant is refused under [Tenant selection](#tenant-selection). The [session posture](#session-posture) member `layer_capabilities.manage_any_layer` is true exactly where this read admits the caller.
+
+**Response.**
+
+```json
+{
+  "source": "tenant",
+  "trust_floor_mode": "warn",
+  "trust_floor_require_types": ["hook"],
+  "trust_floor_signers": [
+    {
+      "issuer": "https://token.actions.githubusercontent.com",
+      "source_repository_owner": "https://github.com/acme",
+      "source_repository_ref": "refs/heads/main"
+    }
+  ],
+  "layers_invalid_under_floor": [
+    {"id": "org-defaults", "declared": true, "reasons": [
+      {"constraint": "below_floor", "trust_mode": "none"},
+      {"constraint": "missing_required_type", "type": "hook"}
+    ]},
+    {"id": "alice-personal", "declared": false, "reasons": [
+      {"constraint": "missing_required_type", "type": "hook"},
+      {"constraint": "signer_outside_floor", "requirement": 0, "signer": 1}
+    ]}
+  ]
+}
+```
+
+| Field | Meaning |
+|:--|:--|
+| `source` | `tenant` on a multi-tenant registry, whose floor is held in the [tenant object](#tenant-management), and `deployment` on a single-tenant registry, whose floor is the setting `PODIUM_LAYER_TRUST_FLOOR_FILE` or the `registry.yaml` key `trust_floor` of the running process. The response names no file path. |
+| `trust_floor_mode`, `trust_floor_require_types`, `trust_floor_signers` | The floor in force at the time of the read, under the member names and reporting rules of the tenant object. An empty mode is `""` and an empty list is `null`. |
+| `layers_invalid_under_floor` | Each live layer of the tenant whose stored policy the floor makes invalid, in the order `GET /v1/layers` returns the layers. An array, `[]` when no layer is listed. |
+| `layers_invalid_under_floor[].declared` | `true` for a layer declared in `registry.yaml`, whose trust policy is changed in its declaration and applied at the next start, and `false` for every other layer. |
+| `layers_invalid_under_floor[].reasons` | At least one object, one for each case in the table below, in the order an ingest cycle checks the cases. `constraint` is the `details.constraint` that a refused cycle carries for the case. |
+
+The read evaluates the stored policy of each layer against the floor in force at the time of the read, as the served outcome does. It reads no attestation record, so it lists a layer that no ingest cycle has evaluated since the floor changed. For a layer that only the floor makes invalid, the first reason is the constraint with which a cycle of the layer is refused, and the constraint the tenant `PATCH`'s `invalid_layers` reports for it.
+
+The floor raises a layer's mode when the layer's `trust_mode` is empty, the floor's mode is `warn` or `require`, and `PODIUM_LAYER_TRUST_DEFAULT` is `none`. The reasons, in order:
+
+| `constraint` | Case | Other members |
+|:--|:--|:--|
+| `no_requirements` | The floor raises the layer's mode, and the layer has no requirement. | |
+| `unknown_instance` | The floor raises the layer's mode, once for each certificate signer whose Sigstore instance the registry does not configure. | `requirement`, `signer` |
+| `below_floor` | The layer's `trust_mode` is not empty and is below the floor's mode in the order `none`, `warn`, `require`. A stored mode the registry cannot read raises no `below_floor`. | `trust_mode` |
+| `missing_required_type` | Once for each type the floor requires that `trust_require_types` does not list, in the floor's order. | `type` |
+| `signer_outside_floor` | Once for each signer, a key-based signer included, that matches no entry of a non-empty floor signer list. | `requirement`, `signer` |
+| `policy_rule` | The floor raises the layer's mode, and the policy breaks another policy rule. | |
+
+`requirement` and `signer` are the positions of the signer in `trust_requirements` and in that requirement's `signers`, each counted from zero.
+
+A layer whose policy is invalid only under another rule is absent. That covers a `trust_mode` the registry cannot read, a signer of a layer with an explicit mode that names an instance the registry does not configure, and a rule that applies above `none` on a layer whose empty mode `PODIUM_LAYER_TRUST_DEFAULT` raises. The layer's attestation record and its served outcome report those rules. Soft-deleted layers are absent.
+
+The response is a snapshot: a write or a floor change after the read can move a layer onto or off the list. A read-only registry serves the read, and the read records no audit event.
+
+**Errors.**
+
+| Code | When |
+|:--|:--|
+| `403 auth.forbidden` | The caller is outside the admin arm, or a multi-tenant request resolves to no tenant. |
+| `401 auth.tenant_unknown` | A multi-tenant request whose verified organization names no provisioned tenant. |
+| `500 registry.unavailable` | The registry cannot read the floor, such as a stored floor whose mode it cannot read, or the layers could not be read. The response carries no floor and no layer. |
+
 ### List soft-deleted layers and restore
 
 Lists soft-deleted layers, and restores one.
@@ -2020,7 +2099,7 @@ DELETE /v1/admin/tenants/{id}
 }
 ```
 
-`trust_floor_mode`, `trust_floor_require_types`, and `trust_floor_signers` hold the [tenant trust floor](../signing-and-attestation/registry/tenant-floor). An empty mode is reported as `""` and an empty list as `null`.
+`trust_floor_mode`, `trust_floor_require_types`, and `trust_floor_signers` hold the [tenant trust floor](../signing-and-attestation/registry/tenant-floor). An empty mode is reported as `""` and an empty list as `null`. A tenant admin reads the floor of its own tenant through [`GET /v1/layers/trust_floor`](#read-the-trust-floor), which reads no other tenant.
 
 | Method | Behavior |
 |:--|:--|

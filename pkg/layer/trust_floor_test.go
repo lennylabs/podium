@@ -78,7 +78,7 @@ func TestCheckFloor_Constraints(t *testing.T) {
 		{"empty mode raised", "", policy("", boundSigner()), store.TrustFloor{Mode: "require"}, ""},
 		{"explicit none below", layer.ConstraintBelowFloor, policy("none"), store.TrustFloor{Mode: "warn"}, ""},
 		{"warn below require", layer.ConstraintBelowFloor, signed, store.TrustFloor{Mode: "require"}, ""},
-		{"unreadable mode below", layer.ConstraintBelowFloor, policy("REQUIRE", boundSigner()), store.TrustFloor{Mode: "warn"}, ""},
+		{"unreadable mode is not below", "", policy("REQUIRE", boundSigner()), store.TrustFloor{Mode: "warn"}, ""},
 		{"floor raises an empty mode with no requirement", layer.ConstraintNoRequirements, policy(""), store.TrustFloor{Mode: "warn"}, ""},
 		{"default raises an empty mode with no requirement", layer.ConstraintNoRequirements, policy(""), store.TrustFloor{}, "warn"},
 		{"explicit mode with no requirement", layer.ConstraintNoRequirements, policy("warn"), store.TrustFloor{}, ""},

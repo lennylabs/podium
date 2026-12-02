@@ -1,7 +1,7 @@
 ---
 title: Tenant trust floor
 nav_order: 4
-description: "Set a minimum that the trust policy of every layer of a tenant meets: the floor's mode, required types, and admissible signers, where a single-tenant and a multi-tenant registry keep it, how a signer matches an entry, and what happens to layers that a raised floor makes invalid."
+description: "Set a minimum that the trust policy of every layer of a tenant meets: the floor's mode, required types, and admissible signers, where a single-tenant and a multi-tenant registry keep it, how a signer matches an entry, what happens to layers that a raised floor makes invalid, and how a tenant admin reads the floor."
 ---
 
 # Tenant trust floor
@@ -63,7 +63,7 @@ A multi-tenant registry refuses to start when `trust_floor` or `PODIUM_LAYER_TRU
 
 ### Check that it worked
 
-The response of the tenant update lists in `invalid_layers` each layer of the tenant that the new floor makes invalid, with the rule it breaks. On a single-tenant registry, each start logs such a layer. `podium layer show <id>` of such a layer shows the status `ingest.attestation_policy_invalid` after its next cycle.
+The response of the tenant update lists in `invalid_layers` each layer of the tenant whose trust policy is invalid under the new floor, with the rule it breaks, including a layer whose policy is invalid for a reason other than the floor. Each start logs each layer whose policy the floor makes invalid, with every reason. [Read the floor](#read-the-floor) lists at any time the layers whose policy the floor makes invalid, and leaves out a layer that is invalid only under another rule. `podium layer show <id>` of such a layer shows the status `ingest.attestation_policy_invalid` after its next cycle.
 
 ---
 
@@ -73,9 +73,41 @@ A layer that already exists when the floor is raised keeps its policy, and nothi
 
 - Each of its ingest cycles is refused with `ingest.attestation_policy_invalid` and the constraint `below_floor`, `missing_required_type`, or `signer_outside_floor`.
 - Its `verified` versions are served as `failed` with that code until the policy meets the floor.
-- Each start logs it. A declared layer that only the floor makes invalid does not refuse the start.
+- Each start logs it. A declared layer whose policy breaks no policy rule and that the floor makes invalid does not refuse the start.
 
-Update each such layer's policy with `podium layer update` until it meets the floor. A registration, and an update that carries a trust member, whose policy does not meet the floor is refused with `registry.invalid_argument`, and the message names the rule.
+A floor also raises the mode of a layer whose `trust_mode` is empty, when the floor's mode is `warn` or `require` and `PODIUM_LAYER_TRUST_DEFAULT` is `none`. Such a layer is then checked by the rules of a mode above `none`, and the floor makes its policy invalid when it has no requirement (`no_requirements`), when a certificate signer names a Sigstore instance the registry does not configure (`unknown_instance`), or when it breaks another policy rule (`policy_rule`).
+
+Update each such layer's policy with `podium layer update` until it meets the floor. A registration, and an update that carries a trust member, whose policy does not meet the floor is refused with `registry.invalid_argument`, and the message names the floor condition. A layer declared in `registry.yaml` takes its policy from its declaration, so change the declaration and restart the registry.
+
+---
+
+## Read the floor
+
+A tenant admin reads the floor of the tenant, and the layers whose policy it makes invalid, with [`GET /v1/layers/trust_floor`](../../reference/http-api#read-the-trust-floor). The read changes nothing, and the floor stays the operator's to set. On a registry with no identity provider configured every caller reads it, and on a registry in public mode a request that carries `X-Podium-Operator-Token` reads it. Every other caller, including the owner of a user-defined layer, is refused with `403 auth.forbidden`.
+
+```json
+{
+  "source": "deployment",
+  "trust_floor_mode": "warn",
+  "trust_floor_require_types": ["hook"],
+  "trust_floor_signers": null,
+  "layers_invalid_under_floor": [
+    {"id": "org-defaults", "declared": true, "reasons": [
+      {"constraint": "below_floor", "trust_mode": "none"},
+      {"constraint": "missing_required_type", "type": "hook"}
+    ]},
+    {"id": "team-tools", "declared": false, "reasons": [
+      {"constraint": "no_requirements"},
+      {"constraint": "missing_required_type", "type": "hook"}
+    ]}
+  ]
+}
+```
+
+- `source` is `deployment` on a single-tenant registry, whose floor is changed in the file `PODIUM_LAYER_TRUST_FLOOR_FILE` names or in the `trust_floor` key, and `tenant` on a multi-tenant registry, whose floor the operator changes with `PATCH /v1/admin/tenants/{id}`.
+- The floor members use the names and reporting rules of the tenant object: a tenant with no floor reads as the mode `""` and both lists `null`, with `layers_invalid_under_floor` as `[]`.
+- Each listed layer carries every case its policy breaks, in the order an ingest cycle checks them, so for a layer that only the floor makes invalid the first reason is the constraint its next cycle is refused with. `declared` is `true` for a layer whose policy is set in `registry.yaml`.
+- The read evaluates the stored policies against the floor in force now, so it lists a layer before any cycle of it runs. It does not list a layer whose policy is invalid only under another rule, such as a `trust_mode` the registry cannot read; the layer's attestation record reports those.
 
 ---
 
