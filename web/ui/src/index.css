@@ -1746,8 +1746,13 @@ textarea {
    own fill, border, and tick the way .field select draws its own chevron, so
    both states come off the token set in both themes. Unchecked is a
    transparent square behind a hairline border, and checked is the accent fill
-   behind a dark tick, which is the state pair the design inventory draws. */
-input[type="checkbox"] {
+   behind a dark tick, which is the state pair the design inventory draws.
+   A checkbox in the switch role draws a track and a knob of its own, so these
+   rules leave it alone. The exclusion raises their specificity by one
+   attribute, so a component rule that adjusts a checkbox carries the same
+   attribute (`.vis-card input[type="checkbox"]`) and follows these rules, and
+   the disabled box states its own cursor below. */
+input[type="checkbox"]:not([role="switch"]) {
   appearance: none;
   box-sizing: border-box;
   display: inline-flex;
@@ -1767,7 +1772,7 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 
-input[type="checkbox"]:checked {
+input[type="checkbox"]:not([role="switch"]):checked {
   border-color: var(--acc);
   background: var(--acc);
 }
@@ -1775,7 +1780,7 @@ input[type="checkbox"]:checked {
 /* The tick is the corner of a rotated box, the same construction the select's
    chevron uses. It takes --on-acc, which stays dark in both themes because it
    sits on the accent fill rather than on the page. */
-input[type="checkbox"]:checked::after {
+input[type="checkbox"]:not([role="switch"]):checked::after {
   content: "";
   width: 3.5px;
   height: 7px;
@@ -1787,16 +1792,17 @@ input[type="checkbox"]:checked::after {
 
 /* The page paints the box now, so it also owns the unavailable state the
    browser used to grey on its own. */
-input[type="checkbox"]:disabled {
+input[type="checkbox"]:not([role="switch"]):disabled {
   border-color: var(--b2);
+  cursor: not-allowed;
 }
 
-input[type="checkbox"]:disabled:checked {
+input[type="checkbox"]:not([role="switch"]):disabled:checked {
   border-color: var(--b2);
   background: var(--chip);
 }
 
-input[type="checkbox"]:disabled:checked::after {
+input[type="checkbox"]:not([role="switch"]):disabled:checked::after {
   border-right-color: var(--faint);
   border-bottom-color: var(--faint);
 }
@@ -3454,12 +3460,18 @@ label:has(> input:disabled) {
   flex: 1 1 320px;
 }
 
+/* The actions keep one line where the column holds them and wrap where it
+   does not, so on a phone no action runs past the right edge of the page. */
 .panel-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 9px;
   margin-left: auto;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* The precedence label carries its winning-end qualifier on the same line,
@@ -7995,15 +8007,22 @@ button.cluster-row-selected:hover {
   cursor: pointer;
 }
 
+/* The switch's track and knob. The global checkbox rules exclude the switch
+   role, so these are the only rules that paint it. The off track takes the
+   meta ink and the on track the ok ink, and the knob takes the surface, so in
+   both themes and both states the knob stands at least 3:1 against its track
+   and the track at least 3:1 against the page (WCAG 1.4.11). */
 .verified-switch input {
   appearance: none;
+  box-sizing: border-box;
   position: relative;
   flex: none;
   width: 30px;
   height: 18px;
   margin: 0;
+  border: none;
   border-radius: 9px;
-  background: var(--b2);
+  background: var(--meta);
   cursor: pointer;
   transition: background 120ms ease;
 }
@@ -8011,10 +8030,10 @@ button.cluster-row-selected:hover {
 .verified-switch input::after {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: var(--surf);
   transition: transform 120ms ease;
@@ -8087,11 +8106,20 @@ button.cluster-row-selected:hover {
   background: var(--ok-ink);
 }
 
+/* The failed cell holds its count over one artifact per line, and it keeps a
+   width of its own. Squeezed to the width a phone leaves it, a list wraps
+   each identifier over several lines and makes the row tall while the column
+   that explains it is still off-screen; with the width held, the table
+   scrolls sideways inside its region and each row stays a few lines tall. */
+.coverage-table td:last-child {
+  min-width: 18rem;
+}
+
 .coverage-failed {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 10px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
 }
 
 .coverage-failed-count {
@@ -8101,12 +8129,21 @@ button.cluster-row-selected:hover {
 
 .coverage-failed-list {
   display: flex;
-  flex-wrap: wrap;
-  gap: 2px 12px;
+  flex-direction: column;
+  gap: 2px;
   margin: 0;
   padding: 0;
   list-style: none;
   overflow-wrap: anywhere;
+}
+
+/* On a narrow screen each failed artifact keeps one line, so a row holds the
+   count, the few listed artifacts, and the control, and a long identifier
+   widens the scrolling table rather than the row's height. */
+@media (max-width: 900px) {
+  .coverage-failed-list li {
+    white-space: nowrap;
+  }
 }
 
 .coverage-type-critical {
