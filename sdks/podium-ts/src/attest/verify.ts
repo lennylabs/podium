@@ -7,7 +7,7 @@
 // of each verified time, the code-signing usage of the leaf, and the issuer,
 // identity, and binding members on the raw extensions of the leaf that the
 // library verified. No identity policy is passed to the library, because
-// @sigstore/verify 4.1.3 matches an identity as a regular expression without
+// @sigstore/verify 4.1.4 matches an identity as a regular expression without
 // anchors. Mirrors pkg/sign/attestation*.go and pkg/sign/tlog_entry.go.
 
 import type { AttestationPublicKey } from "./keys.js";
@@ -68,14 +68,24 @@ function exported<T>(mod: Record<string, unknown>, name: string): T {
 }
 
 // LIBRARY_VERSIONS are the exact releases of the Sigstore libraries whose
-// behaviour §4.7.11 and the design measured: the identity matching, the
+// behaviour §4.7.11 and the design rely on: the identity matching, the
 // timestamp handling, and the authority limits. @sigstore/core is the one
-// that @sigstore/verify resolves.
+// that @sigstore/verify resolves. The design measured @sigstore/verify 4.1.3
+// and @sigstore/core 4.0.1. A comparison of their dist trees with 4.1.4 and
+// 4.0.2 found those behaviours unchanged. The later releases add stricter
+// Ed25519 point checks, verify an Ed25519 message signature over the whole
+// artifact where 4.1.3 refused every such signature, pass SHA-256 explicitly
+// when an ECDSA or RSA key is verified with no digest named, and convert an
+// ArrayBuffer to a Uint8Array before hashing it. Podium refuses a bundle that
+// is not a DSSE envelope before the library runs, so the message-signature
+// change does not reach it. A new release moves here only after the same
+// comparison, together with the package.json pins and the documents that name
+// the versions.
 export const LIBRARY_VERSIONS: Record<string, string> = {
-  "@sigstore/verify": "4.1.3",
+  "@sigstore/verify": "4.1.4",
   "@sigstore/bundle": "5.0.1",
   "@sigstore/protobuf-specs": "0.5.2",
-  "@sigstore/core": "4.0.1",
+  "@sigstore/core": "4.0.2",
 };
 
 // installedVersion returns the version of the package name as resolve finds
