@@ -39,7 +39,7 @@ A `podium layer show` line that reports dropped artifacts means the last cycle d
 
 ## A `podium artifact show` outcome
 
-A served version's `attestation_outcome` is `failed` with the code of the ingest check it failed, and the `ingest.attestation_*` rows above apply. Two cases appear only in an outcome:
+A served version's `attestation_outcome` is `failed` with the code of the ingest check it failed, and the `ingest.attestation_*` rows above apply. The Authorship section of the web UI's artifact viewer shows the same outcome as "Attestation failed", with the code under a sentence that states the failure, and links the code to this section. Two cases appear only in an outcome:
 
 | Code | Constraint | Cause | Fix |
 |:--|:--|:--|:--|
