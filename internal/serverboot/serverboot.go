@@ -1114,7 +1114,10 @@ func run(ctx context.Context, stop func()) error {
 	// §13.4 Key migrations: refuse a store from a newer release, and run the
 	// parts a start may run, before anything else reads or writes the store,
 	// so a refused start writes nothing.
-	if err := keyMigrationsAtStart(ctx, st, cfg, vectorKeyTarget(cfg, vecProvider, vecErr), bindErr, configuredBind); err != nil {
+	target, closeTarget := vectorKeyTarget(cfg, vecProvider, vecErr)
+	err = keyMigrationsAtStart(ctx, st, cfg, target, bindErr, configuredBind)
+	closeTarget()
+	if err != nil {
 		return err
 	}
 

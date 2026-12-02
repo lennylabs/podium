@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -140,6 +141,8 @@ func TestVectorKeyTarget(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = sqliteVec.Close() })
 	down := errors.New("connection refused")
+	file := filepath.Join(t.TempDir(), "podium.db")
+	unreachable := "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 	for _, tc := range []struct {
 		name string
 		cfg  Config
@@ -151,11 +154,14 @@ func TestVectorKeyTarget(t *testing.T) {
 		{"sqlite-vec beside Postgres", Config{storeType: "postgres", vectorBackend: "sqlite-vec"}, sqliteVec, nil, "collocated shares=false managed=false unavailable=false"},
 		{"managed", Config{vectorBackend: "qdrant-cloud"}, vectortest.NewManaged(4), nil, "shares=false managed=true unavailable=false"},
 		{"managed that did not open", Config{vectorBackend: "pinecone"}, nil, down, "shares=false managed=true unavailable=false"},
-		{"pgvector that did not open", Config{vectorBackend: "pgvector"}, nil, down, "shares=false managed=false unavailable=true"},
+		{"pgvector that did not open", Config{vectorBackend: "pgvector", pgvectorDSN: unreachable}, nil, down, "shares=false managed=false unavailable=true"},
+		{"sqlite-vec the registry did not open", Config{storeType: "sqlite", sqlitePath: file, vectorBackend: "sqlite-vec"}, nil, down, "collocated shares=true managed=false unavailable=false"},
+		{"sqlite-vec with no SQLite path", Config{storeType: "postgres", vectorBackend: "sqlite-vec"}, nil, nil, "shares=false managed=false unavailable=false"},
 		{"none", Config{vectorBackend: "none"}, nil, nil, "shares=false managed=false unavailable=false"},
 		{"memory", Config{vectorBackend: "memory"}, vector.NewMemory(4), nil, "shares=false managed=false unavailable=false"},
 	} {
-		target := vectorKeyTarget(&tc.cfg, tc.vec, tc.err)
+		target, closeTarget := vectorKeyTarget(&tc.cfg, tc.vec, tc.err)
+		closeTarget()
 		got := fmt.Sprintf("shares=%v managed=%v unavailable=%v", target.SharesDatabase, target.Managed, target.Unavailable != nil)
 		if target.Collocated != nil {
 			got = "collocated " + got

@@ -54,25 +54,45 @@ func keyMigrationsAtStart(ctx context.Context, st store.Store, cfg *Config, vec 
 // sqlite-vec shares the SQLite metadata store's file, so its parts' records
 // join their transactions. A managed backend (Pinecone, Qdrant Cloud,
 // Weaviate Cloud) is reached through the re-key work list in the metadata
-// store, so the capture needs no connection to it. A collocated backend that
-// did not open is reported as unavailable, so the migration records no part
-// whose vectors it did not change. No configured backend, or one opened with
-// no embedder, has no vector to change.
+// store, so the capture needs no connection to it. A configured collocated
+// backend that the registry did not open, because it or the embedding
+// provider failed or no embedding provider is configured, is opened for the
+// migration alone, with no schema setup, and closed by the returned func;
+// when that open fails too, the target reports it unavailable, so the
+// migration records no part whose vectors it did not change. No configured
+// backend has no vector to change.
 //
 // Spec: §13.4 (Key migrations)
-func vectorKeyTarget(cfg *Config, vec vector.Provider, openErr error) store.VectorKeyTarget {
+func vectorKeyTarget(cfg *Config, vec vector.Provider, openErr error) (store.VectorKeyTarget, func()) {
+	shares := cfg.storeType == "sqlite" && cfg.sqlitePath != "" && cfg.sqlitePath != ":memory:"
 	if km, ok := vec.(vector.KeyMigrator); ok {
-		shares := vec.ID() == "sqlite-vec" && cfg.storeType == "sqlite" &&
-			cfg.sqlitePath != "" && cfg.sqlitePath != ":memory:"
-		return store.VectorKeyTarget{Collocated: km, SharesDatabase: shares}
+		return store.VectorKeyTarget{Collocated: km, SharesDatabase: shares && vec.ID() == "sqlite-vec"}, func() {}
 	}
 	if _, ok := vector.OldIDsOf(vec); ok || isManagedVectorBackend(cfg.vectorBackend) {
-		return store.VectorKeyTarget{Managed: true}
+		return store.VectorKeyTarget{Managed: true}, func() {}
 	}
-	if openErr != nil && (cfg.vectorBackend == "pgvector" || cfg.vectorBackend == "sqlite-vec") {
-		return store.VectorKeyTarget{Unavailable: fmt.Errorf("the vector backend %s did not open: %w", cfg.vectorBackend, openErr)}
+	var keys interface {
+		vector.KeyMigrator
+		Close() error
 	}
-	return store.VectorKeyTarget{}
+	var err error
+	switch {
+	case vec != nil:
+		return store.VectorKeyTarget{}, func() {}
+	case cfg.vectorBackend == "pgvector":
+		keys, err = vector.OpenPgVectorForKeys(cfg.pgvectorDSN)
+	case cfg.vectorBackend == "sqlite-vec" && cfg.sqlitePath != "" && cfg.sqlitePath != ":memory:":
+		keys, err = vector.OpenSQLiteVecForKeys(cfg.sqlitePath)
+	default:
+		return store.VectorKeyTarget{}, func() {}
+	}
+	if err != nil {
+		if openErr != nil {
+			err = fmt.Errorf("%w (the registry's own open: %v)", err, openErr)
+		}
+		return store.VectorKeyTarget{Unavailable: fmt.Errorf("the vector backend %s did not open: %w", cfg.vectorBackend, err)}, func() {}
+	}
+	return store.VectorKeyTarget{Collocated: keys, SharesDatabase: shares && cfg.vectorBackend == "sqlite-vec"}, func() { _ = keys.Close() }
 }
 
 // KeyMigrationError renders a refused key migration of the store named label
@@ -175,7 +195,9 @@ func runLayerKeys(ctx context.Context, args []string, stdout io.Writer) error {
 	if closer, ok := vec.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
-	report, err := st.MigrateKeys(ctx, true, vectorKeyTarget(cfg, vec, vecErr))
+	target, closeTarget := vectorKeyTarget(cfg, vec, vecErr)
+	defer closeTarget()
+	report, err := st.MigrateKeys(ctx, true, target)
 	if err != nil {
 		return KeyMigrationError(storeLabel(cfg), err)
 	}

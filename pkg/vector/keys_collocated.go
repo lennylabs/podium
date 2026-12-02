@@ -60,6 +60,75 @@ type KeyPartTx interface {
 	Rollback() error
 }
 
+// OpenPgVectorForKeys opens the pgvector database at dsn for the
+// vector-keys-1 migration alone, when the registry did not open the backend,
+// such as when its embedding provider did not open. It creates no table: on
+// a database that holds vec_artifacts it adds the columns and the
+// transitional index the schema setup adds, and on one that holds none the
+// migration finds nothing to change.
+//
+// Spec: §13.4 (Key migrations)
+func OpenPgVectorForKeys(dsn string) (*PgVector, error) {
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
+	}
+	p := &PgVector{db: db}
+	var exists bool
+	if err := db.QueryRow(`SELECT to_regclass('vec_artifacts') IS NOT NULL`).Scan(&exists); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("pgvector schema: %w", err)
+	}
+	if exists {
+		for _, s := range []string{
+			`ALTER TABLE vec_artifacts ADD COLUMN IF NOT EXISTS model_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE vec_artifacts ADD COLUMN IF NOT EXISTS layer TEXT NOT NULL DEFAULT ''`,
+			pgVecTransitionalIndexStmt,
+		} {
+			if _, err := db.Exec(s); err != nil {
+				_ = db.Close()
+				return nil, fmt.Errorf("pgvector schema: %w (statement: %s)", err, s)
+			}
+		}
+	}
+	return p, nil
+}
+
+// OpenSQLiteVecForKeys opens the sqlite-vec index in the file at path for
+// the vector-keys-1 migration alone, as OpenPgVectorForKeys does for
+// pgvector: it creates no table, and on a file that holds vec_index it adds
+// the columns and the transitional index the schema setup adds.
+//
+// Spec: §13.4 (Key migrations)
+func OpenSQLiteVecForKeys(path string) (*SQLiteVec, error) {
+	registerDriver()
+	db, err := sql.Open("sqlite3-with-vec", path+"?_txlock=immediate&_busy_timeout=5000")
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vec_index'`).Scan(&n); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
+	}
+	if n > 0 {
+		if err := addVecIndexColumns(db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		if _, err := db.Exec(sqliteVecTransitionalIndexStmt); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("sqlite-vec schema: %w", err)
+		}
+	}
+	return &SQLiteVec{db: db}, nil
+}
+
 // keyBatch is how many rows one backfill statement covers.
 const keyBatch = 1000
 
@@ -108,7 +177,12 @@ func scanRowKeys(rows *sql.Rows, err error) ([]RowKey, error) {
 }
 
 // pgKeyTx is the vector-keys-1 transaction of pgvector.
-type pgKeyTx struct{ *sql.Tx }
+type pgKeyTx struct {
+	*sql.Tx
+	// absent reports a database that holds no vec_artifacts, which a
+	// migration-only open leaves as it is, so the part has nothing to change.
+	absent bool
+}
 
 // BeginKeyPart begins a transaction that lifts the statement timeout, as the
 // metadata store's parts do, and takes the advisory lock of vector-keys-1.
@@ -128,16 +202,27 @@ func (p *PgVector) BeginKeyPart(ctx context.Context) (KeyPartTx, error) {
 			return nil, err
 		}
 	}
-	return pgKeyTx{tx}, nil
+	var absent bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('vec_artifacts') IS NULL`).Scan(&absent); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return pgKeyTx{Tx: tx, absent: absent}, nil
 }
 
 // Tenants returns the tenants that hold a row.
 func (t pgKeyTx) Tenants(ctx context.Context) ([]string, error) {
+	if t.absent {
+		return nil, nil
+	}
 	return scanStrings(t.QueryContext(ctx, `SELECT DISTINCT tenant_id FROM vec_artifacts ORDER BY tenant_id`))
 }
 
 // Rows returns the keys of the tenant's rows.
 func (t pgKeyTx) Rows(ctx context.Context, tenantID string) ([]RowKey, error) {
+	if t.absent {
+		return nil, nil
+	}
 	return scanRowKeys(t.QueryContext(ctx, `SELECT layer, artifact_id, version FROM vec_artifacts WHERE tenant_id = $1`, tenantID))
 }
 
@@ -178,6 +263,9 @@ const pgVecKeyChange = "vec_artifacts key"
 // KeyChanges compares the key of vec_artifacts, read from pg_constraint, with
 // the per-layer key, and looks for the transitional index.
 func (t pgKeyTx) KeyChanges(ctx context.Context) ([]string, error) {
+	if t.absent {
+		return nil, nil
+	}
 	_, cols, err := t.primaryKey(ctx)
 	if err != nil {
 		return nil, err
@@ -245,7 +333,11 @@ func (t pgKeyTx) RebuildKey(ctx context.Context, changes []string) error {
 }
 
 // sqliteKeyTx is the vector-keys-1 transaction of sqlite-vec.
-type sqliteKeyTx struct{ *sql.Tx }
+type sqliteKeyTx struct {
+	*sql.Tx
+	// absent reports a file that holds no vec_index.
+	absent bool
+}
 
 // BeginKeyPart begins a transaction. A file-backed database begins it as an
 // immediate transaction under the busy timeout of the database's DSN, so a
@@ -257,16 +349,27 @@ func (v *SQLiteVec) BeginKeyPart(ctx context.Context) (KeyPartTx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sqliteKeyTx{tx}, nil
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'vec_index'`).Scan(&n); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return sqliteKeyTx{Tx: tx, absent: n == 0}, nil
 }
 
 // Tenants returns the tenants that hold a row.
 func (t sqliteKeyTx) Tenants(ctx context.Context) ([]string, error) {
+	if t.absent {
+		return nil, nil
+	}
 	return scanStrings(t.QueryContext(ctx, `SELECT DISTINCT tenant_id FROM vec_index ORDER BY tenant_id`))
 }
 
 // Rows returns the keys of the tenant's rows.
 func (t sqliteKeyTx) Rows(ctx context.Context, tenantID string) ([]RowKey, error) {
+	if t.absent {
+		return nil, nil
+	}
 	return scanRowKeys(t.QueryContext(ctx, `SELECT layer, artifact_id, version FROM vec_index WHERE tenant_id = ?`, tenantID))
 }
 
@@ -303,6 +406,9 @@ var sqliteVecKey = []string{"tenant_id", "layer", "artifact_id", "version"}
 // KeyChanges compares the key of vec_index with the per-layer key and looks
 // for the transitional index.
 func (t sqliteKeyTx) KeyChanges(ctx context.Context) ([]string, error) {
+	if t.absent {
+		return nil, nil
+	}
 	rows, err := t.QueryContext(ctx, `SELECT name FROM pragma_table_info('vec_index') WHERE pk > 0 ORDER BY pk`)
 	if err != nil {
 		return nil, err
