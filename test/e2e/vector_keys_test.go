@@ -3,7 +3,6 @@ package e2e
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -84,33 +83,9 @@ func vkQuery(t *testing.T, dsn, q string) string {
 // Matrix: §6.10 (config.layer_keys_migration_required)
 func TestVectorKeys_PgvectorStoreIsRefusedUntilMigrated(t *testing.T) {
 	dsn := vkPR4Store(t)
-	vec := func(v int) string {
-		parts := make([]string, semanticDim)
-		for i := range parts {
-			parts[i] = "0"
-		}
-		parts[v] = "1"
-		return "'[" + strings.Join(parts, ",") + "]'"
-	}
-	vkExec(t, dsn,
-		`CREATE EXTENSION IF NOT EXISTS vector`,
-		fmt.Sprintf(`CREATE TABLE vec_artifacts (tenant_id TEXT NOT NULL, artifact_id TEXT NOT NULL, version TEXT NOT NULL,
-			embedding vector(%d) NOT NULL, model_id TEXT NOT NULL DEFAULT '', layer TEXT NOT NULL DEFAULT '',
-			PRIMARY KEY (tenant_id, artifact_id, version))`, semanticDim),
-		`INSERT INTO vec_artifacts (tenant_id, artifact_id, version, embedding, layer) VALUES
-			('acme', 'finance/close', '2.0.0', `+vec(0)+`, ''),
-			('acme', 'finance/ap/pay-invoice', '1.0.0', `+vec(1)+`, 'org-defaults'),
-			('acme', 'ghost', '1.0.0', `+vec(2)+`, ''),
-			('acme', 'finance', '@domain', `+vec(3)+`, '')`)
-	emb := newControllableEmbedder(t)
-	env := append(lkEnv(t, dsn),
-		"PODIUM_NO_EMBEDDINGS=false",
-		"PODIUM_VECTOR_BACKEND=pgvector",
-		"PODIUM_PGVECTOR_DSN="+dsn,
-		"PODIUM_EMBEDDING_PROVIDER=openai",
-		"OPENAI_API_KEY=sk-test",
-		"PODIUM_OPENAI_BASE_URL="+emb.url())
-	rows := `SELECT tenant_id || ' ' || layer || '/' || artifact_id || '@' || version FROM vec_artifacts`
+	vkOldPgvectorTable(t, dsn)
+	env := vkPgvectorEnv(t, lkEnv(t, dsn), dsn)
+	rows := vkRowsQuery
 	before, beforeRows := lkRecords(t, dsn), vkQuery(t, dsn, rows)
 	refused := lkRefusedStart(t, env)
 	out := refused.Stdout + refused.Stderr
@@ -128,7 +103,7 @@ func TestVectorKeys_PgvectorStoreIsRefusedUntilMigrated(t *testing.T) {
 		t.Fatalf("migrate exit=%d\n%s%s", migrate.Exit, migrate.Stdout, migrate.Stderr)
 	}
 	got := vkQuery(t, dsn, rows) + " " + lkRecords(t, dsn)
-	want := "[acme org-defaults/finance/ap/pay-invoice@1.0.0 acme team-finance/finance/close@2.0.0] " +
+	want := vkMigratedRows + " " +
 		"[layer-keys-1/acme layer-keys-1/globex layer-keys-1/public vector-keys-1/acme vector-keys-1/globex vector-keys-1/key]"
 	if got != want {
 		t.Errorf("after the migration: %s, want %s", got, want)
