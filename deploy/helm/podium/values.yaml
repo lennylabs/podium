@@ -178,7 +178,11 @@ securityContext:
 # rollingUpdate.maxUnavailable explicitly, each 25% when unset, so the release
 # owns the field and a later switch to Recreate is accepted under server-side
 # apply. Under Recreate it renders no rollingUpdate key and ignores the values
-# below.
+# below. Neither strategy migrates a store across a rollback floor: an upgrade
+# from below the floor, such as from 0.7.0 to 0.8.0, scales to zero, backs up
+# the store, and runs the migrate Job in the layer-keys mode before the serving
+# upgrade (docs/deployment/operations/upgrade-notes.md, Rollback floor for
+# per-layer keys).
 strategy:
   type: RollingUpdate
   # rollingUpdate:
@@ -274,12 +278,15 @@ runtimeKeys:
   # mounts at, and naming it instead fails the boot.
   key: runtime-keys.json
 
-# The §13.4 stored-value migration. The first start of a release that migrates
-# a stored value rewrites every stored row before it serves, and it requires
-# every registry process on the previous release stopped first. The chart runs
-# that rewrite as a Job, `podium-server sign-stored-rows`, rendered as a Helm
+# The §13.4 migrations. The first start of a release that migrates a stored
+# value rewrites every stored row before it serves, and it requires every
+# registry process on the previous release stopped first. The chart runs that
+# rewrite as a Job, `podium-server sign-stored-rows`, rendered as a Helm
 # post-install and post-upgrade hook while the Deployment is held at
-# replicaCount 0.
+# replicaCount 0. The layer-keys mode runs the per-layer key migration of an
+# upgrade across the 0.8.0 rollback floor in the same Job, as
+# `podium-server layer-keys migrate`; a registry pod over a store that still
+# needs that migration exits at start with config.layer_keys_migration_required.
 #
 # In either signing mode, a registry pod over a store that holds manifest rows
 # and has not completed the rewrite exits at start: it rewrites no manifest
@@ -293,11 +300,14 @@ runtimeKeys:
 # nothing from the cluster, so helm template, helm install, helm upgrade, and a
 # GitOps controller render the same manifests from the same values.
 migration:
-  # disabled, dry-run, or run. A mode renders the Job and requires
+  # disabled, dry-run, run, or layer-keys. A mode renders the Job and requires
   # replicaCount 0 and migration.previousImage. dry-run lists every row the
   # run would write, writes no row, and ends its log with the plan digest; run
-  # performs the rewrite and records its completion. The value is the string
-  # "disabled" because YAML reads an unquoted off as false.
+  # performs the rewrite and records its completion. layer-keys runs the key
+  # migrations and ignores includeUnsigned and planDigest; a release whose
+  # upgrade also needs sign-stored-rows runs the two modes as separate steps.
+  # The value is the string "disabled" because YAML reads an unquoted off as
+  # false.
   mode: disabled
   # Passes --include-unsigned in both dry-run and run, so the dry run lists
   # with sign=true every unsigned row the run attests. The run must use the

@@ -31,18 +31,22 @@ Spec: §13.4
 {{- end }}
 {{- $mode := toString .Values.migration.mode }}
 {{- $replicas := int .Values.replicaCount }}
-{{- if not (has $mode (list "disabled" "dry-run" "run")) }}
-{{- fail (printf "migration.mode is %q; it takes disabled, dry-run, or run" $mode) }}
+{{- if not (has $mode (list "disabled" "dry-run" "run" "layer-keys")) }}
+{{- fail (printf "migration.mode is %q; it takes disabled, dry-run, run, or layer-keys" $mode) }}
 {{- end }}
 {{- $migrating := ne $mode "disabled" }}
+{{- $signPass := has $mode (list "dry-run" "run") }}
 {{- if and $migrating (ne $replicas 0) }}
-{{- fail (printf "migration.mode=%s requires replicaCount=0, and replicaCount is %d: the §13.4 rewrite requires every registry process stopped; follow the upgrade procedure in docs/deployment/operations/upgrade-notes.md" $mode $replicas) }}
+{{- fail (printf "migration.mode=%s requires replicaCount=0, and replicaCount is %d: the §13.4 migration requires every registry process stopped; follow the upgrade procedure in docs/deployment/operations/upgrade-notes.md" $mode $replicas) }}
 {{- end }}
-{{- if and $migrating (eq .Values.signing.mode "none") .Values.migration.includeUnsigned }}
+{{- if and $signPass (eq .Values.signing.mode "none") .Values.migration.includeUnsigned }}
 {{- fail (printf "migration.mode=%s with signing.mode=none requires migration.includeUnsigned=false: sign-stored-rows refuses --include-unsigned with signing off (config.signature_provider_unavailable), because it signs no row" $mode) }}
 {{- end }}
-{{- if and $migrating (not .Values.migration.previousImage) }}
+{{- if and $signPass (not .Values.migration.previousImage) }}
 {{- fail (printf "migration.mode=%s requires migration.previousImage, the image the store's previous registry ran, such as ghcr.io/lennylabs/podium-server:v0.4.0: the v0.4.0 podium-server ignores its arguments, so a migrate Job on that image starts a v0.4.0 registry that never exits" $mode) }}
+{{- end }}
+{{- if and (eq $mode "layer-keys") (not .Values.migration.previousImage) }}
+{{- fail "migration.mode=layer-keys requires migration.previousImage, the image the store's previous registry ran, such as ghcr.io/lennylabs/podium-server:0.7.0: the 0.7.0 podium-server treats only sign-stored-rows as a command, so a migrate Job on that image starts a 0.7.0 registry that never exits" }}
 {{- end }}
 {{- if and $migrating (eq (toString .Values.migration.previousImage) (include "podium.image" .)) }}
 {{- fail (printf "migration.mode=%s renders the migrate Job on %s, the image migration.previousImage names as the one the store's previous registry ran; set image.repository and image.tag to this release's image" $mode (include "podium.image" .)) }}
