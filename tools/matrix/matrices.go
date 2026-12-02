@@ -106,6 +106,8 @@ func KnownMatrices() []Matrix {
 					"config.audit_anchor_key_unavailable",
 					"config.audit_anchor_key_shared",
 					"config.invalid_layer_trust",
+					"config.layer_keys_migration_required",
+					"config.store_from_newer_release",
 					"config.attestation_policy_unavailable",
 					"ingest.lint_failed",
 					"ingest.immutable_violation",
