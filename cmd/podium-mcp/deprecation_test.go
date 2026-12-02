@@ -108,6 +108,7 @@ func TestLoadArtifact_DeprecationWarningForcesARefetch(t *testing.T) {
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodHead {
 					w.Header().Set("X-Podium-Content-Hash", rec.ContentHash)
+					w.Header().Set("ETag", stubETag(rec.ContentHash))
 					if c.headWarns {
 						w.Header().Set(deprecationWarningHeader, deprecationNote)
 					}

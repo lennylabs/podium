@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/revmark"
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/manifest"
 	"github.com/lennylabs/podium/pkg/sign"
@@ -73,7 +76,7 @@ func cachedRecord(id, frontmatter, body string, resources map[string]string) loa
 		raw[k] = []byte(v)
 	}
 	a := manifestFields(frontmatter)
-	return sealDelivery(loadArtifactResponse{
+	rec := sealDelivery(loadArtifactResponse{
 		ID:               id,
 		Type:             a["type"],
 		Version:          a["version"],
@@ -84,6 +87,16 @@ func cachedRecord(id, frontmatter, body string, resources map[string]string) loa
 		ContentHash:      "sha256:" + version.CanonicalContentHash([]byte(frontmatter), nil, raw),
 		ArtifactRevision: cachedRevision,
 	})
+	rec.ETag = stubETag(rec.ContentHash)
+	return rec
+}
+
+// stubETag is the entity tag a stub registry serves for a record with
+// content hash hash, on a GET and a HEAD alike: the content hash, +, and 32
+// hexadecimal digits, the form the registry writes (§7.2 Response caching).
+func stubETag(hash string) string {
+	sum := sha256.Sum256([]byte(hash))
+	return `"` + hash + "+" + hex.EncodeToString(sum[:])[:32] + `"`
 }
 
 // manifestFields reads the string-valued top-level keys of a frontmatter block.
@@ -116,10 +129,13 @@ func (c *cacheStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodHead:
 		w.Header().Set("X-Podium-Content-Hash", rec.ContentHash)
+		w.Header().Set("ETag", stubETag(rec.ContentHash))
 		w.WriteHeader(http.StatusOK)
 	case c.notModified && r.Header.Get("If-None-Match") != "":
+		w.Header().Set("ETag", stubETag(rec.ContentHash))
 		w.WriteHeader(http.StatusNotModified)
 	default:
+		w.Header().Set("ETag", stubETag(rec.ContentHash))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(rec)
 	}
@@ -161,7 +177,7 @@ func cacheServer(t *testing.T, dir, registry, mode string) *mcpServer {
 
 // deliveryDir returns the per-ID delivery directory of rec in the cache at dir.
 func deliveryDir(dir string, rec loadArtifactResponse) string {
-	return filepath.Join(dir, sanitizeHash(rec.ContentHash), "delivery", deliverySegment(rec.ID))
+	return filepath.Join(dir, sanitizeHash(rec.ContentHash), "delivery", deliverySegment(revmark.ReservedLayer, rec.ID))
 }
 
 // wantServed fails unless out is a successful load result carrying body.
@@ -282,8 +298,9 @@ func TestVerifyDeliveryHash_CacheServedSkillWithoutSkillRawFails(t *testing.T) {
 	if err := s.cache.put(rec.ContentHash, frontmatter, rec.ManifestBody, nil); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	if err := s.cache.putDelivery(rec.ContentHash, rec.ID, deliveryFiles{
-		Frontmatter: rec.Frontmatter, Body: rec.ManifestBody, DeliveryHash: rec.DeliveryHash,
+	if err := s.cache.putDelivery(rec.ContentHash, revmark.ReservedLayer, rec.ID, deliveryFiles{
+		RecordVersion: 2,
+		Frontmatter:   rec.Frontmatter, Body: rec.ManifestBody, DeliveryHash: rec.DeliveryHash,
 		ArtifactRevision: rec.ArtifactRevision, Version: rec.Version, Type: rec.Type,
 	}); err != nil {
 		t.Fatalf("putDelivery: %v", err)
@@ -457,12 +474,12 @@ func TestOfflineOnly_SharedBucketKeepsEachIDsRecord(t *testing.T) {
 func TestDeliverySegment_FixedLengthSinglePathComponent(t *testing.T) {
 	t.Parallel()
 	for _, pair := range [][2]string{{"a/b_c", "a_b/c"}, {"x/..", "x/_"}, {"x/y", "x_y"}} {
-		if deliverySegment(pair[0]) == deliverySegment(pair[1]) {
+		if deliverySegment(revmark.ReservedLayer, pair[0]) == deliverySegment(revmark.ReservedLayer, pair[1]) {
 			t.Errorf("deliverySegment(%q) == deliverySegment(%q)", pair[0], pair[1])
 		}
 	}
 	for _, id := range []string{".", "..", `a\b`, "a/b_c", strings.Repeat("x", 1000)} {
-		seg := deliverySegment(id)
+		seg := deliverySegment(revmark.ReservedLayer, id)
 		if len(seg) != 64 || strings.Trim(seg, "0123456789abcdef") != "" {
 			t.Errorf("deliverySegment(%q) = %q, want 64 bytes of [0-9a-f]", id, seg)
 		}
@@ -662,7 +679,7 @@ func TestDeliverLoadArtifact_CacheWriteFailureRecordsNothing(t *testing.T) {
 				}
 			case "id file":
 				// A directory where the per-ID id file belongs blocks it.
-				if err := os.MkdirAll(filepath.Join(bucket, "delivery", deliverySegment(rec.ID), "id", "occupied"), 0o755); err != nil {
+				if err := os.MkdirAll(filepath.Join(bucket, "delivery", deliverySegment(revmark.ReservedLayer, rec.ID), "id", "occupied"), 0o755); err != nil {
 					t.Fatal(err)
 				}
 			default:
@@ -672,7 +689,7 @@ func TestDeliverLoadArtifact_CacheWriteFailureRecordsNothing(t *testing.T) {
 			}
 			if block == "delivery" {
 				// A file where the per-ID directory belongs blocks it.
-				if err := os.WriteFile(filepath.Join(bucket, "delivery", deliverySegment(rec.ID)), nil, 0o644); err != nil {
+				if err := os.WriteFile(filepath.Join(bucket, "delivery", deliverySegment(revmark.ReservedLayer, rec.ID)), nil, 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}

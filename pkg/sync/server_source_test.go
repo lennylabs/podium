@@ -46,6 +46,9 @@ type stubArtifact struct {
 	// encoding of the sealed response, so a test can serve a body no map
 	// encodes, such as a repeated member name.
 	raw func(resp map[string]any) string
+	// legacy, when set, ignores the X-Podium-Delivery-Record request header
+	// and serves a version 2 record, as a registry before 0.8.0 does.
+	legacy bool
 }
 
 // newStubRegistry serves the §7.5 server-source endpoints podium sync reads:
@@ -135,7 +138,7 @@ func newCountedStubRegistry(t *testing.T, arts map[string]stubArtifact, signer *
 			writeJSONTest(w, map[string]string{"code": "registry.not_found", "message": id})
 			return
 		}
-		resp := stubLoadResponse(t, srv.URL, id, a, signer)
+		resp := stubLoadResponse(t, srv.URL, id, a, signer, r.Header)
 		if a.raw != nil {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(a.raw(resp)))
@@ -182,7 +185,7 @@ func stubManifestDocument(a stubArtifact) string {
 
 // stubLoadResponse builds and seals the load_artifact response of one stub
 // artifact.
-func stubLoadResponse(t *testing.T, base, id string, a stubArtifact, signer *deliverySigner) map[string]any {
+func stubLoadResponse(t *testing.T, base, id string, a stubArtifact, signer *deliverySigner, header http.Header) map[string]any {
 	t.Helper()
 	blob := func(path string) string { return base + "/blob?id=" + id + "&path=" + path }
 	resp := map[string]any{
@@ -222,6 +225,9 @@ func stubLoadResponse(t *testing.T, base, id string, a stubArtifact, signer *del
 			t.Fatalf("ManifestBodyOf: %v", err)
 		}
 		resp["manifest_body"] = body
+	}
+	if !a.legacy {
+		testharness.NegotiateDelivery(header, resp, a.layer)
 	}
 	seal(t, resp, signer)
 	if a.manifestURL {

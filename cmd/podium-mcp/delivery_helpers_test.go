@@ -68,6 +68,7 @@ func deliveryHashOf(resp loadArtifactResponse) string {
 // seal a record whose revision a registry would never write.
 func servedDeliveryHashOf(resp loadArtifactResponse) string {
 	rec := version.DeliveryRecord{
+		RecordVersion:    resp.RecordVersion,
 		ID:               resp.ID,
 		Version:          resp.Version,
 		Type:             resp.Type,
@@ -78,6 +79,9 @@ func servedDeliveryHashOf(resp loadArtifactResponse) string {
 		ManifestBody:     resp.ManifestBody,
 		SkillRaw:         resp.SkillRaw,
 		Resources:        map[string]string{},
+	}
+	if resp.RecordVersion == version.DeliveryRecordV3 {
+		rec.Layer = resp.Layer
 	}
 	for path, body := range resp.Resources {
 		rec.Resources[path] = sha256Hex([]byte(body))

@@ -368,10 +368,10 @@ func newClientRecordingRegistry(t *testing.T) *clientRecordingRegistry {
 		}})
 	})
 	mux.HandleFunc("/v1/load_artifact", func(w http.ResponseWriter, r *http.Request) {
-		writeTestJSON(w, testharness.SealDelivery(map[string]any{
+		writeTestJSON(w, testharness.SealDelivery(testharness.NegotiateDelivery(r.Header, map[string]any{
 			"id": "company-glossary", "type": "agent", "layer": "team-shared",
 			"frontmatter": "---\ntype: agent\nversion: 1.0.0\ndescription: glossary\n---\n\nBody.\n",
-		}))
+		}, "team-shared")))
 	})
 	reg.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reg.mu.Lock()

@@ -12,13 +12,17 @@ import (
 
 // responseVector is one load_artifact body of the responses section. Fetched
 // maps each presigned URL the body names to the bytes the object store
-// serves. ServedHash is the delivery hash an ok case verifies to.
+// serves. ServedHash is the delivery hash an ok case verifies to,
+// RecordVersion the record version it verifies as, and Layer the layer a
+// version 3 record frames.
 type responseVector struct {
-	Name       string            `json:"name"`
-	BodyBase64 string            `json:"body_base64"`
-	Fetched    map[string]string `json:"fetched,omitempty"`
-	Outcome    string            `json:"outcome"`
-	ServedHash string            `json:"served_hash,omitempty"`
+	Name          string            `json:"name"`
+	BodyBase64    string            `json:"body_base64"`
+	Fetched       map[string]string `json:"fetched,omitempty"`
+	Outcome       string            `json:"outcome"`
+	ServedHash    string            `json:"served_hash,omitempty"`
+	RecordVersion int               `json:"record_version,omitempty"`
+	Layer         string            `json:"layer,omitempty"`
 }
 
 // revision is the ingest time most cases frame. It differs from every
@@ -101,6 +105,12 @@ func (s loadSpec) object(t testing.TB) object {
 		set("content_hash", str(r.ContentHash)).
 		set("sensitivity", str(r.Sensitivity)).
 		set("artifact_revision", str(r.ArtifactRevision))
+	if r.RecordVersion == version.DeliveryRecordV3 {
+		o = o.set("delivery_record", "3")
+		if r.Layer != "" {
+			o = o.set("layer", str(r.Layer))
+		}
+	}
 	o = s.manifestMembers(o)
 	if s.inline != nil {
 		if s.b64 {
@@ -174,7 +184,7 @@ func (s loadSpec) fetched() map[string]string {
 
 // responseVectors builds the responses section and checks each case.
 func responseVectors(t *testing.T) []responseVector {
-	cases := append(okResponseCases(), refusedResponseCases()...)
+	cases := append(append(okResponseCases(), recordVersionCases()...), refusedResponseCases()...)
 	out := make([]responseVector, 0, len(cases))
 	names := make([]string, 0, len(cases))
 	for _, c := range cases {
@@ -205,6 +215,7 @@ func (c responseCase) vector(t *testing.T) responseVector {
 	case !c.refuse:
 		checkRecord(t, "responses/"+c.name, rec, c.spec.rec)
 		v.Outcome, v.ServedHash = outcomeOK, hash
+		v.RecordVersion, v.Layer = recordVersionOf(rec), rec.Layer
 	}
 	return v
 }
@@ -267,4 +278,13 @@ func fetch(fetched map[string]string, url string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s", errNotFetched, url)
 	}
 	return version.DecodeBase64(enc)
+}
+
+// recordVersionOf returns the record version a verified record carries, 2
+// for every record that is not of version 3.
+func recordVersionOf(rec version.DeliveryRecord) int {
+	if rec.RecordVersion == version.DeliveryRecordV3 {
+		return version.DeliveryRecordV3
+	}
+	return version.DeliveryRecordV2
 }

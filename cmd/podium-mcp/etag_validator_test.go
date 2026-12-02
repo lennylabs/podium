@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/revmark"
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
@@ -31,6 +32,7 @@ func staleCacheLoad(t *testing.T, etagFile string, lax304 bool) (map[string]any,
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead {
 			w.Header().Set("X-Podium-Content-Hash", h2)
+			w.Header().Set("ETag", stubETag(h2))
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -62,7 +64,7 @@ func staleCacheLoad(t *testing.T, etagFile string, lax304 bool) (map[string]any,
 		ContentHash: h1, Frontmatter: fm1, ManifestBody: "stale-body"})); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(dir, sanitizeHash(h1), "delivery", deliverySegment("team/x"), "etag")
+	p := filepath.Join(dir, sanitizeHash(h1), "delivery", deliverySegment(revmark.ReservedLayer, "team/x"), "etag")
 	if err := os.WriteFile(p, []byte(etagFile), 0o644); err != nil {
 		t.Fatal(err)
 	}

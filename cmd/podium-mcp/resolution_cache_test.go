@@ -3,8 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/lennylabs/podium/internal/revmark"
 )
 
 // spec: §6.5 — "Maps (id, "latest") to semver. TTL 30s by default." A latest
@@ -35,16 +38,51 @@ func TestResolutionCache_LatestTTL(t *testing.T) {
 	}
 }
 
-// spec: §6.5 — a pinned (id, version) is immutable and never expires, so the
-// TTL applies only to `latest`.
-func TestResolutionCache_PinnedNeverExpires(t *testing.T) {
+// Spec: §6.5 (Resolution cache) — a bare pin maps to the serving layer and
+// the content hash and expires with the TTL, because the serving layer of a
+// bare reference can change. A layer-qualified exact version, a
+// registry-assigned version, and a content hash never expire, and a
+// layer-qualified range expires like a bare pin.
+func TestResolutionCache_PinExpiry(t *testing.T) {
 	t.Parallel()
 	r := newResolutionCache(t.TempDir())
 	defer func() { _ = r.Close() }()
 	base := time.Unix(1_700_000_000, 0)
+	later := base.Add(72 * time.Hour)
 	r.PutVersion("team/x", "1.2.3", "sha256:pinned", base)
-	if got, ok := r.Resolve("team/x", "1.2.3", base.Add(72*time.Hour), 30*time.Second, false); !ok || got != "sha256:pinned" {
-		t.Errorf("pinned Resolve = %q ok=%v, want sha256:pinned, true", got, ok)
+	if got, ok := r.Resolve("team/x", "1.2.3", base, 30*time.Second, false); !ok || got != "sha256:pinned" {
+		t.Errorf("fresh bare pin = %q ok=%v, want sha256:pinned, true", got, ok)
+	}
+	if _, ok := r.Resolve("team/x", "1.2.3", later, 30*time.Second, false); ok {
+		t.Error("bare pin past the TTL resolved; want a miss")
+	}
+	const tf = "team-finance"
+	for _, pin := range []string{"1.2.3", "0.0.0-auto.4", "sha256:" + strings.Repeat("ab", 32)} {
+		r.putVersionIn("", "team/x", true, tf, pin, "sha256:q", base)
+		hash, ref, ok := r.resolveCopy("team/x", pin, tf, later, 30*time.Second, false)
+		if !ok || hash != "sha256:q" || ref != tf {
+			t.Errorf("qualified %s = (%q, %q, %v), want (sha256:q, %s, true)", pin, hash, ref, ok, tf)
+		}
+	}
+	r.putVersionIn("", "team/x", true, tf, "1.x", "sha256:range", base)
+	if _, _, ok := r.resolveCopy("team/x", "1.x", tf, later, 30*time.Second, false); ok {
+		t.Error("qualified range past the TTL resolved; want a miss")
+	}
+}
+
+// Spec: §6.5 (Resolution cache) — a bare entry an earlier release wrote,
+// which records no layer, is a miss.
+func TestResolutionCache_EntryWithoutLayerIsAMiss(t *testing.T) {
+	t.Parallel()
+	r := newResolutionCache(t.TempDir())
+	defer func() { _ = r.Close() }()
+	now := time.Now()
+	r.putEntry(resolutionKey("", "team/x", "1.0.0"), resolutionEntry{ContentHash: "sha256:old", FetchedAt: now})
+	r.putEntry(resolutionKey("", "team/x", ""), resolutionEntry{ResolvedVersion: "1.0.0", FetchedAt: now})
+	for _, v := range []string{"", "1.0.0"} {
+		if _, ok := r.Resolve("team/x", v, now, 30*time.Second, true); ok {
+			t.Errorf("Resolve(%q) of an entry without a layer hit; want a miss", v)
+		}
 	}
 }
 
@@ -72,9 +110,13 @@ func TestResolutionCache_LatestMapsToSemver(t *testing.T) {
 	if got, ok := r.Resolve("team/x", "", now, 30*time.Second, false); !ok || got != "sha256:abc" {
 		t.Errorf("Resolve(latest) = %q ok=%v, want sha256:abc, true", got, ok)
 	}
-	// The pinned version entry is also addressable directly.
-	if got, ok := r.Resolve("team/x", "2.0.0", now, 30*time.Second, false); !ok || got != "sha256:abc" {
-		t.Errorf("Resolve(2.0.0) = %q ok=%v, want sha256:abc, true", got, ok)
+	// The version entry lives under the copy key of the answer's layer, the
+	// reserved component for a version 2 answer.
+	if e, ok := r.getEntry(copyKey("", "team/x", revmark.ReservedLayer, "2.0.0")); !ok || e.ContentHash != "sha256:abc" {
+		t.Errorf("copy key entry = %+v ok=%v, want sha256:abc", e, ok)
+	}
+	if e.Layer == nil || *e.Layer != revmark.ReservedLayer {
+		t.Errorf("latest entry layer = %v, want the reserved component", e.Layer)
 	}
 }
 
@@ -139,7 +181,7 @@ func TestLoadArtifactFromCache_TouchesBucketOnRead(t *testing.T) {
 	}
 	// The per-ID delivery files make the read a hit; the mtime asserted below
 	// stays the bucket-level frontmatter's, which prune reads.
-	if err := cache.putDelivery(hash, "team/x", deliveryFiles{Frontmatter: "fm", Body: "body", DeliveryHash: "sha256:d", Version: "1.0.0", Type: "agent"}); err != nil {
+	if err := cache.putDelivery(hash, revmark.ReservedLayer, "team/x", deliveryFiles{RecordVersion: 2, Frontmatter: "fm", Body: "body", DeliveryHash: "sha256:d", Version: "1.0.0", Type: "agent"}); err != nil {
 		t.Fatalf("putDelivery: %v", err)
 	}
 	bucket := filepath.Join(dir, sanitizeHash(hash))

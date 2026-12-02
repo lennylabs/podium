@@ -17,10 +17,13 @@ type batchVector struct {
 }
 
 // entryVector is the outcome of one batch entry. ServedHash is the delivery
-// hash an ok entry verifies to.
+// hash an ok entry verifies to, RecordVersion the record version it verifies
+// as, and Layer the layer a version 3 record frames.
 type entryVector struct {
-	Outcome    string `json:"outcome"`
-	ServedHash string `json:"served_hash,omitempty"`
+	Outcome       string `json:"outcome"`
+	ServedHash    string `json:"served_hash,omitempty"`
+	RecordVersion int    `json:"record_version,omitempty"`
+	Layer         string `json:"layer,omitempty"`
 }
 
 // entrySpec is the wire form of one ok batch entry. rec is the record the
@@ -82,6 +85,12 @@ func okEntry(rec version.DeliveryRecord, refs ...ref) entrySpec {
 func (e entrySpec) object(t testing.TB) object {
 	r := e.rec
 	o := object{}.set("id", str(r.ID)).set("status", str("ok"))
+	if r.RecordVersion == version.DeliveryRecordV3 {
+		o = o.set("delivery_record", "3")
+	}
+	if r.Layer != "" {
+		o = o.set("layer", str(r.Layer))
+	}
 	for _, m := range []struct{ name, value string }{
 		{"type", r.Type}, {"version", r.Version}, {"content_hash", r.ContentHash},
 		{"sensitivity", r.Sensitivity}, {"manifest_body", r.ManifestBody},
@@ -170,7 +179,8 @@ func (e entrySpec) verify(t *testing.T, where string, got version.BatchEntry) en
 		t.Errorf("%s: Go refused an entry the case declares ok: %v", where, err)
 	case !e.refuse:
 		checkRecord(t, where, got.Served.Record, e.rec)
-		return entryVector{Outcome: outcomeOK, ServedHash: got.Served.Hash}
+		return entryVector{Outcome: outcomeOK, ServedHash: got.Served.Hash,
+			RecordVersion: recordVersionOf(got.Served.Record), Layer: got.Served.Record.Layer}
 	}
 	return entryVector{Outcome: codeMismatch}
 }

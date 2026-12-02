@@ -317,7 +317,7 @@ func TestVerifyAttestationReports(t *testing.T) {
 func TestVerifyAttestation_UndecodableFailsUnderNone(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var buf bytes.Buffer
-	if got := verifyAttestation(&buf, &sync.Attestation{}, "http://127.0.0.1:1", "finance/pay", []byte("not json")); got != 1 ||
+	if got := verifyAttestation(&buf, &sync.Attestation{}, "http://127.0.0.1:1", attest.Request{ID: "finance/pay"}, []byte("not json")); got != 1 ||
 		!strings.Contains(buf.String(), "request binding: refused") {
 		t.Fatalf("verifyAttestation = %d, %q", got, buf.String())
 	}

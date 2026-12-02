@@ -140,7 +140,7 @@ func TestAttestConsumer_BatchEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	errs := attest.BindBatch([]string{"finance/pay", "finance/close"}, nil, entries)
+	errs := attest.BindBatch(attest.BatchRequest{IDs: []string{"finance/pay", "finance/close"}}, entries)
 	c := &attest.Checker{Policy: consumerPolicy(t, f, consumerRequireRule(sh.DefaultSAN)), Bundles: bundlesAs(f, "alice")}
 	for i, e := range entries {
 		if errs[i] != nil || e.Err != nil {
@@ -153,7 +153,7 @@ func TestAttestConsumer_BatchEntries(t *testing.T) {
 			t.Fatalf("entry %d: %v", i, err)
 		}
 	}
-	if errs := attest.BindBatch([]string{"finance/pay"}, nil, entries); errs[0] == nil && errs[1] == nil {
+	if errs := attest.BindBatch(attest.BatchRequest{IDs: []string{"finance/pay"}}, entries); errs[0] == nil && errs[1] == nil {
 		t.Fatal("an entry the request does not list was bound")
 	}
 }

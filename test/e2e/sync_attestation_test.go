@@ -174,7 +174,7 @@ func TestSyncAttestation_ServerSubstitution(t *testing.T) {
 	t.Parallel()
 	record := func(id string) map[string]any {
 		return testharness.SealDelivery(map[string]any{
-			"id": id, "version": "1.0.0", "type": "agent", "layer": "team",
+			"id": id, "version": "1.0.0", "type": "agent", "layer": "team", "delivery_record": 3,
 			"frontmatter": agentArtifact(id), "manifest_body": id + " body.\n",
 		})
 	}

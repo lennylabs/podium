@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/version"
@@ -22,7 +23,8 @@ import (
 //
 // A stub that names no artifact_revision is served the epoch, the value the
 // registry serves for a version with no recorded ingest time, so every sealed
-// stub frames the revision it serves.
+// stub frames the revision it serves. A response whose delivery_record is the
+// number 3 is sealed as a version 3 record, which frames its layer member.
 func SealDelivery(fields map[string]any) map[string]any {
 	if _, ok := fields["artifact_revision"]; !ok {
 		fields["artifact_revision"] = version.FormatArtifactRevision(time.Time{})
@@ -31,11 +33,29 @@ func SealDelivery(fields map[string]any) map[string]any {
 	return fields
 }
 
+// NegotiateDelivery applies the §7.2 record version negotiation of a 0.8.0
+// registry to a stub load_artifact response: a request that carries
+// X-Podium-Delivery-Record: 3 is answered with delivery_record 3 and the
+// layer member, which SealDelivery then frames. Every other request leaves
+// the response a version 2 record, as a registry before 0.8.0 serves every
+// request.
+func NegotiateDelivery(header http.Header, fields map[string]any, layer string) map[string]any {
+	if header.Get("X-Podium-Delivery-Record") == "3" {
+		fields["delivery_record"] = version.DeliveryRecordV3
+		if layer != "" {
+			fields["layer"] = layer
+		}
+	}
+	return fields
+}
+
 // deliveryRecordOf reads the delivery record from a load_artifact response
 // map. It round-trips the map through JSON so a caller may build it from any
 // JSON-compatible values.
 func deliveryRecordOf(fields map[string]any) version.DeliveryRecord {
 	var resp struct {
+		RecordVersion  int               `json:"delivery_record"`
+		Layer          string            `json:"layer"`
 		ID             string            `json:"id"`
 		Version        string            `json:"version"`
 		Type           string            `json:"type"`
@@ -58,6 +78,9 @@ func deliveryRecordOf(fields map[string]any) version.DeliveryRecord {
 		ContentHash: resp.ContentHash, Sensitivity: resp.Sensitivity, ArtifactRevision: resp.Revision,
 		Frontmatter: resp.Frontmatter, ManifestBody: resp.ManifestBody, SkillRaw: resp.SkillRaw,
 		Resources: map[string]string{},
+	}
+	if resp.RecordVersion == version.DeliveryRecordV3 {
+		rec.RecordVersion, rec.Layer = version.DeliveryRecordV3, resp.Layer
 	}
 	for path, body := range resp.Resources {
 		raw := []byte(body)

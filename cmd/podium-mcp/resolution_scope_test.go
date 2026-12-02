@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/revmark"
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/sign"
 )
@@ -380,7 +381,7 @@ func TestStoredCredential_UnreadableCredentialMisses(t *testing.T) {
 	if _, ok := s.storedCredential(); !ok {
 		t.Fatal("an empty keychain is no credential to read, which is the anonymous scope")
 	}
-	s.resolutions.putVersionIn(s.scopeForCredential(""), "team/x", "1.0.0", "sha256:x", time.Now())
+	s.resolutions.putVersionIn(s.scopeForCredential(""), "team/x", false, revmark.ReservedLayer, "1.0.0", "sha256:x", time.Now())
 	if _, hit := s.resolutions.Resolve("team/x", "1.0.0", time.Now(), 0, true); !hit {
 		t.Fatal("control: the anonymous scope's entry is not found by an anonymous lookup")
 	}

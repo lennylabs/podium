@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/revmark"
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
@@ -100,6 +101,7 @@ func TestLoadArtifact_ConditionalGET200ServesFreshBody(t *testing.T) {
 			// HEAD reports a changed hash so the §6.5 path does not serve the
 			// stale cache and falls through to the conditional GET.
 			w.Header().Set("X-Podium-Content-Hash", freshHash)
+			w.Header().Set("ETag", stubETag(freshHash))
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
 			w.Header().Set("ETag", `"`+freshHash+`+0123456789abcdef0123456789abcdef"`)
@@ -137,7 +139,7 @@ func TestLoadArtifact_ConditionalGET200ServesFreshBody(t *testing.T) {
 		t.Errorf("manifest_body = %v, want fresh-body: %v", m["manifest_body"], m)
 	}
 	// Spec: §7.2 — the fresh record keeps the entity tag of its response.
-	if got := cache.validator(freshHash, "team/x"); got != `"`+freshHash+`+0123456789abcdef0123456789abcdef"` {
+	if got := cache.validator(freshHash, revmark.ReservedLayer, "team/x"); got != `"`+freshHash+`+0123456789abcdef0123456789abcdef"` {
 		t.Errorf("stored tag = %q", got)
 	}
 }
@@ -164,6 +166,7 @@ func (r *rotationStub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodHead:
 		r.heads.Add(1)
 		w.Header().Set("X-Podium-Content-Hash", r.hash)
+		w.Header().Set("ETag", stubETag(r.hash))
 		w.WriteHeader(r.headStatus)
 	case r.abortGET:
 		panic(http.ErrAbortHandler)
@@ -173,9 +176,11 @@ func (r *rotationStub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = w.Write([]byte(`{"code":"auth.untrusted_runtime","message":"runtime not trusted"}`))
 	case req.Header.Get("If-None-Match") != "":
 		r.condGets.Add(1)
+		w.Header().Set("ETag", stubETag(r.hash))
 		w.WriteHeader(http.StatusNotModified)
 	default:
 		r.uncondGets.Add(1)
+		w.Header().Set("ETag", stubETag(r.fresh.ContentHash))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(r.fresh)
 	}
@@ -313,7 +318,7 @@ func TestLoadArtifact_SendsTheStoredEntityTag(t *testing.T) {
 	if err := srv.cacheVerifiedRecord(cached); err != nil {
 		t.Fatal(err)
 	}
-	if got := cache.validator(hash, "team/x"); got != `"`+hash+`"` {
+	if got := cache.validator(hash, revmark.ReservedLayer, "team/x"); got != `"`+hash+`"` {
 		t.Errorf("a record cached without a tag sends %q", got)
 	}
 	cached.ETag = stored
@@ -328,7 +333,7 @@ func TestLoadArtifact_SendsTheStoredEntityTag(t *testing.T) {
 		t.Errorf("If-None-Match = %q, want the stored tag %q", got, stored)
 	}
 	// The 304 served the cached record again, which keeps its tag.
-	if got := cache.validator(hash, "team/x"); got != stored {
+	if got := cache.validator(hash, revmark.ReservedLayer, "team/x"); got != stored {
 		t.Errorf("tag after the 304 = %q", got)
 	}
 }

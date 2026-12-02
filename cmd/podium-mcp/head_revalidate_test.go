@@ -30,6 +30,7 @@ func TestLoadArtifact_AlwaysRevalidate_HeadMatchServesCache(t *testing.T) {
 		case http.MethodHead:
 			atomic.AddInt32(&heads, 1)
 			w.Header().Set("X-Podium-Content-Hash", hash)
+			w.Header().Set("ETag", stubETag(hash))
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
 			atomic.AddInt32(&gets, 1)
@@ -150,6 +151,7 @@ func cachedSeccompServer(t *testing.T, root string) (*mcpServer, *int32) {
 		switch r.Method {
 		case http.MethodHead:
 			w.Header().Set("X-Podium-Content-Hash", rec.ContentHash)
+			w.Header().Set("ETag", stubETag(rec.ContentHash))
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
 			atomic.AddInt32(gets, 1)
@@ -193,6 +195,7 @@ func TestLoadArtifact_AlwaysRevalidate_HeadMismatchFullFetches(t *testing.T) {
 			atomic.AddInt32(&heads, 1)
 			// A content hash different from the cached resolution → stale.
 			w.Header().Set("X-Podium-Content-Hash", "sha256:changed")
+			w.Header().Set("ETag", stubETag("sha256:changed"))
 			w.WriteHeader(http.StatusOK)
 		case http.MethodGet:
 			atomic.AddInt32(&gets, 1)

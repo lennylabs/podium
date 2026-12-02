@@ -14,7 +14,7 @@ import (
 // another, as a registry that labels a record with another ID would.
 func substituted(t *testing.T, srvURL *string, otherID string, other stubArtifact) func(map[string]any) {
 	return func(resp map[string]any) {
-		repl := stubLoadResponse(t, *srvURL, otherID, other, nil)
+		repl := stubLoadResponse(t, *srvURL, otherID, other, nil, nil)
 		for k := range resp {
 			delete(resp, k)
 		}

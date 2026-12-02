@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/revmark"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/sign"
 )
@@ -135,7 +136,7 @@ func TestDeliverLoadArtifact_FreshnessCheckRunsAfterVerification(t *testing.T) {
 	} {
 		tc.cfg.registry = "http://registry.example"
 		s := newTestServer(t, tc.cfg)
-		k := s.markKey("", "team/x")
+		k := s.markKey("", revmark.ReservedLayer, "team/x")
 		s.resolutions.PutLatestAdvancing(k, "seed", "team/x", "2.0.0", "sha256:two", 200, time.Now())
 		out := s.deliverLoadArtifact(tc.resp, deliverOpts{resolution: &resolutionWrite{ID: "team/x", Session: "S", Now: time.Now()}})
 		if got := errorMessageText(out); !strings.HasPrefix(got, tc.want) {
