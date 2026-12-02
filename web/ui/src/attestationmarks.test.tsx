@@ -173,14 +173,49 @@ describe('the signer line', () => {
     expect(label).not.toContain('main…');
   });
 
-  it('names the identity, cut in its middle, when the workflow and the ref leave the repository no room', () => {
-    const ref = `release-${'x'.repeat(100)}-candidate`;
-    const identity = `https://github.com/acme/ops/.github/workflows/podium-attest.yml@refs/heads/${ref}`;
-    const label = signerLabel({ issuer: github, identity });
-    expect(label).toBe(bounded(identity));
-    expect(label.startsWith('https://github.com/acme/ops/')).toBe(true);
-    expect(label.endsWith('-candidate')).toBe(true);
-    expect(label).not.toContain(' · ');
+  // Each identity below fell back to a middle cut of the whole identity, and
+  // each cut hid the part a reader decides by. A parsed workflow identity is
+  // bounded by the forge's own limits, so the fallback shows it uncut.
+  it.each([
+    // Two owners that differ only at their end read alike once it is cut.
+    [
+      'an owner that differs at its end',
+      'https://github.com/acme-corporation-finance-platform-evil/finance-skills/.github/workflows/podium-attest-release-pipeline.yml@refs/heads/release/2026-q4-hotfix',
+    ],
+    // The visible end of the cut read as the ref refs/heads/main.
+    [
+      'a branch whose end reads as another ref',
+      `https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/${'a'.repeat(60)}/refs/heads/main`,
+    ],
+    // The cut hid the prefix that says what the branch is.
+    [
+      'a branch whose prefix says what it is',
+      `https://github.com/acme/finance-skills/.github/workflows/podium-attest.yml@refs/heads/release/unreviewed-experimental-fork-of-${'x'.repeat(20)}/main`,
+    ],
+  ])('shows %s as its whole identity when the owner, the workflow, and the ref do not fit', (_case, identity) => {
+    expect(signerLabel({ issuer: github, identity })).toBe(identity);
+  });
+
+  it('keeps the owner whole and cuts the path after it', () => {
+    const owner = 'acme-corporation-finance-platform-team';
+    const label = signerLabel({
+      issuer: github,
+      identity: `https://github.com/${owner}/${'finance-skills-'.repeat(4)}x/.github/workflows/podium-attest.yml@refs/heads/main`,
+    });
+    expect(Array.from(label)).toHaveLength(displayLimit);
+    expect(label.startsWith(`${owner}/finance-`)).toBe(true);
+    expect(label.endsWith('-x · podium-attest.yml @ main')).toBe(true);
+    expect(label).toContain('…');
+  });
+
+  it('keeps the host and the owner whole on another host', () => {
+    const label = signerLabel({
+      issuer: github,
+      identity: `https://github.acme-corporation-mirror.example/acme/${'r'.repeat(80)}/.github/workflows/podium-attest.yml@refs/heads/main`,
+    });
+    expect(label.startsWith('github.acme-corporation-mirror.example/acme/rrr')).toBe(true);
+    expect(label.endsWith(' · podium-attest.yml @ main')).toBe(true);
+    expect(label).toContain('…');
   });
 });
 

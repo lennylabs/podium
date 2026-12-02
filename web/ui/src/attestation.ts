@@ -15,9 +15,13 @@ import type { AttestationFailure } from './api';
  * signed: the repository or project, the workflow file, and the ref it ran
  * on. `repository` carries the host in front of the path whenever the host is
  * not the forge's own, so an identity on another host never reads as one on
- * github.com or gitlab.com. */
+ * github.com or gitlab.com. `owner` is that leading part through the owner
+ * on GitHub or the top-level group on GitLab, and `path` is the rest of the
+ * repository path after it, so `repository` is `owner/path`. */
 export interface WorkflowSigner {
   repository: string;
+  owner: string;
+  path: string;
   workflow: string;
   ref: string;
 }
@@ -83,11 +87,10 @@ export function workflowSigner(signer: SignerName): WorkflowSigner | null {
       return null;
     }
     const [, at, repository, workflow, signedRef] = match;
-    return {
-      repository: at.toLowerCase() === forgeHost ? repository : `${at}/${repository}`,
-      workflow,
-      ref: shortRef(signedRef),
-    };
+    const slash = repository.indexOf('/');
+    const owner = at.toLowerCase() === forgeHost ? repository.slice(0, slash) : `${at}/${repository.slice(0, slash)}`;
+    const path = repository.slice(slash + 1);
+    return { repository: `${owner}/${path}`, owner, path, workflow, ref: shortRef(signedRef) };
   }
   return null;
 }
@@ -127,33 +130,45 @@ export function bounded(value: string, limit = displayLimit): string {
   return `${points.slice(0, head).join('')}…${points.slice(points.length - tail).join('')}`;
 }
 
-/** minRepositoryRoom is the fewest code points the repository part of a
- * workflow label keeps once it is cut. Below it the part names no repository a
- * reader could recognize, and the label gives way to the identity. */
-const minRepositoryRoom = 16;
+/** minPathRoom is the fewest code points the repository path after the
+ * owner keeps once it is cut. Below it the path names no repository a reader
+ * could recognize, and the label gives way to the identity. */
+const minPathRoom = 8;
 
 /** signerLabel is the one-line name of a signer: `owner/repo · file @ ref`
  * for a workflow identity on its forge's own host, the same with the host in
  * front for another host, and the identity otherwise.
  *
- * A label over the display limit is cut inside its repository part alone.
- * The workflow and the ref are what tell a release from an unreviewed branch,
- * so they are never cut: cut from the end, a branch `main-unreviewed` could
- * read as `main…`. Where the workflow and the ref leave the repository too
- * little room, the line names the identity instead, cut in its middle, which
- * keeps the ref at its end. The caller keeps the whole issuer and identity
- * beside the line. */
+ * A label over the display limit is cut in the middle of the repository path
+ * after the owner, and nowhere else. The host and the owner name the account
+ * that controls the repository, and two owners that differ only at their end
+ * read alike once the end is cut. The workflow and the ref are what tell a
+ * release from an unreviewed branch: cut from the end, a branch
+ * `main-unreviewed` could read as `main…`, and cut in the middle, a branch
+ * `release/unreviewed-…` loses the prefix that says what it is.
+ *
+ * Where the owner, the workflow, and the ref leave the path too little room,
+ * the line names the whole identity, uncut. The identity passed the forge's
+ * layout under the forge's own issuer, so the forge's limits on an owner, a
+ * repository, a file name, and a ref keep it to a few hundred characters,
+ * which the rail wraps. An identity the parser does not read has no such
+ * bound and is cut in its middle. The caller keeps the whole issuer and
+ * identity beside the line. */
 export function signerLabel(signer: SignerName): string {
   const workflow = workflowSigner(signer);
   if (workflow === null) {
     return bounded(signer.identity);
   }
   const rest = ` · ${workflow.workflow} @ ${workflow.ref}`;
-  const room = displayLimit - Array.from(rest).length;
-  if (room < minRepositoryRoom) {
-    return bounded(signer.identity);
+  const label = `${workflow.repository}${rest}`;
+  if (Array.from(label).length <= displayLimit) {
+    return label;
   }
-  return `${bounded(workflow.repository, room)}${rest}`;
+  const room = displayLimit - Array.from(`${workflow.owner}/${rest}`).length;
+  if (room < minPathRoom) {
+    return signer.identity;
+  }
+  return `${workflow.owner}/${bounded(workflow.path, room)}${rest}`;
 }
 
 // The SLSA provenance predicate types, `https://slsa.dev/provenance/v1` and
