@@ -274,6 +274,57 @@ func TestLayerUpdate_MarkResetLocalSource(t *testing.T) {
 	}
 }
 
+// Spec: §4.7.11 (Mark reset), §7.3.1 (Local-source authorization) — the
+// update and the reingest refuse one reset request alike: a reset with a
+// to_commit on a local layer is refused to its non-admin owner with 403
+// auth.forbidden and the constraint local_source on both paths, because the
+// local-source rule runs before the to_commit refusals, and to a tenant
+// admin with 400 registry.invalid_argument on both paths, because a local
+// source answers no lineage query. Neither refusal stores a reset.
+func TestLayerUpdate_LocalResetWithACommitRefusedAsOnAReingest(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		admin bool
+		want  int
+		code  string
+	}{
+		{"owner", false, http.StatusForbidden, "auth.forbidden"},
+		{"admin", true, http.StatusBadRequest, "registry.invalid_argument"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st := newLayerWriteStore(t)
+			seedLayer(t, st, store.LayerConfig{ID: "own", UserDefined: true, Owner: "alice", Users: []string{"alice"}})
+			seedRecord(t, st, "own", strings.Repeat("a", 40))
+			runner := func(context.Context, store.LayerConfig, *server.BreakGlass) (*ingest.Result, error) {
+				return &ingest.Result{Removed: []string{}}, nil
+			}
+			base := newLayerWriteServer(t, st, c.admin, aliceID, runner)
+			body := map[string]any{"reset_attestation_mark": true, "to_commit": strings.Repeat("b", 40)}
+			update, updateBody := mustPut(t, base, "/v1/layers/update?id=own", body)
+			reingest, reingestBody := mustPost(t, base, "/v1/layers/reingest?id=own", body)
+			stored, err := st.GetLayerConfig(context.Background(), "t", "own")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, got := range []struct {
+				path   string
+				status int
+				body   []byte
+			}{{"update", update.StatusCode, updateBody}, {"reingest", reingest.StatusCode, reingestBody}} {
+				if got.status != c.want || errCode(t, got.body) != c.code ||
+					(c.want == http.StatusForbidden && !strings.Contains(string(got.body), "local_source")) {
+					t.Errorf("%s: status %d, want %d %s: %s", got.path, got.status, c.want, c.code, got.body)
+				}
+			}
+			if stored.Mark == nil || stored.Commit != strings.Repeat("a", 40) {
+				t.Errorf("a refused reset stored %+v", stored.AttestationRecord)
+			}
+		})
+	}
+}
+
 // fileRepo seeds a git layer whose repository is a file:// path on the
 // registry host, which the local-source rule reaches.
 func fileRepo(cfg *store.LayerConfig) {

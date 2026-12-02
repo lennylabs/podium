@@ -1829,16 +1829,19 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return
 	}
-	reset, err := markReset(resetReq, cfg, e.answersLineage(cfg.SourceType))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
-		return
-	}
 	// Spec: §4.7.11 (Mark reset), §7.3.1 (Local-source authorization) — a
 	// reset needs the authorization of a reset on a reingest, which applies
 	// the local-source rule to a layer whose source is a path on the
-	// registry host.
-	if reset != nil && !e.authorizeLocalSource(w, r, cfg.SourceType, cfg.LocalPath, cfg.CloneRepo()) {
+	// registry host. The rule runs before the to_commit refusals, as on a
+	// reingest, so a body that carries either member gets the same refusal
+	// on both paths.
+	if (resetReq.ResetAttestationMark || resetReq.ToCommit != "") &&
+		!e.authorizeLocalSource(w, r, cfg.SourceType, cfg.LocalPath, cfg.CloneRepo()) {
+		return
+	}
+	reset, err := markReset(resetReq, cfg, e.answersLineage(cfg.SourceType))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return
 	}
 	// spec: §7.3.1 — the repository credential rule, read against the stored
