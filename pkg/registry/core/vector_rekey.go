@@ -92,12 +92,13 @@ func (r *Registry) DrainVectorRekey(ctx context.Context, limit int) (RekeyResult
 // rekeyEntry takes one entry in three steps. It first checks that the row
 // the entry was captured from exists; when it does not, it deletes the old ID
 // and the entry and writes nothing. Otherwise it writes the vector stored
-// under the old ID under the new ID with the row's layer. Last, in the
-// transaction that removes the entry, it checks the row again: it deletes the
-// old ID, and the new vector as well when a purge removed the row between
-// the steps. A row whose old vector cannot be read, or whose entry a newer
-// write removed in the meantime, so that the move may have replaced a newer
-// vector, is queued for an embedding.
+// under the old ID under the new ID with the row's layer, or, when the old ID
+// holds none and the new ID holds none either, queues the row for an
+// embedding. Last, in the transaction that removes the entry, it checks the
+// row again: it deletes the old ID, and the new vector as well when the row
+// went between the steps. A row whose entry a newer write removed while the
+// move ran, so that the move may have replaced the newer vector, is queued
+// for an embedding.
 func (r *Registry) rekeyEntry(ctx context.Context, old vector.OldIDs, e store.VectorRekeyEntry, res *RekeyResult) error {
 	exists, err := r.store.VectorRekeyRowExists(ctx, e)
 	if err != nil {
@@ -119,36 +120,51 @@ func (r *Registry) rekeyEntry(ctx context.Context, old vector.OldIDs, e store.Ve
 	if err != nil {
 		return err
 	}
-	entry, err := r.store.FinishVectorRekey(ctx, e, func(entry, row bool) error {
-		if !entry {
-			// A newer write removed the entry and deleted the old ID.
-			return nil
+	present := false
+	if !moved {
+		// The old ID holds no vector. The row is queued before the entry is
+		// removed, so a failed queueing keeps the entry for a later pass.
+		if present = r.newVectorPresent(ctx, e); !present {
+			if err := r.queueEmbedding(ctx, e, res); err != nil {
+				return err
+			}
 		}
-		if err := old.DeleteOldID(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version); err != nil {
-			return err
+	}
+	var entryGone, rowGone bool
+	_, err = r.store.FinishVectorRekey(ctx, e, func(entry, row bool) error {
+		entryGone, rowGone = !entry, !row
+		// A removed entry had its old ID deleted by whatever removed it: a
+		// newer write of the row or a purge.
+		if entry {
+			if err := old.DeleteOldID(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version); err != nil {
+				return err
+			}
 		}
+		// The row went between the check and this step, so no row needs the
+		// vector the move wrote.
 		if !row && moved {
 			return r.vector.Delete(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version)
 		}
 		return nil
 	})
-	if err != nil {
+	switch {
+	case err != nil:
 		return err
-	}
-	if entry && moved {
-		res.Moved++
-		return nil
-	}
-	if moved {
-		// The entry was removed by a newer write, which the move may have
-		// replaced: queue the row so its current vector is written again.
+	case !moved:
+		if present {
+			res.Moved++
+		}
+	case rowGone:
+		res.Dropped++
+	case entryGone:
+		// A newer write removed the entry while the move ran, so the move
+		// may have replaced the newer vector: queue the row so its current
+		// vector is written again.
 		return r.queueEmbedding(ctx, e, res)
-	}
-	if entry && r.newVectorPresent(ctx, e) {
+	default:
 		res.Moved++
-		return nil
 	}
-	return r.queueEmbedding(ctx, e, res)
+	return nil
 }
 
 // moveOldVector writes the vector under the entry's old ID under its new ID,
