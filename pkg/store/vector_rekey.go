@@ -50,13 +50,11 @@ type VectorRekey interface {
 	// layer, artifact ID, version, and content hash exists, a soft-deleted
 	// one included.
 	VectorRekeyRowExists(ctx context.Context, e VectorRekeyEntry) (bool, error)
-	// FinishVectorRekey runs fn in the transaction that removes the entry,
-	// with whether the entry was still present and whether its row still
-	// exists, and removes the entry when fn succeeds. A failed fn rolls the
-	// transaction back and keeps the entry. On Postgres the transaction
-	// locks the entry first, so a concurrent write that deletes it waits.
-	// It returns whether the entry was present.
-	FinishVectorRekey(ctx context.Context, e VectorRekeyEntry, fn func(entry, row bool) error) (bool, error)
+	// FinishVectorRekey removes the entry in one transaction and reports
+	// whether the entry was still present and whether its row still exists
+	// in that transaction. On Postgres the transaction locks the entry
+	// first, so a concurrent write that deletes it waits.
+	FinishVectorRekey(ctx context.Context, e VectorRekeyEntry) (entry, row bool, err error)
 }
 
 // sqliteVectorRekeyTable creates the SQLite work list.
@@ -167,17 +165,13 @@ func (s *Memory) rekeyRowLocked(e VectorRekeyEntry) bool {
 	return ok && rec.Layer == e.Layer && rec.ContentHash == e.ContentHash
 }
 
-// FinishVectorRekey runs fn under the store's lock and removes the entry
-// when fn succeeds.
-func (s *Memory) FinishVectorRekey(_ context.Context, e VectorRekeyEntry, fn func(entry, row bool) error) (bool, error) {
+// FinishVectorRekey removes the entry under the store's lock.
+func (s *Memory) FinishVectorRekey(_ context.Context, e VectorRekeyEntry) (bool, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, present := s.vectorRekey[e.key()]
-	if err := fn(present, s.rekeyRowLocked(e)); err != nil {
-		return present, err
-	}
 	delete(s.vectorRekey, e.key())
-	return present, nil
+	return present, s.rekeyRowLocked(e), nil
 }
 
 // captureVectorRekeyLocked writes one entry per manifest row of the tenant.
@@ -261,10 +255,9 @@ func (s *SQLite) VectorRekeyRowExists(ctx context.Context, e VectorRekeyEntry) (
 	return rekeyRowExists(ctx, s.db, `?`, e)
 }
 
-// FinishVectorRekey runs fn in an immediate transaction, which holds the
-// database's write lock, and removes the entry when fn succeeds.
-func (s *SQLite) FinishVectorRekey(ctx context.Context, e VectorRekeyEntry, fn func(entry, row bool) error) (bool, error) {
-	return finishRekey(ctx, s.db, `?`, e, fn)
+// FinishVectorRekey removes the entry in an immediate transaction.
+func (s *SQLite) FinishVectorRekey(ctx context.Context, e VectorRekeyEntry) (bool, bool, error) {
+	return finishRekey(ctx, s.db, `?`, e)
 }
 
 // rekeyPending reports whether the row holds an entry, read through q.
@@ -293,13 +286,13 @@ func rekeyRowExists(ctx context.Context, q queryRower, dialect string, e VectorR
 	return err == nil, err
 }
 
-// finishRekey runs the drain's last step in one transaction on db: it locks
-// the entry on Postgres, reads whether the entry and its row exist, runs fn,
-// and removes the entry.
-func finishRekey(ctx context.Context, db txBeginner, dialect string, e VectorRekeyEntry, fn func(entry, row bool) error) (bool, error) {
+// finishRekey removes the entry in one transaction on db: it locks the entry
+// on Postgres, reads whether the entry and its row exist, and deletes the
+// entry.
+func finishRekey(ctx context.Context, db txBeginner, dialect string, e VectorRekeyEntry) (bool, bool, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	ph := placeholders(dialect, 4)
@@ -311,21 +304,18 @@ func finishRekey(ctx context.Context, db txBeginner, dialect string, e VectorRek
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM vector_rekey WHERE tenant_id = `+ph[0]+` AND layer = `+ph[1]+
 		` AND artifact_id = `+ph[2]+` AND version = `+ph[3]+lock, e.TenantID, e.Layer, e.ArtifactID, e.Version).Scan(&one)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
+		return false, false, err
 	}
 	present := err == nil
 	row, err := rekeyRowExists(ctx, tx, dialect, e)
 	if err != nil {
-		return present, err
-	}
-	if err := fn(present, row); err != nil {
-		return present, err
+		return present, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM vector_rekey WHERE tenant_id = `+ph[0]+` AND layer = `+ph[1]+
 		` AND artifact_id = `+ph[2]+` AND version = `+ph[3], e.TenantID, e.Layer, e.ArtifactID, e.Version); err != nil {
-		return present, err
+		return present, row, err
 	}
-	return present, tx.Commit()
+	return present, row, tx.Commit()
 }
 
 // ListVectorRekey returns up to limit entries of every tenant in key order.
@@ -374,15 +364,16 @@ func (p *Postgres) VectorRekeyRowExists(ctx context.Context, e VectorRekeyEntry)
 	return rekeyRowExists(ctx, conn, `$`, e)
 }
 
-// FinishVectorRekey runs fn in a transaction on the tenant's schema, whose
-// search path reaches public.vector_rekey, after it locks the entry.
-func (p *Postgres) FinishVectorRekey(ctx context.Context, e VectorRekeyEntry, fn func(entry, row bool) error) (bool, error) {
+// FinishVectorRekey removes the entry in a transaction on the tenant's
+// schema, whose search path reaches public.vector_rekey, after it locks the
+// entry.
+func (p *Postgres) FinishVectorRekey(ctx context.Context, e VectorRekeyEntry) (bool, bool, error) {
 	conn, release, err := p.org(ctx, e.TenantID)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer release()
-	return finishRekey(ctx, conn, `$`, e, fn)
+	return finishRekey(ctx, conn, `$`, e)
 }
 
 // EnqueueVectorPending queues the row in the memory store's outbox.

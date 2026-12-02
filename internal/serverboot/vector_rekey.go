@@ -17,7 +17,7 @@ import (
 // Spec: §4.7 (Vectors written before per-layer keys), §13.4 (Key migrations)
 func rekeyDrain(reg *core.Registry, batch int) func(context.Context) {
 	return func(ctx context.Context) {
-		res, err := reg.DrainVectorRekey(ctx, batch)
+		res, err := reg.DrainVectorRekey(ctx, batch, vectorCallTimeout)
 		if err != nil {
 			log.Printf("%v", err)
 			return

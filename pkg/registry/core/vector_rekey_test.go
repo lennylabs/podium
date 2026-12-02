@@ -120,8 +120,8 @@ func TestDrainVectorRekey_MovesQueuesAndDrops(t *testing.T) {
 		ContentHash: "sha256:other", Type: "agent", Description: "replaced"}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := f.reg.DrainVectorRekey(f.ctx, 0)
-	again, againErr := f.reg.DrainVectorRekey(f.ctx, 0)
+	res, err := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
+	again, againErr := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
 	got := fmt.Sprintf("%+v %v\n%s\nqueued=%s\nagain=%+v %v", res, err,
 		f.state(t, "moved", "present", "missing", "replaced"), f.queued(t), again, againErr)
 	want := "{Moved:2 Queued:1 Dropped:1 Failed:0} <nil>\n" +
@@ -141,16 +141,13 @@ func TestDrainVectorRekey_MovesQueuesAndDrops(t *testing.T) {
 func TestDrainVectorRekey_RowRemovedOrReplacedDuringTheDrain(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		old   bool
 		after func(f rekeyFixture) error
 	}{
-		{"row removed, entry kept", false, func(f rekeyFixture) error {
+		{"row removed, entry kept", func(f rekeyFixture) error {
 			_, err := f.st.PurgeDeprecatedManifests(f.ctx, time.Now())
 			return err
 		}},
-		// The sweep deletes an entry's old ID before the store purge, which
-		// this case runs alone.
-		{"row and entry purged", true, func(f rekeyFixture) error {
+		{"row and entry purged", func(f rekeyFixture) error {
 			if err := f.st.SoftDeleteArtifacts(f.ctx, "t", "L", []string{"a"}, time.Now().Add(-time.Hour), ""); err != nil {
 				return err
 			}
@@ -161,7 +158,7 @@ func TestDrainVectorRekey_RowRemovedOrReplacedDuringTheDrain(t *testing.T) {
 			_, err = f.st.PurgeExpiredArtifactRemovals(f.ctx, "t", due)
 			return err
 		}},
-		{"re-registered with other content", false, func(f rekeyFixture) error {
+		{"re-registered with other content", func(f rekeyFixture) error {
 			if _, err := f.st.PurgeDeprecatedManifests(f.ctx, time.Now()); err != nil {
 				return err
 			}
@@ -177,9 +174,9 @@ func TestDrainVectorRekey_RowRemovedOrReplacedDuringTheDrain(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			res, err := f.reg.DrainVectorRekey(f.ctx, 0)
+			res, err := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
 			got := fmt.Sprintf("%v failed=%d %s queued=%s", err, res.Failed, f.state(t, "a"), f.queued(t))
-			if want := fmt.Sprintf("<nil> failed=0 a:new=false,old=%v,entry=false queued=[]", tc.old); got != want {
+			if want := "<nil> failed=0 a:new=false,old=false,entry=false queued=[]"; got != want {
 				t.Errorf("%s: %s, want %s", tc.name, got, want)
 			}
 		})
@@ -198,7 +195,7 @@ func TestDrainVectorRekey_ReembedDuringTheDrainQueuesTheRow(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	res, err := f.reg.DrainVectorRekey(f.ctx, 0)
+	res, err := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
 	got := fmt.Sprintf("%+v %v %s queued=%s", res, err, f.state(t, "a"), f.queued(t))
 	if want := "{Moved:0 Queued:1 Dropped:0 Failed:0} <nil> a:new=true,old=false,entry=false queued=[L/a]"; got != want {
 		t.Errorf("re-embed during the drain: %s, want %s", got, want)
@@ -261,10 +258,10 @@ func TestDrainVectorRekey_FailedStepsKeepTheEntry(t *testing.T) {
 			}
 			reg := core.New(failingRekeyStore{Memory: f.st, fail: tc.storeFail}, "t", pubLayer).
 				WithVectorSearch(f.vec, scriptedEmbedder{dim: rekeyDim})
-			res, err := reg.DrainVectorRekey(f.ctx, 0)
+			res, err := reg.DrainVectorRekey(f.ctx, 0, time.Minute)
 			kept := f.state(t, "a")
 			delete(f.vec.Fail, tc.vecFail)
-			healed, herr := f.reg.DrainVectorRekey(f.ctx, 0)
+			healed, herr := f.reg.DrainVectorRekey(f.ctx, 0, time.Minute)
 			got := fmt.Sprintf("%v failed=%d kept=%v healed=%d %v", err, res.Failed, strings.Contains(kept, "entry=true") || tc.oldless != "",
 				healed.Moved+healed.Queued, herr)
 			if want := "<nil> failed=1 kept=true healed=1 <nil>"; got != want {
@@ -274,11 +271,11 @@ func TestDrainVectorRekey_FailedStepsKeepTheEntry(t *testing.T) {
 	}
 	f := newRekeyFixture(t, []string{"a"})
 	reg := core.New(failingRekeyStore{Memory: f.st, fail: "list"}, "t", pubLayer).WithVectorSearch(f.vec, scriptedEmbedder{dim: rekeyDim})
-	if _, err := reg.DrainVectorRekey(f.ctx, 0); !errors.Is(err, errRekeyStore) {
+	if _, err := reg.DrainVectorRekey(f.ctx, 0, time.Minute); !errors.Is(err, errRekeyStore) {
 		t.Errorf("a pass over an unreadable work list = %v, want the store error", err)
 	}
 	plain := core.New(f.st, "t", pubLayer).WithVectorSearch(vector.NewMemory(rekeyDim), scriptedEmbedder{dim: rekeyDim})
-	if res, err := plain.DrainVectorRekey(f.ctx, 0); err != nil || res != (core.RekeyResult{}) {
+	if res, err := plain.DrainVectorRekey(f.ctx, 0, time.Minute); err != nil || res != (core.RekeyResult{}) {
 		t.Errorf("a backend without old IDs drained %+v, %v", res, err)
 	}
 }

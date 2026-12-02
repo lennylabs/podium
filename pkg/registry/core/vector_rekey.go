@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/registry/projection"
 	"github.com/lennylabs/podium/pkg/store"
@@ -62,11 +63,12 @@ type RekeyResult struct {
 
 // DrainVectorRekey takes up to limit entries of the re-key work list on a
 // managed backend whose IDs the per-layer keys changed, and returns what it
-// did. An entry whose step fails stays for a later pass. A backend without
-// old IDs has no work list to drain.
+// did. Each entry runs under entryTimeout when it is positive, so one hung
+// backend call does not hold the pass. An entry whose step fails stays for a
+// later pass. A backend without old IDs has no work list to drain.
 //
 // Spec: §4.7 (Vectors written before per-layer keys), §13.4 (Key migrations)
-func (r *Registry) DrainVectorRekey(ctx context.Context, limit int) (RekeyResult, error) {
+func (r *Registry) DrainVectorRekey(ctx context.Context, limit int, entryTimeout time.Duration) (RekeyResult, error) {
 	var res RekeyResult
 	old, ok := vector.OldIDsOf(r.vector)
 	if !ok {
@@ -80,7 +82,13 @@ func (r *Registry) DrainVectorRekey(ctx context.Context, limit int) (RekeyResult
 		if ctx.Err() != nil {
 			break
 		}
-		if err := r.rekeyEntry(ctx, old, e, &res); err != nil {
+		ectx, cancel := ctx, context.CancelFunc(func() {})
+		if entryTimeout > 0 {
+			ectx, cancel = context.WithTimeout(ctx, entryTimeout)
+		}
+		err := r.rekeyEntry(ectx, old, e, &res)
+		cancel()
+		if err != nil {
 			res.Failed++
 			log.Printf("vector re-key: %s@%s in layer %s of tenant %s: %v; the entry stays for a later pass",
 				e.ArtifactID, e.Version, e.Layer, e.TenantID, err)
@@ -94,9 +102,10 @@ func (r *Registry) DrainVectorRekey(ctx context.Context, limit int) (RekeyResult
 // and the entry and writes nothing. Otherwise it writes the vector stored
 // under the old ID under the new ID with the row's layer, or, when the old ID
 // holds none and the new ID holds none either, queues the row for an
-// embedding. Last, in the transaction that removes the entry, it checks the
-// row again: it deletes the old ID, and the new vector as well when the row
-// went between the steps. A row whose entry a newer write removed while the
+// embedding. Last, it deletes the old ID and then, in the transaction that
+// removes the entry, checks the row again, and deletes the new vector as well
+// when the row went between the steps. A step that fails before the entry is
+// removed keeps the entry for a later pass. A row whose entry a newer write removed while the
 // move ran, so that the move may have replaced the newer vector, is queued
 // for an embedding.
 func (r *Registry) rekeyEntry(ctx context.Context, old vector.OldIDs, e store.VectorRekeyEntry, res *RekeyResult) error {
@@ -105,16 +114,14 @@ func (r *Registry) rekeyEntry(ctx context.Context, old vector.OldIDs, e store.Ve
 		return fmt.Errorf("check the row: %w", err)
 	}
 	if !exists {
-		_, err := r.store.FinishVectorRekey(ctx, e, func(entry, _ bool) error {
-			if !entry {
-				return nil
-			}
-			return old.DeleteOldID(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version)
-		})
-		if err == nil {
-			res.Dropped++
+		if err := r.deleteOldID(ctx, old, e); err != nil {
+			return err
 		}
-		return err
+		if _, _, err := r.store.FinishVectorRekey(ctx, e); err != nil {
+			return err
+		}
+		res.Dropped++
+		return nil
 	}
 	moved, err := r.moveOldVector(ctx, old, e)
 	if err != nil {
@@ -130,39 +137,48 @@ func (r *Registry) rekeyEntry(ctx context.Context, old vector.OldIDs, e store.Ve
 			}
 		}
 	}
-	var entryGone, rowGone bool
-	_, err = r.store.FinishVectorRekey(ctx, e, func(entry, row bool) error {
-		entryGone, rowGone = !entry, !row
-		// A removed entry had its old ID deleted by whatever removed it: a
-		// newer write of the row or a purge.
-		if entry {
-			if err := old.DeleteOldID(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version); err != nil {
-				return err
-			}
-		}
-		// The row went between the check and this step, so no row needs the
-		// vector the move wrote.
-		if !row && moved {
-			return r.vector.Delete(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version)
-		}
-		return nil
-	})
-	switch {
-	case err != nil:
+	// The old ID is deleted before the transaction that removes the entry, so
+	// a failed delete keeps the entry for a later pass. It belongs to this
+	// entry alone, because the capture ran while the transitional index kept
+	// one artifact version in one layer, so the delete reaches no vector of
+	// another copy; when a newer write or a purge removed the entry, it
+	// deleted the old ID already and this delete is a no-op.
+	if err := r.deleteOldID(ctx, old, e); err != nil {
 		return err
+	}
+	entry, row, err := r.store.FinishVectorRekey(ctx, e)
+	if err != nil {
+		return err
+	}
+	if !row && moved {
+		// The row went between the check and the removal, so no row needs
+		// the vector the move wrote.
+		if err := r.vector.Delete(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version); err != nil {
+			return fmt.Errorf("delete the moved vector of a removed row: %w", err)
+		}
+	}
+	switch {
 	case !moved:
 		if present {
 			res.Moved++
 		}
-	case rowGone:
+	case !row:
 		res.Dropped++
-	case entryGone:
+	case !entry:
 		// A newer write removed the entry while the move ran, so the move
 		// may have replaced the newer vector: queue the row so its current
 		// vector is written again.
 		return r.queueEmbedding(ctx, e, res)
 	default:
 		res.Moved++
+	}
+	return nil
+}
+
+// deleteOldID deletes the vector under the entry's old ID.
+func (r *Registry) deleteOldID(ctx context.Context, old vector.OldIDs, e store.VectorRekeyEntry) error {
+	if err := old.DeleteOldID(ctx, e.TenantID, e.Layer, e.ArtifactID, e.Version); err != nil {
+		return fmt.Errorf("delete the old vector: %w", err)
 	}
 	return nil
 }

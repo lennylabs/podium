@@ -8,9 +8,10 @@ import (
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
-// vectorPrepareTimeout bounds the startup call to a managed vector backend
-// that prepares its schema.
-const vectorPrepareTimeout = 30 * time.Second
+// vectorCallTimeout bounds the startup call to a managed vector backend that
+// prepares its schema, and each entry of a re-key drain pass, so a hung
+// backend holds neither the start nor the outbox worker.
+const vectorCallTimeout = 30 * time.Second
 
 // prepareVectorBackend lets a backend create or check its schema before the
 // registry serves: the Qdrant payload indexes and the field-tokenized
@@ -23,7 +24,7 @@ func prepareVectorBackend(ctx context.Context, vec vector.Provider) {
 	if !ok {
 		return
 	}
-	pctx, cancel := context.WithTimeout(ctx, vectorPrepareTimeout)
+	pctx, cancel := context.WithTimeout(ctx, vectorCallTimeout)
 	defer cancel()
 	if err := p.Prepare(pctx); err != nil {
 		log.Printf("vector: prepare %s: %v", vec.ID(), err)

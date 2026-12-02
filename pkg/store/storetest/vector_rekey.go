@@ -2,7 +2,6 @@ package storetest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -23,8 +22,8 @@ func rekeyKeys(entries []store.VectorRekeyEntry) string {
 // vectorRekeyWorkList pins the re-key work list of the managed vector
 // backends: the vector-keys-1 capture writes one entry per manifest row, the
 // reads list it in key order, by limit, and by layer, the drain's last step
-// runs in the transaction that removes the entry and keeps it when that step
-// fails, a newer write removes an entry, the drain queues a row in the
+// removes the entry and reports whether the entry and its row (by content
+// hash) were there, a newer write removes an entry, the drain queues a row in the
 // outbox, and the purge of removed artifacts removes the entries of the rows
 // it removes and keeps the others.
 //
@@ -73,23 +72,14 @@ func vectorRekeyWorkList(t *testing.T, s store.Store) {
 	must(t, err)
 	note("row a|other hash", fmt.Sprint(rowA, rowStale))
 
-	refused := errors.New("backend down")
-	_, ferr := s.FinishVectorRekey(ctx, entryA, func(bool, bool) error { return refused })
-	keptA, err := s.VectorRekeyPending(ctx, "t", "L", "a", "1.0.0")
+	entry1, row1, err := s.FinishVectorRekey(ctx, entryA)
 	must(t, err)
-	note("failed finish kept the entry", errors.Is(ferr, refused) && keptA)
-	var seen []string
-	present, err := s.FinishVectorRekey(ctx, entryA, func(entry, row bool) error {
-		seen = append(seen, fmt.Sprint(entry, row))
-		return nil
-	})
+	entry2, row2, err := s.FinishVectorRekey(ctx, entryA)
 	must(t, err)
-	again, err := s.FinishVectorRekey(ctx, entryA, func(entry, row bool) error {
-		seen = append(seen, fmt.Sprint(entry, row))
-		return nil
-	})
+	_, staleRow, err := s.FinishVectorRekey(ctx, stale)
 	must(t, err)
-	note("finish twice", fmt.Sprint(present, again, seen))
+	note("finish twice", fmt.Sprint(entry1, row1, entry2, row2))
+	note("finish of another hash", staleRow)
 
 	must(t, s.DeleteVectorRekey(ctx, "t", "M", "c", "1.0.0"))
 	must(t, s.DeleteVectorRekey(ctx, "t", "M", "c", "1.0.0"))
@@ -114,7 +104,7 @@ func vectorRekeyWorkList(t *testing.T, s store.Store) {
 	note("after the purge", rekeyKeys(left))
 
 	want := "captured=[L/a@1.0.0#sha:a L/b@1.0.0#sha:b M/c@1.0.0#sha:c] limit 2=2 layer L=2 pending a under L|M=true false " +
-		"row a|other hash=true false failed finish kept the entry=true finish twice=true false [true true false true] " +
+		"row a|other hash=true false finish twice=true true false true finish of another hash=false " +
 		"queued=[L/b:embed b] after the purge=[]"
 	if g := strings.Join(got, " "); g != want {
 		t.Errorf("re-key work list:\n%s\nwant:\n%s", g, want)
