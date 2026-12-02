@@ -53,7 +53,7 @@ The adversarial reviewer under [`merging-pull-requests.md`](merging-pull-request
 
 ## Where this rule applies
 
-- Every pull request into `main` or a `release/*` branch whose change a user, an author, or an operator can observe, including changes to the published container image, the Compose file, and the release workflow.
+- Every pull request into `main`, a `release/*` branch, or a `feature/*` branch whose change a user, an author, or an operator can observe, including changes to the published container image, the Compose file, and the release workflow.
 - Agents and workflows that write such changes, and the reviewers they start before a merge.
 
 ## Maintenance
