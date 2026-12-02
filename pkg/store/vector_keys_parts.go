@@ -89,8 +89,16 @@ func claimPart(ctx context.Context, ex keyTx, dialect, record string, rerun bool
 
 // sqliteCapture reports the capture of the work list when the store holds a
 // manifest row and, with write set, writes one entry per row and drops the
-// repair's tables.
-func sqliteCapture(ctx context.Context, q keyTx, write bool) ([]string, error) {
+// repair's tables. A re-run, which a table with the old key causes once the
+// part is recorded, captures nothing: the part's first run captured the rows
+// while the manifest transitional index stood, and writes have since removed
+// the entries they no longer need.
+//
+// Spec: §13.4 (Key migrations)
+func sqliteCapture(ctx context.Context, q keyTx, write, rerun bool) ([]string, error) {
+	if rerun {
+		return nil, nil
+	}
 	var n int
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM manifests)`).Scan(&n); err != nil {
 		return nil, err
@@ -116,8 +124,8 @@ func sqliteCapture(ctx context.Context, q keyTx, write bool) ([]string, error) {
 
 // vectorKeysChanges lists what the SQLite store's vector-keys-1 part must
 // change, read without writing.
-func (s *SQLite) vectorKeysChanges(ctx context.Context, vec VectorKeyTarget) ([]string, error) {
-	changes, err := sqliteCapture(ctx, faultable(s.db), false)
+func (s *SQLite) vectorKeysChanges(ctx context.Context, vec VectorKeyTarget, rerun bool) ([]string, error) {
+	changes, err := sqliteCapture(ctx, faultable(s.db), false, rerun)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +207,7 @@ func (s *SQLite) runVectorKeysPart(ctx context.Context, allowChanges, rerun bool
 		return s.runSharedPart(ctx, part, allowChanges, rerun, *shared, changes)
 	}
 	return s.runRecordPart(ctx, part, allowChanges, rerun, func(ex keyTx) ([]string, error) {
-		captured, err := sqliteCapture(ctx, ex, true)
+		captured, err := sqliteCapture(ctx, ex, true, rerun)
 		return append(changes, captured...), err
 	})
 }
@@ -260,7 +268,7 @@ func (s *SQLite) runSharedPart(ctx context.Context, part KeyPart, allowChanges, 
 	if err != nil {
 		return part, false, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}
-	captured, err := sqliteCapture(ctx, q, true)
+	captured, err := sqliteCapture(ctx, q, true, rerun)
 	if err != nil {
 		return part, false, fmt.Errorf("store: %s: %w", part.Record, err)
 	}
@@ -337,9 +345,10 @@ func schemaTenants(parts []pgKeyPart) map[string]bool {
 // pgCapture reports the capture of a tenant part's work list when the
 // tenant holds a manifest row and, with write set, writes one entry per row
 // and drops the repair's tables of the schema. The key part captures
-// nothing.
+// nothing, and neither does a part re-run because a table holds the old
+// key once the part is recorded (§13.4).
 func pgCapture(ctx context.Context, q keyTx, pt pgKeyPart, write bool) ([]string, error) {
-	if pt.ident == "" {
+	if pt.ident == "" || pt.recorded {
 		return nil, nil
 	}
 	var any bool

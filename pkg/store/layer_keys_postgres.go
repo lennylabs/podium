@@ -134,6 +134,9 @@ func pgPublicLayerKeysChanges(ctx context.Context, q queryRower) ([]string, erro
 // empty for public.
 type pgKeyPart struct {
 	record, ident, tenantID string
+	// recorded marks a vector-keys-1 part that a table with the old key
+	// makes run again although its record exists; it captures no entry.
+	recorded bool
 }
 
 // pgLayerKeysParts lists the parts of layer-keys-1: one per org schema that
@@ -231,7 +234,11 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec Vecto
 	}
 	rerun := len(old) > 0
 	if rerun {
-		vkMissing = vkParts
+		vkMissing = nil
+		for _, pt := range vkParts {
+			pt.recorded = recorded[pt.record]
+			vkMissing = append(vkMissing, pt)
+		}
 	}
 	if !allowChanges {
 		if err := p.refuseKeyChanges(ctx, db, missing, vkMissing, vec, schemas); err != nil {

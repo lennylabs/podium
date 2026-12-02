@@ -30,7 +30,7 @@ func TestVectorKeys_PartStepFailuresAreReported(t *testing.T) {
 	closed := openTestSQLite(t)
 	_ = closed.Close()
 	_, _, steps["record begin"] = closed.runRecordPart(ctx, KeyPart{Record: "x"}, true, false, nil)
-	_, steps["capture read"] = closed.vectorKeysChanges(ctx, VectorKeyTarget{})
+	_, steps["capture read"] = closed.vectorKeysChanges(ctx, VectorKeyTarget{}, false)
 
 	s := openTestSQLite(t)
 	work := func(keyTx) ([]string, error) { return []string{"change"}, nil }

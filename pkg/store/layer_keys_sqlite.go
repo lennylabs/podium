@@ -140,7 +140,7 @@ func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorK
 		vkDone, rerun = len(old) == 0, len(old) > 0
 	}
 	if !allowChanges {
-		if err := s.refuseKeyChanges(ctx, db, lkDone, vkDone, vec); err != nil {
+		if err := s.refuseKeyChanges(ctx, db, lkDone, vkDone, rerun, vec); err != nil {
 			return KeyMigrationReport{}, err
 		}
 	}
@@ -170,7 +170,7 @@ func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorK
 // must change the store. The vector-keys-1 part is checked only when the
 // layer-keys-1 part has nothing to change, because its check reads the
 // tables in the per-layer form.
-func (s *SQLite) refuseKeyChanges(ctx context.Context, db keyTx, lkDone, vkDone bool, vec VectorKeyTarget) error {
+func (s *SQLite) refuseKeyChanges(ctx context.Context, db keyTx, lkDone, vkDone, rerun bool, vec VectorKeyTarget) error {
 	if !lkDone {
 		changes, err := sqliteLayerKeysChanges(ctx, db)
 		if err != nil {
@@ -183,7 +183,7 @@ func (s *SQLite) refuseKeyChanges(ctx context.Context, db keyTx, lkDone, vkDone 
 	if vkDone {
 		return nil
 	}
-	changes, err := s.vectorKeysChanges(ctx, vec)
+	changes, err := s.vectorKeysChanges(ctx, vec, rerun)
 	if err != nil {
 		return fmt.Errorf("store: check %s: %w", KeyMigrationVectorKeys, err)
 	}

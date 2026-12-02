@@ -77,7 +77,7 @@ func TestOpenForKeys_ReportsTablesItCannotPrepare(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = db.Close()
-		if v, err := vector.OpenPgVectorForKeys(dsn); err == nil {
+		if v, err := vector.OpenPgVectorForKeys(context.Background(), dsn); err == nil {
 			_ = v.Close()
 			opened = append(opened, "pgvector duplicates")
 		}

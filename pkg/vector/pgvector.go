@@ -43,26 +43,50 @@ func OpenPgVector(cfg PgVectorConfig) (*PgVector, error) {
 	if cfg.Dimensions <= 0 {
 		return nil, fmt.Errorf("vector.pgvector: Dimensions must be > 0")
 	}
-	db, err := sql.Open("postgres", cfg.DSN)
-	if err != nil {
-		return nil, fmt.Errorf("open postgres: %w", err)
-	}
-	if err := db.Ping(); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
-	}
-	p := &PgVector{db: db, dim: cfg.Dimensions}
 	timeout := cfg.SetupTimeout
 	if timeout <= 0 {
 		timeout = DefaultPgVectorSetupTimeout
 	}
+	// The connection and the schema setup run under one deadline, so a
+	// database that does not answer fails the open by the deadline rather
+	// than at the operating system's TCP timeout.
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	db, err := openPostgres(cfg.DSN, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
+	}
+	p := &PgVector{db: db, dim: cfg.Dimensions}
 	if err := p.applySchema(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return p, nil
+}
+
+// openPostgres opens the database at dsn with the establishment of each
+// connection, the TCP connection and the startup handshake, bounded by
+// connectTimeout when the DSN sets no connect_timeout. lib/pq does not
+// watch the context during the handshake, so a server that accepts the
+// connection and never answers would otherwise hold the open until the
+// operating system's TCP timeout.
+func openPostgres(dsn string, connectTimeout time.Duration) (*sql.DB, error) {
+	cfg, err := pq.NewConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	if cfg.ConnectTimeout <= 0 {
+		cfg.ConnectTimeout = connectTimeout
+	}
+	c, err := pq.NewConnectorConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	return sql.OpenDB(c), nil
 }
 
 // DefaultPgVectorSetupTimeout bounds the pgvector schema setup at open when

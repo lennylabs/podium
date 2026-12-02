@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/lib/pq"
 )
@@ -66,21 +67,27 @@ type KeyPartTx interface {
 // such as when its embedding provider did not open. It creates no table: on
 // a database that holds vec_artifacts it adds the columns and the
 // transitional index the schema setup adds, and on one that holds none the
-// migration finds nothing to change.
+// migration finds nothing to change. The connection and every statement run
+// under ctx, so a database that does not answer fails the open by the
+// deadline of ctx rather than at the operating system's TCP timeout.
 //
 // Spec: §13.4 (Key migrations)
-func OpenPgVectorForKeys(dsn string) (*PgVector, error) {
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open postgres: %w", err)
+func OpenPgVectorForKeys(ctx context.Context, dsn string) (*PgVector, error) {
+	connectTimeout := time.Duration(0)
+	if deadline, ok := ctx.Deadline(); ok {
+		connectTimeout = max(time.Until(deadline), time.Millisecond)
 	}
-	if err := db.Ping(); err != nil {
+	db, err := openPostgres(dsn, connectTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	p := &PgVector{db: db}
 	var exists bool
-	if err := db.QueryRow(`SELECT to_regclass('vec_artifacts') IS NOT NULL`).Scan(&exists); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('vec_artifacts') IS NOT NULL`).Scan(&exists); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("pgvector schema: %w", err)
 	}
@@ -90,7 +97,7 @@ func OpenPgVectorForKeys(dsn string) (*PgVector, error) {
 			`ALTER TABLE vec_artifacts ADD COLUMN IF NOT EXISTS layer TEXT NOT NULL DEFAULT ''`,
 			pgVecTransitionalIndexStmt,
 		} {
-			if _, err := db.Exec(s); err != nil {
+			if _, err := db.ExecContext(ctx, s); err != nil {
 				_ = db.Close()
 				return nil, fmt.Errorf("pgvector schema: %w (statement: %s)", err, s)
 			}

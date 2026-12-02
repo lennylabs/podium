@@ -36,7 +36,7 @@ func TestVectorKeys_ConcurrentRerunsOnASeparateVectorDatabase(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			pi := openPG(t, dsn)
-			vi, err := vector.OpenPgVectorForKeys(vdsn)
+			vi, err := vector.OpenPgVectorForKeys(context.Background(), vdsn)
 			if err != nil {
 				errs[i] = err
 				return
@@ -58,7 +58,8 @@ func TestVectorKeys_ConcurrentRerunsOnASeparateVectorDatabase(t *testing.T) {
 // reaching the collocated table, as one without the vector DSN did, left the
 // table in the old form; the next run that reaches it finds the old key
 // although the record exists, refuses where it may not change the store, and
-// otherwise runs the part again, after which a run writes nothing. On
+// otherwise runs the part again, after which a run writes nothing. The re-run
+// captures no re-key entry, so the entries that writes removed stay gone. On
 // Postgres the key part also deletes the vectors of a tenant that has no org
 // schema, whose rows no manifest row holds.
 func TestVectorKeys_RecordedOverAnOldTableRunsAgain(t *testing.T) {
@@ -74,13 +75,18 @@ func TestVectorKeys_RecordedOverAnOldTableRunsAgain(t *testing.T) {
 	if _, err := s.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
+	// The writes have removed the entries the first run captured.
+	if _, err := s.db.Exec(`DELETE FROM vector_rekey`); err != nil {
+		t.Fatal(err)
+	}
 	target := VectorKeyTarget{Tables: []VectorTable{{Migrator: v, SharesDatabase: true}}}
 	_, refused := s.MigrateKeys(ctx, false, target)
 	report, err := s.MigrateKeys(ctx, true, target)
 	again, againErr := s.MigrateKeys(ctx, false, target)
-	got := fmt.Sprintf("refused=%v ran=%d %v rows=%s key=%v again=%d %v", errors.Is(refused, ErrLayerKeysMigrationRequired),
-		len(report.Parts), err, vkRows(t, v.DB(), "vec_index"), vkKeyChanges(t, v), len(again.Parts), againErr)
-	want := fmt.Sprintf("refused=true ran=1 <nil> rows=%s key=[] again=0 <nil>", vkWant(t, s.db, `?`, "manifests", tenant))
+	entries, _ := s.ListVectorRekey(ctx, nil, 0)
+	got := fmt.Sprintf("refused=%v ran=%d %v rows=%s key=%v again=%d %v entries=%d", errors.Is(refused, ErrLayerKeysMigrationRequired),
+		len(report.Parts), err, vkRows(t, v.DB(), "vec_index"), vkKeyChanges(t, v), len(again.Parts), againErr, len(entries))
+	want := fmt.Sprintf("refused=true ran=1 <nil> rows=%s key=[] again=0 <nil> entries=0", vkWant(t, s.db, `?`, "manifests", tenant))
 	if got != want {
 		t.Errorf("SQLite:\n%s\nwant:\n%s", got, want)
 	}
@@ -92,6 +98,9 @@ func TestVectorKeys_RecordedOverAnOldTableRunsAgain(t *testing.T) {
 	if _, err := p.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := p.db.Exec(`DELETE FROM public.vector_rekey`); err != nil {
+		t.Fatal(err)
+	}
 	_, refused = p.MigrateKeys(ctx, false, VectorKeyTarget{Tables: []VectorTable{{Migrator: pv}}})
 	report, err = p.MigrateKeys(ctx, true, VectorKeyTarget{Tables: []VectorTable{{Migrator: pv}}})
 	again, againErr = p.MigrateKeys(ctx, false, VectorKeyTarget{Tables: []VectorTable{{Migrator: pv}}})
@@ -99,11 +108,12 @@ func TestVectorKeys_RecordedOverAnOldTableRunsAgain(t *testing.T) {
 	for _, pt := range report.Parts {
 		ran = append(ran, fmt.Sprintf("%s%v", pt.Record, pt.Changes))
 	}
-	got = fmt.Sprintf("refused=%v ran=%v %v rows=%s key=%v again=%d %v", errors.Is(refused, ErrLayerKeysMigrationRequired),
-		ran, err, vkRows(t, pv.DB(), "vec_artifacts"), vkKeyChanges(t, pv), len(again.Parts), againErr)
-	want = "refused=true ran=[vector-keys-1/acme[vector layers (1 assigned, 0 deleted) vector_rekey entries] vector-keys-1/globex[] " +
+	pgEntries, _ := p.ListVectorRekey(ctx, nil, 0)
+	got = fmt.Sprintf("refused=%v ran=%v %v rows=%s key=%v again=%d %v entries=%d", errors.Is(refused, ErrLayerKeysMigrationRequired),
+		ran, err, vkRows(t, pv.DB(), "vec_artifacts"), vkKeyChanges(t, pv), len(again.Parts), againErr, len(pgEntries))
+	want = "refused=true ran=[vector-keys-1/acme[vector layers (1 assigned, 0 deleted)] vector-keys-1/globex[] " +
 		"vector-keys-1/key[no-such-tenant: vector layers (0 assigned, 1 deleted) vec_artifacts key]] <nil> " +
-		"rows=acme org-defaults/finance/ap/pay-invoice@1.0.0 key=[] again=0 <nil>"
+		"rows=acme org-defaults/finance/ap/pay-invoice@1.0.0 key=[] again=0 <nil> entries=0"
 	if got != want {
 		t.Errorf("Postgres:\n%s\nwant:\n%s", got, want)
 	}

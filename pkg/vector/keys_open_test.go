@@ -68,11 +68,11 @@ func TestOpenSQLiteVecForKeys(t *testing.T) {
 // Spec: §13.4 (Key migrations) — the pgvector form of
 // TestOpenSQLiteVecForKeys, and an unreachable server fails the open.
 func TestOpenPgVectorForKeys(t *testing.T) {
-	if _, err := vector.OpenPgVectorForKeys("postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"); err == nil {
+	if _, err := vector.OpenPgVectorForKeys(context.Background(), "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"); err == nil {
 		t.Errorf("open on an unreachable server succeeded")
 	}
 	dsn := newPgVectorDatabase(t)
-	v, err := vector.OpenPgVectorForKeys(dsn)
+	v, err := vector.OpenPgVectorForKeys(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestOpenPgVectorForKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = v.Close()
-	v, err = vector.OpenPgVectorForKeys(dsn)
+	v, err = vector.OpenPgVectorForKeys(context.Background(), dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
