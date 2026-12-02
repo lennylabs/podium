@@ -256,3 +256,45 @@ func TestScopeSet_ResourceGrammar(t *testing.T) {
 		}
 	}
 }
+
+// Spec: §6.3.1 — a scope whose version part is a layer qualifier, in any
+// letter case, or holds a second "@" is malformed: it narrows and grants
+// nothing, in the named layer or any other, exactly as any other malformed
+// scope does. A valid grant beside it stays the whole surface, and the "1"
+// and "*" pins keep their meaning.
+func TestScopeSet_LayerQualifiedScopeNarrows(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		"podium:read:fin/*@layer:team-fin",
+		"podium:read:fin/*@Layer:team-fin",
+		"podium:load:fin/*@LAYER:team-fin",
+		"podium:read:fin/*@1.x@2",
+	} {
+		set := layer.ParseScopes([]string{raw})
+		if !set.Active() {
+			t.Errorf("%q: Active() = false, want narrowing", raw)
+		}
+		if set.AllowsRead("fin/pay") || set.AllowsRead("hr/doc") {
+			t.Errorf("%q: AllowsRead admitted an artifact", raw)
+		}
+		if set.AllowsLoad("fin/pay", "1.0.0") {
+			t.Errorf("%q: AllowsLoad admitted an artifact", raw)
+		}
+		if got := set.ReadGrants(); got != nil {
+			t.Errorf("%q: ReadGrants = %+v, want none", raw, got)
+		}
+	}
+	mixed := layer.ParseScopes([]string{"podium:read:hr/*", "podium:read:fin/*@layer:team-fin"})
+	if !mixed.AllowsRead("hr/doc") {
+		t.Errorf("the valid grant beside a layer-qualified one was dropped")
+	}
+	if mixed.AllowsRead("fin/pay") {
+		t.Errorf("the layer-qualified grant admitted its resource")
+	}
+	for _, raw := range []string{"podium:load:fin/*@1", "podium:load:fin/*@*"} {
+		set := layer.ParseScopes([]string{raw})
+		if !set.AllowsRead("fin/pay") || !set.AllowsLoad("fin/pay", "1.4.2") {
+			t.Errorf("%q: the pin no longer grants fin/pay at 1.4.2", raw)
+		}
+	}
+}
