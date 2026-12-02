@@ -8,13 +8,19 @@ import {
   describeHit,
   type StoredFields,
 } from "./search-fields";
+import {
+  mergeSearchIndex,
+  type SearchIndexPart,
+  type SearchManifest,
+  type SerializedIndex,
+} from "./search-index";
 import { processTerm } from "./search-terms";
 
 let index: MiniSearchType<StoredFields> | null = null;
 let loading: Promise<void> | null = null;
 
 /**
- * How long the index request may take before it is abandoned. A request that
+ * How long loading the index may take before it is abandoned. A request that
  * hangs would otherwise hold the shared load forever, and every later search
  * would wait on it instead of retrying. A timed-out load counts as failed.
  */
@@ -33,15 +39,16 @@ async function load(basePath: string): Promise<void> {
   if (index !== null) return;
   // The engine is fetched alongside the index rather than in the page bundle,
   // so neither delays the page's first render.
-  // The build writes the index under a hashed name and names it on the body,
-  // so the file is immutable and the fetch never returns a stale corpus.
+  // The build writes the manifest under a hashed name and names it on the
+  // body, and the manifest names the section files by their hashed names, so
+  // every file is immutable and no fetch returns a stale corpus.
   const url =
-    document.body.dataset["searchIndex"] ?? `${basePath}/assets/search-index.json`;
+    document.body.dataset["searchIndex"] ?? `${basePath}/assets/search-manifest.json`;
   const [{ default: MiniSearch }, serialized] = await Promise.all([
     import("minisearch"),
     fetchIndex(url),
   ]);
-  index = MiniSearch.loadJSON<StoredFields>(serialized, {
+  index = MiniSearch.loadJS<StoredFields>(serialized, {
     fields: SEARCH_FIELDS,
     storeFields: STORED_FIELDS,
     processTerm,
@@ -50,20 +57,37 @@ async function load(basePath: string): Promise<void> {
 }
 
 /**
- * Fetches the serialized index, abandoning the request after LOAD_TIMEOUT_MS.
- * The abort also covers reading the body, so a response that stalls midway
- * fails the same way as one that never starts.
+ * Fetches the manifest, then every section file at once, and reassembles the
+ * single index. Every query is ranked against the whole corpus
+ * (search-index.ts), so a search waits for all the section files rather than
+ * for the ones its results come from.
+ *
+ * The load is abandoned after LOAD_TIMEOUT_MS. The abort also covers reading
+ * the bodies, so a response that stalls midway fails the same way as one that
+ * never starts, and one failed file fails the whole load.
  */
-async function fetchIndex(url: string): Promise<string> {
+async function fetchIndex(manifestUrl: string): Promise<SerializedIndex> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), LOAD_TIMEOUT_MS);
   try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) throw new Error(`search index: HTTP ${response.status}`);
-    return await response.text();
+    const manifest = await fetchJson<SearchManifest>(manifestUrl, controller.signal);
+    // Section files are named relative to the manifest.
+    const base = new URL(manifestUrl, document.baseURI);
+    const parts = await Promise.all(
+      manifest.sections.map(({ file }) =>
+        fetchJson<SearchIndexPart>(new URL(file, base).href, controller.signal),
+      ),
+    );
+    return mergeSearchIndex(manifest, parts);
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+async function fetchJson<T>(url: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`search index: HTTP ${response.status}`);
+  return (await response.json()) as T;
 }
 
 /**
@@ -105,8 +129,8 @@ function savesData(): boolean {
 /**
  * Downloads the index when the page is idle, so the reader's first search does
  * not wait on it. The download waits for the load event and idle time, so it
- * does not compete with the page's own resources, and the content-hashed file
- * lets later pages reuse the cached copy. A browser that asks to save data
+ * does not compete with the page's own resources, and the content-hashed files
+ * let later pages reuse the cached copies. A browser that asks to save data
  * keeps the on-demand fetch.
  */
 function prefetchWhenIdle(basePath: string): void {

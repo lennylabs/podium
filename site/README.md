@@ -296,9 +296,9 @@ the same pair.
 ## Caching
 
 Every file the browser fetches by a fixed name is a file the browser can serve
-after it changes. The stylesheet, the client bundle, and the search index are
-written under a name containing a hash of their contents, so each is immutable
-and a page can reference the new one the moment it is built. The browser icons
+after it changes. The stylesheet, the client bundle, and the search index files
+are written under a name containing a hash of their contents, so each is
+immutable and a page can reference the new one the moment it is built. The browser icons
 keep fixed paths because a favicon is referenced by convention, so their links
 carry a version query taken from the icon bytes.
 
@@ -306,6 +306,29 @@ Pages themselves are served with a short max-age. The router fetches them with
 `cache: "no-cache"`, which revalidates against the server and costs a 304 when
 nothing changed, so a client navigation never renders a page the reader has
 already been told is stale.
+
+## Search index
+
+The build indexes every visible page once, with MiniSearch, and publishes the
+index as one file per top-level directory of `docs/` plus a manifest. Pages at
+the root of `docs/` share a file named `_top`. The page names the manifest in
+its `data-search-index` attribute, and the manifest names the section files.
+
+MiniSearch ranks with BM25, whose statistics cover the whole collection, so an
+index built over one section would score its documents on that section alone.
+Each section file is therefore a slice of the single index: the section's
+documents, their postings, and the position of each term in the single index.
+The manifest carries the collection-wide statistics. The browser fetches the
+manifest, then every section file at once, and reassembles the single index
+before it searches, so a query ranks the same as it did against one file.
+`src/client/search-index.ts` holds the format, and a test over the repository
+corpus compares the results of the reassembled index with the single index's.
+
+Each file has its own gzipped size budget in `src/build/config.ts`. A new
+top-level directory needs a budget before `npm run check` passes.
+
+Search runs only in the browser. Without JavaScript the search field returns no
+results, and every page remains reachable through the navigation tree.
 
 ## Moved pages
 
@@ -337,7 +360,8 @@ rewritten.
 unresolvable link, a link to a missing anchor, an unknown directive, a bad
 directive prop or container, a duplicate route, a page no navigation entry
 reaches, an image with no alt text, a heading outline that skips a level, an
-unknown code fence language, a search index over its size limit, and a text
+unknown code fence language, a search index file over its size limit or with no
+limit declared, and a text
 token that misses the WCAG AA contrast ratio on a surface it renders on.
 
 It also resolves every absolute `https://lennylabs.github.io/podium/...` URL in

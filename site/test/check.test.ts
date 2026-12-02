@@ -10,6 +10,7 @@ import {
   gzippedBytes,
   readThemes,
   runChecks,
+  searchIndexSizes,
   type CheckInput,
 } from "../src/build/check";
 import { SITE_DIR } from "../src/build/config";
@@ -79,7 +80,7 @@ function inputFor(overrides: Partial<CheckInput> & { config: SiteConfig }): Chec
     pages: [],
     nav: [] as NavNode[],
     index: indexFor([]),
-    searchIndexGzipBytes: 0,
+    searchIndexSizes: { manifest: 0, sections: [] },
     ...overrides,
   };
 }
@@ -172,30 +173,76 @@ describe("checkContrast", () => {
 });
 
 describe("checkSearchIndexSize", () => {
-  it("passes when the gzipped index is inside the limit", () => {
-    const config = configFor(scratchRepo(), "docs", { searchIndexLimitGzipBytes: 1024 });
+  const limits = {
+    searchManifestLimitGzipBytes: 2 * 1024,
+    searchSectionLimitsGzipBytes: { guide: 100 * 1024, reference: 50 * 1024 },
+  };
 
-    expect(runChecks(inputFor({ config, searchIndexGzipBytes: 1024 }))).toEqual([]);
+  function diagnostic(message: string) {
+    return { file: "site/src/build/config.ts", line: null, column: null, message };
+  }
+
+  it("passes when every file is inside its own limit", () => {
+    const config = configFor(scratchRepo(), "docs", limits);
+    const sizes = {
+      manifest: 2 * 1024,
+      sections: [
+        { name: "guide", gzipBytes: 100 * 1024 },
+        { name: "reference", gzipBytes: 50 * 1024 },
+      ],
+    };
+
+    expect(runChecks(inputFor({ config, searchIndexSizes: sizes }))).toEqual([]);
   });
 
-  it("fails when the gzipped index is over the limit", () => {
-    const config = configFor(scratchRepo(), "docs", {
-      searchIndexLimitGzipBytes: 600 * 1024,
-    });
+  it("holds each section to its own limit", () => {
+    const config = configFor(scratchRepo(), "docs", limits);
+    // The reference file is under the guide's limit and over its own.
+    const sizes = {
+      manifest: 1024,
+      sections: [
+        { name: "guide", gzipBytes: 90 * 1024 },
+        { name: "reference", gzipBytes: 70 * 1024 },
+      ],
+    };
 
-    const diagnostics = runChecks(
-      inputFor({ config, searchIndexGzipBytes: 700 * 1024 }),
-    );
-
-    expect(diagnostics).toEqual([
-      {
-        file: "site/src/build/search.ts",
-        line: null,
-        column: null,
-        message:
-          "the search index is 700kB gzipped, over the 600kB limit. Split it per section, or raise the limit deliberately",
-      },
+    expect(runChecks(inputFor({ config, searchIndexSizes: sizes }))).toEqual([
+      diagnostic(
+        'the search index for section "reference" is 70kB gzipped, over the 50kB limit. Split the section, or raise its limit deliberately',
+      ),
     ]);
+  });
+
+  it("fails for a section that declares no limit", () => {
+    const config = configFor(scratchRepo(), "docs", limits);
+    const sizes = { manifest: 1024, sections: [{ name: "new-section", gzipBytes: 1 }] };
+
+    expect(runChecks(inputFor({ config, searchIndexSizes: sizes }))).toEqual([
+      diagnostic(
+        'the search index for section "new-section" has no size limit. Add one to searchSectionLimitsGzipBytes',
+      ),
+    ]);
+  });
+
+  it("fails when the manifest is over its limit", () => {
+    const config = configFor(scratchRepo(), "docs", limits);
+    const sizes = { manifest: 3 * 1024, sections: [] };
+
+    expect(runChecks(inputFor({ config, searchIndexSizes: sizes }))).toEqual([
+      diagnostic("the search index manifest is 3kB gzipped, over the 2kB limit"),
+    ]);
+  });
+
+  it("measures each file of the published index", () => {
+    const files = {
+      manifest: { file: "search-manifest-0.json", contents: "{}" },
+      sections: [{ name: "guide", file: "search-index-guide-0.json", contents: "x".repeat(5000) }],
+    };
+
+    expect(searchIndexSizes(files)).toEqual({
+      manifest: gzippedBytes("{}"),
+      sections: [{ name: "guide", gzipBytes: gzippedBytes("x".repeat(5000)) }],
+    });
   });
 
   it("measures the index gzipped, which is what a reader downloads", () => {

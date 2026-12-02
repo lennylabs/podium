@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
+import type { SearchIndexFiles } from "./assets";
 import { SITE_DIR } from "./config";
 import type { RouteIndex } from "./content/links";
 import { flattenNav } from "./nav";
@@ -36,9 +37,25 @@ export type CheckInput = {
   pages: PageModel[];
   nav: NavNode[];
   index: RouteIndex;
-  /** Size of the serialized search index after gzip compression, in bytes. */
-  searchIndexGzipBytes: number;
+  /** Size of each search index file after gzip compression, in bytes. */
+  searchIndexSizes: SearchIndexSizes;
 };
+
+export type SearchIndexSizes = {
+  manifest: number;
+  sections: Array<{ name: string; gzipBytes: number }>;
+};
+
+/** Measures each search index file the way checkSearchIndexSize compares it. */
+export function searchIndexSizes(files: SearchIndexFiles): SearchIndexSizes {
+  return {
+    manifest: gzippedBytes(files.manifest.contents),
+    sections: files.sections.map(({ name, contents }) => ({
+      name,
+      gzipBytes: gzippedBytes(contents),
+    })),
+  };
+}
 
 /**
  * Rules that need the finished corpus rather than a single page. Page-level
@@ -145,16 +162,40 @@ export function gzippedBytes(text: string): number {
   return gzipSync(Buffer.from(text, "utf8")).length;
 }
 
+/**
+ * Holds every search index file to its own budget, so that no single file the
+ * search box downloads grows without a deliberate decision.
+ */
 function checkSearchIndexSize(input: CheckInput, diagnostics: BuildDiagnostic[]): void {
-  if (input.searchIndexGzipBytes <= input.config.searchIndexLimitGzipBytes) return;
-  diagnostics.push({
-    file: "site/src/build/search.ts",
-    line: null,
-    column: null,
-    message: `the search index is ${Math.round(input.searchIndexGzipBytes / 1024)}kB gzipped, over the ${Math.round(
-      input.config.searchIndexLimitGzipBytes / 1024,
-    )}kB limit. Split it per section, or raise the limit deliberately`,
-  });
+  const { config, searchIndexSizes: sizes } = input;
+  const report = (message: string): void => {
+    diagnostics.push({ file: "site/src/build/config.ts", line: null, column: null, message });
+  };
+  const kB = (bytes: number): number => Math.round(bytes / 1024);
+
+  if (sizes.manifest > config.searchManifestLimitGzipBytes) {
+    report(
+      `the search index manifest is ${kB(sizes.manifest)}kB gzipped, over the ${kB(
+        config.searchManifestLimitGzipBytes,
+      )}kB limit`,
+    );
+  }
+
+  for (const { name, gzipBytes } of sizes.sections) {
+    const limit = config.searchSectionLimitsGzipBytes[name];
+    if (limit === undefined) {
+      report(
+        `the search index for section "${name}" has no size limit. Add one to searchSectionLimitsGzipBytes`,
+      );
+      continue;
+    }
+    if (gzipBytes <= limit) continue;
+    report(
+      `the search index for section "${name}" is ${kB(gzipBytes)}kB gzipped, over the ${kB(
+        limit,
+      )}kB limit. Split the section, or raise its limit deliberately`,
+    );
+  }
 }
 
 /** Reads the declared token values for both themes out of the stylesheet. */

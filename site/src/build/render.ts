@@ -227,7 +227,7 @@ export type DocumentOptions = {
   stylesheets: string[];
   /** True when the page carries islands and its markup must be hydratable. */
   hydratable: boolean;
-  /** Hashed URL of the search index, read by the client before it fetches. */
+  /** Hashed URL of the search index manifest, read by the client before it fetches. */
   searchIndex: string;
   /** Stamp on the icon links, so a replaced icon is not served from cache. */
   iconVersion: string;

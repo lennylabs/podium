@@ -1,16 +1,58 @@
 import MiniSearch from "minisearch";
 import { describe, expect, it } from "vitest";
 
-import { buildSearchIndex, documentsFor } from "../src/build/search";
+import { searchIndexFiles } from "../src/build/assets";
+import {
+  buildSearchIndex,
+  documentsFor,
+  splitSearchIndex,
+  topLevelSection,
+} from "../src/build/search";
 import {
   SEARCH_FIELDS,
+  SEARCH_OPTIONS,
   STORED_FIELDS,
   describeHit,
   type StoredFields,
 } from "../src/client/search-fields";
+import {
+  mergeSearchIndex,
+  type SearchIndexPart,
+  type SearchManifest,
+  type SerializedIndex,
+} from "../src/client/search-index";
 import { processTerm } from "../src/client/search-terms";
 import type { PageModel } from "../src/build/types";
+import { configFor } from "./support/corpus";
 import { toHast } from "./support/hast";
+
+/** A configuration whose docs tree is docs/, the directory page() writes source paths under. */
+const CONFIG = configFor("/repo", "/repo/docs");
+
+const sectionOf = (model: PageModel): string => topLevelSection(CONFIG, model);
+
+const LOAD_OPTIONS = {
+  fields: SEARCH_FIELDS,
+  storeFields: STORED_FIELDS,
+  processTerm,
+  searchOptions: SEARCH_OPTIONS,
+};
+
+/**
+ * Publishes a split index the way the build does and reads it back the way
+ * the browser does: each file is serialized, parsed, and merged.
+ */
+function roundTrip(split: ReturnType<typeof splitSearchIndex>) {
+  const files = searchIndexFiles(split);
+  const manifest = JSON.parse(files.manifest.contents) as SearchManifest;
+  const parts = files.sections.map(
+    (file) => JSON.parse(file.contents) as SearchIndexPart,
+  );
+  expect(manifest.sections.map((entry) => entry.file)).toEqual(
+    files.sections.map((file) => file.file),
+  );
+  return { merged: mergeSearchIndex(manifest, parts), manifest, parts };
+}
 
 type PageOverrides = Omit<Partial<PageModel>, "body"> & { route: string; body: string };
 
@@ -150,14 +192,14 @@ describe("buildSearchIndex", () => {
   const sectionTitles = new Map([["/guide/index.html", "Guide"]]);
 
   it("indexes every visible page and excludes hidden ones", () => {
-    const index = buildSearchIndex(pages, sectionTitles);
+    const index = buildSearchIndex(pages, sectionTitles, sectionOf);
 
     expect(index.documentCount).toBe(3);
     expect(index.serialized).not.toContain("Secret");
   });
 
   it("serializes to JSON the browser can load", () => {
-    const parsed = JSON.parse(buildSearchIndex(pages, sectionTitles).serialized) as {
+    const parsed = JSON.parse(buildSearchIndex(pages, sectionTitles, sectionOf).serialized) as {
       documentCount: number;
     };
 
@@ -165,7 +207,7 @@ describe("buildSearchIndex", () => {
   });
 
   function load(): MiniSearch<StoredFields> {
-    return MiniSearch.loadJSON<StoredFields>(buildSearchIndex(pages, sectionTitles).serialized, {
+    return MiniSearch.loadJSON<StoredFields>(buildSearchIndex(pages, sectionTitles, sectionOf).serialized, {
       fields: SEARCH_FIELDS,
       storeFields: STORED_FIELDS,
       processTerm,
@@ -212,7 +254,7 @@ describe("buildSearchIndex", () => {
   });
 
   it("leaves function words out of the index and still matches a query that carries them", () => {
-    const serialized = buildSearchIndex(pages, sectionTitles).serialized;
+    const serialized = buildSearchIndex(pages, sectionTitles, sectionOf).serialized;
     const parsed = JSON.parse(serialized) as { index: [string, unknown][] };
     const terms = parsed.index.map(([term]) => term);
     const loaded = MiniSearch.loadJSON(serialized, {
@@ -229,7 +271,7 @@ describe("buildSearchIndex", () => {
   });
 
   it("names the section each entry belongs to", () => {
-    const serialized = buildSearchIndex(pages, sectionTitles).serialized;
+    const serialized = buildSearchIndex(pages, sectionTitles, sectionOf).serialized;
 
     expect(serialized).toContain("Guide");
   });
@@ -242,11 +284,204 @@ describe("buildSearchIndex", () => {
     });
 
     expect(documentsFor(orphan, "")[0]?.section).toBe("");
-    expect(buildSearchIndex([orphan], sectionTitles).documentCount).toBe(1);
+    expect(buildSearchIndex([orphan], sectionTitles, sectionOf).documentCount).toBe(1);
   });
 
   it("indexes nothing for an empty corpus", () => {
-    expect(buildSearchIndex([], sectionTitles).documentCount).toBe(0);
+    expect(buildSearchIndex([], sectionTitles, sectionOf).documentCount).toBe(0);
+  });
+});
+
+describe("topLevelSection", () => {
+  it("names the first directory under the docs tree", () => {
+    expect(sectionOf(page({ route: "/guide/install.html", body: "" }))).toBe("guide");
+    expect(sectionOf(page({ route: "/guide/deep/step.html", body: "" }))).toBe("guide");
+  });
+
+  it("puts a page at the root of the docs tree in the top-level section", () => {
+    expect(sectionOf(page({ route: "/overview.html", body: "" }))).toBe("_top");
+  });
+
+  it("follows the source file for a page published under a permalink", () => {
+    const moved = page({
+      route: "/elsewhere/v1.html",
+      sourcePath: "docs/guide/subjects/v1.md",
+      body: "",
+    });
+
+    expect(sectionOf(moved)).toBe("guide");
+  });
+});
+
+describe("the per-section search index", () => {
+  const sectionTitles = new Map([
+    ["/guide/index.html", "Guide"],
+    ["/reference/index.html", "Reference"],
+  ]);
+  const corpus = [
+    page({ route: "/overview.html", title: "Overview", body: "Podium signs artifacts.\n" }),
+    page({
+      route: "/guide/index.html",
+      title: "Guide",
+      body: "The guide covers signing and syncing.\n",
+    }),
+    page({
+      route: "/guide/install.html",
+      title: "Install",
+      sectionRoute: "/guide/index.html",
+      body: "## Requirements\n\nA machine running Linux.\n\n## Signing\n\nSign the podium binary.\n",
+    }),
+    page({
+      route: "/reference/cli.html",
+      title: "CLI",
+      sectionRoute: "/reference/index.html",
+      body: "## podium sync\n\nSyncs signed artifacts.\n\n## podium sign\n\nSigns an artifact.\n",
+    }),
+    page({
+      route: "/reference/hidden.html",
+      title: "Hidden",
+      hidden: true,
+      body: "Never indexed.\n",
+    }),
+  ];
+
+  const built = () => buildSearchIndex(corpus, sectionTitles, sectionOf);
+
+  it("writes one part per section, each holding only its own documents", () => {
+    const { split } = built();
+    const routes = (name: string): string[] =>
+      Object.values(split.parts.find((entry) => entry.name === name)?.part.documentIds ?? {});
+
+    expect(split.parts.map((entry) => entry.name)).toEqual(["_top", "guide", "reference"]);
+    expect(routes("_top")).toEqual(["/overview.html"]);
+    expect(routes("guide")).toEqual([
+      "/guide/index.html",
+      "/guide/install.html",
+      "/guide/install.html#requirements",
+      "/guide/install.html#signing",
+    ]);
+    expect(routes("reference")).toEqual([
+      "/reference/cli.html",
+      "/reference/cli.html#podium-sync",
+      "/reference/cli.html#podium-sign",
+    ]);
+  });
+
+  it("writes a term shared by several sections into each of their parts", () => {
+    const { split } = built();
+    const holders = split.parts
+      .filter(({ part }) => part.index.some(([term]) => term === "podium"))
+      .map(({ name }) => name);
+
+    expect(holders).toEqual(["_top", "guide", "reference"]);
+  });
+
+  it("keeps the collection-wide statistics in the manifest", () => {
+    const { serialized, split } = built();
+    const single = JSON.parse(serialized) as SerializedIndex;
+
+    expect(split.manifest.termCount).toBe(single.index.length);
+    expect(split.manifest.stats).toEqual({
+      documentCount: single.documentCount,
+      nextId: single.nextId,
+      fieldIds: single.fieldIds,
+      averageFieldLength: single.averageFieldLength,
+      dirtCount: single.dirtCount,
+      serializationVersion: single.serializationVersion,
+    });
+  });
+
+  it("reassembles into the single index, term order included", () => {
+    const { serialized, split } = built();
+    const single = JSON.parse(serialized) as SerializedIndex;
+    const { merged } = roundTrip(split);
+
+    expect(merged).toEqual(single);
+    expect(merged.index.map(([term]) => term)).toEqual(single.index.map(([term]) => term));
+  });
+
+  it("ranks every query exactly as the single index does", () => {
+    const { serialized, split } = built();
+    const { merged } = roundTrip(split);
+    const before = MiniSearch.loadJSON<StoredFields>(serialized, LOAD_OPTIONS);
+    const after = MiniSearch.loadJS<StoredFields>(merged, LOAD_OPTIONS);
+
+    for (const query of ["podium", "sign", "sig", "signing linux", "artifcts", "sync", "x"]) {
+      expect(after.search(query)).toEqual(before.search(query));
+    }
+    expect(after.search("sign").length).toBeGreaterThan(2);
+    expect(after.getStoredFields("/guide/install.html")).toEqual(
+      before.getStoredFields("/guide/install.html"),
+    );
+  });
+
+  it("refuses an index whose postings name a document it does not hold", () => {
+    const single = JSON.parse(built().serialized) as SerializedIndex;
+    single.index[0]![1][0] = { 999: 1 };
+
+    expect(() => splitSearchIndex(single, () => "guide")).toThrow(
+      /a posting names unknown document 999/,
+    );
+  });
+
+  it("reassembles an empty index", () => {
+    const { serialized, split } = buildSearchIndex([], sectionTitles, sectionOf);
+    const { merged } = roundTrip(split);
+
+    expect(split.parts).toEqual([]);
+    expect(merged).toEqual(JSON.parse(serialized));
+  });
+});
+
+describe("mergeSearchIndex", () => {
+  function pieces(): { manifest: SearchManifest; parts: SearchIndexPart[] } {
+    const { serialized, split } = buildSearchIndex(
+      [
+        page({ route: "/a/one.html", title: "One", body: "Shared alpha.\n" }),
+        page({ route: "/b/two.html", title: "Two", body: "Shared beta.\n" }),
+      ],
+      new Map(),
+      sectionOf,
+    );
+    const { manifest, parts } = roundTrip(split);
+    return { manifest, parts };
+  }
+
+  it("refuses a manifest written for another serialization version", () => {
+    const { manifest, parts } = pieces();
+    manifest.stats.serializationVersion = 1;
+
+    expect(() => mergeSearchIndex(manifest, parts)).toThrow(/serialization version 1 is not 2/);
+  });
+
+  it("refuses to return an index with a section missing", () => {
+    const { manifest, parts } = pieces();
+
+    expect(() => mergeSearchIndex(manifest, parts.slice(1))).toThrow(
+      /no section file holds term/,
+    );
+  });
+
+  it("refuses a part that places a term outside the index", () => {
+    const { manifest, parts } = pieces();
+    parts[0]!.gaps[0] = manifest.termCount + 1;
+
+    expect(() => mergeSearchIndex(manifest, parts)).toThrow(/outside the index/);
+  });
+
+  it("refuses a part with fewer positions than terms", () => {
+    const { manifest, parts } = pieces();
+    parts[0]!.gaps.pop();
+
+    expect(() => mergeSearchIndex(manifest, parts)).toThrow(/outside the index/);
+  });
+
+  it("refuses parts that disagree on the term at a position", () => {
+    const { manifest, parts } = pieces();
+    const shared = parts[1]!.index.findIndex(([term]) => term === "shared");
+    parts[1]!.index[shared]![0] = "other";
+
+    expect(() => mergeSearchIndex(manifest, parts)).toThrow(/disagree on term/);
   });
 });
 

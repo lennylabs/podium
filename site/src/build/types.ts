@@ -64,6 +64,13 @@ export type NavNode = {
   children: NavNode[];
 };
 
+/**
+ * The search index section of the pages at the root of the documentation
+ * tree. Discovery skips every entry whose name starts with an underscore, so
+ * no documentation directory carries this name.
+ */
+export const TOP_LEVEL_SECTION = "_top";
+
 export type SiteConfig = {
   /** Absolute origin, no trailing slash. */
   siteUrl: string;
@@ -81,10 +88,16 @@ export type SiteConfig = {
   /** Version string shown in the version pill. */
   version: string;
   /**
-   * Failure threshold for the serialized search index after gzip compression,
+   * Failure threshold for the search index manifest after gzip compression,
    * in bytes. The compressed size is what a reader downloads.
    */
-  searchIndexLimitGzipBytes: number;
+  searchManifestLimitGzipBytes: number;
+  /**
+   * Failure threshold for each section's search index file after gzip
+   * compression, in bytes, keyed by the section name (search.ts
+   * topLevelSection). A section with no entry fails the check.
+   */
+  searchSectionLimitsGzipBytes: Record<string, number>;
 };
 
 export type BuildDiagnostic = {

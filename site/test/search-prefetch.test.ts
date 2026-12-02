@@ -2,21 +2,51 @@
 import MiniSearch from "minisearch";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { searchIndexFiles } from "../src/build/assets";
+import { splitSearchIndex } from "../src/build/search";
 import { SEARCH_FIELDS, STORED_FIELDS, SEARCH_OPTIONS } from "../src/client/search-fields";
 import { processTerm } from "../src/client/search-terms";
 
-const INDEX_URL = "/base/assets/search-index-test.json";
+const OPTIONS = {
+  fields: SEARCH_FIELDS,
+  storeFields: STORED_FIELDS,
+  processTerm,
+  searchOptions: SEARCH_OPTIONS,
+};
 
-/** A serialized index holding one page, in the form the build writes. */
-function serializedIndex(): string {
-  const index = new MiniSearch({
-    fields: SEARCH_FIELDS,
-    storeFields: STORED_FIELDS,
-    processTerm,
-    searchOptions: SEARCH_OPTIONS,
-  });
-  index.add({ id: "/install.html", page: "Install", title: "Install", text: "Install the podium binary." });
-  return JSON.stringify(index.toJSON());
+/** A single index over two pages in different sections. */
+function singleIndex(): MiniSearch {
+  const index = new MiniSearch(OPTIONS);
+  index.add({ id: "/guide/install.html", page: "Install", title: "Install", text: "Install the podium binary." });
+  index.add({ id: "/reference/cli.html", page: "CLI", title: "CLI", text: "Podium commands and podium flags." });
+  return index;
+}
+
+/** The index published as the build publishes it: a manifest and a file per section. */
+const FILES = searchIndexFiles(
+  splitSearchIndex(singleIndex().toJSON(), (id) => (id.startsWith("/guide/") ? "guide" : "reference")),
+);
+
+const INDEX_URL = `/base/assets/${FILES.manifest.file}`;
+const SECTION_PATHS = FILES.sections.map((file) => `/base/assets/${file.file}`);
+
+/** Answers a request for one of the published files, and 404 for anything else. */
+function serve(url: string): Response {
+  const path = new URL(url, document.baseURI).pathname;
+  if (path === INDEX_URL) return new Response(FILES.manifest.contents, { status: 200 });
+  const section = FILES.sections.find((file) => path === `/base/assets/${file.file}`);
+  if (section !== undefined) return new Response(section.contents, { status: 200 });
+  return new Response("missing", { status: 404 });
+}
+
+/** The paths requested so far, in request order. */
+function fetchedPaths(): string[] {
+  return fetchMock.mock.calls.map(([url]) => new URL(String(url), document.baseURI).pathname);
+}
+
+/** How many loads have started: each load fetches the manifest once. */
+function manifestFetches(): number {
+  return fetchedPaths().filter((path) => path === INDEX_URL).length;
 }
 
 /** Loads a fresh copy of the module, so its index and loading state start empty. */
@@ -36,7 +66,7 @@ beforeEach(() => {
     idle.push(task);
     return idle.length;
   });
-  fetchMock = vi.fn(async () => new Response(serializedIndex(), { status: 200 }));
+  fetchMock = vi.fn(async (url: string) => serve(url));
   vi.stubGlobal("fetch", fetchMock);
 });
 
@@ -66,9 +96,9 @@ function resultsText(): string {
   return document.querySelector("[data-search-results]")?.textContent ?? "";
 }
 
-/** A response holding the one-page index. */
+/** A response holding the manifest. */
 function indexResponse(): Response {
-  return new Response(serializedIndex(), { status: 200 });
+  return serve(INDEX_URL);
 }
 
 /** A fetch that never answers and rejects only when its signal aborts. */
@@ -94,8 +124,68 @@ describe("search index prefetch", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(idle).toHaveLength(1);
     await runIdle();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(manifestFetches()).toBe(1);
     expect(fetchMock.mock.calls[0]?.[0]).toBe(INDEX_URL);
+    // The manifest names the section files relative to itself, so they are
+    // requested under the same path prefix.
+    await vi.waitFor(() => expect(fetchedPaths()).toEqual([INDEX_URL, ...SECTION_PATHS]));
+  });
+
+  it("requests every section file at once after the manifest", async () => {
+    const pending: Array<() => void> = [];
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === INDEX_URL) return serve(url);
+      return new Promise<Response>((resolve) => pending.push(() => resolve(serve(url))));
+    });
+    const mountSearch = await freshMountSearch();
+    mountSearch("/base");
+    openSearch();
+    typeQuery("podium");
+
+    // Both section requests are in flight before either answers.
+    await vi.waitFor(() => expect(pending).toHaveLength(SECTION_PATHS.length));
+    expect(resultsText()).toBe("");
+
+    for (const release of pending) release();
+    await vi.waitFor(() => expect(resultsText()).toContain("CLI"));
+  });
+
+  it("ranks results from different sections against each other as the single index does", async () => {
+    const mountSearch = await freshMountSearch();
+    mountSearch("/base");
+    openSearch();
+    typeQuery("podium");
+
+    const expected = singleIndex()
+      .search("podium")
+      .map((hit) => hit["title"] as string);
+    expect(expected).toEqual(["CLI", "Install"]);
+    await vi.waitFor(() => {
+      const titles = [...document.querySelectorAll(".search-result-title")].map(
+        (node) => node.textContent,
+      );
+      expect(titles).toEqual(expected);
+    });
+  });
+
+  it("fails the load when one section file fails, and retries every file on the next query", async () => {
+    const failing = `/base/assets/${FILES.sections[1]!.file}`;
+    let failures = 1;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (new URL(url, document.baseURI).pathname === failing && failures-- > 0) {
+        return new Response("unavailable", { status: 503 });
+      }
+      return serve(url);
+    });
+    const mountSearch = await freshMountSearch();
+    mountSearch("/base");
+    openSearch();
+    await vi.waitFor(() => expect(resultsText()).toContain("Search could not load"));
+
+    typeQuery("install");
+    await vi.waitFor(() => expect(resultsText()).toContain("Install"));
+    expect(manifestFetches()).toBe(2);
+    expect(fetchedPaths().filter((path) => path === failing)).toHaveLength(2);
   });
 
   it("does not download the index again when the reader then opens search", async () => {
@@ -110,7 +200,8 @@ describe("search index prefetch", () => {
     await vi.waitFor(() =>
       expect(document.querySelector("[data-search-results]")?.textContent).toContain("Install"),
     );
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(manifestFetches()).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1 + SECTION_PATHS.length);
   });
 
   it("retries on the next interaction after a failed prefetch", async () => {
@@ -118,9 +209,9 @@ describe("search index prefetch", () => {
     const mountSearch = await freshMountSearch();
     mountSearch("/base");
     await runIdle();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(manifestFetches()).toBe(1);
     document.querySelector<HTMLInputElement>("[data-search-input]")?.dispatchEvent(new Event("focus"));
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(manifestFetches()).toBe(2));
   });
 
   it("shares the in-flight prefetch when the reader opens search before it finishes", async () => {
@@ -134,15 +225,15 @@ describe("search index prefetch", () => {
     const mountSearch = await freshMountSearch();
     mountSearch("/base");
     for (const task of idle.splice(0)) task();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(manifestFetches()).toBe(1);
 
     openSearch();
     typeQuery("install");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(manifestFetches()).toBe(1);
 
     release();
     await vi.waitFor(() => expect(resultsText()).toContain("Install"));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(manifestFetches()).toBe(1);
   });
 
   it("waits for the load event when the page is still loading", async () => {
@@ -159,7 +250,7 @@ describe("search index prefetch", () => {
     expect(idle).toHaveLength(1);
 
     await runIdle();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(manifestFetches()).toBe(1);
   });
 
   it("shows a message after a failed load and retries when the reader types", async () => {
@@ -169,15 +260,15 @@ describe("search index prefetch", () => {
     const mountSearch = await freshMountSearch();
     mountSearch("/base");
     await runIdle();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(manifestFetches()).toBe(1);
 
     openSearch();
     await vi.waitFor(() => expect(resultsText()).toContain("Search could not load"));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(manifestFetches()).toBe(2);
 
     typeQuery("install");
     await vi.waitFor(() => expect(resultsText()).toContain("Install"));
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(manifestFetches()).toBe(3);
     expect(resultsText()).not.toContain("Search could not load");
   });
 
@@ -187,7 +278,7 @@ describe("search index prefetch", () => {
     const mountSearch = await freshMountSearch();
     mountSearch("/base");
     openSearch();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(manifestFetches()).toBe(1);
     const signal = (fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.signal;
     expect(signal).toBeDefined();
 
@@ -201,7 +292,7 @@ describe("search index prefetch", () => {
 
     typeQuery("install");
     await vi.waitFor(() => expect(resultsText()).toContain("Install"));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(manifestFetches()).toBe(2);
   });
 
   it("keeps the on-demand fetch when the browser asks to save data", async () => {
@@ -211,7 +302,7 @@ describe("search index prefetch", () => {
     expect(idle).toHaveLength(0);
     expect(fetchMock).not.toHaveBeenCalled();
     document.querySelector<HTMLInputElement>("[data-search-input]")?.dispatchEvent(new Event("focus"));
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(manifestFetches()).toBe(1));
   });
 
   it("waits a fixed delay when the browser has no requestIdleCallback", async () => {
@@ -227,7 +318,7 @@ describe("search index prefetch", () => {
       vi.advanceTimersByTime(1999);
       expect(fetchMock).not.toHaveBeenCalled();
       vi.advanceTimersByTime(1);
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(manifestFetches()).toBe(1);
     } finally {
       vi.useRealTimers();
     }

@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import type { SearchManifest } from "../client/search-index";
 import { SITE_DIR } from "./config";
+import type { SplitSearchIndex } from "./search";
 import type { SiteConfig, StaticFile } from "./types";
 
 /** Weights the design uses, per family. Copying only these keeps the site small. */
@@ -91,18 +93,46 @@ export function emitStylesheet(config: SiteConfig, fontCss: string): string {
   return `${config.basePath}/assets/${name}`;
 }
 
+/** A search index file: its name under assets/ and its contents. */
+export type SearchIndexFile = { file: string; contents: string };
+
+/** The files the search index is published as. */
+export type SearchIndexFiles = {
+  manifest: SearchIndexFile;
+  sections: Array<SearchIndexFile & { name: string }>;
+};
+
 /**
- * Writes the prebuilt search index under a hashed name.
+ * Serializes the split search index and names each file after its contents.
  *
- * The name changes with the contents, so the file can be cached indefinitely
+ * The name changes with the contents, so a file can be cached indefinitely
  * and a reader never searches a stale corpus. A fixed name is served from the
  * browser's cache until it expires, which shows results for pages that have
- * since been renamed or removed.
+ * since been renamed or removed. The manifest names the section files, so its
+ * own name changes whenever any section's does.
  */
-export function emitSearchIndex(config: SiteConfig, serialized: string): string {
-  const name = `search-index-${hash(serialized)}.json`;
-  writeFile(join(config.outDir, "assets", name), serialized);
-  return `${config.basePath}/assets/${name}`;
+export function searchIndexFiles(split: SplitSearchIndex): SearchIndexFiles {
+  const sections = split.parts.map(({ name, part }) => {
+    const contents = JSON.stringify(part);
+    return { name, file: `search-index-${name}-${hash(contents)}.json`, contents };
+  });
+  const manifest: SearchManifest = {
+    ...split.manifest,
+    sections: sections.map(({ name, file }) => ({ name, file })),
+  };
+  const contents = JSON.stringify(manifest);
+  return {
+    manifest: { file: `search-manifest-${hash(contents)}.json`, contents },
+    sections,
+  };
+}
+
+/** Writes the search index files and returns the manifest's URL, which the page names. */
+export function emitSearchIndex(config: SiteConfig, files: SearchIndexFiles): string {
+  for (const file of [files.manifest, ...files.sections]) {
+    writeFile(join(config.outDir, "assets", file.file), file.contents);
+  }
+  return `${config.basePath}/assets/${files.manifest.file}`;
 }
 
 /**

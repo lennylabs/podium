@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { disposeHighlighter } from "../src/build/content/highlight";
 import { buildCorpus, type BuiltCorpus } from "../src/build/content/pipeline";
 import { buildNav, flattenNav } from "../src/build/nav";
-import { buildSearchIndex } from "../src/build/search";
+import { buildSearchIndex, topLevelSection } from "../src/build/search";
 import {
   defineIsland,
   type IslandRegistry,
@@ -282,10 +282,33 @@ describe("buildCorpus over the fixture corpus", () => {
 
   it("indexes every visible page and its sections for search", () => {
     const sectionTitles = new Map(corpus.pages.map((page) => [page.route, page.title]));
-    const index = buildSearchIndex(corpus.pages, sectionTitles);
+    const index = buildSearchIndex(corpus.pages, sectionTitles, (page) =>
+      topLevelSection(config, page),
+    );
 
     expect(index.documentCount).toBeGreaterThan(corpus.pages.length - 1);
     expect(index.serialized).not.toContain("Hidden note");
+  });
+
+  it("divides the index by the top-level directory of each page's source", () => {
+    const sectionTitles = new Map(corpus.pages.map((page) => [page.route, page.title]));
+    const { split } = buildSearchIndex(corpus.pages, sectionTitles, (page) =>
+      topLevelSection(config, page),
+    );
+    const routesOf = (name: string): string[] => {
+      const part = split.parts.find((entry) => entry.name === name)?.part;
+      const ids = Object.values(part?.documentIds ?? {}) as string[];
+      return [...new Set(ids.map((id) => id.split("#")[0] ?? id))].sort();
+    };
+
+    expect(split.parts.map((entry) => entry.name).sort()).toEqual(["_top", "guide", "reference"]);
+    expect(routesOf("guide")).toEqual([
+      "/guide/index.html",
+      "/guide/install.html",
+      "/guide/tabs.html",
+    ]);
+    expect(routesOf("reference")).toEqual(["/reference/cli.html", "/reference/index.html"]);
+    expect(routesOf("_top")).toEqual(["/overview.html"]);
   });
 });
 

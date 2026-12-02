@@ -10,9 +10,12 @@ import {
   emitStylesheet,
   ensureDir,
   iconVersion,
+  searchIndexFiles,
   writeFile,
 } from "../src/build/assets";
 import { SITE_DIR } from "../src/build/config";
+import type { SplitSearchIndex } from "../src/build/search";
+import type { SearchIndexPart, SearchManifest } from "../src/client/search-index";
 import { configFor } from "./support/corpus";
 
 const TEMP_ROOT = resolve(SITE_DIR, "test/.tmp");
@@ -156,27 +159,77 @@ describe("copyStatics", () => {
   });
 });
 
-describe("emitSearchIndex", () => {
-  it("names the file after its contents so a stale index is never served", () => {
-    const root = scratch();
-    const config = configFor(root, join(root, "docs"));
+/** A split index with two sections, each holding one document. */
+function split(guideText: string): SplitSearchIndex {
+  const part = (id: string, term: string, position: number): SearchIndexPart => ({
+    documentIds: { [position]: id },
+    fieldLength: { [position]: [1] },
+    storedFields: { [position]: {} },
+    index: [[term, { 0: { [position]: 1 } }]],
+    gaps: [position + 1],
+  });
+  return {
+    manifest: {
+      stats: {
+        documentCount: 2,
+        nextId: 2,
+        fieldIds: { text: 0 },
+        averageFieldLength: [1],
+        dirtCount: 0,
+        serializationVersion: 2,
+      },
+      termCount: 2,
+    },
+    parts: [
+      { name: "guide", part: part("/guide/a.html", guideText, 0) },
+      { name: "reference", part: part("/reference/b.html", "beta", 1) },
+    ],
+  };
+}
 
-    const first = emitSearchIndex(config, '{"a":1}');
-    const again = emitSearchIndex(config, '{"a":1}');
-    const changed = emitSearchIndex(config, '{"a":2}');
+describe("searchIndexFiles", () => {
+  it("names each file after its contents so a stale index is never served", () => {
+    const first = searchIndexFiles(split("alpha"));
+    const again = searchIndexFiles(split("alpha"));
+    const changed = searchIndexFiles(split("gamma"));
 
-    expect(first).toBe(again);
-    expect(changed).not.toBe(first);
-    expect(first).toMatch(/^\/assets\/search-index-[0-9a-f]{8}\.json$/);
+    expect(first).toEqual(again);
+    expect(first.manifest.file).toMatch(/^search-manifest-[0-9a-f]{8}\.json$/);
+    expect(first.sections.map((file) => file.file)).toEqual([
+      expect.stringMatching(/^search-index-guide-[0-9a-f]{8}\.json$/),
+      expect.stringMatching(/^search-index-reference-[0-9a-f]{8}\.json$/),
+    ]);
+    // A change to one section renames that section's file and the manifest,
+    // and leaves the other section's file, which a browser may have cached.
+    expect(changed.sections[0]?.file).not.toBe(first.sections[0]?.file);
+    expect(changed.sections[1]?.file).toBe(first.sections[1]?.file);
+    expect(changed.manifest.file).not.toBe(first.manifest.file);
   });
 
-  it("writes the serialized index at the URL it returns", () => {
+  it("lists every section file in the manifest by its name relative to the manifest", () => {
+    const files = searchIndexFiles(split("alpha"));
+    const manifest = JSON.parse(files.manifest.contents) as SearchManifest;
+
+    expect(manifest.sections).toEqual(
+      files.sections.map(({ name, file }) => ({ name, file })),
+    );
+    expect(manifest.termCount).toBe(2);
+    expect(manifest.stats.documentCount).toBe(2);
+  });
+});
+
+describe("emitSearchIndex", () => {
+  it("writes every file under assets/ and returns the manifest's URL", () => {
     const root = scratch();
-    const config = configFor(root, join(root, "docs"));
+    const config = configFor(root, join(root, "docs"), { basePath: "/base" });
+    const files = searchIndexFiles(split("alpha"));
 
-    const url = emitSearchIndex(config, '{"documentCount":3}');
+    const url = emitSearchIndex(config, files);
 
-    expect(readFileSync(join(config.outDir, url), "utf8")).toBe('{"documentCount":3}');
+    expect(url).toBe(`/base/assets/${files.manifest.file}`);
+    for (const file of [files.manifest, ...files.sections]) {
+      expect(readFileSync(join(config.outDir, "assets", file.file), "utf8")).toBe(file.contents);
+    }
   });
 });
 

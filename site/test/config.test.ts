@@ -98,14 +98,24 @@ describe("loadConfig", () => {
     expect(loadConfig({ repoRoot: root }).version).toBe("9.9.9");
   });
 
-  // The threshold is measured on the gzip-compressed index, which is what a
-  // reader downloads. It is pinned here so that it is raised deliberately
+  // The thresholds are measured on the gzip-compressed files, which is what a
+  // reader downloads. They are pinned here so that each is raised deliberately
   // rather than nudged upward whenever a documentation change fails the gate.
-  // Reaching it is the signal to split the index per section.
-  it("declares a failure threshold for the serialized search index", () => {
-    expect(
-      loadConfig({ repoRoot: REPO_ROOT, version: "0.0.0-test" }).searchIndexLimitGzipBytes,
-    ).toBe(288 * 1024);
+  it("declares a failure threshold for each search index file", () => {
+    const config = loadConfig({ repoRoot: REPO_ROOT, version: "0.0.0-test" });
+
+    expect(config.searchManifestLimitGzipBytes).toBe(2 * 1024);
+    expect(config.searchSectionLimitsGzipBytes).toEqual({
+      deployment: 135 * 1024,
+      reference: 72 * 1024,
+      "signing-and-attestation": 44 * 1024,
+      consuming: 31 * 1024,
+      authoring: 31 * 1024,
+      about: 29 * 1024,
+      "getting-started": 21 * 1024,
+      managing: 20 * 1024,
+      _top: 7 * 1024,
+    });
   });
 });
 

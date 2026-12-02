@@ -14,16 +14,18 @@ import {
   emitSearchIndex,
   emitStylesheet,
   iconVersion,
+  searchIndexFiles,
   writeFile,
+  type SearchIndexFiles,
 } from "./assets";
-import { gzippedBytes, runChecks } from "./check";
+import { runChecks, searchIndexSizes } from "./check";
 import { SITE_DIR, loadConfig } from "./config";
 import { buildCorpus } from "./content/pipeline";
 import { disposeHighlighter } from "./content/highlight";
 import { buildNav, flattenNav, neighbours } from "./nav";
 import { renderBody, renderDocument, resolveIslandComponents } from "./render";
 import { renderRedirect } from "./redirects";
-import { buildSearchIndex } from "./search";
+import { buildSearchIndex, topLevelSection } from "./search";
 import { BuildError, type BuildDiagnostic, type NavNode, type PageModel, type SiteConfig } from "./types";
 
 type Command = "build" | "check" | "dev";
@@ -56,7 +58,7 @@ async function assemble(config: SiteConfig): Promise<{
   index: Awaited<ReturnType<typeof buildCorpus>>["index"];
   statics: Awaited<ReturnType<typeof buildCorpus>>["statics"];
   redirects: Awaited<ReturnType<typeof buildCorpus>>["redirects"];
-  search: { serialized: string; documentCount: number };
+  searchFiles: SearchIndexFiles;
 }> {
   const diagnostics: BuildDiagnostic[] = [...validateRegistry(registry)];
 
@@ -68,7 +70,9 @@ async function assemble(config: SiteConfig): Promise<{
   const sectionTitles = new Map<string, string>();
   for (const page of corpus.pages) sectionTitles.set(page.route, page.title);
 
-  const search = buildSearchIndex(corpus.pages, sectionTitles);
+  const search = buildSearchIndex(corpus.pages, sectionTitles, (page) =>
+    topLevelSection(config, page),
+  );
 
   return {
     pages: corpus.pages,
@@ -77,7 +81,7 @@ async function assemble(config: SiteConfig): Promise<{
     index: corpus.index,
     statics: corpus.statics,
     redirects: corpus.redirects,
-    search,
+    searchFiles: searchIndexFiles(search.split),
   };
 }
 
@@ -95,7 +99,7 @@ async function runCheck(config: SiteConfig): Promise<void> {
       pages: assembled.pages,
       nav: assembled.nav,
       index: assembled.index,
-      searchIndexGzipBytes: gzippedBytes(assembled.search.serialized),
+      searchIndexSizes: searchIndexSizes(assembled.searchFiles),
     }),
   ];
   report(diagnostics);
@@ -113,7 +117,7 @@ async function runBuild(config: SiteConfig): Promise<void> {
       pages: assembled.pages,
       nav: assembled.nav,
       index: assembled.index,
-      searchIndexGzipBytes: gzippedBytes(assembled.search.serialized),
+      searchIndexSizes: searchIndexSizes(assembled.searchFiles),
     }),
   ];
   report(diagnostics);
@@ -124,7 +128,7 @@ async function runBuild(config: SiteConfig): Promise<void> {
   const stylesheet = emitStylesheet(config, fontCss);
   // Both are hashed over their own bytes, so a page can be cached until one of
   // them actually changes.
-  const searchIndex = emitSearchIndex(config, assembled.search.serialized);
+  const searchIndex = emitSearchIndex(config, assembled.searchFiles);
   const icons = iconVersion(config, [
     "docs/assets/logo/podium-mark-light.svg",
     "docs/assets/logo/podium-mark-dark.svg",
