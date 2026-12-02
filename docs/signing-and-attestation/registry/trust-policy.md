@@ -226,6 +226,8 @@ A registration or an update whose policy breaks one of these rules is refused wi
 
 An update that changes no trust member does not re-check the stored policy, so a policy whose instance was later removed from `registry.yaml` does not block an unrelated update. A layer whose empty mode `PODIUM_LAYER_TRUST_DEFAULT` resolves to `warn` or `require` and that has no requirement is logged as a warning at each start.
 
+A policy refused because it does not meet the [tenant trust floor](tenant-floor) is refused with a message that names the floor condition. A tenant admin reads the floor, and every layer whose policy it makes invalid with its reasons, through the [trust floor read](tenant-floor#read-the-floor).
+
 ### Who can change the policy
 
 Changing the policy of an admin-defined layer requires the tenant `admin` role, and the owner of a user-defined layer changes its own. A change is recorded on the layer's audit event with the previous and the new policy. [Trust policy updates](../../reference/cli#trust-policy-updates) in the CLI reference states how `podium layer update` replaces or keeps each member.

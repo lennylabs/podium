@@ -262,7 +262,7 @@ The registry evaluates the admin-only-fields rule after the other layer authoriz
 
 The web UI reads the caller's own capabilities from the session posture read, `GET /v1/ui/session`. The response reports `layer_capabilities.manage_any_layer` and `email` for the requesting caller alone. The [HTTP API reference](../../reference/http-api#session-posture) documents the body.
 
-- `manage_any_layer` covers a write on a layer the caller does not own, and every operation the local-source rule governs.
+- `manage_any_layer` covers a write on a layer the caller does not own, every operation the local-source rule governs, and the [trust floor read](../../reference/http-api#read-the-trust-floor), which admits exactly the callers for whom the member is true.
 - The web UI renders a layer write control only where `manage_any_layer`, together with the target layer's class, stored owner, source type, and stored filesystem path, settles that the layer rules admit this caller on that operation.
 - On a multi-tenant registry, the value reports the admin role in the tenant that the caller's organization selects. It is false for a caller whose organization selects no tenant.
 - Such a caller's layer requests are refused with `401 auth.tenant_unknown` when the registry rejects that caller with that code on its other endpoints. Any other such caller lists no layers.
