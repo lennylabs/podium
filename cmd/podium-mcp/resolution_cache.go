@@ -1134,17 +1134,16 @@ func (s *mcpServer) loadCopyFromCache(contentHash, layerRef, idHint, deliveryHas
 	return resp, nil
 }
 
-// readDeliveryFiles reads the per-ID delivery files putDelivery wrote in dir.
-// The id file, the served document, the body, the delivery hash, the artifact
-// revision, the version, and the type are required, and the id file must hold
-// id verbatim; the signature and sensitivity files read as empty when absent.
-// A record cached before the artifact_revision, version, or type file existed
-// is therefore a miss, because its delivery check would frame an empty value.
+// readDeliveryFiles reads the record putDelivery published in dir. Every
+// file the writer writes is required, so a record that a writer is removing,
+// or that a writer stopped while removing, is a miss rather than a record
+// with an empty value that its delivery check would refuse. The id file must
+// hold id verbatim.
 //
 // Spec: §6.5, §6.6, §4.7.10
 func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 	required := map[string]string{}
-	for _, name := range []string{"record_version", "id", "frontmatter", "body", "delivery_hash", "artifact_revision", "version", "type"} {
+	for _, name := range recordFileNames {
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return deliveryFiles{}, fmt.Errorf("delivery %s: %w", name, err)
@@ -1157,10 +1156,6 @@ func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 	if required["delivery_hash"] == "" {
 		return deliveryFiles{}, errors.New("delivery record carries no delivery hash")
 	}
-	optional := func(name string) string {
-		b, _ := os.ReadFile(filepath.Join(dir, name))
-		return string(b)
-	}
 	recordVersion, err := strconv.Atoi(required["record_version"])
 	if err != nil || (recordVersion != version.DeliveryRecordV2 && recordVersion != version.DeliveryRecordV3) {
 		return deliveryFiles{}, fmt.Errorf("delivery record_version %q is not 2 or 3", required["record_version"])
@@ -1170,7 +1165,7 @@ func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 	// and is never read from the directory.
 	layer := ""
 	if recordVersion == version.DeliveryRecordV3 {
-		layer = optional("layer")
+		layer = required["layer"]
 	}
 	return deliveryFiles{
 		RecordVersion:     recordVersion,
@@ -1178,12 +1173,12 @@ func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 		Frontmatter:       required["frontmatter"],
 		Body:              required["body"],
 		DeliveryHash:      required["delivery_hash"],
-		DeliverySignature: optional("delivery_signature"),
-		Sensitivity:       optional("sensitivity"),
+		DeliverySignature: required["delivery_signature"],
+		Sensitivity:       required["sensitivity"],
 		ArtifactRevision:  required["artifact_revision"],
 		Version:           required["version"],
 		Type:              required["type"],
-		Attestations:      optional("attestations"),
+		Attestations:      required["attestations"],
 	}, nil
 }
 

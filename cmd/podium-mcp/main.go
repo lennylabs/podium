@@ -2378,7 +2378,11 @@ func (s *mcpServer) deliverLoadArtifact(resp loadArtifactResponse, opts ...deliv
 	// delivery check, the §4.7.9 policy, and the §4.4.1 gates, so no cache
 	// path persists a value the verification did not pass.
 	if err := s.cacheVerifiedRecord(resp); err != nil {
-		return errorResult("cache: " + err.Error())
+		// A verified answer is delivered whether or not the cache can keep
+		// it. The resolution is still recorded, so the revision mark
+		// advances; its entry names a record the cache does not hold, which
+		// a later lookup misses.
+		log.Printf("podium-mcp: cache: not caching %s: %v", resp.ID, err)
 	}
 	s.writeResolution(o.resolution, resp)
 
@@ -3416,6 +3420,9 @@ func (s *mcpServer) currentToken() string {
 // we never expire entries.
 type contentCache struct {
 	dir string
+	// rename publishes a written record; nil means os.Rename. A test sets
+	// it to make publishing fail.
+	rename func(oldpath, newpath string) error
 }
 
 func newContentCache(dir string) (*contentCache, error) {
@@ -3553,7 +3560,7 @@ func (c *contentCache) putDelivery(hash, layerRef, id string, d deliveryFiles) e
 		return err
 	}
 	name := recordName(d.DeliveryHash, json.RawMessage(d.Attestations))
-	if err := publishRecord(seg, tmp, name); err != nil {
+	if err := c.publishRecord(seg, tmp, name, recordFiles(id, d)); err != nil {
 		_ = os.RemoveAll(tmp)
 		return err
 	}
@@ -3573,13 +3580,32 @@ const stagingMaxAge = 10 * time.Minute
 
 // writeRecordFiles writes the files of the record d of id into dir.
 func writeRecordFiles(dir, id string, d deliveryFiles) error {
+	for name, content := range recordFiles(id, d) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recordFileNames are the files of a published record. A writer writes
+// every one of them, empty ones included, so a reader that finds one absent
+// is reading a record being removed and misses (readDeliveryFiles).
+var recordFileNames = []string{
+	"record_version", "layer", "id", "frontmatter", "body", "delivery_hash",
+	"delivery_signature", "sensitivity", "artifact_revision", "version", "type", "attestations",
+}
+
+// recordFiles returns the content of each file of the record d of id, keyed
+// by the names in recordFileNames.
+func recordFiles(id string, d deliveryFiles) map[string]string {
 	// A record that names no version is a version 2 record, and only a
 	// version 3 record frames a layer the directory may keep.
 	recordVersion, layer := version.DeliveryRecordV2, ""
 	if d.RecordVersion == version.DeliveryRecordV3 {
 		recordVersion, layer = version.DeliveryRecordV3, d.Layer
 	}
-	for name, content := range map[string]string{
+	return map[string]string{
 		"record_version":     strconv.Itoa(recordVersion),
 		"layer":              layer,
 		"id":                 id,
@@ -3592,12 +3618,19 @@ func writeRecordFiles(dir, id string, d deliveryFiles) error {
 		"version":            d.Version,
 		"type":               d.Type,
 		"attestations":       d.Attestations,
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
-			return err
+	}
+}
+
+// holdsRecord reports whether dir holds every file of a record with exactly
+// the contents files gives.
+func holdsRecord(dir string, files map[string]string) bool {
+	for name, content := range files {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(b) != content {
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 // recordName is the directory name of the record with deliveryHash and the
@@ -3617,27 +3650,39 @@ func recordName(deliveryHash string, attestations json.RawMessage) string {
 }
 
 // publishRecord renames the written directory tmp to name in seg. A record
-// already published under name is moved aside first and removed, because a
-// directory rename does not replace a directory that holds files on any
-// platform the cache runs on. Two records under one name share their
-// delivery hash, which frames every file but the signature, so a reader
-// that reads across the swap reads one record's files; between the two
-// renames a reader misses. A concurrent writer of the same name can take
-// the slot between them, which is retried a bounded number of times.
-func publishRecord(seg, tmp, name string) error {
+// already published under name that holds the same files is kept, and tmp
+// is discarded: a rename does not replace a directory that holds files on
+// any platform the cache runs on, and moving a record aside fails on
+// Windows while another process holds one of its files open. A record
+// under name that differs, as one with another signature or one that a
+// stopped writer left partly removed, is moved aside first and replaced.
+// Two records under one name share their delivery hash, which frames every
+// file but the signature, so a reader that reads across the swap reads one
+// record's content; between the two renames a reader misses. A concurrent
+// writer of the same name can take the slot between them, which is retried
+// a bounded number of times.
+func (c *contentCache) publishRecord(seg, tmp, name string, files map[string]string) error {
+	rename := c.rename
+	if rename == nil {
+		rename = os.Rename
+	}
 	final := filepath.Join(seg, name)
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
-		if err = os.Rename(tmp, final); err == nil {
+		if err = rename(tmp, final); err == nil {
 			return nil
 		}
 		if _, serr := os.Stat(final); serr != nil {
 			continue
 		}
+		if holdsRecord(final, files) {
+			_ = os.RemoveAll(tmp)
+			return nil
+		}
 		// tmp is a name MkdirTemp made unique, so the record moved aside
 		// takes a name no other writer uses, under the staging prefix.
 		aside := tmp + ".replaced-" + strconv.Itoa(attempt)
-		if os.Rename(final, aside) == nil {
+		if rename(final, aside) == nil {
 			defer func() { _ = os.RemoveAll(aside) }()
 		}
 	}

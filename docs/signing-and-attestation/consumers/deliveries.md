@@ -236,7 +236,10 @@ hash while their delivery records differ. The MCP server keeps each copy apart:
   content-cache entry, keyed by its layer and its ID. A version 2 record is kept
   under the reserved key. The MCP server writes each record into a temporary
   directory and publishes it with one rename, so MCP servers that share a cache
-  directory never leave or read a record that mixes two writes.
+  directory never leave or read a record that mixes two writes. A record that
+  lacks any of its files, such as one being removed, is a cache miss. When the
+  cache cannot store a record, the MCP server delivers the verified answer and
+  logs the cache error.
 - A `HEAD` revalidation keeps a cached record only when the full entity tag of
   the `HEAD` equals the tag that the resolution entry of the reference stores
   under the identity of the load. The tag covers the content hash, the serving

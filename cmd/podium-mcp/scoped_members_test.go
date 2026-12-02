@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -433,6 +434,18 @@ func TestPutDelivery_PublishesOneRecord(t *testing.T) {
 	if _, err := readCached(s, old); err == nil {
 		t.Error("the replaced record still reads")
 	}
+	// A write of the same record keeps the published one, which a reader
+	// in another process may hold open.
+	marker := filepath.Join(deliveryDir(dir, rec), "marker")
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.cacheVerifiedRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("a write of the same record replaced the published one: %v", err)
+	}
 	rec.DeliverySignature = "resigned"
 	if err := s.cacheVerifiedRecord(rec); err != nil {
 		t.Fatal(err)
@@ -451,7 +464,7 @@ func TestPutDelivery_WriteFailures(t *testing.T) {
 	if err := writeRecordFiles(filepath.Join(dir, "missing"), "team/x", deliveryFiles{}); err == nil {
 		t.Error("a record written into a missing directory passed")
 	}
-	if err := publishRecord(dir, filepath.Join(dir, "missing"), "name"); err == nil {
+	if err := (&contentCache{}).publishRecord(dir, filepath.Join(dir, "missing"), "name", nil); err == nil {
 		t.Error("publishing a missing directory passed")
 	}
 }
@@ -464,7 +477,7 @@ func TestPutDelivery_WriteFailures(t *testing.T) {
 // review's reproduction mixed the records in most runs.
 func TestPutDelivery_ConcurrentWritersAndReaders(t *testing.T) {
 	t.Parallel()
-	recs := []loadArtifactResponse{sealDelivery(sharedRecord(100)), sealDelivery(sharedRecord(200))}
+	recs := []loadArtifactResponse{sensitiveRecord(100), sensitiveRecord(200)}
 	if recs[0].ContentHash != recs[1].ContentHash || recs[0].DeliveryHash == recs[1].DeliveryHash {
 		t.Fatal("the records must share a content hash and differ in their delivery hash")
 	}
@@ -474,8 +487,10 @@ func TestPutDelivery_ConcurrentWritersAndReaders(t *testing.T) {
 		if err != nil {
 			return nil // a miss is allowed; a mixed record is not
 		}
-		if got.ArtifactRevision != want.ArtifactRevision || got.ManifestBody != want.ManifestBody {
-			return fmt.Errorf("read the record of %s, want %s", got.ArtifactRevision, want.ArtifactRevision)
+		if got.ArtifactRevision != want.ArtifactRevision || got.ManifestBody != want.ManifestBody ||
+			got.Sensitivity != want.Sensitivity || got.DeliverySignature != want.DeliverySignature {
+			return fmt.Errorf("read %s/%q/%q, want %s/%q/%q", got.ArtifactRevision, got.Sensitivity, got.DeliverySignature,
+				want.ArtifactRevision, want.Sensitivity, want.DeliverySignature)
 		}
 		return s.verifyCachedRecord(*got, deliverOpts{})
 	}
@@ -571,4 +586,85 @@ func TestPutDelivery_UnwritableDirectory(t *testing.T) {
 	if err := s.cacheVerifiedRecord(sealDelivery(sharedRecord(200))); err == nil {
 		t.Error("a record was written into a read-only directory")
 	}
+}
+
+// sensitiveRecord is a sealed version 2 copy of team/x at sensitivity high,
+// served at ingest time n with a delivery signature, so every file of its
+// cached record holds a value.
+func sensitiveRecord(n int64) loadArtifactResponse {
+	rec := cachedRecord("team/x", "---\ntype: agent\nversion: 1.0.0\nsensitivity: high\n---\n", "shared body\n", nil)
+	rec.ArtifactRevision = rev(n)
+	rec = sealDelivery(rec)
+	rec.DeliverySignature = fmt.Sprintf("signature-%d", n)
+	return rec
+}
+
+// Spec: §6.5 (Content cache) — a record that lacks any file the writer
+// writes, as one a concurrent prune or a stopped writer left partly
+// removed, is a miss, never a record whose missing value reads as empty.
+func TestLoadCopyFromCache_PartialRecordIsAMiss(t *testing.T) {
+	t.Parallel()
+	// The files every published record holds, listed here rather than read
+	// from recordFileNames, so the test also fails when the list shrinks.
+	for _, name := range []string{
+		"record_version", "layer", "id", "frontmatter", "body", "delivery_hash",
+		"delivery_signature", "sensitivity", "artifact_revision", "version", "type", "attestations",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			s := cacheServer(t, dir, "", "")
+			rec := sensitiveRecord(100)
+			if err := s.cacheVerifiedRecord(rec); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(deliveryDir(dir, rec), name)); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := readCached(s, rec); err == nil {
+				t.Errorf("a record without %s read as %+v", name, got)
+			}
+		})
+	}
+}
+
+// Spec: §6.5 (Content cache, Resolution cache) — a cached record that lost
+// its sensitivity file is a miss: offline-first and always-revalidate fetch
+// the artifact with no validator, deliver it, and cache it whole again,
+// where the record read with an empty sensitivity was refused with
+// materialize.content_hash_mismatch.
+func TestCache_PartialRecordIsRefetched(t *testing.T) {
+	t.Parallel()
+	rec := cachedRecord("team/x", "---\ntype: agent\nversion: 1.0.0\nsensitivity: high\n---\n", "shared body\n", nil)
+	rec.ArtifactRevision = rev(100)
+	b := newCallerBridge(t, map[string]callerView{"alice": {rec, map[string]any{"layer": "alice-personal"}}})
+	args := map[string]any{"id": "team/x"}
+	if out, _ := b.load(t, "alice", "always-revalidate", args); out["error"] != nil {
+		t.Fatalf("fresh load: %v", out)
+	}
+	for _, mode := range []string{"offline-first", "always-revalidate"} {
+		if err := os.Remove(filepath.Join(deliveryDir(b.dir, sealDelivery(rec)), "sensitivity")); err != nil {
+			t.Fatal(err)
+		}
+		out, reqs := b.load(t, "alice", mode, args)
+		wantCallerMembers(t, mode, out, map[string]any{"layer": "alice-personal"})
+		if h, u, c := countRequests(reqs); h != 0 || u != 1 || c != 0 {
+			t.Errorf("%s: %d HEAD, %d unconditional, %d conditional GET; want one GET with no validator", mode, h, u, c)
+		}
+	}
+}
+
+// Spec: §6.5 (Content cache) — a fresh answer that passed verification is
+// delivered when the cache cannot publish its record, and the cache keeps
+// no record of it: an offline-only load afterwards misses.
+func TestLoadArtifact_PublishFailureStillDelivers(t *testing.T) {
+	t.Parallel()
+	rec := cachedRecord("team/x", "---\ntype: agent\nversion: 1.0.0\n---\n", "body\n", nil)
+	registry, _ := newCacheStub(t, rec)
+	s := cacheServer(t, t.TempDir(), registry.URL, "always-revalidate")
+	s.cache.rename = func(string, string) error { return errors.New("injected rename failure") }
+	args := map[string]any{"id": "team/x", "version": "1.0.0"}
+	wantServed(t, s.loadArtifact(args), "body\n")
+	s.cfg.cacheMode = "offline-only"
+	wantRefused(t, s.loadArtifact(args), "network.offline_cache_miss")
 }

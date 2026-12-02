@@ -657,10 +657,11 @@ func TestRevalidatedLatest_RefreshesOnlyAfterVerification(t *testing.T) {
 	}
 }
 
-// Spec: §6.5 — a verified record the cache cannot store fails the load with
-// the cache error and records no resolution entry, whether the bucket, the
-// SKILL.md side file, or the per-ID delivery directory cannot be written.
-func TestDeliverLoadArtifact_CacheWriteFailureRecordsNothing(t *testing.T) {
+// Spec: §6.5 — a verified record the cache cannot store is still delivered,
+// and the cache keeps no record a later lookup could read, whether the
+// bucket, the SKILL.md side file, or the per-ID delivery directory cannot
+// be written.
+func TestDeliverLoadArtifact_CacheWriteFailureStillDelivers(t *testing.T) {
 	t.Parallel()
 	fm := "---\ntype: skill\nversion: 1.0.0\n---\n"
 	skillRaw := "---\nname: s\ndescription: s\n---\n\nprose\n"
@@ -695,9 +696,9 @@ func TestDeliverLoadArtifact_CacheWriteFailureRecordsNothing(t *testing.T) {
 			}
 			s := cacheServer(t, dir, "", "")
 			out := s.deliverLoadArtifact(rec, deliverOpts{resolution: &resolutionWrite{ID: rec.ID, Version: "1.0.0", Now: time.Now()}})
-			wantRefused(t, out, "cache: ")
-			if _, ok := s.resolutions.getEntry(resolutionKey("", rec.ID, "1.0.0")); ok {
-				t.Error("a failed cache write recorded a resolution entry")
+			wantServed(t, out, rec.ManifestBody)
+			if _, err := readCached(s, rec); err == nil {
+				t.Error("a failed cache write left a record that reads")
 			}
 		})
 	}
