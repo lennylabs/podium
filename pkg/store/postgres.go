@@ -29,6 +29,7 @@ import (
 // row-level security policies keyed on the org id.
 type Postgres struct {
 	db *sql.DB
+	keyFaultHook
 
 	// mu guards provisioned. ensureOrg holds it across the per-org schema
 	// provisioning so a fresh org's tables are created exactly once.

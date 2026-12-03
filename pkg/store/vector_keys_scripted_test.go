@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -169,8 +170,13 @@ func TestVectorKeys_CheckAndPurgeFailures(t *testing.T) {
 	}
 	// On Postgres every statement of a run that may not change the store
 	// fails in turn, the checks of both migrations among them.
-	open := func() *Postgres {
+	//
+	// open migrates a fresh store and deletes its records. fault, when set,
+	// counts the statements of that migration too, as the clean run's count
+	// always has.
+	open := func(t *testing.T, fault func(keyTx) keyTx) *Postgres {
 		p := openPG(t, pgDatabase(t, "postgres-main.sql"))
+		p.keyTxFault = fault
 		if _, err := p.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 			t.Fatal(err)
 		}
@@ -179,25 +185,23 @@ func TestVectorKeys_CheckAndPurgeFailures(t *testing.T) {
 		}
 		return p
 	}
-	t.Cleanup(func() { keyTxFault = nil })
 	calls := 0
-	keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls} }
-	if _, err := open().MigrateKeys(ctx, false, VectorKeyTarget{}); !errors.Is(err, ErrLayerKeysMigrationRequired) {
+	clean := open(t, func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls} })
+	if _, err := clean.MigrateKeys(ctx, false, VectorKeyTarget{}); !errors.Is(err, ErrLayerKeysMigrationRequired) {
 		t.Fatalf("clean check = %v, want the refusal of the capture", err)
 	}
 	total := calls
-	var silent []int
-	for at := 1; at <= total; at++ {
-		p := open()
-		calls = 0
-		keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls, failAt: at} }
+	silent := sweepPositions(t, total, func(t *testing.T, at int) string {
+		p := open(t, nil)
+		calls := 0
+		p.keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls, failAt: at} }
 		_, err := p.MigrateKeys(ctx, false, VectorKeyTarget{})
-		keyTxFault = nil
 		_ = p.Close()
 		if err == nil {
-			silent = append(silent, at)
+			return strconv.Itoa(at)
 		}
-	}
+		return ""
+	})
 	if total < 10 || len(silent) != 0 {
 		t.Errorf("%d statements; faulted checks that returned no error: %v", total, silent)
 	}

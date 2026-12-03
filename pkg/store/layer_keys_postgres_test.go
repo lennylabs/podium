@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -29,7 +30,7 @@ func pgDatabase(t *testing.T, dump string) string {
 		t.Fatal(err)
 	}
 	defer func() { _ = admin.Close() }()
-	name := fmt.Sprintf("podium_lk_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("podium_lk_%d_%d", time.Now().UnixNano(), pgDatabaseSeq.Add(1))
 	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
 		t.Skipf("create a database: %v", err)
 	}
@@ -62,6 +63,10 @@ func pgDatabase(t *testing.T, dump string) string {
 	}
 	return dsn
 }
+
+// pgDatabaseSeq numbers the databases this binary creates, so the parallel
+// fault sweeps, which create many within one clock tick, never reuse a name.
+var pgDatabaseSeq atomic.Int64
 
 // openPG opens the store at dsn and closes it on cleanup.
 func openPG(t *testing.T, dsn string) *Postgres {
