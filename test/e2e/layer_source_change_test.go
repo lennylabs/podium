@@ -7,6 +7,7 @@ package e2e
 // keeps its attestation mark.
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 
 	sh "github.com/lennylabs/podium/internal/testharness/sigstoreharness"
+	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 )
 
 // orphanBranch points HEAD at branch with no commit and empties the
@@ -236,5 +239,137 @@ func TestLayerSourceChange_AttestationMarkSurvivesARefChange(t *testing.T) {
 	want := "after update ingested_ref=\"\" mark=true\nreingest=200  mark=true"
 	if got != want {
 		t.Errorf("attestation mark across a ref change:\n%s\nwant:\n%s\nlayer: %v\nserver log:\n%s", got, want, after, srv.log())
+	}
+}
+
+// signGitLayer replaces the attestation directory of the worktree with one
+// bundle over its packages whose certificate records commit as the signed
+// commit, timestamped at offset from the harness clock, and commits it.
+func signGitLayer(t *testing.T, h *sh.Harness, g *gitJourneyRepo, offset time.Duration, commit string) {
+	t.Helper()
+	attDir := filepath.Join(g.dir, ".podium", "attestations")
+	if err := os.RemoveAll(attDir); err != nil {
+		t.Fatal(err)
+	}
+	content, err := filesystem.LayerContent(filesystem.Layer{ID: "finance", Path: g.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjects := []sh.Subject{{Name: ".podium/layer", SHA256: strings.TrimPrefix(attest.LayerDigest(content), "sha256:")}}
+	for _, s := range content.Subjects {
+		subjects = append(subjects, sh.Subject{Name: s.Name, SHA256: strings.TrimPrefix(s.Digest, "sha256:")})
+	}
+	bundle := h.DSSEBundle(sh.Statement(t, "https://slsa.dev/provenance/v1", subjects...),
+		sh.WithTimestamp(sh.TSAPrimary, sh.WithGenTime(h.Clock().Add(offset))),
+		sh.WithLeaf(sh.LeafSource(sh.Source{Digest: commit})))
+	if err := os.MkdirAll(attDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(attDir, attest.BundleFileName(bundle)), bundle, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, g, "sign "+commit)
+}
+
+// reingestRefusal runs one reingest of layer id and returns its status, and
+// the code and details.constraint of a refusal.
+func reingestRefusal(t *testing.T, srv *serverProc, id string) (int, string, string) {
+	t.Helper()
+	st, body := apiDo(t, "POST", srv.BaseURL+"/v1/layers/reingest?id="+id, nil)
+	var env struct {
+		Code    string         `json:"code"`
+		Details map[string]any `json:"details"`
+	}
+	_ = json.Unmarshal(body, &env)
+	constraint, _ := env.Details["constraint"].(string)
+	return st, env.Code, constraint
+}
+
+// Spec: §7.3.1 (Patch semantics on the update body), §4.7.11 (Attestation
+// record, Layer step, Mark reset) — through the binary, an update that moves a
+// git layer under require to a branch with an unrelated history empties
+// last_ingested_ref and keeps the attestation mark and the recorded commit.
+// A cycle of the new branch carrying the earlier bundle is refused with
+// ingest.attestation_stale (not_in_history), because the signed commit is not
+// in the branch's history. Once the branch is signed on its own history, a
+// cycle is refused with ingest.attestation_stale (not_descendant), because
+// its signed commit does not descend from the recorded one, and the registry
+// keeps serving the earlier version. A
+// reingest that resets the mark accepts the new branch and records its
+// signed commit.
+func TestLayerSourceChange_RequireLayerNeedsAMarkResetAfterARefChange(t *testing.T) {
+	t.Parallel()
+	h := sh.New(t)
+	home := t.TempDir()
+	rootFile := writeE2EFile(t, home, "github.json", h.TrustedRootJSON(sh.GitHubStyleRoot()...))
+	cfgPath := writeE2EFile(t, home, "registry.yaml", []byte("registry:\n  sigstore:\n    instances:\n      - name: github\n        trusted_root: "+rootFile+"\n"))
+	srv := startServerArgs(t, []string{"HOME=" + home, "PODIUM_CONFIG_FILE=" + cfgPath, "PODIUM_INGEST_OFFLINE=true", "PODIUM_SIGN=none"}, "serve", "--standalone")
+
+	repo := newGitJourneyRepo(t)
+	repo.commitAgentArtifact(t, "finance/ap/pay-invoice", "1.0.0", "Pay vendor invoices", "content")
+	signed := branchHead(t, repo, "master")
+	signGitLayer(t, h, repo, time.Minute, signed)
+	st, body := apiDo(t, "POST", srv.BaseURL+"/v1/layers", map[string]any{
+		"id": "finance", "source_type": "git", "repo": repo.url(), "ref": "master", "trust_mode": "require",
+		"trust_requirements": []map[string]any{{"signers": []map[string]any{{"issuer": sh.DefaultIssuer, "identity": sh.DefaultSAN, "instance": "github"}}}},
+	})
+	apiWantStatus(t, st, 201, "register the git layer under require", body)
+	st, code, _ := reingestRefusal(t, srv, "finance")
+	apiWantStatus(t, st, 200, "signed reingest "+code, nil)
+	first := shownLayer(t, srv.BaseURL, "finance")
+
+	// The new branch first carries the signed content and bundle of master,
+	// whose signed commit is not in its history.
+	bundles, err := filepath.Glob(filepath.Join(repo.dir, ".podium", "attestations", "*"))
+	if err != nil || len(bundles) != 1 {
+		t.Fatalf("bundles = %v, %v", bundles, err)
+	}
+	oldBundle, err := os.ReadFile(bundles[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanBranch(t, repo, "rewrite")
+	// The message differs from master's, so the root commit is a new commit
+	// even when the clock has not moved past the second of master's.
+	repo.commitAgentArtifact(t, "finance/ap/pay-invoice", "1.0.0", "Pay vendor invoices", "content on rewrite")
+	if err := os.MkdirAll(filepath.Dir(bundles[0]), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundles[0], oldBundle, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "carry the earlier bundle")
+	st, body = apiDo(t, "PUT", srv.BaseURL+"/v1/layers/update?id=finance", map[string]any{"ref": "rewrite"})
+	apiWantStatus(t, st, 200, "update the ref", body)
+	moved := shownLayer(t, srv.BaseURL, "finance")
+	carriedSt, carriedCode, carriedConstraint := reingestRefusal(t, srv, "finance")
+
+	// The branch is then signed on its own history.
+	repo.commitAgentArtifact(t, "finance/ap/pay-invoice", "2.0.0", "Pay vendor invoices from the new history", "content")
+	rewritten := branchHead(t, repo, "rewrite")
+	signGitLayer(t, h, repo, 2*time.Minute, rewritten)
+	refusedSt, refusedCode, refusedConstraint := reingestRefusal(t, srv, "finance")
+	_, served := loadArtifact(t, srv, "finance/ap/pay-invoice", "")
+	reset := runPodium(t, "", brEnv(srv.BaseURL), "layer", "reingest", "finance", "--reset-attestation-mark")
+	after := shownLayer(t, srv.BaseURL, "finance")
+	_, accepted := loadArtifact(t, srv, "finance/ap/pay-invoice", "")
+
+	got := fmt.Sprintf("first status=%v commit=%v\n"+
+		"after update ingested_ref=%q mark=%v commit=%v\n"+
+		"carried bundle=%d %s %s\n"+
+		"reingest=%d %s %s served=%s\n"+
+		"reset exit=%d status=%v commit=%v served=%s",
+		first["attestation_status"], first["attested_commit"] == signed,
+		moved["last_ingested_ref"], moved["attestation_mark"] == first["attestation_mark"], moved["attested_commit"] == signed,
+		carriedSt, carriedCode, carriedConstraint,
+		refusedSt, refusedCode, refusedConstraint, served.Version,
+		reset.Exit, after["attestation_status"], after["attested_commit"] == rewritten, accepted.Version)
+	want := "first status=ok commit=true\n" +
+		"after update ingested_ref=\"\" mark=true commit=true\n" +
+		"carried bundle=422 ingest.attestation_stale not_in_history\n" +
+		"reingest=422 ingest.attestation_stale not_descendant served=1.0.0\n" +
+		"reset exit=0 status=ok commit=true served=2.0.0"
+	if got != want {
+		t.Errorf("require layer across a ref change:\n%s\nwant:\n%s\nreset stderr: %s\nserver log:\n%s", got, want, reset.Stderr, srv.log())
 	}
 }

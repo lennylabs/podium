@@ -109,9 +109,11 @@ func (e *LayerEndpoint) writeUpdatedLayer(ctx context.Context, before, cfg store
 		}
 		// Spec: §7.3.1 (Patch semantics on the update body) — a write that
 		// changed the ref of a git layer emptied the last ingested
-		// reference, so the response reports the ingest record as stored.
-		if stored, err := e.store.GetLayerConfig(ctx, cfg.TenantID, cfg.ID); err == nil {
-			cfg.LastIngestedRef, cfg.LastIngestedAt = stored.LastIngestedRef, stored.LastIngestedAt
+		// reference. The write applied to the revision before carries, so
+		// the response derives the effect from before with no read back,
+		// which could fail after the write committed.
+		if store.UpdateEmptiesIngestedRef(before, cfg) {
+			cfg.LastIngestedRef = ""
 		}
 		return cfg, before, nil
 	}

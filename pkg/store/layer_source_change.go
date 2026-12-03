@@ -54,6 +54,17 @@ func sourceChanged(held, next LayerConfig, rule sourceRule) bool {
 	return held.Ref != next.Ref || repoComparisonForm(held.Repo) != repoComparisonForm(next.Repo)
 }
 
+// UpdateEmptiesIngestedRef reports whether an update write of next over the
+// row read reads as, at the revision read carries, empties the layer's
+// last_ingested_ref. The write applies only to that revision, so the rule
+// evaluated on read is the one the store evaluates on the held row, and a
+// caller reports the effect of a write it made without reading the row back.
+//
+// Spec: §7.3.1 (Patch semantics on the update body)
+func UpdateEmptiesIngestedRef(read, next LayerConfig) bool {
+	return sourceChanged(read, next, sourceRuleUpdate)
+}
+
 // repoComparisonForm returns the form of a registered repo the start's
 // source comparison reads: the registered bytes with the userinfo and the
 // '@' that ends it removed, where the value parses as a URL with a non-empty

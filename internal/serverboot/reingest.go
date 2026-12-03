@@ -58,11 +58,6 @@ func buildReingestRunner(
 			FetchTimeout: cfg.gitFetch.timeout,
 			FetchDepth:   cfg.gitFetchDepth.depth,
 		}
-		prov, err := sourceProviderFor(lc.SourceType, gitSource)
-		if err != nil {
-			countIngest(mreg, err)
-			return nil, err
-		}
 		caller := reingestCaller(ctx)
 		opts := ingest.SourceIngestOptions{
 			Linter:        ingestLinter(cfg.allowPerDomain()),
@@ -114,7 +109,9 @@ func buildReingestRunner(
 		if auditSink != nil {
 			opts.AuditEmit = ingestAuditEmitter(ctx, auditSink, scrubber, caller, lc.TenantID)
 		}
-		res, err := ingest.SourceIngestWithOptions(ctx, st, prov, lc, opts)
+		// The provider is nil because ProviderFor resolves it from the layer as
+		// the claim finds it; lc may predate a start that changed the source.
+		res, err := ingest.SourceIngestWithOptions(ctx, st, nil, lc, opts)
 		countIngest(mreg, err)
 		return res, err
 	}
