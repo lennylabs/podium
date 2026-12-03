@@ -112,9 +112,9 @@ visibility:
 
 `podium sync` ignores the file, because filesystem-source visibility is bypassed. A server that serves the same directory through `podium serve --standalone --layer-path` stores the declaration. Under the trust mode `none`, a layer with a non-empty `visibility:` block boots with that visibility. Under `warn` and `require`, a file that admits fewer callers applies at once and one that admits more waits for a signed state, as [Visibility of a `--layer-path` layer](../../signing-and-attestation/registry/ingest#visibility-of-a---layer-path-layer) describes. The server applies it only once an identity provider is configured, and until then every caller sees the layer. A layer with no `.layer-config`, or an empty block, takes the deployment default (`PODIUM_DEFAULT_LAYER_VISIBILITY`). See [Access control](../content/access-control).
 
-### Overlay and collisions
+### Overlay and copies
 
-The workspace local overlay (`<workspace>/.podium/overlay/`) sits on top of the filesystem-registry layers, at the same precedence it has against a server. An overlay artifact replaces a registry artifact with the same ID without a collision error; see [Workspace local overlay](../content/layers#workspace-local-overlay). A collision between two registry layers fails `podium sync` instead; see [Collisions](../content/layers#collisions).
+The workspace local overlay (`<workspace>/.podium/overlay/`) sits on top of the filesystem-registry layers, at the same precedence it has against a server. An overlay artifact replaces a registry artifact with the same ID; see [Workspace local overlay](../content/layers#workspace-local-overlay). Two registry layers that hold one ID hold two copies of it, and `podium sync` keeps the copy of the higher-precedence layer and names the overridden copy on standard error; see [Copies at ingest](../content/layers#copies-at-ingest).
 
 ---
 

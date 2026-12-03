@@ -144,6 +144,6 @@
   <text class="dg-sub" x="630" y="334">Layers the caller cannot see are silently</text>
   <text class="dg-sub" x="630" y="354">excluded.</text>
 
-  <text class="dg-foot" x="40" y="450">Collisions between registry-side layers are rejected at ingest.</text>
+  <text class="dg-foot" x="40" y="450">A copy in a higher layer the caller sees overrides lower copies.</text>
   <text class="dg-foot" x="40" y="470">Resolution runs on every registry call; the workspace overlay is merged in by the MCP server.</text>
 </svg>

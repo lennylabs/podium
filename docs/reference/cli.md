@@ -240,6 +240,7 @@ The command walks every artifact of every layer under the root. To lint a single
 - The `DOMAIN.md` body-size warning, which registry ingest does not apply. The command does not run the warning on a `DOMAIN.md` `discovery:` block, which applies when the registry's `discovery.allow_per_domain_overrides` setting is false, because the command does not read that setting.
 - The catalog advisories: `lint.thin_description`, `lint.colliding_descriptions`, and `lint.near_duplicate_content`. Each is a warning. Registry ingest runs them over the layer it ingests and reports them without blocking the ingest, and the command runs them over every artifact it walks. [Skill lint checks](../authoring/frontmatter-reference#skill-lint-checks) describes each one and the `lint_suppress` field that silences it.
 - The `lint.non_portable_name` warning, which registry ingest reports beside the catalog advisories. [Checks that matter to curators](../managing/quality#checks-that-matter-to-curators) describes it.
+- The `lint.shadowed_artifact` warning, one for each copy of an artifact ID that a higher-precedence layer's copy overrides. The warning names the ID and both layers, and two layers that contribute one ID do not fail the walk.
 
 The command refuses each artifact whose `ARTIFACT.md` or `SKILL.md` frontmatter does not parse, each artifact whose `ARTIFACT.md` declares `extends:` or a removed type (`command` or `context`), each `mcp-server` whose declared `name` is not 1 to 64 ASCII letters, digits, `_`, or `-`, and each artifact whose canonical ID holds a control character, before it runs any lint rule. Without `--json`, the command prints a `rejected: <id> (ingest.invalid_artifact): <reason>` line on standard error for each refused artifact. With `--json`, the artifact appears in `rejected` with `details.constraint: "manifest_unparseable"` for frontmatter that does not parse, `details.constraint: "extends_removed"` for an `extends:` refusal, `details.constraint: "type_removed"` for a removed type, `details.constraint: "mcp_server_name"` for an `mcp-server` name, and `details.constraint: "id_control_character"` for an ID with a control character. The checks run in that order, so an `ARTIFACT.md` that declares both `extends:` and a removed type reports `extends_removed`. In every case the command lints the remaining artifacts and exits 1. `PODIUM_LINT_*` environment variables set the size and similarity thresholds, as [Lint](configuration#lint) in the configuration reference lists.
 
@@ -271,7 +272,7 @@ With `--json`, standard output carries one JSON object and nothing else, and a r
 | `1` | A diagnostic reaches the `--fail-on` severity, an artifact was refused because its frontmatter does not parse or its `ARTIFACT.md` declares `extends:` or a removed type, the registry could not be opened or walked, or the run was interrupted. |
 | `2` | A usage error: `--registry` is absent, or `--fail-on` is neither `error` nor `warning`. |
 
-An `info` diagnostic, such as `lint.skill_version_assigned`, never fails the run under either `--fail-on` value. When the registry cannot be opened or walked, including on a collision between two layers and on a manifest at a layer root, which has no canonical ID, the command writes the error on standard error, writes no JSON object, and exits 1. An interrupted run writes no JSON object and exits 1, so an interrupted run never reports a clean catalog.
+An `info` diagnostic, such as `lint.skill_version_assigned`, never fails the run under either `--fail-on` value. When the registry cannot be opened or walked, including on a manifest at a layer root, which has no canonical ID, the command writes the error on standard error, writes no JSON object, and exits 1. An interrupted run writes no JSON object and exits 1, so an interrupted run never reports a clean catalog.
 
 ### `podium import`
 
@@ -611,17 +612,26 @@ Against a local catalog, `podium sync` drops the artifacts the table below lists
 | An `ARTIFACT.md` or `SKILL.md` frontmatter does not parse | The artifact that holds the file. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
 | An `ARTIFACT.md` declares `extends:` | The declaring artifact. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
 | An `ARTIFACT.md` declares a removed type (`command` or `context`) | The declaring artifact. | `rejected: <id> (ingest.invalid_artifact): <reason>` |
-| Two registry layers contribute the same ID (a collision) | The higher-precedence copy. | `rejected: <id> (ingest.collision): <reason>` |
 
 The rules below apply to every drop in the table:
 
 - The command materializes every other artifact, writes the lock file without the dropped artifact except as [Previous output of an unparseable artifact](#previous-output-of-an-unparseable-artifact) describes, and exits 1.
 - `--dry-run` reports the drop and exits 1 without writing.
-- An unparseable-manifest drop, an `extends:` drop, and a removed-type drop happen before the collision rule, in that order, so an `ARTIFACT.md` that declares both `extends:` and a removed type reports the `extends:` reason. A dropped artifact collides with no other artifact, so the other copy of its ID is materialized and no `ingest.collision` line is printed for it.
+- An unparseable-manifest drop, an `extends:` drop, and a removed-type drop happen in that order, so an `ARTIFACT.md` that declares both `extends:` and a removed type reports the `extends:` reason. The drops happen before the command chooses among the copies of an ID, so a dropped artifact overrides no other copy: the other copy of its ID is materialized, and no `overridden:` line is printed for it.
 - Under `--config`, a target that dropped an artifact counts as a failed target, and the command exits 1. This includes a `kind: workspace` target under `--check`. A target's workflow still runs before the target is marked failed.
 - `--check` without `--config` validates `sync.yaml` only and reports no drop. A `kind: marketplace` target under `--check` renders nothing.
 - Under `--json`, the report stays on standard error.
 - Under `--watch`, each cycle prints its report. A cycle still running when the interrupt arrives can finish without a report, and the next `podium sync` reports its drops.
+
+#### Copies of one ID in several layers
+
+Two registry layers of a local catalog that contribute the same ID hold two copies of it. `podium sync` keeps the copy of the highest-precedence layer that holds the ID, which is the copy a server started on the same directory serves, and records that layer in the lock file. It names each overridden copy on standard error:
+
+```text
+overridden: <id> in layer "<overridden layer>"; the copy of layer "<kept layer>" is kept
+```
+
+An overridden copy is no drop and does not change the exit status. `--dry-run`, `podium sync override`, a `--config` target, and a marketplace render print the same line, and under `--config` an overridden copy does not make a target fail. `podium lint` reports each overridden copy with the warning `lint.shadowed_artifact`.
 
 A sync against a server reports no drop, because the server rejected the artifact at ingest.
 
@@ -634,7 +644,7 @@ An unparseable manifest is usually a file in the middle of an edit. `--on-unpars
 - When another copy of the ID parses, from a lower-precedence layer or the workspace overlay, the command materializes that copy.
 - Under `remove`, the command removes the previous output, as it does for the other drops.
 - Under either value, the artifact counts as a drop for the exit status, `--dry-run`, `--config` targets, and `podium sync override`.
-- An `extends:` drop, a removed-type drop, and a collision drop always remove the previous output.
+- An `extends:` drop and a removed-type drop always remove the previous output.
 - The setting has no effect on a sync against a server. The registry never stores the unparseable version and keeps serving the earlier one, so the sync receives that version and drops nothing.
 
 #### Listing budget
@@ -770,7 +780,7 @@ With no flags, the command opens an interactive checklist.
 
 A `toggles.add` entry of the lock records `layer` when its `--add` named a layer, and the toggle lists print such an entry as its qualified reference. An `--add` of a copy the target already holds from the same layer is a no-op with a warning, and an `--add` that names another layer replaces the earlier toggle of the ID. A toggle whose layer holds no copy of the ID that the caller can see adds nothing. A release before 0.8.0 ignores the toggle's `layer` and reads the toggle as a bare ID. The re-materialization sends the caller's credential, as `podium sync` does.
 
-When a registry is configured, override re-materializes the target through the same composition as `podium sync`. Against a local catalog, a collision between two registry layers, an `ARTIFACT.md` or `SKILL.md` whose frontmatter does not parse, or an `ARTIFACT.md` that declares `extends:` or a removed type drops the artifact. The command then prints the same `rejected: <id> (ingest.collision): <reason>` or `rejected: <id> (ingest.invalid_artifact): <reason>` line for each dropped artifact, keeps the recorded toggles, and exits 1.
+When a registry is configured, override re-materializes the target through the same composition as `podium sync`. Against a local catalog, an `ARTIFACT.md` or `SKILL.md` whose frontmatter does not parse, or an `ARTIFACT.md` that declares `extends:` or a removed type drops the artifact. The command then prints the same `rejected: <id> (ingest.invalid_artifact): <reason>` line for each dropped artifact, keeps the recorded toggles, and exits 1. It prints an `overridden:` line for each copy that another layer's copy overrides, which does not change the exit status.
 
 The re-materialization also reports the [listing budget](#listing-budget) of the harness. Under `check: error`, an excess or an oversized entry exits 1 and keeps the recorded toggles. Before it records a toggle, an override that re-materializes validates the `listing_budgets` entry for its harness, and an invalid entry exits 2 with no toggle recorded. An override that does not re-materialize validates no entry and computes no listing. `--dry-run`, an override with no registry, and an interactive checklist that is cancelled, saves no change, or runs with neither a terminal nor piped commands are such overrides. A `sync.yaml` that does not load, including on a `listing_budgets` value of the wrong YAML type, is ignored as before: the registry and the harness come from the flags, the environment, or the lock, and the listing uses the default budget.
 

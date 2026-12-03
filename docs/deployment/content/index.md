@@ -11,7 +11,7 @@ The pages in this section cover the content a server-backed registry serves: whe
 | Page | What it covers |
 |:--|:--|
 | [Connecting layer sources](layer-sources) | Registering Git repositories, private remotes, local paths, and Agent Skills repositories as layers, keeping each layer current with webhooks, polling, or a manual reingest, and who may register a layer. |
-| [Layered composition](layers) | How the registry merges layers in an explicit precedence order, the collision and no-inheritance rules, the workspace overlay, and how to read the composed result. |
+| [Layered composition](layers) | How the registry merges layers in an explicit precedence order, copies of one ID in several layers, the no-inheritance rule, the workspace overlay, and how to read the composed result. |
 | [Access control](access-control) | The `visibility:` fields that decide who reads a layer, the rules that decide who may change one, and how to debug a caller's effective view. |
 | [Publishing marketplace repositories](publishing) | Rendering the catalog into harness marketplace repositories with a `kind: marketplace` sync target, and running the publish from a CI job. |
 

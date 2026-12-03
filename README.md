@@ -111,8 +111,9 @@ cd podium && go build -o ~/.local/bin/podium ./cmd/podium
   and [Browsing the catalog](https://lennylabs.github.io/podium/consuming/browsing-the-catalog).
 - **Layered composition.** A catalog is composed from several independent
   sources in a declared order, with deterministic merge and explicit
-  precedence. Two layers that contribute the same artifact ID are a collision,
-  which Podium rejects. A catalog on disk composes its subdirectories as
+  precedence. Two layers that contribute the same artifact ID each hold a copy
+  of it, and a caller is served the copy of the highest-precedence layer that
+  the caller sees. A catalog on disk composes its subdirectories as
   ordered layers through `.registry-config`. A server adds registered layers
   and visibility, and a layer's source can be a Git repository, including a
   private one, or a local path. See
