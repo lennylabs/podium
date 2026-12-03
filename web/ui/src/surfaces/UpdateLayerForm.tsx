@@ -21,6 +21,8 @@ import { members, without } from "./members";
 import { RepoCredentialFields, TokenInput } from "./RegisterLayerForm";
 import { mayTake, updateTarget } from "./layerrights";
 import { TrustPolicySection, policyChanged, storedPolicy, useTrustPolicy } from "./TrustPolicySection";
+import type { CycleWatch } from "./cyclefollow";
+import { cycleWatch } from "./cyclefollow";
 import type { LayerCapabilities } from "../session";
 import { DialogBoundary } from "../components/DialogBoundary";
 import { Badge, ErrorState, Modal } from "../components/primitives";
@@ -56,7 +58,12 @@ function UpdateLayerFormBody({
   caps: LayerCapabilities;
   subject: string;
   readOnly: boolean;
-  onUpdated: () => void;
+  /** onUpdated has the surface read its layers again after a write. It is
+   * called with the watch of the ingest cycle the update requested, which
+   * the surface follows until the cycle ends, and with null for an update
+   * that requested none and when the dialog closes after a write, so the
+   * surface under the closed dialog states what the registry holds then. */
+  onUpdated: (watch: CycleWatch | null) => void;
   onClose: () => void;
 }) {
   const git = layer.source_type === "git";
@@ -188,9 +195,10 @@ function UpdateLayerFormBody({
         setPending(false);
         setRefusal(null);
         setRepoSecret("");
-        setCycleRequested(maySetTrust && policyChanged(opened, storedPolicy(next.layer)));
+        const requested = maySetTrust && policyChanged(opened, storedPolicy(next.layer));
+        setCycleRequested(requested);
         setResult(next);
-        onUpdated();
+        onUpdated(requested ? cycleWatch(next.layer) : null);
       },
       (err: unknown) => {
         setPending(false);
@@ -218,6 +226,7 @@ function UpdateLayerFormBody({
   const done = () => {
     setResult(null);
     onClose();
+    onUpdated(null);
   };
 
   if (result !== null) {
@@ -349,7 +358,7 @@ function UpdateLayerFormBody({
             />
           </label>
           {editableVisibility ? (
-            <fieldset className="field">
+            <fieldset className="field visibility visibility-edit">
               <legend className="label">Visibility</legend>
               <label>
                 <input

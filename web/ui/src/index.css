@@ -58,6 +58,11 @@
   --meta: #63604f;
   --faint: #6f6c5e;
   --bd: #d9d5c6;
+  /* The border of an unchecked checkbox or radio. A control's edge is the
+     only thing that marks it, so it takes at least 3:1 against the ground,
+     which the hairline reaches on neither ground: the meta tone on the light
+     one and the faint tone on the dark one. */
+  --control-bd: var(--meta);
   --b2: #e4e0d2;
   --chip: #eae7d9;
   /* The usage breakdown bar's fourth tone, between meta and the hairline. */
@@ -112,6 +117,7 @@
     --meta: #9aa3ba;
     --faint: #7a8399;
     --bd: #2b3145;
+    --control-bd: var(--faint);
     --b2: #232838;
     --chip: #212739;
     --part4: #5b6378;
@@ -147,6 +153,7 @@
   --meta: #9aa3ba;
   --faint: #7a8399;
   --bd: #2b3145;
+  --control-bd: var(--faint);
   --b2: #232838;
   --chip: #212739;
   --part4: #5b6378;
@@ -390,6 +397,19 @@ h3 {
   display: grid;
   grid-template-columns: 268px minmax(0, 1fr);
   min-height: calc(100vh - 52px);
+  /* The sidebar is a sticky box of one viewport's height, so on a page
+     taller than the viewport the column under it would show the page ground
+     wherever the box is not, such as the whole length of a full-page capture.
+     The grid paints the column's ground and its divider down the full height
+     of the layout, behind the box. */
+  background-image: linear-gradient(
+    to right,
+    var(--nav-surf) 0,
+    var(--nav-surf) 267px,
+    var(--bd) 267px,
+    var(--bd) 268px,
+    transparent 268px
+  );
 }
 
 /* The sidebar is a fixed 268px, so under about 900px of viewport the column
@@ -406,6 +426,7 @@ h3 {
   .app-body {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
+    background-image: none;
   }
 
   .sidebar {
@@ -1686,7 +1707,7 @@ button.version-notice-latest {
   color: var(--danger);
 }
 
-.field input:not([type="checkbox"]) {
+.field input:not([type="checkbox"]):not([type="radio"]) {
   padding: 8px 10px;
   border: 1px solid var(--bd);
   border-radius: 8px;
@@ -1766,7 +1787,7 @@ input[type="checkbox"]:not([role="switch"]) {
   height: 15px;
   margin: 0 8px 0 0;
   vertical-align: -2px;
-  border: 1.5px solid var(--bd);
+  border: 1.5px solid var(--control-bd);
   border-radius: 5px;
   background: transparent;
   cursor: pointer;
@@ -1790,6 +1811,24 @@ input[type="checkbox"]:not([role="switch"]):checked::after {
   transform: rotate(45deg);
 }
 
+/* A box whose `indeterminate` property is set, such as the All box ahead of
+   the required types where some are checked, draws the accent fill behind a
+   dash, so the mixed state reads apart from both checked and clear. */
+input[type="checkbox"]:not([role="switch"]):indeterminate {
+  border-color: var(--acc);
+  background: var(--acc);
+}
+
+input[type="checkbox"]:not([role="switch"]):indeterminate::after {
+  content: "";
+  width: 7px;
+  height: 0;
+  margin-top: 0;
+  border-right: 0;
+  border-bottom: 2px solid var(--on-acc);
+  transform: none;
+}
+
 /* The page paints the box now, so it also owns the unavailable state the
    browser used to grey on its own. */
 input[type="checkbox"]:not([role="switch"]):disabled {
@@ -1805,6 +1844,68 @@ input[type="checkbox"]:not([role="switch"]):disabled:checked {
 input[type="checkbox"]:not([role="switch"]):disabled:checked::after {
   border-right-color: var(--faint);
   border-bottom-color: var(--faint);
+}
+
+/* A radio draws itself on the same terms as the checkbox above: Chrome's
+   native radio takes a saturated blue and a grey ground that no token in the
+   set carries, so beside the accent checkboxes of the same dialog it read as
+   a control from another page. Unchecked is a transparent circle behind the
+   hairline border, and checked is the accent fill around a dark dot, the
+   checkbox's state pair in a round box. */
+input[type="radio"] {
+  appearance: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0 8px 0 0;
+  padding: 0;
+  vertical-align: -2px;
+  border: 1.5px solid var(--control-bd);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="radio"]:checked {
+  border-color: var(--acc);
+  background: var(--acc);
+}
+
+input[type="radio"]:checked::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--on-acc);
+}
+
+input[type="radio"]:disabled {
+  border-color: var(--b2);
+  cursor: not-allowed;
+}
+
+input[type="radio"]:disabled:checked {
+  background: var(--chip);
+}
+
+input[type="radio"]:disabled:checked::after {
+  background: var(--faint);
+}
+
+/* The page-wide focus mark recolours a border and adds a faint halo, which on
+   a 15px box that is already accent when checked changes nothing a reader
+   can see. A box the keyboard reaches therefore takes an outline outside its
+   border in the link tone, which is the accent on the dark ground and a
+   deeper orange on the light one, where the accent reaches only 2:1 and a
+   focus mark needs 3:1. */
+input[type="checkbox"]:not([role="switch"]):focus-visible,
+input[type="radio"]:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
 }
 
 /* Chrome draws its own clear control inside a search field, filled in a
@@ -2485,8 +2586,8 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 /* The failure statement's own rules, .attest-reason and .attest-code, sit
-   with the Authorship section's below: one component states a failure on
-   both surfaces. */
+   with the Attestations tab's below: one component states a failure on both
+   surfaces. */
 
 /* The Trust cell is the disclosure for the row's trust detail, so it is a
    button drawn as the text it holds: no border and no ground, with a caret
@@ -2514,6 +2615,34 @@ input[type="search"]::-webkit-search-cancel-button {
 
 .trust-cell-fail {
   font-size: 12px;
+}
+
+/* The row's trust marks under the layer name. They are drawn only while the
+   table's container is narrower than the point at which the Trust column
+   leaves the visible part of the scroll, so a wide table states them once,
+   in their own column. */
+.layer-trust-narrow {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  margin-top: 4px;
+  font-family: var(--font-ui);
+}
+
+@container table-scroll (width < 800px) {
+  .layer-trust-narrow {
+    display: flex;
+  }
+
+  /* The pinned actions column covers the part of the name column that lies
+     past the container's width less the handle, the actions, and the cell's
+     padding, so the name and the marks under it wrap inside the part that
+     stays visible rather than running under the actions. */
+  .layer-table .layer-id-cell,
+  .layer-trust-narrow {
+    max-width: calc(100cqi - 200px);
+  }
 }
 
 .trust-caret {
@@ -3482,11 +3611,19 @@ label:has(> input:disabled) {
 
 /* The precedence label carries its winning-end qualifier on the same line,
    in the body face, so the label states which end of the table wins. */
+/* The label and its rider wrap as two items: on a phone the label takes the
+   line, and "lower row wins" moves under it whole rather than standing in a
+   narrow column beside it one word to the line. */
 .precedence-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 10px;
+  gap: 2px 10px;
   margin: 20px 0 6px;
+}
+
+.precedence-label > .quiet {
+  white-space: nowrap;
 }
 
 /* A live region carries text for assistive technology alone. It stays in the
@@ -3782,14 +3919,32 @@ label:has(> input:disabled) {
   margin-left: auto;
 }
 
+/* A strip wider than its column scrolls inside itself rather than widening
+   the page: at a phone's width the viewer's five tabs reach about 520px, and
+   left to the page they scrolled the whole document sideways and put the
+   last tab out of view. Each tab keeps its label on one line, and the strip
+   scrolls the open tab into view. */
+/* A strip that scrolls clips what its tabs draw outside it, which cut the
+   top, the bottom, and the first tab's left edge off the 3px focus ring. The
+   strip therefore carries 3px of padding on every side and gives it back in
+   its margins, so each tab stands where it stood. The hairline under the tabs
+   is drawn as a 1px background line at the tabs' bottom edge rather than as a
+   border, which would stand under the padding, so the open tab's underline
+   still sits on it. */
 .tabs {
   display: flex;
   gap: 6px;
-  margin: 18px 0 14px;
-  border-bottom: 1px solid var(--bd);
+  margin: 15px -3px 12px;
+  padding: 3px;
+  background: linear-gradient(var(--bd), var(--bd)) no-repeat left 3px bottom 2px / calc(100% - 6px) 1px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
 
 .tab {
+  flex: none;
+  white-space: nowrap;
   margin: 0;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -4310,6 +4465,15 @@ label:has(> input:disabled) {
   margin: 14px 0 0;
 }
 
+/* The edit dialog's Visibility group is followed by the rotation control,
+   which carries no margin of its own. The group draws no box, so the space
+   its border and padding held under the last member field goes to its bottom
+   margin instead, and the control keeps the distance from the field it had
+   when the group drew the browser's border. */
+.visibility-edit {
+  margin-bottom: 22px;
+}
+
 /* The Trust section of the layer dialogs (§13.10). Its groups take their
    structure from labels and spacing, as the visibility set does, so the only
    boxes inside the dialog are its inputs. The mode choices are native radios
@@ -4352,6 +4516,21 @@ label:has(> input:disabled) {
   font-size: 13px;
 }
 
+/* The radio is centred on the mode's line. The mode takes part in baseline
+   alignment, so the label's baseline is the mode's rather than the bottom
+   edge of the radio, which has no text, and the help beside the label lines
+   up with the mode. */
+.trust-mode-label {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  cursor: pointer;
+}
+
+.trust-mode-label .mono {
+  align-self: baseline;
+}
+
 .trust-mode-choice .mono {
   min-width: 56px;
 }
@@ -4370,6 +4549,42 @@ label:has(> input:disabled) {
   display: inline-flex;
   align-items: center;
   font-size: 13px;
+}
+
+/* The All box leads the row and is set apart from the types by a hairline,
+   because it is no type: it checks or clears the types after it. */
+.trust-type-all {
+  padding-right: 16px;
+  border-right: 1px solid var(--b2);
+  font-weight: 600;
+}
+
+/* A group label with a control beside it, such as the requirements label and
+   its documentation link. */
+.trust-group-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* The link that opens the documentation of the field beside it. It draws
+   the ⓘ of the Usage page's tips through .info-tip-button, and keeps a 24px
+   box around it, which is the smallest target a pointer or a finger hits
+   reliably. It is a link rather than a tip, so it takes the pointer cursor. */
+a.info-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+a.info-link:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 0;
 }
 
 .trust-requirements {
@@ -4743,6 +4958,13 @@ label:has(> input:disabled) {
 .copy-confirmation[data-copied],
 .copy-failure[data-failed] {
   visibility: visible;
+}
+
+/* A press that copied is an outcome the reader confirms at a glance, so it
+   takes the ok tone the verified marks use rather than the quiet tone of a
+   note. */
+.copy-confirmation {
+  color: var(--ok-ink);
 }
 
 /* A press that reached no clipboard is a failure and is coloured as one. Set
@@ -6278,9 +6500,10 @@ button.stat-open {
 
 /* The report's tab strip is a flex item of a column that already sets the
    gap between its parts, so the strip's own page margins would be added to
-   that gap rather than replacing it. */
+   that gap rather than replacing it. The strip's margins still give back the
+   3px of padding its focus ring needs, so the tabs stand where they stood. */
 .ingest-report .tabs {
-  margin: 0;
+  margin: -3px;
 }
 
 .advisory-head {
@@ -6885,9 +7108,9 @@ a.overlap-id:hover {
   font-size: 11px;
 }
 
-/* The Authorship section of the artifact rail. The badge leads and keeps its
-   own width rather than stretching across the rail; everything under it is
-   text separated by space and hairlines. */
+/* The Authorship section of the artifact rail: the outcome badge, one line
+   under it, and the link to the Attestations tab. The badge leads and keeps
+   its own width rather than stretching across the rail. */
 .rail-authorship {
   display: flex;
   flex-direction: column;
@@ -6913,13 +7136,44 @@ a.overlap-id:hover {
   margin: 0;
 }
 
+/* The rail names a signer in one line. A key identifier takes the rail's
+   digest elision, and a certificate signer's line is clipped at the rail's
+   edge; "and N more" keeps its place after either. */
+.rail-signer {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rail-signer-key,
+.rail-signer-line {
+  min-width: 0;
+}
+
+.rail-signer-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-signer-line > bdi {
+  white-space: nowrap;
+}
+
+.rail-signer-more {
+  flex: none;
+  color: var(--meta);
+  white-space: nowrap;
+}
+
 .attest-note {
   font-size: 12px;
 }
 
 /* A failure leads with its sentence, and the code under it is smaller and
    quieter because it is what a reader looks up rather than what they read
-   first. The artifact viewer's Authorship section, the layer panel's trust
+   first. The artifact viewer's Attestations tab, the layer panel's trust
    detail, and its reingest result draw it through one component,
    FailureStatement, so these rules serve all three. A code, a constraint,
    and a requirement position are unbroken tokens, so the line breaks
@@ -6948,9 +7202,41 @@ a.overlap-id:hover {
   color: var(--link);
 }
 
-/* One attestation per line, divided by hairlines rather than boxed. */
+/* The Attestations tab: the outcome, then the attestations, the package
+   digest, and the command, each under a label, separated by space. The tab
+   has the content column's width, so every value is drawn whole and breaks
+   anywhere rather than running past the column on a phone. */
+.attest-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding-top: 18px;
+  font-size: 13.5px;
+}
+
+.attest-tab p {
+  margin: 0;
+}
+
+.attest-tab-outcome {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.attest-tab-part {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.attest-tab-part > h2.label {
+  margin: 0;
+}
+
+/* One attestation per entry, divided by hairlines rather than boxed. */
 .attest-list {
-  align-self: stretch;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -6959,13 +7245,21 @@ a.overlap-id:hover {
 .attest-item {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 8px 0;
+  gap: 8px;
+  padding: 12px 0;
   border-top: 1px solid var(--b2);
 }
 
-.attest-item:last-child {
-  border-bottom: 1px solid var(--b2);
+.attest-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.attest-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
 }
 
 .attest-predicate {
@@ -6978,7 +7272,8 @@ a.overlap-id:hover {
 }
 
 .attest-verdict {
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .attest-verdict-ok {
@@ -6989,50 +7284,112 @@ a.overlap-id:hover {
   color: var(--danger);
 }
 
-/* The signer names the workflow on one line and discloses the full issuer
-   and identity under it. A certificate identity is a URL far wider than the
-   rail with no spaces in it, so every part of the signer breaks anywhere
-   rather than running past the rail's edge. */
-.attest-signer {
-  min-width: 0;
-}
-
-.attest-signer > summary {
-  cursor: pointer;
-  color: var(--sec);
-  font-size: 11.5px;
-  overflow-wrap: anywhere;
-}
-
-.attest-signer-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 6px 0 2px;
-}
-
-.attest-signer-detail > div {
-  display: flex;
-  flex-direction: column;
-}
-
-.attest-signer-detail dt {
-  color: var(--meta);
-  font-size: 11px;
-}
-
-.attest-signer-detail dd {
-  margin: 0;
-  font-size: 11.5px;
-  overflow-wrap: anywhere;
-}
-
 .attest-meta {
-  font-size: 12px;
+  margin-left: auto;
+  font-size: 12.5px;
 }
 
 .attest-download-failure {
   color: var(--danger);
+}
+
+/* A label and value list in a column of labels and a column of values. A
+   value is a certificate URL or a digest far wider than a phone with no space
+   in it, so it breaks anywhere. */
+.attest-facts {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 6px 14px;
+  align-items: baseline;
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.attest-facts > div {
+  display: contents;
+}
+
+.attest-facts dt {
+  color: var(--meta);
+}
+
+.attest-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* On a phone the label column and a copy control leave a digest a few
+   characters to the line, so the label stands over its value instead. */
+@media (max-width: 600px) {
+  .attest-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px 0;
+  }
+
+  .attest-facts dd + dt,
+  .attest-facts > div + div > dt {
+    margin-top: 6px;
+  }
+}
+
+.attest-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.attest-value-row > bdi {
+  min-width: 0;
+}
+
+.attest-value-row button,
+.attest-command-take button {
+  flex: none;
+  margin: 0;
+  padding: 1px 8px;
+  font-size: 11.5px;
+}
+
+.attest-value-row .copy-outcome {
+  flex: none;
+  font-size: 11px;
+}
+
+/* The certificate signer opens beneath its line. The marker stands inline
+   with the line, and the detail is indented under it. */
+.attest-signer > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.attest-signer > summary::-webkit-details-marker {
+  display: none;
+}
+
+.attest-signer > summary::before {
+  content: "\25B8";
+  flex: none;
+  color: var(--meta);
+}
+
+.attest-signer[open] > summary::before {
+  content: "\25BE";
+}
+
+.attest-signer-detail {
+  margin: 8px 0 2px 14px;
+  grid-template-columns: 70px minmax(0, 1fr);
+}
+
+@media (max-width: 600px) {
+  .attest-signer-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* A control inside a line of text reads as a link-styled word rather than as
@@ -7054,21 +7411,38 @@ button.text-action:disabled {
   color: var(--faint);
 }
 
-.attest-verify {
+/* The command is a padded box that wraps inside itself, with the copy
+   control at its top right and the control's report beside it. */
+.attest-command {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 560px;
+  padding: 10px 10px 10px 12px;
+  border-radius: 6px;
+  background: var(--chip);
 }
 
-.attest-command {
+.attest-command > code {
+  flex: 1;
+  min-width: 0;
+  padding: 1px 0 0;
+  background: none;
+  font-size: 13px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.attest-command button,
-.attest-signer-detail button {
-  margin: 0 0 0 4px;
-  padding: 1px 6px;
-  font-size: 10.5px;
+.attest-command-take {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.attest-command-take .copy-outcome {
+  order: -1;
+  font-size: 11px;
 }
 
 /* The rail's similarity section: one line per fact, each led by the mark of
@@ -7975,17 +8349,98 @@ button.cluster-row-selected:hover {
   white-space: nowrap;
 }
 
-/* The outcome mark on a search result and a domain row (§13.10). The badge
-   sits on the row's line beside the type and the version, and in the domain
-   table beside the identifier. */
-.row-outcome {
+/* The outcome mark of a row (§13.10): a 16px shield in the ok tone for a
+   verified outcome, and a shield and the word "Failed" in the danger tone for
+   a failed one. It sits after the version on a search result and a domain
+   row, and beside the identifier in the compact table. The mark is a
+   control, so it carries a focus ring and nothing else of a button. */
+.outcome-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: -2px;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  cursor: default;
+}
+
+.outcome-mark:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.outcome-mark-verified {
+  color: var(--ok);
+}
+
+.outcome-mark-failed {
+  color: var(--danger);
+}
+
+.outcome-shield {
+  display: block;
+  flex: none;
+}
+
+.outcome-mark-word {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.artifact-rows .tooltip-anchor,
+.data-table .tooltip-anchor {
+  margin-left: 8px;
+  vertical-align: -3px;
+}
+
+/* A tooltip is set against the viewport, so a list or a table that clips its
+   overflow does not clip it, and the component places it beside its mark. It
+   is in the document from the first render, because its text is the mark's
+   accessible description, and it is hidden until opened. It takes the ink as
+   its ground and the page as its text, so it reads as a layer over the page
+   in both themes. */
+.tooltip-anchor {
   display: inline-flex;
   align-items: center;
 }
 
-.artifact-rows .row-outcome {
-  margin-left: 8px;
-  vertical-align: 1px;
+.tooltip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 40;
+  width: max-content;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--page);
+  font: 12.5px/1.4 var(--font-ui);
+  letter-spacing: normal;
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  visibility: hidden;
+}
+
+.tooltip[data-open] {
+  visibility: visible;
+}
+
+.tooltip strong {
+  display: block;
+  font-weight: 600;
+}
+
+.tooltip .tooltip-code {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
 }
 
 /* The query field and the "Verified only" switch share one line, the field

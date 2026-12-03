@@ -5641,7 +5641,7 @@ describe("the artifact viewer", () => {
 
     pinVersion("1.0.0");
     await screen.findByTestId("older-version");
-    expect(window.location.hash).toBe(artifactHref("platform/review", "1.0.0"));
+    expect(window.location.hash).toBe(artifactHref("platform/review", { version: "1.0.0" }));
     // The pinned address is its own history entry, so the reader's back step
     // returns to the latest version rather than leaving the artifact.
     expect(window.location.hash).not.toBe(artifactHref("platform/review"));
@@ -5684,7 +5684,7 @@ describe("the artifact viewer", () => {
       },
       "/v1/dependents": { body: { edges: [] } },
     });
-    goTo(artifactHref("platform/review", "1.0.0"));
+    goTo(artifactHref("platform/review", { version: "1.0.0" }));
     render(<App />);
     await screen.findByLabelText("Artifact viewer");
 
@@ -19205,9 +19205,11 @@ describe("keyboard semantics", () => {
     const list = screen.getByRole("tablist");
     const tabs = within(list).getAllByRole("tab");
     // The Similarity tab stands on every artifact, without a count where
-    // nothing overlaps, so it is the last of the four.
+    // nothing overlaps, and the Attestations tab stands under every outcome,
+    // so it is the last of the five.
     expect(tabs.map((tab) => tab.getAttribute("tabindex"))).toEqual([
       "0",
+      "-1",
       "-1",
       "-1",
       "-1",
@@ -19228,7 +19230,7 @@ describe("keyboard semantics", () => {
     fireEvent.keyDown(list, { key: "End" });
     expect(
       screen
-        .getByRole("tab", { name: "Similarity" })
+        .getByRole("tab", { name: "Attestations" })
         .getAttribute("aria-selected"),
     ).toBe("true");
     fireEvent.keyDown(list, { key: "ArrowRight" });

@@ -73,6 +73,10 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("LayerVisibilityKeptAndConditional", func(t *testing.T) { layerVisibilityKeptAndConditional(t, factory(t)) })
 	t.Run("LayerWriteConditionalOnVisibility", func(t *testing.T) { layerWriteConditionalOnVisibility(t, factory(t)) })
 	t.Run("LayerLiveWritesKeepUnregistered", func(t *testing.T) { layerLiveWritesKeepUnregistered(t, factory(t)) })
+	t.Run("LayerWritesKeepIngestRecord", func(t *testing.T) { layerWritesKeepIngestRecord(t, factory(t)) })
+	t.Run("LayerWriteAfterStart", func(t *testing.T) { layerWriteAfterStart(t, factory(t)) })
+	t.Run("LayerRegistrationFollowsTheRead", func(t *testing.T) { layerRegistrationFollowsTheRead(t, factory(t)) })
+	t.Run("LayerReorderIsOneWrite", func(t *testing.T) { layerReorderIsOneWrite(t, factory(t)) })
 	t.Run("LayerOrderScaleRunsOnce", func(t *testing.T) { layerOrderScaleRunsOnce(t, factory(t)) })
 	t.Run("ManifestPutsFollowTheClaim", func(t *testing.T) { manifestPutsFollowTheClaim(t, factory(t)) })
 	t.Run("RegistrationTombstonesEarlierRows", func(t *testing.T) { registrationTombstonesEarlierRows(t, factory(t)) })
@@ -1820,6 +1824,7 @@ func layerWriteIfTrust(t *testing.T, s store.Store) {
 	next.Ref, next.TrustRequirements = "r2", alice
 	held, err = s.GetLayerConfig(ctx, "t", "L")
 	must(t, err)
+	next.Revision = held.Revision
 	state = held.VisibilityState()
 	note("with visibility", s.PutLayerConfigIfTrust(ctx, next, bob, &state))
 	absent := next

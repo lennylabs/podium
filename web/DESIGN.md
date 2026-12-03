@@ -192,11 +192,11 @@ of them carry design consequences:
 - An entry carries the attestation outcome the registry serves for the
   artifact's latest version, absent when the registry has not evaluated it
   (`ArtifactDescriptor.AttestationOutcome` in `pkg/registry/server/server.go`,
-  §7.2). A row draws the short outcome badge for a verified or a failed
-  outcome and nothing for an unchecked one, the same mark the search results
-  draw. The compact table carries it beside the identifier rather than in a
-  column of its own, because most rows of an unsigned catalog would leave such
-  a column empty.
+  §7.2). A row draws the outcome mark for a verified or a failed outcome and
+  nothing for an unchecked one, the same mark the search results draw, on the
+  listing rows, the curated rows, and the compact table. The compact table
+  carries it beside the identifier rather than in a column of its own, because
+  most rows of an unsigned catalog would leave such a column empty.
 
 The directory hierarchy nests to arbitrary depth, and one response does not. The
 rendered subtree is capped by the configured depth ceiling and trimmed further to
@@ -243,7 +243,24 @@ the artifact's frontmatter. Two of those drive design decisions:
   unclassified state.
 
 Each result carries the same attestation outcome member a domain entry carries,
-and draws the same short badge. The endpoint also takes an outcome filter
+and draws the same outcome mark after its version. A verified outcome is a
+16px shield holding a tick in the ok tone, and a failed outcome a shield
+holding a cross followed by the word "Failed" in the danger tone, so the two
+differ in shape and in text as well as in colour, and a failure stands out in
+a list of verified rows while the common case stays quiet. The mark is a
+control in the focus order whose name is the outcome. Its explanation is a
+tooltip drawn by the page rather than the browser's title, which opens late,
+never from the keyboard or on a phone, and states no accessible description:
+it opens on hover, on focus, and on a tap. It closes on Escape, on a second
+tap, when another mark's tooltip opens, when its mark scrolls out of view,
+under the page's top bar or past the bottom of the viewport, and when the
+pointer is over neither the mark nor the tooltip and the mark does not hold the
+focus. One tooltip is open at a time, and an open tooltip never covers the top
+bar. A tooltip closed because another opened or its mark left the view opens
+again on the next hover or focus of its mark. The sentence under its bold head
+is the mark's accessible description, with the head left out so the name is
+not read twice. It is set against the viewport, so a list or a table that
+clips its overflow does not clip it. The endpoint also takes an outcome filter
 (§7.2, documented under `search_artifacts` in `docs/reference/http-api.md`),
 which the surface offers as a "Verified only" switch beside the query field.
 The filter runs in the registry before ranking and the cap, so the match count
@@ -284,6 +301,32 @@ node in a graph and the viewer is where that graph becomes navigable. Those
 edges are served by their own endpoint rather than by the artifact response
 (`handleDependents` in `pkg/registry/server/server.go`), so the graph arrives on a
 second request and the design needs a state for an artifact that has no edges.
+
+The attestation members, `package_digest`, and the outcome the registry serves
+are drawn in an Attestations tab beside the other tabs, and the rail keeps a
+short Authorship section that links to it. The tab has the content column's
+width, so a key identifier and the package digest are drawn whole, and a
+predicate type URI is drawn up to the 96-character bound every served value
+takes, and the rail states only what a reader scans for: the outcome,
+one line naming the signer or the failure, and the link. The address names the
+open tab after the version, so a link opens the tab, and a move to another
+version keeps it. A tab change replaces the history entry and is not the
+entry of a surface, so focus stays on the tab and nothing is announced, and an
+address naming a tab the page does not show is rewritten to the tab shown. The
+tab strip scrolls inside itself where it is wider than the column, and the
+open tab is scrolled into view, again after a move to another artifact or
+version. The strip leaves room for the tabs' focus ring. The tab is present
+under every outcome and states "Not checked" alone for an unchecked version,
+and the rail then carries no link.
+The tab leads with the outcome and the layer whose policy it was checked
+against, lists each attestation with its type, verdict, signed time, and bundle
+download, draws a key signer as a "signing key" row and a certificate signer as
+a disclosure of its issuer and identity, and closes with the package digest
+and the `podium verify` command in a box with its copy control at the top
+right. Every signer identity and predicate type either place draws is escaped,
+bounded, and isolated, as on the layer panel's trust detail. The browser
+verifies nothing, so the verified outcome names the registry as the party that
+verified it.
 
 Three cases the design must handle explicitly. The first is an artifact whose body
 arrives as a presigned URL with the inline body empty, which the registry does for
@@ -339,7 +382,8 @@ following properties of the record drive design work.
   the direction is fixed by `store.LayerConfig.Order` with the composition rule in
   spec §4.6. Direction is the design risk: a list that reads top to bottom does
   not by itself tell a user which end wins, so the panel has to label the winning
-  end rather than rely on position.
+  end rather than rely on position. On a phone that label wraps under the
+  heading it qualifies rather than standing beside it in a narrow column.
 - **Visibility.** Visibility is not a single choice. Spec §4.6 defines it as a set
   of independent grants that combine as a union, and `store.LayerConfig` mirrors
   them as separate members, so a layer can be organization-wide and group-scoped
@@ -362,12 +406,27 @@ following properties of the record drive design work.
   a column of modes reads as text rather than as a column of pills, and a
   failure is a sentence first with its code under it, linked to the
   troubleshooting page. The next step is the text `podium layer show` prints.
+  The table keeps its column widths and scrolls sideways below them, so on a
+  phone the Trust column sits behind the pinned actions. There the row repeats
+  the mode and a failed check under the layer name, drawn for the eye alone,
+  because the Trust cell stays in the reading order at every width.
   The register and edit dialogs carry a Trust section with the same marks:
-  native radios for the mode, each with one line of help, a row of type
-  checkboxes, and a monospaced requirements field with its answer under it.
-  A valid file reads in the ok tone with its counts, and a refused one as the
-  failure sentence with its code under it, so the section draws no box of its
-  own beyond its inputs.
+  radios for the mode, each with one line of help, drawn from the accent token
+  as the checkboxes are and centred on the mode's line, a row of type
+  checkboxes led by an All box that is checked, mixed, or clear from the types
+  after it, and a monospaced requirements field with its answer under it and,
+  beside its label, the Usage page's ⓘ as a link to the documentation of the
+  format, which opens a new tab and says so to assistive technology. An
+  unchecked box or radio and a focus mark reach 3:1 against the ground in both
+  themes. The All box is no type, so the list a
+  write sends is the checked types in the order they draw. A valid file reads
+  in the ok tone with its counts, and a refused one as the failure sentence
+  with its code under it, so the section draws no box of its own beyond its
+  inputs, and the Visibility group of either dialog draws none either.
+  A policy change requests an ingest cycle the registry runs after it answers
+  the update, so the panel reads its rows again until the layer's last check or
+  last ingest moves, within a bound of a few seconds, and the row states the
+  cycle the update started rather than the one before it.
 
 Every operation below runs against the layer-management endpoints the CLI already
 drives, registered in `LayerEndpoint.Handler` (`pkg/registry/server/layers.go`)
@@ -382,7 +441,12 @@ any state the CLI can reach is a state the panel must render.
   (`pkg/registry/server/layers.go`). Registering a local-path layer returns
   neither, so the reveal is a conditional part of the flow. The one-time reveal is
   a specific design problem: it must be copyable, it must be clearly
-  unrecoverable, and it must not be mistaken for persistent content. On a git
+  unrecoverable, and it must not be mistaken for persistent content. A copy
+  control reports a copy beside itself for two seconds and then returns to
+  rest, holding the report's place so nothing beside it moves, because a report
+  that stood until the page changed read as a property of the value. A failed
+  copy asks the reader to copy the value by hand, so it stands until the next
+  press or until the control loses focus. On a git
   source the form takes an optional username and a write-only token apart from the
   repository URL. The token field is masked and never prefilled, and no response
   returns either value.
@@ -665,10 +729,12 @@ loading and where that read failed, because the page reads a report of its own.
 
 ### 8. Trust floor
 
-The page answers two questions for an administrator: what minimum the tenant
-trust floor sets on every layer's trust policy, and which layers' policies that
-floor makes invalid. It is read-only. An operator sets the floor, and the page
-states how rather than offering a control that changes it.
+The page and its navigation entry are titled Trust. The page answers two
+questions for an administrator: what minimum the tenant trust floor sets on
+every layer's trust policy, and which layers' policies that floor makes
+invalid. It is read-only and carries no introduction under its title. An
+operator sets the floor, and the page links to the documentation of how rather
+than restating the procedure or offering a control that changes it.
 
 The navigation carries an entry to the page only where the posture read reports
 that the layer endpoints admit the caller on the admin arm, because that is the
@@ -684,7 +750,7 @@ of the response gives the design:
 
 | Part of the response | What it gives the design |
 |:--|:--|
-| `source` | Which instruction the page states for changing the floor: the tenant endpoint for a tenant floor, and the deployment setting, read at the next start, for a deployment floor. |
+| `source` | Which part of the documentation the page links for changing the floor: the tenant object for a tenant floor, the deployment setting for a deployment floor, and the section that covers both for a source the page does not know. |
 | The floor members | The mode, the required types, and the signer entries, each entry stated by the members it names. An empty mode with empty lists is no floor, and an empty mode beside a list is a floor that sets no minimum mode, which is a different statement from the `default` an empty layer mode reads as. |
 | `layers_invalid_under_floor` | One entry per layer in the order of the response, with every reason. Each reason is a sentence in the reader's terms followed by its constraint in the quieter mono of a code line. |
 | `declared` | A declared layer's policy is changed in `registry.yaml` and applied at the next start, so it carries that statement and no control. |

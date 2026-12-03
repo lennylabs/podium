@@ -53,15 +53,15 @@ Under `require`, an ingest whose bundles fail the policy is refused, and the reg
 
 ### Set the policy in the web UI
 
-The register dialog that **Register layer** opens and the edit dialog that a row's **Edit** opens, in the web UI's layer panel, carry a Trust section that sets the same members as the trust flags. The section appears where the caller may set the layer's policy: for a tenant admin on every layer, and for a user on a layer of their own. A caller who cannot edit a layer sees no Trust section for it. The **Update policy** control of the web UI's [trust floor page](tenant-floor#in-the-web-ui) opens the same edit dialog for a layer whose policy the tenant trust floor makes invalid.
+The register dialog that **Register layer** opens and the edit dialog that a row's **Edit** opens, in the web UI's layer panel, carry a Trust section that sets the same members as the trust flags. The section appears where the caller may set the layer's policy: for a tenant admin on every layer, and for a user on a layer of their own. A caller who cannot edit a layer sees no Trust section for it. The **Update policy** control of the web UI's [Trust page](tenant-floor#in-the-web-ui) opens the same edit dialog for a layer whose policy the tenant trust floor makes invalid.
 
 - **Trust mode.** A choice of `none`, `warn`, and `require`, each with a line that states what it does. A layer whose mode is empty has no choice selected, and the section states that the mode resolves to the stricter of the tenant trust floor and the registry default.
-- **Required types.** One checkbox for each first-class type, `skill`, `agent`, `rule`, and `hook`, and for the built-in extension type `mcp-server`, and one for each other type the stored policy lists. The registry also accepts an extension type that a type provider registers. The dialog cannot list those types, so set a type of that kind with `podium layer update --trust-require-type`. Once the layer stores it, the dialog shows it as a checkbox.
-- **Requirements.** The text of a requirements file, in the format `podium layer show <id> --requirements` writes. Paste the file into the field, or choose **Upload a file** to read a file of at most 1 MiB from disk. The edit dialog reads the layer when it opens and shows the stored requirements written as that file. An empty field removes the requirements.
+- **Required types.** One checkbox for each first-class type, `skill`, `agent`, `rule`, and `hook`, and for the built-in extension type `mcp-server`, and one for each other type the stored policy lists. An **All** checkbox before them checks every type, or clears every type when all are checked, and it is shown as partly checked when some types are checked. The registry also accepts an extension type that a type provider registers. The dialog cannot list those types, so set a type of that kind with `podium layer update --trust-require-type`. Once the layer stores it, the dialog shows it as a checkbox.
+- **Requirements.** The text of a [requirements file](#requirements-file), in the format `podium layer show <id> --requirements` writes. The information icon beside the field's label opens that section in a new tab. Paste the file into the field, or choose **Upload a file** to read a file of at most 1 MiB from disk. The edit dialog reads the layer when it opens and shows the stored requirements written as that file. An empty field removes the requirements.
 
 The section checks the text before anything is sent. A text that is no requirements file is refused with a sentence that names the member, and so is an object that names one member twice in any letter case. `podium layer update --trust-requirements-file` reads such an object member by member, so a later value replaces an earlier one, except that a later `null` keeps the value before it, and the dialog refuses the object rather than choose a reading. A bare array and a requirement with a member of another name are examples of a text that is no requirements file. A policy that breaks a [policy rule](#policy-rules) that the policy decides alone, such as `warn` with no requirement or several requirements with no covering one, is refused with the registry's wording and the code `registry.invalid_argument`, linked to [Troubleshooting](../troubleshooting#a-refused-layer-trust-policy). A valid text states the number of requirements and signers. The rules that read the registry's configuration are checked by the registry when the dialog is saved: the Sigstore instances it configures, the parse of a `public_key`, the derived source binding, `PODIUM_LAYER_TRUST_DEFAULT`, the tenant trust floor, and the policy of a layer declared in `registry.yaml`. The section states the registry's refusal under the field in the same form. The save stays disabled while the section states a refusal, until the policy is changed.
 
-The edit dialog sends only the trust members that were changed, so an edit of another field is not checked against the tenant trust floor. It compares the requirements after deriving the source binding as the registry does, so a hand-written file that derives to the stored requirements is no change. When it replaces the requirements, it also sends the requirements it read as `expected_trust_requirements`, so a change that another writer made in the meantime is refused rather than overwritten. On that refusal the dialog reads the layer again, shows the stored requirements with a statement that they changed, and sends them as the expectation of the next save. When the policy changes, the save control reads **Save and reingest**, because a policy change requests an ingest cycle of the layer under the new policy. Where the layer object reports no repository, the dialog cannot derive the binding, and a changed requirements list reads **Save**. The outcome states that a cycle was requested only when the layer the registry returns holds a changed policy. A registration runs no ingest, so the register dialog keeps its **Register** control.
+The edit dialog sends only the trust members that were changed, so an edit of another field is not checked against the tenant trust floor. It compares the requirements after deriving the source binding as the registry does, so a hand-written file that derives to the stored requirements is no change. When it replaces the requirements, it also sends the requirements it read as `expected_trust_requirements`, so a change that another writer made in the meantime is refused rather than overwritten. On that refusal the dialog reads the layer again, shows the stored requirements with a statement that they changed, and sends them as the expectation of the next save. When the policy changes, the save control reads **Save and reingest**, because a policy change requests an ingest cycle of the layer under the new policy. The registry answers before the cycle ends, so after such an update the layer panel reads its layers again until the layer's last check or last ingest changes, for at most four seconds, and the row then shows the result of the cycle. Where the layer object reports no repository, the dialog cannot derive the binding, and a changed requirements list reads **Save**. The outcome states that a cycle was requested only when the layer the registry returns holds a changed policy. A registration runs no ingest, so the register dialog keeps its **Register** control.
 
 The section offers no `trust_layer_root` and no counterpart of `--trust-preset`, which reads the repository's record from the GitHub API with the operator's credentials. Register such a layer with `podium layer register`.
 
@@ -85,6 +85,37 @@ A signer has an OIDC `issuer` and a certificate `identity`, which are compared b
 - The identifier members hold the host's numeric identifiers. A repository or owner name can be registered again by another party after a rename or a deletion, and an identifier is not assigned twice, so the identifier members are the stronger binding.
 
 A layer registered at runtime takes the policy from the [trust policy flags](../../reference/cli#trust-policy-flags) of `podium layer register` and `podium layer update`, or from the `trust_mode`, `trust_requirements`, `trust_require_types`, and `trust_layer_root` members of the [layer endpoints](../../reference/http-api#layer-management).
+
+### Requirements file
+
+A requirements file holds a policy's requirements apart from any layer. It is a JSON object with these members:
+
+| Member | Meaning |
+|:--|:--|
+| `trust_requirements` | Required. An array of requirements, each with the members `signers`, `predicate_type`, `covers_layer`, and `optional` that the table above describes. |
+| `layer_roots` | Optional. An object that maps a layer ID to its `trust_layer_root`. |
+
+A member of another name, at any level, refuses the file, so a misspelled member is an error rather than a requirement that binds less. The [policy rules](#policy-rules) that read a requirement or a signer apply to the file's requirements.
+
+```json
+{
+  "trust_requirements": [
+    {
+      "signers": [
+        {
+          "issuer": "https://token.actions.githubusercontent.com",
+          "identity": "https://github.com/acme/.github/.github/workflows/podium-attest.yml@refs/heads/main",
+          "source_repository_id": "123456",
+          "source_repository_owner_id": "7890",
+          "source_repository_ref": "refs/heads/main"
+        }
+      ]
+    }
+  ]
+}
+```
+
+`podium layer show <id> --requirements` writes the file for a registered layer, with the members the registry derived. `podium layer update --trust-requirements-file` and `podium attest check --requirements` read it and ignore `layer_roots`. The registry reads the file that `PODIUM_LAYER_TRUST_REQUIREMENTS_FILE` names for the layers that `--layer-path` bootstraps, and reads `layer_roots` there. The Requirements field of the web UI's Trust section takes the text of the same file.
 
 ---
 

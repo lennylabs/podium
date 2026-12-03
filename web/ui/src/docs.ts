@@ -23,11 +23,28 @@ export const layerAttestationTroubleshootingHref = `${docsHref}/signing-and-atte
  * dialogs' Trust section links its refusals to. */
 export const trustPolicyRefusalHref = `${docsHref}/signing-and-attestation/troubleshooting#a-refused-layer-trust-policy`;
 
+/** tenantFloorPage is the documentation page of the tenant trust floor. */
+const tenantFloorPage = `${docsHref}/signing-and-attestation/registry/tenant-floor`;
+
 /** tenantFloorHref is the section of the tenant trust floor page that states
  * how the floor is set on a single-tenant and on a multi-tenant registry. The
- * trust floor page links its change instructions there, under the label "How
- * the floor is set". */
-export const tenantFloorHref = `${docsHref}/signing-and-attestation/registry/tenant-floor#set-the-floor`;
+ * Trust page links there for a floor whose source it does not know. */
+export const tenantFloorHref = `${tenantFloorPage}#set-the-floor`;
+
+/** deploymentFloorHref is the part of that section for a single-tenant
+ * registry, whose floor the read reports with the source `deployment`: the
+ * setting the registry process reads at its start. */
+export const deploymentFloorHref = `${tenantFloorPage}#on-a-single-tenant-registry`;
+
+/** tenantObjectFloorHref is the part of that section for a multi-tenant
+ * registry, whose floor the read reports with the source `tenant`: the
+ * members of the tenant object the instance operator sets. */
+export const tenantObjectFloorHref = `${tenantFloorPage}#on-a-multi-tenant-registry`;
+
+/** requirementsFileHref is the section of the layer trust policy page that
+ * states the format of a requirements file, which the layer dialogs' Trust
+ * section links beside its requirements field. */
+export const requirementsFileHref = `${docsHref}/signing-and-attestation/registry/trust-policy#requirements-file`;
 
 /** errorCodesHref is the error code reference. The trust floor page links
  * the code of a refused read there, because a refused admin read is no

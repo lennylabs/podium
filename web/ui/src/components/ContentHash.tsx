@@ -1,7 +1,7 @@
 // The rail's elided digest. The artifact viewer's provenance rows state the
-// content hash and the Authorship section states the package digest, and
-// both are longer than the rail is wide, so both draw through this one
-// component and elide the same way.
+// content hash and the Authorship section names a key-based signer by its key
+// identifier, and both are longer than the rail is wide, so both draw through
+// this one component and elide the same way.
 
 import { splitHash } from '../hash';
 

@@ -2276,7 +2276,7 @@ describe("copy confirmation", () => {
    * state, and returns it. */
   function confirmation(copied: boolean): HTMLElement {
     const element = document.createElement("span");
-    element.className = "quiet copy-confirmation";
+    element.className = "copy-confirmation";
     if (copied) element.setAttribute("data-copied", "");
     document.body.appendChild(element);
     mounted.push(element);
@@ -2385,5 +2385,204 @@ describe("mono surfaces", () => {
     expect([...mono].filter((selector) => !suppressed.has(selector))).toEqual(
       [],
     );
+  });
+});
+
+/** tokenValue reads a colour token's value in a theme from the stylesheet. */
+function tokenValue(name: string, theme: "light" | "dark"): string {
+  const selector = theme === "light" ? ':root, :root[data-theme="light"]' : ':root[data-theme="dark"]';
+  const match = new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`).exec(ruleText(selector));
+  return match?.[1] ?? "";
+}
+
+/** contrast is the WCAG contrast ratio of two #rrggbb colours. */
+function contrast(a: string, b: string): number {
+  const luminance = (hex: string) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// The rules the browser review of the attestation surfaces changed. jsdom
+// performs no layout, so each case pins the declarations that produce the
+// drawn result, which was checked in a browser at 1280px and 375px in both
+// themes.
+describe("after the browser review of the attestation surfaces", () => {
+  // The native radio drew a saturated blue and a grey ground beside the
+  // accent checkboxes of the same dialog.
+  it("draws a radio from the accent token, as the checkbox is drawn", () => {
+    const radio = ruleText('input[type="radio"]');
+    expect(radio).toContain("appearance: none");
+    expect(radio).toContain("border-radius: 50%");
+    expect(radio).toContain("border: 1.5px solid var(--control-bd)");
+    const checked = ruleText('input[type="radio"]:checked');
+    expect(checked).toContain("background: var(--acc)");
+    expect(checked).toContain("border-color: var(--acc)");
+    expect(ruleText('input[type="radio"]:checked::after')).toContain("background: var(--on-acc)");
+  });
+
+  it("marks a checkbox or a radio the keyboard reaches with an accent outline", () => {
+    const ring = ruleText('input[type="checkbox"]:not([role="switch"]):focus-visible, input[type="radio"]:focus-visible');
+    expect(ring).toContain("outline: 2px solid var(--link)");
+    expect(ring).toContain("outline-offset: 2px");
+  });
+
+  it("leaves the radios out of the dialog's text field rule", () => {
+    expect(ruleText('.field input:not([type="checkbox"]):not([type="radio"])')).toContain("border-radius: 8px");
+    expect(ruleText('.field input:not([type="checkbox"])')).toBe("");
+  });
+
+  // The sidebar is a sticky box of one viewport's height, so the column under
+  // it showed the page ground on a page taller than the viewport.
+  it("paints the sidebar column's ground down the full height of the layout", () => {
+    const body = ruleText(".app-body");
+    expect(body).toContain("background-image: linear-gradient(");
+    expect(body).toContain("var(--nav-surf) 267px");
+    expect(body).toContain("var(--bd) 268px");
+    expect(lastMediaRule("(max-width: 900px)", ".app-body")).toContain("background-image: none");
+  });
+
+  // At a phone's width the Trust column sits behind the pinned actions, so
+  // the row's trust marks are drawn under the layer name there and nowhere
+  // else.
+  it("draws the trust marks under the layer name only while the table is narrow", () => {
+    expect(ruleText(".layer-trust-narrow")).toContain("display: none");
+    const block = containerBlock("table-scroll", "800px");
+    expect(block).toContain(".layer-trust-narrow");
+    expect(block).toContain("display: flex");
+  });
+
+  it("keeps the name and the trust marks inside the part of the column the actions leave visible", () => {
+    const block = containerBlock("table-scroll", "800px");
+    expect(block).toMatch(/\.layer-table \.layer-id-cell,\s*\.layer-trust-narrow\s*\{[^}]*max-width: calc\(100cqi - 200px\)/);
+  });
+
+  // The All box ahead of the required types is mixed where some types are
+  // checked, and the box draws itself, so the mixed state needs its own mark.
+  it("draws a mixed checkbox as the accent fill behind a dash", () => {
+    const mixed = ruleText('input[type="checkbox"]:not([role="switch"]):indeterminate');
+    expect(mixed).toContain("background: var(--acc)");
+    const dash = ruleText('input[type="checkbox"]:not([role="switch"]):indeterminate::after');
+    expect(dash).toContain("border-bottom: 2px solid var(--on-acc)");
+    expect(dash).toContain("transform: none");
+  });
+
+  it("wraps the precedence rider under its label rather than beside it", () => {
+    expect(ruleText(".precedence-label")).toContain("flex-wrap: wrap");
+    expect(ruleText(".precedence-label > .quiet")).toContain("white-space: nowrap");
+  });
+
+  it("gives the documentation link beside a field a 24px target", () => {
+    const link = ruleText("a.info-link");
+    expect(link).toContain("width: 24px");
+    expect(link).toContain("height: 24px");
+    expect(ruleText("a.info-link:focus-visible")).toContain("outline: 2px solid var(--link)");
+  });
+
+  // A control's edge and a focus mark need 3:1 against the ground. The
+  // hairline reaches 1.5:1 on the light ground and 1.3:1 on the dark one, so
+  // the unchecked edge takes the meta tone on the light ground and the faint
+  // tone on the dark one. The accent reaches 2:1 on the light ground, so the
+  // focus mark takes the link tone, which is the accent on the dark ground.
+  it("gives the unchecked control edge and the focus mark 3:1 on both grounds", () => {
+    expect(ruleText('input[type="checkbox"]:not([role="switch"])')).toContain("border: 1.5px solid var(--control-bd)");
+    expect(ruleText(':root, :root[data-theme="light"]')).toContain("--control-bd: var(--meta)");
+    expect(ruleText(':root[data-theme="dark"]')).toContain("--control-bd: var(--faint)");
+    expect(mediaRule("(prefers-color-scheme: dark)", ":root")).toContain("--control-bd: var(--faint)");
+    expect(contrast(tokenValue("--faint", "dark"), tokenValue("--surf", "dark"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--faint", "dark"), tokenValue("--page", "dark"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--meta", "light"), tokenValue("--surf", "light"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--meta", "light"), tokenValue("--page", "light"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--link", "light"), tokenValue("--surf", "light"))).toBeGreaterThanOrEqual(3);
+    // The dark theme takes the accent from the light block, and its link tone
+    // is that accent, so the focus mark there is unchanged.
+    expect(tokenValue("--link", "dark")).toBe(tokenValue("--acc", "light"));
+  });
+
+  // The edit dialog's Visibility group draws no box, so the space its border
+  // and padding held under the last member field is its bottom margin.
+  it("keeps the space under the edit dialog's Visibility group", () => {
+    expect(ruleText(".visibility-edit")).toContain("margin-bottom: 22px");
+  });
+});
+
+// The Attestations tab, the rail's short Authorship section, and the row
+// outcome marks. jsdom performs no layout, so each case pins the declarations
+// that produce the drawn result, which was checked in a browser at 1280px and
+// 375px in both themes.
+describe("the attestation tab, the rail section, and the row marks", () => {
+  // Spec: §13.10 (Search). The two outcomes differ in colour as well as in
+  // shape and text: the verified mark takes the ok tone and the failed one
+  // the danger tone, and the mark is a control with a focus ring.
+  it("colours the row marks by outcome and rings a focused mark", () => {
+    expect(ruleText(".outcome-mark-verified")).toContain("color: var(--ok)");
+    expect(ruleText(".outcome-mark-failed")).toContain("color: var(--danger)");
+    expect(ruleText(".outcome-mark:focus-visible")).toContain("outline: 2px solid var(--link)");
+  });
+
+  // The tooltip is set against the viewport, so a list or a table that clips
+  // its overflow does not clip it, and it holds its place in the document
+  // while hidden because it is the mark's accessible description.
+  it("sets the tooltip against the viewport and hides it until opened", () => {
+    const tip = ruleText(".tooltip");
+    expect(tip).toContain("position: fixed");
+    expect(tip).toContain("visibility: hidden");
+    expect(tip).toContain("max-width: min(300px, calc(100vw - 16px))");
+    expect(ruleText(".tooltip[data-open]")).toContain("visibility: visible");
+  });
+
+  it("draws the command as a padded box that wraps inside itself", () => {
+    const box = ruleText(".attest-command");
+    expect(box).toContain("padding: 10px 10px 10px 12px");
+    expect(box).toContain("align-items: flex-start");
+    expect(ruleText(".attest-command > code")).toContain("overflow-wrap: anywhere");
+  });
+
+  it("lays the tab's facts in a label column and a value column that breaks anywhere", () => {
+    expect(ruleText(".attest-facts")).toContain("grid-template-columns: 110px minmax(0, 1fr)");
+    expect(ruleText(".attest-facts dd")).toContain("overflow-wrap: anywhere");
+  });
+
+  it("stands each label over its value on a phone", () => {
+    expect(mediaRule("(max-width: 600px)", ".attest-facts")).toContain("grid-template-columns: minmax(0, 1fr)");
+  });
+
+  // At a phone's width the viewer's five tabs reach about 520px. The strip
+  // scrolls inside itself, so the page does not scroll sideways, and each
+  // tab keeps its label on one line.
+  it("scrolls a tab strip inside itself rather than widening the page", () => {
+    const strip = ruleText(".tabs");
+    expect(strip).toContain("overflow-x: auto");
+    expect(strip).toContain("overflow-y: hidden");
+    const tab = ruleText(".tab");
+    expect(tab).toContain("flex: none");
+    expect(tab).toContain("white-space: nowrap");
+  });
+
+  // A scrolling strip clips what its tabs draw outside it, and the 3px focus
+  // ring of a tab is drawn outside the tab. The strip carries 3px of padding
+  // for it and gives the padding back in its margins, so the tabs stand where
+  // they stood, in the viewer and in the reingest report alike, and the
+  // hairline is a background line at the tabs' bottom edge.
+  it("leaves room in a tab strip for the tabs' focus ring without moving the tabs", () => {
+    const strip = ruleText(".tabs");
+    expect(strip).toContain("padding: 3px");
+    expect(strip).toContain("margin: 15px -3px 12px");
+    expect(strip).not.toContain("border-bottom");
+    expect(strip).toMatch(/background: linear-gradient\(var\(--bd\), var\(--bd\)\)/);
+    expect(strip).toContain("bottom 2px");
+    expect(ruleText(":focus-visible")).toContain("box-shadow: 0 0 0 3px");
+    expect(ruleText(".ingest-report .tabs")).toContain("margin: -3px");
+  });
+
+  it("clips a certificate signer's line at the rail's edge", () => {
+    const line = ruleText(".rail-signer-line");
+    expect(line).toContain("text-overflow: ellipsis");
+    expect(line).toContain("white-space: nowrap");
   });
 });

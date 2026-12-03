@@ -45,7 +45,7 @@ A `podium layer show` line that reports dropped artifacts means the last cycle d
 
 ## A `podium artifact show` outcome
 
-A served version's `attestation_outcome` is `failed` with the code of the ingest check it failed. A failure of the layer step carries `scope: "layer"`, and the layer rows of the table above apply to it. A failure of the artifact step carries `scope: "artifact"` and the requirement, and the table below lists it with the cases that appear only in an outcome. The Authorship section of the web UI's artifact viewer shows the same outcome as "Attestation failed", with the code under a sentence that states the failure, and links the code to this section.
+A served version's `attestation_outcome` is `failed` with the code of the ingest check it failed. A failure of the layer step carries `scope: "layer"`, and the layer rows of the table above apply to it. A failure of the artifact step carries `scope: "artifact"` and the requirement, and the table below lists it with the cases that appear only in an outcome. The Attestations tab of the web UI's artifact viewer shows the same outcome as "Attestation failed", with the code under a sentence that states the failure, and links the code to this section.
 
 | Code | Constraint | Cause | Fix |
 |:--|:--|:--|:--|

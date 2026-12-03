@@ -48,7 +48,8 @@ func TestSQLite_ConditionalRegistrationWaitsForAConcurrentWriter(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- s.PutLayerConfigUnlessLive(ctx, LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x"})
+		_, err := s.RegisterLayerConfig(ctx, LayerConfig{TenantID: "t", ID: "L", SourceType: "local", LocalPath: "/x"}, nil, true)
+		done <- err
 	}()
 	select {
 	case err := <-done:

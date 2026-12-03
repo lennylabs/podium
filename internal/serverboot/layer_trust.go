@@ -2,7 +2,6 @@ package serverboot
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -226,24 +225,6 @@ func (c *Config) declaredLayerTrustErr() error {
 		}
 	}
 	return nil
-}
-
-// keepStoredTrust copies the trust policy the store holds for cfg's layer
-// onto cfg, so a start that re-seeds a --layer-path layer keeps a policy an
-// operator set through the layer endpoints. A layer the store does not hold
-// keeps cfg's policy, and a failed read aborts the start rather than drop
-// the policy.
-//
-// Spec: §7.3.1 (Layer trust policy)
-func keepStoredTrust(ctx context.Context, st store.Store, cfg store.LayerConfig) (store.LayerConfig, error) {
-	prev, err := st.GetLayerConfig(ctx, cfg.TenantID, cfg.ID)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return cfg, nil
-	case err != nil:
-		return cfg, fmt.Errorf("read layer config %s: %w", cfg.ID, err)
-	}
-	return cfg.WithTrustPolicy(store.PolicyOf(prev)), nil
 }
 
 // logUnrequiredTrustLayers logs the §4.7.11 start warning for each stored

@@ -1,9 +1,9 @@
 // The trust floor page. It shows the tenant trust floor and the layers whose
 // trust policy the floor makes invalid, from the §7.3.1 trust floor read made
 // with the reader's identity. The page is read-only: an operator sets the
-// floor, so the page states how and offers no control that changes it. Each
-// listed layer the reader may update carries the layer panel's update dialog,
-// which is where its policy is changed.
+// floor, so the page links to the documentation of how and offers no control
+// that changes it. Each listed layer the reader may update carries the layer
+// panel's update dialog, which is where its policy is changed.
 //
 // Two reads back it. The trust floor read is the page's own, and the layer
 // list adds what the update rule reads for each listed layer: its class, its
@@ -22,11 +22,11 @@ import type { FloorInvalidLayer, LayerRecord, TrustFloorRead, TrustFloorSigner }
 import { listLayers, readTrustFloor } from '../api';
 import { escapeControls } from '../attestation';
 import { BoundedValue, FailureStatement, TrustModeMark } from '../components/AttestationMarks';
-import { Loading } from '../components/primitives';
-import { errorCodesHref, tenantFloorHref } from '../docs';
+import { Loading, newTabNote } from '../components/primitives';
+import { errorCodesHref } from '../docs';
 import type { LayerCapabilities } from '../session';
-import type { ChangePart, ReasonPart } from '../trustfloor';
-import { changeInstruction, floorSetting, namesPositions, readFailure, reasonParts } from '../trustfloor';
+import type { ReasonPart } from '../trustfloor';
+import { floorChangeHref, floorSetting, namesPositions, readFailure, reasonParts } from '../trustfloor';
 import { useAsync } from '../useAsync';
 import { mayTake, updateTarget } from './layerrights';
 import { UpdateLayerForm } from './UpdateLayerForm';
@@ -80,14 +80,10 @@ export function TrustFloor({
     layers.reload();
   };
   return (
-    <section className="surface trust-floor" aria-label="Trust floor">
+    <section className="surface trust-floor" aria-label="Trust">
       <h1 ref={pageHeading} tabIndex={-1}>
-        Trust floor
+        Trust
       </h1>
-      <p className="lead">
-        The minimum that the trust policy of each layer of this tenant must meet, and the layers whose policy it makes
-        invalid. An operator sets the floor, and this page does not change it.
-      </p>
       {floor.error !== null && <ReadFailed error={floor.error} onRetry={reload} retryRef={retry} />}
       {floor.error === null && floor.value === null && <Loading label="Loading the trust floor." />}
       {floor.value !== null && (
@@ -149,8 +145,8 @@ function ReadFailed({
 }
 
 /** FloorPart states the floor: its mode, its required types, and each signer
- * entry with the members it names, or that the tenant sets no floor, and how
- * the floor is changed. */
+ * entry with the members it names, or that the tenant sets no floor, and the
+ * link to the documentation of how an operator changes it. */
 function FloorPart({ read }: { read: TrustFloorRead }) {
   const headingID = useId();
   const setting = floorSetting(read);
@@ -212,9 +208,9 @@ function FloorPart({ read }: { read: TrustFloorRead }) {
         </dl>
       )}
       <p className="quiet trust-note" data-testid="floor-change">
-        <ChangeText parts={changeInstruction(read.source)} />{' '}
-        <a href={tenantFloorHref} target="_blank" rel="noreferrer">
-          How the floor is set
+        <a href={floorChangeHref(read.source)} target="_blank" rel="noreferrer">
+          How an operator changes the floor
+          <span className="assistive-only"> {newTabNote}</span>
         </a>
       </p>
     </section>
@@ -249,20 +245,6 @@ function SignerEntry({ entry }: { entry: TrustFloorSigner }) {
           </div>
         ))}
     </dl>
-  );
-}
-
-function ChangeText({ parts }: { parts: ChangePart[] }) {
-  return (
-    <>
-      {parts.map((part, index) =>
-        typeof part === 'string' ? (
-          <span key={index}>{part}</span>
-        ) : (
-          <code key={index}>{part.code}</code>
-        ),
-      )}
-    </>
   );
 }
 

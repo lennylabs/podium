@@ -36,7 +36,9 @@ import {
   resetOf,
 } from "./ReingestControl";
 import { UpdateLayerForm } from "./UpdateLayerForm";
-import { LayerTrustDetail, TrustCell } from "./LayerTrust";
+import type { CycleWatch } from "./cyclefollow";
+import { useCycleFollow } from "./cyclefollow";
+import { LayerTrustDetail, NarrowTrust, TrustCell } from "./LayerTrust";
 import { ResetMarkDialog } from "./ResetMarkDialog";
 import { holdsAttestationRecord, resetVerdict } from "./trustfacts";
 import {
@@ -239,6 +241,13 @@ export function LayerPanel({
   // section renders.
   const recoverable = useAsync(() => listDeletedLayers(), []);
   useReachReport(!layers.loading && layers.error === null, onReach);
+  // An update that changed a layer's trust policy requested an ingest cycle
+  // the registry runs after it answers, so the panel follows that cycle and
+  // reads its rows again once the layer's times move (./cyclefollow).
+  const followCycle = useCycleFollow(() => {
+    layers.reload();
+    onCatalogChange();
+  });
   const [registering, setRegistering] = useState(false);
   // A write's refusal is drawn on the row it was attempted on. The panel
   // holds the map because a reorder is committed by a drop on another row
@@ -834,13 +843,16 @@ export function LayerPanel({
                       };
                     });
                   }}
-                  onWrite={() => {
+                  onWrite={(watch) => {
                     clearRefusal(layer.id);
                     afterWrite();
                     // An unregister moves the layer into the recoverable list,
                     // so the count the header states is re-read on every write
                     // rather than only on the one that reopens the section.
                     recoverable.reload();
+                    if (watch) {
+                      followCycle(watch);
+                    }
                   }}
                   onUnregistered={() => {
                     setOutcome(drawn(unregisteredNote(layer.id)));
@@ -1209,7 +1221,10 @@ function LayerRow({
   /** onStopWaitingReingest closes the wait this row's press opened. The
    * request stays with the registry, so the row stays running. */
   onStopWaitingReingest: () => void;
-  onWrite: () => void;
+  /** onWrite has the panel read again after a write from this row. An
+   * update that requested an ingest cycle passes its watch, and the panel
+   * follows the cycle until it ends. */
+  onWrite: (watch?: CycleWatch | null) => void;
   /** onUnregistered reports the one write that takes this row away with it,
    * so the panel can state what happened and take the focus the row's own
    * controls leave behind. */
@@ -1446,6 +1461,7 @@ function LayerRow({
         <div className="layer-order quiet" data-testid="layer-order">
           {orderNote(position, layer)}
         </div>
+        <NarrowTrust layer={layer} />
       </td>
       <td className="source-col">
         <SourceCell layer={layer} />
