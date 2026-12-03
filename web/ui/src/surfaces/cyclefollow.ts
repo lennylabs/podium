@@ -51,9 +51,12 @@ export function cycleMoved(row: LayerRecord, watch: CycleWatch): boolean {
  * useCycleFollow returns the function that starts a follow. `settle` is the
  * surface's own re-read, which runs once when the watched layer's cycle has
  * moved, when the layer is no longer listed, when a read fails, or when the
- * bound is reached. Each follow runs on its own, so two updates in a row
- * follow both layers. The follows end when the surface unmounts, and no
- * read they issued settles anything after that.
+ * bound is reached. Follows of different layers run on their own, so two
+ * updates of two layers follow both. A second update of the same layer
+ * replaces the follow of the first: the second update's answer carries the
+ * times its own cycle moves, and two follows of one layer would read the list
+ * twice as often for nothing. The follows end when the surface unmounts, and
+ * no read they issued settles anything after that.
  *
  * Spec: §13.10 (Layer panel), §4.7.11 (Re-evaluation)
  */
@@ -62,31 +65,39 @@ export function useCycleFollow(settle: () => void): (watch: CycleWatch) => void 
   // render re-reads through the surface as it is when the follow ends.
   const latest = useRef(settle);
   latest.current = settle;
-  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
-  const alive = useRef(true);
+  // running maps a layer ID to the stop of the follow running for it.
+  const running = useRef(new Map<string, () => void>());
   useEffect(() => {
-    alive.current = true;
-    const pending = timers.current;
+    const follows = running.current;
     return () => {
-      alive.current = false;
-      for (const timer of pending) {
-        clearTimeout(timer);
+      for (const stop of follows.values()) {
+        stop();
       }
-      pending.clear();
+      follows.clear();
     };
   }, []);
   return useCallback((watch: CycleWatch) => {
+    running.current.get(watch.id)?.();
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      live = false;
+      clearTimeout(timer);
+    };
+    running.current.set(watch.id, stop);
     const end = () => {
-      if (alive.current) {
-        latest.current();
+      if (!live) {
+        return;
       }
+      stop();
+      running.current.delete(watch.id);
+      latest.current();
     };
     const read = (left: number) => {
-      const timer = setTimeout(() => {
-        timers.current.delete(timer);
+      timer = setTimeout(() => {
         listLayers().then(
           (rows) => {
-            if (!alive.current) {
+            if (!live) {
               return;
             }
             const row = rows.find((candidate) => candidate.id === watch.id);
@@ -101,7 +112,6 @@ export function useCycleFollow(settle: () => void): (watch: CycleWatch) => void 
           },
         );
       }, cycleFollow.intervalMs);
-      timers.current.add(timer);
     };
     read(cycleFollow.reads);
   }, []);
