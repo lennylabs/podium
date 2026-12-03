@@ -370,8 +370,12 @@ export function ArtifactViewer({
         </div>
         {/* Which copy is on the page stands under the title, ahead of the
             description, because it says whose artifact the rest of the page
-            describes (§13.10). */}
-        <ServedFrom artifact={body} id={id} />
+            describes (§13.10). The served-from line belongs to an address
+            that names no layer: a response to a read that names one carries
+            no overrides, and a page held from an earlier bare read under such
+            an address would otherwise state a serving layer beside the copy
+            banner, which states the serving layer from the second read. */}
+        {layer === '' && <ServedFrom artifact={body} id={id} />}
         {layer !== '' && <CopyBanner id={id} layer={layer} served={served} />}
         {/* The header states the description on every tab. It belongs to the
             artifact rather than to the body being read, so it stays put while
@@ -488,9 +492,11 @@ function DeprecationNotice({ artifact }: { artifact: LoadArtifactResponse }) {
  * screen and the layers whose copies of the ID it overrides, in the order of
  * the response's `overrides` member, each a link to the address of that
  * layer's copy at its latest version. It is drawn only where the response
- * lists an overridden layer: an artifact that one layer holds would state the
- * layer the rail already names, and a read that names a layer is answered
- * without the member (§7.2), so its page draws no line either.
+ * lists an overridden layer, because an artifact that one layer holds would
+ * state the layer the rail already names. The viewer draws it only on an
+ * address that names no layer: a read that names a layer is answered without
+ * the member (§7.2), and on such an address the copy banner states the
+ * serving layer.
  *
  * Spec: §13.10, §4.6 (Same-ID copies) */
 function ServedFrom({ artifact, id }: { artifact: LoadArtifactResponse; id: string }) {

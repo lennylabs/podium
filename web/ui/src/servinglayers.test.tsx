@@ -710,4 +710,20 @@ describe('a held page', () => {
     const refused = await within(pinned).findByTestId('version-refused');
     expect(within(refused).queryByRole('button', { name: 'Show latest' })).toBeNull();
   });
+
+  it('draws no served-from line under an address that names a layer', async () => {
+    const viewer = await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('team-finance', '2.0.0', { overrides: ['org-defaults'] }) },
+      [loadURL('', 'team-finance')]: notFound,
+    });
+    expect((await within(viewer).findByTestId('served-from')).textContent).toBe(
+      'Served from team-finance. Overrides org-defaults.',
+    );
+    navigate(artifactHref(id, '', 'team-finance'));
+    await within(viewer).findByTestId('copy-refused');
+    // The page holds the bare answer, which carries overrides, and the copy
+    // banner states the serving layer from the second read.
+    expect(within(viewer).getByText('Pay invoice from team-finance at 2.0.0')).toBeTruthy();
+    expect(within(viewer).queryByTestId('served-from')).toBeNull();
+  });
 });
