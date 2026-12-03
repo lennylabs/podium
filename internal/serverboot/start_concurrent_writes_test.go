@@ -3,7 +3,10 @@ package serverboot
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/store"
@@ -116,5 +119,72 @@ func TestWriteStartRow_MeetsAConcurrentWrite(t *testing.T) {
 		"repeat=true reads=5 err=persist layer config one: the stored layer changed during each of 5 attempts path=/one mode=none types=[hook]"
 	if s := got[0] + "\n" + got[1]; s != want {
 		t.Errorf("--layer-path start across a concurrent write:\n%s\nwant:\n%s", s, want)
+	}
+}
+
+// registerAfterDeletedScan is a store on which another replica registers the
+// layer id after the start's scan of the soft-deleted layers found it absent,
+// between the start's read and its registration.
+type registerAfterDeletedScan struct {
+	store.Store
+	register func()
+	scans    int
+}
+
+func (s *registerAfterDeletedScan) ListDeletedLayerConfigs(ctx context.Context, tenantID string) ([]store.LayerConfig, error) {
+	out, err := s.Store.ListDeletedLayerConfigs(ctx, tenantID)
+	if s.scans == 0 {
+		s.register()
+	}
+	s.scans++
+	return out, err
+}
+
+// Spec: §7.3.1 (Concurrent writes of a layer), §4.7.11 (Visibility of a
+// path-bootstrapped layer: Start write) — a --layer-path start that read no
+// row writes its registration only while the store still holds none. When
+// another replica registers the layer in between, the start reads the layer
+// again and writes over the registered row with the keeping write, so the
+// row keeps that registration's created_at and visibility.
+func TestWriteStartRow_RegistrationBetweenReadAndWrite(t *testing.T) {
+	ctx := context.Background()
+	mem := newMemoryStoreWithTenant(t)
+	st := &registerAfterDeletedScan{Store: mem, register: func() {
+		if err := mem.PutLayerConfig(ctx, store.LayerConfig{TenantID: "default", ID: "one", SourceType: "local", LocalPath: "/other",
+			Groups: []string{"acme-finance"}}); err != nil {
+			t.Error(err)
+		}
+	}}
+	base := store.LayerConfig{TenantID: "default", ID: "one", SourceType: "local", LocalPath: "/one", CreatedAt: time.Now().UTC().Add(time.Hour)}
+	created, _, _, err := writeStartRowDerived(ctx, st, base, fixedStartRow(layer.TrustModeNone), directoryVisibility{vis: layer.Visibility{Public: true}}, layer.Visibility{Public: true})
+	lc, gerr := mem.GetLayerConfig(ctx, "default", "one")
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	got := fmt.Sprintf("created=%v err=%v scans=%d path=%s groups=%v public=%v kept_created=%v", created, err, st.scans, lc.LocalPath, lc.Groups, lc.Public, lc.CreatedAt.Before(base.CreatedAt))
+	if want := "created=false err=<nil> scans=1 path=/one groups=[acme-finance] public=false kept_created=true"; got != want {
+		t.Errorf("start across a registration:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Spec: §7.3.1 (Declared layers) — a start whose read of a declared layer
+// fails, or whose write the store fails with an error that is no conflict,
+// stops with the store's error and writes nothing.
+func TestRegisterAndReset_StoreFailures(t *testing.T) {
+	ctx := context.Background()
+	cfg := store.LayerConfig{TenantID: "default", ID: "org", SourceType: "local", LocalPath: "/org"}
+	var got []string
+	for name, st := range map[string]func(store.Store) store.Store{
+		"read":  func(m store.Store) store.Store { return failingGetStore{m} },
+		"write": func(m store.Store) store.Store { return &failingStartWrites{Store: m, putErr: errStartStore} },
+	} {
+		mem := newMemoryStoreWithTenant(t)
+		err := registerAndReset(ctx, st(mem), nil, cfg)
+		_, gerr := mem.GetLayerConfig(ctx, "default", "org")
+		got = append(got, fmt.Sprintf("%s err=%v stored=%v", name, err != nil, gerr == nil))
+	}
+	sort.Strings(got)
+	if s := strings.Join(got, " "); s != "read err=true stored=false write err=true stored=false" {
+		t.Errorf("start over a failing store: %s", s)
 	}
 }

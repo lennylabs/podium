@@ -1,10 +1,12 @@
 package server_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -341,5 +343,38 @@ func TestLayerRegister_ContendedAnswers503(t *testing.T) {
 		strings.Contains(string(body), "retry"), layerLine(t, mem, "other"))
 	if want := "status=503 code=registry.unavailable reads=5 message=true other: ref= path=/p5 trust_mode= ord=20 owner= user_defined=false secret=false"; got != want {
 		t.Errorf("contended register:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Spec: §7.3.1 (Patch semantics on the update body) — an update whose body
+// cannot be read, and one that names a force-push policy other than tolerant
+// or strict, are refused with 400 registry.invalid_argument before any
+// attempt writes, and the layer stays as stored.
+func TestLayerUpdate_RefusedBeforeAnyAttempt(t *testing.T) {
+	t.Parallel()
+	mem, serve := concurrentFixture(t)
+	ts := serve(&interleavedStore{Store: mem})
+	code, body := doAs(t, http.MethodPut, ts.URL+"/v1/layers/update?id=team", "admin", map[string]any{"force_push_policy": "loose"})
+	got := []string{fmt.Sprintf("policy status=%d code=%s", code, writeCode(body))}
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(ts.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := fmt.Fprintf(conn, "PUT /v1/layers/update?id=team HTTP/1.1\r\nHost: x\r\nX-Who: admin\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"ref\":"); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.(*net.TCPConn).CloseWrite()
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	got = append(got, fmt.Sprintf("truncated status=%d %s", resp.StatusCode, layerLine(t, mem, "team")))
+	want := "policy status=400 code=registry.invalid_argument\n" +
+		"truncated status=400 team: ref=main path= trust_mode=none ord=10 owner= user_defined=false secret=false"
+	if s := strings.Join(got, "\n"); s != want {
+		t.Errorf("refused updates:\n%s\nwant:\n%s", s, want)
 	}
 }

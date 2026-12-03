@@ -42,9 +42,7 @@ func layerWriteAfterStart(t *testing.T, s store.Store) {
 	line := fmt.Sprintf("reorder=%v update=%v keep=%v ref=%s trust_mode=%s ord=%d secret=%q",
 		errors.Is(reorderErr, store.ErrLayerChanged), errors.Is(updateErr, store.ErrLayerChanged), errors.Is(keepErr, store.ErrLayerChanged),
 		got.Ref, got.TrustMode, got.Order, got.WebhookSecret)
-	if want := `reorder=true update=true keep=true ref=release trust_mode=require ord=10 secret=""`; line != want {
-		t.Errorf("stale writes after a start:\n%s\nwant:\n%s", line, want)
-	}
+	sameLines(t, "stale writes after a start", line, `reorder=true update=true keep=true ref=release trust_mode=require ord=10 secret=""`)
 }
 
 // layerRegistrationFollowsTheRead covers RegisterLayerConfig: a register
@@ -106,9 +104,7 @@ func layerRegistrationFollowsTheRead(t *testing.T, s store.Store) {
 		"deleted-read live=false err=<nil> stored=true path=/user",
 		"live-read live=true err=<nil> stored=true path=/admin",
 	}, "\n")
-	if strings.Join(got, "\n") != want {
-		t.Errorf("registrations against the read:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
-	}
+	sameLines(t, "registrations against the read", strings.Join(got, "\n"), want)
 }
 
 // layerReorderIsOneWrite covers ReorderLayerConfigs: a guarded write on any
@@ -132,10 +128,6 @@ func layerReorderIsOneWrite(t *testing.T, s store.Store) {
 		var out []store.LayerOrderWrite
 		for i, id := range []string{"c", "b", "a"} {
 			lc, err := s.GetLayerConfig(ctx, "t", id)
-			if errors.Is(err, store.ErrNotFound) {
-				out = append(out, store.LayerOrderWrite{ID: id, Order: (i + 1) * 10, CreatedAt: created})
-				continue
-			}
 			must(t, err)
 			out = append(out, store.LayerOrderWrite{ID: id, Order: (i + 1) * 10, CreatedAt: lc.CreatedAt, Revision: lc.Revision})
 		}
@@ -177,7 +169,15 @@ func layerReorderIsOneWrite(t *testing.T, s store.Store) {
 		"restored skipped=[] err=<nil> layers=[c:10:/c b:20:/b2 a:30:/a]",
 		"unregistered skipped=[c b] err=<nil> layers=[b:50:/b3 a:70:/a]",
 	}, "\n")
-	if strings.Join(got, "\n") != want {
-		t.Errorf("reorders:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
+	sameLines(t, "reorders", strings.Join(got, "\n"), want)
+}
+
+// sameLines reports a difference between the rendered result of a
+// conformance case and the result it expects, printing both, so a case
+// carries no assertion branch of its own.
+func sameLines(t *testing.T, label, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Errorf("%s:\n%s\nwant:\n%s", label, got, want)
 	}
 }

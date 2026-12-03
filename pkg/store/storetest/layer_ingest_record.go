@@ -90,7 +90,5 @@ func layerWritesKeepIngestRecord(t *testing.T, s store.Store) {
 		`register err=false changed=false notfound=false live=true ref=main ord=10 public=false declared=false created=true ingested_ref=false ingested_at=false`,
 		"soft-deleted notfound=true live=false",
 	}, "\n")
-	if strings.Join(got, "\n") != want {
-		t.Errorf("ingest record across the layer writes:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
-	}
+	sameLines(t, "ingest record across the layer writes", strings.Join(got, "\n"), want)
 }
