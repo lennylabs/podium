@@ -46,7 +46,8 @@ type AttestationRecord struct {
 // declared marker included, so a registration under the ID of an unregistered
 // layer registers it again and a registration through the layer endpoints
 // clears the marker a start set. The ingest claim and the attestation record
-// are absent, so a write keeps them as stored.
+// are absent, so a write keeps them as stored; the registration write appends
+// layerClaimClear, and the migration copy leaves the claim as stored.
 //
 // Spec: §7.3.1 (Removed artifacts, Writes on an unregistered layer), §4.7.11 (Attestation record)
 const layerWriteAssignments = layerLiveWriteAssignments + `,

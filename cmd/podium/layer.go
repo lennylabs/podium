@@ -691,8 +691,9 @@ type ingestReport struct {
 	EmbeddingFailures []ingestEmbeddingFailure `json:"embedding_failures"`
 	// Removed names the artifacts the cycle soft-deleted (§7.3.1).
 	Removed []string `json:"removed"`
-	// Superseded reports that a later cycle of the layer claimed it and this
-	// cycle stopped at a check (§7.3.1).
+	// Superseded reports that a later cycle of the layer, or a write that
+	// changed the layer, took the cycle's claim and this cycle stopped at a
+	// check (§7.3.1).
 	Superseded bool `json:"superseded"`
 }
 
@@ -754,10 +755,12 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 		_, _ = fmt.Fprintf(stderr, "lint failures: %d\n", report.LintFailures)
 	}
 	// §7.3.1 (Removed artifacts): supersession is reported without changing
-	// the exit status. The later cycle ingests the source, so this one is not
-	// a failure, but an empty report would read as a source with nothing new.
+	// the exit status. A later cycle ingests the source, so this one is not a
+	// failure, but an empty report would read as a source with nothing new.
+	// The cause is a later cycle, or an update, a start, or a registration
+	// that changed the layer and cleared the cycle's claim.
 	if report.Superseded {
-		_, _ = fmt.Fprintf(stderr, "superseded: a later ingest cycle of layer %s took over before this cycle finished; this cycle stopped there and recorded no reference\n", layer)
+		_, _ = fmt.Fprintf(stderr, "superseded: a later cycle or a change to layer %s superseded this cycle before it finished; this cycle stopped there and recorded no reference\n", layer)
 	}
 	// §4.7: the artifact is stored and served, so a failed embedding call is
 	// reported without changing the exit status.

@@ -89,12 +89,11 @@ func TestBootstrapDeclaredLayers_RestartKeepsIngestRecord(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.1 (Declared layers) — a start writes the declared source of a
-// live declared layer and no field outside the declaration, so a changed
-// `repo` or `ref` keeps created_at, last_ingested_ref, and last_ingested_at,
-// as an update that changes `ref` keeps them (§7.3.1 Patch semantics on the
-// update body).
-func TestBootstrapDeclaredLayers_ChangedSourceKeepsIngestRecord(t *testing.T) {
+// Spec: §7.3.1 (Declared layers) — a start that writes a live declared
+// layer a changed `repo` or `ref` empties last_ingested_ref and keeps
+// created_at and last_ingested_at, as an update that changes `ref` does
+// (§7.3.1 Patch semantics on the update body).
+func TestBootstrapDeclaredLayers_ChangedSourceEmptiesIngestedRef(t *testing.T) {
 	st := newMemoryStoreWithTenant(t)
 	declaredGitStart(t, st, "git@github.com:acme/x.git", "main")
 	first, err := st.GetLayerConfig(context.Background(), "default", "team-finance")
@@ -107,7 +106,7 @@ func TestBootstrapDeclaredLayers_ChangedSourceKeepsIngestRecord(t *testing.T) {
 
 	declaredGitStart(t, st, "git@github.com:acme/y.git", "release")
 	got := ingestRecord(t, st, "team-finance", first.CreatedAt, at)
-	want := "repo=git@github.com:acme/y.git ref=release created=true ingested_ref=" + commit + " ingested_at=true"
+	want := "repo=git@github.com:acme/y.git ref=release created=true ingested_ref= ingested_at=true"
 	if got != want {
 		t.Errorf("declared layer after a source change:\n%s\nwant:\n%s", got, want)
 	}

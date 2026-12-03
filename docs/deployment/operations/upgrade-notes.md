@@ -33,6 +33,16 @@ From 0.8.0, a registration, an update, a reorder, and a registry start apply the
 - The protection holds once every replica that shares the metadata store runs 0.8.0. During a rolling upgrade, a 0.7.0 replica's layer writes neither check nor increment the revision.
 - A rollback to 0.7.0 needs no step. On Postgres, a 0.7.0 registry leaves the column as it is. On SQLite, each layer row a 0.7.0 registry writes has its revision reset to 0, which changes nothing a 0.8.0 registry serves after it starts again.
 
+### Source changes of a `git` layer
+
+From 0.8.0, a write that changes the source of a `git` layer empties its `last_ingested_ref`, as [Changing the source of a `git` layer](../content/layers#changing-the-source-of-a-git-layer) describes.
+
+- An update that changes the layer's `ref`, and a start that writes a declared layer a different `ref` or `repo`, empty `last_ingested_ref` and keep `last_ingested_at`. The next ingest makes no force-push comparison. In 0.7.0 an update kept the commit of the earlier ref, so a layer under `force_push_policy: strict` moved to a ref whose history does not contain that commit refused every later ingest. A layer that 0.7.0 left in that state keeps its stored commit after the upgrade, because no write changes its source. To recover it, run `podium layer update --id <id> --ref podium-recover-<id>` and then `podium layer update --id <id> --ref <ref>` with the intended ref, or unregister the layer and register it again. The intermediate ref must not exist in the repository. A webhook delivery or a reingest can run between the two updates, and the first update emptied `last_ingested_ref`, so an ingest of an existing branch would store that branch's versions with no force-push comparison and remove every artifact the branch lacks. An ingest of a ref that does not exist fails before it writes anything.
+- A start that changes only the credential of a declared `repo` URL keeps `last_ingested_ref`.
+- The attestation mark and the recorded commit stay as they are. A layer under `warn` or `require` moved to a source that does not continue from them needs `podium layer reingest <id> --reset-attestation-mark`.
+- An ingest that is running when such a write lands, or when a registration under the layer's ID lands, stops and reports `superseded: true`. The `superseded:` line of `podium layer reingest` now reads `a later cycle or a change to layer <id> superseded this cycle before it finished`; a script that matches the 0.7.0 text updates its pattern.
+- The protection holds once every replica that shares the metadata store runs 0.8.0. A rollback to 0.7.0 needs no step.
+
 ### Messages of failures inside the registry
 
 From 0.8.0, no response carries the text of an error from the metadata store, its database driver, the object store, or another dependency of the registry. In 0.7.0 such responses, including those to anonymous requests, returned that text, which named the database host and port, schemas that carry tenant IDs, and SQL statements.

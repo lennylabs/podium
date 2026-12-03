@@ -70,14 +70,26 @@ func emailSigner() store.TrustSigner {
 	return store.TrustSigner{Issuer: sh.DefaultIssuer, Identity: sh.DefaultSAN, Instance: "github"}
 }
 
-// setPolicy stores the layer with mode and one requirement of signers.
+// setPolicy stores the layer with mode and one requirement of signers: it
+// registers a layer the store does not hold, and it updates a registered
+// layer's policy as the layer endpoint does, with a write that keeps the
+// ingest claim. A registration over the live layer would clear the claim
+// (§7.3.1 Removed artifacts).
 func (f *attestFixture) setPolicy(mode string, signers ...store.TrustSigner) {
 	f.t.Helper()
+	ctx := context.Background()
 	lc := store.LayerConfig{TenantID: "tenant-1", ID: "team", SourceType: "local", LocalPath: f.dir, TrustMode: mode}
 	if len(signers) > 0 {
 		lc.TrustRequirements = []store.TrustRequirement{{Signers: signers, PredicateType: slsaType}}
 	}
-	if err := f.st.PutLayerConfig(context.Background(), lc); err != nil {
+	cur, err := f.st.GetLayerConfig(ctx, "tenant-1", "team")
+	if err == nil {
+		cur.TrustMode, cur.TrustRequirements = lc.TrustMode, lc.TrustRequirements
+		err = f.st.PutLayerConfigKeepingVisibility(ctx, cur)
+	} else {
+		err = f.st.PutLayerConfig(ctx, lc)
+	}
+	if err != nil {
 		f.t.Fatal(err)
 	}
 }
