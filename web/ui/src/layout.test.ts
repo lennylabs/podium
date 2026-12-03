@@ -2464,3 +2464,47 @@ describe("after the browser review of the attestation surfaces", () => {
     expect(ruleText(".info-link:focus-visible")).toContain("outline: 2px solid var(--acc)");
   });
 });
+
+// The Attestations tab, the rail's short Authorship section, and the row
+// outcome marks. jsdom performs no layout, so each case pins the declarations
+// that produce the drawn result, which was checked in a browser at 1280px and
+// 375px in both themes.
+describe("the attestation tab, the rail section, and the row marks", () => {
+  // Spec: §13.10 (Search). The two outcomes differ in colour as well as in
+  // shape and text: the verified mark takes the ok tone and the failed one
+  // the danger tone, and the mark is a control with a focus ring.
+  it("colours the row marks by outcome and rings a focused mark", () => {
+    expect(ruleText(".outcome-mark-verified")).toContain("color: var(--ok)");
+    expect(ruleText(".outcome-mark-failed")).toContain("color: var(--danger)");
+    expect(ruleText(".outcome-mark:focus-visible")).toContain("outline: 2px solid var(--acc)");
+  });
+
+  // The tooltip is set against the viewport, so a list or a table that clips
+  // its overflow does not clip it, and it holds its place in the document
+  // while hidden because it is the mark's accessible description.
+  it("sets the tooltip against the viewport and hides it until opened", () => {
+    const tip = ruleText(".tooltip");
+    expect(tip).toContain("position: fixed");
+    expect(tip).toContain("visibility: hidden");
+    expect(tip).toContain("max-width: min(300px, calc(100vw - 16px))");
+    expect(ruleText(".tooltip[data-open]")).toContain("visibility: visible");
+  });
+
+  it("draws the command as a padded box that wraps inside itself", () => {
+    const box = ruleText(".attest-command");
+    expect(box).toContain("padding: 10px 10px 10px 12px");
+    expect(box).toContain("align-items: flex-start");
+    expect(ruleText(".attest-command > code")).toContain("overflow-wrap: anywhere");
+  });
+
+  it("lays the tab's facts in a label column and a value column that breaks anywhere", () => {
+    expect(ruleText(".attest-facts")).toContain("grid-template-columns: 110px minmax(0, 1fr)");
+    expect(ruleText(".attest-facts dd")).toContain("overflow-wrap: anywhere");
+  });
+
+  it("clips a certificate signer's line at the rail's edge", () => {
+    const line = ruleText(".rail-signer-line");
+    expect(line).toContain("text-overflow: ellipsis");
+    expect(line).toContain("white-space: nowrap");
+  });
+});

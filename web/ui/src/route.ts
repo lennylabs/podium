@@ -21,7 +21,12 @@ export type Route =
   // version held outside the route cannot be linked, survives neither a
   // reload nor a step back, and leaves the address stating the latest version
   // while the page states an older one.
-  | { name: 'artifact'; id: string; version: string }
+  //
+  // tab names the viewer's open tab, and the empty string is the Rendered
+  // tab the viewer opens on. The address names the tab so a link can open
+  // the Attestations tab of a version, and a move to another version keeps
+  // the tab the reader had open (§13.10).
+  | { name: 'artifact'; id: string; version: string; tab: ArtifactTab }
   // selected names the artifact the similarity page opens on, and the empty
   // string opens it on the first entry its list carries.
   | { name: 'similarity'; selected: string }
@@ -41,6 +46,13 @@ export type Route =
   // rather than under the panel: it reports the tenant's floor, which no
   // layer row carries.
   | { name: 'trustFloor' };
+
+/** ArtifactTab is a tab of the artifact viewer the address can name. The
+ * empty string is the Rendered tab, which the address leaves unnamed. */
+export type ArtifactTab = '' | 'frontmatter' | 'source' | 'resources' | 'similarity' | 'attestations';
+
+/** artifactTabs are the tab names the address carries. */
+const artifactTabs: readonly ArtifactTab[] = ['frontmatter', 'source', 'resources', 'similarity', 'attestations'];
 
 /** catalogRoute is the registry root, addressed by the empty path. It is the
  * route the page opens on and the one an unrecognized hash is corrected to. */
@@ -101,27 +113,42 @@ export function atCatalogRoute(hash: string): boolean {
  * cannot occur inside either one. */
 const versionMark = '@';
 
+/** tabMark follows the encoded identifier and version of an artifact address
+ * whose open tab is not the Rendered tab, as `?verified` follows a search
+ * line. `encodeURIComponent` escapes `?` and `=`, so the mark cannot occur
+ * inside either half. */
+const tabMark = '?tab=';
+
 /** artifactRoute reads an artifact address, whose tail is the encoded
- * identifier and, where a version is pinned, the encoded version behind the
- * separator. The halves are decoded after the split rather than before it, so
- * an identifier carrying an encoded separator does not read as a pin. */
+ * identifier, the encoded version behind the separator where a version is
+ * pinned, and the tab behind the tab mark where one is named. The parts are
+ * decoded after the split rather than before it, so an identifier carrying an
+ * encoded separator does not read as a pin. A tab name the viewer does not
+ * have reads as the Rendered tab, which is where the viewer opens. */
 function artifactRoute(encoded: string): Route {
-  const mark = encoded.lastIndexOf(versionMark);
+  const at = encoded.indexOf(tabMark);
+  const named = at === -1 ? '' : encoded.slice(at + tabMark.length);
+  const tab = artifactTabs.find((candidate) => candidate === named) ?? '';
+  const rest = at === -1 ? encoded : encoded.slice(0, at);
+  const mark = rest.lastIndexOf(versionMark);
   if (mark === -1) {
-    return { name: 'artifact', id: decodeURIComponent(encoded), version: '' };
+    return { name: 'artifact', id: decodeURIComponent(rest), version: '', tab };
   }
   return {
     name: 'artifact',
-    id: decodeURIComponent(encoded.slice(0, mark)),
-    version: decodeURIComponent(encoded.slice(mark + 1)),
+    id: decodeURIComponent(rest.slice(0, mark)),
+    version: decodeURIComponent(rest.slice(mark + 1)),
+    tab,
   };
 }
 
 /** artifactHref addresses an artifact, at the version named or at the latest
- * one where none is. */
-export function artifactHref(id: string, version = ''): string {
+ * one where none is, with the tab named open or the Rendered tab where none
+ * is. */
+export function artifactHref(id: string, version = '', tab: ArtifactTab = ''): string {
   const address = `#/artifact/${encodeURIComponent(id)}`;
-  return version === '' ? address : `${address}${versionMark}${encodeURIComponent(version)}`;
+  const pinned = version === '' ? address : `${address}${versionMark}${encodeURIComponent(version)}`;
+  return tab === '' ? pinned : `${pinned}${tabMark}${tab}`;
 }
 
 /** artifactLeaf is the artifact's own name inside its §4.2 path, which is
@@ -218,6 +245,20 @@ export const trustFloorHref = '#/admin/trust';
  * the reader's back step returns to where they came from rather than to the
  * previous keystroke.
  */
+/** openTab moves the address to another tab of the page on screen. The move
+ * replaces the history entry rather than adding one, because a tab is a view
+ * of the page rather than a page: a reader who pressed through four tabs
+ * steps back to the page they came from in one step, not through the tabs.
+ * The route still follows, because the replacement is announced as the
+ * address change it is. */
+export function openTab(href: string): void {
+  if (window.location.hash === href) {
+    return;
+  }
+  window.history.replaceState(window.history.state, '', href);
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
+}
+
 export function replaceRoute(href: string): void {
   if (window.location.hash === href) {
     return;

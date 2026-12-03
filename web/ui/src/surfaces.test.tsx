@@ -19205,9 +19205,11 @@ describe("keyboard semantics", () => {
     const list = screen.getByRole("tablist");
     const tabs = within(list).getAllByRole("tab");
     // The Similarity tab stands on every artifact, without a count where
-    // nothing overlaps, so it is the last of the four.
+    // nothing overlaps, and the Attestations tab stands under every outcome,
+    // so it is the last of the five.
     expect(tabs.map((tab) => tab.getAttribute("tabindex"))).toEqual([
       "0",
+      "-1",
       "-1",
       "-1",
       "-1",
@@ -19228,7 +19230,7 @@ describe("keyboard semantics", () => {
     fireEvent.keyDown(list, { key: "End" });
     expect(
       screen
-        .getByRole("tab", { name: "Similarity" })
+        .getByRole("tab", { name: "Attestations" })
         .getAttribute("aria-selected"),
     ).toBe("true");
     fireEvent.keyDown(list, { key: "ArrowRight" });

@@ -118,40 +118,160 @@ const searchStubs = (search: Answer): Record<string, Answer> => ({
   '/v1/catalog': { body: { ids: results.map((r) => r.id) } },
 });
 
-describe('the outcome badge on a search result', () => {
-  it('draws the short badge for a verified and a failed result and nothing for an unchecked one', async () => {
+/** PointerEvent is absent from jsdom, so a pointer event a case fires
+ * carries no pointer type. The stand-in carries the one the case names,
+ * which is what the tooltip tells a tap from a mouse by. */
+if (typeof window.PointerEvent === 'undefined') {
+  class StandInPointerEvent extends MouseEvent {
+    pointerType: string;
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init);
+      this.pointerType = init.pointerType ?? '';
+    }
+  }
+  (window as unknown as { PointerEvent: unknown }).PointerEvent = StandInPointerEvent;
+}
+
+describe('the outcome mark on a search result', () => {
+  // Spec: §13.10 (Search). A verified outcome is an icon, and a failed one a
+  // different icon followed by the word "Failed". The mark's accessible name
+  // is the outcome and the tooltip text is its description.
+  it('draws a shield for a verified result, a shield and "Failed" for a failed one, and nothing for an unchecked one', async () => {
     stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
     searchSurface();
     await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
 
-    const ok = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
-    expect(ok.querySelector('.outcome-badge-verified')?.textContent).toBe('Verified at ingest');
-    // The full form is on the title, since the short form drops who checked.
-    expect(ok.title).toBe('Verified by this registry at ingest');
-
-    const bad = within(rowOf('ops/hooks/rotate-keys')).getByTestId('row-outcome');
-    expect(bad.querySelector('.outcome-badge-failed')?.textContent).toBe('Failed');
-    // The failure's sentence and its code follow the full form on the title.
-    expect(bad.title).toBe(
-      'Attestation failed\nNo accepted bundle of a required attestation lists this artifact.\ningest.attestation_missing',
+    const ok = within(rowOf('finance/ap/pay-invoice')).getByRole('button', { name: 'Verified at ingest' });
+    expect(ok.querySelector('svg')).not.toBeNull();
+    expect(ok.textContent).toBe('');
+    expect(ok.className).toContain('outcome-mark-verified');
+    expect(within(rowOf('finance/ap/pay-invoice')).getByRole('button', { name: 'Verified at ingest' })).toHaveProperty(
+      'tagName',
+      'BUTTON',
+    );
+    expect(ok.getAttribute('aria-describedby')).not.toBeNull();
+    expect(document.getElementById(ok.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
+      'Verified at ingest The registry checked this version against its layer’s trust policy when it ingested it.',
     );
 
-    // An unchecked result draws no badge at all, not a "Not checked" one.
+    const bad = within(rowOf('ops/hooks/rotate-keys')).getByRole('button', { name: 'Attestation failed' });
+    expect(bad.querySelector('svg')).not.toBeNull();
+    expect(bad.textContent).toBe('Failed');
+    expect(bad.className).toContain('outcome-mark-failed');
+    const tip = document.getElementById(bad.getAttribute('aria-describedby') ?? '');
+    expect(tip?.getAttribute('role')).toBe('tooltip');
+    expect(tip?.textContent).toBe(
+      'Attestation failed No accepted bundle of a required attestation lists this artifact. ingest.attestation_missing',
+    );
+    // The two marks differ in shape as well as colour.
+    expect(ok.querySelectorAll('path')[1]?.getAttribute('d')).not.toBe(bad.querySelectorAll('path')[1]?.getAttribute('d'));
+    // No native title stands in for the tooltip.
+    expect(ok.closest('[title]')).toBeNull();
+
+    // An unchecked result draws no mark at all, not a "Not checked" one.
     const unchecked = rowOf('finance/ap/match-po');
     expect(within(unchecked).queryByTestId('row-outcome')).toBeNull();
     expect(unchecked.textContent).not.toContain('Not checked');
   });
 
-  it('names the mark for assistive technology without a visible prefix', async () => {
+  // Spec: §13.10 (Search). Each mark is in the keyboard focus order, and its
+  // tooltip opens on hover, on focus, and on a tap, stays open while the
+  // pointer is over the mark or the tooltip or the mark holds the focus, and
+  // closes on Escape and on a second tap.
+  it('opens its tooltip on focus and closes it on Escape', async () => {
     stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
     searchSurface();
     await screen.findByRole('link', { name: 'ops/hooks/rotate-keys' });
-    const mark = within(rowOf('ops/hooks/rotate-keys')).getByTestId('row-outcome');
-    expect(mark.textContent).toBe('Attestation: Failed');
-    const prefix = mark.querySelector('.assistive-only');
-    expect(prefix?.textContent).toBe('Attestation: ');
-    // The visible badge carries no prefix.
-    expect(mark.querySelector('.outcome-badge')?.textContent).toBe('Failed');
+    const mark = within(rowOf('ops/hooks/rotate-keys')).getByRole('button', { name: 'Attestation failed' });
+    const tip = document.getElementById(mark.getAttribute('aria-describedby') ?? '') as HTMLElement;
+    expect(mark.tabIndex).toBe(0);
+    expect(tip.hasAttribute('data-open')).toBe(false);
+    expect(getComputedStyle(tip).visibility).toBe('hidden');
+    fireEvent.focus(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    expect(getComputedStyle(tip).visibility).toBe('visible');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(tip.hasAttribute('data-open')).toBe(false);
+    // A dismissed tooltip stays closed while the focus stays, and opens again
+    // on the next approach.
+    fireEvent.blur(mark);
+    fireEvent.focus(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    fireEvent.blur(mark);
+    expect(tip.hasAttribute('data-open')).toBe(false);
+  });
+
+  it('keeps its tooltip open while the pointer is over the mark or the tooltip', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const anchor = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+    const mark = within(anchor).getByRole('button');
+    const tip = within(anchor).getByRole('tooltip', { hidden: true });
+    fireEvent.pointerOver(mark, { pointerType: 'mouse' });
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    // Leaving the mark for the tooltip crosses the gap between them, and the
+    // tooltip holds through it.
+    fireEvent.pointerOut(mark, { pointerType: 'mouse', relatedTarget: document.body });
+    fireEvent.pointerOver(tip, { pointerType: 'mouse', relatedTarget: document.body });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    fireEvent.pointerOut(tip, { pointerType: 'mouse', relatedTarget: document.body });
+    await waitFor(() => {
+      expect(tip.hasAttribute('data-open')).toBe(false);
+    });
+    // A mouse press leaves the hover's tooltip open.
+    fireEvent.pointerOver(mark, { pointerType: 'mouse' });
+    fireEvent.pointerDown(mark, { pointerType: 'mouse' });
+    fireEvent.click(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+  });
+
+  it('opens its tooltip on a tap and closes it on a second tap or a tap elsewhere', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const anchor = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+    const mark = within(anchor).getByRole('button');
+    const tip = within(anchor).getByRole('tooltip', { hidden: true });
+    const tap = () => {
+      fireEvent.pointerOver(mark, { pointerType: 'touch' });
+      fireEvent.pointerDown(mark, { pointerType: 'touch' });
+      fireEvent.click(mark);
+    };
+    tap();
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    tap();
+    expect(tip.hasAttribute('data-open')).toBe(false);
+    tap();
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    fireEvent.pointerDown(document.body, { pointerType: 'touch' });
+    expect(tip.hasAttribute('data-open')).toBe(false);
+  });
+
+  it('escapes and bounds the code in a failed mark’s tooltip', async () => {
+    const code = `ingest.\u202e${'x'.repeat(200)}`;
+    stubRegistry(
+      searchStubs({
+        body: {
+          total_matched: 1,
+          results: [
+            {
+              id: 'ops/hooks/odd',
+              type: 'hook',
+              attestation_outcome: { outcome: 'failed', failure: { code, scope: 'artifact' } },
+            },
+          ],
+        },
+      }),
+    );
+    searchSurface();
+    await screen.findByRole('link', { name: 'ops/hooks/odd' });
+    const tip = within(rowOf('ops/hooks/odd')).getByRole('tooltip', { hidden: true });
+    const drawn = tip.querySelector('bdi');
+    expect(drawn?.textContent).not.toContain('\u202e');
+    expect(drawn?.textContent).toContain('\\u202e');
+    expect(Array.from(drawn?.textContent ?? '').length).toBe(96);
   });
 
   it('draws no badge for an outcome value the registry does not define', async () => {
@@ -169,7 +289,7 @@ describe('the outcome badge on a search result', () => {
   });
 });
 
-describe('the outcome badge on a domain row', () => {
+describe('the outcome mark on a domain row', () => {
   it('draws the badge on the notable rows of a domain listing', async () => {
     stubRegistry({
       '/v1/load_domain': {
@@ -188,18 +308,20 @@ describe('the outcome badge on a domain row', () => {
     render(<DomainBrowser path="finance" onError={() => undefined} />);
     await screen.findByRole('link', { name: 'pay-invoice' });
     const row = (leaf: string) => screen.getByRole('link', { name: leaf }).closest('li') as HTMLElement;
-    expect(within(row('pay-invoice')).getByTestId('row-outcome').textContent).toBe('Attestation: Verified at ingest');
-    expect(within(row('rotate-keys')).getByTestId('row-outcome').textContent).toBe('Attestation: Failed');
+    // Spec: §13.10 (Domain browser). A domain row shows the outcome as the
+    // search results do, a curated row included.
+    expect(within(row('pay-invoice')).getByRole('button', { name: 'Verified at ingest' })).toBeTruthy();
+    expect(within(row('rotate-keys')).getByRole('button', { name: 'Attestation failed' }).textContent).toBe('Failed');
     expect(within(row('match-po')).queryByTestId('row-outcome')).toBeNull();
   });
 
   it('draws the badge beside the identifier in the at-scale table', () => {
     render(<ArtifactTable artifacts={results} scope="" trimmed={false} withheld={null} />);
     const cell = (id: string) => screen.getByRole('link', { name: id }).closest('td') as HTMLElement;
-    expect(within(cell('finance/ap/pay-invoice')).getByTestId('row-outcome').textContent).toContain(
-      'Verified at ingest',
+    expect(within(cell('finance/ap/pay-invoice')).getByRole('button', { name: 'Verified at ingest' })).toBeTruthy();
+    expect(within(cell('ops/hooks/rotate-keys')).getByRole('button', { name: 'Attestation failed' }).textContent).toBe(
+      'Failed',
     );
-    expect(within(cell('ops/hooks/rotate-keys')).getByTestId('row-outcome').textContent).toContain('Failed');
     expect(within(cell('finance/ap/match-po')).queryByTestId('row-outcome')).toBeNull();
     // The table gains no column for it.
     expect(screen.getAllByRole('columnheader').map((th) => th.textContent)).toEqual([

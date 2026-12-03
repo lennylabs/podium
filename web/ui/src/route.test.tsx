@@ -51,6 +51,7 @@ describe("parseRoute", () => {
       name: "artifact",
       id: "finance/ap/pay",
       version: "",
+      tab: "",
     });
     expect(parseRoute(searchHref("deploy"))).toEqual({
       name: "search",
@@ -74,6 +75,7 @@ describe("parseRoute", () => {
       name: "artifact",
       id: "finance/ap/pay",
       version: "0.1.0",
+      tab: "",
     });
     // The two reads are separate addresses, so a history stack holds both.
     expect(artifactHref("finance/ap/pay", "0.1.0")).not.toBe(
@@ -85,6 +87,49 @@ describe("parseRoute", () => {
       name: "artifact",
       id: "finance/ap/pay@odd",
       version: "",
+      tab: "",
+    });
+  });
+
+  // Spec: §13.10 (Artifact viewer). The address names the open tab together
+  // with the version, so a link can open the Attestations tab of a pinned
+  // version or of the latest one.
+  it("carries the open tab of an artifact in its address, beside the version", () => {
+    expect(artifactHref("finance/ap/pay", "", "attestations")).toBe(
+      "#/artifact/finance%2Fap%2Fpay?tab=attestations",
+    );
+    expect(artifactHref("finance/ap/pay", "0.1.0", "attestations")).toBe(
+      "#/artifact/finance%2Fap%2Fpay@0.1.0?tab=attestations",
+    );
+    expect(parseRoute(artifactHref("finance/ap/pay", "0.1.0", "attestations"))).toEqual({
+      name: "artifact",
+      id: "finance/ap/pay",
+      version: "0.1.0",
+      tab: "attestations",
+    });
+    expect(parseRoute(artifactHref("finance/ap/pay", "", "frontmatter"))).toEqual({
+      name: "artifact",
+      id: "finance/ap/pay",
+      version: "",
+      tab: "frontmatter",
+    });
+    // The Rendered tab is the one the viewer opens on, so its address names
+    // no tab.
+    expect(artifactHref("finance/ap/pay", "", "")).toBe("#/artifact/finance%2Fap%2Fpay");
+    // An identifier and a version are encoded, so a tab mark inside either
+    // is not read as a tab.
+    expect(parseRoute(artifactHref("finance/ap/pay?tab=attestations", "1?tab=x"))).toEqual({
+      name: "artifact",
+      id: "finance/ap/pay?tab=attestations",
+      version: "1?tab=x",
+      tab: "",
+    });
+    // A tab the viewer does not have reads as the Rendered tab.
+    expect(parseRoute("#/artifact/finance%2Fap%2Fpay?tab=nonsense")).toEqual({
+      name: "artifact",
+      id: "finance/ap/pay",
+      version: "",
+      tab: "",
     });
   });
 
@@ -242,7 +287,7 @@ describe("routeTitle", () => {
     expect(routeTitle({ name: "domain", path: "platform/ci" })).toBe("ci");
     expect(routeTitle({ name: "search", query: "deploy", verified: false })).toBe("Search");
     expect(
-      routeTitle({ name: "artifact", id: "platform/ci/deploy", version: "" }),
+      routeTitle({ name: "artifact", id: "platform/ci/deploy", version: "", tab: "" }),
     ).toBe("deploy");
     expect(routeTitle({ name: "layers", deleted: false })).toBe("Layers");
     expect(routeTitle({ name: "layers", deleted: true })).toBe(
@@ -254,8 +299,8 @@ describe("routeTitle", () => {
   // so the tab read "· Podium" and named neither the surface nor what was
   // asked for.
   it("names a route whose identifier has no last segment", () => {
-    expect(routeTitle({ name: "artifact", id: "eng/deploy/", version: "" })).toBe("eng/deploy/");
-    expect(routeTitle({ name: "artifact", id: "", version: "" })).toBe("Artifact");
+    expect(routeTitle({ name: "artifact", id: "eng/deploy/", version: "", tab: "" })).toBe("eng/deploy/");
+    expect(routeTitle({ name: "artifact", id: "", version: "", tab: "" })).toBe("Artifact");
     expect(routeTitle({ name: "domain", path: "eng/deploy/" })).toBe("eng/deploy/");
   });
 
@@ -263,7 +308,7 @@ describe("routeTitle", () => {
   // issues, so a pinned version does not retitle the artifact it pins.
   it("titles a pinned artifact by its name", () => {
     expect(
-      routeTitle({ name: "artifact", id: "platform/ci/deploy", version: "2" }),
+      routeTitle({ name: "artifact", id: "platform/ci/deploy", version: "2", tab: "" }),
     ).toBe("deploy");
   });
 });
