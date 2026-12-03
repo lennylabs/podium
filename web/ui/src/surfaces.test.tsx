@@ -8415,20 +8415,21 @@ describe("the layer panel", () => {
     goTo("#/layers");
     render(<App />);
     const panel = within(await screen.findByLabelText("Layer panel"));
-    // Spec: §4.6 ("Collisions"). The lead has to state that a same-ID
-    // collision is rejected at ingest and name the remedy: rename the
-    // artifact or remove the other copy first. Copy promising that the
-    // higher precedence simply wins describes shadowing the registry refuses.
+    // Spec: §4.6 (Same-ID copies). The lead states that a second layer
+    // stores its own copy of an ID and that each caller is served the copy
+    // of its highest-precedence visible layer, its own layers first. It no
+    // longer names the removed ingest.collision rejection.
     const lead = panel.getByText(
       /Sources the catalog is composed from/,
     ).textContent;
-    expect(lead).toContain(
-      "Two layers cannot both carry the same artifact ID: a same-ID artifact " +
-        "in a second layer is rejected at ingest with ingest.collision, so " +
-        "rename it or remove the other copy first. The order below sets " +
-        "precedence.",
+    expect(lead?.replace(/\s+/g, " ")).toContain(
+      "A layer that carries an artifact ID another layer also carries " +
+        "stores its own copy, and each caller is served the copy of the " +
+        "highest-precedence layer it can see that holds the ID, its own " +
+        "layers first. The order below sets precedence.",
     );
-    expect(lead).not.toContain("the higher precedence wins");
+    expect(lead).not.toContain("ingest.collision");
+    expect(lead).not.toContain("rename it");
     expect(lead).not.toContain("extends");
     // The qualifier sits on the label's own line rather than in a paragraph
     // below the label.
@@ -14383,11 +14384,16 @@ describe("the layer write flows", () => {
     expect(
       within(trail).getByRole("link", { name: "Layers" }).getAttribute("href"),
     ).toBe("#/layers");
-    // What a restore does closes the page, because the button alone names
-    // neither the precedence it returns to nor the refusal it can meet.
-    expect(surface.textContent).toContain(
-      "Restoring puts the layer back at its previous precedence.",
+    // Spec: §4.6 (Same-ID copies), §8.4. What a restore does closes the
+    // page, because the button alone names neither the precedence it returns
+    // to nor that its copies serve again beside other layers' copies. A
+    // restore is not refused for an ID another layer now holds.
+    expect(surface.textContent?.replace(/\s+/g, " ")).toContain(
+      "Restoring puts the layer back at its previous precedence. Its copies " +
+        "are served again beside the copies other layers stored meanwhile, " +
+        "by the same precedence.",
     );
+    expect(surface.textContent).not.toContain("the restore is refused and names it");
   });
 
   // The restore table and the layer table are one link apart, so this table's

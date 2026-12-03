@@ -228,12 +228,13 @@ export function DeletedLayers({
       </p>
       <LayerWarnings warnings={restoreWarnings} live={false} />
       {refusal !== null && <RestoreRefusal error={refusal} />}
-      {/* What a restore does, stated where the reader decides to press it.
-          The precedence it returns to and the ID collision that refuses it
-          are both outcomes the button alone does not name. */}
+      {/* Spec: §4.6 (Same-ID copies), §8.4. What a restore does, stated
+          where the reader decides to press it: the precedence it returns to,
+          and that its copies serve again beside the copies other layers
+          stored meanwhile, which the button alone does not name. */}
       <p className="quiet">
-        Restoring puts the layer back at its previous precedence. Where an artifact ID it carries now exists in another
-        layer, the restore is refused and names it.
+        Restoring puts the layer back at its previous precedence. Its copies are served again beside the copies other
+        layers stored meanwhile, by the same precedence.
       </p>
     </section>
   );
