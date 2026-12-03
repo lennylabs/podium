@@ -10,57 +10,121 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// pgDatabase creates an empty database on the server of PODIUM_POSTGRES_DSN,
-// runs the SQL dump testdata/layerkeys/<dump> in it unless dump is empty, and
-// returns its DSN. The test skips without PODIUM_POSTGRES_DSN. The database
-// is dropped on cleanup.
+// pgDatabase creates a database on the server of PODIUM_POSTGRES_DSN and
+// returns its DSN. With a dump, the database is a copy of a template that
+// holds the SQL dump testdata/layerkeys/<dump>, which pgTemplate loads once
+// per test binary; without one, it is empty. The test skips without
+// PODIUM_POSTGRES_DSN. The database is dropped on cleanup.
 func pgDatabase(t *testing.T, dump string) string {
 	t.Helper()
 	base := os.Getenv("PODIUM_POSTGRES_DSN")
 	if base == "" {
 		t.Skip("PODIUM_POSTGRES_DSN unset")
 	}
+	create := ""
+	if dump != "" {
+		create = " TEMPLATE " + pgTemplate(t, base, dump)
+	}
+	name := pgCreateDatabase(t, base, create)
+	t.Cleanup(func() { pgDropDatabase(base, name) })
+	return pgDatabaseDSN(base, name)
+}
+
+// pgDatabaseSeq numbers the databases this binary creates, so the parallel
+// fault sweeps, which create many within one clock tick, never reuse a name.
+var pgDatabaseSeq atomic.Int64
+
+// pgCreateDatabase creates a database with the CREATE DATABASE options in
+// opts and returns its name. The test skips when the server refuses.
+func pgCreateDatabase(t *testing.T, base, opts string) string {
+	t.Helper()
 	admin, err := sql.Open("postgres", base)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = admin.Close() }()
-	name := fmt.Sprintf("podium_lk_%d", time.Now().UnixNano())
-	if _, err := admin.Exec("CREATE DATABASE " + name); err != nil {
+	name := fmt.Sprintf("podium_lk_%d_%d", time.Now().UnixNano(), pgDatabaseSeq.Add(1))
+	if _, err := admin.Exec("CREATE DATABASE " + name + opts); err != nil {
 		t.Skipf("create a database: %v", err)
 	}
-	t.Cleanup(func() {
-		if a, err := sql.Open("postgres", base); err == nil {
-			_, _ = a.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
-			_ = a.Close()
-		}
-	})
+	return name
+}
+
+// pgDropDatabase drops the database name, ending its connections.
+func pgDropDatabase(base, name string) {
+	if a, err := sql.Open("postgres", base); err == nil {
+		_, _ = a.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
+		_ = a.Close()
+	}
+}
+
+// pgDatabaseDSN returns base with its database replaced by name.
+func pgDatabaseDSN(base, name string) string {
 	slash := strings.LastIndex(base, "/")
 	rest := ""
 	if q := strings.Index(base[slash:], "?"); q >= 0 {
 		rest = base[slash+q:]
 	}
-	dsn := base[:slash+1] + name + rest
-	if dump == "" {
-		return dsn
+	return base[:slash+1] + name + rest
+}
+
+// pgTemplates holds, by dump, the template database that pgTemplate loaded
+// the dump into. Copying a template is faster than running the dump, and the
+// fault sweeps create one database per statement they fail.
+var pgTemplates struct {
+	sync.Mutex
+	base  string
+	names map[string]string
+}
+
+// pgTemplate returns the template database that holds dump, loading it on
+// first use. No connection to the template stays open, because CREATE
+// DATABASE refuses a template that has one.
+func pgTemplate(t *testing.T, base, dump string) string {
+	t.Helper()
+	pgTemplates.Lock()
+	defer pgTemplates.Unlock()
+	if name, ok := pgTemplates.names[dump]; ok {
+		return name
 	}
 	body, err := os.ReadFile(filepath.Join("testdata", "layerkeys", dump))
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("postgres", dsn)
+	name := pgCreateDatabase(t, base, "")
+	db, err := sql.Open("postgres", pgDatabaseDSN(base, name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = db.Close() }()
-	if _, err := db.Exec(string(body)); err != nil {
+	_, err = db.Exec(string(body))
+	_ = db.Close()
+	if err != nil {
+		pgDropDatabase(base, name)
 		t.Fatalf("load %s: %v", dump, err)
 	}
-	return dsn
+	if pgTemplates.names == nil {
+		pgTemplates.names = map[string]string{}
+	}
+	pgTemplates.base = base
+	pgTemplates.names[dump] = name
+	return name
+}
+
+// DropPGTemplates drops the template databases pgTemplate loaded. TestMain
+// calls it after the tests, while the server of PODIUM_POSTGRES_DSN is still
+// the one the templates were created on.
+func DropPGTemplates() {
+	pgTemplates.Lock()
+	defer pgTemplates.Unlock()
+	for dump, name := range pgTemplates.names {
+		pgDropDatabase(pgTemplates.base, name)
+		delete(pgTemplates.names, dump)
+	}
 }
 
 // openPG opens the store at dsn and closes it on cleanup.

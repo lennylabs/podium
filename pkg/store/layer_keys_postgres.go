@@ -200,7 +200,7 @@ func pgKeyMigrationRecords(ctx context.Context, q interface {
 //
 // Spec: §13.4 (Key migrations)
 func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorKeyTarget) (KeyMigrationReport, error) {
-	db := faultable(p.db)
+	db := p.faultable(p.db)
 	recorded, names, err := pgKeyMigrationRecords(ctx, db)
 	if err != nil {
 		return KeyMigrationReport{}, err
@@ -330,7 +330,7 @@ func (p *Postgres) runLayerKeysPart(ctx context.Context, pt pgKeyPart, allowChan
 		return part, false, fmt.Errorf("store: begin %s: %w", pt.record, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	ex := faultable(tx)
+	ex := p.faultable(tx)
 	// A statement timeout of the role or the database shorter than a large
 	// key build would fail the part on every run, so the part lifts it for
 	// its own transaction. It keeps any lock timeout: a part that waits on

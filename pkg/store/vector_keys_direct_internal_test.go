@@ -43,7 +43,7 @@ func TestVectorKeys_PartStepFailuresAreReported(t *testing.T) {
 		if end {
 			_ = tx.Rollback()
 		}
-		_, _, err = finishRecordPart(ctx, tx, faultable(tx), KeyPart{Record: "x"}, allow, work)
+		_, _, err = finishRecordPart(ctx, tx, s.faultable(tx), KeyPart{Record: "x"}, allow, work)
 		return err
 	}
 	steps["refused"] = finish(false, false)
@@ -73,8 +73,8 @@ func TestVectorKeys_PartStepFailuresAreReported(t *testing.T) {
 	p := openPG(t, pgDatabase(t, "postgres-main.sql"))
 	tenant := pgKeyPart{record: "vector-keys-1/acme", ident: "org_acme", tenantID: "acme"}
 	pgSteps := map[string]error{}
-	_, pgSteps["table begin"] = pgTableChanges(ctx, &scriptedKeys{failBegin: true}, faultable(p.db), tenant, nil, false)
-	_, pgSteps["rows read"] = pgTableChanges(ctx, &scriptedKeys{tenants: []string{"no-schema"}, failRows: true}, faultable(p.db), pgKeyPart{record: vectorKeysKeyRecord}, nil, false)
+	_, pgSteps["table begin"] = pgTableChanges(ctx, &scriptedKeys{failBegin: true}, p.faultable(p.db), tenant, nil, false)
+	_, pgSteps["rows read"] = pgTableChanges(ctx, &scriptedKeys{tenants: []string{"no-schema"}, failRows: true}, p.faultable(p.db), pgKeyPart{record: vectorKeysKeyRecord}, nil, false)
 	_, pgSteps["table run"] = p.runPgTable(ctx, KeyPart{Record: tenant.record}, tenant, true, false, VectorTable{Migrator: &scriptedKeys{failBegin: true}}, nil)
 	_ = p.Close()
 	_, pgSteps["capture read"] = p.pgVectorKeysChanges(ctx, tenant, VectorKeyTarget{}, nil, false)

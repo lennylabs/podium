@@ -125,7 +125,7 @@ func sqliteCapture(ctx context.Context, q keyTx, write, rerun bool) ([]string, e
 // vectorKeysChanges lists what the SQLite store's vector-keys-1 part must
 // change, read without writing.
 func (s *SQLite) vectorKeysChanges(ctx context.Context, vec VectorKeyTarget, rerun, copies bool) ([]string, error) {
-	changes, err := sqliteCapture(ctx, faultable(s.db), false, rerun)
+	changes, err := sqliteCapture(ctx, s.faultable(s.db), false, rerun)
 	if err != nil {
 		return nil, err
 	}
@@ -147,9 +147,9 @@ func (s *SQLite) tableChanges(ctx context.Context, tb VectorTable, copies bool) 
 		return nil, err
 	}
 	defer rollbackTx(vtx)
-	q := keyTx(faultable(s.db))
+	q := keyTx(s.faultable(s.db))
 	if tb.SharesDatabase {
-		q = faultable(vtx)
+		q = s.faultable(vtx)
 	}
 	changes, _, _, err := sqliteCollocatedWork(ctx, vtx, q, copies)
 	return changes, err
@@ -221,7 +221,7 @@ func (s *SQLite) runSeparateTable(ctx context.Context, part KeyPart, allowChange
 		return nil, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer rollbackTx(vtx)
-	changes, plans, keyChanges, err := sqliteCollocatedWork(ctx, vtx, faultable(s.db), copies)
+	changes, plans, keyChanges, err := sqliteCollocatedWork(ctx, vtx, s.faultable(s.db), copies)
 	if err != nil {
 		return nil, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}
@@ -260,7 +260,7 @@ func (s *SQLite) runSharedPart(ctx context.Context, part KeyPart, allowChanges, 
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer rollbackTx(vtx)
-	q := faultable(vtx)
+	q := s.faultable(vtx)
 	claimed, err := claimPart(ctx, q, `?`, part.Record, rerun)
 	if err != nil || !claimed {
 		return part, false, err
@@ -289,7 +289,7 @@ func (s *SQLite) runRecordPart(ctx context.Context, part KeyPart, allowChanges, 
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	ex := faultable(tx)
+	ex := s.faultable(tx)
 	claimed, err := claimPart(ctx, ex, `?`, part.Record, rerun)
 	if err != nil || !claimed {
 		return part, false, err
@@ -378,12 +378,12 @@ func pgCapture(ctx context.Context, q keyTx, pt pgKeyPart, write bool) ([]string
 // pgVectorKeysChanges lists what one Postgres part of vector-keys-1 must
 // change, read without writing.
 func (p *Postgres) pgVectorKeysChanges(ctx context.Context, pt pgKeyPart, vec VectorKeyTarget, schemas map[string]bool, copies bool) ([]string, error) {
-	changes, err := pgCapture(ctx, faultable(p.db), pt, false)
+	changes, err := pgCapture(ctx, p.faultable(p.db), pt, false)
 	if err != nil {
 		return nil, err
 	}
 	for _, tb := range vec.Tables {
-		c, err := pgTableChanges(ctx, tb.Migrator, faultable(p.db), pt, schemas, copies)
+		c, err := pgTableChanges(ctx, tb.Migrator, p.faultable(p.db), pt, schemas, copies)
 		if err != nil {
 			return nil, err
 		}
@@ -476,7 +476,7 @@ func (p *Postgres) runPgTable(ctx context.Context, part KeyPart, pt pgKeyPart, a
 		return nil, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer rollbackTx(vtx)
-	changes, apply, err := pgCollocatedWork(ctx, vtx, faultable(p.db), pt, schemas, copies)
+	changes, apply, err := pgCollocatedWork(ctx, vtx, p.faultable(p.db), pt, schemas, copies)
 	if err != nil {
 		return nil, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}
@@ -494,7 +494,7 @@ func (p *Postgres) runPgRecordPart(ctx context.Context, part KeyPart, allowChang
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	ex := faultable(tx)
+	ex := p.faultable(tx)
 	if _, err := ex.ExecContext(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}

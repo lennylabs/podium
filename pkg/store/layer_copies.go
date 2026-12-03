@@ -138,7 +138,7 @@ func sqliteDropCopiesIndexes(ctx context.Context, q keyTx) ([]string, error) {
 //
 // Spec: §13.4 (Key migrations)
 func (s *SQLite) copiesChanges(ctx context.Context, vec VectorKeyTarget) ([]string, error) {
-	changes, err := sqliteCopiesIndexes(ctx, faultable(s.db))
+	changes, err := sqliteCopiesIndexes(ctx, s.faultable(s.db))
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +186,7 @@ func (s *SQLite) runLayerCopiesPart(ctx context.Context, allowChanges, recorded 
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer rollbackTx(vtx)
-	q := faultable(vtx)
+	q := s.faultable(vtx)
 	claimed, err := claimPart(ctx, q, `?`, part.Record, recorded)
 	if err != nil || !claimed {
 		return part, false, err
@@ -329,7 +329,7 @@ func (p *Postgres) runCopiesPart(ctx context.Context, pt pgCopiesPart, allowChan
 func (p *Postgres) migrateCopies(ctx context.Context, parts []pgCopiesPart, recorded map[string]bool, allowChanges bool) ([]KeyPart, error) {
 	var out []KeyPart
 	for _, pt := range parts {
-		pending, err := pt.changes(ctx, faultable(p.db))
+		pending, err := pt.changes(ctx, p.faultable(p.db))
 		if err != nil {
 			return out, fmt.Errorf("store: check %s: %w", pt.record, err)
 		}
@@ -371,7 +371,7 @@ func (p *Postgres) runTenantKeyParts(ctx context.Context, ident, tenantID string
 	}); err != nil {
 		return err
 	}
-	recorded, _, err := pgKeyMigrationRecords(ctx, faultable(p.db))
+	recorded, _, err := pgKeyMigrationRecords(ctx, p.faultable(p.db))
 	if err != nil {
 		return err
 	}

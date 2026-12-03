@@ -17,6 +17,7 @@ import (
 // realistic SQL backing.
 type SQLite struct {
 	db *sql.DB
+	keyFaultHook
 }
 
 // OpenSQLite opens (or creates) the SQLite database at path. Use

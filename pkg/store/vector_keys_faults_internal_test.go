@@ -12,8 +12,8 @@ import (
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
-// vecFault fails the failAt-th call, counting from 1 with the store's
-// statements that keyTxFault counts, of a collocated backend's key part.
+// vecFault fails the failAt-th call, counting from 1 with the statements
+// that the store's keyTxFault counts, of a collocated backend's key part.
 type vecFault struct {
 	inner  vector.KeyMigrator
 	calls  *int
@@ -135,20 +135,19 @@ type vkFaultCase struct {
 func runVectorKeyFaults(t *testing.T, c vkFaultCase) (int, []string) {
 	t.Helper()
 	ctx := context.Background()
-	t.Cleanup(func() { keyTxFault = nil })
-	run := func(failAt int, calls *int) error {
+	run := func(t *testing.T, failAt int, calls *int) error {
 		s, v, target := c.open(t)
 		defer func() {
 			if cl, ok := s.(io.Closer); ok {
 				_ = cl.Close()
 			}
 		}()
-		keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: calls, failAt: failAt} }
+		setKeyTxFault(t, s, func(ex keyTx) keyTx { return keyFault{ex: ex, calls: calls, failAt: failAt} })
 		if len(target.Tables) > 0 {
 			target.Tables[0].Migrator = vecFault{inner: v, calls: calls, failAt: failAt}
 		}
 		_, err := s.MigrateKeys(ctx, true, target)
-		keyTxFault = nil
+		setKeyTxFault(t, s, nil)
 		if failAt == 0 {
 			return err
 		}
@@ -164,17 +163,17 @@ func runVectorKeyFaults(t *testing.T, c vkFaultCase) (int, []string) {
 		return nil
 	}
 	calls := 0
-	if err := run(0, &calls); err != nil {
+	if err := run(t, 0, &calls); err != nil {
 		t.Fatalf("clean run: %v", err)
 	}
 	total := calls
-	var bad []string
-	for at := 1; at <= total; at++ {
-		calls = 0
-		if err := run(at, &calls); err != nil {
-			bad = append(bad, fmt.Sprintf("call %d: %v", at, err))
+	bad := sweepPositions(t, total, func(t *testing.T, at int) string {
+		calls := 0
+		if err := run(t, at, &calls); err != nil {
+			return fmt.Sprintf("call %d: %v", at, err)
 		}
-	}
+		return ""
+	})
 	return total, bad
 }
 

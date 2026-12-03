@@ -169,14 +169,19 @@ type keyTx interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// keyTxFault, when a test sets it, wraps every handle a key-migration run
-// issues statements through, so a test can fail any one of them.
-var keyTxFault func(keyTx) keyTx
+// keyFaultHook is embedded in each SQL store. Its keyTxFault, when a test
+// sets it, wraps every handle a key-migration run of that store issues
+// statements through, so a test can fail any one of them. The hook belongs to
+// one store rather than to the package so that fault sweeps over many stores
+// can run in parallel. It is nil outside tests.
+type keyFaultHook struct {
+	keyTxFault func(keyTx) keyTx
+}
 
 // faultable returns ex, wrapped by keyTxFault when a test set it.
-func faultable(ex keyTx) keyTx {
-	if keyTxFault != nil {
-		return keyTxFault(ex)
+func (h keyFaultHook) faultable(ex keyTx) keyTx {
+	if h.keyTxFault != nil {
+		return h.keyTxFault(ex)
 	}
 	return ex
 }

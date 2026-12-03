@@ -119,7 +119,7 @@ func sqlitePrimaryKey(ctx context.Context, q sqliteQuerier, table string) ([]str
 //
 // Spec: §13.4 (Key migrations)
 func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorKeyTarget) (KeyMigrationReport, error) {
-	db := faultable(s.db)
+	db := s.faultable(s.db)
 	names, err := sqliteKeyMigrationRecords(ctx, db)
 	if err != nil {
 		return KeyMigrationReport{}, err
@@ -251,7 +251,7 @@ func (s *SQLite) runLayerKeysPart(ctx context.Context, allowChanges bool) (KeyPa
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	ex := faultable(tx)
+	ex := s.faultable(tx)
 	claimed, err := rowsChanged(ex.ExecContext(ctx, `INSERT OR IGNORE INTO data_migrations (name, applied_at) VALUES (?, ?)`,
 		part.Record, recordStamp().Format(time.RFC3339Nano)))
 	if err != nil || !claimed {

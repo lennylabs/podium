@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"io"
 	"os"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -48,6 +50,69 @@ func (f keyFault) QueryRowContext(ctx context.Context, q string, args ...any) *s
 	return f.ex.QueryRowContext(ctx, q, args...)
 }
 
+// setKeyTxFault sets the statement hook of s, a *SQLite or a *Postgres, or
+// clears it when fault is nil.
+func setKeyTxFault(t *testing.T, s Store, fault func(keyTx) keyTx) {
+	t.Helper()
+	switch st := s.(type) {
+	case *SQLite:
+		st.keyTxFault = fault
+	case *Postgres:
+		st.keyTxFault = fault
+	default:
+		t.Fatalf("no statement hook on %T", s)
+	}
+}
+
+// sweepSlots bounds how many positions of the fault sweeps run at once, so a
+// sweep over Postgres holds at most that many of its databases and stores
+// open together. PODIUM_TEST_PG_PARALLEL sets the bound, which defaults to
+// GOMAXPROCS.
+var sweepSlots = make(chan struct{}, sweepParallelism())
+
+func sweepParallelism() int {
+	if n, err := strconv.Atoi(os.Getenv("PODIUM_TEST_PG_PARALLEL")); err == nil && n > 0 {
+		return n
+	}
+	return runtime.GOMAXPROCS(0)
+}
+
+// sweepPositions runs check for each position from 1 to total, each in a
+// parallel subtest that holds one of sweepSlots until its cleanups finish,
+// and returns the non-empty reports of check in position order. Each
+// position opens its own store and sets that store's statement hook, so the
+// positions share no state. A position that does not run check to its end, as
+// a skipped or a failed subtest does not, fails t, so no position drops out
+// of the sweep unnoticed.
+func sweepPositions(t *testing.T, total int, check func(t *testing.T, at int) string) []string {
+	t.Helper()
+	reports := make([]string, total+1)
+	var finished atomic.Int64
+	t.Run("positions", func(t *testing.T) {
+		for at := 1; at <= total; at++ {
+			t.Run(strconv.Itoa(at), func(t *testing.T) {
+				t.Parallel()
+				sweepSlots <- struct{}{}
+				// Registered first, so it runs after the cleanups that close
+				// the position's store and drop its databases.
+				t.Cleanup(func() { <-sweepSlots })
+				reports[at] = check(t, at)
+				finished.Add(1)
+			})
+		}
+	})
+	if n := finished.Load(); n != int64(total) {
+		t.Errorf("%d of %d positions ran to the end", n, total)
+	}
+	var out []string
+	for _, r := range reports[1:] {
+		if r != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // runKeyFaults runs a migration on a fresh store from open for each
 // statement of a clean run, failing that statement, and reports each
 // faulted run that returned no error, and each store a clean run afterwards
@@ -55,31 +120,27 @@ func (f keyFault) QueryRowContext(ctx context.Context, q string, args ...any) *s
 func runKeyFaults(t *testing.T, open func(t *testing.T) Store, migrated func(t *testing.T, s Store) bool) (int, []string) {
 	t.Helper()
 	ctx := context.Background()
-	t.Cleanup(func() { keyTxFault = nil })
 	calls := 0
-	keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls} }
-	if _, err := open(t).MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
+	clean := open(t)
+	setKeyTxFault(t, clean, func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls} })
+	if _, err := clean.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 		t.Fatalf("clean run: %v", err)
 	}
 	total := calls
-	var bad []string
-	for at := 1; at <= total; at++ {
+	bad := sweepPositions(t, total, func(t *testing.T, at int) string {
 		s := open(t)
-		calls = 0
-		keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls, failAt: at} }
+		calls := 0
+		setKeyTxFault(t, s, func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls, failAt: at} })
 		_, err := s.MigrateKeys(ctx, true, VectorKeyTarget{})
-		keyTxFault = nil
+		setKeyTxFault(t, s, nil)
 		if err == nil {
-			bad = append(bad, fmt.Sprintf("statement %d: no error", at))
-			continue
+			return fmt.Sprintf("statement %d: no error", at)
 		}
 		if _, err := s.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil || !migrated(t, s) {
-			bad = append(bad, fmt.Sprintf("statement %d: resume %v", at, err))
+			return fmt.Sprintf("statement %d: resume %v", at, err)
 		}
-		if c, ok := s.(io.Closer); ok {
-			_ = c.Close()
-		}
-	}
+		return ""
+	})
 	return total, bad
 }
 
