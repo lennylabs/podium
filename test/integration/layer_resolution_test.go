@@ -92,6 +92,9 @@ func (e *lwEnv) lrAnswers(t *testing.T, user string) string {
 		e.do(t, http.MethodGet, "/v1/quota", user, nil, nil),
 		e.do(t, http.MethodGet, "/v1/attestation_coverage", user, nil, nil),
 		e.do(t, http.MethodGet, "/v1/usage", user, nil, nil),
+		// Spec: §7.3.6 (Domain listing) — both sets list the serving copy.
+		e.do(t, http.MethodGet, "/v1/domain_artifacts?path=finance/ap", user, nil, nil),
+		e.do(t, http.MethodGet, "/v1/domain_artifacts?path=finance&include_subdomains=true&sort=version&order=desc", user, nil, nil),
 	}
 	var b strings.Builder
 	for _, r := range responses {

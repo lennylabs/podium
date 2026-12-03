@@ -702,9 +702,6 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 	if err != nil {
 		return nil, err
 	}
-	// §5: the MCP bridge's domain map names no artifact whose latest
-	// version is an mcp-server.
-	visible = bridgeView(ctx, visible)
 	// §4.5.1 / §4.5.4 — load every visible DOMAIN.md and merge the
 	// candidates for each path across layers. The merged set drives
 	// description, keywords, unlisted, imports, and per-domain
@@ -714,13 +711,19 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 		return nil, err
 	}
 
-	// §4.5.3 / §4.5.5 unlisted: a path that resolves only under an
-	// unlisted folder is indistinguishable from a typo and returns
-	// domain.not_found, so unlisted folders are not detectable through
-	// enumeration probing.
-	if path != "" && unlistedAt(path, merged) {
+	// §4.5.5 unknown paths: a path that resolves to no domain the caller can
+	// see returns domain.not_found, and a path that exists only under an
+	// unlisted folder is indistinguishable from a typo. Existence is decided
+	// before the §5 bridge filter and the response budget touch the view, by
+	// the rule the §7.3.6 domain listing applies, so a domain whose rendered
+	// response would be empty still exists.
+	if path != "" && !listedDomainPaths(manifestIDs(visible), merged)[path] {
 		return nil, fmt.Errorf("%w: %s", ErrDomainNotFound, path)
 	}
+	// §5: the MCP bridge's domain map names no artifact whose latest
+	// version is an mcp-server.
+	visible = bridgeView(ctx, visible)
+	tree := r.newDomainTree(visible, merged)
 
 	requested := merged[path]
 	knobs := resolveKnobs(opts, requested, r.discoveryDefaults, r.allowPerDomainOverrides)
@@ -749,20 +752,13 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 	}
 
 	under := manifestsUnder(visible, path)
-	allIDs := manifestIDs(visible)
-	byID := latestByID(visible)
-	// §12 glob-expansion cache: every include/exclude resolution in this
-	// load_domain runs over the same allIDs snapshot, so route them through
-	// the per-snapshot importCache. resolveImports memoizes the expansion
-	// and invalidates when an ingest changes the visible artifact-ID set.
-	resolveImports := func(include, exclude []string) []string {
-		return r.resolveImports(include, exclude, allIDs)
-	}
+	byID := tree.byID
 	// §4.5.5: domains that carry curated content (a DOMAIN.md
 	// description/body/keywords or resolved include: members) are not bare
 	// pass-throughs and must not be collapsed away. Precomputed once and
-	// shared by the fold/collapse logic at every level.
-	curated := curatedDomainPaths(merged, resolveImports)
+	// shared by the fold/collapse logic at every level. The tree routes every
+	// include/exclude resolution through the §12 per-snapshot import cache.
+	curated := curatedDomainPaths(merged, tree.resolve)
 
 	// §4.5.5 candidate pool for the notable list: the requested
 	// domain's direct artifacts plus those brought in by include:
@@ -782,16 +778,8 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 		d.Frontmatter = ""
 		notable = append(notable, d)
 	}
-	for _, m := range dedupeLatest(directArtifactsOf(under, path)) {
-		if domainpkg.MatchAny(knobs.exclude, m.ArtifactID) {
-			continue
-		}
-		addCandidate(descriptorOf(m))
-	}
-	for _, iid := range resolveImports(knobs.include, knobs.exclude) {
-		if rec, ok := byID[iid]; ok {
-			addCandidate(descriptorOf(rec))
-		}
+	for _, iid := range tree.pool(path) {
+		addCandidate(descriptorOf(byID[iid]))
 	}
 
 	// Immediate children: fold sparse subdomains into the notable list
@@ -806,25 +794,23 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 		childNames = append(childNames, name)
 	}
 	sort.Strings(childNames)
+	// §4.5.5 visibility-aware count: a listed child whose canonical
+	// descendants plus the members a DOMAIN.md in its subtree pulls in via
+	// include: number fewer than fold_below_artifacts folds.
+	folded := tree.foldedSubdomains(path, knobs.foldBelow)
 	for _, name := range childNames {
 		childPath := joinPath(path, name)
 		if unlistedAt(childPath, merged) {
 			continue // §4.5.3 unlisted subtree removed from enumeration
 		}
-		// §4.5.5 visibility-aware count: canonical descendants plus any
-		// members a DOMAIN.md in the subtree pulls in via include:.
-		recursiveCount := subtreeMemberCount(groups[name], childPath, merged, resolveImports)
-		if knobs.foldBelow > 0 && recursiveCount < knobs.foldBelow {
+		if folded[childPath] {
+			// §4.5.5 folding mechanics: the folded subdomain contributes
+			// the artifacts of its subtree set whose home lies under it,
+			// less those the parent's exclude: matches.
 			foldedSubdomains++
-			for _, m := range dedupeLatest(groups[name]) {
-				if domainpkg.MatchAny(knobs.exclude, m.ArtifactID) {
-					continue
-				}
-				d := descriptorOf(m)
-				d.FoldedFrom = stripPrefix(parentPath(m.ArtifactID), path)
-				if d.FoldedFrom == "" {
-					d.FoldedFrom = name
-				}
+			for _, f := range tree.foldedFrom(path, childPath, knobs.exclude) {
+				d := descriptorOf(byID[f.id])
+				d.FoldedFrom = f.foldedFrom
 				addCandidate(d)
 			}
 			continue
@@ -917,13 +903,6 @@ func (r *Registry) LoadDomain(ctx context.Context, id layer.Identity, path strin
 		))
 	}
 	res.Note = strings.Join(notes, " ")
-
-	// §4.5.5 unknown paths: a non-root path with no subdomains, no
-	// notable artifacts, and no DOMAIN.md does not resolve to a visible
-	// domain.
-	if path != "" && len(res.Subdomains) == 0 && len(res.Notable) == 0 && requested == nil {
-		return nil, fmt.Errorf("%w: %s", ErrDomainNotFound, path)
-	}
 
 	// spec: §4.5.5 line 540 — "Audit events (§8) record the resolved depth
 	// and fold decisions per call." Record the resolved render depth (after

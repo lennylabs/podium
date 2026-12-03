@@ -11,6 +11,7 @@ export const paths = {
   loadDomain: '/v1/load_domain',
   searchArtifacts: '/v1/search_artifacts',
   catalog: '/v1/catalog',
+  domainArtifacts: '/v1/domain_artifacts',
   loadArtifact: '/v1/load_artifact',
   dependents: '/v1/dependents',
   overlap: '/v1/overlap',
@@ -103,6 +104,7 @@ const readOnlyHeader = 'X-Podium-Read-Only';
 // the write controls live on a read-only registry.
 const readOnlyMarked: ReadonlySet<string> = new Set<string>([
   paths.loadDomain,
+  paths.domainArtifacts,
   paths.searchArtifacts,
   paths.loadArtifact,
   paths.dependents,
@@ -622,6 +624,79 @@ export function searchArtifacts(filters: SearchFilters, topK?: number, attestati
         attestation_outcome: attestationOutcome,
       }),
   );
+}
+
+/** DomainListingSort is a sort key of the §7.3.6 domain listing. */
+export type DomainListingSort = 'id' | 'domain' | 'type' | 'version' | 'loads' | 'description';
+
+/** DomainListingEntry is one artifact of a §7.3.6 domain listing: the latest
+ * version of the reader's serving copy. `domain` is the requested path in a
+ * listing of the direct set and the domain that holds the artifact in a
+ * listing of the subtree set. */
+export interface DomainListingEntry {
+  id: string;
+  name?: string;
+  type: string;
+  version: string;
+  layer?: string;
+  description: string;
+  tags: string[];
+  domain: string;
+  featured?: boolean;
+  folded_from?: string;
+  deprecated?: boolean;
+  attestation_outcome?: AttestationOutcome;
+}
+
+/** DomainListing is the GET /v1/domain_artifacts response. */
+export interface DomainListing {
+  path: string;
+  include_subdomains: boolean;
+  direct_count: number;
+  subtree_count: number;
+  matched: number;
+  artifacts: DomainListingEntry[];
+  next_cursor: string | null;
+}
+
+/** DomainListingQuery holds the listing's parameters. */
+export interface DomainListingQuery {
+  path: string;
+  include_subdomains: boolean;
+  query?: string;
+  sort?: DomainListingSort;
+  order?: 'asc' | 'desc';
+  limit?: number;
+  cursor?: string;
+}
+
+/** domainListing reads the §7.3.6 domain listing with the caller's identity,
+ * as an SDK would: every artifact of the domain the caller can see, as the
+ * direct set or the subtree set, one page at a time.
+ *
+ * Spec: §7.3.6 (Domain listing), §13.10 */
+export async function domainListing(params: DomainListingQuery): Promise<DomainListing> {
+  const body = await request<Partial<DomainListing>>(
+    paths.domainArtifacts +
+      query({
+        path: params.path,
+        include_subdomains: params.include_subdomains ? 'true' : 'false',
+        query: params.query,
+        sort: params.sort,
+        order: params.order,
+        limit: params.limit,
+        cursor: params.cursor,
+      }),
+  );
+  return {
+    path: body.path ?? params.path,
+    include_subdomains: body.include_subdomains ?? params.include_subdomains,
+    direct_count: body.direct_count ?? 0,
+    subtree_count: body.subtree_count ?? 0,
+    matched: body.matched ?? 0,
+    artifacts: (body.artifacts ?? []).map((a) => ({ ...a, tags: a.tags ?? [] })),
+    next_cursor: body.next_cursor ?? null,
+  };
 }
 
 /** catalogArtifactIDs reads the §4.5.2 catalog under a scope: the canonical ID

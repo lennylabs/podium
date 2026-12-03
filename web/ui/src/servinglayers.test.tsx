@@ -615,17 +615,26 @@ describe('the layer mark', () => {
     expect(usageBodies().every((body) => !('copy_layer' in body))).toBe(true);
   });
 
-  it('names the serving layer on a domain listing row', async () => {
+  // Spec: §13.10 (Domain browser, Usage) — the Artifact cell of the domain
+  // table names the row's layer as "from" and the layer, a row without the
+  // member names none, and the Loads column reads the usage without
+  // copy_layer.
+  it('names the serving layer on a domain table row', async () => {
     stubRegistry({
       '/v1/ui/session': { body: posture },
-      '/v1/load_domain': {
+      '/v1/load_domain': { body: { path: 'finance/ap', subdomains: [], notable: [] } },
+      '/v1/domain_artifacts': {
         body: {
           path: 'finance/ap',
-          subdomains: [],
-          notable: [
-            { id, type: 'skill', version: '1.3.0', layer: 'alice-personal' },
-            { id: 'finance/ap/match-po', type: 'skill', version: '2.0.1' },
+          include_subdomains: false,
+          direct_count: 2,
+          subtree_count: 2,
+          matched: 2,
+          artifacts: [
+            { id, type: 'skill', version: '1.3.0', layer: 'alice-personal', description: '', tags: [], domain: 'finance/ap' },
+            { id: 'finance/ap/match-po', type: 'skill', version: '2.0.1', description: '', tags: [], domain: 'finance/ap' },
           ],
+          next_cursor: null,
         },
       },
       '/v1/usage': usageEmpty,
@@ -635,41 +644,16 @@ describe('the layer mark', () => {
     const browser = await screen.findByLabelText('Domain browser');
     const marks = await within(browser).findAllByTestId('row-layer');
     expect(marks.map((mark) => mark.textContent)).toEqual(['from alice-personal']);
+    const table = within(browser).getByRole('table', { name: 'Artifacts' });
+    const match = within(table).getByRole('link', { name: 'match-po' }).closest('tr') as HTMLElement;
+    expect(within(match).queryByTestId('row-layer')).toBeNull();
+    // The row's link opens the copy the reader is served.
+    expect(within(table).getByRole('link', { name: 'pay-invoice' }).getAttribute('href')).toBe(artifactHref(id));
     await waitFor(() => {
       expect(usageBodies().length).toBeGreaterThan(0);
     });
     expect(usageBodies().every((body) => !('copy_layer' in body))).toBe(true);
   });
-
-  it('names the serving layer on a row of the compact domain table and on a curated row above it', async () => {
-    stubRegistry({
-      '/v1/ui/session': { body: posture },
-      '/v1/load_domain': {
-        body: {
-          path: 'platform',
-          subdomains: Array.from({ length: 24 }, (_, i) => ({ path: `platform/d${String(i)}`, name: `d${String(i)}` })),
-          notable: [
-            { id: 'platform/deploy', type: 'skill', version: '2.0.0', source: 'featured', layer: 'org-defaults' },
-            { id: 'platform/lint', type: 'rule', version: '1.0.0', layer: 'team-platform' },
-            { id: 'platform/triage', type: 'skill', version: '1.0.0' },
-          ],
-        },
-      },
-      '/v1/usage': usageEmpty,
-    });
-    window.location.hash = domainHref('platform');
-    render(<App />);
-    const browser = await screen.findByLabelText('Domain browser');
-    const table = within(browser).getByRole('table', { name: 'Artifacts' });
-    const rows = within(table).getAllByRole('row').slice(1);
-    const lint = rows.find((row) => row.textContent?.includes('lint'));
-    const triage = rows.find((row) => row.textContent?.includes('triage'));
-    expect(lint && within(lint).getByTestId('row-layer').textContent).toBe('from team-platform');
-    expect(triage && within(triage).queryByTestId('row-layer')).toBeNull();
-    const picks = within(browser).getByRole('list', { name: 'Curated artifacts' });
-    expect(within(picks).getByTestId('row-layer').textContent).toBe('from org-defaults');
-  });
-
   it('escapes, isolates, and bounds the layer name', async () => {
     const long = `${'a'.repeat(200)}‮`;
     stubRegistry({
@@ -984,17 +968,22 @@ describe('the outcome and layer marks of one row', () => {
     expect(within(rows[1]).getByTestId('row-layer').textContent).toBe('from team-finance');
   });
 
-  it('draws both marks on a row of the compact domain table', async () => {
+  it('draws both marks on a row of the domain table', async () => {
     stubRegistry({
       '/v1/ui/session': { body: posture },
-      '/v1/load_domain': {
+      '/v1/load_domain': { body: { path: 'platform', subdomains: [], notable: [] } },
+      '/v1/domain_artifacts': {
         body: {
           path: 'platform',
-          subdomains: Array.from({ length: 24 }, (_, i) => ({ path: `platform/d${String(i)}`, name: `d${String(i)}` })),
-          notable: [
-            { id: 'platform/lint', type: 'rule', version: '1.0.0', layer: 'team-platform', attestation_outcome: { outcome: 'verified' } },
-            { id: 'platform/triage', type: 'skill', version: '1.0.0' },
+          include_subdomains: false,
+          direct_count: 2,
+          subtree_count: 2,
+          matched: 2,
+          artifacts: [
+            { id: 'platform/lint', type: 'rule', version: '1.0.0', layer: 'team-platform', attestation_outcome: { outcome: 'verified' }, description: '', tags: [], domain: 'platform' },
+            { id: 'platform/triage', type: 'skill', version: '1.0.0', description: '', tags: [], domain: 'platform' },
           ],
+          next_cursor: null,
         },
       },
       '/v1/usage': usageEmpty,
@@ -1003,10 +992,8 @@ describe('the outcome and layer marks of one row', () => {
     render(<App />);
     const browser = await screen.findByLabelText('Domain browser');
     const table = within(browser).getByRole('table', { name: 'Artifacts' });
-    const rows = within(table).getAllByRole('row').slice(1);
-    const lint = rows.find((row) => row.textContent?.includes('lint'));
-    expect(lint).toBeDefined();
-    expect(within(lint!).getByTestId('row-outcome')).toBeTruthy();
-    expect(within(lint!).getByTestId('row-layer').textContent).toBe('from team-platform');
+    const lint = (await within(table).findByRole('link', { name: 'lint' })).closest('tr') as HTMLElement;
+    expect(within(lint).getByTestId('row-outcome')).toBeTruthy();
+    expect(within(lint).getByTestId('row-layer').textContent).toBe('from team-platform');
   });
 });

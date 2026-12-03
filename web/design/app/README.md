@@ -17,7 +17,7 @@ Do not copy the inline styles out of these files. They are inline because of how
 | File | What it holds |
 |:--|:--|
 | `Podium App.dc.html` | 93 screen mockups, grouped in numbered turns. Open it and read the board ids (14a, 17c, 22a…) — this README refers to them. |
-| `Podium UI Inventory.dc.html` | 88 components, every state, in both themes, plus a complete "what uses what" dependency table. Build from this file. |
+| `Podium UI Inventory.dc.html` | 89 components, every state, in both themes, plus a complete "what uses what" dependency table. Build from this file. |
 | `support.js` | Runtime for the two HTML files. Not part of the design. |
 
 Open either file directly in a browser. No build step, no server.
@@ -105,19 +105,20 @@ Every screen except the sign-in dialog is the same shell.
 
 Board ids refer to `Podium App.dc.html`.
 
-### 1. Domain browser — 14a (light), 15a (at scale), 20a (trimmed), 14f (anonymous)
+### 1. Domain browser — 14a (light), 15a (at scale), 20a (table states), 14f (anonymous)
 
-**Purpose:** the entry point and primary navigation. Backed by `load_domain`.
+**Purpose:** the entry point and primary navigation. Backed by `load_domain` for the header and the subdomains, and by the domain listing, `GET /v1/domain_artifacts`, for the one table of the domain's artifacts.
 
-Breadcrumb, then an h1 with count badges beside it, then the description at 15px/1.6 with `text-wrap: pretty` capped at 720px, then keyword pills. Subdomains follow as a 3-column card grid, then artifacts as a bordered list.
+Breadcrumb, then an h1 with count badges beside it, then the description at 15px/1.6 with `text-wrap: pretty` capped at 720px, then keyword pills. Subdomains follow as compact count tiles in a 6-column grid on every domain page, with a filter field, a grid/list toggle, and a "Show all 24 subdomains" control. The table follows. The page lists artifacts nowhere else: the `load_domain` notable list and its rendering note are not drawn.
 
 Behaviour the API forces:
 
-- **Curated versus surfaced.** `ArtifactDescriptor.Source` distinguishes an author's pick from a ranked one. Curated gets a `★ CURATED` badge in accent; surfaced gets the quiet label "SURFACED BY USAGE". The field can be absent.
-- **Folded artifacts.** An entry with `FoldedFrom` is not a child of this domain. It goes in a separate dashed group titled "LIFTED FROM SPARSE SUBDOMAINS / Not direct children", each row carrying an `↑ FROM <subdomain>` badge.
-- **Rendering note.** When the server trimmed the listing, show both a `listing trimmed` pill among the header badges and a line at the end of the list: "4 of 21 artifacts shown." with a "Load the rest" button. It must read as neither content nor error.
-- **At scale (15a).** Past roughly twenty subdomains, switch to compact count tiles in a 6-column grid with a filter field, a grid/list toggle, and a "Show all 24 subdomains" control. Artifacts become a sortable DataTable with type filters and a curated section header; descriptions drop to one clipped line.
-- **Usage on each row.** The type label and version sit beside the artifact name. A `30 DAYS` line — on-demand loads · preloads · search hits — follows the description, filled in lazily from one batched `POST /v1/usage` for the visible rows (§10). The dense table (15a) carries Loads and Syncs columns instead of the line.
+- **One table, two sets (14a, 15a).** The table reads the listing 25 rows at a time. A segmented control in the section row chooses "This domain" (the direct set, `include_subdomains=false`) or "Including subdomains" (the subtree set), each segment with its count from `direct_count` or `subtree_count`. The address carries the choice (`#/domain/finance%2Fap?subdomains`), and an address without it reads "This domain". Where the two counts are equal, which holds on every domain without subdomains, the control is not drawn and the table lists the direct set, reading the listing again as the direct set where the address names "Including subdomains" (20a).
+- **Columns.** Artifact, Type, Version, Loads, and Description, with a Domain column after Artifact under "Including subdomains". The Domain cell states the row's `domain` relative to the page and is blank for the page's own domain. The Artifact cell holds the identifier relative to the row's domain, the outcome mark, `from <layer>`, `★ CURATED` where the row's `featured` is true, and `↑ FROM <subpath>` where the row carries `folded_from`. Descriptions are one clipped line.
+- **Order, filter, and pages.** Every header orders the table by the listing's sort key for that column (Artifact is `id`), and a second press reverses it; Loads opens descending. The filter sends its text as `query`, which matches the ID, the name, and the tags. A change of the choice, the order, or the filter reads from the first page. Under the table, "Showing 25 of 186" counts against `matched`, beside "Show the next 25", which reads the next page with the response's cursor and adds its rows.
+- **Usage.** The Loads column shows each row's loads for the last 30 days, filled in lazily from one batched `POST /v1/usage` for the rows on screen, without `copy_layer` (§10). A usage read that fails leaves the figures out without an error.
+- **States (20a).** A filter that matches nothing and a domain with nothing the reader can see keep the column labels and state the absence under them. A refused or failed listing read is a sentence in place of the table, followed by its §6.10 code where the response carried an envelope, and the tiles stay. A next page that fails is stated under the rows with "Try again".
+- **Rows link** to the artifact's address with no layer and no version.
 - **Anonymous (14f).** A neutral `PUBLIC VIEW` PageBanner. The layer panel is hidden from the nav. Nothing states or implies that hidden artifacts exist.
 
 ### 2. Search — 14b, 20b
@@ -231,7 +232,7 @@ Names in the UI: the API's loads and syncs are shown as **on-demand loads** and 
   - One card with two **BreakdownBars**: *All loads by client* (mcp, cli, sdk, a caller's own name, other, unknown) and *All loads by harness*, each part named as the report names it, with `other` and then `unknown` last.
   - **By layer** — a Disclosure, **collapsed by default**, summarising the layer count and the leader. Expanded (22b): a table of layer, **ShareBar** ("Share of all loads": the layer's part of the loads and preloads summed over every layer, drawn as a bar with the percentage beside it, the largest in accent), on-demand loads, preloads, search hits.
   - **By artifact** — expanded by default. Filter by artifact id, Type and Layer menus, a ResultCount, and a DataTable sortable on On-demand loads (default, descending), Preloads, Search hits, and Last loaded. The On-demand loads, Preloads, and Search hits cells each carry a small bar relative to the largest value of that column among the rows shown. The table loads its next page when the reader scrolls to its end. Artifact ids link to the artifact page.
-- **Elsewhere.** Search results (14b, 20b), the catalog explorer (14a, 20a, 15a) and the artifact rail (14c, 15b, 15c, 20c–20f, 21d) show per-artifact usage for the last 30 days — see §1–§3. Lists send **one** `POST /v1/usage` with the visible artifact ids (≤ 500) after the page renders.
+- **Elsewhere.** Search results (14b, 20b) and the artifact rail (14c, 15b, 15c, 20c–20f, 21d) show per-artifact usage for the last 30 days, and the domain table (14a, 15a) its loads — see §1–§3. Lists send **one** `POST /v1/usage` with the visible artifact ids (≤ 500) after the page renders.
 - **States (22c).** Loading shows placeholders in the usage slots only. No activity has its own copy. **A failed usage request is not an error state**: the rail section and the list lines are simply left out — no message, no retry.
 
 ### 11. Attestations in the artifact viewer — 23a–23j
@@ -254,9 +255,9 @@ Backed by the §7.2 members of `load_artifact`: `attestation_outcome`, `attestat
 
 ### 12. Outcome marks in search and domain rows — 24a–24f
 
-Backed by `attestation_outcome` on each search result and on each domain row's `notable` entry.
+Backed by `attestation_outcome` on each search result and on each row of the domain listing.
 
-- **Marks.** A 16px shield with a tick in `ok` for verified; a shield with a cross in `danger` followed by "Failed" at 12px/600 for failed. A row that was not checked draws nothing (24a). The two outcomes differ in shape and text as well as colour. Search results and curated rows carry the mark after the version, and a domain listing row carries it in its right-hand column under the type and the version, a column that keeps them at one edge down the listing (24e). The compact table (24e, 27c) heads its columns Artifact, Type, Version, Tags, On-demand loads, Preloads, and Description; it carries the mark beside the identifier, 8px after the link, because it has no column for it. A focused mark takes a 2px `link` outline, offset 2px.
+- **Marks.** A 16px shield with a tick in `ok` for verified; a shield with a cross in `danger` followed by "Failed" at 12px/600 for failed. A row that was not checked draws nothing (24a). The two outcomes differ in shape and text as well as colour. Search results carry the mark after the version. The domain table (24e, 27c) carries it in the Artifact cell beside the identifier, 8px after the link, because it has no column for it, on both sets. A focused mark takes a 2px `link` outline, offset 2px.
 - **Tooltip (24a–24d).** Each mark is a button in the focus order whose accessible name is the outcome and whose accessible description is the tooltip. The tooltip opens on hover, on keyboard focus, and on a tap; a keyboard press on the mark only opens it, and Escape is the keyboard's close. It closes on Escape, on a second tap, when another mark's tooltip opens, when its mark scrolls out of view under the top bar or past the bottom of the viewport, and when the pointer is over neither the mark nor the tooltip and the mark does not hold focus. An open tooltip never covers the top bar, and one tooltip is open at a time. A tooltip closed because another opened or because its mark left the view opens again on the next hover or focus of its mark; one the reader dismissed stays closed until pointer and focus have both left the mark. Verified reads "**Verified at ingest** The registry checked this version against its layer’s trust policy when it ingested it." Failed reads "**Attestation failed**", the failure's sentence, and the code in mono. Ink ground, page-colour text, 12.5px, 6px radius, at most 300px, positioned against the viewport above the mark or below it where there is no room.
 - **Verified only (24c, 24d).** A switch beside the search field, 30 × 18px, `meta` off and `okInk` on. It sends the attestation outcome filter with `verified`, so the registry filters before ranking and "Showing 3 of 3 matches" counts verified artifacts alone. The page address carries it (`#/search/invoice?verified`). An empty result names it: "Widen the query or turn off Verified only."
 
@@ -310,7 +311,7 @@ Several layers can hold the same artifact ID. Each reader is served the copy of 
 - Opening a tab, the version control, and every control that leads to the latest version keep the layer part. A pin applies within one layer, so on a layer address the latest version is the latest version in that layer.
 - The document title of a layer address is `<leaf> in <layer>`, as in `pay-invoice in acme-finance`. The "No such copy" card is the exception: its title is `No such copy · Podium`, which names no layer.
 
-**Row mark (27a–27d).** `LayerMark` draws `from <layer>` in 12.5px mono in `meta`, with no box, after the sensitivity badge and before the source label (the curated or surfaced label), the folded-from badge, and "matched by meaning": after the type, version, outcome mark, and sensitivity on a search row (27a); after the path on a domain listing row, whose type, version, and outcome mark stand in the right-hand column (27c); and in the compact table's identifier cell after the link and the outcome mark, 8px apart (27c). A row without `layer` draws no mark.
+**Row mark (27a–27d).** `LayerMark` draws `from <layer>` in 12.5px mono in `meta`, with no box: after the type, version, outcome mark, and sensitivity on a search row and before "matched by meaning" (27a); and in the domain table's Artifact cell after the link and the outcome mark, 8px apart, before the curated and folded marks (27c). A row without `layer` draws no mark.
 
 **Served-from line (27e, 27f).** On an address that names no layer, where `overrides` lists a layer, a 13px `sec` line under the title reads "Served from alice-personal. Overrides acme-finance, team-finance." Each overridden layer is a mono link to the address of its copy at its latest version. A layer with an empty ID reads "a layer with no ID", without a link. The rail's PROVENANCE `layer` row names the serving layer.
 
@@ -366,11 +367,11 @@ Two rules with teeth:
 
 ## Components
 
-88 components in `Podium UI Inventory.dc.html`, in both themes, with every state. Section 07 of that file is a complete dependency table — build primitives first, then composites, then surfaces.
+89 components in `Podium UI Inventory.dc.html`, in both themes, with every state. Section 07 of that file is a complete dependency table — build primitives first, then composites, then surfaces.
 
 Rules the set depends on:
 
-- One row component per entity. ArtifactRow and LayerRow cover the catalog entities; PaletteRow is ArtifactRow at palette density. A DataTable's other rows are plain cells over the shared column grid.
+- One row component per entity. ArtifactRow and LayerRow cover the catalog entities; PaletteRow is ArtifactRow at palette density. A DataTable's other rows are plain cells over the shared column grid, and the DomainTable draws the domain page's artifacts that way, with the ArtifactRow marks in its Artifact cell.
 - Badges take a tone, not a domain concept. Type, version, visibility, provenance, and error codes all reuse one badge.
 - One feedback container. Banner carries tone and scope; PageBanner and InlineError are presets over it.
 - Density is a prop, not a component.

@@ -282,11 +282,13 @@ GET /v1/load_domain?path={path}&depth={n}
 
 | Code | When |
 |:--|:--|
-| `404 domain.not_found` | The path resolves to no visible domain. |
+| `404 domain.not_found` | The path resolves to no visible domain. A path exists when the caller sees an artifact whose home lies at or below it, outside every unlisted folder, or a `DOMAIN.md` at or below it that is not unlisted. The response budget and the `mcp` client filter do not decide it, so a domain whose rendered response is empty still answers. |
 
 **Notes.**
 
 - The discovery rules govern output rendering: depth, folding, notable count, and response budget. See [Authoring → Domains](../authoring/domains).
+- A folded subdomain contributes the artifacts of its subtree set, as the [domain listing](#domain-listing) defines it, so folding surfaces no artifact under an unlisted folder that no listed domain imports and none that the subdomain's own `exclude:` removes.
+- The notable list is capped and carries no cursor. The [domain listing](#domain-listing) lists every artifact of a domain.
 
 ### `search_domains`
 
@@ -842,6 +844,76 @@ GET /v1/catalog?scope={path}
 **Notes.**
 
 - The client-side `load_domain` merge resolves a workspace-local `DOMAIN.md`'s globs over this set.
+
+### Domain listing
+
+Lists every artifact of a domain that the caller can see, as the domain's direct set or its subtree set, filtered, ordered, and paged with a cursor. `load_domain` lists a capped selection of a domain's artifacts, and `search_artifacts` returns at most 50 results, so a client that shows a whole domain to a person, such as the web UI, reads this listing.
+
+```
+GET /v1/domain_artifacts?path={path}&include_subdomains={bool}&query={text}&sort={key}&order={dir}&limit={n}&cursor={cursor}
+```
+
+**Authorization.** Any caller that can search the registry. The request passes through the identity verification, tenant routing, and browser-session handling of `search_artifacts`. A read-only registry serves it. The listing loads no artifact: it counts nothing in the usage report, records no audit event, takes nothing from the search quota, and reads or records no session pin. The `mcp` client filter of `load_domain` does not apply.
+
+**Parameters.**
+
+| Parameter | Description |
+|:--|:--|
+| `path` | The domain path. An absent or empty value names the registry root. |
+| `include_subdomains` | `true` lists the subtree set, and `false`, the default, lists the direct set. |
+| `query` | At most 200 characters. Keeps the artifacts whose ID or `name` contains the text, or one of whose tags contains it, compared without regard to case. |
+| `sort` | `id` (default), `domain`, `type`, `version`, `loads`, or `description`. |
+| `order` | `asc` (default) or `desc`. |
+| `limit` | The most artifacts one response holds, from 1 to 200. Default 50. |
+| `cursor` | The `next_cursor` of an earlier response. |
+
+The direct set of a domain holds its canonical children and the artifacts its merged `DOMAIN.md` `include:` brings in, less what its `exclude:` removes, together with the artifacts that folding collapses into it from a sparse subdomain. A folded subdomain contributes the artifacts of its own subtree set whose home lies under it, less what the parent's `exclude:` removes, so folding brings in no artifact under an unlisted folder that no listed domain of that subtree imports, and none that the subdomain's own `exclude:` removes. The subtree set of a domain is the union of the direct sets, taken without folding, of the domain and of every listed domain below it. An artifact under an unlisted folder is in a subtree set only where a listed domain of that subtree imports it. The direct set is contained in the subtree set, so the two are equal exactly when their counts are.
+
+Each set holds each artifact ID once, as the copy of the caller's serving layer at that copy's latest version. A copy in an overridden layer and a copy in a layer the caller cannot see are listed nowhere, and when the caller's token carries read scopes, only the IDs the scopes allow are listed.
+
+**Response.**
+
+```json
+{
+  "path": "finance/ap",
+  "include_subdomains": true,
+  "direct_count": 3,
+  "subtree_count": 22,
+  "matched": 22,
+  "artifacts": [
+    {
+      "id": "finance/ap/pay-invoice",
+      "name": "pay-invoice",
+      "type": "skill",
+      "version": "1.2.0",
+      "layer": "team-finance",
+      "description": "Pay an approved vendor invoice from the AP queue.",
+      "tags": ["invoice"],
+      "domain": "finance/ap",
+      "featured": true
+    }
+  ],
+  "next_cursor": "eyJwIjoiZmluYW5jZS9hcCIsInMiOnRydWUsIm8iOiJpZCIsImlkIjoiZmluYW5jZS9hcC9wYXktaW52b2ljZSJ9"
+}
+```
+
+- `direct_count` and `subtree_count` count the two sets, whatever `query`, `sort`, and the page hold. `matched` counts the artifacts of the listed set that match `query`, across every page.
+- `name` is absent when the version declares none, `tags` is an empty array when it declares none, and `layer` is absent for a row that a release before layers were recorded stored.
+- `domain` is the requested path in a listing of the direct set. In a listing of the subtree set it is the domain whose direct set holds the artifact: the domain of its home where that domain's direct set holds it, and otherwise the first such domain in byte-wise order of path, which is the domain that imports it.
+- `featured` is `true` when the merged `discovery.featured` list of the element's `domain` names the artifact and the tenant does not set `discovery.allow_per_domain_overrides: false`, and it is absent otherwise.
+- `folded_from` appears only in a listing of the direct set, on an artifact that folding collapsed into the domain, and holds the subpath `load_domain` gives it.
+- `deprecated` is `true` when a load of the listed version carries `deprecated: true`, and it is absent otherwise.
+- `attestation_outcome` is the [attestation outcome](#attestation-outcome-of-a-listed-artifact) of the listed version, absent when the registry has not evaluated it.
+- `next_cursor` is `null` on the last page.
+
+The list is ordered by `sort` in the `order` direction, and artifacts that tie on the key are in ascending byte-wise order of `id` in either direction. `version` compares by semver precedence. `loads` is the `loads` figure the [usage report](#usage-report) gives the artifact when the request names no window, no `layer`, and no `copy_layer`: the sum of its counts in every layer the caller can see over the report's default window. A cursor records `path`, `include_subdomains`, `query`, `sort`, and `order`. A count or an ingest that changes between two requests can move an artifact across the cursor, so it can appear on two pages or on none.
+
+**Errors.**
+
+| Code | When |
+|:--|:--|
+| `400 registry.invalid_argument` | `include_subdomains`, `sort`, or `order` holds another value, `limit` is not an integer from 1 to 200, `query` is longer than 200 characters, or `cursor` does not parse or was issued for other values of the parameters it records. The listing checks its parameters before it resolves the path, so a refused request is refused whatever the path names. |
+| `404 domain.not_found` | The path resolves to no domain the caller can see. `load_domain` decides the same paths by the same rule, so a path that exists only under an unlisted folder answers as a typo does. |
 
 ### `sync/manifest`
 

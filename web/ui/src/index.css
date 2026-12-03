@@ -8798,3 +8798,71 @@ button.cluster-row-selected:hover {
   justify-items: start;
   margin-top: 8px;
 }
+
+/* The domain table (§13.10). The section row carries the label, the scope
+   switch, and the filter, with the filter on the row's right edge. Each
+   column header is the control that orders the table by that column, so it
+   is a bare button in the column-label type rather than a label beside a
+   separate sort menu. */
+.domain-table .section-head .filter-field {
+  margin-left: auto;
+}
+
+.segment-count {
+  margin-left: 4px;
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.table-sort {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.table-sort-on {
+  color: var(--ink);
+}
+
+.domain-table .artifact-rows td.mono > .badge {
+  margin-left: 6px;
+}
+
+/* What closes the table: how many of the matched artifacts it shows, and the
+   control that reads the next page beside it. */
+.table-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.table-count {
+  color: var(--faint);
+  font-size: 12.5px;
+}
+
+.table-count strong {
+  color: var(--ink);
+}
+
+/* A refused or failed listing read is a sentence in place of the table, with
+   the §6.10 code after it. The subdomain tiles above it stay on the page. */
+.table-failure {
+  margin: 10px 0;
+  padding: 14px 18px;
+  border: 1px solid var(--b2);
+  border-radius: 9px;
+  color: var(--meta);
+}
+
+.table-failure code {
+  color: var(--ink);
+  font-size: 12px;
+}
