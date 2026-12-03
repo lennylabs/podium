@@ -47,6 +47,14 @@ function headerBottom(): number {
  * opens again on the next hover or focus of its mark, because the reader did
  * not dismiss it.
  *
+ * These are the close and reopen conditions §13.10 (Search) lists for a row
+ * mark's tooltip: it closes on Escape, on a second tap, when another mark's
+ * tooltip opens, when its mark scrolls out of view under the top bar or past
+ * the bottom of the viewport, and when the pointer is over neither the mark
+ * nor the tooltip and the mark does not hold the focus, and a tooltip closed
+ * because another opened or its mark left the view opens again on the next
+ * hover or focus of its mark.
+ *
  * The tooltip is in the document from the first render, so the description
  * is there for assistive technology before anything opens it, and it is
  * positioned against the viewport rather than inside the row, so a list or a
@@ -206,18 +214,20 @@ export function TooltipButton({
       setHovered(false);
     }, leaveGraceMs);
   };
-  // A press from a mouse leaves the tooltip as the hover set it. A tap, and a
-  // press from the keyboard, toggle it: the first opens it and the second
-  // closes it.
+  // A press from a mouse leaves the tooltip as the hover set it, and a press
+  // from the keyboard, which arrives with no pointer before it, only opens
+  // it: §13.10 lists no keyboard press among the close conditions, and Escape
+  // is the keyboard's close. A tap toggles it: the first opens it and the
+  // second closes it.
   const press = () => {
     const wasOpen = openAtDown.current ?? open;
     openAtDown.current = null;
-    if (pointer.current === 'mouse') {
-      pointer.current = '';
+    const from = pointer.current;
+    pointer.current = '';
+    if (from === 'mouse' || from === '') {
       setDismissed('');
       return;
     }
-    pointer.current = '';
     if (wasOpen) {
       setDismissed('reader');
       setTapped(false);

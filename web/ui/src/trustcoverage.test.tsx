@@ -394,6 +394,37 @@ describe('the outcome mark on a search result', () => {
     expect(tipB.hasAttribute('data-open')).toBe(false);
   });
 
+  // Spec: §13.10 (Search). The close conditions list no keyboard press, so
+  // pressing a mark from the keyboard only ever opens its tooltip, and Escape
+  // is the keyboard's close. A keyboard press is a click with no pointer
+  // before it.
+  it('keeps the tooltip open through Enter and Space, and closes it on Escape', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'ops/hooks/rotate-keys' });
+    const anchor = within(rowOf('ops/hooks/rotate-keys')).getByTestId('row-outcome');
+    const mark = within(anchor).getByRole('button');
+    const tip = within(anchor).getByRole('tooltip', { hidden: true });
+    act(() => {
+      mark.focus();
+    });
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    // Enter
+    fireEvent.keyDown(mark, { key: 'Enter' });
+    fireEvent.click(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    // Space
+    fireEvent.keyDown(mark, { key: ' ' });
+    fireEvent.keyUp(mark, { key: ' ' });
+    fireEvent.click(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    fireEvent.keyDown(mark, { key: 'Escape' });
+    expect(tip.hasAttribute('data-open')).toBe(false);
+    // A keyboard press opens it again after Escape.
+    fireEvent.click(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+  });
+
   // An Escape is the reader's own dismissal, so a hover of the mark that
   // still holds the focus does not undo it.
   it('keeps a tooltip closed by Escape closed on the next hover while its mark holds the focus', async () => {
