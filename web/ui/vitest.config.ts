@@ -10,13 +10,15 @@ export default defineConfig({
   // the panel states the next step `podium layer show` prints, and the case
   // compares the two tables; the UI links attestation codes to sections of
   // the troubleshooting page, which a case reads for their anchors and rows;
-  // and the dialogs' Trust section answers a requirements file as the
-  // registry does, which a case checks against the cases pkg/layer runs.
+  // the dialogs' Trust section answers a requirements file as the registry
+  // does, which a case checks against the cases pkg/layer runs; and the
+  // artifact address writes a layer in the canonical encoding, which a case
+  // checks against the vectors pkg/version runs.
   // Only those directories are admitted, and only to the test runner; the
   // bundle's own build config admits nothing outside.
   server: {
     fs: {
-      allow: ['.', '../../cmd/podium', '../../docs/signing-and-attestation', '../../pkg/layer/testdata'],
+      allow: ['.', '../../cmd/podium', '../../docs/signing-and-attestation', '../../pkg/layer/testdata', '../../pkg/version/testdata'],
     },
   },
   test: {

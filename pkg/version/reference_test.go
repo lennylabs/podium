@@ -1,8 +1,12 @@
 package version_test
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/lennylabs/podium/pkg/version"
 )
@@ -83,5 +87,57 @@ func TestParseReference(t *testing.T) {
 	}
 	if got := (version.Reference{ID: "x"}).String(); got != "x" {
 		t.Errorf("String of a bare reference = %q", got)
+	}
+}
+
+// layerRefVectors is the vector file the web UI's encoding is tested against
+// as well (web/ui/src/layerref.test.ts), so both sides give the same answers.
+type layerRefVectors struct {
+	Encode []struct {
+		Raw string `json:"raw"`
+		Ref string `json:"ref"`
+	} `json:"encode"`
+	Refuse  []string `json:"refuse"`
+	NotText []string `json:"not_text"`
+}
+
+// Spec: §4.2 (Layer-qualified references) — the shared vectors: each raw
+// layer ID encodes to its canonical layer-ref and decodes back, each value
+// outside the canonical encoding is refused, and each canonical value whose
+// bytes are not UTF-8 decodes to those bytes, which the web UI refuses.
+func TestLayerRefVectors(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "layer_ref_vectors.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v layerRefVectors
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Encode) == 0 || len(v.Refuse) == 0 || len(v.NotText) == 0 {
+		t.Fatalf("vector file holds an empty list: %+v", v)
+	}
+	for _, c := range v.Encode {
+		if got := version.EncodeLayerRef(c.Raw); got != c.Ref {
+			t.Errorf("EncodeLayerRef(%q) = %q, want %q", c.Raw, got, c.Ref)
+		}
+		if c.Raw == "" {
+			continue
+		}
+		if back, err := version.DecodeLayerRef(c.Ref); err != nil || back != c.Raw {
+			t.Errorf("DecodeLayerRef(%q) = %q, %v; want %q", c.Ref, back, err, c.Raw)
+		}
+	}
+	for _, ref := range v.Refuse {
+		if _, err := version.DecodeLayerRef(ref); !errors.Is(err, version.ErrInvalidLayerRef) {
+			t.Errorf("DecodeLayerRef(%q) err = %v, want ErrInvalidLayerRef", ref, err)
+		}
+	}
+	for _, ref := range v.NotText {
+		got, err := version.DecodeLayerRef(ref)
+		if err != nil || utf8.ValidString(got) || version.EncodeLayerRef(got) != ref {
+			t.Errorf("DecodeLayerRef(%q) = %q, %v; want bytes that are not UTF-8 and encode back", ref, got, err)
+		}
 	}
 }

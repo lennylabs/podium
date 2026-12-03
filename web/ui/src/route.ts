@@ -6,7 +6,9 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 
+import { bounded, escapeControls } from './attestation';
 import { heldRoute, takeFocus } from './components/focus';
+import { decodeLayerRef, encodeLayerRef } from './layerref';
 
 export type Route =
   | { name: 'domain'; path: string }
@@ -21,7 +23,12 @@ export type Route =
   // version held outside the route cannot be linked, survives neither a
   // reload nor a step back, and leaves the address stating the latest version
   // while the page states an older one.
-  | { name: 'artifact'; id: string; version: string }
+  //
+  // layer names the layer whose copy the address reads (§4.6 *Layer-qualified
+  // reads*), as its raw ID, and the empty string reads the copy of the
+  // reader's serving layer. The address writes it in the §4.2 canonical
+  // encoding, so one layer has one address.
+  | { name: 'artifact'; id: string; version: string; layer: string }
   // selected names the artifact the similarity page opens on, and the empty
   // string opens it on the first entry its list carries.
   | { name: 'similarity'; selected: string }
@@ -53,6 +60,20 @@ const catalogRoute: Route = { name: 'domain', path: '' };
  * stepping back all carry the broken route on. `useRoute` corrects such a hash
  * to the catalog's own address. */
 export function parseRoute(hash: string): Route | null {
+  // A percent sequence that does not decode, such as a truncated escape or an
+  // escape of bytes that are not UTF-8, makes decodeURIComponent throw. Such an
+  // address names no surface, so it is corrected to the catalog rather than
+  // taking the shell down with the exception.
+  try {
+    return readRoute(hash);
+  } catch {
+    return null;
+  }
+}
+
+/** readRoute is parseRoute's reading of a hash, which throws where an encoded
+ * part does not decode. */
+function readRoute(hash: string): Route | null {
   const raw = hash.replace(/^#\/?/, '');
   if (raw === '') {
     return catalogRoute;
@@ -94,34 +115,68 @@ export function atCatalogRoute(hash: string): boolean {
   return route !== null && route.name === 'domain' && route.path === '';
 }
 
-/** versionMark separates an artifact's identifier from the version pinned on
- * it, the way the `<id>@<version>` pin syntax of a `delegates_to:` or
- * `mcpServers:` reference separates the two (§4.7.6). Both halves
- * are percent-encoded and `encodeURIComponent` escapes `@`, so the separator
- * cannot occur inside either one. */
+/** versionMark opens each part of an artifact address after the ID: the
+ * layer part and the version part, as the §4.2 reference grammar
+ * `<id>@layer:<layer-ref>@<pin>` writes them. The ID and the version are
+ * percent-encoded and the layer is a canonical layer-ref, and none of the
+ * three encodings writes `@` literally, so each literal `@` opens a part. */
 const versionMark = '@';
 
-/** artifactRoute reads an artifact address, whose tail is the encoded
- * identifier and, where a version is pinned, the encoded version behind the
- * separator. The halves are decoded after the split rather than before it, so
- * an identifier carrying an encoded separator does not read as a pin. */
-function artifactRoute(encoded: string): Route {
-  const mark = encoded.lastIndexOf(versionMark);
-  if (mark === -1) {
-    return { name: 'artifact', id: decodeURIComponent(encoded), version: '' };
+/** layerMark opens the layer part of an artifact address. It is lowercase
+ * only, as the §4.2 qualifier is. No encoded version begins with it, because
+ * encodeURIComponent escapes the `:` it ends in. */
+const layerMark = 'layer:';
+
+/** artifactRoute reads an artifact address. It splits at every literal `@`:
+ * the first part is the ID, a part that begins with the layer mark is the
+ * layer, and any other part is the version, which comes last. An address
+ * with two layer parts, two version parts, a layer part after the version
+ * part, an empty version part, or a layer part that is empty or is not a
+ * canonical layer-ref is malformed, and so is one whose ID or version does
+ * not decode; parseRoute answers null for each, and useRoute corrects it to
+ * the catalog. The parts are decoded after the split rather than before it,
+ * so an encoded `@` inside the ID or the version opens no part.
+ *
+ * Spec: §13.10, §4.2 (Layer-qualified references) */
+function artifactRoute(encoded: string): Route | null {
+  const [head, ...parts] = encoded.split(versionMark);
+  let layer: string | null = null;
+  let version: string | null = null;
+  for (const part of parts) {
+    if (part.startsWith(layerMark)) {
+      if (layer !== null || version !== null) {
+        return null;
+      }
+      layer = decodeLayerRef(part.slice(layerMark.length));
+      if (layer === null) {
+        return null;
+      }
+      continue;
+    }
+    if (version !== null || part === '') {
+      return null;
+    }
+    version = decodeURIComponent(part);
   }
-  return {
-    name: 'artifact',
-    id: decodeURIComponent(encoded.slice(0, mark)),
-    version: decodeURIComponent(encoded.slice(mark + 1)),
-  };
+  return { name: 'artifact', id: decodeURIComponent(head), version: version ?? '', layer: layer ?? '' };
 }
 
-/** artifactHref addresses an artifact, at the version named or at the latest
- * one where none is. */
-export function artifactHref(id: string, version = ''): string {
-  const address = `#/artifact/${encodeURIComponent(id)}`;
-  return version === '' ? address : `${address}${versionMark}${encodeURIComponent(version)}`;
+/** artifactHref addresses an artifact, in the copy of the layer named or of
+ * the reader's serving layer where none is, and at the version named or at
+ * the latest one where none is. The layer is written as its canonical
+ * layer-ref rather than through encodeURIComponent, which leaves `!`, `'`,
+ * `(`, `)`, and `*` unescaped and so writes a second address for one layer.
+ *
+ * Spec: §13.10, §4.2 (Layer-qualified references) */
+export function artifactHref(id: string, version = '', layer = ''): string {
+  let address = `#/artifact/${encodeURIComponent(id)}`;
+  if (layer !== '') {
+    address += `${versionMark}${layerMark}${encodeLayerRef(layer)}`;
+  }
+  if (version !== '') {
+    address += `${versionMark}${encodeURIComponent(version)}`;
+  }
+  return address;
 }
 
 /** artifactLeaf is the artifact's own name inside its §4.2 path, which is
@@ -198,6 +253,17 @@ export function domainTitle(path: string): string {
   return path === '' ? 'All domains' : artifactLeaf(path);
 }
 
+/** isolatedLayer is a layer ID as a document title or a live region states
+ * it: each control character escaped, its length bounded, and the whole held
+ * in a first-strong isolate, so a layer ID cannot reorder the words around it.
+ * The address takes the ID from whoever wrote the link, so its text is not
+ * the registry's to vouch for.
+ *
+ * Spec: §13.10, §4.7.11 (Reported strings) */
+export function isolatedLayer(layer: string): string {
+  return `\u2068${bounded(escapeControls(layer))}\u2069`;
+}
+
 export const layersHref = '#/layers';
 
 /** deletedLayersHref addresses the recovery surface. It hangs under the panel
@@ -235,8 +301,13 @@ export function routeKey(route: Route): string {
       return `domain/${route.path}`;
     case 'search':
       return route.verified ? `search/${route.query}${verifiedMark}` : `search/${route.query}`;
-    case 'artifact':
-      return route.version === '' ? `artifact/${route.id}` : `artifact/${route.id}${versionMark}${route.version}`;
+    case 'artifact': {
+      // The copy of a named layer is another surface than the copy the reader
+      // is served, so the key carries the layer, in the encoding the address
+      // writes it in, which holds no separator.
+      const copy = route.layer === '' ? route.id : `${route.id}${versionMark}${layerMark}${encodeLayerRef(route.layer)}`;
+      return route.version === '' ? `artifact/${copy}` : `artifact/${copy}${versionMark}${route.version}`;
+    }
     case 'layers':
       return route.deleted ? 'layers/deleted' : 'layers';
     case 'coverage':
@@ -272,11 +343,15 @@ export function routeTitle(route: Route): string {
       return domainTitle(route.path);
     case 'search':
       return 'Search';
-    case 'artifact':
+    case 'artifact': {
       // An address carrying no identifier at all names nothing to state, and
       // a title of the separator alone reads as a defect in the tab strip, so
-      // the surface names itself instead.
-      return route.id === '' ? 'Artifact' : artifactLeaf(route.id);
+      // the surface names itself instead. The copy of a named layer is
+      // another page than the copy the reader is served, so the title names
+      // the layer as the page does.
+      const name = route.id === '' ? 'Artifact' : artifactLeaf(route.id);
+      return route.layer === '' ? name : `${name} in ${isolatedLayer(route.layer)}`;
+    }
     case 'layers':
       return route.deleted ? 'Recently unregistered' : 'Layers';
     case 'coverage':
@@ -446,7 +521,8 @@ export function routeAnnouncement(route: Route): string {
     }
     case 'artifact': {
       const name = route.id === '' ? 'Artifact' : `Artifact ${route.id}`;
-      return route.version === '' ? name : `${name} at ${route.version}`;
+      const copy = route.layer === '' ? name : `${name} in layer ${isolatedLayer(route.layer)}`;
+      return route.version === '' ? copy : `${copy} at ${route.version}`;
     }
     case 'layers':
     case 'coverage':

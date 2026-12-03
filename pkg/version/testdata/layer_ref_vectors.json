@@ -1,0 +1,23 @@
+{
+  "_comment": "Vectors of the §4.2 canonical layer-ref encoding, read by TestLayerRefVectors in pkg/version and by web/ui/src/layerref.test.ts, so EncodeLayerRef and DecodeLayerRef and the web UI's encodeLayerRef and decodeLayerRef give the same answers. encode lists raw layer IDs with their canonical encoding, and each non-empty encoding decodes back to its raw ID. refuse lists values that are not in the canonical encoding, which both sides refuse. not_text lists canonical values whose bytes are not UTF-8: DecodeLayerRef returns those bytes, and the web UI, whose strings hold text, refuses them, so an address that names one opens the catalog.",
+  "encode": [
+    {"raw": "team-finance", "ref": "team-finance"},
+    {"raw": "team finance", "ref": "team%20finance"},
+    {"raw": "acme/legal", "ref": "acme%2Flegal"},
+    {"raw": "A.b_c~9", "ref": "A.b_c~9"},
+    {"raw": "café", "ref": "caf%C3%A9"},
+    {"raw": "x@y", "ref": "x%40y"},
+    {"raw": "nul\u0000byte", "ref": "nul%00byte"},
+    {"raw": "", "ref": ""},
+    {"raw": "100%", "ref": "100%25"},
+    {"raw": "layer:inner@ok", "ref": "layer%3Ainner%40ok"},
+    {"raw": "!'()*", "ref": "%21%27%28%29%2A"},
+    {"raw": "a+b=c&d?e#f", "ref": "a%2Bb%3Dc%26d%3Fe%23f"},
+    {"raw": "日本", "ref": "%E6%97%A5%E6%9C%AC"},
+    {"raw": "rocket🚀", "ref": "rocket%F0%9F%9A%80"},
+    {"raw": "‮evil", "ref": "%E2%80%AEevil"},
+    {"raw": "﻿bom", "ref": "%EF%BB%BFbom"}
+  ],
+  "refuse": ["", "team%2ffinance", "team%2", "team%", "%2D", "team%20%7e", "a b", "a@b", "a/b", "%G0", "%%41", "a:b", "a!b", "%7E", "%41", "%2"],
+  "not_text": ["%FF", "%C3", "%ED%A0%80", "ok%C3%28"]
+}
