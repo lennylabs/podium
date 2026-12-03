@@ -169,14 +169,12 @@ func TestVectorKeys_CheckAndPurgeFailures(t *testing.T) {
 		return
 	}
 	// On Postgres every statement of a run that may not change the store
-	// fails in turn, the checks of both migrations among them.
-	//
-	// open migrates a fresh store and deletes its records. fault, when set,
-	// counts the statements of that migration too, as the clean run's count
-	// always has.
-	open := func(t *testing.T, fault func(keyTx) keyTx) *Postgres {
+	// fails in turn, the checks of both migrations among them. open migrates
+	// a fresh store and deletes its records; the hook is set after it, so the
+	// clean count and each faulted run count the statements of the check
+	// alone.
+	open := func(t *testing.T) *Postgres {
 		p := openPG(t, pgDatabase(t, "postgres-main.sql"))
-		p.keyTxFault = fault
 		if _, err := p.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 			t.Fatal(err)
 		}
@@ -186,17 +184,24 @@ func TestVectorKeys_CheckAndPurgeFailures(t *testing.T) {
 		return p
 	}
 	calls := 0
-	clean := open(t, func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls} })
+	clean := open(t)
+	clean.keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls} }
 	if _, err := clean.MigrateKeys(ctx, false, VectorKeyTarget{}); !errors.Is(err, ErrLayerKeysMigrationRequired) {
 		t.Fatalf("clean check = %v, want the refusal of the capture", err)
 	}
 	total := calls
 	silent := sweepPositions(t, total, func(t *testing.T, at int) string {
-		p := open(t, nil)
+		p := open(t)
 		calls := 0
 		p.keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: &calls, failAt: at} }
 		_, err := p.MigrateKeys(ctx, false, VectorKeyTarget{})
 		_ = p.Close()
+		// A position past the check's last statement fails nothing and only
+		// repeats the clean check, as when the clean count also counted the
+		// statements of the setup migration.
+		if calls < at {
+			t.Errorf("statement %d: the check issued %d statements, so the fault never fired", at, calls)
+		}
 		if err == nil {
 			return strconv.Itoa(at)
 		}
