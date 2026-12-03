@@ -245,6 +245,38 @@ func Compare(a, b string) (int, error) {
 	}
 }
 
+// IsExact reports whether s is an exact version the registry stores: a
+// major.minor.patch triple or a registry-assigned 0.0.0-auto.N.
+func IsExact(s string) bool {
+	p, err := ParsePin(s)
+	return err == nil && p.Kind == PinExact
+}
+
+// CompareExact orders two exact versions by semver precedence as the registry
+// stores them: the major.minor.patch core, then a registry-assigned version
+// below a release of the same core, then assigned versions by N. It returns
+// -1, 0, or 1, and false when either string is not an exact version. Unlike
+// Compare, it keeps the assigned suffix, so two assigned versions compare by N.
+//
+// Spec: §4.7.6
+func CompareExact(a, b string) (int, bool) {
+	pa, err := ParsePin(a)
+	if err != nil || pa.Kind != PinExact {
+		return 0, false
+	}
+	pb, err := ParsePin(b)
+	if err != nil || pb.Kind != PinExact {
+		return 0, false
+	}
+	switch {
+	case less(pa, pb):
+		return -1, true
+	case less(pb, pa):
+		return 1, true
+	}
+	return 0, true
+}
+
 // AtLeast reports whether version is greater than or equal to minimum,
 // comparing the major.minor.patch core and ignoring any prerelease or
 // build suffix. It returns ErrInvalidPin when either string is not an

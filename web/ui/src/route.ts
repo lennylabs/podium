@@ -11,7 +11,10 @@ import { heldRoute, takeFocus } from './components/focus';
 import { decodeLayerRef, encodeLayerRef } from './layerref';
 
 export type Route =
-  | { name: 'domain'; path: string }
+  // subtree holds the domain table's "Including subdomains" choice, so the
+  // address names the set the table lists, and an address without it reads
+  // "This domain" (§13.10).
+  | { name: 'domain'; path: string; subtree: boolean }
   // verified holds the search's "Verified only" switch, so the address
   // names the search on screen: the switch sends a filter to the registry and
   // changes the result set and its count.
@@ -63,7 +66,7 @@ const artifactTabs: readonly ArtifactTab[] = ['frontmatter', 'source', 'resource
 
 /** catalogRoute is the registry root, addressed by the empty path. It is the
  * route the page opens on and the one an unrecognized hash is corrected to. */
-const catalogRoute: Route = { name: 'domain', path: '' };
+const catalogRoute: Route = { name: 'domain', path: '', subtree: false };
 
 /** parseRoute reads the surface a hash addresses, and answers null when the
  * hash names no surface. A hash the router cannot read is not drawn as the
@@ -104,7 +107,7 @@ function readRoute(hash: string): Route | null {
     case 'usage':
       return { name: 'usage', query: tail };
     case 'domain':
-      return { name: 'domain', path: tail };
+      return domainRoute(rest.join('/'));
     case 'admin':
       return tail === 'trust' ? { name: 'trustFloor' } : null;
     default:
@@ -112,8 +115,27 @@ function readRoute(hash: string): Route | null {
   }
 }
 
-export function domainHref(path: string): string {
-  return path === '' ? '#/' : `#/domain/${encodeURIComponent(path)}`;
+/** subtreeMark follows the encoded path of a domain address whose table
+ * lists the subtree set. The path is percent-encoded and `encodeURIComponent`
+ * escapes `?`, so the mark cannot occur inside it. */
+const subtreeMark = '?subdomains';
+
+/** domainRoute reads a domain address. The mark is split off before the path
+ * is decoded, as the search address splits off its switch. */
+function domainRoute(encoded: string): Route {
+  const subtree = encoded.endsWith(subtreeMark);
+  const path = subtree ? encoded.slice(0, -subtreeMark.length) : encoded;
+  return { name: 'domain', path: decodeURIComponent(path), subtree };
+}
+
+/** domainHref addresses a domain page, with its table on "Including
+ * subdomains" where `subtree` is. The registry root without the choice is
+ * the catalog's own address. */
+export function domainHref(path: string, subtree = false): string {
+  if (!subtree) {
+    return path === '' ? '#/' : `#/domain/${encodeURIComponent(path)}`;
+  }
+  return `#/domain/${encodeURIComponent(path)}${subtreeMark}`;
 }
 
 /** atCatalogRoute reports whether `hash` already addresses the registry root,

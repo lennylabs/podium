@@ -61,6 +61,15 @@ func TestOperationName(t *testing.T) {
 	}
 }
 
+// Spec: §7.1, §7.3.6 (Domain listing) — the domain listing has a stable
+// operation key of its own.
+func TestOperationName_DomainListing(t *testing.T) {
+	t.Parallel()
+	if got := operationName("/v1/domain_artifacts"); got != "domain_artifacts" {
+		t.Errorf("operationName = %q, want domain_artifacts", got)
+	}
+}
+
 // Spec: §7.1, §7.3.5 (Attestation coverage) — the coverage report has a
 // stable operation key of its own.
 func TestOperationName_AttestationCoverage(t *testing.T) {

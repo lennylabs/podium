@@ -38,11 +38,10 @@ describe("link treatment", () => {
     expect(anchorStyle("").textDecoration).toBe("none");
   });
 
-  // The card title is the card's name. The chevron at the card's right edge is
-  // what states that the card opens the domain, so the title carries neither
-  // the underline nor the link tone.
-  it("draws the subdomain card title in the body ink without an underline", () => {
-    const name = anchorStyle("subdomain-name mono");
+  // The tile name is the tile's name, and the whole tile is the link, so the
+  // name carries neither the underline nor the link tone.
+  it("draws the subdomain tile name in the body ink without an underline", () => {
+    const name = anchorStyle("tile-name mono");
     expect(name.textDecoration).toBe("none");
     expect(name.color).toBe("var(--ink)");
   });

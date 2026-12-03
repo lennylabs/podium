@@ -1,15 +1,8 @@
-// One row per catalog entity. The domain browser and the search surface
-// receive the same descriptor, so both render this row and neither formats
-// the same field twice.
+// One row per search result. The row formats each field of the descriptor
+// once, and the domain browser's table renders the same marks from the same
+// components.
 
-import {
-  CuratedBadge,
-  FoldedFromBadge,
-  SensitivityBadge,
-  SurfacedLabel,
-  TypeBadge,
-  formatVersion,
-} from './primitives';
+import { SensitivityBadge, TypeBadge, formatVersion } from './primitives';
 import { BoundedValue, RowOutcome } from './AttestationMarks';
 import { UsageLine } from './Usage';
 import type { ArtifactDescriptor } from '../api';
@@ -90,8 +83,6 @@ export function ArtifactRow({
   rank = 0,
   resultCount = 0,
   matchedByMeaning = false,
-  titled = false,
-  dense = false,
   usage,
 }: {
   artifact: ArtifactDescriptor;
@@ -108,18 +99,6 @@ export function ArtifactRow({
    * score. It says how the row matched rather than how strongly, so the row
    * keeps its rank indicator and carries the label beside it. */
   matchedByMeaning?: boolean;
-  /** titled marks a row that already stands under a head naming what it is.
-   * The at-scale surface groups the domain author's picks under such a head,
-   * and a curated marker on every row under it states the head again once per
-   * row. */
-  titled?: boolean;
-  /** dense marks a row drawn beside the at-scale artifact table, which clips
-   * every description to one line and carries the tags in a column of their
-   * own. A row that keeps the listing treatment beside that table draws the
-   * same kind of entry at roughly twice the height, so the block above the
-   * table pushes it down the page and the surface reads as two listings
-   * rather than one (§13.10). */
-  dense?: boolean;
   /** usage is the row's last 30 days, read for the whole list in one request
    * after it rendered. An absent cell is a list that reads no usage, or whose
    * read failed, and the row draws no usage line (§13.10). */
@@ -144,7 +123,7 @@ export function ArtifactRow({
     </>
   );
   return (
-    <li className={dense ? 'artifact-row artifact-row-dense' : 'artifact-row'}>
+    <li className="artifact-row">
       {/* The relevance column. The indicator leads the row rather than
           trailing the badges, because a badge row is as wide as the values it
           happens to carry: drawn after it, the bars land on a different x
@@ -185,20 +164,6 @@ export function ArtifactRow({
             {/* The layer that serves the reader this artifact, which is the
                 copy the row's link opens (§13.10). */}
             <LayerMark layer={artifact.layer} />
-            {/* The §4.5.5 notable source, named on both its arms. The list is
-                selected from the domain's featured: entries and from the
-                usage-ranked rest, and marking the featured half alone leaves
-                the other half stating nothing, which a reader can only read as
-                the second source once they have seen a curated row elsewhere
-                in the catalog. A row under a head that already names its half
-                carries neither mark. */}
-            {!titled &&
-              (artifact.source === 'featured' ? (
-                <CuratedBadge />
-              ) : (
-                artifact.source === 'signal' && <SurfacedLabel />
-              ))}
-            <FoldedFromBadge foldedFrom={artifact.folded_from} />
             {matchedByMeaning && <span className="quiet label">matched by meaning</span>}
           </span>
         </div>
@@ -213,7 +178,7 @@ export function ArtifactRow({
         ) : (
           <p className="artifact-description quiet absent-description">No description.</p>
         )}
-        {!dense && artifact.tags !== undefined && artifact.tags.length > 0 && (
+        {artifact.tags !== undefined && artifact.tags.length > 0 && (
           <ul className="tag-list">
             {artifact.tags.map((tag) => (
               <li key={tag} className="tag">

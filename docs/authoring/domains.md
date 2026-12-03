@@ -284,6 +284,10 @@ An operator who sets `allow_per_domain_overrides: false` in the tenant `discover
 | `deprioritize` | list of glob patterns | Matching children rank last and are excluded from the notable list unless space permits. Per-domain only. |
 | `keywords` | list of strings | Author-curated terms. See [Keywords](#keywords). Per-domain only, with no tenant default. |
 
+A folded subdomain's artifacts surface in the parent's notable list with `folded_from`, the subpath they came from. The folded artifacts are the ones the subdomain's own enumeration lists, at any depth below it, less those the parent's `exclude:` matches. An artifact under an unlisted folder folds only where a listed domain inside the subdomain imports it, and an artifact that the subdomain's own `exclude:` removes does not fold.
+
+`load_domain` answers `domain.not_found` only for a path that resolves to no domain the caller can see. A domain that exists answers even when the response budget leaves its notable list empty. The web UI's domain page lists every artifact of a domain from the [domain listing](../reference/http-api#domain-listing), which pages with a cursor.
+
 ---
 
 ## Checking a domain

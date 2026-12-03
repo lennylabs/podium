@@ -223,11 +223,10 @@ describe("pointer feedback", () => {
   });
 
   // The design pass fixes one step toward `chip` for a listing entry under
-  // the pointer, so the reader sees which row or card a click will land on.
-  it("raises a listing row and a subdomain card under the pointer", () => {
+  // the pointer, so the reader sees which row or tile a click will land on.
+  it("raises a listing row and a subdomain tile under the pointer", () => {
     for (const [tag, className] of [
       ["li", "artifact-row"],
-      ["li", "subdomain"],
       ["li", "tile"],
     ] as const) {
       expect(stateDeclared(attach(tag, className), ":hover", "background")).toBe(

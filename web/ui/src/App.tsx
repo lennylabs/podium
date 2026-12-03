@@ -732,7 +732,7 @@ function Surface({
       // states its own refusal, as the layer panel does.
       return <TrustFloor caps={caps} subject={subject} readOnly={readOnly} />;
     case 'domain':
-      return <DomainBrowser path={route.path} onError={onCatalogOutcome} />;
+      return <DomainBrowser path={route.path} subtree={route.subtree} onError={onCatalogOutcome} />;
   }
 }
 
