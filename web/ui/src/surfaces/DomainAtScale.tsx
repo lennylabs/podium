@@ -1,18 +1,13 @@
 // The domain browser's subdomain tiles and the filter field the domain page
 // closes its section rows with. Every domain page lists its subdomains as
-// count tiles with their own filter, whatever their number, so a page reads
+// tiles with their own filter, whatever their number, so a page reads
 // the same at every level of the hierarchy (§13.10).
 
 import { useState } from "react";
 
 import type { DomainDescriptor } from "../api";
 import { EmptyState, Magnifier } from "../components/primitives";
-import {
-  artifactCountLabel,
-  artifactCounts,
-  domainLabel,
-  subdomainCountLabel,
-} from "../domain";
+import { domainLabel } from "../domain";
 import { domainHref } from "../route";
 
 /** tileCap is how many tiles the grid shows before the reader asks for the
@@ -60,48 +55,25 @@ export function FilterField({
 
 /** SubdomainTiles lists a domain's subdomains: the section label carrying the
  * child count, a filter over the names and a grid-or-list toggle on the same
- * row, and one tile per child.
+ * row, and one tile per child, in the order the load_domain response lists
+ * them (§13.10).
  *
- * The tile states how many artifacts stand under the child, which is what puts
- * the reader on the busiest one first: the grid is ordered by that count, and
- * the caption under it says so. A load_domain descriptor
- * (`pkg/registry/server/server.go`, `DomainDescriptor`) carries the nested
- * subtree and no artifact count, so the count comes from the §4.5.2 catalog
- * read the browser issues for the page rather than from a scoped search behind
- * every tile.
- *
- * A catalog read that failed arrives as a null and leaves the grid in the order
- * the response returned, with the tile stating what that response reported
- * below the child, which is its subdomain count where it carries one. */
+ * A tile carries no artifact count. A load_domain descriptor
+ * (`pkg/registry/server/server.go`, `DomainDescriptor`) carries none, and a
+ * count drawn from another read disagrees with the counts the child's own
+ * page states from the domain listing, which counts imports and leaves out
+ * unlisted folders. */
 export function SubdomainTiles({
   subdomains,
   parent,
-  catalog,
 }: {
   subdomains: DomainDescriptor[];
   parent: string;
-  catalog: string[] | null;
 }) {
   const [filter, setFilter] = useState("");
   const [view, setView] = useState<"grid" | "list">("grid");
   const [all, setAll] = useState(false);
-
-  const counts =
-    catalog === null
-      ? null
-      : artifactCounts(
-          catalog,
-          subdomains.map((child) => child.path),
-          parent,
-        );
-  // The busiest child leads, and children that hold the same number keep the
-  // path order the response returned them in.
-  const ordered =
-    counts === null
-      ? subdomains
-      : [...subdomains].sort(
-          (a, b) => (counts.get(b.path) ?? 0) - (counts.get(a.path) ?? 0),
-        );
+  const ordered = subdomains;
 
   const needle = filter.trim().toLowerCase();
   // The filter runs over the label the tile carries, so a reader who types
@@ -155,10 +127,6 @@ export function SubdomainTiles({
           aria-label="Subdomains"
         >
           {shown.map((child) => {
-            const count =
-              counts === null
-                ? subdomainCountLabel((child.subdomains ?? []).length)
-                : artifactCountLabel(counts.get(child.path) ?? 0);
             return (
               <li
                 key={child.path}
@@ -167,7 +135,7 @@ export function SubdomainTiles({
                 {/* The tile is one target, on both arms. The name carries the
                   overlay that makes the whole tile follow the link
                   (`index.css`, `.stretched-link`), so the row's description
-                  and its count are aimable too. */}
+                  is aimable too. */}
                 <a
                   className="tile-name mono stretched-link"
                   href={domainHref(child.path)}
@@ -191,9 +159,6 @@ export function SubdomainTiles({
                       ? "No description."
                       : child.description}
                   </span>
-                )}
-                {count !== null && (
-                  <span className="mono quiet tile-count">{count}</span>
                 )}
               </li>
             );
@@ -231,9 +196,6 @@ export function SubdomainTiles({
           >
             Show all {matched.length} subdomains
           </button>
-        )}
-        {counts !== null && matched.length > 0 && (
-          <span className="quiet tile-order">Sorted by artifact count.</span>
         )}
       </div>
     </div>

@@ -53,7 +53,17 @@ const restColumns: Column[] = [
  * domain starts it over.
  *
  * Spec: §13.10 (Domain browser), §7.3.6 (Domain listing) */
-export function DomainTable({ path, subtree }: { path: string; subtree: boolean }) {
+export function DomainTable({
+  path,
+  subtree,
+  onCounts,
+}: {
+  path: string;
+  subtree: boolean;
+  /** onCounts receives the listing's two counts from each first page that
+   * answers, so the page header states the figures the table lists. */
+  onCounts?: (direct: number, subtree: number) => void;
+}) {
   const [filter, setFilter] = useState('');
   const [sort, setSort] = useState<DomainListingSort>('id');
   const [order, setOrder] = useState<'asc' | 'desc'>('asc');
@@ -78,9 +88,15 @@ export function DomainTable({ path, subtree }: { path: string; subtree: boolean 
   const list = useAsync(() => domainListing(params), [key]);
   const first = list.loading ? null : list.value;
   useEffect(() => {
-    if (first !== null && first.direct_count === first.subtree_count) {
+    if (first === null) {
+      return;
+    }
+    if (first.direct_count === first.subtree_count) {
       setEqual(true);
     }
+    onCounts?.(first.direct_count, first.subtree_count);
+    // onCounts is the parent's state setter for this path, so the answer is
+    // what the effect keys on.
   }, [first]);
 
   const paged = usePages(key, first, params);

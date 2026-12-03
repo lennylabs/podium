@@ -132,8 +132,10 @@ agent then has these options:
 ### The domain page in the web UI
 
 The web UI's domain page shows the header, the description, and the keywords
-that `load_domain` returns, the subdomains as tiles, and one table of the
-domain's artifacts. The table reads the [domain listing](../reference/http-api#domain-listing)
+that `load_domain` returns, the subdomains as tiles in the order `load_domain`
+lists them, and one table of the domain's artifacts. A tile names its
+subdomain and carries no artifact count. The header states the listing's two
+counts, as in "3 here · 22 in all", or one count where the two are equal. The table reads the [domain listing](../reference/http-api#domain-listing)
 with the reader's identity, 25 rows at a time, and **Show the next 25** below
 the table adds the next page. The page lists artifacts nowhere else, so the
 capped notable list does not appear.

@@ -151,8 +151,8 @@ design:
 | the requested domain, echoed back | It always carries a value, so breadcrumbs can be rendered from the response alone. |
 | the domain description | It is optional, so every domain header and every subdomain tile needs a treatment for a domain that arrives without one, and that treatment cannot be a blank gap where the text would have been. |
 | the domain's keywords | Author-supplied and optional, so the header has to read as finished when a domain declares none. |
-| the child domains | Always present and possibly empty, so a domain with no children still needs a treatment. The page draws them as tiles above the table on every domain page. |
-| the listing's two counts | `direct_count` and `subtree_count` count the domain's direct set and its subtree set, whatever the filter and the page. The segmented control above the table states them, and where they are equal the page draws no control. |
+| the child domains | Always present and possibly empty, so a domain with no children still needs a treatment. The page draws them as tiles above the table on every domain page, in the order the response lists them. |
+| the listing's two counts | `direct_count` and `subtree_count` count the domain's direct set and its subtree set, whatever the filter and the page. The header states them beside the domain name as "N here · M in all", or as one figure where they are equal, and the segmented control above the table states them again; where they are equal the page draws no control. |
 | the listing's artifacts | One page of the set the address chooses, possibly empty, so a domain that is pure navigation needs its own state inside the table. The page reads 25 rows at a time and states how many of `matched` it shows. |
 
 The `load_domain` response also carries a capped notable list and a rendering
@@ -174,8 +174,9 @@ unanswered read settles nothing about whether the registry resolved a caller.
 Each child entry is a `DomainDescriptor` (`pkg/registry/server/server.go`). Its
 comment records that an entry has a path, a display name, a description that may
 be absent, and, when the call expands more than one level, its own nested child
-tree. A tile counts the artifacts under its child from the §4.5.2 catalog read
-the page issues once.
+tree. A tile carries no artifact count: the descriptor carries none, and a count
+read from anywhere other than the child's own listing disagrees with the counts
+the child's page states, which include imports and leave out unlisted folders.
 
 Each row of the table is a `DomainListingEntry`
 (`pkg/registry/core/domain_listing.go`): the latest version of the reader's

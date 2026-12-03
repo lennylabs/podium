@@ -2,12 +2,14 @@
 // §4.2 domain hierarchy. It renders the caller's position in that hierarchy
 // at every level, and it states nothing about what a response does not carry.
 
+import { useState } from 'react';
+
 import { SubdomainTiles } from './DomainAtScale';
 import { DomainTable } from './DomainTable';
 import { Breadcrumb } from '../components/Breadcrumb';
 import { Prose } from '../components/Prose';
 import { Badge, ErrorPage, Loading } from '../components/primitives';
-import { catalogArtifactIDs, loadDomain } from '../api';
+import { loadDomain } from '../api';
 import { domainTitle } from '../route';
 import { useAsync, useErrorReport } from '../useAsync';
 
@@ -34,10 +36,7 @@ export function DomainBrowser({
   onError: (err: unknown) => void;
 }) {
   const domain = useAsync(() => loadDomain(path, renderedDepth), [path]);
-  // The §4.5.2 catalog read returns every visible ID under the scope, and the
-  // registry does not truncate it. One read per domain page serves the header
-  // count and the tile counts.
-  const catalog = useAsync(() => catalogArtifactIDs(path), [path]);
+  const [counts, setCounts] = useState<{ path: string; direct: number; subtree: number } | null>(null);
   useErrorReport(domain.error, onError);
 
   if (domain.loading) {
@@ -61,10 +60,11 @@ export function DomainBrowser({
     return null;
   }
   const root = body.path === '';
-  // The artifact badge counts the whole subtree, which is the figure the
-  // subdomain tiles below the header sum to. A catalog read that failed leaves
-  // the figure unknown, and the header draws no artifact badge.
-  const subtreeHeld = catalog.value === null ? 0 : catalog.value.length;
+  // The artifact badge states the listing's two counts, the figures the
+  // table's switch states, so the header and the table agree on what the
+  // domain holds. Until the listing answers, and where it fails, the header
+  // draws no artifact badge.
+  const held = counts !== null && counts.path === body.path ? counts : null;
 
   return (
     <section className="surface" aria-label="Domain browser">
@@ -72,7 +72,7 @@ export function DomainBrowser({
       <div className="domain-head">
         <h1>{domainTitle(body.path)}</h1>
         <div className="domain-counts">
-          <CountBadge count={subtreeHeld} noun="artifact" />
+          {held !== null && <HeldBadge direct={held.direct} subtree={held.subtree} />}
           {/* Nothing is a subdomain of the root, so the entry screen counts
               the top-level domains by that name. */}
           <CountBadge count={body.subdomains.length} noun={root ? 'domain' : 'subdomain'} />
@@ -106,7 +106,7 @@ export function DomainBrowser({
           position in the §4.2 hierarchy, so its absence is one quiet line
           rather than a card. */}
       {body.subdomains.length > 0 ? (
-        <SubdomainTiles subdomains={body.subdomains} parent={body.path} catalog={catalog.value} />
+        <SubdomainTiles subdomains={body.subdomains} parent={body.path} />
       ) : (
         <p className="quiet subdomains-absent">
           {root ? 'The registry holds no domains.' : 'No subdomains are nested under this one.'}
@@ -115,7 +115,14 @@ export function DomainBrowser({
 
       {/* The table is keyed on the path, so a move to another domain starts
           its order, filter, and pages over. */}
-      <DomainTable key={body.path} path={body.path} subtree={subtree} />
+      <DomainTable
+        key={body.path}
+        path={body.path}
+        subtree={subtree}
+        onCounts={(direct, sub) => {
+          setCounts({ path: body.path, direct, subtree: sub });
+        }}
+      />
     </section>
   );
 }
@@ -134,4 +141,18 @@ function CountBadge({ count, noun }: { count: number; noun: string }) {
   }
   const label = count === 1 ? noun : `${noun}s`;
   return <Badge tone="soft">{`${String(count)} ${label}`.toUpperCase()}</Badge>;
+}
+
+/** HeldBadge states what the domain holds, from the listing's two counts: the
+ * direct set "here" and the subtree set "in all", as the design draws them, or
+ * one figure where the two sets are equal. A domain that holds nothing draws
+ * no badge, for the reason CountBadge draws none for a zero. */
+function HeldBadge({ direct, subtree }: { direct: number; subtree: number }) {
+  if (subtree === 0) {
+    return null;
+  }
+  if (direct === subtree) {
+    return <CountBadge count={subtree} noun="artifact" />;
+  }
+  return <Badge tone="soft">{`${String(direct)} here · ${String(subtree)} in all`.toUpperCase()}</Badge>;
 }

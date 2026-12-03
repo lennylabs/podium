@@ -206,16 +206,6 @@ describe("shell layout", () => {
     expect(descendantStyle("domain-head", "h1").marginTop).toBe("0px");
   });
 
-  // A folded sparse chain gives a subdomain card a long slash-separated title,
-  // and a slash offers no break opportunity. Without a zero minimum on the
-  // title the card's grid track takes that string's width and the whole
-  // document scrolls sideways.
-  it("breaks a subdomain title the card is too narrow to hold", () => {
-    const name = descendantStyle("subdomain-name", "span");
-    expect(name.minWidth).toBe("0");
-    expect(name.overflowWrap).toBe("anywhere");
-  });
-
   it("gives the artifact viewer's prose column a zero minimum", () => {
     expect(styled("artifact-viewer").gridTemplateColumns).toBe(
       "minmax(0, 1fr) 316px",
@@ -809,15 +799,6 @@ describe("artifact listing", () => {
     expect(idSize).toBe(13.5);
     expect(idSize).toBeGreaterThanOrEqual(descriptionSize);
     expect(window.getComputedStyle(id).fontWeight).toBe("600");
-    // The subdomain card description sits directly above the listing in the
-    // same page, so the two descriptions read at one size.
-    const subdomain = document.createElement("p");
-    subdomain.className = "subdomain-description";
-    document.body.appendChild(subdomain);
-    mounted.push(subdomain);
-    expect(Number.parseFloat(window.getComputedStyle(subdomain).fontSize)).toBe(
-      descriptionSize,
-    );
   });
 });
 
@@ -835,7 +816,7 @@ describe("listing indent", () => {
     return list;
   }
 
-  for (const className of ["artifact-list", "subdomain-grid", "relation-list"]) {
+  for (const className of ["artifact-list", "relation-list"]) {
     it(`drops the user-agent list indent and marker on .${className}`, () => {
       const list = listing(className);
       expect(window.getComputedStyle(list).paddingLeft).toBe("0px");
@@ -1898,21 +1879,16 @@ describe("subdomain click target", () => {
   });
 
   it("positions the card and the tile the overlay is measured against", () => {
-    expect(styled("subdomain").position).toBe("relative");
     expect(styled("tile").position).toBe("relative");
   });
 
   it("aims the pointer at the whole card and the whole tile", () => {
-    expect(styled("subdomain").cursor).toBe("pointer");
     expect(styled("tile").cursor).toBe("pointer");
   });
 
   // The pointer anywhere over the box is over the anchor, so the name answers
   // for the box rather than for the line the pointer is on.
   it("underlines the name from a hover anywhere over the box", () => {
-    expect(ruleText(".subdomain:hover .subdomain-name > span")).toContain(
-      "underline",
-    );
     expect(ruleText(".tile:hover .tile-name")).toContain("underline");
   });
 
@@ -1920,7 +1896,7 @@ describe("subdomain click target", () => {
   // name alone it rings a fraction of what the keyboard is about to follow.
   it("rings the whole box while the link holds focus", () => {
     const ring = ruleText(
-      '.subdomain:has(.stretched-link:focus-visible), .tile:has(.stretched-link:focus-visible)',
+      '.tile:has(.stretched-link:focus-visible)',
     );
     expect(ring).toContain("box-shadow");
     // The shell's own ring on the anchor is dropped, so the box carries one
@@ -2032,40 +2008,31 @@ describe("attention row", () => {
 // the solid border and the fill the direct listing takes, the group is
 // indistinguishable from the domain's own artifacts. jsdom performs no layout,
 // so the cases pin the declarations that reach the elements.
-describe("lifted artifact group", () => {
-  it("draws the group as a dashed container", () => {
-    // The border is declared as a shorthand naming a token, which jsdom does
-    // not expand into a computed longhand, so the case reads the rule.
-    expect(ruleText(".folded")).toContain("border: 1px dashed var(--bd)");
-    const group = styled("folded");
-    expect(group.borderRadius).toBe("11px");
-    expect(group.padding).toBe("14px 16px");
+describe("subdomain tiles", () => {
+  // Spec: §13.10 — every domain page draws its subdomains as tiles. Six
+  // columns of a phone's content column leave a tile a few characters wide,
+  // so below the narrow breakpoint the grid fits tiles of at least 140px,
+  // which is two across at 375px.
+  it("fits the tile grid to a narrow content column", () => {
+    expect(ruleText(".tile-grid")).toContain("repeat(6, minmax(0, 1fr))");
+    expect(mediaRule("(max-width: 900px)", ".tile-grid")).toContain(
+      "repeat(auto-fill, minmax(140px, 1fr))",
+    );
+    // A name breaks at its hyphens before it breaks inside a word.
+    expect(ruleText(".tile-name")).toContain("overflow-wrap: anywhere");
+    expect(ruleText(".tile-name")).not.toContain("break-all");
   });
+});
 
-  it("sits the group caption on the label's own line", () => {
-    const head = styled("folded-head");
-    expect(head.display).toBe("flex");
-    expect(head.alignItems).toBe("baseline");
-  });
-
-  // The marker on a lifted row states provenance, and the tag pills two lines
-  // below it state topics. Drawn as another filled chip the marker reads as one
-  // more tag, so it takes the dashed edge the group's own container carries and
-  // drops the fill.
-  it("draws the lifted marker on a dashed edge with no fill", () => {
+describe("folded-from mark", () => {
+  // The mark on a folded row of the domain table states provenance, while the
+  // tag pills elsewhere state topics. Drawn as another filled chip it reads as
+  // one more tag, so it takes a dashed edge and drops the fill.
+  it("draws the folded-from marker on a dashed edge with no fill", () => {
     const marker = styled("badge badge-folded");
     expect(marker.borderStyle).toBe("dashed");
     expect(ruleText(".badge-folded")).toContain("background: none");
     expect(styled("tag").borderStyle).not.toBe("dashed");
-  });
-
-  // The container is the group's border, so the listing inside gives its own
-  // up and keeps a hairline over the first row as the head's divider.
-  it("gives the listing inside the group up to the container", () => {
-    const inner = ruleText(".folded > .artifact-list");
-    expect(inner).toContain("border: 0");
-    expect(inner).toContain("border-top: 1px solid var(--b2)");
-    expect(inner).toContain("border-radius: 0");
   });
 });
 

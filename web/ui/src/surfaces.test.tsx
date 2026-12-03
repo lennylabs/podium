@@ -2163,39 +2163,6 @@ describe("the domain browser", () => {
     await within(browser).findByRole("link", { name: "deploy" });
     expect(within(browser).queryByText("tracing")).toBeNull();
   });
-  // A catalog read that failed establishes no artifact count, so the card
-  // states what the load_domain response reported below the child and claims
-  // nothing the page did not read.
-  it("falls back to the subdomain count alone when the catalog read is refused", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/catalog": {
-        status: 403,
-        body: { error: { code: "auth.untrusted_token", message: "no" } },
-      },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: [
-            {
-              path: "platform/ci",
-              name: "ci",
-              subdomains: [{ path: "platform/ci/rules", name: "rules" }],
-            },
-          ],
-          notable: [],
-        },
-      },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const grid = within(browser).getByRole("list", { name: "Subdomains" });
-    const card = within(grid).getAllByRole("listitem")[0];
-    expect(card.textContent).toContain("1 subdomain");
-    expect(card.textContent).not.toContain("artifact");
-  });
-
   // Colour alone does not separate the placeholder from a description, so
   // "No description." is italic in the domain table and on the list arm of
   // the subdomain tiles.
@@ -2457,13 +2424,14 @@ describe("the domain browser", () => {
     ).toBeNull();
   });
 
-  // Every visible artifact sits under the root, so the entry screen's own
-  // count is the §4.5.2 catalog rather than the artifacts the empty path
-  // holds directly, of which a registry organized into domains has none.
+  // Spec: §13.10 — the header states the listing's two counts, the figures
+  // the table's switch states, rather than the catalog read's, which counts
+  // artifacts under unlisted folders and leaves imports out. The root holds
+  // few artifacts of its own, so its header reads "0 here · N in all".
   it("counts the whole catalog and the top-level domains in the root header", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/catalog": { body: catalogOf(312) },
+      "/v1/catalog": { body: catalogOf(315) },
       "/v1/load_domain": {
         body: {
           path: "",
@@ -2474,22 +2442,21 @@ describe("the domain browser", () => {
           notable: [],
         },
       },
+      "/v1/domain_artifacts": {
+        body: listingOf("", [], { direct_count: 0, subtree_count: 312 }),
+      },
     });
     render(<App />);
     const browser = await screen.findByLabelText("Domain browser");
     const head = within(browser).getByRole("heading", {
       level: 1,
     }).parentElement;
-    // The artifact figure comes from the catalog read, which answers apart
-    // from the domain read that drew the browser.
     await waitFor(() => {
-      expect(head?.textContent).toBe("All domains312 ARTIFACTS2 DOMAINS");
+      expect(head?.textContent).toBe("All domains0 HERE · 312 IN ALL2 DOMAINS");
     });
   });
-
-  // A domain that carries its artifacts in its subdomains is counted by what
-  // stands under it rather than by the listing it returned, so the header
-  // agrees with the per-child counts the same screen prints below it.
+  // A domain that carries its artifacts in its subdomains states both of the
+  // listing's counts, which include an import the catalog read leaves out.
   it("counts the whole subtree in a domain header, not the direct listing", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
@@ -2512,8 +2479,11 @@ describe("the domain browser", () => {
             { path: "platform/networking", name: "networking" },
             { path: "platform/storage", name: "storage" },
           ],
-          notable: [{ id: "platform/top1", type: "skill" }],
+          notable: [],
         },
+      },
+      "/v1/domain_artifacts": {
+        body: listingOf("platform", [{ id: "platform/top1" }], { direct_count: 1, subtree_count: 6 }),
       },
     });
     goTo("#/domain/platform");
@@ -2523,24 +2493,29 @@ describe("the domain browser", () => {
       level: 1,
     }).parentElement;
     await waitFor(() => {
-      expect(head?.textContent).toBe("platform5 ARTIFACTS3 SUBDOMAINS");
+      expect(head?.textContent).toBe("platform1 HERE · 6 IN ALL3 SUBDOMAINS");
     });
-    // The subtree count agrees with the tile counts below it.
-    expect(within(browser).getByText("2 artifacts")).toBeTruthy();
+    // The switch states the same two figures.
+    expect(
+      within(screen.getByRole("group", { name: "Artifacts listed" }))
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["This domain 1", "Including subdomains 6"]);
   });
-
   // The counts qualify the domain name, so they sit on the title's line in
   // the marker casing a badge carries, with what the domain holds read first.
   it("sets the counts beside the domain name in caps, artifacts first", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/catalog": { body: { ids: ["platform/deploy", "platform/build"] } },
       "/v1/load_domain": {
         body: {
           path: "platform",
           subdomains: [{ path: "platform/ci", name: "ci" }],
           notable: [],
         },
+      },
+      "/v1/domain_artifacts": {
+        body: listingOf("platform", [{ id: "platform/deploy" }, { id: "platform/build" }]),
       },
     });
     goTo("#/domain/platform");
@@ -16024,103 +15999,36 @@ describe("the subdomain tiles", () => {
     expect(back.textContent).not.toContain("No description.");
   });
 
-  // The compact tile exists to state a count, and the count it states is the
-  // artifacts standing under the child. load_domain reports no such figure, so
-  // it comes from one catalog read over the domain rather than from a scoped
-  // search behind every tile.
-  it("counts the artifacts under each at-scale subdomain tile", async () => {
+  // Spec: §13.10 — the tiles are the subdomains the load_domain response
+  // lists, in its order. A tile carries no artifact count, because the
+  // response carries none and a count from another read disagrees with the
+  // counts the child's own page states, so the page issues no catalog read.
+  it("keeps the response order and draws no count on a tile", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_domain": {
         body: {
           path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
+          subdomains: ["zeta", "alpha", "mid"].map((name) => ({
+            path: `platform/${name}`,
+            name,
+            subdomains: name === "alpha" ? [{ path: "platform/alpha/one", name: "one" }] : [],
           })),
           notable: [],
         },
       },
-      "/v1/catalog": {
-        body: {
-          ids: [
-            // d1 holds its artifacts one level down, so a count taken from
-            // the direct children alone would read as zero.
-            "platform/d1/deep/one",
-            "platform/d1/deep/two",
-            "platform/d1/three",
-            "platform/d0/only",
-          ],
-        },
-      },
+      "/v1/catalog": { body: { ids: ["platform/alpha/x", "platform/alpha/y", "platform/mid/z"] } },
+      "/v1/domain_artifacts": { body: listingOf("platform", [], { direct_count: 0, subtree_count: 3 }) },
     });
     goTo("#/domain/platform");
     render(<App />);
     const browser = await screen.findByLabelText("Domain browser");
-    const tiles = await within(browser).findByRole("list", {
-      name: "Subdomains",
-    });
-    await waitFor(() => {
-      expect(within(tiles).getAllByRole("listitem")[0].textContent).toBe(
-        "d13 artifacts",
-      );
-    });
-    // The busiest child leads, the rest keep the order the response returned,
-    // and a child the catalog found nothing under states that.
-    const listed = within(tiles)
-      .getAllByRole("listitem")
-      .map((tile) => tile.textContent);
-    expect(listed[1]).toBe("d01 artifact");
-    expect(listed[2]).toBe("d20 artifacts");
-    // The caption states what ordered the grid.
-    expect(within(browser).getByText("Sorted by artifact count.")).toBeTruthy();
-    // The count is one read over the whole domain. The shell reads the
-    // unscoped catalog for its own footer, so the scoped reads are what this
-    // counts.
-    expect(
-      requests.filter((r) => r.url.startsWith("/v1/catalog?scope=")).length,
-    ).toBe(1);
-    expect(
-      requests.some((r) => r.url.includes(encodeURIComponent("platform/d"))),
-    ).toBe(false);
-  });
-
-  // A catalog read that fails leaves the grid as the domain response returned
-  // it, and the tile falls back to what that response reported below the child.
-  it("keeps the response order when the at-scale catalog read fails", async () => {
-    stubRegistry({
-      "/v1/ui/session": { body: posture({ public_mode: true }) },
-      "/v1/load_domain": {
-        body: {
-          path: "platform",
-          subdomains: Array.from({ length: 24 }, (_, i) => ({
-            path: `platform/d${String(i)}`,
-            name: `d${String(i)}`,
-            subdomains:
-              i === 0 ? [{ path: "platform/d0/one", name: "one" }] : [],
-          })),
-          notable: [],
-        },
-      },
-      "/v1/catalog": { rejects: true },
-    });
-    goTo("#/domain/platform");
-    render(<App />);
-    const browser = await screen.findByLabelText("Domain browser");
-    const tiles = await within(browser).findByRole("list", {
-      name: "Subdomains",
-    });
-    await waitFor(() => {
-      expect(within(tiles).getAllByRole("listitem")[0].textContent).toBe(
-        "d01 subdomain",
-      );
-    });
-    expect(within(tiles).getAllByRole("listitem")[1].textContent).toBe("d1");
+    const tiles = await within(browser).findByRole("list", { name: "Subdomains" });
+    await within(browser).findByRole("group", { name: "Artifacts listed" });
+    expect(within(tiles).getAllByRole("listitem").map((tile) => tile.textContent)).toEqual(["zeta", "alpha", "mid"]);
     expect(within(browser).queryByText("Sorted by artifact count.")).toBeNull();
-    // The failed count leaves the domain browser standing.
-    expect(within(browser).queryByTestId("domain-failed")).toBeNull();
+    expect(requests.some((r) => r.url.startsWith("/v1/catalog?scope=platform"))).toBe(false);
   });
-
   // Spec: §13.10 — the table asks for more width than a narrow content column
   // holds, and nothing above it clipped what it asked for: at a 1024px
   // viewport it rendered past the right edge of the window and scrolled the
