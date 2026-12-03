@@ -3,6 +3,7 @@ package integration
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -321,6 +322,12 @@ func TestVersionList_OutcomeMatchesTheLoad(t *testing.T) {
 	})
 }
 
+// vlForgedCursor encodes body as a cursor the registry did not issue.
+func vlForgedCursor(t *testing.T, body string) string {
+	t.Helper()
+	return base64.RawURLEncoding.EncodeToString([]byte(body))
+}
+
 // compactJSON returns raw compacted, or nil for an absent member.
 func compactJSON(t *testing.T, raw json.RawMessage) []byte {
 	t.Helper()
@@ -359,6 +366,7 @@ func TestVersionList_QueryAndLatest(t *testing.T) {
 				t.Errorf("query %q: versions is null, want an array", c.query)
 			}
 		}
+		// Spec: §7.3.6 (Version list) — an empty cursor is treated as absent.
 		_, page := e.vlGet(t, vlPath("id", lwID, "limit", "1", "cursor", ""), "carol", http.StatusOK)
 		if page.Latest != "1.0.2" || strings.Join(vlVersions(t, page), ",") != "2.0.0" || page.VersionCount != 5 {
 			t.Errorf("first page of one = %+v, want 2.0.0 with latest 1.0.2 and 5 versions", page)
@@ -428,6 +436,10 @@ func TestVersionList_RefusesParametersOutsideTheirValues(t *testing.T) {
 			vlPath("id", lwID, "query", long),
 			vlPath("id", lwID, "cursor", "not-a-cursor"),
 			vlPath("id", lwID, "cursor", "e30"),
+			// Spec: §7.3.6 (Version list) — a cursor without its position,
+			// the ingest time or the version, does not parse.
+			vlPath("id", lwID, "cursor", vlForgedCursor(t, `{"id":"`+lwID+`","v":"1.0.2"}`)),
+			vlPath("id", lwID, "cursor", vlForgedCursor(t, `{"id":"`+lwID+`","t":"2026-01-01T02:00:00Z"}`)),
 			vlPath("id", vlOld, "cursor", cursor),
 			vlPath("id", lwID, "layer", "org-defaults", "cursor", cursor),
 			vlPath("id", lwID, "query", "1", "cursor", cursor),
@@ -578,6 +590,24 @@ func TestVersionList_DeprecatedFollowsTheLoad(t *testing.T) {
 		entries := vlEntries(t, l)
 		if !load.Deprecated || len(entries) != 1 || entries[0].Deprecated == nil || !*entries[0].Deprecated || l.Latest != "1.0.0" {
 			t.Errorf("load deprecated=%v; list %s; want deprecated true on both and latest 1.0.0", load.Deprecated, l.Versions)
+		}
+	})
+}
+
+// Spec: §7.3.6 (Version list) — a cursor issued after a version stored with no
+// ingest time carries that zero time as its position, and it continues the
+// list, so only a cursor that carries no time at all fails to parse.
+func TestVersionList_CursorAfterAZeroIngestTime(t *testing.T) {
+	vlEach(t, func(t *testing.T, e *lwEnv) {
+		rlvManifest(t, e.st, vlRow("tools/untimed", "org-defaults", "1.0.0", "agent", time.Time{}, false))
+		rlvManifest(t, e.st, vlRow("tools/untimed", "org-defaults", "1.1.0", "agent", time.Time{}, false))
+		_, first := e.vlGet(t, vlPath("id", "tools/untimed", "limit", "1"), "carol", http.StatusOK)
+		if first.NextCursor == nil || strings.Join(vlVersions(t, first), ",") != "1.1.0" {
+			t.Fatalf("first page = %v, want 1.1.0 and a cursor", vlVersions(t, first))
+		}
+		_, next := e.vlGet(t, vlPath("id", "tools/untimed", "limit", "1", "cursor", *first.NextCursor), "carol", http.StatusOK)
+		if strings.Join(vlVersions(t, next), ",") != "1.0.0" || next.NextCursor != nil {
+			t.Errorf("second page = %v, want 1.0.0 and no cursor", vlVersions(t, next))
 		}
 	})
 }

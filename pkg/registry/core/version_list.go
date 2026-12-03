@@ -64,13 +64,15 @@ type VersionList struct {
 // values it was issued for and the position of the last version it held. The
 // position is the ingest time and the version rather than an offset, so a
 // version ingested between two requests, which sorts ahead of the position,
-// moves no later page.
+// moves no later page. At is a pointer so a cursor without a time is told
+// apart from the zero time of a row written with none, which a cursor
+// issued after such a row carries.
 type versionCursor struct {
-	ID      string    `json:"id"`
-	Layer   string    `json:"l,omitempty"`
-	Query   string    `json:"q,omitempty"`
-	At      time.Time `json:"t"`
-	Version string    `json:"v"`
+	ID      string     `json:"id"`
+	Layer   string     `json:"l,omitempty"`
+	Query   string     `json:"q,omitempty"`
+	At      *time.Time `json:"t"`
+	Version string     `json:"v"`
 }
 
 // versionPosition is one version's place in the list order.
@@ -114,13 +116,15 @@ func checkVersionListQuery(q VersionListQuery) (*versionPosition, error) {
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(q.Cursor)
 	var c versionCursor
-	if err != nil || json.Unmarshal(raw, &c) != nil || c.ID == "" || c.Version == "" {
+	// Spec: §7.3.6 (Version list) — a cursor that does not carry a position,
+	// the last version's ingest time and version, does not parse.
+	if err != nil || json.Unmarshal(raw, &c) != nil || c.ID == "" || c.Version == "" || c.At == nil {
 		return nil, fmt.Errorf("%w: cursor is not a next_cursor value", ErrInvalidArgument)
 	}
 	if c.ID != q.ArtifactID || c.Layer != q.Layer || c.Query != q.Query {
 		return nil, fmt.Errorf("%w: cursor was issued for another id, layer, or query", ErrInvalidArgument)
 	}
-	return &versionPosition{at: c.At, version: c.Version}, nil
+	return &versionPosition{at: *c.At, version: c.Version}, nil
 }
 
 // ArtifactVersions lists the versions of one copy of an artifact: the copy of
@@ -200,7 +204,8 @@ func versionPage(rows []store.ManifestRecord, after *versionPosition, q VersionL
 	}
 	last := rows[end-1]
 	// A struct of strings and a time always marshals.
-	raw, _ := json.Marshal(versionCursor{ID: q.ArtifactID, Layer: q.Layer, Query: q.Query, At: last.IngestedAt, Version: last.Version})
+	at := last.IngestedAt
+	raw, _ := json.Marshal(versionCursor{ID: q.ArtifactID, Layer: q.Layer, Query: q.Query, At: &at, Version: last.Version})
 	next := base64.RawURLEncoding.EncodeToString(raw)
 	return rows[start:end], &next
 }

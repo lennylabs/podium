@@ -909,7 +909,7 @@ GET /v1/artifact_versions?id={id}
 | `layer` | No | The raw ID of the layer whose copy to list. Without it, or with an empty value, the read lists the copy of the caller's serving layer. |
 | `query` | No | Up to 200 characters. Restricts the list to the versions whose version string contains it, compared byte for byte. |
 | `limit` | No | The most versions one response holds, an integer from 1 to 200. Defaults to 50. |
-| `cursor` | No | The `next_cursor` of an earlier response, which continues the list after the last version that response held. |
+| `cursor` | No | The `next_cursor` of an earlier response, which continues the list after the last version that response held. An empty value is treated as absent. |
 
 **Response.**
 
@@ -940,7 +940,7 @@ GET /v1/artifact_versions?id={id}
 
 | Code | When |
 |:--|:--|
-| `400 registry.invalid_argument` | `id` is absent, empty, or holds `@`; `limit` is not an integer from 1 to 200; `query` is longer than 200 characters; or `cursor` does not parse or was issued for another `id`, `layer`, or `query`. The registry checks the parameters before it reads anything, so the refusal does not depend on what the caller can see. |
+| `400 registry.invalid_argument` | `id` is absent, empty, or holds `@`; `limit` is not an integer from 1 to 200; `query` is longer than 200 characters; or `cursor` does not parse, carries no position, or was issued for another `id`, `layer`, or `query`. The registry checks the parameters before it reads anything, so the refusal does not depend on what the caller can see. |
 | `404 registry.not_found` | The caller sees no copy of the ID, or the read scopes exclude it. For a request that names a `layer`, also when the layer does not exist, the caller cannot see it, it was unregistered, or it holds no version of the ID. Every case gets the same body, so a caller learns nothing about a layer it cannot see. |
 
 A `query` that matches no version of a copy the caller sees is answered with `200`, an empty `versions`, and a `version_count` of `0`.
