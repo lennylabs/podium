@@ -1128,6 +1128,32 @@ button.version-notice-latest {
   text-underline-offset: 3px;
 }
 
+/* The copy banner is one row in the pinned-version notice's form: the layer
+   whose copy the page reads, the layer whose copy the reader is served, and
+   the way to that copy. The way there leaves the page for another address, so
+   it is a link, set at the notice's own size and pushed to the row's end. */
+.copy-notice {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex-wrap: wrap;
+}
+
+a.version-notice-latest {
+  margin: 0 0 0 auto;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+/* The served-from line states the serving layer and the layers it overrides
+   under the title. It supports the title in the secondary ink the lead takes,
+   and each overridden layer is a link to that layer's copy. */
+.serving-line {
+  margin: 0 0 10px;
+  color: var(--sec);
+  font-size: 13px;
+}
+
 /* A whole-surface failure is a card the reader lands on rather than a strip
    pinned to the top of an otherwise empty column, so it is centered in the
    content area and drawn in the surface tone: the page did not go wrong, the
@@ -1418,8 +1444,15 @@ button.version-notice-latest {
 }
 
 .artifact-path,
-.artifact-version {
+.artifact-version,
+.artifact-layer {
   font-size: 12.5px;
+}
+
+/* The layer mark sits in the compact table's identifier cell after the link,
+   so it takes the gap the outcome badge beside the link takes. */
+.artifact-rows .artifact-layer {
+  margin-left: 8px;
 }
 
 /* The subdomains are a map of one level: a card per immediate child, laid out

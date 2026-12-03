@@ -10,7 +10,7 @@ import {
   TypeBadge,
   formatVersion,
 } from './primitives';
-import { RowOutcome } from './AttestationMarks';
+import { BoundedValue, RowOutcome } from './AttestationMarks';
 import { UsageLine } from './Usage';
 import type { ArtifactDescriptor } from '../api';
 import { artifactHref, artifactLeaf } from '../route';
@@ -57,6 +57,26 @@ function RelevanceBars({ filled }: { filled: number }) {
       {Array.from({ length: relevanceBars }, (_, i) => (
         <span key={i} className={i < filled ? 'relevance-bar relevance-bar-filled' : 'relevance-bar'} />
       ))}
+    </span>
+  );
+}
+
+/** LayerMark names the layer a row's `layer` member names, which is the
+ * reader's serving layer of the artifact (§4.6 *Same-ID copies*), in quiet
+ * mono with no box. The version beside it stays bare meta for the same
+ * reason, so a row never carries three equal-weight pills. A row without the
+ * member, which an earlier release stored with no layer, carries no mark. The
+ * name is the registry's and is drawn as its own bounded, escaped
+ * bidirectional run, so it cannot reorder the row around it.
+ *
+ * Spec: §13.10 */
+export function LayerMark({ layer }: { layer?: string }) {
+  if (layer === undefined || layer === '') {
+    return null;
+  }
+  return (
+    <span className="mono quiet artifact-layer" data-testid="row-layer">
+      from <BoundedValue className="artifact-layer-name" text={layer} />
     </span>
   );
 }
@@ -162,6 +182,9 @@ export function ArtifactRow({
                 them to the column at the row's right edge. */}
             {ranked && marks}
             <SensitivityBadge sensitivity={artifact.sensitivity} />
+            {/* The layer that serves the reader this artifact, which is the
+                copy the row's link opens (§13.10). */}
+            <LayerMark layer={artifact.layer} />
             {/* The §4.5.5 notable source, named on both its arms. The list is
                 selected from the domain's featured: entries and from the
                 usage-ranked rest, and marking the featured half alone leaves

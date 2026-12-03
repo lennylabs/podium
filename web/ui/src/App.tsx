@@ -678,7 +678,7 @@ function Surface({
         <SearchSurface key={route.query} query={route.query} verified={route.verified} onError={onCatalogOutcome} />
       );
     case 'artifact':
-      return <ArtifactViewer id={route.id} viewing={route.version} onError={onCatalogOutcome} />;
+      return <ArtifactViewer id={route.id} viewing={route.version} layer={route.layer} onError={onCatalogOutcome} />;
     case 'similarity':
       return (
         <SimilaritySurface

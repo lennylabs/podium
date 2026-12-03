@@ -541,6 +541,18 @@ function concealRefusal(error: unknown): unknown {
   return new ApiError(404, 'registry.not_found', 'The registry has no record of it.', false, '');
 }
 
+/** isConcealedNotFound reports whether a read's failure renders as the
+ * `registry.not_found` answer: the code itself, or a permission refusal that
+ * concealRefusal renders as one. A surface whose not-found treatment must not
+ * depend on why the registry found nothing branches on this rather than on
+ * the code alone, so a concealed refusal takes the same treatment.
+ *
+ * Spec: §13.10, §6.10 */
+export function isConcealedNotFound(error: unknown): boolean {
+  const shown = concealRefusal(error);
+  return shown instanceof ApiError && shown.code === 'registry.not_found';
+}
+
 /** envelopeMessage is the envelope's prose with a leading repetition of its
  * own code removed. The registry prefixes several messages with the code they
  * carry ("registry.not_found: artifact eng/deploy"), and both the error page

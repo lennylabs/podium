@@ -16,6 +16,8 @@ import {
   routeKey,
   routeTitle,
   replaceRoute,
+  routeAnnouncement,
+  isolatedLayer,
   searchHref,
   useRoute,
   useTopOfNewRoute,
@@ -51,6 +53,7 @@ describe("parseRoute", () => {
       name: "artifact",
       id: "finance/ap/pay",
       version: "",
+      layer: "",
     });
     expect(parseRoute(searchHref("deploy"))).toEqual({
       name: "search",
@@ -74,6 +77,7 @@ describe("parseRoute", () => {
       name: "artifact",
       id: "finance/ap/pay",
       version: "0.1.0",
+      layer: "",
     });
     // The two reads are separate addresses, so a history stack holds both.
     expect(artifactHref("finance/ap/pay", "0.1.0")).not.toBe(
@@ -85,6 +89,7 @@ describe("parseRoute", () => {
       name: "artifact",
       id: "finance/ap/pay@odd",
       version: "",
+      layer: "",
     });
   });
 
@@ -242,7 +247,7 @@ describe("routeTitle", () => {
     expect(routeTitle({ name: "domain", path: "platform/ci" })).toBe("ci");
     expect(routeTitle({ name: "search", query: "deploy", verified: false })).toBe("Search");
     expect(
-      routeTitle({ name: "artifact", id: "platform/ci/deploy", version: "" }),
+      routeTitle({ name: "artifact", id: "platform/ci/deploy", version: "", layer: "" }),
     ).toBe("deploy");
     expect(routeTitle({ name: "layers", deleted: false })).toBe("Layers");
     expect(routeTitle({ name: "layers", deleted: true })).toBe(
@@ -254,8 +259,8 @@ describe("routeTitle", () => {
   // so the tab read "· Podium" and named neither the surface nor what was
   // asked for.
   it("names a route whose identifier has no last segment", () => {
-    expect(routeTitle({ name: "artifact", id: "eng/deploy/", version: "" })).toBe("eng/deploy/");
-    expect(routeTitle({ name: "artifact", id: "", version: "" })).toBe("Artifact");
+    expect(routeTitle({ name: "artifact", id: "eng/deploy/", version: "", layer: "" })).toBe("eng/deploy/");
+    expect(routeTitle({ name: "artifact", id: "", version: "", layer: "" })).toBe("Artifact");
     expect(routeTitle({ name: "domain", path: "eng/deploy/" })).toBe("eng/deploy/");
   });
 
@@ -263,7 +268,139 @@ describe("routeTitle", () => {
   // issues, so a pinned version does not retitle the artifact it pins.
   it("titles a pinned artifact by its name", () => {
     expect(
-      routeTitle({ name: "artifact", id: "platform/ci/deploy", version: "2" }),
+      routeTitle({ name: "artifact", id: "platform/ci/deploy", version: "2", layer: "" }),
     ).toBe("deploy");
+  });
+});
+
+// The artifact address names a layer's copy with the §4.2 qualifier and the
+// layer's canonical layer-ref. Each literal `@` opens a part, so the parser
+// splits at every one, and a malformed address opens the catalog rather than
+// a page that reads something the address does not say.
+//
+// Spec: §13.10, §4.2 (Layer-qualified references)
+describe("the layer-qualified artifact address", () => {
+  const id = "finance/ap/pay-invoice";
+
+  it.each([
+    ["finance%2Fap%2Fpay-invoice", { version: "", layer: "" }],
+    ["finance%2Fap%2Fpay-invoice@1.2.0", { version: "1.2.0", layer: "" }],
+    ["finance%2Fap%2Fpay-invoice@layer:team-finance", { version: "", layer: "team-finance" }],
+    ["finance%2Fap%2Fpay-invoice@layer:team-finance@1.2.0", { version: "1.2.0", layer: "team-finance" }],
+    ["finance%2Fap%2Fpay-invoice@layer:team%20finance@1.x", { version: "1.x", layer: "team finance" }],
+    ["finance%2Fap%2Fpay-invoice@layer:acme%2Flegal@sha256%3A9f", { version: "sha256:9f", layer: "acme/legal" }],
+    // The qualifier is lowercase only, so `Layer:` opens a version part.
+    ["finance%2Fap%2Fpay-invoice@Layer:x", { version: "Layer:x", layer: "" }],
+  ])("reads #/artifact/%s", (tail, want) => {
+    expect(parseRoute(`#/artifact/${tail}`)).toEqual({ name: "artifact", id, ...want });
+  });
+
+  it("writes the address the spec's example names", () => {
+    expect(artifactHref(id, "1.2.0", "team-finance")).toBe(
+      "#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance@1.2.0",
+    );
+    expect(artifactHref(id, "", "team-finance")).toBe("#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance");
+    expect(artifactHref(id, "1.2.0")).toBe("#/artifact/finance%2Fap%2Fpay-invoice@1.2.0");
+  });
+
+  // The layer is written as its layer-ref rather than through
+  // encodeURIComponent, which leaves `!'()*` as they are.
+  it("writes the layer in the canonical encoding", () => {
+    expect(artifactHref(id, "", "it's (new)*!")).toBe(
+      "#/artifact/finance%2Fap%2Fpay-invoice@layer:it%27s%20%28new%29%2A%21",
+    );
+  });
+
+  it.each([
+    ["a@b:c/d e!'()*", "x@y:z/w v!'()*", "1.0.0@x:y"],
+    ["platform/ci/deploy", "acme/legal", ""],
+    ["finance/ap/pay-invoice", "café 日本 🚀", "sha256:9f"],
+    ["x", "100%", "^1.2"],
+    ["x", "layer:inner@ok", ""],
+    ["x", "", "1.0.0"],
+  ])("round-trips the ID %j in the layer %j at the version %j", (rawID, layer, version) => {
+    expect(parseRoute(artifactHref(rawID, version, layer))).toEqual({
+      name: "artifact",
+      id: rawID,
+      version,
+      layer,
+    });
+  });
+
+  it.each([
+    ["two layer parts", "x@layer:a@layer:b"],
+    ["two version parts", "x@1.0.0@2.0.0"],
+    ["a layer part after the version part", "x@1.0.0@layer:a"],
+    ["an empty version part", "x@"],
+    ["an empty version part before the layer", "x@@layer:a"],
+    ["an empty version part after the layer", "x@layer:a@"],
+    ["an empty layer part", "x@layer:"],
+    ["a layer with a lowercase escape", "x@layer:acme%2flegal"],
+    ["a layer that escapes an unreserved byte", "x@layer:team%2Dfinance"],
+    ["a layer with a truncated escape", "x@layer:team%2"],
+    ["a layer with a reserved byte unescaped", "x@layer:it's"],
+    ["a layer with a space unescaped", "x@layer:a b"],
+    ["a layer whose bytes are not UTF-8", "x@layer:%FF"],
+    ["an ID that does not decode", "%E0%A4%A@1.0.0"],
+    ["an ID that is not UTF-8", "%FF"],
+    ["a version that does not decode", "x@layer:a@%E0%A4%A"],
+  ])("answers null for %s", (_, tail) => {
+    expect(parseRoute(`#/artifact/${tail}`)).toBeNull();
+  });
+
+  // A percent sequence that does not decode threw out of the parser before,
+  // which took the shell down with it on any route.
+  it("answers null for any route whose tail does not decode", () => {
+    expect(parseRoute("#/domain/%E0%A4%A")).toBeNull();
+    expect(parseRoute("#/search/%")).toBeNull();
+    expect(parseRoute("#/usage/%FF")).toBeNull();
+  });
+
+  it("corrects a malformed address to the catalog", () => {
+    window.location.hash = "#/artifact/x@1.0.0@layer:a";
+    render(<Probe />);
+    expect(drawnRoute()).toBe("domain/");
+    expect(window.location.hash).toBe(domainHref(""));
+
+    act(() => {
+      window.location.hash = "#/artifact/x@layer:a%2d";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(drawnRoute()).toBe("domain/");
+    expect(window.location.hash).toBe(domainHref(""));
+  });
+
+  it("keys, titles, and announces the copy of a named layer apart from the served one", () => {
+    const bare = { name: "artifact" as const, id, version: "", layer: "" };
+    const copy = { ...bare, layer: "team-finance" };
+    const pinned = { ...copy, version: "1.2.0" };
+    expect(routeKey(bare)).toBe("artifact/finance/ap/pay-invoice");
+    expect(routeKey(copy)).toBe("artifact/finance/ap/pay-invoice@layer:team-finance");
+    expect(routeKey(pinned)).toBe("artifact/finance/ap/pay-invoice@layer:team-finance@1.2.0");
+    expect(routeKey({ ...bare, layer: "a b" })).toBe("artifact/finance/ap/pay-invoice@layer:a%20b");
+    expect(
+      new Set([routeKey(bare), routeKey(copy), routeKey(pinned), routeKey({ ...bare, version: "1.2.0" })]).size,
+    ).toBe(4);
+
+    expect(routeTitle(bare)).toBe("pay-invoice");
+    expect(routeTitle(copy)).toBe("pay-invoice in ⁨team-finance⁩");
+    expect(routeTitle({ ...copy, id: "" })).toBe("Artifact in ⁨team-finance⁩");
+
+    expect(routeAnnouncement(bare)).toBe("Artifact finance/ap/pay-invoice");
+    expect(routeAnnouncement(copy)).toBe("Artifact finance/ap/pay-invoice in layer ⁨team-finance⁩");
+    expect(routeAnnouncement(pinned)).toBe(
+      "Artifact finance/ap/pay-invoice in layer ⁨team-finance⁩ at 1.2.0",
+    );
+  });
+
+  // The layer comes from whoever wrote the link, so the title and the live
+  // region state it as an isolated, escaped, and bounded run: a right-to-left
+  // override in it cannot reorder the words around it, and a kilobyte of name
+  // cannot fill the tab strip.
+  it("isolates, escapes, and bounds the layer it titles and announces", () => {
+    const hostile = { name: "artifact" as const, id, version: "", layer: "‮evil‬" };
+    expect(routeTitle(hostile)).toBe("pay-invoice in ⁨\\u202eevil\\u202c⁩");
+    expect(routeAnnouncement(hostile)).toContain("⁨\\u202eevil\\u202c⁩");
+    expect(isolatedLayer("x".repeat(500))).toBe(`⁨${"x".repeat(48)}…${"x".repeat(47)}⁩`);
   });
 });

@@ -119,19 +119,39 @@ export type RailUsage =
       today: string;
     };
 
-/** useRailUsage reads one artifact's last 30 days, by day, on a request of
- * its own, which the page issues beside the artifact read rather than before
- * it. An artifact the caller cannot see comes back as no entry, which reads as
- * no activity, the same as an artifact nobody used.
+/** RailCopy names the copy whose uses the rail counts. `layer` is sent as
+ * `copy_layer`, so the figures count only the rows recorded under that layer
+ * for the ID, and the empty string sends none. `known` is false until the
+ * viewer knows which copy it displays: on an address that names no layer that
+ * is the response serving the page, and no figure is read before it. */
+export interface RailCopy {
+  layer: string;
+  known: boolean;
+}
+
+/** useRailUsage reads the last 30 days of the copy the viewer displays, by
+ * day, on a request of its own, which the page issues beside the artifact
+ * read rather than before it. An artifact the caller cannot see comes back as
+ * no entry, which reads as no activity, the same as an artifact nobody used,
+ * and a copy in a layer the caller cannot see is answered the same way.
  *
- * Spec: §13.10 */
-export function useRailUsage(id: string): RailUsage | undefined {
+ * Spec: §13.10, §8.7 */
+export function useRailUsage(id: string, copy: RailCopy = { layer: '', known: true }): RailUsage | undefined {
   const read = useAsync(
-    () => usageReport({ days: usageListDays, artifacts: [id], granularity: 'day', limit: 1 }),
-    [id],
+    async () =>
+      copy.known
+        ? usageReport({
+            days: usageListDays,
+            artifacts: [id],
+            copy_layer: copy.layer === '' ? undefined : copy.layer,
+            granularity: 'day',
+            limit: 1,
+          })
+        : null,
+    [id, copy.layer, copy.known],
   );
   return useMemo((): RailUsage | undefined => {
-    if (read.loading) {
+    if (read.loading || !copy.known) {
       return { state: 'loading' };
     }
     const report = read.value;
@@ -147,7 +167,7 @@ export function useRailUsage(id: string): RailUsage | undefined {
       lastSynced: entry?.last_synced ?? null,
       today: report.to,
     };
-  }, [read.loading, read.value, id]);
+  }, [read.loading, read.value, id, copy.known]);
 }
 
 /** formatCount prints a count with thousands separators. */

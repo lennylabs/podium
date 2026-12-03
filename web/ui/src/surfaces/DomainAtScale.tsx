@@ -9,7 +9,7 @@ import type { ReactNode } from "react";
 import { useState } from "react";
 
 import type { ArtifactDescriptor, DomainDescriptor } from "../api";
-import { ArtifactRow } from "../components/ArtifactRow";
+import { ArtifactRow, LayerMark } from "../components/ArtifactRow";
 import { RowOutcome } from "../components/AttestationMarks";
 import {
   EmptyState,
@@ -702,6 +702,9 @@ function ArtifactRows({
                   nothing and a column of mostly empty cells reads as missing
                   data (§13.10). */}
                 <RowOutcome outcome={artifact.attestation_outcome} />
+                {/* The serving layer, as the listing and the search rows
+                  state it (§13.10). */}
+                <LayerMark layer={artifact.layer} />
               </td>
               {/* The type and the version are the same two markers the compact
                 listing and the viewer carry, so the cell renders the shared
