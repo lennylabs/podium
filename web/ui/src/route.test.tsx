@@ -360,6 +360,55 @@ describe("the layer-qualified artifact address", () => {
     );
   });
 
+  // Spec: §13.10 (Artifact viewer). The page address names the open tab
+  // beside the version pin, and an address that names a layer's copy keeps
+  // its layer part before both, so a link can open the Attestations tab of a
+  // named layer's copy, pinned or latest.
+  it("composes the layer part with the version and the open tab", () => {
+    expect(artifactHref(id, { layer: "team-finance", tab: "attestations" })).toBe(
+      "#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance?tab=attestations",
+    );
+    expect(artifactHref(id, { version: "1.2.0", layer: "team-finance", tab: "attestations" })).toBe(
+      "#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance@1.2.0?tab=attestations",
+    );
+    expect(parseRoute("#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance@1.2.0?tab=attestations")).toEqual({
+      name: "artifact",
+      id,
+      version: "1.2.0",
+      layer: "team-finance",
+      tab: "attestations",
+    });
+    expect(parseRoute("#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance?tab=source")).toEqual({
+      name: "artifact",
+      id,
+      version: "",
+      layer: "team-finance",
+      tab: "source",
+    });
+    // The layer-ref encoding escapes `?` and `=`, so a layer whose ID holds a
+    // tab mark round-trips as that layer and opens no tab.
+    expect(parseRoute(artifactHref(id, { layer: "a?tab=attestations", tab: "frontmatter" }))).toEqual({
+      name: "artifact",
+      id,
+      version: "",
+      layer: "a?tab=attestations",
+      tab: "frontmatter",
+    });
+    // The open tab is not part of the surface key, so a tab move under a
+    // named layer does not enter another surface.
+    expect(routeKey(parseRoute(artifactHref(id, { layer: "team-finance", tab: "attestations" }))!)).toBe(
+      routeKey(parseRoute(artifactHref(id, { layer: "team-finance" }))!),
+    );
+  });
+
+  it.each([
+    ["a layer part after the version part", "x@1.0.0@layer:a?tab=attestations"],
+    ["two layer parts", "x@layer:a@layer:b?tab=attestations"],
+    ["an empty layer part", "x@layer:?tab=attestations"],
+  ])("answers null for %s even with a tab named", (_, tail) => {
+    expect(parseRoute(`#/artifact/${tail}`)).toBeNull();
+  });
+
   it.each([
     ["a@b:c/d e!'()*", "x@y:z/w v!'()*", "1.0.0@x:y"],
     ["platform/ci/deploy", "acme/legal", ""],

@@ -794,3 +794,159 @@ describe('a held page', () => {
   });
 });
 
+// The serving-layer reads of #385 and the Attestations tab of #392 meet on one
+// page: the address names a layer's copy and the open tab together, the tab
+// and the rail describe the copy on screen, and every control that moves the
+// address keeps both parts.
+//
+// Spec: §13.10 (Artifact viewer), §4.2 (Layer-qualified references), §4.6 (Same-ID copies)
+describe('the Attestations tab of a copy', () => {
+  const verifiedCopy = {
+    attestation_outcome: { outcome: 'verified', evaluated_at: '2026-11-30T10:00:00Z' },
+    attestations: [
+      {
+        digest: `sha256:${'ab'.repeat(32)}`,
+        predicate_type: 'https://slsa.dev/provenance/v1',
+        verdict: 'verified',
+        signer: {
+          instance: 'public-good',
+          issuer: 'https://token.actions.githubusercontent.com',
+          identity: 'https://github.com/acme/skills/.github/workflows/podium-attest.yml@refs/heads/main',
+        },
+        attested_at: '2026-11-30T09:00:00Z',
+      },
+    ],
+  };
+
+  it('opens on the tab under an address that names a layer, beside the copy banner', async () => {
+    const viewer = await openViewer(artifactHref(id, { layer: 'team-finance', tab: 'attestations' }), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '1.2.0', verifiedCopy) },
+      [loadURL()]: { body: copyOf('alice-personal', '1.3.0', { overrides: ['team-finance'] }) },
+    });
+    const tab = await within(viewer).findByTestId('attestations-tab');
+    expect(screen.getByRole('tab', { name: 'Attestations' }).getAttribute('aria-selected')).toBe('true');
+    expect(tab.textContent).toContain('Verified by this registry at ingest');
+    expect(tab.textContent).toContain('Checked against the trust policy of team-finance');
+    // The banner states the copy on screen and the copy the reader is served,
+    // and the rail names the layer that served the copy on screen.
+    const banner = await within(viewer).findByTestId('copy-banner');
+    expect(banner.textContent).toContain('Reading the copy in team-finance.');
+    expect(banner.textContent).toContain('You are served the copy in alice-personal.');
+    expect(within(screen.getByTestId('rail-provenance')).getByText('team-finance')).toBeTruthy();
+    // The response to a qualified read carries no overrides, so no served-from
+    // line stands beside the banner.
+    expect(within(viewer).queryByTestId('served-from')).toBeNull();
+    // The rail's Authorship link opens the tab of the same copy.
+    expect(screen.getByTestId('rail-authorship-link').getAttribute('href')).toBe(
+      `#/artifact/${encodedID}@layer:team-finance?tab=attestations`,
+    );
+    expect(loads().map((r) => r.url).sort()).toEqual([loadURL(), loadURL('', 'team-finance')].sort());
+  });
+
+  it('keeps the layer when another tab opens and keeps the tab when the version moves', async () => {
+    const viewer = await openViewer(artifactHref(id, { layer: 'team-finance', tab: 'attestations' }), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '2.0.0', verifiedCopy) },
+      [loadURL('1.0.0', 'team-finance')]: { body: copyOf('team-finance', '1.0.0', verifiedCopy) },
+      [loadURL()]: { body: copyOf('alice-personal', '3.0.0') },
+    });
+    await within(viewer).findByTestId('attestations-tab');
+    fireEvent.click(screen.getByRole('tab', { name: 'Frontmatter' }));
+    expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance?tab=frontmatter`);
+    fireEvent.click(screen.getByRole('tab', { name: 'Attestations' }));
+    expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance?tab=attestations`);
+    // The version control stays in the layer and keeps the open tab.
+    fireEvent.click(within(viewer).getByRole('button', { name: /^Version / }));
+    fireEvent.change(within(viewer).getByLabelText('Version'), { target: { value: '1.0.0' } });
+    fireEvent.click(within(viewer).getByRole('button', { name: 'View' }));
+    expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance@1.0.0?tab=attestations`);
+    const notice = await screen.findByTestId('older-version');
+    expect(await screen.findByTestId('attestations-tab')).toBeTruthy();
+    expect(screen.getByTestId('rail-authorship-link').getAttribute('href')).toBe(
+      `#/artifact/${encodedID}@layer:team-finance@1.0.0?tab=attestations`,
+    );
+    expect(loads().map((r) => r.url)).toContain(loadURL('1.0.0', 'team-finance'));
+    // The way back to the latest version stays in the layer with the tab.
+    fireEvent.click(within(notice).getByRole('button', { name: 'Go to v2.0.0' }));
+    expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance?tab=attestations`);
+  });
+
+  it('draws the served-from line beside the tab under an address that names no layer', async () => {
+    const viewer = await openViewer(artifactHref(id, { tab: 'attestations' }), {
+      [loadURL()]: { body: copyOf('alice-personal', '1.3.0', { ...verifiedCopy, overrides: ['team-finance'] }) },
+    });
+    await within(viewer).findByTestId('attestations-tab');
+    const line = await within(viewer).findByTestId('served-from');
+    expect(line.textContent).toBe('Served from alice-personal. Overrides team-finance.');
+    expect(within(line).getByRole('link', { name: 'team-finance' }).getAttribute('href')).toBe(
+      artifactHref(id, { layer: 'team-finance' }),
+    );
+    expect(within(viewer).queryByTestId('copy-banner')).toBeNull();
+    expect(screen.getByTestId('rail-authorship-link').getAttribute('href')).toBe(
+      `#/artifact/${encodedID}?tab=attestations`,
+    );
+  });
+});
+
+// A row carries the outcome of its latest version and the layer that serves
+// the reader the artifact, and the two marks stand together.
+//
+// Spec: §13.10 (Search, Domain browser)
+describe('the outcome and layer marks of one row', () => {
+  it('draws both marks on a search row, and the layer mark alone on an unchecked row', async () => {
+    stubRegistry({
+      '/v1/ui/session': { body: posture },
+      '/v1/search_artifacts': {
+        body: {
+          total_matched: 2,
+          results: [
+            {
+              id,
+              type: 'skill',
+              version: '1.3.0',
+              layer: 'alice-personal',
+              attestation_outcome: { outcome: 'failed', failure: { code: 'attestation.unsigned' } },
+              score: 2,
+            },
+            { id: 'finance/ap/match-po', type: 'skill', version: '2.0.1', layer: 'team-finance', score: 1 },
+          ],
+        },
+      },
+      '/v1/usage': usageEmpty,
+    });
+    window.location.hash = searchHref('pay invoice');
+    render(<App />);
+    const surface = await screen.findByLabelText('Search');
+    await within(surface).findAllByTestId('row-layer');
+    const rows = within(surface).getAllByRole('listitem').filter((row) => row.classList.contains('artifact-row'));
+    expect(within(rows[0]).getByTestId('row-outcome').textContent).toContain('Failed');
+    expect(within(rows[0]).getByTestId('row-layer').textContent).toBe('from alice-personal');
+    expect(within(rows[1]).queryByTestId('row-outcome')).toBeNull();
+    expect(within(rows[1]).getByTestId('row-layer').textContent).toBe('from team-finance');
+  });
+
+  it('draws both marks on a row of the compact domain table', async () => {
+    stubRegistry({
+      '/v1/ui/session': { body: posture },
+      '/v1/load_domain': {
+        body: {
+          path: 'platform',
+          subdomains: Array.from({ length: 24 }, (_, i) => ({ path: `platform/d${String(i)}`, name: `d${String(i)}` })),
+          notable: [
+            { id: 'platform/lint', type: 'rule', version: '1.0.0', layer: 'team-platform', attestation_outcome: { outcome: 'verified' } },
+            { id: 'platform/triage', type: 'skill', version: '1.0.0' },
+          ],
+        },
+      },
+      '/v1/usage': usageEmpty,
+    });
+    window.location.hash = domainHref('platform');
+    render(<App />);
+    const browser = await screen.findByLabelText('Domain browser');
+    const table = within(browser).getByRole('table', { name: 'Artifacts' });
+    const rows = within(table).getAllByRole('row').slice(1);
+    const lint = rows.find((row) => row.textContent?.includes('lint'));
+    expect(lint).toBeDefined();
+    expect(within(lint!).getByTestId('row-outcome')).toBeTruthy();
+    expect(within(lint!).getByTestId('row-layer').textContent).toBe('from team-platform');
+  });
+});

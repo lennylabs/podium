@@ -423,3 +423,28 @@ func TestLayerUpdate_ExpectedRequirementsOnTheLastAttempt(t *testing.T) {
 		t.Errorf("update across four conflicts and a requirement change:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// Spec: §7.3.1 (Concurrent writes of a layer), §4.7.11 (Mark reset) — an
+// update that carries the mark reset is a guarded write: when another
+// writer's update lands between its read and its write, neither the policy
+// nor the reset is stored, and the update reads the layer again and applies
+// itself, the reset included, to the fresh values. The other writer's ref
+// stays, the update's member is stored, the mark is cleared, and the reset is
+// recorded once.
+func TestLayerUpdate_MarkResetReappliesAfterAnotherWrite(t *testing.T) {
+	t.Parallel()
+	mem, serve := concurrentFixture(t)
+	seedRecord(t, mem, "team", "aaa")
+	st := &interleavedStore{Store: mem, on: "get", hooks: []func(){otherWrite(t, mem, "team", "release")}}
+	ts := serve(st)
+	code, body := doAs(t, http.MethodPut, ts.URL+"/v1/layers/update?id=team", "admin",
+		map[string]any{"reset_attestation_mark": true, "force_push_policy": "strict"})
+	cfg, err := mem.GetLayerConfig(context.Background(), "t", "team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fmt.Sprintf("status=%d ref=%s force_push_policy=%s mark=%v commit=%s", code, cfg.Ref, cfg.ForcePushPolicy, cfg.Mark, cfg.Commit)
+	if want := "status=200 ref=release force_push_policy=strict mark=<nil> commit="; got != want {
+		t.Errorf("reset across another write:\n%s\nwant:\n%s\nbody: %s", got, want, body)
+	}
+}
