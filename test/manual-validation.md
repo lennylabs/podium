@@ -8690,11 +8690,13 @@ what a CI step gates on.
    cmp "$WORK/overlay/shared/clash/ARTIFACT.md" "$WORK/fs/shared/clash/ARTIFACT.md" && echo same
    ```
 
-   **Expect.** `exit=0`, an empty `$WORK/err6.txt`, and `same`: the
-   materialized file is byte-for-byte the overlay's authored `ARTIFACT.md`,
-   including its `extends: shared/clash` line. A `rejected:` line, a
-   warning, or a non-zero exit means the §6.4 exception applies an ingest
-   rule to the overlay.
+   **Expect.** `exit=0`, `same`, and one line in `$WORK/err6.txt`,
+   `shared/clash: served from overlay (was org-defaults)`. The line reports
+   that the overlay replaced the copy step 5 materialized from
+   `org-defaults`. `same` means the materialized file is byte-for-byte the
+   overlay's authored `ARTIFACT.md`, including its `extends: shared/clash`
+   line. A `rejected:` line, a warning, or a non-zero exit means the §6.4
+   exception applies an ingest rule to the overlay.
 
 **Cleanup.** `kill "$SRV"` and `rm -rf "$WORK"`.
 
