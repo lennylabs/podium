@@ -11,7 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/core"
 	"github.com/lennylabs/podium/pkg/store"
@@ -37,6 +39,8 @@ type lcFixture struct {
 	st   store.Store
 	dirs map[string]string
 	cfgs map[string]store.LayerConfig
+	// clock is the reingest endpoint's clock; nil is the wall clock.
+	clock clock.Clock
 }
 
 // lcStores returns a fresh memory store and a fresh SQLite store.
@@ -101,7 +105,7 @@ func (f *lcFixture) reingest(t *testing.T, layerID string, caller layer.Identity
 		t.Fatalf("PutLayerConfig(%s): %v", layerID, err)
 	}
 	f.cfgs[layerID] = cfg
-	status, body := layerWritePost(t, newLayerWriteEndpoint(t, f.st, caller), "/v1/layers/reingest?id="+layerID, nil)
+	status, body := layerWritePost(t, newLayerWriteEndpointAt(t, f.st, caller, f.clock), "/v1/layers/reingest?id="+layerID, nil)
 	if status != http.StatusOK {
 		t.Fatalf("reingest %s: status %d: %s", layerID, status, body)
 	}
@@ -254,7 +258,9 @@ func TestLayerCopies_RestoredLayerServesItsCopyAgain(t *testing.T) {
 // response is byte-identical whether no other layer holds his IDs or another
 // copy of each is in an admin-defined layer he sees, in one he does not see,
 // served, soft-deleted, or at his own version, or in another user's layer,
-// and it names none of those layers.
+// and it names none of those layers. The two runs answer at instants on
+// either side of a second boundary, so the comparison holds whenever a run
+// answers, and each answer's queued_at is checked against its own clock.
 func TestLayerCopies_ReingestAnswerReadsTheSame(t *testing.T) {
 	bobTree := map[string]string{
 		"a/visible": rcArtifact("agent", "1.0.0", "", ""),
@@ -262,8 +268,9 @@ func TestLayerCopies_ReingestAnswerReadsTheSame(t *testing.T) {
 		"c/user":    rcArtifact("agent", "1.0.0", "", ""),
 		"d/removed": rcArtifact("agent", "1.0.0", "", ""),
 	}
-	answer := func(t *testing.T, st store.Store, others bool) string {
+	answer := func(t *testing.T, st store.Store, others bool, at time.Time) string {
 		f := lcSetup(t, st)
+		f.clock = clock.NewFrozen(at)
 		if others {
 			f.reingest(t, "org", lcRoot, map[string]string{"a/visible": rcArtifact("agent", "1.0.0", "", "tags: [org]\n")})
 			f.reingest(t, "fin", lcRoot, map[string]string{"b/hidden": rcArtifact("agent", "2.0.0", "", ""), "d/removed": rcArtifact("agent", "1.0.0", "", "tags: [fin]\n")})
@@ -276,12 +283,14 @@ func TestLayerCopies_ReingestAnswerReadsTheSame(t *testing.T) {
 				t.Errorf("bob's response names layer %q: %s", l, body)
 			}
 		}
-		return lcScrubTrace(body)
+		return lcScrubQueuedAt(t, lcScrubTrace(body), at)
 	}
+	before := time.Date(2026, 12, 2, 10, 0, 0, 900_000_000, time.UTC)
+	after := before.Add(200 * time.Millisecond)
 	for name := range lcStores(t) {
 		t.Run(name, func(t *testing.T) {
-			without := answer(t, lcStores(t)[name], false)
-			with := answer(t, lcStores(t)[name], true)
+			without := answer(t, lcStores(t)[name], false, before)
+			with := answer(t, lcStores(t)[name], true, after)
 			if without != with {
 				t.Errorf("another layer's rows changed bob's answer:\n--- without\n%s\n--- with\n%s", without, with)
 			}
@@ -290,6 +299,26 @@ func TestLayerCopies_ReingestAnswerReadsTheSame(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lcScrubQueuedAt checks that the answer's queued_at is the endpoint clock's
+// instant in RFC 3339 form and removes it, so a comparison of two answers
+// does not depend on when each run answered.
+func lcScrubQueuedAt(t *testing.T, body string, at time.Time) string {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	if got, want := m["queued_at"], at.UTC().Format(time.RFC3339); got != want {
+		t.Errorf("queued_at = %v, want %q", got, want)
+	}
+	delete(m, "queued_at")
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	return string(out)
 }
 
 // lcScrubTrace removes the response members that differ between two runs
