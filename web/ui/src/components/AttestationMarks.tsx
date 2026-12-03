@@ -1,8 +1,8 @@
-// The attestation marks: the outcome badge and its short form, the trust
+// The attestation marks: the outcome badge, the row outcome mark, the trust
 // mode, and the failure statement. The outcome badge is the only filled mark
 // the attestation design draws. Everything around it, such as the attestation
-// lines of the viewer's Authorship section and the layer panel's Trust
-// column, takes its structure from type, spacing, and hairlines, so the
+// lines of the viewer's Attestations tab and the layer panel's Trust column,
+// takes its structure from type, spacing, and hairlines, so the
 // outcome is the one thing that reads as a box. The trust mode is plain mono
 // text with a state dot, so a column of layers reads as text rather than as a
 // column of pills, and a failure is a sentence with its code under it rather
@@ -18,6 +18,7 @@ import type { ReactNode } from 'react';
 
 import type { AttestationOutcome } from '../api';
 import { bounded, escapeControls, failureSentence } from '../attestation';
+import { TooltipButton } from './Tooltip';
 
 /** OutcomeName is the outcome a badge states. `not_evaluated` is the outcome
  * of a response that carries no `attestation_outcome` member (§7.2). */
@@ -47,6 +48,14 @@ const shortText: Record<OutcomeName, string> = {
   not_evaluated: 'Not checked',
 };
 
+// The rail's form keeps the full form's glyph and its words for a failure
+// and an unchecked version, and states a verification in the row's words.
+const railText: Record<OutcomeName, string> = {
+  verified: 'Verified at ingest',
+  failed: 'Attestation failed',
+  not_evaluated: 'Not checked',
+};
+
 // The glyph leads the full form so the outcome reads before its words do. It
 // is hidden from assistive technology, which reads the words.
 const glyph: Record<OutcomeName, string> = {
@@ -63,54 +72,126 @@ const glyph: Record<OutcomeName, string> = {
  *
  * Spec: §13.10, §7.2
  */
-export function OutcomeBadge({ outcome, short = false }: { outcome: OutcomeName; short?: boolean }) {
+export function OutcomeBadge({
+  outcome,
+  short = false,
+  rail = false,
+}: {
+  outcome: OutcomeName;
+  short?: boolean;
+  /** rail is the form the viewer's rail draws: the glyph and the shorter
+   * words of a verified outcome, which the rail's width holds on one line.
+   * The tab beside it states the outcome in full. */
+  rail?: boolean;
+}) {
   const classes = ['outcome-badge', `outcome-badge-${outcome}`];
   if (short) {
     classes.push('outcome-badge-short');
   }
+  let text = fullText[outcome];
+  if (short) {
+    text = shortText[outcome];
+  } else if (rail) {
+    text = railText[outcome];
+  }
   return (
     <span className={classes.join(' ')} data-outcome={outcome}>
       {!short && <span aria-hidden="true">{glyph[outcome]}</span>}
-      {short ? shortText[outcome] : fullText[outcome]}
+      {text}
     </span>
   );
 }
 
 /**
  * RowOutcome is the outcome mark of an artifact row in a list: the search
- * results and the domain browser's rows, which read the outcome from the
- * result or the notable entry. It draws the short badge for a verified or a
- * failed outcome and nothing for an unchecked one, because a list where most
- * rows carry "Not checked" buries the two outcomes a reader scans for.
+ * results, the domain browser's rows, the curated rows, and the compact
+ * table, which read the outcome from the result or the notable entry. A
+ * verified outcome is a shield holding a tick, and a failed one a shield
+ * holding a cross followed by the word "Failed", so the two differ in shape
+ * and in text as well as in colour, and a failure stands out in a list of
+ * verified rows while the common case stays quiet. An unchecked version
+ * draws nothing, because a list where most rows carry "Not checked" buries
+ * the two outcomes a reader scans for.
  *
- * The short form drops the word that says what was checked, so the full form
- * is on the mark's title and leads it for assistive technology. A failed
- * outcome adds the sentence of its failure and its code to the title; the
- * artifact viewer states them in full, linked to the troubleshooting page.
+ * The mark is a control in the focus order whose accessible name is the
+ * outcome, and its tooltip, which is its accessible description, says what
+ * the outcome means. The tooltip's bold head repeats the name for the eye and
+ * stands outside the description, so a screen reader hears the outcome once
+ * and then its sentence: for a verified outcome, that the registry checked the
+ * version at ingest, and for a failed one the sentence of the failure and
+ * its code. The artifact viewer's Attestations tab states them in full,
+ * linked to the troubleshooting page. The code comes from the registry, so it
+ * is escaped, bounded, and isolated as every other served value is.
  *
- * Spec: §13.10, §7.2
+ * Spec: §13.10 (Search, Domain browser), §7.2
  */
 export function RowOutcome({ outcome }: { outcome: AttestationOutcome | undefined }) {
   const name = outcomeName(outcome?.outcome);
   if (name === 'not_evaluated') {
     return null;
   }
-  const failure = outcome?.failure;
-  const title =
-    name === 'failed'
-      ? [
-          fullText.failed,
-          failureSentence(failure?.code ?? '', failure?.constraint ?? ''),
-          failure?.code === undefined || failure.code === '' ? '' : escapeControls(failure.code),
-        ]
-          .filter((part) => part !== '')
-          .join('\n')
-      : fullText.verified;
+  if (name === 'verified') {
+    return (
+      <TooltipButton
+        className="outcome-mark outcome-mark-verified"
+        label={shortText.verified}
+        testID="row-outcome"
+        head={shortText.verified}
+        description="The registry checked this version against its layer’s trust policy when it ingested it."
+      >
+        <ShieldMark kind="verified" />
+      </TooltipButton>
+    );
+  }
+  const code = outcome?.failure?.code ?? '';
   return (
-    <span className="row-outcome" title={title} data-testid="row-outcome">
-      <span className="assistive-only">Attestation: </span>
-      <OutcomeBadge outcome={name} short />
-    </span>
+    <TooltipButton
+      className="outcome-mark outcome-mark-failed"
+      label={fullText.failed}
+      testID="row-outcome"
+      head={fullText.failed}
+      description={
+        <>
+          {failureSentence(code, outcome?.failure?.constraint ?? '')}
+          {code !== '' && (
+            <>
+              {' '}
+              <BoundedValue text={code} className="mono tooltip-code" />
+            </>
+          )}
+        </>
+      }
+    >
+      <ShieldMark kind="failed" />
+      <span className="outcome-mark-word" aria-hidden="true">
+        {shortText.failed}
+      </span>
+    </TooltipButton>
+  );
+}
+
+/** ShieldMark is the shield a row's outcome mark draws, holding a tick for a
+ * verified outcome and a cross for a failed one. It is drawn rather than
+ * typed, takes its colour from the mark, and is hidden from assistive
+ * technology, which reads the mark's name. */
+function ShieldMark({ kind }: { kind: 'verified' | 'failed' }) {
+  return (
+    <svg
+      className="outcome-shield"
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinejoin="round"
+      strokeLinecap="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M8 1.5 13.5 3.5v4c0 3.4-2.3 5.9-5.5 7-3.2-1.1-5.5-3.6-5.5-7v-4Z" />
+      {kind === 'verified' ? <path d="m5.6 8 1.7 1.7 3.2-3.4" /> : <path d="m6.2 6.2 3.6 3.6m0-3.6-3.6 3.6" />}
+    </svg>
   );
 }
 
@@ -179,7 +260,7 @@ export function TrustModeMark({ mode, testID = 'trust-mode' }: { mode: string | 
  * such as a failed outcome served without its failure object, states the
  * sentence alone.
  *
- * The artifact viewer's Authorship section, the layer panel's trust detail,
+ * The artifact viewer's Attestations tab, the layer panel's trust detail,
  * and its reingest result all draw a failure through it, so the three state
  * one failure the same way. The layer dialogs' Trust section draws a refused
  * policy through it too, and passes `sentence` with the refusal's own text,

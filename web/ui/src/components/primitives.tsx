@@ -946,14 +946,40 @@ export function TabStrip<Name extends string>({
   open,
   onOpen,
   children,
+  revealKey = '',
 }: {
   label: string;
   tabs: { name: Name; label: string; count?: string; countTone?: TabCountTone }[];
   open: Name;
   onOpen: (name: Name) => void;
   children: ReactNode;
+  /** revealKey names what the strip's page shows, such as an artifact at a
+   * version. A move to another one with the same tab open scrolls the strip
+   * to that tab again, which a reader who scrolled the strip by hand would
+   * otherwise find out of view. */
+  revealKey?: string;
 }) {
   const prefix = useId();
+  // The strip scrolls inside itself where it is wider than its column, so the
+  // open tab is scrolled into view when the strip mounts, whenever another
+  // tab opens, and whenever the page moves to what another revealKey names: a tab named by the address, such as the viewer's last one,
+  // would otherwise open out of view on a phone. Only the strip scrolls, so
+  // the page does not move.
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const list = strip.current;
+    const tab = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (list === null || list === undefined || tab === null || tab === undefined) {
+      return;
+    }
+    const left = tab.offsetLeft - list.offsetLeft;
+    const right = left + tab.offsetWidth;
+    if (left < list.scrollLeft) {
+      list.scrollLeft = left;
+    } else if (right > list.scrollLeft + list.clientWidth) {
+      list.scrollLeft = right - list.clientWidth;
+    }
+  }, [open, revealKey]);
   const onArrow = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const at = tabs.findIndex((entry) => entry.name === open);
     let next = at;
@@ -981,7 +1007,7 @@ export function TabStrip<Name extends string>({
   };
   return (
     <>
-      <div className="tabs" role="tablist" aria-label={label} onKeyDown={onArrow}>
+      <div ref={strip} className="tabs" role="tablist" aria-label={label} onKeyDown={onArrow}>
         {tabs.map((entry) => (
           <button
             key={entry.name}

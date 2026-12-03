@@ -192,11 +192,11 @@ of them carry design consequences:
 - An entry carries the attestation outcome the registry serves for the
   artifact's latest version, absent when the registry has not evaluated it
   (`ArtifactDescriptor.AttestationOutcome` in `pkg/registry/server/server.go`,
-  §7.2). A row draws the short outcome badge for a verified or a failed
-  outcome and nothing for an unchecked one, the same mark the search results
-  draw. The compact table carries it beside the identifier rather than in a
-  column of its own, because most rows of an unsigned catalog would leave such
-  a column empty.
+  §7.2). A row draws the outcome mark for a verified or a failed outcome and
+  nothing for an unchecked one, the same mark the search results draw, on the
+  listing rows, the curated rows, and the compact table. The compact table
+  carries it beside the identifier rather than in a column of its own, because
+  most rows of an unsigned catalog would leave such a column empty.
 
 The directory hierarchy nests to arbitrary depth, and one response does not. The
 rendered subtree is capped by the configured depth ceiling and trimmed further to
@@ -243,7 +243,24 @@ the artifact's frontmatter. Two of those drive design decisions:
   unclassified state.
 
 Each result carries the same attestation outcome member a domain entry carries,
-and draws the same short badge. The endpoint also takes an outcome filter
+and draws the same outcome mark after its version. A verified outcome is a
+16px shield holding a tick in the ok tone, and a failed outcome a shield
+holding a cross followed by the word "Failed" in the danger tone, so the two
+differ in shape and in text as well as in colour, and a failure stands out in
+a list of verified rows while the common case stays quiet. The mark is a
+control in the focus order whose name is the outcome. Its explanation is a
+tooltip drawn by the page rather than the browser's title, which opens late,
+never from the keyboard or on a phone, and states no accessible description:
+it opens on hover, on focus, and on a tap. It closes on Escape, on a second
+tap, when another mark's tooltip opens, when its mark scrolls out of view,
+under the page's top bar or past the bottom of the viewport, and when the
+pointer is over neither the mark nor the tooltip and the mark does not hold the
+focus. One tooltip is open at a time, and an open tooltip never covers the top
+bar. A tooltip closed because another opened or its mark left the view opens
+again on the next hover or focus of its mark. The sentence under its bold head
+is the mark's accessible description, with the head left out so the name is
+not read twice. It is set against the viewport, so a list or a table that
+clips its overflow does not clip it. The endpoint also takes an outcome filter
 (§7.2, documented under `search_artifacts` in `docs/reference/http-api.md`),
 which the surface offers as a "Verified only" switch beside the query field.
 The filter runs in the registry before ranking and the cap, so the match count
@@ -284,6 +301,32 @@ node in a graph and the viewer is where that graph becomes navigable. Those
 edges are served by their own endpoint rather than by the artifact response
 (`handleDependents` in `pkg/registry/server/server.go`), so the graph arrives on a
 second request and the design needs a state for an artifact that has no edges.
+
+The attestation members, `package_digest`, and the outcome the registry serves
+are drawn in an Attestations tab beside the other tabs, and the rail keeps a
+short Authorship section that links to it. The tab has the content column's
+width, so a key identifier and the package digest are drawn whole, and a
+predicate type URI is drawn up to the 96-character bound every served value
+takes, and the rail states only what a reader scans for: the outcome,
+one line naming the signer or the failure, and the link. The address names the
+open tab after the version, so a link opens the tab, and a move to another
+version keeps it. A tab change replaces the history entry and is not the
+entry of a surface, so focus stays on the tab and nothing is announced, and an
+address naming a tab the page does not show is rewritten to the tab shown. The
+tab strip scrolls inside itself where it is wider than the column, and the
+open tab is scrolled into view, again after a move to another artifact or
+version. The strip leaves room for the tabs' focus ring. The tab is present
+under every outcome and states "Not checked" alone for an unchecked version,
+and the rail then carries no link.
+The tab leads with the outcome and the layer whose policy it was checked
+against, lists each attestation with its type, verdict, signed time, and bundle
+download, draws a key signer as a "signing key" row and a certificate signer as
+a disclosure of its issuer and identity, and closes with the package digest
+and the `podium verify` command in a box with its copy control at the top
+right. Every signer identity and predicate type either place draws is escaped,
+bounded, and isolated, as on the layer panel's trust detail. The browser
+verifies nothing, so the verified outcome names the registry as the party that
+verified it.
 
 Three cases the design must handle explicitly. The first is an artifact whose body
 arrives as a presigned URL with the inline body empty, which the registry does for

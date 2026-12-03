@@ -2510,3 +2510,79 @@ describe("after the browser review of the attestation surfaces", () => {
     expect(ruleText(".visibility-edit")).toContain("margin-bottom: 22px");
   });
 });
+
+// The Attestations tab, the rail's short Authorship section, and the row
+// outcome marks. jsdom performs no layout, so each case pins the declarations
+// that produce the drawn result, which was checked in a browser at 1280px and
+// 375px in both themes.
+describe("the attestation tab, the rail section, and the row marks", () => {
+  // Spec: §13.10 (Search). The two outcomes differ in colour as well as in
+  // shape and text: the verified mark takes the ok tone and the failed one
+  // the danger tone, and the mark is a control with a focus ring.
+  it("colours the row marks by outcome and rings a focused mark", () => {
+    expect(ruleText(".outcome-mark-verified")).toContain("color: var(--ok)");
+    expect(ruleText(".outcome-mark-failed")).toContain("color: var(--danger)");
+    expect(ruleText(".outcome-mark:focus-visible")).toContain("outline: 2px solid var(--link)");
+  });
+
+  // The tooltip is set against the viewport, so a list or a table that clips
+  // its overflow does not clip it, and it holds its place in the document
+  // while hidden because it is the mark's accessible description.
+  it("sets the tooltip against the viewport and hides it until opened", () => {
+    const tip = ruleText(".tooltip");
+    expect(tip).toContain("position: fixed");
+    expect(tip).toContain("visibility: hidden");
+    expect(tip).toContain("max-width: min(300px, calc(100vw - 16px))");
+    expect(ruleText(".tooltip[data-open]")).toContain("visibility: visible");
+  });
+
+  it("draws the command as a padded box that wraps inside itself", () => {
+    const box = ruleText(".attest-command");
+    expect(box).toContain("padding: 10px 10px 10px 12px");
+    expect(box).toContain("align-items: flex-start");
+    expect(ruleText(".attest-command > code")).toContain("overflow-wrap: anywhere");
+  });
+
+  it("lays the tab's facts in a label column and a value column that breaks anywhere", () => {
+    expect(ruleText(".attest-facts")).toContain("grid-template-columns: 110px minmax(0, 1fr)");
+    expect(ruleText(".attest-facts dd")).toContain("overflow-wrap: anywhere");
+  });
+
+  it("stands each label over its value on a phone", () => {
+    expect(mediaRule("(max-width: 600px)", ".attest-facts")).toContain("grid-template-columns: minmax(0, 1fr)");
+  });
+
+  // At a phone's width the viewer's five tabs reach about 520px. The strip
+  // scrolls inside itself, so the page does not scroll sideways, and each
+  // tab keeps its label on one line.
+  it("scrolls a tab strip inside itself rather than widening the page", () => {
+    const strip = ruleText(".tabs");
+    expect(strip).toContain("overflow-x: auto");
+    expect(strip).toContain("overflow-y: hidden");
+    const tab = ruleText(".tab");
+    expect(tab).toContain("flex: none");
+    expect(tab).toContain("white-space: nowrap");
+  });
+
+  // A scrolling strip clips what its tabs draw outside it, and the 3px focus
+  // ring of a tab is drawn outside the tab. The strip carries 3px of padding
+  // for it and gives the padding back in its margins, so the tabs stand where
+  // they stood, in the viewer and in the reingest report alike, and the
+  // hairline is a background line at the tabs' bottom edge.
+  it("leaves room in a tab strip for the tabs' focus ring without moving the tabs", () => {
+    const strip = ruleText(".tabs");
+    expect(strip).toContain("padding: 3px");
+    expect(strip).toContain("margin: 15px -3px 12px");
+    expect(strip).not.toContain("border-bottom");
+    expect(strip).toMatch(/background: linear-gradient\(var\(--bd\), var\(--bd\)\)/);
+    expect(strip).toContain("bottom 2px");
+    expect(ruleText(":focus-visible")).toContain("box-shadow: 0 0 0 3px");
+    expect(ruleText(".ingest-report .tabs")).toContain("margin: -3px");
+  });
+
+  it("clips a certificate signer's line at the rail's edge", () => {
+    const line = ruleText(".rail-signer-line");
+    expect(line).toContain("text-overflow: ellipsis");
+    expect(line).toContain("white-space: nowrap");
+  });
+});
