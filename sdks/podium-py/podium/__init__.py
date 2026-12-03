@@ -5,6 +5,7 @@ from ._oauth import DeviceCodeError, PendingLogin, Tokens
 from .client import (
     BatchResult,
     Client,
+    ClientVersionUnsupported,
     LoadedArtifact,
     MaterializeError,
     RegistryError,
@@ -24,6 +25,7 @@ __all__ = [
     "AttestationWarning",
     "BatchResult",
     "Client",
+    "ClientVersionUnsupported",
     "DeviceCodeError",
     "LoadedArtifact",
     "MaterializeError",

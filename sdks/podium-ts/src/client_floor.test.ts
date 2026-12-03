@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+
+import { Client, ClientVersionUnsupported, RegistryError, registryErrorFromEnvelope } from "./index";
+import { renderFloorMessage } from "./errors.js";
+import { isolateVerification } from "./test_support.js";
+
+isolateVerification();
+
+const refusal = {
+  code: "registry.client_version_unsupported",
+  message: "Your current version (0.7.0) is no longer supported. Please update podium.",
+  details: { client: "sdk", version: "0.7.0", minimum: "0.8.0" },
+  retryable: false,
+  suggested_action: "Update the client to version 0.8.0 or later.",
+};
+
+describe("client version floor (§7.2.3)", () => {
+  // spec: §7.2.3, §7.6 — a refused request rejects with
+  // ClientVersionUnsupported, a RegistryError carrying the message, the
+  // details, and the suggested action; its message is the notice alone.
+  it("raises ClientVersionUnsupported for a refusal", async () => {
+    const fetcher: typeof fetch = async () => new Response(JSON.stringify(refusal), { status: 400 });
+    const c = new Client({ registry: "http://reg", fetcher });
+    const err = await c.searchArtifacts("variance").then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ClientVersionUnsupported);
+    expect(err).toBeInstanceOf(RegistryError);
+    const e = err as ClientVersionUnsupported;
+    expect(e.code).toBe("registry.client_version_unsupported");
+    expect(e.message).toBe(refusal.message);
+    expect(e.name).toBe("ClientVersionUnsupported");
+    expect(e.details).toEqual(refusal.details);
+    expect(e.suggestedAction).toBe(refusal.suggested_action);
+    expect(e.retryable).toBe(false);
+  });
+
+  // spec: §7.2.3 — the message is rendered whatever the registry sends:
+  // control characters removed and invalid UTF-8 replaced.
+  it("renders the message it receives", async () => {
+    const body = new Uint8Array([
+      ...new TextEncoder().encode('{"code":"registry.client_version_unsupported","message":"\\u001b[2JUpdate\\u009b31m '),
+      0xff,
+      ...new TextEncoder().encode(' podium.\\r\\n"}'),
+    ]);
+    const fetcher: typeof fetch = async () => new Response(body, { status: 400 });
+    const c = new Client({ registry: "http://reg", fetcher });
+    await expect(c.loadDomain("finance")).rejects.toThrow(/^\[2JUpdate31m \uFFFD podium\.$/);
+  });
+
+  // spec: §7.2.3 — an empty result becomes the code, a lone surrogate is
+  // replaced, and the rendered message keeps 1024 code points.
+  it("bounds the rendered message", () => {
+    expect(renderFloorMessage("\u001b\u0000\u007f")).toBe("registry.client_version_unsupported");
+    expect(renderFloorMessage(undefined)).toBe("registry.client_version_unsupported");
+    expect(renderFloorMessage("a\ud800b")).toBe("a\uFFFDb");
+    expect(Array.from(renderFloorMessage("é".repeat(2000)))).toHaveLength(1024);
+    expect(renderFloorMessage("café «ok» {version}")).toBe("café «ok» {version}");
+  });
+
+  // spec: §6.10 — another code keeps mapping to the base error.
+  it("maps only the floor code to ClientVersionUnsupported", () => {
+    expect(registryErrorFromEnvelope({ code: "registry.invalid_argument", message: "x" })).not.toBeInstanceOf(
+      ClientVersionUnsupported,
+    );
+    const bare = registryErrorFromEnvelope({ code: "registry.client_version_unsupported" });
+    expect(bare).toBeInstanceOf(ClientVersionUnsupported);
+    expect(bare.message).toBe("registry.client_version_unsupported");
+    expect(bare.suggestedAction).toBe("");
+  });
+});

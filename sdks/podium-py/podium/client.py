@@ -75,10 +75,72 @@ class RegistryReadOnly(RegistryError):
     """
 
 
+# spec: §6.10, §7.2.3 — the client version floor's refusal code.
+CODE_CLIENT_VERSION_UNSUPPORTED = "registry.client_version_unsupported"
+
+# spec: §7.2.3 — the number of code points a client keeps of a rendered
+# refusal message.
+_MAX_RENDERED_CODE_POINTS = 1024
+
+
+def _render_floor_message(message: Any) -> str:
+    """Render a §7.2.3 refusal message for display.
+
+    Invalid UTF-8 (a lone surrogate in a decoded str) is replaced with U+FFFD,
+    every control character (Unicode general category Cc) is removed, and the
+    first 1024 code points are kept, so the message cannot carry a terminal
+    escape sequence. An empty result is replaced by the code.
+    """
+    if not isinstance(message, str):
+        message = ""
+    message = message.encode("utf-8", "surrogatepass").decode("utf-8", "replace")
+    kept = "".join(ch for ch in message if not _is_control(ch))[:_MAX_RENDERED_CODE_POINTS]
+    return kept or CODE_CLIENT_VERSION_UNSUPPORTED
+
+
+def _is_control(ch: str) -> bool:
+    """Report whether ch is in the Unicode general category Cc."""
+    o = ord(ch)
+    return o < 0x20 or 0x7F <= o <= 0x9F
+
+
+class ClientVersionUnsupported(RegistryError):
+    """Raised when the registry refuses this SDK release as older than its
+    minimum version (the §6.10 ``registry.client_version_unsupported`` code,
+    §7.2.3).
+
+    It is a subclass of :class:`RegistryError`. ``message`` is the rendered
+    refusal message, ``details`` carries ``client``, ``version``, and
+    ``minimum``, and the string form is the message alone, so a program that
+    prints the error shows the upgrade notice.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        retryable: bool = False,
+        *,
+        details: dict[str, Any] | None = None,
+        suggested_action: str = "",
+    ) -> None:
+        super().__init__(
+            CODE_CLIENT_VERSION_UNSUPPORTED,
+            message,
+            retryable,
+            details=details,
+            suggested_action=suggested_action,
+        )
+        self.args = (message,)
+
+    def __str__(self) -> str:
+        return self.message
+
+
 def _registry_error_from_envelope(envelope: dict) -> RegistryError:
     """Build the §6.10 error for a structured envelope, choosing the most
     specific subclass for the code. ``registry.read_only`` (§13.2.1) maps
-    to :class:`RegistryReadOnly`; every other code maps to the base
+    to :class:`RegistryReadOnly`, ``registry.client_version_unsupported``
+    (§7.2.3) to :class:`ClientVersionUnsupported`; every other code maps to the base
     :class:`RegistryError`.
     """
     code = envelope.get("code", "registry.unknown")
@@ -89,6 +151,13 @@ def _registry_error_from_envelope(envelope: dict) -> RegistryError:
     raw_details = envelope.get("details")
     details = raw_details if isinstance(raw_details, dict) else {}
     suggested_action = envelope.get("suggested_action") or ""
+    if code == CODE_CLIENT_VERSION_UNSUPPORTED:
+        return ClientVersionUnsupported(
+            _render_floor_message(message),
+            retryable=retryable,
+            details=details,
+            suggested_action=_render_floor_message(suggested_action) if suggested_action else "",
+        )
     if code == "registry.read_only":
         return RegistryReadOnly(
             code,
@@ -1898,7 +1967,10 @@ class Client:
 
     def _raise_from_http_error(self, exc: urllib.error.HTTPError) -> None:
         try:
-            envelope = json.loads(exc.read())
+            # spec: §7.2.3 — invalid UTF-8 in an envelope is replaced rather
+            # than failing the decode, so a refusal message with a bad byte
+            # still reaches the caller as a ClientVersionUnsupported.
+            envelope = json.loads(exc.read().decode("utf-8", "replace"))
         except Exception:
             raise RegistryError("registry.unknown", f"HTTP {exc.code}: {exc.reason}") from exc
         # spec: §13.2.1 / §6.10 — a write rejected with registry.read_only

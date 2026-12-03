@@ -36,10 +36,50 @@ export class RegistryReadOnly extends RegistryError {
   }
 }
 
+// The §6.10 code of a §7.2.3 client version floor refusal.
+export const CODE_CLIENT_VERSION_UNSUPPORTED = "registry.client_version_unsupported";
+
+// spec: §7.2.3 — the number of code points a client keeps of a rendered
+// refusal message.
+const MAX_RENDERED_CODE_POINTS = 1024;
+
+// renderFloorMessage prepares a §7.2.3 refusal message for display: a lone
+// surrogate (what invalid UTF-8 becomes once decoded) is replaced with
+// U+FFFD, every control character (Unicode general category Cc) is removed,
+// and the first 1024 code points are kept, so the message cannot carry a
+// terminal escape sequence. An empty result is replaced by the code.
+//
+// Spec: §7.2.3
+export function renderFloorMessage(message: unknown): string {
+  const text = typeof message === "string" ? message.toWellFormed() : "";
+  const kept = Array.from(text.replace(/\p{Cc}/gu, "")).slice(0, MAX_RENDERED_CODE_POINTS).join("");
+  return kept || CODE_CLIENT_VERSION_UNSUPPORTED;
+}
+
+// ClientVersionUnsupported is thrown when the registry refuses this SDK
+// release as older than its minimum version (§7.2.3). It extends
+// RegistryError, so callers that catch the base error keep working. Its
+// message is the rendered refusal message alone, so a program that prints
+// the error shows the upgrade notice, and details carries client, version,
+// and minimum.
+export class ClientVersionUnsupported extends RegistryError {
+  constructor(
+    message: string,
+    retryable = false,
+    details: Record<string, unknown> = {},
+    suggestedAction = "",
+  ) {
+    super(CODE_CLIENT_VERSION_UNSUPPORTED, message, retryable, details, suggestedAction);
+    this.name = "ClientVersionUnsupported";
+    this.message = message;
+  }
+}
+
 // registryErrorFromEnvelope builds the §6.10 error for a structured
 // envelope, choosing the most specific subclass for the code.
-// registry.read_only (§13.2.1) maps to RegistryReadOnly; every other code
-// maps to the base RegistryError.
+// registry.read_only (§13.2.1) maps to RegistryReadOnly,
+// registry.client_version_unsupported (§7.2.3) to ClientVersionUnsupported,
+// and every other code maps to the base RegistryError.
 export function registryErrorFromEnvelope(env: {
   code?: unknown;
   message?: unknown;
@@ -58,6 +98,14 @@ export function registryErrorFromEnvelope(env: {
       : {};
   const suggestedAction =
     typeof env.suggested_action === "string" ? env.suggested_action : "";
+  if (code === CODE_CLIENT_VERSION_UNSUPPORTED) {
+    return new ClientVersionUnsupported(
+      renderFloorMessage(message),
+      retryable,
+      details,
+      suggestedAction ? renderFloorMessage(suggestedAction) : "",
+    );
+  }
   if (code === "registry.read_only") {
     return new RegistryReadOnly(message, retryable, details, suggestedAction);
   }

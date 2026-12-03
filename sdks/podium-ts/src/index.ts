@@ -21,7 +21,12 @@ import {
   type Verification,
   type VerifyPolicy,
 } from "./delivery.js";
-import { RegistryError, RegistryReadOnly, registryErrorFromEnvelope } from "./errors.js";
+import {
+  ClientVersionUnsupported,
+  RegistryError,
+  RegistryReadOnly,
+  registryErrorFromEnvelope,
+} from "./errors.js";
 import {
   LocalOverlay,
   OverlayRefused,
@@ -85,7 +90,7 @@ import {
 import { loadSigstore } from "./attest/verify.js";
 
 export { DeviceCodeError, PendingLogin, type DeviceCodeErrorReason, type Tokens };
-export { RegistryError, RegistryReadOnly, registryErrorFromEnvelope };
+export { ClientVersionUnsupported, RegistryError, RegistryReadOnly, registryErrorFromEnvelope };
 export { AttestationFailure };
 
 // LoginOptions configures the device-authorization request that startLogin()
