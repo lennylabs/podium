@@ -14,9 +14,15 @@ import (
 var clientHeaderRead = regexp.MustCompile(`\.ParseClientHeader\b|Header\.Get\(\s*audit\.ClientHeader\s*\)`)
 
 // clientHeaderReaders are the module-relative files allowed to read the
-// header outside pkg/audit: the registry's audit metadata builder.
+// header outside pkg/audit: the registry's audit metadata builder, and the
+// §7.2.3 client version floor, which reads the name and version to refuse an
+// old client release before authentication. The floor answers the request
+// itself and hands nothing to a later decision, so it feeds none of the
+// inputs §7.2.2 lists.
 var clientHeaderReaders = map[string]bool{
 	"pkg/registry/server/audit_context.go": true,
+	"pkg/clientfloor/middleware.go":        true,
+	"pkg/clientfloor/policy.go":            true,
 }
 
 // moduleGoFiles enumerates every non-test Go file of the module as a
@@ -51,11 +57,11 @@ func moduleGoFiles(t *testing.T) (root string, files []string) {
 	return root, files
 }
 
-// Spec: §7.2.2, §8.1 — the X-Podium-Client value is advisory and is never an
+// Spec: §7.2.2, §7.2.3, §8.1 — the X-Podium-Client value is advisory and is never an
 // input to authentication, authorization, visibility, quotas, sampling, or
 // tenant selection. The guard pins that structurally: outside pkg/audit, only
-// the registry's audit metadata builder parses or reads the header, so no
-// other path can branch on it.
+// the registry's audit metadata builder and the §7.2.3 version floor parse or
+// read the header, so no other path can branch on it.
 func TestClientHeaderGuard_OnlyTheAuditMetadataReadsTheHeader(t *testing.T) {
 	root, files := moduleGoFiles(t)
 	listed := map[string]bool{}
@@ -78,7 +84,7 @@ func TestClientHeaderGuard_OnlyTheAuditMetadataReadsTheHeader(t *testing.T) {
 			t.Fatalf("read %s: %v", f, err)
 		}
 		if m := clientHeaderRead.Find(src); m != nil {
-			t.Errorf("%s reads the X-Podium-Client header (%s); only pkg/audit and pkg/registry/server/audit_context.go may", f, m)
+			t.Errorf("%s reads the X-Podium-Client header (%s); only pkg/audit, pkg/registry/server/audit_context.go, and the pkg/clientfloor floor may", f, m)
 		}
 	}
 }

@@ -1,0 +1,128 @@
+package clientfloor
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+// Spec: §7.2.3 — a client renders the message by replacing invalid UTF-8,
+// removing every control character, and keeping the first 1024 code points;
+// an empty result becomes the code.
+func TestRenderMessage(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"Update podium.":                  "Update podium.",
+		"\x1b[31mred\x1b[0m\x07":          "[31mred[0m",
+		"a\u009b2Jb\x00c\r\nd\te\x7f":     "a2Jbcde",
+		"bad\xffbyte":                     "bad\uFFFDbyte",
+		"":                                Code,
+		"\x1b\x00":                        Code,
+		"café {version} «ok» \u202e text": "café {version} «ok» \u202e text",
+	}
+	for in, want := range cases {
+		if got := RenderMessage(in); got != want {
+			t.Errorf("RenderMessage(%q) = %q, want %q", in, got, want)
+		}
+	}
+	long := strings.Repeat("é", MaxRenderedCodePoints+50)
+	if got := RenderMessage(long); utf8.RuneCountInString(got) != MaxRenderedCodePoints {
+		t.Errorf("rendered %d code points, want %d", utf8.RuneCountInString(got), MaxRenderedCodePoints)
+	}
+	controls := strings.Repeat("\x1b", 2000) + "ok"
+	if got := RenderMessage(controls); got != "ok" {
+		t.Errorf("RenderMessage(controls then ok) = %q", got)
+	}
+}
+
+// Spec: §7.2.3 — a client identifies the refusal by the code alone.
+func TestParseRefusal(t *testing.T) {
+	t.Parallel()
+	ref, ok := ParseRefusal([]byte(`{"code":"registry.client_version_unsupported","message":"old \u001b[2Jclient","details":{"client":"cli","version":"0.7.0","minimum":"0.8.0"},"suggested_action":"Update."}`))
+	if !ok {
+		t.Fatal("refusal not recognized")
+	}
+	if ref.Message != "old [2Jclient" || ref.Details["minimum"] != "0.8.0" || ref.SuggestedAction != "Update." {
+		t.Errorf("refusal = %+v", ref)
+	}
+	for _, body := range []string{`{"code":"registry.not_found","message":"x"}`, `not json`, ``, `{"message":"x"}`} {
+		if _, ok := ParseRefusal([]byte(body)); ok {
+			t.Errorf("ParseRefusal(%q) recognized a refusal", body)
+		}
+	}
+}
+
+type errBody struct{ read int }
+
+func (e *errBody) Read(p []byte) (int, error) {
+	if e.read > 0 {
+		return 0, errors.New("broken body")
+	}
+	e.read++
+	n := copy(p, `{"code":`)
+	return n, nil
+}
+func (e *errBody) Close() error { return nil }
+
+type fixedRoundTripper struct{ resp *http.Response }
+
+func (f fixedRoundTripper) RoundTrip(*http.Request) (*http.Response, error) { return f.resp, nil }
+
+// Spec: §7.2.3 — the client transport reports a refusal and returns every
+// response with its body intact, a non-refusal 400 and a body that fails to
+// read included.
+func TestTransport(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/refuse":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"code":"registry.client_version_unsupported","message":"update"}`)
+		case "/other400":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"code":"registry.invalid_argument","message":"`+strings.Repeat("x", maxRefusalBody)+`"}`)
+		default:
+			_, _ = io.WriteString(w, `{"code":"registry.client_version_unsupported"}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	var got []string
+	client := &http.Client{Transport: &Transport{OnRefusal: func(r ClientRefusal) { got = append(got, r.Message) }}}
+	for _, path := range []string{"/refuse", "/other400", "/ok"} {
+		resp, err := client.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if !strings.Contains(string(body), `"code"`) || (path == "/other400" && len(body) < maxRefusalBody) {
+			t.Errorf("%s: body not intact (%d bytes)", path, len(body))
+		}
+	}
+	if len(got) != 1 || got[0] != "update" {
+		t.Errorf("refusals reported = %v, want [update]", got)
+	}
+	noHook := &http.Client{Transport: &Transport{}}
+	if resp, err := noHook.Get(srv.URL + "/refuse"); err != nil || resp.StatusCode != 400 {
+		t.Errorf("no hook: %v %v", resp, err)
+	} else {
+		_ = resp.Body.Close()
+	}
+	broken := &Transport{
+		Base:      fixedRoundTripper{&http.Response{StatusCode: 400, Body: &errBody{}}},
+		OnRefusal: func(ClientRefusal) { t.Error("a broken body reported a refusal") },
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://example.invalid", nil)
+	resp, err := broken.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	if b, _ := io.ReadAll(resp.Body); string(b) != `{"code":` {
+		t.Errorf("replayed body = %q", b)
+	}
+	_ = resp.Body.Close()
+}

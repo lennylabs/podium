@@ -37,6 +37,7 @@ import (
 	"github.com/lennylabs/podium/internal/duration"
 	"github.com/lennylabs/podium/internal/repourl"
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/clientfloor"
 	"github.com/lennylabs/podium/pkg/embedding"
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -2269,7 +2270,12 @@ func run(ctx context.Context, stop func()) error {
 	// boot mux registers ahead of the catch-all are identity-dependent too, so
 	// the private cache policy wraps the whole mux rather than srv.Handler()
 	// alone.
-	handler := otelhttp.NewHandler(server.SecurityHeaders(server.PrivateCaching(server.BrowserOriginGate(mux))), "podium-registry",
+	// §7.2.3: the client version floor sits outside the browser-origin
+	// gate and every route the boot mux registers, so it runs before
+	// authentication and tenant routing and a refused request reaches no
+	// handler. It sits inside the security headers and the private cache
+	// policy, so a refusal carries both.
+	handler := otelhttp.NewHandler(server.SecurityHeaders(server.PrivateCaching(cfg.clientFloor.policy.Middleware(server.BrowserOriginGate(mux)))), "podium-registry",
 		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
 			if op := server.OperationName(r.URL.Path); op != "" {
 				return op
@@ -2602,6 +2608,10 @@ type Config struct {
 	// PODIUM_USAGE_FLUSH_INTERVAL, PODIUM_USAGE_RETENTION_DAYS, and
 	// PODIUM_USAGE_MAX_CLIENT_KEYS.
 	usage usageConfig
+	// clientFloor is the §7.2.3 client version floor resolved from the
+	// built-in minimums, PODIUM_CLIENT_MIN_VERSIONS or client_min_versions,
+	// and PODIUM_CLIENT_UPGRADE_MESSAGE or client_upgrade_message.
+	clientFloor clientFloorConfig
 	// shutdown is the §13.12 PODIUM_SHUTDOWN_TIMEOUT shutdown deadline.
 	shutdown shutdownConfig
 	// sessionPins is the §13.12 PODIUM_SESSION_PIN_LIMIT and
@@ -3175,7 +3185,8 @@ func LoadConfig() *Config {
 	// provider, layers, and store settings (§13.12).
 	fileGitFetchTimeout, fileGitFetchDepth := "", ""
 	var fileSigstore yamlSigstore
-	var fileTrustFloor yaml.Node
+	var fileTrustFloor, fileClientMinVersions yaml.Node
+	fileClientUpgradeMessage := ""
 	if y, err := readYAMLConfig(); err != nil {
 		c.configFileErr = err
 	} else {
@@ -3185,8 +3196,11 @@ func LoadConfig() *Config {
 			fileGitFetchDepth = y.GitFetchDepth
 			fileSigstore = y.Sigstore
 			fileTrustFloor = y.TrustFloor
+			fileClientMinVersions = y.ClientMinVersions
+			fileClientUpgradeMessage = y.ClientUpgradeMessage
 		}
 	}
+	c.clientFloor = resolveClientFloor(envValue, fileClientMinVersions, fileClientUpgradeMessage, clientfloor.BuiltinMinimums())
 	c.gitFetch = resolveGitFetchTimeout(envValue(source.FetchTimeoutSetting), fileGitFetchTimeout)
 	c.layerTrust = resolveLayerTrustDefault(envValue(layerTrustDefaultEnv))
 	c.gitFetchDepth = resolveGitFetchDepth(envValue(source.FetchDepthSetting), fileGitFetchDepth)
@@ -3521,6 +3535,9 @@ func (c *Config) validate() error {
 	}
 	if c.usage.err != nil {
 		return c.usage.err
+	}
+	if c.clientFloor.err != nil {
+		return c.clientFloor.err
 	}
 	if c.gitFetch.err != nil {
 		return c.gitFetch.err

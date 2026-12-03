@@ -82,6 +82,14 @@ type yamlConfig struct {
 	// a single-tenant registry. It is kept as a node, so LoadConfig refuses a
 	// key the floor does not define. PODIUM_LAYER_TRUST_FLOOR_FILE wins.
 	TrustFloor yaml.Node `yaml:"trust_floor,omitempty"`
+	// ClientMinVersions is the §13.12 client_min_versions key: the §7.2.3
+	// operator minimum of each client name. It is kept as a node, so
+	// resolveClientFloor refuses a value that is not a string.
+	// PODIUM_CLIENT_MIN_VERSIONS replaces it whole.
+	ClientMinVersions yaml.Node `yaml:"client_min_versions,omitempty"`
+	// ClientUpgradeMessage is the §13.12 client_upgrade_message key, the
+	// §7.2.3 refusal message. PODIUM_CLIENT_UPGRADE_MESSAGE wins.
+	ClientUpgradeMessage string `yaml:"client_upgrade_message,omitempty"`
 }
 
 // yamlFreezeWindow is one §4.7.2 freeze window in the `freeze_windows:` list.

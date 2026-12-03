@@ -281,6 +281,8 @@ var exemptEnvs = map[string]string{
 	"PODIUM_SHUTDOWN_TIMEOUT":                    exemptOwnResolver,
 	"PODIUM_SESSION_PIN_LIMIT":                   exemptOwnResolver,
 	"PODIUM_SESSION_PIN_IDLE_TIMEOUT":            exemptOwnResolver,
+	"PODIUM_CLIENT_MIN_VERSIONS":                 exemptSafeUnset,
+	"PODIUM_CLIENT_UPGRADE_MESSAGE":              exemptSafeUnset,
 	"PODIUM_USAGE_FLUSH_INTERVAL":                exemptOwnResolver,
 	"PODIUM_USAGE_MAX_CLIENT_KEYS":               exemptOwnResolver,
 	"PODIUM_USAGE_RETENTION_DAYS":                exemptOwnResolver,
