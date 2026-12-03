@@ -65,6 +65,8 @@ func operationName(path string) string {
 		return "usage"
 	case "/v1/attestation_coverage":
 		return "attestation_coverage"
+	case "/v1/artifact_versions":
+		return "artifact_versions"
 	case "/v1/quota":
 		return "quota"
 	case "/healthz", "/readyz", "/v1/events":

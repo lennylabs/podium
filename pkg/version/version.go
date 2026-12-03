@@ -203,6 +203,36 @@ func ResolveLatest(candidates []Candidate) (string, error) {
 	return best, nil
 }
 
+// ComparePrecedence orders two stored versions by semver precedence, the
+// order ResolveLatest breaks an ingest-time tie by: it returns -1, 0, or 1
+// when a ranks below, equal to, or above b. Every stored version is an exact
+// version, so the fallback for a string that is not one only keeps the order
+// total: such a string ranks below every exact version, and two of them
+// compare byte for byte.
+//
+// Spec: §4.7.6, §7.3.6 (Version list)
+func ComparePrecedence(a, b string) int {
+	pa, errA := ParsePin(a)
+	pb, errB := ParsePin(b)
+	exactA := errA == nil && pa.Kind == PinExact
+	exactB := errB == nil && pb.Kind == PinExact
+	switch {
+	case exactA && exactB:
+		if less(pa, pb) {
+			return -1
+		}
+		if less(pb, pa) {
+			return 1
+		}
+		return 0
+	case exactA:
+		return 1
+	case exactB:
+		return -1
+	}
+	return strings.Compare(a, b)
+}
+
 // parseCore parses the major.minor.patch core of an exact semver string,
 // discarding any prerelease or build suffix (so a "-dev" or "-rc.1" binary
 // version compares by its release core). It returns ErrInvalidPin when the

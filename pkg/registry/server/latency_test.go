@@ -70,6 +70,15 @@ func TestOperationName_AttestationCoverage(t *testing.T) {
 	}
 }
 
+// Spec: §7.3.6 (Version list) — the version list read is observed under a
+// stable operation key of its own.
+func TestOperationName_ArtifactVersions(t *testing.T) {
+	t.Parallel()
+	if got := operationName("/v1/artifact_versions"); got != "artifact_versions" {
+		t.Errorf("operationName = %q, want artifact_versions", got)
+	}
+}
+
 // Spec: §7.1 — the middleware reports one observation per served request
 // (operation, status, elapsed) so a deployment can compare against the SLO
 // budgets.
