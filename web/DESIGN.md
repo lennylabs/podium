@@ -197,6 +197,14 @@ of them carry design consequences:
   draw. The compact table carries it beside the identifier rather than in a
   column of its own, because most rows of an unsigned catalog would leave such
   a column empty.
+- An entry carries the layer that serves the reader the artifact
+  (`ArtifactDescriptor.Layer`, §4.6 *Same-ID copies*), absent on a row an
+  earlier release stored with no layer. Several layers can hold one artifact
+  ID, so a row states which copy its link opens: every row, the compact
+  table's included, ends its marks with "from <layer>" in quiet mono with no
+  box, as the version stays bare meta, and a row without the member draws no
+  mark. The name is the registry's, so it is drawn as its own bounded, escaped
+  bidirectional run.
 
 The directory hierarchy nests to arbitrary depth, and one response does not. The
 rendered subtree is capped by the configured depth ceiling and trimmed further to
@@ -243,7 +251,9 @@ the artifact's frontmatter. Two of those drive design decisions:
   unclassified state.
 
 Each result carries the same attestation outcome member a domain entry carries,
-and draws the same short badge. The endpoint also takes an outcome filter
+and draws the same short badge. It also carries the same layer member, the
+reader's serving layer of the artifact, and draws the same "from <layer>" mark.
+The endpoint also takes an outcome filter
 (§7.2, documented under `search_artifacts` in `docs/reference/http-api.md`),
 which the surface offers as a "Verified only" switch beside the query field.
 The filter runs in the registry before ranking and the cap, so the match count
@@ -274,10 +284,35 @@ Go file. The parts of it that carry a design consequence:
 | the manifest body | Markdown, which spec §4.1 fixes for the manifest, rendered as a document rather than shown as source. The viewer therefore needs a rendered-markdown treatment covering headings, lists, code blocks, tables, and links. |
 | the manifest frontmatter | A raw YAML block carried as text, per `LoadArtifactResponse`, which is the only authority that carries it for this call. The viewer presents it as a property table, which means the client parses that block first, so the design needs a treatment for a block that fails to parse and for an artifact that carries no frontmatter at all. |
 | the authored skill file | Populated for a skill artifact and empty for every other type, and cleared when the manifest arrives by link instead of inline (`SkillRaw` for the first condition and `ManifestBodyURL` for the second, both in `pkg/registry/server/server.go`, with the clearing applied by `attachManifestBody` in the same file). An authored-file view is therefore available on some artifacts and absent on others, so it belongs in a treatment that can disappear without leaving a hole in the layout. |
-| the serving layer | Naming the layer that served the artifact ties the viewer back to the layer panel, so the two surfaces use the same label for the same layer. |
+| the serving layer | Naming the layer that served the artifact ties the viewer back to the layer panel, so the two surfaces use the same label for the same layer. The provenance rail names it. |
+| the overridden layers | The visible layers below the serving one that hold the same ID, highest first (`overrides`, §7.2), absent when there are none and on a read that names a layer. Where it lists a layer, the line "Served from X. Overrides Y, Z." stands under the title, and each overridden layer links to the address of its copy. Most artifacts live in one layer, so the line is drawn only where the member lists one, and the rail names a single layer. |
 | the sensitivity classification | Absent on unclassified artifacts and informational rather than enforced (spec §4.3), so the treatment reads as a property of the artifact. The search result carries the same classification, so both surfaces use one treatment. |
 | the inline resources | The bundled files delivered with the response. The values are not always readable text: one binary file forces the whole inline set into base64 and the response says so through a companion flag, so the viewer needs a treatment for a resource it cannot render as text. |
 | the fetched resources | The bundled files the client retrieves from object storage instead. Each entry is a reference object rather than a bare link, carrying the size and the content type alongside the URL (`LargeResourceLink` in `pkg/registry/server/server.go`, whose comment records that the URL's authentication model differs by object-store backend), so the viewer can show a file's size and kind before any fetch and needs a state for a fetch that fails. |
+
+**Copies in several layers.** The viewer's address can name one layer's copy,
+`#/artifact/<id>@layer:<layer-ref>@<version>` (§13.10), with the layer in the
+§4.2 canonical encoding that `pkg/version/reference.go` writes and
+`web/ui/src/layerref.ts` mirrors, and a malformed address opens the catalog.
+Every read of that page names the layer, and a pin applies within one layer
+(§4.7.6), so the version control and the older-version notice stay in it. A
+response to a read that names a layer carries no `overrides`, so the viewer
+learns the reader's serving layer from a second read beside it, with no layer
+and no version, and draws a banner where the two differ: "Reading the copy in
+team-finance. You are served the copy in alice-personal." with a link to the
+reader's copy. The banner waits for that read, and where the read fails or
+names no layer it states that the served copy could not be determined. The
+registry answers a layer that does not exist, one the reader cannot see, one
+soft-deleted, and one with no version meeting the pin with the same
+`registry.not_found`, so the page draws one "No such copy" message from the
+address alone, and the second read changes none of it (§4.6 *What a caller
+learns about other layers*). A page that already shows that layer's copy keeps
+it and states that the registry did not serve the copy the address names. The
+Similarity tab and the rail's usage figures read the copy on the page: the
+overlap report with `layer` where the address names one, and the usage report
+with `copy_layer` set to the address's layer or to the layer of the response
+that served a bare address. The viewer has no layer picker. The served-from
+line and the banner lead from one copy to another.
 
 §13.10 also requires links to dependent artifacts (§4.7.3), so an artifact is a
 node in a graph and the viewer is where that graph becomes navigable. Those
