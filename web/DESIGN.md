@@ -251,13 +251,16 @@ a list of verified rows while the common case stays quiet. The mark is a
 control in the focus order whose name is the outcome. Its explanation is a
 tooltip drawn by the page rather than the browser's title, which opens late,
 never from the keyboard or on a phone, and states no accessible description:
-it opens on hover, on focus, and on a tap, stays open while the pointer is over
-the mark or the tooltip or the mark holds the focus, closes on Escape and on a
-second tap, and the sentence under its bold head is the mark's accessible
-description, with the head left out so the name is not read twice. It is set
-against the viewport, so a list or a table that clips its overflow does not
-clip it. One tooltip is open at a time, and a tooltip closes when its mark
-scrolls under the top bar. The endpoint also takes an outcome filter
+it opens on hover, on focus, and on a tap. It closes on Escape, on a second
+tap, when another mark's tooltip opens, when its mark scrolls out of view,
+under the page's top bar or past the bottom of the viewport, and when the
+pointer is over neither the mark nor the tooltip and the mark does not hold the
+focus. One tooltip is open at a time, and an open tooltip never covers the top
+bar. A tooltip closed because another opened or its mark left the view opens
+again on the next hover or focus of its mark. The sentence under its bold head
+is the mark's accessible description, with the head left out so the name is
+not read twice. It is set against the viewport, so a list or a table that
+clips its overflow does not clip it. The endpoint also takes an outcome filter
 (§7.2, documented under `search_artifacts` in `docs/reference/http-api.md`),
 which the surface offers as a "Verified only" switch beside the query field.
 The filter runs in the registry before ranking and the cap, so the match count
