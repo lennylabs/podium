@@ -66,7 +66,7 @@ function useVersionReads(id: string, layer: string) {
   const inflight = useRef(new Map<string, Promise<void>>());
   // The search chain of each query, at most one of which runs: a new text
   // aborts the chain of the old one.
-  const chains = useRef(new Map<string, { controller: AbortController; done: Promise<void>; finished: boolean }>());
+  const chains = useRef(new Map<string, { controller: AbortController; done: Promise<boolean>; finished: boolean }>());
   const update = (query: string, next: (prev: ListRead) => ListRead) => {
     store.current = { ...store.current, [query]: next(store.current[query] ?? pending) };
     setReads(store.current);
@@ -140,10 +140,11 @@ function useVersionReads(id: string, layer: string) {
      * version equals the text or the matches run out, and resolves then. The
      * matches are newest first, so the equal row can lie on the last page;
      * the spec bounds nothing, so neither does the chain. A chain for other
-     * text is aborted, so only the current text's chain reads.
+     * text is aborted, so only the current text's chain reads. It resolves
+     * true when the chain finished and false when it was aborted.
      *
      * Spec: §13.10 (Artifact viewer) */
-    search: (query: string): Promise<void> => {
+    search: (query: string): Promise<boolean> => {
       const held = chains.current.get(query);
       if (held !== undefined && !held.controller.signal.aborted) {
         return held.done;
@@ -155,11 +156,11 @@ function useVersionReads(id: string, layer: string) {
         }
       }
       const controller = new AbortController();
-      const entry = { controller, done: Promise.resolve(), finished: false };
+      const entry = { controller, done: Promise.resolve(false), finished: false };
       entry.done = (async () => {
         for (;;) {
           if (controller.signal.aborted) {
-            return;
+            return false;
           }
           const read = store.current[query];
           if (read === undefined) {
@@ -167,7 +168,7 @@ function useVersionReads(id: string, layer: string) {
           } else if (read.loading) {
             await (inflight.current.get(query) ?? fetchPage(query, read.cursor ?? undefined, controller.signal));
           } else if (read.failed || read.cursor === null || holdsEqual(read, query)) {
-            return;
+            return !controller.signal.aborted;
           } else {
             await fetchPage(query, read.cursor, controller.signal);
           }
@@ -178,8 +179,23 @@ function useVersionReads(id: string, layer: string) {
       chains.current.set(query, entry);
       return entry.done;
     },
-    /** searched reports whether the search of typed text has finished. */
-    searched: (query: string): boolean => chains.current.get(query)?.finished === true,
+    /** abortSearches stops every running search, which the control does when
+     * the popover closes: nobody is left to read the result. */
+    abortSearches: () => {
+      for (const chain of chains.current.values()) {
+        chain.controller.abort();
+      }
+      chains.current.clear();
+    },
+    /** searched reports whether the search of typed text has finished: its
+     * chain ran to its end, or the rows held for the text already decide
+     * the active row, because the matches ran out or the equal row is
+     * among them. A failed read decides nothing, and is read again. */
+    searched: (query: string): boolean => {
+      const held = store.current[query];
+      const decided = held !== undefined && !held.loading && !held.failed && (held.cursor === null || holdsEqual(held, query));
+      return decided || chains.current.get(query)?.finished === true;
+    },
   };
 }
 
@@ -355,18 +371,34 @@ function VersionField({
   // for it, and opens the equal row, the first match, or, where the read
   // failed or nothing matches, the typed text (§13.10). A held row that
   // equals the text, and a row the arrow keys chose, open at once.
-  const committing = useRef(false);
+  // pending is the text a waiting Enter was pressed on, null when no Enter
+  // waits. A change of the text clears it, so the wait opens nothing for text
+  // the reader has since changed. It is state as well as a ref, because the
+  // footer states the wait.
+  const pending = useRef<string | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const cancelPending = () => {
+    pending.current = null;
+    setWaiting(false);
+  };
+  // The text the field holds now, read by a wait that resolves after the
+  // render that started it.
+  const holds = useRef(typed);
+  holds.current = typed;
   // A wait that outlives the popover, which Escape or a press outside closes,
-  // opens nothing: the reader has left the control.
+  // opens nothing, and the search it waits on stops: the reader has left the
+  // control.
   const alive = useRef(true);
   useEffect(
     () => () => {
       alive.current = false;
+      reads.abortSearches();
     },
+    // reads is rebuilt on every render; the cleanup runs once, on unmount.
     [],
   );
   const commit = () => {
-    if (committing.current) {
+    if (pending.current !== null) {
       return;
     }
     const settled = typed === '' || reads.searched(typed);
@@ -374,19 +406,24 @@ function VersionField({
       onView(at >= 0 ? rows[at].version : typed);
       return;
     }
-    committing.current = true;
     if (timer.current !== null) {
       clearTimeout(timer.current);
       timer.current = null;
     }
     const wanted = typed;
-    void reads.search(wanted).then(() => {
+    pending.current = wanted;
+    setWaiting(true);
+    void reads.search(wanted).then((finished) => {
+      // The wait opens a version only for the text it was pressed on: the
+      // field still holds that text, no keystroke cancelled the wait, and the
+      // search ran to its end rather than being aborted by newer text.
+      if (!finished || !alive.current || pending.current !== wanted || holds.current !== wanted) {
+        return;
+      }
+      pending.current = null;
       const read = reads.now(wanted);
       const held = read === undefined || read.failed ? [] : read.rows;
       const equal = held.find((row) => row.version === wanted);
-      if (!alive.current) {
-        return;
-      }
       onView(equal?.version ?? held[0]?.version ?? wanted);
     });
   };
@@ -454,6 +491,7 @@ function VersionField({
         onChange={(event) => {
           setText(event.target.value);
           setActive(null);
+          cancelPending();
         }}
         onKeyDown={onKeyDown}
       />
@@ -502,6 +540,7 @@ function VersionField({
         total={all !== undefined && !all.loading && !all.failed ? all.count : null}
         matched={typed !== '' && read !== undefined && !read.loading && !read.failed ? read.count : null}
         opens={at >= 0 ? formatVersion(rows[at].version) : typed}
+        waiting={waiting}
       />
     </span>
   );
@@ -618,11 +657,15 @@ function VersionListFoot({
   total,
   matched,
   opens,
+  waiting,
 }: {
   typed: string;
   total: number | null;
   matched: number | null;
   opens: string;
+  /** waiting is set while Enter waits on the search, which decides what it
+   * opens, so the hint names no row until then. */
+  waiting: boolean;
 }) {
   let count = '';
   if (typed === '') {
@@ -638,7 +681,11 @@ function VersionListFoot({
       <span role="status" aria-live="polite" data-testid="version-count">
         {count}
       </span>
-      {opens !== '' && (
+      {waiting ? (
+        <span className="quiet version-list-hint" data-testid="version-list-searching">
+          Searching the versions…
+        </span>
+      ) : opens !== '' && (
         <span className="quiet version-list-hint">
           <span aria-hidden="true">↵</span> opens <bdi className="mono">{opens}</bdi>
         </span>

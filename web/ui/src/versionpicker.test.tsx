@@ -666,6 +666,91 @@ describe('the version combobox, round two', () => {
   });
 });
 
+describe('the version combobox, round three', () => {
+  const held = autoPage([1951, 1950], null, 1952);
+  const typedOne = versionsURL({ query: '0.0.0-auto.1' });
+  const typedNineteen = versionsURL({ query: '0.0.0-auto.19' });
+  const bare = artifactHref(id);
+
+  async function openAuto(stubs: Record<string, Stub>): Promise<void> {
+    await openViewer(bare, {
+      [loadURL()]: { body: copyOf('org-defaults', '0.0.0-auto.1951') },
+      [versionsURL()]: { body: held },
+      ...stubs,
+    });
+    await screen.findByText('Pay invoice from org-defaults at 0.0.0-auto.1951');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(2);
+    });
+  }
+
+  async function pause(ms: number): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  // Spec: §13.10 (Artifact viewer) — a change of the text cancels an Enter
+  // that waits on the search, so nothing opens for the old text when the
+  // reader types again before its first page arrives.
+  it('opens nothing for the old text when the text changes before the first page', async () => {
+    await openAuto({
+      [typedOne]: { body: autoPage([1950, 1], null), delay: 400 },
+      [typedNineteen]: { body: autoPage([1950, 19], null) },
+    });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.1' } });
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    await pause(900);
+    expect(window.location.hash).toBe(bare);
+    expect(screen.getByRole('combobox')).toBeTruthy();
+  });
+
+  // Spec: §13.10 (Artifact viewer) — the same holds after the first page of
+  // the old text arrived without the equal row: the aborted search opens
+  // nothing, neither its newest match nor its text.
+  it('opens nothing for the old text when the text changes after the first page', async () => {
+    await openAuto({
+      [typedOne]: { body: autoPage([1950], 'x', 2) },
+      [versionsURL({ query: '0.0.0-auto.1', cursor: 'x' })]: { body: autoPage([1], null, 2), delay: 1000 },
+      [typedNineteen]: { body: autoPage([1950, 19], null) },
+    });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.1' } });
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    await waitFor(() => {
+      expect(versionReads()).toContain(versionsURL({ query: '0.0.0-auto.1', cursor: 'x' }));
+    });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    await pause(600);
+    expect(window.location.hash).toBe(bare);
+  });
+
+  // While Enter waits, the search decides what it opens, so the hint names
+  // no row.
+  it('states the search in the hint while Enter waits', async () => {
+    await openAuto({ [typedNineteen]: { body: autoPage([1950, 19], null), delay: 400 } });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(screen.getByTestId('version-list-searching').textContent).toBe('Searching the versions…');
+    expect(screen.queryByText(/opens/)).toBeNull();
+    await waitFor(() => {
+      expect(window.location.hash).toBe(artifactHref(id, { version: '0.0.0-auto.19' }));
+    });
+  });
+
+  // Escape closes the popover, and the search it was running stops reading.
+  it('stops the search when Escape closes the list', async () => {
+    await openAuto({ [typedOne]: { body: autoPage([1950], 'x', 2), delay: 400 } });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.1' } });
+    await waitFor(() => {
+      expect(versionReads()).toContain(typedOne);
+    });
+    fireEvent.keyDown(combobox(), { key: 'Escape' });
+    expect(signals.get(typedOne)?.aborted).toBe(true);
+    await pause(600);
+    expect(versionReads()).not.toContain(versionsURL({ query: '0.0.0-auto.1', cursor: 'x' }));
+  });
+});
+
 describe('the similarity note on an older version', () => {
   function railNote(): HTMLElement | null {
     const rail = screen.getByRole('complementary', { name: 'Artifact details' });

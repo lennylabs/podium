@@ -370,7 +370,10 @@ text. Until the search finishes, the list is the held rows that contain the
 text. Enter pressed then opens a held row that equals the text, or a row the
 arrow keys chose, at once; otherwise it starts the search without waiting out
 the pause, waits for it, and opens the equal row, the first match, or, where
-the read fails or nothing matches, the typed text. The footer states the count of
+the read fails or nothing matches, the typed text. While it waits, the hint
+reads "Searching the versions…" and names no row. A keystroke cancels the wait,
+so it opens nothing for text the reader has changed, and an aborted search
+opens nothing. Closing the popover stops the search. The footer states the count of
 the unfiltered read and, while text is typed, the count that matches. Enter
 opens the active row, or the typed text where no row is drawn, and a read that
 fails or is refused, `registry.not_found` included, states that the versions
