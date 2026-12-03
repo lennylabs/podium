@@ -392,9 +392,11 @@ export function ArtifactViewer({
               {viewing === '' ? '' : ` at version ${viewing}`}.
             </p>
             <p className="quiet">Still showing version {body.version}.</p>
-            <button type="button" onClick={showLatest}>
-              Show latest
-            </button>
+            {viewing !== '' && (
+              <button type="button" onClick={showLatest}>
+                Show latest
+              </button>
+            )}
           </div>
         )}
         {artifact.error !== null && !copyRefused && (
@@ -404,9 +406,14 @@ export function ArtifactViewer({
             testID="version-refused"
           >
             <p className="quiet">Still showing version {body.version}.</p>
-            <button type="button" onClick={showLatest}>
-              Show latest
-            </button>
+            {/* The way to the latest version drops the pin, so an address
+                that names no version has none to drop: the control would
+                write the address already on screen and change nothing. */}
+            {viewing !== '' && (
+              <button type="button" onClick={showLatest}>
+                Show latest
+              </button>
+            )}
           </ErrorState>
         )}
         {older && (

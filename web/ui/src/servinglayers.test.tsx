@@ -680,3 +680,34 @@ describe('the layer mark', () => {
     expect(run?.getAttribute('title')).toBe(`${'a'.repeat(200)}\\u202e`);
   });
 });
+
+// Findings of the review of #385. A control that leads to the latest version
+// drops the pin, so it is offered only where the address names one, and the
+// served-from line is drawn only on an address that names no layer, where the
+// copy banner does not state the serving layer beside it.
+//
+// Spec: §13.10
+describe('a held page', () => {
+  it('offers no way to the latest version where the address names none', async () => {
+    const viewer = await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('team-finance', '2.0.0') },
+      [loadURL('', 'team-finance')]: notFound,
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 2.0.0');
+    navigate(artifactHref(id, '', 'team-finance'));
+    const refusal = await within(viewer).findByTestId('copy-refused');
+    expect(within(refusal).queryByRole('button', { name: 'Show latest' })).toBeNull();
+
+    // The refusal of an address that names no layer follows the same rule.
+    cleanup();
+    requests.length = 0;
+    const pinned = await openViewer(artifactHref(id, '1.0.0'), {
+      [loadURL('1.0.0')]: { body: copyOf('team-finance', '1.0.0') },
+      [loadURL()]: { status: 500, body: { code: 'registry.unavailable', message: 'down', retryable: true } },
+    });
+    await within(pinned).findByText('Pay invoice from team-finance at 1.0.0');
+    navigate(artifactHref(id));
+    const refused = await within(pinned).findByTestId('version-refused');
+    expect(within(refused).queryByRole('button', { name: 'Show latest' })).toBeNull();
+  });
+});
