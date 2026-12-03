@@ -56,6 +56,31 @@ const layerWriteAssignments = layerLiveWriteAssignments + `,
 			deleted_at = excluded.deleted_at,
 			declared = excluded.declared`
 
+// layerRevisionBump is the assignment every guarded write of a layer row
+// appends to its update arm: a register, an update, a reorder, and a
+// registry start each increment the row's revision, which a write built from
+// a row read earlier compares. The migration copy appends none.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer)
+const layerRevisionBump = `,
+			revision = layer_configs.revision + 1`
+
+// reorderCheck applies ReorderLayerConfigs's condition to one named layer's
+// stored registration time and revision: ErrNotFound for a layer registered
+// again since the reorder read it, and ErrLayerChanged for one another
+// guarded write changed.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer, Writes on an unregistered layer)
+func reorderCheck(o LayerOrderWrite, created time.Time, rev int64) error {
+	switch {
+	case !sameRegistration(created, o.CreatedAt):
+		return ErrNotFound
+	case rev != o.Revision:
+		return ErrLayerChanged
+	}
+	return nil
+}
+
 // layerDeclaredStartAssignments is the update arm of the start write of a
 // declared layer the store holds live (PutDeclaredLayerConfig): the declared
 // fields and the declared marker. It leaves the registration time and the
@@ -306,9 +331,14 @@ func (s *Memory) MigrateLayerConfig(_ context.Context, cfg LayerConfig) (Attesta
 	key := layerKey(cfg.TenantID, cfg.ID)
 	stored, held := s.layers[key]
 	s.putLayerLocked(cfg)
+	// Spec: §7.3.1 (Concurrent writes of a layer) — the migration copy is no
+	// guarded write, so it leaves the revision as the target held it.
+	row := s.layers[key]
+	row.Revision = stored.Revision
+	s.layers[key] = row
 	out := migrationOutcome(held, stored.AttestationRecord, src)
 	if out != AttestationCopyLeft {
-		row := s.layers[key]
+		row = s.layers[key]
 		row.Mark, row.Commit = normalizedMarkPtr(src.Mark), src.Commit
 		s.layers[key] = row
 	}

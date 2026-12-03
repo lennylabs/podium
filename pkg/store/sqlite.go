@@ -175,6 +175,7 @@ func (s *SQLite) applySchema() error {
 			visibility_source TEXT NOT NULL DEFAULT '',
 			visibility_pending TEXT NOT NULL DEFAULT '',
 			declared INTEGER NOT NULL DEFAULT 0,
+			revision INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (tenant_id, id)
 		)`,
 		`CREATE TABLE IF NOT EXISTS vector_pending (
@@ -1284,44 +1285,52 @@ func (s *SQLite) IsOperator(ctx context.Context, identity string) (bool, error) 
 //
 // Spec: §8.4
 func (s *SQLite) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
-	return s.putLayerConfig(ctx, cfg, false)
+	_, err := s.registerLayer(ctx, cfg, func(LayerConfig, bool) error { return nil })
+	return err
 }
 
-// PutLayerConfigUnlessLive is PutLayerConfig that writes nothing and returns
-// ErrLayerLive when the store holds the row live, in the same transaction.
+// RegisterLayerConfig is the registration write of the row the operation
+// read, in one transaction that holds the database's write lock.
 //
-// Spec: §8.4
-func (s *SQLite) PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error {
-	return s.putLayerConfig(ctx, cfg, true)
+// Spec: §7.3.1 (Concurrent writes of a layer), §8.4
+func (s *SQLite) RegisterLayerConfig(ctx context.Context, cfg LayerConfig, read *LayerConfig, unlessLive bool) (bool, error) {
+	return s.registerLayer(ctx, cfg, func(held LayerConfig, ok bool) error {
+		return registrationRefusal(held, ok, read, unlessLive)
+	})
 }
 
-// putLayerConfig is the registration write; unlessLive refuses a live row.
-func (s *SQLite) putLayerConfig(ctx context.Context, cfg LayerConfig, unlessLive bool) error {
+// registerLayer is the registration write, after check accepts the row the
+// store holds; it reports whether it wrote over a live row.
+func (s *SQLite) registerLayer(ctx context.Context, cfg LayerConfig, check func(LayerConfig, bool) error) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var deleted sql.NullString
-	switch err := tx.QueryRowContext(ctx, `
-		SELECT deleted_at FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID).Scan(&deleted); {
+	var held LayerConfig
+	err = tx.QueryRowContext(ctx, `
+		SELECT deleted_at, revision FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID).Scan(&deleted, &held.Revision)
+	found := err == nil
+	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		deleted = sql.NullString{String: time.Now().UTC().Format(time.RFC3339Nano), Valid: true}
 	case err != nil:
-		return err
+		return false, err
 	}
-	if unlessLive && !deleted.Valid {
-		return ErrLayerLive
+	held.DeletedAt = parseNullTimeText(deleted)
+	if err := check(held, found); err != nil {
+		return false, err
 	}
 	if deleted.Valid {
 		if err := sqliteTombstoneLayerRows(ctx, tx, cfg.TenantID, cfg.ID, deleted.String); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := sqlitePutLayer(ctx, tx, cfg); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	return found && !deleted.Valid, tx.Commit()
 }
 
 // PutLayerConfigKeepingVisibility writes cfg over the live row and keeps its
@@ -1333,7 +1342,69 @@ func (s *SQLite) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerC
 // PutDeclaredLayerConfig writes the start's declaration over the live row of
 // a declared layer and keeps the row's registration time and ingest record.
 func (s *SQLite) PutDeclaredLayerConfig(ctx context.Context, cfg LayerConfig) error {
-	return s.writeLiveRow(ctx, cfg, layerDeclaredStartAssignments, nil)
+	return s.writeLiveRow(ctx, cfg, layerDeclaredStartAssignments, func(tx *sql.Tx, _ time.Time) error {
+		return sqliteRevisionMatches(ctx, tx, cfg)
+	})
+}
+
+// sqliteRevisionMatches returns ErrLayerChanged when the row of cfg's layer
+// does not carry cfg's revision.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer)
+func sqliteRevisionMatches(ctx context.Context, tx *sql.Tx, cfg LayerConfig) error {
+	var rev int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT revision FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID).Scan(&rev); err != nil {
+		return err
+	}
+	if rev != cfg.Revision {
+		return ErrLayerChanged
+	}
+	return nil
+}
+
+// ReorderLayerConfigs writes the orders of a reorder in one transaction that
+// holds the database's write lock.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer, Writes on an unregistered layer)
+func (s *SQLite) ReorderLayerConfigs(ctx context.Context, tenantID string, orders []LayerOrderWrite) ([]string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var skipped []string
+	var write []LayerOrderWrite
+	for _, o := range orders {
+		var created string
+		var rev int64
+		err := tx.QueryRowContext(ctx, `
+			SELECT created_at, revision FROM layer_configs
+			WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL`, tenantID, o.ID).Scan(&created, &rev)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			skipped = append(skipped, o.ID)
+			continue
+		case err != nil:
+			return nil, err
+		}
+		if err := reorderCheck(o, parseCreatedAtText(created), rev); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				skipped = append(skipped, o.ID)
+				continue
+			}
+			return nil, err
+		}
+		write = append(write, o)
+	}
+	for _, o := range write {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE layer_configs SET ord = ?, revision = revision + 1
+			WHERE tenant_id = ? AND id = ?`, o.Order, tenantID, o.ID); err != nil {
+			return nil, err
+		}
+	}
+	return skipped, tx.Commit()
 }
 
 // writeLiveLayer writes cfg over the live row of its layer with assignments,
@@ -1349,6 +1420,9 @@ func (s *SQLite) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignment
 	return s.writeLiveRow(ctx, cfg, assignments, func(tx *sql.Tx, created time.Time) error {
 		if !sameRegistration(created, cfg.CreatedAt) {
 			return ErrNotFound
+		}
+		if err := sqliteRevisionMatches(ctx, tx, cfg); err != nil {
+			return err
 		}
 		if check == nil {
 			return nil
@@ -1390,7 +1464,7 @@ func (s *SQLite) writeLiveRow(ctx context.Context, cfg LayerConfig, assignments 
 			return err
 		}
 	}
-	if err := sqliteUpsertLayer(ctx, tx, cfg, assignments); err != nil {
+	if err := sqliteUpsertLayer(ctx, tx, cfg, assignments+layerRevisionBump); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1398,7 +1472,7 @@ func (s *SQLite) writeLiveRow(ctx context.Context, cfg LayerConfig, assignments 
 
 // sqlitePutLayer writes cfg through ex, a database or a transaction.
 func sqlitePutLayer(ctx context.Context, ex execContexter, cfg LayerConfig) error {
-	return sqliteUpsertLayer(ctx, ex, cfg, layerWriteAssignments)
+	return sqliteUpsertLayer(ctx, ex, cfg, layerWriteAssignments+layerRevisionBump)
 }
 
 // sqliteUpsertLayer writes cfg through ex, updating a held row with
@@ -1460,7 +1534,7 @@ func (s *SQLite) GetLayerConfig(ctx context.Context, tenantID, id string) (Layer
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending, declared
+		       visibility_source, visibility_pending, declared, revision
 		FROM layer_configs
 		WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL`, tenantID, id)
 	cfg, err := scanLayerConfig(row)
@@ -1478,7 +1552,7 @@ func (s *SQLite) ListLayerConfigs(ctx context.Context, tenantID string) ([]Layer
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending, declared
+		       visibility_source, visibility_pending, declared, revision
 		FROM layer_configs WHERE tenant_id = ? AND deleted_at IS NULL
 		ORDER BY ord ASC, id ASC`, tenantID)
 	if err != nil {
@@ -1575,7 +1649,7 @@ func (s *SQLite) ListDeletedLayerConfigs(ctx context.Context, tenantID string) (
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending, declared
+		       visibility_source, visibility_pending, declared, revision
 		FROM layer_configs WHERE tenant_id = ? AND deleted_at IS NOT NULL
 		ORDER BY id ASC`, tenantID)
 	if err != nil {
@@ -1617,7 +1691,7 @@ func scanLayerConfig(scanner rowScanner) (LayerConfig, error) {
 		&createdAt, &deletedAt, &lastIngestedAt, &repoUserinfo,
 		&cfg.TrustMode, &trustReqs, &requireTypes, &cfg.TrustLayerRoot,
 		&mark, &cfg.Commit, &cfg.Status, &details,
-		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending, &declared)
+		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending, &declared, &cfg.Revision)
 	if err != nil {
 		return LayerConfig{}, err
 	}

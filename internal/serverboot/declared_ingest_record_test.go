@@ -132,8 +132,8 @@ func TestWriteStartRow_KeepsIngestRecord(t *testing.T) {
 	completeCycle(t, st, "one", "", at)
 	cfg := store.LayerConfig{TenantID: "default", ID: "one", SourceType: "local", LocalPath: "/one", CreatedAt: time.Now().UTC()}
 	dir := directoryVisibility{vis: layer.Visibility{Public: true}}
-	if _, err := writeStartRow(ctx, st, cfg, layer.TrustModeNone, dir, layer.Visibility{Public: true}); err != nil {
-		t.Fatalf("writeStartRow: %v", err)
+	if _, _, _, err := writeStartRowDerived(ctx, st, cfg, fixedStartRow(layer.TrustModeNone), dir, layer.Visibility{Public: true}); err != nil {
+		t.Fatalf("writeStartRowDerived: %v", err)
 	}
 	if got, want := ingestRecord(t, st, "one", first.CreatedAt, at), "repo= ref= created=true ingested_ref= ingested_at=true"; got != want {
 		t.Errorf("--layer-path layer after the start write:\n%s\nwant:\n%s", got, want)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -153,6 +154,7 @@ var orgTableStmts = append([]string{
 		visibility_source TEXT NOT NULL DEFAULT '',
 		visibility_pending TEXT NOT NULL DEFAULT '',
 		declared BOOLEAN NOT NULL DEFAULT FALSE,
+		revision BIGINT NOT NULL DEFAULT 0,
 		PRIMARY KEY (tenant_id, id)
 	)`,
 	// §7.3.1 semantic overlap records, keyed by owner and peer, and the
@@ -1721,52 +1723,62 @@ func (p *Postgres) RevokeAdmin(ctx context.Context, userID, orgID string) error 
 //
 // Spec: §8.4
 func (p *Postgres) PutLayerConfig(ctx context.Context, cfg LayerConfig) error {
-	return p.putLayerConfig(ctx, cfg, false)
+	_, err := p.registerLayer(ctx, cfg, func(LayerConfig, bool) error { return nil })
+	return err
 }
 
-// PutLayerConfigUnlessLive is PutLayerConfig that writes nothing and returns
-// ErrLayerLive when the store holds the row live, under the same lock.
+// RegisterLayerConfig is the registration write of the row the operation
+// read, under the tenant's layer lock.
 //
-// Spec: §8.4
-func (p *Postgres) PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error {
-	return p.putLayerConfig(ctx, cfg, true)
+// Spec: §7.3.1 (Concurrent writes of a layer), §8.4
+func (p *Postgres) RegisterLayerConfig(ctx context.Context, cfg LayerConfig, read *LayerConfig, unlessLive bool) (bool, error) {
+	return p.registerLayer(ctx, cfg, func(held LayerConfig, ok bool) error {
+		return registrationRefusal(held, ok, read, unlessLive)
+	})
 }
 
-// putLayerConfig is the registration write; unlessLive refuses a live row.
-func (p *Postgres) putLayerConfig(ctx context.Context, cfg LayerConfig, unlessLive bool) error {
+// registerLayer is the registration write, after check accepts the row the
+// store holds; it reports whether it wrote over a live row. The tenant's
+// layer lock orders it after every other registration of the tenant, so two
+// registrations that read no row cannot both find none.
+func (p *Postgres) registerLayer(ctx context.Context, cfg LayerConfig, check func(LayerConfig, bool) error) (bool, error) {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer release()
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := pgLockTenantLayers(ctx, tx); err != nil {
-		return err
+		return false, err
 	}
 	var deleted sql.NullTime
-	switch err := tx.QueryRowContext(ctx, `
-		SELECT deleted_at FROM layer_configs WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&deleted); {
+	var held LayerConfig
+	err = tx.QueryRowContext(ctx, `
+		SELECT deleted_at, revision FROM layer_configs WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&deleted, &held.Revision)
+	found := err == nil
+	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		deleted = sql.NullTime{Time: time.Now().UTC(), Valid: true}
 	case err != nil:
-		return err
+		return false, err
 	}
-	if unlessLive && !deleted.Valid {
-		return ErrLayerLive
+	held.DeletedAt = ptrFromNullTime(deleted)
+	if err := check(held, found); err != nil {
+		return false, err
 	}
 	if deleted.Valid {
 		if err := pgTombstoneLayerRows(ctx, tx, cfg.TenantID, cfg.ID, deleted.Time); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := pgPutLayer(ctx, tx, cfg); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	return found && !deleted.Valid, tx.Commit()
 }
 
 // PutLayerConfigKeepingVisibility writes cfg over the live row and keeps its
@@ -1778,7 +1790,102 @@ func (p *Postgres) PutLayerConfigKeepingVisibility(ctx context.Context, cfg Laye
 // PutDeclaredLayerConfig writes the start's declaration over the live row of
 // a declared layer and keeps the row's registration time and ingest record.
 func (p *Postgres) PutDeclaredLayerConfig(ctx context.Context, cfg LayerConfig) error {
-	return p.writeLiveRow(ctx, cfg, layerDeclaredStartAssignments, nil)
+	return p.writeLiveRow(ctx, cfg, layerDeclaredStartAssignments, func(tx *sql.Tx, _ time.Time) error {
+		return pgRevisionMatches(ctx, tx, cfg)
+	})
+}
+
+// pgRevisionMatches returns ErrLayerChanged when the locked row of cfg's
+// layer does not carry cfg's revision.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer)
+func pgRevisionMatches(ctx context.Context, tx *sql.Tx, cfg LayerConfig) error {
+	var rev int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT revision FROM layer_configs WHERE tenant_id = $1 AND id = $2`, cfg.TenantID, cfg.ID).Scan(&rev); err != nil {
+		return err
+	}
+	if rev != cfg.Revision {
+		return ErrLayerChanged
+	}
+	return nil
+}
+
+// liveLayerRow is the registration time and revision of a locked live row.
+type liveLayerRow struct {
+	created  time.Time
+	revision int64
+}
+
+// pgLockLiveLayers locks the live rows of the layers orders names, in ID
+// order so two reorders cannot deadlock, and returns them by ID.
+func pgLockLiveLayers(ctx context.Context, tx *sql.Tx, tenantID string, orders []LayerOrderWrite) (map[string]liveLayerRow, error) {
+	ids := make([]string, 0, len(orders))
+	for _, o := range orders {
+		ids = append(ids, o.ID)
+	}
+	sort.Strings(ids)
+	held := make(map[string]liveLayerRow, len(ids))
+	for _, id := range ids {
+		var row liveLayerRow
+		err := tx.QueryRowContext(ctx, `
+			SELECT created_at, revision FROM layer_configs
+			WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, tenantID, id).Scan(&row.created, &row.revision)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			continue
+		case err != nil:
+			return nil, err
+		}
+		held[id] = row
+	}
+	return held, nil
+}
+
+// ReorderLayerConfigs writes the orders of a reorder in one transaction
+// that locks every named row.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer, Writes on an unregistered layer)
+func (p *Postgres) ReorderLayerConfigs(ctx context.Context, tenantID string, orders []LayerOrderWrite) ([]string, error) {
+	conn, release, err := p.org(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	held, err := pgLockLiveLayers(ctx, tx, tenantID, orders)
+	if err != nil {
+		return nil, err
+	}
+	var skipped []string
+	var write []LayerOrderWrite
+	for _, o := range orders {
+		h, ok := held[o.ID]
+		if !ok {
+			skipped = append(skipped, o.ID)
+			continue
+		}
+		switch err := reorderCheck(o, h.created, h.revision); {
+		case errors.Is(err, ErrNotFound):
+			skipped = append(skipped, o.ID)
+			continue
+		case err != nil:
+			return nil, err
+		}
+		write = append(write, o)
+	}
+	for _, o := range write {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE layer_configs SET ord = $1, revision = revision + 1
+			WHERE tenant_id = $2 AND id = $3`, o.Order, tenantID, o.ID); err != nil {
+			return nil, err
+		}
+	}
+	return skipped, tx.Commit()
 }
 
 // writeLiveLayer writes cfg over the live row of its layer with assignments,
@@ -1794,6 +1901,9 @@ func (p *Postgres) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignme
 	return p.writeLiveRow(ctx, cfg, assignments, func(tx *sql.Tx, created time.Time) error {
 		if !sameRegistration(created, cfg.CreatedAt) {
 			return ErrNotFound
+		}
+		if err := pgRevisionMatches(ctx, tx, cfg); err != nil {
+			return err
 		}
 		if check == nil {
 			return nil
@@ -1833,7 +1943,7 @@ func (p *Postgres) writeLiveRow(ctx context.Context, cfg LayerConfig, assignment
 			return err
 		}
 	}
-	if err := pgUpsertLayer(ctx, tx, cfg, assignments); err != nil {
+	if err := pgUpsertLayer(ctx, tx, cfg, assignments+layerRevisionBump); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1845,7 +1955,7 @@ func (p *Postgres) writeLiveRow(ctx context.Context, cfg LayerConfig, assignment
 //
 // Spec: §7.3.1 (Repository credentials)
 func pgPutLayer(ctx context.Context, ex execContexter, cfg LayerConfig) error {
-	return pgUpsertLayer(ctx, ex, cfg, layerWriteAssignments)
+	return pgUpsertLayer(ctx, ex, cfg, layerWriteAssignments+layerRevisionBump)
 }
 
 // pgUpsertLayer writes cfg through ex, updating a held row with assignments.
@@ -1905,7 +2015,7 @@ func (p *Postgres) GetLayerConfig(ctx context.Context, tenantID, id string) (Lay
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending, declared
+		       visibility_source, visibility_pending, declared, revision
 		FROM layer_configs
 		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL`, tenantID, id)
 	cfg, err := scanLayerConfigPG(row)
@@ -1928,7 +2038,7 @@ func (p *Postgres) ListLayerConfigs(ctx context.Context, tenantID string) ([]Lay
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending, declared
+		       visibility_source, visibility_pending, declared, revision
 		FROM layer_configs WHERE tenant_id = $1 AND deleted_at IS NULL
 		ORDER BY ord ASC, id ASC`, tenantID)
 	if err != nil {
@@ -2083,7 +2193,7 @@ func (p *Postgres) ListDeletedLayerConfigs(ctx context.Context, tenantID string)
 		       webhook_secret, last_ingested_ref, force_push_policy, git_provider, created_at, deleted_at, last_ingested_at,
 		       repo_userinfo, trust_mode, trust_requirements, trust_require_types, trust_layer_root,
 		       attestation_mark, attested_commit, attestation_status, attestation_details, attestation_dropped, attestation_checked_at,
-		       visibility_source, visibility_pending, declared
+		       visibility_source, visibility_pending, declared, revision
 		FROM layer_configs WHERE tenant_id = $1 AND deleted_at IS NOT NULL
 		ORDER BY id ASC`, tenantID)
 	if err != nil {
@@ -2171,7 +2281,7 @@ func scanLayerConfigPG(scanner rowScanner) (LayerConfig, error) {
 		&cfg.CreatedAt, &deletedAt, &lastIngestedAt, &repoUserinfo,
 		&cfg.TrustMode, &trustReqs, &requireTypes, &cfg.TrustLayerRoot,
 		&mark, &cfg.Commit, &cfg.Status, &details,
-		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending, &cfg.Declared)
+		&cfg.Dropped, &checkedAt, &cfg.VisibilitySource, &pending, &cfg.Declared, &cfg.Revision)
 	if err != nil {
 		return LayerConfig{}, err
 	}

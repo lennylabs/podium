@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -21,25 +20,26 @@ func (e *LayerEndpoint) WithLayerVectorReset(f LayerVectorResetFunc) *LayerEndpo
 	return e
 }
 
-// writeRegistration writes the registration's layer row. When the handler
-// read the row as not live, the write applies only while the row is still
-// not live, and the vector reset runs after it, before the registration's
-// first ingest. A restore that committed after the read makes the row live:
-// the registration then writes over the live row, as one under a live ID
-// does, and deletes no vector.
+// writeRegistration writes the registration's layer row over the row the
+// handler read, stored when exists, and only while the store holds that row
+// with the revision read, or holds none when the handler read none; it
+// returns store.ErrLayerChanged otherwise. When the write lands on a row the
+// store did not hold live, the vector reset runs after it, before the
+// registration's first ingest. A restore that committed after the read makes
+// the row live: the registration then writes over the live row, as one under
+// a live ID does, and deletes no vector.
 //
-// Spec: §8.4
+// Spec: §8.4, §7.3.1 (Concurrent writes of a layer)
 func (e *LayerEndpoint) writeRegistration(ctx context.Context, cfg store.LayerConfig, stored store.LayerConfig, exists bool) error {
-	if exists && stored.DeletedAt == nil {
-		return e.store.PutLayerConfig(ctx, cfg)
+	var read *store.LayerConfig
+	if exists {
+		read = &stored
 	}
-	switch err := e.store.PutLayerConfigUnlessLive(ctx, cfg); {
-	case errors.Is(err, store.ErrLayerLive):
-		return e.store.PutLayerConfig(ctx, cfg)
-	case err != nil:
+	live, err := e.store.RegisterLayerConfig(ctx, cfg, read, false)
+	if err != nil {
 		return err
 	}
-	if e.vectorReset != nil {
+	if !live && e.vectorReset != nil {
 		e.vectorReset(ctx, cfg.TenantID, cfg.ID)
 	}
 	return nil

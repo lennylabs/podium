@@ -246,9 +246,9 @@ func (s *Memory) PutLayerConfigKeepingVisibility(_ context.Context, cfg LayerCon
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, ok := s.liveLayerLocked(cfg)
-	if !ok {
-		return ErrNotFound
+	held, err := s.liveLayerLocked(cfg)
+	if err != nil {
+		return err
 	}
 	cfg.Public, cfg.Organization, cfg.Groups, cfg.Users = held.Public, held.Organization, held.Groups, held.Users
 	cfg.VisibilitySource, cfg.VisibilityPending = held.VisibilitySource, held.VisibilityPending
@@ -363,9 +363,9 @@ func (s *Memory) PutLayerConfigIf(_ context.Context, cfg LayerConfig, expect Vis
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, ok := s.liveLayerLocked(cfg)
-	if !ok {
-		return ErrNotFound
+	held, err := s.liveLayerLocked(cfg)
+	if err != nil {
+		return err
 	}
 	same, err := sameStoredVisibility(held, expect)
 	if err != nil {
@@ -449,9 +449,9 @@ func (s *Memory) PutLayerConfigIfTrust(_ context.Context, cfg LayerConfig, expec
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, ok := s.liveLayerLocked(cfg)
-	if !ok {
-		return ErrNotFound
+	held, err := s.liveLayerLocked(cfg)
+	if err != nil {
+		return err
 	}
 	got, err := trustRequirementsColumn(held.TrustRequirements)
 	if err != nil {

@@ -510,10 +510,12 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 		// Spec: §7.3.1 (Layer trust policy), §4.7.11 (Local layers and the
 		// standalone bootstrap) — a re-seeded --layer-path layer keeps the
 		// trust policy it stores, apart from the requirements and the root
-		// that PODIUM_LAYER_TRUST_REQUIREMENTS_FILE sets.
-		cfg, err := trust.apply(ctx, st, cfg)
-		if err != nil {
-			return nil, err
+		// that PODIUM_LAYER_TRUST_REQUIREMENTS_FILE sets. The start derives
+		// the policy from the row each attempt of its write reads (§7.3.1
+		// Concurrent writes of a layer).
+		derive := func(c store.LayerConfig, prev *store.LayerConfig) (store.LayerConfig, string, error) {
+			c, err := trust.applyTo(c, prev)
+			return c, trust.mode(c), err
 		}
 		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Start
 		// write) — under warn and require a file that admits fewer callers
@@ -522,7 +524,7 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 		// Spec: §8.4 — a start that registers the layer over a row the store
 		// does not hold live resets the layer's vectors after its write.
 		startSt := startRegistrationStore{Store: st, reset: collocatedVec.LayerReset}
-		_, rowCreated, err := startVisibility(ctx, startSt, cfg, trust.mode(cfg), dir, vis, trust.audit)
+		_, rowCreated, err := startVisibilityDerived(ctx, startSt, cfg, derive, dir, vis, trust.audit)
 		if err != nil {
 			return nil, err
 		}
