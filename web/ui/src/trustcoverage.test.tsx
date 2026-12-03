@@ -425,6 +425,51 @@ describe('the outcome mark on a search result', () => {
     expect(tip.hasAttribute('data-open')).toBe(true);
   });
 
+  // Spec: §13.10 (Search). A tooltip closed because another opened, or
+  // because its mark left the view, opens again on the next focus of its
+  // mark. The pointer rests on the mark throughout, so no new hover reopens
+  // it and nothing blurs it first: only the focus does.
+  it('reopens a tooltip on the focus of its mark while the pointer rests on it, after another opened', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const a = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+    const b = within(rowOf('ops/hooks/rotate-keys')).getByTestId('row-outcome');
+    const markA = within(a).getByRole('button');
+    const tipA = within(a).getByRole('tooltip', { hidden: true });
+    fireEvent.pointerOver(markA, { pointerType: 'mouse' });
+    expect(tipA.hasAttribute('data-open')).toBe(true);
+    // The keyboard focuses the other mark while the pointer stays on this one.
+    fireEvent.focus(within(b).getByRole('button'));
+    expect(tipA.hasAttribute('data-open')).toBe(false);
+    fireEvent.blur(within(b).getByRole('button'));
+    fireEvent.focus(markA);
+    expect(tipA.hasAttribute('data-open')).toBe(true);
+  });
+
+  it('reopens a tooltip on the focus of its mark while the pointer rests on it, after the mark left the view', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const anchor = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+    const mark = within(anchor).getByRole('button');
+    const tip = within(anchor).getByRole('tooltip', { hidden: true });
+    let top = 300;
+    vi.spyOn(mark, 'getBoundingClientRect').mockImplementation(
+      () => ({ top, bottom: top + 16, left: 100, right: 116, width: 16, height: 16, x: 100, y: top }) as DOMRect,
+    );
+    fireEvent.pointerOver(mark, { pointerType: 'mouse' });
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    top = window.innerHeight + 10;
+    fireEvent.scroll(window);
+    expect(tip.hasAttribute('data-open')).toBe(false);
+    top = 300;
+    fireEvent.scroll(window);
+    expect(tip.hasAttribute('data-open')).toBe(false);
+    fireEvent.focus(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+  });
+
   // An Escape is the reader's own dismissal, so a hover of the mark that
   // still holds the focus does not undo it.
   it('keeps a tooltip closed by Escape closed on the next hover while its mark holds the focus', async () => {
