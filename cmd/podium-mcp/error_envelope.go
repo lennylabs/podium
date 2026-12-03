@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/lennylabs/podium/pkg/clientfloor"
 )
 
 // spec: SS 6.10 — every error the bridge returns to the MCP client is a
@@ -51,6 +53,13 @@ func parseRegistryError(status int, body []byte) error {
 		TraceID         string         `json:"trace_id"`
 	}
 	if err := json.Unmarshal(body, &env); err == nil && env.Code != "" {
+		// Spec: §7.2.3 — a floor refusal's message is operator text that
+		// reaches the host and the model, so it is rendered: invalid UTF-8
+		// replaced, control characters removed, and the length bounded.
+		if env.Code == clientfloor.Code {
+			env.Message = clientfloor.RenderMessage(env.Message)
+			env.SuggestedAction = clientfloor.RenderMessage(env.SuggestedAction)
+		}
 		return &registryError{
 			Status: status,
 			Code:   env.Code,

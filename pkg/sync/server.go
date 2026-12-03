@@ -80,7 +80,7 @@ func ClientHeaderValue(adapterID string) string {
 func fetchServerRecords(ctx context.Context, opts Options, check *sign.DeliveryCheck, att *Attestation) ([]materialRecord, error) {
 	client := opts.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: defaultServerTimeout}
+		client = defaultClient(defaultServerTimeout)
 	}
 	base := strings.TrimRight(opts.RegistryPath, "/")
 	clientHeader := ClientHeaderValue(opts.AdapterID)
@@ -356,6 +356,17 @@ func httpGetBody(ctx context.Context, client *http.Client, rawURL, token, client
 	return body, nil
 }
 
+// defaultClient is the client a call builds when its caller passes none.
+// It carries the transport of http.DefaultClient, so a hook the process
+// installs there reaches these requests too: the podium CLI installs the
+// §7.2.3 refusal check that way. A zero timeout sets none, which the event
+// stream needs.
+//
+// Spec: §7.2.3
+func defaultClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: http.DefaultClient.Transport}
+}
+
 // setControlHeaders attaches the caller credential and the §7.2.2
 // X-Podium-Client value of a control-plane request, each when non-empty.
 func setControlHeaders(req *http.Request, token, clientHeader string) {
@@ -415,7 +426,7 @@ func DecodeServed(ctx context.Context, client *http.Client, token string, body [
 		return version.Served{}, fmt.Errorf("materialize.content_hash_mismatch: %w", err)
 	}
 	if client == nil {
-		client = &http.Client{Timeout: defaultServerTimeout}
+		client = defaultClient(defaultServerTimeout)
 	}
 	f := serverFetcher{client: client, token: token}
 	if err := f.restoreManifestDocument(ctx, &served); err != nil {

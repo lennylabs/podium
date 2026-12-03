@@ -53,6 +53,7 @@ import (
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/audit"
+	"github.com/lennylabs/podium/pkg/clientfloor"
 	"github.com/lennylabs/podium/pkg/hook"
 	"github.com/lennylabs/podium/pkg/identity"
 	"github.com/lennylabs/podium/pkg/manifest"
@@ -1450,13 +1451,28 @@ func toolCallResult(domain any) any {
 		text = []byte(fmt.Sprintf("%v", domain))
 	}
 	out := map[string]any{
-		"content":           []map[string]any{{"type": "text", "text": string(text)}},
+		"content":           []map[string]any{{"type": "text", "text": contentText(domain, text)}},
 		"structuredContent": domain,
 	}
 	if isErrorResult(domain) {
 		out["isError"] = true
 	}
 	return out
+}
+
+// contentText is the text of a result's content block: the serialized
+// domain object, except for a §7.2.3 client version refusal, whose block is
+// the rendered message alone so the host shows the upgrade notice as the
+// output of the call (§6.1.1). structuredContent keeps the envelope.
+//
+// Spec: §6.1.1, §7.2.3
+func contentText(domain any, serialized []byte) string {
+	if m, ok := domain.(map[string]any); ok && m["code"] == clientfloor.Code {
+		if msg, ok := m["message"].(string); ok && msg != "" {
+			return msg
+		}
+	}
+	return string(serialized)
 }
 
 // isErrorResult reports whether a meta-tool result is a §6.10 error envelope,
