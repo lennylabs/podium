@@ -21,7 +21,9 @@ import (
 // backend configured, and on Postgres the metadata database and a separate
 // PODIUM_PGVECTOR_DSN database are both opened, except the one the opened
 // backend serves. A database that cannot be opened is reported, naming the
-// setting that locates it and the table.
+// setting that locates it and the table. A pgvector table in a database
+// other than the metadata database is marked as one, whose transitional index
+// layer-copies-1 drops in a part of its own.
 func TestVectorKeyTarget(t *testing.T) {
 	sqliteVec, err := vector.OpenSQLiteVec(vector.SQLiteVecConfig{Dimensions: 4})
 	if err != nil {
@@ -37,15 +39,15 @@ func TestVectorKeyTarget(t *testing.T) {
 		vec  vector.Provider
 		want string
 	}{
-		{"sqlite-vec opened in the store's file", Config{storeType: "sqlite", sqlitePath: file, vectorBackend: "sqlite-vec"}, sqliteVec, "tables=[true] unreachable=[]"},
-		{"vectors disabled on SQLite", Config{storeType: "sqlite", sqlitePath: file, vectorBackend: "none"}, nil, "tables=[true] unreachable=[]"},
-		{"managed backend on SQLite", Config{storeType: "sqlite", sqlitePath: file, vectorBackend: "qdrant-cloud"}, vectortest.NewManaged(4), "tables=[true] unreachable=[]"},
+		{"sqlite-vec opened in the store's file", Config{storeType: "sqlite", sqlitePath: file, vectorBackend: "sqlite-vec"}, sqliteVec, "tables=[true/false] unreachable=[]"},
+		{"vectors disabled on SQLite", Config{storeType: "sqlite", sqlitePath: file, vectorBackend: "none"}, nil, "tables=[true/false] unreachable=[]"},
+		{"managed backend on SQLite", Config{storeType: "sqlite", sqlitePath: file, vectorBackend: "qdrant-cloud"}, vectortest.NewManaged(4), "tables=[true/false] unreachable=[]"},
 		{"SQLite file in a missing directory", Config{storeType: "sqlite", sqlitePath: filepath.Join(t.TempDir(), "no", "podium.db")}, nil, "tables=[] unreachable=[PODIUM_SQLITE_PATH vec_index]"},
 		{"metadata database down", Config{storeType: "postgres", postgresDSN: down, vectorBackend: "none"}, nil, "tables=[] unreachable=[PODIUM_POSTGRES_DSN vec_artifacts]"},
 		{"separate pgvector database down too", Config{storeType: "postgres", postgresDSN: down, pgvectorDSN: other}, nil,
 			"tables=[] unreachable=[PODIUM_POSTGRES_DSN vec_artifacts PODIUM_PGVECTOR_DSN vec_artifacts]"},
 		{"opened sqlite-vec beside a Postgres store", Config{storeType: "postgres", postgresDSN: down, vectorBackend: "sqlite-vec"}, sqliteVec,
-			"tables=[false] unreachable=[PODIUM_POSTGRES_DSN vec_artifacts]"},
+			"tables=[false/false] unreachable=[PODIUM_POSTGRES_DSN vec_artifacts]"},
 		{"memory store", Config{storeType: "memory", vectorBackend: "memory"}, vector.NewMemory(4), "tables=[] unreachable=[]"},
 	}
 	if dsn := os.Getenv("PODIUM_POSTGRES_DSN"); dsn != "" {
@@ -60,13 +62,19 @@ func TestVectorKeyTarget(t *testing.T) {
 			vec  vector.Provider
 			want string
 		}{"opened pgvector beside a metadata database that is down", Config{storeType: "postgres", postgresDSN: down, pgvectorDSN: dsn, vectorBackend: "pgvector"}, pg,
-			"tables=[false] unreachable=[PODIUM_POSTGRES_DSN vec_artifacts]"})
+			"tables=[false/true] unreachable=[PODIUM_POSTGRES_DSN vec_artifacts]"}, struct {
+			name string
+			cfg  Config
+			vec  vector.Provider
+			want string
+		}{"opened pgvector in the metadata database", Config{storeType: "postgres", postgresDSN: dsn, pgvectorDSN: dsn, vectorBackend: "pgvector"}, pg,
+			"tables=[false/false] unreachable=[]"})
 	}
 	for _, tc := range cases {
 		target, closeTarget := vectorKeyTarget(&tc.cfg, tc.vec)
 		var shares, reasons []string
 		for _, tb := range target.Tables {
-			shares = append(shares, fmt.Sprint(tb.SharesDatabase))
+			shares = append(shares, fmt.Sprintf("%v/%v", tb.SharesDatabase, tb.SeparateDatabase))
 		}
 		for _, err := range target.Unreachable {
 			for _, setting := range []string{"PODIUM_SQLITE_PATH", "PODIUM_POSTGRES_DSN", "PODIUM_PGVECTOR_DSN"} {

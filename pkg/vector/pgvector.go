@@ -95,8 +95,10 @@ func openPostgres(dsn string, connectTimeout time.Duration) (*sql.DB, error) {
 const DefaultPgVectorSetupTimeout = 60 * time.Second
 
 // pgVecTransitionalIndex names the transitional unique index over tenant,
-// artifact, and version of vec_artifacts. It keeps one artifact version in one
-// layer until the copies migration drops it, as the manifest rows' index does.
+// artifact, and version of vec_artifacts. The vector-keys-1 key part adds it
+// with the per-layer key of a table in an earlier form while layer-copies-1 is
+// not recorded, and layer-copies-1 drops it, after which two layers' copies
+// of one artifact version each hold a vector.
 //
 // Spec: §13.4 (Key migrations)
 const pgVecTransitionalIndex = "uq_vec_artifacts_artifact_version"
@@ -117,9 +119,12 @@ var pgVecKey = []string{"tenant_id", "layer", "artifact_id", "version"}
 // ctx, and finds everything in place. The key differs from the metadata store's public setup lock, so a
 // registry whose vectors share that database takes the two in turn.
 //
-// A table that the setup creates has the per-layer key and the transitional
+// A table that the setup creates has the per-layer key and no transitional
 // index. A table in the form of an earlier release keeps its key, which the
-// §13.4 vector-keys-1 migration changes; the setup only adds its columns.
+// §13.4 vector-keys-1 migration changes; the setup only adds its columns. The
+// setup never creates the transitional index: once layer-copies-1 dropped it
+// and two layers stored vectors of one artifact version, the unique index
+// could not be built, and every open would fail.
 //
 // Spec: §4.7, §13.4 (Key migrations)
 func (p *PgVector) applySchema(ctx context.Context) error {
@@ -157,9 +162,6 @@ func (p *PgVector) applySchema(ctx context.Context) error {
 		`ALTER TABLE vec_artifacts ADD COLUMN IF NOT EXISTS layer TEXT NOT NULL DEFAULT ''`,
 		`CREATE INDEX IF NOT EXISTS idx_vec_artifacts_tenant_layer
 			ON vec_artifacts(tenant_id, layer)`,
-		// The index is over columns the earlier form holds as well, where the
-		// key already makes them unique, so the setup creates it on both.
-		pgVecTransitionalIndexStmt,
 	}
 	for _, s := range stmts {
 		if _, err := conn.ExecContext(ctx, s); err != nil {

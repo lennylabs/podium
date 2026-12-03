@@ -226,7 +226,7 @@ func TestIngest_ExtendsRemovedRefusal(t *testing.T) {
 		"ops/child/ARTIFACT.md": erDoc("agent", "1.0.0", "", "Plain body."),
 	})
 	if plain.Accepted != 1 || len(plain.Rejected) != 0 {
-		t.Fatalf("plain copy from another layer = %+v, want accepted with no ingest.collision", plain)
+		t.Fatalf("plain copy from another layer = %+v, want accepted", plain)
 	}
 }
 
@@ -273,11 +273,11 @@ func TestIngest_ExtendsRemovedMCPServerResolvesNoEdge(t *testing.T) {
 	erAssertNoDependents(t, st, "infra/mcp/warehouse")
 }
 
-// Spec: §4.1, §4.6, §7.3.1 — a stored row whose ARTIFACT.md declares
-// extends:, or whose type is a removed type, is retired, and a retired row in
-// one layer is no §4.6 collision for a new version of the same ID ingested in
-// another layer.
-func TestIngest_RetiredRowIsNoCollision(t *testing.T) {
+// Spec: §4.1, §4.6 (Same-ID copies), §7.3.1 — a stored row whose ARTIFACT.md
+// declares extends:, or whose type is a removed type, is retired, and a
+// retired row in one layer takes no part in the answer to a new version of
+// the same ID ingested in another layer.
+func TestIngest_RetiredRowIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	for _, cause := range erCauses {
 		t.Run(cause, func(t *testing.T) {
@@ -315,12 +315,12 @@ func TestIngest_RetiredRowBytesAreRefused(t *testing.T) {
 	}
 }
 
-// Spec: §4.1, §4.6, §7.3.1, §4.7 — a retired row keeps its (id, version).
-// Plain bytes at that pair from the retired row's own layer conflict with the
-// stored hash, which the reingest endpoint reports as
-// ingest.immutable_violation. From another layer they are rejected with the
-// §4.6 collision rejection, which carries no hash of the retired row
-// (§7.3.1 A version another layer holds).
+// Spec: §4.1, §4.6 (Same-ID copies), §7.3.1, §4.7 — a retired row keeps its
+// (layer, id, version). Plain bytes at that pair from the retired row's own
+// layer conflict with the stored hash, which the reingest endpoint reports as
+// ingest.immutable_violation. Another layer stores them as its own copy, and
+// its answer carries nothing of the retired row (§7.3.1 Rows of other
+// layers).
 func TestIngest_RetiredRowVersionIsImmutable(t *testing.T) {
 	t.Parallel()
 	for _, cause := range erCauses {
@@ -342,9 +342,8 @@ func TestIngest_RetiredRowVersionIsImmutable(t *testing.T) {
 			}
 
 			res = erIngest(t, st, "base", plain)
-			if res.Accepted != 0 || len(res.Conflicts) != 0 || len(res.Rejected) != 1 ||
-				res.Rejected[0].Code != "ingest.collision" || res.Rejected[0].Reason != (layer.Collision{ArtifactID: "ops/doc"}).Reason() {
-				t.Errorf("another layer's result = %+v, want only the ops/doc collision", res)
+			if res.Accepted != 1 || len(res.Conflicts) != 0 || len(res.Rejected) != 0 {
+				t.Errorf("another layer's result = %+v, want ops/doc accepted as base's copy", res)
 			}
 		})
 	}
@@ -523,25 +522,24 @@ func erTwoLayerStore(t *testing.T) *store.Memory {
 	return st
 }
 
-// erAssertCollisionOnly fails unless res rejects ops/y with ingest.collision
-// and records no idempotent or accepted pair.
-func erAssertCollisionOnly(t *testing.T, res *ingest.Result, what string) {
+// erAssertUnchangedOnly fails unless res counts ops/y unchanged and rejects
+// nothing.
+func erAssertUnchangedOnly(t *testing.T, res *ingest.Result, what string) {
 	t.Helper()
-	if rj := erRejection(t, res, "ops/y"); rj.Code != layer.CollisionCode {
-		t.Errorf("%s: code = %q, want %s", what, rj.Code, layer.CollisionCode)
-	}
-	if res.Idempotent != 0 || res.Accepted != 0 {
-		t.Errorf("%s: result = %+v, want no idempotent or accepted pair", what, res)
+	if res.Idempotent != 1 || res.Accepted != 0 || len(res.Rejected) != 0 || len(res.Conflicts) != 0 {
+		t.Errorf("%s: result = %+v, want ops/y unchanged and nothing rejected", what, res)
 	}
 }
 
-// Spec: §4.6, §7.3.1, §4.7.6, §8.4 — the non-retired rows of an ID that two
-// registry-side layers contributed keep serving, with latest the most
-// recently ingested of them, and every later ingest of the ID from either
-// layer, unchanged bytes included, is an ingest.collision. Unregistering one
-// layer soft-deletes its rows and its other artifacts, a registration of the
-// same source before the §8.4 purge serves none of them, and after the purge
-// the same source ingests and serves again.
+// Spec: §4.6 (Same-ID copies), §7.3.1, §4.7.6, §8.4 — the non-retired copies
+// of an ID that several registry-side layers contributed keep serving, the
+// copy of the highest-precedence layer that holds the ID first, and every
+// later ingest of the ID from either layer of its unchanged bytes is a no-op
+// for that layer's copy. Unregistering one layer soft-deletes its rows and
+// its other artifacts, and the next layer's copy serves. A registration under
+// another ID of the same source before the §8.4 purge stores its own copies,
+// with registry-assigned versions derived from its own rows alone, and after
+// the purge its unchanged bytes are no-ops.
 func TestIngest_TwoLayerIDsAfterRetirement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -550,8 +548,8 @@ func TestIngest_TwoLayerIDsAfterRetirement(t *testing.T) {
 	erAssertServes(t, reg, "ops/y", "", "3.0.0")
 
 	baseFiles := map[string]string{"ops/y/ARTIFACT.md": erTwoLayerFiles.yBase}
-	erAssertCollisionOnly(t, erIngest(t, st, "base", baseFiles), "base re-ingest")
-	erAssertCollisionOnly(t, erIngest(t, st, "other", map[string]string{
+	erAssertUnchangedOnly(t, erIngest(t, st, "base", baseFiles), "base re-ingest")
+	erAssertUnchangedOnly(t, erIngest(t, st, "other", map[string]string{
 		"ops/y/ARTIFACT.md": erTwoLayerFiles.yOther,
 	}), "other re-ingest")
 
@@ -575,28 +573,25 @@ func TestIngest_TwoLayerIDsAfterRetirement(t *testing.T) {
 		"ops/z/ARTIFACT.md": erTwoLayerFiles.z,
 		"ops/s/SKILL.md":    erTwoLayerFiles.s,
 	}
-	// Spec: §7.3.1 (A version another layer holds, Ingest cases) — before the
-	// purge, ops/z@1.0.0 is held by the unregistered layer's row and is a
-	// collision, and ops/s carries bytes only another layer's row holds, which
-	// is no duplicate, so it is stored under a fresh registry-assigned version.
+	// Spec: §7.3.1 (Rows of other layers, Ingest cases) — before the purge,
+	// the unregistered layer's rows of ops/z@1.0.0 and of ops/s are another
+	// layer's copies, so other2 stores ops/z@1.0.0 as its own copy and gives
+	// ops/s the first registry-assigned version of its own rows.
 	early := erIngest(t, st, "other2", reregistered)
-	if rj := erRejection(t, early, "ops/z"); rj.Code != layer.CollisionCode {
-		t.Errorf("pre-purge ops/z rejection = %+v, want %s", rj, layer.CollisionCode)
+	if early.Accepted != 2 || len(early.Rejected) != 0 {
+		t.Errorf("pre-purge ingest = %+v, want ops/z and ops/s accepted", early)
 	}
-	if early.Accepted != 1 || len(early.Rejected) != 1 {
-		t.Errorf("pre-purge ingest = %+v, want ops/s accepted and ops/z rejected", early)
-	}
-	erAssertUnserved(t, reg, "ops/z")
-	erAssertServes(t, reg, "ops/s", "", "0.0.0-auto.1")
+	erAssertServes(t, reg, "ops/z", "", "1.0.0")
+	erAssertServes(t, reg, "ops/s", "", "0.0.0-auto.0")
 
 	if _, err := storetest.PurgeExpired(ctx, st, time.Now().Add(time.Minute)); err != nil {
 		t.Fatalf("PurgeExpired: %v", err)
 	}
 	late := erIngest(t, st, "other2", reregistered)
-	if late.Accepted != 1 || late.Idempotent != 1 || len(late.Rejected) != 0 {
-		t.Fatalf("post-purge ingest = %+v, want ops/z accepted and ops/s unchanged", late)
+	if late.Accepted != 0 || late.Idempotent != 2 || len(late.Rejected) != 0 {
+		t.Fatalf("post-purge ingest = %+v, want ops/z and ops/s unchanged", late)
 	}
 	erAssertServes(t, reg, "ops/z", "", "1.0.0")
-	erAssertServes(t, reg, "ops/s", "", "0.0.0-auto.1")
+	erAssertServes(t, reg, "ops/s", "", "0.0.0-auto.0")
 	erAssertServes(t, reg, "ops/y", "", "1.0.0")
 }

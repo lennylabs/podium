@@ -10,6 +10,7 @@ import (
 	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -82,10 +83,13 @@ type OverrideResult struct {
 	Changed  bool
 	Warnings []string
 	// Dropped lists the artifacts the re-materialization dropped under the
-	// §4.6 collision rule, the §4.1 unparseable-manifest rule, the §4.6
-	// no-inheritance rule, or the §4.1 removed-type rule (§13.11.3); empty under DryRun, without a
+	// §4.1 unparseable-manifest rule, the §4.6 no-inheritance rule, or the
+	// §4.1 removed-type rule (§13.11.3); empty under DryRun, without a
 	// RegistryPath, and for a server source.
 	Dropped []layer.Drop
+	// Shadowed lists the copies the re-materialization's filesystem-source
+	// composition overrode (§13.11.3), with the same emptiness as Dropped.
+	Shadowed []filesystem.Shadow
 	// Materialized is the re-materialization's Result, which the caller reads
 	// for the §7.5.8 listing report. It is nil under DryRun and without a
 	// RegistryPath, which run no re-materialization.
@@ -242,6 +246,7 @@ func Override(opts OverrideOptions) (*OverrideResult, error) {
 	out := &OverrideResult{Lock: lock, Changed: changed, Warnings: warnings, Materialized: remat}
 	if remat != nil {
 		out.Dropped = remat.Dropped
+		out.Shadowed = remat.Shadowed
 	}
 	return out, nil
 }

@@ -121,7 +121,7 @@ func TestLayerKeysMigrateRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetDataMigrationApplied(context.Background(), "layer-copies-1", true); err != nil {
+	if err := st.SetDataMigrationApplied(context.Background(), "layer-copies-2", true); err != nil {
 		t.Fatal(err)
 	}
 	_ = st.Close()

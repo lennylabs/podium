@@ -241,7 +241,7 @@ The same stream records changes to the catalog and to who can reach it:
 | Event | Recorded when |
 |:--|:--|
 | `artifact.published` | A new `(artifact_id, version)` was ingested. `context` holds `version`, `content_hash`, and `layer`. |
-| `artifact.deprecated` | An ingested version set `deprecated: true` while the artifact had a version that was not deprecated. |
+| `artifact.deprecated` | An ingested version set `deprecated: true` while the ingesting layer held a version of the artifact that was not deprecated. |
 | `domain.published` | A `DOMAIN.md` was added or changed. |
 | `layer.ingested`, `layer.history_rewritten` | A layer completed an ingest cycle, or a force-push was detected on a `git` layer. |
 | `layer.config_changed`, `layer.user_registered` | An admin-defined layer or a personal layer was added, removed, restored, or patched, or the layer order changed. |

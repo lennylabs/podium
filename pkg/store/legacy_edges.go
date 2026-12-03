@@ -172,8 +172,8 @@ func (s *Memory) RebuildLegacyEdges(_ context.Context, tenantID string, edges []
 		return out, nil
 	}
 	for _, ve := range edges {
-		rec, ok := s.manifests[mkey(tenantID, ve.Edge.From, ve.Version)]
-		if !ok || rec.Layer != ve.Edge.Layer || s.hasEdgeLocked(tenantID, ve.Edge) {
+		rec, ok := s.manifests[mkey(tenantID, ve.Edge.Layer, ve.Edge.From, ve.Version)]
+		if !ok || s.hasEdgeLocked(tenantID, ve.Edge) {
 			continue
 		}
 		var stamp *time.Time

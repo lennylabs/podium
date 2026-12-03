@@ -19,7 +19,6 @@ This page indexes registry problems by symptom and by error code, and links each
 | A Helm migrate Job fails, times out, or exits with status 3. | [Recovering from a failed run](upgrade-notes#recovering-from-a-failed-run) |
 | A Helm migrate Job never completes on a service mesh. | [Service mesh sidecars](upgrade-notes#service-mesh-sidecars) |
 | A private Git layer stops cloning after an upgrade or a rollback. | [Upgrade notes for 0.7.0](upgrade-notes#rollback-floor-for-the-layer-credential-columns) |
-| An ingest fails with `ingest.collision` for an ID that an `extends:` overlay used to hold. | [Upgrade notes for 0.6.0](upgrade-notes#copies-admitted-from-several-layers) |
 | Writes fail with `registry.read_only`, and responses carry `X-Podium-Read-Only: true`. | [Read-only mode](capacity#read-only-mode) |
 | Ingests are missing after a read-only window. | [Operational issues](#operational-issues) |
 | Every OIDC token is rejected, or a caller on a multi-tenant registry sees an empty catalog. | [OIDC common pitfalls](../identity/oidc/#common-pitfalls) |

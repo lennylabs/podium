@@ -282,7 +282,7 @@ The registry process reads its own `PODIUM_IDENTITY_PROVIDER` separately. Set it
 
 Setting the registry's provider to `injected-session-token` also requires `PODIUM_RUNTIME_KEYS_PATH`, which names the JSON file holding the trusted runtime signing keys. Write a record into it with `podium admin runtime register --keys-file`, ship the same file to every replica, and restart the process to pick a new key up. On the chart, `runtimeKeys.enabled` and `runtimeKeys.secretName` mount the file from a Secret. A registry that cannot read or parse the file aborts startup with `config.runtime_keys_unavailable`, as does an `injected-session-token` registry whose key set is empty.
 
-For each identity, the registry composes the caller's effective view from every layer that identity is entitled to see, in precedence order. When two layers of one class hold the same artifact ID, ingest rejects the second contribution with `ingest.collision`. An admin-defined layer takes the ID from a user-defined layer that holds it; see [Admin-defined and user-defined layers](../content/layers#admin-defined-and-user-defined-layers).
+For each identity, the registry composes the caller's effective view from every layer that identity is entitled to see, in precedence order. When several layers hold the same artifact ID, each holds its own copy, and the caller is served the copy of the first layer of the caller's resolution order that holds the ID, as [Copies of one ID in several layers](../content/layers#copies-of-one-id-in-several-layers) describes.
 
 ---
 

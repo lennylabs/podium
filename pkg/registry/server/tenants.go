@@ -233,7 +233,7 @@ func (s *Server) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	t, created, err := s.core.ProvisionTenant(r.Context(), body.Name, quota, body.ExposeScopePreview, floor)
 	if err != nil {
-		writeUnavailable(w, r, err)
+		writeTenantCreateError(w, r, body.Name, err)
 		return
 	}
 	status, action := http.StatusOK, "create_existing"
@@ -247,6 +247,24 @@ func (s *Server) handleTenantCreate(w http.ResponseWriter, r *http.Request) {
 	emitAuditEvent(s.auditSink, r, s.identity(r), audit.EventTenantManaged, t.ID,
 		map[string]string{"action": action, "name": t.Name})
 	writeJSON(w, status, tenantToWire(t))
+}
+
+// writeTenantCreateError maps a failed tenant creation to the §6.10 envelope.
+// A creation that §13.4 refuses, because the tenant's key-migration parts
+// must change the store, answers 409 config.layer_keys_migration_required with
+// retryable: false, because a retry is refused the same way until an operator
+// runs layer-keys migrate. Any other failure is 500 registry.unavailable.
+//
+// Spec: §7.3.3, §6.10, §13.4 (Key migrations)
+func writeTenantCreateError(w http.ResponseWriter, r *http.Request, name string, err error) {
+	var required *store.KeyMigrationRequiredError
+	if !errors.As(err, &required) {
+		writeUnavailable(w, r, err)
+		return
+	}
+	writeError(w, http.StatusConflict, "config.layer_keys_migration_required", fmt.Sprintf(
+		"the creation of tenant %q must run key-migration parts that change the store, which a tenant creation does not do, so it wrote no tenant; with the store backed up, run podium-server layer-keys migrate, or podium admin layer-keys migrate, and create the tenant again. Parts that must change: %s",
+		name, required.PartList()))
 }
 
 // handleTenantUpdate serves PATCH /v1/admin/tenants/{id} (§7.3.3). It reads the

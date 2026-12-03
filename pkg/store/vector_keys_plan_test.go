@@ -92,7 +92,7 @@ func TestVectorKeys_SQLiteWithAVectorFileOfItsOwn(t *testing.T) {
 	again, againErr := s.MigrateKeys(ctx, true, VectorKeyTarget{Tables: []VectorTable{{Migrator: v}}})
 	got := fmt.Sprintf("parts=%d %v rows=%s key=%v records=%v again=%d %v", len(report.Parts), err,
 		vkRows(t, v.DB(), "vec_index"), vkKeyChanges(t, v), sqliteRecords(t, s), len(again.Parts), againErr)
-	want := fmt.Sprintf("parts=2 <nil> rows=%s key=[] records=[layer-keys-1 vector-keys-1] again=0 <nil>",
+	want := fmt.Sprintf("parts=3 <nil> rows=%s key=[] records=[layer-copies-1 layer-keys-1 vector-keys-1] again=0 <nil>",
 		vkWant(t, s.db, `?`, "manifests", tenant))
 	if got != want {
 		t.Errorf("separate vector file:\n%s\nwant:\n%s", got, want)

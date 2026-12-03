@@ -14,6 +14,7 @@ import (
 	"github.com/lennylabs/podium/pkg/adapter"
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/materialize"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -68,10 +69,14 @@ type RenderResult struct {
 	ChangedArtifacts []string
 	Files            []string
 	// Dropped lists the artifacts the filesystem-source composition dropped
-	// under the §4.6 collision rule, the §4.1 unparseable-manifest rule, the
-	// §4.6 no-inheritance rule, or the §4.1 removed-type rule (§13.11.3). The render omits them; callers report
-	// each entry with its Code and Reason.
+	// under the §4.1 unparseable-manifest rule, the §4.6 no-inheritance
+	// rule, or the §4.1 removed-type rule (§13.11.3). The render omits them;
+	// callers report each entry with its Code and Reason.
 	Dropped []layer.Drop
+	// Shadowed lists the copies the filesystem-source composition overrode,
+	// which callers name on standard error without failing the render
+	// (§13.11.3).
+	Shadowed []filesystem.Shadow
 	// Warnings are the §4.7.11 warning texts of the records the render
 	// rendered under warn, which callers write on standard error (§7.8).
 	Warnings []string
@@ -180,6 +185,7 @@ func Render(ctx context.Context, opts RenderOptions) (*RenderResult, error) {
 		return nil, err
 	}
 	res.Dropped = view.dropped
+	res.Shadowed = view.shadowed
 	res.Warnings = append(view.warnings, warnings...)
 	return res, nil
 }

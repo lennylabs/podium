@@ -200,8 +200,9 @@ func (l AttestationLink) Key() LinkKey {
 }
 
 // LinkFilter selects the links ListAttestationLinks returns. An empty member
-// matches every value. LayerID matches the links of versions whose stored
-// row, live or soft-deleted, records that layer.
+// matches every value. LayerID matches the links that record that layer and
+// whose layer's copy of the version is stored, live or soft-deleted, so it
+// never selects the links of another layer's copy of the same version.
 type LinkFilter struct {
 	LayerID    string
 	ArtifactID string

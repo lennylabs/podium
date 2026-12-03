@@ -99,8 +99,9 @@ func OpenSQLiteVec(cfg SQLiteVecConfig) (*SQLiteVec, error) {
 }
 
 // sqliteVecTransitionalIndex names the transitional unique index over tenant,
-// artifact, and version of vec_index, which keeps one artifact version in one
-// layer until the copies migration drops it.
+// artifact, and version of vec_index, which the vector-keys-1 key part adds
+// with the per-layer key while layer-copies-1 is not recorded and which
+// layer-copies-1 drops.
 //
 // Spec: §13.4 (Key migrations)
 const sqliteVecTransitionalIndex = "uq_vec_index_artifact_version"
@@ -141,10 +142,9 @@ func (v *SQLiteVec) applySchema() error {
 		sqliteVecIndexTable("vec_index"),
 		`CREATE INDEX IF NOT EXISTS idx_vec_index_rowid
 			ON vec_index(rowid)`,
-		// The transitional index is over columns the earlier form holds as
-		// well, where the key already makes them unique, so the setup
-		// creates it on both.
-		sqliteVecTransitionalIndexStmt,
+		// The setup creates no transitional index: once layer-copies-1
+		// dropped it and copies stored their vectors, the unique index
+		// could not be built and every open would fail (§13.4).
 	}
 	for _, s := range stmts {
 		if _, err := v.db.Exec(s); err != nil {

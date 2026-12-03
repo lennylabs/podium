@@ -12,8 +12,8 @@ import (
 	"github.com/lennylabs/podium/pkg/vector"
 )
 
-// vecFault fails the failAt-th call, counting from 1 with the store's
-// statements that keyTxFault counts, of a collocated backend's key part.
+// vecFault fails the failAt-th call, counting from 1 with the statements
+// that the store's keyTxFault counts, of a collocated backend's key part.
 type vecFault struct {
 	inner  vector.KeyMigrator
 	calls  *int
@@ -93,6 +93,20 @@ func (t vecFaultTx) KeyChanges(ctx context.Context) ([]string, error) {
 	return t.KeyPartTx.KeyChanges(ctx)
 }
 
+func (t vecFaultTx) TransitionalIndex(ctx context.Context) (bool, error) {
+	if t.f.fail() {
+		return false, errStatementFault
+	}
+	return t.KeyPartTx.TransitionalIndex(ctx)
+}
+
+func (t vecFaultTx) DropTransitionalIndex(ctx context.Context) error {
+	if t.f.fail() {
+		return errStatementFault
+	}
+	return t.KeyPartTx.DropTransitionalIndex(ctx)
+}
+
 func (t vecFaultTx) RebuildKey(ctx context.Context, changes []string) error {
 	if t.f.fail() {
 		return errStatementFault
@@ -121,20 +135,19 @@ type vkFaultCase struct {
 func runVectorKeyFaults(t *testing.T, c vkFaultCase) (int, []string) {
 	t.Helper()
 	ctx := context.Background()
-	t.Cleanup(func() { keyTxFault = nil })
-	run := func(failAt int, calls *int) error {
+	run := func(t *testing.T, failAt int, calls *int) error {
 		s, v, target := c.open(t)
 		defer func() {
 			if cl, ok := s.(io.Closer); ok {
 				_ = cl.Close()
 			}
 		}()
-		keyTxFault = func(ex keyTx) keyTx { return keyFault{ex: ex, calls: calls, failAt: failAt} }
+		setKeyTxFault(t, s, func(ex keyTx) keyTx { return keyFault{ex: ex, calls: calls, failAt: failAt} })
 		if len(target.Tables) > 0 {
 			target.Tables[0].Migrator = vecFault{inner: v, calls: calls, failAt: failAt}
 		}
 		_, err := s.MigrateKeys(ctx, true, target)
-		keyTxFault = nil
+		setKeyTxFault(t, s, nil)
 		if failAt == 0 {
 			return err
 		}
@@ -150,17 +163,17 @@ func runVectorKeyFaults(t *testing.T, c vkFaultCase) (int, []string) {
 		return nil
 	}
 	calls := 0
-	if err := run(0, &calls); err != nil {
+	if err := run(t, 0, &calls); err != nil {
 		t.Fatalf("clean run: %v", err)
 	}
 	total := calls
-	var bad []string
-	for at := 1; at <= total; at++ {
-		calls = 0
-		if err := run(at, &calls); err != nil {
-			bad = append(bad, fmt.Sprintf("call %d: %v", at, err))
+	bad := sweepPositions(t, total, func(t *testing.T, at int) string {
+		calls := 0
+		if err := run(t, at, &calls); err != nil {
+			return fmt.Sprintf("call %d: %v", at, err)
 		}
-	}
+		return ""
+	})
 	return total, bad
 }
 
@@ -180,8 +193,11 @@ func TestVectorKeys_EveryCallFailureIsReportedSQLite(t *testing.T) {
 		if _, err := s.MigrateKeys(context.Background(), true, VectorKeyTarget{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetDataMigrationApplied(context.Background(), KeyMigrationVectorKeys, false); err != nil {
-			t.Fatal(err)
+		// A store that a PR 4 build migrated records layer-keys-1 alone.
+		for _, m := range []string{KeyMigrationVectorKeys, KeyMigrationLayerCopies} {
+			if err := s.SetDataMigrationApplied(context.Background(), m, false); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return s, path
 	}
@@ -244,12 +260,13 @@ func TestVectorKeys_EveryCallFailureIsReportedPostgres(t *testing.T) {
 		if _, err := p.MigrateKeys(context.Background(), true, VectorKeyTarget{}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.db.Exec(`DELETE FROM public.data_migrations WHERE name LIKE 'vector-keys-%'`); err != nil {
+		if _, err := p.db.Exec(`DELETE FROM public.data_migrations WHERE name LIKE 'vector-keys-%' OR name LIKE 'layer-copies-%'`); err != nil {
 			t.Fatal(err)
 		}
 		return p
 	}
-	complete := "records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
+	complete := "transitional=[] records=[layer-copies-1/acme,layer-copies-1/globex,layer-copies-1/public,layer-keys-1/acme,layer-keys-1/globex," +
+		"layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
 	seeds := []vkSeed{{"acme", "finance/ap/pay-invoice", "1.0.0"}, {"acme", "ghost", "1.0.0"}, {"globex", "x", "@domain"}}
 	for name, c := range map[string]vkFaultCase{
 		"pgvector": {

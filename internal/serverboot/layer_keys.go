@@ -65,12 +65,8 @@ func KeyMigrationError(label string, err error) error {
 		return fmt.Errorf("config.store_from_newer_release: the store %s records the key migration %s, which this release does not know, so a newer release has migrated it and this release cannot run on it; run that release, or restore the backup taken before the upgrade to that release and run this one on the restored store; this run wrote nothing",
 			label, strings.Join(newer.Records, ", "))
 	case errors.As(err, &required):
-		var parts []string
-		for _, p := range required.Parts {
-			parts = append(parts, p.Record+" ("+strings.Join(p.Changes, ", ")+")")
-		}
 		return fmt.Errorf("config.layer_keys_migration_required: the store %s holds tables in the form a release before the per-layer keys wrote, and outside the SQLite store in the directory of the signing key file a start does not change them; with every registry process of the previous release stopped and the store backed up, run podium-server layer-keys migrate, or podium admin layer-keys migrate, and start the registry again; this start wrote nothing. Parts that must change: %s",
-			label, strings.Join(parts, "; "))
+			label, required.PartList())
 	}
 	return fmt.Errorf("key migration: %w", err)
 }

@@ -195,11 +195,10 @@ A typical setup has these layers, from lowest to highest precedence:
    `podium sync`, or an SDK). It always has the highest precedence.
 
 When a caller asks for an artifact, Podium composes the caller's
-**effective view** from every visible layer, in precedence order. Two
-registry-side layers cannot both serve the same canonical ID. Between two
-layers of one class, ingest rejects the second contribution with
-`ingest.collision`. An admin-defined layer takes an ID from a user-defined
-layer that holds it (see [Layered composition](../deployment/content/layers#admin-defined-and-user-defined-layers)).
+**effective view** from every visible layer, in precedence order. Several
+registry-side layers can each hold a copy of one canonical ID, and each
+caller is served the copy of the highest-precedence layer that the caller
+sees and that holds the ID (see [Layered composition](../deployment/content/layers#copies-of-one-id-in-several-layers)).
 No artifact inherits from another (see [Layered composition](../deployment/content/layers#inheritance)).
 
 ![Layer composition and precedence: an ordered layer stack on the left (lowest precedence at the bottom) composes into a single effective view for one caller identity on the right.](../assets/diagrams/layer-composition.svg)
@@ -219,7 +218,7 @@ ASCII fallback for the diagram above (layer composition and precedence):
      admin - organization: true                |  Layers the caller cannot see are
                                                |  silently excluded.
 
-  Collisions between registry-side layers are rejected at ingest.
+  A copy in a higher layer the caller sees overrides lower copies.
   Resolution runs on every registry call; the workspace overlay is
   merged in by the MCP server.
 -->

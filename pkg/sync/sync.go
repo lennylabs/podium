@@ -218,15 +218,21 @@ type Result struct {
 	// rather than silently omitting it.
 	Skipped []string
 	// Dropped lists the artifacts a filesystem-source composition dropped
-	// under the §4.6 collision rule, the §4.1 unparseable-manifest rule, the
-	// §4.6 no-inheritance rule, or the §4.1 removed-type rule (§13.11.3),
-	// and the selected records of either source that the §4.7.11
+	// under the §4.1 unparseable-manifest rule, the §4.6 no-inheritance
+	// rule, or the §4.1 removed-type rule (§13.11.3), and the selected
+	// records of either source that the §4.7.11
 	// well-formed rule, request binding, or attestation check refused
 	// (§7.5), each with its code and details.constraint. Callers render each
 	// entry with its Code and Reason. An entry whose PreviousOutputKept is
 	// set is a drop whose previous files and lock entries the run kept (a
 	// DryRun run reports what a real run would keep).
 	Dropped []layer.Drop
+	// Shadowed lists the overridden copies of a filesystem-source
+	// composition: for each canonical ID that two layers hold, the copy of
+	// each layer below the highest-precedence one, which the run leaves out.
+	// Callers name each on standard error; an overridden copy does not
+	// change the exit status (§13.11.3).
+	Shadowed []filesystem.Shadow
 	// Offline is set when a §7.4 offline-first sync could not reach the
 	// server-source registry and left the existing materialized output in
 	// place. Callers surface it as the offline status hosts can present.
@@ -313,8 +319,9 @@ func listingEntry(rec materialRecord) (listingType, description string) {
 // Run executes one sync. The registry source is dispatched per §7.5.2: an
 // http(s):// URL reads the caller's effective view over the §7.5 HTTP API; a
 // filesystem path reads the registry directly, applies layer composition
-// with CollisionPolicyDrop (§4.6, §13.11.3), recording each dropped artifact
-// on Result.Dropped and materializing the rest, and writes the adapter output
+// (§4.6, §13.11.3), recording each dropped artifact on Result.Dropped and
+// each overridden copy on Result.Shadowed and materializing the rest, and
+// writes the adapter output
 // to Target. Both paths run the configured HarnessAdapter and the §7.5
 // stale-file cleanup against the same lock file.
 //
@@ -413,7 +420,7 @@ func Run(opts Options) (*Result, error) {
 
 	// §7.5.1 scope + §7.5.5 toggles select the records to materialize.
 	res := &Result{Adapter: a.ID(), Target: opts.Target, Profile: opts.Profile, Scope: opts.Scope,
-		Dropped: view.dropped, Warnings: view.warnings}
+		Dropped: view.dropped, Shadowed: view.shadowed, Warnings: view.warnings}
 	// Spec: §7.5 — the well-formed rule, the request binding, and the
 	// attestation check decide each selected record before anything is
 	// written. A refused record is skipped and its previous output kept.
@@ -746,11 +753,10 @@ func offlineFirstNoop(opts Options, adapterID string) *Result {
 // resolveRecords dispatches on the registry source (§7.5.2) and returns the
 // source-neutral records to materialize. A server URL reads the effective
 // view over HTTP; any other value reads the local filesystem registry. The
-// second return lists the artifacts a filesystem-source composition dropped
-// under the §4.6 collision rule, the §4.6 no-inheritance rule, or the §4.1
-// removed-type rule (§13.11.3). A
-// server source contributes none, because ingest already rejected the artifact
-// (§7.3.1).
+// view lists the artifacts a filesystem-source composition dropped under the
+// §4.1 and §4.6 refusals and the copies it overrode (§13.11.3). A server
+// source contributes neither, because ingest already rejected the artifact
+// (§7.3.1) and the registry serves one copy of each ID.
 func resolveRecords(opts Options) (resolvedView, error) {
 	var view resolvedView
 	var err error
@@ -780,7 +786,7 @@ func resolveRecords(opts Options) (resolvedView, error) {
 		if view.att, err = resolveAttestation(opts.Attestation); err != nil {
 			return view, err
 		}
-		view.records, view.dropped, err = filesystemRecords(opts, view.att)
+		view.records, view.dropped, view.shadowed, err = filesystemRecords(opts, view.att)
 	}
 	if err != nil {
 		return view, err
@@ -799,11 +805,13 @@ func resolveRecords(opts Options) (resolvedView, error) {
 }
 
 // resolvedView is the effective view a load resolved: the records, the
-// artifacts a filesystem-source composition dropped, the warnings of the
-// workspace overlay, and the consumer trust policy the load resolved.
+// artifacts a filesystem-source composition dropped and the copies it
+// overrode, the warnings of the workspace overlay, and the consumer trust
+// policy the load resolved.
 type resolvedView struct {
 	records  []materialRecord
 	dropped  []layer.Drop
+	shadowed []filesystem.Shadow
 	warnings []string
 	att      *Attestation
 }
@@ -874,27 +882,29 @@ func applyOverlay(base []materialRecord, overlayPath string, att *Attestation) (
 
 // filesystemRecords reads the filesystem registry and converts the result to
 // source-neutral records. The §6.4 workspace overlay is merged by the caller
-// (resolveRecords) so both registry sources honor it identically. The
-// second return lists the artifacts dropped under the §4.6 collision rule,
-// the §4.6 no-inheritance rule, or the §4.1 removed-type rule (§13.11.3).
-func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []layer.Drop, error) {
+// (resolveRecords) so both registry sources honor it identically. The other
+// returns list the artifacts dropped under the §4.1 and §4.6 refusals and
+// the copies the composition overrode (§13.11.3).
+func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []layer.Drop, []filesystem.Shadow, error) {
 	reg, err := filesystem.Open(opts.RegistryPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	layers := map[string]*fsLayer{}
-	// spec: §13.11.3 — the filesystem source runs the same §4.6 collision
-	// rule as the server, so materialization produces equivalent output for
-	// the same artifact directory (the §13.11.6 migration equivalence). A
-	// cross-layer collision drops the higher-precedence artifact, which a
-	// server would have rejected at ingest, and the walk continues with the
-	// rest. Each artifact whose ARTIFACT.md declares extends: (§4.6) or a
-	// removed type (§4.1) is dropped before the collision rule, as a server
-	// never stores it.
+	// spec: §13.11.3 — the filesystem source keeps the copy of the
+	// highest-precedence layer that holds an ID, which is the copy a server
+	// started on the same directory serves, so materialization produces
+	// equivalent output for the same artifact directory (the §13.11.6
+	// migration equivalence). Each overridden copy is reported and is no
+	// failure. Each artifact whose ARTIFACT.md declares extends: (§4.6) or a
+	// removed type (§4.1) is dropped before the walk chooses among copies, as
+	// a server never stores it.
 	var dropped []layer.Drop
+	var shadowed []filesystem.Shadow
 	records, err := reg.Walk(filesystem.WalkOptions{
-		CollisionPolicy: filesystem.CollisionPolicyDrop,
+		CollisionPolicy: filesystem.CollisionPolicyDefault,
 		OnDrop:          func(d layer.Drop) { dropped = append(dropped, d) },
+		OnShadow:        func(s filesystem.Shadow) { shadowed = append(shadowed, s) },
 		// Spec: §13.11.3 — the layer digest lists the packages the walk
 		// read, so the digested bytes are the bytes the run writes.
 		OnLayer: func(l filesystem.Layer, all []filesystem.ArtifactRecord, fsys fs.FS) {
@@ -902,7 +912,7 @@ func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []laye
 		},
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	checker := att.Checker(nil)
@@ -924,7 +934,7 @@ func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []laye
 		}
 		out = append(out, mr)
 	}
-	return out, dropped, nil
+	return out, dropped, shadowed, nil
 }
 
 // lockPriorPaths returns the materialized paths recorded in a lock, each
@@ -1065,7 +1075,7 @@ func selectRecords(scope ScopeFilter, all []materialRecord, toggles LockToggles)
 	// order (§7.5), which is the order both registry sources can produce and
 	// the order the merge fold, Result.Artifacts, and the lock all inherit.
 	//
-	// It selects no artifact: a canonical-ID collision is resolved by Walk
+	// It selects no artifact: two copies of a canonical ID are resolved by Walk
 	// before the records arrive (pkg/registry/filesystem/walk.go), and
 	// applyOverlay replaces in place. It does decide the fold order inside a
 	// shared merge target, and there the key is not the canonical ID: mcpName

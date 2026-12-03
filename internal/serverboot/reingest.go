@@ -92,7 +92,6 @@ func buildReingestRunner(
 			Embedder:           collocatedVec.Embedder,
 			VectorPut:          collocatedVec.VectorPut,
 			DomainVectorPut:    collocatedVec.DomainVectorPut,
-			VectorDelete:       collocatedVec.VectorDelete,
 			DomainVectorDelete: collocatedVec.DomainVectorDelete,
 			// §7.3.1 semantic overlap, computed after the cycle's writes on a
 			// collocated backend. Nil when the check is off or the backend is

@@ -117,7 +117,6 @@ func KnownMatrices() []Matrix {
 					"ingest.sandbox_profile_unenforceable",
 					"ingest.webhook_invalid",
 					"ingest.source_unreachable",
-					"ingest.collision",
 					"ingest.sign_failed",
 					"ingest.attestation_missing",
 					"ingest.attestation_mismatch",
