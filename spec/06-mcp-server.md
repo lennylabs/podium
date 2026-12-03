@@ -12,7 +12,7 @@ A single Go binary serves every deployment context. The host configures it via e
 
 A `tools/call` response is an MCP `CallToolResult`. The bridge carries the meta-tool's result in two fields. `structuredContent` holds the typed domain object, the fields documented in §5 (such as `results` and `total_matched` for `search_artifacts`, or `id`, `manifest_body`, and `materialized_at` for `load_artifact`). `content` holds the same object serialized as a single JSON text block, so a host that renders `result.content` (Claude Code, Claude Desktop, Cursor, VS Code) displays the output to the model. A `CallToolResult` with no `content` block renders as empty, and the model receives no tool output.
 
-`isError` is set to `true` when the domain object is a §6.10 error envelope, so the host marks the call as failed. A tool-level failure is reported as a `CallToolResult` with `isError: true`. A JSON-RPC `error` is reserved for protocol faults such as an unknown method or malformed parameters.
+`isError` is set to `true` when the domain object is a §6.10 error envelope, so the host marks the call as failed. A tool-level failure is reported as a `CallToolResult` with `isError: true`. A JSON-RPC `error` is reserved for protocol faults such as an unknown method or malformed parameters. A result for `registry.client_version_unsupported` (§7.2.3) differs in one respect: its `content` text block is the rendered message alone, so the host shows the upgrade notice as the output of the call, and `structuredContent` carries the envelope.
 
 A `load_artifact` result and a `resources/read` result carry the member `attestation_warning`, a string, when a §4.7.11 warning applies to them: each failure of the attestation check under `warn`, the overlay package of the requested ID that the policy did not apply, and the notices of a failed account lookup and of a machine file that fails its check, which every load result carries, including an error result. Several warning texts are joined by `; `. A warning text carries the requested ID, the code, and the `details.constraint` value, and no string taken from a bundle or from a registry-asserted member, because the member reaches the model's context. A notice carries the code and the constraint alone.
 
@@ -658,6 +658,18 @@ Two admin endpoints depend on configuration the operator may leave off, and each
   "message": "semantic overlap cannot be computed: PODIUM_LINT_SEMANTIC_OVERLAP is off",
   "retryable": false,
   "suggested_action": "Set PODIUM_LINT_SEMANTIC_OVERLAP=on and configure a search index (PODIUM_VECTOR_BACKEND with PODIUM_EMBEDDING_PROVIDER, or a self-embedding vector backend), then restart the registry."
+}
+```
+
+The client version floor (§7.2.3) adds `registry.client_version_unsupported`, answered with `400` before the registry authenticates the request. It reports a request from a release of the `podium` CLI, the MCP server, or an SDK that is older than the effective minimum of its client name. Its `message` is the operator message, or the default sentence, with the reported version and the effective minimum substituted, and its `details` carry `client`, `version`, and `minimum`. It carries `retryable: false`, because the registry refuses the same client release until the client is updated or the minimum changes:
+
+```json
+{
+  "code": "registry.client_version_unsupported",
+  "message": "Your current version (0.7.0) is no longer supported. Please update podium. More info: https://wiki.acme.com/podium",
+  "details": { "client": "cli", "version": "0.7.0", "minimum": "0.8.0" },
+  "retryable": false,
+  "suggested_action": "Update the client to version 0.8.0 or later."
 }
 ```
 
