@@ -109,7 +109,7 @@ Board ids refer to `Podium App.dc.html`.
 
 **Purpose:** the entry point and primary navigation. Backed by `load_domain` for the header and the subdomains, and by the domain listing, `GET /v1/domain_artifacts`, for the one table of the domain's artifacts.
 
-Breadcrumb, then an h1 with count badges beside it, then the description at 15px/1.6 with `text-wrap: pretty` capped at 720px, then keyword pills. Subdomains follow as compact count tiles in a 6-column grid on every domain page, with a filter field, a grid/list toggle, and a "Show all 24 subdomains" control. The table follows. The page lists artifacts nowhere else: the `load_domain` notable list and its rendering note are not drawn.
+Breadcrumb, then an h1 with count badges beside it, then the description at 15px/1.6 with `text-wrap: pretty` capped at 720px, then keyword pills. The artifact badge states the listing's two counts, "3 HERE · 22 IN ALL", or one figure where they are equal; the second badge counts the subdomains. Subdomains follow as compact tiles in a 6-column grid on every domain page, in the order the `load_domain` response lists them, with a filter field, a grid/list toggle, and a "Show all 24 subdomains" control. A tile names its subdomain and carries no count. Below 900px the grid fits tiles of at least 140px, two across at 375px, and a name breaks at its hyphens. The table follows. The page lists artifacts nowhere else: the `load_domain` notable list and its rendering note are not drawn.
 
 Behaviour the API forces:
 
