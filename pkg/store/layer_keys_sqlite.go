@@ -46,7 +46,10 @@ func sqliteLayerKeysChanges(ctx context.Context, q sqliteQuerier) ([]string, err
 			out = append(out, k.table+" key")
 		}
 	}
-	for _, index := range []string{manifestsTransitionalIndex, vectorPendingTransitionalIndex, depsFromIndex} {
+	// The transitional indexes are no change of their own: layer-keys-1 adds
+	// them only with the per-layer key of a table in the old form, and a
+	// table in the new form holds none once layer-copies-1 dropped them.
+	for _, index := range []string{depsFromIndex} {
 		var one int
 		err := q.QueryRowContext(ctx, `SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?`, index).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -107,9 +110,12 @@ func sqlitePrimaryKey(ctx context.Context, q sqliteQuerier, table string) ([]str
 	return nil, err == nil, err
 }
 
-// MigrateKeys runs layer-keys-1 and then vector-keys-1, each as the store's
-// one part, when its record is absent. A run that may not change the store
-// checks both parts before it writes anything.
+// MigrateKeys runs layer-keys-1, vector-keys-1, and layer-copies-1, each as
+// the store's one part, when its record is absent. layer-copies-1 also runs
+// again, although its record exists, when the store or a collocated vector
+// table holds a transitional index, which an earlier build's schema setup can
+// create on a refused start. A run that may not change the store checks every
+// part before it writes anything.
 //
 // Spec: §13.4 (Key migrations)
 func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorKeyTarget) (KeyMigrationReport, error) {
@@ -122,6 +128,7 @@ func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorK
 		return KeyMigrationReport{}, &NewerReleaseError{Records: unknown}
 	}
 	lkDone, vkDone := slices.Contains(names, KeyMigrationLayerKeys), slices.Contains(names, KeyMigrationVectorKeys)
+	lcDone, copies := slices.Contains(names, KeyMigrationLayerCopies), copiesRecorded(names)
 	// A part is recorded only after the run reached every database where it
 	// looks for a vector table. A recorded vector-keys-1 whose collocated
 	// table still holds the old key, as a run that could not see the table
@@ -140,7 +147,7 @@ func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorK
 		vkDone, rerun = len(old) == 0, len(old) > 0
 	}
 	if !allowChanges {
-		if err := s.refuseKeyChanges(ctx, db, lkDone, vkDone, rerun, vec); err != nil {
+		if err := s.refuseKeyChanges(ctx, db, lkDone, vkDone, rerun, copies, vec); err != nil {
 			return KeyMigrationReport{}, err
 		}
 	}
@@ -155,7 +162,7 @@ func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorK
 		}
 	}
 	if !vkDone {
-		part, ran, err := s.runVectorKeysPart(ctx, allowChanges, rerun, vec)
+		part, ran, err := s.runVectorKeysPart(ctx, allowChanges, rerun, copies, vec)
 		if err != nil {
 			return report, err
 		}
@@ -163,14 +170,32 @@ func (s *SQLite) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorK
 			report.Parts = append(report.Parts, part)
 		}
 	}
+	// Spec: §13.4 (Key migrations) — after every vector-keys-1 part, the
+	// re-run above included, layer-copies-1 runs when its record is absent
+	// or a transitional index stands, whatever its record says.
+	pending, err := s.copiesChanges(ctx, vec)
+	if err != nil {
+		return report, fmt.Errorf("store: check %s: %w", KeyMigrationLayerCopies, err)
+	}
+	if lcDone && len(pending) == 0 {
+		return report, nil
+	}
+	part, ran, err := s.runLayerCopiesPart(ctx, allowChanges, lcDone, vec)
+	if err != nil {
+		return report, err
+	}
+	if ran {
+		report.Parts = append(report.Parts, part)
+	}
 	return report, nil
 }
 
-// refuseKeyChanges returns a KeyMigrationRequiredError when a missing part
-// must change the store. The vector-keys-1 part is checked only when the
-// layer-keys-1 part has nothing to change, because its check reads the
-// tables in the per-layer form.
-func (s *SQLite) refuseKeyChanges(ctx context.Context, db keyTx, lkDone, vkDone, rerun bool, vec VectorKeyTarget) error {
+// refuseKeyChanges returns a KeyMigrationRequiredError when a missing part,
+// or a layer-copies-1 part that finds a transitional index, must change the
+// store. The vector-keys-1 part is checked only when the layer-keys-1 part
+// has nothing to change, because its check reads the tables in the
+// per-layer form, and layer-copies-1 only when neither has.
+func (s *SQLite) refuseKeyChanges(ctx context.Context, db keyTx, lkDone, vkDone, rerun, copies bool, vec VectorKeyTarget) error {
 	if !lkDone {
 		changes, err := sqliteLayerKeysChanges(ctx, db)
 		if err != nil {
@@ -180,14 +205,20 @@ func (s *SQLite) refuseKeyChanges(ctx context.Context, db keyTx, lkDone, vkDone,
 			return err
 		}
 	}
-	if vkDone {
-		return nil
+	if !vkDone {
+		changes, err := s.vectorKeysChanges(ctx, vec, rerun, copies)
+		if err != nil {
+			return fmt.Errorf("store: check %s: %w", KeyMigrationVectorKeys, err)
+		}
+		if err := refuseChanges([]KeyPart{{Record: KeyMigrationVectorKeys, Changes: changes}}); err != nil {
+			return err
+		}
 	}
-	changes, err := s.vectorKeysChanges(ctx, vec, rerun)
+	changes, err := s.copiesChanges(ctx, vec)
 	if err != nil {
-		return fmt.Errorf("store: check %s: %w", KeyMigrationVectorKeys, err)
+		return fmt.Errorf("store: check %s: %w", KeyMigrationLayerCopies, err)
 	}
-	return refuseChanges([]KeyPart{{Record: KeyMigrationVectorKeys, Changes: changes}})
+	return refuseChanges([]KeyPart{{Record: KeyMigrationLayerCopies, Changes: changes}})
 }
 
 // sqliteKeyMigrationRecords returns the names of the store's data-migration
@@ -253,20 +284,18 @@ func sqliteApplyLayerKeys(ctx context.Context, tx keyTx, changes []string) error
 		switch c {
 		case "manifests key":
 			stmts = sqliteRebuild("manifests", sqliteManifestsTable("manifests_lk1"), sqliteManifestColumns,
-				strings.Replace(sqliteManifestColumns, "layer,", "COALESCE(layer, ''),", 1), sqliteManifestIndexStmts)
+				strings.Replace(sqliteManifestColumns, "layer,", "COALESCE(layer, ''),", 1),
+				append(append([]string{}, sqliteManifestIndexStmts...), manifestsTransitionalIndexStmt))
 		case "vector_pending key":
 			stmts = sqliteRebuild("vector_pending", sqliteVectorPendingTable("vector_pending_lk1"), sqliteVectorPendingColumns,
-				strings.Replace(sqliteVectorPendingColumns, "layer,", "COALESCE(layer, ''),", 1), sqliteVectorPendingIndexStmts)
+				strings.Replace(sqliteVectorPendingColumns, "layer,", "COALESCE(layer, ''),", 1),
+				append(append([]string{}, sqliteVectorPendingIndexStmts...), sqliteVectorPendingTransitionalIndexStmt))
 		case "semantic_overlap_records key":
 			stmts = []string{`DROP TABLE semantic_overlap_records`, sqliteOverlapRecordsTable("semantic_overlap_records")}
 		case "semantic_overlap_computations key":
 			stmts = []string{`DROP TABLE semantic_overlap_computations`, sqliteOverlapComputationsTable("semantic_overlap_computations")}
 		case "artifact_attestations key":
 			stmts = sqliteRebuildLinks()
-		case manifestsTransitionalIndex:
-			stmts = []string{manifestsTransitionalIndexStmt}
-		case vectorPendingTransitionalIndex:
-			stmts = sqliteVectorPendingIndexStmts[1:]
 		case depsFromIndex:
 			stmts = []string{depsFromIndexStmt}
 		case "vector_pending layers":

@@ -15,9 +15,17 @@ import (
 // The §13.4 vector-keys-1 migration changes a collocated backend (pgvector,
 // sqlite-vec) in place: each tenant's part gives every vector that records no
 // layer the layer of the manifest row it embeds and deletes the vectors no
-// record holds, and the key part rebuilds the key with the transitional
-// unique index. The metadata store decides what each part does; the backend
-// supplies the transaction and the statements.
+// record holds, and the key part rebuilds the key, with the transitional
+// unique index while layer-copies-1 is not recorded. layer-copies-1 drops that
+// index. The metadata store decides what each part does; the backend supplies
+// the transaction and the statements.
+
+// ChangeTransitionalIndex is the key-part change that adds the transitional
+// unique index over tenant, artifact, and version. The metadata store asks
+// for it beside a key change only while layer-copies-1 is not recorded.
+//
+// Spec: §13.4 (Key migrations)
+const ChangeTransitionalIndex = "transitional index"
 
 // LayerAssignment names a row that records no layer and the layer the
 // migration records on it.
@@ -54,20 +62,29 @@ type KeyPartTx interface {
 	// layer, and deletes each row of drop.
 	Backfill(ctx context.Context, tenantID string, assign []LayerAssignment, drop []RowKey) error
 	// KeyChanges lists what the key part must change: the key, when it is
-	// not the per-layer key, and the transitional index, when it is absent.
+	// not the per-layer key. An absent transitional index is no change,
+	// because a table the setup creates has none and layer-copies-1 drops it.
 	KeyChanges(ctx context.Context) ([]string, error)
-	// RebuildKey changes each item of changes.
+	// RebuildKey changes each item of changes: a change KeyChanges named,
+	// or ChangeTransitionalIndex, which adds the transitional index.
 	RebuildKey(ctx context.Context, changes []string) error
+	// TransitionalIndex reports whether the table holds the transitional
+	// unique index, which layer-copies-1 drops. A database that holds no
+	// table holds no index.
+	TransitionalIndex(ctx context.Context) (bool, error)
+	// DropTransitionalIndex drops the transitional unique index when the
+	// table holds it.
+	DropTransitionalIndex(ctx context.Context) error
 	Commit() error
 	Rollback() error
 }
 
-// OpenPgVectorForKeys opens the pgvector database at dsn for the
-// vector-keys-1 migration alone, when the registry did not open the backend,
-// such as when its embedding provider did not open. It creates no table: on
-// a database that holds vec_artifacts it adds the columns and the
-// transitional index the schema setup adds, and on one that holds none the
-// migration finds nothing to change. The connection and every statement run
+// OpenPgVectorForKeys opens the pgvector database at dsn for the key
+// migrations alone, when the registry did not open the backend, such as when
+// its embedding provider did not open. It creates no table: on a database
+// that holds vec_artifacts it adds the columns the schema setup adds, and on
+// one that holds none the migrations find nothing to change. It creates no
+// transitional index, as the setup creates none. The connection and every statement run
 // under ctx, so a database that does not answer fails the open by the
 // deadline of ctx rather than at the operating system's TCP timeout.
 //
@@ -95,7 +112,6 @@ func OpenPgVectorForKeys(ctx context.Context, dsn string) (*PgVector, error) {
 		for _, s := range []string{
 			`ALTER TABLE vec_artifacts ADD COLUMN IF NOT EXISTS model_id TEXT NOT NULL DEFAULT ''`,
 			`ALTER TABLE vec_artifacts ADD COLUMN IF NOT EXISTS layer TEXT NOT NULL DEFAULT ''`,
-			pgVecTransitionalIndexStmt,
 		} {
 			if _, err := db.ExecContext(ctx, s); err != nil {
 				_ = db.Close()
@@ -107,9 +123,9 @@ func OpenPgVectorForKeys(ctx context.Context, dsn string) (*PgVector, error) {
 }
 
 // OpenSQLiteVecForKeys opens the sqlite-vec index in the file at path for
-// the vector-keys-1 migration alone, as OpenPgVectorForKeys does for
-// pgvector: it creates no table, and on a file that holds vec_index it adds
-// the columns and the transitional index the schema setup adds.
+// the key migrations alone, as OpenPgVectorForKeys does for pgvector: it
+// creates no table and no transitional index, and on a file that holds
+// vec_index it adds the columns the schema setup adds.
 //
 // Spec: §13.4 (Key migrations)
 func OpenSQLiteVecForKeys(path string) (*SQLiteVec, error) {
@@ -128,10 +144,6 @@ func OpenSQLiteVecForKeys(path string) (*SQLiteVec, error) {
 		if err := addVecIndexColumns(db); err != nil {
 			_ = db.Close()
 			return nil, err
-		}
-		if _, err := db.Exec(sqliteVecTransitionalIndexStmt); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("sqlite-vec schema: %w", err)
 		}
 	}
 	return &SQLiteVec{db: db}, nil
@@ -269,7 +281,7 @@ func (t pgKeyTx) Backfill(ctx context.Context, tenantID string, assign []LayerAs
 const pgVecKeyChange = "vec_artifacts key"
 
 // KeyChanges compares the key of vec_artifacts, read from pg_constraint, with
-// the per-layer key, and looks for the transitional index.
+// the per-layer key.
 func (t pgKeyTx) KeyChanges(ctx context.Context) ([]string, error) {
 	if t.absent {
 		return nil, nil
@@ -278,18 +290,34 @@ func (t pgKeyTx) KeyChanges(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	if !slices.Equal(cols, pgVecKey) {
-		out = append(out, pgVecKeyChange)
+	if slices.Equal(cols, pgVecKey) {
+		return nil, nil
+	}
+	return []string{pgVecKeyChange}, nil
+}
+
+// TransitionalIndex reports whether vec_artifacts holds the transitional
+// index.
+//
+// Spec: §13.4 (Key migrations)
+func (t pgKeyTx) TransitionalIndex(ctx context.Context) (bool, error) {
+	if t.absent {
+		return false, nil
 	}
 	var index bool
-	if err := t.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, pgVecTransitionalIndex).Scan(&index); err != nil {
-		return nil, err
+	err := t.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, pgVecTransitionalIndex).Scan(&index)
+	return index, err
+}
+
+// DropTransitionalIndex drops the transitional index of vec_artifacts.
+//
+// Spec: §13.4 (Key migrations)
+func (t pgKeyTx) DropTransitionalIndex(ctx context.Context) error {
+	if t.absent {
+		return nil
 	}
-	if !index {
-		out = append(out, pgVecTransitionalIndex)
-	}
-	return out, nil
+	_, err := t.ExecContext(ctx, `DROP INDEX IF EXISTS `+pgVecTransitionalIndex)
+	return err
 }
 
 // primaryKey returns the name and the columns, in key order, of the key of
@@ -311,8 +339,9 @@ func (t pgKeyTx) primaryKey(ctx context.Context) (string, []string, error) {
 }
 
 // RebuildKey replaces the key in place, so the table's privileges and the
-// objects that depend on it stay, and creates the transitional index. The
-// constraint name is read rather than assumed to be vec_artifacts_pkey.
+// objects that depend on it stay, and creates the transitional index when
+// changes names it. The constraint name is read rather than assumed to be
+// vec_artifacts_pkey.
 func (t pgKeyTx) RebuildKey(ctx context.Context, changes []string) error {
 	for _, c := range changes {
 		var stmt string
@@ -326,7 +355,7 @@ func (t pgKeyTx) RebuildKey(ctx context.Context, changes []string) error {
 			if name != "" {
 				stmt = `ALTER TABLE vec_artifacts DROP CONSTRAINT ` + pq.QuoteIdentifier(name) + `, ADD PRIMARY KEY (tenant_id, layer, artifact_id, version)`
 			}
-		case pgVecTransitionalIndex:
+		case ChangeTransitionalIndex:
 			stmt = pgVecTransitionalIndexStmt
 		default:
 			// KeyChanges names only the changes of this switch, so a change it
@@ -411,34 +440,49 @@ const sqliteVecKeyChange = "vec_index key"
 // sqliteVecKey is the key of vec_index in the per-layer form.
 var sqliteVecKey = []string{"tenant_id", "layer", "artifact_id", "version"}
 
-// KeyChanges compares the key of vec_index with the per-layer key and looks
-// for the transitional index.
+// KeyChanges compares the key of vec_index with the per-layer key.
 func (t sqliteKeyTx) KeyChanges(ctx context.Context) ([]string, error) {
 	if t.absent {
 		return nil, nil
 	}
 	var key string
-	var n int
-	if err := t.QueryRowContext(ctx, `SELECT
-		(SELECT COALESCE(group_concat(name, ','), '') FROM
-			(SELECT name FROM pragma_table_info('vec_index') WHERE pk > 0 ORDER BY pk)),
-		(SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?)`, sqliteVecTransitionalIndex).Scan(&key, &n); err != nil {
+	if err := t.QueryRowContext(ctx, `SELECT COALESCE(group_concat(name, ','), '') FROM
+			(SELECT name FROM pragma_table_info('vec_index') WHERE pk > 0 ORDER BY pk)`).Scan(&key); err != nil {
 		return nil, err
 	}
-	var out []string
-	if key != strings.Join(sqliteVecKey, ",") {
-		out = append(out, sqliteVecKeyChange)
+	if key == strings.Join(sqliteVecKey, ",") {
+		return nil, nil
 	}
-	if n == 0 {
-		out = append(out, sqliteVecTransitionalIndex)
+	return []string{sqliteVecKeyChange}, nil
+}
+
+// TransitionalIndex reports whether vec_index holds the transitional index.
+//
+// Spec: §13.4 (Key migrations)
+func (t sqliteKeyTx) TransitionalIndex(ctx context.Context) (bool, error) {
+	if t.absent {
+		return false, nil
 	}
-	return out, nil
+	var n int
+	err := t.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, sqliteVecTransitionalIndex).Scan(&n)
+	return n > 0, err
+}
+
+// DropTransitionalIndex drops the transitional index of vec_index.
+//
+// Spec: §13.4 (Key migrations)
+func (t sqliteKeyTx) DropTransitionalIndex(ctx context.Context) error {
+	if t.absent {
+		return nil
+	}
+	_, err := t.ExecContext(ctx, `DROP INDEX IF EXISTS `+sqliteVecTransitionalIndex)
+	return err
 }
 
 // RebuildKey rebuilds vec_index with the per-layer key (create, copy, drop,
 // rename, and index again), which SQLite needs because it cannot change a
-// table's key in place, and creates the transitional index. The vec0 rows
-// keep their rowids, so the copy keeps every mapping.
+// table's key in place, and creates the transitional index when changes names
+// it. The vec0 rows keep their rowids, so the copy keeps every mapping.
 func (t sqliteKeyTx) RebuildKey(ctx context.Context, changes []string) error {
 	for _, c := range changes {
 		var stmts []string
@@ -451,9 +495,8 @@ func (t sqliteKeyTx) RebuildKey(ctx context.Context, changes []string) error {
 				`DROP TABLE vec_index`,
 				`ALTER TABLE vec_index_vk1 RENAME TO vec_index`,
 				`CREATE INDEX IF NOT EXISTS idx_vec_index_rowid ON vec_index(rowid)`,
-				sqliteVecTransitionalIndexStmt,
 			}
-		case sqliteVecTransitionalIndex:
+		case ChangeTransitionalIndex:
 			stmts = []string{sqliteVecTransitionalIndexStmt}
 		default:
 			// KeyChanges names only the changes of this switch, so a change it

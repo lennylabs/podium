@@ -443,7 +443,7 @@ func TestAttestation_TypeChangeKeepsPerTypeEnforcement(t *testing.T) {
 	if _, err := f.st.GetManifest(context.Background(), "tenant-1", "team", "finance/guard", "1.1.0"); err == nil {
 		t.Fatal("the signed agent that failed the scan requirement was stored")
 	}
-	f.st = &faultyStore{Store: f.st, fail: map[string]error{"ListManifestsIncludingDeleted": errors.New("store down")}}
+	f.st = &faultyStore{Store: f.st, fail: map[string]error{"ListLayerManifests": errors.New("store down")}}
 	if _, err := f.cycle(); err == nil || errors.Is(err, ingest.ErrAttestationRefused) {
 		t.Fatalf("a failed read of the stored versions: %v", err)
 	}

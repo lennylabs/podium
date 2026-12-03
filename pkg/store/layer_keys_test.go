@@ -57,6 +57,11 @@ func sqliteForm(t *testing.T, s *SQLite) string {
 		t.Fatal(err)
 	}
 	parts = append(parts, "changes=["+strings.Join(changes, ",")+"]")
+	transitional, err := sqliteCopiesIndexes(ctx, s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts = append(parts, "transitional=["+strings.Join(transitional, ",")+"]")
 	names, err := sqliteKeyMigrationRecords(ctx, s.db)
 	if err != nil {
 		t.Fatal(err)
@@ -88,16 +93,17 @@ func rowsView(t *testing.T, s Store, tenant string) string {
 
 const newSQLiteForm = "manifests(tenant_id,layer,artifact_id,version) vector_pending(tenant_id,layer,artifact_id,version) " +
 	"semantic_overlap_records(tenant_id,owner_layer,owner_id,peer_layer,peer_id) semantic_overlap_computations(tenant_id,layer,artifact_id) " +
-	"artifact_attestations(tenant_id,layer_id,artifact_id,version,predicate_type,instance,signer_issuer,signer_identity) changes=[]"
+	"artifact_attestations(tenant_id,layer_id,artifact_id,version,predicate_type,instance,signer_issuer,signer_identity) changes=[] transitional=[]"
 
-// Spec: §13.4 (Key migrations) — a store that the v0.7.0 registry wrote opens
-// with the schema setup, which stays additive on its old tables; a run that
-// may not change the store refuses with config.layer_keys_migration_required
-// and writes nothing; a run that may migrates every keyed table in one part,
-// keeps every row with its layer, gives an outbox row that records no layer
-// its manifest's layer, and writes the part's record, after which a second
-// run writes nothing and the transitional unique index still refuses one
-// artifact version in two layers.
+// Spec: §13.4 (Key migrations), §4.6 (Same-ID copies) — a store that the
+// v0.7.0 registry wrote opens with the schema setup, which stays additive on
+// its old tables; a run that may not change the store refuses with
+// config.layer_keys_migration_required and writes nothing; a run that may
+// migrates every keyed table in one part, keeps every row with its layer,
+// gives an outbox row that records no layer its manifest's layer, and writes
+// the part's record, and layer-copies-1 then drops the transitional unique
+// indexes, after which a second run writes nothing and a second layer stores
+// its own copy of an artifact version.
 func TestLayerKeys_SQLiteFrom070(t *testing.T) {
 	ctx := context.Background()
 	path := loadSQLiteDump(t, "sqlite-0.7.0.sql")
@@ -128,6 +134,7 @@ func TestLayerKeys_SQLiteFrom070(t *testing.T) {
 	if err != nil || len(rec) == 0 {
 		t.Fatalf("org-defaults rows: %v %v", rec, err)
 	}
+	rowsKept := rowsView(t, s, tenant) == before
 	clash := rec[0]
 	clash.Layer = "team-finance"
 	clashErr := s.PutManifest(ctx, clash)
@@ -135,9 +142,9 @@ func TestLayerKeys_SQLiteFrom070(t *testing.T) {
 	var required *KeyMigrationRequiredError
 	got := fmt.Sprintf("refused=%v same=%v\nreport=%v\nafter=%s\nrows kept=%v\noutbox=%v\nagain=%d %v\nclash=%v",
 		errors.As(refused, &required) && errors.Is(refused, ErrLayerKeysMigrationRequired), formRefused == formBefore,
-		len(report.Parts) == 2 && len(report.Parts[0].Changes) > 0, sqliteForm(t, s), rowsView(t, s, tenant) == before,
-		keys, len(again.Parts), againErr, errors.Is(clashErr, ErrVersionHeldByOtherLayer))
-	want := fmt.Sprintf("refused=true same=true\nreport=true\nafter=%s records=[layer-keys-1,vector-keys-1]\nrows kept=true\noutbox=[{org-defaults onboarding/welcome 1.0.0}]\nagain=0 <nil>\nclash=true",
+		len(report.Parts) == 3 && len(report.Parts[0].Changes) > 0 && len(report.Parts[2].Changes) == 2, sqliteForm(t, s), rowsKept,
+		keys, len(again.Parts), againErr, clashErr)
+	want := fmt.Sprintf("refused=true same=true\nreport=true\nafter=%s records=[layer-copies-1,layer-keys-1,vector-keys-1]\nrows kept=true\noutbox=[{org-defaults onboarding/welcome 1.0.0}]\nagain=0 <nil>\nclash=<nil>",
 		newSQLiteForm)
 	if got != want {
 		t.Errorf("migration of the 0.7.0 store:\n%s\nwant:\n%s\nbefore: %s", got, want, formBefore)
@@ -180,7 +187,7 @@ func TestLayerKeys_SQLiteFromMainWithLinks(t *testing.T) {
 	_, otherErr := s.GetManifest(ctx, "acme", "org-defaults", "finance/close", "2.0.0")
 	view := fmt.Sprintf("form=%s\nlink=%s %d\noutbox=%v\noverlaps=%d\nget=%s %v other=%v",
 		sqliteForm(t, s), linkLayer, len(links), keys, len(overlaps), got.ContentHash, err, errors.Is(otherErr, ErrNotFound))
-	want := "form=" + newSQLiteForm + " records=[layer-keys-1,vector-keys-1]\nlink=team-finance 1\n" +
+	want := "form=" + newSQLiteForm + " records=[layer-copies-1,layer-keys-1,vector-keys-1]\nlink=team-finance 1\n" +
 		"outbox=[{org-defaults finance/ap/pay-invoice 1.0.0} {org-defaults finance/ap/pay-invoice 1.2.0} {team-finance finance/close 2.0.0}]\n" +
 		"overlaps=0\nget=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc <nil> other=true"
 	if view != want {
@@ -205,7 +212,7 @@ func TestLayerKeys_SQLiteKilledRunResumes(t *testing.T) {
 	afterKill := sqliteForm(t, s)
 	_, err = s.MigrateKeys(ctx, true, VectorKeyTarget{})
 	got := fmt.Sprintf("killed=%v unchanged=%v resumed=%v %s", killed, afterKill == before, err, sqliteForm(t, s))
-	want := "killed=killed unchanged=true resumed=<nil> " + newSQLiteForm + " records=[layer-keys-1,vector-keys-1]"
+	want := "killed=killed unchanged=true resumed=<nil> " + newSQLiteForm + " records=[layer-copies-1,layer-keys-1,vector-keys-1]"
 	if got != want {
 		t.Errorf("killed run:\n%s\nwant:\n%s", got, want)
 	}
@@ -257,8 +264,9 @@ func TestLayerKeys_SQLiteSecondRunFailsAfterTheBusyTimeout(t *testing.T) {
 }
 
 // Spec: §13.4 (Key migrations) — a new store, which the schema setup creates
-// in the per-layer form, needs no change, so a run that may not change the
-// store writes only the record.
+// in the per-layer form with no transitional index, needs no change, so a run
+// that may not change the store writes only the record of each part,
+// layer-copies-1 included.
 func TestLayerKeys_SQLiteNewStoreWritesOnlyTheRecord(t *testing.T) {
 	s, err := OpenSQLite(filepath.Join(t.TempDir(), "podium.db"))
 	if err != nil {
@@ -267,7 +275,7 @@ func TestLayerKeys_SQLiteNewStoreWritesOnlyTheRecord(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	report, err := s.MigrateKeys(context.Background(), false, VectorKeyTarget{})
 	got := fmt.Sprintf("%v %v %s", report.Parts, err, sqliteForm(t, s))
-	if want := "[{layer-keys-1 []} {vector-keys-1 []}] <nil> " + newSQLiteForm + " records=[layer-keys-1,vector-keys-1]"; got != want {
+	if want := "[{layer-keys-1 []} {vector-keys-1 []} {layer-copies-1 []}] <nil> " + newSQLiteForm + " records=[layer-copies-1,layer-keys-1,vector-keys-1]"; got != want {
 		t.Errorf("new store: %s, want %s", got, want)
 	}
 }
@@ -277,7 +285,7 @@ func TestLayerKeys_SQLiteNewStoreWritesOnlyTheRecord(t *testing.T) {
 // whatever the caller allows, and the refusal writes nothing.
 func TestLayerKeys_RefusesAStoreFromANewerRelease(t *testing.T) {
 	ctx := context.Background()
-	for _, record := range []string{"layer-copies-1", "vector-keys-2/acme", "layer-keys-2"} {
+	for _, record := range []string{"layer-copies-2", "layer-copies-2/acme", "vector-keys-2/acme", "layer-keys-2"} {
 		for name, s := range map[string]Store{"memory": NewMemory(), "sqlite": openTestSQLite(t)} {
 			if err := s.SetDataMigrationApplied(ctx, record, true); err != nil {
 				t.Fatal(err)
@@ -361,13 +369,14 @@ func TestLayerKeys_ReadFailuresRecordNothing(t *testing.T) {
 }
 
 // Spec: §13.4 (Key migrations) — a store whose keys are in the new form and
-// whose transitional unique indexes or dependency index are missing needs a
-// change: a run that may not change the store refuses, naming the indexes,
-// and a run that may creates them.
+// whose dependency index is missing needs a change: a run that may not change
+// the store refuses, naming the index, and a run that may creates it. A
+// transitional unique index that is absent is no change, because the setup
+// creates none and layer-copies-1 drops it.
 func TestLayerKeys_MissingIndexesAreChanges(t *testing.T) {
 	ctx := context.Background()
 	s := openTestSQLite(t)
-	for _, stmt := range []string{`DROP INDEX ` + manifestsTransitionalIndex, `DROP INDEX ` + vectorPendingTransitionalIndex, `DROP INDEX ` + depsFromIndex} {
+	for _, stmt := range []string{`DROP INDEX ` + depsFromIndex} {
 		if _, err := s.db.Exec(stmt); err != nil {
 			t.Fatal(err)
 		}
@@ -375,9 +384,9 @@ func TestLayerKeys_MissingIndexesAreChanges(t *testing.T) {
 	_, refused := s.MigrateKeys(ctx, false, VectorKeyTarget{})
 	report, err := s.MigrateKeys(ctx, true, VectorKeyTarget{})
 	got := fmt.Sprintf("refused=%v\nran=%v %v\nform=%s", refused, report.Parts, err, sqliteForm(t, s))
-	want := "refused=store: a key migration must change the store: layer-keys-1 (uq_manifests_artifact_version, uq_vector_pending_artifact_version, idx_deps_from)\n" +
-		"ran=[{layer-keys-1 [uq_manifests_artifact_version uq_vector_pending_artifact_version idx_deps_from]} {vector-keys-1 []}] <nil>\n" +
-		"form=" + newSQLiteForm + " records=[layer-keys-1,vector-keys-1]"
+	want := "refused=store: a key migration must change the store: layer-keys-1 (idx_deps_from)\n" +
+		"ran=[{layer-keys-1 [idx_deps_from]} {vector-keys-1 []} {layer-copies-1 []}] <nil>\n" +
+		"form=" + newSQLiteForm + " records=[layer-copies-1,layer-keys-1,vector-keys-1]"
 	if got != want {
 		t.Errorf("missing indexes:\n%s\nwant:\n%s", got, want)
 	}

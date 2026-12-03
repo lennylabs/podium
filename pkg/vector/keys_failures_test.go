@@ -44,13 +44,17 @@ func TestKeyPart_BackfillReportsRefusedStatements(t *testing.T) {
 	}
 }
 
-// Spec: §13.4 (Key migrations) — a migration-only open reports a vector
-// table it cannot bring to the form the migration reads: a sqlite-vec index
-// or a pgvector table whose rows break the transitional unique index.
-func TestOpenForKeys_ReportsTablesItCannotPrepare(t *testing.T) {
-	var opened []string
+// Spec: §13.4 (Key migrations), §4.6 (Same-ID copies) — once layer-copies-1
+// dropped the transitional index, a vector table holds the rows of two
+// layers' copies of one artifact version, and both the registry's open and
+// the migration-only open of such a table succeed, because neither creates
+// the transitional index.
+func TestOpenForKeys_OpensATableThatHoldsCopies(t *testing.T) {
+	var refused []string
 	for name, stmts := range map[string]string{
-		"duplicates": `CREATE TABLE vec_index (tenant_id TEXT, artifact_id TEXT, version TEXT, rowid INTEGER); INSERT INTO vec_index VALUES ('t', 'a', '1', 1), ('t', 'a', '1', 2)`,
+		"copies": `CREATE TABLE vec_index (tenant_id TEXT NOT NULL, artifact_id TEXT NOT NULL, version TEXT NOT NULL, rowid INTEGER NOT NULL,
+			model_id TEXT NOT NULL DEFAULT '', layer TEXT NOT NULL DEFAULT '', PRIMARY KEY (tenant_id, layer, artifact_id, version));
+			INSERT INTO vec_index (tenant_id, artifact_id, version, rowid, layer) VALUES ('t', 'a', '1', 1, 'A'), ('t', 'a', '1', 2, 'B')`,
 	} {
 		path := filepath.Join(t.TempDir(), "podium.db")
 		db, err := sql.Open("sqlite3", path)
@@ -61,9 +65,15 @@ func TestOpenForKeys_ReportsTablesItCannotPrepare(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = db.Close()
-		if v, err := vector.OpenSQLiteVecForKeys(path); err == nil {
+		if v, err := vector.OpenSQLiteVecForKeys(path); err != nil {
+			refused = append(refused, "sqlite for keys "+name+": "+err.Error())
+		} else {
 			_ = v.Close()
-			opened = append(opened, "sqlite "+name)
+		}
+		if v, err := vector.OpenSQLiteVec(vector.SQLiteVecConfig{Path: path, Dimensions: 2}); err != nil {
+			refused = append(refused, "sqlite "+name+": "+err.Error())
+		} else {
+			_ = v.Close()
 		}
 	}
 	if _, ok := pgVectorDSN(); ok {
@@ -72,17 +82,26 @@ func TestOpenForKeys_ReportsTablesItCannotPrepare(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`CREATE TABLE vec_artifacts (tenant_id TEXT, artifact_id TEXT, version TEXT);
-			INSERT INTO vec_artifacts VALUES ('t', 'a', '1'), ('t', 'a', '1')`); err != nil {
+		if _, err := db.Exec(`CREATE EXTENSION IF NOT EXISTS vector;
+			CREATE TABLE vec_artifacts (tenant_id TEXT NOT NULL, artifact_id TEXT NOT NULL, version TEXT NOT NULL,
+				embedding vector(2) NOT NULL, model_id TEXT NOT NULL DEFAULT '', layer TEXT NOT NULL DEFAULT '',
+				PRIMARY KEY (tenant_id, layer, artifact_id, version));
+			INSERT INTO vec_artifacts (tenant_id, artifact_id, version, embedding, layer) VALUES ('t', 'a', '1', '[1,0]', 'A'), ('t', 'a', '1', '[0,1]', 'B')`); err != nil {
 			t.Fatal(err)
 		}
 		_ = db.Close()
-		if v, err := vector.OpenPgVectorForKeys(context.Background(), dsn); err == nil {
+		if v, err := vector.OpenPgVectorForKeys(context.Background(), dsn); err != nil {
+			refused = append(refused, "pgvector for keys: "+err.Error())
+		} else {
 			_ = v.Close()
-			opened = append(opened, "pgvector duplicates")
+		}
+		if v, err := vector.OpenPgVector(vector.PgVectorConfig{DSN: dsn, Dimensions: 2}); err != nil {
+			refused = append(refused, "pgvector: "+err.Error())
+		} else {
+			_ = v.Close()
 		}
 	}
-	if len(opened) != 0 {
-		t.Errorf("opens that reported no error: %v", opened)
+	if len(refused) != 0 {
+		t.Errorf("opens refused over copies: %v", refused)
 	}
 }

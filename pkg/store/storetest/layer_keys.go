@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,21 @@ import (
 
 	"github.com/lennylabs/podium/pkg/store"
 )
+
+// sortedPendingKeys returns keys ordered by layer, artifact, and version.
+func sortedPendingKeys(keys []store.VectorPendingKey) []store.VectorPendingKey {
+	out := append([]store.VectorPendingKey(nil), keys...)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Layer != out[j].Layer {
+			return out[i].Layer < out[j].Layer
+		}
+		if out[i].ArtifactID != out[j].ArtifactID {
+			return out[i].ArtifactID < out[j].ArtifactID
+		}
+		return out[i].Version < out[j].Version
+	})
+	return out
+}
 
 // rowKeys renders rows as layer/id@version.
 func rowKeys(rows []store.ManifestRecord) string {
@@ -23,11 +39,12 @@ func rowKeys(rows []store.ManifestRecord) string {
 
 // layerAddressedRows pins the per-layer key of a manifest row: the reads and
 // the writes that address one version name its layer and miss the row under
-// any other layer, the reads by layer read the named layers alone, and the
-// transitional unique index refuses one artifact version in a second layer
-// with store.ErrVersionHeldByOtherLayer, which is an immutability violation.
+// any other layer, the reads by layer read the named layers alone, and a
+// second layer stores its own copy of an artifact version with other bytes,
+// which neither copy's reads, writes, or outbox row disturb.
 //
-// Spec: §13.4 (Key migrations)
+// Spec: §13.4 (Key migrations), §4.6 (Same-ID copies), §4.7 (Version
+// immutability invariant)
 func layerAddressedRows(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -66,18 +83,38 @@ func layerAddressedRows(t *testing.T, s store.Store) {
 		must(t, err)
 		note(fmt.Sprintf("in %v %q", sel.layers, sel.id), rowKeys(rows))
 	}
-	clash := manifestRec("t", "a", "1.0.0", "sha:other")
-	clash.Layer = "M"
-	err = s.PutManifest(ctx, clash)
-	note("put in a second layer", errors.Is(err, store.ErrVersionHeldByOtherLayer) && errors.Is(err, store.ErrImmutableViolation))
+	copyRec := manifestRec("t", "a", "1.0.0", "sha:other")
+	copyRec.Layer = "M"
+	note("put in a second layer", s.PutManifest(ctx, copyRec))
+	note("put again in the second layer", s.PutManifest(ctx, copyRec))
+	changed := copyRec
+	changed.ContentHash = "sha:third"
+	note("other bytes in the second layer", errors.Is(s.PutManifest(ctx, changed), store.ErrImmutableViolation))
+	first, err := s.GetManifest(ctx, "t", "L", "a", "1.0.0")
+	note("first copy", err == nil && first.ContentHash == rec.ContentHash)
+	second, err := s.GetManifest(ctx, "t", "M", "a", "1.0.0")
+	note("second copy", err == nil && second.ContentHash == "sha:other")
+	rows, err := s.ListManifestsInLayers(ctx, "t", []string{"L", "M"}, "a")
+	must(t, err)
+	note("both copies", rowKeys(rows))
+	must(t, s.SoftDeleteArtifacts(ctx, "t", "M", []string{"a"}, time.Now().UTC(), ""))
+	_, err = s.GetManifest(ctx, "t", "L", "a", "1.0.0")
+	note("first copy after the second's removal", err)
 	if ob, ok := s.(store.VectorOutbox); ok {
 		now := time.Now().UTC()
-		r := manifestRec("t", "q", "1.0.0", "sha:q")
-		r.Layer = "M"
-		must(t, ob.PutManifestWithVectorPending(ctx, r, store.VectorPending{TenantID: "t", ArtifactID: "q", Version: "1.0.0",
-			Text: "q", EnqueuedAt: now, NextRetryAt: now}, ""))
-		must(t, MarkPendingDone(ctx, ob, "t", "L", "q", "1.0.0"))
+		pending := func(layer, hash string) {
+			r := manifestRec("t", "q", "1.0.0", hash)
+			r.Layer = layer
+			must(t, ob.PutManifestWithVectorPending(ctx, r, store.VectorPending{TenantID: "t", ArtifactID: "q", Version: "1.0.0",
+				Text: "q", EnqueuedAt: now, NextRetryAt: now}, ""))
+		}
+		pending("M", "sha:q")
+		pending("L", "sha:q2")
 		keys, err := ob.ListVectorPendingKeys(ctx, "t")
+		must(t, err)
+		note("outbox of both copies", sortedPendingKeys(keys))
+		must(t, MarkPendingDone(ctx, ob, "t", "L", "q", "1.0.0"))
+		keys, err = ob.ListVectorPendingKeys(ctx, "t")
 		must(t, err)
 		note("outbox after done of another layer", keys)
 		must(t, MarkPendingDone(ctx, ob, "t", "M", "q", "1.0.0"))
@@ -85,6 +122,7 @@ func layerAddressedRows(t *testing.T, s store.Store) {
 		must(t, err)
 		note("outbox after done", len(keys))
 	} else {
+		note("outbox of both copies", []store.VectorPendingKey{{Layer: "L", ArtifactID: "q", Version: "1.0.0"}, {Layer: "M", ArtifactID: "q", Version: "1.0.0"}})
 		note("outbox after done of another layer", []store.VectorPendingKey{{Layer: "M", ArtifactID: "q", Version: "1.0.0"}})
 		note("outbox after done", 0)
 	}
@@ -99,7 +137,14 @@ func layerAddressedRows(t *testing.T, s store.Store) {
 		`in [L M] ""=[L/a@1.0.0 L/b@1.0.0 M/c@1.0.0]`,
 		`in [M] "a"=[]`,
 		`in [] ""=[]`,
-		"put in a second layer=true",
+		"put in a second layer=<nil>",
+		"put again in the second layer=<nil>",
+		"other bytes in the second layer=true",
+		"first copy=true",
+		"second copy=true",
+		"both copies=[L/a@1.0.0 M/a@1.0.0]",
+		"first copy after the second's removal=<nil>",
+		"outbox of both copies=[{L q 1.0.0} {M q 1.0.0}]",
 		"outbox after done of another layer=[{M q 1.0.0}]",
 		"outbox after done=0",
 	}
@@ -120,11 +165,11 @@ func keyMigrationsOnANewStore(t *testing.T, s store.Store) {
 	mustCreateTenant(t, s, "t")
 	_, first := s.MigrateKeys(ctx, false, store.VectorKeyTarget{})
 	second, secondErr := s.MigrateKeys(ctx, false, store.VectorKeyTarget{})
-	must(t, s.SetDataMigrationApplied(ctx, "layer-copies-1", true))
+	must(t, s.SetDataMigrationApplied(ctx, "layer-copies-2", true))
 	_, newer := s.MigrateKeys(ctx, true, store.VectorKeyTarget{})
-	must(t, s.SetDataMigrationApplied(ctx, "layer-copies-1", false))
+	must(t, s.SetDataMigrationApplied(ctx, "layer-copies-2", false))
 	got := fmt.Sprintf("first=%v second=%d %v newer=%v %v", first, len(second.Parts), secondErr,
-		errors.Is(newer, store.ErrStoreFromNewerRelease), newer != nil && strings.Contains(newer.Error(), "layer-copies-1"))
+		errors.Is(newer, store.ErrStoreFromNewerRelease), newer != nil && strings.Contains(newer.Error(), "layer-copies-2"))
 	if want := "first=<nil> second=0 <nil> newer=true true"; got != want {
 		t.Errorf("key migrations on a new store: %s, want %s", got, want)
 	}

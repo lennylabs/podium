@@ -23,7 +23,7 @@ func TestWalk_MCPServerNameDropped(t *testing.T) {
 		"l1/bare/ARTIFACT.md": mcp(""),
 	}
 	reg := openLayeredTree(t, []string{"l1"}, files)
-	got, drops, err := walkCollecting(reg, CollisionPolicyDrop, true)
+	got, drops, err := walkCollecting(reg, CollisionPolicyDefault, true)
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestWalk_IDControlCharacterDropped(t *testing.T) {
 		"l1/x\n[mcp_servers.db.env]/ARTIFACT.md": dropFixtureArtifact("bad", ""),
 		"l1/good/ARTIFACT.md":                    dropFixtureArtifact("good", ""),
 	})
-	got, drops, err := walkCollecting(reg, CollisionPolicyDrop, true)
+	got, drops, err := walkCollecting(reg, CollisionPolicyDefault, true)
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}

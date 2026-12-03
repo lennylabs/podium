@@ -306,11 +306,11 @@ func TestPlainSkillIngest_ReregisteredLayerRestoresTombstonedContent(t *testing.
 	}
 }
 
-// Spec: §7.3.1, §8.4 — a soft-deleted row of another layer is no §4.6
-// collision and still counts toward N, and it is no duplicate (§7.3.1 Ingest
-// cases): its bytes ingest under the next N before the purge, and the purge
-// of the tombstoned rows releases N, so a layer that ingests the bytes fresh
-// after the purge stores them at the purged N.
+// Spec: §7.3.1, §8.4, §4.6 (Same-ID copies) — a soft-deleted row of another
+// layer takes no part in the answer: it neither counts toward N nor is a
+// duplicate (§7.3.1 Ingest cases), so another layer ingests other bytes and
+// the held bytes alike at the first N of its own rows, before and after the
+// purge of the tombstoned rows.
 func TestPlainSkillIngest_SoftDeletedCrossLayerRowAndPurge(t *testing.T) {
 	t.Parallel()
 	for _, f := range ingestConvergenceStores(t) {
@@ -327,16 +327,16 @@ func TestPlainSkillIngest_SoftDeletedCrossLayerRowAndPurge(t *testing.T) {
 				return e
 			}
 
-			t.Run("other bytes take the next N", func(t *testing.T) {
+			t.Run("other bytes take the layer's first N", func(t *testing.T) {
 				e := setup(t)
-				wantAccepted(t, e.ingest(t, "M", psFS("x", psSkill("M's own", ""), "")), "x", "0.0.0-auto.1")
+				wantAccepted(t, e.ingest(t, "M", psFS("x", psSkill("M's own", ""), "")), "x", "0.0.0-auto.0")
 			})
 			t.Run("held bytes are no duplicate of another layer", func(t *testing.T) {
 				e := setup(t)
-				wantAccepted(t, e.ingest(t, "M", psFS("x", held, "")), "x", "0.0.0-auto.1")
-				e.wantServedPlain(t, "x", "0.0.0-auto.1", "held by L")
+				wantAccepted(t, e.ingest(t, "M", psFS("x", held, "")), "x", "0.0.0-auto.0")
+				e.wantServedPlain(t, "x", "0.0.0-auto.0", "held by L")
 			})
-			t.Run("a purge releases N", func(t *testing.T) {
+			t.Run("after the purge", func(t *testing.T) {
 				e := setup(t)
 				if _, err := storetest.PurgeExpired(context.Background(), e.st, time.Now().Add(time.Hour)); err != nil {
 					t.Fatalf("PurgeExpired: %v", err)
@@ -396,13 +396,13 @@ func TestPlainSkillIngest_ConcurrentIngestsCommitDistinctVersions(t *testing.T) 
 	}
 }
 
-// Spec: §4.6, §7.3.1 — a second layer's version-less plain skill at an ID
-// another layer already contributes is a §4.6 collision. Once the first
-// layer's row is soft-deleted the collision no longer applies, and a package
-// byte-identical to the soft-deleted plain skill is no duplicate of another
-// layer's row (§7.3.1 Ingest cases): it is stored for the second layer under
-// the next registry-assigned version.
-func TestPlainSkillIngest_SecondLayerCollisionAndDuplicate(t *testing.T) {
+// Spec: §4.6 (Same-ID copies), §7.3.1 — a second layer's version-less plain
+// skill at an ID another layer already contributes is stored as the second
+// layer's copy under the first registry-assigned version of its own rows,
+// and a package byte-identical to the first layer's plain skill is no
+// duplicate of another layer's row (§7.3.1 Ingest cases): the second layer's
+// copy changes to those bytes under its next registry-assigned version.
+func TestPlainSkillIngest_SecondLayerCopyAndDuplicate(t *testing.T) {
 	t.Parallel()
 	for _, f := range ingestConvergenceStores(t) {
 		t.Run(f.name, func(t *testing.T) {
@@ -411,14 +411,7 @@ func TestPlainSkillIngest_SecondLayerCollisionAndDuplicate(t *testing.T) {
 			baseFS := psFS("x", psSkill("base prose", ""), "")
 			wantAccepted(t, e.ingest(t, "base", baseFS), "x", "0.0.0-auto.0")
 
-			res := e.ingest(t, "other", psFS("x", psSkill("other prose", ""), ""))
-			if len(res.Rejected) != 1 || res.Rejected[0].Code != "ingest.collision" || res.Accepted != 0 {
-				t.Errorf("other's ingest = %+v, want one ingest.collision rejection", res)
-			}
-
-			if err := e.st.DeleteLayerConfig(context.Background(), psTenant, "base"); err != nil {
-				t.Fatalf("DeleteLayerConfig: %v", err)
-			}
+			wantAccepted(t, e.ingest(t, "other", psFS("x", psSkill("other prose", ""), "")), "x", "0.0.0-auto.0")
 			wantAccepted(t, e.ingest(t, "other", baseFS), "x", "0.0.0-auto.1")
 			stored := false
 			for _, m := range e.rows(t, "x") {

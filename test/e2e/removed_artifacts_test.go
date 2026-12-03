@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/lennylabs/podium/pkg/layer"
 )
 
 // Spec: §7.3.1 (Removed artifacts) — through the binary: deleting an
@@ -93,11 +91,12 @@ func TestRemovedArtifact_AutoVersionedSkillRestoresThroughTheCLI(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.1 (Removed artifacts, A version another layer holds), §4.6 —
-// through the binary: moving a removed artifact's folder into another layer
-// is refused with the collision rejection until the purge, the CLI prints no
-// hash of the removed version, and the artifact is not served.
-func TestRemovedArtifact_MoveToAnotherLayerIsRefusedThroughTheCLI(t *testing.T) {
+// Spec: §7.3.1 (Removed artifacts, Rows of other layers), §4.6 (Same-ID
+// copies) — through the binary: moving a removed artifact's folder into
+// another layer stores the destination layer's own copy at the same version,
+// the CLI prints no rejection and no hash of the removed version, and the
+// moved artifact is served from the destination layer.
+func TestRemovedArtifact_MoveToAnotherLayerStoresItThroughTheCLI(t *testing.T) {
 	t.Parallel()
 	srv := startServer(t, "")
 	from := newRepublishLayer(t, srv, "from")
@@ -115,12 +114,12 @@ func TestRemovedArtifact_MoveToAnotherLayerIsRefusedThroughTheCLI(t *testing.T) 
 		t.Fatalf("reingest of the source layer: exit=%d stdout=%q stderr=%q", ri.Exit, ri.Stdout, ri.Stderr)
 	}
 	ri := runPodium(t, "", srv.cliEnv(), "layer", "reingest", "--registry", srv.BaseURL, "to")
-	want := "rejected: ops/move (ingest.collision): " + layer.Collision{ArtifactID: "ops/move"}.Reason() + "\n"
-	if ri.Exit == 0 || ri.Stderr != want || strings.Contains(ri.Stdout+ri.Stderr, "sha256:") {
-		t.Fatalf("reingest of the destination layer: exit=%d stdout=%q stderr=%q, want a non-zero exit and stderr %q", ri.Exit, ri.Stdout, ri.Stderr, want)
+	if ri.Exit != 0 || strings.Contains(ri.Stderr, "rejected:") || strings.Contains(ri.Stdout+ri.Stderr, "sha256:") {
+		t.Fatalf("reingest of the destination layer: exit=%d stdout=%q stderr=%q, want exit 0 with no rejection and no hash", ri.Exit, ri.Stdout, ri.Stderr)
 	}
-	if show := runPodium(t, "", srv.cliEnv(), "artifact", "show", "ops/move", "--registry", srv.BaseURL); show.Exit == 0 || !strings.Contains(show.Stderr, "registry.not_found") {
-		t.Errorf("artifact show of the moved artifact: exit=%d stderr=%q, want registry.not_found", show.Exit, show.Stderr)
+	show := runPodium(t, "", srv.cliEnv(), "artifact", "show", "ops/move", "--json", "--registry", srv.BaseURL)
+	if show.Exit != 0 || !strings.Contains(show.Stdout, `"layer": "to"`) || !strings.Contains(show.Stdout, `"version": "1.0.0"`) {
+		t.Errorf("artifact show of the moved artifact: exit=%d stdout=%q stderr=%q, want 1.0.0 served from layer to", show.Exit, show.Stdout, show.Stderr)
 	}
 }
 

@@ -11,9 +11,10 @@ import (
 // Memory is an in-memory Store implementation used by tests and
 // standalone bootstrapping. Production code uses SQLite or Postgres.
 type Memory struct {
-	mu        sync.Mutex
-	tenants   map[string]Tenant
-	manifests map[string]ManifestRecord
+	mu      sync.Mutex
+	tenants map[string]Tenant
+	// manifests is keyed by the per-layer key of a row (manifestKey).
+	manifests map[manifestKey]ManifestRecord
 	deps      map[string][]storedEdge
 	admins    map[string]AdminGrant // key: userID + "/" + orgID
 	// operators holds instance-level operator grants (§4.7.1 Operator
@@ -22,8 +23,8 @@ type Memory struct {
 	layers    map[string]LayerConfig // key: tenantID + "/" + id
 	domains   map[domainKey]storedDomain
 	// vectorPending is the §4.7.2 transactional vector outbox, keyed like
-	// manifests (tenant/artifact@version).
-	vectorPending map[string]VectorPending
+	// manifests.
+	vectorPending map[manifestKey]VectorPending
 	// vectorRekey is the §13.4 re-key work list of the managed vector
 	// backends, keyed by tenant and row.
 	vectorRekey map[vectorRekeyKey]VectorRekeyEntry
@@ -58,13 +59,13 @@ type Memory struct {
 func NewMemory() *Memory {
 	return &Memory{
 		tenants:       map[string]Tenant{},
-		manifests:     map[string]ManifestRecord{},
+		manifests:     map[manifestKey]ManifestRecord{},
 		deps:          map[string][]storedEdge{},
 		admins:        map[string]AdminGrant{},
 		operators:     map[string]bool{},
 		layers:        map[string]LayerConfig{},
 		domains:       map[domainKey]storedDomain{},
-		vectorPending: map[string]VectorPending{},
+		vectorPending: map[manifestKey]VectorPending{},
 		migrations:    map[string]bool{},
 		overlaps:      map[string]map[overlapKey]OverlapRecord{},
 		overlapRuns:   map[string]map[OverlapCopy]OverlapComputation{},
@@ -74,8 +75,23 @@ func NewMemory() *Memory {
 	}
 }
 
-func mkey(tenantID, artifactID, version string) string {
-	return tenantID + "/" + artifactID + "@" + version
+// manifestKey is the per-layer key of a manifest row and of its outbox row:
+// the tenant, the layer, the artifact, and the version. Two layers' copies of
+// one artifact version are two keys.
+//
+// Spec: §4.6 (Same-ID copies), §13.4 (Key migrations)
+type manifestKey struct {
+	tenant, layer, artifact, version string
+}
+
+// mkey returns the per-layer key of a row.
+func mkey(tenantID, layerID, artifactID, version string) manifestKey {
+	return manifestKey{tenant: tenantID, layer: layerID, artifact: artifactID, version: version}
+}
+
+// rowKey returns the per-layer key of rec.
+func rowKey(rec ManifestRecord) manifestKey {
+	return mkey(rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version)
 }
 
 // CreateTenant inserts a new tenant. It is idempotent: creating an
@@ -205,8 +221,8 @@ func (s *Memory) PutManifestClaimed(_ context.Context, rec ManifestRecord, claim
 	return s.placeManifestLocked(rec, nil)
 }
 
-// placeManifestLocked is the put PutManifest, PutManifestWithVectorPending,
-// and TakeArtifact share, under the store lock. It stores rec, restores a
+// placeManifestLocked is the put PutManifest and PutManifestWithVectorPending
+// share, under the store lock. It stores rec, restores a
 // tombstoned row of rec's layer with rec's hash, or classifies the row that
 // holds the key. With pending set, it writes the outbox row when it stored or
 // restored the manifest, and not on an idempotent put.
@@ -225,11 +241,11 @@ func (s *Memory) placeManifestLocked(rec ManifestRecord, pending *VectorPending)
 // again on a live row, an idempotent no-op whose outbox row stands. A
 // refused put returns the classification's error.
 func (s *Memory) putDecisionLocked(rec ManifestRecord) (write bool, err error) {
-	existing, ok := s.manifests[mkey(rec.TenantID, rec.ArtifactID, rec.Version)]
+	existing, ok := s.manifests[rowKey(rec)]
 	if !ok {
 		return true, nil
 	}
-	if err := classifyExistingManifest(rec, existing.ContentHash, existing.Layer); err != nil {
+	if err := classifyExistingManifest(rec, existing.ContentHash); err != nil {
 		return false, err
 	}
 	// Spec: §7.3.1 (Removed artifacts) — the same bytes put again by the
@@ -241,7 +257,7 @@ func (s *Memory) putDecisionLocked(rec ManifestRecord) (write bool, err error) {
 // writeManifestLocked stores rec, and pending when it is set, under rec's key.
 func (s *Memory) writeManifestLocked(rec ManifestRecord, pending *VectorPending) {
 	stampDeprecation(&rec)
-	key := mkey(rec.TenantID, rec.ArtifactID, rec.Version)
+	key := rowKey(rec)
 	s.manifests[key] = rec
 	if pending != nil {
 		p := *pending
@@ -295,15 +311,13 @@ func (s *Memory) ListVectorPendingKeys(_ context.Context, tenantID string) ([]Ve
 	return out, nil
 }
 
-// pendingLocked returns the outbox row of the key, which includes its layer.
-// The map is keyed by tenant, artifact, and version, as the transitional
-// unique index keys the SQL outbox, so a row of another layer is not the
-// key's row. The caller holds s.mu.
+// pendingLocked returns the outbox row of the per-layer key. The caller holds
+// s.mu.
 //
 // Spec: §13.4 (Key migrations)
 func (s *Memory) pendingLocked(tenantID, layerID, artifactID, version string) (VectorPending, bool) {
-	p, ok := s.vectorPending[mkey(tenantID, artifactID, version)]
-	return p, ok && p.Layer == layerID
+	p, ok := s.vectorPending[mkey(tenantID, layerID, artifactID, version)]
+	return p, ok
 }
 
 // MarkVectorPendingDone removes a drained outbox row.
@@ -311,7 +325,7 @@ func (s *Memory) MarkVectorPendingDone(_ context.Context, tenantID, layerID, art
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if p, ok := s.pendingLocked(tenantID, layerID, artifactID, version); ok && p.EnqueueID == enqueueID {
-		delete(s.vectorPending, mkey(tenantID, artifactID, version))
+		delete(s.vectorPending, mkey(tenantID, layerID, artifactID, version))
 	}
 	return nil
 }
@@ -320,7 +334,7 @@ func (s *Memory) MarkVectorPendingDone(_ context.Context, tenantID, layerID, art
 func (s *Memory) MarkVectorPendingRetry(_ context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, errMsg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := mkey(tenantID, artifactID, version)
+	key := mkey(tenantID, layerID, artifactID, version)
 	p, ok := s.pendingLocked(tenantID, layerID, artifactID, version)
 	if !ok {
 		return nil
@@ -340,7 +354,7 @@ func (s *Memory) MarkVectorPendingRetry(_ context.Context, tenantID, layerID, ar
 func (s *Memory) MarkVectorPendingHeld(_ context.Context, tenantID, layerID, artifactID, version string, nextRetryAt time.Time, reason string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := mkey(tenantID, artifactID, version)
+	key := mkey(tenantID, layerID, artifactID, version)
 	p, ok := s.pendingLocked(tenantID, layerID, artifactID, version)
 	if !ok {
 		return nil
@@ -372,17 +386,14 @@ func (s *Memory) VectorOutboxStats(_ context.Context) (int, time.Time, error) {
 	return depth, oldest, nil
 }
 
-// GetManifest returns the manifest or ErrNotFound. The manifests map is keyed
-// by tenant, artifact, and version, which models the per-layer key together
-// with the transitional unique index over tenant, artifact, and version, so a
-// row of another layer is not the requested copy.
+// GetManifest returns the layer's copy of the version or ErrNotFound.
 //
 // Spec: §13.4 (Key migrations)
 func (s *Memory) GetManifest(_ context.Context, tenantID, layerID, artifactID, version string) (ManifestRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, ok := s.manifests[mkey(tenantID, artifactID, version)]
-	if !ok || rec.Layer != layerID || rec.DeletedAt != nil || s.layerUnregisteredLocked(tenantID, rec.Layer) {
+	rec, ok := s.manifests[mkey(tenantID, layerID, artifactID, version)]
+	if !ok || rec.DeletedAt != nil || s.layerUnregisteredLocked(tenantID, rec.Layer) {
 		// A soft-deleted manifest, and one of an unregistered layer, is
 		// hidden from normal reads (§8.4).
 		return ManifestRecord{}, ErrNotFound
@@ -407,8 +418,9 @@ func (s *Memory) layerUnregisteredLocked(tenantID, layerID string) bool {
 func (s *Memory) RehashManifest(_ context.Context, tenantID, layerID, artifactID, version, oldHash, oldSignature, newHash, signature string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, ok := s.manifests[mkey(tenantID, artifactID, version)]
-	if !ok || rec.Layer != layerID {
+	key := mkey(tenantID, layerID, artifactID, version)
+	rec, ok := s.manifests[key]
+	if !ok {
 		return ErrNotFound
 	}
 	if rec.ContentHash != oldHash || rec.Signature != oldSignature {
@@ -416,7 +428,7 @@ func (s *Memory) RehashManifest(_ context.Context, tenantID, layerID, artifactID
 	}
 	rec.ContentHash = newHash
 	rec.Signature = signature
-	s.manifests[mkey(tenantID, artifactID, version)] = rec
+	s.manifests[key] = rec
 	return nil
 }
 
@@ -426,9 +438,9 @@ func (s *Memory) RehashManifest(_ context.Context, tenantID, layerID, artifactID
 func (s *Memory) SetPackageDigest(_ context.Context, tenantID, layerID, artifactID, version, contentHash, digest string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := mkey(tenantID, artifactID, version)
+	key := mkey(tenantID, layerID, artifactID, version)
 	rec, ok := s.manifests[key]
-	if !ok || rec.Layer != layerID {
+	if !ok {
 		return ErrNotFound
 	}
 	if rec.ContentHash != contentHash {

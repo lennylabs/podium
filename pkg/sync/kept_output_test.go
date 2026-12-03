@@ -262,11 +262,10 @@ func TestRun_UnparseableManifestNeverSyncedGetsNoFiles(t *testing.T) {
 
 // Spec: §13.11.3
 // Spec: §4.6
-// A drop under the no-inheritance rule, the removed-type rule, or the
-// collision rule removes the artifact's previous output under both
-// on_unparseable settings, as does an unparseable copy shadowing a
-// lower-precedence copy that still parses, because the lower copy is then the
-// artifact this run materializes.
+// A drop under the no-inheritance rule or the removed-type rule removes the
+// artifact's previous output under both on_unparseable settings, as does an
+// unparseable copy over a lower-precedence copy that still parses, because
+// the lower copy is then the artifact this run materializes.
 func TestRun_LastingDropsRemovePreviousOutput(t *testing.T) {
 	t.Parallel()
 	agent := func(typ string) string {
@@ -293,13 +292,6 @@ func TestRun_LastingDropsRemovePreviousOutput(t *testing.T) {
 			before:     []testharness.WriteTreeOption{{Path: "personal/" + keptID + "/ARTIFACT.md", Content: agent("agent")}},
 			after:      []testharness.WriteTreeOption{{Path: "personal/" + keptID + "/ARTIFACT.md", Content: agent("command")}},
 			constraint: layer.TypeRemovedConstraint,
-		},
-		{
-			name: "collision",
-			before: append(collisionSkill("personal/"+keptID, "a", "from-personal", ""),
-				testharness.WriteTreeOption{Path: "personal/" + keptID + "/references/extra.md", Content: "extra\n"}),
-			after:     collisionSkill("team-shared/"+keptID, "a", "from-base", ""),
-			lowerCopy: true,
 		},
 		{
 			name: "unparseable over a parsing lower copy",

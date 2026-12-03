@@ -10,7 +10,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"time"
 
@@ -352,21 +351,6 @@ type AdminGrant struct {
 	UserID  string
 	OrgID   string
 	Granted time.Time
-}
-
-// LayerClaim names the §7.3.1 ingest claim a store write applies under: the
-// layer and the claim the layer must hold. An empty Claim writes
-// unconditionally.
-type LayerClaim struct {
-	Layer string
-	Claim string
-}
-
-// TakenRow is one manifest row the §4.6 takeover deleted: the user-defined
-// layer that held it and its version.
-type TakenRow struct {
-	Layer   string
-	Version string
 }
 
 // LayerConfig is one entry in a tenant's ordered layer list (§4.6).
@@ -815,33 +799,16 @@ type Store interface {
 	// row of tenantID that layerID contributed for one of artifactIDs: the
 	// §7.3.1 removed-artifact case. Rows of other layers and rows already
 	// tombstoned are unchanged. A later PutManifest of a tombstoned row's
-	// (artifact_id, version) with the same content hash and the same layer
-	// restores the row as that put states it; a put from another layer leaves
-	// it tombstoned, and a different hash is ErrImmutableViolation. When claim
+	// (layer, artifact_id, version) with the same content hash restores the
+	// row as that put states it, and a different hash is
+	// ErrImmutableViolation; a put from another layer stores that layer's own
+	// copy and leaves the tombstone as it is. When claim
 	// is non-empty, the call first checks, in the transaction that tombstones,
 	// that the live layer layerID holds claim (ClaimLayerIngest), and
 	// otherwise returns ErrIngestSuperseded and changes nothing; it makes that
 	// check even when artifactIDs is empty, which is how a cycle checks its
 	// claim before it stores. An empty claim tombstones unconditionally.
 	SoftDeleteArtifacts(ctx context.Context, tenantID, layerID string, artifactIDs []string, at time.Time, claim string) error
-	// TakeArtifact runs the §4.6 takeover of artifactID for an
-	// admin-defined layer's ingest cycle in one transaction. It deletes every
-	// manifest row of artifactID, served or soft-deleted, whose layer's
-	// stored record is user-defined when the transaction runs, with what the
-	// store keeps under those rows: their vector outbox entries, the overlap
-	// records that name them as a peer, the overlap records and computation
-	// entry of artifactID, the dependency edges from artifactID that a
-	// user-defined layer recorded, and the attestation links and bundles no
-	// stored version holds afterwards. It deletes nothing when no such row
-	// exists. With put set, it then places put as PutManifest does, or as
-	// PutManifestWithVectorPending does when pending is set, and a put the
-	// store refuses, such as with ErrImmutableViolation, rolls the whole
-	// transaction back, so the user-defined rows stay. With claim set, the
-	// transaction first checks that the live layer claim.Layer holds
-	// claim.Claim and otherwise returns ErrIngestSuperseded and changes
-	// nothing (§7.3.1). It returns the rows it deleted. The §8.4 recovery
-	// window does not apply to them.
-	TakeArtifact(ctx context.Context, tenantID, artifactID string, put *ManifestRecord, pending *VectorPending, claim LayerClaim) ([]TakenRow, error)
 	// ClaimLayerIngest makes claim the live layer's ingest claim, superseding
 	// the claim of every earlier §7.3.1 ingest cycle of the layer, and returns
 	// the layer as stored and the claim it replaced, empty when the layer held
@@ -1153,32 +1120,16 @@ type VectorOutbox interface {
 	VectorOutboxStats(ctx context.Context) (depth int, oldest time.Time, err error)
 }
 
-// ErrVersionHeldByOtherLayer is the put of a version that a row of another
-// layer holds, served or tombstoned. The transitional unique index over
-// tenant, artifact, and version refuses it until the copies migration drops
-// that index (§13.4 Key migrations). It wraps ErrImmutableViolation, so a
-// caller that matches that error keeps refusing the put, and ingest answers it
-// as a conflict that another layer's concurrent cycle caused.
-var ErrVersionHeldByOtherLayer = fmt.Errorf("%w: a row of another layer holds the version", ErrImmutableViolation)
-
-// classifyExistingManifest decides a put that found rec's (tenant, artifact,
-// version) already stored and did not revive it. A different content hash is
-// an immutability violation. A row another layer contributed, served or
-// tombstoned, whatever its hash, is ErrVersionHeldByOtherLayer: §7.3.1 lets
-// only the contributing layer restore a version the removed-artifact rule
-// tombstoned, and the identical bytes in another layer's served row are that
-// layer's version, which the put did not store. Reporting either put as
-// idempotent would count an artifact as stored for this layer that belongs to
-// another, and would let a §4.6 takeover round leave a user-defined row
-// holding the version. The same layer's identical bytes put again are a
-// no-op.
+// classifyExistingManifest decides a put that found rec's (tenant, layer,
+// artifact, version) already stored and did not revive it. The key names the
+// layer, so the stored row is rec's layer's copy of the version: a different
+// content hash is an immutability violation, and the same bytes put again are
+// a no-op. A row of another layer never holds the key, so two layers can each
+// hold one artifact version with different bytes.
 //
-// Spec: §7.3.1 (Ingest cases, Removed artifacts), §4.6 (Collisions), §13.4
-// (Key migrations)
-func classifyExistingManifest(rec ManifestRecord, hash, layer string) error {
-	if layer != rec.Layer {
-		return ErrVersionHeldByOtherLayer
-	}
+// Spec: §4.7 (Version immutability invariant), §7.3.1 (Ingest cases, Rows of
+// other layers)
+func classifyExistingManifest(rec ManifestRecord, hash string) error {
 	if hash != rec.ContentHash {
 		return ErrImmutableViolation
 	}

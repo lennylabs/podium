@@ -49,7 +49,7 @@ func TestWriteLintEnvelope(t *testing.T) {
 		drops := []layer.Drop{
 			layer.RemovedFeatureDrop("z/ext", layer.ExtendsRemovedConstraint, layer.ExtendsRemovedReason),
 			layer.RemovedFeatureDrop("m/cmd", layer.TypeRemovedConstraint, layer.TypeRemovedReason("command")),
-			layer.Collision{ArtifactID: "c/dup", Layer: "l2", ExistingLayer: "l1"}.Drop(),
+			{ArtifactID: "c/dup", Code: "ingest.sandbox_profile_unenforceable", Reason: "a refusal whose rule defines no details"},
 		}
 		var buf bytes.Buffer
 		if err := writeLintEnvelope(&buf, "reg", diags, drops); err != nil {
@@ -78,10 +78,10 @@ func TestWriteLintEnvelope(t *testing.T) {
 				first["artifact_id"], removed["artifact_id"], second["artifact_id"])
 		}
 		if _, ok := first["details"]; ok {
-			t.Errorf("collision entry carries details: %v", first)
+			t.Errorf("entry of a rule with no details carries details: %v", first)
 		}
-		if first["code"] != "ingest.collision" || first["reason"] == "" {
-			t.Errorf("collision entry = %v, want ingest.collision with a reason", first)
+		if first["code"] != "ingest.sandbox_profile_unenforceable" || first["reason"] == "" {
+			t.Errorf("entry = %v, want its code with a reason", first)
 		}
 		wantDetails := map[string]any{"constraint": "extends_removed"}
 		if !reflect.DeepEqual(second["details"], wantDetails) || second["code"] != "ingest.invalid_artifact" {
@@ -348,7 +348,9 @@ func TestRunLint_OpenFailureAndWriteFailure(t *testing.T) {
 		t.Errorf("stdout=%q stderr=%q, want no envelope and an error line", stdout.String(), stderr.String())
 	}
 
-	// A §4.6 collision fails the walk rather than the open.
+	// Spec: §4.6 (Same-ID copies), §7.3.1 — two layers that hold one ID do
+	// not fail the walk: the envelope carries the lint.shadowed_artifact
+	// warning, which fails the run only under --fail-on warning.
 	stderr.Reset()
 	collide := t.TempDir()
 	files := map[string]string{
@@ -366,12 +368,21 @@ func TestRunLint_OpenFailureAndWriteFailure(t *testing.T) {
 			t.Fatalf("write %s: %v", rel, err)
 		}
 	}
-	if rc := runLint(context.Background(), &stdout, &stderr, collide, true, true, lint.SeverityError); rc != 1 {
-		t.Errorf("runLint(collision) = %d, want 1", rc)
+	if rc := runLint(context.Background(), &stdout, &stderr, collide, true, true, lint.SeverityError); rc != 0 {
+		t.Errorf("runLint(copies) = %d, want 0", rc)
 	}
-	if stdout.Len() != 0 || !strings.Contains(stderr.String(), "ingest.collision") {
-		t.Errorf("stdout=%q stderr=%q, want no envelope and the collision error", stdout.String(), stderr.String())
+	if !strings.Contains(stdout.String(), `"code": "lint.shadowed_artifact"`) || stderr.Len() != 0 {
+		t.Errorf("stdout=%q stderr=%q, want the envelope with the shadowed warning", stdout.String(), stderr.String())
 	}
+	stdout.Reset()
+	if rc := runLint(context.Background(), &stdout, &stderr, collide, true, false, lint.SeverityWarning); rc != 1 {
+		t.Errorf("runLint(copies, --fail-on warning) = %d, want 1", rc)
+	}
+	want := `ops/close: layer "org" holds a copy of "ops/close" that layer "team" overrides; a filesystem-source sync keeps the copy of layer "team" (lint.shadowed_artifact)`
+	if !strings.Contains(stdout.String(), want) {
+		t.Errorf("stdout=%q, want the line %q", stdout.String(), want)
+	}
+	stdout.Reset()
 
 	stderr.Reset()
 	root := nearDuplicateRegistry(t)

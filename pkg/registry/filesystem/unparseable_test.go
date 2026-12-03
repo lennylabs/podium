@@ -103,7 +103,7 @@ func TestWalk_UnparseableManifestDropped(t *testing.T) {
 		unparseableDrop(t, "yaml", "ARTIFACT.md", invalidYAMLArtifact, false),
 	}
 	reg := openLayeredTree(t, []string{"l1"}, files)
-	for _, policy := range []CollisionPolicy{CollisionPolicyDefault, CollisionPolicyDrop} {
+	for _, policy := range []CollisionPolicy{CollisionPolicyDefault} {
 		got, drops, err := walkCollecting(reg, policy, true)
 		if err != nil {
 			t.Fatalf("policy %d: Walk: %v", policy, err)
@@ -171,7 +171,7 @@ func TestWalk_StructuralFailureStillFailsBesideUnparseable(t *testing.T) {
 		"l1/SKILL.md":       plainSkill("root", "Root skill.", ""),
 		"l1/plain/SKILL.md": mappingDescriptionSkill,
 	})
-	_, drops, err := walkCollecting(reg, CollisionPolicyDrop, true)
+	_, drops, err := walkCollecting(reg, CollisionPolicyDefault, true)
 	if err == nil || !strings.Contains(err.Error(), "subdirectory") {
 		t.Fatalf("Walk err = %v, want the root-level manifest to fail the walk", err)
 	}

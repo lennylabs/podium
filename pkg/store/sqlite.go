@@ -434,8 +434,8 @@ func sqliteLockClaim(ctx context.Context, tx *sql.Tx, tenantID, layerID, claim s
 	return nil
 }
 
-// sqlitePlaceManifest is the put PutManifest, PutManifestWithVectorPending,
-// and TakeArtifact share, run on ex, which is the database or a transaction.
+// sqlitePlaceManifest is the put PutManifest and PutManifestWithVectorPending
+// share, run on ex, which is the database or a transaction.
 // It inserts rec, restores a tombstoned row of rec's layer with rec's hash, or
 // classifies the row that holds the key. With pending set, it writes the
 // outbox row when it inserted or restored the manifest, and not on an
@@ -488,24 +488,24 @@ func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pe
 	if !written {
 		// The row already existed (a prior ingest, or the winner of a
 		// concurrent race). Read the stored hash back to classify.
-		var existing, layer string
+		var existing string
 		err = ex.QueryRowContext(ctx, `
-			SELECT content_hash, layer FROM manifests
-			WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer)
+			SELECT content_hash FROM manifests
+			WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
+			rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version).Scan(&existing)
 		if err != nil {
 			return err
 		}
-		return classifyExistingManifest(rec, existing, layer)
+		return classifyExistingManifest(rec, existing)
 	}
 	if pending == nil {
 		return nil
 	}
 	// The outbox row is written as a new row, with no conflict target, as
-	// pgQueueVector writes it.
+	// pgQueueVector writes it. It replaces the row of rec's copy alone.
 	if _, err := ex.ExecContext(ctx, `
-		DELETE FROM vector_pending WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		rec.TenantID, rec.ArtifactID, rec.Version); err != nil {
+		DELETE FROM vector_pending WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
+		rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version); err != nil {
 		return err
 	}
 	_, err = ex.ExecContext(ctx, `
@@ -518,8 +518,8 @@ func sqlitePlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, pe
 	return err
 }
 
-// sqliteRevive restores a tombstoned row of rec's (artifact_id, version) that
-// carries rec's content hash and was contributed by rec's layer, rewriting it
+// sqliteRevive restores the tombstoned row of rec's (layer, artifact_id,
+// version) that carries rec's content hash, rewriting it
 // as rec states it, and reports whether it did. A live row or a different hash is left for the caller to
 // classify.
 //
@@ -531,14 +531,14 @@ func sqliteRevive(ctx context.Context, ex execContexter, rec ManifestRecord, ing
 			ingested_at = ?, frontmatter = ?, body = ?, skill_raw = ?, signature = ?,
 			search_visibility = ?, resources = ?, deprecated_at = ?, package_digest = ?,
 			attestation_outcome = ?, attestation_failure = ?, attestation_evaluated_at = ?, deleted_at = NULL
-		WHERE tenant_id = ? AND artifact_id = ? AND version = ?
-			AND content_hash = ? AND layer = ? AND deleted_at IS NOT NULL`,
+		WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?
+			AND content_hash = ? AND deleted_at IS NOT NULL`,
 		rec.Type, rec.Description, strings.Join(rec.Tags, "\n"), rec.Sensitivity, rec.Layer,
 		boolToInt(rec.Deprecated), ingestedAt.UTC().Format(time.RFC3339Nano),
 		rec.Frontmatter, rec.Body, rec.SkillRaw, rec.Signature, rec.SearchVisibility, resources,
 		nullTimeText(rec.DeprecatedAt), rec.PackageDigest,
 		rec.AttestationOutcome, failure, nullTimeText(rec.AttestationEvaluatedAt),
-		rec.TenantID, rec.ArtifactID, rec.Version, rec.ContentHash, rec.Layer)
+		rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version, rec.ContentHash)
 	return rowsChanged(res, err)
 }
 

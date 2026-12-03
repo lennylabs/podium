@@ -16,7 +16,8 @@ import (
 
 // vkPR4Store returns the DSN of a Postgres store that a build carrying
 // layer-keys-1 and not vector-keys-1 migrated: the fixture with links and
-// outbox rows, with every layer-keys-1 record and no vector-keys-1 record.
+// outbox rows, with every layer-keys-1 record, no vector-keys-1 or
+// layer-copies-1 record, and the transitional indexes layer-keys-1 added.
 func vkPR4Store(t *testing.T) string {
 	t.Helper()
 	dsn := lkPostgres(t, "postgres-main.sql")
@@ -28,8 +29,15 @@ func vkPR4Store(t *testing.T) string {
 	if _, err := pg.MigrateKeys(context.Background(), true, store.VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pg.DB().Exec(`DELETE FROM public.data_migrations WHERE name LIKE 'vector-keys-%'`); err != nil {
-		t.Fatal(err)
+	for _, stmt := range []string{
+		`DELETE FROM public.data_migrations WHERE name LIKE 'vector-keys-%' OR name LIKE 'layer-copies-%'`,
+		`CREATE UNIQUE INDEX uq_manifests_artifact_version ON org_acme.manifests(tenant_id, artifact_id, version)`,
+		`CREATE UNIQUE INDEX uq_manifests_artifact_version ON org_globex.manifests(tenant_id, artifact_id, version)`,
+		`CREATE UNIQUE INDEX uq_vector_pending_artifact_version ON public.vector_pending(tenant_id, artifact_id, version)`,
+	} {
+		if _, err := pg.DB().Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
 	}
 	return dsn
 }
@@ -104,7 +112,8 @@ func TestVectorKeys_PgvectorStoreIsRefusedUntilMigrated(t *testing.T) {
 	}
 	got := vkQuery(t, dsn, rows) + " " + lkRecords(t, dsn)
 	want := vkMigratedRows + " " +
-		"[layer-keys-1/acme layer-keys-1/globex layer-keys-1/public vector-keys-1/acme vector-keys-1/globex vector-keys-1/key]"
+		"[layer-copies-1/acme layer-copies-1/globex layer-copies-1/public layer-keys-1/acme layer-keys-1/globex layer-keys-1/public " +
+		"vector-keys-1/acme vector-keys-1/globex vector-keys-1/key]"
 	if got != want {
 		t.Errorf("after the migration: %s, want %s", got, want)
 	}

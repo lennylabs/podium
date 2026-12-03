@@ -25,11 +25,6 @@ type collocatedVectorIngest struct {
 	Embedder        ingest.EmbedderFunc
 	VectorPut       ingest.VectorPutFunc
 	DomainVectorPut ingest.DomainVectorPutFunc
-	// VectorDelete removes the vectors of the versions a §4.6 takeover
-	// deleted. Run sets it after buildCollocatedVectorIngest returns, for
-	// every vector backend, collocated or managed, because the takeover's
-	// deletion applies whichever path wrote the vector.
-	VectorDelete ingest.VectorDeleteFunc
 	// DomainVectorDelete deletes a layer's stale DOMAIN.md embedding on a
 	// cycle that embeds no DOMAIN.md. Run sets it for every vector backend.
 	DomainVectorDelete ingest.DomainVectorDeleteFunc
@@ -119,15 +114,4 @@ func buildDomainVectorDelete(vec vector.Provider) ingest.DomainVectorDeleteFunc 
 	return func(ctx context.Context, tenantID, layerID, path string) error {
 		return vec.Delete(ctx, tenantID, layerID, path, core.DomainVectorVersion(layerID))
 	}
-}
-
-// buildVectorDelete returns the §4.6 takeover's vector deletion for vec, and
-// nil when the registry has no vector backend.
-//
-// Spec: §4.6 (Collisions), §4.7
-func buildVectorDelete(vec vector.Provider) ingest.VectorDeleteFunc {
-	if vec == nil {
-		return nil
-	}
-	return vec.Delete
 }

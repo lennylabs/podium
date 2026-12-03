@@ -93,6 +93,20 @@ func (t vecFaultTx) KeyChanges(ctx context.Context) ([]string, error) {
 	return t.KeyPartTx.KeyChanges(ctx)
 }
 
+func (t vecFaultTx) TransitionalIndex(ctx context.Context) (bool, error) {
+	if t.f.fail() {
+		return false, errStatementFault
+	}
+	return t.KeyPartTx.TransitionalIndex(ctx)
+}
+
+func (t vecFaultTx) DropTransitionalIndex(ctx context.Context) error {
+	if t.f.fail() {
+		return errStatementFault
+	}
+	return t.KeyPartTx.DropTransitionalIndex(ctx)
+}
+
 func (t vecFaultTx) RebuildKey(ctx context.Context, changes []string) error {
 	if t.f.fail() {
 		return errStatementFault
@@ -180,8 +194,11 @@ func TestVectorKeys_EveryCallFailureIsReportedSQLite(t *testing.T) {
 		if _, err := s.MigrateKeys(context.Background(), true, VectorKeyTarget{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetDataMigrationApplied(context.Background(), KeyMigrationVectorKeys, false); err != nil {
-			t.Fatal(err)
+		// A store that a PR 4 build migrated records layer-keys-1 alone.
+		for _, m := range []string{KeyMigrationVectorKeys, KeyMigrationLayerCopies} {
+			if err := s.SetDataMigrationApplied(context.Background(), m, false); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return s, path
 	}
@@ -244,12 +261,13 @@ func TestVectorKeys_EveryCallFailureIsReportedPostgres(t *testing.T) {
 		if _, err := p.MigrateKeys(context.Background(), true, VectorKeyTarget{}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.db.Exec(`DELETE FROM public.data_migrations WHERE name LIKE 'vector-keys-%'`); err != nil {
+		if _, err := p.db.Exec(`DELETE FROM public.data_migrations WHERE name LIKE 'vector-keys-%' OR name LIKE 'layer-copies-%'`); err != nil {
 			t.Fatal(err)
 		}
 		return p
 	}
-	complete := "records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
+	complete := "transitional=[] records=[layer-copies-1/acme,layer-copies-1/globex,layer-copies-1/public,layer-keys-1/acme,layer-keys-1/globex," +
+		"layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
 	seeds := []vkSeed{{"acme", "finance/ap/pay-invoice", "1.0.0"}, {"acme", "ghost", "1.0.0"}, {"globex", "x", "@domain"}}
 	for name, c := range map[string]vkFaultCase{
 		"pgvector": {

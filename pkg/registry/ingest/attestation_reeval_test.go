@@ -71,6 +71,13 @@ func (f *faultyStore) ListManifestsIncludingDeleted(ctx context.Context, tenantI
 	return f.Store.ListManifestsIncludingDeleted(ctx, tenantID)
 }
 
+func (f *faultyStore) ListLayerManifests(ctx context.Context, tenantID, layerID string, includeDeleted bool) ([]store.ManifestRecord, error) {
+	if err := f.err("ListLayerManifests"); err != nil {
+		return nil, err
+	}
+	return f.Store.ListLayerManifests(ctx, tenantID, layerID, includeDeleted)
+}
+
 // Spec: §4.7.11 (Re-evaluation) — a policy change that a cycle finds after
 // its claim downgrades the links of a removed signer in that cycle, records
 // the event with the cause cycle, and keeps the claim, so the refusal of the
@@ -189,7 +196,7 @@ func TestAttestationReeval_PolicyChangeEdges(t *testing.T) {
 	}
 	none := lc
 	none.TrustMode = "none"
-	failing := &faultyStore{Store: f.st, fail: map[string]error{"ListManifestsIncludingDeleted": errors.New("boom")}}
+	failing := &faultyStore{Store: f.st, fail: map[string]error{"ListLayerManifests": errors.New("boom")}}
 	if err := f.cfg.Reevaluate(ctx, failing, none, nil, nil); err == nil {
 		t.Error("a change to none that cannot read the versions passed")
 	}

@@ -188,7 +188,6 @@ var orgIndexStmts = append([]string{
 		ON manifests(tenant_id, type)`,
 	`CREATE INDEX IF NOT EXISTS idx_manifests_tenant_layer
 		ON manifests(tenant_id, layer)`,
-	manifestsTransitionalIndexStmt,
 	`CREATE INDEX IF NOT EXISTS idx_domains_tenant_path
 		ON domains(tenant_id, path)`,
 	`CREATE INDEX IF NOT EXISTS idx_deps_to
@@ -251,7 +250,6 @@ var sharedTableStmts = append([]string{
 var sharedIndexStmts = []string{
 	`CREATE INDEX IF NOT EXISTS idx_vector_pending_next_retry
 		ON public.vector_pending(next_retry_at)`,
-	pgVectorPendingTransitionalIndexStmt,
 }
 
 // rlsStmts enable §4.7.1 row-level security on the cross-org tables, keyed on
@@ -470,9 +468,9 @@ func (p *Postgres) ensureOrg(ctx context.Context, orgID string) (string, error) 
 
 // provisionOrgSchema creates the org schema and its tables in one
 // transaction, so no other process sees the schema without its tables. A
-// schema this transaction creates holds every keyed table in the per-layer
-// form, so the transaction also creates the transitional unique index and
-// writes the record of the schema's part of each key migration.
+// schema this transaction creates holds every keyed table in the form every
+// key migration leaves, the per-layer key with no transitional index, so the
+// transaction writes the record of the schema's part of each key migration.
 //
 // Spec: §8.4, §13.4 (Key migrations)
 func provisionOrgSchema(ctx context.Context, conn *sql.Conn, ident, orgID string) error {
@@ -493,7 +491,7 @@ func provisionOrgSchema(ctx context.Context, conn *sql.Conn, ident, orgID string
 	}
 	stmts := orgTableStmts
 	if !existed {
-		stmts = append(append([]string{}, orgTableStmts...), manifestsTransitionalIndexStmt, depsFromIndexStmt)
+		stmts = append(append([]string{}, orgTableStmts...), depsFromIndexStmt)
 	}
 	for _, stmt := range stmts {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
@@ -668,7 +666,14 @@ func (p *Postgres) CreateTenant(ctx context.Context, t Tenant) error {
 		ON CONFLICT (name) DO NOTHING`, KeyMigrationVectorKeys+"/"+t.ID, recordStamp()); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Spec: §13.4 (Key migrations) — once the tenant's vector-keys-1 part is
+	// recorded, the creation runs the tenant's part of layer-copies-1, which
+	// drops a transitional index that the layer-keys-1 part above added to a
+	// schema in the old form, and otherwise writes only its record.
+	return p.copiesAfterTenantVectors(ctx, ident, t.ID)
 }
 
 // GetTenant returns the tenant or ErrTenantNotFound. The read runs under the
@@ -910,8 +915,8 @@ func (p *Postgres) PutManifestClaimed(ctx context.Context, rec ManifestRecord, c
 	return tx.Commit()
 }
 
-// postgresPlaceManifest is the put PutManifest, PutManifestWithVectorPending,
-// and TakeArtifact share, run on ex, a connection or a transaction whose
+// postgresPlaceManifest is the put PutManifest and PutManifestWithVectorPending
+// share, run on ex, a connection or a transaction whose
 // search path is the tenant's schema. It inserts rec, restores a tombstoned
 // row of rec's layer with rec's hash, or classifies the row that holds the
 // key. With pending set, it writes the public outbox row when it inserted or
@@ -963,15 +968,15 @@ func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, 
 	if !written {
 		// The row already existed (a prior ingest, or the winner of a
 		// concurrent race). Read the stored hash back to classify.
-		var existing, layer string
+		var existing string
 		err = ex.QueryRowContext(ctx, `
-			SELECT content_hash, layer FROM manifests
-			WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-			rec.TenantID, rec.ArtifactID, rec.Version).Scan(&existing, &layer)
+			SELECT content_hash FROM manifests
+			WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3 AND version = $4`,
+			rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version).Scan(&existing)
 		if err != nil {
 			return err
 		}
-		return classifyExistingManifest(rec, existing, layer)
+		return classifyExistingManifest(rec, existing)
 	}
 	if pending == nil {
 		return nil
@@ -979,19 +984,18 @@ func postgresPlaceManifest(ctx context.Context, ex sqlExec, rec ManifestRecord, 
 	return pgQueueVector(ctx, ex, rec, *pending)
 }
 
-// pgQueueVector writes the outbox row of rec's version as a new row: it
-// deletes the version's row of every layer and inserts one. The put calls it
-// only after it inserted or restored the manifest row in the same
-// transaction, which holds that row, so a second put of the version waits
-// for this one and then writes nothing. The delete and the insert name no
-// conflict target, so neither the primary key nor the transitional unique
-// index over tenant, artifact, and version can refuse the write.
+// pgQueueVector writes the outbox row of rec's copy as a new row: it deletes
+// the row of rec's layer, artifact, and version and inserts one. The put calls
+// it only after it inserted or restored the manifest row in the same
+// transaction, which holds that row, so a second put of the copy waits for
+// this one and then writes nothing. The outbox row of another layer's copy of
+// the version is its own row, which the write leaves.
 //
 // Spec: §4.7, §13.4 (Key migrations)
 func pgQueueVector(ctx context.Context, ex sqlExec, rec ManifestRecord, pending VectorPending) error {
 	if _, err := ex.ExecContext(ctx, `
-		DELETE FROM public.vector_pending WHERE tenant_id = $1 AND artifact_id = $2 AND version = $3`,
-		rec.TenantID, rec.ArtifactID, rec.Version); err != nil {
+		DELETE FROM public.vector_pending WHERE tenant_id = $1 AND layer = $2 AND artifact_id = $3 AND version = $4`,
+		rec.TenantID, rec.Layer, rec.ArtifactID, rec.Version); err != nil {
 		return err
 	}
 	_, err := ex.ExecContext(ctx, `
@@ -1003,9 +1007,8 @@ func pgQueueVector(ctx context.Context, ex sqlExec, rec ManifestRecord, pending 
 	return err
 }
 
-// postgresRevive restores a tombstoned row of rec's (artifact_id, version)
-// that carries rec's content hash and was contributed by rec's layer,
-// rewriting it as rec states it, and reports whether it did. A live row or a different hash is left for the caller to
+// postgresRevive restores the tombstoned row of rec's (layer, artifact_id,
+// version) that carries rec's content hash, rewriting it as rec states it, and reports whether it did. A live row or a different hash is left for the caller to
 // classify.
 //
 // Spec: §7.3.1 (Removed artifacts)
@@ -1016,8 +1019,8 @@ func postgresRevive(ctx context.Context, ex execContexter, rec ManifestRecord, i
 			ingested_at = $7, frontmatter = $8, body = $9, skill_raw = $10, signature = $11,
 			search_visibility = $12, resources = $13, deprecated_at = $14, package_digest = $19,
 			attestation_outcome = $20, attestation_failure = $21, attestation_evaluated_at = $22, deleted_at = NULL
-		WHERE tenant_id = $15 AND artifact_id = $16 AND version = $17
-			AND content_hash = $18 AND layer = $5 AND deleted_at IS NOT NULL`,
+		WHERE tenant_id = $15 AND layer = $5 AND artifact_id = $16 AND version = $17
+			AND content_hash = $18 AND deleted_at IS NOT NULL`,
 		rec.Type, rec.Description, strings.Join(rec.Tags, "\n"), rec.Sensitivity, rec.Layer,
 		rec.Deprecated, ingestedAt.UTC(),
 		rec.Frontmatter, rec.Body, rec.SkillRaw, rec.Signature, rec.SearchVisibility, resources,
@@ -1957,16 +1960,6 @@ func (p *Postgres) DeleteLayerConfig(ctx context.Context, tenantID, id string) e
 // Spec: §8.4
 func pgLockTenantLayers(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('podium.layer-rows'), hashtext(current_schema()))`)
-	return err
-}
-
-// pgLockTenantLayersShared takes pgLockTenantLayers' lock in shared mode,
-// which a §4.6 takeover takes, so takeovers of one tenant run beside one
-// another and after a registration, an unregister, a restore, or a pass.
-//
-// Spec: §8.4
-func pgLockTenantLayersShared(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtext('podium.layer-rows'), hashtext(current_schema()))`)
 	return err
 }
 

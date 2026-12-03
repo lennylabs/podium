@@ -396,12 +396,12 @@ func writeTestJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// Spec: §13.11.3
-// Matrix: §6.10 (ingest.collision)
-// TestRunSyncOverrideInteractive_CollisionExits1 pins that applying a toggle
-// from the TUI over a registry whose layers collide reports
-// the dropped artifact on standard error and exits 1, with the toggle kept.
-func TestRunSyncOverrideInteractive_CollisionExits1(t *testing.T) {
+// Spec: §4.6 (Same-ID copies), §13.11.3
+// TestRunSyncOverrideInteractive_CopiesExit0 pins that applying a toggle from
+// the TUI over a registry whose two layers hold copies of one ID names the
+// overridden copy on standard error, materializes the higher-precedence copy,
+// keeps the toggle, and exits 0.
+func TestRunSyncOverrideInteractive_CopiesExit0(t *testing.T) {
 	registry := t.TempDir()
 	testharness.WriteTree(t, registry,
 		testharness.WriteTreeOption{Path: ".registry-config", Content: "multi_layer: true\nlayer_order:\n  - base\n  - high\n"},
@@ -415,25 +415,26 @@ func TestRunSyncOverrideInteractive_CollisionExits1(t *testing.T) {
 	withCwd(t, t.TempDir(), func() {
 		stderr = captureStderr(t, func() {
 			captureStdout(t, func() {
-				if rc := runSyncOverrideInteractive(target, registry, "none", false, sync.OnUnparseableKeep); rc != 1 {
-					t.Errorf("rc = %d, want 1", rc)
+				if rc := runSyncOverrideInteractive(target, registry, "none", false, sync.OnUnparseableKeep); rc != 0 {
+					t.Errorf("rc = %d, want 0", rc)
 				}
 			})
 		})
 	})
 
-	if !strings.Contains(stderr, "rejected: shared/note (ingest.collision): cross-layer collision") {
-		t.Errorf("stderr missing the rejected line:\n%s", stderr)
+	if want := `overridden: shared/note in layer "base"; the copy of layer "high" is kept`; !strings.Contains(stderr, want) ||
+		strings.Contains(stderr, "rejected:") {
+		t.Errorf("stderr missing %q, or reports a rejection:\n%s", want, stderr)
 	}
 	if !strings.Contains(readLockString(t, target), "shared/note") {
 		t.Errorf("lock toggles.add missing the checked artifact")
 	}
 	got, err := os.ReadFile(filepath.Join(target, "shared", "note", "ARTIFACT.md"))
 	if err != nil {
-		t.Fatalf("lower copy not materialized: %v", err)
+		t.Fatalf("higher copy not materialized: %v", err)
 	}
-	if !strings.Contains(string(got), "from-base") {
-		t.Errorf("materialized copy = %s, want the lower layer's", got)
+	if !strings.Contains(string(got), "from-high") {
+		t.Errorf("materialized copy = %s, want the higher layer's", got)
 	}
 }
 

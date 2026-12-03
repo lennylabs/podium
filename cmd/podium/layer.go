@@ -16,6 +16,7 @@ import (
 
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/sync"
 )
@@ -668,9 +669,6 @@ type ingestConflict struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    string `json:"version"`
 	Code       string `json:"code"`
-	// Concurrent marks a conflict another layer's concurrent ingest caused,
-	// which the layer's next ingest resolves (§7.3.1).
-	Concurrent bool `json:"concurrent"`
 }
 
 // ingestRejection is one artifact the cycle rejected rather than storing.
@@ -760,15 +758,11 @@ func writeIngestReport(stdout, stderr io.Writer, layerID string, body []byte) (d
 	// so the author sees which artifact must have its version bumped. A snapshot
 	// with only conflicts surfaces as a 409 through the transport arm.
 	for _, c := range report.Conflicts {
-		remedy := "bump the version"
-		if c.Concurrent {
-			remedy = "another layer's ingest stored this version while the cycle ran, and the layer's next ingest stores the artifact"
-		}
-		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); %s\n", c.ArtifactID, c.Version, c.Code, remedy)
+		_, _ = fmt.Fprintf(stderr, "conflict: %s@%s rejected (%s); bump the version\n", c.ArtifactID, c.Version, c.Code)
 	}
 	// §13.10 / §4.6 / §4.7.8: an artifact dropped for a non-conflict reason
-	// (sensitivity floor, cross-layer collision, a declared extends:, quota,
-	// or a data-plane resource-store failure).
+	// (sensitivity floor, a declared extends:, quota, or a data-plane
+	// resource-store failure).
 	for _, rj := range report.Rejected {
 		printRejected(stderr, rj.ArtifactID, rj.Code, rj.Reason)
 	}
@@ -825,6 +819,19 @@ func reportDropped(w io.Writer, dropped []layer.Drop, dryRun bool) bool {
 		printRejected(w, d.ArtifactID, d.Code, reason)
 	}
 	return len(dropped) > 0
+}
+
+// reportShadowed names on w each copy a filesystem-source composition
+// overrode: the identifier, the layer of the overridden copy, and the
+// higher-precedence layer whose copy the run keeps. An overridden copy is no
+// failure, so the line does not change the exit status of the sync, the
+// override, or the render.
+//
+// Spec: §4.6 (Same-ID copies), §13.11.3
+func reportShadowed(w io.Writer, shadows []filesystem.Shadow) {
+	for _, s := range shadows {
+		_, _ = fmt.Fprintf(w, "overridden: %s in layer %q; the copy of layer %q is kept\n", s.ArtifactID, s.Overridden, s.Layer)
+	}
 }
 
 // keptOutputNote is the suffix of the rejected line of an artifact whose

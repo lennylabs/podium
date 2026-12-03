@@ -169,12 +169,12 @@ func TestIngest_RemovedAutoVersionedSkillRestores(t *testing.T) {
 	erAssertServes(t, reg, "ops/greet", "", "0.0.0-auto.0")
 }
 
-// Spec: §7.3.1 (Removed artifacts, A version another layer holds), §4.6 — a
-// cycle of another layer that ingests a removed version, the same bytes
-// included, is rejected with the collision rejection a served row of another
-// layer gets, which carries no hash and no removal state of the removed row,
-// and the version stays unserved; it was reported accepted.
-func TestIngest_RemovedVersionInAnotherLayerIsRefused(t *testing.T) {
+// Spec: §7.3.1 (Removed artifacts, Rows of other layers), §4.6 (Same-ID
+// copies) — a cycle of another layer that ingests a version the first layer
+// removed, the same bytes included, stores its own copy and is answered
+// without a hash or a removal state of the removed row; the removed row stays
+// unserved, and a load serves the other layer's copy.
+func TestIngest_RemovedVersionInAnotherLayerIsAnotherCopy(t *testing.T) {
 	t.Parallel()
 	st := newStore(t)
 	reg := erRegistry(st, "team", "other")
@@ -184,15 +184,18 @@ func TestIngest_RemovedVersionInAnotherLayerIsRefused(t *testing.T) {
 		t.Fatalf("Removed = %v, want [ops/gone]", res.Removed)
 	}
 	res := erIngest(t, st, "other", moved)
-	want := ingest.RejectedArtifact{ArtifactID: "ops/gone", Code: "ingest.collision",
-		Reason: layer.Collision{ArtifactID: "ops/gone"}.Reason()}
-	if res.Accepted != 0 || len(res.Conflicts) != 0 || len(res.Rejected) != 1 ||
-		res.Rejected[0].ArtifactID != want.ArtifactID || res.Rejected[0].Code != want.Code ||
-		res.Rejected[0].Reason != want.Reason || res.Rejected[0].Details != nil {
-		t.Fatalf("other layer's cycle: accepted=%d conflicts=%+v rejected=%+v, want only %+v",
-			res.Accepted, res.Conflicts, res.Rejected, want)
+	if res.Accepted != 1 || len(res.Conflicts) != 0 || len(res.Rejected) != 0 {
+		t.Fatalf("other layer's cycle: accepted=%d conflicts=%+v rejected=%+v, want ops/gone accepted",
+			res.Accepted, res.Conflicts, res.Rejected)
 	}
-	erAssertUnserved(t, reg, "ops/gone")
+	if _, err := st.GetManifest(context.Background(), erTenant, "team", "ops/gone", "1.0.0"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("team's removed row is served again: %v", err)
+	}
+	erAssertServes(t, reg, "ops/gone", "", "1.0.0")
+	served, err := erLoad(reg, "ops/gone", "")
+	if err != nil || served.Layer != "other" {
+		t.Errorf("served copy = %+v %v, want other's", served.Layer, err)
+	}
 }
 
 // Spec: §7.3.1 (Removed artifacts), §4.1, §4.6 — a retired row, of a removed

@@ -18,7 +18,9 @@ import (
 // and its part can see different forms, as when another process changed the
 // vector table between them. failBegin fails every begin; tenants are the
 // tenants its parts report, whose rows fail to read with failRows, and
-// failCommit fails every commit.
+// failCommit fails every commit. index is whether the table holds the
+// transitional index, which a drop clears and whose check fails with
+// failIndex, and dropped counts the drops.
 type scriptedKeys struct {
 	begins      int
 	changesFrom int
@@ -26,6 +28,9 @@ type scriptedKeys struct {
 	tenants     []string
 	failRows    bool
 	failCommit  bool
+	index       bool
+	failIndex   bool
+	dropped     int
 }
 
 func (s *scriptedKeys) BeginKeyPart(context.Context) (vector.KeyPartTx, error) {
@@ -70,6 +75,19 @@ func (t scriptedTx) Commit() error {
 }
 func (scriptedTx) Rollback() error { return nil }
 func (scriptedTx) Backfill(context.Context, string, []vector.LayerAssignment, []vector.RowKey) error {
+	return nil
+}
+
+func (t scriptedTx) TransitionalIndex(context.Context) (bool, error) {
+	if t.keys.failIndex {
+		return false, errStatementFault
+	}
+	return t.keys.index, nil
+}
+
+func (t scriptedTx) DropTransitionalIndex(context.Context) error {
+	t.keys.index = false
+	t.keys.dropped++
 	return nil
 }
 

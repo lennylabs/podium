@@ -611,11 +611,14 @@ func copyFile(src, dst string) error {
 }
 
 // planAttestations reads the source's §4.7.11 links of the migrated
-// manifests and the bundles they reference. Each migrated version replaces
-// its links on the target, including a version the source links to no
-// bundle, so a re-run leaves the target with the source's links.
+// manifests and the bundles they reference. Each migrated copy replaces its
+// links on the target, including a copy the source links to no bundle, so a
+// re-run leaves the target with the source's links. Links are grouped by
+// layer, artifact, and version, so a copy receives its own layer's links and
+// never another layer's links of the same artifact version.
 //
-// Spec: §13.4, §4.7.11 (Attestation storage)
+// Spec: §13.4, §4.7.11 (Attestation storage, Link ownership), §4.6 (Same-ID
+// copies)
 func planAttestations(ctx context.Context, src store.Store, tenantID string, manifests []store.ManifestRecord) (store.AttestationWrites, error) {
 	links, err := src.ListAttestationLinks(ctx, tenantID, store.LinkFilter{})
 	if err != nil {
@@ -625,15 +628,15 @@ func planAttestations(ctx context.Context, src store.Store, tenantID string, man
 	if err != nil {
 		return store.AttestationWrites{}, fmt.Errorf("list attestations for %s: %w", tenantID, err)
 	}
-	byVersion := map[[2]string][]store.AttestationLink{}
+	byVersion := map[[3]string][]store.AttestationLink{}
 	for _, l := range links {
-		k := [2]string{l.ArtifactID, l.Version}
+		k := [3]string{l.Layer, l.ArtifactID, l.Version}
 		byVersion[k] = append(byVersion[k], l)
 	}
 	linked := map[string]bool{}
 	var w store.AttestationWrites
 	for _, m := range manifests {
-		ls := byVersion[[2]string{m.ArtifactID, m.Version}]
+		ls := byVersion[[3]string{m.Layer, m.ArtifactID, m.Version}]
 		for _, l := range ls {
 			linked[l.Digest] = true
 		}

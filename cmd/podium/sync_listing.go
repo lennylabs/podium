@@ -112,6 +112,7 @@ func overrideExit(res *sync.OverrideResult, budget sync.EffectiveListingBudget) 
 	if res.Materialized != nil {
 		reportAttestationNotes(os.Stderr, res.Materialized.Warnings, res.Materialized.SignerChanges)
 	}
+	reportShadowed(os.Stderr, res.Shadowed)
 	dropped := reportDropped(os.Stderr, res.Dropped, false)
 	overBudget := reportListing(os.Stderr, sync.Listing(res.Materialized, budget))
 	if dropped || overBudget {

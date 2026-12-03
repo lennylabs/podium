@@ -7,11 +7,12 @@ package store
 // statements, so a new store and a migrated one hold one form.
 
 // manifestsTransitionalIndex and vectorPendingTransitionalIndex name the
-// transitional unique indexes over tenant, artifact, and version. They keep
-// one artifact version in one layer until the copies migration drops them,
-// and they are the conflict target of the manifest and outbox puts until
-// then. Each is over columns that a table in the old form holds as well, so
-// the setup creates it on such a table too.
+// transitional unique indexes over tenant, artifact, and version. layer-keys-1
+// adds each with the per-layer key of a table in the old form, and
+// layer-copies-1 drops them, after which two layers can hold one artifact
+// version. The schema setup never creates them: a table it creates is in the
+// form every key migration leaves, and once copies are stored the unique index
+// could not be built, so an open that created it would fail.
 //
 // Spec: §13.4 (Key migrations)
 const (
@@ -77,14 +78,13 @@ func sqliteManifestsTable(name string) string {
 }
 
 // sqliteManifestIndexStmts index the SQLite manifest table. The setup runs
-// them after the additive columns, and the rebuild runs them again after it
-// renames the new table into place.
+// them after the additive columns, and the rebuild runs them again, with the
+// transitional index, after it renames the new table into place.
 var sqliteManifestIndexStmts = []string{
 	`CREATE INDEX IF NOT EXISTS idx_manifests_tenant_type
 		ON manifests(tenant_id, type)`,
 	`CREATE INDEX IF NOT EXISTS idx_manifests_tenant_layer
 		ON manifests(tenant_id, layer)`,
-	manifestsTransitionalIndexStmt,
 }
 
 // sqliteVectorPendingColumns lists the columns of a SQLite outbox row, in the
@@ -119,9 +119,12 @@ func sqliteVectorPendingTable(name string) string {
 var sqliteVectorPendingIndexStmts = []string{
 	`CREATE INDEX IF NOT EXISTS idx_vector_pending_due
 		ON vector_pending(` + timeKey(`?`, "next_retry_at") + `)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS ` + vectorPendingTransitionalIndex + `
-		ON vector_pending(tenant_id, artifact_id, version)`,
 }
+
+// sqliteVectorPendingTransitionalIndexStmt creates the transitional index of
+// the SQLite outbox, which the layer-keys-1 rebuild adds.
+const sqliteVectorPendingTransitionalIndexStmt = `CREATE UNIQUE INDEX IF NOT EXISTS ` + vectorPendingTransitionalIndex + `
+		ON vector_pending(tenant_id, artifact_id, version)`
 
 // sqliteOverlapRecordsTable creates the §7.3.1 overlap records, keyed by the
 // owner's and the peer's layers with the owner and the peer.

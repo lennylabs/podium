@@ -99,7 +99,7 @@ func TestLayerKeys_EveryStatementFailureIsReportedSQLite(t *testing.T) {
 				return s
 			}
 			migrated := func(t *testing.T, s Store) bool {
-				return strings.HasPrefix(sqliteForm(t, s.(*SQLite)), newSQLiteForm+" records=[layer-keys-1,vector-keys-1]")
+				return strings.HasPrefix(sqliteForm(t, s.(*SQLite)), newSQLiteForm+" records=[layer-copies-1,layer-keys-1,vector-keys-1]")
 			}
 			total, bad := runKeyFaults(t, open, migrated)
 			if total < 10 || len(bad) != 0 {
@@ -118,8 +118,9 @@ func TestLayerKeys_EveryStatementFailureIsReportedPostgres(t *testing.T) {
 	}
 	open := func(t *testing.T) Store { return openPG(t, pgDatabase(t, "postgres-main.sql")) }
 	migrated := func(t *testing.T, s Store) bool {
-		return pgForm(t, s.(*Postgres)) == "layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] "+
-			"records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
+		return pgForm(t, s.(*Postgres)) == "layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] transitional=[] "+
+			"records=[layer-copies-1/acme,layer-copies-1/globex,layer-copies-1/public,layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,"+
+			"vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
 	}
 	total, bad := runKeyFaults(t, open, migrated)
 	if total < 20 || len(bad) != 0 {

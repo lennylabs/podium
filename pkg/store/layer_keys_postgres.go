@@ -78,8 +78,10 @@ func pgOrgLayerKeysChanges(ctx context.Context, q queryRower, ident, tenantID st
 	}
 	// An index is checked only on a table the schema holds: a schema an
 	// earlier release provisioned in part gets its absent tables, in the new
-	// form and with their indexes, on its first use.
-	for _, index := range []struct{ name, table string }{{manifestsTransitionalIndex, "manifests"}, {depsFromIndex, "dependencies"}} {
+	// form and with their indexes, on its first use. The transitional index
+	// is no change of its own: the key change adds it, and layer-copies-1
+	// drops it.
+	for _, index := range []struct{ name, table string }{{depsFromIndex, "dependencies"}} {
 		table, err := pgRelationExists(ctx, q, ident+"."+index.table)
 		if err != nil {
 			return nil, err
@@ -119,13 +121,6 @@ func pgPublicLayerKeysChanges(ctx context.Context, q queryRower) ([]string, erro
 	}
 	if exists && !slices.Equal(cols, pgVectorPendingKey) {
 		out = append(out, "vector_pending key")
-	}
-	idx, err := pgRelationExists(ctx, q, "public."+vectorPendingTransitionalIndex)
-	if err != nil {
-		return nil, err
-	}
-	if !idx {
-		out = append(out, vectorPendingTransitionalIndex)
 	}
 	return out, nil
 }
@@ -197,9 +192,11 @@ func pgKeyMigrationRecords(ctx context.Context, q interface {
 }
 
 // MigrateKeys runs every part of layer-keys-1 that lacks its record, the org
-// schemas first and public last, and then every part of vector-keys-1 that
-// lacks its record, the tenants first and the key part last. A run that may
-// not change the store checks every missing part before it writes anything.
+// schemas first and public last, then every part of vector-keys-1 that lacks
+// its record, the tenants first and the key part last, and then every part of
+// layer-copies-1 that lacks its record or finds a transitional index, the org
+// schemas first, then public, then a vector database of its own. A run that
+// may not change the store checks every such part before it writes anything.
 //
 // Spec: §13.4 (Key migrations)
 func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec VectorKeyTarget) (KeyMigrationReport, error) {
@@ -219,6 +216,8 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec Vecto
 	vkParts := pgVectorKeysParts(parts)
 	vkMissing := missingParts(vkParts, recorded)
 	schemas := schemaTenants(parts)
+	copies := copiesRecorded(names)
+	lcParts := pgLayerCopiesParts(parts, vec)
 	// A part is recorded only after the run reached every database where it
 	// looks for a vector table. A collocated table that still holds the old
 	// key, as a run that could not see the table recorded its parts, runs
@@ -241,7 +240,7 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec Vecto
 		}
 	}
 	if !allowChanges {
-		if err := p.refuseKeyChanges(ctx, db, missing, vkMissing, vec, schemas); err != nil {
+		if err := p.refuseKeyChanges(ctx, db, missing, vkMissing, vec, schemas, copies, lcParts); err != nil {
 			return KeyMigrationReport{}, err
 		}
 	}
@@ -256,7 +255,7 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec Vecto
 		}
 	}
 	for _, pt := range vkMissing {
-		part, ran, err := p.runVectorKeysPart(ctx, pt, allowChanges, rerun, vec, schemas)
+		part, ran, err := p.runVectorKeysPart(ctx, pt, allowChanges, rerun, copies, vec, schemas)
 		if err != nil {
 			return report, err
 		}
@@ -264,7 +263,9 @@ func (p *Postgres) MigrateKeys(ctx context.Context, allowChanges bool, vec Vecto
 			report.Parts = append(report.Parts, part)
 		}
 	}
-	return report, nil
+	ran, err := p.migrateCopies(ctx, lcParts, recorded, allowChanges)
+	report.Parts = append(report.Parts, ran...)
+	return report, err
 }
 
 // missingParts returns the parts whose record is absent.
@@ -279,10 +280,13 @@ func missingParts(parts []pgKeyPart, recorded map[string]bool) []pgKeyPart {
 }
 
 // refuseKeyChanges returns a KeyMigrationRequiredError naming every missing
-// part that must change the store. The vector-keys-1 parts are checked only
-// when no layer-keys-1 part has anything to change, because their checks read
-// the tables in the per-layer form.
-func (p *Postgres) refuseKeyChanges(ctx context.Context, db keyTx, lk, vk []pgKeyPart, vec VectorKeyTarget, schemas map[string]bool) error {
+// part, and every layer-copies-1 part that finds a transitional index, that
+// must change the store. The vector-keys-1 parts are checked only when no
+// layer-keys-1 part has anything to change, because their checks read the
+// tables in the per-layer form, and the layer-copies-1 parts only when no
+// part before them has.
+func (p *Postgres) refuseKeyChanges(ctx context.Context, db keyTx, lk, vk []pgKeyPart, vec VectorKeyTarget, schemas map[string]bool,
+	copies bool, lc []pgCopiesPart) error {
 	var pending []KeyPart
 	for _, pt := range lk {
 		changes, err := pt.changes(ctx, db)
@@ -295,7 +299,17 @@ func (p *Postgres) refuseKeyChanges(ctx context.Context, db keyTx, lk, vk []pgKe
 		return err
 	}
 	for _, pt := range vk {
-		changes, err := p.pgVectorKeysChanges(ctx, pt, vec, schemas)
+		changes, err := p.pgVectorKeysChanges(ctx, pt, vec, schemas, copies)
+		if err != nil {
+			return fmt.Errorf("store: check %s: %w", pt.record, err)
+		}
+		pending = append(pending, KeyPart{Record: pt.record, Changes: changes})
+	}
+	if err := refuseChanges(pending); err != nil {
+		return err
+	}
+	for _, pt := range lc {
+		changes, err := pt.changes(ctx, db)
 		if err != nil {
 			return fmt.Errorf("store: check %s: %w", pt.record, err)
 		}
@@ -422,10 +436,6 @@ func pgApplyLayerKeys(ctx context.Context, tx keyTx, pt pgKeyPart, changes []str
 					WHERE m.tenant_id = l.tenant_id AND m.artifact_id = l.artifact_id AND m.version = l.version`,
 				swap,
 			}
-		case manifestsTransitionalIndex:
-			stmts = []string{strings.Replace(manifestsTransitionalIndexStmt, "ON manifests", "ON "+q("manifests"), 1)}
-		case vectorPendingTransitionalIndex:
-			stmts = []string{pgVectorPendingTransitionalIndexStmt}
 		case depsFromIndex:
 			stmts = []string{strings.Replace(depsFromIndexStmt, "ON dependencies", "ON "+q("dependencies"), 1)}
 		case "vector_pending layers":

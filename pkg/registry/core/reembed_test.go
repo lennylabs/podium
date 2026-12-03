@@ -218,3 +218,39 @@ func TestReembedOne_UnknownArtifactErrors(t *testing.T) {
 		t.Errorf("expected error for missing manifest")
 	}
 }
+
+// Spec: §4.6 (Same-ID copies), §4.7 (Vector keys) — a re-embed of one
+// artifact version that names no layer writes the vector of every layer's
+// copy of the version, each under its own per-layer key, and a failed
+// embedding of a copy fails the call.
+func TestReembedOne_EveryCopyOfTheVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := store.NewMemory()
+	if err := st.CreateTenant(ctx, store.Tenant{ID: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []string{"L", "M"} {
+		if err := st.PutManifest(ctx, store.ManifestRecord{TenantID: "t", ArtifactID: "a", Version: "1.0.0", Description: "a of " + l,
+			ContentHash: "sha256:" + l, Layer: l}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := &fakeEmbedderRE{dim: 8}
+	v := vector.NewMemory(8)
+	reg := core.New(st, "t", nil).WithVectorSearch(v, e)
+	if err := reg.ReembedOne(ctx, "a", "1.0.0"); err != nil {
+		t.Fatalf("ReembedOne: %v", err)
+	}
+	var layers []string
+	for _, l := range []string{"L", "M"} {
+		if _, _, err := v.StoredVector(ctx, "t", l, "a", "1.0.0"); err == nil {
+			layers = append(layers, l)
+		}
+	}
+	e.err = errors.New("embedder unavailable")
+	failed := reg.ReembedOne(ctx, "a", "1.0.0")
+	if len(layers) != 2 || e.hits != 3 || failed == nil {
+		t.Errorf("vectors written for %v after %d embeddings, failure %v; want both copies and a failed call", layers, e.hits, failed)
+	}
+}

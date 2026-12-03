@@ -1426,7 +1426,8 @@ func TestHarness_SyncIdempotent(t *testing.T) {
 }
 
 // PODIUM_OVERLAY_PATH overrides the registry for load_artifact. Spec: §6.4 —
-// the overlay is the exception to the §4.6 collision rule.
+// the overlay keeps its own collision rule, which §4.6 Same-ID copies does not
+// govern.
 func TestHarness_MCPOverlayOverridesRegistry(t *testing.T) {
 	t.Parallel()
 	reg := writeRegistry(t, map[string]string{

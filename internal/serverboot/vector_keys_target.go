@@ -3,6 +3,7 @@ package serverboot
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/store"
@@ -37,8 +38,9 @@ func vectorKeyTarget(cfg *Config, vec vector.Provider) (store.VectorKeyTarget, f
 	sqliteFile := cfg.storeType == "sqlite" && cfg.sqlitePath != "" && cfg.sqlitePath != ":memory:"
 	opened := ""
 	if km, ok := vec.(vector.KeyMigrator); ok {
-		target.Tables = append(target.Tables, store.VectorTable{Migrator: km, SharesDatabase: sqliteFile && vec.ID() == "sqlite-vec"})
 		opened = openedDatabase(cfg, vec.ID())
+		target.Tables = append(target.Tables, store.VectorTable{Migrator: km, SharesDatabase: sqliteFile && vec.ID() == "sqlite-vec",
+			SeparateDatabase: separateDatabase(cfg, opened)})
 	}
 	for _, db := range vectorDatabases(cfg, sqliteFile) {
 		if db.id == opened {
@@ -49,7 +51,8 @@ func vectorKeyTarget(cfg *Config, vec vector.Provider) (store.VectorKeyTarget, f
 			target.Unreachable = append(target.Unreachable, vectorDatabaseError(db.what, db.setting, db.table, err))
 			continue
 		}
-		target.Tables = append(target.Tables, store.VectorTable{Migrator: keys, SharesDatabase: db.shares})
+		target.Tables = append(target.Tables, store.VectorTable{Migrator: keys, SharesDatabase: db.shares,
+			SeparateDatabase: separateDatabase(cfg, db.id)})
 		closers = append(closers, func() { _ = keys.Close() })
 	}
 	return target, func() {
@@ -102,6 +105,14 @@ func vectorDatabases(cfg *Config, sqliteFile bool) []vectorDatabase {
 		out = append(out, pg(cfg.pgvectorDSN, "the pgvector database", "PODIUM_PGVECTOR_DSN"))
 	}
 	return out
+}
+
+// separateDatabase reports whether the database id names, as
+// vectorDatabases names it, is a Postgres database other than the metadata
+// database, whose transitional index layer-copies-1 drops in a part of its
+// own (§13.4).
+func separateDatabase(cfg *Config, id string) bool {
+	return cfg.storeType == "postgres" && strings.HasPrefix(id, "pg:") && id != "pg:"+cfg.postgresDSN
 }
 
 // openedDatabase names the database a configured collocated backend opened,

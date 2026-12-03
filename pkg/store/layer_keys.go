@@ -26,7 +26,7 @@ const KeyMigrationLayerKeys = "layer-keys-1"
 var keyMigrationPrefixes = []string{"layer-keys-", "vector-keys-", "layer-copies-"}
 
 // knownKeyMigrations are the key migrations this build runs, in order.
-var knownKeyMigrations = []string{KeyMigrationLayerKeys, KeyMigrationVectorKeys}
+var knownKeyMigrations = []string{KeyMigrationLayerKeys, KeyMigrationVectorKeys, KeyMigrationLayerCopies}
 
 // ErrLayerKeysMigrationRequired is a refused key migration: a part that must
 // change a key, an index, or rows was found while the caller allowed no
@@ -192,10 +192,11 @@ func recordStamp() time.Time { return time.Now().UTC() }
 
 // MigrateKeys refuses a store that records a key migration this build does
 // not know. The in-memory store keeps no state across processes, so every
-// table starts in the form of the running build and layer-keys-1 has no work.
-// Its one vector-keys-1 part captures one re-key entry
-// per manifest row the store holds, which a store that starts empty has
-// none of, and records the part.
+// table starts in the form of the running build: layer-keys-1 has no work,
+// and layer-copies-1 finds no transitional index and writes only its record.
+// Its one vector-keys-1 part captures one re-key entry per manifest row the
+// store holds, which a store that starts empty has none of, and records the
+// part.
 //
 // Spec: §13.4 (Key migrations)
 func (s *Memory) MigrateKeys(_ context.Context, allowChanges bool, _ VectorKeyTarget) (KeyMigrationReport, error) {
@@ -210,27 +211,32 @@ func (s *Memory) MigrateKeys(_ context.Context, allowChanges bool, _ VectorKeyTa
 	if unknown := unknownKeyMigrations(names); len(unknown) > 0 {
 		return KeyMigrationReport{}, &NewerReleaseError{Records: unknown}
 	}
-	if s.migrations[KeyMigrationVectorKeys] {
-		return KeyMigrationReport{}, nil
-	}
-	part := KeyPart{Record: KeyMigrationVectorKeys}
-	if len(s.manifests) > 0 {
-		part.Changes = []string{changeVectorRekey}
-	}
-	if !allowChanges {
-		if err := refuseChanges([]KeyPart{part}); err != nil {
-			return KeyMigrationReport{}, err
+	var report KeyMigrationReport
+	if !s.migrations[KeyMigrationVectorKeys] {
+		part := KeyPart{Record: KeyMigrationVectorKeys}
+		if len(s.manifests) > 0 {
+			part.Changes = []string{changeVectorRekey}
 		}
-	}
-	if part.Changes != nil {
-		tenants := map[string]bool{}
-		for _, m := range s.manifests {
-			tenants[m.TenantID] = true
+		if !allowChanges {
+			if err := refuseChanges([]KeyPart{part}); err != nil {
+				return KeyMigrationReport{}, err
+			}
 		}
-		for t := range tenants {
-			s.captureVectorRekeyLocked(t)
+		if part.Changes != nil {
+			tenants := map[string]bool{}
+			for _, m := range s.manifests {
+				tenants[m.TenantID] = true
+			}
+			for t := range tenants {
+				s.captureVectorRekeyLocked(t)
+			}
 		}
+		s.migrations[KeyMigrationVectorKeys] = true
+		report.Parts = append(report.Parts, part)
 	}
-	s.migrations[KeyMigrationVectorKeys] = true
-	return KeyMigrationReport{Parts: []KeyPart{part}}, nil
+	if !s.migrations[KeyMigrationLayerCopies] {
+		s.migrations[KeyMigrationLayerCopies] = true
+		report.Parts = append(report.Parts, KeyPart{Record: KeyMigrationLayerCopies})
+	}
+	return report, nil
 }

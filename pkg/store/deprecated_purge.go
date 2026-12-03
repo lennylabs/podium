@@ -40,8 +40,8 @@ func (s *Memory) PurgeDeprecatedVersions(_ context.Context, tenantID string, ver
 	defer s.mu.Unlock()
 	n := 0
 	for _, v := range versions {
-		key := mkey(tenantID, v.ArtifactID, v.Version)
-		if rec, ok := s.manifests[key]; ok && rec.Layer == v.Layer && deprecatedBefore(rec, before) {
+		key := mkey(tenantID, v.Layer, v.ArtifactID, v.Version)
+		if rec, ok := s.manifests[key]; ok && deprecatedBefore(rec, before) {
 			delete(s.manifests, key)
 			s.deleteRekeyKeyLocked(vectorRekeyKey{tenantID, v.Layer, v.ArtifactID, v.Version})
 			n++

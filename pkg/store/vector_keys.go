@@ -50,6 +50,11 @@ type VectorTable struct {
 	// part's transaction there. Otherwise the part commits in the vector
 	// database and then writes its record.
 	SharesDatabase bool
+	// SeparateDatabase reports that a Postgres table lives in a database
+	// other than the metadata database, whose index layer-copies-1 drops in
+	// a part of its own. A table in the metadata database belongs to the
+	// public part.
+	SeparateDatabase bool
 }
 
 // VectorUnavailableError reports a run that, while a vector-keys-1 part
@@ -221,7 +226,8 @@ func planVectorTenant(ctx context.Context, vtx vector.KeyPartTx, q keyTx, dialec
 	return planTenantVectors(tenantID, rows, keys, held), nil
 }
 
-// applyVectorPlans backfills every plan through vtx and then changes the key.
+// applyVectorPlans backfills every plan through vtx and then changes the key,
+// with the changes withTransitionalIndex chose.
 func applyVectorPlans(ctx context.Context, vtx vector.KeyPartTx, plans []tenantVectorPlan, keyChanges []string) error {
 	for _, p := range plans {
 		if err := vtx.Backfill(ctx, p.tenantID, p.assign, p.drop); err != nil {

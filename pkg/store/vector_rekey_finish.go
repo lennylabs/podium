@@ -57,15 +57,15 @@ func (s *Memory) FinishVectorRekey(_ context.Context, e VectorRekeyEntry, texts 
 	f.Marked = s.vectorRekeyMarked[e.key()]
 	f.Row = s.rekeyRowLocked(e)
 	s.deleteRekeyKeyLocked(e.key())
-	rec, ok := s.manifests[mkey(e.TenantID, e.ArtifactID, e.Version)]
-	if !ok || rec.Layer != e.Layer || rec.DeletedAt != nil || !finishQueues(f) {
+	rec, ok := s.manifests[mkey(e.TenantID, e.Layer, e.ArtifactID, e.Version)]
+	if !ok || rec.DeletedAt != nil || !finishQueues(f) {
 		return f, nil
 	}
 	text, ok := texts[rec.ContentHash]
 	if !ok {
 		return f, nil
 	}
-	s.vectorPending[mkey(e.TenantID, e.ArtifactID, e.Version)] = queuedRow(VectorPending{
+	s.vectorPending[mkey(e.TenantID, e.Layer, e.ArtifactID, e.Version)] = queuedRow(VectorPending{
 		TenantID: e.TenantID, Layer: e.Layer, ArtifactID: e.ArtifactID, Version: e.Version, Text: text})
 	f.Queued = true
 	return f, nil
@@ -170,11 +170,11 @@ func finishRekey(ctx context.Context, db txBeginner, dialect string, e VectorRek
 }
 
 // sqliteQueueVector queues p in the SQLite outbox through ex as a new row,
-// replacing the version's row as the put does.
+// replacing the row of p's copy as the put does.
 func sqliteQueueVector(ctx context.Context, ex sqlExec, p VectorPending) error {
 	p = queuedRow(p)
-	if _, err := ex.ExecContext(ctx, `DELETE FROM vector_pending WHERE tenant_id = ? AND artifact_id = ? AND version = ?`,
-		p.TenantID, p.ArtifactID, p.Version); err != nil {
+	if _, err := ex.ExecContext(ctx, `DELETE FROM vector_pending WHERE tenant_id = ? AND layer = ? AND artifact_id = ? AND version = ?`,
+		p.TenantID, p.Layer, p.ArtifactID, p.Version); err != nil {
 		return err
 	}
 	_, err := ex.ExecContext(ctx, `

@@ -494,6 +494,7 @@ func syncCmd(args []string) int {
 	// Spec: §7.5, §7.5.3 — a record a §4.7.11 check refused is a drop, and a
 	// warning and a signer change are written on standard error too.
 	reportAttestationNotes(os.Stderr, res.Warnings, res.SignerChanges)
+	reportShadowed(os.Stderr, res.Shadowed)
 	dropped := reportDropped(os.Stderr, res.Dropped, *dryRun)
 	overBudget := reportListing(os.Stderr, listing)
 	if dropped || overBudget {
@@ -558,6 +559,7 @@ func runWatchLoop(opts sync.Options, overlay string, budget sync.EffectiveListin
 		// status on interrupt. A cycle whose event the watcher discarded on
 		// cancellation is reported by the next podium sync.
 		reportAttestationNotes(os.Stderr, ev.Result.Warnings, ev.Result.SignerChanges)
+		reportShadowed(os.Stderr, ev.Result.Shadowed)
 		if reportDropped(os.Stderr, ev.Result.Dropped, opts.DryRun) {
 			failures++
 		}
@@ -750,6 +752,7 @@ func runWorkspaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks targ
 	// composes the layers and estimates its listing too.
 	listing := sync.Listing(res, budget)
 	reportAttestationNotes(os.Stderr, res.Warnings, res.SignerChanges)
+	reportShadowed(os.Stderr, res.Shadowed)
 	dropped := reportDropped(os.Stderr, res.Dropped, dryRun || check)
 	overBudget := reportListing(os.Stderr, listing)
 	if check {
@@ -876,6 +879,7 @@ func runMarketplaceTarget(ctx context.Context, p sync.MultiTargetPlan, checks ta
 	if res.Render == nil {
 		return nil
 	}
+	reportShadowed(os.Stderr, res.Render.Shadowed)
 	return droppedErr(reportDropped(os.Stderr, res.Render.Dropped, dryRun))
 }
 
@@ -1337,20 +1341,21 @@ func runLint(ctx context.Context, stdout, stderr io.Writer, registry string, off
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	// spec: §4.6 — lint validates the registry, so it fails on a
-	// same-canonical-ID cross-layer collision ("silent shadowing is never
-	// permitted"): the default policy fails the walk on one. OnDrop collects
-	// every ARTIFACT.md that declares extends: (§4.6) or a removed type
-	// (§4.1), each is reported as a refused artifact, and the remaining
-	// artifacts are linted, as ingest does (§4.1, §4.6, §7.3.1), so lint
-	// names every refused artifact and every
-	// diagnostic of the rest. sync uses CollisionPolicyDrop, which drops and
-	// reports both (§13.11.3). The walk calls OnDrop synchronously, so drops
-	// needs no lock.
+	// spec: §4.6 (Same-ID copies), §7.3.1 — two layers that contribute one
+	// canonical ID do not fail the walk: lint keeps the copy a
+	// filesystem-source sync keeps and reports each overridden copy as the
+	// warning lint.shadowed_artifact. OnDrop collects every artifact a
+	// pre-lint rule refuses (§4.1, §4.6), each is reported as a refused
+	// artifact, and the remaining artifacts are linted, as ingest does, so
+	// lint names every refused artifact and every diagnostic of the rest. The
+	// walk calls OnDrop and OnShadow synchronously, so neither slice needs a
+	// lock.
 	var drops []layer.Drop
+	var shadows []filesystem.Shadow
 	records, err := reg.Walk(filesystem.WalkOptions{
 		CollisionPolicy: filesystem.CollisionPolicyDefault,
 		OnDrop:          func(d layer.Drop) { drops = append(drops, d) },
+		OnShadow:        func(s filesystem.Shadow) { shadows = append(shadows, s) },
 	})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
@@ -1367,6 +1372,8 @@ func runLint(ctx context.Context, stdout, stderr io.Writer, registry string, off
 		_, _ = fmt.Fprintln(stderr, "error: lint interrupted")
 		return 1
 	}
+	diags = append(diags, lint.ShadowedArtifacts(shadows)...)
+	lint.SortDiagnostics(diags)
 	exit := lintExitCode(diags, len(drops) > 0, failOn)
 	if asJSON {
 		if err := writeLintEnvelope(stdout, registry, diags, drops); err != nil {

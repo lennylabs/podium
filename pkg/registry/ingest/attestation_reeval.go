@@ -607,7 +607,7 @@ func (r *reevaluation) clearOutcomes(ctx context.Context, w *store.AttestationWr
 	rows := r.rows
 	if rows == nil {
 		var err error
-		if rows, err = r.st.ListManifestsIncludingDeleted(ctx, r.layer.TenantID); err != nil {
+		if rows, err = r.st.ListLayerManifests(ctx, r.layer.TenantID, r.layer.ID, true); err != nil {
 			return fmt.Errorf("ingest: read the versions of layer %s: %w", r.layer.ID, err)
 		}
 	}

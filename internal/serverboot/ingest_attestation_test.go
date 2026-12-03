@@ -190,7 +190,7 @@ func TestTrustPolicyChangeHook(t *testing.T) {
 		Type: "agent", Layer: "L", AttestationOutcome: store.OutcomeVerified}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.WriteAttestations(ctx, "t", "", "", store.AttestationWrites{Versions: []store.VersionAttestations{{ArtifactID: "a/x", Version: "1.0.0",
+	if _, err := st.WriteAttestations(ctx, "t", "", "", store.AttestationWrites{Versions: []store.VersionAttestations{{Layer: "L", ArtifactID: "a/x", Version: "1.0.0",
 		Links: []store.AttestationLink{{PredicateType: "p", Instance: "github", Digest: "sha256:d", Verdict: store.VerdictVerified, VerifiedUnder: "k", LinkedAt: at}}}}}); err != nil {
 		t.Fatal(err)
 	}

@@ -238,10 +238,12 @@ func TestCatalogAdvisories_JSONMissingRegistry(t *testing.T) {
 	cliContains(t, res.Stderr, "error:", "open failure on stderr")
 }
 
-// Spec: §7.3.1, §4.6 — a same-ID collision between two layers fails the
-// walk: standard output stays empty, standard error carries ingest.collision,
-// and the run exits 1.
-func TestCatalogAdvisories_JSONCollisionWritesNoEnvelope(t *testing.T) {
+// Spec: §7.3.1 (podium lint output), §4.6 (Same-ID copies) — two layers that
+// contribute one ID do not fail the walk: `podium lint --json` writes the
+// envelope with the warning lint.shadowed_artifact, which names the ID, the
+// kept layer, and the overridden layer, rejects nothing, and exits 0 under
+// the default --fail-on.
+func TestCatalogAdvisories_JSONCopiesReportShadowedArtifact(t *testing.T) {
 	t.Parallel()
 	reg := writeRegistry(t, map[string]string{
 		".registry-config":                solofsMultiLayerConfig,
@@ -249,9 +251,28 @@ func TestCatalogAdvisories_JSONCollisionWritesNoEnvelope(t *testing.T) {
 		"layer-b/shared/note/ARTIFACT.md": agentArtifact("Shared note for the treasury payment approval owners."),
 	})
 	res := runPodium(t, "", nil, "lint", "--registry", reg, "--json")
-	cliWantExit(t, res, 1, "lint --json over a collision")
-	if res.Stdout != "" {
-		t.Errorf("stdout = %q, want empty on a walk failure", res.Stdout)
+	cliWantExit(t, res, 0, "lint --json over two copies")
+	var env struct {
+		Diagnostics []struct {
+			ArtifactID string `json:"artifact_id"`
+			Code       string `json:"code"`
+			Severity   string `json:"severity"`
+			Message    string `json:"message"`
+		} `json:"diagnostics"`
+		Rejected []any `json:"rejected"`
 	}
-	cliContains(t, res.Stderr, "ingest.collision", "collision on stderr")
+	if err := json.Unmarshal([]byte(res.Stdout), &env); err != nil {
+		t.Fatalf("decode %q: %v", res.Stdout, err)
+	}
+	want := `layer "layer-a" holds a copy of "shared/note" that layer "layer-b" overrides; a filesystem-source sync keeps the copy of layer "layer-b"`
+	found := false
+	for _, d := range env.Diagnostics {
+		found = found || d.ArtifactID == "shared/note" && d.Code == "lint.shadowed_artifact" && d.Severity == "warning" && d.Message == want
+	}
+	if !found || len(env.Rejected) != 0 {
+		t.Errorf("envelope = %s, want the lint.shadowed_artifact warning %q and no rejection", res.Stdout, want)
+	}
+	if strings.Contains(res.Stderr, "ingest.collision") {
+		t.Errorf("stderr reports a collision:\n%s", res.Stderr)
+	}
 }

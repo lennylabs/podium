@@ -105,7 +105,7 @@ func TestLint_UnparseableManifestRefused(t *testing.T) {
 
 // A filesystem-source sync drops an artifact whose SKILL.md does not parse,
 // names it on standard error with ingest.invalid_artifact and the reason,
-// writes the other skills for claude-code, and exits 1 as a collision drop
+// writes the other skills for claude-code, and exits 1 as an extends: drop
 // does. --dry-run reports the drop and writes nothing, a --config target
 // fails the same way, and podium sync override reports the drop and exits 1.
 // No target here ever synced tools/bad, so the drop writes no files for it and
@@ -146,7 +146,7 @@ func TestFilesystemSync_UnparseableManifestDropsArtifact(t *testing.T) {
 		t.Parallel()
 		ws := t.TempDir()
 		target := filepath.Join(ws, "out")
-		cfg := writeCollisionWorkspaceConfig(t, ws, reg, target)
+		cfg := writeWorkspaceTargetConfig(t, ws, reg, target)
 		res := runPodium(t, "", nil, "sync", "--config", cfg)
 		cliWantExit(t, res, 1, "sync --config over an unparseable SKILL.md")
 		assertRejectedLines(t, res.Stderr, bad)
