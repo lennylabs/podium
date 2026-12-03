@@ -182,11 +182,44 @@ The registry parses and sanitizes the value as follows:
 - It drops a `purpose` other than `sync`.
 - A member the value does not carry, and every member of an absent or ignored value, is not provided. The [usage report](#usage-report) counts a client or harness that is not provided under `unknown`.
 
-An absent or ignored value never causes a request to fail. The value is never an input to authentication, authorization, visibility, quotas, audit sampling, or tenant selection. The client name `mcp` makes `search_artifacts`, `load_domain`, and `load_artifact` leave out `mcp-server` artifacts, because the MCP server's hosts cannot connect to a server discovered mid-session. That filter is not access control: a caller that sends `mcp` only narrows its own results. Those three endpoints send `Vary: X-Podium-Client`.
+An absent or ignored value never causes a request to fail. The value is never an input to authentication, authorization, visibility, quotas, audit sampling, or tenant selection. The name and version also feed the [client version floor](#client-version-floor), a compatibility check that refuses an old release of a Podium client and decides nothing about who the caller is or what the caller may see. The client name `mcp` makes `search_artifacts`, `load_domain`, and `load_artifact` leave out `mcp-server` artifacts, because the MCP server's hosts cannot connect to a server discovered mid-session. That filter is not access control: a caller that sends `mcp` only narrows its own results. Those three endpoints send `Vary: X-Podium-Client`.
 
 The first-party clients send the header on every control-plane request. They omit it on presigned links, on `/objects` links, and on `/healthz` and `/readyz`.
 
 The value appears in audit records as `caller.client`, as described in [Client software](audit-events#client-software) on the audit events page. The MCP server sends `name=mcp`, every `podium` CLI command sends `name=cli`, and `podium sync` sends `name=cli` with `purpose=sync`. The SDKs send `name=sdk`, or the client name and harness the program configures.
+
+### Client version floor
+
+A registry can refuse a request from a release of the `podium` CLI, the MCP server, or an SDK that is older than a minimum version. The refusal is an upgrade notice for the user of the old client. It reads the self-reported `X-Podium-Client` value, so it does not control access.
+
+The registry keeps a minimum version for each of the client names `cli`, `mcp`, and `sdk`. Each registry release carries a built-in minimum, which can be absent, and an operator can raise it with `PODIUM_CLIENT_MIN_VERSIONS` (see [Client versions](configuration#client-versions)). The registry applies the higher of the two.
+
+The registry refuses a request when each of the following holds:
+
+- The `X-Podium-Client` value is not ignored or treated as absent under the rules above.
+- The sanitized `name` is `cli`, `mcp`, or `sdk`, and that name has a minimum.
+- The sanitized `version` is a Semantic Versioning 2.0.0 version with no leading `v`.
+- That version is lower than the minimum by Semantic Versioning precedence. A pre-release is lower than its release, so `0.8.0-rc.1` is lower than `0.8.0`.
+
+Every other request is admitted, including one with no header, another client name, no `version`, or a version that does not parse. `/healthz`, `/readyz`, `/metrics`, the web UI under `/app/`, the redirect from `/`, and the routes under `/v1/ui/` are admitted whatever the header carries.
+
+The registry checks the floor before it authenticates the request, so a client whose token has expired receives the refusal rather than an authentication error. A refused request records no audit event, counts against no quota, and adds nothing to the usage report. The registry writes one log line per refusal with the client name, the reported version, and the minimum.
+
+The refusal is answered with `400` and the `registry.client_version_unsupported` envelope:
+
+```json
+{
+  "code": "registry.client_version_unsupported",
+  "message": "Your current version (0.7.0) is no longer supported. Please update podium. More info: https://wiki.acme.com/podium",
+  "details": { "client": "cli", "version": "0.7.0", "minimum": "0.8.0" },
+  "retryable": false,
+  "suggested_action": "Update the client to version 0.8.0 or later."
+}
+```
+
+The `message` is the operator message set by `PODIUM_CLIENT_UPGRADE_MESSAGE`, with `{version}` and `{minimum}` replaced by the reported version and the minimum. Without an operator message it is `Podium client version {version} is no longer supported by this registry; update to version {minimum} or later.` with the same replacements.
+
+Podium's clients identify the refusal by its code. They remove every control character from the message, replace invalid UTF-8, and keep the first 1024 code points before they show it. The `podium` CLI writes the message alone on standard error and exits 1, the MCP server returns it as the text of the tool error, and the SDKs raise `ClientVersionUnsupported`.
 
 ## Trace ID header
 

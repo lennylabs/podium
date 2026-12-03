@@ -119,6 +119,22 @@ const client = new Client({
 
 The client name is free-form. The registry replaces characters outside its allowed set and keeps at most 64 bytes, as [Client identification](../reference/http-api#client-identification) describes. The registry does not verify either value, and it records both in the `caller.client` member of the audit records. The constructor's `harness` only names the harness to the registry. It does not change the layout `materialize()` writes, whose own `harness` argument accepts only `none`.
 
+### Unsupported client version
+
+A registry can refuse an SDK release older than a minimum version, as [Client version floor](../reference/http-api#client-version-floor) describes. The refusal raises `ClientVersionUnsupported`, a subclass of `RegistryError`, so code that catches `RegistryError` also catches it. Its message is the registry's upgrade notice with control characters removed, and its `details` carries `client`, `version`, and `minimum`:
+
+```python
+from podium import ClientVersionUnsupported
+
+try:
+    client.search_artifacts("variance analysis")
+except ClientVersionUnsupported as err:
+    print(err)  # the upgrade notice alone
+    print(err.details["minimum"])
+```
+
+In TypeScript, the rejection is a `ClientVersionUnsupported` whose `message` is the notice alone. The registry applies the minimum to the client name `sdk` only, so a program that sets `client_name` (`clientName`) to its own name is not refused.
+
 ---
 
 ## Authenticate
@@ -457,6 +473,7 @@ The tenant's materialization rate can refuse an item in a `load_artifacts` reque
 |:--|:--|:--|
 | Every signed load fails with `materialize.signature_invalid`. | A key file at the default path, `~/.podium/standalone/registry-signing.key`, is left over from an earlier standalone registry. It counts as a configured key whether or not it holds the key of the registry the client reaches, so the policy resolves to `always` with an unrelated key. | Give the client the registry's key through `verify_keys` or `PODIUM_SIGNATURE_VERIFY_KEY`, or set the policy to `never`. |
 | The client fails with `config.signature_provider_unavailable` before any request. | The policy is `always` and no usable key resolves, or the Python `podium-sdk[verify]` extra is missing. | Configure a verification key, or install the SDK with `pip install 'podium-sdk[verify]'`. |
+| Requests fail with `ClientVersionUnsupported`. | The registry's minimum version for the SDK is above the installed release. | Upgrade the SDK to the version in `err.details["minimum"]` or later. |
 | Requests fail with `auth.token_expired`. | The device-code access token expired. The SDK does not refresh it. | Run `login()`, or the start and finish pair, again. |
 | `finish_login` fails with reason `consumed`. | A handle is single-use, and an earlier finish call used it. | Call `start_login()` again to obtain a new handle. |
 
