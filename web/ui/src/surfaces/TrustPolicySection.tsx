@@ -21,7 +21,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { TrustRequirement } from '../api';
 import { escapeControls } from '../attestation';
 import { defaultModeNote, FailureStatement } from '../components/AttestationMarks';
-import { InfoIcon } from '../components/primitives';
+import { newTabNote } from '../components/primitives';
 import { requirementsFileHref, trustPolicyRefusalHref } from '../docs';
 import { firstClassTypes } from './SearchSurface';
 import {
@@ -416,18 +416,22 @@ export function TrustPolicySection({ policy }: { policy: TrustPolicy }) {
             Requirements
           </label>
           {/* The format of the text is documented rather than restated here,
-              so the icon opens the section that states it. It is a link
+              so the mark opens the section that states it. It is a link
               rather than a tip, because the format is a table and an example
-              the field has no room for. */}
+              the field has no room for, and it draws the ⓘ the Usage page's
+              tips draw, so one mark reads the same on every surface. The
+              link opens a new tab, which its name says, because a reader
+              moved out of the dialog loses what they typed in it.
+              Spec: §13.10 (Layer panel) */}
           <a
-            className="info-link"
+            className="info-link info-tip-button"
             href={requirementsFileHref}
             target="_blank"
             rel="noreferrer"
-            aria-label="Requirements file format"
             title="Requirements file format"
           >
-            <InfoIcon />
+            <span aria-hidden="true">ⓘ</span>
+            <span className="assistive-only">Requirements file format {newTabNote}</span>
           </a>
         </div>
         <textarea
@@ -478,7 +482,9 @@ export function TrustPolicySection({ policy }: { policy: TrustPolicy }) {
  * checkbox exposes to assistive technology as `aria-checked="mixed"` and
  * which no attribute sets, so an effect sets it after each render. The box
  * is no type: the list the dialog sends is the checked type choices, in the
- * order they draw, whichever control checked them. */
+ * order they draw, whichever control checked them.
+ *
+ * Spec: §13.10 (Layer panel) */
 function AllTypes({ policy }: { policy: TrustPolicy }) {
   const box = useRef<HTMLInputElement>(null);
   const checked = policy.choices.filter((type) => policy.types.includes(type)).length;

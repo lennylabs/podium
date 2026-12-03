@@ -358,7 +358,7 @@ function UpdateLayerFormBody({
             />
           </label>
           {editableVisibility ? (
-            <fieldset className="field visibility">
+            <fieldset className="field visibility visibility-edit">
               <legend className="label">Visibility</legend>
               <label>
                 <input

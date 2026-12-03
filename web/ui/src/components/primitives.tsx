@@ -116,11 +116,11 @@ export function CopyButton({
   label?: string;
   subject?: string;
 }) {
-  const [outcome, copy] = useCopyOutcome(value);
+  const { outcome, press, copy, settle } = useCopyOutcome(value);
   const accessibleName = subject !== undefined && label === defaultCopyLabel ? `${label} ${subject}` : undefined;
   return (
     <>
-      <button type="button" aria-label={accessibleName} onClick={copy}>
+      <button type="button" aria-label={accessibleName} onClick={copy} onBlur={settle}>
         {label}
       </button>
       {/* Both reports hold their place from the first render and one of them
@@ -137,36 +137,45 @@ export function CopyButton({
           Not copied
         </span>
       </span>
+      {/* The region stays on the page, and each press writes its text into a
+          new node keyed by the press. A second press with the same outcome
+          would otherwise leave the text unchanged, and a screen reader
+          announces a change rather than a press. */}
       <span className="assistive-only" role="status" aria-live="polite" data-testid="copy-announcement">
-        {announcement(outcome, subject)}
+        <span key={press}>{announcement(outcome, subject)}</span>
       </span>
     </>
   );
 }
 
-/** copyReportMs is how long a copy control reports the outcome of a press
- * before it returns to rest. A report that stood until the page changed read
- * as a property of the value rather than as the answer to a press, and on a
- * surface with several copy controls the reader could not tell which press
- * the standing "Copied" answered. */
+/** copyReportMs is how long a copy control reports a copy before it returns
+ * to rest. A "Copied" that stood until the page changed read as a property of
+ * the value rather than as the answer to a press, and on a surface with
+ * several copy controls the reader could not tell which press it answered.
+ * A failure stands until the next press or until the control loses focus,
+ * because it asks the reader to select and copy the value by hand. */
 export const copyReportMs = 2000;
 
 /**
- * useCopyOutcome holds the outcome of the last press of a copy control and
- * the press itself. The outcome returns to rest copyReportMs after the
- * clipboard answers. A second press clears the report at once and starts the
- * interval again from its own answer, so the report always belongs to the
- * last press, and the live region, emptied by the clear, announces the
- * second outcome as well. An answer to an earlier press that arrives after a
- * later one is dropped, and so is any answer after the control unmounts, and
- * the unmount clears a pending timer, so no update reaches a control that is
- * gone.
+ * useCopyOutcome holds the outcome of the last press of a copy control, the
+ * number of that press, the press itself, and `settle`, which returns a
+ * failure to rest when the control loses focus. A copy returns to rest
+ * copyReportMs after the clipboard answers, and a failure stays until the
+ * next press or the loss of focus. A second press starts its own report, and
+ * an answer to an earlier press that arrives after a later one is dropped, as
+ * is any answer after the control unmounts. The unmount clears a pending
+ * timer, so no update reaches a control that is gone.
  */
-function useCopyOutcome(value: string): [CopyOutcome, () => void] {
-  const [outcome, setOutcome] = useState<CopyOutcome>('rest');
-  // press numbers the presses; mounted is false between an unmount and the
+function useCopyOutcome(value: string): {
+  outcome: CopyOutcome;
+  press: number;
+  copy: () => void;
+  settle: () => void;
+} {
+  const [state, setState] = useState<{ outcome: CopyOutcome; press: number }>({ outcome: 'rest', press: 0 });
+  // pressed numbers the presses; mounted is false between an unmount and the
   // next mount, which a strict-mode remount runs in the same render pass.
-  const press = useRef(0);
+  const pressed = useRef(0);
   const mounted = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
@@ -176,35 +185,40 @@ function useCopyOutcome(value: string): [CopyOutcome, () => void] {
       clearTimeout(timer.current);
     };
   }, []);
-  const report = (pressed: number, next: CopyOutcome) => {
-    if (!mounted.current || pressed !== press.current) {
+  const report = (press: number, next: CopyOutcome) => {
+    if (!mounted.current || press !== pressed.current) {
       return;
     }
-    setOutcome(next);
-    timer.current = setTimeout(() => {
-      setOutcome('rest');
-    }, copyReportMs);
+    setState({ outcome: next, press });
+    if (next === 'copied') {
+      timer.current = setTimeout(() => {
+        setState((prev) => (prev.press === press ? { ...prev, outcome: 'rest' } : prev));
+      }, copyReportMs);
+    }
   };
   const copy = () => {
-    press.current += 1;
-    const pressed = press.current;
+    pressed.current += 1;
+    const press = pressed.current;
     clearTimeout(timer.current);
-    setOutcome('rest');
     const clipboard: Clipboard | undefined = navigator.clipboard;
     if (clipboard === undefined) {
-      report(pressed, 'failed');
+      report(press, 'failed');
       return;
     }
+    setState({ outcome: 'rest', press });
     void clipboard.writeText(value).then(
       () => {
-        report(pressed, 'copied');
+        report(press, 'copied');
       },
       () => {
-        report(pressed, 'failed');
+        report(press, 'failed');
       },
     );
   };
-  return [outcome, copy];
+  const settle = () => {
+    setState((prev) => (prev.outcome === 'failed' ? { ...prev, outcome: 'rest' } : prev));
+  };
+  return { outcome: state.outcome, press: state.press, copy, settle };
 }
 
 /** CopyOutcome is what the last press of a copy control did: nothing yet,
@@ -226,22 +240,11 @@ function announcement(outcome: CopyOutcome, subject?: string): string {
   return '';
 }
 
-/**
- * InfoIcon is the mark of a link that opens the documentation of the control
- * beside it: a ring holding a lower-case i, drawn rather than typed for the
- * reason Magnifier gives, and coloured by the link that holds it. The link
- * carries the accessible name, so the drawing is hidden from assistive
- * technology.
- */
-export function InfoIcon({ size = 14 }: { size?: number }) {
-  return (
-    <svg className="info-icon" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" strokeWidth="1.4" />
-      <path d="M8 7.3v4.2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-      <circle cx="8" cy="4.8" r="1" fill="currentColor" />
-    </svg>
-  );
-}
+/** newTabNote is the words a link that opens a new tab adds to its name for
+ * assistive technology. A sighted reader sees the new tab open; a reader who
+ * hears the page is moved out of it without being told, and loses the dialog
+ * or the page they were on. */
+export const newTabNote = '(opens in a new tab)';
 
 /**
  * Magnifier is the one search icon the shell draws, rendered as inline SVG so

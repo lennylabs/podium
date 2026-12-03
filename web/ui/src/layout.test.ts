@@ -2388,6 +2388,26 @@ describe("mono surfaces", () => {
   });
 });
 
+/** tokenValue reads a colour token's value in a theme from the stylesheet. */
+function tokenValue(name: string, theme: "light" | "dark"): string {
+  const selector = theme === "light" ? ':root, :root[data-theme="light"]' : ':root[data-theme="dark"]';
+  const match = new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`).exec(ruleText(selector));
+  return match?.[1] ?? "";
+}
+
+/** contrast is the WCAG contrast ratio of two #rrggbb colours. */
+function contrast(a: string, b: string): number {
+  const luminance = (hex: string) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
 // The rules the browser review of the attestation surfaces changed. jsdom
 // performs no layout, so each case pins the declarations that produce the
 // drawn result, which was checked in a browser at 1280px and 375px in both
@@ -2399,7 +2419,7 @@ describe("after the browser review of the attestation surfaces", () => {
     const radio = ruleText('input[type="radio"]');
     expect(radio).toContain("appearance: none");
     expect(radio).toContain("border-radius: 50%");
-    expect(radio).toContain("border: 1.5px solid var(--bd)");
+    expect(radio).toContain("border: 1.5px solid var(--control-bd)");
     const checked = ruleText('input[type="radio"]:checked');
     expect(checked).toContain("background: var(--acc)");
     expect(checked).toContain("border-color: var(--acc)");
@@ -2408,7 +2428,7 @@ describe("after the browser review of the attestation surfaces", () => {
 
   it("marks a checkbox or a radio the keyboard reaches with an accent outline", () => {
     const ring = ruleText('input[type="checkbox"]:not([role="switch"]):focus-visible, input[type="radio"]:focus-visible');
-    expect(ring).toContain("outline: 2px solid var(--acc)");
+    expect(ring).toContain("outline: 2px solid var(--link)");
     expect(ring).toContain("outline-offset: 2px");
   });
 
@@ -2458,9 +2478,32 @@ describe("after the browser review of the attestation surfaces", () => {
   });
 
   it("gives the documentation link beside a field a 24px target", () => {
-    const link = ruleText(".info-link");
+    const link = ruleText("a.info-link");
     expect(link).toContain("width: 24px");
     expect(link).toContain("height: 24px");
-    expect(ruleText(".info-link:focus-visible")).toContain("outline: 2px solid var(--acc)");
+    expect(ruleText("a.info-link:focus-visible")).toContain("outline: 2px solid var(--link)");
+  });
+
+  // A control's edge and a focus mark need 3:1 against the ground. On the
+  // light ground the hairline reaches 1.5:1 and the accent 2:1, so there the
+  // unchecked edge takes the meta tone and the focus mark the link tone, and
+  // the dark theme keeps the hairline and the accent it had.
+  it("gives the unchecked control edge and the focus mark 3:1 on the light ground", () => {
+    expect(ruleText('input[type="checkbox"]:not([role="switch"])')).toContain("border: 1.5px solid var(--control-bd)");
+    expect(ruleText(':root, :root[data-theme="light"]')).toContain("--control-bd: var(--meta)");
+    expect(ruleText(':root[data-theme="dark"]')).toContain("--control-bd: var(--bd)");
+    expect(mediaRule("(prefers-color-scheme: dark)", ":root")).toContain("--control-bd: var(--bd)");
+    expect(contrast(tokenValue("--meta", "light"), tokenValue("--surf", "light"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--meta", "light"), tokenValue("--page", "light"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--link", "light"), tokenValue("--surf", "light"))).toBeGreaterThanOrEqual(3);
+    // The dark theme takes the accent from the light block, and its link tone
+    // is that accent, so the focus mark there is unchanged.
+    expect(tokenValue("--link", "dark")).toBe(tokenValue("--acc", "light"));
+  });
+
+  // The edit dialog's Visibility group draws no box, so the space its border
+  // and padding held under the last member field is its bottom margin.
+  it("keeps the space under the edit dialog's Visibility group", () => {
+    expect(ruleText(".visibility-edit")).toContain("margin-bottom: 22px");
   });
 });

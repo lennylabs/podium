@@ -281,8 +281,10 @@ describe('the floor', () => {
   it('links a deployment floor to the deployment setting and states no procedure', async () => {
     renderPage({ body: floor() }, { body: { layers: [] } });
     const change = await screen.findByTestId('floor-change');
-    expect(change.textContent).toBe('How an operator changes the floor');
-    const link = within(change).getByRole('link', { name: 'How an operator changes the floor' });
+    expect(change.textContent).toBe('How an operator changes the floor (opens in a new tab)');
+    const link = within(change).getByRole('link', { name: 'How an operator changes the floor (opens in a new tab)' });
+    // The note is for assistive technology alone.
+    expect(link.querySelector('.assistive-only')?.textContent).toBe(' (opens in a new tab)');
     expect(link.getAttribute('href')).toBe(
       'https://lennylabs.github.io/podium/signing-and-attestation/registry/tenant-floor#on-a-single-tenant-registry',
     );
@@ -295,7 +297,7 @@ describe('the floor', () => {
   it('links a tenant floor to the tenant object and states no procedure', async () => {
     renderPage({ body: floor([], { source: 'tenant' }) }, { body: { layers: [] } });
     const change = await screen.findByTestId('floor-change');
-    expect(change.textContent).toBe('How an operator changes the floor');
+    expect(change.textContent).toBe('How an operator changes the floor (opens in a new tab)');
     expect(within(change).getByRole('link').getAttribute('href')).toBe(
       'https://lennylabs.github.io/podium/signing-and-attestation/registry/tenant-floor#on-a-multi-tenant-registry',
     );
@@ -305,7 +307,7 @@ describe('the floor', () => {
   it('links a source it does not know to the section that covers both', async () => {
     renderPage({ body: floor([], { source: 'elsewhere' }) }, { body: { layers: [] } });
     const change = await screen.findByTestId('floor-change');
-    expect(change.textContent).toBe('How an operator changes the floor');
+    expect(change.textContent).toBe('How an operator changes the floor (opens in a new tab)');
     expect(within(change).getByRole('link').getAttribute('href')).toBe(
       'https://lennylabs.github.io/podium/signing-and-attestation/registry/tenant-floor#set-the-floor',
     );
