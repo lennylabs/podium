@@ -912,13 +912,18 @@ type Store interface {
 	// PutLayerConfigIfTrust does under the conditions cond carries, and in
 	// the same store write applies the §4.7.11 mark reset of a layer update:
 	// it clears the mark and sets the recorded commit to toCommit, empty for
-	// none. It takes no ingest claim and keeps the rest of the record, so a
-	// cycle that claimed the layer earlier keeps its claim, and its record
-	// write that advances the mark fails the comparison of
-	// WriteLayerAttestation. It returns the attestation record before the
-	// reset, and ErrNotFound, ErrTrustRequirementsChanged, or
-	// ErrVisibilityChanged, writing nothing, when the store holds no live row
-	// of cfg's registration or a condition fails.
+	// none, and keeps the rest of the record. It takes no ingest claim. A
+	// write that changes the stored Ref of a git layer empties
+	// LastIngestedRef and clears the claim as PutLayerConfig does, and any
+	// other write keeps the claim, so a cycle that claimed the layer earlier
+	// keeps it and its record write that advances the mark fails the
+	// comparison of WriteLayerAttestation. It applies only while the row
+	// carries cfg's Revision and increments it. It returns the attestation
+	// record before the reset, and ErrNotFound, ErrLayerChanged,
+	// ErrTrustRequirementsChanged, or ErrVisibilityChanged, writing nothing,
+	// when the store holds no live row of cfg's registration, the row carries
+	// another revision, or a condition fails (§7.3.1 Concurrent writes of a
+	// layer, Patch semantics on the update body).
 	PutLayerConfigWithReset(ctx context.Context, cfg LayerConfig, toCommit string, cond LayerWriteConditions) (AttestationRecord, error)
 	// MigrateLayerConfig writes cfg as PutLayerConfig does and applies the
 	// §13.4 copy rule to its attestation record in the same store write:

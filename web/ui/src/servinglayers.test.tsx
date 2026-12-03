@@ -899,6 +899,28 @@ describe('the Attestations tab of a copy', () => {
     expect(screen.getByTestId('attest-verify').textContent).toContain('The command checks the latest version, v2.0.0.');
   });
 
+  // Spec: §13.10 (Artifact viewer) — the UI reads a tab name the viewer does
+  // not have as the Rendered tab and rewrites the address to the tab it
+  // shows, also when the reader reaches that address from the Rendered tab,
+  // where the route reads the same tab as before.
+  it.each([
+    ['names a layer', { layer: 'team-finance' }],
+    ['names no layer', {}],
+  ])('rewrites an unknown tab name reached from the Rendered tab on an address that %s', async (_, address) => {
+    const viewer = await openViewer(artifactHref(id, address), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '2.0.0') },
+      [loadURL()]: { body: copyOf('team-finance', '2.0.0') },
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 2.0.0');
+    const canonical = artifactHref(id, address);
+    expect(window.location.hash).toBe(canonical);
+    navigate(`${canonical}?tab=bogus`);
+    await waitFor(() => {
+      expect(window.location.hash).toBe(canonical);
+    });
+    expect(screen.getByRole('tab', { name: 'Rendered' }).getAttribute('aria-selected')).toBe('true');
+  });
+
   it('keeps the bare command on an address that names no layer', async () => {
     const viewer = await openViewer(artifactHref(id, { tab: 'attestations' }), {
       [loadURL()]: { body: copyOf('alice-personal', '1.3.0', verifiedCopy) },

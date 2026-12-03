@@ -60,11 +60,12 @@ func (f *sourceChangeFixture) note(op, id string, err error) {
 		op, err, lc.Ref, lc.LastIngestedRef == f.ref, lc.LastIngestedAt != nil && lc.LastIngestedAt.Equal(f.at), lc.CreatedAt.Equal(f.created), held))
 }
 
-// Spec: §7.3.1 (Patch semantics on the update body, Removed artifacts, Concurrent writes of a layer)
+// Spec: §7.3.1 (Patch semantics on the update body, Removed artifacts, Concurrent writes of a layer), §4.7.11 (Mark reset)
 //
 // An update that changes the stored ref of a git layer empties
 // last_ingested_ref and clears the claim in its write, through each update
-// write, and keeps last_ingested_at and created_at. An update that changes
+// write, the write that carries the §4.7.11 mark reset included, and keeps
+// last_ingested_at and created_at. An update that changes
 // only the force-push policy, the visibility, or the repository credential,
 // and an update of the ref of a local layer, keep both. The cycle whose claim
 // the update cleared can neither record a reference nor hand its claim back,
@@ -106,6 +107,30 @@ func layerUpdateSourceChange(t *testing.T, s store.Store) {
 	trustVisState := trustVis.VisibilityState()
 	trustVis.Ref = "release"
 	f.note("trust-vis-ref", "trust-vis", s.PutLayerConfigIfTrust(ctx, trustVis, nil, &trustVisState))
+	// The update that carries the §4.7.11 mark reset applies the same rule in
+	// its one write, with and without a visibility condition, and a reset
+	// that keeps the ref keeps the record and the claim. Each write
+	// increments the revision.
+	resetRef := f.seed("reset-ref", "git", repo)
+	resetRef.Ref = "release"
+	_, err := s.PutLayerConfigWithReset(ctx, resetRef, "", store.LayerWriteConditions{})
+	f.note("reset-ref", "reset-ref", err)
+	resetVis := f.seed("reset-vis", "git", repo)
+	resetVisState := resetVis.VisibilityState()
+	resetVis.Ref, resetVis.Public = "release", true
+	_, err = s.PutLayerConfigWithReset(ctx, resetVis, "", store.LayerWriteConditions{Visibility: &resetVisState})
+	f.note("reset-vis-ref", "reset-vis", err)
+	resetKeep := f.seed("reset-keep", "git", repo)
+	resetKeep.ForcePushPolicy = "strict"
+	_, err = s.PutLayerConfigWithReset(ctx, resetKeep, "", store.LayerWriteConditions{})
+	f.note("reset-policy", "reset-keep", err)
+	var revisions []string
+	for _, seeded := range []store.LayerConfig{resetRef, resetVis, resetKeep} {
+		lc, err := s.GetLayerConfig(ctx, "t", seeded.ID)
+		must(t, err)
+		revisions = append(revisions, fmt.Sprintf("%s:%v", seeded.ID, lc.Revision == seeded.Revision+1))
+	}
+	f.got = append(f.got, "reset revisions "+strings.Join(revisions, " "))
 
 	// A write whose registered repo does not redact to its repo is refused
 	// before the source comparison stores anything.
@@ -141,6 +166,10 @@ func layerUpdateSourceChange(t *testing.T, s store.Store) {
 		`if-ref err=<nil> ref=release` + cleared,
 		`trust-ref err=<nil> ref=release` + cleared,
 		`trust-vis-ref err=<nil> ref=release` + cleared,
+		`reset-ref err=<nil> ref=release` + cleared,
+		`reset-vis-ref err=<nil> ref=release` + cleared,
+		`reset-policy err=<nil> ref=main` + kept,
+		`reset revisions reset-ref:true reset-vis:true reset-keep:true`,
 		`mismatch err=store: layer repo and registered repo disagree ref=main` + kept,
 		`superseded record=true previous="" stale=true reorder=true fresh=<nil> order=50 ingested_ref=""`,
 	}, "\n")

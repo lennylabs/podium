@@ -41,7 +41,7 @@ import { parseFrontmatter, splitDocument } from '../frontmatter';
 import type { DependencyEdge, LargeResourceLink, LayerRecord, LoadArtifactResponse } from '../api';
 import { dependentsOf, listLayers, loadArtifact } from '../api';
 import type { ArtifactTab } from '../route';
-import { artifactHref, domainHref, openTab, replaceRoute, useFailureTitle } from '../route';
+import { artifactHref, domainHref, openTab, parseRoute, replaceRoute, useFailureTitle } from '../route';
 import { since } from '../time';
 import type { Async } from '../useAsync';
 import { useAsync, useErrorReport } from '../useAsync';
@@ -117,8 +117,18 @@ export function ArtifactViewer({
   // the viewer does not have reads as the Rendered tab, and so does a tab this
   // artifact does not carry, such as Resources on an artifact with no bundled
   // file. The address is then rewritten on the same history entry to the tab
-  // on screen, so a copied link names what the reader sees.
+  // on screen, so a copied link names what the reader sees. The rewrite also
+  // runs when the address changes and the tab does not, such as `?tab=bogus`
+  // reached from the Rendered tab, where the route reads the same tab as
+  // before (§13.10). It rewrites only an address that reads as the route this
+  // page renders: a navigation the route has not caught up with yet, such as
+  // the version control's, names another route, and rewriting it would undo
+  // the navigation.
   const shownTab = (shown: TabName) => {
+    const at = parseRoute(window.location.hash);
+    if (at === null || at.name !== 'artifact' || at.id !== id || at.version !== viewing || at.layer !== layer || at.tab !== opened) {
+      return;
+    }
     replaceRoute(artifactHref(id, { version: viewing, layer, tab: shown === 'rendered' ? '' : shown }));
   };
   const [latest, setLatest] = useState('');
@@ -475,6 +485,7 @@ export function ArtifactViewer({
             description={description}
             latest={viewing === '' ? body.version : latest}
             layer={layer}
+            address={window.location.hash}
             onShown={shownTab}
           />
         )}
@@ -859,6 +870,7 @@ function Manifest({
   description,
   latest,
   layer,
+  address,
   onShown,
 }: {
   artifact: LoadArtifactResponse;
@@ -876,6 +888,10 @@ function Manifest({
    * empty string where it names none. The Attestations tab's command names
    * it, so the command checks the copy on the page (§13.10). */
   layer: string;
+  /** address is the location hash the page stands under. The tab
+   * correction runs again whenever it changes, because two addresses can
+   * read as the same tab: an unknown tab name reads as the Rendered tab. */
+  address: string;
   /** onShown reports the tab the strip shows, which corrects an address
    * that names a tab the page cannot show. */
   onShown: (shown: TabName) => void;
@@ -915,8 +931,9 @@ function Manifest({
     onShown(open);
     // onShown is rebuilt on every render of the viewer and rewrites only an
     // address that differs, so the effect keys on the tab shown and on the
-    // version read, which a move to another artifact or version changes.
-  }, [open, artifact.id, artifact.version]);
+    // version read, which a move to another artifact or version changes, and
+    // on the address, which can change while both stay.
+  }, [open, artifact.id, artifact.version, address]);
 
   return (
     <TabStrip
