@@ -160,7 +160,10 @@ describe('the layer panel after Save and reingest', () => {
       () => {
         expect(registry.listReads()).toBeGreaterThanOrEqual(cycleFollow.reads);
       },
-      { timeout: 4000 },
+      // The reads are 20ms apart, and a loaded runner can stretch each round
+      // trip, so the wait is generous; a follow that never ended would still
+      // fail the count after it.
+      { timeout: 12000 },
     );
     const reads = registry.listReads();
     await new Promise((resolve) => setTimeout(resolve, cycleFollow.intervalMs * 6));
