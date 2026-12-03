@@ -201,8 +201,10 @@ of them carry design consequences:
   (`ArtifactDescriptor.Layer`, §4.6 *Same-ID copies*), absent on a row an
   earlier release stored with no layer. Several layers can hold one artifact
   ID, so a row states which copy its link opens: every row, the compact
-  table's included, ends its marks with "from <layer>" in quiet mono with no
-  box, as the version stays bare meta, and a row without the member draws no
+  table's included, carries "from <layer>" in quiet mono with no box after its
+  type, version, outcome, and sensitivity marks and before its curated or
+  surfaced label, its folded-from badge, and "matched by meaning", as the
+  version stays bare meta, and a row without the member draws no
   mark. The name is the registry's, so it is drawn as its own bounded, escaped
   bidirectional run.
 
