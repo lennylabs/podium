@@ -2519,7 +2519,7 @@ describe("the attestation tab, the rail section, and the row marks", () => {
   it("colours the row marks by outcome and rings a focused mark", () => {
     expect(ruleText(".outcome-mark-verified")).toContain("color: var(--ok)");
     expect(ruleText(".outcome-mark-failed")).toContain("color: var(--danger)");
-    expect(ruleText(".outcome-mark:focus-visible")).toContain("outline: 2px solid var(--acc)");
+    expect(ruleText(".outcome-mark:focus-visible")).toContain("outline: 2px solid var(--link)");
   });
 
   // The tooltip is set against the viewport, so a list or a table that clips
@@ -2547,6 +2547,18 @@ describe("the attestation tab, the rail section, and the row marks", () => {
 
   it("stands each label over its value on a phone", () => {
     expect(mediaRule("(max-width: 600px)", ".attest-facts")).toContain("grid-template-columns: minmax(0, 1fr)");
+  });
+
+  // At a phone's width the viewer's five tabs reach about 520px. The strip
+  // scrolls inside itself, so the page does not scroll sideways, and each
+  // tab keeps its label on one line.
+  it("scrolls a tab strip inside itself rather than widening the page", () => {
+    const strip = ruleText(".tabs");
+    expect(strip).toContain("overflow-x: auto");
+    expect(strip).toContain("overflow-y: hidden");
+    const tab = ruleText(".tab");
+    expect(tab).toContain("flex: none");
+    expect(tab).toContain("white-space: nowrap");
   });
 
   it("clips a certificate signer's line at the rail's edge", () => {

@@ -68,17 +68,17 @@ describe("parseRoute", () => {
   //
   // Spec: §13.10
   it("carries the version an artifact is pinned to in its address", () => {
-    expect(artifactHref("finance/ap/pay", "0.1.0")).toBe(
+    expect(artifactHref("finance/ap/pay", { version: "0.1.0" })).toBe(
       "#/artifact/finance%2Fap%2Fpay@0.1.0",
     );
-    expect(parseRoute(artifactHref("finance/ap/pay", "0.1.0"))).toEqual({
+    expect(parseRoute(artifactHref("finance/ap/pay", { version: "0.1.0" }))).toEqual({
       name: "artifact",
       id: "finance/ap/pay",
       version: "0.1.0",
       tab: "",
     });
     // The two reads are separate addresses, so a history stack holds both.
-    expect(artifactHref("finance/ap/pay", "0.1.0")).not.toBe(
+    expect(artifactHref("finance/ap/pay", { version: "0.1.0" })).not.toBe(
       artifactHref("finance/ap/pay"),
     );
     // The identifier is percent-encoded, so a separator inside it is not read
@@ -95,19 +95,19 @@ describe("parseRoute", () => {
   // with the version, so a link can open the Attestations tab of a pinned
   // version or of the latest one.
   it("carries the open tab of an artifact in its address, beside the version", () => {
-    expect(artifactHref("finance/ap/pay", "", "attestations")).toBe(
+    expect(artifactHref("finance/ap/pay", { tab: "attestations" })).toBe(
       "#/artifact/finance%2Fap%2Fpay?tab=attestations",
     );
-    expect(artifactHref("finance/ap/pay", "0.1.0", "attestations")).toBe(
+    expect(artifactHref("finance/ap/pay", { version: "0.1.0", tab: "attestations" })).toBe(
       "#/artifact/finance%2Fap%2Fpay@0.1.0?tab=attestations",
     );
-    expect(parseRoute(artifactHref("finance/ap/pay", "0.1.0", "attestations"))).toEqual({
+    expect(parseRoute(artifactHref("finance/ap/pay", { version: "0.1.0", tab: "attestations" }))).toEqual({
       name: "artifact",
       id: "finance/ap/pay",
       version: "0.1.0",
       tab: "attestations",
     });
-    expect(parseRoute(artifactHref("finance/ap/pay", "", "frontmatter"))).toEqual({
+    expect(parseRoute(artifactHref("finance/ap/pay", { tab: "frontmatter" }))).toEqual({
       name: "artifact",
       id: "finance/ap/pay",
       version: "",
@@ -115,10 +115,10 @@ describe("parseRoute", () => {
     });
     // The Rendered tab is the one the viewer opens on, so its address names
     // no tab.
-    expect(artifactHref("finance/ap/pay", "", "")).toBe("#/artifact/finance%2Fap%2Fpay");
+    expect(artifactHref("finance/ap/pay")).toBe("#/artifact/finance%2Fap%2Fpay");
     // An identifier and a version are encoded, so a tab mark inside either
     // is not read as a tab.
-    expect(parseRoute(artifactHref("finance/ap/pay?tab=attestations", "1?tab=x"))).toEqual({
+    expect(parseRoute(artifactHref("finance/ap/pay?tab=attestations", { version: "1?tab=x" }))).toEqual({
       name: "artifact",
       id: "finance/ap/pay?tab=attestations",
       version: "1?tab=x",

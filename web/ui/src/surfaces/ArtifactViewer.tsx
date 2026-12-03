@@ -39,7 +39,7 @@ import { parseFrontmatter, splitDocument } from '../frontmatter';
 import type { DependencyEdge, LargeResourceLink, LayerRecord, LoadArtifactResponse } from '../api';
 import { dependentsOf, listLayers, loadArtifact } from '../api';
 import type { ArtifactTab } from '../route';
-import { artifactHref, openTab } from '../route';
+import { artifactHref, openTab, replaceRoute } from '../route';
 import { since } from '../time';
 import { useAsync, useErrorReport } from '../useAsync';
 import { AttestationsTab, Authorship } from './ArtifactAuthorship';
@@ -89,7 +89,15 @@ export function ArtifactViewer({
   // Opening a tab rewrites the address on the history entry the page stands
   // on, so a link copied with a tab open opens that tab.
   const setTab = (next: TabName) => {
-    openTab(artifactHref(id, viewing, next === 'rendered' ? '' : next));
+    openTab(artifactHref(id, { version: viewing, tab: next === 'rendered' ? '' : next }));
+  };
+  // The tab the page shows can differ from the one the address names: a name
+  // the viewer does not have reads as the Rendered tab, and so does a tab this
+  // artifact does not carry, such as Resources on an artifact with no bundled
+  // file. The address is then rewritten on the same history entry to the tab
+  // on screen, so a copied link names what the reader sees.
+  const shownTab = (shown: TabName) => {
+    replaceRoute(artifactHref(id, { version: viewing, tab: shown === 'rendered' ? '' : shown }));
   };
   const [latest, setLatest] = useState('');
   // The response the page is standing on. A version the registry cannot
@@ -182,7 +190,7 @@ export function ArtifactViewer({
   // is on screen opens that version.
   const readVersion = (version: string) => {
     returnFocus();
-    window.location.hash = artifactHref(id, version, opened);
+    window.location.hash = artifactHref(id, { version, tab: opened });
   };
   const showLatest = () => {
     readVersion('');
@@ -325,6 +333,7 @@ export function ArtifactViewer({
             overlap={overlap}
             description={description}
             latest={viewing === '' ? body.version : latest}
+            onShown={shownTab}
           />
         )}
       </div>
@@ -336,7 +345,7 @@ export function ArtifactViewer({
         overlap={overlap}
         usage={railUsage}
         description={description}
-        attestationsHref={artifactHref(id, viewing, 'attestations')}
+        attestationsHref={artifactHref(id, { version: viewing, tab: 'attestations' })}
       />
     </section>
   );
@@ -581,6 +590,7 @@ function Manifest({
   overlap,
   description,
   latest,
+  onShown,
 }: {
   artifact: LoadArtifactResponse;
   document: ManifestHalves;
@@ -593,6 +603,9 @@ function Manifest({
    * `podium verify` checks the latest version whatever version is on
    * screen. */
   latest: string;
+  /** onShown reports the tab the strip shows, which corrects an address
+   * that names a tab the page cannot show. */
+  onShown: (shown: TabName) => void;
 }) {
   const { body, frontmatter } = document;
   const skillRaw = artifact.skill_raw ?? '';
@@ -625,6 +638,12 @@ function Manifest({
   // A tab can disappear between renders, which is what happens when the
   // manifest arrives by link and the authored source it carried is cleared.
   const open = tabs.some((entry) => entry.name === tab) ? tab : 'rendered';
+  useEffect(() => {
+    onShown(open);
+    // onShown is rebuilt on every render of the viewer and rewrites only an
+    // address that differs, so the effect keys on the tab shown and on the
+    // version read, which a move to another artifact or version changes.
+  }, [open, artifact.id, artifact.version]);
 
   return (
     <TabStrip label="Artifact views" tabs={tabs} open={open} onOpen={onTab}>

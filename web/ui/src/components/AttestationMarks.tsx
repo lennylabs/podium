@@ -1,8 +1,8 @@
-// The attestation marks: the outcome badge and its short form, the trust
+// The attestation marks: the outcome badge, the row outcome mark, the trust
 // mode, and the failure statement. The outcome badge is the only filled mark
 // the attestation design draws. Everything around it, such as the attestation
-// lines of the viewer's Authorship section and the layer panel's Trust
-// column, takes its structure from type, spacing, and hairlines, so the
+// lines of the viewer's Attestations tab and the layer panel's Trust column,
+// takes its structure from type, spacing, and hairlines, so the
 // outcome is the one thing that reads as a box. The trust mode is plain mono
 // text with a state dot, so a column of layers reads as text rather than as a
 // column of pills, and a failure is a sentence with its code under it rather
@@ -115,7 +115,9 @@ export function OutcomeBadge({
  *
  * The mark is a control in the focus order whose accessible name is the
  * outcome, and its tooltip, which is its accessible description, says what
- * the outcome means: for a verified outcome, that the registry checked the
+ * the outcome means. The tooltip's bold head repeats the name for the eye and
+ * is hidden from assistive technology, so a screen reader hears the outcome
+ * once and then its sentence: for a verified outcome, that the registry checked the
  * version at ingest, and for a failed one the sentence of the failure and
  * its code. The artifact viewer's Attestations tab states them in full,
  * linked to the troubleshooting page. The code comes from the registry, so it
@@ -136,8 +138,8 @@ export function RowOutcome({ outcome }: { outcome: AttestationOutcome | undefine
         testID="row-outcome"
         tip={
           <>
-            <strong>{shortText.verified}</strong> The registry checked this version against its layer’s trust policy
-            when it ingested it.
+            <strong aria-hidden="true">{shortText.verified}</strong> The registry checked this version against its
+            layer’s trust policy when it ingested it.
           </>
         }
       >
@@ -153,7 +155,7 @@ export function RowOutcome({ outcome }: { outcome: AttestationOutcome | undefine
       testID="row-outcome"
       tip={
         <>
-          <strong>{fullText.failed}</strong> {failureSentence(code, outcome?.failure?.constraint ?? '')}
+          <strong aria-hidden="true">{fullText.failed}</strong> {failureSentence(code, outcome?.failure?.constraint ?? '')}
           {code !== '' && (
             <>
               {' '}
@@ -261,7 +263,7 @@ export function TrustModeMark({ mode, testID = 'trust-mode' }: { mode: string | 
  * such as a failed outcome served without its failure object, states the
  * sentence alone.
  *
- * The artifact viewer's Authorship section, the layer panel's trust detail,
+ * The artifact viewer's Attestations tab, the layer panel's trust detail,
  * and its reingest result all draw a failure through it, so the three state
  * one failure the same way. The layer dialogs' Trust section draws a refused
  * policy through it too, and passes `sentence` with the refusal's own text,

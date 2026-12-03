@@ -113,7 +113,7 @@ async function openViewer(artifact: Record<string, unknown>, extra: Record<strin
     '/v1/layers': { body: { layers: [] } },
     ...extra,
   });
-  window.location.hash = artifactHref(String(artifact.id), '', 'attestations');
+  window.location.hash = artifactHref(String(artifact.id), { tab: 'attestations' });
   render(<App />);
   return screen.findByTestId('attestations-tab');
 }
@@ -528,7 +528,7 @@ describe("the artifact viewer's Attestations tab", () => {
       '/v1/load_artifact': { body: payInvoice(verified) },
       '/v1/dependents': { body: { edges: [] } },
     });
-    window.location.hash = artifactHref('finance/ap/pay-invoice', '1.1.0', 'attestations');
+    window.location.hash = artifactHref('finance/ap/pay-invoice', { version: '1.1.0', tab: 'attestations' });
     render(<App />);
     const section = await screen.findByTestId('attestations-tab');
     await waitFor(() => {
@@ -540,7 +540,7 @@ describe("the artifact viewer's Attestations tab", () => {
     // open tab.
     fireEvent.click(await screen.findByRole('button', { name: 'Go to v1.2.0' }));
     await waitFor(() => {
-      expect(window.location.hash).toBe(artifactHref('finance/ap/pay-invoice', '', 'attestations'));
+      expect(window.location.hash).toBe(artifactHref('finance/ap/pay-invoice', { tab: 'attestations' }));
     });
     expect(await screen.findByTestId('attestations-tab')).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Attestations' }).getAttribute('aria-selected')).toBe('true');
@@ -578,12 +578,126 @@ describe('the Attestations tab after the redesign', () => {
       '/v1/load_artifact': { body: payInvoice({ ...verified, version: '1.1.0' }) },
       '/v1/dependents': { body: { edges: [] } },
     });
-    window.location.hash = artifactHref('finance/ap/pay-invoice', '1.1.0');
+    window.location.hash = artifactHref('finance/ap/pay-invoice', { version: '1.1.0' });
     render(<App />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Attestations' }));
     expect(window.location.hash).toBe('#/artifact/finance%2Fap%2Fpay-invoice@1.1.0?tab=attestations');
     fireEvent.click(screen.getByRole('tab', { name: 'Rendered' }));
     expect(window.location.hash).toBe('#/artifact/finance%2Fap%2Fpay-invoice@1.1.0');
+  });
+
+  // A tab is a view of the page, so opening one replaces the history entry
+  // rather than adding one: Back leaves the page in one step.
+  it('replaces the history entry when a tab opens', async () => {
+    await openRail(payInvoice(verified));
+    const push = vi.spyOn(window.history, 'pushState');
+    const replace = vi.spyOn(window.history, 'replaceState');
+    const length = window.history.length;
+    fireEvent.click(screen.getByRole('tab', { name: 'Attestations' }));
+    await screen.findByTestId('attestations-tab');
+    fireEvent.click(screen.getByRole('tab', { name: 'Frontmatter' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Attestations' }));
+    expect(push).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenCalled();
+    expect(window.history.length).toBe(length);
+    expect(window.location.hash).toBe('#/artifact/finance%2Fap%2Fpay-invoice?tab=attestations');
+  });
+
+  // The route key leaves the tab out, so opening a tab is not entering a
+  // surface: the shell announces nothing and moves no focus, and the focus
+  // stays on the tab the reader pressed.
+  it('keeps the focus on the tab that opened, and announces no surface', async () => {
+    await openRail(payInvoice(verified));
+    const announcement = screen.getByTestId('route-announcement');
+    const before = announcement.textContent;
+    const tab = screen.getByRole('tab', { name: 'Attestations' });
+    tab.focus();
+    fireEvent.click(tab);
+    await screen.findByTestId('attestations-tab');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Attestations' }));
+    // The arrow keys move the focus with the selection, and the address
+    // follows without taking the focus away.
+    fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowLeft' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Similarity' }));
+    expect(window.location.hash).toBe('#/artifact/finance%2Fap%2Fpay-invoice?tab=similarity');
+    expect(announcement.textContent).toBe(before);
+  });
+
+  // An address that names a tab the page cannot show is rewritten, on the
+  // same history entry, to the tab on screen.
+  it.each([
+    ['an unknown name', '?tab=bogus'],
+    ['a name in another case', '?tab=Attestations'],
+    ['a name with more after it', '?tab=attestations&x=1'],
+    ['a tab this artifact does not carry', '?tab=resources'],
+  ])('rewrites an address that names %s to the Rendered tab', async (_name, suffix) => {
+    stubRegistry({
+      '/v1/ui/session': { body: posture },
+      '/v1/load_artifact': { body: payInvoice(verified) },
+      '/v1/dependents': { body: { edges: [] } },
+    });
+    window.location.hash = `#/artifact/finance%2Fap%2Fpay-invoice${suffix}`;
+    const length = window.history.length;
+    render(<App />);
+    await screen.findByLabelText('Artifact details');
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/artifact/finance%2Fap%2Fpay-invoice');
+    });
+    expect(window.history.length).toBe(length);
+    expect(screen.getByRole('tab', { name: 'Rendered' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('keeps a version pin when it rewrites an unknown tab', async () => {
+    stubRegistry({
+      '/v1/ui/session': { body: posture },
+      '/v1/load_artifact': { body: payInvoice({ ...verified, version: '1.1.0' }) },
+      '/v1/dependents': { body: { edges: [] } },
+    });
+    window.location.hash = '#/artifact/finance%2Fap%2Fpay-invoice@1.1.0?tab=bogus';
+    render(<App />);
+    await screen.findByLabelText('Artifact details');
+    await waitFor(() => {
+      expect(window.location.hash).toBe('#/artifact/finance%2Fap%2Fpay-invoice@1.1.0');
+    });
+  });
+
+  // At a phone's width the five tabs are wider than the column, so the strip
+  // scrolls inside itself, and a tab the address opens is scrolled into view
+  // rather than left past the strip's edge.
+  it('scrolls the strip to the tab the address opens', async () => {
+    const geometry: [string, (el: HTMLElement) => number][] = [
+      ['offsetLeft', (el) => (el.getAttribute('role') === 'tab' ? [...(el.parentElement?.children ?? [])].indexOf(el) * 110 : 0)],
+      ['offsetWidth', (el) => (el.getAttribute('role') === 'tab' ? 100 : 0)],
+      ['clientWidth', (el) => (el.getAttribute('role') === 'tablist' ? 315 : 0)],
+    ];
+    const saved = geometry.map(([name]) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)] as const);
+    for (const [name, value] of geometry) {
+      Object.defineProperty(HTMLElement.prototype, name, {
+        configurable: true,
+        get(this: HTMLElement) {
+          return value(this);
+        },
+      });
+    }
+    try {
+      await openViewer(payInvoice(verified));
+      const strip = screen.getByRole('tablist');
+      // The artifact carries no authored source, so the Attestations tab is
+      // the fourth: it spans 330 to 430 in a strip 315 wide, and the strip
+      // scrolls by 115 to show its right edge.
+      expect(screen.getAllByRole('tab')).toHaveLength(4);
+      expect(strip.scrollLeft).toBe(115);
+      fireEvent.click(screen.getByRole('tab', { name: 'Rendered' }));
+      expect(strip.scrollLeft).toBe(0);
+    } finally {
+      for (const [name, descriptor] of saved) {
+        if (descriptor !== undefined) {
+          Object.defineProperty(HTMLElement.prototype, name, descriptor);
+        }
+      }
+    }
   });
 
   // A key signer names no issuer, so the tab draws it by its whole identity
@@ -700,6 +814,34 @@ describe("the rail's short Authorship section", () => {
       }),
     );
     expect(drawn(within(one).getByTestId('rail-signer'))).toBe(keyID);
+  });
+
+  // Spec: §13.10 (Artifact viewer). Signers are compared by instance,
+  // issuer, and identity, so two signers that share an identity under
+  // another issuer, or another instance, are two signers.
+  it('counts signers that share an identity under another issuer or instance as other signers', async () => {
+    const identity = 'release@acme.com';
+    const section = await openRail(
+      payInvoice({
+        ...verified,
+        attestations: [
+          { ...verifiedLink(digestA), signer: { instance: 'public-good', issuer: 'https://accounts.acme.com', identity } },
+          {
+            ...verifiedLink(digestB),
+            signer: { instance: 'public-good', issuer: 'https://login.acme.example', identity },
+          },
+          {
+            ...verifiedLink(`sha256:${'c3'.repeat(32)}`),
+            signer: { instance: 'acme-private', issuer: 'https://accounts.acme.com', identity },
+          },
+          {
+            ...verifiedLink(`sha256:${'d4'.repeat(32)}`),
+            signer: { instance: 'public-good', issuer: 'https://accounts.acme.com', identity },
+          },
+        ],
+      }),
+    );
+    expect(within(section).getByTestId('rail-signer').textContent).toBe(`${identity} and 2 more`);
   });
 
   it('names no signer where no element is verified', async () => {

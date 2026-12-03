@@ -142,10 +142,20 @@ function artifactRoute(encoded: string): Route {
   };
 }
 
+/** ArtifactAddress is the part of an artifact address after the identifier:
+ * the version the read is pinned to, empty or absent for the latest one, and
+ * the open tab, empty or absent for the Rendered tab. The parts are named
+ * rather than positional, so a part a later grammar adds, such as a layer,
+ * cannot bind to a caller's version or tab. */
+export interface ArtifactAddress {
+  version?: string;
+  tab?: ArtifactTab;
+}
+
 /** artifactHref addresses an artifact, at the version named or at the latest
  * one where none is, with the tab named open or the Rendered tab where none
  * is. */
-export function artifactHref(id: string, version = '', tab: ArtifactTab = ''): string {
+export function artifactHref(id: string, { version = '', tab = '' }: ArtifactAddress = {}): string {
   const address = `#/artifact/${encodeURIComponent(id)}`;
   const pinned = version === '' ? address : `${address}${versionMark}${encodeURIComponent(version)}`;
   return tab === '' ? pinned : `${pinned}${tabMark}${tab}`;
@@ -245,25 +255,27 @@ export const trustFloorHref = '#/admin/trust';
  * the reader's back step returns to where they came from rather than to the
  * previous keystroke.
  */
+export function replaceRoute(href: string): void {
+  if (window.location.hash === href) {
+    return;
+  }
+  window.history.replaceState(window.history.state, '', href);
+}
+
 /** openTab moves the address to another tab of the page on screen. The move
  * replaces the history entry rather than adding one, because a tab is a view
  * of the page rather than a page: a reader who pressed through four tabs
  * steps back to the page they came from in one step, not through the tabs.
  * The route still follows, because the replacement is announced as the
- * address change it is. */
+ * address change it is. The route key leaves the tab out, so the shell does
+ * not treat the move as entering a surface: focus stays on the tab and
+ * nothing is announced. */
 export function openTab(href: string): void {
   if (window.location.hash === href) {
     return;
   }
   window.history.replaceState(window.history.state, '', href);
   window.dispatchEvent(new HashChangeEvent('hashchange'));
-}
-
-export function replaceRoute(href: string): void {
-  if (window.location.hash === href) {
-    return;
-  }
-  window.history.replaceState(window.history.state, '', href);
 }
 
 /** routeKey names the surface a route selects. `useRoute` parses a fresh

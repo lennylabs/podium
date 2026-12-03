@@ -16,6 +16,18 @@ const leaveGraceMs = 150;
  * tooltip keeps from the viewport's edges. */
 const gap = 8;
 
+/** shown is the tooltip open on the page, and its close. One tooltip is open
+ * at a time: a reader who focused one mark and points at another reads the
+ * one they point at, and two bubbles over one list read as a list of
+ * tooltips rather than as the answer to one mark. */
+let shown: { id: string; close: () => void } | null = null;
+
+/** headerBottom is the bottom edge of the shell's sticky top bar, which a
+ * mark scrolls under while its row leaves the top of the viewport. */
+function headerBottom(): number {
+  return document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0;
+}
+
 /**
  * TooltipButton is a focusable mark whose accessible name is `label` and
  * whose accessible description is the tooltip's text. The tooltip opens on
@@ -54,6 +66,11 @@ export function TooltipButton({
   const bubble = useRef<HTMLSpanElement>(null);
   const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pointer = useRef('');
+  // openAtDown is whether the tooltip was open when the press began. A tap in
+  // Chromium focuses the mark between the pointer's release and the click,
+  // and the focus opens the tooltip, so a click that toggled from the state
+  // it found would close the tooltip the same tap opened.
+  const openAtDown = useRef<boolean | null>(null);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [tapped, setTapped] = useState(false);
@@ -70,6 +87,27 @@ export function TooltipButton({
   }, [hovered, focused, tapped]);
 
   useEffect(() => () => clearTimeout(leaving.current), []);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    if (shown !== null && shown.id !== tipID) {
+      shown.close();
+    }
+    shown = {
+      id: tipID,
+      close: () => {
+        setDismissed(true);
+        setTapped(false);
+      },
+    };
+    return () => {
+      if (shown?.id === tipID) {
+        shown = null;
+      }
+    };
+  }, [open, tipID]);
 
   useEffect(() => {
     if (!open) {
@@ -107,8 +145,20 @@ export function TooltipButton({
       if (mark === undefined || text === undefined) {
         return;
       }
+      // A mark scrolled under the sticky top bar, or out of the viewport, is
+      // no longer where the reader is looking, and a tooltip drawn for it
+      // would float over the bar, so the tooltip closes.
+      // A mark with no box has not been laid out, and is not a mark the reader
+      // scrolled away.
+      const ceiling = headerBottom();
+      const laidOut = mark.width > 0 || mark.height > 0;
+      if (laidOut && (mark.bottom <= ceiling || mark.top >= window.innerHeight)) {
+        setDismissed(true);
+        setTapped(false);
+        return;
+      }
       const above = mark.top - text.height - gap;
-      const top = above >= gap ? above : mark.bottom + gap;
+      const top = above >= ceiling + gap ? above : mark.bottom + gap;
       const centred = mark.left + mark.width / 2 - text.width / 2;
       const left = Math.max(gap, Math.min(centred, window.innerWidth - text.width - gap));
       setPlace({ left, top });
@@ -142,13 +192,15 @@ export function TooltipButton({
   // press from the keyboard, toggle it: the first opens it and the second
   // closes it.
   const press = () => {
+    const wasOpen = openAtDown.current ?? open;
+    openAtDown.current = null;
     if (pointer.current === 'mouse') {
       pointer.current = '';
       setDismissed(false);
       return;
     }
     pointer.current = '';
-    if (open) {
+    if (wasOpen) {
       setDismissed(true);
       setTapped(false);
     } else {
@@ -173,6 +225,7 @@ export function TooltipButton({
         aria-describedby={tipID}
         onPointerDown={(event) => {
           pointer.current = event.pointerType;
+          openAtDown.current = open;
         }}
         onClick={press}
         onFocus={() => {

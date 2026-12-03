@@ -954,6 +954,26 @@ export function TabStrip<Name extends string>({
   children: ReactNode;
 }) {
   const prefix = useId();
+  // The strip scrolls inside itself where it is wider than its column, so the
+  // open tab is scrolled into view when the strip mounts and whenever another
+  // tab opens: a tab named by the address, such as the viewer's last one,
+  // would otherwise open out of view on a phone. Only the strip scrolls, so
+  // the page does not move.
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const list = strip.current;
+    const tab = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (list === null || list === undefined || tab === null || tab === undefined) {
+      return;
+    }
+    const left = tab.offsetLeft - list.offsetLeft;
+    const right = left + tab.offsetWidth;
+    if (left < list.scrollLeft) {
+      list.scrollLeft = left;
+    } else if (right > list.scrollLeft + list.clientWidth) {
+      list.scrollLeft = right - list.clientWidth;
+    }
+  }, [open]);
   const onArrow = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const at = tabs.findIndex((entry) => entry.name === open);
     let next = at;
@@ -981,7 +1001,7 @@ export function TabStrip<Name extends string>({
   };
   return (
     <>
-      <div className="tabs" role="tablist" aria-label={label} onKeyDown={onArrow}>
+      <div ref={strip} className="tabs" role="tablist" aria-label={label} onKeyDown={onArrow}>
         {tabs.map((entry) => (
           <button
             key={entry.name}

@@ -2585,8 +2585,8 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 /* The failure statement's own rules, .attest-reason and .attest-code, sit
-   with the Authorship section's below: one component states a failure on
-   both surfaces. */
+   with the Attestations tab's below: one component states a failure on both
+   surfaces. */
 
 /* The Trust cell is the disclosure for the row's trust detail, so it is a
    button drawn as the text it holds: no border and no ground, with a caret
@@ -3918,14 +3918,24 @@ label:has(> input:disabled) {
   margin-left: auto;
 }
 
+/* A strip wider than its column scrolls inside itself rather than widening
+   the page: at a phone's width the viewer's five tabs reach about 520px, and
+   left to the page they scrolled the whole document sideways and put the
+   last tab out of view. Each tab keeps its label on one line, and the strip
+   scrolls the open tab into view. */
 .tabs {
   display: flex;
   gap: 6px;
   margin: 18px 0 14px;
   border-bottom: 1px solid var(--bd);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
 }
 
 .tab {
+  flex: none;
+  white-space: nowrap;
   margin: 0;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -7153,7 +7163,7 @@ a.overlap-id:hover {
 
 /* A failure leads with its sentence, and the code under it is smaller and
    quieter because it is what a reader looks up rather than what they read
-   first. The artifact viewer's Authorship section, the layer panel's trust
+   first. The artifact viewer's Attestations tab, the layer panel's trust
    detail, and its reingest result draw it through one component,
    FailureStatement, so these rules serve all three. A code, a constraint,
    and a requirement position are unbroken tokens, so the line breaks
@@ -8329,13 +8339,11 @@ button.cluster-row-selected:hover {
   white-space: nowrap;
 }
 
-/* The outcome mark on a search result and a domain row (§13.10). The badge
-   sits on the row's line beside the type and the version, and in the domain
-   table beside the identifier. */
-/* The outcome mark of a row: a 16px shield in the ok tone for a verified
-   outcome, and a shield and the word "Failed" in the danger tone for a failed
-   one. The mark is a control, so it carries a focus ring and nothing else of
-   a button. */
+/* The outcome mark of a row (§13.10): a 16px shield in the ok tone for a
+   verified outcome, and a shield and the word "Failed" in the danger tone for
+   a failed one. It sits after the version on a search result and a domain
+   row, and beside the identifier in the compact table. The mark is a
+   control, so it carries a focus ring and nothing else of a button. */
 .outcome-mark {
   display: inline-flex;
   align-items: center;
@@ -8350,7 +8358,7 @@ button.cluster-row-selected:hover {
 }
 
 .outcome-mark:focus-visible {
-  outline: 2px solid var(--acc);
+  outline: 2px solid var(--link);
   outline-offset: 2px;
   box-shadow: none;
 }

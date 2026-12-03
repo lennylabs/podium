@@ -6,7 +6,7 @@
 //
 // Spec: §13.10, §7.2, §7.3.5
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
@@ -246,6 +246,98 @@ describe('the outcome mark on a search result', () => {
     tap();
     expect(tip.hasAttribute('data-open')).toBe(true);
     fireEvent.pointerDown(document.body, { pointerType: 'touch' });
+    expect(tip.hasAttribute('data-open')).toBe(false);
+  });
+
+  // In Chromium a tap focuses the mark between the pointer's release and the
+  // click, and the focus opens the tooltip before the click runs. The click
+  // toggles from the state the press began in, so the first tap opens the
+  // tooltip and the second closes it.
+  it('opens its tooltip on the first tap when the tap focuses the mark before the click', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const anchor = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+    const mark = within(anchor).getByRole('button');
+    const tip = within(anchor).getByRole('tooltip', { hidden: true });
+    const tap = () => {
+      fireEvent.pointerDown(mark, { pointerType: 'touch' });
+      fireEvent.pointerUp(mark, { pointerType: 'touch' });
+      // The focus commits before the click, as it does in the browser, where
+      // the two arrive as separate tasks.
+      if (document.activeElement !== mark) {
+        act(() => {
+          mark.focus();
+        });
+      }
+      fireEvent.click(mark);
+    };
+    tap();
+    expect(document.activeElement).toBe(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    tap();
+    expect(tip.hasAttribute('data-open')).toBe(false);
+    tap();
+    expect(tip.hasAttribute('data-open')).toBe(true);
+  });
+
+  // Spec: §13.10 (Search). The mark's accessible name is the outcome and the
+  // tooltip's text is its description, which does not repeat the name.
+  it('describes the mark by its sentence without repeating its name', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    expect(
+      within(rowOf('finance/ap/pay-invoice')).getByRole('button', {
+        name: 'Verified at ingest',
+        description: 'The registry checked this version against its layer’s trust policy when it ingested it.',
+      }),
+    ).toBeTruthy();
+    // The library the case computes the description with skips a hidden
+    // descendant of a hidden tooltip, which a browser's describedby traversal
+    // includes, so the failed mark's tooltip is opened before it is read.
+    fireEvent.focus(within(rowOf('ops/hooks/rotate-keys')).getByRole('button'));
+    expect(
+      within(rowOf('ops/hooks/rotate-keys')).getByRole('button', {
+        name: 'Attestation failed',
+        description: 'No accepted bundle of a required attestation lists this artifact. ingest.attestation_missing',
+      }),
+    ).toBeTruthy();
+  });
+
+  // One tooltip is open at a time: pointing at a second mark closes the
+  // tooltip of the mark that holds the focus.
+  it('closes an open tooltip when another opens', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const first = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+    const second = within(rowOf('ops/hooks/rotate-keys')).getByTestId('row-outcome');
+    fireEvent.focus(within(first).getByRole('button'));
+    expect(within(first).getByRole('tooltip', { hidden: true }).hasAttribute('data-open')).toBe(true);
+    fireEvent.pointerOver(within(second).getByRole('button'), { pointerType: 'mouse' });
+    expect(within(second).getByRole('tooltip', { hidden: true }).hasAttribute('data-open')).toBe(true);
+    expect(within(first).getByRole('tooltip', { hidden: true }).hasAttribute('data-open')).toBe(false);
+    expect(document.querySelectorAll('.tooltip[data-open]')).toHaveLength(1);
+  });
+
+  // A focused mark scrolled under the sticky top bar is no longer where the
+  // reader looks, so its tooltip closes rather than floating over the bar.
+  it('closes the tooltip of a mark scrolled under the top bar', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const anchor = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+    const mark = within(anchor).getByRole('button');
+    const tip = within(anchor).getByRole('tooltip', { hidden: true });
+    let top = 300;
+    vi.spyOn(mark, 'getBoundingClientRect').mockImplementation(
+      () => ({ top, bottom: top + 16, left: 100, right: 116, width: 16, height: 16, x: 100, y: top }) as DOMRect,
+    );
+    fireEvent.focus(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    top = -43;
+    fireEvent.scroll(window);
     expect(tip.hasAttribute('data-open')).toBe(false);
   });
 
