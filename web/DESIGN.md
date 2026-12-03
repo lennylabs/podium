@@ -339,7 +339,8 @@ following properties of the record drive design work.
   the direction is fixed by `store.LayerConfig.Order` with the composition rule in
   spec §4.6. Direction is the design risk: a list that reads top to bottom does
   not by itself tell a user which end wins, so the panel has to label the winning
-  end rather than rely on position.
+  end rather than rely on position. On a phone that label wraps under the
+  heading it qualifies rather than standing beside it in a narrow column.
 - **Visibility.** Visibility is not a single choice. Spec §4.6 defines it as a set
   of independent grants that combine as a union, and `store.LayerConfig` mirrors
   them as separate members, so a layer can be organization-wide and group-scoped
@@ -362,12 +363,24 @@ following properties of the record drive design work.
   a column of modes reads as text rather than as a column of pills, and a
   failure is a sentence first with its code under it, linked to the
   troubleshooting page. The next step is the text `podium layer show` prints.
+  The table keeps its column widths and scrolls sideways below them, so on a
+  phone the Trust column sits behind the pinned actions. There the row repeats
+  the mode and a failed check under the layer name, drawn for the eye alone,
+  because the Trust cell stays in the reading order at every width.
   The register and edit dialogs carry a Trust section with the same marks:
-  native radios for the mode, each with one line of help, a row of type
-  checkboxes, and a monospaced requirements field with its answer under it.
-  A valid file reads in the ok tone with its counts, and a refused one as the
-  failure sentence with its code under it, so the section draws no box of its
-  own beyond its inputs.
+  radios for the mode, each with one line of help, drawn from the accent token
+  as the checkboxes are and centred on the mode's line, a row of type
+  checkboxes led by an All box that is checked, mixed, or clear from the types
+  after it, and a monospaced requirements field with its answer under it and a
+  documentation link beside its label. The All box is no type, so the list a
+  write sends is the checked types in the order they draw. A valid file reads
+  in the ok tone with its counts, and a refused one as the failure sentence
+  with its code under it, so the section draws no box of its own beyond its
+  inputs, and the Visibility group of either dialog draws none either.
+  A policy change requests an ingest cycle the registry runs after it answers
+  the update, so the panel reads its rows again until the layer's last check or
+  last ingest moves, within a bound of a few seconds, and the row states the
+  cycle the update started rather than the one before it.
 
 Every operation below runs against the layer-management endpoints the CLI already
 drives, registered in `LayerEndpoint.Handler` (`pkg/registry/server/layers.go`)
@@ -382,7 +395,10 @@ any state the CLI can reach is a state the panel must render.
   (`pkg/registry/server/layers.go`). Registering a local-path layer returns
   neither, so the reveal is a conditional part of the flow. The one-time reveal is
   a specific design problem: it must be copyable, it must be clearly
-  unrecoverable, and it must not be mistaken for persistent content. On a git
+  unrecoverable, and it must not be mistaken for persistent content. A copy
+  control reports its outcome beside itself for two seconds and then returns to
+  rest, holding the report's place so nothing beside it moves, because a report
+  that stood until the page changed read as a property of the value. On a git
   source the form takes an optional username and a write-only token apart from the
   repository URL. The token field is masked and never prefilled, and no response
   returns either value.
@@ -665,10 +681,12 @@ loading and where that read failed, because the page reads a report of its own.
 
 ### 8. Trust floor
 
-The page answers two questions for an administrator: what minimum the tenant
-trust floor sets on every layer's trust policy, and which layers' policies that
-floor makes invalid. It is read-only. An operator sets the floor, and the page
-states how rather than offering a control that changes it.
+The page and its navigation entry are titled Trust. The page answers two
+questions for an administrator: what minimum the tenant trust floor sets on
+every layer's trust policy, and which layers' policies that floor makes
+invalid. It is read-only and carries no introduction under its title. An
+operator sets the floor, and the page links to the documentation of how rather
+than restating the procedure or offering a control that changes it.
 
 The navigation carries an entry to the page only where the posture read reports
 that the layer endpoints admit the caller on the admin arm, because that is the
@@ -684,7 +702,7 @@ of the response gives the design:
 
 | Part of the response | What it gives the design |
 |:--|:--|
-| `source` | Which instruction the page states for changing the floor: the tenant endpoint for a tenant floor, and the deployment setting, read at the next start, for a deployment floor. |
+| `source` | Which part of the documentation the page links for changing the floor: the tenant object for a tenant floor, the deployment setting for a deployment floor, and the section that covers both for a source the page does not know. |
 | The floor members | The mode, the required types, and the signer entries, each entry stated by the members it names. An empty mode with empty lists is no floor, and an empty mode beside a list is a floor that sets no minimum mode, which is a different statement from the `default` an empty layer mode reads as. |
 | `layers_invalid_under_floor` | One entry per layer in the order of the response, with every reason. Each reason is a sentence in the reader's terms followed by its constraint in the quieter mono of a code line. |
 | `declared` | A declared layer's policy is changed in `registry.yaml` and applied at the next start, so it carries that statement and no control. |
