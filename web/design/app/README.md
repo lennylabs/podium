@@ -2,7 +2,7 @@
 
 ## Overview
 
-The web UI for a Podium registry — the read surface for people who do not use the CLI or SDK, plus the layer-management surface for administrators and layer owners. Core surfaces (domain browser, search, artifact viewer, similarity analysis, usage, and layer panel), a ⌘K palette, the write flows around layer registration and reingest, and the attestation and trust surfaces: the Attestations tab, the row outcome marks, the layer trust policy and its last check, the Trust page, and Trust coverage.
+The web UI for a Podium registry — the read surface for people who do not use the CLI or SDK, plus the layer-management surface for administrators and layer owners. Core surfaces (domain browser, search, artifact viewer, similarity analysis, usage, and layer panel), a ⌘K palette, the write flows around layer registration and reingest, and the attestation and trust surfaces: the Attestations tab, the row outcome marks, the layer trust policy and its last check, the Trust page, and Trust coverage. The serving layers of same-ID copies are in §17.
 
 The authority for what the UI does is `spec/13-deployment.md` §13.10 and the design brief derived from it. Where this handoff and the spec disagree, the spec wins.
 
@@ -16,8 +16,8 @@ Do not copy the inline styles out of these files. They are inline because of how
 
 | File | What it holds |
 |:--|:--|
-| `Podium App.dc.html` | 75 screen mockups, grouped in numbered turns. Open it and read the board ids (14a, 17c, 22a…) — this README refers to them. |
-| `Podium UI Inventory.dc.html` | 83 components, every state, in both themes, plus a complete "what uses what" dependency table. Build from this file. |
+| `Podium App.dc.html` | 93 screen mockups, grouped in numbered turns. Open it and read the board ids (14a, 17c, 22a…) — this README refers to them. |
+| `Podium UI Inventory.dc.html` | 88 components, every state, in both themes, plus a complete "what uses what" dependency table. Build from this file. |
 | `support.js` | Runtime for the two HTML files. Not part of the design. |
 
 Open either file directly in a browser. No build step, no server.
@@ -143,6 +143,7 @@ Header is breadcrumb, h1, type and version badges, description. Then tabs: **Ren
 - **Authored source (15c)** — the file byte for byte, line numbers in a `surf2` gutter, Copy and Download. Populated only for skill artifacts and cleared when the manifest arrives by link; the tab must be able to disappear without leaving a hole.
 - **Resources (20f)** — a table of file, format, size, delivery, and a Download action on every row. Inline and fetched files are **one list** distinguished by a `delivery` column, not two lists. No previews: every file downloads, and a "Download all ↓ 168 MB" control sits above the table. The selected row is tinted `wash` with an inset accent bar and drives a SELECTED detail card below it.
 - **Body fetched from object storage (20d/20e)** — a large manifest arrives as a presigned URL. While fetching, show skeleton lines and "Fetching the artifact."; the rail is already populated because metadata came with the registry response. On failure, an InlineError with Retry sits **in the body area only** — the rest of the page stays usable.
+- **Copies in several layers** — the served-from line, the copy banner, and "No such copy" are in §17.
 - **Rail** — PROVENANCE (layer, visibility, ingest ref, content hash), FRONTMATTER as a property table, RELATIONS (extends / extended by, fetched on a second request via `handleDependents`), RESOURCES split into inline and fetched-on-demand. Each section needs an absent state; use the inline EmptyState ("Nothing extends this artifact").
 - **Authorship in the rail** — a short AUTHORSHIP section directly after PROVENANCE on every tab; see §11.
 - **Usage in the rail** — a USAGE section after AUTHORSHIP on every tab: 30 daily on-demand load bars (today in accent), on-demand loads, preloads, search hits, last loaded on demand, last preloaded, and an "Open in Usage" link. It loads on its own request after the page. No activity reads "No on-demand loads, preloads, or search hits in the last 30 days." — also what a hidden or unknown artifact returns. If the request fails the section is not rendered.
@@ -255,7 +256,7 @@ Backed by the §7.2 members of `load_artifact`: `attestation_outcome`, `attestat
 
 Backed by `attestation_outcome` on each search result and on each domain row's `notable` entry.
 
-- **Marks.** A 16px shield with a tick in `ok` for verified; a shield with a cross in `danger` followed by "Failed" at 12px/600 for failed. A row that was not checked draws nothing (24a). The two outcomes differ in shape and text as well as colour. Search results, domain listing rows, and curated rows carry the mark after the version; the compact domain table carries it beside the identifier, 8px after the link, because it has no column for it (24e). A focused mark takes a 2px `link` outline, offset 2px.
+- **Marks.** A 16px shield with a tick in `ok` for verified; a shield with a cross in `danger` followed by "Failed" at 12px/600 for failed. A row that was not checked draws nothing (24a). The two outcomes differ in shape and text as well as colour. Search results and curated rows carry the mark after the version, and a domain listing row carries it in its right-hand column under the type and the version, a column that keeps them at one edge down the listing (24e). The compact table (24e, 27c) heads its columns Artifact, Type, Version, Tags, On-demand loads, Preloads, and Description; it carries the mark beside the identifier, 8px after the link, because it has no column for it. A focused mark takes a 2px `link` outline, offset 2px.
 - **Tooltip (24a–24d).** Each mark is a button in the focus order whose accessible name is the outcome and whose accessible description is the tooltip. The tooltip opens on hover, on keyboard focus, and on a tap; a keyboard press on the mark only opens it, and Escape is the keyboard's close. It closes on Escape, on a second tap, when another mark's tooltip opens, when its mark scrolls out of view under the top bar or past the bottom of the viewport, and when the pointer is over neither the mark nor the tooltip and the mark does not hold focus. An open tooltip never covers the top bar, and one tooltip is open at a time. A tooltip closed because another opened or because its mark left the view opens again on the next hover or focus of its mark; one the reader dismissed stays closed until pointer and focus have both left the mark. Verified reads "**Verified at ingest** The registry checked this version against its layer’s trust policy when it ingested it." Failed reads "**Attestation failed**", the failure's sentence, and the code in mono. Ink ground, page-colour text, 12.5px, 6px radius, at most 300px, positioned against the viewport above the mark or below it where there is no room.
 - **Verified only (24c, 24d).** A switch beside the search field, 30 × 18px, `meta` off and `okInk` on. It sends the attestation outcome filter with `verified`, so the registry filters before ranking and "Showing 3 of 3 matches" counts verified artifacts alone. The page address carries it (`#/search/invoice?verified`). An empty result names it: "Widen the query or turn off Verified only."
 
@@ -295,6 +296,35 @@ The page at `#/layers/coverage`, reached from "Trust coverage" in the layer pane
 - **Figures.** Type on the page ground, 26px/600 numbers at `-0.02em` with 13.5px text in `sec`: "41% of visible artifacts verified", "5 failed, 1 of them a hook and 1 an MCP server", and "1 layer with mode none". The third is left out when the layer list fails or answers no layers.
 - **Table.** Layer, Mode, Artifacts, Verified (a 96 × 6px bar of the share, `okInk` on a `b2` track with a 3px radius, and the count), Failed (the count in `danger`, then up to three failed IDs linked to the artifact viewer with their type, the hook and mcp-server types in `danger` at regular weight, and "Show N more" adding up to 50 at a time). A layer that failed nothing reads "none", or "not checked" where none of its artifacts was evaluated. Rows are ordered by risk: a failed hook or MCP server first, then ascending verified share, ties in report order, empty layers last. A layer the layer list does not include shows a dash with "The layer list does not include this layer." for assistive technology.
 - The page waits up to one second for the layer list once the report has arrived, then draws without the Mode column and adds it when the list answers. A report that counts no artifact reads "No artifacts to count" with no figures and no table.
+
+### 17. Serving layers — 27a–27r
+
+Several layers can hold the same artifact ID. Each reader is served the copy of the topmost layer the reader can see, the serving layer, and the copies below it are overridden. Backed by the `layer` member of search results, domain rows, and `load_artifact`, the `overrides` member of `load_artifact`, and the `layer` parameter of a read.
+
+**Address.** `#/artifact/<id>[@layer:<layer-ref>][@<version>][?tab=<tab>]`, as in `#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance@1.2.0?tab=attestations`.
+
+- The ID and the version are percent-encoded, so each `@` and `:` they hold is an escape. Each literal `@` opens a part, and a part that begins with `layer:` is the layer part.
+- The layer part is the layer's `layer-ref` in the canonical encoding that `podium` writes. It comes before the version part.
+- `?tab=` names a tab other than Rendered: `frontmatter`, `source`, `resources`, `similarity`, or `attestations`. The text after the first `?tab=` is read before the rest of the address is split; a name that is no tab opens Rendered and the address is rewritten to it.
+- An address with two layer parts, two version parts, a layer part after the version, an empty version, a layer part that is empty, not canonical, or not UTF-8 text, or an ID or a version that does not decode is malformed and opens the catalog.
+- Opening a tab, the version control, and every control that leads to the latest version keep the layer part. A pin applies within one layer, so on a layer address the latest version is the latest version in that layer.
+- The document title of a layer address is `<leaf> in <layer>`, as in `pay-invoice in acme-finance`. The "No such copy" card is the exception: its title is `No such copy · Podium`, which names no layer.
+
+**Row mark (27a–27d).** `LayerMark` draws `from <layer>` in 12.5px mono in `meta`, with no box, after the sensitivity badge and before the source label (the curated or surfaced label), the folded-from badge, and "matched by meaning": after the type, version, outcome mark, and sensitivity on a search row (27a); after the path on a domain listing row, whose type, version, and outcome mark stand in the right-hand column (27c); and in the compact table's identifier cell after the link and the outcome mark, 8px apart (27c). A row without `layer` draws no mark.
+
+**Served-from line (27e, 27f).** On an address that names no layer, where `overrides` lists a layer, a 13px `sec` line under the title reads "Served from alice-personal. Overrides acme-finance, team-finance." Each overridden layer is a mono link to the address of its copy at its latest version. A layer with an empty ID reads "a layer with no ID", without a link. The rail's PROVENANCE `layer` row names the serving layer.
+
+**Copy banner (27g–27j, 27q, 27r).** On an address that names a layer, the page makes a second read with no layer and no version to learn the serving layer, and draws an accent banner under the title where the two differ: "Reading the copy in acme-finance. You are served the copy in alice-personal." with "Go to your copy", a 12.5px/500 link to the address that names the ID alone, at the row's end. The row wraps; on a phone each sentence takes its own line. Nothing is drawn while the second read is pending or where the layers are the same. Where the second read fails, is refused, or names no layer, the banner reads "Reading the copy in acme-finance. The page could not determine which copy you are served." and keeps the link. A layer address draws no served-from line.
+
+**No such copy (27k, 27l).** A `registry.not_found` answer to a layer address replaces the page with the error card: "NOT FOUND", "No such copy", "The registry holds no copy of finance/ap/pay-invoice in bob-private[ at version 1.0.0] that you can read.", the primary "Show the copy you are served", "Back to catalog", and the code line `registry.not_found`. The registry gives that answer for a layer that does not exist, one the reader cannot see, one that is soft-deleted, and one with no row of the ID that meets the pin, so the card is built from the address alone and the second read changes nothing on it. A hidden layer and a missing layer must look identical; nothing on the page may vary with which it is.
+
+**Held page (27m, 27n).** A page that already shows the named layer's copy keeps it when the registry answers the read the address names with `registry.not_found`, and adds a danger banner: "The registry did not serve the copy in team-finance[ at version 1.0.0]." and "Still showing version 1.1.0." in `meta`, with "Show latest" where the address names a version. The older-version notice reads "Viewing v1.1.0 — not the latest." with "Go to v1.2.0" where the address names a version, and "Load the latest version" where it names none, which issues the read of the address on screen again and returns focus to the version control. These elements appear together, in this order: the title, the copy banner where the address's layer differs from the serving layer, the description, the refusal banner, the older-version notice, and the tabs. Any other failure of that read, such as `registry.unavailable`, gets the generic "The registry did not serve that version." state rather than the refusal banner.
+
+**Attestations under a layer address (27o, 27p).** The command names the copy on the page: `podium verify finance/ap/pay-invoice@layer:acme-finance`. It takes no version, and "The command checks the latest version, v1.2.0." names the latest version of that copy.
+
+**Per-copy figures.** On a layer address the Similarity tab reads the overlap report with `layer`, and the rail's usage reads with `copy_layer` set to the address's layer. On a bare address the usage read waits for the page's response and uses its `layer`.
+
+Every layer name these surfaces draw goes through BoundedValue: escaped, bounded to 96 characters with the whole name on its title, and isolated as its own bidirectional run.
 
 ---
 
@@ -336,7 +366,7 @@ Two rules with teeth:
 
 ## Components
 
-83 components in `Podium UI Inventory.dc.html`, in both themes, with every state. Section 07 of that file is a complete dependency table — build primitives first, then composites, then surfaces.
+88 components in `Podium UI Inventory.dc.html`, in both themes, with every state. Section 07 of that file is a complete dependency table — build primitives first, then composites, then surfaces.
 
 Rules the set depends on:
 

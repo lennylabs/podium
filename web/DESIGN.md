@@ -201,9 +201,14 @@ of them carry design consequences:
   (`ArtifactDescriptor.Layer`, §4.6 *Same-ID copies*), absent on a row an
   earlier release stored with no layer. Several layers can hold one artifact
   ID, so a row states which copy its link opens: every row, the compact
-  table's included, ends its marks with "from <layer>" in quiet mono with no
-  box, as the version stays bare meta, and a row without the member draws no
-  mark. The name is the registry's, so it is drawn as its own bounded, escaped
+  table's included, carries "from <layer>" in quiet mono with no box, as the
+  version stays bare meta. A search row draws it after its type, version,
+  outcome, and sensitivity marks; a domain listing row draws it after the
+  path, with its type, version, and outcome mark in the right-hand column;
+  and the compact table draws it in the identifier cell after the link and
+  the outcome mark. On every row it comes before the curated or surfaced
+  label, the folded-from badge, and "matched by meaning". A row without the
+  member draws no mark. The name is the registry's, so it is drawn as its own bounded, escaped
   bidirectional run.
 
 The directory hierarchy nests to arbitrary depth, and one response does not. The
