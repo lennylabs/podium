@@ -763,11 +763,14 @@ describe('the Trust section after the browser review', () => {
   }
 
   // Spec: §13.10 (Layer panel). The All box is checked where every type is,
-  // mixed where some are, and clear where none are, and it states the mixed
-  // state to assistive technology as aria-checked="mixed".
+  // mixed where some are, and clear where none are, and it exposes the mixed
+  // state to assistive technology as mixed. A native checkbox exposes its
+  // `indeterminate` property as aria-checked="mixed", so the property is
+  // what the case pins.
   it('states All as checked, mixed, or clear from the type boxes', () => {
     stubWrites(() => ({}));
     renderUpdate(opsLayer({ trust_require_types: ['hook'] }));
+    expect(allBox().getAttribute('type')).toBe('checkbox');
     expect(allBox().checked).toBe(false);
     expect(allBox().indeterminate).toBe(true);
     // The mixed state is the property alone: an aria-checked attribute would
@@ -785,6 +788,8 @@ describe('the Trust section after the browser review', () => {
     expect(allBox().indeterminate).toBe(false);
   });
 
+  // Spec: §13.10 (Layer panel). A press checks every type, or clears every
+  // type when all are checked.
   it('checks every type from a mixed or clear state, and clears every type when all are checked', () => {
     stubWrites(() => ({}));
     renderUpdate(opsLayer({ trust_require_types: ['hook'] }));
@@ -798,9 +803,9 @@ describe('the Trust section after the browser review', () => {
     expect(typeBoxes().every((box) => box.checked)).toBe(true);
   });
 
-  // Spec: §13.10, §7.3.1. The list the dialog sends holds the types in the
-  // order the boxes draw them, whichever control checked them, and never
-  // the All box itself.
+  // Spec: §13.10 (Layer panel), §7.3.1. The dialog sends the checked types in
+  // the order their boxes are drawn, whichever control checked them, and
+  // never the All box itself.
   it('sends every type in the drawn order after All', async () => {
     const sent = stubWrites(updated(opsLayer()));
     renderUpdate(opsLayer({ trust_require_types: ['hook', 'acme-widget'] }));
@@ -842,9 +847,9 @@ describe('the Trust section after the browser review', () => {
     expect(document.activeElement).toBe(allBox());
   });
 
-  // Spec: §13.10, §4.7.11 (Requirements file). The icon beside the
-  // requirements label opens the section that states the file's format in a
-  // new tab.
+  // Spec: §13.10 (Layer panel), §4.7.11 (Requirements file). A link beside
+  // the requirements field leads to the documentation of the format, and its
+  // accessible name names the format. It opens a new tab and says so.
   it('links the requirements label to the requirements file format', () => {
     stubWrites(() => ({}));
     renderUpdate(opsLayer());
@@ -864,6 +869,7 @@ describe('the Trust section after the browser review', () => {
     );
   });
 
+  // Spec: §13.10 (Layer panel). The register dialog carries the same link.
   it('carries the same link in the register dialog', () => {
     stubWrites(() => ({}));
     renderRegister();
