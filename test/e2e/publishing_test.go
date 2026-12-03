@@ -45,6 +45,7 @@ import (
 	"time"
 
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/pkg/layer"
 )
 
 // ---- fixtures ---------------------------------------------------------------
@@ -1000,80 +1001,102 @@ func TestPublishing_PublishCommandRemoved(t *testing.T) {
 	}
 }
 
-// ---- collision ---------------------------------------------------------------
+// ---- same-ID copies and drops ------------------------------------------------
 
-// pubDroppedDesc is the description of the colliding copy the sync drops.
-const pubDroppedDesc = "Dropped copy of pay-invoice."
+// pubHigherDesc is the description of the team-shared copy of pay-invoice,
+// the higher-precedence copy a filesystem-source sync keeps.
+const pubHigherDesc = "Team-shared copy of pay-invoice."
 
-// pubCollisionRejected is the rejected line printed for the dropped copy.
-const pubCollisionRejected = "rejected: finance/ap/pay-invoice (ingest.collision):"
+// pubOverridden is the standard-error line printed for the overridden
+// team-finance copy of pay-invoice.
+const pubOverridden = `overridden: finance/ap/pay-invoice in layer "team-finance"; the copy of layer "team-shared" is kept`
 
-// writeCollidingPublishRegistry stages writePublishRegistry plus a
-// team-shared copy of finance/ap/pay-invoice. With no
-// layer_order, team-shared follows team-finance alphabetically and has the
-// higher precedence, so the sync drops it. The colliding ID sits inside the
-// finance-pack plugin scope (finance/**), so a marketplace render composes it.
-func writeCollidingPublishRegistry(t *testing.T) string {
+// pubExtendsRejected is the rejected line printed for the refused
+// finance/ap/legacy, which declares extends:.
+const pubExtendsRejected = "rejected: finance/ap/legacy (" + layer.InvalidArtifactCode + "): " + layer.ExtendsRemovedReason
+
+// writeCopiesPublishRegistry stages writePublishRegistry plus a team-shared
+// copy of finance/ap/pay-invoice. With no layer_order, team-shared follows
+// team-finance alphabetically and has the higher precedence, so the sync
+// keeps its copy. The ID sits inside the finance-pack plugin scope
+// (finance/**), so a marketplace render composes it.
+func writeCopiesPublishRegistry(t *testing.T) string {
 	t.Helper()
 	reg := writePublishRegistry(t)
 	testharness.WriteTree(t, reg,
-		testharness.WriteTreeOption{Path: "team-shared/finance/ap/pay-invoice/ARTIFACT.md", Content: pubAgentArtifact(pubDroppedDesc)},
+		testharness.WriteTreeOption{Path: "team-shared/finance/ap/pay-invoice/ARTIFACT.md", Content: pubAgentArtifact(pubHigherDesc)},
 	)
 	return reg
 }
 
-// assertTreeHoldsLowerCopy checks that some file under dir carries the
-// team-finance pay-invoice description and that none carries the dropped copy.
-func assertTreeHoldsLowerCopy(t *testing.T, dir string) {
+// writeDroppingPublishRegistry stages writePublishRegistry plus
+// finance/ap/legacy, whose ARTIFACT.md declares extends:, which the §4.6
+// no-inheritance rule drops inside the finance-pack plugin scope.
+func writeDroppingPublishRegistry(t *testing.T) string {
 	t.Helper()
-	lower := false
+	reg := writePublishRegistry(t)
+	testharness.WriteTree(t, reg,
+		testharness.WriteTreeOption{Path: "team-finance/finance/ap/legacy/ARTIFACT.md",
+			Content: "---\ntype: agent\nversion: 1.0.0\ndescription: Legacy overlay.\nextends: finance/ap/pay-invoice\n---\n\nbody\n"},
+	)
+	return reg
+}
+
+// assertTreeHoldsHigherCopy checks that some file under dir carries the
+// team-shared pay-invoice description and that none carries the overridden
+// team-finance copy.
+func assertTreeHoldsHigherCopy(t *testing.T, dir string) {
+	t.Helper()
+	higher := false
 	for path, body := range testharness.ReadTree(t, dir) {
-		if strings.Contains(body, pubDroppedDesc) {
-			t.Errorf("%s carries the dropped copy:\n%s", path, body)
-		}
 		if strings.Contains(body, "Pay an approved invoice.") {
-			lower = true
+			t.Errorf("%s carries the overridden copy:\n%s", path, body)
+		}
+		if strings.Contains(body, pubHigherDesc) {
+			higher = true
 		}
 	}
-	if !lower {
-		t.Errorf("no file under %s carries the lower-precedence pay-invoice copy", dir)
+	if !higher {
+		t.Errorf("no file under %s carries the higher-precedence pay-invoice copy", dir)
 	}
 }
 
-// A kind: marketplace target over a colliding filesystem registry renders the
-// lower-precedence copy, reports the drop, and counts as failed.
+// A kind: marketplace target over a filesystem registry whose two layers hold
+// copies of one ID renders the higher-precedence copy, names the overridden
+// copy on standard error, and does not fail.
 //
-// Spec: §13.11.3
-// Matrix: §6.10 (ingest.collision)
-func TestPublishing_MarketplaceTargetCollisionFails(t *testing.T) {
+// Spec: §4.6 (Same-ID copies), §13.11.3
+func TestPublishing_MarketplaceTargetRendersTheHigherCopy(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
-	reg := writeCollidingPublishRegistry(t)
+	reg := writeCopiesPublishRegistry(t)
 	remote := bareRemote(t)
 	ws := t.TempDir()
 	cfg := writeSyncConfigMarketplace(t, ws, reg, remote, "claude-code")
 
 	res := runPodium(t, "", gitEnv(), "sync", "--config", cfg)
-	if res.Exit != 1 {
-		t.Fatalf("sync --config exit=%d, want 1\nstdout=%s\nstderr=%s", res.Exit, res.Stdout, res.Stderr)
+	if res.Exit != 0 {
+		t.Fatalf("sync --config exit=%d, want 0\nstdout=%s\nstderr=%s", res.Exit, res.Stdout, res.Stderr)
 	}
-	for _, want := range []string{pubCollisionRejected, "target acme-agents:"} {
-		if !strings.Contains(res.Stderr, want) {
-			t.Errorf("stderr missing %q:\n%s", want, res.Stderr)
+	if !strings.Contains(res.Stderr, pubOverridden) {
+		t.Errorf("stderr missing %q:\n%s", pubOverridden, res.Stderr)
+	}
+	for _, unwanted := range []string{"rejected:", "target acme-agents:"} {
+		if strings.Contains(res.Stderr, unwanted) {
+			t.Errorf("stderr carries %q:\n%s", unwanted, res.Stderr)
 		}
 	}
-	assertTreeHoldsLowerCopy(t, filepath.Join(ws, "build", "acme-agents", "claude"))
+	assertTreeHoldsHigherCopy(t, filepath.Join(ws, "build", "acme-agents", "claude"))
 }
 
 // --config --check renders nothing for a kind: marketplace target, so it
-// composes no layers and reports no drop.
+// composes no layers and names no overridden copy.
 //
-// Spec: §13.11.3
-// Matrix: §6.10 (ingest.collision)
-func TestPublishing_CheckConfigMarketplaceCollisionSilent(t *testing.T) {
+// Spec: §4.6 (Same-ID copies), §13.11.3
+func TestPublishing_CheckConfigMarketplaceCopiesSilent(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
-	reg := writeCollidingPublishRegistry(t)
+	reg := writeCopiesPublishRegistry(t)
 	remote := bareRemote(t)
 	ws := t.TempDir()
 	cfg := writeSyncConfigMarketplace(t, ws, reg, remote, "claude-code")
@@ -1082,19 +1105,18 @@ func TestPublishing_CheckConfigMarketplaceCollisionSilent(t *testing.T) {
 	if res.Exit != 0 {
 		t.Fatalf("sync --config --check exit=%d, want 0\nstdout=%s\nstderr=%s", res.Exit, res.Stdout, res.Stderr)
 	}
-	if strings.Contains(res.Stderr, "rejected:") {
-		t.Errorf("--check reported a drop:\n%s", res.Stderr)
+	if strings.Contains(res.Stderr, "overridden:") || strings.Contains(res.Stderr, "rejected:") {
+		t.Errorf("--check composed the layers:\n%s", res.Stderr)
 	}
 }
 
 // A kind: marketplace target that drops an artifact runs its publish phase on
 // the rendered output and then counts as failed.
 //
-// Spec: §13.11.3
-// Matrix: §6.10 (ingest.collision)
-func TestPublishing_MarketplaceCollisionPublishesThenFails(t *testing.T) {
+// Spec: §4.6, §13.11.3
+func TestPublishing_MarketplaceDropPublishesThenFails(t *testing.T) {
 	t.Parallel()
-	reg := writeCollidingPublishRegistry(t)
+	reg := writeDroppingPublishRegistry(t)
 	ws := t.TempDir()
 	marker := filepath.Join(ws, "publish-ran")
 	cfg := writeSyncConfigMarketplaceMarker(t, ws, reg, marker)
@@ -1106,19 +1128,18 @@ func TestPublishing_MarketplaceCollisionPublishesThenFails(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Errorf("publish phase did not run before the failure (no marker): %v", err)
 	}
-	if !strings.Contains(res.Stderr, pubCollisionRejected) {
-		t.Errorf("stderr missing %q:\n%s", pubCollisionRejected, res.Stderr)
+	if !strings.Contains(res.Stderr, pubExtendsRejected) {
+		t.Errorf("stderr missing %q:\n%s", pubExtendsRejected, res.Stderr)
 	}
 }
 
 // A kind: workspace target with a workflow that drops an artifact runs its
 // publish phase on the materialized output and then counts as failed.
 //
-// Spec: §13.11.3
-// Matrix: §6.10 (ingest.collision)
-func TestPublishing_WorkspaceCollisionPublishesThenFails(t *testing.T) {
+// Spec: §4.6, §13.11.3
+func TestPublishing_WorkspaceDropPublishesThenFails(t *testing.T) {
 	t.Parallel()
-	reg := writeCollidingPublishRegistry(t)
+	reg := writeDroppingPublishRegistry(t)
 	ws := t.TempDir()
 	target := filepath.Join(ws, "out", "claude")
 	cfg := writeSyncConfigWorkspaceWorkflow(t, ws, reg, target, "")
@@ -1130,12 +1151,36 @@ func TestPublishing_WorkspaceCollisionPublishesThenFails(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ws, "publish-ran")); err != nil {
 		t.Errorf("publish phase did not run before the failure (no marker): %v", err)
 	}
-	for _, want := range []string{pubCollisionRejected, "target claude-workspace:"} {
+	for _, want := range []string{pubExtendsRejected, "target claude-workspace:"} {
 		if !strings.Contains(res.Stderr, want) {
 			t.Errorf("stderr missing %q:\n%s", want, res.Stderr)
 		}
 	}
-	assertTreeHoldsLowerCopy(t, target)
+}
+
+// A kind: workspace target with a workflow over two copies of one ID
+// materializes the higher-precedence copy, runs its publish phase, and does
+// not fail.
+//
+// Spec: §4.6 (Same-ID copies), §13.11.3
+func TestPublishing_WorkspaceCopiesPublishAndSucceed(t *testing.T) {
+	t.Parallel()
+	reg := writeCopiesPublishRegistry(t)
+	ws := t.TempDir()
+	target := filepath.Join(ws, "out", "claude")
+	cfg := writeSyncConfigWorkspaceWorkflow(t, ws, reg, target, "")
+
+	res := runPodium(t, "", nil, "sync", "--config", cfg)
+	if res.Exit != 0 {
+		t.Fatalf("sync --config exit=%d, want 0\nstdout=%s\nstderr=%s", res.Exit, res.Stdout, res.Stderr)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "publish-ran")); err != nil {
+		t.Errorf("publish phase did not run (no marker): %v", err)
+	}
+	if !strings.Contains(res.Stderr, pubOverridden) || strings.Contains(res.Stderr, "target claude-workspace:") {
+		t.Errorf("stderr = %s, want %q and no target failure", res.Stderr, pubOverridden)
+	}
+	assertTreeHoldsHigherCopy(t, target)
 }
 
 // writeSyncConfigMarketplaceMarker writes a sync.yaml whose kind: marketplace

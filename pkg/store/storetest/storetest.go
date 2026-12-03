@@ -80,15 +80,15 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("KeyMigrationsOnANewStore", func(t *testing.T) { keyMigrationsOnANewStore(t, factory(t)) })
 	t.Run("VectorRekeyWorkList", func(t *testing.T) { vectorRekeyWorkList(t, factory(t)) })
 	t.Run("ConcurrentIdenticalPuts", func(t *testing.T) { concurrentIdenticalPuts(t, factory(t)) })
+	t.Run("ConcurrentCopiesOfOneVersion", func(t *testing.T) { concurrentCopiesOfOneVersion(t, factory(t)) })
 	t.Run("ManifestPutsFollowTheClaim", func(t *testing.T) { manifestPutsFollowTheClaim(t, factory(t)) })
 	t.Run("RegistrationTombstonesEarlierRows", func(t *testing.T) { registrationTombstonesEarlierRows(t, factory(t)) })
 	t.Run("DomainRecordLifecycle", func(t *testing.T) { domainRecordLifecycle(t, factory(t)) })
 	t.Run("DomainRecordsAnEarlierReleaseLeft", func(t *testing.T) { domainRecordsAnEarlierReleaseLeft(t, factory(t)) })
 	t.Run("EdgesFollowTheirArtifact", func(t *testing.T) { edgesFollowTheirArtifact(t, factory(t)) })
 	t.Run("AttestationStorage", func(t *testing.T) { attestationStorage(t, factory(t)) })
-	t.Run("TakeArtifact", func(t *testing.T) { takeArtifact(t, factory(t)) })
-	t.Run("TakeoverFollowsTheClaim", func(t *testing.T) { takeoverFollowsTheClaim(t, factory(t)) })
 	t.Run("AttestationLinksBoundToLayerRows", func(t *testing.T) { attestationLinksBoundToLayerRows(t, factory(t)) })
+	t.Run("AttestationLinksOfCopies", func(t *testing.T) { attestationLinksOfCopies(t, factory(t)) })
 	t.Run("LayerConfigDelete", func(t *testing.T) { layerConfigDelete(t, factory(t)) })
 	t.Run("LayerVisibilityEntries", func(t *testing.T) { layerVisibilityEntries(t, factory(t)) })
 	t.Run("DeprecatedAtStampedAndPurged", func(t *testing.T) { deprecatedAtStampedAndPurged(t, factory(t)) })
@@ -1205,12 +1205,14 @@ func layerDeletionPurgedAfterWindow(t *testing.T, s store.Store) {
 	}
 }
 
-// Spec: §7.3.1 (Removed artifacts), §8.4 — SoftDeleteArtifacts tombstones
-// the named artifacts' live rows in one layer and leaves other layers' rows
-// served; the same bytes put again by that layer restore a row, a put of the
-// same bytes from another layer is an immutability violation that leaves it
-// tombstoned, and a different hash is an immutability violation; the retention sweep removes a row tombstoned before the
-// cutoff in a live layer and keeps a recent one.
+// Spec: §7.3.1 (Removed artifacts), §8.4, §4.6 (Same-ID copies) —
+// SoftDeleteArtifacts tombstones the named artifacts' live rows in one layer
+// and leaves other layers' rows served; the same bytes put again by that
+// layer restore a row, a put of the same bytes from another layer stores that
+// layer's own copy and leaves the tombstoned row as it is, and a different
+// hash in the tombstoning layer is an immutability violation; the retention
+// sweep removes a row tombstoned before the cutoff in a live layer, after
+// which the layer stores other bytes under the freed version.
 func removedArtifactLifecycle(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1243,8 +1245,10 @@ func removedArtifactLifecycle(t *testing.T, s store.Store) {
 
 	foreign := gone
 	foreign.Layer = "M"
-	got = append(got, fmt.Sprint(errors.Is(s.PutManifest(ctx, foreign), store.ErrImmutableViolation)), served())
-	got = append(got, fmt.Sprint(errors.Is(s.PutManifest(ctx, manifestRec("t", "ops/gone", "1.0.0", "changed")), store.ErrImmutableViolation)))
+	got = append(got, fmt.Sprint(s.PutManifest(ctx, foreign)), served())
+	changed := manifestRec("t", "ops/gone", "1.0.0", "changed")
+	changed.Layer = "L"
+	got = append(got, fmt.Sprint(errors.Is(s.PutManifest(ctx, changed), store.ErrImmutableViolation)))
 	got = append(got, fmt.Sprint(s.PutManifest(ctx, gone)), served())
 
 	old := time.Now().UTC().Add(-40 * 24 * time.Hour)
@@ -1252,18 +1256,20 @@ func removedArtifactLifecycle(t *testing.T, s store.Store) {
 	_, err := PurgeExpired(ctx, s, time.Now().UTC().Add(-30*24*time.Hour))
 	must(t, err)
 	_, keptErr := s.GetManifest(ctx, "t", "L", "ops/kept", "1.0.0")
-	got = append(got, fmt.Sprint(errors.Is(keptErr, store.ErrNotFound)), fmt.Sprint(s.PutManifest(ctx, manifestRec("t", "ops/kept", "1.0.0", "fresh"))))
+	fresh := manifestRec("t", "ops/kept", "1.0.0", "fresh")
+	fresh.Layer = "L"
+	got = append(got, fmt.Sprint(errors.Is(keptErr, store.ErrNotFound)), fmt.Sprint(s.PutManifest(ctx, fresh)))
 	all, err := s.ListManifestsIncludingDeleted(ctx, "t")
 	must(t, err)
 	got = append(got, fmt.Sprint(len(all)))
 
 	want := []string{
 		"ops/kept@1.0.0/L,ops/other@1.0.0/M",
-		"true", "ops/kept@1.0.0/L,ops/other@1.0.0/M",
+		"<nil>", "ops/gone@1.0.0/M,ops/kept@1.0.0/L,ops/other@1.0.0/M",
 		"true",
-		"<nil>", "ops/gone@1.0.0/L,ops/kept@1.0.0/L,ops/other@1.0.0/M",
+		"<nil>", "ops/gone@1.0.0/L,ops/gone@1.0.0/M,ops/kept@1.0.0/L,ops/other@1.0.0/M",
 		"true", "<nil>",
-		"4",
+		"5",
 	}
 	if strings.Join(got, " | ") != strings.Join(want, " | ") {
 		t.Errorf("removed-artifact lifecycle:\n got  %q\n want %q", got, want)

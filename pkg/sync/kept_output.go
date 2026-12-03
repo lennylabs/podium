@@ -64,7 +64,7 @@ type keepRun struct {
 // lock records it, and the run resolved no other copy
 // of it: a lower-precedence layer or the workspace overlay can still
 // contribute the ID, and that copy is then materialized and reconciled as
-// usual. A collision, no-inheritance, or removed-type drop keeps nothing,
+// usual. A no-inheritance or removed-type drop keeps nothing,
 // because each reflects a lasting choice in the source, and an artifact the
 // lock does not record gets no files.
 //

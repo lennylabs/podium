@@ -157,7 +157,7 @@ func TestLayerKeys_NewPostgresStoreStartsWriteOnlyRecords(t *testing.T) {
 		stopProc(s.cmd)
 	}
 	got := lkRecords(t, dsn)
-	want := fmt.Sprintf("[layer-keys-1/%[1]s layer-keys-1/public vector-keys-1/%[1]s vector-keys-1/key]", lcDefaultOrgID())
+	want := fmt.Sprintf("[layer-copies-1/%[1]s layer-copies-1/public layer-keys-1/%[1]s layer-keys-1/public vector-keys-1/%[1]s vector-keys-1/key]", lcDefaultOrgID())
 	if got != want {
 		t.Errorf("records after two concurrent starts = %s, want %s", got, want)
 	}
@@ -192,7 +192,7 @@ func TestLayerKeys_StoreFromANewerReleaseIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pg.SetDataMigrationApplied(context.Background(), "layer-copies-1", true); err != nil {
+	if err := pg.SetDataMigrationApplied(context.Background(), "layer-copies-2", true); err != nil {
 		t.Fatal(err)
 	}
 	_ = pg.Close()
@@ -213,13 +213,13 @@ func TestLayerKeys_StoreFromANewerReleaseIsRefused(t *testing.T) {
 	for _, name := range names {
 		r := runs[name]
 		out := r.Stdout + r.Stderr
-		if r.Exit == 0 || !strings.Contains(out, "config.store_from_newer_release") || !strings.Contains(out, "layer-copies-1") ||
+		if r.Exit == 0 || !strings.Contains(out, "config.store_from_newer_release") || !strings.Contains(out, "layer-copies-2") ||
 			!strings.Contains(out, "restore the backup") {
-			t.Errorf("%s exit=%d, want config.store_from_newer_release naming layer-copies-1 and the restore\n%s", name, r.Exit, out)
+			t.Errorf("%s exit=%d, want config.store_from_newer_release naming layer-copies-2 and the restore\n%s", name, r.Exit, out)
 		}
 	}
-	if got := lkRecords(t, dsn); got != "[layer-copies-1]" {
-		t.Errorf("records after the refusals = %s, want only layer-copies-1", got)
+	if got := lkRecords(t, dsn); got != "[layer-copies-2]" {
+		t.Errorf("records after the refusals = %s, want only layer-copies-2", got)
 	}
 }
 
@@ -263,7 +263,7 @@ func TestLayerKeys_MigrateToStandardFrom070Source(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("[layer-keys-1/%[1]s layer-keys-1/public vector-keys-1/%[1]s vector-keys-1/key]", lcDefaultOrgID())
+	want := fmt.Sprintf("[layer-copies-1/%[1]s layer-copies-1/public layer-keys-1/%[1]s layer-keys-1/public vector-keys-1/%[1]s vector-keys-1/key]", lcDefaultOrgID())
 	if got := lkRecords(t, dsn); got != want || len(rows) == 0 {
 		t.Errorf("target records %s with %d team-finance rows, want %s and the source's rows under their layer", got, len(rows), want)
 	}

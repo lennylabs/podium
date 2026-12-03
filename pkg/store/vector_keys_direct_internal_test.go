@@ -30,7 +30,7 @@ func TestVectorKeys_PartStepFailuresAreReported(t *testing.T) {
 	closed := openTestSQLite(t)
 	_ = closed.Close()
 	_, _, steps["record begin"] = closed.runRecordPart(ctx, KeyPart{Record: "x"}, true, false, nil)
-	_, steps["capture read"] = closed.vectorKeysChanges(ctx, VectorKeyTarget{}, false)
+	_, steps["capture read"] = closed.vectorKeysChanges(ctx, VectorKeyTarget{}, false, false)
 
 	s := openTestSQLite(t)
 	work := func(keyTx) ([]string, error) { return []string{"change"}, nil }
@@ -51,10 +51,10 @@ func TestVectorKeys_PartStepFailuresAreReported(t *testing.T) {
 	steps["hook"] = finish(true, false)
 	keyPartHook = nil
 	steps["commit"] = finish(true, true)
-	_, steps["separate begin"] = s.runSeparateTable(ctx, KeyPart{Record: "x"}, true, VectorTable{Migrator: &scriptedKeys{failBegin: true}})
-	_, steps["separate commit"] = s.runSeparateTable(ctx, KeyPart{Record: "x"}, true, VectorTable{Migrator: &scriptedKeys{failCommit: true}})
-	_, _, steps["shared begin"] = s.runSharedPart(ctx, KeyPart{Record: "x"}, true, false, VectorTable{Migrator: &scriptedKeys{failBegin: true}}, nil)
-	_, steps["table check"] = s.tableChanges(ctx, VectorTable{Migrator: &scriptedKeys{failBegin: true}})
+	_, steps["separate begin"] = s.runSeparateTable(ctx, KeyPart{Record: "x"}, true, false, VectorTable{Migrator: &scriptedKeys{failBegin: true}})
+	_, steps["separate commit"] = s.runSeparateTable(ctx, KeyPart{Record: "x"}, true, false, VectorTable{Migrator: &scriptedKeys{failCommit: true}})
+	_, _, steps["shared begin"] = s.runSharedPart(ctx, KeyPart{Record: "x"}, true, false, false, VectorTable{Migrator: &scriptedKeys{failBegin: true}}, nil)
+	_, steps["table check"] = s.tableChanges(ctx, VectorTable{Migrator: &scriptedKeys{failBegin: true}}, false)
 	if _, err := s.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
@@ -73,11 +73,11 @@ func TestVectorKeys_PartStepFailuresAreReported(t *testing.T) {
 	p := openPG(t, pgDatabase(t, "postgres-main.sql"))
 	tenant := pgKeyPart{record: "vector-keys-1/acme", ident: "org_acme", tenantID: "acme"}
 	pgSteps := map[string]error{}
-	_, pgSteps["table begin"] = pgTableChanges(ctx, &scriptedKeys{failBegin: true}, faultable(p.db), tenant, nil)
-	_, pgSteps["rows read"] = pgTableChanges(ctx, &scriptedKeys{tenants: []string{"no-schema"}, failRows: true}, faultable(p.db), pgKeyPart{record: vectorKeysKeyRecord}, nil)
-	_, pgSteps["table run"] = p.runPgTable(ctx, KeyPart{Record: tenant.record}, tenant, true, VectorTable{Migrator: &scriptedKeys{failBegin: true}}, nil)
+	_, pgSteps["table begin"] = pgTableChanges(ctx, &scriptedKeys{failBegin: true}, faultable(p.db), tenant, nil, false)
+	_, pgSteps["rows read"] = pgTableChanges(ctx, &scriptedKeys{tenants: []string{"no-schema"}, failRows: true}, faultable(p.db), pgKeyPart{record: vectorKeysKeyRecord}, nil, false)
+	_, pgSteps["table run"] = p.runPgTable(ctx, KeyPart{Record: tenant.record}, tenant, true, false, VectorTable{Migrator: &scriptedKeys{failBegin: true}}, nil)
 	_ = p.Close()
-	_, pgSteps["capture read"] = p.pgVectorKeysChanges(ctx, tenant, VectorKeyTarget{}, nil)
+	_, pgSteps["capture read"] = p.pgVectorKeysChanges(ctx, tenant, VectorKeyTarget{}, nil, false)
 	_, _, pgSteps["record begin"] = p.runPgRecordPart(ctx, KeyPart{Record: "x"}, true, false, nil)
 	pgOrder := []string{"table begin", "rows read", "table run", "capture read", "record begin"}
 	want = ""

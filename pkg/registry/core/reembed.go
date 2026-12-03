@@ -222,9 +222,9 @@ func (r *Registry) emitReembedProgress(ctx context.Context, done, total int, mod
 
 // ReembedOne re-embeds a single (artifact_id, version). Used by the
 // `podium admin reembed --artifact <id>` path. The request names no layer, so
-// it re-embeds the live row of the version in whichever layer holds it, which
-// the transitional unique index of the per-layer keys keeps to one row
-// (§13.4 Key migrations).
+// it re-embeds the live row of the version in every layer that holds a copy
+// of it, each under its own per-layer key (§4.6 Same-ID copies, §4.7 Vector
+// keys). It stops at the first copy whose embedding fails.
 func (r *Registry) ReembedOne(ctx context.Context, artifactID, version string) error {
 	if !r.vectorSearchActive() {
 		return ErrReembedUnavailable
@@ -233,12 +233,20 @@ func (r *Registry) ReembedOne(ctx context.Context, artifactID, version string) e
 	if err != nil {
 		return fmt.Errorf("reembed: get manifest: %w", err)
 	}
+	found := false
 	for _, m := range rows {
-		if m.ArtifactID == artifactID && m.Version == version {
-			return r.embedAndUpsert(ctx, m)
+		if m.ArtifactID != artifactID || m.Version != version {
+			continue
+		}
+		found = true
+		if err := r.embedAndUpsert(ctx, m); err != nil {
+			return err
 		}
 	}
-	return fmt.Errorf("reembed: get manifest: %w", store.ErrNotFound)
+	if !found {
+		return fmt.Errorf("reembed: get manifest: %w", store.ErrNotFound)
+	}
+	return nil
 }
 
 // RewriteServedVectors writes again, in tenantID, the vector of each version

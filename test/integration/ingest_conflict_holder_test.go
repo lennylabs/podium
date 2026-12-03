@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/lennylabs/podium/pkg/layer"
 )
 
 // lcHash returns the content hash of the row of id@version, soft-deleted
@@ -27,40 +25,40 @@ func lcHash(t *testing.T, f *lcFixture, id, version string) string {
 	return ""
 }
 
-// Spec: §7.3.1 (A version another layer holds, Removed artifacts), §4.6
-// (Collisions, Rejection) — an ingest whose version a removed row of a layer
-// the caller cannot see holds is answered with the collision rejection a
-// served row gets. The response carries no conflict, no old_hash, no removed
-// member, and no content hash of the hidden row, with different bytes and
-// with the hidden row's own bytes.
-func TestIngestConflict_OtherLayerRemovedVersionReadsAsCollision(t *testing.T) {
+// Spec: §7.3.1 (Rows of other layers, Removed artifacts), §4.6 (Same-ID
+// copies) — an ingest of a version that a removed row of a layer the caller
+// cannot see holds stores the caller's own copy, with different bytes and
+// with the hidden row's own bytes. The response carries no rejection, no
+// conflict, no old_hash, no removed member, and no content hash of the
+// hidden row.
+func TestIngestConflict_OtherLayerRemovedVersionIsAnotherCopy(t *testing.T) {
 	payroll := rcArtifact("agent", "1.0.0", "", "tags: [layoffs]\n")
-	for name, st := range lcStores(t) {
-		t.Run(name, func(t *testing.T) {
-			f := lcSetup(t, st)
-			f.reingest(t, "fin", lcRoot, map[string]string{"finance/payroll": payroll, "fin/keep": rcArtifact("agent", "1.0.0", "", "")})
-			hidden := lcHash(t, f, "finance/payroll", "1.0.0")
-			if res, body := f.reingest(t, "fin", lcRoot, map[string]string{"fin/keep": rcArtifact("agent", "1.0.0", "", "")}); len(res.Removed) != 1 {
-				t.Fatalf("fin cycle = %s, want finance/payroll removed", body)
-			}
-			for label, src := range map[string]string{"other bytes": rcArtifact("agent", "1.0.0", "", ""), "same bytes": payroll} {
+	for _, label := range []string{"other bytes", "same bytes"} {
+		src := map[string]string{"other bytes": rcArtifact("agent", "1.0.0", "", ""), "same bytes": payroll}[label]
+		for name, st := range lcStores(t) {
+			t.Run(label+"/"+name, func(t *testing.T) {
+				f := lcSetup(t, st)
+				f.reingest(t, "fin", lcRoot, map[string]string{"finance/payroll": payroll, "fin/keep": rcArtifact("agent", "1.0.0", "", "")})
+				hidden := lcHash(t, f, "finance/payroll", "1.0.0")
+				if res, body := f.reingest(t, "fin", lcRoot, map[string]string{"fin/keep": rcArtifact("agent", "1.0.0", "", "")}); len(res.Removed) != 1 {
+					t.Fatalf("fin cycle = %s, want finance/payroll removed", body)
+				}
 				res, body := f.reingest(t, "bob-notes", lcBob, map[string]string{"finance/payroll": src})
-				want := layer.Collision{ArtifactID: "finance/payroll"}.Reason()
-				if len(res.Rejected) != 1 || res.Rejected[0].Code != "ingest.collision" || res.Rejected[0].Reason != want || res.Rejected[0].Details != nil {
-					t.Errorf("%s: bob's cycle = %s, want only the collision rejection", label, body)
+				if len(res.Rejected) != 0 || res.Accepted != 1 {
+					t.Errorf("bob's cycle = %s, want finance/payroll stored as bob's copy", body)
 				}
 				for _, leak := range []string{hidden, "old_hash", `"removed":true`, "immutable_violation"} {
 					if strings.Contains(body, leak) {
-						t.Errorf("%s: bob's response carries %q: %s", label, leak, body)
+						t.Errorf("bob's response carries %q: %s", leak, body)
 					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
 
-// Spec: §7.3.1 (A version another layer holds, Removed artifacts) — a
-// version the ingesting layer itself removed is still a same-version conflict
+// Spec: §7.3.1 (Rows of other layers, Removed artifacts) — a version the
+// ingesting layer itself removed is still a same-version conflict
 // that reports the layer's own row: its old_hash and removed: true.
 func TestIngestConflict_OwnRemovedVersionKeepsTheConflict(t *testing.T) {
 	for name, st := range lcStores(t) {

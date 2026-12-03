@@ -110,8 +110,8 @@ func (s *Memory) PurgeExpiredArtifactRemovals(_ context.Context, tenantID string
 	}
 	n := 0
 	for _, v := range rows.Versions {
-		key := mkey(tenantID, v.ArtifactID, v.Version)
-		if rec, ok := s.manifests[key]; ok && rec.Layer == v.Layer && rec.DeletedAt != nil && !unregistered(v.Layer) {
+		key := mkey(tenantID, v.Layer, v.ArtifactID, v.Version)
+		if rec, ok := s.manifests[key]; ok && rec.DeletedAt != nil && !unregistered(v.Layer) {
 			delete(s.manifests, key)
 			s.deleteRekeyKeyLocked(vectorRekeyKey{tenantID, v.Layer, v.ArtifactID, v.Version})
 			n++

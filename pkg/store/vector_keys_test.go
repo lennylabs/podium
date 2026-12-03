@@ -188,7 +188,7 @@ func TestVectorKeys_SQLiteFrom070(t *testing.T) {
 	got := fmt.Sprintf("refused=%v unchanged=%v err=%v\nchanges=%v\nrows=%s\nkey=%v records=%s\nagain=%d %v",
 		errors.Is(refused, ErrLayerKeysMigrationRequired), unchanged, err,
 		vk.Changes, vkRows(t, v.DB(), "vec_index"), vkKeyChanges(t, v), strings.Join(sqliteRecords(t, s), ","), len(again.Parts), againErr)
-	want := fmt.Sprintf("refused=true unchanged=true err=<nil>\nchanges=[%s: vector layers (4 assigned, 3 deleted) vec_index key vector_rekey entries]\nrows=%s\nkey=[] records=layer-keys-1,vector-keys-1\nagain=0 <nil>",
+	want := fmt.Sprintf("refused=true unchanged=true err=<nil>\nchanges=[%s: vector layers (4 assigned, 3 deleted) vec_index key transitional index vector_rekey entries]\nrows=%s\nkey=[] records=layer-copies-1,layer-keys-1,vector-keys-1\nagain=0 <nil>",
 		tenant, vkWant(t, s.db, `?`, "manifests", tenant))
 	if got != want {
 		t.Errorf("vector-keys-1 on the 0.7.0 SQLite store:\n%s\nwant:\n%s", got, want)
@@ -228,8 +228,10 @@ func TestVectorKeys_SQLiteRefusedAndKilledRunResumes(t *testing.T) {
 	if _, err := s.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDataMigrationApplied(ctx, KeyMigrationVectorKeys, false); err != nil {
-		t.Fatal(err)
+	for _, m := range []string{KeyMigrationVectorKeys, KeyMigrationLayerCopies} {
+		if err := s.SetDataMigrationApplied(ctx, m, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const tenant = "c9339ace-3628-5d75-9fce-9131b6e93305"
 	v := sqliteOldVectors(t, path, vkSeeds(tenant))
@@ -250,7 +252,7 @@ func TestVectorKeys_SQLiteRefusedAndKilledRunResumes(t *testing.T) {
 	_, resumed := s.MigrateKeys(ctx, true, target)
 	got := fmt.Sprintf("refused=%v killed=%v unchanged=%v resumed=%v rows=%s records=%v", refusedVK, killed, afterKill, resumed,
 		vkRows(t, v.DB(), "vec_index"), sqliteRecords(t, s))
-	want := fmt.Sprintf("refused=true killed=killed unchanged=true resumed=<nil> rows=%s records=[layer-keys-1 vector-keys-1]",
+	want := fmt.Sprintf("refused=true killed=killed unchanged=true resumed=<nil> rows=%s records=[layer-copies-1 layer-keys-1 vector-keys-1]",
 		vkWant(t, s.db, `?`, "manifests", tenant))
 	if got != want {
 		t.Errorf("refused and killed runs:\n%s\nwant:\n%s", got, want)
@@ -281,8 +283,10 @@ func TestVectorKeys_SQLiteManagedCapture(t *testing.T) {
 	if _, err := s.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetDataMigrationApplied(ctx, KeyMigrationVectorKeys, false); err != nil {
-		t.Fatal(err)
+	for _, m := range []string{KeyMigrationVectorKeys, KeyMigrationLayerCopies} {
+		if err := s.SetDataMigrationApplied(ctx, m, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := s.db.Exec(`DELETE FROM vector_rekey`); err != nil {
 		t.Fatal(err)
@@ -301,7 +305,7 @@ func TestVectorKeys_SQLiteManagedCapture(t *testing.T) {
 	}
 	got := fmt.Sprintf("refused=%v none=%d report=%v err=%v entries=%d of %d manifest rows domain=%v %v",
 		errors.Is(refused, ErrLayerKeysMigrationRequired), len(none), report.Parts, err, len(entries), manifests, domain, lerr)
-	want := fmt.Sprintf("refused=true none=0 report=[{vector-keys-1 [vector_rekey entries]}] err=<nil> entries=%d of %d manifest rows domain=false <nil>",
+	want := fmt.Sprintf("refused=true none=0 report=[{vector-keys-1 [vector_rekey entries]} {layer-copies-1 []}] err=<nil> entries=%d of %d manifest rows domain=false <nil>",
 		manifests, manifests)
 	if got != want || manifests == 0 {
 		t.Errorf("managed capture:\n%s\nwant:\n%s", got, want)
@@ -328,7 +332,8 @@ func TestVectorKeys_PostgresFrom070(t *testing.T) {
 	got := fmt.Sprintf("refused=%v err=%v\nran=%s\nrows=%s\nkey=%v\nagain=%d %v",
 		errors.Is(refused, ErrLayerKeysMigrationRequired), err, strings.Join(ran[2:], " "), vkRows(t, v.DB(), "vec_artifacts"),
 		vkKeyChanges(t, v), len(again.Parts), againErr)
-	want := fmt.Sprintf("refused=true err=<nil>\nran=vector-keys-1/%[1]s[vector layers (4 assigned, 3 deleted) vector_rekey entries] vector-keys-1/key[vec_artifacts key]\nrows=%[2]s\nkey=[]\nagain=0 <nil>",
+	want := fmt.Sprintf("refused=true err=<nil>\nran=vector-keys-1/%[1]s[vector layers (4 assigned, 3 deleted) vector_rekey entries] vector-keys-1/key[vec_artifacts key transitional index] "+
+		"layer-copies-1/%[1]s[\"org_%[1]s\".uq_manifests_artifact_version] layer-copies-1/public[vector transitional index public.uq_vector_pending_artifact_version]\nrows=%[2]s\nkey=[]\nagain=0 <nil>",
 		tenant, vkWant(t, p.db, `$`, `"org_`+tenant+`".manifests`, tenant))
 	if got != want {
 		t.Errorf("vector-keys-1 on the 0.7.0 Postgres store:\n%s\nwant:\n%s", got, want)
@@ -382,7 +387,7 @@ func TestVectorKeys_PostgresKilledAndConcurrentRunsOnASeparateVectorDatabase(t *
 		vkRows(t, v.DB(), "vec_artifacts"), vkKeyChanges(t, v), pgForm(t, p))
 	want := "killed=killed after kill=acme org-defaults/finance/ap/pay-invoice@1.0.0,globex /ghost@1.0.0\n" +
 		"runs=<nil>\nrows=acme org-defaults/finance/ap/pay-invoice@1.0.0 key=[]\n" +
-		"form=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] records=[layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
+		"form=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] transitional=[] records=[layer-copies-1/acme,layer-copies-1/globex,layer-copies-1/public,layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]"
 	if got != want {
 		t.Errorf("killed and concurrent runs:\n%s\nwant:\n%s", got, want)
 	}
@@ -430,7 +435,7 @@ func TestVectorKeys_UnavailableBackendRecordsNothing(t *testing.T) {
 	_, skipErr := s.MigrateKeys(ctx, false, down)
 	var refusal *VectorUnavailableError
 	got := fmt.Sprintf("%v|%v|%v|%v|%v %v", sqliteErr, errors.As(sqliteCheck, &refusal), records, sqliteRecords(t, s), recordErr, skipErr)
-	want := "store: vector-keys-1: pgvector: connection refused|true|[]|[layer-keys-1 vector-keys-1]|<nil> <nil>"
+	want := "store: vector-keys-1: pgvector: connection refused|true|[]|[layer-copies-1 layer-keys-1 vector-keys-1]|<nil> <nil>"
 	if got != want {
 		t.Errorf("SQLite: %s, want %s", got, want)
 	}

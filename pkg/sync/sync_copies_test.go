@@ -13,13 +13,14 @@ import (
 
 	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 )
 
-// These tests pin the filesystem-source outcome of a cross-layer collision on
+// These tests pin the filesystem-source outcome of two copies of one ID on
 // each pkg/sync entry point: Run, Render, and Override. Two registry-side
 // layers contribute shared/note, and team-shared also contributes
-// shared/other. The composition drops the higher (personal) copy, keeps the
-// team-shared copy, and materializes the rest.
+// shared/other. The composition keeps the higher (personal) copy, reports the
+// team-shared copy as overridden, drops nothing, and materializes the rest.
 
 const (
 	collisionID      = "shared/note"
@@ -42,7 +43,8 @@ func collisionSkill(dir, name, marker, extends string) []testharness.WriteTreeOp
 	}
 }
 
-// collisionRegistry returns a fresh two-layer colliding registry.
+// collisionRegistry returns a fresh two-layer registry whose layers hold two
+// copies of shared/note.
 func collisionRegistry(t *testing.T) string {
 	t.Helper()
 	reg := t.TempDir()
@@ -57,25 +59,17 @@ func collisionRegistry(t *testing.T) string {
 	return reg
 }
 
-// assertOneCollision fails unless dropped holds exactly one ingest.collision
-// drop of shared/note whose reason names the rename-or-remove remedy, carries
-// no extends: wording, and omits the kept layer. A drop carries no layer, so
-// each caller pins which copy was dropped through the copy it materializes.
-func assertOneCollision(t *testing.T, dropped []layer.Drop) {
+// assertOneShadow fails unless the composition dropped nothing and reports
+// exactly one overridden copy: team-shared's copy of shared/note, which the
+// personal copy overrides.
+func assertOneShadow(t *testing.T, dropped []layer.Drop, shadowed []filesystem.Shadow) {
 	t.Helper()
-	if len(dropped) != 1 {
-		t.Fatalf("Dropped = %+v, want exactly one collision", dropped)
+	if len(dropped) != 0 {
+		t.Errorf("Dropped = %+v, want none", dropped)
 	}
-	got := dropped[0]
-	want := layer.Collision{ArtifactID: collisionID, Layer: "personal", ExistingLayer: "team-shared"}.Drop()
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Dropped[0] = %+v, want %+v", got, want)
-	}
-	if !strings.Contains(got.Reason, "rename") || strings.Contains(got.Reason, "extends") {
-		t.Errorf("Reason = %q, want the rename-or-remove remedy with no extends: wording", got.Reason)
-	}
-	if strings.Contains(got.Reason, "team-shared") {
-		t.Errorf("Reason = %q names the kept layer", got.Reason)
+	want := []filesystem.Shadow{{ArtifactID: collisionID, Layer: "personal", Overridden: "team-shared"}}
+	if !reflect.DeepEqual(shadowed, want) {
+		t.Errorf("Shadowed = %+v, want %+v", shadowed, want)
 	}
 }
 
@@ -115,12 +109,12 @@ func lockLayers(t *testing.T, target string) map[string]string {
 	return out
 }
 
-// Spec: §4.6
+// Spec: §4.6 (Same-ID copies)
 // Spec: §13.11.3
-// Matrix: §6.10 (ingest.collision)
-// A filesystem-source sync drops the higher-precedence copy of a collision, keeps the lower copy, materializes every other artifact, and
-// writes a lock that omits the dropped copy.
-func TestRun_FilesystemCollisionDropsAndContinues(t *testing.T) {
+// A filesystem-source sync keeps the copy of the highest-precedence layer
+// that holds an ID, reports the overridden copy, drops nothing, materializes
+// every other artifact, and records the kept copy's layer in the lock.
+func TestRun_FilesystemCopiesKeepTheHigherLayer(t *testing.T) {
 	t.Parallel()
 	reg := collisionRegistry(t)
 	target := t.TempDir()
@@ -129,12 +123,12 @@ func TestRun_FilesystemCollisionDropsAndContinues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	assertOneCollision(t, res.Dropped)
+	assertOneShadow(t, res.Dropped, res.Shadowed)
 
 	tree := testharness.ReadTree(t, target)
 	note := tree[collisionID+"/SKILL.md"]
-	if !strings.Contains(note, "from-base body") || strings.Contains(note, "from-personal") {
-		t.Errorf("%s/SKILL.md = %q, want the team-shared copy", collisionID, note)
+	if !strings.Contains(note, "from-personal body") || strings.Contains(note, "from-base") {
+		t.Errorf("%s/SKILL.md = %q, want the personal copy", collisionID, note)
 	}
 	if _, ok := tree[collisionOtherID+"/SKILL.md"]; !ok {
 		t.Errorf("%s not materialized; tree keys:\n%s", collisionOtherID, sortedTreeKeys(tree))
@@ -143,16 +137,16 @@ func TestRun_FilesystemCollisionDropsAndContinues(t *testing.T) {
 	if got, want := lockIDs(t, target), []string{collisionID, collisionOtherID}; !equalStrings(got, want) {
 		t.Errorf("lock IDs = %v, want %v", got, want)
 	}
-	if layer := lockLayers(t, target)[collisionID]; layer != "team-shared" {
-		t.Errorf("lock layer for %s = %q, want team-shared (the dropped copy is personal)", collisionID, layer)
+	if layer := lockLayers(t, target)[collisionID]; layer != "personal" {
+		t.Errorf("lock layer for %s = %q, want personal (the overridden copy is team-shared)", collisionID, layer)
 	}
 }
 
-// Spec: §4.6
+// Spec: §4.6 (Same-ID copies)
 // Spec: §13.11.3
-// Matrix: §6.10 (ingest.collision)
-// A dry run reports the same drop and writes neither the target nor the lock.
-func TestRun_FilesystemCollisionDryRunWritesNothing(t *testing.T) {
+// A dry run reports the same overridden copy and writes neither the target
+// nor the lock.
+func TestRun_FilesystemCopiesDryRunWritesNothing(t *testing.T) {
 	t.Parallel()
 	reg := collisionRegistry(t)
 	target := filepath.Join(t.TempDir(), "target")
@@ -161,7 +155,7 @@ func TestRun_FilesystemCollisionDryRunWritesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	assertOneCollision(t, res.Dropped)
+	assertOneShadow(t, res.Dropped, res.Shadowed)
 	if _, err := os.Stat(target); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("dry run created the target directory (stat err = %v)", err)
 	}
@@ -211,12 +205,11 @@ func TestRun_FilesystemExtendsDeclarationDropped(t *testing.T) {
 	}
 }
 
-// Spec: §4.6
+// Spec: §4.6 (Same-ID copies)
 // Spec: §13.11.3
-// Matrix: §6.10 (ingest.collision)
-// A marketplace render over a filesystem source composes through FetchRecords
-// and reports the same drop on RenderResult.Dropped, rendering the kept copy.
-func TestRender_FilesystemCollisionReportsDropped(t *testing.T) {
+// A marketplace render over a filesystem source reports the same overridden
+// copy on RenderResult.Shadowed and renders the kept copy.
+func TestRender_FilesystemCopiesReportShadowed(t *testing.T) {
 	t.Parallel()
 	reg := collisionRegistry(t)
 	workdir := t.TempDir()
@@ -231,27 +224,26 @@ func TestRender_FilesystemCollisionReportsDropped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	assertOneCollision(t, res.Dropped)
+	assertOneShadow(t, res.Dropped, res.Shadowed)
 
 	tree := testharness.ReadTree(t, workdir)
 	note := tree["codex/shared-pack/skills/note/SKILL.md"]
-	if !strings.Contains(note, "from-base body") {
-		t.Errorf("rendered note = %q, want the team-shared copy; tree keys:\n%s", note, sortedTreeKeys(tree))
+	if !strings.Contains(note, "from-personal body") {
+		t.Errorf("rendered note = %q, want the personal copy; tree keys:\n%s", note, sortedTreeKeys(tree))
 	}
 	if _, ok := tree["codex/shared-pack/skills/other/SKILL.md"]; !ok {
 		t.Errorf("other not rendered; tree keys:\n%s", sortedTreeKeys(tree))
 	}
 }
 
-// Spec: §4.6
+// Spec: §4.6 (Same-ID copies)
 // Spec: §13.11.3
-// Matrix: §6.10 (ingest.collision)
-// An override that re-materializes reports the drops of that composition, and
-// the drop does not roll back the toggle. The first sync narrows the scope to
-// the colliding ID, so adding shared/other is a real toggle rather than the
-// §7.5.5 redundant-add no-op. A dry-run override composes nothing and reports
-// no drop.
-func TestOverride_FilesystemCollisionReportsDropped(t *testing.T) {
+// An override that re-materializes reports the overridden copies of that
+// composition and keeps the toggle. The first sync narrows the scope to the
+// ID that two layers hold, so adding shared/other is a real toggle rather
+// than the §7.5.5 redundant-add no-op. A dry-run override composes nothing
+// and reports no overridden copy.
+func TestOverride_FilesystemCopiesReportShadowed(t *testing.T) {
 	t.Parallel()
 	reg := collisionRegistry(t)
 	target := t.TempDir()
@@ -264,7 +256,7 @@ func TestOverride_FilesystemCollisionReportsDropped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	assertOneCollision(t, first.Dropped)
+	assertOneShadow(t, first.Dropped, first.Shadowed)
 	if got := lockIDs(t, target); !equalStrings(got, []string{collisionID}) {
 		t.Fatalf("first sync lock IDs = %v, want only %s", got, collisionID)
 	}
@@ -278,8 +270,8 @@ func TestOverride_FilesystemCollisionReportsDropped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Override (dry run): %v", err)
 	}
-	if dry.Dropped != nil {
-		t.Errorf("dry-run Dropped = %+v, want nil", dry.Dropped)
+	if dry.Dropped != nil || dry.Shadowed != nil {
+		t.Errorf("dry-run Dropped = %+v Shadowed = %+v, want nil", dry.Dropped, dry.Shadowed)
 	}
 
 	res, err := Override(OverrideOptions{
@@ -290,7 +282,7 @@ func TestOverride_FilesystemCollisionReportsDropped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Override: %v", err)
 	}
-	assertOneCollision(t, res.Dropped)
+	assertOneShadow(t, res.Dropped, res.Shadowed)
 	if len(res.Warnings) != 0 {
 		t.Errorf("Warnings = %v, want none (the add is a real toggle)", res.Warnings)
 	}
@@ -306,7 +298,7 @@ func TestOverride_FilesystemCollisionReportsDropped(t *testing.T) {
 	if _, ok := tree[collisionOtherID+"/SKILL.md"]; !ok {
 		t.Errorf("%s not materialized after override; tree keys:\n%s", collisionOtherID, sortedTreeKeys(tree))
 	}
-	if note := tree[collisionID+"/SKILL.md"]; !strings.Contains(note, "from-base body") {
-		t.Errorf("%s/SKILL.md = %q, want the team-shared copy", collisionID, note)
+	if note := tree[collisionID+"/SKILL.md"]; !strings.Contains(note, "from-personal body") {
+		t.Errorf("%s/SKILL.md = %q, want the personal copy", collisionID, note)
 	}
 }

@@ -189,8 +189,8 @@ func (s *Memory) VectorRekeyRowExists(_ context.Context, e VectorRekeyEntry) (bo
 // rekeyRowLocked reports whether the entry's row exists. The caller holds
 // s.mu.
 func (s *Memory) rekeyRowLocked(e VectorRekeyEntry) bool {
-	rec, ok := s.manifests[mkey(e.TenantID, e.ArtifactID, e.Version)]
-	return ok && rec.Layer == e.Layer && rec.ContentHash == e.ContentHash
+	rec, ok := s.manifests[mkey(e.TenantID, e.Layer, e.ArtifactID, e.Version)]
+	return ok && rec.ContentHash == e.ContentHash
 }
 
 // captureVectorRekeyLocked writes one entry per manifest row of the tenant.
@@ -363,7 +363,7 @@ func (p *Postgres) VectorRekeyRowExists(ctx context.Context, e VectorRekeyEntry)
 func (s *Memory) EnqueueVectorPending(_ context.Context, p VectorPending) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.vectorPending[mkey(p.TenantID, p.ArtifactID, p.Version)] = queuedRow(p)
+	s.vectorPending[mkey(p.TenantID, p.Layer, p.ArtifactID, p.Version)] = queuedRow(p)
 	return nil
 }
 

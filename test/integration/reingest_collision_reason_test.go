@@ -127,30 +127,23 @@ func rcReingest(t *testing.T, aliceTree map[string]string) ([]byte, map[string]r
 	return body, byID
 }
 
-// Spec: §4.6, §7.3.1 — the cross-layer collision rejection a non-admin
-// layer owner receives from POST /v1/layers/reingest names the colliding
-// artifact ID, tells the author to rename it, and carries the ingest.collision
-// code. It names no layer, because the layer that already contributes the ID
-// is one alice cannot read, and it no longer offers extends: as a remedy.
-func TestReingest_CollisionReasonNamesNoLayer(t *testing.T) {
+// Spec: §4.6 (Same-ID copies), §7.3.1 (Rows of other layers) — a non-admin
+// layer owner whose layer holds an ID that a layer alice cannot read already
+// contributes stores her own copy: POST /v1/layers/reingest accepts it,
+// rejects nothing, and names no other layer.
+func TestReingest_CopyOfAHiddenLayersIDIsAccepted(t *testing.T) {
 	t.Parallel()
 	body, rejected := rcReingest(t, map[string]string{
 		"shared/note": rcArtifact("agent", "2.0.0", "", ""),
 	})
-	got, ok := rejected["shared/note"]
-	if !ok {
-		t.Fatalf("shared/note not rejected: %s", body)
+	var out struct {
+		Accepted int `json:"accepted"`
 	}
-	if got.Code != "ingest.collision" {
-		t.Errorf("code = %q, want ingest.collision", got.Code)
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range []string{`"shared/note"`, "rename"} {
-		if !strings.Contains(got.Reason, want) {
-			t.Errorf("reason %q missing %q", got.Reason, want)
-		}
-	}
-	if strings.Contains(got.Reason, "extends") {
-		t.Errorf("reason %q offers extends:", got.Reason)
+	if len(rejected) != 0 || out.Accepted != 1 {
+		t.Errorf("reingest = %s, want shared/note accepted and nothing rejected", body)
 	}
 	if strings.Contains(string(body), rcHiddenLayer) {
 		t.Errorf("reingest response names the hidden layer %q: %s", rcHiddenLayer, body)
@@ -160,9 +153,8 @@ func TestReingest_CollisionReasonNamesNoLayer(t *testing.T) {
 // Spec: §4.6, §7.3.1 — a reingest that refuses an ARTIFACT.md declaring
 // extends: answers 200 and reports the refusal with ingest.invalid_artifact,
 // the §4.6 no-inheritance reason, and a details member holding exactly the
-// extends_removed constraint. A rejection whose rule defines no details, the
-// collision beside it, carries no details key, and the body names no hidden
-// layer.
+// extends_removed constraint. The copy of a hidden layer's ID beside it is
+// accepted, and the body names no hidden layer.
 func TestReingest_ExtendsRemovedDetails(t *testing.T) {
 	t.Parallel()
 	body, rejected := rcReingest(t, map[string]string{
@@ -184,8 +176,8 @@ func TestReingest_ExtendsRemovedDetails(t *testing.T) {
 	if got, ok := details["mine/child"]; !ok || got != `{"constraint":"extends_removed"}` {
 		t.Errorf("mine/child details = %q (present %v), want exactly {\"constraint\":\"extends_removed\"}", got, ok)
 	}
-	if got, ok := details["shared/note"]; !ok || got != "" {
-		t.Errorf("shared/note collision entry details = %q (present %v), want an entry with no details key", got, ok)
+	if _, ok := details["shared/note"]; ok {
+		t.Errorf("shared/note is rejected beside the refusal: %s", body)
 	}
 }
 

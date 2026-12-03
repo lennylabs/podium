@@ -157,59 +157,48 @@ func TestWalk_CapturesBundledResources(t *testing.T) {
 	}
 }
 
-// Spec: §4.6 — two layers contributing the same canonical artifact ID are
-// rejected (default Walk behavior).
-// Matrix: §6.10 (ingest.collision)
-func TestWalk_CollisionFails(t *testing.T) {
+// Spec: §4.6 (Same-ID copies), §13.11.3 — two layers that contribute one
+// canonical ID hold two copies of it, and the default walk keeps the copy of
+// the higher-precedence layer without failing, with OnShadow unset as well.
+func TestWalk_CopiesKeepTheHigherLayer(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	testharness.WriteTree(t, root,
-		testharness.WriteTreeOption{
-			Path:    ".registry-config",
-			Content: "multi_layer: true\n",
-		},
-		testharness.WriteTreeOption{
-			Path:    "team-shared/x/ARTIFACT.md",
-			Content: stringf(agentArtifact, "shared", "shared"),
-		},
-		testharness.WriteTreeOption{
-			Path:    "personal/x/ARTIFACT.md",
-			Content: stringf(agentArtifact, "personal", "personal"),
-		},
-	)
-	reg, err := Open(root)
+	reg := openDropFixture(t, []string{"team-shared", "personal"}, map[string]string{
+		"team-shared/x": dropFixtureArtifact("shared", ""),
+		"personal/x":    dropFixtureArtifact("personal", ""),
+	})
+	got, err := reg.Walk(WalkOptions{})
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatalf("Walk: %v", err)
 	}
-	_, err = reg.Walk(WalkOptions{})
-	if err == nil {
-		t.Fatalf("expected ingest.collision, got nil")
-	}
-	if !strings.Contains(err.Error(), "ingest.collision") {
-		t.Errorf("error %q missing ingest.collision namespace", err)
+	if len(got) != 1 || got[0].Layer.ID != "personal" || got[0].Artifact.Description != "personal" {
+		t.Fatalf("got %v, want only the personal copy of x", idsOf(got))
 	}
 }
 
-// Spec: §4.6 — a higher-precedence copy of x that declares extends: x no
-// longer sanctions the same-ID collision. The no-inheritance rule refuses it
-// with extends_removed before the collision rule runs, so the lower copy is
-// kept and no ingest.collision is reported.
-func TestWalk_CollisionWithExtendsRefused(t *testing.T) {
+// Spec: §4.6 — a higher-precedence copy of x that declares extends: x is
+// refused with extends_removed before the walk chooses among the copies of
+// x, so it overrides nothing: the lower copy is kept and no overridden copy is
+// reported.
+func TestWalk_RefusedCopyOverridesNothing(t *testing.T) {
 	t.Parallel()
 	reg := openDropFixture(t, []string{"team-shared", "personal"}, map[string]string{
 		"team-shared/x": dropFixtureArtifact("shared", ""),
 		"personal/x":    dropFixtureArtifact("personal", "x"),
 	})
 	var drops []layer.Drop
+	var shadows []Shadow
 	got, err := reg.Walk(WalkOptions{
-		CollisionPolicy: CollisionPolicyDrop,
-		OnDrop:          func(d layer.Drop) { drops = append(drops, d) },
+		OnDrop:   func(d layer.Drop) { drops = append(drops, d) },
+		OnShadow: func(s Shadow) { shadows = append(shadows, s) },
 	})
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}
 	if want := []layer.Drop{layer.RemovedFeatureDrop("x", layer.ExtendsRemovedConstraint, layer.ExtendsRemovedReason)}; !reflect.DeepEqual(drops, want) {
 		t.Errorf("OnDrop calls = %+v, want %+v", drops, want)
+	}
+	if len(shadows) != 0 {
+		t.Errorf("OnShadow calls = %+v, want none", shadows)
 	}
 	if len(got) != 1 || got[0].Layer.ID != "team-shared" || got[0].Artifact.Description != "shared" {
 		t.Fatalf("got %v, want only the team-shared copy of x", idsOf(got))
@@ -257,23 +246,6 @@ layer_order:
 	}
 }
 
-// Spec: §4.6, §13.11.3 — CollisionPolicyDrop reports each drop through
-// OnDrop, so Walk refuses the policy without a callback rather than
-// dropping an artifact silently. The refusal precedes the layer walk.
-//
-// Matrix: §6.10 (ingest.collision)
-func TestWalk_DropPolicyRequiresOnDrop(t *testing.T) {
-	t.Parallel()
-	reg := &Registry{}
-	got, err := reg.Walk(WalkOptions{CollisionPolicy: CollisionPolicyDrop})
-	if err == nil || !strings.Contains(err.Error(), "filesystem: CollisionPolicyDrop requires OnDrop") {
-		t.Fatalf("Walk err = %v, want the missing-OnDrop refusal", err)
-	}
-	if got != nil {
-		t.Errorf("Walk records = %v, want nil on the refusal", idsOf(got))
-	}
-}
-
 // dropFixtureArtifact is an agent artifact whose description names the
 // contributing layer, with an optional extends: line, so a test can tell
 // which layer's copy survived and whether the §4.6 no-inheritance rule
@@ -299,48 +271,50 @@ func openDropFixture(t *testing.T, layers []string, files map[string]string) *Re
 	return openLayeredTree(t, layers, paths)
 }
 
-// Spec: §4.6 — under CollisionPolicyDrop a same-ID collision drops the
-// higher-precedence record, keeps the lower one, reports the drop through
-// OnDrop with the ingest.collision code, and leaves every non-colliding
-// artifact in place. A third layer is compared against the kept record, so
-// the first contributor's copy is the one kept.
-//
-// Matrix: §6.10 (ingest.collision)
-func TestWalk_DropPolicy(t *testing.T) {
+// Spec: §4.6 (Same-ID copies), §13.11.3 — the default walk keeps, for each
+// canonical ID, the copy of the highest-precedence layer that holds it,
+// reports each overridden copy through OnShadow, naming the kept layer and
+// the overridden one, after every OnDrop call, and leaves every other
+// artifact in place. With three layers, each overridden copy names the layer
+// the walk finally keeps. The workspace overlay's policy reports none.
+func TestWalk_ShadowsReportOverriddenCopies(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name      string
-		layers    []string
-		files     map[string]string
-		wantDesc  string
-		wantLayer string
-		wantDrops []layer.Drop
+		name        string
+		layers      []string
+		files       map[string]string
+		policy      CollisionPolicy
+		wantDesc    string
+		wantLayer   string
+		wantShadows []Shadow
 	}{
 		{
-			name:   "two layers keep the lower copy",
-			layers: []string{"l1", "l2"},
-			files: map[string]string{
-				"l1/x": dropFixtureArtifact("from-l1", ""),
-				"l2/x": dropFixtureArtifact("from-l2", ""),
-			},
-			wantDesc:  "from-l1",
-			wantLayer: "l1",
-			wantDrops: []layer.Drop{{ArtifactID: "x", Code: "ingest.collision", Reason: layer.Collision{ArtifactID: "x"}.Reason()}},
+			name:        "two layers keep the higher copy",
+			layers:      []string{"l1", "l2"},
+			files:       map[string]string{"l1/x": dropFixtureArtifact("from-l1", ""), "l2/x": dropFixtureArtifact("from-l2", "")},
+			wantDesc:    "from-l2",
+			wantLayer:   "l2",
+			wantShadows: []Shadow{{ArtifactID: "x", Layer: "l2", Overridden: "l1"}},
 		},
 		{
-			name:   "three layers drop both higher copies",
+			name:   "three layers override both lower copies",
 			layers: []string{"l1", "l2", "l3"},
 			files: map[string]string{
 				"l1/x": dropFixtureArtifact("from-l1", ""),
 				"l2/x": dropFixtureArtifact("from-l2", ""),
 				"l3/x": dropFixtureArtifact("from-l3", ""),
 			},
-			wantDesc:  "from-l1",
-			wantLayer: "l1",
-			wantDrops: []layer.Drop{
-				{ArtifactID: "x", Code: "ingest.collision", Reason: layer.Collision{ArtifactID: "x"}.Reason()},
-				{ArtifactID: "x", Code: "ingest.collision", Reason: layer.Collision{ArtifactID: "x"}.Reason()},
-			},
+			wantDesc:    "from-l3",
+			wantLayer:   "l3",
+			wantShadows: []Shadow{{ArtifactID: "x", Layer: "l3", Overridden: "l1"}, {ArtifactID: "x", Layer: "l3", Overridden: "l2"}},
+		},
+		{
+			name:      "the overlay policy reports no shadow",
+			layers:    []string{"l1", "l2"},
+			files:     map[string]string{"l1/x": dropFixtureArtifact("from-l1", ""), "l2/x": dropFixtureArtifact("from-l2", "")},
+			policy:    CollisionPolicyHighestWins,
+			wantDesc:  "from-l2",
+			wantLayer: "l2",
 		},
 	}
 	for _, tc := range cases {
@@ -351,16 +325,28 @@ func TestWalk_DropPolicy(t *testing.T) {
 				files[k] = v
 			}
 			reg := openDropFixture(t, tc.layers, files)
-			var drops []layer.Drop
+			var events []string
 			got, err := reg.Walk(WalkOptions{
-				CollisionPolicy: CollisionPolicyDrop,
-				OnDrop:          func(d layer.Drop) { drops = append(drops, d) },
+				CollisionPolicy: tc.policy,
+				OnDrop:          func(d layer.Drop) { events = append(events, "drop "+d.ArtifactID) },
+				OnShadow:        func(s Shadow) { events = append(events, "shadow "+s.Overridden) },
 			})
 			if err != nil {
 				t.Fatalf("Walk: %v", err)
 			}
-			if !reflect.DeepEqual(drops, tc.wantDrops) {
-				t.Errorf("OnDrop calls = %+v, want %+v", drops, tc.wantDrops)
+			var wantEvents []string
+			for _, s := range tc.wantShadows {
+				wantEvents = append(wantEvents, "shadow "+s.Overridden)
+			}
+			if !reflect.DeepEqual(events, wantEvents) {
+				t.Errorf("callbacks = %v, want %v", events, wantEvents)
+			}
+			var shadows []Shadow
+			if _, err := reg.Walk(WalkOptions{CollisionPolicy: tc.policy, OnShadow: func(s Shadow) { shadows = append(shadows, s) }}); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(shadows, tc.wantShadows) {
+				t.Errorf("OnShadow calls = %+v, want %+v", shadows, tc.wantShadows)
 			}
 			byID := map[string]ArtifactRecord{}
 			for _, rec := range got {
@@ -370,12 +356,11 @@ func TestWalk_DropPolicy(t *testing.T) {
 				t.Fatalf("got %v, want x and other", idsOf(got))
 			}
 			if _, ok := byID["other"]; !ok {
-				t.Errorf("non-colliding artifact missing from %v", idsOf(got))
+				t.Errorf("other artifact missing from %v", idsOf(got))
 			}
 			x := byID["x"]
 			if x.Layer.ID != tc.wantLayer || x.Artifact.Description != tc.wantDesc {
-				t.Errorf("x kept from layer %q (%q), want %q (%q)",
-					x.Layer.ID, x.Artifact.Description, tc.wantLayer, tc.wantDesc)
+				t.Errorf("x kept from layer %q (%q), want %q (%q)", x.Layer.ID, x.Artifact.Description, tc.wantLayer, tc.wantDesc)
 			}
 		})
 	}
@@ -401,15 +386,15 @@ type extendsRefusalCase struct {
 const extendsSkillMD = "---\nname: s\ndescription: Skill.\nextends: other/skill\n---\n\nBody.\n"
 
 // extendsRefusalCases builds the TestWalk_ExtendsRefusal rows. The refusing
-// policies are CollisionPolicyDrop and CollisionPolicyDefault with a
-// collecting OnDrop, the walks of filesystem-source sync and podium lint.
+// walk is CollisionPolicyDefault, with a collecting OnDrop for
+// filesystem-source sync and podium lint and without one.
 func extendsRefusalCases() []extendsRefusalCase {
 	declaring := dropFixtureArtifact("declares extends", "core/base")
 	plain := dropFixtureArtifact("plain", "")
 	cases := []extendsRefusalCase{
 		{
-			name:      "drop policy reports extends_removed",
-			policy:    CollisionPolicyDrop,
+			name:      "collecting walk reports extends_removed",
+			policy:    CollisionPolicyDefault,
 			collect:   true,
 			layers:    []string{"l1"},
 			files:     map[string]string{"l1/x/ARTIFACT.md": declaring, "l1/other/ARTIFACT.md": plain},
@@ -424,8 +409,8 @@ func extendsRefusalCases() []extendsRefusalCase {
 			wantErr: []string{layer.InvalidArtifactCode, `"x"`, `"l1"`, layer.ExtendsRemovedReason},
 		},
 		{
-			name:    "refusals in two layers precede the collision in layer then id order",
-			policy:  CollisionPolicyDrop,
+			name:    "refusals in two layers in layer then id order, and the higher copy is kept",
+			policy:  CollisionPolicyDefault,
 			collect: true,
 			layers:  []string{"l1", "l2"},
 			files: map[string]string{
@@ -435,17 +420,17 @@ func extendsRefusalCases() []extendsRefusalCase {
 				"l1/c/ARTIFACT.md": plain,
 				"l2/c/ARTIFACT.md": plain,
 			},
-			want: map[string]string{"c": "l1"},
+			want: map[string]string{"c": "l2"},
 			wantDrops: []layer.Drop{
 				layer.RemovedFeatureDrop("z", layer.ExtendsRemovedConstraint, layer.ExtendsRemovedReason),
 				layer.RemovedFeatureDrop("a", layer.ExtendsRemovedConstraint, layer.ExtendsRemovedReason),
 				layer.RemovedFeatureDrop("b", layer.ExtendsRemovedConstraint, layer.ExtendsRemovedReason),
-				layer.Collision{ArtifactID: "c"}.Drop(),
 			},
 		},
 	}
-	for _, policy := range []CollisionPolicy{CollisionPolicyDrop, CollisionPolicyDefault} {
-		name := map[CollisionPolicy]string{CollisionPolicyDrop: "drop", CollisionPolicyDefault: "default"}[policy]
+	for _, collecting := range []bool{true, false} {
+		policy := CollisionPolicyDefault
+		name := map[bool]string{true: "collecting", false: "default"}[collecting]
 		cases = append(cases,
 			extendsRefusalCase{
 				name:      name + " policy refuses the lower copy and keeps the plain higher copy",
@@ -459,7 +444,7 @@ func extendsRefusalCases() []extendsRefusalCase {
 			extendsRefusalCase{
 				name:    name + " policy keeps a SKILL.md extends key with no ARTIFACT.md",
 				policy:  policy,
-				collect: policy == CollisionPolicyDrop,
+				collect: collecting,
 				layers:  []string{"l1"},
 				files:   map[string]string{"l1/s/SKILL.md": extendsSkillMD},
 				want:    map[string]string{"s": "l1"},
@@ -467,7 +452,7 @@ func extendsRefusalCases() []extendsRefusalCase {
 			extendsRefusalCase{
 				name:    name + " policy keeps a SKILL.md extends key under an ARTIFACT.md overlay",
 				policy:  policy,
-				collect: policy == CollisionPolicyDrop,
+				collect: collecting,
 				layers:  []string{"l1"},
 				files:   map[string]string{"l1/s/SKILL.md": extendsSkillMD, "l1/s/ARTIFACT.md": skillArtifact},
 				want:    map[string]string{"s": "l1"},
@@ -478,13 +463,12 @@ func extendsRefusalCases() []extendsRefusalCase {
 }
 
 // Spec: §4.6, §6.4, §13.11.3 — the no-inheritance rule refuses an
-// ARTIFACT.md that declares extends: before the collision rule runs. Under
-// CollisionPolicyDrop and under CollisionPolicyDefault with OnDrop set, OnDrop
-// receives an extends_removed drop for each refusal, in layer order and then
-// canonical-ID order, before any collision drop, and the remaining records
-// are walked. With OnDrop nil the walk fails naming the ID, the layer, and
-// ingest.invalid_artifact. Refusing before dedupe keeps the plain higher copy
-// of an ID whose lower copy declares extends:, with no collision.
+// ARTIFACT.md that declares extends: before the walk chooses among the copies
+// of an ID. Under CollisionPolicyDefault with OnDrop set, OnDrop receives an
+// extends_removed drop for each refusal, in layer order and then canonical-ID
+// order, and the remaining records are walked. With OnDrop nil the walk fails
+// naming the ID, the layer, and ingest.invalid_artifact. Refusing first keeps
+// the plain higher copy of an ID whose lower copy declares extends:.
 //
 // Spec: §4.3.4, §4.6 — an extends key in a skill's SKILL.md is not a Podium
 // field, so a skill that carries one is kept with or without an ARTIFACT.md.
@@ -540,7 +524,7 @@ func TestWalk_RemovedTypeDropped(t *testing.T) {
 		"l1/keep/ARTIFACT.md": dropFixtureArtifact("plain", ""),
 	}
 	reg := openLayeredTree(t, []string{"l1"}, files)
-	got, drops, err := walkCollecting(reg, CollisionPolicyDrop, true)
+	got, drops, err := walkCollecting(reg, CollisionPolicyDefault, true)
 	if err != nil {
 		t.Fatalf("Walk: %v", err)
 	}

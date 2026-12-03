@@ -13,6 +13,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/layer"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/sync"
 )
@@ -396,18 +397,17 @@ func collidingRegistry(t *testing.T) string {
 	return dir
 }
 
-// Spec: §11, §2.2, §4.6, §13.11.3 — Filesystem ↔ server equivalence test: a
-// registry whose higher-precedence layer contributes an artifact ID the lower
-// layer already contributes materializes byte-identically under both registry
-// sources. The filesystem source drops the higher copy and reports the drop,
-// and the server source never stored it, so both serve the lower-precedence
-// copy. The lower layer's copy of shared/legacy declares extends:, so the
-// §4.6 no-inheritance rule refuses it before the collision rule runs, and both
-// sources serve the plain higher copy. A walk that applied the collision rule
-// first would drop the higher copy and then refuse the lower one, serving
-// neither, while the server would still serve the higher one.
-// Matrix: §6.10 (ingest.collision)
-func TestSyncEquivalence_LayerCollisionIsByteIdentical(t *testing.T) {
+// Spec: §11, §2.2, §4.6 (Same-ID copies), §13.11.3 — Filesystem ↔ server
+// equivalence test with a same-ID pair: a registry whose two layers each hold
+// a copy of shared/clash, beside finance/ledger, which one layer holds,
+// materializes byte-identically under both registry sources. The filesystem
+// source keeps the higher-precedence copy and reports the overridden one
+// without dropping anything, the server source stores both copies and serves
+// the higher-precedence layer's, and both lock files record that layer. The
+// lower layer's copy of shared/legacy declares extends:, so the §4.6
+// no-inheritance rule refuses it before the walk chooses among copies, and
+// both sources serve the plain higher copy.
+func TestSyncEquivalence_SameIDCopiesAreByteIdentical(t *testing.T) {
 	t.Parallel()
 	dir := crossLayerCollisionRegistry(t)
 
@@ -457,36 +457,50 @@ func TestSyncEquivalence_LayerCollisionIsByteIdentical(t *testing.T) {
 			assertLockArtifactsEqual(t, fsTarget, srvTarget)
 
 			// Byte equality alone would also hold if both sources served the
-			// higher copy, so pin which copy each tree carries.
-			assertTreeHolds(t, fsTree, "shared/clash", "from-org clash")
+			// lower copy, so pin which copy each tree carries.
+			assertTreeHolds(t, fsTree, "shared/clash", "from-team clash")
 			assertTreeHolds(t, fsTree, "finance/ledger", "finance ledger")
 			assertTreeHolds(t, fsTree, "shared/legacy", "from-team legacy")
 			for _, body := range fsTree {
-				if strings.Contains(body, "from-team clash") {
-					t.Errorf("the dropped team-finance copy of shared/clash was materialized")
+				if strings.Contains(body, "from-org clash") {
+					t.Errorf("the overridden org-defaults copy of shared/clash was materialized")
 				}
 				if strings.Contains(body, "from-org legacy") {
 					t.Errorf("the refused org-defaults copy of shared/legacy was materialized")
 				}
 			}
+			for _, target := range []string{fsTarget, srvTarget} {
+				lock, err := sync.ReadLock(target)
+				if err != nil || lock == nil {
+					t.Fatalf("ReadLock(%s): %v", target, err)
+				}
+				for _, a := range lock.Artifacts {
+					if a.ID == "shared/clash" && a.Layer != "team-finance" {
+						t.Errorf("lock entry of shared/clash records layer %q, want team-finance", a.Layer)
+					}
+				}
+			}
 
 			want := []layer.Drop{
 				layer.RemovedFeatureDrop("shared/legacy", layer.ExtendsRemovedConstraint, layer.ExtendsRemovedReason),
-				layer.Collision{ArtifactID: "shared/clash", Layer: "team-finance", ExistingLayer: "org-defaults"}.Drop(),
 			}
 			if !reflect.DeepEqual(fsRes.Dropped, want) {
 				t.Errorf("filesystem Dropped = %+v, want %+v", fsRes.Dropped, want)
 			}
-			if len(srvRes.Dropped) != 0 {
-				t.Errorf("server Dropped = %+v, want none", srvRes.Dropped)
+			wantShadows := []filesystem.Shadow{{ArtifactID: "shared/clash", Layer: "team-finance", Overridden: "org-defaults"}}
+			if !reflect.DeepEqual(fsRes.Shadowed, wantShadows) {
+				t.Errorf("filesystem Shadowed = %+v, want %+v", fsRes.Shadowed, wantShadows)
+			}
+			if len(srvRes.Dropped) != 0 || len(srvRes.Shadowed) != 0 {
+				t.Errorf("server Dropped = %+v Shadowed = %+v, want none", srvRes.Dropped, srvRes.Shadowed)
 			}
 		})
 	}
 }
 
 // crossLayerCollisionRegistry writes a two-layer registry in which
-// team-finance contributes shared/clash, colliding with the org-defaults
-// copy, and finance/ledger collides with nothing. The org-defaults copy of
+// team-finance contributes a copy of shared/clash beside the org-defaults
+// copy, and finance/ledger has one copy. The org-defaults copy of
 // shared/legacy declares extends:, and team-finance contributes a plain copy
 // of the same ID. Both layers are public so the server source's anonymous
 // identity sees the same set the filesystem source walks.

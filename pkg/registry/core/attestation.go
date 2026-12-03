@@ -67,16 +67,25 @@ func (r *Registry) WithAttestationPolicyCheck(fn AttestationPolicyCheck) *Regist
 }
 
 // attachProvenance sets the §7.2 attestation members of a load result from
-// the stored links and the stored outcome of rec.
+// the stored links and the stored outcome of rec. It reads the links of rec's
+// own copy alone: another layer can hold the same artifact version with links
+// of its own, and listing them would name bundles of a copy the load did not
+// serve, of a layer the caller may not see. A copy of the empty layer selects
+// no layer in the filter, so the links are matched to the copy's layer here as
+// well.
 //
-// Spec: §7.2 (Attestation members)
+// Spec: §7.2 (Attestation members), §4.7.11 (Link ownership), §4.6 (Same-ID
+// copies)
 func (r *Registry) attachProvenance(ctx context.Context, res *LoadArtifactResult, rec store.ManifestRecord) error {
 	tenant := r.TenantFor(ctx)
-	links, err := r.store.ListAttestationLinks(ctx, tenant, store.LinkFilter{ArtifactID: rec.ArtifactID, Version: rec.Version})
+	links, err := r.store.ListAttestationLinks(ctx, tenant, store.LinkFilter{LayerID: rec.Layer, ArtifactID: rec.ArtifactID, Version: rec.Version})
 	if err != nil {
 		return fmt.Errorf("%w: read the attestations of %s@%s: %v", ErrUnavailable, rec.ArtifactID, rec.Version, err)
 	}
 	for _, l := range links {
+		if l.Layer != rec.Layer {
+			continue
+		}
 		ref := AttestationReference{Digest: l.Digest, PredicateType: l.PredicateType, Verdict: l.Verdict}
 		if l.Verdict == store.VerdictVerified {
 			ref.Signer = &AttestationSigner{Instance: l.Instance, Issuer: l.SignerIssuer, Identity: l.SignerIdentity}

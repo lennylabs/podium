@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lennylabs/podium/internal/clock"
 	"github.com/lennylabs/podium/internal/repourl"
 	"github.com/lennylabs/podium/pkg/audit"
 	"github.com/lennylabs/podium/pkg/layer"
@@ -98,6 +99,9 @@ type LayerEndpoint struct {
 	// registry reads. Nil leaves group membership to the caller's own JWT
 	// claims.
 	directory layer.DirectoryResolver
+	// clock is the time source of the reingest answer's queued_at. Nil uses
+	// the wall clock; WithClock sets it so a test can fix the instant.
+	clock clock.Clock
 	// webhookMAC hashes every inbound webhook body under the placeholder
 	// secret (§7.3.1 Inbound webhook refusals). It is placeholderMAC; a test
 	// wraps it to count the work a delivery does.
@@ -266,6 +270,21 @@ func NewLayerEndpoint(s store.Store, tenantID string, mode *ModeTracker) *LayerE
 		identify:   func(*http.Request) (layer.Identity, error) { return layer.Identity{IsPublic: true}, nil },
 		webhookMAC: placeholderMAC,
 	}
+}
+
+// WithClock sets the time source of the reingest answer's queued_at. Nil
+// restores the wall clock.
+func (e *LayerEndpoint) WithClock(c clock.Clock) *LayerEndpoint {
+	e.clock = c
+	return e
+}
+
+// now returns the endpoint's current time in UTC.
+func (e *LayerEndpoint) now() time.Time {
+	if e.clock == nil {
+		return time.Now().UTC()
+	}
+	return e.clock.Now().UTC()
 }
 
 // WithAdminAuth installs the admin-authorization callback. A callback error
@@ -2741,7 +2760,7 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 	if e.reingestRunner == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"queued":    cfg.ID,
-			"queued_at": time.Now().UTC().Format(time.RFC3339),
+			"queued_at": e.now().Format(time.RFC3339),
 		})
 		return
 	}
@@ -2813,11 +2832,6 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 		if c.Removed {
 			entry["removed"] = true
 		}
-		// Spec: §7.3.1 (A version another layer holds) — a conflict another
-		// layer's concurrent ingest caused says so.
-		if c.Concurrent {
-			entry["concurrent"] = true
-		}
 		conflicts = append(conflicts, entry)
 	}
 	// A snapshot whose only outcome is conflicts (nothing accepted, nothing
@@ -2880,7 +2894,7 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 	}
 	body := map[string]any{
 		"queued":             cfg.ID,
-		"queued_at":          time.Now().UTC().Format(time.RFC3339),
+		"queued_at":          e.now().Format(time.RFC3339),
 		"layer":              cfg.ID,
 		"accepted":           res.Accepted,
 		"idempotent":         res.Idempotent,
@@ -2914,10 +2928,6 @@ func (e *LayerEndpoint) runIngestAndRespond(w http.ResponseWriter, r *http.Reque
 //
 // Spec: §7.3.1 (Removed artifacts)
 func conflictMessage(c ingest.ConflictReport) string {
-	if c.Concurrent {
-		return fmt.Sprintf("same-version conflict: another layer's ingest stored %s@%s while this cycle ran; the layer's next ingest stores the artifact",
-			c.ArtifactID, c.Version)
-	}
 	if c.Removed {
 		return fmt.Sprintf("same-version conflict: %s@%s is a removed version, which only the layer that contributed it serves again, by a reingest of the same content or, when the layer's unregister removed it, a restore of the layer, until the registry purges it; bump the version",
 			c.ArtifactID, c.Version)

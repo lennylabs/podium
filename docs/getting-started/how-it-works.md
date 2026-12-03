@@ -413,9 +413,13 @@ Versions are semver, chosen by the author through the manifest's `version:`
 field or, for a skill, `SKILL.md` `metadata.version`. A skill that declares no
 version receives `0.0.0-auto.<N>` from the registry.
 
-Once `(artifact_id, version)` is ingested, it is bit-for-bit immutable in the
-registry's content store. Later commits to the same version with different
-content are rejected at ingest.
+Once a layer ingests `(artifact_id, version)`, that layer's copy is
+bit-for-bit immutable in the registry's content store. A later commit to the
+same version in the same layer with different content is rejected at ingest.
+Another layer can store its own copy of the same ID and version with different
+content, and each caller is served one copy, in the order
+[Copies of one ID in several layers](../deployment/content/layers#copies-of-one-id-in-several-layers)
+gives.
 
 References can pin versions in these forms:
 

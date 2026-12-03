@@ -42,7 +42,7 @@ The registry's pluggable interfaces are listed below. A plugin implements one of
 | `EmbeddingProvider` | Generates embeddings for ingest text and query text. | `openai`, `voyage`, `cohere`, and `ollama` |
 | `LocalSearchProvider` | Adds optional semantic backing to the local-overlay index. It uses the same SPI as `RegistrySearchProvider`. | The `RegistrySearchProvider` backends |
 | `RegistryAuditSink` | Writes the registry's stream of catalog events. See [Audit and observability](../operations/observability#audit-destinations). | File, HTTP, OTLP, and stdout destinations |
-| `LayerComposer` | Resolves the caller's effective view from the configured layer list and applies the collision rule. | The layer-list composer |
+| `LayerComposer` | Resolves the caller's effective view from the configured layer list and serves, for each ID, the copy of the caller's highest-precedence layer that holds it. | The layer-list composer |
 | `LayerSourceProvider` | Resolves and watches the source backing a layer. Custom backends include S3 versioned buckets, OCI registries, HTTP archives, and internal CMS bridges. | `git`, `local` |
 | `GitProvider` | Verifies webhook signatures and implements Git fetch for the built-in `git` `LayerSourceProvider`. | GitHub, GitLab, and Bitbucket |
 | `TypeProvider` | Defines a type: its frontmatter JSON Schema, lint rules, and adapter hints. | The built-in first-class types |

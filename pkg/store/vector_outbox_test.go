@@ -262,11 +262,12 @@ func TestVectorOutbox_RetryBackoffHidesRow(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.1 (Removed artifacts), §4.7.2 — on Postgres, a write with a
-// vector outbox row over an existing version is idempotent for the same
-// content, an immutability violation for other content, and an immutability
-// violation when another layer writes the same content over a version a
-// layer's removal tombstoned; a refused write leaves no outbox row.
+// Spec: §7.3.1 (Removed artifacts), §4.7.2, §4.6 (Same-ID copies) — on
+// Postgres, a write with a vector outbox row over an existing version is
+// idempotent for the same content and an immutability violation for other
+// content, and a refused write leaves no outbox row. Another layer that
+// writes the same content at a version a layer's removal tombstoned stores
+// its own copy with its own outbox row and leaves the tombstone.
 func TestVectorOutbox_ExistingVersionPostgres(t *testing.T) {
 	tenant := "outbox-exist-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	p, _ := openPostgresOrg(t, tenant)
@@ -294,8 +295,10 @@ func TestVectorOutbox_ExistingVersionPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if same != nil || !errors.Is(other, ErrImmutableViolation) || !errors.Is(foreign, ErrImmutableViolation) || len(keys) != 0 {
-		t.Errorf("same content: %v; other content: %v; other layer over a tombstone: %v; outbox rows %v; want nil, two immutability violations, and none",
-			same, other, foreign, keys)
+	_, teamErr := p.GetManifest(ctx, tenant, "team", "a/x", "1.0.0")
+	if same != nil || !errors.Is(other, ErrImmutableViolation) || foreign != nil || len(keys) != 1 || keys[0].Layer != "org" ||
+		!errors.Is(teamErr, ErrNotFound) {
+		t.Errorf("same content: %v; other content: %v; other layer over a tombstone: %v; outbox rows %v; team's row %v; "+
+			"want nil, an immutability violation, nil, org's row alone, and the tombstone kept", same, other, foreign, keys, teamErr)
 	}
 }

@@ -162,17 +162,17 @@ function PanelHead({
     <div className="panel-head">
       <div>
         <h1 ref={heading}>Layers</h1>
-        {/* Spec: §4.6 ("Collisions"). A second registry-side layer carrying
-         * an artifact ID another layer already contributed is rejected at
-         * ingest with ingest.collision, and silent shadowing is never
-         * permitted. Copy that promised the higher precedence simply wins
-         * sent the reader to register a shadowing layer and collect the
-         * rejection, so the lead names the remedy instead. */}
+        {/* Spec: §4.6 (Same-ID copies). Each layer's ingest stores its own
+         * copy of an artifact ID that another layer also carries, and each
+         * caller is served the copy of its serving layer: the first layer of
+         * its resolution order that holds the ID, the caller's own
+         * user-defined layers first. The lead states that rule so a reader
+         * who registers a second copy knows which one a caller receives. */}
         <p className="lead">
-          Sources the catalog is composed from. Two layers cannot both carry the
-          same artifact ID: a same-ID artifact in a second layer is rejected at
-          ingest with <code>ingest.collision</code>, so rename it or remove the
-          other copy first. The order below sets precedence.
+          Sources the catalog is composed from. A layer that carries an artifact
+          ID another layer also carries stores its own copy, and each caller is
+          served the copy of the highest-precedence layer it can see that holds
+          the ID, its own layers first. The order below sets precedence.
         </p>
       </div>
       <div className="panel-actions">

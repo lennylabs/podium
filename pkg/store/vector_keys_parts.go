@@ -124,13 +124,13 @@ func sqliteCapture(ctx context.Context, q keyTx, write, rerun bool) ([]string, e
 
 // vectorKeysChanges lists what the SQLite store's vector-keys-1 part must
 // change, read without writing.
-func (s *SQLite) vectorKeysChanges(ctx context.Context, vec VectorKeyTarget, rerun bool) ([]string, error) {
+func (s *SQLite) vectorKeysChanges(ctx context.Context, vec VectorKeyTarget, rerun, copies bool) ([]string, error) {
 	changes, err := sqliteCapture(ctx, faultable(s.db), false, rerun)
 	if err != nil {
 		return nil, err
 	}
 	for _, tb := range vec.Tables {
-		c, err := s.tableChanges(ctx, tb)
+		c, err := s.tableChanges(ctx, tb, copies)
 		if err != nil {
 			return nil, err
 		}
@@ -141,7 +141,7 @@ func (s *SQLite) vectorKeysChanges(ctx context.Context, vec VectorKeyTarget, rer
 
 // tableChanges lists what the part must change in one table, read without
 // writing.
-func (s *SQLite) tableChanges(ctx context.Context, tb VectorTable) ([]string, error) {
+func (s *SQLite) tableChanges(ctx context.Context, tb VectorTable, copies bool) ([]string, error) {
 	vtx, err := tb.Migrator.BeginKeyPart(ctx)
 	if err != nil {
 		return nil, err
@@ -151,14 +151,14 @@ func (s *SQLite) tableChanges(ctx context.Context, tb VectorTable) ([]string, er
 	if tb.SharesDatabase {
 		q = faultable(vtx)
 	}
-	changes, _, _, err := sqliteCollocatedWork(ctx, vtx, q)
+	changes, _, _, err := sqliteCollocatedWork(ctx, vtx, q, copies)
 	return changes, err
 }
 
 // sqliteCollocatedWork plans the backfill of every tenant that holds a vector
 // and the key rebuild, reading the vectors through vtx and the manifest and
 // DOMAIN.md keys through q.
-func sqliteCollocatedWork(ctx context.Context, vtx vector.KeyPartTx, q keyTx) ([]string, []tenantVectorPlan, []string, error) {
+func sqliteCollocatedWork(ctx context.Context, vtx vector.KeyPartTx, q keyTx, copies bool) ([]string, []tenantVectorPlan, []string, error) {
 	tenants, err := vtx.Tenants(ctx)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("list the tenants of the vectors: %w", err)
@@ -179,6 +179,7 @@ func sqliteCollocatedWork(ctx context.Context, vtx vector.KeyPartTx, q keyTx) ([
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("check the vector key: %w", err)
 	}
+	keyChanges = withTransitionalIndex(keyChanges, copies)
 	return append(changes, keyChanges...), plans, keyChanges, nil
 }
 
@@ -190,21 +191,21 @@ func sqliteCollocatedWork(ctx context.Context, vtx vector.KeyPartTx, q keyTx) ([
 // part again although its record exists.
 //
 // Spec: §13.4 (Key migrations)
-func (s *SQLite) runVectorKeysPart(ctx context.Context, allowChanges, rerun bool, vec VectorKeyTarget) (KeyPart, bool, error) {
+func (s *SQLite) runVectorKeysPart(ctx context.Context, allowChanges, rerun, copies bool, vec VectorKeyTarget) (KeyPart, bool, error) {
 	part := KeyPart{Record: KeyMigrationVectorKeys}
 	var changes []string
 	for _, tb := range vec.Tables {
 		if tb.SharesDatabase {
 			continue
 		}
-		c, err := s.runSeparateTable(ctx, part, allowChanges, tb)
+		c, err := s.runSeparateTable(ctx, part, allowChanges, copies, tb)
 		if err != nil {
 			return part, false, err
 		}
 		changes = append(changes, c...)
 	}
 	if shared := vec.sharedTable(); shared != nil {
-		return s.runSharedPart(ctx, part, allowChanges, rerun, *shared, changes)
+		return s.runSharedPart(ctx, part, allowChanges, rerun, copies, *shared, changes)
 	}
 	return s.runRecordPart(ctx, part, allowChanges, rerun, func(ex keyTx) ([]string, error) {
 		captured, err := sqliteCapture(ctx, ex, true, rerun)
@@ -214,13 +215,13 @@ func (s *SQLite) runVectorKeysPart(ctx context.Context, allowChanges, rerun bool
 
 // runSeparateTable backfills a table in a database other than the store's,
 // reading the keys from the store, rebuilds its key, and commits there.
-func (s *SQLite) runSeparateTable(ctx context.Context, part KeyPart, allowChanges bool, tb VectorTable) ([]string, error) {
+func (s *SQLite) runSeparateTable(ctx context.Context, part KeyPart, allowChanges, copies bool, tb VectorTable) ([]string, error) {
 	vtx, err := tb.Migrator.BeginKeyPart(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer rollbackTx(vtx)
-	changes, plans, keyChanges, err := sqliteCollocatedWork(ctx, vtx, faultable(s.db))
+	changes, plans, keyChanges, err := sqliteCollocatedWork(ctx, vtx, faultable(s.db), copies)
 	if err != nil {
 		return nil, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}
@@ -253,7 +254,7 @@ func commitTablePart(ctx context.Context, vtx vector.KeyPartTx, part KeyPart, al
 // which holds the sqlite-vec table: the claim, the backfill, the key rebuild,
 // the capture, and the record. earlier are the changes of the tables in other
 // databases.
-func (s *SQLite) runSharedPart(ctx context.Context, part KeyPart, allowChanges, rerun bool, tb VectorTable, earlier []string) (KeyPart, bool, error) {
+func (s *SQLite) runSharedPart(ctx context.Context, part KeyPart, allowChanges, rerun, copies bool, tb VectorTable, earlier []string) (KeyPart, bool, error) {
 	vtx, err := tb.Migrator.BeginKeyPart(ctx)
 	if err != nil {
 		return part, false, fmt.Errorf("store: begin %s: %w", part.Record, err)
@@ -264,7 +265,7 @@ func (s *SQLite) runSharedPart(ctx context.Context, part KeyPart, allowChanges, 
 	if err != nil || !claimed {
 		return part, false, err
 	}
-	changes, plans, keyChanges, err := sqliteCollocatedWork(ctx, vtx, q)
+	changes, plans, keyChanges, err := sqliteCollocatedWork(ctx, vtx, q, copies)
 	if err != nil {
 		return part, false, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}
@@ -376,13 +377,13 @@ func pgCapture(ctx context.Context, q keyTx, pt pgKeyPart, write bool) ([]string
 
 // pgVectorKeysChanges lists what one Postgres part of vector-keys-1 must
 // change, read without writing.
-func (p *Postgres) pgVectorKeysChanges(ctx context.Context, pt pgKeyPart, vec VectorKeyTarget, schemas map[string]bool) ([]string, error) {
+func (p *Postgres) pgVectorKeysChanges(ctx context.Context, pt pgKeyPart, vec VectorKeyTarget, schemas map[string]bool, copies bool) ([]string, error) {
 	changes, err := pgCapture(ctx, faultable(p.db), pt, false)
 	if err != nil {
 		return nil, err
 	}
 	for _, tb := range vec.Tables {
-		c, err := pgTableChanges(ctx, tb.Migrator, faultable(p.db), pt, schemas)
+		c, err := pgTableChanges(ctx, tb.Migrator, faultable(p.db), pt, schemas, copies)
 		if err != nil {
 			return nil, err
 		}
@@ -393,13 +394,13 @@ func (p *Postgres) pgVectorKeysChanges(ctx context.Context, pt pgKeyPart, vec Ve
 
 // pgTableChanges lists what one part must change in one table, read without
 // writing.
-func pgTableChanges(ctx context.Context, km vector.KeyMigrator, q keyTx, pt pgKeyPart, schemas map[string]bool) ([]string, error) {
+func pgTableChanges(ctx context.Context, km vector.KeyMigrator, q keyTx, pt pgKeyPart, schemas map[string]bool, copies bool) ([]string, error) {
 	vtx, err := km.BeginKeyPart(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer rollbackTx(vtx)
-	changes, _, err := pgCollocatedWork(ctx, vtx, q, pt, schemas)
+	changes, _, err := pgCollocatedWork(ctx, vtx, q, pt, schemas, copies)
 	return changes, err
 }
 
@@ -408,7 +409,7 @@ func pgTableChanges(ctx context.Context, km vector.KeyMigrator, q keyTx, pt pgKe
 // vectors of every tenant that holds no org schema, whose rows no manifest
 // row holds, and the key rebuild. It returns the changes and the work that
 // applies them.
-func pgCollocatedWork(ctx context.Context, vtx vector.KeyPartTx, q keyTx, pt pgKeyPart, schemas map[string]bool) ([]string, func() error, error) {
+func pgCollocatedWork(ctx context.Context, vtx vector.KeyPartTx, q keyTx, pt pgKeyPart, schemas map[string]bool, copies bool) ([]string, func() error, error) {
 	if pt.ident != "" {
 		plan, err := planVectorTenant(ctx, vtx, q, `$`, pt.ident+".manifests", pt.ident+".domains", pt.tenantID)
 		if err != nil {
@@ -440,6 +441,7 @@ func pgCollocatedWork(ctx context.Context, vtx vector.KeyPartTx, q keyTx, pt pgK
 	if err != nil {
 		return nil, nil, fmt.Errorf("check the vector key: %w", err)
 	}
+	keyChanges = withTransitionalIndex(keyChanges, copies)
 	return append(changes, keyChanges...), func() error { return applyVectorPlans(ctx, vtx, plans, keyChanges) }, nil
 }
 
@@ -450,11 +452,11 @@ func pgCollocatedWork(ctx context.Context, vtx vector.KeyPartTx, q keyTx, pt pgK
 // committed is skipped unless rerun is set, which claims it again.
 //
 // Spec: §13.4 (Key migrations)
-func (p *Postgres) runVectorKeysPart(ctx context.Context, pt pgKeyPart, allowChanges, rerun bool, vec VectorKeyTarget, schemas map[string]bool) (KeyPart, bool, error) {
+func (p *Postgres) runVectorKeysPart(ctx context.Context, pt pgKeyPart, allowChanges, rerun, copies bool, vec VectorKeyTarget, schemas map[string]bool) (KeyPart, bool, error) {
 	part := KeyPart{Record: pt.record}
 	var changes []string
 	for _, tb := range vec.Tables {
-		c, err := p.runPgTable(ctx, part, pt, allowChanges, tb, schemas)
+		c, err := p.runPgTable(ctx, part, pt, allowChanges, copies, tb, schemas)
 		if err != nil {
 			return part, false, err
 		}
@@ -468,13 +470,13 @@ func (p *Postgres) runVectorKeysPart(ctx context.Context, pt pgKeyPart, allowCha
 
 // runPgTable runs one Postgres part's work on one table and commits it in the
 // vector database.
-func (p *Postgres) runPgTable(ctx context.Context, part KeyPart, pt pgKeyPart, allowChanges bool, tb VectorTable, schemas map[string]bool) ([]string, error) {
+func (p *Postgres) runPgTable(ctx context.Context, part KeyPart, pt pgKeyPart, allowChanges, copies bool, tb VectorTable, schemas map[string]bool) ([]string, error) {
 	vtx, err := tb.Migrator.BeginKeyPart(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("store: begin %s: %w", part.Record, err)
 	}
 	defer rollbackTx(vtx)
-	changes, apply, err := pgCollocatedWork(ctx, vtx, faultable(p.db), pt, schemas)
+	changes, apply, err := pgCollocatedWork(ctx, vtx, faultable(p.db), pt, schemas, copies)
 	if err != nil {
 		return nil, fmt.Errorf("store: check %s: %w", part.Record, err)
 	}

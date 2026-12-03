@@ -90,7 +90,6 @@ var operationalEventTypes = []audit.EventType{
 	audit.EventArtifactsSearched,
 	audit.EventArtifactLoaded,
 	audit.EventArtifactPublished,
-	audit.EventArtifactTaken,
 	audit.EventArtifactDeprecated,
 	audit.EventArtifactSigned,
 	audit.EventDomainPublished,

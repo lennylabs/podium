@@ -130,7 +130,7 @@ func (a *AttestationCycle) readStoredTypes(ctx context.Context, st store.Store) 
 	if len(a.layer.TrustRequireTypes) == 0 {
 		return nil
 	}
-	rows, err := listManifestRows(ctx, st, a.layer.TenantID)
+	rows, err := listLayerRows(ctx, st, a.layer.TenantID, a.layer.ID)
 	if err != nil {
 		return err
 	}

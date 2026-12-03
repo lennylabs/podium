@@ -17,31 +17,30 @@ import (
 	"github.com/lennylabs/podium/pkg/store"
 )
 
-// raceStore runs hook once, the first time a cycle's pre-check reads the
-// stored rows of shared/tool, which is the moment between that cycle's
-// collision check and its placement of the version.
+// raceStore runs hook once, the first time a cycle's pre-check reads its copy
+// of shared/tool, which is the moment between that cycle's read of its
+// layer's rows and its placement of the version.
 type raceStore struct {
 	store.Store
 	hook func()
 }
 
-func (r *raceStore) ListManifestsInLayers(ctx context.Context, tenantID string, layerIDs []string, id string) ([]store.ManifestRecord, error) {
+func (r *raceStore) GetManifest(ctx context.Context, tenantID, layerID, id, version string) (store.ManifestRecord, error) {
 	if id == "shared/tool" && r.hook != nil {
 		h := r.hook
 		r.hook = nil
 		h()
 	}
-	return r.Store.ListManifestsInLayers(ctx, tenantID, layerIDs, id)
+	return r.Store.GetManifest(ctx, tenantID, layerID, id, version)
 }
 
-// Spec: §4.7.11 (Link ownership), §4.6, §7.3.5 (Serving bundles), §13.4 (Key
-// migrations) — a cycle whose collision check ran before another layer stored
-// the same bytes at the same (id, version) answers that version with the
-// hash-free concurrent conflict the transitional unique index gives instead of
-// counting it unchanged, so the hidden layer's bundle links no version of the
-// visible layer and its readers are not served it, also after later cycles of
-// both.
-func TestAttestationLinks_RacedSameBytesRowOfAnotherLayerIsACollision(t *testing.T) {
+// Spec: §4.7.11 (Link ownership), §4.6 (Same-ID copies), §7.3.5 (Serving
+// bundles) — another layer that stores the same bytes at the same (id,
+// version) while a cycle runs holds its own copy: the cycle stores and links
+// its layer's copy, its bundle links only that copy, and a reader who sees
+// only the other layer is not served the hidden layer's bundle, also after
+// later cycles of both.
+func TestAttestationLinks_RacedSameBytesRowOfAnotherLayerIsAnotherCopy(t *testing.T) {
 	f := newAttestFixture(t, "none")
 	ctx := context.Background()
 	shared := agentArtifact("Shared tool")
@@ -89,30 +88,36 @@ func TestAttestationLinks_RacedSameBytesRowOfAnotherLayerIsACollision(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	conflicted := false
-	for _, c := range res.Conflicts {
-		conflicted = conflicted || c.ArtifactID == "shared/tool" && c.Concurrent && c.OldHash == ""
-	}
-	if !conflicted || res.Idempotent != 0 {
-		t.Errorf("hidden cycle: idempotent=%d conflicts=%+v, want shared/tool answered as a concurrent conflict", res.Idempotent, res.Conflicts)
-	}
+	stored := false
 	for _, ing := range res.Ingested {
-		if ing.ArtifactID == "shared/tool" {
-			t.Errorf("the hidden cycle reported the team layer's shared/tool as its own: %+v", res.Ingested)
-		}
+		stored = stored || ing.ArtifactID == "shared/tool" && ing.Accepted
+	}
+	if !stored || res.Idempotent != 0 || len(res.Conflicts) != 0 {
+		t.Errorf("hidden cycle: ingested=%+v idempotent=%d conflicts=%+v, want shared/tool stored as the hidden layer's copy",
+			res.Ingested, res.Idempotent, res.Conflicts)
 	}
 
-	// Later cycles of both layers leave no link of the bundle on shared/tool.
+	// Later cycles of both layers link the bundle to the hidden layer's copy
+	// of shared/tool alone.
 	f.mustCycle()
 	cycleLayer(t, f, "hidden", otherDir)
 	links, err := f.st.ListAttestationLinks(ctx, "tenant-1", store.LinkFilter{Digest: digest})
 	if err != nil {
 		t.Fatal(err)
 	}
+	hiddenLinked := false
 	for _, l := range links {
-		if l.ArtifactID == "shared/tool" {
+		if l.ArtifactID == "shared/tool" && l.Layer != "hidden" {
 			t.Errorf("the hidden layer's bundle is linked to the team layer's shared/tool: %+v", l)
 		}
+		hiddenLinked = hiddenLinked || l.ArtifactID == "shared/tool" && l.Layer == "hidden"
+	}
+	if !hiddenLinked {
+		t.Errorf("the hidden layer's bundle links no copy of shared/tool: %+v", links)
+	}
+	teamLinks, err := f.st.ListAttestationLinks(ctx, "tenant-1", store.LinkFilter{LayerID: f.config().ID, ArtifactID: "shared/tool"})
+	if err != nil || len(teamLinks) != 0 {
+		t.Errorf("the team layer's copy carries links %+v %v, want none", teamLinks, err)
 	}
 	bob := layer.Identity{Sub: "bob", IsAuthenticated: true}
 	if _, err := core.New(f.st, "tenant-1", nil).LoadAttestation(ctx, bob, digest); !errors.Is(err, core.ErrNotFound) {
