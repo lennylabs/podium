@@ -1804,6 +1804,24 @@ input[type="checkbox"]:not([role="switch"]):checked::after {
   transform: rotate(45deg);
 }
 
+/* A box whose `indeterminate` property is set, such as the All box ahead of
+   the required types where some are checked, draws the accent fill behind a
+   dash, so the mixed state reads apart from both checked and clear. */
+input[type="checkbox"]:not([role="switch"]):indeterminate {
+  border-color: var(--acc);
+  background: var(--acc);
+}
+
+input[type="checkbox"]:not([role="switch"]):indeterminate::after {
+  content: "";
+  width: 7px;
+  height: 0;
+  margin-top: 0;
+  border-right: 0;
+  border-bottom: 2px solid var(--on-acc);
+  transform: none;
+}
+
 /* The page paints the box now, so it also owns the unavailable state the
    browser used to grey on its own. */
 input[type="checkbox"]:not([role="switch"]):disabled {
@@ -2606,6 +2624,15 @@ input[type="search"]::-webkit-search-cancel-button {
 @container table-scroll (width < 800px) {
   .layer-trust-narrow {
     display: flex;
+  }
+
+  /* The pinned actions column covers the part of the name column that lies
+     past the container's width less the handle, the actions, and the cell's
+     padding, so the name and the marks under it wrap inside the part that
+     stays visible rather than running under the actions. */
+  .layer-table .layer-id-cell,
+  .layer-trust-narrow {
+    max-width: calc(100cqi - 200px);
   }
 }
 

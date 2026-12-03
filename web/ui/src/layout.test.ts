@@ -2437,6 +2437,21 @@ describe("after the browser review of the attestation surfaces", () => {
     expect(block).toContain("display: flex");
   });
 
+  it("keeps the name and the trust marks inside the part of the column the actions leave visible", () => {
+    const block = containerBlock("table-scroll", "800px");
+    expect(block).toMatch(/\.layer-table \.layer-id-cell,\s*\.layer-trust-narrow\s*\{[^}]*max-width: calc\(100cqi - 200px\)/);
+  });
+
+  // The All box ahead of the required types is mixed where some types are
+  // checked, and the box draws itself, so the mixed state needs its own mark.
+  it("draws a mixed checkbox as the accent fill behind a dash", () => {
+    const mixed = ruleText('input[type="checkbox"]:not([role="switch"]):indeterminate');
+    expect(mixed).toContain("background: var(--acc)");
+    const dash = ruleText('input[type="checkbox"]:not([role="switch"]):indeterminate::after');
+    expect(dash).toContain("border-bottom: 2px solid var(--on-acc)");
+    expect(dash).toContain("transform: none");
+  });
+
   it("wraps the precedence rider under its label rather than beside it", () => {
     expect(ruleText(".precedence-label")).toContain("flex-wrap: wrap");
     expect(ruleText(".precedence-label > .quiet")).toContain("white-space: nowrap");
