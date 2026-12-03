@@ -225,7 +225,9 @@ func TestLayerKeys_PostgresKilledAndConcurrentRuns(t *testing.T) {
 // Spec: §13.4 (Key migrations) — a new store writes only records, a tenant
 // created on it records its part in its creation, and a tenant created over
 // a schema that an earlier failed creation left in the old form migrates that
-// schema before it writes the tenant's records.
+// schema before it writes the tenant's records. A schema that holds rows
+// refuses the creation until a run of the migrations, which reaches the
+// vector store, runs the tenant's vector-keys-1 part.
 func TestLayerKeys_PostgresNewStoreAndTenantCreation(t *testing.T) {
 	ctx := context.Background()
 	dsn := pgDatabase(t, "")
@@ -250,14 +252,20 @@ func TestLayerKeys_PostgresNewStoreAndTenantCreation(t *testing.T) {
 	if _, err := p.db.Exec(old); err != nil {
 		t.Fatal(err)
 	}
+	refused := p.CreateTenant(ctx, Tenant{ID: "globex", Name: "globex"})
+	if _, err := p.MigrateKeys(ctx, true, VectorKeyTarget{}); err != nil {
+		t.Fatal(err)
+	}
 	if err := p.CreateTenant(ctx, Tenant{ID: "globex", Name: "globex"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := p.GetManifest(ctx, "globex", "team", "x", "1.0.0")
-	view := fmt.Sprintf("report=%v\nform=%s\nglobex x=%s %v", report.Parts, pgForm(t, p), got.ContentHash, err)
+	view := fmt.Sprintf("report=%v\nrefused=%v\nform=%s\nglobex x=%s %v", report.Parts,
+		errors.Is(refused, ErrLayerKeysMigrationRequired), pgForm(t, p), got.ContentHash, err)
 	want := "report=[{layer-keys-1/public []} {vector-keys-1/key []} {layer-copies-1/public []}]\n" +
-		"form=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] transitional=[\"org_globex\".uq_manifests_artifact_version] " +
-		"records=[layer-copies-1/acme,layer-copies-1/public,layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/key]\n" +
+		"refused=true\n" +
+		"form=layer-keys-1/acme=[] layer-keys-1/globex=[] layer-keys-1/public=[] transitional=[] " +
+		"records=[layer-copies-1/acme,layer-copies-1/globex,layer-copies-1/public,layer-keys-1/acme,layer-keys-1/globex,layer-keys-1/public,vector-keys-1/acme,vector-keys-1/globex,vector-keys-1/key]\n" +
 		"globex x=h <nil>"
 	if view != want {
 		t.Errorf("new store:\n%s\nwant:\n%s", view, want)

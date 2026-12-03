@@ -347,29 +347,34 @@ func (p *Postgres) migrateCopies(ctx context.Context, parts []pgCopiesPart, reco
 	return out, nil
 }
 
-// copiesAfterTenantVectors runs the tenant's part of layer-copies-1 after a
-// tenant creation once the tenant's vector-keys-1 part is recorded, so a
-// schema the creation migrated from the old form drops the transitional
-// index that its layer-keys-1 part added. A schema whose vector-keys-1 part
-// still has work keeps both parts for the next run of the migrations.
+// runTenantKeyParts runs the tenant's part of each key migration, in order,
+// before a tenant creation writes the tenant's records, so a schema that an
+// earlier failed creation left in the old form is migrated and a failure
+// leaves no tenant. The layer-keys-1 part changes what it finds. The
+// vector-keys-1 part runs only without work, which holds while the schema
+// holds no manifest row: a creation does not reach the vector store, and a
+// part is recorded only after its run has checked the vector tables, so a
+// schema that holds rows refuses with KeyMigrationRequiredError and a run of
+// the migrations with the vector store runs the part. The layer-copies-1
+// part runs once the tenant's vector-keys-1 part is recorded, because the
+// capture of that part relies on the transitional index this part drops.
 //
 // Spec: §13.4 (Key migrations)
-func (p *Postgres) copiesAfterTenantVectors(ctx context.Context, ident, tenantID string) error {
-	recorded, _, err := pgKeyMigrationRecords(ctx, p.db)
+func (p *Postgres) runTenantKeyParts(ctx context.Context, ident, tenantID string) error {
+	lk := pgKeyPart{record: KeyMigrationLayerKeys + "/" + tenantID, ident: ident, tenantID: tenantID}
+	if _, _, err := p.runLayerKeysPart(ctx, lk, true); err != nil {
+		return err
+	}
+	vk := pgKeyPart{record: KeyMigrationVectorKeys + "/" + tenantID, ident: ident, tenantID: tenantID}
+	if _, _, err := p.runPgRecordPart(ctx, KeyPart{Record: vk.record}, false, false, func(ex keyTx) ([]string, error) {
+		return pgCapture(ctx, ex, vk, true)
+	}); err != nil {
+		return err
+	}
+	recorded, _, err := pgKeyMigrationRecords(ctx, faultable(p.db))
 	if err != nil {
 		return err
 	}
-	pt := pgCopiesPart{record: KeyMigrationLayerCopies + "/" + tenantID, ident: ident}
-	if !recorded[KeyMigrationVectorKeys+"/"+tenantID] {
-		return nil
-	}
-	pending, err := pt.changes(ctx, p.db)
-	if err != nil {
-		return err
-	}
-	if recorded[pt.record] && len(pending) == 0 {
-		return nil
-	}
-	_, _, err = p.runCopiesPart(ctx, pt, true, recorded[pt.record])
+	_, err = p.migrateCopies(ctx, []pgCopiesPart{{record: KeyMigrationLayerCopies + "/" + tenantID, ident: ident}}, recorded, true)
 	return err
 }

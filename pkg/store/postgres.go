@@ -630,8 +630,8 @@ func (p *Postgres) CreateTenant(ctx context.Context, t Tenant) error {
 	}
 	// Spec: §13.4 (Key migrations) — a schema that an earlier failed creation
 	// left in the old form is migrated before the tenant's records are
-	// written; a part another run committed is skipped.
-	if _, _, err := p.runLayerKeysPart(ctx, pgKeyPart{record: KeyMigrationLayerKeys + "/" + t.ID, ident: ident, tenantID: t.ID}, true); err != nil {
+	// written, so a part that fails or refuses leaves no tenant.
+	if err := p.runTenantKeyParts(ctx, ident, t.ID); err != nil {
 		return err
 	}
 	tx, err := p.db.BeginTx(ctx, nil)
@@ -655,25 +655,7 @@ func (p *Postgres) CreateTenant(ctx context.Context, t Tenant) error {
 		nullBoolFromPtr(t.ExposeScopePreview), fm, ft, fs); err != nil {
 		return err
 	}
-	// Spec: §13.4 (Key migrations) — the tenant's vector-keys-1 part has no
-	// work while its schema holds no manifest row, which a schema that an
-	// earlier failed creation left holds none of, so the creation writes the
-	// record. A schema that holds rows keeps the part for the next run of
-	// the migration, which reaches the vector store.
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO public.data_migrations (name, applied_at)
-		SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM `+ident+`.manifests)
-		ON CONFLICT (name) DO NOTHING`, KeyMigrationVectorKeys+"/"+t.ID, recordStamp()); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	// Spec: §13.4 (Key migrations) — once the tenant's vector-keys-1 part is
-	// recorded, the creation runs the tenant's part of layer-copies-1, which
-	// drops a transitional index that the layer-keys-1 part above added to a
-	// schema in the old form, and otherwise writes only its record.
-	return p.copiesAfterTenantVectors(ctx, ident, t.ID)
+	return tx.Commit()
 }
 
 // GetTenant returns the tenant or ErrTenantNotFound. The read runs under the
