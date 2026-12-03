@@ -168,17 +168,17 @@ export function ArtifactViewer({
     setHeld(artifact.value);
   }
   // An answer stands under the address when it is of the copy the address
-  // names. On an address that names no layer that is an answer to a read that
-  // named none, of the same ID. On an address that names a layer it is an
-  // answer that holds that layer's copy of the ID, whichever read brought it,
-  // which is what keeps that copy on the page when the registry refuses a
-  // later read of it (§13.10). Navigating to another artifact or another copy
-  // therefore starts over rather than standing the previous copy's document
-  // under the new address.
+  // names: an answer to a read that named the same ID and the same layer, or
+  // none, and on an address that names a layer also an answer that holds that
+  // layer's copy of the ID, whichever read brought it, which is what keeps
+  // that copy on the page when the registry refuses a later read of it
+  // (§13.10). Navigating to another artifact or another copy therefore starts
+  // over rather than standing the previous copy's document under the new
+  // address.
   const stands = (read: CopyRead | null): read is CopyRead =>
     read !== null &&
     read.id === id &&
-    (layer === '' ? read.layer === '' : (read.response.layer ?? '') === layer);
+    (read.layer === layer || (layer !== '' && (read.response.layer ?? '') === layer));
   const page = stands(artifact.value) ? artifact.value : stands(held) ? held : null;
   const body = page?.response ?? null;
   // The overlap of the copy on screen, read beside it with the report's

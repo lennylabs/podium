@@ -282,6 +282,17 @@ describe('the copy of a named layer', () => {
     expect(within(viewer).queryByTestId('copy-banner')).toBeNull();
   });
 
+  // The answer to the read of the address is the page, whatever layer member
+  // it carries, so a response that names no layer still draws rather than
+  // leaving the page blank.
+  it('draws the answer to the read of the address although it names no layer', async () => {
+    const viewer = await openViewer(artifactHref(id, '', 'team-finance'), {
+      [loadURL('', 'team-finance')]: { body: copyOf(undefined, '1.2.0') },
+      [loadURL()]: { body: copyOf('alice-personal', '1.3.0') },
+    });
+    expect(await within(viewer).findByText('Pay invoice from nowhere at 1.2.0')).toBeTruthy();
+  });
+
   it('draws no banner while the second read is pending', async () => {
     const viewer = await openViewer(artifactHref(id, '', 'team-finance'), {
       [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '1.2.0') },
