@@ -23,6 +23,15 @@ From 0.8.0, the layer write routes and the inbound webhook route disclose no lay
 - The registry drops a group value that holds a control character, from a token's groups claim and from `X-Podium-User-Groups`. No `groups:` visibility entry can name such a value, so no layer's visibility changes.
 - A rollback to 0.7.0 needs no step.
 
+### Concurrent layer writes
+
+From 0.8.0, a registration, an update, a reorder, and a registry start apply their write of a layer only while no other of these writes has landed on the layer since they read it, as [Concurrent layer writes](../../reference/http-api#concurrent-layer-writes) describes.
+
+- The first start of 0.8.0 adds a `revision` column to the layer table of the metadata store. The column needs no backfill.
+- A request that meets a changed layer on each of five attempts is answered `503 registry.unavailable` and stores nothing. A client retries it as it retries other `503` answers.
+- A registration under an ID that another caller registers while it runs is evaluated against that layer, so it can be refused with `403 auth.forbidden` where 0.7.0 replaced the layer.
+- A rollback to 0.7.0 needs no step. A 0.7.0 registry leaves the column as it is.
+
 ### Messages of failures inside the registry
 
 From 0.8.0, no response carries the text of an error from the metadata store, its database driver, the object store, or another dependency of the registry. In 0.7.0 such responses, including those to anonymous requests, returned that text, which named the database host and port, schemas that carry tenant IDs, and SQL statements.

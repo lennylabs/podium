@@ -1091,6 +1091,15 @@ These write operations are gated: `POST /v1/layers`, `DELETE /v1/layers`, `/v1/l
 - A registry started with no identity provider configured authenticates no caller. No caller can hold the admin role or resolve as an owner there, so these endpoints admit the request.
 - A registry started in public mode authenticates no caller either. The [operator token](#operator-token-in-public-mode) rule decides its admin arm.
 
+### Concurrent layer writes
+
+`POST /v1/layers`, `/v1/layers/update`, `/v1/layers/reorder`, and a registry start each write a layer from values read earlier, and each write applies only while no other of these writes has landed on the layer since the read. An ingest, the attestation mark reset, the migration copy, `DELETE /v1/layers`, and `/v1/layers/restore` do not count.
+
+- When such a write landed in between, a registration, an update, or a reorder stores nothing, reads the layer again, and applies itself to the fresh values, every refusal included. A registration that read no stored layer applies only while the tenant still holds none under its ID, live or soft-deleted; otherwise it is evaluated as a registration of the stored layer, [layer write authorization](#layer-write-authorization) included.
+- An update or a reorder whose layer was unregistered, or registered again, in between is answered with `404 registry.not_found`.
+- A reorder writes the orders of an attempt in one store write. Where a layer it names changed in between, it writes no order in that attempt and evaluates its refusals again over every named layer.
+- After five attempts in all, counting the attempts of an update's visibility condition, the request is answered with `503 registry.unavailable` and stores nothing. Send it again.
+
 ### Operator token in public mode
 
 A registry started in public mode admits a request on the admin arm only when `PODIUM_OPERATOR_TOKEN` is set on the registry and the request carries the same value in the `X-Podium-Operator-Token` header. The registry compares the values in constant time. The rule decides the admin arm of the layer write authorization, local-source authorization, and admin-only registration fields rules, the admin check of [Erase a user](#erase-a-user-gdpr), and the admission of the [trust floor read](#read-the-trust-floor).
@@ -1294,6 +1303,7 @@ The registration in the example has not ingested yet, so `last_ingested_at` is a
 | `403 auth.forbidden` with `details.constraint: "admin_only_fields"` | The [admin-only fields rule](#admin-only-fields) refuses the registration. |
 | `429 quota.layer_count_exceeded` | The caller has hit the per-identity user-defined-layer cap. |
 | `500 registry.unavailable` | The existence lookup for `id` failed. Nothing is written. |
+| `503 registry.unavailable` | Another write changed the layer, or registered the ID, on each of five attempts. Nothing is written; send the request again. See [Concurrent layer writes](#concurrent-layer-writes). |
 
 **Evaluation order.** The registry evaluates the checks in this order. A registration that an earlier check refuses keeps that check's envelope.
 
@@ -1510,6 +1520,7 @@ POST /v1/layers/reorder
 | `auth.forbidden` | The registry verified the caller, the caller can see the layer, and neither arm authorizes it, or, on a registry in public mode, the request does not carry the [operator token](#operator-token-in-public-mode). |
 | `400 registry.invalid_argument` | The request names a layer declared in `registry.yaml` at a position whose order differs from the one the layer stores. The message names that layer. No order is written. |
 | `registry.not_found` | A named ID names no layer, or names a layer the caller cannot see. The message is `no such layer: <id>` in both cases. A layer unregistered, or unregistered and registered again under the same ID, after the reorder read it is answered the same way: it is left as it is and named in the message, and the reorder still writes the order of every other layer it names. |
+| `503 registry.unavailable` | Another write changed a named layer on each of five attempts. No order is written; send the request again. See [Concurrent layer writes](#concurrent-layer-writes). |
 
 ### Update a layer
 
@@ -1546,6 +1557,7 @@ PUT  /v1/layers/update?id={id}
 | `400 registry.invalid_argument` | The patch would change a member of a layer declared in `registry.yaml` that the next start rewrites: `repo` or its credential, `ref`, `root`, `local_path`, `owner`, `git_provider`, `force_push_policy`, or the visibility. The message names the members and says to change them in the declaration. |
 | `404 registry.not_found` | The ID names no layer, or the caller cannot see the layer. The message is `no such layer: <id>` in both cases. A layer unregistered after the update read it is answered the same way: the update stores nothing, and the layer stays unregistered. A layer unregistered and registered again under the same ID after the update read it is answered the same way, and the new registration is left as it is. |
 | `500 registry.unavailable` | The registry could not read the stored layer. |
+| `503 registry.unavailable` | Another write, or an ingest that changed the visibility of a layer that `--layer-path` bootstraps, changed the layer on each of five attempts. Nothing is written; send the request again. See [Concurrent layer writes](#concurrent-layer-writes). |
 
 **Evaluation order.**
 
