@@ -28,7 +28,12 @@ export type Route =
   // reads*), as its raw ID, and the empty string reads the copy of the
   // reader's serving layer. The address writes it in the §4.2 canonical
   // encoding, so one layer has one address.
-  | { name: 'artifact'; id: string; version: string; layer: string }
+  //
+  // tab names the viewer's open tab, and the empty string is the Rendered
+  // tab the viewer opens on. The address names the tab so a link can open
+  // the Attestations tab of a version, and a move to another version keeps
+  // the tab the reader had open (§13.10).
+  | { name: 'artifact'; id: string; version: string; layer: string; tab: ArtifactTab }
   // selected names the artifact the similarity page opens on, and the empty
   // string opens it on the first entry its list carries.
   | { name: 'similarity'; selected: string }
@@ -48,6 +53,13 @@ export type Route =
   // rather than under the panel: it reports the tenant's floor, which no
   // layer row carries.
   | { name: 'trustFloor' };
+
+/** ArtifactTab is a tab of the artifact viewer the address can name. The
+ * empty string is the Rendered tab, which the address leaves unnamed. */
+export type ArtifactTab = '' | 'frontmatter' | 'source' | 'resources' | 'similarity' | 'attestations';
+
+/** artifactTabs are the tab names the address carries. */
+const artifactTabs: readonly ArtifactTab[] = ['frontmatter', 'source', 'resources', 'similarity', 'attestations'];
 
 /** catalogRoute is the registry root, addressed by the empty path. It is the
  * route the page opens on and the one an unrecognized hash is corrected to. */
@@ -127,19 +139,32 @@ const versionMark = '@';
  * encodeURIComponent escapes the `:` it ends in. */
 const layerMark = 'layer:';
 
-/** artifactRoute reads an artifact address. It splits at every literal `@`:
- * the first part is the ID, a part that begins with the layer mark is the
- * layer, and any other part is the version, which comes last. An address
- * with two layer parts, two version parts, a layer part after the version
- * part, an empty version part, or a layer part that is empty or is not a
- * canonical layer-ref is malformed, and so is one whose ID or version does
- * not decode; parseRoute answers null for each, and useRoute corrects it to
- * the catalog. The parts are decoded after the split rather than before it,
- * so an encoded `@` inside the ID or the version opens no part.
+/** tabMark follows the parts of an artifact address whose open tab is not the
+ * Rendered tab, as `?verified` follows a search line. `encodeURIComponent`
+ * and the canonical layer-ref encoding both escape `?` and `=`, so the mark
+ * cannot occur inside the ID, the layer, or the version. */
+const tabMark = '?tab=';
+
+/** artifactRoute reads an artifact address. It first takes the tab behind the
+ * tab mark where one is named; a tab name the viewer does not have reads as
+ * the Rendered tab, which is where the viewer opens. It then splits the rest
+ * at every literal `@`: the first part is the ID, a part that begins with the
+ * layer mark is the layer, and any other part is the version, which comes
+ * last. An address with two layer parts, two version parts, a layer part
+ * after the version part, an empty version part, or a layer part that is
+ * empty or is not a canonical layer-ref is malformed, and so is one whose ID
+ * or version does not decode; parseRoute answers null for each, and useRoute
+ * corrects it to the catalog. The parts are decoded after the split rather
+ * than before it, so an encoded `@` inside the ID or the version opens no
+ * part.
  *
  * Spec: §13.10, §4.2 (Layer-qualified references) */
 function artifactRoute(encoded: string): Route | null {
-  const [head, ...parts] = encoded.split(versionMark);
+  const at = encoded.indexOf(tabMark);
+  const named = at === -1 ? '' : encoded.slice(at + tabMark.length);
+  const tab = artifactTabs.find((candidate) => candidate === named) ?? '';
+  const rest = at === -1 ? encoded : encoded.slice(0, at);
+  const [head, ...parts] = rest.split(versionMark);
   let layer: string | null = null;
   let version: string | null = null;
   for (const part of parts) {
@@ -158,17 +183,30 @@ function artifactRoute(encoded: string): Route | null {
     }
     version = decodeURIComponent(part);
   }
-  return { name: 'artifact', id: decodeURIComponent(head), version: version ?? '', layer: layer ?? '' };
+  return { name: 'artifact', id: decodeURIComponent(head), version: version ?? '', layer: layer ?? '', tab };
+}
+
+/** ArtifactAddress is the part of an artifact address after the identifier:
+ * the layer whose copy the read names, empty or absent for the copy of the
+ * reader's serving layer; the version the read is pinned to, empty or absent
+ * for the latest one; and the open tab, empty or absent for the Rendered tab.
+ * The parts are named rather than positional, so one part cannot bind to a
+ * caller's other part. */
+export interface ArtifactAddress {
+  layer?: string;
+  version?: string;
+  tab?: ArtifactTab;
 }
 
 /** artifactHref addresses an artifact, in the copy of the layer named or of
- * the reader's serving layer where none is, and at the version named or at
- * the latest one where none is. The layer is written as its canonical
- * layer-ref rather than through encodeURIComponent, which leaves `!`, `'`,
- * `(`, `)`, and `*` unescaped and so writes a second address for one layer.
+ * the reader's serving layer where none is, at the version named or at the
+ * latest one where none is, with the tab named open or the Rendered tab where
+ * none is. The layer is written as its canonical layer-ref rather than
+ * through encodeURIComponent, which leaves `!`, `'`, `(`, `)`, and `*`
+ * unescaped and so writes a second address for one layer.
  *
  * Spec: §13.10, §4.2 (Layer-qualified references) */
-export function artifactHref(id: string, version = '', layer = ''): string {
+export function artifactHref(id: string, { layer = '', version = '', tab = '' }: ArtifactAddress = {}): string {
   let address = `#/artifact/${encodeURIComponent(id)}`;
   if (layer !== '') {
     address += `${versionMark}${layerMark}${encodeLayerRef(layer)}`;
@@ -176,7 +214,7 @@ export function artifactHref(id: string, version = '', layer = ''): string {
   if (version !== '') {
     address += `${versionMark}${encodeURIComponent(version)}`;
   }
-  return address;
+  return tab === '' ? address : `${address}${tabMark}${tab}`;
 }
 
 /** artifactLeaf is the artifact's own name inside its §4.2 path, which is
@@ -291,6 +329,22 @@ export function replaceRoute(href: string): void {
   window.history.replaceState(window.history.state, '', href);
 }
 
+/** openTab moves the address to another tab of the page on screen. The move
+ * replaces the history entry rather than adding one, because a tab is a view
+ * of the page rather than a page: a reader who pressed through four tabs
+ * steps back to the page they came from in one step, not through the tabs.
+ * The route still follows, because the replacement is announced as the
+ * address change it is. The route key leaves the tab out, so the shell does
+ * not treat the move as entering a surface: focus stays on the tab and
+ * nothing is announced. */
+export function openTab(href: string): void {
+  if (window.location.hash === href) {
+    return;
+  }
+  window.history.replaceState(window.history.state, '', href);
+  window.dispatchEvent(new HashChangeEvent('hashchange'));
+}
+
 /** routeKey names the surface a route selects. `useRoute` parses a fresh
  * object on every hash event, so the object's identity moves even when the
  * reader stayed where they were; an effect that has to run once per entered
@@ -357,7 +411,7 @@ export function routeTitle(route: Route): string {
     case 'coverage':
       return 'Trust coverage';
     case 'trustFloor':
-      return 'Trust floor';
+      return 'Trust';
     case 'similarity':
       return 'Similarity analysis';
     case 'usage':

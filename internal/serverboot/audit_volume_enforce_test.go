@@ -26,10 +26,11 @@ func TestReingestRunner_RefusesWhenAuditBudgetSpent(t *testing.T) {
 }
 
 // A zero (disabled) budget lets the runner past the audit gate, so any error is
-// not the audit-volume one (here it reaches source resolution).
+// not the audit-volume one (here it reaches the claim of a layer the store
+// does not hold).
 func TestReingestRunner_AuditBudgetDisabledPassesGate(t *testing.T) {
 	meter := server.NewAuditVolumeMeter()
-	runner := buildReingestRunner(nil, nil, &Config{}, nil, nil, nil, nil, nil, meter, false, collocatedVectorIngest{})
+	runner := buildReingestRunner(store.NewMemory(), nil, &Config{}, nil, nil, nil, nil, nil, meter, false, collocatedVectorIngest{})
 	_, err := runner(context.Background(), store.LayerConfig{TenantID: "default", SourceType: "nonsense"}, nil)
 	if errors.Is(err, ingest.ErrAuditVolumeExceeded) {
 		t.Fatalf("disabled budget should not gate; got audit-volume error: %v", err)

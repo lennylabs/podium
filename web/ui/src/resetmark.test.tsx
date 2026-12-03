@@ -674,7 +674,7 @@ describe('the result', () => {
     // The confirmation closes on the response and the report replaces it.
     expect(screen.queryByRole('dialog', { name: 'Reset the attestation mark of team-ops?' })).toBeNull();
     expect(within(report).getByTestId('reingest-superseded').textContent).toContain(
-      'A later ingest of this layer took over before this one finished',
+      'A later ingest of this layer, or a change to the layer, superseded this ingest before it finished',
     );
     expect(within(report).getByTestId('reingest-reset').textContent).toBe(
       `The attestation mark was reset to commit ${commit40} when this ingest claimed the layer, so a signed commit passes when it equals that commit or descends from it.`,

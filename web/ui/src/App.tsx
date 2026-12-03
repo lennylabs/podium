@@ -529,7 +529,7 @@ export function App() {
               entry (§13.10). */}
           {caps.manage_any_layer && (
             <SectionLink href={trustFloorHref} current={route.name === 'trustFloor' ? 'page' : false}>
-              Trust floor
+              Trust
             </SectionLink>
           )}
           {/* The label carries the depth of the catalog beside it. The figure
@@ -678,7 +678,15 @@ function Surface({
         <SearchSurface key={route.query} query={route.query} verified={route.verified} onError={onCatalogOutcome} />
       );
     case 'artifact':
-      return <ArtifactViewer id={route.id} viewing={route.version} layer={route.layer} onError={onCatalogOutcome} />;
+      return (
+        <ArtifactViewer
+          id={route.id}
+          viewing={route.version}
+          layer={route.layer}
+          opened={route.tab}
+          onError={onCatalogOutcome}
+        />
+      );
     case 'similarity':
       return (
         <SimilaritySurface

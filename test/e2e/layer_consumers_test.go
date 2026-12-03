@@ -377,3 +377,35 @@ func TestLayerConsumers_RecordVersionFloor_E2E(t *testing.T) {
 		t.Errorf("lock after the recovery = %s, want legacy/a and no floor", lock)
 	}
 }
+
+// Spec: §4.2 (Layer-qualified references), §4.7.9, §4.7.10 (Record version
+// negotiation) — podium verify <id>@layer:<layer-ref> reads that layer's copy
+// and binds the record to that layer: the restricted layer's copy passes, an
+// ID the named layer does not hold fails, a pin is refused before the request
+// with materialize.request_mismatch, and against a registry before 0.8.0 the
+// version 2 record of a qualified argument is refused although the default
+// setting accepts it for a bare one.
+// Matrix: §6.10 (materialize.request_mismatch)
+func TestLayerConsumers_VerifyLayerQualified_E2E(t *testing.T) {
+	t.Parallel()
+	base, home, bob := lcE2EServer(t)
+	env := lcClientEnv(t, home, bob)
+	res := runPodium(t, "", env, "verify", "--registry", base, "finance/secret/ledger@layer:restricted")
+	if res.Exit != 0 || !strings.Contains(res.Stdout, "request binding: ok") || !strings.Contains(res.Stderr, "verify ok") {
+		t.Errorf("qualified verify exit=%d stdout=%s stderr=%s, want the restricted copy to pass", res.Exit, res.Stdout, res.Stderr)
+	}
+	res = runPodium(t, "", env, "verify", "--registry", base, "finance/ap/pay-invoice@layer:restricted")
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "HTTP 404") {
+		t.Errorf("verify of a copy the layer does not hold exit=%d stderr=%s, want 1 and the 404", res.Exit, res.Stderr)
+	}
+	res = runPodium(t, "", env, "verify", "--registry", base, "finance/secret/ledger@layer:restricted@1.0.0")
+	if res.Exit != 1 || !strings.Contains(res.Stderr, "materialize.request_mismatch") {
+		t.Errorf("verify with a pin exit=%d stderr=%s, want 1 and materialize.request_mismatch", res.Exit, res.Stderr)
+	}
+	legacy := lcLegacyRegistry(t)
+	res = runPodium(t, "", []string{"HOME=" + t.TempDir()}, "verify", "--registry", legacy, "--provider", "noop", "team/glossary@layer:team")
+	if res.Exit != 1 || !strings.Contains(res.Stdout, "materialize.request_mismatch (delivery_record)") {
+		t.Errorf("qualified verify against a release before 0.8.0 exit=%d stdout=%s stderr=%s, want the version 2 record refused",
+			res.Exit, res.Stdout, res.Stderr)
+	}
+}

@@ -246,9 +246,9 @@ func (s *Memory) PutLayerConfigKeepingVisibility(_ context.Context, cfg LayerCon
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, ok := s.liveLayerLocked(cfg)
-	if !ok {
-		return ErrNotFound
+	held, err := s.liveLayerLocked(cfg)
+	if err != nil {
+		return err
 	}
 	cfg.Public, cfg.Organization, cfg.Groups, cfg.Users = held.Public, held.Organization, held.Groups, held.Users
 	cfg.VisibilitySource, cfg.VisibilityPending = held.VisibilitySource, held.VisibilityPending
@@ -363,9 +363,9 @@ func (s *Memory) PutLayerConfigIf(_ context.Context, cfg LayerConfig, expect Vis
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, ok := s.liveLayerLocked(cfg)
-	if !ok {
-		return ErrNotFound
+	held, err := s.liveLayerLocked(cfg)
+	if err != nil {
+		return err
 	}
 	same, err := sameStoredVisibility(held, expect)
 	if err != nil {
@@ -457,12 +457,13 @@ func (s *Memory) PutLayerConfigIfTrust(_ context.Context, cfg LayerConfig, expec
 // against the live row the store holds, and returns cfg with the held
 // visibility members when cond carries no visibility, and the held row. It
 // returns ErrNotFound when the store holds no live row of cfg's registration,
-// and ErrTrustRequirementsChanged or ErrVisibilityChanged when a condition
-// fails. The caller holds s.mu.
+// ErrLayerChanged when the row no longer carries cfg's revision, and
+// ErrTrustRequirementsChanged or ErrVisibilityChanged when a condition fails.
+// The caller holds s.mu.
 func (s *Memory) conditionalLayerLocked(cfg LayerConfig, cond LayerWriteConditions) (LayerConfig, LayerConfig, error) {
-	held, ok := s.liveLayerLocked(cfg)
-	if !ok {
-		return cfg, held, ErrNotFound
+	held, err := s.liveLayerLocked(cfg)
+	if err != nil {
+		return cfg, held, err
 	}
 	if cond.Trust != nil {
 		want, err := trustRequirementsColumn(*cond.Trust)

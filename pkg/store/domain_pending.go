@@ -23,9 +23,15 @@ const domainEmbeddingsPendingTable = `CREATE TABLE IF NOT EXISTS domain_embeddin
 		PRIMARY KEY (tenant_id, layer, path)
 	)`
 
-// ErrLayerLive is PutLayerConfigUnlessLive's refusal of a row the store holds
-// live.
+// ErrLayerLive is RegisterLayerConfig's refusal, with unlessLive, of a row
+// the store holds live.
 var ErrLayerLive = errors.New("store: the layer is registered")
+
+// ErrLayerChanged reports a layer write built from a row read earlier whose
+// row a register, an update, a reorder, or a registry start wrote since.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer)
+var ErrLayerChanged = errors.New("store: the layer changed since it was read")
 
 // DomainKey names one layer's DOMAIN.md at a path.
 type DomainKey struct {

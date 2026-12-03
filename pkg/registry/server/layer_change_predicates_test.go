@@ -96,6 +96,10 @@ func TestWakesWatchers_EveryField(t *testing.T) {
 		// declared marker, which records how the row was written and changes
 		// nothing a re-resolve reads.
 		{"Declared", func(c *store.LayerConfig) { c.Declared = true }, false},
+		// Spec: §7.3.1 (Concurrent writes of a layer) — the revision counts
+		// the guarded writes of the row and changes nothing a re-resolve
+		// reads.
+		{"Revision", func(c *store.LayerConfig) { c.Revision = 7 }, false},
 	}
 
 	tabled := map[string]bool{}
@@ -105,9 +109,9 @@ func TestWakesWatchers_EveryField(t *testing.T) {
 			before := baseLayerConfig()
 			after := baseLayerConfig()
 			tc.mutate(&after)
-			if tc.field == "AttestationRecord" || tc.field == "Declared" {
+			if tc.field == "AttestationRecord" || tc.field == "Declared" || tc.field == "Revision" {
 				if !layerConfigEqual(before, after) {
-					t.Errorf("layerConfigEqual compares %s, which no update or reorder write carries", tc.field)
+					t.Errorf("layerConfigEqual compares %s, which no update or reorder write stores as given", tc.field)
 				}
 			} else if layerConfigEqual(before, after) {
 				t.Fatalf("%s: the case mutated nothing, so it tests nothing", tc.field)

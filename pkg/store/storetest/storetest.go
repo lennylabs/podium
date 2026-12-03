@@ -75,6 +75,12 @@ func Suite(t *testing.T, factory Factory) {
 	t.Run("LayerVisibilityKeptAndConditional", func(t *testing.T) { layerVisibilityKeptAndConditional(t, factory(t)) })
 	t.Run("LayerWriteConditionalOnVisibility", func(t *testing.T) { layerWriteConditionalOnVisibility(t, factory(t)) })
 	t.Run("LayerLiveWritesKeepUnregistered", func(t *testing.T) { layerLiveWritesKeepUnregistered(t, factory(t)) })
+	t.Run("LayerWritesKeepIngestRecord", func(t *testing.T) { layerWritesKeepIngestRecord(t, factory(t)) })
+	t.Run("LayerUpdateSourceChange", func(t *testing.T) { layerUpdateSourceChange(t, factory(t)) })
+	t.Run("LayerStartSourceChange", func(t *testing.T) { layerStartSourceChange(t, factory(t)) })
+	t.Run("LayerWriteAfterStart", func(t *testing.T) { layerWriteAfterStart(t, factory(t)) })
+	t.Run("LayerRegistrationFollowsTheRead", func(t *testing.T) { layerRegistrationFollowsTheRead(t, factory(t)) })
+	t.Run("LayerReorderIsOneWrite", func(t *testing.T) { layerReorderIsOneWrite(t, factory(t)) })
 	t.Run("LayerOrderScaleRunsOnce", func(t *testing.T) { layerOrderScaleRunsOnce(t, factory(t)) })
 	t.Run("LayerAddressedRows", func(t *testing.T) { layerAddressedRows(t, factory(t)) })
 	t.Run("KeyMigrationsOnANewStore", func(t *testing.T) { keyMigrationsOnANewStore(t, factory(t)) })
@@ -1317,9 +1323,9 @@ func softDeleteManyArtifacts(t *testing.T, s store.Store) {
 // claim return ErrIngestSuperseded and change nothing, also for an empty
 // list, and the latest claim tombstones and records only the ingest columns.
 // A claim returns the claim it replaced, and ReleaseLayerIngest hands a claim
-// back only while it is the latest. PutLayerConfig keeps the claim,
-// DeleteLayerConfig clears it so a restore does not revive it, and an absent
-// or unregistered layer cannot be claimed.
+// back only while it is the latest. An update that leaves the source as
+// stored keeps the claim, DeleteLayerConfig clears it so a restore does not
+// revive it, and an absent or unregistered layer cannot be claimed.
 func layerIngestClaim(t *testing.T, s store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1344,8 +1350,11 @@ func layerIngestClaim(t *testing.T, s store.Store) {
 	must(t, s.ReleaseLayerIngest(ctx, "t", "L", "c1", "c0"))
 	must(t, s.ReleaseLayerIngest(ctx, "t", "L", "c9", ninth))
 	// A config update made between the claim and the record keeps the claim.
-	cfg.Public, cfg.WebhookSecret = true, "s2"
-	must(t, s.PutLayerConfig(ctx, cfg))
+	update, err := s.GetLayerConfig(ctx, "t", "L")
+	must(t, err)
+	vis := update.VisibilityState()
+	update.Public, update.WebhookSecret = true, "s2"
+	must(t, s.PutLayerConfigIf(ctx, update, vis))
 	got := []bool{
 		errors.Is(absentErr, store.ErrNotFound),
 		claimed.Order == 3 && first == "" && second == "c1" && ninth == "c2",
@@ -1862,6 +1871,7 @@ func layerWriteIfTrust(t *testing.T, s store.Store) {
 	next.Ref, next.TrustRequirements = "r2", alice
 	held, err = s.GetLayerConfig(ctx, "t", "L")
 	must(t, err)
+	next.Revision = held.Revision
 	state = held.VisibilityState()
 	note("with visibility", s.PutLayerConfigIfTrust(ctx, next, bob, &state))
 	absent := next

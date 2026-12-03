@@ -14,8 +14,10 @@ import (
 // Spec: §7.3.1 (Removed artifacts) — the startup ingest of a `--layer-path`
 // layer and of a declared `local` layer claims the stored layer as every
 // cycle does, so a cycle of the same layer that claimed it earlier, on
-// another replica, is superseded and removes nothing. The `--layer-path`
-// ingest stamps last_ingested_at under its claim.
+// another replica, is superseded and removes nothing. Both startup ingests
+// stamp last_ingested_at under their claim, because §4.7.11 (Startup
+// ingest) makes the startup ingest a cycle like any other and §7.3.1 (The
+// layer object) carries last_ingested_at once the layer has completed one.
 func TestBootstrapIngests_ClaimTheLayer(t *testing.T) {
 	ctx := context.Background()
 	st := newMemoryStoreWithTenant(t)
@@ -49,11 +51,13 @@ func TestBootstrapIngests_ClaimTheLayer(t *testing.T) {
 			t.Errorf("%s: the earlier claim checks %v, want ErrIngestSuperseded after the startup ingest", id, err)
 		}
 	}
-	lc, err := st.GetLayerConfig(ctx, "default", "one")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lc.LastIngestedAt == nil || lc.LastIngestedAt.Before(before) {
-		t.Errorf("last_ingested_at = %v, want stamped by the startup ingest", lc.LastIngestedAt)
+	for _, id := range []string{"one", "org-defaults"} {
+		lc, err := st.GetLayerConfig(ctx, "default", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lc.LastIngestedAt == nil || lc.LastIngestedAt.Before(before) {
+			t.Errorf("%s: last_ingested_at = %v, want stamped by the startup ingest", id, lc.LastIngestedAt)
+		}
 	}
 }

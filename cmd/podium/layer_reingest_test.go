@@ -205,14 +205,14 @@ func TestWriteIngestReport_Classification(t *testing.T) {
 			emptyErr: true,
 		},
 		{
-			// Spec: §7.3.1 (Removed artifacts) — a cycle a later cycle of the
-			// layer superseded says so on stderr and adds no drop, so the exit
-			// status stays 0.
+			// Spec: §7.3.1 (Removed artifacts) — a cycle that a later cycle
+			// or a change to the layer superseded says so on stderr and adds
+			// no drop, so the exit status stays 0.
 			name:        "superseded cycle",
 			body:        `{"layer":"team","accepted":0,"idempotent":0,"artifacts":[],"removed":[],"superseded":true}`,
 			wantDropped: 0,
 			wantOK:      true,
-			wantStderr:  []string{"superseded: a later ingest cycle of layer team, an unregister of the layer, or a change of its attestation record or trust policy stopped this cycle before it finished; this cycle stopped there and recorded no reference\n"},
+			wantStderr:  []string{"superseded: a later ingest cycle of layer team, an unregister of the layer, a change of its attestation record or trust policy, or a write that changed the layer and cleared the claim stopped this cycle before it finished; this cycle stopped there and recorded no reference\n"},
 			emptyOut:    true,
 		},
 		{

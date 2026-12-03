@@ -469,10 +469,30 @@ type LayerConfig struct {
 	//
 	// Spec: §7.3.1 (Declared layers)
 	Declared bool `json:"-"`
+	// Revision counts the writes of the row that a register, an update, a
+	// reorder, and a registry start made. A read returns it, every such
+	// write increments it, and a write built from a row read earlier applies
+	// only while the row carries the revision it read, so a write that
+	// landed after the read is not overwritten. An ingest cycle's claim,
+	// record, and visibility writes, the mark reset, the migration copy, an
+	// unregister, and a restore leave it as stored. It is withheld from every
+	// response.
+	//
+	// Spec: §7.3.1 (Concurrent writes of a layer)
+	Revision int64 `json:"-"`
 	// AttestationRecord holds the layer's §4.7.11 attestation record. A read
 	// returns it as stored, and the layer object reports its members as
 	// read-only. PutLayerConfig ignores it and keeps the stored record.
 	AttestationRecord
+}
+
+// LayerOrderWrite is one layer's order in a ReorderLayerConfigs write, with
+// the registration and the revision of the row the reorder read.
+type LayerOrderWrite struct {
+	ID        string
+	Order     int
+	CreatedAt time.Time
+	Revision  int64
 }
 
 // LayerOrderStep is the gap between consecutive layer orders: a reorder
@@ -694,12 +714,23 @@ type Store interface {
 	// PutLayerConfig is the registration write. It inserts cfg, or replaces
 	// the row the store holds for the layer, live or soft-deleted, with cfg,
 	// DeletedAt included, so a registration under the ID of an unregistered
-	// layer registers it again. Besides DeleteLayerConfig,
-	// RestoreLayerConfig, and MigrateLayerConfig it is the only layer write
-	// that changes DeletedAt. A register and a registry start that seeds a
-	// layer use it; a write built from a row read earlier uses one of the
-	// writes below, which act on a live row only (§7.3.1 Writes on an
-	// unregistered layer).
+	// layer registers it again, and it increments the row's Revision. It
+	// clears the layer's ingest claim, so a cycle of an earlier registration
+	// stores and records nothing on this one (§7.3.1 Removed artifacts).
+	// Besides RegisterLayerConfig, DeleteLayerConfig, RestoreLayerConfig, and
+	// MigrateLayerConfig it is the only layer write that changes DeletedAt.
+	// It applies whatever the row holds; a register and a registry start use
+	// RegisterLayerConfig, which applies only to the row they read. A write
+	// built from a row read earlier uses one of the writes below, which act
+	// on a live row only (§7.3.1 Writes on an unregistered layer), apply only
+	// while the row carries the Revision cfg carries, return ErrLayerChanged
+	// otherwise (§7.3.1 Concurrent writes of a layer), and keep its
+	// CreatedAt, LastIngestedRef, and LastIngestedAt as stored, because only
+	// a cycle that holds the layer's claim records the last two (§7.3.1
+	// Removed artifacts). The exception is a write that changes the stored
+	// Ref of a git layer: in the same store write it empties LastIngestedRef
+	// and clears the ingest claim, keeping LastIngestedAt (§7.3.1 Patch
+	// semantics on the update body).
 	PutLayerConfig(ctx context.Context, cfg LayerConfig) error
 	// PutLayerConfigKeepingVisibility writes cfg over the live row of the
 	// layer, except that the row keeps its visibility fields,
@@ -711,6 +742,42 @@ type Store interface {
 	// carries no visibility member use it (§4.7.11 Visibility of a
 	// path-bootstrapped layer, §7.3.1 Writes on an unregistered layer).
 	PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error
+	// PutDeclaredLayerConfig is the write a registry start makes over the
+	// live row of a layer the registry configuration declares. It writes
+	// every field of cfg that PutLayerConfig writes, the visibility fields
+	// and Declared included, and keeps the row's CreatedAt, LastIngestedRef,
+	// and LastIngestedAt as stored, so a start leaves the registration time
+	// and the record of the last completed cycle, including one a cycle on
+	// another replica records while the start runs. A write whose Ref, or
+	// whose Repo compared without its URL userinfo, differs from the stored
+	// one empties LastIngestedRef and clears the ingest claim in the same
+	// store write, and keeps LastIngestedAt (§7.3.1 Declared layers). It
+	// keeps the row live.
+	// It returns ErrNotFound, writing nothing, when the store holds no live
+	// row for the layer, and ErrLayerChanged, writing nothing, when the row
+	// does not carry cfg's Revision, whatever its CreatedAt (§7.3.1 Declared
+	// layers, Concurrent writes of a layer).
+	PutDeclaredLayerConfig(ctx context.Context, cfg LayerConfig) error
+	// RegisterLayerConfig is the registration write of a register and of a
+	// registry start, applied only to the row the operation read. With read
+	// nil it applies only while the store holds no row for the layer, live or
+	// soft-deleted; with read set, only while the row carries read's Revision,
+	// whether an unregister or a restore landed since or not. Otherwise it
+	// returns ErrLayerChanged and writes nothing. With unlessLive it also
+	// returns ErrLayerLive, writing nothing, when the row is live. It writes
+	// cfg as PutLayerConfig does, tombstoning the rows still live under the
+	// ID first when the row is not live, and reports whether it wrote over a
+	// live row (§7.3.1 Concurrent writes of a layer, §8.4).
+	RegisterLayerConfig(ctx context.Context, cfg LayerConfig, read *LayerConfig, unlessLive bool) (bool, error)
+	// ReorderLayerConfigs writes the order of each layer orders names, and
+	// nothing else of it, in one store write that applies only while each
+	// named layer the store holds live, under the registration its CreatedAt
+	// names, carries the Revision the reorder read. When one of them carries
+	// another, it writes no order and returns ErrLayerChanged. A named layer
+	// the store does not hold live, or holds under another registration, is
+	// left as it is, and its ID is returned; the other layers are written
+	// (§7.3.1 Concurrent writes of a layer, Writes on an unregistered layer).
+	ReorderLayerConfigs(ctx context.Context, tenantID string, orders []LayerOrderWrite) ([]string, error)
 	// SetLayerVisibilityIf sets the visibility members of the layer row,
 	// live or soft-deleted, to next while they equal expect, and returns
 	// ErrVisibilityChanged, changing nothing, otherwise, and ErrNotFound for
@@ -788,11 +855,6 @@ type Store interface {
 	SetDomainEmbeddingPending(ctx context.Context, tenantID string, key DomainKey, pending bool) error
 	// ListDomainEmbeddingsPending returns the tenant's marked embeddings.
 	ListDomainEmbeddingsPending(ctx context.Context, tenantID string) ([]DomainKey, error)
-	// PutLayerConfigUnlessLive is PutLayerConfig for a registration over a
-	// row the store does not hold live: it writes cfg only while the row is
-	// absent or soft-deleted, in one store write, and returns ErrLayerLive,
-	// writing nothing, when the row is live (§8.4).
-	PutLayerConfigUnlessLive(ctx context.Context, cfg LayerConfig) error
 	// VectorRekey reads and writes the §13.4 re-key work list.
 	VectorRekey
 	// SoftDeleteArtifacts tombstones, at the given time, every live manifest
@@ -813,9 +875,10 @@ type Store interface {
 	// the claim of every earlier §7.3.1 ingest cycle of the layer, and returns
 	// the layer as stored and the claim it replaced, empty when the layer held
 	// none. It returns ErrNotFound, claiming nothing, when no live layer
-	// layerID exists. PutLayerConfig keeps the claim, and DeleteLayerConfig
-	// clears it, so a cycle in flight when the layer is unregistered never
-	// matches again after a restore.
+	// layerID exists. DeleteLayerConfig and the registration write clear the
+	// claim, so a cycle in flight when the layer is unregistered never
+	// matches again after a restore, and so does a write that changes the
+	// layer's source (PutLayerConfig and PutDeclaredLayerConfig).
 	ClaimLayerIngest(ctx context.Context, tenantID, layerID, claim string) (LayerConfig, string, error)
 	// ReleaseLayerIngest hands a failed cycle's claim back: when the live
 	// layer still holds claim, it holds previous again, so the cycle claim
@@ -849,13 +912,18 @@ type Store interface {
 	// PutLayerConfigIfTrust does under the conditions cond carries, and in
 	// the same store write applies the §4.7.11 mark reset of a layer update:
 	// it clears the mark and sets the recorded commit to toCommit, empty for
-	// none. It takes no ingest claim and keeps the rest of the record, so a
-	// cycle that claimed the layer earlier keeps its claim, and its record
-	// write that advances the mark fails the comparison of
-	// WriteLayerAttestation. It returns the attestation record before the
-	// reset, and ErrNotFound, ErrTrustRequirementsChanged, or
-	// ErrVisibilityChanged, writing nothing, when the store holds no live row
-	// of cfg's registration or a condition fails.
+	// none, and keeps the rest of the record. It takes no ingest claim. A
+	// write that changes the stored Ref of a git layer empties
+	// LastIngestedRef and clears the claim as PutLayerConfig does, and any
+	// other write keeps the claim, so a cycle that claimed the layer earlier
+	// keeps it and its record write that advances the mark fails the
+	// comparison of WriteLayerAttestation. It applies only while the row
+	// carries cfg's Revision and increments it. It returns the attestation
+	// record before the reset, and ErrNotFound, ErrLayerChanged,
+	// ErrTrustRequirementsChanged, or ErrVisibilityChanged, writing nothing,
+	// when the store holds no live row of cfg's registration, the row carries
+	// another revision, or a condition fails (§7.3.1 Concurrent writes of a
+	// layer, Patch semantics on the update body).
 	PutLayerConfigWithReset(ctx context.Context, cfg LayerConfig, toCommit string, cond LayerWriteConditions) (AttestationRecord, error)
 	// MigrateLayerConfig writes cfg as PutLayerConfig does and applies the
 	// §13.4 copy rule to its attestation record in the same store write:

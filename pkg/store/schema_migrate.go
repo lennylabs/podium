@@ -126,6 +126,9 @@ var additiveColumns = []additiveColumn{
 	// Spec: §7.3.1 (Declared layers) — whether a start wrote the row from
 	// the registry configuration's declaration.
 	{"layer_configs", "declared INTEGER NOT NULL DEFAULT 0", "declared BOOLEAN NOT NULL DEFAULT FALSE"},
+	// Spec: §7.3.1 (Concurrent writes of a layer) — the count of the guarded
+	// writes of the row.
+	{"layer_configs", "revision INTEGER NOT NULL DEFAULT 0", "revision BIGINT NOT NULL DEFAULT 0"},
 
 	// vector_pending
 	{"vector_pending", "attempts INTEGER NOT NULL DEFAULT 0", "attempts BIGINT NOT NULL DEFAULT 0"},

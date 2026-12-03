@@ -181,3 +181,87 @@ func TestSyncCLI_LayerChangeAndScopeError(t *testing.T) {
 		t.Errorf("formatToggles = %q", got)
 	}
 }
+
+// copyVerifyStub serves one sealed load_artifact record for podium verify
+// from the layer served, as a 0.8.0 registry when v3 is set and as a release
+// before 0.8.0 otherwise, and records the query of each request.
+func copyVerifyStub(t *testing.T, v3 bool, served string, signer func(string) string) (*httptest.Server, *[]string) {
+	t.Helper()
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		h := http.Header{}
+		if v3 {
+			h = r.Header
+		}
+		resp := testharness.SealDelivery(testharness.NegotiateDelivery(h, map[string]any{
+			"id": "finance/pay", "type": "agent", "version": "1.0.0", "layer": served,
+			"content_hash": "sha256:" + strings.Repeat("a", 64),
+			"frontmatter":  "---\ntype: agent\nversion: 1.0.0\n---\nbody\n", "manifest_body": "body\n",
+		}, served))
+		resp["delivery_signature"] = signer(resp["delivery_hash"].(string))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &queries
+}
+
+// Spec: §4.2 (Layer-qualified references), §4.7.9, §4.7.10 (Record version
+// negotiation) — the <artifact> argument of podium verify accepts the layer
+// qualifier with no pin. The command reads that layer's copy with the raw
+// layer ID in the layer parameter and binds the record to that layer as an
+// explicit request: a version 3 record of that layer passes, a version 2
+// record and a record of another layer fail with status 1 and
+// materialize.request_mismatch, whatever the layer verification setting. A
+// pin, with or without a layer, and a layer-ref that is not canonical are
+// refused before any request.
+// Matrix: §6.10 (materialize.request_mismatch)
+func TestVerifyCmd_LayerQualifiedArgument(t *testing.T) {
+	priv, _ := writeRegistryKeyFile(t)
+	sign := func(h string) string { return signWith(t, priv, h) }
+	t.Setenv("PODIUM_REQUIRE_LAYER_VERIFICATION", "false")
+	for _, c := range []struct {
+		name, arg, served string
+		v3                bool
+		want              int
+		stdout, query     string
+	}{
+		{"a version 3 record of the layer", "finance/pay@layer:team-finance", "team-finance", true, 0,
+			"request binding: ok", "id=finance%2Fpay&layer=team-finance"},
+		{"the raw layer ID of an escaped layer-ref", "finance/pay@layer:acme%2Flegal", "acme/legal", true, 0,
+			"request binding: ok", "id=finance%2Fpay&layer=acme%2Flegal"},
+		{"a version 2 record", "finance/pay@layer:team-finance", "team-finance", false, 1,
+			"materialize.request_mismatch (delivery_record)", "id=finance%2Fpay&layer=team-finance"},
+		{"a record of another layer", "finance/pay@layer:team-finance", "org-defaults", true, 1,
+			"materialize.request_mismatch (layer)", "id=finance%2Fpay&layer=team-finance"},
+		{"a bare ID", "finance/pay", "team-finance", false, 0, "request binding: ok", "id=finance%2Fpay"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv, queries := copyVerifyStub(t, c.v3, c.served, sign)
+			var code int
+			var stdout string
+			withStderr(t, func() {
+				stdout = captureStdout(t, func() { code = verifyCmd([]string{"--registry", srv.URL, c.arg}) })
+			})
+			if code != c.want || !strings.Contains(stdout, c.stdout) {
+				t.Errorf("verify %s = %d, stdout %q; want %d and %q", c.arg, code, stdout, c.want, c.stdout)
+			}
+			if len(*queries) != 1 || (*queries)[0] != c.query {
+				t.Errorf("queries = %q; want one request with %q", *queries, c.query)
+			}
+		})
+	}
+	for _, arg := range []string{"finance/pay@layer:team-finance@1.0.0", "finance/pay@1.0.0", "finance/pay@layer:team%2dfinance", "finance/pay@layer:"} {
+		t.Run("refuses "+arg, func(t *testing.T) {
+			srv, queries := copyVerifyStub(t, true, "team-finance", sign)
+			var code int
+			stderr := captureStderr(t, func() {
+				_ = captureStdout(t, func() { code = verifyCmd([]string{"--registry", srv.URL, arg}) })
+			})
+			if code != 1 || len(*queries) != 0 || !strings.Contains(stderr, "materialize.request_mismatch") {
+				t.Errorf("verify %s = %d, %d requests, stderr %q; want 1 before any request", arg, code, len(*queries), stderr)
+			}
+		})
+	}
+}

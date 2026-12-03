@@ -65,11 +65,17 @@ func layerUpdateWithReset(t *testing.T, s store.Store) {
 	view("advance", s.WriteLayerAttestation(ctx, "t", "L", "c2", store.AttestationWrite{Status: "ok", CheckedAt: at, Advance: true,
 		Mark: t1.Add(time.Minute), Commit: "ccc", ReadMark: claimed.Mark, ReadCommit: claimed.Commit, ReadPolicy: store.PolicyOf(claimed)}))
 	view("status", s.WriteLayerAttestation(ctx, "t", "L", "c2", store.AttestationWrite{Status: "ingest.attestation_stale", CheckedAt: at}))
-	// With a visibility condition the write applies the visibility it
-	// carries.
+	// The reset is a guarded write: a write built from the row read before
+	// it carries the earlier revision and writes nothing (§7.3.1 Concurrent
+	// writes of a layer).
 	held, err := s.GetLayerConfig(ctx, "t", "L")
 	must(t, err)
 	state = held.VisibilityState()
+	_, err = s.PutLayerConfigWithReset(ctx, next, "", store.LayerWriteConditions{Visibility: &state})
+	view("stale revision", err)
+	// With a visibility condition the write applies the visibility it
+	// carries.
+	next.Revision = held.Revision
 	_, err = s.PutLayerConfigWithReset(ctx, next, "", store.LayerWriteConditions{Visibility: &state})
 	view("with visibility", err)
 	absent := next
@@ -90,6 +96,7 @@ func layerUpdateWithReset(t *testing.T, s store.Store) {
 		"prior " + mark + "|aaa|ok|map[]|0|" + checked,
 		"advance: " + store.ErrIngestSuperseded.Error() + " -|bbb|ok|map[]|0|" + checked + " mode=warn types=[skill] root=skills path=/y groups=[g]",
 		"status: <nil> -|bbb|ingest.attestation_stale|map[]|0|" + checked + " mode=warn types=[skill] root=skills path=/y groups=[g]",
+		"stale revision: " + store.ErrLayerChanged.Error() + " -|bbb|ingest.attestation_stale|map[]|0|" + checked + " mode=warn types=[skill] root=skills path=/y groups=[g]",
 		"with visibility: <nil> -||ingest.attestation_stale|map[]|0|" + checked + " mode=warn types=[skill] root=skills path=/y groups=[]",
 		"true true true",
 	}
@@ -127,6 +134,15 @@ func layerRecordWriteComparesPolicy(t *testing.T, s store.Store) {
 	}
 	// A reset that leaves the mark empty and the commit as stored, with
 	// each policy member changed in turn.
+	// Each reset is a guarded write, so it carries the revision of the row
+	// as the store holds it before the write (§7.3.1 Concurrent writes of a
+	// layer).
+	revised := func(c store.LayerConfig) store.LayerConfig {
+		held, err := s.GetLayerConfig(ctx, "t", "L")
+		must(t, err)
+		c.Revision = held.Revision
+		return c
+	}
 	for _, change := range []func(*store.LayerConfig){
 		func(c *store.LayerConfig) { c.TrustMode = "warn" },
 		func(c *store.LayerConfig) { c.TrustRequirements = nil },
@@ -135,10 +151,10 @@ func layerRecordWriteComparesPolicy(t *testing.T, s store.Store) {
 	} {
 		next := claimed
 		change(&next)
-		_, err := s.PutLayerConfigWithReset(ctx, next, "", store.LayerWriteConditions{})
+		_, err := s.PutLayerConfigWithReset(ctx, revised(next), "", store.LayerWriteConditions{})
 		must(t, err)
 		note("changed", s.WriteLayerAttestation(ctx, "t", "L", "c1", advance))
-		_, err = s.PutLayerConfigWithReset(ctx, claimed, "", store.LayerWriteConditions{})
+		_, err = s.PutLayerConfigWithReset(ctx, revised(claimed), "", store.LayerWriteConditions{})
 		must(t, err)
 	}
 	note("failure", s.WriteLayerAttestation(ctx, "t", "L", "c1", store.AttestationWrite{Status: "ingest.attestation_missing", CheckedAt: t1}))

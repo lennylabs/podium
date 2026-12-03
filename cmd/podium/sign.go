@@ -14,6 +14,7 @@ import (
 	"github.com/lennylabs/podium/pkg/attest"
 	"github.com/lennylabs/podium/pkg/registry/server"
 	"github.com/lennylabs/podium/pkg/sign"
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // signCmd produces a signature envelope for an artifact's canonical
@@ -124,15 +125,17 @@ func verifyCmd(args []string) int {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 2
 		}
-		if err := attest.CheckRequestedID(artifact); err != nil {
+		request, err := verifyRequest(artifact)
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "verify failed: %v\n", err)
 			return 1
 		}
-		served, body, code := resolveArtifactSignature(*registry, artifact)
+		request.RequireLayerVerification = requireV3
+		served, body, code := resolveCopySignature(*registry, request.ID, request.Layer)
 		if code != 0 {
 			return code
 		}
-		attestCode = verifyAttestation(os.Stdout, att, *registry, attest.Request{ID: artifact, RequireLayerVerification: requireV3}, body)
+		attestCode = verifyAttestation(os.Stdout, att, *registry, request, body)
 		if hash, sig, code = verifiedPair(artifact, served, sig); code != 0 {
 			return code
 		}
@@ -193,7 +196,46 @@ type servedAttestation struct {
 // operating on a raw hash. A non-zero code is the process exit to return; the
 // caller stops on a non-zero.
 func resolveArtifactSignature(registry, artifactID string) (servedAttestation, []byte, int) {
+	return resolveCopySignature(registry, artifactID, "")
+}
+
+// verifyRequest reads the <artifact> argument of `podium verify` as the
+// request it binds the served record to. The argument is an artifact ID, or
+// an ID with the §4.2 layer qualifier and no pin, which names the layer whose
+// copy the command reads; that layer is an explicit one, so the binding
+// requires a version 3 record that names it. An argument with a pin, or one
+// that does not follow the reference grammar, is checked whole against the
+// well-formed rule, which refuses the @ it holds as it did before the
+// qualified form, so a pin stays refused with materialize.request_mismatch.
+// The canonical ID meets the well-formed rule before the request is sent.
+//
+// Spec: §4.2 (Layer-qualified references), §4.7.9, §4.7.10 (Record version
+// negotiation), §4.7.11 (Well-formed requests and records)
+func verifyRequest(arg string) (attest.Request, error) {
+	ref, err := version.ParseReference(arg)
+	if err != nil || ref.Pin != "" {
+		if err := attest.CheckRequestedID(arg); err != nil {
+			return attest.Request{}, err
+		}
+		// The well-formed rule refuses every @, so an argument that reaches
+		// here holds none, and ParseReference does not refuse such text.
+		return attest.Request{}, fmt.Errorf("verify: %q is not an artifact ID", arg)
+	}
+	if err := attest.CheckRequestedID(ref.ID); err != nil {
+		return attest.Request{}, err
+	}
+	return attest.Request{ID: ref.ID, Layer: ref.Layer}, nil
+}
+
+// resolveCopySignature is resolveArtifactSignature for the copy of one
+// layer: a non-empty layer is sent raw in the load's layer parameter, so the
+// registry serves that layer's copy (§7.2 Load request), and the empty layer
+// sends none and reads the caller's serving copy.
+func resolveCopySignature(registry, artifactID, layer string) (servedAttestation, []byte, int) {
 	endpoint := registry + "/v1/load_artifact?id=" + url.QueryEscape(artifactID)
+	if layer != "" {
+		endpoint += "&layer=" + url.QueryEscape(layer)
+	}
 	// Spec: §4.7.10 (Record version negotiation) — the load asks for a
 	// version 3 delivery record, which a registry before 0.8.0 ignores.
 	out, status := doJSONHeaders(endpoint, "GET", nil, map[string]string{server.DeliveryRecordHeader: "3"})

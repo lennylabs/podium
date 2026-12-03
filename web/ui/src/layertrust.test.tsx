@@ -158,6 +158,31 @@ describe('the Trust column', () => {
   });
 });
 
+// Spec: §13.10 (Layer panel). The table keeps its column widths and scrolls
+// sideways below them, so at a phone's width the Trust column sits behind
+// the pinned actions. The row repeats its trust marks under the layer name,
+// which the stylesheet draws only while the table's container is narrow.
+describe('the trust marks under the layer name', () => {
+  it('states the mode and a failed last check under the name, hidden from assistive technology', async () => {
+    stubRegistry([
+      gitLayer('team-ops', { trust_mode: 'require', trust_requirements: covering, attestation_status: 'ingest.attestation_missing' }),
+      gitLayer('team-docs', { trust_mode: '' }),
+    ]);
+    renderPanel();
+    const nameCell = (await row('team-ops')).querySelectorAll('td')[1];
+    const narrow = within(nameCell as HTMLElement).getByTestId('layer-trust-narrow');
+    expect(narrow.getAttribute('aria-hidden')).toBe('true');
+    expect(within(narrow).getByTestId('trust-mode-narrow').textContent).toBe('require');
+    expect(narrow.textContent).toContain('Last check failed');
+    const quiet = within((await row('team-docs')).querySelectorAll('td')[1] as HTMLElement).getByTestId(
+      'layer-trust-narrow',
+    );
+    expect(quiet.textContent).toBe('default');
+    // The Trust cell still holds the marks, once, as the column's own.
+    expect(within(await trustCell('team-ops')).getAllByTestId('trust-mode')).toHaveLength(1);
+  });
+});
+
 describe('the trust detail', () => {
   it('states a failed last check as a sentence, then its code linked to troubleshooting, then the next step', async () => {
     const checkedAt = new Date(Date.now() - 20 * 60 * 1000).toISOString();
