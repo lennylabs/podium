@@ -67,7 +67,7 @@ podium usage --registry https://podium.acme.com --limit 100
 podium usage --registry https://podium.acme.com --limit 100 --cursor <next_cursor>
 ```
 
-The command calls [`GET /v1/usage`](../reference/http-api#usage-report), which takes the same parameters. `POST /v1/usage` takes them as a JSON body, which suits a page that reads the counts of every artifact it lists. The response holds:
+The command calls [`GET /v1/usage`](../reference/http-api#usage-report), which takes the same parameters. `POST /v1/usage` takes them as a JSON body, which suits a page that reads the counts of every artifact it lists. The endpoint also takes `copy_layer` with one `artifact`, which counts the uses of that layer's copy of the artifact alone ([Usage of one copy](../reference/http-api#usage-of-one-copy)), and the command has no equivalent flag. The response holds:
 
 - `totals` for the catalog: every layer the caller can see. When the caller's token carries read scopes, such as `podium:read:finance/*`, every total in the response covers only the artifacts the scopes allow.
 - `layers`: one entry per layer, in precedence order, including layers with no counts. A layer's counts include artifacts it no longer serves.
