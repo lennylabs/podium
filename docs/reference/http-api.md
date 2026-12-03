@@ -1098,7 +1098,7 @@ These write operations are gated: `POST /v1/layers`, `DELETE /v1/layers`, `/v1/l
 - When such a write landed in between, a registration, an update, or a reorder stores nothing, reads the layer again, and applies itself to the fresh values, every refusal included. A registration that read no stored layer applies only while the tenant still holds none under its ID, live or soft-deleted; otherwise it is evaluated as a registration of the stored layer, [layer write authorization](#layer-write-authorization) included.
 - An update or a reorder whose layer was unregistered, or registered again, in between is answered with `404 registry.not_found`.
 - A reorder writes the orders of an attempt in one store write. Where a layer it names changed in between, it writes no order in that attempt and evaluates its refusals again over every named layer.
-- After five attempts in all, counting the attempts of an update's visibility condition, the request is answered with `503 registry.unavailable` and stores nothing. Send it again.
+- After five attempts in all, counting the attempts of an update's visibility condition, the request is answered with `503 registry.unavailable` and stores nothing. Send it again. Before that answer, an update reads the layer once more and answers with a refusal that applies to that read, such as `trust_requirements_changed` for an `expected_trust_requirements` the stored requirements no longer match.
 
 ### Operator token in public mode
 

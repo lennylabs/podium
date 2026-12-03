@@ -1704,21 +1704,30 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// meets a layer another writer changed after its read reads the layer
 	// again and applies itself to the fresh values, every refusal included,
 	// up to layerWriteAttempts attempts in all.
-	for attempt := 1; ; attempt++ {
-		if !e.updateAttempt(w, r, tenantID, id, body, attempt == layerWriteAttempts) {
+	for range layerWriteAttempts {
+		if !e.updateAttempt(w, r, tenantID, id, body, false) {
 			return
 		}
 	}
+	// Spec: §7.3.1 (Patch semantics on the update body, Concurrent writes of
+	// a layer) — the last attempt met a changed layer. The update reads the
+	// layer once more and evaluates its refusals against it, so a change
+	// that a refusal answers, such as trust requirements that differ from
+	// expected_trust_requirements, is answered by that refusal rather than
+	// by 503; with none, it answers 503 registry.unavailable. It stores
+	// nothing either way.
+	e.updateAttempt(w, r, tenantID, id, body, true)
 }
 
 // updateAttempt runs one attempt of an update against the layer as the store
 // holds it now: it reads the layer, evaluates every refusal, and writes. It
 // reports whether the write met a layer another writer changed and the
 // update is to be attempted again; otherwise it has written the response.
-// last makes such a write the final one, answered 503 registry.unavailable.
+// With final, it writes nothing: after the refusals, which answer as on any
+// attempt, it answers 503 registry.unavailable in place of the write.
 //
 // Spec: §7.3.1 (Patch semantics on the update body, Concurrent writes of a layer)
-func (e *LayerEndpoint) updateAttempt(w http.ResponseWriter, r *http.Request, tenantID, id string, body []byte, last bool) bool {
+func (e *LayerEndpoint) updateAttempt(w http.ResponseWriter, r *http.Request, tenantID, id string, body []byte, final bool) bool {
 	cfg, ok := e.writableLayer(w, r, tenantID, id)
 	if !ok {
 		return false
@@ -1918,6 +1927,9 @@ func (e *LayerEndpoint) updateAttempt(w http.ResponseWriter, r *http.Request, te
 	cfg = vis.applyTo(cfg)
 	cfg = declareUpdatedVisibility(before, cfg)
 	cfg = trustP.applyTo(cfg)
+	if final {
+		return writeContended(w, true)
+	}
 	// spec: §7.3.1 — a patch that stores nothing writes no record and records
 	// no §8.1 event, so a body restating what the layer holds is answered 200
 	// with the unchanged layer object and leaves the audit stream reporting
@@ -1936,7 +1948,7 @@ func (e *LayerEndpoint) updateAttempt(w http.ResponseWriter, r *http.Request, te
 		// Spec: §7.3.1 (Concurrent writes of a layer) — another writer
 		// changed the layer after the read above; the update stores nothing
 		// and applies itself to the fresh values.
-		return writeContended(w, last)
+		return true
 	case errors.Is(err, store.ErrNotFound):
 		// Spec: §7.3.1 (Writes on an unregistered layer) — an unregister
 		// that landed after the read above leaves the layer unregistered;

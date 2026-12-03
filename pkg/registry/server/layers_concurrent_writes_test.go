@@ -232,8 +232,8 @@ func TestLayerReorder_ContendedStoresNoOrder(t *testing.T) {
 // that carries a visibility member counts the attempts of the visibility
 // condition and of the guarded writes together: when a cycle's visibility
 // write and another writer's update land in turn before each of its writes,
-// it stores nothing after five attempts in all and answers 503
-// registry.unavailable.
+// it stores nothing after five attempts in all, reads the layer once more to
+// evaluate its refusals, and answers 503 registry.unavailable.
 func TestLayerUpdate_SharedAttemptBound(t *testing.T) {
 	t.Parallel()
 	mem, serve := concurrentFixture(t)
@@ -261,7 +261,7 @@ func TestLayerUpdate_SharedAttemptBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := fmt.Sprintf("status=%d code=%s reads=%d organization=%v groups=%v path=%s", code, writeCode(body), st.readCount(), cfg.Organization, cfg.Groups, cfg.LocalPath)
-	if want := "status=503 code=registry.unavailable reads=5 organization=false groups=[g5] path=/p4"; got != want {
+	if want := "status=503 code=registry.unavailable reads=6 organization=false groups=[g5] path=/p6"; got != want {
 		t.Errorf("contended update:\n%s\nwant:\n%s", got, want)
 	}
 }
@@ -376,5 +376,50 @@ func TestLayerUpdate_RefusedBeforeAnyAttempt(t *testing.T) {
 		"truncated status=400 team: ref=main path= trust_mode=none ord=10 owner= user_defined=false secret=false"
 	if s := strings.Join(got, "\n"); s != want {
 		t.Errorf("refused updates:\n%s\nwant:\n%s", s, want)
+	}
+}
+
+// Spec: §7.3.1 (Patch semantics on the update body, Concurrent writes of a
+// layer) — an update that carries expected_trust_requirements is refused
+// with trust_requirements_changed when another writer stores requirements
+// between its read and its write, also when that write lands on its fifth
+// attempt after four other conflicting writes: it reads the layer once more,
+// and the refusal answers in place of 503. Nothing is stored.
+func TestLayerUpdate_ExpectedRequirementsOnTheLastAttempt(t *testing.T) {
+	t.Parallel()
+	mem, serve := concurrentFixture(t)
+	ctx := context.Background()
+	n := 0
+	bump := func() { n++; otherWrite(t, mem, "team", fmt.Sprintf("r%d", n))() }
+	require := func() {
+		cur, err := mem.GetLayerConfig(ctx, "t", "team")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		cur.TrustRequirements = []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "i", Identity: "alice@acme.com", AnySource: true, AnyRef: true}}}}
+		if err := mem.PutLayerConfigKeepingVisibility(ctx, cur); err != nil {
+			t.Error(err)
+		}
+	}
+	st := &interleavedStore{Store: mem, on: "get", hooks: []func(){bump, bump, bump, bump, require}}
+	ts := serve(st)
+	code, body := doAs(t, http.MethodPut, ts.URL+"/v1/layers/update?id=team", "admin", map[string]any{
+		"force_push_policy": "strict", "expected_trust_requirements": nil,
+	})
+	var env struct {
+		Code    string `json:"code"`
+		Details struct {
+			Constraint string `json:"constraint"`
+		} `json:"details"`
+	}
+	_ = json.Unmarshal(body, &env)
+	cfg, err := mem.GetLayerConfig(ctx, "t", "team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fmt.Sprintf("status=%d code=%s constraint=%s reads=%d ref=%s force_push=%q", code, env.Code, env.Details.Constraint, st.readCount(), cfg.Ref, cfg.ForcePushPolicy)
+	if want := `status=400 code=registry.invalid_argument constraint=trust_requirements_changed reads=6 ref=r4 force_push=""`; got != want {
+		t.Errorf("update across four conflicts and a requirement change:\n%s\nwant:\n%s", got, want)
 	}
 }
