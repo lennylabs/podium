@@ -79,20 +79,25 @@ func TestSQLite_SubSecondTimeComparisons(t *testing.T) {
 	}
 }
 
-// Spec: §8.4 — PutLayerConfigUnlessLive writes a row that is absent or
-// soft-deleted, tombstoning an earlier registration's rows, and refuses a
-// live row with ErrLayerLive, writing nothing.
-func TestPutLayerConfigUnlessLive(t *testing.T) {
+// Spec: §8.4, §7.3.1 (Concurrent writes of a layer) — RegisterLayerConfig
+// with unlessLive writes a row that is absent or soft-deleted, tombstoning an
+// earlier registration's rows, and refuses a live row with ErrLayerLive,
+// writing nothing.
+func TestRegisterLayerConfigUnlessLive(t *testing.T) {
 	tenant := fmt.Sprintf("unless-%d", time.Now().UnixNano())
 	for name, s := range purgeStores(t, tenant) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			cfg := LayerConfig{TenantID: tenant, ID: "L", SourceType: "local", LocalPath: "/x"}
-			if err := s.PutLayerConfigUnlessLive(ctx, cfg); err != nil {
+			if _, err := s.RegisterLayerConfig(ctx, cfg, nil, true); err != nil {
 				t.Fatalf("absent row: %v", err)
 			}
+			read, err := s.GetLayerConfig(ctx, tenant, "L")
+			if err != nil {
+				t.Fatal(err)
+			}
 			cfg.LocalPath = "/y"
-			if err := s.PutLayerConfigUnlessLive(ctx, cfg); !errors.Is(err, ErrLayerLive) {
+			if _, err := s.RegisterLayerConfig(ctx, cfg, &read, true); !errors.Is(err, ErrLayerLive) {
 				t.Errorf("live row: %v, want ErrLayerLive", err)
 			}
 			if got, _ := s.GetLayerConfig(ctx, tenant, "L"); got.LocalPath != "/x" {
@@ -105,8 +110,8 @@ func TestPutLayerConfigUnlessLive(t *testing.T) {
 			if err := s.DeleteLayerConfig(ctx, tenant, "L"); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.PutLayerConfigUnlessLive(ctx, cfg); err != nil {
-				t.Fatalf("soft-deleted row: %v", err)
+			if live, err := s.RegisterLayerConfig(ctx, cfg, &read, true); err != nil || live {
+				t.Fatalf("soft-deleted row: live=%v err=%v", live, err)
 			}
 			if got, err := s.GetLayerConfig(ctx, tenant, "L"); err != nil || got.LocalPath != "/y" {
 				t.Errorf("registration over the soft-deleted row = %+v, %v", got, err)

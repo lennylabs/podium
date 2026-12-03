@@ -155,7 +155,8 @@ func TestBootstrapLayerPath_KeepsStoredTrustPolicy(t *testing.T) {
 	if got, _ := st.GetLayerConfig(context.Background(), "default", id); !layer.TrustPolicyEqual(got, policy) {
 		t.Errorf("policy after the re-seed = %q %+v %q", got.TrustMode, got.TrustRequirements, got.TrustLayerRoot)
 	}
-	if _, err := keepStoredTrust(context.Background(), failingGetStore{st}, store.LayerConfig{TenantID: "default", ID: id}); err == nil {
+	if _, _, _, err := writeStartRowDerived(context.Background(), failingGetStore{st}, store.LayerConfig{TenantID: "default", ID: id},
+		fixedStartRow(layer.TrustModeNone), directoryVisibility{}, layer.Visibility{}); err == nil {
 		t.Error("a failed read kept nothing and reported no error")
 	}
 }

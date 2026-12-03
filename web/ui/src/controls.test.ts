@@ -152,11 +152,14 @@ describe("the checkbox's own paint", () => {
     return "";
   }
 
-  it("draws an unchecked box as an empty square behind a hairline border", () => {
+  it("draws an unchecked box as an empty square behind the control border", () => {
     const unchecked = box(false);
     expect(declared(unchecked, "appearance")).toBe("none");
     expect(declared(unchecked, "background")).toBe("transparent");
-    expect(declared(unchecked, "border")).toBe("1.5px solid var(--bd)");
+    // The control border is the meta tone on the light ground and the faint
+    // tone on the dark one: the hairline reaches 1.5:1 and 1.3:1 there, and an
+    // edge needs 3:1.
+    expect(declared(unchecked, "border")).toBe("1.5px solid var(--control-bd)");
     // The browser paints nothing of its own now, so the accent no longer
     // decides the control's appearance.
     expect(declared(unchecked, "accent-color")).toBe("");

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/lennylabs/podium/pkg/layer"
 	"github.com/lennylabs/podium/pkg/registry/core"
@@ -40,13 +41,39 @@ func (p visibilityPatch) carried() bool {
 	return p.public != nil || p.organization != nil || p.groups != nil || p.users != nil
 }
 
-// updateVisibilityRetries bounds the rereads of an update whose conditional
-// visibility write meets members another writer changed.
-const updateVisibilityRetries = 5
+// layerWriteAttempts bounds the attempts of a register, an update, and a
+// reorder whose write meets a layer another writer changed after the
+// operation read it, the attempts of the visibility condition included.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer, The layer object)
+const layerWriteAttempts = 5
 
-// errVisibilityContended reports an update whose visibility write met a
-// changed row on every attempt.
-var errVisibilityContended = errors.New("the layer's visibility changed during each attempt to update it; retry the update")
+// errLayerContended reports a register, an update, or a reorder whose write
+// met a changed layer on every attempt.
+var errLayerContended = errors.New("the layer changed during each attempt to write it; retry the request")
+
+// writeContended answers the attempt of a layer write that met a changed
+// layer: it reports that the operation reads the layer again and applies
+// itself once more, or, on the last attempt, answers 503 registry.unavailable
+// having stored nothing.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer)
+func writeContended(w http.ResponseWriter, last bool) bool {
+	if !last {
+		return true
+	}
+	writeError(w, http.StatusServiceUnavailable, "registry.unavailable", errLayerContended.Error())
+	return false
+}
+
+// layerChanged reports a write that met a layer another writer changed
+// after the operation read it: a guarded write, or a cycle's visibility
+// write under the visibility condition.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer, The layer object)
+func layerChanged(err error) bool {
+	return errors.Is(err, store.ErrLayerChanged) || errors.Is(err, store.ErrVisibilityChanged)
+}
 
 // updateWrite selects the store writes of an update beyond its visibility
 // condition.
@@ -65,49 +92,39 @@ type updateWrite struct {
 // writeUpdatedLayer stores an updated layer and returns the row as stored and
 // the row it replaced, both with the visibility members the store held.
 //
-// An update that carries a visibility member writes the whole row in one
-// write conditional on the visibility members its handler read, before; when
-// another writer, such as an ingest cycle, changed them in between, nothing
-// is written, and it reads the row again, applies the members the body
-// carries to the fresh values, and retries, so a narrowing of a member the
-// body omits is kept. A refused or failed write therefore persists nothing,
-// and the caller records events only after a write that succeeded. An update
-// that carries none writes with the keeping write and reads the row back so
-// the response reports the members the store kept. With w.trustConditional
-// every write applies only while the layer stores the trust requirements
-// before holds, and a changed requirement returns
-// store.ErrTrustRequirementsChanged. With w.reset every write applies the
-// mark reset as well and records the replaced attestation record in w.
+// The write applies only to the revision of the row its handler read,
+// before. An update that carries a visibility member writes the whole row in
+// one write conditional also on the visibility members before holds. An
+// update that carries none writes with the keeping write, so a cycle's
+// narrowing of the visibility that landed after the read stays in force, and
+// reads the row back so the response reports the members the store kept.
+// With w.trustConditional the write applies only while the layer stores the
+// trust requirements before holds, and a changed requirement returns
+// store.ErrTrustRequirementsChanged. With w.reset the write applies the mark
+// reset as well and records the replaced attestation record in w. A write
+// that meets a changed row returns store.ErrLayerChanged or
+// store.ErrVisibilityChanged and persists nothing; the handler reads the
+// layer again and applies the update once more. A refused or failed write
+// therefore persists nothing, and the caller records events only after a
+// write that succeeded.
 //
-// Spec: §7.3.1, §4.7.11 (Visibility of a path-bootstrapped layer: Writes that keep the visibility, Mark reset)
+// Spec: §7.3.1 (Concurrent writes of a layer), §4.7.11 (Visibility of a path-bootstrapped layer: Writes that keep the visibility, Mark reset)
 func (e *LayerEndpoint) writeUpdatedLayer(ctx context.Context, before, cfg store.LayerConfig, vis visibilityPatch, w *updateWrite) (store.LayerConfig, store.LayerConfig, error) {
 	keep, putIf := e.updateWrites(before, w)
-	if !vis.carried() {
-		if err := keep(ctx, cfg); err != nil {
+	if vis.carried() {
+		if err := putIf(ctx, cfg, before.VisibilityState()); err != nil {
 			return cfg, before, err
 		}
-		stored, err := e.store.GetLayerConfig(ctx, cfg.TenantID, cfg.ID)
-		if err != nil {
-			return withReset(cfg, w), before, nil
-		}
-		return stored, withVisibilityOf(before, stored), nil
+		return withReset(cfg, w), before, nil
 	}
-	read := before
-	for range updateVisibilityRetries {
-		next := withVisibilityOf(cfg, declareUpdatedVisibility(read, vis.applyTo(read)))
-		switch err := putIf(ctx, next, read.VisibilityState()); {
-		case err == nil:
-			return withReset(next, w), withVisibilityOf(before, read), nil
-		case !errors.Is(err, store.ErrVisibilityChanged):
-			return cfg, before, err
-		}
-		fresh, err := e.store.GetLayerConfig(ctx, cfg.TenantID, cfg.ID)
-		if err != nil {
-			return cfg, before, err
-		}
-		read = fresh
+	if err := keep(ctx, cfg); err != nil {
+		return cfg, before, err
 	}
-	return cfg, before, errVisibilityContended
+	stored, err := e.store.GetLayerConfig(ctx, cfg.TenantID, cfg.ID)
+	if err != nil {
+		return withReset(cfg, w), before, nil
+	}
+	return stored, withVisibilityOf(before, stored), nil
 }
 
 // updateWrites returns the keeping write and the write conditional on the

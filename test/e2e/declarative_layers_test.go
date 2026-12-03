@@ -655,3 +655,41 @@ func layerIsPublic(t *testing.T, srv *serverProc, id string) bool {
 	t.Fatalf("layer %q missing from /v1/layers: %+v", id, layers.Layers)
 	return false
 }
+
+// Spec: §7.3.1 (The layer object, Declared layers), §4.7.11 (Startup
+// ingest) — the startup ingest of a declared local layer is a completed
+// cycle, so the layer object carries last_ingested_at after the first start.
+// A restart writes only the declared fields and keeps the record, and a
+// restart whose startup ingest the tenant trust floor refuses keeps the
+// record of the last completed cycle while the attestation record reports
+// ingest.attestation_policy_invalid.
+func TestDeclarativeLayers_StartupIngestRecordSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	cfgPath := writeTrustRegistryYAML(t, home, "      trust_mode: none\n")
+	env := []string{
+		"HOME=" + home,
+		"PODIUM_CONFIG_FILE=" + cfgPath,
+		"PODIUM_SQLITE_PATH=" + filepath.Join(home, "podium.db"),
+		"PODIUM_SIGN=none",
+		"PODIUM_INGEST_OFFLINE=true",
+	}
+	ingested := func(srv *serverProc) (string, any) {
+		obj := shownLayer(t, srv.BaseURL, "finance")
+		at, _ := obj["last_ingested_at"].(string)
+		return at, obj["attestation_status"]
+	}
+	srv := startServerArgs(t, env, "serve", "--standalone")
+	first, _ := ingested(srv)
+	stopProc(srv.cmd)
+	srv = startServerArgs(t, env, "serve", "--standalone")
+	second, _ := ingested(srv)
+	stopProc(srv.cmd)
+	floor := writeE2EFile(t, t.TempDir(), "floor.json", []byte(`{"mode":"warn"}`))
+	srv = startServerArgs(t, append(env, "PODIUM_LAYER_TRUST_FLOOR_FILE="+floor), "serve", "--standalone")
+	third, status := ingested(srv)
+	got := fmt.Sprintf("first=%v second=%v third-kept=%v status=%v", first != "", second != "", third != "" && third == second, status)
+	if want := "first=true second=true third-kept=true status=ingest.attestation_policy_invalid"; got != want {
+		t.Errorf("last_ingested_at across starts (%q, %q, %q):\n%s\nwant:\n%s", first, second, third, got, want)
+	}
+}

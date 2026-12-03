@@ -40,11 +40,12 @@ import { PropertyTable } from '../components/PropertyTable';
 import { parseFrontmatter, splitDocument } from '../frontmatter';
 import type { DependencyEdge, LargeResourceLink, LayerRecord, LoadArtifactResponse } from '../api';
 import { dependentsOf, listLayers, loadArtifact } from '../api';
-import { artifactHref, domainHref, useFailureTitle } from '../route';
+import type { ArtifactTab } from '../route';
+import { artifactHref, domainHref, openTab, replaceRoute, useFailureTitle } from '../route';
 import { since } from '../time';
 import type { Async } from '../useAsync';
 import { useAsync, useErrorReport } from '../useAsync';
-import { Authorship } from './ArtifactAuthorship';
+import { AttestationsTab, Authorship } from './ArtifactAuthorship';
 import { RailSimilarity, SimilarityTab, similarityCount } from './ArtifactSimilarity';
 import { ingestedRef, visibilitySummary } from './layerfacts';
 import type { OverlapRead } from './overlapread';
@@ -53,7 +54,7 @@ import { UsageSummary } from '../components/Usage';
 import type { RailUsage } from '../usage';
 import { useRailUsage } from '../usage';
 
-type TabName = 'rendered' | 'frontmatter' | 'source' | 'resources' | 'similarity';
+type TabName = 'rendered' | 'frontmatter' | 'source' | 'resources' | 'similarity' | 'attestations';
 
 /** fetchedDelivery is the delivery a file retrieved from object storage
  * carries. The rail groups on it and the resource table states it in its own
@@ -76,6 +77,7 @@ export function ArtifactViewer({
   id,
   viewing,
   layer = '',
+  opened,
   onError,
 }: {
   id: string;
@@ -93,14 +95,32 @@ export function ArtifactViewer({
    * another version of that copy keeps it, because a pin applies within one
    * layer (§4.7.6). */
   layer?: string;
+  /** opened is the tab the route names, and the empty string is the Rendered
+   * tab. The address names the tab so a link can open the Attestations tab
+   * of a version, and a move to another version keeps the open tab
+   * (§13.10). */
+  opened: ArtifactTab;
   onError: (err: unknown) => void;
 }) {
-  // The open tab lives here rather than in the tab set, because the header
+  // The open tab is read here rather than in the tab set, because the header
   // above it and the rail beside it both read it: the Frontmatter tab already
   // stands the same pairs full width in the content column, so the rail's own
   // copy of them and the header's description paragraph would each put a value
   // the table already carries on the screen twice.
-  const [tab, setTab] = useState<TabName>('rendered');
+  const tab: TabName = opened === '' ? 'rendered' : opened;
+  // Opening a tab rewrites the address on the history entry the page stands
+  // on, so a link copied with a tab open opens that tab.
+  const setTab = (next: TabName) => {
+    openTab(artifactHref(id, { version: viewing, layer, tab: next === 'rendered' ? '' : next }));
+  };
+  // The tab the page shows can differ from the one the address names: a name
+  // the viewer does not have reads as the Rendered tab, and so does a tab this
+  // artifact does not carry, such as Resources on an artifact with no bundled
+  // file. The address is then rewritten on the same history entry to the tab
+  // on screen, so a copied link names what the reader sees.
+  const shownTab = (shown: TabName) => {
+    replaceRoute(artifactHref(id, { version: viewing, layer, tab: shown === 'rendered' ? '' : shown }));
+  };
   const [latest, setLatest] = useState('');
   // The response the page is standing on. A version the registry cannot
   // resolve is refused, and the picker that asked for it lives on this page,
@@ -127,13 +147,6 @@ export function ArtifactViewer({
   if (viewed !== copyKey) {
     setViewed(copyKey);
     setLatest('');
-    // The open tab is not in the address, and this component survives the
-    // route change from one artifact to the next, so a tab that carried over
-    // would make the same artifact address open on a different panel
-    // depending on how the reader arrived, and a reload of that address would
-    // switch the panel back. Every artifact opens on the body §13.10 names
-    // first. Spec: §13.10.
-    setTab('rendered');
     // A layer list that was refused leaves the rail's visibility and ingested
     // rows unreported, and this component survives the route change from one
     // artifact to the next, so without re-issuing it here every later
@@ -247,7 +260,7 @@ export function ArtifactViewer({
   // version is read in the copy on screen (§13.10).
   const readVersion = (version: string) => {
     returnFocus();
-    window.location.hash = artifactHref(id, version, layer);
+    window.location.hash = artifactHref(id, { version, layer, tab: opened });
   };
   const showLatest = () => {
     readVersion('');
@@ -302,7 +315,7 @@ export function ArtifactViewer({
           testID="artifact-failed"
         >
           {pinned && (
-            <a className="button primary" href={artifactHref(id, '', layer)} data-testid="pin-show-latest">
+            <a className="button primary" href={artifactHref(id, { layer })} data-testid="pin-show-latest">
               Show latest
             </a>
           )}
@@ -460,6 +473,8 @@ export function ArtifactViewer({
             onTab={setTab}
             overlap={overlap}
             description={description}
+            latest={viewing === '' ? body.version : latest}
+            onShown={shownTab}
           />
         )}
       </div>
@@ -471,7 +486,7 @@ export function ArtifactViewer({
         overlap={overlap}
         usage={railUsage}
         description={description}
-        latest={older ? latest : ''}
+        attestationsHref={artifactHref(id, { version: viewing, layer, tab: 'attestations' })}
       />
     </section>
   );
@@ -536,7 +551,7 @@ function ServedFrom({ artifact, id }: { artifact: LoadArtifactResponse; id: stri
           {overridden === '' ? (
             <LayerLabel layer="" />
           ) : (
-            <a className="mono" href={artifactHref(id, '', overridden)}>
+            <a className="mono" href={artifactHref(id, { layer: overridden })}>
               <BoundedValue text={overridden} />
             </a>
           )}
@@ -841,6 +856,8 @@ function Manifest({
   onTab,
   overlap,
   description,
+  latest,
+  onShown,
 }: {
   artifact: LoadArtifactResponse;
   document: ManifestHalves;
@@ -848,6 +865,14 @@ function Manifest({
   onTab: (tab: TabName) => void;
   overlap: OverlapRead;
   description: string;
+  /** latest is the latest version, or empty where a pinned page has not
+   * read it yet. The Attestations tab's command note names it, because
+   * `podium verify` checks the latest version whatever version is on
+   * screen. */
+  latest: string;
+  /** onShown reports the tab the strip shows, which corrects an address
+   * that names a tab the page cannot show. */
+  onShown: (shown: TabName) => void;
 }) {
   const { body, frontmatter } = document;
   const skillRaw = artifact.skill_raw ?? '';
@@ -873,13 +898,28 @@ function Manifest({
     // The figure is a warning: each artifact it counts may keep search and
     // load_domain from telling this one apart.
     { name: 'similarity', label: 'Similarity', count: similarityCount(overlap, artifact.id), countTone: 'warning' },
+    // The tab is present under every outcome, an unchecked version included,
+    // where it states that the registry did not check it (§13.10).
+    { name: 'attestations', label: 'Attestations', count: '' },
   ];
   // A tab can disappear between renders, which is what happens when the
   // manifest arrives by link and the authored source it carried is cleared.
   const open = tabs.some((entry) => entry.name === tab) ? tab : 'rendered';
+  useEffect(() => {
+    onShown(open);
+    // onShown is rebuilt on every render of the viewer and rewrites only an
+    // address that differs, so the effect keys on the tab shown and on the
+    // version read, which a move to another artifact or version changes.
+  }, [open, artifact.id, artifact.version]);
 
   return (
-    <TabStrip label="Artifact views" tabs={tabs} open={open} onOpen={onTab}>
+    <TabStrip
+      label="Artifact views"
+      tabs={tabs}
+      open={open}
+      onOpen={onTab}
+      revealKey={`${artifact.id}@${artifact.version}`}
+    >
       <>
         {open === 'rendered' && (
           <ArtifactBody
@@ -897,6 +937,7 @@ function Manifest({
         {open === 'similarity' && (
           <SimilarityTab read={overlap} id={artifact.id} description={description} now={Date.now()} />
         )}
+        {open === 'attestations' && <AttestationsTab artifact={artifact} latest={latest} />}
       </>
     </TabStrip>
   );
@@ -964,7 +1005,7 @@ function ArtifactRail({
   overlap,
   usage,
   description,
-  latest,
+  attestationsHref,
 }: {
   artifact: LoadArtifactResponse;
   layer: LayerRecord | null;
@@ -974,9 +1015,9 @@ function ArtifactRail({
   /** usage is the rail's usage section, absent where its read failed. */
   usage: RailUsage | undefined;
   description: string;
-  /** latest is the latest version where an older one is on screen, and empty
-   * otherwise. The Authorship section's command reads it. */
-  latest: string;
+  /** attestationsHref addresses the Attestations tab of the version on
+   * screen, which the Authorship section links to. */
+  attestationsHref: string;
 }) {
   const pairs = parseFrontmatter(frontmatter);
   const hasFrontmatter = showFrontmatter && (pairs.error !== '' || pairs.properties.length > 0);
@@ -1026,7 +1067,7 @@ function ArtifactRail({
           came from: provenance names the layer and the run that ingested
           them, and authorship states what the registry asserts about who
           built them (§13.10). */}
-      <Authorship artifact={artifact} latest={latest} />
+      <Authorship artifact={artifact} detailsHref={attestationsHref} />
       {/* The usage and similarity sections follow provenance on every tab,
           because how the artifact is used and what it overlaps are properties
           of the artifact rather than of the panel being read. A usage read

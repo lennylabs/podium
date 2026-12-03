@@ -103,19 +103,27 @@ type bootstrapTrust struct {
 	audit ingest.AuditEmitterFunc
 }
 
-// apply sets the trust policy of a bootstrap layer. With a requirements
-// file, the layer carries the file's requirements and the trust_layer_root
-// layer_roots names for it, empty when it names none. Without one, the layer
-// keeps the policy it stores, and a layer whose resolved mode is above none
-// with no requirement refuses the start with config.invalid_layer_trust,
-// because a bootstrap layer carries no signers of its own.
+// applyTo sets the trust policy of a bootstrap layer over prev, the live row
+// the start read, or nil when the store holds the layer not live, so a start
+// that reads the layer again after a conflicting write applies the policy of
+// what it read. With a requirements file, the layer carries the file's
+// requirements and the trust_layer_root layer_roots names for it, empty when
+// it names none. Without one, the layer keeps the policy prev stores, and a
+// layer whose resolved mode is above none with no requirement refuses the
+// start with config.invalid_layer_trust, because a bootstrap layer carries no
+// signers of its own.
 //
-// Spec: §4.7.11 (Local layers and the standalone bootstrap), §7.3.1
-func (b bootstrapTrust) apply(ctx context.Context, st store.Store, cfg store.LayerConfig) (store.LayerConfig, error) {
-	cfg, err := keepStoredTrust(ctx, st, cfg)
-	if err != nil {
-		return cfg, err
+// Spec: §4.7.11 (Local layers and the standalone bootstrap), §7.3.1 (Layer trust policy, Concurrent writes of a layer)
+func (b bootstrapTrust) applyTo(cfg store.LayerConfig, prev *store.LayerConfig) (store.LayerConfig, error) {
+	if prev != nil {
+		cfg = cfg.WithTrustPolicy(store.PolicyOf(*prev))
 	}
+	return b.applyKept(cfg)
+}
+
+// applyKept applies the requirements file, or the requirement check, to cfg
+// once it carries the policy the layer keeps.
+func (b bootstrapTrust) applyKept(cfg store.LayerConfig) (store.LayerConfig, error) {
 	if b.file.path != "" {
 		cfg.TrustRequirements, cfg.TrustLayerRoot = b.file.reqs, b.file.roots[cfg.ID]
 		return cfg, nil

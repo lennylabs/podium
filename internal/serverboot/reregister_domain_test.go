@@ -163,8 +163,8 @@ func TestRegistrationVectorReset_DeferralAndLiveRow(t *testing.T) {
 	if err := mem.Put(ctx, "t", "path", "path/a", "1.0.0", v); err != nil {
 		t.Fatal(err)
 	}
-	if err := (startRegistrationStore{Store: st, reset: reset}).PutLayerConfig(ctx,
-		store.LayerConfig{TenantID: "t", ID: "path", SourceType: "local", LocalPath: "/z"}); err != nil {
+	if _, err := (startRegistrationStore{Store: st, reset: reset}).RegisterLayerConfig(ctx,
+		store.LayerConfig{TenantID: "t", ID: "path", SourceType: "local", LocalPath: "/z"}, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := layersOfRows(t, mem)["path/a@1.0.0"]; ok {

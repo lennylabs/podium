@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -709,22 +710,40 @@ func layerKey(tenantID, id string) string { return tenantID + "/" + id }
 //
 // Spec: §7.3.1 (Repository credentials)
 func (s *Memory) PutLayerConfig(_ context.Context, cfg LayerConfig) error {
-	return s.putLayerConfig(cfg, false)
+	_, err := s.registerLayer(cfg, func(LayerConfig, bool) error { return nil })
+	return err
 }
 
-// PutLayerConfigUnlessLive is PutLayerConfig that writes nothing and returns
-// ErrLayerLive when the store holds the row live.
+// RegisterLayerConfig is the registration write of the row the operation
+// read, under the store lock.
 //
-// Spec: §8.4
-func (s *Memory) PutLayerConfigUnlessLive(_ context.Context, cfg LayerConfig) error {
-	return s.putLayerConfig(cfg, true)
+// Spec: §7.3.1 (Concurrent writes of a layer), §8.4
+func (s *Memory) RegisterLayerConfig(_ context.Context, cfg LayerConfig, read *LayerConfig, unlessLive bool) (bool, error) {
+	return s.registerLayer(cfg, func(held LayerConfig, ok bool) error {
+		return registrationRefusal(held, ok, read, unlessLive)
+	})
 }
 
-// putLayerConfig is the registration write; unlessLive refuses a live row.
-func (s *Memory) putLayerConfig(cfg LayerConfig, unlessLive bool) error {
+// registrationRefusal applies RegisterLayerConfig's condition to the row the
+// store holds, held when ok, and the row the operation read.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer)
+func registrationRefusal(held LayerConfig, ok bool, read *LayerConfig, unlessLive bool) error {
+	switch {
+	case read == nil && ok, read != nil && (!ok || held.Revision != read.Revision):
+		return ErrLayerChanged
+	case unlessLive && ok && held.DeletedAt == nil:
+		return ErrLayerLive
+	}
+	return nil
+}
+
+// registerLayer is the registration write, after check accepts the row the
+// store holds; it reports whether it wrote over a live row.
+func (s *Memory) registerLayer(cfg LayerConfig, check func(LayerConfig, bool) error) (bool, error) {
 	cfg, err := storedLayerForm(cfg)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// Spec: §7.3.1 (Writes on an unregistered layer) — a registration stamps
 	// created_at, as the SQL stores do, so a write built from a row of an
@@ -734,18 +753,20 @@ func (s *Memory) putLayerConfig(cfg LayerConfig, unlessLive bool) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]
+	if err := check(held, ok); err != nil {
+		return false, err
+	}
 	// Spec: §8.4 — a registration over a layer the store holds no live row
 	// for first tombstones the rows still live under the ID.
-	switch held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]; {
-	case unlessLive && ok && held.DeletedAt == nil:
-		return ErrLayerLive
+	switch {
 	case !ok:
 		s.tombstoneLayerRowsLocked(cfg.TenantID, cfg.ID, time.Now().UTC())
 	case held.DeletedAt != nil:
 		s.tombstoneLayerRowsLocked(cfg.TenantID, cfg.ID, *held.DeletedAt)
 	}
 	s.putLayerLocked(cfg)
-	return nil
+	return ok && held.DeletedAt == nil, nil
 }
 
 // storedLayerForm applies the write rules to cfg and returns the form the map
@@ -772,18 +793,33 @@ func storedLayerForm(cfg LayerConfig) (LayerConfig, error) {
 // a live row or a soft-deleted one, whatever the caller passes.
 func (s *Memory) putLayerLocked(cfg LayerConfig) {
 	key := layerKey(cfg.TenantID, cfg.ID)
-	cfg.AttestationRecord = s.layers[key].AttestationRecord
+	held, ok := s.layers[key]
+	cfg.AttestationRecord = held.AttestationRecord
+	// Spec: §7.3.1 (Concurrent writes of a layer) — every write through
+	// here is a register, an update, a reorder, or a start's write. A new
+	// row starts at zero, as the SQL stores' column default does.
+	cfg.Revision = 0
+	if ok {
+		cfg.Revision = held.Revision + 1
+	}
 	s.layers[key] = cfg
 }
 
-// liveLayerLocked returns the live row of cfg's layer and whether one exists
-// for the registration cfg was read from, which created_at tells apart. The
-// caller holds s.mu.
+// liveLayerLocked returns the live row of cfg's layer, after checking that
+// it is the registration cfg was read from, which created_at tells apart, and
+// that no guarded write landed since, which the revision tells. The caller
+// holds s.mu.
 //
-// Spec: §7.3.1 (Writes on an unregistered layer)
-func (s *Memory) liveLayerLocked(cfg LayerConfig) (LayerConfig, bool) {
+// Spec: §7.3.1 (Writes on an unregistered layer, Concurrent writes of a layer)
+func (s *Memory) liveLayerLocked(cfg LayerConfig) (LayerConfig, error) {
 	held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]
-	return held, ok && held.DeletedAt == nil && sameRegistration(held.CreatedAt, cfg.CreatedAt)
+	switch {
+	case !ok || held.DeletedAt != nil || !sameRegistration(held.CreatedAt, cfg.CreatedAt):
+		return LayerConfig{}, ErrNotFound
+	case held.Revision != cfg.Revision:
+		return LayerConfig{}, ErrLayerChanged
+	}
+	return held, nil
 }
 
 // sameRegistration reports whether a held row and a row a writer read belong
@@ -803,11 +839,76 @@ func sameRegistration(held, read time.Time) bool {
 //
 // Spec: §7.3.1 (Writes on an unregistered layer)
 func (s *Memory) putLiveLayerLocked(cfg LayerConfig) {
-	cfg.DeletedAt = nil
 	// Spec: §7.3.1 (Declared layers) — only a registration writes the
 	// declared marker.
 	cfg.Declared = s.layers[layerKey(cfg.TenantID, cfg.ID)].Declared
+	s.putHeldLayerLocked(cfg)
+}
+
+// putHeldLayerLocked stores cfg over a live row, keeps that row live
+// whatever tombstone cfg carries, and keeps its registration time and ingest
+// record: a write of a live row acts on the registration it read, and only a
+// cycle that holds the layer's claim records the last ingested reference and
+// time. The caller holds s.mu and has checked that the row is live.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer, Removed artifacts)
+func (s *Memory) putHeldLayerLocked(cfg LayerConfig) {
+	held := s.layers[layerKey(cfg.TenantID, cfg.ID)]
+	cfg.DeletedAt = nil
+	cfg.CreatedAt = held.CreatedAt
+	cfg.LastIngestedRef, cfg.LastIngestedAt = held.LastIngestedRef, held.LastIngestedAt
 	s.putLayerLocked(cfg)
+}
+
+// PutDeclaredLayerConfig writes the start's declaration over the live row of
+// a declared layer, the declared marker included, and keeps the row's
+// registration time and ingest record, under the store lock.
+//
+// Spec: §7.3.1 (Declared layers)
+func (s *Memory) PutDeclaredLayerConfig(_ context.Context, cfg LayerConfig) error {
+	cfg, err := storedLayerForm(cfg)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]; {
+	case !ok || held.DeletedAt != nil:
+		return ErrNotFound
+	case held.Revision != cfg.Revision:
+		return ErrLayerChanged
+	}
+	s.putHeldLayerLocked(cfg)
+	return nil
+}
+
+// ReorderLayerConfigs writes the orders of the reorder in one write under
+// the store lock.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer)
+func (s *Memory) ReorderLayerConfigs(_ context.Context, tenantID string, orders []LayerOrderWrite) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var skipped []string
+	var write []LayerOrderWrite
+	for _, o := range orders {
+		switch _, err := s.liveLayerLocked(LayerConfig{TenantID: tenantID, ID: o.ID, CreatedAt: o.CreatedAt, Revision: o.Revision}); {
+		case errors.Is(err, ErrNotFound):
+			skipped = append(skipped, o.ID)
+		case err != nil:
+			return nil, err
+		default:
+			write = append(write, o)
+		}
+	}
+	for _, o := range write {
+		key := layerKey(tenantID, o.ID)
+		row := s.layers[key]
+		row.Order = o.Order
+		row.Revision++
+		s.layers[key] = row
+	}
+	return skipped, nil
 }
 
 // GetLayerConfig returns the layer or ErrNotFound.

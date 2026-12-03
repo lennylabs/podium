@@ -90,6 +90,29 @@ export function TrustCell({
   );
 }
 
+/** NarrowTrust repeats the Trust cell's marks under the layer name, where a
+ * table narrower than its floor scrolls the Trust column out of view behind
+ * the pinned actions: at a phone's width a row showed its name and its
+ * controls and nothing of its trust mode or a failed check. The stylesheet
+ * draws it only while the table's container is narrow. It is hidden from
+ * assistive technology, because the Trust cell it repeats stays in the
+ * table's reading order at every width.
+ *
+ * Spec: §13.10 (Layer panel) */
+export function NarrowTrust({ layer }: { layer: LayerRecord }) {
+  const status = layer.attestation_status ?? '';
+  return (
+    <div className="layer-trust-narrow" aria-hidden="true" data-testid="layer-trust-narrow">
+      <TrustModeMark mode={layer.trust_mode} testID="trust-mode-narrow" />
+      {failedCheck(layer) && (
+        <span className="attest-fail trust-cell-fail" title={escapeControls(status)}>
+          Last check failed
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** trustSummary is the cell as one phrase, which is what the disclosure is
  * announced as. The control's own text is a mode word and a failure line set
  * apart by layout, and read out together they run into one another. */

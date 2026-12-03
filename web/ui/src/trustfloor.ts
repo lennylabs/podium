@@ -1,9 +1,9 @@
 // The trust floor page's wording: the sentence that states each reason a
 // floor makes a layer's policy invalid, what the page says about a floor that
-// sets nothing, how the floor is changed for each source, and the sentence
-// that states a refused or failed read. The page draws what these return, so
-// the words a reader relies on are stated once and tested apart from the
-// markup.
+// sets nothing, where the documentation of a change is for each source, and
+// the sentence that states a refused or failed read. The page draws what
+// these return, so the words a reader relies on are stated once and tested
+// apart from the markup.
 //
 // A sentence is returned as parts rather than as one string, because the
 // values inside it come from the response: a mode, a type, and a position are
@@ -14,6 +14,7 @@
 
 import type { FloorReason, TrustFloorRead } from './api';
 import { ApiError, isIdentityRefusal } from './api';
+import { deploymentFloorHref, tenantFloorHref, tenantObjectFloorHref } from './docs';
 
 /** ReasonPart is one part of a reason's sentence: fixed text, or a value from
  * the response, which the page escapes, isolates, and bounds. */
@@ -98,34 +99,21 @@ export function floorSetting(read: TrustFloorRead): FloorSetting {
   return read.requireTypes.length === 0 && read.signers.length === 0 ? 'none' : 'no-minimum-mode';
 }
 
-/** ChangePart is one part of the change instruction: prose, or a name the
- * reader types, which the page draws as code. */
-export type ChangePart = string | { code: string };
-
-/** changeInstruction states how the floor is changed for the source the read
- * reports. A tenant floor is the instance operator's to change through the
- * tenant endpoint, and a deployment floor is the setting the registry process
- * read at its start, so a change to it takes effect at the next start. A
- * source this page does not know is stated without naming a mechanism, so the
- * page never sends an operator to edit a setting that holds no floor.
+/** floorChangeHref is the documentation of how an operator changes the
+ * floor the read reports: the tenant endpoint for a tenant floor, and the
+ * deployment setting for a deployment floor. A source this page does not
+ * know links the section that covers both, so the page never sends an
+ * operator to a setting that holds no floor.
  *
  * Spec: §13.10 (Trust floor), §7.3.3, §13.12 */
-export function changeInstruction(source: string): ChangePart[] {
+export function floorChangeHref(source: string): string {
   switch (source) {
     case 'tenant':
-      return ['An operator changes this floor through ', { code: 'PATCH /v1/admin/tenants/{id}' }, '.'];
+      return tenantObjectFloorHref;
     case 'deployment':
-      return [
-        'The operator of the registry process changes this floor in the file that ',
-        { code: 'PODIUM_LAYER_TRUST_FLOOR_FILE' },
-        ' names, or in the ',
-        { code: 'registry.yaml' },
-        ' key ',
-        { code: 'trust_floor' },
-        ' when the variable is unset. The registry reads the change at its next start.',
-      ];
+      return deploymentFloorHref;
     default:
-      return ['An operator sets this floor; this page cannot change it.'];
+      return tenantFloorHref;
   }
 }
 
