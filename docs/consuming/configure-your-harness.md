@@ -518,19 +518,22 @@ root or to the user-level `~/.claude.json`. `claude mcp add` writes either file.
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "claude-code",
-        "PODIUM_MATERIALIZE_ROOT": "<absolute path to the workspace>",
+        "PODIUM_MATERIALIZE_ROOT": ".",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<registry public key, base64>",
-        "PODIUM_OVERLAY_PATH": "<absolute path to the workspace>/.podium/overlay/"
+        "PODIUM_OVERLAY_PATH": ".podium/overlay/"
       }
     }
   }
 }
 ```
 
-Claude Code sets `CLAUDE_PROJECT_DIR` in the server's environment rather than in
-its own, so a `${CLAUDE_PROJECT_DIR}` reference in the `env` block does not
-expand to the project root. Write the workspace's absolute path instead.
+Claude Code starts the MCP server in the directory where `claude` was started,
+which is the project, and a relative path resolves against that directory, so
+`.` names the workspace in both `.mcp.json` and `~/.claude.json`. Claude Code
+expands `${NAME}` only from its own environment, so `${WORKSPACE}` reaches the
+server as literal text, and `${CLAUDE_PROJECT_DIR}` is set only in the server's
+environment.
 
 **Workspace sync.**
 
@@ -655,7 +658,8 @@ published Claude marketplace.
 
 ### Cursor
 
-**MCP server.** Add the entry under Settings → MCP, or in `~/.cursor/mcp.json`.
+**MCP server.** Add the entry to the project-level `.cursor/mcp.json`, or under
+Settings → MCP or in `~/.cursor/mcp.json` for every project.
 
 ```json
 {
@@ -675,8 +679,8 @@ published Claude marketplace.
 ```
 
 Cursor replaces `${workspaceFolder}` with the project root, the folder that
-holds `.cursor/mcp.json`. In the user-level `~/.cursor/mcp.json`, write the
-workspace's absolute path instead.
+holds the project-level `.cursor/mcp.json`. The recipe's value applies to that
+file.
 
 **Workspace sync.**
 
@@ -952,6 +956,11 @@ mcp_servers:
       PODIUM_SIGNATURE_PROVIDER: registry-managed
       PODIUM_SIGNATURE_VERIFY_KEY: "<registry public key, base64>"
 ```
+
+`~/.hermes/config.yaml` applies to every project, so an absolute
+`PODIUM_MATERIALIZE_ROOT` makes every session write into that one workspace.
+Point it at the workspace the agent works in, or pass `destination` on each
+`load_artifact` call.
 
 **Workspace sync.**
 
