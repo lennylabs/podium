@@ -891,6 +891,60 @@ GET /v1/dependents?id={id}
 - The search ranking signal applies the same filter: it counts an edge only when the layer that recorded it serves the depending artifact to the caller. A dependent in a layer the caller cannot see, or in a copy that another of the caller's layers overrides, does not raise the rank of the artifact it names.
 - The layer that serves the declaring artifact is the caller's serving layer of its ID, as [Copies in several layers](#copies-in-several-layers) describes. When two layers the caller sees hold the declaring artifact, only the edges that the serving layer's copy recorded count.
 
+### Version list
+
+Lists the versions of one copy of an artifact, newest first, a page at a time. The web UI's version control reads it. It is no meta-tool, SDK call, or CLI command: an agent or a program pins a version it already knows.
+
+```
+GET /v1/artifact_versions?id={id}
+```
+
+**Authorization.** Any caller that can search the registry. The request passes through the identity verification, tenant routing, and browser-session handling of `search_artifacts`. The read scopes of the caller's token apply as they apply to a load. A read-only registry serves it.
+
+**Parameters.**
+
+| Parameter | Required | Description |
+|:--|:--|:--|
+| `id` | Yes | The canonical artifact ID. An ID that holds `@` is refused. |
+| `layer` | No | The raw ID of the layer whose copy to list. Without it, or with an empty value, the read lists the copy of the caller's serving layer. |
+| `query` | No | Up to 200 characters. Restricts the list to the versions whose version string contains it, compared byte for byte. |
+| `limit` | No | The most versions one response holds, an integer from 1 to 200. Defaults to 50. |
+| `cursor` | No | The `next_cursor` of an earlier response, which continues the list after the last version that response held. |
+
+**Response.**
+
+```json
+{
+  "id": "finance/ap/pay-invoice",
+  "layer": "team-finance",
+  "latest": "1.2.0",
+  "version_count": 4,
+  "versions": [
+    {"version": "2.0.0", "ingested_at": "2026-11-30T09:12:44.512000Z", "deprecated": true},
+    {"version": "1.2.0", "ingested_at": "2026-11-29T16:03:10.004000Z", "attestation_outcome": {"outcome": "verified"}}
+  ],
+  "next_cursor": "eyJpZCI6ImZpbmFuY2UvYXAvcGF5LWludm9pY2UiLCJ0Ijoi..."
+}
+```
+
+- The list holds every version of the copy that a load can serve, deprecated versions included. A soft-deleted version and a version of a removed type are absent.
+- The versions are in descending order of ingest time, which is the order in which `latest` is chosen, and versions with one ingest time are in descending semver order.
+- `layer` names the layer whose copy the response lists. It is absent for a copy that an earlier release stored with no layer.
+- `latest` is the version that a load of the copy naming no version serves, whatever `query` and the page hold: the most recently ingested version that is not deprecated, or the most recently ingested version when every version is deprecated.
+- `version_count` is the number of versions that match the request across every page.
+- `ingested_at` is in the form of `artifact_revision`. `deprecated` is present and `true` when a load of the version carries `deprecated: true`. `attestation_outcome` is the member that a load of the version carries, and it is absent for a version that was not checked. No element carries `attestations`.
+- `next_cursor` is `null` after the last page. The cursor records `id`, `layer`, and `query`. A version ingested after an earlier page was read appears on no later page. A request without `layer` lists the serving copy at the time of each request, so after the serving layer changes the next page continues the new serving copy's list.
+- The read loads no artifact. It changes no usage count, records no audit event, is charged to no quota, and neither takes a `session_id` nor reuses or records a session pin.
+
+**Errors.**
+
+| Code | When |
+|:--|:--|
+| `400 registry.invalid_argument` | `id` is absent, empty, or holds `@`; `limit` is not an integer from 1 to 200; `query` is longer than 200 characters; or `cursor` does not parse or was issued for another `id`, `layer`, or `query`. The registry checks the parameters before it reads anything, so the refusal does not depend on what the caller can see. |
+| `404 registry.not_found` | The caller sees no copy of the ID, or the read scopes exclude it. For a request that names a `layer`, also when the layer does not exist, the caller cannot see it, it was unregistered, or it holds no version of the ID. Every case gets the same body, so a caller learns nothing about a layer it cannot see. |
+
+A `query` that matches no version of a copy the caller sees is answered with `200`, an empty `versions`, and a `version_count` of `0`.
+
 ### Catalog overlap report
 
 Reports description overlap across every layer of the caller's tenant in one request. `podium overlap` calls it.
