@@ -30,7 +30,12 @@ function headerBottom(): number {
 
 /**
  * TooltipButton is a focusable mark whose accessible name is `label` and
- * whose accessible description is the tooltip's text. The tooltip opens on
+ * whose accessible description is `description`. The tooltip draws `head`
+ * in bold above the description for the eye, and the description points at
+ * the inner element that holds the description alone: a browser computes a
+ * description from the whole of the element it names, `aria-hidden` parts
+ * included, so a head inside that element would be read after the name it
+ * repeats. The tooltip opens on
  * pointer hover, on keyboard focus, and on a tap, and stays open while the
  * pointer is over the mark or the tooltip or while the mark holds the focus.
  * Escape closes it wherever the focus is, and so does a second tap; a closed
@@ -49,18 +54,21 @@ function headerBottom(): number {
  */
 export function TooltipButton({
   label,
-  tip,
+  head,
+  description,
   className,
   testID,
   children,
 }: {
   label: string;
-  tip: ReactNode;
+  head: ReactNode;
+  description: ReactNode;
   className?: string;
   testID?: string;
   children: ReactNode;
 }) {
   const tipID = useId();
+  const descriptionID = useId();
   const wrapper = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const bubble = useRef<HTMLSpanElement>(null);
@@ -222,7 +230,7 @@ export function TooltipButton({
         type="button"
         className={className}
         aria-label={label}
-        aria-describedby={tipID}
+        aria-describedby={descriptionID}
         onPointerDown={(event) => {
           pointer.current = event.pointerType;
           openAtDown.current = open;
@@ -246,7 +254,10 @@ export function TooltipButton({
         data-open={open ? '' : undefined}
         style={place === null ? undefined : { left: `${place.left}px`, top: `${place.top}px` }}
       >
-        {tip}
+        <strong className="tooltip-head">{head}</strong>{' '}
+        <span id={descriptionID} className="tooltip-description">
+          {description}
+        </span>
       </span>
     </span>
   );

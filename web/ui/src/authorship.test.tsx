@@ -682,7 +682,11 @@ describe('the Attestations tab after the redesign', () => {
       });
     }
     try {
-      await openViewer(payInvoice(verified));
+      await openViewer(payInvoice(verified), {
+        '/v1/load_artifact?id=finance%2Fap%2Fmatch-po': {
+          body: payInvoice({ ...verified, id: 'finance/ap/match-po' }),
+        },
+      });
       const strip = screen.getByRole('tablist');
       // The artifact carries no authored source, so the Attestations tab is
       // the fourth: it spans 330 to 430 in a strip 315 wide, and the strip
@@ -691,6 +695,18 @@ describe('the Attestations tab after the redesign', () => {
       expect(strip.scrollLeft).toBe(115);
       fireEvent.click(screen.getByRole('tab', { name: 'Rendered' }));
       expect(strip.scrollLeft).toBe(0);
+      // A move to another artifact with the same tab open scrolls the strip
+      // to that tab again, after the reader scrolled it back by hand.
+      fireEvent.click(screen.getByRole('tab', { name: 'Attestations' }));
+      expect(strip.scrollLeft).toBe(115);
+      strip.scrollLeft = 0;
+      window.location.hash = artifactHref('finance/ap/match-po', { tab: 'attestations' });
+      await waitFor(() => {
+        expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('match-po');
+      });
+      await waitFor(() => {
+        expect(screen.getByRole('tablist').scrollLeft).toBe(115);
+      });
     } finally {
       for (const [name, descriptor] of saved) {
         if (descriptor !== undefined) {

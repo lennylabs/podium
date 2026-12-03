@@ -116,8 +116,8 @@ export function OutcomeBadge({
  * The mark is a control in the focus order whose accessible name is the
  * outcome, and its tooltip, which is its accessible description, says what
  * the outcome means. The tooltip's bold head repeats the name for the eye and
- * is hidden from assistive technology, so a screen reader hears the outcome
- * once and then its sentence: for a verified outcome, that the registry checked the
+ * stands outside the description, so a screen reader hears the outcome once
+ * and then its sentence: for a verified outcome, that the registry checked the
  * version at ingest, and for a failed one the sentence of the failure and
  * its code. The artifact viewer's Attestations tab states them in full,
  * linked to the troubleshooting page. The code comes from the registry, so it
@@ -136,12 +136,8 @@ export function RowOutcome({ outcome }: { outcome: AttestationOutcome | undefine
         className="outcome-mark outcome-mark-verified"
         label={shortText.verified}
         testID="row-outcome"
-        tip={
-          <>
-            <strong aria-hidden="true">{shortText.verified}</strong> The registry checked this version against its
-            layer’s trust policy when it ingested it.
-          </>
-        }
+        head={shortText.verified}
+        description="The registry checked this version against its layer’s trust policy when it ingested it."
       >
         <ShieldMark kind="verified" />
       </TooltipButton>
@@ -153,9 +149,10 @@ export function RowOutcome({ outcome }: { outcome: AttestationOutcome | undefine
       className="outcome-mark outcome-mark-failed"
       label={fullText.failed}
       testID="row-outcome"
-      tip={
+      head={fullText.failed}
+      description={
         <>
-          <strong aria-hidden="true">{fullText.failed}</strong> {failureSentence(code, outcome?.failure?.constraint ?? '')}
+          {failureSentence(code, outcome?.failure?.constraint ?? '')}
           {code !== '' && (
             <>
               {' '}

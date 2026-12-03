@@ -151,15 +151,15 @@ describe('the outcome mark on a search result', () => {
     );
     expect(ok.getAttribute('aria-describedby')).not.toBeNull();
     expect(document.getElementById(ok.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
-      'Verified at ingest The registry checked this version against its layer’s trust policy when it ingested it.',
+      'The registry checked this version against its layer’s trust policy when it ingested it.',
     );
 
     const bad = within(rowOf('ops/hooks/rotate-keys')).getByRole('button', { name: 'Attestation failed' });
     expect(bad.querySelector('svg')).not.toBeNull();
     expect(bad.textContent).toBe('Failed');
     expect(bad.className).toContain('outcome-mark-failed');
-    const tip = document.getElementById(bad.getAttribute('aria-describedby') ?? '');
-    expect(tip?.getAttribute('role')).toBe('tooltip');
+    const described = document.getElementById(bad.getAttribute('aria-describedby') ?? '');
+    const tip = described?.closest('[role="tooltip"]');
     expect(tip?.textContent).toBe(
       'Attestation failed No accepted bundle of a required attestation lists this artifact. ingest.attestation_missing',
     );
@@ -183,7 +183,9 @@ describe('the outcome mark on a search result', () => {
     searchSurface();
     await screen.findByRole('link', { name: 'ops/hooks/rotate-keys' });
     const mark = within(rowOf('ops/hooks/rotate-keys')).getByRole('button', { name: 'Attestation failed' });
-    const tip = document.getElementById(mark.getAttribute('aria-describedby') ?? '') as HTMLElement;
+    const tip = document.getElementById(mark.getAttribute('aria-describedby') ?? '')?.closest(
+      '[role="tooltip"]',
+    ) as HTMLElement;
     expect(mark.tabIndex).toBe(0);
     expect(tip.hasAttribute('data-open')).toBe(false);
     expect(getComputedStyle(tip).visibility).toBe('hidden');
@@ -282,27 +284,28 @@ describe('the outcome mark on a search result', () => {
   });
 
   // Spec: §13.10 (Search). The mark's accessible name is the outcome and the
-  // tooltip's text is its description, which does not repeat the name.
-  it('describes the mark by its sentence without repeating its name', async () => {
+  // tooltip's text is its description. A browser computes the description
+  // from the whole of the element aria-describedby names, aria-hidden parts
+  // included, so the case reads that element's own text: it holds the
+  // sentence, and the code of a failure, and no repeat of the name.
+  it('describes the mark by an element that holds its sentence alone', async () => {
     stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
     searchSurface();
     await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
-    expect(
-      within(rowOf('finance/ap/pay-invoice')).getByRole('button', {
-        name: 'Verified at ingest',
-        description: 'The registry checked this version against its layer’s trust policy when it ingested it.',
-      }),
-    ).toBeTruthy();
-    // The library the case computes the description with skips a hidden
-    // descendant of a hidden tooltip, which a browser's describedby traversal
-    // includes, so the failed mark's tooltip is opened before it is read.
-    fireEvent.focus(within(rowOf('ops/hooks/rotate-keys')).getByRole('button'));
-    expect(
-      within(rowOf('ops/hooks/rotate-keys')).getByRole('button', {
-        name: 'Attestation failed',
-        description: 'No accepted bundle of a required attestation lists this artifact. ingest.attestation_missing',
-      }),
-    ).toBeTruthy();
+    const describedBy = (mark: HTMLElement) => document.getElementById(mark.getAttribute('aria-describedby') ?? '');
+    const ok = within(rowOf('finance/ap/pay-invoice')).getByRole('button', { name: 'Verified at ingest' });
+    const okText = describedBy(ok)?.textContent ?? '';
+    expect(okText).toBe('The registry checked this version against its layer’s trust policy when it ingested it.');
+    expect(okText).not.toContain('Verified at ingest');
+    const bad = within(rowOf('ops/hooks/rotate-keys')).getByRole('button', { name: 'Attestation failed' });
+    const badText = describedBy(bad)?.textContent ?? '';
+    expect(badText).toBe('No accepted bundle of a required attestation lists this artifact. ingest.attestation_missing');
+    expect(badText).not.toContain('Attestation failed');
+    // The described element is inside the tooltip, which still draws the
+    // head for the eye.
+    expect(describedBy(bad)?.closest('[role="tooltip"]')?.querySelector('strong')?.textContent).toBe(
+      'Attestation failed',
+    );
   });
 
   // One tooltip is open at a time: pointing at a second mark closes the
@@ -339,6 +342,38 @@ describe('the outcome mark on a search result', () => {
     top = -43;
     fireEvent.scroll(window);
     expect(tip.hasAttribute('data-open')).toBe(false);
+  });
+
+  // The ceiling is the bottom of the sticky top bar, so a mark still inside
+  // the viewport but under the bar closes its tooltip too, and a mark below
+  // the bar keeps it.
+  it('closes the tooltip of a mark under the top bar while the mark is still in the viewport', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const bar = document.createElement('header');
+    bar.className = 'topbar';
+    vi.spyOn(bar, 'getBoundingClientRect').mockImplementation(
+      () => ({ top: 0, bottom: 52, left: 0, right: 1280, width: 1280, height: 52, x: 0, y: 0 }) as DOMRect,
+    );
+    document.body.prepend(bar);
+    try {
+      const anchor = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+      const mark = within(anchor).getByRole('button');
+      const tip = within(anchor).getByRole('tooltip', { hidden: true });
+      let top = 60;
+      vi.spyOn(mark, 'getBoundingClientRect').mockImplementation(
+        () => ({ top, bottom: top + 16, left: 100, right: 116, width: 16, height: 16, x: 100, y: top }) as DOMRect,
+      );
+      fireEvent.focus(mark);
+      expect(tip.hasAttribute('data-open')).toBe(true);
+      // The mark's bottom edge, at 46, is under the bar's bottom edge at 52.
+      top = 30;
+      fireEvent.scroll(window);
+      expect(tip.hasAttribute('data-open')).toBe(false);
+    } finally {
+      bar.remove();
+    }
   });
 
   it('escapes and bounds the code in a failed mark’s tooltip', async () => {

@@ -646,7 +646,13 @@ function Manifest({
   }, [open, artifact.id, artifact.version]);
 
   return (
-    <TabStrip label="Artifact views" tabs={tabs} open={open} onOpen={onTab}>
+    <TabStrip
+      label="Artifact views"
+      tabs={tabs}
+      open={open}
+      onOpen={onTab}
+      revealKey={`${artifact.id}@${artifact.version}`}
+    >
       <>
         {open === 'rendered' && (
           <ArtifactBody

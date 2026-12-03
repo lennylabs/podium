@@ -3924,11 +3924,19 @@ label:has(> input:disabled) {
    left to the page they scrolled the whole document sideways and put the
    last tab out of view. Each tab keeps its label on one line, and the strip
    scrolls the open tab into view. */
+/* A strip that scrolls clips what its tabs draw outside it, which cut the
+   top, the bottom, and the first tab's left edge off the 3px focus ring. The
+   strip therefore carries 3px of padding on every side and gives it back in
+   its margins, so each tab stands where it stood. The hairline under the tabs
+   is drawn as a 1px background line at the tabs' bottom edge rather than as a
+   border, which would stand under the padding, so the open tab's underline
+   still sits on it. */
 .tabs {
   display: flex;
   gap: 6px;
-  margin: 18px 0 14px;
-  border-bottom: 1px solid var(--bd);
+  margin: 15px -3px 12px;
+  padding: 3px;
+  background: linear-gradient(var(--bd), var(--bd)) no-repeat left 3px bottom 2px / calc(100% - 6px) 1px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
@@ -6492,9 +6500,10 @@ button.stat-open {
 
 /* The report's tab strip is a flex item of a column that already sets the
    gap between its parts, so the strip's own page margins would be added to
-   that gap rather than replacing it. */
+   that gap rather than replacing it. The strip's margins still give back the
+   3px of padding its focus ring needs, so the tabs stand where they stood. */
 .ingest-report .tabs {
-  margin: 0;
+  margin: -3px;
 }
 
 .advisory-head {

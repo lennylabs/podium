@@ -2564,6 +2564,22 @@ describe("the attestation tab, the rail section, and the row marks", () => {
     expect(tab).toContain("white-space: nowrap");
   });
 
+  // A scrolling strip clips what its tabs draw outside it, and the 3px focus
+  // ring of a tab is drawn outside the tab. The strip carries 3px of padding
+  // for it and gives the padding back in its margins, so the tabs stand where
+  // they stood, in the viewer and in the reingest report alike, and the
+  // hairline is a background line at the tabs' bottom edge.
+  it("leaves room in a tab strip for the tabs' focus ring without moving the tabs", () => {
+    const strip = ruleText(".tabs");
+    expect(strip).toContain("padding: 3px");
+    expect(strip).toContain("margin: 15px -3px 12px");
+    expect(strip).not.toContain("border-bottom");
+    expect(strip).toMatch(/background: linear-gradient\(var\(--bd\), var\(--bd\)\)/);
+    expect(strip).toContain("bottom 2px");
+    expect(ruleText(":focus-visible")).toContain("box-shadow: 0 0 0 3px");
+    expect(ruleText(".ingest-report .tabs")).toContain("margin: -3px");
+  });
+
   it("clips a certificate signer's line at the rail's edge", () => {
     const line = ruleText(".rail-signer-line");
     expect(line).toContain("text-overflow: ellipsis");
