@@ -71,23 +71,18 @@ func TestResolveBootstrapRequirements(t *testing.T) {
 // requirement refuses the start.
 func TestBootstrapTrust_Apply(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	st := newMemoryStoreWithTenant(t)
 	reqs := []store.TrustRequirement{{Signers: []store.TrustSigner{{Issuer: "i", Identity: "alice@acme.com"}}}}
 	cfg := store.LayerConfig{TenantID: "default", ID: "one", SourceType: "local"}
-	got, err := bootstrapTrust{file: bootstrapRequirements{path: "f", reqs: reqs, roots: map[string]string{"one": "skills"}}}.apply(ctx, st, cfg)
+	got, err := bootstrapTrust{file: bootstrapRequirements{path: "f", reqs: reqs, roots: map[string]string{"one": "skills"}}}.applyTo(cfg, nil)
 	if err != nil || len(got.TrustRequirements) != 1 || got.TrustLayerRoot != "skills" {
 		t.Fatalf("file: %+v %v", got, err)
 	}
-	if _, err := (bootstrapTrust{defaultMode: "warn"}).apply(ctx, st, cfg); err == nil || !strings.Contains(err.Error(), layerTrustRequirementsFileEnv) {
+	if _, err := (bootstrapTrust{defaultMode: "warn"}).applyTo(cfg, nil); err == nil || !strings.Contains(err.Error(), layerTrustRequirementsFileEnv) {
 		t.Fatalf("no file: %v", err)
 	}
 	stored := cfg
 	stored.TrustMode, stored.TrustRequirements = "require", reqs
-	if err := st.PutLayerConfig(ctx, stored); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := (bootstrapTrust{defaultMode: "warn"}).apply(ctx, st, cfg); err != nil || got.TrustMode != "require" {
+	if got, err := (bootstrapTrust{defaultMode: "warn"}).applyTo(cfg, &stored); err != nil || got.TrustMode != "require" {
 		t.Fatalf("stored policy: %+v %v", got, err)
 	}
 }

@@ -122,7 +122,9 @@ func (s *SQLite) MigrateLayerConfig(ctx context.Context, cfg LayerConfig) (Attes
 		return "", err
 	}
 	target.Mark, target.CheckedAt = parseNullTimeText(mark), parseNullTimeText(checked)
-	if err := sqlitePutLayer(ctx, tx, cfg); err != nil {
+	// Spec: §7.3.1 (Concurrent writes of a layer) — the migration copy is no
+	// guarded write, so it leaves the revision as stored.
+	if err := sqliteUpsertLayer(ctx, tx, cfg, layerWriteAssignments); err != nil {
 		return "", err
 	}
 	out := migrationOutcome(held, target, cfg.AttestationRecord)
@@ -254,7 +256,9 @@ func (p *Postgres) MigrateLayerConfig(ctx context.Context, cfg LayerConfig) (Att
 		return "", err
 	}
 	target.Mark, target.CheckedAt = ptrFromNullTime(mark), ptrFromNullTime(checked)
-	if err := pgPutLayer(ctx, tx, cfg); err != nil {
+	// Spec: §7.3.1 (Concurrent writes of a layer) — the migration copy is no
+	// guarded write, so it leaves the revision as stored.
+	if err := pgUpsertLayer(ctx, tx, cfg, layerWriteAssignments); err != nil {
 		return "", err
 	}
 	out := migrationOutcome(held, target, cfg.AttestationRecord)

@@ -266,13 +266,13 @@ func (s *failingStartWrites) PutLayerConfig(ctx context.Context, cfg store.Layer
 	return s.Store.PutLayerConfig(ctx, cfg)
 }
 
-// PutLayerConfigUnlessLive fails as PutLayerConfig does: the start writes a
-// row that is not live through it.
-func (s *failingStartWrites) PutLayerConfigUnlessLive(ctx context.Context, cfg store.LayerConfig) error {
+// RegisterLayerConfig fails as PutLayerConfig does: the start writes a row
+// that is not live through it.
+func (s *failingStartWrites) RegisterLayerConfig(ctx context.Context, cfg store.LayerConfig, read *store.LayerConfig, unlessLive bool) (bool, error) {
 	if s.putErr != nil {
-		return s.putErr
+		return false, s.putErr
 	}
-	return s.Store.PutLayerConfigUnlessLive(ctx, cfg)
+	return s.Store.RegisterLayerConfig(ctx, cfg, read, unlessLive)
 }
 
 func (s *failingStartWrites) PutLayerConfigKeepingVisibility(ctx context.Context, cfg store.LayerConfig) error {

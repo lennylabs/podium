@@ -1695,9 +1695,42 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", "id query param is required")
 		return
 	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
+		return
+	}
+	// Spec: §7.3.1 (Concurrent writes of a layer) — an update whose write
+	// meets a layer another writer changed after its read reads the layer
+	// again and applies itself to the fresh values, every refusal included,
+	// up to layerWriteAttempts attempts in all.
+	for range layerWriteAttempts {
+		if !e.updateAttempt(w, r, tenantID, id, body, false) {
+			return
+		}
+	}
+	// Spec: §7.3.1 (Patch semantics on the update body, Concurrent writes of
+	// a layer) — the last attempt met a changed layer. The update reads the
+	// layer once more and evaluates its refusals against it, so a change
+	// that a refusal answers, such as trust requirements that differ from
+	// expected_trust_requirements, is answered by that refusal rather than
+	// by 503; with none, it answers 503 registry.unavailable. It stores
+	// nothing either way.
+	e.updateAttempt(w, r, tenantID, id, body, true)
+}
+
+// updateAttempt runs one attempt of an update against the layer as the store
+// holds it now: it reads the layer, evaluates every refusal, and writes. It
+// reports whether the write met a layer another writer changed and the
+// update is to be attempted again; otherwise it has written the response.
+// With final, it writes nothing: after the refusals, which answer as on any
+// attempt, it answers 503 registry.unavailable in place of the write.
+//
+// Spec: §7.3.1 (Patch semantics on the update body, Concurrent writes of a layer)
+func (e *LayerEndpoint) updateAttempt(w http.ResponseWriter, r *http.Request, tenantID, id string, body []byte, final bool) bool {
 	cfg, ok := e.writableLayer(w, r, tenantID, id)
 	if !ok {
-		return
+		return false
 	}
 	// before is the stored record every later comparison reads: what the
 	// patch changed decides whether the handler writes, what it records, and
@@ -1708,31 +1741,26 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// tenant admin alone.
 	if err := e.authorizeLayerWrite(r, cfg); err != nil {
 		writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
-		return
+		return false
 	}
-	// The body is read once and unmarshalled twice: into the flat request for
-	// every member whose semantics are unchanged, and into a presence map for
-	// the §7.3.1 visibility members, which need an absent key and a zero value
-	// apart. LayerRegisterRequest is untouched, so register is untouched.
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
-		return
-	}
+	// The body is unmarshalled twice: into the flat request for every member
+	// whose semantics are unchanged, and into a presence map for the §7.3.1
+	// visibility members, which need an absent key and a zero value apart.
+	// LayerRegisterRequest is untouched, so register is untouched.
 	var patch LayerRegisterRequest
 	if err := json.Unmarshal(body, &patch); err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
-		return
+		return false
 	}
 	vis, err := decodeVisibilityPatch(body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
-		return
+		return false
 	}
 	trustP, err := decodeTrustPatch(body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
-		return
+		return false
 	}
 	// spec: §7.3.1 (Patch semantics on the update body) — an update that
 	// names the requirements it expects to replace applies only while the
@@ -1740,23 +1768,23 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	trustConditional, msg, details := expectedRequirementsError(body, cfg)
 	if msg != "" {
 		writeErrorDetails(w, http.StatusBadRequest, "registry.invalid_argument", msg, details)
-		return
+		return false
 	}
 	usernameSent, err := carriesRepoUsername(body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
-		return
+		return false
 	}
 	if !validForcePushPolicy(patch.ForcePushPolicy) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument",
 			"force_push_policy must be \"tolerant\" or \"strict\"")
-		return
+		return false
 	}
 	// spec: §7.3.1 — the git-provider rule, read against the stored source
 	// type because the patch does not carry one.
 	if msg := gitProviderError(patch.GitProvider, cfg.SourceType); msg != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
-		return
+		return false
 	}
 	// spec: §7.3.1 — the local-source authorization rule, evaluated against
 	// the patch rather than against the stored layer. The handler never
@@ -1767,7 +1795,7 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// stored credential and never the remote, and they apply to an http or
 	// https remote alone, so they place no patch on this arm.
 	if !e.authorizeLocalSource(w, r, "", patch.LocalPath, "") {
-		return
+		return false
 	}
 	// spec: §7.3.1 — the immutable visibility rule. A user-defined layer's
 	// owner and its implicit users:[owner] visibility are fixed at
@@ -1781,7 +1809,7 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("the fields %s cannot be patched on a user-defined layer; its owner and its users:[<owner>] visibility are fixed at registration, so re-send the patch without them, or ask an administrator to re-register the layer as an admin-defined one",
 				strings.Join(asserted, ", ")),
 			map[string]any{"constraint": "immutable_visibility"})
-		return
+		return false
 	}
 	// spec: §7.3.1 (Visibility entries) — evaluated after the immutable
 	// visibility rule, so an entry asserted against a user-defined layer keeps
@@ -1791,7 +1819,7 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	groups, users := vis.patchedLists()
 	if msg := visibilityEntryError(patch.Owner, groups, users); msg != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
-		return
+		return false
 	}
 	// spec: §7.3.1 (Layer trust policy) — an update that carries a trust
 	// policy member checks the policy the patch produces, after the
@@ -1808,13 +1836,13 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		if e.isDeclared(cfg.TenantID, cfg.ID) {
 			if !layer.TrustPolicyEqual(patched, cfg) {
 				writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredTrustRefusal(cfg.ID))
-				return
+				return false
 			}
 		} else if msg := e.trustPolicyError(patched); msg != "" {
 			writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
-			return
+			return false
 		} else if !e.meetsTrustFloor(w, r, patched) {
-			return
+			return false
 		}
 	}
 	// spec: §7.3.1 — the repository credential rule, read against the stored
@@ -1824,12 +1852,12 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// held in a local and applied with the other fields below.
 	if msg := repoCredentialError(patch, cfg.SourceType, cfg.CloneRepo()); msg != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
-		return
+		return false
 	}
 	credentialRepo, credentialChanged, msg := patchedCredentialRepo(patch, usernameSent, cfg.CloneRepo())
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
-		return
+		return false
 	}
 	// spec: §7.3.1 — a non-empty force_push_policy replaces the prior
 	// value; the empty string leaves it unchanged (consistent with the
@@ -1865,7 +1893,7 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		}
 		if changed := declaredMembersChanged(before, next); len(changed) > 0 {
 			writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredMembersRefusal(cfg.ID, changed))
-			return
+			return false
 		}
 	}
 	// spec: §12 — "Per-layer HMAC secret rotated via `podium layer
@@ -1876,12 +1904,12 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		if cfg.SourceType != "git" {
 			writeError(w, http.StatusBadRequest, "registry.invalid_argument",
 				"rotate_webhook_secret applies only to a git layer")
-			return
+			return false
 		}
 		secret, err := generateSecret()
 		if err != nil {
 			writeUnavailable(w, r, err)
-			return
+			return false
 		}
 		cfg.WebhookSecret = secret
 		rotated = true
@@ -1899,13 +1927,16 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	cfg = vis.applyTo(cfg)
 	cfg = declareUpdatedVisibility(before, cfg)
 	cfg = trustP.applyTo(cfg)
+	if final {
+		return writeContended(w, true)
+	}
 	// spec: §7.3.1 — a patch that stores nothing writes no record and records
 	// no §8.1 event, so a body restating what the layer holds is answered 200
 	// with the unchanged layer object and leaves the audit stream reporting
 	// only changes that happened.
 	if layerConfigEqual(before, cfg) {
 		writeJSON(w, http.StatusOK, LayerRegisterResponse{Layer: wireLayer(cfg), Warnings: e.responseWarnings(r.Context(), cfg)})
-		return
+		return false
 	}
 	// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes that
 	// keep the visibility) — an update that carries no visibility member
@@ -1913,22 +1944,24 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 	// landed after the read above stays in force.
 	stored, prior, err := e.writeUpdatedLayer(r.Context(), before, cfg, vis, trustConditional)
 	switch {
+	case layerChanged(err):
+		// Spec: §7.3.1 (Concurrent writes of a layer) — another writer
+		// changed the layer after the read above; the update stores nothing
+		// and applies itself to the fresh values.
+		return true
 	case errors.Is(err, store.ErrNotFound):
 		// Spec: §7.3.1 (Writes on an unregistered layer) — an unregister
 		// that landed after the read above leaves the layer unregistered;
 		// the update stores nothing and is answered as for a layer that is
 		// not registered.
 		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
-		return
+		return false
 	case errors.Is(err, store.ErrTrustRequirementsChanged):
 		writeErrorDetails(w, http.StatusBadRequest, "registry.invalid_argument", trustRequirementsChangedMessage(cfg.ID), trustRequirementsChangedDetails())
-		return
-	case errors.Is(err, errVisibilityContended):
-		writeError(w, http.StatusServiceUnavailable, "registry.unavailable", errVisibilityContended.Error())
-		return
+		return false
 	case err != nil:
 		writeUnavailable(w, r, err)
-		return
+		return false
 	}
 	// spec §8.1: a config mutation (including a secret rotation) is an
 	// auditable layer.config_changed / layer.user_registered event. It
@@ -1943,6 +1976,7 @@ func (e *LayerEndpoint) update(w http.ResponseWriter, r *http.Request) {
 		resp.WebhookSecret = cfg.WebhookSecret
 	}
 	writeJSON(w, http.StatusOK, resp)
+	return false
 }
 
 // register handles POST /v1/layers.
@@ -1962,10 +1996,30 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return
 	}
+	// Spec: §7.3.1 (Concurrent writes of a layer) — a register whose write
+	// meets a layer another writer changed after its read, or a stored layer
+	// under an ID its read found unused, is evaluated again against the
+	// stored layer, the layer write authorization rule included, up to
+	// layerWriteAttempts attempts in all.
+	for attempt := 1; ; attempt++ {
+		if !e.registerAttempt(w, r, tenantID, body, attempt == layerWriteAttempts) {
+			return
+		}
+	}
+}
+
+// registerAttempt runs one attempt of a register against the layer as the
+// store holds it now. It reports whether the write met a changed layer and
+// the register is to be attempted again; otherwise it has written the
+// response. last makes such a write the final one, answered 503
+// registry.unavailable.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer)
+func (e *LayerEndpoint) registerAttempt(w http.ResponseWriter, r *http.Request, tenantID string, body []byte, last bool) bool {
 	var req LayerRegisterRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
-		return
+		return false
 	}
 	// spec: §7.3.1 (Layer trust policy) — the trust members are read by the
 	// same case-insensitive, presence-based decoder update uses, which also
@@ -1973,24 +2027,24 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	trustP, err := decodeTrustPatch(body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
-		return
+		return false
 	}
 	if req.ID == "" || req.SourceType == "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument",
 			"id and source_type are required")
-		return
+		return false
 	}
 	if !validForcePushPolicy(req.ForcePushPolicy) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument",
 			"force_push_policy must be \"tolerant\" or \"strict\"")
-		return
+		return false
 	}
 	// spec: §7.3.1 — the git-provider rule: an unregistered value, and any
 	// value on a non-git source, are refused here rather than stored and
 	// left to fail every inbound delivery.
 	if msg := gitProviderError(req.GitProvider, req.SourceType); msg != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
-		return
+		return false
 	}
 	// spec: §7.3.1 — the repository credential refusals. They run with the
 	// checks on the request's own fields, above lookupLayerForWrite, so a
@@ -1999,18 +2053,18 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	if msg := urlCredentialError(req.Repo); msg != "" {
 		writeErrorDetails(w, http.StatusBadRequest, "registry.invalid_argument", msg,
 			map[string]any{"constraint": "url_credential"})
-		return
+		return false
 	}
 	if msg := repoCredentialError(req, req.SourceType, req.Repo); msg != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
-		return
+		return false
 	}
 	// spec: §7.3.1 (Visibility entries) — refused with the checks on the
 	// request's own fields, so a registration this refuses reads no stored
 	// layer.
 	if msg := visibilityEntryError(req.Owner, req.Groups, req.Users); msg != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
-		return
+		return false
 	}
 	// spec: §7.3.1 (Layer trust policy) — the policy the request carries, with
 	// the source binding derived from the request's repo, is checked with the
@@ -2022,11 +2076,11 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	if !declared {
 		if msg := e.trustPolicyError(trust); msg != "" {
 			writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
-			return
+			return false
 		}
 		trust.TenantID = tenantID
 		if !e.meetsTrustFloor(w, r, trust) {
-			return
+			return false
 		}
 	}
 	// spec: §7.3.1 — the layer-write authorization rule, on the path that
@@ -2050,7 +2104,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	stored, exists, err := e.lookupLayerForWrite(r.Context(), tenantID, req.ID)
 	if err != nil {
 		writeUnavailable(w, r, err)
-		return
+		return false
 	}
 	// spec: §7.3.1 — the admin arm decides three things on this path: whether
 	// a registration under an unused ID from a caller with no verified subject
@@ -2061,12 +2115,12 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	if exists {
 		if err := e.authorizeLayerWrite(r, stored); err != nil {
 			writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
-			return
+			return false
 		}
 	} else if adminErr != nil {
 		if who := e.caller(r); !who.IsAuthenticated || who.Sub == "" {
 			writeError(w, http.StatusForbidden, "auth.forbidden", adminErr.Error())
-			return
+			return false
 		}
 	}
 
@@ -2086,7 +2140,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 				userDefined = true
 			} else {
 				writeError(w, http.StatusForbidden, "auth.forbidden", adminErr.Error())
-				return
+				return false
 			}
 		}
 	}
@@ -2098,7 +2152,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	// resolves no verified subject, so this is the arm that closes the
 	// arbitrary read.
 	if !e.authorizeLocalSource(w, r, req.SourceType, req.LocalPath, req.Repo) {
-		return
+		return false
 	}
 
 	// spec: §7.3.1 — the admin-only registration fields rule. A caller the
@@ -2111,7 +2165,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("the registration fields %s are read on a tenant admin's registration alone; this registration resolves to a layer owned by the caller with visibility users:[<registrant>], so re-send it without them or ask an administrator to run it",
 					strings.Join(asserted, ", ")),
 				map[string]any{"constraint": "admin_only_fields"})
-			return
+			return false
 		}
 	}
 
@@ -2151,7 +2205,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		if cfg.Owner == "" {
 			writeError(w, http.StatusForbidden, "auth.forbidden",
 				"user-defined layer registration requires an authenticated identity")
-			return
+			return false
 		}
 		cfg.Users = []string{cfg.Owner}
 	} else {
@@ -2182,7 +2236,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	if declared {
 		if msg := e.declaredRegistrationError(stored, exists, trustP, trust, cfg); msg != "" {
 			writeError(w, http.StatusBadRequest, "registry.invalid_argument", msg)
-			return
+			return false
 		}
 		cfg = cfg.WithTrustPolicy(store.PolicyOf(stored))
 		// Spec: §7.3.1 (Declared layers) — a registration that restates a
@@ -2202,7 +2256,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 			existing, err := e.store.ListLayerConfigs(r.Context(), tenantID)
 			if err != nil {
 				writeUnavailable(w, r, err)
-				return
+				return false
 			}
 			owned := 0
 			for _, l := range existing {
@@ -2221,7 +2275,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 				writeErrorDetails(w, http.StatusTooManyRequests, "quota.layer_count_exceeded",
 					fmt.Sprintf("user-defined layer cap of %d reached for %s", capN, who),
 					map[string]any{"limit": capN, "current": owned})
-				return
+				return false
 			}
 		}
 	}
@@ -2254,7 +2308,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	if msg := visibilityEntryError(cfg.Owner, cfg.Groups, cfg.Users); msg != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument",
 			"the registrant's identity cannot be stored as a visibility entry: "+msg)
-		return
+		return false
 	}
 
 	// Spec: §7.3.1 (Declared layers) — a registration under a declared ID
@@ -2264,7 +2318,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 	if declared && exists {
 		if changed := declaredMembersChanged(stored, cfg); len(changed) > 0 {
 			writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredMembersRefusal(cfg.ID, changed))
-			return
+			return false
 		}
 	}
 
@@ -2283,14 +2337,21 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		secret, err := generateSecret()
 		if err != nil {
 			writeUnavailable(w, r, err)
-			return
+			return false
 		}
 		cfg.WebhookSecret = secret
 	}
 
-	if err := e.writeRegistration(r.Context(), cfg, stored, exists); err != nil {
+	switch err := e.writeRegistration(r.Context(), cfg, stored, exists); {
+	case errors.Is(err, store.ErrLayerChanged):
+		// Spec: §7.3.1 (Concurrent writes of a layer) — another register,
+		// update, reorder, or start wrote the layer after the read above, or
+		// a layer appeared under an ID the read found unused; the register
+		// stores nothing and is evaluated again against the stored layer.
+		return writeContended(w, last)
+	case err != nil:
 		writeUnavailable(w, r, err)
-		return
+		return false
 	}
 	// spec §8.1: a user registering a personal layer emits
 	// layer.user_registered; an admin adding an admin-defined layer emits
@@ -2308,6 +2369,7 @@ func (e *LayerEndpoint) register(w http.ResponseWriter, r *http.Request) {
 		resp.WebhookSecret = cfg.WebhookSecret
 	}
 	writeJSON(w, http.StatusCreated, resp)
+	return false
 }
 
 // list handles GET /v1/layers. With ?deleted=true it returns the
@@ -2513,10 +2575,27 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", err.Error())
 		return
 	}
+	for attempt := 1; ; attempt++ {
+		if !e.reorderAttempt(w, r, tenantID, caller, req.Order, attempt == layerWriteAttempts) {
+			return
+		}
+	}
+}
+
+// reorderAttempt runs one attempt of a reorder against the layers as the
+// store holds them now: it reads every layer, evaluates every refusal over
+// all of them, and writes the orders. It reports whether the write met a
+// named layer another writer changed and the reorder is to be attempted
+// again; otherwise it has written the response. last makes such a write the
+// final one, answered 503 registry.unavailable with every order as it was.
+//
+// Spec: §7.3.1 (Concurrent writes of a layer)
+func (e *LayerEndpoint) reorderAttempt(w http.ResponseWriter, r *http.Request, tenantID string, caller layer.Identity, order []string, last bool) bool {
+	req := struct{ Order []string }{Order: order}
 	layers, err := e.store.ListLayerConfigs(r.Context(), tenantID)
 	if err != nil {
 		writeUnavailable(w, r, err)
-		return
+		return false
 	}
 	byID := map[string]store.LayerConfig{}
 	for _, l := range layers {
@@ -2532,13 +2611,13 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 		}
 		if !ok || e.hiddenFromWriter(r, tenantID, l) {
 			writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+id)
-			return
+			return false
 		}
 		// spec: §7.3.1 — the layer-write authorization rule, evaluated for
 		// each affected layer.
 		if err := e.authorizeLayerWrite(r, l); err != nil {
 			writeError(w, http.StatusForbidden, "auth.forbidden", err.Error())
-			return
+			return false
 		}
 	}
 	// Spec: §7.3.1 (Declared layers) — the next start restores a declared
@@ -2546,25 +2625,27 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	// any order is written.
 	if moved := e.declaredLayerMoved(tenantID, byID, req.Order); moved != "" {
 		writeError(w, http.StatusBadRequest, "registry.invalid_argument", declaredOrderRefusal(moved))
-		return
+		return false
 	}
-	var unregistered []string
+	orders := make([]store.LayerOrderWrite, 0, len(req.Order))
 	for i, id := range req.Order {
 		l := byID[id]
-		l.Order = (i + 1) * store.LayerOrderStep
-		// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes
-		// that keep the visibility) — the row was read above, so the write
-		// keeps the stored visibility members a cycle may have changed since.
-		// Spec: §7.3.1 (Writes on an unregistered layer) — a layer
-		// unregistered since the read stays unregistered, and the reorder
-		// writes the order of every other layer it names.
-		switch err := e.store.PutLayerConfigKeepingVisibility(r.Context(), l); {
-		case errors.Is(err, store.ErrNotFound):
-			unregistered = append(unregistered, id)
-		case err != nil:
-			writeUnavailable(w, r, err)
-			return
-		}
+		orders = append(orders, store.LayerOrderWrite{ID: id, Order: (i + 1) * store.LayerOrderStep, CreatedAt: l.CreatedAt, Revision: l.Revision})
+	}
+	// Spec: §7.3.1 (Concurrent writes of a layer) — the reorder writes the
+	// order alone, every order in one store write that applies only while no
+	// register, update, reorder, or start has written a named layer since
+	// the read above; otherwise it writes no order and reads every layer
+	// again. Spec: §7.3.1 (Writes on an unregistered layer) — a layer
+	// unregistered, or registered again, since the read is left as it is,
+	// and the reorder writes the order of every other layer it names.
+	unregistered, err := e.store.ReorderLayerConfigs(r.Context(), tenantID, orders)
+	switch {
+	case errors.Is(err, store.ErrLayerChanged):
+		return writeContended(w, last)
+	case err != nil:
+		writeUnavailable(w, r, err)
+		return false
 	}
 	updated, _ := e.store.ListLayerConfigs(r.Context(), tenantID)
 	sort.Slice(updated, func(i, j int) bool { return updated[i].Order < updated[j].Order })
@@ -2590,9 +2671,10 @@ func (e *LayerEndpoint) reorder(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(unregistered) > 0 {
 		writeError(w, http.StatusNotFound, "registry.not_found", "no such layer: "+unregistered[0])
-		return
+		return false
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"layers": e.readableBy(r, tenantID, caller, updated)})
+	return false
 }
 
 // reingestRequest is the optional POST /v1/layers/reingest body. The §7.3.1

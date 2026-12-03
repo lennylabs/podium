@@ -405,11 +405,18 @@ func (s failStore) PutLayerConfig(ctx context.Context, cfg store.LayerConfig) er
 	return s.Store.PutLayerConfig(ctx, cfg)
 }
 
-func (s failStore) PutLayerConfigUnlessLive(ctx context.Context, cfg store.LayerConfig) error {
+func (s failStore) RegisterLayerConfig(ctx context.Context, cfg store.LayerConfig, read *store.LayerConfig, unlessLive bool) (bool, error) {
 	if s.fail["PutLayerConfig"] {
-		return errDriver
+		return false, errDriver
 	}
-	return s.Store.PutLayerConfigUnlessLive(ctx, cfg)
+	return s.Store.RegisterLayerConfig(ctx, cfg, read, unlessLive)
+}
+
+func (s failStore) ReorderLayerConfigs(ctx context.Context, tenantID string, orders []store.LayerOrderWrite) ([]string, error) {
+	if s.fail["PutLayerConfig"] {
+		return nil, errDriver
+	}
+	return s.Store.ReorderLayerConfigs(ctx, tenantID, orders)
 }
 
 func (s failStore) PutLayerConfigKeepingVisibility(ctx context.Context, cfg store.LayerConfig) error {
