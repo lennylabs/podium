@@ -60,7 +60,8 @@
   --bd: #d9d5c6;
   /* The border of an unchecked checkbox or radio. A control's edge is the
      only thing that marks it, so it takes at least 3:1 against the ground,
-     which the hairline does not reach on the light ground. */
+     which the hairline reaches on neither ground: the meta tone on the light
+     one and the faint tone on the dark one. */
   --control-bd: var(--meta);
   --b2: #e4e0d2;
   --chip: #eae7d9;
@@ -116,7 +117,7 @@
     --meta: #9aa3ba;
     --faint: #7a8399;
     --bd: #2b3145;
-    --control-bd: var(--bd);
+    --control-bd: var(--faint);
     --b2: #232838;
     --chip: #212739;
     --part4: #5b6378;
@@ -152,7 +153,7 @@
   --meta: #9aa3ba;
   --faint: #7a8399;
   --bd: #2b3145;
-  --control-bd: var(--bd);
+  --control-bd: var(--faint);
   --b2: #232838;
   --chip: #212739;
   --part4: #5b6378;
