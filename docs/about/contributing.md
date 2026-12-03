@@ -54,6 +54,8 @@ make test-live-external  # Managed vector backends and embedding providers.
 
 `make test-live` points the suite at the local `docker-compose` services and sets `PODIUM_POSTGRES_DSN` and the `PODIUM_S3_*` variables. `make test-live-external` sets `PODIUM_LIVE_EXTERNAL=1` and forwards the per-service credentials from the environment. [Live vector backend tests](live-vector-backends) covers the accounts, collections, and credentials that lane needs for the managed vector backends, and the CI workflow that runs it. Each live test self-skips with a reason when its service is not configured.
 
+The key-migration fault sweeps in `pkg/store` run a migration once for each of its statements and fail that statement, and against Postgres each run uses a database of its own. The runs proceed in parallel, and `PODIUM_TEST_PG_PARALLEL` sets how many proceed at once. It defaults to `GOMAXPROCS`.
+
 The Sigstore live checks stay manual. `RELEASING.md` records the variables to set before a signing-path release.
 
 The SDK suites run independently:
