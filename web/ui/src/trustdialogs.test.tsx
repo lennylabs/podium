@@ -848,13 +848,16 @@ describe('the Trust section after the browser review', () => {
   it('links the requirements label to the requirements file format', () => {
     stubWrites(() => ({}));
     renderUpdate(opsLayer());
-    const link = within(trustSection()).getByRole('link', { name: 'Requirements file format' });
+    const link = within(trustSection()).getByRole('link', { name: 'Requirements file format (opens in a new tab)' });
     expect(link.getAttribute('href')).toBe(
       'https://lennylabs.github.io/podium/signing-and-attestation/registry/trust-policy#requirements-file',
     );
     expect(link.getAttribute('target')).toBe('_blank');
     expect(link.getAttribute('rel')).toContain('noreferrer');
-    expect(link.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    // The mark is the ⓘ the Usage page's tips draw, hidden from assistive
+    // technology, which reads the link's name and that it opens a new tab.
+    expect(link.classList.contains('info-tip-button')).toBe(true);
+    expect(link.querySelector('[aria-hidden="true"]')?.textContent).toBe('ⓘ');
     // The link stands beside the label and leaves the field's own name alone.
     expect(requirementsField().id).toBe(
       link.closest('.trust-group-head')?.querySelector('label')?.getAttribute('for'),
@@ -864,7 +867,7 @@ describe('the Trust section after the browser review', () => {
   it('carries the same link in the register dialog', () => {
     stubWrites(() => ({}));
     renderRegister();
-    expect(within(trustSection()).getByRole('link', { name: 'Requirements file format' })).toBeTruthy();
+    expect(within(trustSection()).getByRole('link', { name: 'Requirements file format (opens in a new tab)' })).toBeTruthy();
   });
 
   // The radios draw themselves from the accent token as the checkboxes do,
@@ -893,6 +896,10 @@ describe('the Trust section after the browser review', () => {
     const style = getComputedStyle(group);
     expect(style.borderTopWidth === '0px' || style.borderTopStyle === 'none').toBe(true);
     expect(style.paddingLeft).toBe('0px');
+    // The space the border and padding held under the last member field goes
+    // to the bottom margin, so the rotation control under the group keeps its
+    // distance from that field.
+    expect(style.marginBottom).toBe('22px');
   });
 
   // Spec: §13.10 (Layer panel), §4.7.11 (Re-evaluation). A policy change

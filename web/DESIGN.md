@@ -402,8 +402,11 @@ following properties of the record drive design work.
   radios for the mode, each with one line of help, drawn from the accent token
   as the checkboxes are and centred on the mode's line, a row of type
   checkboxes led by an All box that is checked, mixed, or clear from the types
-  after it, and a monospaced requirements field with its answer under it and a
-  documentation link beside its label. The All box is no type, so the list a
+  after it, and a monospaced requirements field with its answer under it and,
+  beside its label, the Usage page's ⓘ as a link to the documentation of the
+  format, which opens a new tab and says so to assistive technology. An
+  unchecked box or radio and a focus mark reach 3:1 against the ground in both
+  themes. The All box is no type, so the list a
   write sends is the checked types in the order they draw. A valid file reads
   in the ok tone with its counts, and a refused one as the failure sentence
   with its code under it, so the section draws no box of its own beyond its
@@ -427,9 +430,11 @@ any state the CLI can reach is a state the panel must render.
   neither, so the reveal is a conditional part of the flow. The one-time reveal is
   a specific design problem: it must be copyable, it must be clearly
   unrecoverable, and it must not be mistaken for persistent content. A copy
-  control reports its outcome beside itself for two seconds and then returns to
+  control reports a copy beside itself for two seconds and then returns to
   rest, holding the report's place so nothing beside it moves, because a report
-  that stood until the page changed read as a property of the value. On a git
+  that stood until the page changed read as a property of the value. A failed
+  copy asks the reader to copy the value by hand, so it stands until the next
+  press or until the control loses focus. On a git
   source the form takes an optional username and a write-only token apart from the
   repository URL. The token field is masked and never prefilled, and no response
   returns either value.

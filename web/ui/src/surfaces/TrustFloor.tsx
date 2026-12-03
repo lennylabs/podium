@@ -22,7 +22,7 @@ import type { FloorInvalidLayer, LayerRecord, TrustFloorRead, TrustFloorSigner }
 import { listLayers, readTrustFloor } from '../api';
 import { escapeControls } from '../attestation';
 import { BoundedValue, FailureStatement, TrustModeMark } from '../components/AttestationMarks';
-import { Loading } from '../components/primitives';
+import { Loading, newTabNote } from '../components/primitives';
 import { errorCodesHref } from '../docs';
 import type { LayerCapabilities } from '../session';
 import type { ReasonPart } from '../trustfloor';
@@ -210,6 +210,7 @@ function FloorPart({ read }: { read: TrustFloorRead }) {
       <p className="quiet trust-note" data-testid="floor-change">
         <a href={floorChangeHref(read.source)} target="_blank" rel="noreferrer">
           How an operator changes the floor
+          <span className="assistive-only"> {newTabNote}</span>
         </a>
       </p>
     </section>

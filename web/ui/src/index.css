@@ -58,6 +58,10 @@
   --meta: #63604f;
   --faint: #6f6c5e;
   --bd: #d9d5c6;
+  /* The border of an unchecked checkbox or radio. A control's edge is the
+     only thing that marks it, so it takes at least 3:1 against the ground,
+     which the hairline does not reach on the light ground. */
+  --control-bd: var(--meta);
   --b2: #e4e0d2;
   --chip: #eae7d9;
   /* The usage breakdown bar's fourth tone, between meta and the hairline. */
@@ -112,6 +116,7 @@
     --meta: #9aa3ba;
     --faint: #7a8399;
     --bd: #2b3145;
+    --control-bd: var(--bd);
     --b2: #232838;
     --chip: #212739;
     --part4: #5b6378;
@@ -147,6 +152,7 @@
   --meta: #9aa3ba;
   --faint: #7a8399;
   --bd: #2b3145;
+  --control-bd: var(--bd);
   --b2: #232838;
   --chip: #212739;
   --part4: #5b6378;
@@ -1780,7 +1786,7 @@ input[type="checkbox"]:not([role="switch"]) {
   height: 15px;
   margin: 0 8px 0 0;
   vertical-align: -2px;
-  border: 1.5px solid var(--bd);
+  border: 1.5px solid var(--control-bd);
   border-radius: 5px;
   background: transparent;
   cursor: pointer;
@@ -1857,7 +1863,7 @@ input[type="radio"] {
   margin: 0 8px 0 0;
   padding: 0;
   vertical-align: -2px;
-  border: 1.5px solid var(--bd);
+  border: 1.5px solid var(--control-bd);
   border-radius: 50%;
   background: transparent;
   cursor: pointer;
@@ -1891,11 +1897,13 @@ input[type="radio"]:disabled:checked::after {
 
 /* The page-wide focus mark recolours a border and adds a faint halo, which on
    a 15px box that is already accent when checked changes nothing a reader
-   can see. A box the keyboard reaches therefore takes an accent outline
-   outside its border, in both themes. */
+   can see. A box the keyboard reaches therefore takes an outline outside its
+   border in the link tone, which is the accent on the dark ground and a
+   deeper orange on the light one, where the accent reaches only 2:1 and a
+   focus mark needs 3:1. */
 input[type="checkbox"]:not([role="switch"]):focus-visible,
 input[type="radio"]:focus-visible {
-  outline: 2px solid var(--acc);
+  outline: 2px solid var(--link);
   outline-offset: 2px;
 }
 
@@ -4438,6 +4446,15 @@ label:has(> input:disabled) {
   margin: 14px 0 0;
 }
 
+/* The edit dialog's Visibility group is followed by the rotation control,
+   which carries no margin of its own. The group draws no box, so the space
+   its border and padding held under the last member field goes to its bottom
+   margin instead, and the control keeps the distance from the field it had
+   when the group drew the browser's border. */
+.visibility-edit {
+  margin-bottom: 22px;
+}
+
 /* The Trust section of the layer dialogs (§13.10). Its groups take their
    structure from labels and spacing, as the visibility set does, so the only
    boxes inside the dialog are its inputs. The mode choices are native radios
@@ -4531,31 +4548,24 @@ label:has(> input:disabled) {
   gap: 4px;
 }
 
-/* The link that opens the documentation of the field beside it. The mark is
-   14px and the link around it 24px, which is the smallest target a pointer
-   or a finger hits reliably. */
-.info-link {
+/* The link that opens the documentation of the field beside it. It draws
+   the ⓘ of the Usage page's tips through .info-tip-button, and keeps a 24px
+   box around it, which is the smallest target a pointer or a finger hits
+   reliably. It is a link rather than a tip, so it takes the pointer cursor. */
+a.info-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 24px;
   height: 24px;
   border-radius: 6px;
-  color: var(--meta);
+  cursor: pointer;
+  text-decoration: none;
 }
 
-.info-link:hover {
-  color: var(--link);
-}
-
-.info-link:focus-visible {
-  outline: 2px solid var(--acc);
+a.info-link:focus-visible {
+  outline: 2px solid var(--link);
   outline-offset: 0;
-  color: var(--link);
-}
-
-.info-icon {
-  flex: none;
 }
 
 .trust-requirements {

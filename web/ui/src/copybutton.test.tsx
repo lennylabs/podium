@@ -81,22 +81,58 @@ describe('the copy report', () => {
     expect(announced()).toBe('');
   });
 
-  it('returns to rest after a press that reached no clipboard', async () => {
+  // A failure asks the reader to select and copy the value by hand, so it
+  // stands until the next press or until the control loses focus.
+  it('keeps a failure that reached no clipboard until the control loses focus', async () => {
     render(<CopyButton value="sha256:abc" subject="Content hash" />);
     await press();
     expect(failed()).toBe(true);
-    advance(copyReportMs);
+    advance(copyReportMs * 5);
+    expect(failed()).toBe(true);
+    expect(announced()).toContain('select the value on the page and copy it yourself');
+    fireEvent.blur(screen.getByRole('button', { name: 'Copy Content hash' }));
     expect(failed()).toBe(false);
     expect(announced()).toBe('');
   });
 
-  it('returns to rest after a press the clipboard refused', async () => {
-    installClipboard(true);
+  it('keeps a failure the clipboard refused until the next press', async () => {
+    const written = installClipboard(true);
     render(<CopyButton value="sha256:abc" subject="Content hash" />);
     await press();
     expect(failed()).toBe(true);
-    advance(copyReportMs);
+    advance(copyReportMs * 5);
+    expect(failed()).toBe(true);
+    installClipboard();
+    await press();
     expect(failed()).toBe(false);
+    expect(copied()).toBe(true);
+    expect(written).toEqual(['sha256:abc']);
+  });
+
+  // A screen reader announces a change of the live region, so each press
+  // writes its report into a new node, and a second press with the same
+  // outcome is announced again.
+  it('announces a second press with the same outcome again', async () => {
+    render(<CopyButton value="sha256:abc" subject="Content hash" />);
+    await press();
+    const region = screen.getByTestId('copy-announcement');
+    const added: string[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          added.push(node.textContent ?? '');
+        }
+      }
+    });
+    observer.observe(region, { childList: true, subtree: true, characterData: true });
+    await press();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    observer.disconnect();
+    expect(added).toContain(
+      'Content hash was not copied. The clipboard was not reachable, so select the value on the page and copy it yourself.',
+    );
   });
 
   it('restarts the interval when the control is pressed again', async () => {
