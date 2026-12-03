@@ -4,7 +4,7 @@
 // rather than rendering nothing.
 
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import { Fragment, useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { ApiError } from '../api';
@@ -116,29 +116,11 @@ export function CopyButton({
   label?: string;
   subject?: string;
 }) {
-  const [outcome, setOutcome] = useState<CopyOutcome>('rest');
+  const [outcome, copy] = useCopyOutcome(value);
   const accessibleName = subject !== undefined && label === defaultCopyLabel ? `${label} ${subject}` : undefined;
   return (
     <>
-      <button
-        type="button"
-        aria-label={accessibleName}
-        onClick={() => {
-          const clipboard: Clipboard | undefined = navigator.clipboard;
-          if (clipboard === undefined) {
-            setOutcome('failed');
-            return;
-          }
-          void clipboard.writeText(value).then(
-            () => {
-              setOutcome('copied');
-            },
-            () => {
-              setOutcome('failed');
-            },
-          );
-        }}
-      >
+      <button type="button" aria-label={accessibleName} onClick={copy}>
         {label}
       </button>
       {/* Both reports hold their place from the first render and one of them
@@ -148,7 +130,7 @@ export function CopyButton({
           dialog that moves the acknowledgement and the Done button the reader
           clicks next out from under the pointer. */}
       <span className="copy-outcome" aria-hidden="true">
-        <span className="quiet copy-confirmation" data-copied={outcome === 'copied' ? '' : undefined}>
+        <span className="copy-confirmation" data-copied={outcome === 'copied' ? '' : undefined}>
           Copied
         </span>
         <span className="copy-failure" data-failed={outcome === 'failed' ? '' : undefined}>
@@ -160,6 +142,69 @@ export function CopyButton({
       </span>
     </>
   );
+}
+
+/** copyReportMs is how long a copy control reports the outcome of a press
+ * before it returns to rest. A report that stood until the page changed read
+ * as a property of the value rather than as the answer to a press, and on a
+ * surface with several copy controls the reader could not tell which press
+ * the standing "Copied" answered. */
+export const copyReportMs = 2000;
+
+/**
+ * useCopyOutcome holds the outcome of the last press of a copy control and
+ * the press itself. The outcome returns to rest copyReportMs after the
+ * clipboard answers. A second press clears the report at once and starts the
+ * interval again from its own answer, so the report always belongs to the
+ * last press, and the live region, emptied by the clear, announces the
+ * second outcome as well. An answer to an earlier press that arrives after a
+ * later one is dropped, and so is any answer after the control unmounts, and
+ * the unmount clears a pending timer, so no update reaches a control that is
+ * gone.
+ */
+function useCopyOutcome(value: string): [CopyOutcome, () => void] {
+  const [outcome, setOutcome] = useState<CopyOutcome>('rest');
+  // press numbers the presses; mounted is false between an unmount and the
+  // next mount, which a strict-mode remount runs in the same render pass.
+  const press = useRef(0);
+  const mounted = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(timer.current);
+    };
+  }, []);
+  const report = (pressed: number, next: CopyOutcome) => {
+    if (!mounted.current || pressed !== press.current) {
+      return;
+    }
+    setOutcome(next);
+    timer.current = setTimeout(() => {
+      setOutcome('rest');
+    }, copyReportMs);
+  };
+  const copy = () => {
+    press.current += 1;
+    const pressed = press.current;
+    clearTimeout(timer.current);
+    setOutcome('rest');
+    const clipboard: Clipboard | undefined = navigator.clipboard;
+    if (clipboard === undefined) {
+      report(pressed, 'failed');
+      return;
+    }
+    void clipboard.writeText(value).then(
+      () => {
+        report(pressed, 'copied');
+      },
+      () => {
+        report(pressed, 'failed');
+      },
+    );
+  };
+  return [outcome, copy];
 }
 
 /** CopyOutcome is what the last press of a copy control did: nothing yet,
@@ -179,6 +224,23 @@ function announcement(outcome: CopyOutcome, subject?: string): string {
     return `${named} The clipboard was not reachable, so select the value on the page and copy it yourself.`;
   }
   return '';
+}
+
+/**
+ * InfoIcon is the mark of a link that opens the documentation of the control
+ * beside it: a ring holding a lower-case i, drawn rather than typed for the
+ * reason Magnifier gives, and coloured by the link that holds it. The link
+ * carries the accessible name, so the drawing is hidden from assistive
+ * technology.
+ */
+export function InfoIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg className="info-icon" width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M8 7.3v4.2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      <circle cx="8" cy="4.8" r="1" fill="currentColor" />
+    </svg>
+  );
 }
 
 /**

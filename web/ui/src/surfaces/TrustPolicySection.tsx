@@ -16,12 +16,13 @@
 // hold.
 
 import type { ChangeEvent } from 'react';
-import { useCallback, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import type { TrustRequirement } from '../api';
 import { escapeControls } from '../attestation';
 import { defaultModeNote, FailureStatement } from '../components/AttestationMarks';
-import { trustPolicyRefusalHref } from '../docs';
+import { InfoIcon } from '../components/primitives';
+import { requirementsFileHref, trustPolicyRefusalHref } from '../docs';
 import { firstClassTypes } from './SearchSurface';
 import {
   deriveSourceBinding,
@@ -86,6 +87,8 @@ export interface TrustPolicy {
   opened: StoredPolicy;
   setMode: (mode: string) => void;
   setType: (type: string, on: boolean) => void;
+  /** setAllTypes checks every type choice, or unchecks every one. */
+  setAllTypes: (on: boolean) => void;
   setText: (text: string) => void;
   /** refuse takes a refused write and reports whether it was a trust policy
    * refusal, which the section then states. */
@@ -267,6 +270,9 @@ export function useTrustPolicy(stored: StoredPolicy | null, source?: LayerSource
     setType: (type, on) => {
       edit({ types: on ? [...types.filter((t) => t !== type), type] : types.filter((t) => t !== type) });
     },
+    setAllTypes: (on) => {
+      edit({ types: on ? [...choices] : [] });
+    },
     setText: (next) => {
       edit({ text: next });
     },
@@ -354,19 +360,24 @@ export function TrustPolicySection({ policy }: { policy: TrustPolicy }) {
             const helpID = `${inputID}-help`;
             return (
               <div key={mode} className="trust-mode-choice">
-                <input
-                  id={inputID}
-                  type="radio"
-                  name={modeName}
-                  value={mode}
-                  checked={policy.mode === mode}
-                  aria-describedby={helpID}
-                  onChange={() => {
-                    policy.setMode(mode);
-                  }}
-                />
-                <label className="mono" htmlFor={inputID}>
-                  {mode}
+                {/* The radio sits inside its label, which centres it on the
+                    mode's line, and the label takes the row's baseline from
+                    the mode, so the help beside it stays on the same line
+                    and the radio stays on the first line where the help
+                    wraps. */}
+                <label className="trust-mode-label" htmlFor={inputID}>
+                  <input
+                    id={inputID}
+                    type="radio"
+                    name={modeName}
+                    value={mode}
+                    checked={policy.mode === mode}
+                    aria-describedby={helpID}
+                    onChange={() => {
+                      policy.setMode(mode);
+                    }}
+                  />
+                  <span className="mono">{mode}</span>
                 </label>
                 <span className="quiet" id={helpID}>
                   {help}
@@ -384,6 +395,7 @@ export function TrustPolicySection({ policy }: { policy: TrustPolicy }) {
       <fieldset className="trust-group">
         <legend className="trust-group-label">Required types</legend>
         <div className="trust-types">
+          <AllTypes policy={policy} />
           {policy.choices.map((type) => (
             <label key={type} className="trust-type-choice">
               <input
@@ -399,9 +411,25 @@ export function TrustPolicySection({ policy }: { policy: TrustPolicy }) {
         </div>
       </fieldset>
       <div className="trust-group">
-        <label className="trust-group-label" htmlFor={textID}>
-          Requirements
-        </label>
+        <div className="trust-group-head">
+          <label className="trust-group-label" htmlFor={textID}>
+            Requirements
+          </label>
+          {/* The format of the text is documented rather than restated here,
+              so the icon opens the section that states it. It is a link
+              rather than a tip, because the format is a table and an example
+              the field has no room for. */}
+          <a
+            className="info-link"
+            href={requirementsFileHref}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Requirements file format"
+            title="Requirements file format"
+          >
+            <InfoIcon />
+          </a>
+        </div>
         <textarea
           id={textID}
           className="trust-requirements mono"
@@ -440,6 +468,40 @@ export function TrustPolicySection({ policy }: { policy: TrustPolicy }) {
         </div>
       </div>
     </fieldset>
+  );
+}
+
+/** AllTypes is the checkbox ahead of the type choices. It is checked where
+ * every choice is checked, mixed where some are, and clear where none are,
+ * and a press checks every choice, or clears every choice where all are
+ * checked. The mixed state is the `indeterminate` property, which a
+ * checkbox exposes to assistive technology as `aria-checked="mixed"` and
+ * which no attribute sets, so an effect sets it after each render. The box
+ * is no type: the list the dialog sends is the checked type choices, in the
+ * order they draw, whichever control checked them. */
+function AllTypes({ policy }: { policy: TrustPolicy }) {
+  const box = useRef<HTMLInputElement>(null);
+  const checked = policy.choices.filter((type) => policy.types.includes(type)).length;
+  const all = checked > 0 && checked === policy.choices.length;
+  const some = checked > 0 && !all;
+  useEffect(() => {
+    if (box.current !== null) {
+      box.current.indeterminate = some;
+    }
+  }, [some]);
+  return (
+    <label className="trust-type-choice trust-type-all">
+      <input
+        ref={box}
+        type="checkbox"
+        checked={all}
+        data-testid="trust-types-all"
+        onChange={() => {
+          policy.setAllTypes(!all);
+        }}
+      />
+      <span>All</span>
+    </label>
   );
 }
 

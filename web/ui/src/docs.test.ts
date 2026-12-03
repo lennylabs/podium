@@ -8,12 +8,16 @@ import { describe, expect, it } from 'vitest';
 
 import tenantFloor from '../../../docs/signing-and-attestation/registry/tenant-floor.md?raw';
 import troubleshooting from '../../../docs/signing-and-attestation/troubleshooting.md?raw';
+import trustPolicy from '../../../docs/signing-and-attestation/registry/trust-policy.md?raw';
 import {
   attestationTroubleshootingHref,
   docsHref,
   errorCodesHref,
   layerAttestationTroubleshootingHref,
+  deploymentFloorHref,
+  requirementsFileHref,
   tenantFloorHref,
+  tenantObjectFloorHref,
   trustPolicyRefusalHref,
 } from './docs';
 
@@ -92,23 +96,60 @@ describe('the troubleshooting links', () => {
   });
 });
 
-// Spec: §13.10 (Trust floor). The trust floor page links its change
-// instructions, under "How the floor is set", to the section of the tenant
-// floor page that states how the floor is set on each kind of registry, and
-// the code of a refused read to the error code reference.
+// Spec: §13.10 (Trust floor). The Trust page links to the documentation of
+// how an operator changes the floor: the tenant endpoint for a tenant floor,
+// the deployment setting for a deployment floor, and the section that covers
+// both for a source it does not know. The code of a refused read links to the
+// error code reference.
 describe('the trust floor page links', () => {
+  const base = `${docsHref}/signing-and-attestation/registry/tenant-floor#`;
+
+  /** subsections maps each third-level heading's anchor to the text under it. */
+  function subsections(markdown: string): Map<string, string> {
+    const found = new Map<string, string>();
+    for (const part of markdown.split(/^### /m).slice(1)) {
+      const newline = part.indexOf('\n');
+      found.set(slug(part.slice(0, newline).trim()), part.slice(newline + 1).split(/^#{2,3} /m)[0]);
+    }
+    return found;
+  }
+
   it('name the section of the tenant floor page that states how the floor is set', () => {
-    const base = `${docsHref}/signing-and-attestation/registry/tenant-floor#`;
     expect(tenantFloorHref.startsWith(base)).toBe(true);
     const section = sections(tenantFloor).get(tenantFloorHref.slice(base.length));
     expect(section).toBeDefined();
     expect(section).toContain('### On a single-tenant registry');
     expect(section).toContain('### On a multi-tenant registry');
-    expect(section).toContain('PATCH /v1/admin/tenants/{id}');
-    expect(section).toContain('PODIUM_LAYER_TRUST_FLOOR_FILE');
+  });
+
+  it('name the part of that section for each source', () => {
+    const parts = subsections(tenantFloor);
+    expect(deploymentFloorHref.startsWith(base)).toBe(true);
+    expect(tenantObjectFloorHref.startsWith(base)).toBe(true);
+    const deployment = parts.get(deploymentFloorHref.slice(base.length)) ?? '';
+    expect(deployment).toContain('PODIUM_LAYER_TRUST_FLOOR_FILE');
+    expect(deployment).toContain('trust_floor');
+    const tenant = parts.get(tenantObjectFloorHref.slice(base.length)) ?? '';
+    expect(tenant).toContain('PATCH /v1/admin/tenants/{id}');
   });
 
   it('name the error code reference', () => {
     expect(errorCodesHref).toBe(`${docsHref}/reference/error-codes`);
+  });
+});
+
+// Spec: §13.10, §4.7.11 (Requirements file). The info link beside the layer
+// dialogs' requirements field opens the section that states the format of a
+// requirements file.
+describe('the requirements file link', () => {
+  it('names the section of the trust policy page that states the file format', () => {
+    const base = `${docsHref}/signing-and-attestation/registry/trust-policy#`;
+    expect(requirementsFileHref.startsWith(base)).toBe(true);
+    const anchor = requirementsFileHref.slice(base.length);
+    const heading = trustPolicy.split('\n').find((line) => /^#{2,3} /.test(line) && slug(line.replace(/^#+ /, '')) === anchor);
+    expect(heading).toBeDefined();
+    const body = trustPolicy.slice(trustPolicy.indexOf(heading ?? '')).split(/^#{2,3} /m)[1];
+    expect(body).toContain('`trust_requirements`');
+    expect(body).toContain('`layer_roots`');
   });
 });

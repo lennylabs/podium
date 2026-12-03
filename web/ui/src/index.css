@@ -390,6 +390,19 @@ h3 {
   display: grid;
   grid-template-columns: 268px minmax(0, 1fr);
   min-height: calc(100vh - 52px);
+  /* The sidebar is a sticky box of one viewport's height, so on a page
+     taller than the viewport the column under it would show the page ground
+     wherever the box is not, such as the whole length of a full-page capture.
+     The grid paints the column's ground and its divider down the full height
+     of the layout, behind the box. */
+  background-image: linear-gradient(
+    to right,
+    var(--nav-surf) 0,
+    var(--nav-surf) 267px,
+    var(--bd) 267px,
+    var(--bd) 268px,
+    transparent 268px
+  );
 }
 
 /* The sidebar is a fixed 268px, so under about 900px of viewport the column
@@ -406,6 +419,7 @@ h3 {
   .app-body {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
+    background-image: none;
   }
 
   .sidebar {
@@ -1686,7 +1700,7 @@ button.version-notice-latest {
   color: var(--danger);
 }
 
-.field input:not([type="checkbox"]) {
+.field input:not([type="checkbox"]):not([type="radio"]) {
   padding: 8px 10px;
   border: 1px solid var(--bd);
   border-radius: 8px;
@@ -1805,6 +1819,66 @@ input[type="checkbox"]:not([role="switch"]):disabled:checked {
 input[type="checkbox"]:not([role="switch"]):disabled:checked::after {
   border-right-color: var(--faint);
   border-bottom-color: var(--faint);
+}
+
+/* A radio draws itself on the same terms as the checkbox above: Chrome's
+   native radio takes a saturated blue and a grey ground that no token in the
+   set carries, so beside the accent checkboxes of the same dialog it read as
+   a control from another page. Unchecked is a transparent circle behind the
+   hairline border, and checked is the accent fill around a dark dot, the
+   checkbox's state pair in a round box. */
+input[type="radio"] {
+  appearance: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0 8px 0 0;
+  padding: 0;
+  vertical-align: -2px;
+  border: 1.5px solid var(--bd);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="radio"]:checked {
+  border-color: var(--acc);
+  background: var(--acc);
+}
+
+input[type="radio"]:checked::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--on-acc);
+}
+
+input[type="radio"]:disabled {
+  border-color: var(--b2);
+  cursor: not-allowed;
+}
+
+input[type="radio"]:disabled:checked {
+  background: var(--chip);
+}
+
+input[type="radio"]:disabled:checked::after {
+  background: var(--faint);
+}
+
+/* The page-wide focus mark recolours a border and adds a faint halo, which on
+   a 15px box that is already accent when checked changes nothing a reader
+   can see. A box the keyboard reaches therefore takes an accent outline
+   outside its border, in both themes. */
+input[type="checkbox"]:not([role="switch"]):focus-visible,
+input[type="radio"]:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
 }
 
 /* Chrome draws its own clear control inside a search field, filled in a
@@ -2514,6 +2588,25 @@ input[type="search"]::-webkit-search-cancel-button {
 
 .trust-cell-fail {
   font-size: 12px;
+}
+
+/* The row's trust marks under the layer name. They are drawn only while the
+   table's container is narrower than the point at which the Trust column
+   leaves the visible part of the scroll, so a wide table states them once,
+   in their own column. */
+.layer-trust-narrow {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  margin-top: 4px;
+  font-family: var(--font-ui);
+}
+
+@container table-scroll (width < 800px) {
+  .layer-trust-narrow {
+    display: flex;
+  }
 }
 
 .trust-caret {
@@ -3482,11 +3575,19 @@ label:has(> input:disabled) {
 
 /* The precedence label carries its winning-end qualifier on the same line,
    in the body face, so the label states which end of the table wins. */
+/* The label and its rider wrap as two items: on a phone the label takes the
+   line, and "lower row wins" moves under it whole rather than standing in a
+   narrow column beside it one word to the line. */
 .precedence-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 10px;
+  gap: 2px 10px;
   margin: 20px 0 6px;
+}
+
+.precedence-label > .quiet {
+  white-space: nowrap;
 }
 
 /* A live region carries text for assistive technology alone. It stays in the
@@ -4352,6 +4453,21 @@ label:has(> input:disabled) {
   font-size: 13px;
 }
 
+/* The radio is centred on the mode's line. The mode takes part in baseline
+   alignment, so the label's baseline is the mode's rather than the bottom
+   edge of the radio, which has no text, and the help beside the label lines
+   up with the mode. */
+.trust-mode-label {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  cursor: pointer;
+}
+
+.trust-mode-label .mono {
+  align-self: baseline;
+}
+
 .trust-mode-choice .mono {
   min-width: 56px;
 }
@@ -4370,6 +4486,49 @@ label:has(> input:disabled) {
   display: inline-flex;
   align-items: center;
   font-size: 13px;
+}
+
+/* The All box leads the row and is set apart from the types by a hairline,
+   because it is no type: it checks or clears the types after it. */
+.trust-type-all {
+  padding-right: 16px;
+  border-right: 1px solid var(--b2);
+  font-weight: 600;
+}
+
+/* A group label with a control beside it, such as the requirements label and
+   its documentation link. */
+.trust-group-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* The link that opens the documentation of the field beside it. The mark is
+   14px and the link around it 24px, which is the smallest target a pointer
+   or a finger hits reliably. */
+.info-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--meta);
+}
+
+.info-link:hover {
+  color: var(--link);
+}
+
+.info-link:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 0;
+  color: var(--link);
+}
+
+.info-icon {
+  flex: none;
 }
 
 .trust-requirements {
@@ -4743,6 +4902,13 @@ label:has(> input:disabled) {
 .copy-confirmation[data-copied],
 .copy-failure[data-failed] {
   visibility: visible;
+}
+
+/* A press that copied is an outcome the reader confirms at a glance, so it
+   takes the ok tone the verified marks use rather than the quiet tone of a
+   note. */
+.copy-confirmation {
+  color: var(--ok-ink);
 }
 
 /* A press that reached no clipboard is a failure and is coloured as one. Set

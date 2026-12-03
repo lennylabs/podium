@@ -227,7 +227,8 @@ describe('the Trust section of the layer dialogs', () => {
     const names = within(group)
       .getAllByRole('checkbox')
       .map((box) => box.getAttribute('aria-label') ?? box.closest('label')?.textContent);
-    expect(names).toEqual(['skill', 'agent', 'rule', 'hook', 'mcp-server', 'acme-widget']);
+    // The All box leads the row and is no type.
+    expect(names).toEqual(['All', 'skill', 'agent', 'rule', 'hook', 'mcp-server', 'acme-widget']);
     expect((within(group).getByRole('checkbox', { name: 'hook' }) as HTMLInputElement).checked).toBe(true);
     expect((within(group).getByRole('checkbox', { name: 'acme-widget' }) as HTMLInputElement).checked).toBe(true);
     expect(within(group).queryByRole('checkbox', { name: 'command' })).toBeNull();
@@ -745,5 +746,205 @@ describe('the layer dialogs under a deep file or a render error', () => {
     // The footer's Close, beside the dialog's own close control.
     fireEvent.click(screen.getByText('Close', { selector: '.modal-foot button' }));
     expect(closed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the Trust section after the browser review', () => {
+  function typesGroup(): HTMLElement {
+    return within(trustSection()).getByRole('group', { name: 'Required types' });
+  }
+
+  function allBox(): HTMLInputElement {
+    return within(typesGroup()).getByRole('checkbox', { name: 'All' }) as HTMLInputElement;
+  }
+
+  function typeBoxes(): HTMLInputElement[] {
+    return (within(typesGroup()).getAllByRole('checkbox') as HTMLInputElement[]).filter((box) => box !== allBox());
+  }
+
+  // Spec: §13.10 (Layer panel). The All box is checked where every type is,
+  // mixed where some are, and clear where none are, and it states the mixed
+  // state to assistive technology as aria-checked="mixed".
+  it('states All as checked, mixed, or clear from the type boxes', () => {
+    stubWrites(() => ({}));
+    renderUpdate(opsLayer({ trust_require_types: ['hook'] }));
+    expect(allBox().checked).toBe(false);
+    expect(allBox().indeterminate).toBe(true);
+    // The mixed state is the property alone: an aria-checked attribute would
+    // contradict it on the native checkbox.
+    expect(allBox().hasAttribute('aria-checked')).toBe(false);
+    for (const box of typeBoxes().filter((candidate) => candidate.checked)) {
+      fireEvent.click(box);
+    }
+    expect(allBox().checked).toBe(false);
+    expect(allBox().indeterminate).toBe(false);
+    for (const box of typeBoxes()) {
+      fireEvent.click(box);
+    }
+    expect(allBox().checked).toBe(true);
+    expect(allBox().indeterminate).toBe(false);
+  });
+
+  it('checks every type from a mixed or clear state, and clears every type when all are checked', () => {
+    stubWrites(() => ({}));
+    renderUpdate(opsLayer({ trust_require_types: ['hook'] }));
+    fireEvent.click(allBox());
+    expect(typeBoxes().every((box) => box.checked)).toBe(true);
+    expect(allBox().checked).toBe(true);
+    fireEvent.click(allBox());
+    expect(typeBoxes().some((box) => box.checked)).toBe(false);
+    expect(allBox().checked).toBe(false);
+    fireEvent.click(allBox());
+    expect(typeBoxes().every((box) => box.checked)).toBe(true);
+  });
+
+  // Spec: §13.10, §7.3.1. The list the dialog sends holds the types in the
+  // order the boxes draw them, whichever control checked them, and never
+  // the All box itself.
+  it('sends every type in the drawn order after All', async () => {
+    const sent = stubWrites(updated(opsLayer()));
+    renderUpdate(opsLayer({ trust_require_types: ['hook', 'acme-widget'] }));
+    fireEvent.click(allBox());
+    fireEvent.click(screen.getByRole('button', { name: 'Save and reingest' }));
+    await waitFor(() => {
+      expect(writes(sent)).toHaveLength(1);
+    });
+    expect(writes(sent)[0].body.trust_require_types).toEqual([
+      'skill',
+      'agent',
+      'rule',
+      'hook',
+      'mcp-server',
+      'acme-widget',
+    ]);
+  });
+
+  it('sends an empty type list after All clears every type', async () => {
+    const sent = stubWrites(updated(opsLayer()));
+    renderUpdate(opsLayer());
+    fireEvent.click(allBox());
+    fireEvent.click(allBox());
+    fireEvent.click(screen.getByRole('button', { name: 'Save and reingest' }));
+    await waitFor(() => {
+      expect(writes(sent)).toHaveLength(1);
+    });
+    expect(writes(sent)[0].body.trust_require_types).toEqual([]);
+  });
+
+  it('keeps All in the keyboard order ahead of the types', () => {
+    stubWrites(() => ({}));
+    renderUpdate(opsLayer());
+    const boxes = within(typesGroup()).getAllByRole('checkbox');
+    expect(boxes[0]).toBe(allBox());
+    expect(allBox().tabIndex).toBeGreaterThanOrEqual(0);
+    allBox().focus();
+    fireEvent.click(allBox());
+    expect(document.activeElement).toBe(allBox());
+  });
+
+  // Spec: §13.10, §4.7.11 (Requirements file). The icon beside the
+  // requirements label opens the section that states the file's format in a
+  // new tab.
+  it('links the requirements label to the requirements file format', () => {
+    stubWrites(() => ({}));
+    renderUpdate(opsLayer());
+    const link = within(trustSection()).getByRole('link', { name: 'Requirements file format' });
+    expect(link.getAttribute('href')).toBe(
+      'https://lennylabs.github.io/podium/signing-and-attestation/registry/trust-policy#requirements-file',
+    );
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toContain('noreferrer');
+    expect(link.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    // The link stands beside the label and leaves the field's own name alone.
+    expect(requirementsField().id).toBe(
+      link.closest('.trust-group-head')?.querySelector('label')?.getAttribute('for'),
+    );
+  });
+
+  it('carries the same link in the register dialog', () => {
+    stubWrites(() => ({}));
+    renderRegister();
+    expect(within(trustSection()).getByRole('link', { name: 'Requirements file format' })).toBeTruthy();
+  });
+
+  // The radios draw themselves from the accent token as the checkboxes do,
+  // rather than in the browser's own blue and grey. The dialog's field rule
+  // paints text inputs, and it must leave the radios to their own rule.
+  it('draws the mode radios as round accent controls inside their labels', () => {
+    stubWrites(() => ({}));
+    renderUpdate(opsLayer());
+    const radio = within(trustSection()).getByRole('radio', { name: 'warn' }) as HTMLInputElement;
+    const style = getComputedStyle(radio);
+    expect(style.appearance).toBe('none');
+    expect(style.borderRadius).toBe('50%');
+    expect(style.paddingLeft).toBe('0px');
+    expect(style.backgroundColor === 'var(--acc)' || style.background.includes('var(--acc)')).toBe(true);
+    expect(radio.closest('label')?.classList.contains('trust-mode-label')).toBe(true);
+  });
+
+  // The update dialog's Visibility group draws no box, as the register
+  // dialog's Visibility group and the Trust group draw none, so dark mode
+  // shows no browser-default border around it.
+  it('draws the update dialog’s Visibility group without a border', () => {
+    stubWrites(() => ({}));
+    renderUpdate(opsLayer());
+    const group = screen.getByRole('group', { name: 'Visibility' });
+    expect(group.classList.contains('visibility')).toBe(true);
+    const style = getComputedStyle(group);
+    expect(style.borderTopWidth === '0px' || style.borderTopStyle === 'none').toBe(true);
+    expect(style.paddingLeft).toBe('0px');
+  });
+
+  // Spec: §13.10 (Layer panel), §4.7.11 (Re-evaluation). A policy change
+  // requests an ingest cycle the registry runs after it answers, so the
+  // dialog hands the panel the layer's times to follow the cycle by, and the
+  // panel reads its layers again when the dialog closes.
+  it('hands the surface the watch of the requested cycle, and reads again on Done', async () => {
+    const after = opsLayer({
+      trust_mode: 'require',
+      attestation_checked_at: '2026-12-01T10:00:00Z',
+      last_ingested_at: '2026-12-01T09:59:00Z',
+    });
+    stubWrites(updated(after));
+    const onUpdated = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <UpdateLayerForm
+        layer={opsLayer()}
+        caps={admin}
+        subject="alice@acme.com"
+        readOnly={false}
+        onUpdated={onUpdated}
+        onClose={onClose}
+      />,
+    );
+    fireEvent.click(within(trustSection()).getByRole('radio', { name: 'require' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save and reingest' }));
+    await screen.findByText('Layer team-ops is updated. An ingest cycle under the new trust policy is requested.');
+    expect(onUpdated.mock.calls).toEqual([
+      [{ id: 'team-ops', checkedAt: '2026-12-01T10:00:00Z', ingestedAt: '2026-12-01T09:59:00Z' }],
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onUpdated.mock.calls[1]).toEqual([null]);
+  });
+
+  it('hands no watch for an update that requests no cycle', async () => {
+    stubWrites(updated(opsLayer({ root: 'skills' })));
+    const onUpdated = vi.fn();
+    render(
+      <UpdateLayerForm
+        layer={opsLayer()}
+        caps={admin}
+        subject="alice@acme.com"
+        readOnly={false}
+        onUpdated={onUpdated}
+        onClose={() => undefined}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('Root'), { target: { value: 'skills' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByText('Layer team-ops is updated.');
+    expect(onUpdated.mock.calls).toEqual([[null]]);
   });
 });
