@@ -2502,6 +2502,10 @@ describe("the attestation tab, the rail section, and the row marks", () => {
     expect(ruleText(".attest-facts dd")).toContain("overflow-wrap: anywhere");
   });
 
+  it("stands each label over its value on a phone", () => {
+    expect(mediaRule("(max-width: 600px)", ".attest-facts")).toContain("grid-template-columns: minmax(0, 1fr)");
+  });
+
   it("clips a certificate signer's line at the rail's edge", () => {
     const line = ruleText(".rail-signer-line");
     expect(line).toContain("text-overflow: ellipsis");

@@ -7289,6 +7289,20 @@ a.overlap-id:hover {
   overflow-wrap: anywhere;
 }
 
+/* On a phone the label column and a copy control leave a digest a few
+   characters to the line, so the label stands over its value instead. */
+@media (max-width: 600px) {
+  .attest-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px 0;
+  }
+
+  .attest-facts dd + dt,
+  .attest-facts > div + div > dt {
+    margin-top: 6px;
+  }
+}
+
 .attest-value-row {
   display: flex;
   align-items: baseline;
@@ -7340,6 +7354,12 @@ a.overlap-id:hover {
 .attest-signer-detail {
   margin: 8px 0 2px 14px;
   grid-template-columns: 70px minmax(0, 1fr);
+}
+
+@media (max-width: 600px) {
+  .attest-signer-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* A control inside a line of text reads as a link-styled word rather than as
