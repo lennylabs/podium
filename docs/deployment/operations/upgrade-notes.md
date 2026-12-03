@@ -165,7 +165,7 @@ From 0.8.0, the layer write routes and the inbound webhook route disclose no lay
 
 From 0.8.0, a registration, an update, a reorder, and a registry start apply their write of a layer only while no other of these writes has landed on the layer since they read it, as [Concurrent layer writes](../../reference/http-api#concurrent-layer-writes) describes.
 
-- The first start of 0.8.0 adds a `revision` column to the layer table of the metadata store. The column needs no backfill.
+- The first 0.8.0 process that opens the metadata store adds a `revision` column to its layer table. Where the upgrade procedure runs `podium-server layer-keys migrate`, that command is the first such process. The column needs no backfill.
 - A request that meets a changed layer on each of five attempts is answered `503 registry.unavailable` and stores nothing. A client retries it as it retries other `503` answers.
 - A registration under an ID that another caller registers while it runs is evaluated against that layer, so it can be refused with `403 auth.forbidden` where 0.7.0 replaced the layer.
 - Every 0.7.0 process stops before the first 0.8.0 process starts, as [Rollback floor for per-layer keys](#rollback-floor-for-per-layer-keys) requires, so every layer write checks and increments the revision from the first 0.8.0 start.
