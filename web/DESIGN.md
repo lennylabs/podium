@@ -255,7 +255,8 @@ it opens on hover, on focus, and on a tap, stays open while the pointer is over
 the mark or the tooltip or the mark holds the focus, closes on Escape and on a
 second tap, and its text is the mark's accessible description. It is set
 against the viewport, so a list or a table that clips its overflow does not
-clip it. The endpoint also takes an outcome filter
+clip it. One tooltip is open at a time, and a tooltip closes when its mark
+scrolls under the top bar. The endpoint also takes an outcome filter
 (§7.2, documented under `search_artifacts` in `docs/reference/http-api.md`),
 which the surface offers as a "Verified only" switch beside the query field.
 The filter runs in the registry before ranking and the cap, so the match count
@@ -300,11 +301,16 @@ second request and the design needs a state for an artifact that has no edges.
 The attestation members, `package_digest`, and the outcome the registry serves
 are drawn in an Attestations tab beside the other tabs, and the rail keeps a
 short Authorship section that links to it. The tab has the content column's
-width, so a key identifier, a predicate type URI, and the package digest are
-drawn whole, and the rail states only what a reader scans for: the outcome,
+width, so a key identifier and the package digest are drawn whole, and a
+predicate type URI is drawn up to the 96-character bound every served value
+takes, and the rail states only what a reader scans for: the outcome,
 one line naming the signer or the failure, and the link. The address names the
 open tab after the version, so a link opens the tab, and a move to another
-version keeps it. The tab is present under every outcome and states "Not
+version keeps it. A tab change replaces the history entry and is not the
+entry of a surface, so focus stays on the tab and nothing is announced, and an
+address naming a tab the page does not show is rewritten to the tab shown. The
+tab strip scrolls inside itself where it is wider than the column, and the
+open tab is scrolled into view. The tab is present under every outcome and states "Not
 checked" alone for an unchecked version, and the rail then carries no link.
 The tab leads with the outcome and the layer whose policy it was checked
 against, lists each attestation with its type, verdict, signed time, and bundle
