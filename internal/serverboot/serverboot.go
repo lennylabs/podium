@@ -600,17 +600,28 @@ func bootstrapLayerPath(st store.Store, tenantID, layerPath string, vis layer.Vi
 		if err != nil {
 			continue
 		}
-		// §7.3.1: the bootstrap ingest just completed, so stamp
-		// last_ingested_at for staleness monitoring, unless a later cycle
-		// claimed the layer and records its own.
-		done := time.Now().UTC()
-		if err := st.RecordLayerIngest(ctx, tenantID, l.ID, claim, "", &done); err != nil && !errors.Is(err, store.ErrIngestSuperseded) {
-			return nil, fmt.Errorf("record the ingest of layer %s: %w", l.ID, err)
+		if err := recordStartupIngest(ctx, st, tenantID, l.ID, claim); err != nil {
+			return nil, err
 		}
 		log.Printf("ingested layer %s from %s (accepted=%d, idempotent=%d, rejected=%d, advisories=%d, removed=%d)",
 			l.ID, l.Path, res.Accepted, res.Idempotent, len(res.Rejected), len(res.Advisories), len(res.Removed))
 	}
 	return layers, nil
+}
+
+// recordStartupIngest records the completion of a layer's startup ingest,
+// which held claim: it stamps last_ingested_at for staleness monitoring, with
+// no reference because a local source has none. A later cycle that claimed
+// the layer in the meantime records its own, so a superseded record is no
+// error.
+//
+// Spec: §7.3.1 (The layer object, Removed artifacts), §4.7.11 (Startup ingest)
+func recordStartupIngest(ctx context.Context, st store.Store, tenantID, layerID, claim string) error {
+	done := time.Now().UTC()
+	if err := st.RecordLayerIngest(ctx, tenantID, layerID, claim, "", &done); err != nil && !errors.Is(err, store.ErrIngestSuperseded) {
+		return fmt.Errorf("record the ingest of layer %s: %w", layerID, err)
+	}
+	return nil
 }
 
 // publicSensitivityFloor returns the §13.10/§13.2.2 ingest sensitivity floor
@@ -775,6 +786,9 @@ func bootstrapDeclaredLayers(st store.Store, tenantID string, cfg *Config, resou
 				return nil, fmt.Errorf("ingest declared layer %s from %s: %w", lc.ID, lc.LocalPath, err)
 			}
 			if err == nil {
+				if err := recordStartupIngest(ctx, st, tenantID, lc.ID, claim); err != nil {
+					return nil, err
+				}
 				log.Printf("ingested declared layer %s from %s (accepted=%d, idempotent=%d, rejected=%d, advisories=%d, removed=%d)",
 					lc.ID, lc.LocalPath, res.Accepted, res.Idempotent, len(res.Rejected), len(res.Advisories), len(res.Removed))
 			}

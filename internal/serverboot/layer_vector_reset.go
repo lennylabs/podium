@@ -3,6 +3,7 @@ package serverboot
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/lennylabs/podium/pkg/store"
 )
@@ -37,19 +38,29 @@ func registrationVectorReset(r storeRetention) func(ctx context.Context, tenantI
 // runs reset after the write when the store did not hold the row live: the
 // write applies only while the row is not live, so a restore that commits
 // first keeps its vectors, and the reset runs before the start's ingest.
+// Over a live row it writes the declared fields and keeps the row's
+// registration time and ingest record. A row unregistered between the two
+// writes is registered again on the next attempt, at most
+// startVisibilityRetries times.
 //
-// Spec: §8.4
+// Spec: §8.4, §7.3.1 (Declared layers)
 func registerAndReset(ctx context.Context, st store.Store, reset func(context.Context, string, string), cfg store.LayerConfig) error {
-	switch err := st.PutLayerConfigUnlessLive(ctx, cfg); {
-	case errors.Is(err, store.ErrLayerLive):
-		return st.PutLayerConfig(ctx, cfg)
-	case err != nil:
-		return err
+	for range startVisibilityRetries {
+		switch err := st.PutLayerConfigUnlessLive(ctx, cfg); {
+		case errors.Is(err, store.ErrLayerLive):
+			if err := st.PutDeclaredLayerConfig(ctx, cfg); !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			continue
+		case err != nil:
+			return err
+		}
+		if reset != nil {
+			reset(ctx, cfg.TenantID, cfg.ID)
+		}
+		return nil
 	}
-	if reset != nil {
-		reset(ctx, cfg.TenantID, cfg.ID)
-	}
-	return nil
+	return fmt.Errorf("the stored layer changed during each of %d attempts", startVisibilityRetries)
 }
 
 // startRegistrationStore is the store a --layer-path start writes its layer
