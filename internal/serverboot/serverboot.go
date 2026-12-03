@@ -1361,8 +1361,6 @@ func run(ctx context.Context, stop func()) error {
 	// The bootstrap ingests below do not run the hook (startup computes no
 	// overlap), and the startup pass computes their artifacts.
 	collocatedVec.SemanticOverlap = buildSemanticOverlap(st, vecProvider, embedProvider, cfg.semanticOverlap, isManagedVectorBackend(cfg.vectorBackend))
-	// §4.6: a takeover deletes the vectors of the user-defined versions it
-	// deleted, on every vector backend.
 	// §4.7: a cycle that embeds no DOMAIN.md deletes the stale embedding of
 	// each DOMAIN.md it stores new, changed, or revived.
 	collocatedVec.DomainVectorDelete = buildDomainVectorDelete(vecProvider)
