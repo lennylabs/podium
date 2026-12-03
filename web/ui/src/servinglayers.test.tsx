@@ -346,7 +346,11 @@ describe('the copy of a named layer', () => {
     fireEvent.click(within(viewer).getByRole('button', { name: /^Version / }));
     fireEvent.change(within(viewer).getByLabelText('Version'), { target: { value: '1.0.0' } });
     fireEvent.keyDown(within(viewer).getByLabelText('Version'), { key: 'Enter' });
-    expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance@1.0.0`);
+    // The list read for the typed text is refused here, so Enter waits for it
+    // and then opens the typed text.
+    await waitFor(() => {
+      expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance@1.0.0`);
+    });
     const notice = await within(viewer).findByTestId('older-version');
     // The latest version is that layer's, not the 3.0.0 the reader is served.
     expect(within(notice).getByRole('button', { name: 'Go to v2.0.0' })).toBeTruthy();
@@ -858,7 +862,11 @@ describe('the Attestations tab of a copy', () => {
     fireEvent.click(within(viewer).getByRole('button', { name: /^Version / }));
     fireEvent.change(within(viewer).getByLabelText('Version'), { target: { value: '1.0.0' } });
     fireEvent.keyDown(within(viewer).getByLabelText('Version'), { key: 'Enter' });
-    expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance@1.0.0?tab=attestations`);
+    // The list read for the typed text is refused here, so Enter waits for it
+    // and then opens the typed text.
+    await waitFor(() => {
+      expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance@1.0.0?tab=attestations`);
+    });
     const notice = await screen.findByTestId('older-version');
     expect(await screen.findByTestId('attestations-tab')).toBeTruthy();
     expect(screen.getByTestId('rail-authorship-link').getAttribute('href')).toBe(

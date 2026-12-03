@@ -363,10 +363,14 @@ heavier version, and the active row carries the wash tint and the accent bar
 the command palette's rows carry, so the two marks stay apart and can share a
 row. Typing reads the list with the text in `query` once the reader pauses for
 200 ms, emphasizes the match in each row, and makes the row whose version
-equals the text active, or the first row where none does; the read asks for
-pages of 200 and reads on, within 1,000 rows, until it holds the equal row.
-Until the read answers, the list is the held rows that contain the text, and
-the keys and Enter act on it as it stands. The footer states the count of
+equals the text active, or the first row where none does. The search asks
+for pages of 200 and reads on, with no bound, until it holds the equal row or
+the matches run out, and a change of the text aborts the search of the old
+text. Until the search finishes, the list is the held rows that contain the
+text. Enter pressed then opens a held row that equals the text, or a row the
+arrow keys chose, at once; otherwise it starts the search without waiting out
+the pause, waits for it, and opens the equal row, the first match, or, where
+the read fails or nothing matches, the typed text. The footer states the count of
 the unfiltered read and, while text is typed, the count that matches. Enter
 opens the active row, or the typed text where no row is drawn, and a read that
 fails or is refused, `registry.not_found` included, states that the versions

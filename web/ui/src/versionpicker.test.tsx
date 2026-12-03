@@ -20,29 +20,47 @@ interface Stub {
   body?: unknown;
   /** hangs never answers, which is a read still in flight. */
   hangs?: boolean;
+  /** delay answers after this many milliseconds, and an aborted request
+   * rejects as the browser rejects it. */
+  delay?: number;
 }
 
 const requests: string[] = [];
+/** signals holds the abort signal each request carried, by URL. */
+const signals = new Map<string, AbortSignal | undefined>();
 
 /** stubRegistry installs the registry the page reads. A whole URL takes
  * precedence over its path. A path with no stub answers 404. */
 function stubRegistry(stubs: Record<string, Stub>): void {
   vi.stubGlobal(
     'fetch',
-    vi.fn((input: RequestInfo | URL) => {
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       requests.push(url);
+      signals.set(url, init?.signal ?? undefined);
       const stub = stubs[url] ??
         stubs[url.split('?')[0]] ?? { status: 404, body: { code: 'registry.not_found', message: 'no stub' } };
       if (stub.hangs === true) {
         return new Promise<Response>(() => undefined);
       }
-      return Promise.resolve(
+      const answer = () =>
         new Response(JSON.stringify(stub.body ?? {}), {
           status: stub.status ?? 200,
           headers: { 'content-type': 'application/json' },
-        }),
-      );
+        });
+      if (stub.delay !== undefined) {
+        const signal = init?.signal ?? undefined;
+        return new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            resolve(answer());
+          }, stub.delay);
+          signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        });
+      }
+      return Promise.resolve(answer());
     }),
   );
 }
@@ -179,7 +197,11 @@ function options(): HTMLElement[] {
 beforeEach(() => {
   invalidateDomainReads();
   requests.length = 0;
+  signals.clear();
   Element.prototype.scrollIntoView = () => undefined;
+  // jsdom implements no window scrolling, which a navigation to another
+  // version asks for.
+  window.scrollTo = () => undefined;
   window.location.hash = '#/';
 });
 
@@ -539,6 +561,108 @@ describe('the version combobox after review', () => {
     await screen.findByText('Pay invoice from org-defaults at 1.2.0');
     fireEvent.click(badge());
     expect(combobox().getAttribute('aria-label')).toBe('Version');
+  });
+});
+
+describe('the version combobox, round two', () => {
+  // The unfiltered first page holds the newest versions, among them
+  // 0.0.0-auto.1950, which contains 0.0.0-auto.19.
+  const held = autoPage([1951, 1950], null, 1952);
+  const typedNineteen = versionsURL({ query: '0.0.0-auto.19' });
+
+  async function openAuto(stubs: Record<string, Stub>): Promise<void> {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '0.0.0-auto.1951') },
+      [versionsURL()]: { body: held },
+      ...stubs,
+    });
+    await screen.findByText('Pay invoice from org-defaults at 0.0.0-auto.1951');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(2);
+    });
+  }
+
+  // Spec: §13.10 (Artifact viewer) — Enter pressed before the filter delay
+  // has passed waits for the read of the typed text and opens the row that
+  // equals it, although a newer held row contains the text.
+  it('opens the equal row when Enter is pressed during the filter delay', async () => {
+    await openAuto({ [typedNineteen]: { body: autoPage([1950, 19], null) } });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    await waitFor(() => {
+      expect(window.location.hash).toBe(artifactHref(id, { version: '0.0.0-auto.19' }));
+    });
+    expect(versionReads()).toContain(typedNineteen);
+  });
+
+  // Spec: §13.10 (Artifact viewer) — Enter pressed while the read of the
+  // typed text is in flight waits for it as well.
+  it('opens the equal row when Enter is pressed during the read', async () => {
+    await openAuto({ [typedNineteen]: { body: autoPage([1950, 19], null), delay: 300 } });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    await waitFor(() => {
+      expect(versionReads()).toContain(typedNineteen);
+    });
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(window.location.hash).toBe(artifactHref(id));
+    await waitFor(() => {
+      expect(window.location.hash).toBe(artifactHref(id, { version: '0.0.0-auto.19' }));
+    });
+  });
+
+  // Spec: §13.10 (Artifact viewer) — where the read of the typed text fails,
+  // the Enter that waited for it opens the typed text.
+  it('opens the typed text when the awaited read fails', async () => {
+    await openAuto({ [typedNineteen]: { status: 503, body: { code: 'registry.unavailable', message: 'down' } } });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    await waitFor(() => {
+      expect(window.location.hash).toBe(artifactHref(id, { version: '0.0.0-auto.19' }));
+    });
+  });
+
+  // Spec: §13.10 (Artifact viewer) — the search pages on, with no bound,
+  // until it holds the equal row: here it lies past 1,000 matches.
+  it('finds the equal row past a thousand matches', async () => {
+    const ns = [...Array.from({ length: 1061 }, (_, i) => 1950 - i), 1];
+    const typed = '0.0.0-auto.1';
+    const stubs: Record<string, Stub> = {};
+    for (let page = 0; page * 200 < ns.length; page++) {
+      const slice = ns.slice(page * 200, page * 200 + 200);
+      const next = (page + 1) * 200 < ns.length ? `p${String(page + 1)}` : null;
+      stubs[versionsURL({ query: typed, cursor: page === 0 ? undefined : `p${String(page)}` })] = {
+        body: autoPage(slice, next, ns.length),
+      };
+    }
+    await openAuto(stubs);
+    fireEvent.change(combobox(), { target: { value: typed } });
+    await waitFor(() => {
+      expect(options()).toHaveLength(1062);
+    });
+    expect(options()[1061].getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(window.location.hash).toBe(artifactHref(id, { version: typed }));
+  });
+
+  // A changed text aborts the search of the old one, so only the current
+  // text's chain reads.
+  it('aborts the search of text the reader has changed', async () => {
+    const first = versionsURL({ query: '0.0.0-auto.1' });
+    await openAuto({
+      [first]: { body: autoPage([1950], 'x', 2), delay: 1000 },
+      [typedNineteen]: { body: autoPage([1950, 19], null) },
+    });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.1' } });
+    await waitFor(() => {
+      expect(versionReads()).toContain(first);
+    });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    await waitFor(() => {
+      expect(versionReads()).toContain(typedNineteen);
+    });
+    expect(signals.get(first)?.aborted).toBe(true);
+    expect(signals.get(typedNineteen)?.aborted).toBe(false);
   });
 });
 

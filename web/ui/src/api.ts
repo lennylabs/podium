@@ -423,6 +423,9 @@ export interface VersionListQuery {
   query?: string;
   cursor?: string;
   limit?: number;
+  /** signal aborts the read, which a search for text the reader has since
+   * changed no longer needs. */
+  signal?: AbortSignal;
 }
 
 /** artifactVersions reads one page of the §7.3.6 version list. The read loads
@@ -431,6 +434,7 @@ export async function artifactVersions(params: VersionListQuery): Promise<Versio
   const body = await request<Partial<VersionList>>(
     paths.artifactVersions +
       query({ id: params.id, layer: params.layer, query: params.query, cursor: params.cursor, limit: params.limit }),
+    params.signal === undefined ? undefined : { signal: params.signal },
   );
   return {
     id: body.id ?? params.id,

@@ -38,91 +38,148 @@ const filteredPage = 200;
  * once rather than once per character. */
 export const filterDelay = 200;
 
-/** exactSearchRows bounds how many rows of a read of typed text the control
- * pages through looking for the row whose version equals the text. */
-const exactSearchRows = 1000;
-
 const pending: ListRead = { rows: [], latest: '', count: 0, cursor: null, loading: true, failed: false };
+
+/** holdsEqual reports whether a read holds the row whose version equals the
+ * typed text. */
+function holdsEqual(read: ListRead | undefined, typed: string): boolean {
+  return read !== undefined && read.rows.some((row) => row.version === typed);
+}
 
 /** useVersionReads holds the version list reads of one copy, one entry per
  * query text, so a reader who reopens the control or clears the filter is
  * shown what was read rather than waiting on the same read again. The viewer
  * mounts the control once per copy, so the entries never describe another
- * copy. `read` issues the first page of a query that has none, and `more`
- * reads the page after the last one held, once at a time. */
+ * copy. `read` issues the first page of a query that has none, `more` reads
+ * the page after the last one held, once at a time, and `search` runs the
+ * chain of pages that decides the active row of typed text.
+ *
+ * The entries live in a ref that every read updates synchronously, and the
+ * state is a copy of it that renders them, because the search chain and the
+ * handlers act between renders: they must see a page the moment it arrives
+ * rather than at the next render. */
 function useVersionReads(id: string, layer: string) {
-  const [reads, setReads] = useState<Record<string, ListRead>>({});
-  // The entries are also kept in a ref, and the queries with a page in
-  // flight in a set, because `read` and `more` run from event handlers and
-  // effects that would otherwise act on the state of the render that created
-  // them, and two presses of an arrow key inside one render would read the
-  // same page twice.
-  const current = useRef(reads);
-  current.current = reads;
-  const inflight = useRef(new Set<string>());
+  const store = useRef<Record<string, ListRead>>({});
+  const [reads, setReads] = useState(store.current);
+  // The page in flight for each query, so two presses of an arrow key inside
+  // one render, or a scroll during a search, never read the same page twice.
+  const inflight = useRef(new Map<string, Promise<void>>());
+  // The search chain of each query, at most one of which runs: a new text
+  // aborts the chain of the old one.
+  const chains = useRef(new Map<string, { controller: AbortController; done: Promise<void>; finished: boolean }>());
   const update = (query: string, next: (prev: ListRead) => ListRead) => {
-    setReads((all) => {
-      const merged = { ...all, [query]: next(all[query] ?? pending) };
-      current.current = merged;
-      return merged;
-    });
+    store.current = { ...store.current, [query]: next(store.current[query] ?? pending) };
+    setReads(store.current);
   };
-  const fetchPage = (query: string, cursor: string | undefined) => {
-    if (inflight.current.has(query)) {
-      return;
+  const fetchPage = (query: string, cursor: string | undefined, signal?: AbortSignal): Promise<void> => {
+    const running = inflight.current.get(query);
+    if (running !== undefined) {
+      return running;
     }
-    inflight.current.add(query);
     update(query, (prev) => ({ ...prev, loading: true }));
-    const settle = () => {
-      inflight.current.delete(query);
-    };
-    // A read of typed text asks for the largest page, so the row whose
-    // version equals the text is among the rows it holds even where many
-    // newer versions contain that text.
+    // A read of typed text asks for the largest page, so the search for the
+    // row whose version equals the text takes as few reads as it can.
     const limit = query === '' ? undefined : filteredPage;
-    artifactVersions({ id, layer: layer === '' ? undefined : layer, query, cursor, limit }).then(
-      (page: VersionList) => {
-        settle();
+    const page = artifactVersions({ id, layer: layer === '' ? undefined : layer, query, cursor, limit, signal }).then(
+      (answer: VersionList) => {
+        inflight.current.delete(query);
         update(query, (prev) => ({
-          rows: cursor === undefined ? page.versions : [...prev.rows, ...page.versions],
-          latest: page.latest,
-          count: page.version_count,
-          cursor: page.next_cursor,
+          rows: cursor === undefined ? answer.versions : [...prev.rows, ...answer.versions],
+          latest: answer.latest,
+          count: answer.version_count,
+          cursor: answer.next_cursor,
           loading: false,
           failed: false,
         }));
       },
       () => {
-        settle();
+        inflight.current.delete(query);
+        // An aborted page is no failure: the text it was read for is gone.
+        if (signal?.aborted === true) {
+          update(query, (prev) => ({ ...prev, loading: false }));
+          return;
+        }
         // The read's answer changes nothing else the viewer draws, a
         // not-found answer included, so the failure is recorded as a fact
         // about the list alone and its code is not kept (§13.10).
         update(query, (prev) => ({ ...prev, loading: false, failed: true }));
       },
     );
+    inflight.current.set(query, page);
+    return page;
   };
   return {
     get: (query: string): ListRead | undefined => reads[query],
+    /** now is the entry as the latest page left it, between renders. */
+    now: (query: string): ListRead | undefined => store.current[query],
     // forgetFailed drops every read that failed, so the next opening of the
     // control reads again rather than repeating an outage that has passed.
     forgetFailed: () => {
-      const kept = Object.fromEntries(Object.entries(current.current).filter(([, held]) => !held.failed));
-      if (Object.keys(kept).length !== Object.keys(current.current).length) {
-        current.current = kept;
-        setReads(kept);
+      const failed = Object.keys(store.current).filter((query) => store.current[query].failed);
+      if (failed.length === 0) {
+        return;
       }
+      for (const query of failed) {
+        chains.current.delete(query);
+      }
+      store.current = Object.fromEntries(Object.entries(store.current).filter(([, held]) => !held.failed));
+      setReads(store.current);
     },
     read: (query: string) => {
-      if (current.current[query] === undefined) {
-        fetchPage(query, undefined);
+      if (store.current[query] === undefined) {
+        void fetchPage(query, undefined);
       }
     },
     more: (query: string) => {
-      const held = current.current[query];
+      const held = store.current[query];
       if (held !== undefined && !held.loading && !held.failed && held.cursor !== null) {
-        fetchPage(query, held.cursor);
+        void fetchPage(query, held.cursor);
       }
     },
+    /** search reads the pages of typed text until one holds the row whose
+     * version equals the text or the matches run out, and resolves then. The
+     * matches are newest first, so the equal row can lie on the last page;
+     * the spec bounds nothing, so neither does the chain. A chain for other
+     * text is aborted, so only the current text's chain reads.
+     *
+     * Spec: §13.10 (Artifact viewer) */
+    search: (query: string): Promise<void> => {
+      const held = chains.current.get(query);
+      if (held !== undefined && !held.controller.signal.aborted) {
+        return held.done;
+      }
+      for (const [other, chain] of chains.current) {
+        if (other !== query) {
+          chain.controller.abort();
+          chains.current.delete(other);
+        }
+      }
+      const controller = new AbortController();
+      const entry = { controller, done: Promise.resolve(), finished: false };
+      entry.done = (async () => {
+        for (;;) {
+          if (controller.signal.aborted) {
+            return;
+          }
+          const read = store.current[query];
+          if (read === undefined) {
+            await fetchPage(query, undefined, controller.signal);
+          } else if (read.loading) {
+            await (inflight.current.get(query) ?? fetchPage(query, read.cursor ?? undefined, controller.signal));
+          } else if (read.failed || read.cursor === null || holdsEqual(read, query)) {
+            return;
+          } else {
+            await fetchPage(query, read.cursor, controller.signal);
+          }
+        }
+      })().finally(() => {
+        entry.finished = true;
+      });
+      chains.current.set(query, entry);
+      return entry.done;
+    },
+    /** searched reports whether the search of typed text has finished. */
+    searched: (query: string): boolean => chains.current.get(query)?.finished === true,
   };
 }
 
@@ -250,21 +307,26 @@ function VersionField({
   // A version holds no white space, so the edges of the typed text are
   // dropped before it filters the list or names a version to open.
   const typed = text.trim();
-  // The unfiltered list is read at once, and a read of typed text waits for
-  // the reader to pause, so the keys and Enter act on the list as it stands
-  // in the meantime.
+  // The unfiltered list is read at once, and the search of typed text waits
+  // for the reader to pause. The pending timer is kept in a ref so Enter can
+  // start the search at once rather than wait out the pause.
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (typed === '') {
       reads.read('');
       return undefined;
     }
-    const timer = setTimeout(() => {
-      reads.read(typed);
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      void reads.search(typed);
     }, filterDelay);
     return () => {
-      clearTimeout(timer);
+      if (timer.current !== null) {
+        clearTimeout(timer.current);
+        timer.current = null;
+      }
     };
-    // reads is rebuilt on every render; the read is keyed by the text.
+    // reads is rebuilt on every render; the search is keyed by the text.
   }, [typed]);
   const { rows, read } = shownRows(reads, typed);
   const all = reads.get('');
@@ -273,22 +335,6 @@ function VersionField({
   // or, where no row's version equals it, the first matching row (§13.10).
   const exact = typed === '' ? -1 : rows.findIndex((row) => row.version === typed);
   const at = rows.length === 0 ? -1 : Math.min(active ?? Math.max(exact, 0), rows.length - 1);
-  // A read of typed text holds the newest matches first, so the version that
-  // equals the text can lie on a later page; the control reads on, within a
-  // bound, until it holds that row or the matches run out.
-  const searching =
-    typed !== '' &&
-    exact < 0 &&
-    read !== undefined &&
-    !read.loading &&
-    !read.failed &&
-    read.cursor !== null &&
-    read.rows.length < exactSearchRows;
-  useEffect(() => {
-    if (searching) {
-      reads.more(typed);
-    }
-  }, [searching, typed, read?.rows.length]);
   // A read still in flight has no latest version yet, so the unfiltered
   // read's stands until it answers.
   const latest = read?.latest || all?.latest || '';
@@ -302,8 +348,47 @@ function VersionField({
   // the typed text as a version, which the viewer answers as it answers any
   // version the registry does not serve. That also holds where the read
   // failed, so a reader who knows the version is never stopped by the list.
+  //
+  // Until the search of the typed text has finished, the rows on screen are
+  // the held rows that contain it, which can lack the equal row while a newer
+  // version contains the text. Enter then starts the search at once, waits
+  // for it, and opens the equal row, the first match, or, where the read
+  // failed or nothing matches, the typed text (§13.10). A held row that
+  // equals the text, and a row the arrow keys chose, open at once.
+  const committing = useRef(false);
+  // A wait that outlives the popover, which Escape or a press outside closes,
+  // opens nothing: the reader has left the control.
+  const alive = useRef(true);
+  useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    [],
+  );
   const commit = () => {
-    onView(at >= 0 ? rows[at].version : typed);
+    if (committing.current) {
+      return;
+    }
+    const settled = typed === '' || reads.searched(typed);
+    if (settled || exact >= 0 || active !== null) {
+      onView(at >= 0 ? rows[at].version : typed);
+      return;
+    }
+    committing.current = true;
+    if (timer.current !== null) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    const wanted = typed;
+    void reads.search(wanted).then(() => {
+      const read = reads.now(wanted);
+      const held = read === undefined || read.failed ? [] : read.rows;
+      const equal = held.find((row) => row.version === wanted);
+      if (!alive.current) {
+        return;
+      }
+      onView(equal?.version ?? held[0]?.version ?? wanted);
+    });
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     switch (event.key) {
