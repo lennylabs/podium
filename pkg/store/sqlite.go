@@ -1291,9 +1291,11 @@ func (s *SQLite) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerC
 }
 
 // PutDeclaredLayerConfig writes the start's declaration over the live row of
-// a declared layer and keeps the row's registration time and ingest record.
+// a declared layer and keeps the row's registration time and ingest record,
+// except that a declaration that changes the layer's source empties the
+// reference and clears the claim.
 func (s *SQLite) PutDeclaredLayerConfig(ctx context.Context, cfg LayerConfig) error {
-	return s.writeLiveRow(ctx, cfg, layerDeclaredStartAssignments, func(tx *sql.Tx, _ time.Time) error {
+	return s.writeLiveRow(ctx, cfg, layerDeclaredStartAssignments, sourceRuleStart, func(tx *sql.Tx, _ time.Time) error {
 		return sqliteRevisionMatches(ctx, tx, cfg)
 	})
 }
@@ -1368,7 +1370,7 @@ func (s *SQLite) ReorderLayerConfigs(ctx context.Context, tenantID string, order
 //
 // Spec: §7.3.1 (Writes on an unregistered layer)
 func (s *SQLite) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
-	return s.writeLiveRow(ctx, cfg, assignments, func(tx *sql.Tx, created time.Time) error {
+	return s.writeLiveRow(ctx, cfg, assignments, sourceRuleUpdate, func(tx *sql.Tx, created time.Time) error {
 		if !sameRegistration(created, cfg.CreatedAt) {
 			return ErrNotFound
 		}
@@ -1387,10 +1389,11 @@ func (s *SQLite) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignment
 // created_at. The first statement takes the database's write lock on the
 // live row, so no unregister or registration can commit between the check
 // and the write. A layer with no live row, absent or soft-deleted, returns
-// ErrNotFound and writes nothing.
+// ErrNotFound and writes nothing. A write that changes the layer's source
+// under rule also empties the last ingested reference and clears the claim.
 //
-// Spec: §7.3.1 (Writes on an unregistered layer)
-func (s *SQLite) writeLiveRow(ctx context.Context, cfg LayerConfig, assignments string, accept func(*sql.Tx, time.Time) error) error {
+// Spec: §7.3.1 (Writes on an unregistered layer, Patch semantics on the update body, Declared layers)
+func (s *SQLite) writeLiveRow(ctx context.Context, cfg LayerConfig, assignments string, rule sourceRule, accept func(*sql.Tx, time.Time) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1405,15 +1408,25 @@ func (s *SQLite) writeLiveRow(ctx context.Context, cfg LayerConfig, assignments 
 	if !live {
 		return ErrNotFound
 	}
+	var created string
+	var held LayerConfig
+	var userinfo sql.NullString
+	if err := tx.QueryRowContext(ctx, `
+		SELECT created_at, source_type, repo, repo_userinfo, ref FROM layer_configs WHERE tenant_id = ? AND id = ?`,
+		cfg.TenantID, cfg.ID).Scan(&created, &held.SourceType, &held.Repo, &userinfo, &held.Ref); err != nil {
+		return err
+	}
 	if accept != nil {
-		var created string
-		if err := tx.QueryRowContext(ctx, `
-			SELECT created_at FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID).Scan(&created); err != nil {
-			return err
-		}
 		if err := accept(tx, parseCreatedAtText(created)); err != nil {
 			return err
 		}
+	}
+	changed, err := liveWriteClears(held, userinfo, cfg, rule)
+	if err != nil {
+		return err
+	}
+	if changed {
+		assignments += layerIngestClear
 	}
 	if err := sqliteUpsertLayer(ctx, tx, cfg, assignments+layerRevisionBump); err != nil {
 		return err
@@ -1423,7 +1436,7 @@ func (s *SQLite) writeLiveRow(ctx context.Context, cfg LayerConfig, assignments 
 
 // sqlitePutLayer writes cfg through ex, a database or a transaction.
 func sqlitePutLayer(ctx context.Context, ex execContexter, cfg LayerConfig) error {
-	return sqliteUpsertLayer(ctx, ex, cfg, layerWriteAssignments+layerRevisionBump)
+	return sqliteUpsertLayer(ctx, ex, cfg, layerWriteAssignments+layerClaimClear+layerRevisionBump)
 }
 
 // sqliteUpsertLayer writes cfg through ex, updating a held row with
@@ -1456,7 +1469,8 @@ func sqliteUpsertLayer(ctx context.Context, ex execContexter, cfg LayerConfig, a
 	// The upsert names the columns a layer write carries, so the §7.3.1 ingest
 	// claim and the §4.7.11 attestation record stay as stored, on a live row
 	// and on a soft-deleted one; dropping the claim would supersede a cycle in
-	// flight on every layer update.
+	// flight on every layer update. Only the assignments a caller appends,
+	// layerClaimClear and layerIngestClear, clear the claim.
 	_, err = ex.ExecContext(ctx, `
 		INSERT INTO layer_configs
 			(tenant_id, id, source_type, repo, ref, root, local_path, ord,

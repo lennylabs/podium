@@ -115,6 +115,14 @@ func (e *LayerEndpoint) writeUpdatedLayer(ctx context.Context, before, cfg store
 		if err := putIf(ctx, cfg, before.VisibilityState()); err != nil {
 			return cfg, before, err
 		}
+		// Spec: §7.3.1 (Patch semantics on the update body) — a write that
+		// changed the ref of a git layer emptied the last ingested
+		// reference. The write applied to the revision before carries, so
+		// the response derives the effect from before with no read back,
+		// which could fail after the write committed.
+		if store.UpdateEmptiesIngestedRef(before, cfg) {
+			cfg.LastIngestedRef = ""
+		}
 		return withReset(cfg, w), before, nil
 	}
 	if err := keep(ctx, cfg); err != nil {

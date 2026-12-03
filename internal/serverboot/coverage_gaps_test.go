@@ -206,17 +206,27 @@ func TestIngestAuditEmitter_NilScrubberStillEmits(t *testing.T) {
 // resolves the layer's source provider and surfaces an unknown source type as
 // the invalid-config error. The two pre-existing tests cover the spent-budget
 // gate and the disabled-budget path; this asserts the source-resolution failure
-// is the invalid-config error and is recorded as an ingest failure.
+// is the invalid-config error and is recorded as an ingest failure. The
+// provider is resolved from the layer as the cycle's claim finds it (§7.3.1
+// Removed artifacts), so the store holds the layer.
 func TestBuildReingestRunner_UnknownSourceTypeIsInvalidConfig(t *testing.T) {
 	t.Parallel()
 	mreg := metrics.New()
 	meter := server.NewAuditVolumeMeter() // disabled budget: pass the gate
+	st := store.NewMemory()
+	lc := store.LayerConfig{TenantID: "default", ID: "svn-layer", SourceType: "svn"}
+	if err := st.CreateTenant(context.Background(), store.Tenant{ID: "default"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutLayerConfig(context.Background(), lc); err != nil {
+		t.Fatal(err)
+	}
 
 	runner := buildReingestRunner(
-		store.NewMemory(), nil, &Config{}, nil, nil, nil, nil, mreg, meter,
+		st, nil, &Config{}, nil, nil, nil, nil, mreg, meter,
 		false, collocatedVectorIngest{},
 	)
-	_, err := runner(context.Background(), store.LayerConfig{TenantID: "default", SourceType: "svn"}, nil)
+	_, err := runner(context.Background(), lc, nil)
 	if !errors.Is(err, source.ErrInvalidConfig) {
 		t.Fatalf("err = %v, want ErrInvalidConfig", err)
 	}

@@ -138,5 +138,5 @@ func TestLayerReingest_SupersededLineNamesEveryCause(t *testing.T) {
 	ts, _ := recordingRegistry(t, `{"accepted": 0, "layer": "finance", "lint_failures": 0, "removed": [], "superseded": true}`)
 	res := runPodium(t, "", brEnv(ts.URL), "layer", "reingest", "finance")
 	cliWantExit(t, res, 0, "superseded reingest")
-	cliContains(t, res.Stderr, "superseded: a later ingest cycle of layer finance, an unregister of the layer, or a change of its attestation record or trust policy stopped this cycle before it finished", "supersession line")
+	cliContains(t, res.Stderr, "superseded: a later ingest cycle of layer finance, an unregister of the layer, a change of its attestation record or trust policy, or a write that changed the layer and cleared the claim stopped this cycle before it finished", "supersession line")
 }

@@ -1375,7 +1375,7 @@ The command reports each artifact of the cycle:
 - Standard output carries one line per accepted and unchanged artifact, and a `removed: <id>` line per artifact the cycle soft-deleted because its folder is no longer in the source. A removed artifact does not change the exit status. [Remove an artifact](../managing/lifecycle#remove-an-artifact) describes recovery.
 - Standard error carries one line per conflicted or rejected artifact, with that artifact's identifier, its error code, and its reason.
 - Standard error also carries a `lint failures: <n>` line with the number of lint diagnostics the cycle raised.
-- When a store write of the cycle stopped it before it finished, standard error carries a `superseded:` line naming the causes: a later ingest cycle of the layer, an unregister of the layer, or a change of its attestation record or trust policy. This ingest stopped at that point and recorded no reference, and the line does not change the exit status.
+- When a store write of the cycle stopped it before it finished, standard error carries a `superseded:` line naming the causes: a later ingest cycle of the layer, an unregister of the layer, a change of its attestation record or trust policy, or a write that changed the layer and cleared the claim. A write that clears the claim is a registration under the layer's ID, an update that changes the `ref` of a `git` layer, or a start that writes a declared layer a different `ref` or `repo`. This ingest stopped at that point and recorded no reference, and the line does not change the exit status.
 - When the registry answers the request with an error, the command prints that error response on standard error instead of the per-artifact lines.
 
 | Exit code | Meaning |
@@ -1407,7 +1407,7 @@ podium layer update --id <id> --restore-trust-from <file>
 | Flag | Effect |
 |:--|:--|
 | `--id <id>` | Layer ID. Required. |
-| `--ref <ref>` | Git ref. |
+| `--ref <ref>` | Git ref. On a `git` layer, a ref that differs from the stored one empties the layer's `last_ingested_ref`, so the next ingest makes no force-push comparison, and supersedes an ingest that is running ([Changing the source of a `git` layer](../deployment/content/layers#changing-the-source-of-a-git-layer)). |
 | `--root <subpath>` | Git subpath. |
 | `--local <path>` | Filesystem path on the registry host. Requires the per-tenant `admin` role under the local-source rule. |
 | `--force-push-policy <tolerant\|strict>` | Force-push handling for a Git source. |

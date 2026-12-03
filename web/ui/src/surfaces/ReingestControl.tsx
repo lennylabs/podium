@@ -399,9 +399,9 @@ function IngestReport({
             {reset !== undefined && <ResetApplied reset={reset} />}
             {summary.superseded === true && (
               <p data-testid="reingest-superseded">
-                A later ingest of this layer took over before this one finished, so this one stopped there and
-                recorded no reference. The counts show what it did before it stopped; the later ingest brings the
-                layer up to date.
+                A later ingest of this layer, or a change to the layer, superseded this ingest before it finished, so
+                this one stopped there and recorded no reference. The counts show what it did before it stopped; the
+                layer's next ingest brings it up to date.
               </p>
             )}
             {/* The attestation part leads, because a drop it reports is the
@@ -685,7 +685,7 @@ export function summaryText(
     lines.push(resetText(reset));
   }
   if (summary.superseded === true) {
-    lines.push('superseded by a later ingest of the layer before it finished; this ingest stopped there and recorded no reference');
+    lines.push('superseded by a later ingest or a change to the layer before it finished; this ingest stopped there and recorded no reference');
   }
   for (const rejection of rejected) {
     lines.push(`rejected ${rejection.artifact_id} ${rejection.code}: ${rejection.reason}`);
