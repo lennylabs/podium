@@ -896,17 +896,18 @@ GET /v1/dependents?id={id}
 Reports description overlap across every layer of the caller's tenant in one request. `podium overlap` calls it.
 
 ```
-GET /v1/overlap?threshold={n}&artifact={id}
+GET /v1/overlap?threshold={n}&artifact={id}&layer={id}
 ```
 
 **Authorization.** Any caller that can search the registry. The request passes through the identity verification, tenant routing, and browser-session handling of `search_artifacts`, and the report covers only the artifacts the caller can see.
 
-**Parameters.** Both parameters are optional.
+**Parameters.** Every parameter is optional.
 
 | Parameter | Description |
 |:--|:--|
 | `threshold` | Semantic overlap threshold for this read, a number from 0.5 to 1.0. It replaces `PODIUM_LINT_SEMANTIC_SIMILARITY`. |
 | `artifact` | A canonical artifact ID. The response keeps only the diagnostics whose `artifact_id` is that ID, and `counts` counts those diagnostics. |
+| `layer` | A layer ID, accepted only together with `artifact`. The report describes that layer's copy of the artifact in place of the copy that serves the caller ([Overlap of one copy](#overlap-of-one-copy)). An empty value counts as absent. |
 
 **Behavior.**
 
@@ -987,11 +988,22 @@ The example answers `GET /v1/overlap?artifact=finance/ap/pay-invoice`.
 
 A `lint.colliding_descriptions` similarity is the word-set similarity of the two normalized descriptions. A `lint.semantic_overlap` similarity is the cosine similarity of the two embedding vectors, limited to the range 0 to 1. When the check is off, the response carries no `lint.semantic_overlap` diagnostic.
 
+#### Overlap of one copy
+
+`GET /v1/overlap?artifact=finance/ap/pay-invoice&layer=org-defaults` describes the copy of `finance/ap/pay-invoice` that `org-defaults` holds, whether or not `org-defaults` serves that ID to the caller.
+
+- The registry runs `lint.thin_description` over the copy's current served version and `lint.colliding_descriptions` between the copy and the copies that serve the caller every other ID.
+- `lint.semantic_overlap` comes from the stored records whose one side is the copy and whose other side is a copy that serves the caller another ID, under the same version, model, and threshold rules as the whole report.
+- Each diagnostic's `layer` is the named layer. Each peer's `layer` is the layer that serves the peer to the caller, so the report still names only artifacts the caller can load.
+- `semantic_overlap`, with `computed` and `total`, describes the copies that serve the caller, as it does without `layer`.
+- When the named layer serves the ID to the caller, the response equals the response without `layer`.
+- A layer that does not exist, that the caller cannot see, that was unregistered, or that holds no copy of the ID, and an ID the caller's read scopes exclude, all get the same answer: no diagnostic, `counts` of zero, and the `semantic_overlap` of the request without `layer`. The response is therefore the same whether a layer the caller cannot see exists or holds the ID.
+
 **Errors.**
 
 | Code | When |
 |:--|:--|
-| `400 registry.invalid_argument` | `threshold` is not a number from 0.5 to 1.0. |
+| `400 registry.invalid_argument` | `threshold` is not a number from 0.5 to 1.0, or `layer` comes without `artifact`. |
 | `500 registry.unavailable` | The registry cannot read its metadata store. |
 
 **Notes.**
@@ -1004,13 +1016,13 @@ A `lint.colliding_descriptions` similarity is the word-set similarity of the two
 Reports how often artifacts were loaded, synced, and returned by searches, per artifact, per layer, and for the catalog. `podium usage` calls it.
 
 ```
-GET  /v1/usage?from={date}&to={date}&days={n}&granularity={g}&layer={id}&artifact={id}&type={type}&query={text}&sort={key}&order={dir}&limit={n}&cursor={cursor}
+GET  /v1/usage?from={date}&to={date}&days={n}&granularity={g}&layer={id}&artifact={id}&copy_layer={id}&type={type}&query={text}&sort={key}&order={dir}&limit={n}&cursor={cursor}
 POST /v1/usage
 ```
 
 **Authorization.** Any caller that can search the registry. The request passes through the identity verification, tenant routing, and browser-session handling of `search_artifacts`. Every total covers only the layers in the caller's effective view, so a caller learns nothing about the use of a layer it cannot see. When the caller's token carries read scopes, every total also covers only the artifacts the scopes allow.
 
-**Parameters.** Every parameter is optional. `POST` takes the same parameters as a JSON body, `{"from", "to", "days", "granularity", "layers": [...], "artifacts": [...], "types": [...], "query", "sort", "order", "limit", "cursor"}`, for a list of artifacts too long for a query string.
+**Parameters.** Every parameter is optional. `POST` takes the same parameters as a JSON body, `{"from", "to", "days", "granularity", "layers": [...], "artifacts": [...], "copy_layer", "types": [...], "query", "sort", "order", "limit", "cursor"}`, for a list of artifacts too long for a query string.
 
 | Parameter | Description |
 |:--|:--|
@@ -1019,6 +1031,7 @@ POST /v1/usage
 | `granularity` | `none` (the default), `day`, `week`, or `month`. With a value other than `none`, every total in the response carries a `series`. A window of more than 366 days serves `day` as `week`, and a window of more than 1,096 days serves `day` and `week` as `month`. |
 | `layer` | A layer ID. The report covers only the named layers. Repeat it to name several. |
 | `artifact` | A canonical artifact ID. The `artifacts` list holds only the named artifacts. Repeat it to name several. |
+| `copy_layer` | A layer ID, accepted once, only together with exactly one `artifact`, and never together with `layer`. The report describes that layer's copy of the artifact in place of the copy that serves the caller ([Usage of one copy](#usage-of-one-copy)). An empty value counts as absent. |
 | `type` | An artifact type, such as `skill` or `agent`. The `artifacts` list holds only artifacts of the named types. Repeat it to name several. A type no artifact has matches nothing. `totals` and `layers` do not follow it. |
 | `query` | Text of at most 200 characters. The `artifacts` list holds only artifacts whose ID contains it, compared without regard to case. `totals` and `layers` do not follow it. |
 | `sort` | `loads` (the default), `syncs`, `search_hits`, or `last_loaded`: the key that orders `artifacts`. Under `last_loaded`, an artifact with no load in the window sorts last. Ties keep the default order. |
@@ -1126,11 +1139,20 @@ The example uses `granularity=week` and abbreviates the breakdowns and the layer
 
 A named layer or artifact the caller cannot see is left out of the response, exactly as one that does not exist. `totals` follows `layer` and does not follow `artifact`.
 
+#### Usage of one copy
+
+`GET /v1/usage?artifact=finance/ap/pay-invoice&copy_layer=org-defaults` reports the use of the copy of `finance/ap/pay-invoice` that `org-defaults` holds, whether or not `org-defaults` serves that ID to the caller.
+
+- The report covers `org-defaults` alone, as `layer=org-defaults` does, so `layers` holds that layer and `totals` sums its rows.
+- `artifacts` holds one entry when the layer holds the copy. The entry's `layer` is the named layer, its `type` is the type of the copy's current served version, and its counts sum only the rows recorded under that layer for the ID. Without `copy_layer`, an entry's counts sum the ID's rows in every covered layer.
+- `type`, `query`, `sort`, `order`, `limit`, and `cursor` apply to that list of at most one entry as they apply to any list.
+- A layer that does not exist, that the caller cannot see, or that was unregistered covers no layer: `layers` and `artifacts` are empty and every total is zero. A layer the caller sees that holds no copy of the ID, or an ID the caller's read scopes exclude, leaves `artifacts` empty. The response is therefore the same whether a layer the caller cannot see exists or holds the ID.
+
 **Errors.**
 
 | Code | When |
 |:--|:--|
-| `400 registry.invalid_argument` | `days` is combined with `from` or `to`, a date does not parse or lies outside the retained days, `from` is later than `to`, `days` is not an integer from 1 to `PODIUM_USAGE_RETENTION_DAYS`, `granularity` is not one of its four values, `query` is longer than 200 characters, `sort` or `order` is not one of its values, `limit` is not an integer from 1 to 200, `cursor` does not parse or was issued under another `sort` or `order`, the request names more than 100 layers, 500 artifacts, or 20 types, or a `POST` body does not decode or carries an unknown member. Another method also returns it, with `405`. |
+| `400 registry.invalid_argument` | `days` is combined with `from` or `to`, a date does not parse or lies outside the retained days, `from` is later than `to`, `days` is not an integer from 1 to `PODIUM_USAGE_RETENTION_DAYS`, `granularity` is not one of its four values, `query` is longer than 200 characters, `sort` or `order` is not one of its values, `limit` is not an integer from 1 to 200, `cursor` does not parse or was issued under another `sort` or `order`, `copy_layer` repeats, comes without exactly one `artifact`, or comes with `layer`, the request names more than 100 layers, 500 artifacts, or 20 types, or a `POST` body does not decode or carries an unknown member. Another method also returns it, with `405`. |
 | `500 registry.unavailable` | The registry cannot read its metadata store. |
 
 **Notes.**

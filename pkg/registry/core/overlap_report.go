@@ -95,6 +95,10 @@ type OverlapQuery struct {
 	// ArtifactID, when set, restricts the response to the diagnostics whose
 	// artifact_id it names.
 	ArtifactID string
+	// Layer, when set, names the layer whose copy of ArtifactID the report
+	// describes in place of the caller's serving copy. It requires
+	// ArtifactID. An empty Layer is absent.
+	Layer string
 }
 
 // CatalogOverlap builds the §7.3.1 catalog overlap report over the caller's
@@ -107,10 +111,22 @@ type OverlapQuery struct {
 // an overridden copy, is neither reported nor counted, and computed and total
 // count the serving copies alone. It reads stored records and descriptions
 // and issues no index query, so a hidden artifact is never named or counted.
-// An out-of-range q.Threshold is ErrInvalidArgument.
+// An out-of-range q.Threshold, and a q.Layer without q.ArtifactID, is
+// ErrInvalidArgument.
+//
+// q.Layer makes the report describe that layer's copy of q.ArtifactID: the
+// copy takes the place of the caller's serving copy of the ID in the set the
+// checks read, so its diagnostics name the layer and its peers stay the
+// caller's serving copies of other IDs. A layer that holds no copy in the
+// caller's view answers as a copy with no overlap, and semantic_overlap keeps
+// describing the serving copies, so the answer is the same whether a layer
+// the caller cannot see exists or holds the ID.
 //
 // Spec: §7.3.1
 func (r *Registry) CatalogOverlap(ctx context.Context, id layer.Identity, q OverlapQuery) (*OverlapReport, error) {
+	if q.Layer != "" && q.ArtifactID == "" {
+		return nil, fmt.Errorf("%w: layer is accepted only together with artifact", ErrInvalidArgument)
+	}
 	threshold := r.semanticThreshold()
 	if q.Threshold != nil {
 		if !lint.ValidSimilarity(*q.Threshold) {
@@ -118,34 +134,82 @@ func (r *Registry) CatalogOverlap(ctx context.Context, id layer.Identity, q Over
 		}
 		threshold = *q.Threshold
 	}
-	visible, err := r.visibleManifests(ctx, id)
+	res, err := r.resolvedManifests(ctx, id, selection{})
 	if err != nil {
 		return nil, err
 	}
-	served := dedupeLatest(visible)
-	records := make([]filesystem.ArtifactRecord, 0, len(served))
-	for _, m := range served {
+	served := dedupeLatest(res.rows())
+	state, err := r.overlapState(ctx, served, threshold)
+	if err != nil {
+		return nil, err
+	}
+	set := served
+	if q.Layer != "" {
+		var ok bool
+		if set, ok = withLayerCopy(res, served, q.ArtifactID, q.Layer); !ok {
+			return newOverlapReport(state, nil, q.ArtifactID, nil), nil
+		}
+	}
+	records := make([]filesystem.ArtifactRecord, 0, len(set))
+	for _, m := range set {
 		records = append(records, descriptionRecord(m))
 	}
 	rules := (&lint.Linter{Thresholds: r.overlap.thresholds}).DescriptionRules()
 	diags := (&lint.Linter{Rules: rules}).Lint(ctx, nil, records)
-	state := OverlapState{State: "off"}
 	if r.overlap.semantic.Enabled {
-		model := r.overlapModel()
-		computed, err := r.computedCount(ctx, served, model)
-		if err != nil {
-			return nil, err
-		}
-		total := len(served)
-		state = OverlapState{State: "on", Threshold: &threshold, Model: &model, Computed: &computed, Total: &total}
-		semantic, err := r.storedSemanticDiagnostics(ctx, served, served, threshold)
+		semantic, err := r.storedSemanticDiagnostics(ctx, set, set, threshold)
 		if err != nil {
 			return nil, err
 		}
 		diags = append(diags, semantic...)
 		lint.SortDiagnostics(diags)
 	}
-	return newOverlapReport(state, diags, q.ArtifactID, overlapArtifacts(served)), nil
+	return newOverlapReport(state, diags, q.ArtifactID, overlapArtifacts(set)), nil
+}
+
+// overlapState returns the report's semantic_overlap member over served, the
+// caller's serving copies: "off" with null members when the check is off,
+// and otherwise the threshold the read applies, the configured model, and the
+// computed and total counts of the serving copies. A per-copy read keeps
+// this member, so it never depends on the copy the request names.
+//
+// Spec: §7.3.1
+func (r *Registry) overlapState(ctx context.Context, served []store.ManifestRecord, threshold float64) (OverlapState, error) {
+	if !r.overlap.semantic.Enabled {
+		return OverlapState{State: "off"}, nil
+	}
+	model := r.overlapModel()
+	computed, err := r.computedCount(ctx, served, model)
+	if err != nil {
+		return OverlapState{}, err
+	}
+	total := len(served)
+	return OverlapState{State: "on", Threshold: &threshold, Model: &model, Computed: &computed, Total: &total}, nil
+}
+
+// withLayerCopy returns served, the caller's serving copies in ascending ID
+// order, with the serving copy of artifactID replaced by the current served
+// version (§4.7.6) of layerID's copy of it, and whether the caller's view
+// holds that copy. The view holds no copy of a layer that does not exist,
+// that the caller cannot see, or that is soft-deleted, nor of an ID the
+// caller's read scopes exclude, so each of those reports false from the
+// caller's view alone. When layerID serves the ID, the result equals served.
+//
+// Spec: §7.3.1, §4.6 (Same-ID copies)
+func withLayerCopy(res resolution, served []store.ManifestRecord, artifactID, layerID string) ([]store.ManifestRecord, bool) {
+	rows, ok := res.copyIn(artifactID, layerID)
+	if !ok {
+		return nil, false
+	}
+	named := pickLatest(rows)
+	out := make([]store.ManifestRecord, len(served))
+	for i, m := range served {
+		if m.ArtifactID == artifactID {
+			m = named
+		}
+		out[i] = m
+	}
+	return out, true
 }
 
 // computedCount returns how many of served, the serving copies the caller can

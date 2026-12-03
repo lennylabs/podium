@@ -32,7 +32,9 @@ const (
 // whose ID contains it. Sort and Order choose the list's order, "" for the
 // default. Limit is the page size of the
 // artifact list, 0 for the default, and Cursor an earlier response's
-// next_cursor.
+// next_cursor. CopyLayer, when non-empty, makes the report describe that
+// layer's copy of the one artifact ArtifactIDs names; it cannot be combined
+// with LayerIDs.
 type UsageQuery struct {
 	From        string
 	To          string
@@ -41,6 +43,7 @@ type UsageQuery struct {
 	Retention   int
 	LayerIDs    []string
 	ArtifactIDs []string
+	CopyLayer   string
 	Types       []string
 	Query       string
 	Sort        string
@@ -197,10 +200,15 @@ func usageDate(raw string, def, lo, hi time.Time) (time.Time, error) {
 // every artifact the caller can see at its current served version, and a
 // layer or artifact the caller cannot see answers as one that names nothing.
 // The store sums the rows, so the report holds sums per layer, client,
-// harness, day, and artifact rather than the window's rows.
+// harness, day, and artifact rather than the window's rows. Under
+// q.CopyLayer the report describes that layer's copy of the one named
+// artifact (copyUsageScope).
 //
 // Spec: §8.7
 func (r *Registry) UsageReport(ctx context.Context, id layer.Identity, q UsageQuery) (*UsageReport, error) {
+	if err := checkCopyLayer(q); err != nil {
+		return nil, err
+	}
 	w, err := resolveUsageWindow(r.usageNow(), q)
 	if err != nil {
 		return nil, err
@@ -209,18 +217,67 @@ func (r *Registry) UsageReport(ctx context.Context, id layer.Identity, q UsageQu
 	if err != nil {
 		return nil, err
 	}
-	visible, err := r.visibleManifests(ctx, id)
+	res, err := r.resolvedManifests(ctx, id, selection{})
 	if err != nil {
 		return nil, err
 	}
-	served := dedupeLatest(visible)
-	layers := r.usageLayers(ctx, id, served)
-	if len(q.LayerIDs) > 0 {
-		layers = keepLayers(layers, q.LayerIDs)
+	served := dedupeLatest(res.rows())
+	var layers []string
+	if q.CopyLayer != "" {
+		layers, served = r.copyUsageScope(ctx, id, res, served, q)
+	} else {
+		layers = r.usageLayers(ctx, id, served)
+		if len(q.LayerIDs) > 0 {
+			layers = keepLayers(layers, q.LayerIDs)
+		}
+		served = keepArtifactsIn(served, layers)
 	}
-	served = keepArtifactsIn(served, layers)
 	src := newUsageSums(r.store, r.TenantFor(ctx), w, layers, layer.ParseScopes(id.Scopes))
 	return buildUsageReport(ctx, src, w, layers, served, q, page)
+}
+
+// checkCopyLayer reports a copy_layer that §8.7 rejects: one that comes
+// without exactly one artifact, or together with layer. A repeated
+// copy_layer is a property of the query string, which the server checks.
+//
+// Spec: §8.7
+func checkCopyLayer(q UsageQuery) error {
+	if q.CopyLayer == "" {
+		return nil
+	}
+	if len(q.ArtifactIDs) != 1 {
+		return fmt.Errorf("%w: copy_layer requires exactly one artifact, got %d", ErrInvalidArgument, len(q.ArtifactIDs))
+	}
+	if len(q.LayerIDs) > 0 {
+		return fmt.Errorf("%w: copy_layer cannot be combined with layer", ErrInvalidArgument)
+	}
+	return nil
+}
+
+// copyUsageScope returns the layers a report under q.CopyLayer covers and
+// the artifact list it reads. It covers the named layer alone, as a layer
+// parameter naming it does, and lists the current served version (§4.7.6)
+// of that layer's copy of the named artifact whether or not the layer is the
+// caller's serving layer of it, so the entry carries the named layer and the
+// copy's type and its counts sum only the rows recorded under that layer.
+// A layer that does not exist, that the caller cannot see, or that is
+// soft-deleted covers nothing, and a visible layer without the copy, or an ID
+// the caller's read scopes exclude, lists nothing. Each is decided from the
+// caller's view, so the answer is the same whether a layer the caller cannot
+// see exists or holds the ID.
+//
+// Spec: §8.7, §4.6 (Same-ID copies)
+func (r *Registry) copyUsageScope(ctx context.Context, id layer.Identity, res resolution, served []store.ManifestRecord, q UsageQuery) ([]string, []store.ManifestRecord) {
+	rows, held := res.copyIn(q.ArtifactIDs[0], q.CopyLayer)
+	// A registry with no layer list names the layers of the rows the caller
+	// sees, and an overridden copy's layer can hold no serving copy, so the
+	// copy's own rows join that list.
+	seen := append(served[:len(served):len(served)], rows...)
+	layers := keepLayers(r.usageLayers(ctx, id, seen), []string{q.CopyLayer})
+	if !held || len(layers) == 0 {
+		return layers, nil
+	}
+	return layers, []store.ManifestRecord{pickLatest(rows)}
 }
 
 // usageSums reads the report's sums from the store, restricted to the rows

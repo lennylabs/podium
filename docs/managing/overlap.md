@@ -83,6 +83,7 @@ A `computed` below `total` means some artifacts are not computed yet, or their l
 ### Narrowing the report
 
 - The `artifact` query parameter of `GET /v1/overlap` keeps only the diagnostics of one artifact, and `counts` counts those. The CLI has no equivalent flag.
+- The `layer` query parameter, accepted only with `artifact`, reports the overlap of that layer's copy of the artifact in place of the copy that serves the caller. The peers stay the copies that serve the caller. The CLI has no equivalent flag. [Overlap of one copy](../reference/http-api#overlap-of-one-copy) describes the answer.
 - `--threshold <n>`, or the `threshold` query parameter, replaces the operator's semantic threshold for one read, as a number from 0.5 to 1.0. A higher value reports fewer semantic pairs, and a lower value reports more. It does not change the `lint.colliding_descriptions` threshold.
 - `--fail-on warning` makes `podium overlap` exit 1 when the report contains any diagnostic or `computed` is below `total`, so a scheduled job can alert on new overlap.
 
