@@ -529,11 +529,12 @@ root or to the user-level `~/.claude.json`. `claude mcp add` writes either file.
 ```
 
 Claude Code starts the MCP server in the directory where `claude` was started,
-which is the project, and a relative path resolves against that directory, so
-`.` names the workspace in both `.mcp.json` and `~/.claude.json`. Claude Code
-expands `${NAME}` only from its own environment, so `${WORKSPACE}` reaches the
-server as literal text, and `${CLAUDE_PROJECT_DIR}` is set only in the server's
-environment.
+and a relative path resolves against that directory. With `claude` started at
+the workspace root, `.` names the workspace in both `.mcp.json` and
+`~/.claude.json`. Claude Code expands `${NAME}` from its own environment and
+passes a variable that its environment does not set through as literal text.
+It sets `CLAUDE_PROJECT_DIR` only in the server's environment, so a reference to
+that variable in the entry does not name the workspace.
 
 **Workspace sync.**
 
@@ -678,9 +679,13 @@ Settings → MCP or in `~/.cursor/mcp.json` for every project.
 }
 ```
 
-Cursor replaces `${workspaceFolder}` with the project root, the folder that
-holds the project-level `.cursor/mcp.json`. The recipe's value applies to that
-file.
+In the Cursor editor, Cursor replaces `${workspaceFolder}` in the project-level
+`.cursor/mcp.json` with the project root. The `cursor-agent` CLI leaves
+`${workspaceFolder}` as literal text and starts the server in the directory
+where it runs, so an entry that the CLI reads sets `PODIUM_MATERIALIZE_ROOT` to
+`.`, with `cursor-agent` started at the workspace root. The user-level
+`~/.cursor/mcp.json` applies to every project, so keep the variable in the
+project-level file, or pass `destination` on each `load_artifact` call.
 
 **Workspace sync.**
 
@@ -794,11 +799,26 @@ git-repo distribution.
 
 ### Codex
 
-**MCP server.** Configure the entry according to OpenAI Codex's MCP config
-conventions. The environment-variable contract is the same as for the other
-harnesses, including `PODIUM_SIGNATURE_PROVIDER` and
-`PODIUM_SIGNATURE_VERIFY_KEY`. Pass `PODIUM_HARNESS=codex`, and set
-`PODIUM_MATERIALIZE_ROOT` to the workspace's absolute path.
+**MCP server.** Add the entry to `.codex/config.toml` in the project, which
+Codex reads only in a trusted project, or to `~/.codex/config.toml`.
+
+```text
+[mcp_servers.podium]
+command = "podium-mcp"
+
+[mcp_servers.podium.env]
+PODIUM_REGISTRY = "https://podium.acme.com"
+PODIUM_HARNESS = "codex"
+PODIUM_MATERIALIZE_ROOT = "."
+PODIUM_SIGNATURE_PROVIDER = "registry-managed"
+PODIUM_SIGNATURE_VERIFY_KEY = "<registry public key, base64>"
+```
+
+Codex starts the server in the session's working directory and expands no
+variable in `env`, so `.` names the workspace when Codex runs at the workspace
+root. Codex passes the server a minimal environment. List any other variable
+the server needs from the shell, such as an OAuth setting, in the entry's
+`env_vars` array.
 
 **Workspace sync.**
 
@@ -852,10 +872,31 @@ Install it with `codex plugin marketplace add owner/repo`.
 
 ### Gemini
 
-**MCP server.** Configure the entry according to the Gemini CLI's MCP config
-conventions. Pass `PODIUM_HARNESS=gemini`, and set `PODIUM_SIGNATURE_PROVIDER`
-and `PODIUM_SIGNATURE_VERIFY_KEY` as the other recipes do. Set
-`PODIUM_MATERIALIZE_ROOT` to the workspace's absolute path.
+**MCP server.** Add the entry to `.gemini/settings.json` in the project, or to
+`~/.gemini/settings.json`.
+
+```json
+{
+  "mcpServers": {
+    "podium": {
+      "command": "podium-mcp",
+      "env": {
+        "PODIUM_REGISTRY": "https://podium.acme.com",
+        "PODIUM_HARNESS": "gemini",
+        "PODIUM_MATERIALIZE_ROOT": ".",
+        "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
+        "PODIUM_SIGNATURE_VERIFY_KEY": "<registry public key, base64>"
+      }
+    }
+  }
+}
+```
+
+The Gemini CLI starts the server in the directory where `gemini` runs, reads the
+project-level file only from that directory, and loads no MCP server in a
+folder the user has not trusted. It expands `$NAME` and `${NAME}` in `env` and
+replaces a variable that its environment does not set with an empty string.
+With `gemini` started at the workspace root, `.` names the workspace.
 
 **Workspace sync.**
 
