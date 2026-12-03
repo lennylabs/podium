@@ -2,7 +2,7 @@
 
 ## Overview
 
-The web UI for a Podium registry — the read surface for people who do not use the CLI or SDK, plus the layer-management surface for administrators and layer owners. Core surfaces (domain browser, search, artifact viewer, similarity analysis, usage, and layer panel), a ⌘K palette, and the write flows around layer registration and reingest.
+The web UI for a Podium registry — the read surface for people who do not use the CLI or SDK, plus the layer-management surface for administrators and layer owners. Core surfaces (domain browser, search, artifact viewer, similarity analysis, usage, and layer panel), a ⌘K palette, the write flows around layer registration and reingest, and the attestation and trust surfaces: the Attestations tab, the row outcome marks, the layer trust policy and its last check, the Trust page, and Trust coverage.
 
 The authority for what the UI does is `spec/13-deployment.md` §13.10 and the design brief derived from it. Where this handoff and the spec disagree, the spec wins.
 
@@ -16,8 +16,8 @@ Do not copy the inline styles out of these files. They are inline because of how
 
 | File | What it holds |
 |:--|:--|
-| `Podium App.dc.html` | 43 screen mockups, grouped in numbered turns. Open it and read the board ids (14a, 17c, 22a…) — this README refers to them. |
-| `Podium UI Inventory.dc.html` | 69 components, every state, in both themes, plus a complete "what uses what" dependency table. Build from this file. |
+| `Podium App.dc.html` | 75 screen mockups, grouped in numbered turns. Open it and read the board ids (14a, 17c, 22a…) — this README refers to them. |
+| `Podium UI Inventory.dc.html` | 83 components, every state, in both themes, plus a complete "what uses what" dependency table. Build from this file. |
 | `support.js` | Runtime for the two HTML files. Not part of the design. |
 
 Open either file directly in a browser. No build step, no server.
@@ -26,7 +26,7 @@ Open either file directly in a browser. No build step, no server.
 
 **High fidelity.** Colors, type, spacing, and copy are final. Recreate them faithfully. Where the mockups and this README disagree on a number, the mockups are correct.
 
-Two caveats: the boards are drawn at a fixed 1440px width and have no responsive behaviour, and nothing in them is interactive — hover and focus states are documented below rather than demonstrated.
+Two caveats: the boards are drawn at a fixed 1440px width and have no responsive behaviour, apart from the 390pt phone boards 23i, 23j, 25e, and 25f, and nothing in them is interactive — hover and focus states are documented below rather than demonstrated.
 
 ---
 
@@ -55,7 +55,10 @@ Two sets, one name per role. **Components must never hard-code a hex.** The dark
 | `danger` | `#b3341c` | `#ff6b4a` | destructive, rejections |
 | `dangerBg` | `#fdeee9` | `rgba(255,107,74,.12)` | destructive background |
 | `dangerBd` | `#f0c4b8` | `#5c2a1e` | destructive border |
-| `ok` | `#3f8f66` | `#5fbf8f` | success |
+| `ok` | `#3f8f66` | `#5fbf8f` | success, the require dot, the verified shield |
+| `okInk` | `#2f7a55` | `#5fbf8f` | success text: the verified badge and verdict, "Copied", "Valid.", the switch when on |
+| `okBg` | `#e7f3ea` | `rgba(95,191,143,.12)` | verified badge background |
+| `okBd` | `#b9dcc6` | `#2f5a45` | verified badge border |
 | `scrim` | `rgba(20,19,15,.42)` | `rgba(6,8,13,.62)` | behind dialogs |
 
 Shadows: card `0 1px 2px rgba(20,19,15,.06)` light / `0 1px 2px rgba(0,0,0,.4)` dark. Dialog `0 30px 60px -24px rgba(20,19,15,.45)` light / `0 30px 60px -24px rgba(0,0,0,.8)` dark.
@@ -89,7 +92,8 @@ Every screen except the sign-in dialog is the same shell.
 - **TopBar** — 52px tall, `surf`, 1px `bd` bottom border, 16px horizontal padding, 16px gap. Left to right: wordmark (24px mark + Anton 17–18px uppercase, `.03em`); registry hostname in 11px mono `faint` behind a 12px left padding and a 1px `b2` rule; flexible spacer; search trigger; 1px × 22px divider; Docs link (12.5px, `link`, external arrow, `white-space:nowrap`); divider; identity cluster.
   - The **search trigger** is 32px tall, `flex: 1 1 300px; max-width: 300px; min-width: 150px`, 1px `bd`, 8px radius, `surf2`, holding a magnifier, "Search artifacts", and a ⌘K key hint. It is a button that opens the palette, not an input.
   - **Identity** is a 24px circular `chip` avatar with mono initials, the email at 12.5px, and an `ADMIN` badge when applicable. Anonymous replaces the cluster with a primary "Sign in".
-- **Sidebar** — 268px fixed, `surf`, 1px `bd` right border, full height, flex column. Nav items (Browse / Search / Similarity / Usage / Layers) at 13.5px in 7px-radius rows, active row filled `chip` at weight 600. Similarity carries a right-aligned mono count of entries in `faint`. Then a `CATALOG` section label with the depth marker ("3 levels") right-aligned. Then the tree. A footer pinned to the bottom by `margin-top:auto` states "4 layers · 312 artifacts" and "ingested 6m ago" in 10.5px mono.
+- **Sidebar** — 268px fixed, `surf`, 1px `bd` right border, full height, flex column. Nav items (Browse / Search / Similarity / Usage / Layers / Trust) at 13.5px in 7px-radius rows, active row filled `chip` at weight 600. Similarity carries a right-aligned mono count of entries in `faint`. Then a `CATALOG` section label with the depth marker ("3 levels") right-aligned. Then the tree. A footer pinned to the bottom by `margin-top:auto` states "4 layers · 312 artifacts" and "ingested 6m ago" in 10.5px mono.
+  - **Trust** is an admin entry. It is drawn only where the posture read reports `manage_any_layer` true, which is the arm on which the trust floor read admits a caller; a reader the read would refuse, and a reader whose posture read did not answer, see no entry.
   - Anonymous drops the **Layers** nav item (Similarity and Usage stay — every number covers only what the caller can see) and swaps the footer for "Public catalog" / "Sign in to see more". It keeps the depth marker.
 - **Main** — `display: grid; grid-template-columns: 268px 1fr`. Content padding is `26px 30px 40px`, max width 1120–1180px.
 - A **PageBanner**, when present, sits between the TopBar and the grid, full width.
@@ -124,13 +128,14 @@ A 46px search field with a blinking accent caret, then a filter row: active filt
 - The match count is taken **before** truncation, so N-of-M is normal, not an error. Offer the §5 recovery path: narrow with filters, drill into a subdomain, or run a more specific query.
 - **Relevance** renders as four bars, not a number. A vector-only match returns score 0 — render **no bars at all** and put a "matched by meaning" tag in the metadata row. The bar column keeps its width so rows stay aligned.
 - **Sensitivity** is an outlined badge in the metadata row, the same weight as type and version. It is informational, never an alert, and is absent on unclassified artifacts.
+- **Outcome marks and Verified only** — see §12.
 - **Usage** — a `30 DAYS` line under the tags, above a dashed rule: on-demand loads · preloads · search hits, from one batched `POST /v1/usage` for the visible page. Placeholders while it loads; left out if it fails (§10).
 
 ### 3. Artifact viewer — 14c, 15b, 15c, 20c, 20d, 20e, 20f, 21d
 
 Backed by `load_artifact`. Two columns: content at `1fr`, a 316px rail on `surf2` with a 1px `bd` divider.
 
-Header is breadcrumb, h1, type and version badges, description. Then tabs: **Rendered · Frontmatter · Authored source · Resources · Similarity**. Resources carries a count; Similarity carries a warning count (`wash` fill, `cbd` border, `link` text) — see §9.
+Header is breadcrumb, h1, type and version badges, description. Then tabs: **Rendered · Frontmatter · Authored source · Resources · Similarity · Attestations**. The Attestations tab is present under every outcome; see §11. Resources carries a count; Similarity carries a warning count (`wash` fill, `cbd` border, `link` text) — see §9.
 
 - **Rendered** — markdown as a document. Headings 20px/600, body 15px/1.65, ordered lists 1.75 line-height, inline code in `chip` at 13.5px mono with 4px radius.
 - **Frontmatter (15b)** — a full-width property table with a Table / Raw YAML toggle. The block is raw YAML parsed **client-side**, so a parse failure is a real state: the tab badge becomes `!`, an error banner says "Invalid syntax" with the parser's line and column, and the raw block renders below with the offending line highlighted in `dangerBg`. Nothing else on the artifact is affected.
@@ -138,7 +143,8 @@ Header is breadcrumb, h1, type and version badges, description. Then tabs: **Ren
 - **Resources (20f)** — a table of file, format, size, delivery, and a Download action on every row. Inline and fetched files are **one list** distinguished by a `delivery` column, not two lists. No previews: every file downloads, and a "Download all ↓ 168 MB" control sits above the table. The selected row is tinted `wash` with an inset accent bar and drives a SELECTED detail card below it.
 - **Body fetched from object storage (20d/20e)** — a large manifest arrives as a presigned URL. While fetching, show skeleton lines and "Fetching the artifact."; the rail is already populated because metadata came with the registry response. On failure, an InlineError with Retry sits **in the body area only** — the rest of the page stays usable.
 - **Rail** — PROVENANCE (layer, visibility, ingest ref, content hash), FRONTMATTER as a property table, RELATIONS (extends / extended by, fetched on a second request via `handleDependents`), RESOURCES split into inline and fetched-on-demand. Each section needs an absent state; use the inline EmptyState ("Nothing extends this artifact").
-- **Usage in the rail** — a USAGE section directly after PROVENANCE on every tab: 30 daily on-demand load bars (today in accent), on-demand loads, preloads, search hits, last loaded on demand, last preloaded, and an "Open in Usage" link. It loads on its own request after the page. No activity reads "No on-demand loads, preloads, or search hits in the last 30 days." — also what a hidden or unknown artifact returns. If the request fails the section is not rendered.
+- **Authorship in the rail** — a short AUTHORSHIP section directly after PROVENANCE on every tab; see §11.
+- **Usage in the rail** — a USAGE section after AUTHORSHIP on every tab: 30 daily on-demand load bars (today in accent), on-demand loads, preloads, search hits, last loaded on demand, last preloaded, and an "Open in Usage" link. It loads on its own request after the page. No activity reads "No on-demand loads, preloads, or search hits in the last 30 days." — also what a hidden or unknown artifact returns. If the request fails the section is not rendered.
 - **Similarity in the rail** — a SIMILARITY section after USAGE on every tab: how many artifacts overlap and the strongest similarity, how many share wording, whether the description is long enough, and a link to Similarity analysis. Absent state: "No overlapping artifacts".
 - **Versions.** `load_artifact` defaults to latest but takes any version. The picker sits in the header, and viewing an older version puts an accent notice across the page with a "Go to v2.3.0" link.
 
@@ -148,7 +154,7 @@ The only surface with writes, and the only one whose contents differ by role.
 
 Header with title, description, and actions: "↺ Recently unregistered · 3" as a quiet accent link, then "Register layer" (primary) and "Reingest all" (secondary). Below, a label reading "PRECEDENCE — DRAG TO REORDER / lower row wins" — **the winning end must be labelled**, not implied by position.
 
-The table columns are drag handle (34px), layer, source, visibility, last ingest, actions (120px). All rows share one grid.
+The table columns are drag handle (34px), layer, source, visibility, trust, last ingest, actions (120px). The Trust column and the trust detail are in §13. All rows share one grid.
 
 - **Visibility is a union of grants**, not one value. A layer can be organization-wide *and* group-scoped; render every grant as a chip in one wrapping cell. A layer with none shows "no grants — only you".
 - **Source types are pluggable.** An unknown type still renders: a generic chip with the type name, its details behind a Disclosure ("▸ 4 source fields"), actions unchanged.
@@ -169,7 +175,7 @@ The table columns are drag handle (34px), layer, source, visibility, last ingest
 
 **Unregister (17f).** A confirmation stating **both halves**: "38 artifacts will disappear from every user's view next time they sync" *and* "Recoverable for 30 days" with the date. Requires the layer ID typed to confirm.
 
-**Update.** Not yet mocked. `POST /v1/layers/update` patches visibility, ref, root, local_path, owner, force_push_policy, and rotates the webhook secret. On a user-defined layer the registry ignores owner and visibility and still answers 200 — so the form must not offer controls for values it cannot change. Rotation reuses the 15f reveal and needs a disabled state on a local layer.
+**Update.** The Trust section of the update dialog is mocked in 25g and §14; the rest of the form is not. `POST /v1/layers/update` patches visibility, ref, root, local_path, owner, force_push_policy, and rotates the webhook secret. On a user-defined layer the registry ignores owner and visibility and still answers 200 — so the form must not offer controls for values it cannot change. Rotation reuses the 15f reveal and needs a disabled state on a local layer.
 
 ### 6. Reingest — 17d, 17e, 18a, 18b, 18c, 18d, 18e
 
@@ -226,6 +232,69 @@ Names in the UI: the API's loads and syncs are shown as **on-demand loads** and 
 - **Elsewhere.** Search results (14b, 20b), the catalog explorer (14a, 20a, 15a) and the artifact rail (14c, 15b, 15c, 20c–20f, 21d) show per-artifact usage for the last 30 days — see §1–§3. Lists send **one** `POST /v1/usage` with the visible artifact ids (≤ 500) after the page renders.
 - **States (22c).** Loading shows placeholders in the usage slots only. No activity has its own copy. **A failed usage request is not an error state**: the rail section and the list lines are simply left out — no message, no retry.
 
+### 11. Attestations in the artifact viewer — 23a–23j
+
+Backed by the §7.2 members of `load_artifact`: `attestation_outcome`, `attestations`, and `package_digest`. The browser verifies no bundle and no signature, and the UI draws neither `delivery_hash` nor `delivery_signature` under any outcome. Every mark states the registry's claim, so a verified outcome names the registry as the party that verified.
+
+**Attestations tab (23a–23f).** The last tab, after Similarity. The page address names it (`?tab=attestations`) beside a version pin where the address carries one, and a move to another version keeps the open tab. The content is a column of parts 24px apart at 13.5px.
+
+- **Outcome.** The full OutcomeBadge leads: "✓ Verified by this registry at ingest", "✕ Attestation failed", or "– Not checked". Under a verified or failed outcome a line follows: "Checked against the trust policy of `acme-finance` 3d ago.", with the layer ID as an isolated mono run and the evaluation time on its title. A failed outcome puts a FailureStatement between the two: the sentence in `danger` at weight 600, then the code linked to the troubleshooting page, the constraint, and "requirement N" counted from zero (23e).
+- **Not checked (23g).** The badge and nothing else: no list, no digest, no command. Listing unverified links under "Not checked" would read as a weaker kind of verified.
+- **ATTESTATIONS.** One entry per element of `attestations`, in the order the registry serves them, which puts verified links first, separated by hairlines. The head line holds the predicate name at 14px/600 ("Build provenance" for the SLSA provenance types, "Podium subjects v1" for Podium's subjects type, the URI otherwise), the verdict in `okInk` or `danger`, and at the right "Signed 3d ago · Download bundle". Under it, a label column of 120px: the signer where the link is verified, and `type` with the full predicate URI. An unverified link carries no signer (23c). Download bundle reads `GET /v1/attestations/{digest}` with the caller's identity and saves `sha256-….sigstore.json`; a refusal is stated on the line as "Not downloaded: `code`".
+- **Signer.** A key signer is a `signing key` row with the whole identifier and a CopyButton (23c). A certificate signer is a disclosure whose summary reads `acme/finance-skills · podium-attest.yml @ main` and which opens to `instance`, `issuer`, and `identity`, the last two with a CopyButton each (23a). See SignerLine in the inventory for the reading rules.
+- **PACKAGE.** `digest` with the whole `package_digest` and a CopyButton, when the response carries it.
+- **CLIENT-SIDE VERIFICATION.** `podium verify <artifact id>` in a `chip` box, max 560px, 6px radius, wrapping after each `/` of the ID, with a compact CopyButton at its top right. Under it: "The command checks the latest version, v1.2.0.", because the command takes no version.
+- Every signer identity and predicate type is escaped, bounded to 96 characters, and drawn as its own bidirectional run (BoundedValue).
+
+**Authorship in the rail (23a–23h).** A short section after PROVENANCE: the AUTHORSHIP label, the rail OutcomeBadge ("✓ Verified at ingest", "✕ Attestation failed", "– Not checked"), one line, and "Authorship details →" to the tab. Verified: `signed by` the first verified signer, a key identifier elided as `sha256:f10b…7707` and a certificate line clipped at the rail's edge, then "and N more" for other distinct signers compared by instance, issuer, and identity; then `checked` with the time. A response that lists no verified link names no signer. Failed: the failure's sentence in `meta`. Not checked: the badge alone, with no link.
+
+**Phone (23i, 23j).** The tab strip scrolls on its own and the page never pans sideways; each label stands over its value; the command wraps after each `/`.
+
+### 12. Outcome marks in search and domain rows — 24a–24f
+
+Backed by `attestation_outcome` on each search result and on each domain row's `notable` entry.
+
+- **Marks.** After the version: a 16px shield with a tick in `ok` for verified; a shield with a cross in `danger` followed by "Failed" at 12px/600 for failed. A row that was not checked draws nothing (24a). The two outcomes differ in shape and text as well as colour. Search results, domain listing rows, curated rows, and the compact domain table all carry them (24e).
+- **Tooltip (24a–24d).** Each mark is a button in the focus order whose accessible name is the outcome and whose accessible description is the tooltip. The tooltip opens on hover, on keyboard focus, and on a tap; it closes on Escape, on a second tap, and when the pointer is over neither the mark nor the tooltip and the mark does not hold focus. One tooltip is open at a time. Verified reads "**Verified at ingest** The registry checked this version against its layer’s trust policy when it ingested it." Failed reads "**Attestation failed**", the failure's sentence, and the code in mono. Ink ground, page-colour text, 12.5px, 6px radius, at most 300px, positioned against the viewport above the mark or below it where there is no room.
+- **Verified only (24c, 24d).** A switch beside the search field, 30 × 18px, `meta` off and `okInk` on. It sends the attestation outcome filter with `verified`, so the registry filters before ranking and "Showing 3 of 3 matches" counts verified artifacts alone. The page address carries it (`#/search/invoice?verified`). An empty result names it: "Widen the query or turn off Verified only."
+
+### 13. Layer panel trust — 25a–25f
+
+Backed by the trust members of the §7.3.1 layer object and the reingest response. The panel verifies nothing.
+
+- **Trust column (25a).** The header names the fact, so the cell holds the TrustModeMark alone: `none`, `warn`, or `require` in 12.5px mono with a 7px dot in `bd`, `acc`, or `ok`. An empty mode reads `default`, with the resolution rule on its title, because the mode it resolves to depends on the tenant trust floor and the registry default, which the layer object does not carry. A recorded status other than `ok` adds "Last check failed" in `danger` with the code on its title. The cell is the disclosure for the row's trust detail.
+- **Trust detail (25a).** Two columns on `surf2` under the row. TRUST POLICY: `mode`, `required types`, then one entry per requirement, set off by hairlines: "Requirement 0" (counted from zero), its role ("Covers the layer", "Required", or "Optional") and predicate, and each signer as a disclosure "Signer 0: acme/ops-skills · podium-attest.yml @ main" that opens to every member it names, with "(any source, any ref)" when the signer widens. Under mode `none` with listed types: "Required types have no effect while the mode is none." LAST CHECK: a FailureStatement with the time after the code, `attested commit` linked to the forge where the host is known, `dropped` with "N artifacts in the last cycle; a reingest lists each with its code.", then the next step `podium layer show` prints, as plain text. A step that names the mark reset carries "Reset the attestation mark" beside it, a text button in `link` with an underline, for a caller the reingest rule admits. A passed check reads "Passed · 3h ago"; an unchecked layer reads "No cycle has checked this layer." VISIBILITY appears only for a layer `--layer-path` bootstraps: the visibility in force with its source, and a waiting visibility "until a signed state is accepted".
+- **Reingest result (25c, 25d).** The attestation part leads the result, above the stat cards: "Finished with attestation failures. 12 artifacts stored, 1 dropped." and each drop as "`id`: dropped." with a FailureStatement naming its requirement. Under warn a closing line reads "Under warn, the layer’s last check reports the layer step’s result." With no drops: "Passed the attestation checks. N artifacts stored. Each met the layer's trust policy." under require, and "No artifact was dropped for attestation." under warn. A layer under mode `none` shows no attestation part. A reingest refused with an attestation code states the failure in the same form and that nothing was stored.
+- **Phone (25e, 25f).** Where the table is narrower than its floor and the Trust column scrolls out of view behind the pinned actions, the mode and "Last check failed" repeat under the layer name. The repeat is hidden from assistive technology, which reads the Trust cell.
+- **Follow after save.** After an update that requests a cycle, the panel re-reads the layer list every 500 ms, at most 8 times, until the layer's last check or last ingest moves, then reads the panel again. See CycleFollow in the inventory.
+
+### 14. Trust section of the layer dialogs and the mark reset — 25g–25l
+
+**Trust section (25g–25j).** Present in the register and update dialogs where the layer write rule admits the caller to the dialog's operation. A TRUST legend over three groups:
+
+- **Trust mode.** Three radios: `none` "nothing checked", `warn` "serve, mark failures", `require` "withhold failures". A registration, or a layer with no stored mode, opens with none chosen and the note "The mode is empty, so it resolves to the stricter of the tenant trust floor and the registry default."
+- **Required types.** An All checkbox, set apart by a hairline, then one checkbox per first-class type and per other type the stored policy lists. All is checked when every type is, mixed when some are (25g), and clear when none are; it checks every type, or clears them when all are checked. The dialog sends the checked types in the order they are drawn.
+- **Requirements.** The label carries a 24px InfoLink that opens the requirements file format in a new tab. A monospace textarea takes the file `podium layer show <id> --requirements` writes; "Upload a file" reads a local file of at most 1 MiB. Under the field, one answer: "Valid. 1 requirement, 1 signer." in `okInk` with "The registry checks the signers’ instances, keys, and bindings and the tenant trust floor on save."; "No requirement." for an empty text; a rule the policy settles alone as a FailureStatement with `registry.invalid_argument`; text that is no requirements file as a sentence with no code; or the registry's refusal in the same form (25i). A refusal holds the submit until the policy changes. When the stored policy changed under the dialog, the section resets to it and states "The trust policy of this layer changed since the dialog read it. The section now shows the stored policy; make the change again."
+- **Submit.** The update dialog's submit reads "Save and reingest" where the patch changes the policy as the registry compares it, "Save changes" where it carries no trust member, and "Save" where the dialog cannot derive the source binding. The register dialog keeps "Register layer".
+
+**Reset the attestation mark (25k, 25l).** Opened from "Reset attestation mark" in the row menu and from the trust detail. A danger-tone confirmation titled "Reset the attestation mark of team-ops?": "**The next ingest accepts a signed state older than the one already accepted.** Do this only to roll the layer back on purpose. The audit log records the reset under your name." A git layer takes an optional "Accept from commit (optional, full hex)", refused unless it is 40 or 64 lowercase hexadecimal characters; any other source type states that it cannot name a commit. "Type team-ops to confirm" gates "Reset and reingest", which stays in the disabled danger tone until the typed ID matches exactly; a mismatch states "Type the layer ID to confirm the reset." in the foot. A freeze window offers the break-glass override inside the dialog, and the response is presented as a reingest result.
+
+### 15. Trust — 26a, 26b
+
+The admin page at `#/admin/trust`, backed by the trust floor read with the reader's identity. Read-only, titled "Trust", with no introduction.
+
+- **FLOOR.** `mode` as a TrustModeMark, `required types`, and `signers`, each entry stacked under the label with the members it names. An empty floor reads "The tenant sets no floor."; an empty mode beside listed requirements reads "The floor sets no minimum mode."; no signer entries read "none listed, so the floor admits every signer". One link follows: "How an operator changes the floor", to the documentation for the `source` the read reports.
+- **LAYERS THE FLOOR MAKES INVALID.** Each layer in response order, its ID in 14px mono, then each reason as a sentence followed by its constraint in 11.5px mono: "Mode none is below the floor’s warn. `below_floor`", "The floor requires mcp-server, which the policy does not list. `missing_required_type`", and so on. Positions are numbered from zero, which a closing line states. A layer the reader may update carries "Update policy", which opens the layer panel's update dialog in place. A declared layer carries "Declared in `registry.yaml`. Its policy is changed in its declaration there, which the registry applies at its next start." and no link. A bootstrapped layer adds the `PODIUM_LAYER_TRUST_REQUIREMENTS_FILE` statement. An empty list reads "The floor makes no layer's policy invalid."
+- A refused or failed read is a FailureStatement with its code where the response carries one, and the page shows no floor and no layer.
+
+### 16. Trust coverage — 26c, 26d
+
+The page at `#/layers/coverage`, reached from "Trust coverage" in the layer panel header and headed by the breadcrumb "Layers / Trust coverage". Backed by the attestation coverage report with the caller's identity, so every count covers only what the caller can see; the layer list adds each layer's mode.
+
+- **Figures.** Type on the page ground, 34px/700 numbers with 15px text: "41% of visible artifacts verified", "5 failed, 1 of them a hook and 1 an MCP server", and "1 layer with mode none". The third is left out when the layer list fails or answers no layers.
+- **Table.** Layer, Mode, Artifacts, Verified (a 110px `ok` bar of the share and the count), Failed (the count in `danger`, then up to three failed IDs linked to the artifact viewer with their type, hook and mcp-server in `danger`, and "Show N more" adding up to 50 at a time). A layer that failed nothing reads "none", or "not checked" where none of its artifacts was evaluated. Rows are ordered by risk: a failed hook or MCP server first, then ascending verified share, ties in report order, empty layers last. A layer the layer list does not include shows a dash with "The layer list does not include this layer." for assistive technology.
+- The page waits up to one second for the layer list once the report has arrived, then draws without the Mode column and adds it when the list answers. A report that counts no artifact reads "No artifacts to count" with no figures and no table.
+
 ---
 
 ## Interactions
@@ -241,7 +310,9 @@ Names in the UI: the API's loads and syncs are shown as **on-demand loads** and 
 | Drag to reorder | Row lifts with an accent border and a 2px accent drop indicator; commits on drop; takes effect on the next read and does not trigger a reingest |
 | Dialogs | Open over a scrim on the page they came from; esc and scrim click dismiss; destructive ones require typed confirmation |
 | Palette | ⌘K opens, ↑↓ move, ⏎ opens, ⌘⏎ goes to full search, esc closes |
-| Copy | Every CopyField has an explicit Copy button; never click-to-copy without an affordance |
+| Copy | Every CopyField has an explicit Copy button; never click-to-copy without an affordance. "Copied" in `okInk` shows beside the button for 2 s; "Not copied" in `danger` stays until the next press. The report's slot keeps its width, so nothing on the line moves |
+| Tooltip | Opens on hover, keyboard focus, and tap; closes on Escape, a second tap, or when pointer and focus have both left. One open at a time |
+| Disclosures | The trust cell, a signer, and a requirement signer open in place with ▸ / ▾; a disclosure never navigates |
 
 Prefers-reduced-motion should stop the caret blink and the spinner rotation; neither carries information the static form lacks.
 
@@ -253,6 +324,8 @@ Prefers-reduced-motion should stop the caret blink and the spinner rotation; nei
 - **Per-surface** — loading, empty, error, forbidden. Every list and every rail section needs all four.
 - **Palette** — open state, query, selected index, recent queries.
 - **In-flight reingest** — per-layer status for the fan-out, since a page navigation abandons it.
+- **Open tooltip** — at most one at a time, across every row on the page.
+- **Cycle follow** — per updated layer, bounded to 8 reads, ended when the surface unmounts.
 
 Two rules with teeth:
 
@@ -261,7 +334,7 @@ Two rules with teeth:
 
 ## Components
 
-57 components in `Podium UI Inventory.dc.html`, in both themes, with every state. Section 07 of that file is a complete dependency table — build primitives first, then composites, then surfaces.
+83 components in `Podium UI Inventory.dc.html`, in both themes, with every state. Section 07 of that file is a complete dependency table — build primitives first, then composites, then surfaces.
 
 Rules the set depends on:
 
@@ -274,6 +347,8 @@ Rules the set depends on:
 - Nothing fetches. Components take data as props; a screen owns the request.
 - Absent is a designed state, not blank space — description, keywords, version, score, sensitivity, relations, resources.
 - Two scores, two marks. Similarity and word overlap each have their own color and number format (ScoreBar), and no list ranks one against the other.
+- A mark states the registry's claim. The browser verifies nothing; a positive outcome names the registry, and the Attestations tab carries `podium verify` for a check on the reader's machine.
+- Not checked is quiet in a list. Rows draw a mark for verified and failed and nothing for not checked; the page about one artifact says "Not checked" in words.
 - Usage is extra, never in the way. It arrives from its own request after the page; placeholders while it loads, left out without an error if it fails.
 
 ## Assets
@@ -284,4 +359,4 @@ Fonts load from Google Fonts: Space Grotesk 400–700, JetBrains Mono 400–700,
 
 ## Not yet designed
 
-Named so they are not mistaken for oversights: the update-layer form; empty states for an empty domain, a search with no results, a registry with no layers, and an empty restore list; not-found and forbidden pages (the ErrorPage component exists, the screens do not); loading states for the browser, search, and layer list; the non-admin layer panel; the standalone deployment with no identity provider; browse-mode search with filters and no query; a surface over `GET /v1/scope/preview`; loading and error states for the overlap read, the Usage custom date range picker and its dark theme, and any responsive behaviour below 1440px.
+Named so they are not mistaken for oversights: the update-layer form outside its Trust section; empty states for an empty domain, a search with no results, a registry with no layers, and an empty restore list; not-found and forbidden pages (the ErrorPage component exists, the screens do not); loading states for the browser, search, and layer list; the non-admin layer panel; the standalone deployment with no identity provider; browse-mode search with filters and no query; a surface over `GET /v1/scope/preview`; loading and error states for the overlap read, the Usage custom date range picker and its dark theme; the Trust page's refused read and its empty floor, the Trust coverage loading and empty states, and the mark reset's running, refused, and freeze-window states; and responsive behaviour below 1440px other than the phone boards.
