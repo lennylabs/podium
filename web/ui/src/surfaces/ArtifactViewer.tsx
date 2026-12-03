@@ -33,13 +33,16 @@ import {
   TabStrip,
   TypeBadge,
   formatVersion,
+  isConcealedNotFound,
 } from '../components/primitives';
+import { BoundedValue } from '../components/AttestationMarks';
 import { PropertyTable } from '../components/PropertyTable';
 import { parseFrontmatter, splitDocument } from '../frontmatter';
 import type { DependencyEdge, LargeResourceLink, LayerRecord, LoadArtifactResponse } from '../api';
 import { dependentsOf, listLayers, loadArtifact } from '../api';
-import { artifactHref } from '../route';
+import { artifactHref, domainHref, useFailureTitle } from '../route';
 import { since } from '../time';
+import type { Async } from '../useAsync';
 import { useAsync, useErrorReport } from '../useAsync';
 import { Authorship } from './ArtifactAuthorship';
 import { RailSimilarity, SimilarityTab, similarityCount } from './ArtifactSimilarity';
@@ -57,9 +60,22 @@ type TabName = 'rendered' | 'frontmatter' | 'source' | 'resources' | 'similarity
  * column. */
 const fetchedDelivery = 'fetched on demand';
 
+/** CopyRead is one answer of the page read, with the address it answered:
+ * the ID, the version, and the layer the read named, the empty string where it
+ * named none. The answer is kept with its address because the page holds an
+ * earlier answer while a read is in flight or refused, and whether that answer
+ * may stand under the address on screen depends on the copy it is of. */
+interface CopyRead {
+  id: string;
+  version: string;
+  layer: string;
+  response: LoadArtifactResponse;
+}
+
 export function ArtifactViewer({
   id,
   viewing,
+  layer = '',
   onError,
 }: {
   id: string;
@@ -71,6 +87,12 @@ export function ArtifactViewer({
    * pin alone, because a reader who asks for the version the registry already
    * served is looking at the latest one. */
   viewing: string;
+  /** layer is the raw ID of the layer whose copy the address reads, and the
+   * empty string reads the copy of the reader's serving layer (§4.6). Every
+   * read of the page's own copy names it, and every control that leads to
+   * another version of that copy keeps it, because a pin applies within one
+   * layer (§4.7.6). */
+  layer?: string;
   onError: (err: unknown) => void;
 }) {
   // The open tab lives here rather than in the tab set, because the header
@@ -86,13 +108,15 @@ export function ArtifactViewer({
   // while the refusal is presented beside the control that caused it. Without
   // it the reader loses the picker along with the rest of the surface, and
   // the route still names this artifact, so nothing is left to recover with.
-  const [held, setHeld] = useState<LoadArtifactResponse | null>(null);
-  // The latest version belongs to the artifact it was read for. A route
-  // change from one viewer to another reuses this component rather than
-  // remounting it, so without this the next artifact is compared against the
-  // previous one's latest version and its own is marked as an older one. The
-  // remembered version starts over, the way the held response already does.
-  const [viewed, setViewed] = useState(id);
+  const [held, setHeld] = useState<CopyRead | null>(null);
+  // The latest version belongs to the copy it was read for: the artifact and
+  // the layer the address names. A route change from one viewer to another
+  // reuses this component rather than remounting it, so without this the next
+  // artifact, or another layer's copy of the same one, is compared against
+  // the previous copy's latest version and its own is marked as an older one.
+  // The remembered version starts over, the way the held response does.
+  const copyKey = `${id}\n${layer}`;
+  const [viewed, setViewed] = useState(copyKey);
   // The rail states who the artifact's layer is visible to and the run that
   // last ingested it, and load_artifact answers the layer's identifier alone,
   // so the layer list is read beside the artifact. Its outcome is not reported
@@ -100,8 +124,8 @@ export function ArtifactViewer({
   // catalog read this surface is built on, so a refusal leaves those rows
   // unreported instead of replacing the artifact with a failure. Spec: §13.10.
   const layers = useAsync(listLayers, []);
-  if (viewed !== id) {
-    setViewed(id);
+  if (viewed !== copyKey) {
+    setViewed(copyKey);
     setLatest('');
     // The open tab is not in the address, and this component survives the
     // route change from one artifact to the next, so a tab that carried over
@@ -118,25 +142,64 @@ export function ArtifactViewer({
       layers.reload();
     }
   }
-  const artifact = useAsync(() => loadArtifact(id, viewing === '' ? undefined : viewing), [id, viewing]);
+  // The page read names the address's layer and sends no session_id, so an
+  // address that names no layer reads the copy the reader is served now
+  // (§13.10, §4.6 *Same-ID copies*).
+  const artifact = useAsync(
+    async (): Promise<CopyRead> => ({
+      id,
+      version: viewing,
+      layer,
+      response: await loadArtifact(id, viewing === '' ? undefined : viewing, layer === '' ? undefined : layer),
+    }),
+    [id, viewing, layer],
+  );
   useErrorReport(artifact.error, onError);
-  // The overlap of the artifact on screen, read beside it with the report's
-  // artifact parameter. The tab, its count, and the rail section all render
-  // this one read, so the threshold the tab's control sets is the threshold
-  // the rail states. Its outcome is not reported to the shell: it is a second
-  // read standing beside the document, like the layer list above, so a
-  // failure is presented in the tab and the rail section alone. Spec: §13.10.
-  const overlap = useOverlapRead(id);
-  // The rail's usage section reads on a request of its own beside the
-  // artifact read, so the page never waits on it (§13.10).
-  const railUsage = useRailUsage(id);
+  // An address that names a layer reads that layer's copy, and the response
+  // to it names no other layer (§7.2), so the reader's serving layer is
+  // learned from a second read beside it that names neither a layer nor a
+  // version. Its outcome is not reported to the shell: the copy banner is the
+  // only place that presents its failure (§13.10).
+  const served = useAsync(
+    async () => (layer === '' ? '' : ((await loadArtifact(id)).layer ?? '')),
+    [id, layer],
+  );
   if (artifact.value !== null && artifact.value !== held) {
     setHeld(artifact.value);
   }
-  // A held response belongs to the identifier it was read for, so navigating
-  // to another artifact starts over rather than standing the previous one's
-  // document under the new route.
-  const body = artifact.value ?? (held !== null && held.id === id ? held : null);
+  // An answer stands under the address when it is of the copy the address
+  // names. On an address that names no layer that is an answer to a read that
+  // named none, of the same ID. On an address that names a layer it is an
+  // answer that holds that layer's copy of the ID, whichever read brought it,
+  // which is what keeps that copy on the page when the registry refuses a
+  // later read of it (§13.10). Navigating to another artifact or another copy
+  // therefore starts over rather than standing the previous copy's document
+  // under the new address.
+  const stands = (read: CopyRead | null): read is CopyRead =>
+    read !== null &&
+    read.id === id &&
+    (layer === '' ? read.layer === '' : (read.response.layer ?? '') === layer);
+  const page = stands(artifact.value) ? artifact.value : stands(held) ? held : null;
+  const body = page?.response ?? null;
+  // The overlap of the copy on screen, read beside it with the report's
+  // artifact parameter, and with its layer parameter where the address names
+  // one, so a page of another layer's copy shows that copy's overlap. The tab,
+  // its count, and the rail section all render this one read, so the
+  // threshold the tab's control sets is the threshold the rail states. Its
+  // outcome is not reported to the shell: it is a second read standing beside
+  // the document, like the layer list above, so a failure is presented in the
+  // tab and the rail section alone. Spec: §13.10.
+  const overlap = useOverlapRead(id, undefined, layer);
+  // The rail's usage section reads on a request of its own beside the
+  // artifact read, so the page never waits on it, and it counts the uses of
+  // the copy on screen: copy_layer is the address's layer, or on an address
+  // that names none the layer of the response that serves the page, which the
+  // read waits for. A response without a layer reads without copy_layer
+  // (§13.10, §8.7).
+  const railUsage = useRailUsage(id, {
+    layer: layer !== '' ? layer : (body?.layer ?? ''),
+    known: layer !== '' || body !== null,
+  });
   // A manifest above the inline cutoff arrives as a presigned URL with the
   // inline body empty, so the document is fetched here and both columns read
   // the result: the fetch's own loading and failure states are confined to
@@ -148,11 +211,17 @@ export function ArtifactViewer({
   // back, so the reader can arrive on an older version without having been on
   // the latest one. The latest version is then read beside the pinned
   // document, because the notice that marks the document as an older one and
-  // the control that leads back both name it. A reader who arrived from the
-  // latest version already has it remembered, and no second read is issued.
+  // the control that leads back both name it. On an address that names a
+  // layer it is the latest version of that layer's copy, read with the layer
+  // named and no version, because a pin applies within one layer (§4.7.6). A
+  // reader who arrived from the latest version already has it remembered, and
+  // no second read is issued.
   const unknownLatest = viewing !== '' && latest === '';
-  const latestRead = useAsync(async () => (unknownLatest ? (await loadArtifact(id)).version : ''), [id, unknownLatest]);
-  if (latestRead.value !== null && latestRead.value !== '' && latest === '') {
+  const latestRead = useAsync(
+    async () => (unknownLatest ? (await loadArtifact(id, undefined, layer === '' ? undefined : layer)).version : ''),
+    [id, layer, unknownLatest],
+  );
+  if (!latestRead.loading && latestRead.value !== null && latestRead.value !== '' && latest === '') {
     setLatest(latestRead.value);
   }
   // Every control that reads another version removes itself as it does so:
@@ -174,10 +243,11 @@ export function ArtifactViewer({
   // Reading another version is a navigation, so it goes through the address
   // and lands in the history stack: the reader's back step returns to the
   // version they came from, and the address they copy while an older version
-  // is on screen opens that version.
+  // is on screen opens that version. The address keeps its layer, so the
+  // version is read in the copy on screen (§13.10).
   const readVersion = (version: string) => {
     returnFocus();
-    window.location.hash = artifactHref(id, version);
+    window.location.hash = artifactHref(id, version, layer);
   };
   const showLatest = () => {
     readVersion('');
@@ -202,6 +272,15 @@ export function ArtifactViewer({
 
   if (body === null) {
     if (artifact.error !== null) {
+      // An address that names a layer the registry answers with not-found
+      // gets one message, drawn from the address alone: the registry gives
+      // that answer for a layer that does not exist, one the reader cannot
+      // see, one that is soft-deleted, and one with no row of the ID that
+      // meets the pin, so a message that varied with anything else would tell
+      // a hidden layer from a missing one (§13.10, §4.6).
+      if (layer !== '' && isConcealedNotFound(artifact.error)) {
+        return <NoSuchCopy id={id} layer={layer} version={viewing} />;
+      }
       // Nothing of this surface loaded, so the failure is the page rather
       // than a banner over a page that is still there.
       //
@@ -223,7 +302,7 @@ export function ArtifactViewer({
           testID="artifact-failed"
         >
           {pinned && (
-            <a className="button primary" href={artifactHref(id)} data-testid="pin-show-latest">
+            <a className="button primary" href={artifactHref(id, '', layer)} data-testid="pin-show-latest">
               Show latest
             </a>
           )}
@@ -232,10 +311,25 @@ export function ArtifactViewer({
     }
     return artifact.loading ? <Loading label="Loading the artifact." /> : null;
   }
-  if (viewing === '' && latest !== body.version) {
-    setLatest(body.version);
+  // The latest version of the copy on screen is the version a read of that
+  // copy answered with no version named. Only a settled answer to the address
+  // on screen is taken: a held answer, or one still standing while the next
+  // read is in flight, can be of another version.
+  const current = artifact.value;
+  if (
+    !artifact.loading &&
+    current !== null &&
+    current.id === id &&
+    current.layer === layer &&
+    current.version === '' &&
+    latest !== current.response.version
+  ) {
+    setLatest(current.response.version);
   }
   const older = latest !== '' && body.version !== latest;
+  // A not-found answer to an address that names a layer is stated from the
+  // address alone, as the message that replaces a page is (§13.10).
+  const copyRefused = layer !== '' && artifact.error !== null && isConcealedNotFound(artifact.error);
   // The presigned channel delivers the canonical manifest document rather
   // than a body, and the response cleared the field that document
   // duplicates, so the client reconstitutes both halves from it: the body
@@ -274,6 +368,11 @@ export function ArtifactViewer({
           />
           <DeprecatedBadge deprecated={body.deprecated} />
         </div>
+        {/* Which copy is on the page stands under the title, ahead of the
+            description, because it says whose artifact the rest of the page
+            describes (§13.10). */}
+        <ServedFrom artifact={body} id={id} />
+        {layer !== '' && <CopyBanner id={id} layer={layer} served={served} />}
         {/* The header states the description on every tab. It belongs to the
             artifact rather than to the body being read, so it stays put while
             the tabs below it change, and a reader who switches tabs does not
@@ -286,7 +385,19 @@ export function ArtifactViewer({
         <Lead text={description} />
         <DeprecationNotice artifact={body} />
         {artifact.loading && <Loading label="Loading the artifact." />}
-        {artifact.error !== null && (
+        {copyRefused && (
+          <div className="banner banner-danger" role="alert" data-testid="copy-refused">
+            <p className="banner-title">
+              The registry did not serve the copy in <BoundedValue className="mono" text={layer} />
+              {viewing === '' ? '' : ` at version ${viewing}`}.
+            </p>
+            <p className="quiet">Still showing version {body.version}.</p>
+            <button type="button" onClick={showLatest}>
+              Show latest
+            </button>
+          </div>
+        )}
+        {artifact.error !== null && !copyRefused && (
           <ErrorState
             error={artifact.error}
             title="The registry did not serve that version."
@@ -363,6 +474,130 @@ function DeprecationNotice({ artifact }: { artifact: LoadArtifactResponse }) {
         </p>
       )}
     </div>
+  );
+}
+
+/** ServedFrom states, under the title, the layer that serves the copy on
+ * screen and the layers whose copies of the ID it overrides, in the order of
+ * the response's `overrides` member, each a link to the address of that
+ * layer's copy at its latest version. It is drawn only where the response
+ * lists an overridden layer: an artifact that one layer holds would state the
+ * layer the rail already names, and a read that names a layer is answered
+ * without the member (§7.2), so its page draws no line either.
+ *
+ * Spec: §13.10, §4.6 (Same-ID copies) */
+function ServedFrom({ artifact, id }: { artifact: LoadArtifactResponse; id: string }) {
+  const overrides = artifact.overrides ?? [];
+  if (overrides.length === 0) {
+    return null;
+  }
+  return (
+    <p className="serving-line" data-testid="served-from">
+      Served from <LayerLabel layer={artifact.layer ?? ''} />. Overrides{' '}
+      {overrides.map((overridden, index) => (
+        // A layer appears once in the member, and the position keeps two
+        // entries a malformed response repeats apart.
+        <Fragment key={`${String(index)}:${overridden}`}>
+          {index > 0 && ', '}
+          {/* A layer with an empty ID has no layer-ref, so no address names
+              its copy and it is stated without a link (§4.2). */}
+          {overridden === '' ? (
+            <LayerLabel layer="" />
+          ) : (
+            <a className="mono" href={artifactHref(id, '', overridden)}>
+              <BoundedValue text={overridden} />
+            </a>
+          )}
+        </Fragment>
+      ))}
+      .
+    </p>
+  );
+}
+
+/** LayerLabel is a layer ID as the viewer states it in a sentence: in mono,
+ * isolated as its own bidirectional run, escaped, and bounded in length,
+ * because the ID comes from the address or from the registry rather than from
+ * the page. The empty ID, which rows an earlier release stored carry, is
+ * stated as such rather than as an empty run. */
+function LayerLabel({ layer }: { layer: string }) {
+  return layer === '' ? <span>a layer with no ID</span> : <BoundedValue className="mono" text={layer} />;
+}
+
+/** CopyBanner states, on a page whose address names a layer, that the copy on
+ * screen is not the copy the reader is served, and links to the address that
+ * names the ID alone. The serving layer comes from the second read, which
+ * names no layer and no version, and the banner is drawn once that read has
+ * answered: nothing while it is pending, nothing where the two layers are
+ * the same, and, where the read failed, was refused, or answered without a
+ * layer, a banner that keeps the link and states that the serving copy could
+ * not be determined, so a copy the reader is not served is never shown
+ * without notice. The banner is the only place that failure is presented.
+ *
+ * Spec: §13.10, §4.6 (Same-ID copies) */
+function CopyBanner({ id, layer, served }: { id: string; layer: string; served: Async<string> }) {
+  if (served.loading) {
+    return null;
+  }
+  const servedLayer = served.error === null ? (served.value ?? '') : '';
+  if (servedLayer === layer) {
+    return null;
+  }
+  return (
+    <div className="banner banner-accent copy-notice" role="status" data-testid="copy-banner">
+      <span>
+        Reading the copy in <LayerLabel layer={layer} />.
+      </span>
+      {servedLayer === '' ? (
+        <span className="quiet" data-testid="copy-banner-unknown">
+          The page could not determine which copy you are served.
+        </span>
+      ) : (
+        <span className="quiet">
+          You are served the copy in <LayerLabel layer={servedLayer} />.
+        </span>
+      )}
+      <a className="version-notice-latest" href={artifactHref(id)}>
+        Go to your copy
+      </a>
+    </div>
+  );
+}
+
+/** NoSuchCopy replaces the page when the registry answers the read of an
+ * address that names a layer with not-found. Every part of it is drawn from
+ * the address: the registry gives that answer for a layer that does not
+ * exist, for one the reader cannot see, for one that is soft-deleted, and for
+ * one that holds no row of the ID meeting the pin, and a page that varied with
+ * anything the registry sent, or with the second read, would tell a layer the
+ * reader cannot see from one that does not exist. It links to the address
+ * that names the ID alone.
+ *
+ * Spec: §13.10, §4.6 (What a caller learns about other layers) */
+function NoSuchCopy({ id, layer, version }: { id: string; layer: string; version: string }) {
+  const title = 'No such copy';
+  useFailureTitle(title);
+  return (
+    <section className="surface error-page" role="alert" aria-label="Failed" data-testid="no-such-copy">
+      <div className="error-card">
+        <p className="mono error-kind">NOT FOUND</p>
+        <h1 className="error-title">{title}</h1>
+        <p className="error-lead">
+          The registry holds no copy of <bdi className="mono">{id}</bdi> in <LayerLabel layer={layer} />
+          {version === '' ? '' : ' at version '}
+          {version !== '' && <bdi className="mono">{version}</bdi>} that you can read.
+        </p>
+        <div className="error-actions">
+          <a className="button primary" href={artifactHref(id)} data-testid="no-such-copy-served">
+            Show the copy you are served
+          </a>
+          <a className="button" href={domainHref('')}>
+            Back to catalog
+          </a>
+        </div>
+        <p className="mono error-code">registry.not_found</p>
+      </div>
+    </section>
   );
 }
 
@@ -731,7 +966,7 @@ function ArtifactRail({
         <dl className="rail-facts" data-testid="rail-provenance">
           <div className="rail-fact">
             <dt className="mono">layer</dt>
-            <dd>{layerName(artifact)}</dd>
+            <dd>{layerName(artifact) === '' ? 'unreported' : <BoundedValue text={layerName(artifact)} />}</dd>
           </div>
           <div className="rail-fact">
             <dt className="mono">visibility</dt>
@@ -886,11 +1121,11 @@ function ResourcePath({ name }: { name: string }) {
   );
 }
 
-/** layerName is the layer the artifact was served from. The field is absent
- * on a response that reports none, and the rail states that rather than
- * standing an empty value in the section. */
+/** layerName is the layer the artifact was served from, empty where the
+ * response reports none. The rail states that absence rather than standing an
+ * empty value in the section. */
 function layerName(artifact: LoadArtifactResponse): string {
-  return artifact.layer === undefined || artifact.layer === '' ? 'unreported' : artifact.layer;
+  return artifact.layer ?? '';
 }
 
 /** layerOf is the record for the layer the artifact was served from. The

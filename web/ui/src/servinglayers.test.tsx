@@ -1,0 +1,671 @@
+// The web UI's serving layers: the layer mark on search and domain rows, and
+// the artifact viewer's reads of one layer's copy. The cases drive the shell
+// through the UI's own API calls against a stubbed registry, as the Surfaces
+// cases do, and assert the requests the page sends as well as what it draws.
+//
+// Spec: §13.10, §4.2 (Layer-qualified references), §4.6 (Same-ID copies,
+// Layer-qualified reads), §7.2 (Load request), §7.3.1, §8.7
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { App } from './App';
+import { invalidateDomainReads } from './api';
+import { artifactHref, domainHref, searchHref } from './route';
+import type { SessionPosture } from './session';
+
+import './index.css';
+
+interface Stub {
+  status?: number;
+  body?: unknown;
+  /** hangs never answers, which is a read still in flight. */
+  hangs?: boolean;
+  /** rejects fails the way the browser fails a request that never reached
+   * the registry. */
+  rejects?: boolean;
+}
+
+interface Recorded {
+  url: string;
+  method: string;
+  body: string;
+}
+
+const requests: Recorded[] = [];
+
+/** stubRegistry installs the registry the page reads. A whole URL takes
+ * precedence over its path, which is how a read that names a layer is told
+ * apart from the bare read of the same ID. A path with no stub answers 404. */
+function stubRegistry(stubs: Record<string, Stub>): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      requests.push({ url, method, body: typeof init?.body === 'string' ? init.body : '' });
+      const stub = stubs[url] ??
+        stubs[url.split('?')[0]] ?? { status: 404, body: { code: 'registry.not_found', message: 'no stub' } };
+      if (stub.hangs === true) {
+        return new Promise<Response>(() => undefined);
+      }
+      if (stub.rejects === true) {
+        return Promise.reject(new TypeError('Failed to fetch'));
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(stub.body ?? {}), {
+          status: stub.status ?? 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }),
+  );
+}
+
+const posture: SessionPosture = {
+  identity_provider_configured: true,
+  public_mode: false,
+  browser_auth: { enabled: false },
+  layer_capabilities: { manage_any_layer: false },
+};
+
+const id = 'finance/ap/pay-invoice';
+const encodedID = 'finance%2Fap%2Fpay-invoice';
+
+/** loadURL is the load_artifact URL the page sends for a read of the ID, in
+ * the parameter order the client writes. */
+function loadURL(version = '', layer = ''): string {
+  const params = new URLSearchParams({ id });
+  if (version !== '') params.set('version', version);
+  if (layer !== '') params.set('layer', layer);
+  return `/v1/load_artifact?${params.toString()}`;
+}
+
+/** copyOf is a load_artifact answer for one layer's copy of the ID. */
+function copyOf(layer: string | undefined, version: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id,
+    type: 'skill',
+    version,
+    content_hash: `sha256:${version}`,
+    ...(layer === undefined ? {} : { layer }),
+    manifest_body: `# Pay invoice from ${layer ?? 'nowhere'} at ${version}\n`,
+    frontmatter: '---\nname: pay-invoice\n---\n',
+    ...extra,
+  };
+}
+
+const notFound: Stub = { status: 404, body: { code: 'registry.not_found', message: 'artifact not found' } };
+
+/** shellStubs are the reads every case's shell makes beside the viewer. */
+function shellStubs(): Record<string, Stub> {
+  return {
+    '/v1/ui/session': { body: posture },
+    '/v1/dependents': { body: { edges: [] } },
+    '/v1/layers': { body: { layers: [] } },
+    '/v1/overlap': overlapEmpty,
+    '/v1/usage': usageEmpty,
+  };
+}
+
+const overlapEmpty: Stub = {
+  body: { semantic_overlap: { state: 'off' }, diagnostics: [], counts: { error: 0, warning: 0, info: 0 } },
+};
+
+const usageEmpty: Stub = {
+  body: {
+    days: 30,
+    from: '2026-11-03',
+    to: '2026-12-02',
+    granularity: 'day',
+    totals: { loads: 0, syncs: 0, search_hits: 0, by_client: {}, by_harness: {} },
+    layers: [],
+    artifacts: [],
+    artifact_count: 0,
+    next_cursor: null,
+  },
+};
+
+function loads(): Recorded[] {
+  return requests.filter((r) => r.url.startsWith('/v1/load_artifact'));
+}
+
+function usageBodies(): Record<string, unknown>[] {
+  return requests
+    .filter((r) => r.url === '/v1/usage' && r.method === 'POST')
+    .map((r) => JSON.parse(r.body) as Record<string, unknown>);
+}
+
+/** overlapParams are the parameters of each overlap read of one artifact.
+ * The sidebar's count reads the whole report beside every page, and that
+ * read names no artifact. */
+function overlapParams(): URLSearchParams[] {
+  return requests
+    .filter((r) => r.url.startsWith('/v1/overlap'))
+    .map((r) => new URLSearchParams(r.url.split('?')[1] ?? ''))
+    .filter((params) => params.has('artifact'));
+}
+
+async function openViewer(href: string, stubs: Record<string, Stub>): Promise<HTMLElement> {
+  stubRegistry({ ...shellStubs(), ...stubs });
+  window.location.hash = href;
+  render(<App />);
+  return screen.findByLabelText('Artifact viewer');
+}
+
+function navigate(href: string): void {
+  act(() => {
+    window.location.hash = href;
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  });
+}
+
+beforeEach(() => {
+  invalidateDomainReads();
+  requests.length = 0;
+  Element.prototype.scrollIntoView = () => undefined;
+  window.location.hash = '#/';
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('the served-from line', () => {
+  it('names the serving layer and links each overridden layer in the order of overrides', async () => {
+    const viewer = await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('alice-personal', '1.3.0', { overrides: ['team-finance', 'org-defaults'] }) },
+    });
+    const line = await within(viewer).findByTestId('served-from');
+    expect(line.textContent).toBe('Served from alice-personal. Overrides team-finance, org-defaults.');
+    const links = within(line).getAllByRole('link');
+    expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['team-finance', '#/artifact/finance%2Fap%2Fpay-invoice@layer:team-finance'],
+      ['org-defaults', '#/artifact/finance%2Fap%2Fpay-invoice@layer:org-defaults'],
+    ]);
+    // A bare address makes no second read and draws no copy banner.
+    expect(loads().map((r) => r.url)).toEqual([loadURL()]);
+    expect(within(viewer).queryByTestId('copy-banner')).toBeNull();
+  });
+
+  it('draws the line only where overrides lists a layer', async () => {
+    const listed = await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('alice-personal', '1.3.0', { overrides: ['team-finance'] }) },
+    });
+    expect((await within(listed).findByTestId('served-from')).textContent).toBe(
+      'Served from alice-personal. Overrides team-finance.',
+    );
+
+    cleanup();
+    requests.length = 0;
+    const viewer = await openViewer(artifactHref(id), { [loadURL()]: { body: copyOf('alice-personal', '1.3.0') } });
+    await within(viewer).findByText('Pay invoice from alice-personal at 1.3.0');
+    expect(within(viewer).queryByTestId('served-from')).toBeNull();
+    // The rail still names the layer that served the copy.
+    expect(within(screen.getByTestId('rail-provenance')).getByText('alice-personal')).toBeTruthy();
+
+    cleanup();
+    requests.length = 0;
+    const empty = await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('alice-personal', '1.3.0', { overrides: [] }) },
+    });
+    await within(empty).findByText('Pay invoice from alice-personal at 1.3.0');
+    expect(within(empty).queryByTestId('served-from')).toBeNull();
+  });
+
+  // Rows an earlier release stored carry the empty layer, which has no
+  // layer-ref, so no address names that copy and it gets no link.
+  it('states a layer with an empty ID without a link', async () => {
+    const viewer = await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('', '1.0.0', { overrides: ['team-finance', ''] }) },
+    });
+    const line = await within(viewer).findByTestId('served-from');
+    expect(line.textContent).toBe('Served from a layer with no ID. Overrides team-finance, a layer with no ID.');
+    expect(within(line).getAllByRole('link')).toHaveLength(1);
+  });
+
+  it('escapes, isolates, and bounds the layer names it draws', async () => {
+    const long = 'L'.repeat(300);
+    const viewer = await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('‮evil', '1.0.0', { overrides: [long] }) },
+    });
+    const line = await within(viewer).findByTestId('served-from');
+    const runs = line.querySelectorAll('bdi');
+    expect(runs).toHaveLength(2);
+    expect(runs[0].textContent).toBe('\\u202eevil');
+    expect(runs[1].textContent).toHaveLength(96);
+    expect(runs[1].getAttribute('title')).toBe(long);
+    // The link still addresses the whole layer.
+    expect(within(line).getByRole('link').getAttribute('href')).toBe(artifactHref(id, '', long));
+  });
+});
+
+describe('the copy of a named layer', () => {
+  it('reads that layer without a session_id and learns the serving layer from a bare read', async () => {
+    const viewer = await openViewer(artifactHref(id, '', 'team-finance'), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '1.2.0') },
+      [loadURL()]: { body: copyOf('alice-personal', '1.3.0', { overrides: ['team-finance'] }) },
+    });
+    const banner = await within(viewer).findByTestId('copy-banner');
+    expect(banner.textContent).toBe(
+      'Reading the copy in team-finance.You are served the copy in alice-personal.Go to your copy',
+    );
+    expect(banner.getAttribute('role')).toBe('status');
+    expect(within(banner).getByRole('link', { name: 'Go to your copy' }).getAttribute('href')).toBe(
+      `#/artifact/${encodedID}`,
+    );
+    expect(within(viewer).getByText('Pay invoice from team-finance at 1.2.0')).toBeTruthy();
+    // The page reads the copy the address names, and the second read names
+    // neither a layer nor a version.
+    expect(loads().map((r) => r.url).sort()).toEqual([loadURL(), loadURL('', 'team-finance')].sort());
+    expect(loads().every((r) => !r.url.includes('session_id'))).toBe(true);
+    // The qualified response carries no overrides, so no served-from line is
+    // drawn on this page, though the bare read carried one.
+    expect(within(viewer).queryByTestId('served-from')).toBeNull();
+    expect(document.title).toBe('pay-invoice in ⁨team-finance⁩ · Podium');
+  });
+
+  it('draws no banner where the serving layer is the layer the address names', async () => {
+    const viewer = await openViewer(artifactHref(id, '', 'team-finance'), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '1.2.0') },
+      [loadURL()]: { body: copyOf('team-finance', '1.2.0', { overrides: ['org-defaults'] }) },
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 1.2.0');
+    await waitFor(() => {
+      expect(loads()).toHaveLength(2);
+    });
+    // Let the second read settle before asserting nothing was drawn for it.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(within(viewer).queryByTestId('copy-banner')).toBeNull();
+  });
+
+  it('draws no banner while the second read is pending', async () => {
+    const viewer = await openViewer(artifactHref(id, '', 'team-finance'), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '1.2.0') },
+      [loadURL()]: { hangs: true },
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 1.2.0');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(within(viewer).queryByTestId('copy-banner')).toBeNull();
+  });
+
+  it.each<[string, Stub]>([
+    ['fails', { status: 500, body: { code: 'registry.unavailable', message: 'down', retryable: true } }],
+    ['is refused', notFound],
+    ['never reaches the registry', { rejects: true }],
+    ['answers without a layer', { body: copyOf(undefined, '1.3.0') }],
+  ])('keeps the banner and its link where the second read %s', async (_, second) => {
+    const viewer = await openViewer(artifactHref(id, '', 'team-finance'), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '1.2.0') },
+      [loadURL()]: second,
+    });
+    const banner = await within(viewer).findByTestId('copy-banner');
+    expect(banner.textContent).toBe(
+      'Reading the copy in team-finance.The page could not determine which copy you are served.Go to your copy',
+    );
+    expect(within(banner).getByRole('link', { name: 'Go to your copy' }).getAttribute('href')).toBe(artifactHref(id));
+    // The banner is the only place the failure is presented, and the page
+    // shows the copy the address names.
+    expect(within(viewer).getByText('Pay invoice from team-finance at 1.2.0')).toBeTruthy();
+    expect(within(viewer).queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the version picker in the address layer', async () => {
+    const viewer = await openViewer(artifactHref(id, '', 'team-finance'), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '2.0.0') },
+      [loadURL('1.0.0', 'team-finance')]: { body: copyOf('team-finance', '1.0.0') },
+      [loadURL()]: { body: copyOf('alice-personal', '3.0.0') },
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 2.0.0');
+    fireEvent.click(within(viewer).getByRole('button', { name: /^Version / }));
+    fireEvent.change(within(viewer).getByLabelText('Version'), { target: { value: '1.0.0' } });
+    fireEvent.click(within(viewer).getByRole('button', { name: 'View' }));
+    expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance@1.0.0`);
+    const notice = await within(viewer).findByTestId('older-version');
+    // The latest version is that layer's, not the 3.0.0 the reader is served.
+    expect(within(notice).getByRole('button', { name: 'Go to v2.0.0' })).toBeTruthy();
+    expect(loads().map((r) => r.url)).toContain(loadURL('1.0.0', 'team-finance'));
+    fireEvent.click(within(notice).getByRole('button', { name: 'Go to v2.0.0' }));
+    expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance`);
+  });
+
+  it('reads the latest version of a pinned copy in that layer', async () => {
+    const viewer = await openViewer(artifactHref(id, '1.0.0', 'team-finance'), {
+      [loadURL('1.0.0', 'team-finance')]: { body: copyOf('team-finance', '1.0.0') },
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '2.0.0') },
+      [loadURL()]: { body: copyOf('alice-personal', '3.0.0') },
+    });
+    const notice = await within(viewer).findByTestId('older-version');
+    expect(notice.textContent).toContain('Viewing v1.0.0');
+    expect(within(notice).getByRole('button', { name: 'Go to v2.0.0' })).toBeTruthy();
+    expect(loads().map((r) => r.url)).toContain(loadURL('', 'team-finance'));
+    // The refusal page's way back keeps the layer as well.
+    fireEvent.click(within(notice).getByRole('button', { name: 'Go to v2.0.0' }));
+    expect(window.location.hash).toBe(artifactHref(id, '', 'team-finance'));
+  });
+
+  // The viewer survives the move from one copy to another, so a latest
+  // version remembered for the served copy would mark another layer's copy
+  // as an older one.
+  it('keys the latest version by layer', async () => {
+    const viewer = await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('alice-personal', '3.0.0', { overrides: ['team-finance'] }) },
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '2.0.0') },
+      [loadURL('2.0.0', 'team-finance')]: { body: copyOf('team-finance', '2.0.0') },
+    });
+    await within(viewer).findByText('Pay invoice from alice-personal at 3.0.0');
+    const link = within(within(viewer).getByTestId('served-from')).getByRole('link', { name: 'team-finance' });
+    expect(link.getAttribute('href')).toBe(artifactHref(id, '', 'team-finance'));
+    // The pinned version is the latest of that layer, so the page is not an
+    // older version, although the copy the reader left was at 3.0.0.
+    navigate(artifactHref(id, '2.0.0', 'team-finance'));
+    // The page is drawn anew for the other copy, so it is found again.
+    await screen.findByText('Pay invoice from team-finance at 2.0.0');
+    await screen.findByTestId('copy-banner');
+    await waitFor(() => {
+      expect(loads().map((r) => r.url)).toContain(loadURL('', 'team-finance'));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(screen.queryByTestId('older-version')).toBeNull();
+  });
+});
+
+describe('no such copy', () => {
+  /** noSuchCopy opens an address whose layer read the registry answers with
+   * `answer`, beside a second read that answers `second`, and returns what
+   * the page drew in place of the artifact and the document title. */
+  async function noSuchCopy(href: string, answer: Stub, second: Stub): Promise<[string, string]> {
+    stubRegistry({
+      ...shellStubs(),
+      '/v1/load_artifact': answer,
+      [loadURL()]: second,
+    });
+    window.location.hash = href;
+    render(<App />);
+    const message = await screen.findByTestId('no-such-copy');
+    await waitFor(() => {
+      expect(loads().some((r) => r.url === loadURL())).toBe(true);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const drawn: [string, string] = [screen.getByLabelText('Failed').outerHTML, document.title];
+    expect(message.isConnected).toBe(true);
+    cleanup();
+    requests.length = 0;
+    return drawn;
+  }
+
+  it('draws one message from the address alone for a hidden and a missing layer', async () => {
+    const href = artifactHref(id, '', 'alice-personal');
+    const hidden = await noSuchCopy(
+      href,
+      { status: 404, body: { code: 'registry.not_found', message: 'layer hidden', suggested_action: 'ask alice' } },
+      { body: copyOf('team-finance', '1.2.0') },
+    );
+    const missing = await noSuchCopy(
+      href,
+      { status: 404, body: { code: 'registry.not_found', message: 'no such layer', retryable: true } },
+      { status: 500, body: { code: 'registry.unavailable', message: 'down' } },
+    );
+    const refused = await noSuchCopy(
+      href,
+      { status: 403, body: { code: 'auth.forbidden', message: 'not yours' } },
+      { body: copyOf('alice-personal', '1.3.0') },
+    );
+    expect(missing).toEqual(hidden);
+    expect(refused).toEqual(hidden);
+    expect(hidden[1]).toBe('No such copy · Podium');
+    const page = document.createElement('div');
+    page.innerHTML = hidden[0];
+    expect(page.querySelector('h1')?.textContent).toBe('No such copy');
+    expect(page.querySelector('.error-lead')?.textContent).toBe(
+      'The registry holds no copy of finance/ap/pay-invoice in alice-personal that you can read.',
+    );
+    expect(page.querySelector('[data-testid="no-such-copy-served"]')?.getAttribute('href')).toBe(artifactHref(id));
+    expect(page.textContent).not.toContain('layer hidden');
+    expect(page.textContent).not.toContain('ask alice');
+  });
+
+  it('names the version where the address names one', async () => {
+    const [drawn] = await noSuchCopy(artifactHref(id, '9.9.9', 'team-finance'), notFound, { body: copyOf('alice-personal', '1.3.0') });
+    const page = document.createElement('div');
+    page.innerHTML = drawn;
+    expect(page.querySelector('.error-lead')?.textContent).toBe(
+      'The registry holds no copy of finance/ap/pay-invoice in team-finance at version 9.9.9 that you can read.',
+    );
+
+    // An address that names no layer keeps the page it had.
+    stubRegistry({ ...shellStubs(), [loadURL('9.9.9')]: notFound, [loadURL()]: { body: copyOf('alice-personal', '3.0.0') } });
+    window.location.hash = artifactHref(id, '9.9.9');
+    render(<App />);
+    const failed = await screen.findByTestId('artifact-failed');
+    expect(failed.querySelector('h1')?.textContent).toBe('No such version');
+    expect(screen.queryByTestId('no-such-copy')).toBeNull();
+  });
+
+  it('keeps a held copy of the same layer and states that the registry did not serve the copy', async () => {
+    const viewer = await openViewer(artifactHref(id, '', 'team-finance'), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '2.0.0') },
+      [loadURL('9.9.9', 'team-finance')]: { status: 404, body: { code: 'registry.not_found', message: 'layer hidden' } },
+      [loadURL()]: { body: copyOf('team-finance', '2.0.0') },
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 2.0.0');
+    navigate(artifactHref(id, '9.9.9', 'team-finance'));
+    const refusal = await within(viewer).findByTestId('copy-refused');
+    expect(within(refusal).getByText(/did not serve/).textContent).toBe(
+      'The registry did not serve the copy in team-finance at version 9.9.9.',
+    );
+    expect(refusal.textContent).toContain('Still showing version 2.0.0.');
+    expect(refusal.textContent).not.toContain('layer hidden');
+    expect(within(viewer).getByText('Pay invoice from team-finance at 2.0.0')).toBeTruthy();
+    expect(screen.queryByTestId('no-such-copy')).toBeNull();
+    fireEvent.click(within(refusal).getByRole('button', { name: 'Show latest' }));
+    expect(window.location.hash).toBe(artifactHref(id, '', 'team-finance'));
+  });
+
+  // The page held the served copy, which is that layer's copy, so it already
+  // shows that layer's copy of the ID when the read naming the layer is
+  // answered with not-found.
+  it('keeps a held copy of that layer that a bare read brought', async () => {
+    const viewer = await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('team-finance', '2.0.0') },
+      [loadURL('', 'team-finance')]: notFound,
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 2.0.0');
+    navigate(artifactHref(id, '', 'team-finance'));
+    const refusal = await within(viewer).findByTestId('copy-refused');
+    expect(within(refusal).getByText(/did not serve/).textContent).toBe(
+      'The registry did not serve the copy in team-finance.',
+    );
+    expect(screen.queryByTestId('no-such-copy')).toBeNull();
+  });
+
+  it('replaces a held copy of another layer with the message', async () => {
+    const viewer = await openViewer(artifactHref(id, '', 'team-finance'), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '2.0.0') },
+      [loadURL('', 'org-defaults')]: notFound,
+      [loadURL()]: { body: copyOf('alice-personal', '3.0.0') },
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 2.0.0');
+    navigate(artifactHref(id, '', 'org-defaults'));
+    const message = await screen.findByTestId('no-such-copy');
+    expect(message.textContent).toContain('in org-defaults that you can read.');
+    expect(screen.queryByText('Pay invoice from team-finance at 2.0.0')).toBeNull();
+  });
+
+});
+
+describe('the figures of the copy on screen', () => {
+  it('reads the overlap and the usage of the named layer on an address that names one', async () => {
+    const viewer = await openViewer(artifactHref(id, '', 'team-finance'), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '1.2.0') },
+      [loadURL()]: { body: copyOf('alice-personal', '1.3.0') },
+      '/v1/overlap': overlapEmpty,
+      '/v1/usage': usageEmpty,
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 1.2.0');
+    await waitFor(() => {
+      expect(overlapParams()).toHaveLength(1);
+      expect(usageBodies()).toHaveLength(1);
+    });
+    expect(Object.fromEntries(overlapParams()[0])).toEqual({ artifact: id, layer: 'team-finance' });
+    expect(usageBodies()[0]).toMatchObject({ artifacts: [id], copy_layer: 'team-finance' });
+    expect(usageBodies()[0]).not.toHaveProperty('layers');
+  });
+
+  it('reads the overlap without a layer and the usage of the served layer on a bare address', async () => {
+    const viewer = await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('alice-personal', '1.3.0', { overrides: ['team-finance'] }) },
+      '/v1/overlap': overlapEmpty,
+      '/v1/usage': usageEmpty,
+    });
+    await within(viewer).findByText('Pay invoice from alice-personal at 1.3.0');
+    await waitFor(() => {
+      expect(usageBodies()).toHaveLength(1);
+    });
+    expect(Object.fromEntries(overlapParams()[0])).toEqual({ artifact: id });
+    expect(usageBodies()[0]).toMatchObject({ artifacts: [id], copy_layer: 'alice-personal' });
+
+    // A response without a layer reads the usage without copy_layer.
+    cleanup();
+    requests.length = 0;
+    const unlayered = await openViewer(artifactHref(id), { [loadURL()]: { body: copyOf(undefined, '1.3.0') } });
+    await within(unlayered).findByText('Pay invoice from nowhere at 1.3.0');
+    await waitFor(() => {
+      expect(usageBodies()).toHaveLength(1);
+    });
+    expect(usageBodies()[0]).not.toHaveProperty('copy_layer');
+    expect(usageBodies()[0]).toMatchObject({ artifacts: [id] });
+  });
+
+  it('reads no usage on a bare address until the page response arrives', async () => {
+    stubRegistry({ ...shellStubs(), [loadURL()]: { hangs: true }, '/v1/overlap': overlapEmpty, '/v1/usage': usageEmpty });
+    window.location.hash = artifactHref(id);
+    render(<App />);
+    await screen.findByText('Loading the artifact.');
+    await waitFor(() => {
+      expect(overlapParams()).toHaveLength(1);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(usageBodies()).toHaveLength(0);
+  });
+
+});
+
+describe('the layer mark', () => {
+  it('names the serving layer on a search row and on no row without one', async () => {
+    stubRegistry({
+      '/v1/ui/session': { body: posture },
+      '/v1/search_artifacts': {
+        body: {
+          total_matched: 2,
+          results: [
+            { id, type: 'skill', version: '1.3.0', layer: 'alice-personal', score: 2 },
+            { id: 'finance/ap/match-po', type: 'skill', version: '2.0.1', score: 1 },
+          ],
+        },
+      },
+      '/v1/usage': usageEmpty,
+    });
+    window.location.hash = searchHref('pay invoice');
+    render(<App />);
+    const surface = await screen.findByLabelText('Search');
+    const marks = await within(surface).findAllByTestId('row-layer');
+    expect(marks.map((mark) => mark.textContent)).toEqual(['from alice-personal']);
+    const rows = within(surface).getAllByRole('listitem').filter((row) => row.classList.contains('artifact-row'));
+    expect(within(rows[1]).queryByTestId('row-layer')).toBeNull();
+    // The row's link opens the copy the reader is served, which is the copy
+    // the mark names.
+    expect(within(rows[0]).getByRole('link', { name: id }).getAttribute('href')).toBe(artifactHref(id));
+    // The search rows read the usage without copy_layer.
+    await waitFor(() => {
+      expect(usageBodies().length).toBeGreaterThan(0);
+    });
+    expect(usageBodies().every((body) => !('copy_layer' in body))).toBe(true);
+  });
+
+  it('names the serving layer on a domain listing row', async () => {
+    stubRegistry({
+      '/v1/ui/session': { body: posture },
+      '/v1/load_domain': {
+        body: {
+          path: 'finance/ap',
+          subdomains: [],
+          notable: [
+            { id, type: 'skill', version: '1.3.0', layer: 'alice-personal' },
+            { id: 'finance/ap/match-po', type: 'skill', version: '2.0.1' },
+          ],
+        },
+      },
+      '/v1/usage': usageEmpty,
+    });
+    window.location.hash = domainHref('finance/ap');
+    render(<App />);
+    const browser = await screen.findByLabelText('Domain browser');
+    const marks = await within(browser).findAllByTestId('row-layer');
+    expect(marks.map((mark) => mark.textContent)).toEqual(['from alice-personal']);
+    await waitFor(() => {
+      expect(usageBodies().length).toBeGreaterThan(0);
+    });
+    expect(usageBodies().every((body) => !('copy_layer' in body))).toBe(true);
+  });
+
+  it('names the serving layer on a row of the compact domain table and on a curated row above it', async () => {
+    stubRegistry({
+      '/v1/ui/session': { body: posture },
+      '/v1/load_domain': {
+        body: {
+          path: 'platform',
+          subdomains: Array.from({ length: 24 }, (_, i) => ({ path: `platform/d${String(i)}`, name: `d${String(i)}` })),
+          notable: [
+            { id: 'platform/deploy', type: 'skill', version: '2.0.0', source: 'featured', layer: 'org-defaults' },
+            { id: 'platform/lint', type: 'rule', version: '1.0.0', layer: 'team-platform' },
+            { id: 'platform/triage', type: 'skill', version: '1.0.0' },
+          ],
+        },
+      },
+      '/v1/usage': usageEmpty,
+    });
+    window.location.hash = domainHref('platform');
+    render(<App />);
+    const browser = await screen.findByLabelText('Domain browser');
+    const table = within(browser).getByRole('table', { name: 'Artifacts' });
+    const rows = within(table).getAllByRole('row').slice(1);
+    const lint = rows.find((row) => row.textContent?.includes('lint'));
+    const triage = rows.find((row) => row.textContent?.includes('triage'));
+    expect(lint && within(lint).getByTestId('row-layer').textContent).toBe('from team-platform');
+    expect(triage && within(triage).queryByTestId('row-layer')).toBeNull();
+    const picks = within(browser).getByRole('list', { name: 'Curated artifacts' });
+    expect(within(picks).getByTestId('row-layer').textContent).toBe('from org-defaults');
+  });
+
+  it('escapes, isolates, and bounds the layer name', async () => {
+    const long = `${'a'.repeat(200)}‮`;
+    stubRegistry({
+      '/v1/ui/session': { body: posture },
+      '/v1/search_artifacts': {
+        body: { total_matched: 1, results: [{ id, type: 'skill', version: '1.3.0', layer: long, score: 1 }] },
+      },
+      '/v1/usage': usageEmpty,
+    });
+    window.location.hash = searchHref('pay');
+    render(<App />);
+    const mark = await screen.findByTestId('row-layer');
+    const run = mark.querySelector('bdi');
+    expect(run).not.toBeNull();
+    expect(Array.from(run?.textContent ?? '')).toHaveLength(96);
+    expect(run?.textContent).toMatch(/\\u202e$/);
+    expect(run?.textContent).not.toContain('‮');
+    expect(run?.getAttribute('title')).toBe(`${'a'.repeat(200)}\\u202e`);
+  });
+});

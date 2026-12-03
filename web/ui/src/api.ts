@@ -276,6 +276,10 @@ export interface ArtifactDescriptor {
    * latest version, on a search result and on a `load_domain` notable entry,
    * and absent for `not_evaluated`. A row draws it and verifies nothing. */
   attestation_outcome?: AttestationOutcome;
+  /** layer is the reader's serving layer of the artifact on a search result
+   * and on a `load_domain` notable entry (§4.6 *Same-ID copies*), and absent
+   * on a row that an earlier release stored with no layer. */
+  layer?: string;
 }
 
 export interface LoadDomainResponse {
@@ -308,7 +312,14 @@ export interface LoadArtifactResponse {
   manifest_body: string;
   frontmatter: string;
   skill_raw?: string;
+  /** layer is the layer whose copy the response serves: the reader's serving
+   * layer on a read that names no layer, and the named layer on one that
+   * names it. */
   layer?: string;
+  /** overrides lists the visible layers below the serving one that hold the
+   * ID, highest first (§4.6 *Same-ID copies*). It is absent when there are
+   * none and on every read that names a layer (§7.2). */
+  overrides?: string[];
   sensitivity?: string;
   resources?: Record<string, string>;
   resources_base64?: boolean;
@@ -622,8 +633,16 @@ export async function catalogArtifactIDs(scope: string): Promise<string[]> {
   return body.ids ?? [];
 }
 
-export function loadArtifact(id: string, version?: string): Promise<LoadArtifactResponse> {
-  return request<LoadArtifactResponse>(paths.loadArtifact + query({ id, version }));
+/** loadArtifact reads an artifact, at the version named or the latest one,
+ * in the copy of the layer named or of the reader's serving layer. The layer
+ * goes in the `layer` parameter as its raw ID in ordinary query encoding,
+ * which is not the layer-ref form an address writes. The read sends no
+ * `session_id`, so a read that names no layer serves the copy the reader is
+ * served now (§4.6 *Same-ID copies*).
+ *
+ * Spec: §7.2 (Load request), §13.10 */
+export function loadArtifact(id: string, version?: string, layer?: string): Promise<LoadArtifactResponse> {
+  return request<LoadArtifactResponse>(paths.loadArtifact + query({ id, version, layer }));
 }
 
 /** loadAttestation reads one stored bundle through the §7.3.5 bundle read
@@ -692,12 +711,16 @@ export interface OverlapReport {
   counts: { error: number; warning: number; info: number };
 }
 
-/** OverlapQuery holds the report's two optional parameters. An absent
- * threshold leaves the registry's configured one in force, and an absent
- * artifact reads the whole catalog the caller can see. */
+/** OverlapQuery holds the report's optional parameters. An absent threshold
+ * leaves the registry's configured one in force, an absent artifact reads the
+ * whole catalog the caller can see, and an absent layer reads the copy that
+ * serves the caller. */
 export interface OverlapQuery {
   threshold?: number;
   artifact?: string;
+  /** layer, sent only with `artifact`, reads the overlap of that layer's
+   * copy of the artifact in place of the copy that serves the caller. */
+  layer?: string;
 }
 
 /** overlapReport reads the §7.3.1 catalog overlap report with the caller's
@@ -715,6 +738,7 @@ export async function overlapReport(params: OverlapQuery = {}): Promise<OverlapR
         // the registry as 0.8500000000000001.
         threshold: params.threshold === undefined ? undefined : params.threshold.toFixed(2),
         artifact: params.artifact,
+        layer: params.artifact === undefined ? undefined : params.layer,
       }),
   );
   return {
@@ -783,6 +807,9 @@ export interface UsageQuery {
   granularity?: 'none' | 'day' | 'week' | 'month';
   layers?: string[];
   artifacts?: string[];
+  /** copy_layer, sent with exactly one artifact and without layers, counts
+   * the uses of that layer's copy of the artifact alone (§8.7). */
+  copy_layer?: string;
   types?: string[];
   query?: string;
   sort?: 'loads' | 'syncs' | 'search_hits' | 'last_loaded';
