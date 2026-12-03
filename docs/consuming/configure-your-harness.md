@@ -442,8 +442,9 @@ hand.
 
 When neither the argument nor the variable is set, `load_artifact` returns the
 manifest body and writes no file. The recipes in the
-[harness reference](#harness-reference) omit the variable, so add it to the
-entry when the agent needs the bundled files on disk.
+[harness reference](#harness-reference) set the variable to the workspace,
+where the harness reads its files. Remove it from the entry when the agent
+needs only the manifest body.
 
 ### Environment variables
 
@@ -517,14 +518,19 @@ root or to the user-level `~/.claude.json`. `claude mcp add` writes either file.
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "claude-code",
+        "PODIUM_MATERIALIZE_ROOT": "<absolute path to the workspace>",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<registry public key, base64>",
-        "PODIUM_OVERLAY_PATH": "${WORKSPACE}/.podium/overlay/"
+        "PODIUM_OVERLAY_PATH": "<absolute path to the workspace>/.podium/overlay/"
       }
     }
   }
 }
 ```
+
+Claude Code sets `CLAUDE_PROJECT_DIR` in the server's environment rather than in
+its own, so a `${CLAUDE_PROJECT_DIR}` reference in the `env` block does not
+expand to the project root. Write the workspace's absolute path instead.
 
 **Workspace sync.**
 
@@ -659,6 +665,7 @@ published Claude marketplace.
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "cursor",
+        "PODIUM_MATERIALIZE_ROOT": "${workspaceFolder}",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<registry public key, base64>"
       }
@@ -666,6 +673,10 @@ published Claude marketplace.
   }
 }
 ```
+
+Cursor replaces `${workspaceFolder}` with the project root, the folder that
+holds `.cursor/mcp.json`. In the user-level `~/.cursor/mcp.json`, write the
+workspace's absolute path instead.
 
 **Workspace sync.**
 
@@ -729,6 +740,7 @@ dashboard.
       "environment": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "opencode",
+        "PODIUM_MATERIALIZE_ROOT": ".",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<registry public key, base64>"
       }
@@ -736,6 +748,10 @@ dashboard.
   }
 }
 ```
+
+OpenCode starts a local MCP server in the workspace unless the entry sets `cwd`,
+and a relative `PODIUM_MATERIALIZE_ROOT` resolves against that directory, so `.`
+names the workspace.
 
 **Workspace sync.**
 
@@ -777,7 +793,8 @@ git-repo distribution.
 **MCP server.** Configure the entry according to OpenAI Codex's MCP config
 conventions. The environment-variable contract is the same as for the other
 harnesses, including `PODIUM_SIGNATURE_PROVIDER` and
-`PODIUM_SIGNATURE_VERIFY_KEY`. Pass `PODIUM_HARNESS=codex`.
+`PODIUM_SIGNATURE_VERIFY_KEY`. Pass `PODIUM_HARNESS=codex`, and set
+`PODIUM_MATERIALIZE_ROOT` to the workspace's absolute path.
 
 **Workspace sync.**
 
@@ -833,7 +850,8 @@ Install it with `codex plugin marketplace add owner/repo`.
 
 **MCP server.** Configure the entry according to the Gemini CLI's MCP config
 conventions. Pass `PODIUM_HARNESS=gemini`, and set `PODIUM_SIGNATURE_PROVIDER`
-and `PODIUM_SIGNATURE_VERIFY_KEY` as the other recipes do.
+and `PODIUM_SIGNATURE_VERIFY_KEY` as the other recipes do. Set
+`PODIUM_MATERIALIZE_ROOT` to the workspace's absolute path.
 
 **Workspace sync.**
 
@@ -930,6 +948,7 @@ mcp_servers:
     env:
       PODIUM_REGISTRY: https://podium.acme.com
       PODIUM_HARNESS: hermes
+      PODIUM_MATERIALIZE_ROOT: "<absolute path to the workspace>"
       PODIUM_SIGNATURE_PROVIDER: registry-managed
       PODIUM_SIGNATURE_VERIFY_KEY: "<registry public key, base64>"
 ```
@@ -988,6 +1007,7 @@ also use `none`.
       "env": {
         "PODIUM_REGISTRY": "https://podium.acme.com",
         "PODIUM_HARNESS": "none",
+        "PODIUM_MATERIALIZE_ROOT": "<absolute path to the workspace>",
         "PODIUM_SIGNATURE_PROVIDER": "registry-managed",
         "PODIUM_SIGNATURE_VERIFY_KEY": "<registry public key, base64>"
       }
