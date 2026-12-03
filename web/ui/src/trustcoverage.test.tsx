@@ -470,6 +470,29 @@ describe('the outcome mark on a search result', () => {
     expect(tip.hasAttribute('data-open')).toBe(true);
   });
 
+  // A touch on a mark that turns into a scroll is cancelled, and no click
+  // follows it. The next keyboard press is a keyboard press, which only opens
+  // the tooltip, rather than the end of that touch.
+  it('takes a keyboard press after a cancelled touch for a keyboard press', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'ops/hooks/rotate-keys' });
+    const anchor = within(rowOf('ops/hooks/rotate-keys')).getByTestId('row-outcome');
+    const mark = within(anchor).getByRole('button');
+    const tip = within(anchor).getByRole('tooltip', { hidden: true });
+    act(() => {
+      mark.focus();
+    });
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    fireEvent.pointerDown(mark, { pointerType: 'touch' });
+    fireEvent.pointerCancel(mark, { pointerType: 'touch' });
+    fireEvent.keyDown(mark, { key: 'Enter' });
+    fireEvent.click(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    fireEvent.click(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+  });
+
   // An Escape is the reader's own dismissal, so a hover of the mark that
   // still holds the focus does not undo it.
   it('keeps a tooltip closed by Escape closed on the next hover while its mark holds the focus', async () => {

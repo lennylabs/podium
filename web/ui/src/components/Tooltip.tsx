@@ -255,6 +255,13 @@ export function TooltipButton({
           pointer.current = event.pointerType;
           openAtDown.current = open;
         }}
+        // A touch that turns into a scroll is cancelled and no click follows,
+        // so the press it began is forgotten; otherwise the next keyboard
+        // press would be taken for that touch and toggle the tooltip.
+        onPointerCancel={() => {
+          pointer.current = '';
+          openAtDown.current = null;
+        }}
         onClick={press}
         onFocus={() => {
           setFocused(true);
