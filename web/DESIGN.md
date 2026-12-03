@@ -310,10 +310,12 @@ soft-deleted, and one with no version meeting the pin with the same
 address alone, and the second read changes none of it (§4.6 *What a caller
 learns about other layers*). A page that already shows that layer's copy keeps
 it and states that the registry did not serve the copy the address names. A
-control that leads to the latest version drops the pin, so on a page held
+control that leads to the latest version drops the pin, and on a page held
 under an address that names no version, whether it names a layer or not, the
-refusal banner and the older-version notice offer none: the address on screen
-is already the latest version's address. The
+address on screen is already the latest version's address. There the refusal
+banner offers no such control, and the older-version notice offers "Load the
+latest version", which issues the read of the address on screen again, so the
+notice keeps a control that opens the latest version as §13.10 asks. The
 Similarity tab and the rail's usage figures read the copy on the page: the
 overlap report with `layer` where the address names one, and the usage report
 with `copy_layer` set to the address's layer or to the layer of the response

@@ -24,8 +24,10 @@ interface Stub {
   /** rejects fails the way the browser fails a request that never reached
    * the registry. */
   rejects?: boolean;
-  /** later answers every call after the first, which is a registry whose
-   * answer changed between two reads of one URL. */
+  /** later answers the next call after this stub answered once, and its own
+   * later the call after that, so a chain states a registry whose answer to
+   * one URL changes from read to read. The last stub of the chain answers
+   * every remaining call. */
   later?: Stub;
 }
 
@@ -50,7 +52,10 @@ function stubRegistry(stubs: Record<string, Stub>): void {
       const listed = stubs[url] ??
         stubs[url.split('?')[0]] ?? { status: 404, body: { code: 'registry.not_found', message: 'no stub' } };
       const calls = requests.filter((r) => r.url === url).length;
-      const stub = calls > 1 && listed.later !== undefined ? listed.later : listed;
+      let stub = listed;
+      for (let call = 1; call < calls && stub.later !== undefined; call++) {
+        stub = stub.later;
+      }
       if (stub.hangs === true) {
         return new Promise<Response>(() => undefined);
       }
@@ -732,10 +737,10 @@ describe('a held page', () => {
     expect(within(viewer).queryByTestId('served-from')).toBeNull();
   });
 
-  it('states an older held version without a control under a layer address that names no version', async () => {
+  it('offers the read of the latest version on a held page under a layer address that names no version', async () => {
     const viewer = await openViewer(artifactHref(id, '1.0.0', 'multi'), {
       [loadURL('1.0.0', 'multi')]: { body: copyOf('multi', '1.0.0') },
-      [loadURL('', 'multi')]: { body: copyOf('multi', '2.0.0'), later: notFound },
+      [loadURL('', 'multi')]: { body: copyOf('multi', '2.0.0'), later: { ...notFound, later: { body: copyOf('multi', '2.0.0') } } },
       [loadURL()]: { body: copyOf('team-finance', '3.0.0') },
     });
     const notice = await within(viewer).findByTestId('older-version');
@@ -744,15 +749,28 @@ describe('a held page', () => {
     await within(viewer).findByTestId('copy-refused');
     const held = within(viewer).getByTestId('older-version');
     expect(held.textContent).toContain('Viewing v1.0.0');
-    expect(within(held).queryByRole('button')).toBeNull();
+    // The address names no version, so the control that leads to the latest
+    // version reads the address on screen again rather than writing it.
+    expect(within(held).queryByRole('button', { name: /^Go to/ })).toBeNull();
+    const reads = loads().filter((r) => r.url === loadURL('', 'multi')).length;
+    fireEvent.click(within(held).getByRole('button', { name: 'Load the latest version' }));
+    await within(viewer).findByText('Pay invoice from multi at 2.0.0');
+    expect(loads().filter((r) => r.url === loadURL('', 'multi'))).toHaveLength(reads + 1);
+    expect(window.location.hash).toBe(artifactHref(id, '', 'multi'));
+    expect(within(viewer).queryByTestId('older-version')).toBeNull();
+    expect(within(viewer).queryByTestId('copy-refused')).toBeNull();
   });
 
-  it('states an older held version without a control under a bare address whose read failed', async () => {
+  it('offers the read of the latest version on a held page under a bare address whose read failed', async () => {
     const viewer = await openViewer(artifactHref(id, '1.0.0'), {
       [loadURL('1.0.0')]: { body: copyOf('team-finance', '1.0.0') },
       [loadURL()]: {
         body: copyOf('team-finance', '2.0.0'),
-        later: { status: 503, body: { code: 'registry.unavailable', message: 'down', retryable: true } },
+        later: {
+          status: 503,
+          body: { code: 'registry.unavailable', message: 'down', retryable: true },
+          later: { body: copyOf('team-finance', '2.0.0') },
+        },
       },
     });
     const notice = await within(viewer).findByTestId('older-version');
@@ -761,6 +779,17 @@ describe('a held page', () => {
     await within(viewer).findByTestId('version-refused');
     const held = within(viewer).getByTestId('older-version');
     expect(held.textContent).toContain('Viewing v1.0.0');
-    expect(within(held).queryByRole('button')).toBeNull();
+    expect(within(held).queryByRole('button', { name: /^Go to/ })).toBeNull();
+    const reads = loads().filter((r) => r.url === loadURL()).length;
+    fireEvent.click(within(held).getByRole('button', { name: 'Load the latest version' }));
+    await within(viewer).findByText('Pay invoice from team-finance at 2.0.0');
+    expect(loads().filter((r) => r.url === loadURL())).toHaveLength(reads + 1);
+    expect(window.location.hash).toBe(artifactHref(id));
+    expect(within(viewer).queryByTestId('older-version')).toBeNull();
+    expect(within(viewer).queryByTestId('version-refused')).toBeNull();
+    // The control removed itself, so the version control takes the focus.
+    await waitFor(() => {
+      expect(document.activeElement).toBe(within(viewer).getByRole('button', { name: /^Version / }));
+    });
   });
 });

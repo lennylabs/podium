@@ -426,12 +426,24 @@ export function ArtifactViewer({
             <span className="quiet">— not the latest.</span>
             {/* The way to the latest version drops the pin. A page that holds
                 an older answer under an address that names no version is
-                already on that address, whose read the registry refused, so
-                the notice states the fact and offers no control that would
-                write the address on screen and change nothing. */}
-            {viewing !== '' && (
+                already on the latest version's address, whose read the
+                registry refused or did not answer, so writing that address
+                would change nothing. There the control issues that read again,
+                which is the read of the latest version (§13.10). */}
+            {viewing !== '' ? (
               <button type="button" className="version-notice-latest" onClick={showLatest}>
                 Go to {formatVersion(latest)}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="version-notice-latest"
+                onClick={() => {
+                  returnFocus();
+                  retry();
+                }}
+              >
+                Load the latest version
               </button>
             )}
           </div>
