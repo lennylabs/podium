@@ -782,11 +782,44 @@ func sameRegistration(held, read time.Time) bool {
 //
 // Spec: §7.3.1 (Writes on an unregistered layer)
 func (s *Memory) putLiveLayerLocked(cfg LayerConfig) {
-	cfg.DeletedAt = nil
 	// Spec: §7.3.1 (Declared layers) — only a registration writes the
 	// declared marker.
 	cfg.Declared = s.layers[layerKey(cfg.TenantID, cfg.ID)].Declared
+	s.putHeldLayerLocked(cfg)
+}
+
+// putHeldLayerLocked stores cfg over a live row, keeps that row live
+// whatever tombstone cfg carries, and keeps its registration time and ingest
+// record: a write of a live row acts on the registration it read, and only a
+// cycle that holds the layer's claim records the last ingested reference and
+// time. The caller holds s.mu and has checked that the row is live.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer, Removed artifacts)
+func (s *Memory) putHeldLayerLocked(cfg LayerConfig) {
+	held := s.layers[layerKey(cfg.TenantID, cfg.ID)]
+	cfg.DeletedAt = nil
+	cfg.CreatedAt = held.CreatedAt
+	cfg.LastIngestedRef, cfg.LastIngestedAt = held.LastIngestedRef, held.LastIngestedAt
 	s.putLayerLocked(cfg)
+}
+
+// PutDeclaredLayerConfig writes the start's declaration over the live row of
+// a declared layer, the declared marker included, and keeps the row's
+// registration time and ingest record, under the store lock.
+//
+// Spec: §7.3.1 (Declared layers)
+func (s *Memory) PutDeclaredLayerConfig(_ context.Context, cfg LayerConfig) error {
+	cfg, err := storedLayerForm(cfg)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if held, ok := s.layers[layerKey(cfg.TenantID, cfg.ID)]; !ok || held.DeletedAt != nil {
+		return ErrNotFound
+	}
+	s.putHeldLayerLocked(cfg)
+	return nil
 }
 
 // GetLayerConfig returns the layer or ErrNotFound.

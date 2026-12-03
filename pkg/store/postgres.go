@@ -1775,6 +1775,12 @@ func (p *Postgres) PutLayerConfigKeepingVisibility(ctx context.Context, cfg Laye
 	return p.writeLiveLayer(ctx, cfg, layerKeepVisibilityAssignments, nil)
 }
 
+// PutDeclaredLayerConfig writes the start's declaration over the live row of
+// a declared layer and keeps the row's registration time and ingest record.
+func (p *Postgres) PutDeclaredLayerConfig(ctx context.Context, cfg LayerConfig) error {
+	return p.writeLiveRow(ctx, cfg, layerDeclaredStartAssignments, nil)
+}
+
 // writeLiveLayer writes cfg over the live row of its layer with assignments,
 // in one transaction that locks the row, after check accepts it; a nil check
 // accepts every live row of cfg's registration. A layer with no live row,
@@ -1785,6 +1791,24 @@ func (p *Postgres) PutLayerConfigKeepingVisibility(ctx context.Context, cfg Laye
 //
 // Spec: §7.3.1 (Writes on an unregistered layer)
 func (p *Postgres) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
+	return p.writeLiveRow(ctx, cfg, assignments, func(tx *sql.Tx, created time.Time) error {
+		if !sameRegistration(created, cfg.CreatedAt) {
+			return ErrNotFound
+		}
+		if check == nil {
+			return nil
+		}
+		return check(tx)
+	})
+}
+
+// writeLiveRow writes cfg over the live row of its layer with assignments,
+// in one transaction that locks the row, after accept, when not nil, accepts
+// the row's created_at. A layer with no live row, absent or soft-deleted,
+// returns ErrNotFound and writes nothing.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (p *Postgres) writeLiveRow(ctx context.Context, cfg LayerConfig, assignments string, accept func(*sql.Tx, time.Time) error) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
 		return err
@@ -1804,11 +1828,8 @@ func (p *Postgres) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignme
 	case err != nil:
 		return err
 	}
-	if !sameRegistration(created, cfg.CreatedAt) {
-		return ErrNotFound
-	}
-	if check != nil {
-		if err := check(tx); err != nil {
+	if accept != nil {
+		if err := accept(tx, created); err != nil {
 			return err
 		}
 	}

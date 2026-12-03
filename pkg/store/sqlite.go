@@ -1330,11 +1330,15 @@ func (s *SQLite) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerC
 	return s.writeLiveLayer(ctx, cfg, layerKeepVisibilityAssignments, nil)
 }
 
+// PutDeclaredLayerConfig writes the start's declaration over the live row of
+// a declared layer and keeps the row's registration time and ingest record.
+func (s *SQLite) PutDeclaredLayerConfig(ctx context.Context, cfg LayerConfig) error {
+	return s.writeLiveRow(ctx, cfg, layerDeclaredStartAssignments, nil)
+}
+
 // writeLiveLayer writes cfg over the live row of its layer with assignments,
 // in one transaction, after check accepts the row; a nil check accepts every
-// live row of cfg's registration. The first statement takes the database's
-// write lock on the live row, so no unregister or registration can commit
-// between the check and the write. A layer with no live row, absent or
+// live row of cfg's registration. A layer with no live row, absent or
 // soft-deleted, and a live row of another registration, whose created_at
 // differs from cfg's, return ErrNotFound and write nothing, so a write built
 // from a row read earlier never registers an unregistered layer again and
@@ -1342,6 +1346,26 @@ func (s *SQLite) PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerC
 //
 // Spec: §7.3.1 (Writes on an unregistered layer)
 func (s *SQLite) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
+	return s.writeLiveRow(ctx, cfg, assignments, func(tx *sql.Tx, created time.Time) error {
+		if !sameRegistration(created, cfg.CreatedAt) {
+			return ErrNotFound
+		}
+		if check == nil {
+			return nil
+		}
+		return check(tx)
+	})
+}
+
+// writeLiveRow writes cfg over the live row of its layer with assignments,
+// in one transaction, after accept, when not nil, accepts the row's
+// created_at. The first statement takes the database's write lock on the
+// live row, so no unregister or registration can commit between the check
+// and the write. A layer with no live row, absent or soft-deleted, returns
+// ErrNotFound and writes nothing.
+//
+// Spec: §7.3.1 (Writes on an unregistered layer)
+func (s *SQLite) writeLiveRow(ctx context.Context, cfg LayerConfig, assignments string, accept func(*sql.Tx, time.Time) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1356,16 +1380,13 @@ func (s *SQLite) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignment
 	if !live {
 		return ErrNotFound
 	}
-	var created string
-	if err := tx.QueryRowContext(ctx, `
-		SELECT created_at FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID).Scan(&created); err != nil {
-		return err
-	}
-	if !sameRegistration(parseCreatedAtText(created), cfg.CreatedAt) {
-		return ErrNotFound
-	}
-	if check != nil {
-		if err := check(tx); err != nil {
+	if accept != nil {
+		var created string
+		if err := tx.QueryRowContext(ctx, `
+			SELECT created_at FROM layer_configs WHERE tenant_id = ? AND id = ?`, cfg.TenantID, cfg.ID).Scan(&created); err != nil {
+			return err
+		}
+		if err := accept(tx, parseCreatedAtText(created)); err != nil {
 			return err
 		}
 	}

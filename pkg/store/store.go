@@ -648,7 +648,9 @@ type Store interface {
 	// that changes DeletedAt. A register and a registry start that seeds a
 	// layer use it; a write built from a row read earlier uses one of the
 	// writes below, which act on a live row only (§7.3.1 Writes on an
-	// unregistered layer).
+	// unregistered layer) and keep its CreatedAt, LastIngestedRef, and
+	// LastIngestedAt as stored, because only a cycle that holds the layer's
+	// claim records the last two (§7.3.1 Removed artifacts).
 	PutLayerConfig(ctx context.Context, cfg LayerConfig) error
 	// PutLayerConfigKeepingVisibility writes cfg over the live row of the
 	// layer, except that the row keeps its visibility fields,
@@ -660,6 +662,16 @@ type Store interface {
 	// carries no visibility member use it (§4.7.11 Visibility of a
 	// path-bootstrapped layer, §7.3.1 Writes on an unregistered layer).
 	PutLayerConfigKeepingVisibility(ctx context.Context, cfg LayerConfig) error
+	// PutDeclaredLayerConfig is the write a registry start makes over the
+	// live row of a layer the registry configuration declares. It writes
+	// every field of cfg that PutLayerConfig writes, the visibility fields
+	// and Declared included, and keeps the row's CreatedAt, LastIngestedRef,
+	// and LastIngestedAt as stored, so a start leaves the registration time
+	// and the record of the last completed cycle, including one a cycle on
+	// another replica records while the start runs. It keeps the row live,
+	// and it returns ErrNotFound, writing nothing, when the store holds no
+	// live row for the layer (§7.3.1 Declared layers).
+	PutDeclaredLayerConfig(ctx context.Context, cfg LayerConfig) error
 	// SetLayerVisibilityIf sets the visibility members of the layer row,
 	// live or soft-deleted, to next while they equal expect, and returns
 	// ErrVisibilityChanged, changing nothing, otherwise, and ErrNotFound for

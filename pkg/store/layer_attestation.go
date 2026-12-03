@@ -42,14 +42,29 @@ type AttestationRecord struct {
 
 // layerWriteAssignments is the update arm of the registration write
 // (PutLayerConfig and MigrateLayerConfig): every column a layer write carries,
-// the soft-delete tombstone and the declared marker included, so a
-// registration under the ID of an unregistered layer registers it again and a
-// registration through the layer endpoints clears the marker a start set. The ingest claim and the attestation
-// record are absent, so a write keeps them as stored.
+// the registration time, the ingest record, the soft-delete tombstone, and the
+// declared marker included, so a registration under the ID of an unregistered
+// layer registers it again and a registration through the layer endpoints
+// clears the marker a start set. The ingest claim and the attestation record
+// are absent, so a write keeps them as stored.
 //
 // Spec: §7.3.1 (Removed artifacts, Writes on an unregistered layer), §4.7.11 (Attestation record)
 const layerWriteAssignments = layerLiveWriteAssignments + `,
+			created_at = excluded.created_at,
+			last_ingested_ref = excluded.last_ingested_ref,
+			last_ingested_at = excluded.last_ingested_at,
 			deleted_at = excluded.deleted_at,
+			declared = excluded.declared`
+
+// layerDeclaredStartAssignments is the update arm of the start write of a
+// declared layer the store holds live (PutDeclaredLayerConfig): the declared
+// fields and the declared marker. It leaves the registration time and the
+// ingest record as stored, because the start registers the layer again only
+// where the store holds it soft-deleted, and a cycle records the last ingested
+// reference and time.
+//
+// Spec: §7.3.1 (Declared layers, The layer object, Removed artifacts)
+const layerDeclaredStartAssignments = layerLiveWriteAssignments + `,
 			declared = excluded.declared`
 
 // layerLiveWriteAssignments is the update arm of a conditional write of a
@@ -68,9 +83,14 @@ const layerLiveWriteAssignments = layerKeepVisibilityAssignments + `,
 
 // layerKeepVisibilityAssignments is the update arm of a layer write that
 // keeps the stored visibility members as well (PutLayerConfigKeepingVisibility).
-// Like layerLiveWriteAssignments it leaves deleted_at as stored.
+// Like layerLiveWriteAssignments it leaves deleted_at as stored. Every write
+// of a live row leaves created_at, last_ingested_ref, and last_ingested_at as
+// stored: such a write acts on the registration it read, and only a cycle
+// that holds the layer's claim records the ingest reference and time, so a
+// write built from a row read before a cycle completed does not put back the
+// earlier record.
 //
-// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes that keep the visibility)
+// Spec: §4.7.11 (Visibility of a path-bootstrapped layer: Writes that keep the visibility), §7.3.1 (Removed artifacts)
 const layerKeepVisibilityAssignments = `source_type = excluded.source_type,
 			repo = excluded.repo,
 			ref = excluded.ref,
@@ -80,11 +100,8 @@ const layerKeepVisibilityAssignments = `source_type = excluded.source_type,
 			user_defined = excluded.user_defined,
 			owner = excluded.owner,
 			webhook_secret = excluded.webhook_secret,
-			last_ingested_ref = excluded.last_ingested_ref,
 			force_push_policy = excluded.force_push_policy,
 			git_provider = excluded.git_provider,
-			created_at = excluded.created_at,
-			last_ingested_at = excluded.last_ingested_at,
 			repo_userinfo = excluded.repo_userinfo,
 			trust_mode = excluded.trust_mode,
 			trust_requirements = excluded.trust_requirements,
