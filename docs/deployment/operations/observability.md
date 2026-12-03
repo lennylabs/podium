@@ -233,7 +233,7 @@ List `tls.crt` and `tls.key` together or not at all. [Helm chart reference](../m
 | Empty, or `default` | The file `~/.podium/audit.log`. |
 | A list | The listed file, HTTP, and OTLP destinations. `default` can appear in the list. |
 
-The default file is user-wide, with one file across all workspaces, and every `podium-mcp` process on the machine appends to it. For per-project scoping, point the variable at a file in the workspace, such as `.podium/audit.log`. A relative path resolves against the directory the harness starts `podium-mcp` in, which the [harness reference](../../consuming/configure-your-harness#harness-reference) gives for each harness.
+The default file is user-wide, with one file across all workspaces, and every `podium-mcp` process on the machine appends to it. For per-project scoping, point the variable at a file in the workspace, such as `.podium/audit.log`. A relative path resolves against the directory the harness starts `podium-mcp` in, which the [harness reference](../../consuming/configure-your-harness#harness-reference) gives for the harnesses it covers.
 
 `podium-mcp` reads the transport and queue variables only when `PODIUM_AUDIT_SINK` is set. It refuses `stdout` with `config.audit_sink_unavailable`. Its delivery metrics are served on the address that `PODIUM_MCP_METRICS_ADDR` names.
 

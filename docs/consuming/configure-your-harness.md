@@ -683,7 +683,11 @@ In the Cursor editor, Cursor replaces `${workspaceFolder}` in the project-level
 `.cursor/mcp.json` with the project root. The `cursor-agent` CLI leaves
 `${workspaceFolder}` as literal text and starts the server in the directory
 where it runs, so an entry that the CLI reads sets `PODIUM_MATERIALIZE_ROOT` to
-`.`, with `cursor-agent` started at the workspace root. The user-level
+`.`, with `cursor-agent` started at the workspace root. The editor and the CLI read
+the same project-level file, and under the CLI the recipe's `${workspaceFolder}`
+names a directory with that literal name under the working directory, so set
+the value for the client the project uses, or pass `destination` on each
+`load_artifact` call. The user-level
 `~/.cursor/mcp.json` applies to every project, so keep the variable in the
 project-level file, or pass `destination` on each `load_artifact` call.
 
