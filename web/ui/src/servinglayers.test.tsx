@@ -345,7 +345,7 @@ describe('the copy of a named layer', () => {
     await within(viewer).findByText('Pay invoice from team-finance at 2.0.0');
     fireEvent.click(within(viewer).getByRole('button', { name: /^Version / }));
     fireEvent.change(within(viewer).getByLabelText('Version'), { target: { value: '1.0.0' } });
-    fireEvent.click(within(viewer).getByRole('button', { name: 'View' }));
+    fireEvent.keyDown(within(viewer).getByLabelText('Version'), { key: 'Enter' });
     expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance@1.0.0`);
     const notice = await within(viewer).findByTestId('older-version');
     // The latest version is that layer's, not the 3.0.0 the reader is served.
@@ -857,7 +857,7 @@ describe('the Attestations tab of a copy', () => {
     // The version control stays in the layer and keeps the open tab.
     fireEvent.click(within(viewer).getByRole('button', { name: /^Version / }));
     fireEvent.change(within(viewer).getByLabelText('Version'), { target: { value: '1.0.0' } });
-    fireEvent.click(within(viewer).getByRole('button', { name: 'View' }));
+    fireEvent.keyDown(within(viewer).getByLabelText('Version'), { key: 'Enter' });
     expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance@1.0.0?tab=attestations`);
     const notice = await screen.findByTestId('older-version');
     expect(await screen.findByTestId('attestations-tab')).toBeTruthy();

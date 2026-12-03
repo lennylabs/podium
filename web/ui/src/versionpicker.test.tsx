@@ -1,0 +1,488 @@
+// The artifact viewer's version combobox and the similarity note on an older
+// version. The cases drive the shell through the UI's own API calls against a
+// stubbed registry and assert the requests the page sends as well as what it
+// draws.
+//
+// Spec: §13.10 (Artifact viewer, Similarity), §7.3.6 (Version list)
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { App } from './App';
+import { invalidateDomainReads } from './api';
+import { artifactHref } from './route';
+import type { SessionPosture } from './session';
+
+import './index.css';
+
+interface Stub {
+  status?: number;
+  body?: unknown;
+  /** hangs never answers, which is a read still in flight. */
+  hangs?: boolean;
+}
+
+const requests: string[] = [];
+
+/** stubRegistry installs the registry the page reads. A whole URL takes
+ * precedence over its path. A path with no stub answers 404. */
+function stubRegistry(stubs: Record<string, Stub>): void {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      requests.push(url);
+      const stub = stubs[url] ??
+        stubs[url.split('?')[0]] ?? { status: 404, body: { code: 'registry.not_found', message: 'no stub' } };
+      if (stub.hangs === true) {
+        return new Promise<Response>(() => undefined);
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(stub.body ?? {}), {
+          status: stub.status ?? 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+    }),
+  );
+}
+
+const posture: SessionPosture = {
+  identity_provider_configured: true,
+  public_mode: false,
+  browser_auth: { enabled: false },
+  layer_capabilities: { manage_any_layer: false },
+};
+
+const id = 'finance/ap/pay-invoice';
+
+function loadURL(version = '', layer = ''): string {
+  const params = new URLSearchParams({ id });
+  if (version !== '') params.set('version', version);
+  if (layer !== '') params.set('layer', layer);
+  return `/v1/load_artifact?${params.toString()}`;
+}
+
+/** versionsURL is the version list URL the page sends, in the parameter
+ * order the client writes. */
+function versionsURL(params: { layer?: string; query?: string; cursor?: string } = {}): string {
+  const search = new URLSearchParams({ id });
+  if (params.layer !== undefined) search.set('layer', params.layer);
+  if (params.query !== undefined) search.set('query', params.query);
+  if (params.cursor !== undefined) search.set('cursor', params.cursor);
+  return `/v1/artifact_versions?${search.toString()}`;
+}
+
+function copyOf(layer: string, version: string): Record<string, unknown> {
+  return {
+    id,
+    type: 'skill',
+    version,
+    content_hash: `sha256:${version}`,
+    layer,
+    manifest_body: `# Pay invoice from ${layer} at ${version}\n`,
+    frontmatter: '---\nname: pay-invoice\ndescription: Pay an approved vendor invoice.\n---\n',
+  };
+}
+
+const day = 86_400_000;
+
+function ago(days: number): string {
+  return new Date(Date.now() - days * day).toISOString();
+}
+
+/** firstPage is the first page of org-defaults' copy: four versions in all,
+ * of which the page holds three. 2.0.0 is deprecated, so latest is 1.2.0. */
+function firstPage(): Record<string, unknown> {
+  return {
+    id,
+    layer: 'org-defaults',
+    latest: '1.2.0',
+    version_count: 4,
+    versions: [
+      { version: '2.0.0', ingested_at: ago(1), deprecated: true },
+      { version: '1.2.0', ingested_at: ago(2), attestation_outcome: { outcome: 'verified' } },
+      {
+        version: '1.0.1',
+        ingested_at: ago(9),
+        attestation_outcome: { outcome: 'failed', failure: { code: 'ingest.attestation_missing', scope: 'artifact' } },
+      },
+    ],
+    next_cursor: 'c1',
+  };
+}
+
+const secondPage = {
+  id,
+  layer: 'org-defaults',
+  latest: '1.2.0',
+  version_count: 4,
+  versions: [{ version: '1.0.0', ingested_at: ago(60) }],
+  next_cursor: null,
+};
+
+const overlapEmpty: Stub = {
+  body: { semantic_overlap: { state: 'off' }, diagnostics: [], counts: { error: 0, warning: 0, info: 0 } },
+};
+
+function shellStubs(): Record<string, Stub> {
+  return {
+    '/v1/ui/session': { body: posture },
+    '/v1/dependents': { body: { edges: [] } },
+    '/v1/layers': { body: { layers: [] } },
+    '/v1/overlap': overlapEmpty,
+    '/v1/usage': { status: 500, body: { code: 'registry.unavailable', message: 'down' } },
+  };
+}
+
+async function openViewer(href: string, stubs: Record<string, Stub>): Promise<HTMLElement> {
+  stubRegistry({ ...shellStubs(), ...stubs });
+  window.location.hash = href;
+  render(<App />);
+  return screen.findByLabelText('Artifact viewer');
+}
+
+function versionReads(): string[] {
+  return requests.filter((url) => url.startsWith('/v1/artifact_versions'));
+}
+
+function badge(): HTMLElement {
+  return screen.getByRole('button', { name: /^Version / });
+}
+
+function combobox(): HTMLElement {
+  return screen.getByRole('combobox', { name: 'Version' });
+}
+
+function options(): HTMLElement[] {
+  return screen.queryAllByRole('option');
+}
+
+beforeEach(() => {
+  invalidateDomainReads();
+  requests.length = 0;
+  Element.prototype.scrollIntoView = () => undefined;
+  window.location.hash = '#/';
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('the version combobox', () => {
+  // Spec: §13.10 (Artifact viewer), §7.3.6 — the list is read when the
+  // control is first opened, without a layer on an address that names none,
+  // newest first in the order of the read, and each row states the version,
+  // the latest and deprecated tags, the outcome mark, and the ingest time.
+  it('lists the serving copy when first opened and states each row', async () => {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+      [versionsURL()]: { body: firstPage() },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+    expect(versionReads()).toEqual([]);
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(3);
+    });
+    expect(versionReads()).toEqual([versionsURL()]);
+    const [deprecated, latest, failed] = options();
+    expect(options().map((o) => o.querySelector('.version-option-version')?.textContent)).toEqual([
+      'v2.0.0',
+      'v1.2.0',
+      'v1.0.1',
+    ]);
+    expect(within(latest).getByText('latest')).toBeTruthy();
+    expect(within(deprecated).getByText('deprecated')).toBeTruthy();
+    expect(within(deprecated).queryByText('latest')).toBeNull();
+    expect(latest.getAttribute('aria-label')).toBe('v1.2.0, latest, shown on this page, Verified at ingest, ingested 2d ago');
+    expect(failed.getAttribute('aria-label')).toBe('v1.0.1, Attestation failed, ingested 9d ago');
+    expect(deprecated.getAttribute('aria-label')).toBe('v2.0.0, deprecated, ingested 1d ago');
+    // The marks take the search results' icon and word and no focus stop.
+    expect(within(failed).getByTestId('option-outcome').textContent).toBe('Failed');
+    expect(within(latest).getByTestId('option-outcome').querySelector('svg')).not.toBeNull();
+    expect(within(deprecated).queryByTestId('option-outcome')).toBeNull();
+    expect(screen.getByRole('listbox').querySelectorAll('button, a, [tabindex]')).toHaveLength(0);
+    expect(screen.getByTestId('version-count').textContent).toBe('4 versions');
+    // A second opening shows what was read rather than reading it again.
+    fireEvent.keyDown(combobox(), { key: 'Escape' });
+    fireEvent.click(badge());
+    expect(options()).toHaveLength(3);
+    expect(versionReads()).toEqual([versionsURL()]);
+  });
+
+  // Spec: §13.10 (Artifact viewer) — the version on screen carries a mark
+  // that differs from the emphasis of the active row, and the arrow keys move
+  // the active row while the mark stays.
+  it('marks the version on screen apart from the active row', async () => {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+      [versionsURL()]: { body: firstPage() },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(3);
+    });
+    const [first, current] = options();
+    expect(first.getAttribute('aria-selected')).toBe('true');
+    expect(first.className).toContain('version-option-active');
+    expect(first.className).not.toContain('version-option-current');
+    expect(current.getAttribute('aria-selected')).toBe('false');
+    expect(current.className).toContain('version-option-current');
+    expect(current.className).not.toContain('version-option-active');
+    expect(current.querySelector('.version-option-mark')?.textContent).toBe('✓');
+    expect(first.querySelector('.version-option-mark')?.textContent).toBe('');
+    expect(combobox().getAttribute('aria-activedescendant')).toBe(first.id);
+    fireEvent.keyDown(combobox(), { key: 'ArrowDown' });
+    expect(options()[1].getAttribute('aria-selected')).toBe('true');
+    expect(combobox().getAttribute('aria-activedescendant')).toBe(options()[1].id);
+    fireEvent.keyDown(combobox(), { key: 'ArrowUp' });
+    fireEvent.keyDown(combobox(), { key: 'ArrowUp' });
+    expect(options()[0].getAttribute('aria-selected')).toBe('true');
+  });
+
+  // Spec: §13.10 (Artifact viewer) — on an address that names a layer the
+  // list is read with that layer, and Enter opens the active row's version
+  // in that layer with the open tab kept.
+  it('reads the copy of the address layer and opens a row in that layer and tab', async () => {
+    const layered = versionsURL({ layer: 'team-finance' });
+    await openViewer(artifactHref(id, { layer: 'team-finance', tab: 'frontmatter' }), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '1.2.0') },
+      [loadURL()]: { body: copyOf('org-defaults', '3.0.0') },
+      [layered]: { body: { ...firstPage(), layer: 'team-finance' } },
+    });
+    await screen.findByText('description');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(3);
+    });
+    expect(versionReads()).toEqual([layered]);
+    fireEvent.keyDown(combobox(), { key: 'ArrowDown' });
+    fireEvent.keyDown(combobox(), { key: 'ArrowDown' });
+    const commit = fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(commit).toBe(false);
+    expect(window.location.hash).toBe(artifactHref(id, { layer: 'team-finance', version: '1.0.1', tab: 'frontmatter' }));
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  // Spec: §13.10 (Artifact viewer), §7.3.6 — typing reads the list with the
+  // text in query, makes the first matching row the active row, emphasizes
+  // the match, and states the matches beside the total.
+  it('filters the list through query and emphasizes the match', async () => {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+      [versionsURL()]: { body: firstPage() },
+      [versionsURL({ query: '1.0' })]: {
+        body: {
+          id,
+          layer: 'org-defaults',
+          latest: '1.2.0',
+          version_count: 2,
+          versions: [secondPage.versions[0], { version: '1.0.1', ingested_at: ago(9) }],
+          next_cursor: null,
+        },
+      },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(3);
+    });
+    fireEvent.keyDown(combobox(), { key: 'ArrowDown' });
+    fireEvent.change(combobox(), { target: { value: ' 1.0' } });
+    await waitFor(() => {
+      expect(screen.getByTestId('version-count').textContent).toBe('2 of 4 versions match');
+    });
+    expect(versionReads()).toContain(versionsURL({ query: '1.0' }));
+    const rows = options();
+    expect(rows.map((o) => o.querySelector('.version-option-version')?.textContent)).toEqual(['v1.0.0', 'v1.0.1']);
+    expect(rows[0].getAttribute('aria-selected')).toBe('true');
+    expect([...rows[1].querySelectorAll('strong')].map((m) => m.textContent)).toEqual(['1.0']);
+    expect(rows[1].querySelector('.version-option-version')?.innerHTML).toBe(
+      'v<strong class="version-option-match">1.0</strong>.1',
+    );
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(window.location.hash).toBe(artifactHref(id, { version: '1.0.0' }));
+  });
+
+  // Spec: §13.10 (Artifact viewer) — the list reads the next page with the
+  // response's cursor when the reader scrolls to its end, and when the arrow
+  // keys reach the last row it holds.
+  it('reads the next page at the end of the list', async () => {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+      [versionsURL()]: { body: firstPage() },
+      [versionsURL({ cursor: 'c1' })]: { body: secondPage },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(3);
+    });
+    const list = screen.getByRole('listbox');
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 300 });
+    Object.defineProperty(list, 'clientHeight', { configurable: true, value: 272 });
+    list.scrollTop = 0;
+    fireEvent.scroll(list);
+    expect(versionReads()).toEqual([versionsURL()]);
+    list.scrollTop = 28;
+    fireEvent.scroll(list);
+    await waitFor(() => {
+      expect(options()).toHaveLength(4);
+    });
+    expect(versionReads()).toEqual([versionsURL(), versionsURL({ cursor: 'c1' })]);
+    // The last page carries no cursor, so the end reads nothing more.
+    fireEvent.scroll(list);
+    expect(versionReads()).toHaveLength(2);
+  });
+
+  it('reads the next page when the arrow keys reach the last row', async () => {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+      [versionsURL()]: { body: firstPage() },
+      [versionsURL({ cursor: 'c1' })]: { body: secondPage },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(3);
+    });
+    fireEvent.keyDown(combobox(), { key: 'ArrowDown' });
+    expect(versionReads()).toHaveLength(1);
+    fireEvent.keyDown(combobox(), { key: 'ArrowDown' });
+    await waitFor(() => {
+      expect(options()).toHaveLength(4);
+    });
+    fireEvent.keyDown(combobox(), { key: 'ArrowDown' });
+    expect(options()[3].getAttribute('aria-selected')).toBe('true');
+  });
+
+  // Spec: §13.10 (Artifact viewer) — where no version matches, the list says
+  // so and Enter opens the typed text as a version; Escape closes the list
+  // and returns the focus to the control.
+  it('opens the typed text where no version matches, and Escape returns focus', async () => {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+      [versionsURL()]: { body: firstPage() },
+      [versionsURL({ query: '9.9.9' })]: {
+        body: { id, layer: 'org-defaults', latest: '1.2.0', version_count: 0, versions: [], next_cursor: null },
+      },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+    fireEvent.click(badge());
+    fireEvent.change(combobox(), { target: { value: '9.9.9' } });
+    const empty = await screen.findByTestId('version-list-empty');
+    expect(empty.textContent).toBe('No version matches. Press Enter to open 9.9.9 anyway.');
+    expect(screen.getByTestId('version-count').textContent).toBe('0 of 4 versions match');
+    expect(combobox().getAttribute('aria-expanded')).toBe('false');
+    expect(combobox().getAttribute('aria-activedescendant')).toBeNull();
+    fireEvent.keyDown(combobox(), { key: 'Escape' });
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(document.activeElement).toBe(badge());
+    fireEvent.click(badge());
+    fireEvent.change(combobox(), { target: { value: '9.9.9' } });
+    await screen.findByTestId('version-list-empty');
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(window.location.hash).toBe(artifactHref(id, { version: '9.9.9' }));
+  });
+
+  // Spec: §13.10 (Artifact viewer) — where the read fails or is refused,
+  // registry.not_found included, the list says the versions could not be
+  // read, Enter still opens the typed text, and nothing else on the page
+  // changes.
+  it.each([
+    ['refused as not found', { status: 404, body: { code: 'registry.not_found', message: 'artifact not found' } }],
+    ['unavailable', { status: 503, body: { code: 'registry.unavailable', message: 'down' } }],
+  ])('states a read that was %s and still opens the typed text', async (_name, failure) => {
+    await openViewer(artifactHref(id, { layer: 'team-finance' }), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '1.2.0') },
+      [loadURL()]: { body: copyOf('team-finance', '1.2.0') },
+      [versionsURL({ layer: 'team-finance' })]: failure,
+      [versionsURL({ layer: 'team-finance', query: '1.1.0' })]: failure,
+    });
+    await screen.findByText('Pay invoice from team-finance at 1.2.0');
+    const before = screen.getByLabelText('Artifact viewer').querySelectorAll('[role="alert"], .banner').length;
+    fireEvent.click(badge());
+    const failed = await screen.findByTestId('version-list-failed');
+    expect(failed.textContent).toBe('The versions could not be read. Type a version and press Enter to open it.');
+    expect(failed.textContent).not.toContain('registry.');
+    expect(screen.getByLabelText('Artifact viewer').querySelectorAll('[role="alert"], .banner')).toHaveLength(before);
+    fireEvent.change(combobox(), { target: { value: '1.1.0' } });
+    await waitFor(() => {
+      expect(versionReads()).toContain(versionsURL({ layer: 'team-finance', query: '1.1.0' }));
+    });
+    await screen.findByTestId('version-list-failed');
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(window.location.hash).toBe(artifactHref(id, { layer: 'team-finance', version: '1.1.0' }));
+  });
+});
+
+describe('the similarity note on an older version', () => {
+  function railNote(): HTMLElement | null {
+    const rail = screen.getByRole('complementary', { name: 'Artifact details' });
+    return within(rail).queryByTestId('similarity-scope');
+  }
+
+  // Spec: §13.10 (Similarity) — on a page whose address names a version other
+  // than the latest one, the tab and the rail state that their figures
+  // describe the latest version, name both versions, and link to the latest
+  // version's address, which keeps the layer and names no version.
+  it('names both versions and links to the latest in the tab and the rail', async () => {
+    await openViewer(artifactHref(id, { layer: 'team-finance', version: '1.0.0', tab: 'similarity' }), {
+      [loadURL('1.0.0', 'team-finance')]: { body: copyOf('team-finance', '1.0.0') },
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '1.1.0') },
+      [loadURL()]: { body: copyOf('team-finance', '1.1.0') },
+    });
+    const tab = await screen.findByText(/These figures describe the latest version,/);
+    await waitFor(() => {
+      expect(tab.textContent).toBe('These figures describe the latest version, v1.1.0. This page shows v1.0.0.');
+    });
+    const href = artifactHref(id, { layer: 'team-finance', tab: 'similarity' });
+    expect(within(tab).getByRole('link', { name: 'v1.1.0' }).getAttribute('href')).toBe(href);
+    const rail = railNote();
+    expect(rail?.textContent).toBe('For the latest version, v1.1.0. This page shows v1.0.0.');
+    expect(within(rail as HTMLElement).getByRole('link').getAttribute('href')).toBe(href);
+  });
+
+  // Spec: §13.10 (Similarity) — while the read of the latest version is
+  // pending, and where it fails, the note names no version.
+  it.each([
+    ['pending', { hangs: true }],
+    ['failed', { status: 503, body: { code: 'registry.unavailable', message: 'down' } }],
+  ])('names no version while the latest read is %s', async (_name, latest) => {
+    await openViewer(artifactHref(id, { version: '1.0.0', tab: 'similarity' }), {
+      [loadURL('1.0.0')]: { body: copyOf('org-defaults', '1.0.0') },
+      [loadURL()]: latest,
+    });
+    const tab = await screen.findByText(/These figures describe the/);
+    expect(tab.textContent).toBe('These figures describe the latest version of this copy.');
+    expect(within(tab).getByRole('link', { name: 'latest version' }).getAttribute('href')).toBe(
+      artifactHref(id, { tab: 'similarity' }),
+    );
+    expect(railNote()?.textContent).toBe('For the latest version of this copy.');
+  });
+
+  // Spec: §13.10 (Similarity) — a page of the latest version, pinned or not,
+  // draws no note.
+  it('draws no note on the latest version', async () => {
+    await openViewer(artifactHref(id, { version: '1.1.0', tab: 'similarity' }), {
+      [loadURL('1.1.0')]: { body: copyOf('org-defaults', '1.1.0') },
+      [loadURL()]: { body: copyOf('org-defaults', '1.1.0') },
+    });
+    await screen.findByTestId('similarity-tab-empty');
+    await waitFor(() => {
+      expect(requests).toContain(loadURL());
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('similarity-scope')).toBeNull();
+    });
+    cleanup();
+    await openViewer(artifactHref(id, { tab: 'similarity' }), {
+      [loadURL()]: { body: copyOf('org-defaults', '1.1.0') },
+    });
+    await screen.findByTestId('similarity-tab-empty');
+    expect(screen.queryByTestId('similarity-scope')).toBeNull();
+  });
+});

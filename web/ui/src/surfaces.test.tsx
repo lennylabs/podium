@@ -301,13 +301,14 @@ function openVersionPicker(): void {
 }
 
 /** pinVersion reads the open artifact at another version through the header
- * disclosure. */
+ * disclosure: the version is typed into the combobox and Enter opens it,
+ * which opens the typed text where the list holds no matching row. */
 function pinVersion(version: string): void {
   openVersionPicker();
   fireEvent.change(screen.getByLabelText("Version"), {
     target: { value: version },
   });
-  fireEvent.click(screen.getByRole("button", { name: "View" }));
+  fireEvent.keyDown(screen.getByLabelText("Version"), { key: "Enter" });
 }
 
 beforeEach(() => {
@@ -5538,9 +5539,9 @@ describe("the artifact viewer", () => {
     goTo("#/artifact/platform%2Freview");
     render(<App />);
     await screen.findByLabelText("Artifact viewer");
-    // Nothing stands open: no field, no View button, no VERSION label.
+    // Nothing stands open: no field, no combobox, no VERSION label.
     expect(screen.queryByLabelText("Version")).toBeNull();
-    expect(screen.queryByRole("button", { name: "View" })).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
     // The badge that states the version is what opens the field, and it sits
     // in the title row beside the type badge.
     const trigger = screen.getByRole("button", { name: /^Version v2\.3\.0/ });
@@ -5549,7 +5550,7 @@ describe("the artifact viewer", () => {
     expect(trigger.closest(".page-title")).not.toBeNull();
     fireEvent.click(trigger);
     expect(screen.getByLabelText("Version")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "View" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Version" })).toBeTruthy();
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     // Escape abandons the disclosure and leaves the header as it was.
     fireEvent.keyDown(screen.getByLabelText("Version"), { key: "Escape" });
@@ -5982,7 +5983,7 @@ describe("the artifact viewer", () => {
     });
     expect(popover.id).toBe(controls);
     within(popover).getByLabelText("Version");
-    within(popover).getByRole("button", { name: "View" });
+    within(popover).getByRole("combobox", { name: "Version" });
   });
 
   // Both of the picker's transient parts remove themselves: the disclosed
@@ -6100,7 +6101,10 @@ describe("the artifact viewer", () => {
     // The version already on screen, which writes the state it already holds
     // and so renders nothing of its own for the handover to follow.
     openVersionPicker();
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    fireEvent.change(screen.getByLabelText("Version"), {
+      target: { value: "1.0.0" },
+    });
+    fireEvent.keyDown(screen.getByLabelText("Version"), { key: "Enter" });
     await waitFor(() => {
       expect(screen.queryByLabelText("Version")).toBeNull();
     });
@@ -6242,15 +6246,14 @@ describe("the artifact viewer", () => {
     ).toBe("false");
   });
 
-  // A pin the registry refused is still the string the field opens on, so
-  // reopening the picker on it with the caret at its end let the reader's
-  // correction be appended to the refused pin: 0.1.0 typed into a field
-  // holding 9.9.9 asks the registry for 9.9.90.1.0, which it refuses again.
-  // The field is mounted per opening and its text is selected on mount, so
-  // the correction replaces the refused pin and an abandoned edit is
+  // The combobox filters the list by the text it holds, so a field that
+  // reopened on the refused pin would list only the versions containing it
+  // and would append the reader's correction to it: 0.1.0 typed after 9.9.9
+  // asks the registry for 9.9.90.1.0. The field is mounted per opening and
+  // opens empty, so the correction is typed fresh and an abandoned edit is
   // discarded with the popover.
   // Spec: §13.10
-  it("selects the refused pin when the version picker reopens on it", async () => {
+  it("opens the version combobox empty after a refused pin", async () => {
     stubRegistry({
       "/v1/ui/session": { body: posture({ public_mode: true }) },
       "/v1/load_artifact": {
@@ -6284,18 +6287,14 @@ describe("the artifact viewer", () => {
 
     openVersionPicker();
     const reopened = screen.getByLabelText("Version") as HTMLInputElement;
-    expect(reopened.value).toBe("9.9.9");
-    // The whole string is selected, so the next keystroke replaces it.
-    expect(reopened.selectionStart).toBe(0);
-    expect(reopened.selectionEnd).toBe("9.9.9".length);
-
+    expect(reopened.value).toBe("");
     // An edit the reader abandons is discarded with the popover rather than
     // waiting in the field the next opening presents.
     fireEvent.change(reopened, { target: { value: "9.9" } });
     fireEvent.keyDown(document, { key: "Escape" });
     openVersionPicker();
     expect((screen.getByLabelText("Version") as HTMLInputElement).value).toBe(
-      "9.9.9",
+      "",
     );
   });
 

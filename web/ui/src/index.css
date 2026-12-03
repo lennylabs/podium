@@ -212,6 +212,8 @@ pre,
 .label,
 .badge,
 .version-notice-pin,
+.version-picker input.version-picker-input,
+.version-option-tag,
 .tag,
 .keyword,
 .tab-count,
@@ -4047,24 +4049,139 @@ label:has(> input:disabled) {
   z-index: 5;
   top: calc(100% + 6px);
   left: 0;
-  display: inline-flex;
-  align-items: center;
+  display: flex;
+  flex-direction: column;
   gap: 6px;
-  padding: 8px 10px;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 0 0;
   border: 1px solid var(--bd);
   border-radius: 9px;
   background: var(--surf);
+  box-shadow: var(--shadow-card);
 }
 
-.version-picker input {
-  width: 110px;
-  padding: 4px 8px;
+.version-picker-field > .label {
+  margin: 0;
+  padding: 0 12px;
+}
+
+.version-picker input.version-picker-input {
+  width: auto;
+  margin: 0 12px;
+  padding: 5px 8px;
   border: 1px solid var(--bd);
   border-radius: 6px;
   background: var(--surf);
   color: var(--ink);
   font: inherit;
+  font-family: var(--font-mono);
   font-size: 12.5px;
+}
+
+/* The list scrolls once it holds more than eight rows, and reaching its end
+   reads the next page. A row spans the panel so the active row's tint and
+   bar reach both edges, as the command palette's rows do. */
+.version-list {
+  max-height: 272px;
+  margin: 4px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--bd);
+  list-style: none;
+}
+
+.version-list[hidden] {
+  display: none;
+}
+
+.version-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 12px 0 8px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+/* The active row is where the arrow keys stand: the wash tint and an accent
+   bar at the leading edge. The version on screen is marked apart from it by
+   a check in its own column and a heavier version, so a reader sees both
+   when the two rows differ and both marks on one row when they agree. */
+.version-option-active {
+  background: var(--wash);
+  box-shadow: inset 2px 0 var(--acc);
+}
+
+.version-option-mark {
+  flex: none;
+  width: 12px;
+  color: var(--ok);
+  font-size: 11px;
+  text-align: center;
+}
+
+.version-option-current .version-option-version {
+  font-weight: 600;
+}
+
+.version-option-version {
+  color: var(--ink);
+}
+
+.version-option-match {
+  font-weight: 700;
+  color: var(--link);
+}
+
+.version-option-tag {
+  padding: 0 6px;
+  border: 1px solid var(--bd);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--meta);
+}
+
+.version-option-latest {
+  border-color: var(--cbd);
+  background: var(--wash);
+  color: var(--ink);
+}
+
+.version-option-age {
+  margin-left: auto;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.version-list-state {
+  margin: 4px 0 0;
+  padding: 8px 12px;
+  border-top: 1px solid var(--bd);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.version-list-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 7px 12px;
+  border-top: 1px solid var(--bd);
+  font-size: 11.5px;
+  color: var(--meta);
+}
+
+.version-list-foot:empty {
+  display: none;
+}
+
+.version-list-hint {
+  margin-left: auto;
+  white-space: nowrap;
 }
 
 /* The handle column is 34px wide in the design, measured across the whole
@@ -7076,6 +7193,21 @@ a.overlap-id:hover {
 /* The tab's intro line and its threshold control share one wrapping row. */
 .similarity-tab {
   max-width: 860px;
+}
+
+/* The note on a page of an older version states which version the overlap
+   figures describe. It stands above the figures in the secondary ink, so it
+   qualifies them rather than competing with them. */
+.similarity-scope {
+  margin: 0 0 12px;
+  color: var(--sec);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.similarity-scope-rail {
+  margin: 6px 0 0;
+  font-size: 12.5px;
 }
 
 .similarity-intro {

@@ -344,6 +344,38 @@ with `copy_layer` set to the address's layer or to the layer of the response
 that served a bare address. The viewer has no layer picker. The served-from
 line and the banner lead from one copy to another.
 
+**The version control.** The version badge in the header discloses an ARIA
+combobox over the versions of the copy on screen (§13.10), which the version
+list read serves (`GET /v1/artifact_versions`, §7.3.6, documented under
+"Version list" in `docs/reference/http-api.md`, with the handler
+`handleArtifactVersions` in `pkg/registry/server/artifact_versions.go` and the
+response `VersionList` in `pkg/registry/core/version_list.go`). The control
+lives in `web/ui/src/surfaces/VersionPicker.tsx`. It reads the list with the
+address's layer, or with none on an address that names none, when the reader
+first opens it, because most readers never do, and it keeps what it read for the
+copy while the page stands. The list is newest first in the order of the read,
+scrolls past eight rows, and reads the next page with the cursor at its end,
+whether the reader scrolls there or the arrow keys reach the last row. A row
+states the version, a "latest" tag on the response's `latest`, a "deprecated"
+tag, the outcome mark of the search results without its focus stop, and the
+ingest time. The version on screen carries a check in its own column and a
+heavier version, and the active row carries the wash tint and the accent bar
+the command palette's rows carry, so the two marks stay apart and can share a
+row. Typing reads the list with the text in `query`, emphasizes the match in
+each row, and makes the first row active, and the footer states the count of
+the unfiltered read and, while text is typed, the count that matches. Enter
+opens the active row, or the typed text where no row is drawn, and a read that
+fails or is refused, `registry.not_found` included, states that the versions
+could not be read and leaves the typed text openable, so the list's answer
+changes nothing else on the page.
+
+**Similarity of an older version.** The overlap report describes the latest
+version of each copy, so on a page whose address names another version the
+Similarity tab and the rail's similarity section state that their figures
+describe the latest version, name it and the version on screen, and link to the
+latest version's address with the layer and the open tab kept. While the read of
+the latest version is pending, or where it failed, the note names no version.
+
 §13.10 also requires links to dependent artifacts (§4.7.3), so an artifact is a
 node in a graph and the viewer is where that graph becomes navigable. Those
 edges are served by their own endpoint rather than by the artifact response
