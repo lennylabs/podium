@@ -224,7 +224,7 @@ rm -rf "$WORK"
 | S74 | A cached pre-rotation delivery signature recovers | standalone | none | none | none |
 | S75 | `podium-server sign-stored-rows` refuses without a key and never writes one | standalone | none | none | none |
 | S76 | Chart upgrade from v0.4.0 | standard (Kubernetes) | none | none | kind, helm, kubectl, Docker |
-| S77 | A filesystem sync that drops a colliding artifact fails | solo, standalone | none | none | none |
+| S77 | A filesystem sync keeps the highest-precedence copy of an artifact ID | solo, standalone | none | none | none |
 | S78 | The registry refuses an unusable SCIM store, audit sink, or audit anchor key | standalone | none | none | none |
 | S79 | A workspace target's `$PODIUM_CHANGED` follows the bytes on disk | solo | none | none | none |
 | S80 | Every harness output carries the derived skill compatibility line | solo | none | none | none |
@@ -489,11 +489,12 @@ and removes a materialized artifact when its source is deleted.
 ## S05: Multiple filesystem layers and precedence
 
 **Goal.** Validate that a registry composed of two layers merges into one
-effective view, and that a bare cross-layer name collision is rejected at
-ingest rather than silently shadowed (§4.6).
+effective view, that each layer stores its own copy of an artifact ID both
+layers carry, and that a caller is served the copy of the higher-precedence
+layer (§4.6).
 
-**Covers.** Multiple layers, layer ordering, the merged effective view, the
-collision-rejection rule.
+**Covers.** Multiple layers, layer ordering, the merged effective view, and
+same-ID copies.
 
 **Steps.**
 
@@ -501,8 +502,8 @@ collision-rejection rule.
 2. Build a standalone server over a registry that declares two layers. Write a
    `registry.yaml` that names a base layer and a team layer, with the team layer
    second so it is higher precedence. Both layers contribute a `greet` skill,
-   which collides on the canonical ID `greet`; the team layer also contributes a
-   `deploy` skill that does not collide.
+   so each stores its own copy of the canonical ID `greet`; the team layer also
+   contributes a `deploy` skill that only it carries.
 
    ```bash
    mkdir -p "$WORK/base/greet" "$WORK/team/greet" "$WORK/team/deploy"
@@ -529,7 +530,7 @@ collision-rejection rule.
    export PODIUM_REGISTRY=http://127.0.0.1:8101
    ```
 
-3. List layers, reingest the team layer to surface the collision report, and
+3. List layers, reingest the team layer to see its copy accepted, and
    search.
 
    ```bash
@@ -542,20 +543,19 @@ collision-rejection rule.
 
 **Expected.**
 
-- `layer list` shows `base` and `team` in order (`base` at `order` 1, `team` at
-  `order` 2).
-- `layer reingest team` reports `greet` rejected with code `ingest.collision`
-  and a reason that names the artifact and the remedy and no layer:
-  `cross-layer collision: "greet" is already contributed by another layer;
-  rename this artifact or remove the other copy first`. A reason that names
-  `base` is a §4.6 disclosure to a layer owner who cannot read that layer. The registry log
-  names both layers. The team layer's non-colliding `deploy` is ingested.
+- `layer list` shows `base` and `team` in order (`base` at `order` 10, `team`
+  at `order` 20).
+- `layer reingest team` prints `artifact: deploy@0.1.0   layer: team` and
+  `artifact: greet@0.1.0   layer: team`, prints no `rejected:` line, and exits
+  0. The team layer stores its own copy of `greet` beside the base layer's
+  copy. A `rejected: greet (ingest.collision)` line means the build still
+  refuses a same-ID copy in a second layer.
 - Searching `greet` returns a single `greet` artifact whose description is the
-  base layer's (`Base greet`), confirming the base artifact survives and the
-  colliding team artifact was rejected rather than silently shadowing it.
+  team layer's (`Team greet override`), because the caller is served the copy
+  of the higher-precedence layer.
 - Searching `deploy` returns the team-only `deploy` skill.
-- `artifact show greet` prints the base layer's body, which contains
-  `BASE BODY`.
+- `artifact show greet` prints `layer: team (overrides base)` and the team
+  layer's body, which does not contain `BASE BODY`.
 
 **Cleanup.** Stop the server and `rm -rf "$WORK"`.
 
@@ -766,9 +766,8 @@ reingest`, source updates.
   returns the `rollback` skill.
 - The reingest prints one `artifact: <id>@<version>   layer: team` line per
   accepted or unchanged artifact on standard output, rather than a bare zero.
-  An artifact dropped for a cross-layer collision is reported on standard
-  error as `rejected: <id> (ingest.collision): <reason>`, and the command then
-  exits 1.
+  An artifact the ingest refuses is reported on standard error as
+  `rejected: <id> (<code>): <reason>`, and the command then exits 1.
 
 **Cleanup.** Stop the server and `rm -rf "$WORK"`.
 
@@ -780,15 +779,15 @@ reingest`, source updates.
 layers, each contributing artifacts under distinct IDs.
 
 **Covers.** Standalone deployment, multiple Git-source layers, and layer
-ordering. S05 covers the same-ID collision between layers.
+ordering. S05 covers same-ID copies in two layers.
 
 **Steps.**
 
 1. Run the isolation block.
 2. Create two repositories. The `base` repository holds a `greet` skill. The
    `team` repository holds a `team-greet` skill and a `team-only` skill. Every
-   canonical ID is contributed by one layer, because §4.6 rejects a same-ID
-   collision between layers.
+   canonical ID is contributed by one layer, so every search result names the
+   one layer that holds it.
 
    ```bash
    mkdir -p "$WORK/base" && cd "$WORK/base" && git init -q -b main
@@ -6550,8 +6549,9 @@ container, or certificate is required. The scenario binds 127.0.0.1:8209.
 1. Run the isolation block from "Per-scenario isolation" above, then create
    the three layer directories this scenario registers, then start a public-mode standalone registry that ingests none
    of them at boot. Every artifact sits under its own domain path, because a
-   canonical artifact identifier derives from its domain directory and two
-   layers contributing the same identifier is a cross-layer collision.
+   canonical artifact identifier derives from its domain directory, and two
+   layers contributing the same identifier would each store a copy, of which a
+   caller sees one.
 
    ```bash
    export REG="http://127.0.0.1:8209"
@@ -8562,25 +8562,26 @@ rm -rf "$WORK"
 
 ---
 
-## S77: A filesystem sync that drops a colliding artifact fails
+## S77: A filesystem sync keeps the highest-precedence copy of an artifact ID
 
-**Goal.** Validate that `podium sync` against a filesystem registry drops the
-higher-precedence copy of a cross-layer collision, names it on standard error,
-materializes the rest, and exits 1; that a standalone server over the same
-directory serves the same copy; that a colliding copy that declares
-`extends:` is refused rather than sanctioned; and that a workspace overlay
-artifact replaces the registry-side artifact silently and is served as
-authored.
+**Goal.** Validate that `podium sync` against a filesystem registry in which
+two layers carry one artifact ID keeps the copy of the higher-precedence
+layer, names the overridden copy on standard error, materializes the rest,
+and exits 0; that `podium lint` warns about the overridden copy; that a
+standalone server over the same directory serves the same copy; that a copy
+that declares `extends:` is refused and the next copy down is kept; and that
+a workspace overlay artifact replaces the registry-side artifact silently and
+is served as authored.
 
-**Covers.** The §4.6 collision rule and no-inheritance rule for registry-side
-layers, the §13.11.3 report and exit status, the §11 filesystem-to-server
-equivalence requirement on a colliding directory, and the §6.4 overlay
-exception.
+**Covers.** The §4.6 same-ID copies rule and no-inheritance rule for
+registry-side layers, `lint.shadowed_artifact`, the §13.11.3 report and exit
+status, the §11 filesystem-to-server equivalence requirement on a directory
+that holds two copies of one ID, and the §6.4 overlay exception.
 
 **Why by hand.** The end-to-end suite reads the exit code and the streams
 through the harness. What it does not read is the operator's terminal: that
-the materialized file a developer opens holds the lower layer's text, that the
-rejection names the remedy in words an author can act on, and that `$?` is
+the materialized file a developer opens holds the higher layer's text, that
+the overridden copy is named in words an author can act on, and that `$?` is
 what a CI step gates on.
 
 **Prerequisites.** A built `podium` binary on `PATH`.
@@ -8620,22 +8621,25 @@ what a CI step gates on.
    ls "$WORK/fs/shared/other"
    ```
 
-   **Expect.** `exit=1`. `$WORK/err.txt` carries one line beginning
-   `rejected: shared/clash (ingest.collision): cross-layer collision` that
-   ends with `rename this artifact or remove the other copy first`. The
-   materialized `shared/clash` holds `from-org`, and `shared/other` is
-   present. `exit=0` or `from-team` is the shipped behavior this scenario
-   exists to catch.
+   **Expect.** `exit=0`. `$WORK/out.txt` lists `shared/clash  [team-finance]`
+   and `shared/other  [org-defaults]`. `$WORK/err.txt` carries one line,
+   `overridden: shared/clash in layer "org-defaults"; the copy of layer "team-finance" is kept`.
+   The materialized `shared/clash` holds `from-team`, and `shared/other` is
+   present. `exit=1`, a `rejected: shared/clash (ingest.collision)` line, or
+   `from-org` means the build still refuses a same-ID copy in a second layer.
 
-3. Repeat with `--dry-run` into a new target.
+3. Repeat with `--dry-run` into a new target, and lint the directory.
 
    ```bash
    podium sync --registry "$WORK/reg" --target "$WORK/dry" --harness none --dry-run; echo "exit=$?"
    ls "$WORK/dry" 2>&1
+   podium lint --registry "$WORK/reg"; echo "lint exit=$?"
    ```
 
-   **Expect.** `exit=1`, the same `rejected:` line, and `ls` reports that
-   `$WORK/dry` does not exist.
+   **Expect.** `exit=0`, the same `overridden:` line, and `ls` reports that
+   `$WORK/dry` does not exist. `lint` prints a warning line,
+   `[warning] shared/clash: layer "org-defaults" holds a copy of "shared/clash" that layer "team-finance" overrides; a filesystem-source sync keeps the copy of layer "team-finance" (lint.shadowed_artifact)`,
+   and `lint exit=0`.
 
 4. Start a standalone server over the same directory and sync through it.
 
@@ -8664,11 +8668,13 @@ what a CI step gates on.
    cat "$WORK/fs/shared/clash/ARTIFACT.md"
    ```
 
-   **Expect.** `exit=1`. `$WORK/err5.txt` holds one line,
+   **Expect.** `exit=1`. `$WORK/err5.txt` holds two lines,
+   `shared/clash: served from org-defaults (was team-finance)` and
    `rejected: shared/clash (ingest.invalid_artifact): extends: is not supported; remove the extends: key and declare every field this artifact needs in its own frontmatter`,
-   and no `ingest.collision` line. The materialized file holds `from-org`.
-   `exit=0` or `from-team` means the build still sanctions a same-ID
-   overlay.
+   and no `overridden:` line, because the refused copy is dropped before the
+   copies are compared. The materialized file holds `from-org`, the copy of
+   the next layer down. `exit=0` or `from-team` means the build still
+   sanctions a same-ID overlay.
 
 6. Remove the team copy, add a workspace overlay artifact that carries
    `extends:` on the same ID, and sync with it.
@@ -11028,13 +11034,13 @@ serving it until `podium cache prune` clears the cache, after which its
 revision mark refuses the older version until `podium cache reset-revisions`
 clears the mark.
 
-**Covers.** The §4.6 no-inheritance rule and collision rule, §7.3.1 ingest
+**Covers.** The §4.6 no-inheritance rule and same-ID copies, §7.3.1 ingest
 outcome, §13.11.3 removed inheritance, §7.2 entity tag, and the §6.5 content
 cache and revision marks, through the compiled binaries.
 
 **Why by hand.** An operator reads the `rejected:` lines, the served version,
 and the HTTP status directly and gates CI on `$?`. A served `2.0.0` for
-`ops/c` after the upgrade, a 304 for the retired version, an `ingest.collision`
+`ops/c` after the upgrade, a 304 for the retired version, a `rejected:` line
 when the lower layer publishes `ops/x`, or `exit=0` from the filesystem sync is
 the defect this scenario catches. The cache loads confirm the upgrade note the
 CHANGELOG gives operators.
@@ -11136,7 +11142,7 @@ still serves `extends:`.
    every refused artifact rather than stopping at the first. `sync exit=1`,
    and `$WORK/err.txt` holds two lines, `ops/c` first:
    `rejected: ops/c (ingest.invalid_artifact): extends: is not supported; remove the extends: key and declare every field this artifact needs in its own frontmatter`,
-   then the same line for `ops/x`, and no `ingest.collision` line. The
+   then the same line for `ops/x`, and no other line. The
    materialized `ops/x` holds `Org x.`, and `ls` prints `base` and `x`.
 
 5. Start the build under test on the same store and directory, reingest the
@@ -11187,8 +11193,8 @@ still serves `extends:`.
    **Expect.** Each `rejected` entry carries `"code": "ingest.invalid_artifact"`
    and `"details": {"constraint": "extends_removed"}` and no other `details`
    member. The `org` reingest prints no `rejected:` line and `exit=0`, and the
-   load prints `1.1.0`. An `ingest.collision` here means the retired `team`
-   row still counts as a collision.
+   load prints `1.1.0`. A `rejected:` line or another version here means the
+   retired `team` row still affects the lower layer's `ops/x`.
 
 7. Load `ops/c` through the warm `offline-first` cache, prune it, load
    again, reset the revision mark, and load a third time.
