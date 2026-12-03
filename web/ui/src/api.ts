@@ -422,6 +422,7 @@ export interface VersionListQuery {
   layer?: string;
   query?: string;
   cursor?: string;
+  limit?: number;
 }
 
 /** artifactVersions reads one page of the §7.3.6 version list. The read loads
@@ -429,7 +430,7 @@ export interface VersionListQuery {
 export async function artifactVersions(params: VersionListQuery): Promise<VersionList> {
   const body = await request<Partial<VersionList>>(
     paths.artifactVersions +
-      query({ id: params.id, layer: params.layer, query: params.query, cursor: params.cursor }),
+      query({ id: params.id, layer: params.layer, query: params.query, cursor: params.cursor, limit: params.limit }),
   );
   return {
     id: body.id ?? params.id,

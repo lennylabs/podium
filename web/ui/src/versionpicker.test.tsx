@@ -64,13 +64,31 @@ function loadURL(version = '', layer = ''): string {
 }
 
 /** versionsURL is the version list URL the page sends, in the parameter
- * order the client writes. */
+ * order the client writes. A read of typed text asks for pages of 200. */
 function versionsURL(params: { layer?: string; query?: string; cursor?: string } = {}): string {
   const search = new URLSearchParams({ id });
   if (params.layer !== undefined) search.set('layer', params.layer);
   if (params.query !== undefined) search.set('query', params.query);
   if (params.cursor !== undefined) search.set('cursor', params.cursor);
+  if (params.query !== undefined) search.set('limit', '200');
   return `/v1/artifact_versions?${search.toString()}`;
+}
+
+/** autoPage is a page of registry-assigned versions, newest first. */
+function autoPage(ns: number[], cursor: string | null, count = ns.length): Record<string, unknown> {
+  return {
+    id,
+    layer: 'org-defaults',
+    latest: `0.0.0-auto.${String(ns[0])}`,
+    version_count: count,
+    versions: ns.map((n) => ({ version: `0.0.0-auto.${String(n)}`, ingested_at: ago(1) })),
+    next_cursor: cursor,
+  };
+}
+
+/** settle waits out the filter delay and the reads it issues. */
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 350));
 }
 
 function copyOf(layer: string, version: string): Record<string, unknown> {
@@ -416,6 +434,111 @@ describe('the version combobox', () => {
     await screen.findByTestId('version-list-failed');
     fireEvent.keyDown(combobox(), { key: 'Enter' });
     expect(window.location.hash).toBe(artifactHref(id, { layer: 'team-finance', version: '1.1.0' }));
+  });
+});
+
+describe('the version combobox after review', () => {
+  // Spec: §13.10 (Artifact viewer) — typing makes the row whose version
+  // equals the typed text the active row, where newer versions contain it.
+  it('makes the row that equals the typed text active', async () => {
+    const newest = Array.from({ length: 10 }, (_, i) => 19 - i);
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '0.0.0-auto.19') },
+      [versionsURL()]: { body: autoPage(newest, null) },
+      [versionsURL({ query: '0.0.0-auto.1' })]: { body: autoPage([...newest, 1], null) },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 0.0.0-auto.19');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(10);
+    });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.1' } });
+    await waitFor(() => {
+      expect(options()).toHaveLength(11);
+    });
+    expect(options()[10].getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByText(/opens/).textContent).toContain('v0.0.0-auto.1');
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(window.location.hash).toBe(artifactHref(id, { version: '0.0.0-auto.1' }));
+  });
+
+  // Spec: §13.10 (Artifact viewer) — the exact row can lie on a later page of
+  // the matches, and the control reads on until it holds it.
+  it('reads on to the page that holds the row that equals the typed text', async () => {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '0.0.0-auto.19') },
+      [versionsURL()]: { body: autoPage([19, 18], null) },
+      [versionsURL({ query: '0.0.0-auto.1' })]: { body: autoPage([19, 18, 17], 'q2', 4) },
+      [versionsURL({ query: '0.0.0-auto.1', cursor: 'q2' })]: { body: autoPage([1], null, 4) },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 0.0.0-auto.19');
+    fireEvent.click(badge());
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.1' } });
+    await waitFor(() => {
+      expect(options()).toHaveLength(4);
+    });
+    expect(versionReads()).toContain(versionsURL({ query: '0.0.0-auto.1', cursor: 'q2' }));
+    expect(options()[3].getAttribute('aria-selected')).toBe('true');
+  });
+
+  // Spec: §13.10 (Artifact viewer) — a failed read is read again when the
+  // list is opened again, so an outage that has passed leaves no stale state.
+  it('reads a failed list again when the control is reopened', async () => {
+    const shell = {
+      [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+    };
+    await openViewer(artifactHref(id), {
+      ...shell,
+      [versionsURL()]: { status: 503, body: { code: 'registry.unavailable', message: 'down' } },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+    fireEvent.click(badge());
+    await screen.findByTestId('version-list-failed');
+    fireEvent.keyDown(combobox(), { key: 'Escape' });
+    stubRegistry({ ...shellStubs(), ...shell, [versionsURL()]: { body: firstPage() } });
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(3);
+    });
+    expect(versionReads()).toEqual([versionsURL(), versionsURL()]);
+    expect(screen.queryByTestId('version-list-failed')).toBeNull();
+  });
+
+  // Spec: §13.10 (Artifact viewer) — typing in one burst reads the list once,
+  // for the text the reader stopped on, and the keys act on the list as it
+  // stands meanwhile.
+  it('reads the typed text once after the reader pauses', async () => {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+      [versionsURL()]: { body: firstPage() },
+      [versionsURL({ query: '1.0' })]: {
+        body: { id, layer: 'org-defaults', latest: '1.2.0', version_count: 1, versions: [{ version: '1.0.1', ingested_at: ago(9) }], next_cursor: null },
+      },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(3);
+    });
+    for (const text of ['1', '1.', '1.0']) {
+      fireEvent.change(combobox(), { target: { value: text } });
+    }
+    // Before the pause the list is the held rows that contain the text.
+    expect(options().map((o) => o.querySelector('.version-option-version')?.textContent)).toEqual(['v1.0.1']);
+    await settle();
+    expect(versionReads().filter((url) => url.includes('query='))).toEqual([versionsURL({ query: '1.0' })]);
+  });
+
+  // The visible label is set in capitals by the stylesheet, so the combobox
+  // carries its name in its own attribute.
+  it('names the combobox Version in its own attribute', async () => {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+      [versionsURL()]: { body: firstPage() },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+    fireEvent.click(badge());
+    expect(combobox().getAttribute('aria-label')).toBe('Version');
   });
 });
 

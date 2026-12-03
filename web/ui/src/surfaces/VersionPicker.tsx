@@ -29,6 +29,19 @@ interface ListRead {
   failed: boolean;
 }
 
+ /** filteredPage is the page size of a read of typed text, the largest the
+ * version list serves. */
+const filteredPage = 200;
+
+/** filterDelay is how long the control waits after a keystroke before it
+ * reads the list for the typed text, so a version typed in one burst reads
+ * once rather than once per character. */
+export const filterDelay = 200;
+
+/** exactSearchRows bounds how many rows of a read of typed text the control
+ * pages through looking for the row whose version equals the text. */
+const exactSearchRows = 1000;
+
 const pending: ListRead = { rows: [], latest: '', count: 0, cursor: null, loading: true, failed: false };
 
 /** useVersionReads holds the version list reads of one copy, one entry per
@@ -63,7 +76,11 @@ function useVersionReads(id: string, layer: string) {
     const settle = () => {
       inflight.current.delete(query);
     };
-    artifactVersions({ id, layer: layer === '' ? undefined : layer, query, cursor }).then(
+    // A read of typed text asks for the largest page, so the row whose
+    // version equals the text is among the rows it holds even where many
+    // newer versions contain that text.
+    const limit = query === '' ? undefined : filteredPage;
+    artifactVersions({ id, layer: layer === '' ? undefined : layer, query, cursor, limit }).then(
       (page: VersionList) => {
         settle();
         update(query, (prev) => ({
@@ -86,6 +103,15 @@ function useVersionReads(id: string, layer: string) {
   };
   return {
     get: (query: string): ListRead | undefined => reads[query],
+    // forgetFailed drops every read that failed, so the next opening of the
+    // control reads again rather than repeating an outage that has passed.
+    forgetFailed: () => {
+      const kept = Object.fromEntries(Object.entries(current.current).filter(([, held]) => !held.failed));
+      if (Object.keys(kept).length !== Object.keys(current.current).length) {
+        current.current = kept;
+        setReads(kept);
+      }
+    },
     read: (query: string) => {
       if (current.current[query] === undefined) {
         fetchPage(query, undefined);
@@ -155,6 +181,7 @@ export function VersionPicker({
         aria-label={`Version ${label === '' ? 'unstated' : label}. Read another version.`}
         onClick={() => {
           if (!open) {
+            reads.forgetFailed();
             reads.read('');
           }
           setOpen(!open);
@@ -215,20 +242,53 @@ function VersionField({
   onView: (version: string) => void;
 }) {
   const [text, setText] = useState('');
-  const [active, setActive] = useState(0);
+  // active is the row the arrow keys moved to, and null until they move,
+  // which leaves the active row to the typed text (see `at`).
+  const [active, setActive] = useState<number | null>(null);
   const listId = useId();
   const optionId = (at: number) => `${listId}-option-${String(at)}`;
   // A version holds no white space, so the edges of the typed text are
   // dropped before it filters the list or names a version to open.
   const typed = text.trim();
+  // The unfiltered list is read at once, and a read of typed text waits for
+  // the reader to pause, so the keys and Enter act on the list as it stands
+  // in the meantime.
   useEffect(() => {
-    reads.read(typed);
+    if (typed === '') {
+      reads.read('');
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      reads.read(typed);
+    }, filterDelay);
+    return () => {
+      clearTimeout(timer);
+    };
     // reads is rebuilt on every render; the read is keyed by the text.
   }, [typed]);
   const { rows, read } = shownRows(reads, typed);
   const all = reads.get('');
   const failed = read?.failed === true || (typed === '' && all?.failed === true);
-  const at = rows.length === 0 ? -1 : Math.min(active, rows.length - 1);
+  // Typing makes the row whose version equals the typed text the active row,
+  // or, where no row's version equals it, the first matching row (§13.10).
+  const exact = typed === '' ? -1 : rows.findIndex((row) => row.version === typed);
+  const at = rows.length === 0 ? -1 : Math.min(active ?? Math.max(exact, 0), rows.length - 1);
+  // A read of typed text holds the newest matches first, so the version that
+  // equals the text can lie on a later page; the control reads on, within a
+  // bound, until it holds that row or the matches run out.
+  const searching =
+    typed !== '' &&
+    exact < 0 &&
+    read !== undefined &&
+    !read.loading &&
+    !read.failed &&
+    read.cursor !== null &&
+    read.rows.length < exactSearchRows;
+  useEffect(() => {
+    if (searching) {
+      reads.more(typed);
+    }
+  }, [searching, typed, read?.rows.length]);
   // A read still in flight has no latest version yet, so the unfiltered
   // read's stands until it answers.
   const latest = read?.latest || all?.latest || '';
@@ -298,14 +358,17 @@ function VersionField({
         autoComplete="off"
         spellCheck={false}
         role="combobox"
+        // The visible label is set in capitals by the stylesheet, and a
+        // browser can carry that transform into the computed name, which a
+        // screen reader then spells letter by letter.
+        aria-label="Version"
         aria-autocomplete="list"
         aria-controls={listId}
         aria-expanded={rows.length > 0}
         aria-activedescendant={at < 0 ? undefined : optionId(at)}
         onChange={(event) => {
           setText(event.target.value);
-          // Typing makes the first matching row the active row.
-          setActive(0);
+          setActive(null);
         }}
         onKeyDown={onKeyDown}
       />
