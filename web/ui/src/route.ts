@@ -282,7 +282,7 @@ export function routeTitle(route: Route): string {
     case 'coverage':
       return 'Trust coverage';
     case 'trustFloor':
-      return 'Trust floor';
+      return 'Trust';
     case 'similarity':
       return 'Similarity analysis';
     case 'usage':

@@ -152,13 +152,13 @@ export const defaultModeNote =
  * resolves by on its title, and a stored value outside the three is drawn as
  * it stands with the neutral dot, because the registry refuses a policy that
  * holds one and the mark reports what the record carries. */
-export function TrustModeMark({ mode }: { mode: string | undefined }) {
+export function TrustModeMark({ mode, testID = 'trust-mode' }: { mode: string | undefined; testID?: string }) {
   const stored = mode ?? '';
   const tone = stored === 'warn' || stored === 'require' ? stored : 'none';
   return (
     <span
       className={`trust-mode trust-mode-${tone}`}
-      data-testid="trust-mode"
+      data-testid={testID}
       title={stored === '' ? defaultModeNote : undefined}
     >
       {stored === '' ? 'default' : escapeControls(stored)}

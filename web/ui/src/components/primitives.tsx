@@ -4,7 +4,7 @@
 // rather than rendering nothing.
 
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import { Fragment, useEffect, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { ApiError } from '../api';
@@ -116,29 +116,11 @@ export function CopyButton({
   label?: string;
   subject?: string;
 }) {
-  const [outcome, setOutcome] = useState<CopyOutcome>('rest');
+  const { outcome, press, copy, settle } = useCopyOutcome(value);
   const accessibleName = subject !== undefined && label === defaultCopyLabel ? `${label} ${subject}` : undefined;
   return (
     <>
-      <button
-        type="button"
-        aria-label={accessibleName}
-        onClick={() => {
-          const clipboard: Clipboard | undefined = navigator.clipboard;
-          if (clipboard === undefined) {
-            setOutcome('failed');
-            return;
-          }
-          void clipboard.writeText(value).then(
-            () => {
-              setOutcome('copied');
-            },
-            () => {
-              setOutcome('failed');
-            },
-          );
-        }}
-      >
+      <button type="button" aria-label={accessibleName} onClick={copy} onBlur={settle}>
         {label}
       </button>
       {/* Both reports hold their place from the first render and one of them
@@ -148,18 +130,95 @@ export function CopyButton({
           dialog that moves the acknowledgement and the Done button the reader
           clicks next out from under the pointer. */}
       <span className="copy-outcome" aria-hidden="true">
-        <span className="quiet copy-confirmation" data-copied={outcome === 'copied' ? '' : undefined}>
+        <span className="copy-confirmation" data-copied={outcome === 'copied' ? '' : undefined}>
           Copied
         </span>
         <span className="copy-failure" data-failed={outcome === 'failed' ? '' : undefined}>
           Not copied
         </span>
       </span>
+      {/* The region stays on the page, and each press writes its text into a
+          new node keyed by the press. A second press with the same outcome
+          would otherwise leave the text unchanged, and a screen reader
+          announces a change rather than a press. */}
       <span className="assistive-only" role="status" aria-live="polite" data-testid="copy-announcement">
-        {announcement(outcome, subject)}
+        <span key={press}>{announcement(outcome, subject)}</span>
       </span>
     </>
   );
+}
+
+/** copyReportMs is how long a copy control reports a copy before it returns
+ * to rest. A "Copied" that stood until the page changed read as a property of
+ * the value rather than as the answer to a press, and on a surface with
+ * several copy controls the reader could not tell which press it answered.
+ * A failure stands until the next press or until the control loses focus,
+ * because it asks the reader to select and copy the value by hand. */
+export const copyReportMs = 2000;
+
+/**
+ * useCopyOutcome holds the outcome of the last press of a copy control, the
+ * number of that press, the press itself, and `settle`, which returns a
+ * failure to rest when the control loses focus. A copy returns to rest
+ * copyReportMs after the clipboard answers, and a failure stays until the
+ * next press or the loss of focus. A second press starts its own report, and
+ * an answer to an earlier press that arrives after a later one is dropped, as
+ * is any answer after the control unmounts. The unmount clears a pending
+ * timer, so no update reaches a control that is gone.
+ */
+function useCopyOutcome(value: string): {
+  outcome: CopyOutcome;
+  press: number;
+  copy: () => void;
+  settle: () => void;
+} {
+  const [state, setState] = useState<{ outcome: CopyOutcome; press: number }>({ outcome: 'rest', press: 0 });
+  // pressed numbers the presses; mounted is false between an unmount and the
+  // next mount, which a strict-mode remount runs in the same render pass.
+  const pressed = useRef(0);
+  const mounted = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearTimeout(timer.current);
+    };
+  }, []);
+  const report = (press: number, next: CopyOutcome) => {
+    if (!mounted.current || press !== pressed.current) {
+      return;
+    }
+    setState({ outcome: next, press });
+    if (next === 'copied') {
+      timer.current = setTimeout(() => {
+        setState((prev) => (prev.press === press ? { ...prev, outcome: 'rest' } : prev));
+      }, copyReportMs);
+    }
+  };
+  const copy = () => {
+    pressed.current += 1;
+    const press = pressed.current;
+    clearTimeout(timer.current);
+    const clipboard: Clipboard | undefined = navigator.clipboard;
+    if (clipboard === undefined) {
+      report(press, 'failed');
+      return;
+    }
+    setState({ outcome: 'rest', press });
+    void clipboard.writeText(value).then(
+      () => {
+        report(press, 'copied');
+      },
+      () => {
+        report(press, 'failed');
+      },
+    );
+  };
+  const settle = () => {
+    setState((prev) => (prev.outcome === 'failed' ? { ...prev, outcome: 'rest' } : prev));
+  };
+  return { outcome: state.outcome, press: state.press, copy, settle };
 }
 
 /** CopyOutcome is what the last press of a copy control did: nothing yet,
@@ -180,6 +239,12 @@ function announcement(outcome: CopyOutcome, subject?: string): string {
   }
   return '';
 }
+
+/** newTabNote is the words a link that opens a new tab adds to its name for
+ * assistive technology. A sighted reader sees the new tab open; a reader who
+ * hears the page is moved out of it without being told, and loses the dialog
+ * or the page they were on. */
+export const newTabNote = '(opens in a new tab)';
 
 /**
  * Magnifier is the one search icon the shell draws, rendered as inline SVG so

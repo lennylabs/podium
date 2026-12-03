@@ -2276,7 +2276,7 @@ describe("copy confirmation", () => {
    * state, and returns it. */
   function confirmation(copied: boolean): HTMLElement {
     const element = document.createElement("span");
-    element.className = "quiet copy-confirmation";
+    element.className = "copy-confirmation";
     if (copied) element.setAttribute("data-copied", "");
     document.body.appendChild(element);
     mounted.push(element);
@@ -2385,5 +2385,128 @@ describe("mono surfaces", () => {
     expect([...mono].filter((selector) => !suppressed.has(selector))).toEqual(
       [],
     );
+  });
+});
+
+/** tokenValue reads a colour token's value in a theme from the stylesheet. */
+function tokenValue(name: string, theme: "light" | "dark"): string {
+  const selector = theme === "light" ? ':root, :root[data-theme="light"]' : ':root[data-theme="dark"]';
+  const match = new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})`).exec(ruleText(selector));
+  return match?.[1] ?? "";
+}
+
+/** contrast is the WCAG contrast ratio of two #rrggbb colours. */
+function contrast(a: string, b: string): number {
+  const luminance = (hex: string) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// The rules the browser review of the attestation surfaces changed. jsdom
+// performs no layout, so each case pins the declarations that produce the
+// drawn result, which was checked in a browser at 1280px and 375px in both
+// themes.
+describe("after the browser review of the attestation surfaces", () => {
+  // The native radio drew a saturated blue and a grey ground beside the
+  // accent checkboxes of the same dialog.
+  it("draws a radio from the accent token, as the checkbox is drawn", () => {
+    const radio = ruleText('input[type="radio"]');
+    expect(radio).toContain("appearance: none");
+    expect(radio).toContain("border-radius: 50%");
+    expect(radio).toContain("border: 1.5px solid var(--control-bd)");
+    const checked = ruleText('input[type="radio"]:checked');
+    expect(checked).toContain("background: var(--acc)");
+    expect(checked).toContain("border-color: var(--acc)");
+    expect(ruleText('input[type="radio"]:checked::after')).toContain("background: var(--on-acc)");
+  });
+
+  it("marks a checkbox or a radio the keyboard reaches with an accent outline", () => {
+    const ring = ruleText('input[type="checkbox"]:not([role="switch"]):focus-visible, input[type="radio"]:focus-visible');
+    expect(ring).toContain("outline: 2px solid var(--link)");
+    expect(ring).toContain("outline-offset: 2px");
+  });
+
+  it("leaves the radios out of the dialog's text field rule", () => {
+    expect(ruleText('.field input:not([type="checkbox"]):not([type="radio"])')).toContain("border-radius: 8px");
+    expect(ruleText('.field input:not([type="checkbox"])')).toBe("");
+  });
+
+  // The sidebar is a sticky box of one viewport's height, so the column under
+  // it showed the page ground on a page taller than the viewport.
+  it("paints the sidebar column's ground down the full height of the layout", () => {
+    const body = ruleText(".app-body");
+    expect(body).toContain("background-image: linear-gradient(");
+    expect(body).toContain("var(--nav-surf) 267px");
+    expect(body).toContain("var(--bd) 268px");
+    expect(lastMediaRule("(max-width: 900px)", ".app-body")).toContain("background-image: none");
+  });
+
+  // At a phone's width the Trust column sits behind the pinned actions, so
+  // the row's trust marks are drawn under the layer name there and nowhere
+  // else.
+  it("draws the trust marks under the layer name only while the table is narrow", () => {
+    expect(ruleText(".layer-trust-narrow")).toContain("display: none");
+    const block = containerBlock("table-scroll", "800px");
+    expect(block).toContain(".layer-trust-narrow");
+    expect(block).toContain("display: flex");
+  });
+
+  it("keeps the name and the trust marks inside the part of the column the actions leave visible", () => {
+    const block = containerBlock("table-scroll", "800px");
+    expect(block).toMatch(/\.layer-table \.layer-id-cell,\s*\.layer-trust-narrow\s*\{[^}]*max-width: calc\(100cqi - 200px\)/);
+  });
+
+  // The All box ahead of the required types is mixed where some types are
+  // checked, and the box draws itself, so the mixed state needs its own mark.
+  it("draws a mixed checkbox as the accent fill behind a dash", () => {
+    const mixed = ruleText('input[type="checkbox"]:not([role="switch"]):indeterminate');
+    expect(mixed).toContain("background: var(--acc)");
+    const dash = ruleText('input[type="checkbox"]:not([role="switch"]):indeterminate::after');
+    expect(dash).toContain("border-bottom: 2px solid var(--on-acc)");
+    expect(dash).toContain("transform: none");
+  });
+
+  it("wraps the precedence rider under its label rather than beside it", () => {
+    expect(ruleText(".precedence-label")).toContain("flex-wrap: wrap");
+    expect(ruleText(".precedence-label > .quiet")).toContain("white-space: nowrap");
+  });
+
+  it("gives the documentation link beside a field a 24px target", () => {
+    const link = ruleText("a.info-link");
+    expect(link).toContain("width: 24px");
+    expect(link).toContain("height: 24px");
+    expect(ruleText("a.info-link:focus-visible")).toContain("outline: 2px solid var(--link)");
+  });
+
+  // A control's edge and a focus mark need 3:1 against the ground. The
+  // hairline reaches 1.5:1 on the light ground and 1.3:1 on the dark one, so
+  // the unchecked edge takes the meta tone on the light ground and the faint
+  // tone on the dark one. The accent reaches 2:1 on the light ground, so the
+  // focus mark takes the link tone, which is the accent on the dark ground.
+  it("gives the unchecked control edge and the focus mark 3:1 on both grounds", () => {
+    expect(ruleText('input[type="checkbox"]:not([role="switch"])')).toContain("border: 1.5px solid var(--control-bd)");
+    expect(ruleText(':root, :root[data-theme="light"]')).toContain("--control-bd: var(--meta)");
+    expect(ruleText(':root[data-theme="dark"]')).toContain("--control-bd: var(--faint)");
+    expect(mediaRule("(prefers-color-scheme: dark)", ":root")).toContain("--control-bd: var(--faint)");
+    expect(contrast(tokenValue("--faint", "dark"), tokenValue("--surf", "dark"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--faint", "dark"), tokenValue("--page", "dark"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--meta", "light"), tokenValue("--surf", "light"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--meta", "light"), tokenValue("--page", "light"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--link", "light"), tokenValue("--surf", "light"))).toBeGreaterThanOrEqual(3);
+    // The dark theme takes the accent from the light block, and its link tone
+    // is that accent, so the focus mark there is unchanged.
+    expect(tokenValue("--link", "dark")).toBe(tokenValue("--acc", "light"));
+  });
+
+  // The edit dialog's Visibility group draws no box, so the space its border
+  // and padding held under the last member field is its bottom margin.
+  it("keeps the space under the edit dialog's Visibility group", () => {
+    expect(ruleText(".visibility-edit")).toContain("margin-bottom: 22px");
   });
 });

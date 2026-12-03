@@ -529,7 +529,7 @@ export function App() {
               entry (§13.10). */}
           {caps.manage_any_layer && (
             <SectionLink href={trustFloorHref} current={route.name === 'trustFloor' ? 'page' : false}>
-              Trust floor
+              Trust
             </SectionLink>
           )}
           {/* The label carries the depth of the catalog beside it. The figure

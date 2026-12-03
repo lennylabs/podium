@@ -138,8 +138,8 @@ describe('the trust floor route', () => {
     expect(parseRoute('#/admin/other')).toBeNull();
     const route = { name: 'trustFloor' } as const;
     expect(routeKey(route)).toBe('admin/trust');
-    expect(routeTitle(route)).toBe('Trust floor');
-    expect(routeAnnouncement(route)).toBe('Trust floor');
+    expect(routeTitle(route)).toBe('Trust');
+    expect(routeAnnouncement(route)).toBe('Trust');
   });
 });
 
@@ -167,7 +167,7 @@ describe('the admin entry', () => {
   it('stands in the navigation where manage_any_layer is true', async () => {
     stubRegistry({ ...shell, '/v1/ui/session': session({ manage_any_layer: true }) });
     const sections = await nav();
-    const entry = await within(sections).findByRole('link', { name: 'Trust floor' });
+    const entry = await within(sections).findByRole('link', { name: 'Trust' });
     expect(entry.getAttribute('href')).toBe('#/admin/trust');
     expect(entry.getAttribute('aria-current')).toBeNull();
   });
@@ -175,7 +175,7 @@ describe('the admin entry', () => {
   it('is absent where manage_any_layer is false', async () => {
     stubRegistry({ ...shell, '/v1/ui/session': session({ manage_any_layer: false }) });
     const sections = await nav();
-    expect(within(sections).queryByRole('link', { name: 'Trust floor' })).toBeNull();
+    expect(within(sections).queryByRole('link', { name: 'Trust' })).toBeNull();
   });
 
   // A public-mode registry reports the member false for a browser, which
@@ -193,13 +193,13 @@ describe('the admin entry', () => {
       },
     });
     const sections = await nav();
-    expect(within(sections).queryByRole('link', { name: 'Trust floor' })).toBeNull();
+    expect(within(sections).queryByRole('link', { name: 'Trust' })).toBeNull();
   });
 
   it('is absent where the posture read did not answer', async () => {
     stubRegistry({ ...shell, '/v1/ui/session': { status: 503, raw: 'unavailable' } });
     const sections = await nav();
-    expect(within(sections).queryByRole('link', { name: 'Trust floor' })).toBeNull();
+    expect(within(sections).queryByRole('link', { name: 'Trust' })).toBeNull();
   });
 
   it('opens the page and marks its own entry current', async () => {
@@ -212,8 +212,8 @@ describe('the admin entry', () => {
     window.history.replaceState(null, '', trustFloorHref);
     const sections = await nav();
     await screen.findByTestId('floor-setting');
-    expect(document.title).toBe('Trust floor · Podium');
-    expect(within(sections).getByRole('link', { name: 'Trust floor' }).getAttribute('aria-current')).toBe('page');
+    expect(document.title).toBe('Trust · Podium');
+    expect(within(sections).getByRole('link', { name: 'Trust' }).getAttribute('aria-current')).toBe('page');
     expect(within(sections).getByRole('link', { name: /Layers/ }).getAttribute('aria-current')).toBeNull();
   });
 });
@@ -275,46 +275,49 @@ describe('the floor', () => {
     );
   });
 
-  // Spec: §13.10 (Trust floor). The page states how the floor is changed for
-  // each source, and offers no control that changes it.
-  it('states how a deployment floor is changed', async () => {
+  // Spec: §13.10 (Trust floor). The page links to the documentation of how an
+  // operator changes the floor for each source, and states no procedure of
+  // its own.
+  it('links a deployment floor to the deployment setting and states no procedure', async () => {
     renderPage({ body: floor() }, { body: { layers: [] } });
     const change = await screen.findByTestId('floor-change');
-    expect(change.textContent).toContain(
-      'The operator of the registry process changes this floor in the file that PODIUM_LAYER_TRUST_FLOOR_FILE names, or in the registry.yaml key trust_floor when the variable is unset. The registry reads the change at its next start.',
+    expect(change.textContent).toBe('How an operator changes the floor (opens in a new tab)');
+    const link = within(change).getByRole('link', { name: 'How an operator changes the floor (opens in a new tab)' });
+    // The note is for assistive technology alone.
+    expect(link.querySelector('.assistive-only')?.textContent).toBe(' (opens in a new tab)');
+    expect(link.getAttribute('href')).toBe(
+      'https://lennylabs.github.io/podium/signing-and-attestation/registry/tenant-floor#on-a-single-tenant-registry',
     );
-    expect(change.textContent).not.toContain('PATCH');
-    expect(within(change).getByRole('link', { name: 'How the floor is set' }).getAttribute('href')).toBe(
+    expect(link.getAttribute('target')).toBe('_blank');
+    const page = document.querySelector('.trust-floor')?.textContent ?? '';
+    expect(page).not.toContain('PODIUM_LAYER_TRUST_FLOOR_FILE');
+    expect(page).not.toContain('next start');
+  });
+
+  it('links a tenant floor to the tenant object and states no procedure', async () => {
+    renderPage({ body: floor([], { source: 'tenant' }) }, { body: { layers: [] } });
+    const change = await screen.findByTestId('floor-change');
+    expect(change.textContent).toBe('How an operator changes the floor (opens in a new tab)');
+    expect(within(change).getByRole('link').getAttribute('href')).toBe(
+      'https://lennylabs.github.io/podium/signing-and-attestation/registry/tenant-floor#on-a-multi-tenant-registry',
+    );
+    expect(document.querySelector('.trust-floor')?.textContent).not.toContain('PATCH');
+  });
+
+  it('links a source it does not know to the section that covers both', async () => {
+    renderPage({ body: floor([], { source: 'elsewhere' }) }, { body: { layers: [] } });
+    const change = await screen.findByTestId('floor-change');
+    expect(change.textContent).toBe('How an operator changes the floor (opens in a new tab)');
+    expect(within(change).getByRole('link').getAttribute('href')).toBe(
       'https://lennylabs.github.io/podium/signing-and-attestation/registry/tenant-floor#set-the-floor',
     );
   });
 
-  it('states how a tenant floor is changed', async () => {
-    renderPage({ body: floor([], { source: 'tenant' }) }, { body: { layers: [] } });
-    const change = await screen.findByTestId('floor-change');
-    expect(change.textContent).toContain('An operator changes this floor through PATCH /v1/admin/tenants/{id}.');
-    expect(change.textContent).not.toContain('PODIUM_LAYER_TRUST_FLOOR_FILE');
-  });
-
-  it('names no mechanism for a source it does not know', async () => {
-    renderPage({ body: floor([], { source: 'elsewhere' }) }, { body: { layers: [] } });
-    const change = await screen.findByTestId('floor-change');
-    expect(change.textContent).toContain('An operator sets this floor; this page cannot change it.');
-    expect(change.textContent).not.toContain('PATCH');
-    expect(change.textContent).not.toContain('PODIUM_LAYER_TRUST_FLOOR_FILE');
-  });
-
-  // The lead states the floor as a minimum each layer must meet, because the
-  // page lists layers that do not meet it, and it says the page does not
-  // change the floor rather than that it changes nothing, because its
-  // Update policy control saves a layer's policy.
-  it('states the floor as a minimum the page does not change', async () => {
+  it('carries no intro sentence under its title', async () => {
     renderPage({ body: floor() }, { body: { layers: [] } });
     await screen.findByTestId('floor-setting');
-    const lead = document.querySelector('.trust-floor .lead');
-    expect(lead?.textContent).toBe(
-      'The minimum that the trust policy of each layer of this tenant must meet, and the layers whose policy it makes invalid. An operator sets the floor, and this page does not change it.',
-    );
+    expect(document.querySelector('.trust-floor .lead')).toBeNull();
+    expect(document.querySelector('.trust-floor')?.textContent).not.toContain('An operator sets the floor');
   });
 
   it('offers no control that changes the floor', async () => {
@@ -588,7 +591,7 @@ describe('the update control', () => {
   it('moves focus to the page heading when the failed re-read offers no retry', async () => {
     await updateThenFail({ status: 403, body: { code: 'auth.forbidden', message: 'refused' } });
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Trust floor' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Trust' }));
   });
 });
 
@@ -708,8 +711,8 @@ describe('accessibility', () => {
       { body: floor([{ id: 'team-tools', declared: false, reasons: [{ constraint: 'no_requirements' }] }]) },
       { body: { layers: [layerRecord('team-tools')] } },
     );
-    const page = await screen.findByRole('region', { name: 'Trust floor' });
-    expect(within(page).getByRole('heading', { level: 1, name: 'Trust floor' })).toBeTruthy();
+    const page = await screen.findByRole('region', { name: 'Trust' });
+    expect(within(page).getByRole('heading', { level: 1, name: 'Trust' })).toBeTruthy();
     expect(within(page).getByRole('region', { name: 'Floor' })).toBeTruthy();
     const listPart = within(page).getByRole('region', { name: 'Layers the floor makes invalid' });
     expect(within(listPart).getByRole('list', { name: 'Layers the floor makes invalid' })).toBeTruthy();
