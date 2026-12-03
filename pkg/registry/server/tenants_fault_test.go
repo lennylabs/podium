@@ -2,8 +2,10 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/layer"
@@ -87,5 +89,39 @@ func TestTenants_StoreFaults(t *testing.T) {
 				t.Errorf("code = %q, want registry.unavailable", c)
 			}
 		})
+	}
+}
+
+// Spec: §7.3.3, §6.10, §13.4 (Key migrations) — a tenant creation that
+// must run key-migration parts that change the store is refused with 409
+// config.layer_keys_migration_required and retryable: false, and the message
+// names the command that runs the parts.
+// Matrix: §6.10 (config.layer_keys_migration_required)
+func TestTenants_CreateRefusedForKeyMigration(t *testing.T) {
+	ts, fault, _ := bootFaultTenantServer(t)
+	newco := core.OrgIDForName("newco.com")
+	fault.Err = &store.KeyMigrationRequiredError{Parts: []store.KeyPart{
+		{Record: store.KeyMigrationVectorKeys + "/" + newco, Changes: []string{"vector_rekey entries"}},
+	}}
+	fault.FailMethod("CreateTenant")
+	code, body := tenantHTTP(t, http.MethodPost, ts.URL+"/v1/admin/tenants", `{"name":"newco.com"}`)
+	if code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body %s", code, body)
+	}
+	var env struct {
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		Retryable bool   `json:"retryable"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	if env.Code != "config.layer_keys_migration_required" || env.Retryable ||
+		!strings.Contains(env.Message, "podium-server layer-keys migrate") ||
+		!strings.Contains(env.Message, "vector-keys-1/"+newco+" (vector_rekey entries)") {
+		t.Errorf("envelope = %+v, want config.layer_keys_migration_required, retryable false, a message naming podium-server layer-keys migrate and the part", env)
+	}
+	if _, listed := tenantHTTP(t, http.MethodGet, ts.URL+"/v1/admin/tenants", ""); strings.Contains(string(listed), newco) {
+		t.Errorf("tenant list after the refusal holds %s: %s", newco, listed)
 	}
 }

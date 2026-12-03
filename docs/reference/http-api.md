@@ -2213,6 +2213,7 @@ DELETE /v1/admin/tenants/{id}
 | `403 auth.forbidden` | The caller does not hold the operator role. |
 | `404 registry.tenant_not_found` | A `PATCH` or `DELETE` names an unknown tenant. |
 | `400 registry.invalid_argument` | A `POST` or `PATCH` carries a floor that breaks a [floor rule](../signing-and-attestation/registry/tenant-floor), such as an entry that names an instance the registry does not configure, a `null` `trust_floor_mode`, a floor member twice, under the same name or under different letter case, or a member whose name begins with `trust` and is none of the three. Nothing is stored. |
+| `409 config.layer_keys_migration_required` | A `POST` would have to run a key-migration part that changes the store, which is the tenant's `vector-keys-1` part over an org schema that holds stored versions and has no tenant. No tenant is written, and `retryable` is `false`: the same request is refused until `podium-server layer-keys migrate` runs the part. See [Tenant creation on Postgres](../deployment/operations/upgrade-notes#rollback-floor-for-per-layer-keys). |
 | `503 registry.read_only` | A `POST`, `PATCH`, or `DELETE` reached a registry in read-only mode. |
 | `503 registry.unavailable` | A `PATCH` found the tenant changed by another write on each of five attempts. Nothing is stored; send the request again. |
 

@@ -66,11 +66,17 @@ type KeyMigrationRequiredError struct {
 
 // Error names each part and what it changes.
 func (e *KeyMigrationRequiredError) Error() string {
+	return fmt.Sprintf("%v: %s", ErrLayerKeysMigrationRequired, e.PartList())
+}
+
+// PartList names each part and what it changes, separated by semicolons, for
+// the callers that render the refusal with its §6.10 code.
+func (e *KeyMigrationRequiredError) PartList() string {
 	var names []string
 	for _, p := range e.Parts {
 		names = append(names, p.Record+" ("+strings.Join(p.Changes, ", ")+")")
 	}
-	return fmt.Sprintf("%v: %s", ErrLayerKeysMigrationRequired, strings.Join(names, "; "))
+	return strings.Join(names, "; ")
 }
 
 // Unwrap returns ErrLayerKeysMigrationRequired.

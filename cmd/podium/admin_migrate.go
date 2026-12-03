@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -444,7 +445,7 @@ func pumpStore(ctx context.Context, plan *migrationPlan, target store.Store) err
 // Spec: §13.10
 func pumpTenant(ctx context.Context, tp tenantPlan, target store.Store) error {
 	if err := target.CreateTenant(ctx, tp.tenant); err != nil {
-		return fmt.Errorf("create tenant %s: %w", tp.tenant.ID, err)
+		return tenantCreateError(tp.tenant.ID, err)
 	}
 	if err := target.UpdateTenant(ctx, tp.tenant); err != nil {
 		return fmt.Errorf("update tenant %s: %w", tp.tenant.ID, err)
@@ -475,6 +476,22 @@ func pumpTenant(ctx context.Context, tp tenantPlan, target store.Store) error {
 		}
 	}
 	return copySCIMDirectory(ctx, target, tp)
+}
+
+// tenantCreateError renders a failed creation of tenant id on the target. A
+// creation that §13.4 refuses, because the tenant's key-migration parts must
+// change the store, leads with its §6.10 code and names the command that runs
+// the parts. The command runs the target's key migrations before it creates a
+// tenant, so the refusal needs a target that changed between the two.
+//
+// Spec: §13.4 (Key migrations), §6.10
+func tenantCreateError(id string, err error) error {
+	var required *store.KeyMigrationRequiredError
+	if !errors.As(err, &required) {
+		return fmt.Errorf("create tenant %s: %w", id, err)
+	}
+	return fmt.Errorf("config.layer_keys_migration_required: the creation of tenant %s must run key-migration parts that change the target store, which a tenant creation does not do, so it wrote no tenant; with the target store backed up, run podium-server layer-keys migrate, or podium admin layer-keys migrate, against it and run this command again: %w",
+		id, err)
 }
 
 // copySCIMDirectory carries the tenant's §6.3.1 SCIM directory exactly,
