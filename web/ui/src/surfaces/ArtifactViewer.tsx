@@ -424,9 +424,16 @@ export function ArtifactViewer({
           <div className="banner banner-accent version-notice" role="status" data-testid="older-version">
             <span className="version-notice-pin">Viewing {formatVersion(body.version)}</span>
             <span className="quiet">— not the latest.</span>
-            <button type="button" className="version-notice-latest" onClick={showLatest}>
-              Go to {formatVersion(latest)}
-            </button>
+            {/* The way to the latest version drops the pin. A page that holds
+                an older answer under an address that names no version is
+                already on that address, whose read the registry refused, so
+                the notice states the fact and offers no control that would
+                write the address on screen and change nothing. */}
+            {viewing !== '' && (
+              <button type="button" className="version-notice-latest" onClick={showLatest}>
+                Go to {formatVersion(latest)}
+              </button>
+            )}
           </div>
         )}
         {body.manifest_body_url !== undefined && fetched.loading && <Loading label="Fetching the artifact." />}
