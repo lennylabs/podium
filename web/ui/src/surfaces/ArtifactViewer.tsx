@@ -474,6 +474,7 @@ export function ArtifactViewer({
             overlap={overlap}
             description={description}
             latest={viewing === '' ? body.version : latest}
+            layer={layer}
             onShown={shownTab}
           />
         )}
@@ -857,6 +858,7 @@ function Manifest({
   overlap,
   description,
   latest,
+  layer,
   onShown,
 }: {
   artifact: LoadArtifactResponse;
@@ -870,6 +872,10 @@ function Manifest({
    * `podium verify` checks the latest version whatever version is on
    * screen. */
   latest: string;
+  /** layer is the raw ID of the layer the page's address names, and the
+   * empty string where it names none. The Attestations tab's command names
+   * it, so the command checks the copy on the page (§13.10). */
+  layer: string;
   /** onShown reports the tab the strip shows, which corrects an address
    * that names a tab the page cannot show. */
   onShown: (shown: TabName) => void;
@@ -937,7 +943,7 @@ function Manifest({
         {open === 'similarity' && (
           <SimilarityTab read={overlap} id={artifact.id} description={description} now={Date.now()} />
         )}
-        {open === 'attestations' && <AttestationsTab artifact={artifact} latest={latest} />}
+        {open === 'attestations' && <AttestationsTab artifact={artifact} latest={latest} layer={layer} />}
       </>
     </TabStrip>
   );

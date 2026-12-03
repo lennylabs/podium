@@ -1992,7 +1992,7 @@ Notes:
 Verifies a signature ad hoc.
 
 ```
-podium verify <artifact> [--registry <url>] [--provider <name>] [--signature <envelope>]
+podium verify <artifact>[@layer:<layer-ref>] [--registry <url>] [--provider <name>] [--signature <envelope>]
 podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <name>]
 ```
 
@@ -2016,6 +2016,8 @@ podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <na
 | `2` | Usage error, a consumer trust policy that does not load (`config.attestation_policy_unavailable`), or a layer verification setting other than `true` or `false`. |
 
 The `<artifact>` form asks the registry for a version 3 delivery record. It resolves the layer verification setting from `PODIUM_REQUIRE_LAYER_VERIFICATION`, then `defaults.require_layer_verification` in `sync.yaml`, then `false`, after it loads the consumer trust policy and before it sends the request. Under `true`, a version 2 record fails the request binding with `materialize.request_mismatch` and the constraint `delivery_record`, and the command exits 1. Under `false`, a version 2 record passes the binding. [Configuration](configuration#layer-verification-setting) describes the setting.
+
+The `<artifact>` argument can name one layer's copy as `<id>@layer:<layer-ref>`, with the layer in the canonical encoding of [layer-qualified includes](#layer-qualified-includes), such as `podium verify finance/close-books@layer:team-finance`. The command then reads that layer's copy and binds the record to that layer whatever the layer verification setting: a version 2 record, or a record of another layer, fails the request binding with `materialize.request_mismatch`, and the command exits 1. The argument takes no version: a pin, with or without a layer, and a layer-ref that is not canonical fail with `materialize.request_mismatch` and exit 1 before the request. An ID the named layer does not hold, or a layer the caller cannot see, is answered `404` and the command exits 1.
 
 The `<artifact>` form also reports the request binding and the author attestation check on standard output, under the consumer trust policy that `podium sync` loads. See [`podium verify`](../signing-and-attestation/consumers/podium-sync#check-one-artifact-with-podium-verify).
 

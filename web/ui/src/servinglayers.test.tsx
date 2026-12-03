@@ -870,6 +870,44 @@ describe('the Attestations tab of a copy', () => {
     expect(window.location.hash).toBe(`#/artifact/${encodedID}@layer:team-finance?tab=attestations`);
   });
 
+  // Spec: §13.10 (Artifact viewer), §4.2 (Layer-qualified references),
+  // §4.7.9 — the command names the copy on the page: on an address that names
+  // a layer it carries `@layer:` and the canonical layer-ref, and its note
+  // names the latest version of that copy rather than of the copy the reader
+  // is served.
+  it('names the copy on the page in the verify command and its note', async () => {
+    const viewer = await openViewer(artifactHref(id, { version: '1.0.0', layer: 'acme/legal', tab: 'attestations' }), {
+      [loadURL('1.0.0', 'acme/legal')]: { body: copyOf('acme/legal', '1.0.0', verifiedCopy) },
+      [loadURL('', 'acme/legal')]: { body: copyOf('acme/legal', '2.0.0', verifiedCopy) },
+      [loadURL()]: { body: copyOf('alice-personal', '3.0.0', verifiedCopy) },
+    });
+    await within(viewer).findByTestId('attestations-tab');
+    expect(screen.getByTestId('attest-command').textContent).toBe('podium verify finance/ap/pay-invoice@layer:acme%2Flegal');
+    await waitFor(() => {
+      expect(screen.getByTestId('attest-verify').textContent).toContain('The command checks the latest version, v2.0.0.');
+    });
+    expect(screen.getByTestId('attest-verify').textContent).not.toContain('v3.0.0');
+
+    cleanup();
+    requests.length = 0;
+    const latest = await openViewer(artifactHref(id, { layer: 'team-finance', tab: 'attestations' }), {
+      [loadURL('', 'team-finance')]: { body: copyOf('team-finance', '2.0.0', verifiedCopy) },
+      [loadURL()]: { body: copyOf('alice-personal', '3.0.0', verifiedCopy) },
+    });
+    await within(latest).findByTestId('attestations-tab');
+    expect(screen.getByTestId('attest-command').textContent).toBe('podium verify finance/ap/pay-invoice@layer:team-finance');
+    expect(screen.getByTestId('attest-verify').textContent).toContain('The command checks the latest version, v2.0.0.');
+  });
+
+  it('keeps the bare command on an address that names no layer', async () => {
+    const viewer = await openViewer(artifactHref(id, { tab: 'attestations' }), {
+      [loadURL()]: { body: copyOf('alice-personal', '1.3.0', verifiedCopy) },
+    });
+    await within(viewer).findByTestId('attestations-tab');
+    expect(screen.getByTestId('attest-command').textContent).toBe('podium verify finance/ap/pay-invoice');
+    expect(screen.getByTestId('attest-verify').textContent).toContain('The command checks the latest version, v1.3.0.');
+  });
+
   it('draws the served-from line beside the tab under an address that names no layer', async () => {
     const viewer = await openViewer(artifactHref(id, { tab: 'attestations' }), {
       [loadURL()]: { body: copyOf('alice-personal', '1.3.0', { ...verifiedCopy, overrides: ['team-finance'] }) },
