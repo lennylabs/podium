@@ -253,7 +253,8 @@ tooltip drawn by the page rather than the browser's title, which opens late,
 never from the keyboard or on a phone, and states no accessible description:
 it opens on hover, on focus, and on a tap, stays open while the pointer is over
 the mark or the tooltip or the mark holds the focus, closes on Escape and on a
-second tap, and its text is the mark's accessible description. It is set
+second tap, and the sentence under its bold head is the mark's accessible
+description, with the head left out so the name is not read twice. It is set
 against the viewport, so a list or a table that clips its overflow does not
 clip it. One tooltip is open at a time, and a tooltip closes when its mark
 scrolls under the top bar. The endpoint also takes an outcome filter
@@ -310,8 +311,10 @@ version keeps it. A tab change replaces the history entry and is not the
 entry of a surface, so focus stays on the tab and nothing is announced, and an
 address naming a tab the page does not show is rewritten to the tab shown. The
 tab strip scrolls inside itself where it is wider than the column, and the
-open tab is scrolled into view. The tab is present under every outcome and states "Not
-checked" alone for an unchecked version, and the rail then carries no link.
+open tab is scrolled into view, again after a move to another artifact or
+version. The strip leaves room for the tabs' focus ring. The tab is present
+under every outcome and states "Not checked" alone for an unchecked version,
+and the rail then carries no link.
 The tab leads with the outcome and the layer whose policy it was checked
 against, lists each attestation with its type, verdict, signed time, and bundle
 download, draws a key signer as a "signing key" row and a certificate signer as
