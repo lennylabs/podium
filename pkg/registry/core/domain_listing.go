@@ -185,12 +185,23 @@ func compareCounts(a, b int64) int {
 	return 0
 }
 
-// compareVersions orders two versions by semver precedence. Ingest accepts
-// only semver versions, so the byte-wise fallback orders only a row that an
-// earlier release stored with a version that does not parse.
+// compareVersions orders two versions by semver precedence. A version that
+// does not parse as semver, which only a row an earlier release stored can
+// carry, compares below every version that does, and two such versions
+// compare byte for byte, so the order is total and a cursor lists each
+// artifact once.
+//
+// Spec: §7.3.6 (Domain listing)
 func compareVersions(a, b string) int {
-	if c, err := version.Compare(a, b); err == nil {
+	if c, ok := version.CompareExact(a, b); ok {
 		return c
+	}
+	aok, bok := version.IsExact(a), version.IsExact(b)
+	switch {
+	case aok:
+		return 1
+	case bok:
+		return -1
 	}
 	return strings.Compare(a, b)
 }

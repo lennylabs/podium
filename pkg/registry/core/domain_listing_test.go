@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -697,18 +698,28 @@ func TestDomainListing_StoreBackends(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.6 (Domain listing) — version compares by semver precedence, and
-// a version an earlier release stored that does not parse as semver orders
-// byte for byte against the others rather than failing the read.
+// Spec: §7.3.6 (Domain listing) — version compares by semver precedence; a
+// version that does not parse as semver compares below every version that
+// does, and two such versions compare byte for byte, so the order is total:
+// following next_cursor at limit=1 lists every artifact once in either order,
+// ascending with the unparsable versions first and descending with them last.
 func TestDomainListing_VersionOrderOfAnUnparsableVersion(t *testing.T) {
 	t.Parallel()
-	reg := seedListing(t, store.NewMemory(), listingWorld{rows: []listingRow{
-		{id: "v/a", version: "1.10.0"},
-		{id: "v/b", version: "build-7"},
-		{id: "v/c", version: "1.9.0"},
-	}})
-	got := entryIDs(listing(t, reg, publicID, core.DomainListingQuery{Path: "v", Sort: core.ListingSortVersion}).Artifacts)
-	if !reflect.DeepEqual(got, []string{"v/c", "v/a", "v/b"}) {
-		t.Errorf("version order = %v, want [v/c v/a v/b]", got)
+	versions := []string{"1.2.0", "1.10.0", "1.1z", "1.3.0", "1.20.0", "1.2z", "2.0.0", "1.0z", "10.0.0", "1.9.0", "1.1z", "0.0.0-auto.3"}
+	w := listingWorld{}
+	for i, v := range versions {
+		w.rows = append(w.rows, listingRow{id: fmt.Sprintf("v/a%02d", i), version: v})
+	}
+	reg := seedListing(t, store.NewMemory(), w)
+	// a02 and a10 tie on 1.1z and break by id.
+	asc := []string{"v/a07", "v/a02", "v/a10", "v/a05", "v/a11", "v/a00", "v/a03", "v/a09", "v/a01", "v/a04", "v/a06", "v/a08"}
+	desc := []string{"v/a08", "v/a06", "v/a04", "v/a01", "v/a09", "v/a03", "v/a00", "v/a11", "v/a05", "v/a02", "v/a10", "v/a07"}
+	for order, want := range map[string][]string{"asc": asc, "desc": desc} {
+		for _, limit := range []int{1, 3, 0} {
+			q := core.DomainListingQuery{Path: "v", Sort: core.ListingSortVersion, Order: order, Limit: limit}
+			if got := entryIDs(listAll(t, reg, publicID, q)); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s with limit %d = %v, want %v", order, limit, got, want)
+			}
+		}
 	}
 }

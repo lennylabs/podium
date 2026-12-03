@@ -92,9 +92,22 @@ func (e *lwEnv) lrAnswers(t *testing.T, user string) string {
 		e.do(t, http.MethodGet, "/v1/quota", user, nil, nil),
 		e.do(t, http.MethodGet, "/v1/attestation_coverage", user, nil, nil),
 		e.do(t, http.MethodGet, "/v1/usage", user, nil, nil),
-		// Spec: §7.3.6 (Domain listing) — both sets list the serving copy.
-		e.do(t, http.MethodGet, "/v1/domain_artifacts?path=finance/ap", user, nil, nil),
-		e.do(t, http.MethodGet, "/v1/domain_artifacts?path=finance&include_subdomains=true&sort=version&order=desc", user, nil, nil),
+	}
+	// Spec: §7.3.6 (Domain listing) — both sets list the serving copy. Each
+	// read answers 200 with the listing, or the domain.not_found envelope for
+	// a user who sees no domain at the path, so the comparison pins the
+	// endpoint rather than two identical answers of a route that is missing.
+	for _, path := range []string{
+		"/v1/domain_artifacts?path=finance/ap",
+		"/v1/domain_artifacts?path=finance&include_subdomains=true&sort=version&order=desc",
+	} {
+		r := e.do(t, http.MethodGet, path, user, nil, nil)
+		listed := r.status == http.StatusOK && strings.Contains(string(r.body), `"subtree_count"`)
+		unknown := r.status == http.StatusNotFound && strings.Contains(string(r.body), `"domain.not_found"`)
+		if !listed && !unknown {
+			t.Fatalf("%s as %s = %d %s, want 200 with the listing or 404 domain.not_found", path, user, r.status, r.body)
+		}
+		responses = append(responses, r)
 	}
 	var b strings.Builder
 	for _, r := range responses {
