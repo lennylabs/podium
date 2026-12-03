@@ -1788,9 +1788,11 @@ func (p *Postgres) PutLayerConfigKeepingVisibility(ctx context.Context, cfg Laye
 }
 
 // PutDeclaredLayerConfig writes the start's declaration over the live row of
-// a declared layer and keeps the row's registration time and ingest record.
+// a declared layer and keeps the row's registration time and ingest record,
+// except that a declaration that changes the layer's source empties the
+// reference and clears the claim.
 func (p *Postgres) PutDeclaredLayerConfig(ctx context.Context, cfg LayerConfig) error {
-	return p.writeLiveRow(ctx, cfg, layerDeclaredStartAssignments, func(tx *sql.Tx, _ time.Time) error {
+	return p.writeLiveRow(ctx, cfg, layerDeclaredStartAssignments, sourceRuleStart, func(tx *sql.Tx, _ time.Time) error {
 		return pgRevisionMatches(ctx, tx, cfg)
 	})
 }
@@ -1898,7 +1900,7 @@ func (p *Postgres) ReorderLayerConfigs(ctx context.Context, tenantID string, ord
 //
 // Spec: §7.3.1 (Writes on an unregistered layer)
 func (p *Postgres) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignments string, check func(*sql.Tx) error) error {
-	return p.writeLiveRow(ctx, cfg, assignments, func(tx *sql.Tx, created time.Time) error {
+	return p.writeLiveRow(ctx, cfg, assignments, sourceRuleUpdate, func(tx *sql.Tx, created time.Time) error {
 		if !sameRegistration(created, cfg.CreatedAt) {
 			return ErrNotFound
 		}
@@ -1915,10 +1917,12 @@ func (p *Postgres) writeLiveLayer(ctx context.Context, cfg LayerConfig, assignme
 // writeLiveRow writes cfg over the live row of its layer with assignments,
 // in one transaction that locks the row, after accept, when not nil, accepts
 // the row's created_at. A layer with no live row, absent or soft-deleted,
-// returns ErrNotFound and writes nothing.
+// returns ErrNotFound and writes nothing. A write that changes the layer's
+// source under rule also empties the last ingested reference and clears the
+// claim.
 //
-// Spec: §7.3.1 (Writes on an unregistered layer)
-func (p *Postgres) writeLiveRow(ctx context.Context, cfg LayerConfig, assignments string, accept func(*sql.Tx, time.Time) error) error {
+// Spec: §7.3.1 (Writes on an unregistered layer, Patch semantics on the update body, Declared layers)
+func (p *Postgres) writeLiveRow(ctx context.Context, cfg LayerConfig, assignments string, rule sourceRule, accept func(*sql.Tx, time.Time) error) error {
 	conn, release, err := p.org(ctx, cfg.TenantID)
 	if err != nil {
 		return err
@@ -1930,9 +1934,12 @@ func (p *Postgres) writeLiveRow(ctx context.Context, cfg LayerConfig, assignment
 	}
 	defer func() { _ = tx.Rollback() }()
 	var created time.Time
+	var held LayerConfig
+	var userinfo sql.NullString
 	switch err := tx.QueryRowContext(ctx, `
-		SELECT created_at FROM layer_configs
-		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(&created); {
+		SELECT created_at, source_type, repo, repo_userinfo, ref FROM layer_configs
+		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, cfg.TenantID, cfg.ID).Scan(
+		&created, &held.SourceType, &held.Repo, &userinfo, &held.Ref); {
 	case errors.Is(err, sql.ErrNoRows):
 		return ErrNotFound
 	case err != nil:
@@ -1942,6 +1949,13 @@ func (p *Postgres) writeLiveRow(ctx context.Context, cfg LayerConfig, assignment
 		if err := accept(tx, created); err != nil {
 			return err
 		}
+	}
+	changed, err := liveWriteClears(held, userinfo, cfg, rule)
+	if err != nil {
+		return err
+	}
+	if changed {
+		assignments += layerIngestClear
 	}
 	if err := pgUpsertLayer(ctx, tx, cfg, assignments+layerRevisionBump); err != nil {
 		return err
@@ -1955,7 +1969,7 @@ func (p *Postgres) writeLiveRow(ctx context.Context, cfg LayerConfig, assignment
 //
 // Spec: §7.3.1 (Repository credentials)
 func pgPutLayer(ctx context.Context, ex execContexter, cfg LayerConfig) error {
-	return pgUpsertLayer(ctx, ex, cfg, layerWriteAssignments+layerRevisionBump)
+	return pgUpsertLayer(ctx, ex, cfg, layerWriteAssignments+layerClaimClear+layerRevisionBump)
 }
 
 // pgUpsertLayer writes cfg through ex, updating a held row with assignments.

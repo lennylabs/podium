@@ -13,8 +13,9 @@ import (
 
 // layerWritesKeepIngestRecord covers the ingest record of a layer row across
 // the layer writes. The start write of a declared layer, PutDeclaredLayerConfig,
-// writes the declared fields and the declared marker over the live row and
-// keeps its created_at, last_ingested_ref, and last_ingested_at; it writes
+// writes the declared fields and the declared marker over the live row and,
+// when it leaves the repo and the ref as stored, keeps its created_at,
+// last_ingested_ref, and last_ingested_at; it writes
 // nothing over an absent or soft-deleted row. A write built from a row read
 // before the start returns ErrLayerChanged and writes nothing, so it puts back
 // none of the fields the start wrote. The writes built from a fresh read keep
@@ -51,7 +52,7 @@ func layerWritesKeepIngestRecord(t *testing.T, s store.Store) {
 		return lc
 	}
 	declared := store.LayerConfig{TenantID: "t", ID: "L", SourceType: "git", Repo: "https://example.invalid/a.git",
-		Ref: "release", Order: 10, Public: true, Declared: true, CreatedAt: created.Add(time.Hour), Revision: stale.Revision}
+		Ref: "main", Order: 10, Public: true, Declared: true, CreatedAt: created.Add(time.Hour), Revision: stale.Revision}
 	note("declared", s.PutDeclaredLayerConfig(ctx, declared))
 	stale.Order = 20
 	note("stale-keep", s.PutLayerConfigKeepingVisibility(ctx, stale))
@@ -77,15 +78,15 @@ func layerWritesKeepIngestRecord(t *testing.T, s store.Store) {
 	got = append(got, fmt.Sprintf("soft-deleted notfound=%v live=%v", errors.Is(err, store.ErrNotFound), gerr == nil))
 	rec := ` created=true ingested_ref=true ingested_at=true`
 	want := strings.Join([]string{
-		`declared err=false changed=false notfound=false live=true ref=release ord=10 public=true declared=true` + rec,
-		`stale-keep err=true changed=true notfound=false live=true ref=release ord=10 public=true declared=true` + rec,
-		`stale-if err=true changed=true notfound=false live=true ref=release ord=10 public=true declared=true` + rec,
-		`stale-if-trust err=true changed=true notfound=false live=true ref=release ord=10 public=true declared=true` + rec,
-		`stale-declared err=true changed=true notfound=false live=true ref=release ord=10 public=true declared=true` + rec,
-		`keep err=false changed=false notfound=false live=true ref=release ord=20 public=true declared=true` + rec,
-		`if err=false changed=false notfound=false live=true ref=release ord=20 public=false declared=true` + rec,
-		`if-trust err=false changed=false notfound=false live=true ref=release ord=20 public=false declared=true` + rec,
-		`absent err=true changed=false notfound=true live=true ref=release ord=20 public=false declared=true` + rec,
+		`declared err=false changed=false notfound=false live=true ref=main ord=10 public=true declared=true` + rec,
+		`stale-keep err=true changed=true notfound=false live=true ref=main ord=10 public=true declared=true` + rec,
+		`stale-if err=true changed=true notfound=false live=true ref=main ord=10 public=true declared=true` + rec,
+		`stale-if-trust err=true changed=true notfound=false live=true ref=main ord=10 public=true declared=true` + rec,
+		`stale-declared err=true changed=true notfound=false live=true ref=main ord=10 public=true declared=true` + rec,
+		`keep err=false changed=false notfound=false live=true ref=main ord=20 public=true declared=true` + rec,
+		`if err=false changed=false notfound=false live=true ref=main ord=20 public=false declared=true` + rec,
+		`if-trust err=false changed=false notfound=false live=true ref=main ord=20 public=false declared=true` + rec,
+		`absent err=true changed=false notfound=true live=true ref=main ord=20 public=false declared=true` + rec,
 		"absent stored=false",
 		`register err=false changed=false notfound=false live=true ref=main ord=10 public=false declared=false created=true ingested_ref=false ingested_at=false`,
 		"soft-deleted notfound=true live=false",

@@ -26,6 +26,8 @@ type fakeProvider struct {
 	calledWithPrior  string
 	// calledWithRepo is the remote the orchestrator handed to Snapshot.
 	calledWithRepo string
+	// calledWithRef is the ref the orchestrator handed to Snapshot.
+	calledWithRef string
 }
 
 func (p *fakeProvider) ID() string                   { return "fake" }
@@ -33,6 +35,7 @@ func (p *fakeProvider) Trigger() source.TriggerModel { return source.TriggerManu
 func (p *fakeProvider) Snapshot(_ context.Context, cfg source.LayerConfig) (*source.Snapshot, error) {
 	p.calledWithPrior = cfg.PriorRef
 	p.calledWithRepo = cfg.Repo
+	p.calledWithRef = cfg.Ref
 	return &source.Snapshot{
 		Reference:        p.reference,
 		Files:            p.files,

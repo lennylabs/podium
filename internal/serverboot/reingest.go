@@ -54,10 +54,11 @@ func buildReingestRunner(
 			countIngest(mreg, err)
 			return nil, err
 		}
-		prov, err := sourceProviderFor(lc.SourceType, source.Git{
+		gitSource := source.Git{
 			FetchTimeout: cfg.gitFetch.timeout,
 			FetchDepth:   cfg.gitFetchDepth.depth,
-		})
+		}
+		prov, err := sourceProviderFor(lc.SourceType, gitSource)
 		if err != nil {
 			countIngest(mreg, err)
 			return nil, err
@@ -103,6 +104,12 @@ func buildReingestRunner(
 			// reingest carries.
 			Attestation: cfg.ingestAttest,
 			MarkReset:   server.MarkResetFromContext(ctx),
+			// §7.3.1 (Removed artifacts): the cycle reads the source type of
+			// the layer as its claim finds it, which a start on another
+			// replica may have changed since lc was read.
+			ProviderFor: func(sourceType string) (source.Provider, error) {
+				return sourceProviderFor(sourceType, gitSource)
+			},
 		}
 		if auditSink != nil {
 			opts.AuditEmit = ingestAuditEmitter(ctx, auditSink, scrubber, caller, lc.TenantID)

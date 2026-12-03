@@ -98,6 +98,12 @@ type SourceIngestOptions struct {
 	// MarkReset, when non-nil, applies the §4.7.11 mark reset in the write
 	// that claims the layer for this cycle.
 	MarkReset *MarkReset
+	// ProviderFor, when non-nil, resolves the cycle's source provider from
+	// the source type of the layer as the claim found it, in place of the
+	// provider the caller passed, so a cycle that claims the layer after a
+	// start changed its source type reads the new source (§7.3.1 Removed
+	// artifacts).
+	ProviderFor func(sourceType string) (source.Provider, error)
 }
 
 // MarkReset is the §4.7.11 mark reset of a manual reingest: it clears the
@@ -169,11 +175,30 @@ func SourceIngestWithOptions(
 	// Spec: §4.7.11 (Mark reset) — the claim that applies a reset is a store
 	// write, so such a cycle keeps its claim whatever the failure.
 	wrote := opts.MarkReset != nil
+	provider, err = claimedProvider(provider, stored, opts)
+	if err != nil {
+		if !wrote {
+			ReleaseClaim(ctx, st, stored.TenantID, stored.ID, claim, previous)
+		}
+		return nil, err
+	}
 	res, err := runClaimedCycle(ctx, st, provider, stored, opts, claim, func() { wrote = true })
 	if err != nil && !wrote {
 		ReleaseClaim(ctx, st, stored.TenantID, stored.ID, claim, previous)
 	}
 	return res, err
+}
+
+// claimedProvider returns the provider of a cycle over stored, the layer as
+// its claim found it: the one opts.ProviderFor resolves for the stored source
+// type, or provider when opts carries no resolver.
+//
+// Spec: §7.3.1 (Removed artifacts)
+func claimedProvider(provider source.Provider, stored store.LayerConfig, opts SourceIngestOptions) (source.Provider, error) {
+	if opts.ProviderFor == nil {
+		return provider, nil
+	}
+	return opts.ProviderFor(stored.SourceType)
 }
 
 // freezeRefusal returns the ErrFrozen refusal Ingest would return when a
