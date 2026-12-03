@@ -324,9 +324,10 @@ describe('the outcome mark on a search result', () => {
     expect(document.querySelectorAll('.tooltip[data-open]')).toHaveLength(1);
   });
 
-  // A focused mark scrolled under the sticky top bar is no longer where the
-  // reader looks, so its tooltip closes rather than floating over the bar.
-  it('closes the tooltip of a mark scrolled under the top bar', async () => {
+  // Spec: §13.10 (Search). The tooltip closes when its mark scrolls out of
+  // view under the page's top bar, so an open tooltip never covers the bar,
+  // and it opens again on the next focus of its mark.
+  it('closes the tooltip of a mark scrolled out of view under the top bar, and reopens it on the next focus', async () => {
     stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
     searchSurface();
     await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
@@ -341,6 +342,71 @@ describe('the outcome mark on a search result', () => {
     expect(tip.hasAttribute('data-open')).toBe(true);
     top = -43;
     fireEvent.scroll(window);
+    expect(tip.hasAttribute('data-open')).toBe(false);
+    // The reader did not dismiss it, so the next focus opens it again.
+    top = 300;
+    fireEvent.blur(mark);
+    fireEvent.focus(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+  });
+
+  // Spec: §13.10 (Search). The tooltip closes when its mark scrolls out of
+  // view past the bottom of the viewport, and opens again on the next hover.
+  it('closes the tooltip of a mark scrolled past the bottom of the viewport, and reopens it on the next hover', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const anchor = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+    const mark = within(anchor).getByRole('button');
+    const tip = within(anchor).getByRole('tooltip', { hidden: true });
+    let top = 300;
+    vi.spyOn(mark, 'getBoundingClientRect').mockImplementation(
+      () => ({ top, bottom: top + 16, left: 100, right: 116, width: 16, height: 16, x: 100, y: top }) as DOMRect,
+    );
+    fireEvent.focus(mark);
+    expect(tip.hasAttribute('data-open')).toBe(true);
+    top = window.innerHeight + 10;
+    fireEvent.scroll(window);
+    expect(tip.hasAttribute('data-open')).toBe(false);
+    top = 300;
+    fireEvent.pointerOver(mark, { pointerType: 'mouse' });
+    expect(tip.hasAttribute('data-open')).toBe(true);
+  });
+
+  // Spec: §13.10 (Search). A tooltip closed because another opened opens
+  // again on the next hover of its mark.
+  it('reopens a tooltip closed by another one on the next hover of its mark', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const a = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+    const b = within(rowOf('ops/hooks/rotate-keys')).getByTestId('row-outcome');
+    const tipA = within(a).getByRole('tooltip', { hidden: true });
+    const tipB = within(b).getByRole('tooltip', { hidden: true });
+    fireEvent.focus(within(a).getByRole('button'));
+    expect(tipA.hasAttribute('data-open')).toBe(true);
+    fireEvent.pointerOver(within(b).getByRole('button'), { pointerType: 'mouse' });
+    expect(tipB.hasAttribute('data-open')).toBe(true);
+    expect(tipA.hasAttribute('data-open')).toBe(false);
+    fireEvent.pointerOut(within(b).getByRole('button'), { pointerType: 'mouse', relatedTarget: document.body });
+    fireEvent.pointerOver(within(a).getByRole('button'), { pointerType: 'mouse' });
+    expect(tipA.hasAttribute('data-open')).toBe(true);
+    expect(tipB.hasAttribute('data-open')).toBe(false);
+  });
+
+  // An Escape is the reader's own dismissal, so a hover of the mark that
+  // still holds the focus does not undo it.
+  it('keeps a tooltip closed by Escape closed on the next hover while its mark holds the focus', async () => {
+    stubRegistry(searchStubs({ body: { total_matched: 3, results } }));
+    searchSurface();
+    await screen.findByRole('link', { name: 'finance/ap/pay-invoice' });
+    const anchor = within(rowOf('finance/ap/pay-invoice')).getByTestId('row-outcome');
+    const mark = within(anchor).getByRole('button');
+    const tip = within(anchor).getByRole('tooltip', { hidden: true });
+    fireEvent.focus(mark);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(tip.hasAttribute('data-open')).toBe(false);
+    fireEvent.pointerOver(mark, { pointerType: 'mouse' });
     expect(tip.hasAttribute('data-open')).toBe(false);
   });
 

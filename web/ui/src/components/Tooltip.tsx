@@ -38,10 +38,14 @@ function headerBottom(): number {
  * repeats. The tooltip opens on
  * pointer hover, on keyboard focus, and on a tap, and stays open while the
  * pointer is over the mark or the tooltip or while the mark holds the focus.
- * Escape closes it wherever the focus is, and so does a second tap; a closed
- * tooltip stays closed until the pointer and the focus have both left the
- * mark, so a reader who dismissed it is not shown it again by the pointer
- * still resting there.
+ * Escape closes it wherever the focus is, and so does a second tap; a
+ * tooltip the reader closed so stays closed until the pointer and the focus
+ * have both left the mark, so a reader who dismissed it is not shown it again
+ * by the pointer still resting there. It also closes when another mark's
+ * tooltip opens and when its mark scrolls out of view, under the page's top
+ * bar or past the bottom of the viewport; a tooltip closed for either reason
+ * opens again on the next hover or focus of its mark, because the reader did
+ * not dismiss it.
  *
  * The tooltip is in the document from the first render, so the description
  * is there for assistive technology before anything opens it, and it is
@@ -82,15 +86,20 @@ export function TooltipButton({
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [tapped, setTapped] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
+  // dismissed is why a tooltip that would be open is closed: `reader` for a
+  // dismissal the reader made with Escape or a second tap, which holds until
+  // the reader leaves the mark, and `page` for one the page made when another
+  // tooltip opened or the mark left the view, which the next hover or focus
+  // of the mark clears.
+  const [dismissed, setDismissed] = useState<'' | 'reader' | 'page'>('');
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
-  const open = !dismissed && (hovered || focused || tapped);
+  const open = dismissed === '' && (hovered || focused || tapped);
 
   // A dismissal holds until the reader has left the mark, so the next
   // approach opens the tooltip again.
   useEffect(() => {
     if (!hovered && !focused && !tapped) {
-      setDismissed(false);
+      setDismissed('');
     }
   }, [hovered, focused, tapped]);
 
@@ -106,7 +115,7 @@ export function TooltipButton({
     shown = {
       id: tipID,
       close: () => {
-        setDismissed(true);
+        setDismissed('page');
         setTapped(false);
       },
     };
@@ -123,7 +132,7 @@ export function TooltipButton({
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setDismissed(true);
+        setDismissed('reader');
         setTapped(false);
       }
     };
@@ -161,7 +170,7 @@ export function TooltipButton({
       const ceiling = headerBottom();
       const laidOut = mark.width > 0 || mark.height > 0;
       if (laidOut && (mark.bottom <= ceiling || mark.top >= window.innerHeight)) {
-        setDismissed(true);
+        setDismissed('page');
         setTapped(false);
         return;
       }
@@ -186,6 +195,7 @@ export function TooltipButton({
     }
     clearTimeout(leaving.current);
     setHovered(true);
+    setDismissed((why) => (why === 'page' ? '' : why));
   };
   const exit = (event: ReactPointerEvent) => {
     if (event.pointerType === 'touch') {
@@ -204,15 +214,15 @@ export function TooltipButton({
     openAtDown.current = null;
     if (pointer.current === 'mouse') {
       pointer.current = '';
-      setDismissed(false);
+      setDismissed('');
       return;
     }
     pointer.current = '';
     if (wasOpen) {
-      setDismissed(true);
+      setDismissed('reader');
       setTapped(false);
     } else {
-      setDismissed(false);
+      setDismissed('');
       setTapped(true);
     }
   };
@@ -238,6 +248,7 @@ export function TooltipButton({
         onClick={press}
         onFocus={() => {
           setFocused(true);
+          setDismissed((why) => (why === 'page' ? '' : why));
         }}
         onBlur={() => {
           setFocused(false);
