@@ -16,15 +16,8 @@ import (
 // sortedPendingKeys returns keys ordered by layer, artifact, and version.
 func sortedPendingKeys(keys []store.VectorPendingKey) []store.VectorPendingKey {
 	out := append([]store.VectorPendingKey(nil), keys...)
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Layer != out[j].Layer {
-			return out[i].Layer < out[j].Layer
-		}
-		if out[i].ArtifactID != out[j].ArtifactID {
-			return out[i].ArtifactID < out[j].ArtifactID
-		}
-		return out[i].Version < out[j].Version
-	})
+	key := func(k store.VectorPendingKey) string { return k.Layer + "\x00" + k.ArtifactID + "\x00" + k.Version }
+	sort.Slice(out, func(i, j int) bool { return key(out[i]) < key(out[j]) })
 	return out
 }
 

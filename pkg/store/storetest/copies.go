@@ -77,10 +77,10 @@ func concurrentCopiesOfOneVersion(t *testing.T, s store.Store) {
 	ob, _ := s.(store.VectorOutbox)
 	layers := []string{"L1", "L2", "L3", "L4"}
 	const rounds = 10
-	var mu sync.Mutex
-	var failures []string
+	var got, want []string
 	for round := range rounds {
 		id := fmt.Sprintf("copy/%02d", round)
+		results := make([]error, len(layers))
 		var wg sync.WaitGroup
 		for i, l := range layers {
 			wg.Add(1)
@@ -88,36 +88,30 @@ func concurrentCopiesOfOneVersion(t *testing.T, s store.Store) {
 				defer wg.Done()
 				rec := manifestRec("t", id, "1.0.0", "sha:"+l)
 				rec.Layer = l
-				var err error
 				if ob != nil && i%2 == 1 {
 					now := time.Now().UTC()
-					err = ob.PutManifestWithVectorPending(ctx, rec, store.VectorPending{TenantID: "t", ArtifactID: id,
+					results[i] = ob.PutManifestWithVectorPending(ctx, rec, store.VectorPending{TenantID: "t", ArtifactID: id,
 						Version: "1.0.0", Text: "x", EnqueuedAt: now, NextRetryAt: now}, "")
-				} else {
-					err = s.PutManifest(ctx, rec)
+					return
 				}
-				if err != nil {
-					mu.Lock()
-					failures = append(failures, l+": "+err.Error())
-					mu.Unlock()
-				}
+				results[i] = s.PutManifest(ctx, rec)
 			}()
 		}
 		wg.Wait()
 		rows, err := s.ListManifestsInLayers(ctx, "t", layers, id)
 		must(t, err)
-		if len(rows) != len(layers) {
-			failures = append(failures, fmt.Sprintf("%s: %d copies stored", id, len(rows)))
-		}
+		got = append(got, fmt.Sprintf("%s %v %d", id, results, len(rows)))
+		want = append(want, fmt.Sprintf("%s [<nil> <nil> <nil> <nil>] %d", id, len(layers)))
 	}
+	queued := rounds * len(layers) / 2
 	if ob != nil {
 		keys, err := ob.ListVectorPendingKeys(ctx, "t")
 		must(t, err)
-		if len(keys) != rounds*len(layers)/2 {
-			failures = append(failures, fmt.Sprintf("%d outbox rows, want %d", len(keys), rounds*len(layers)/2))
-		}
+		queued = len(keys)
 	}
-	if len(failures) != 0 {
-		t.Errorf("racing copies:\n%s", strings.Join(failures, "\n"))
+	got = append(got, fmt.Sprintf("outbox rows %d", queued))
+	want = append(want, fmt.Sprintf("outbox rows %d", rounds*len(layers)/2))
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("racing copies:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
