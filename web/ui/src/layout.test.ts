@@ -2484,15 +2484,18 @@ describe("after the browser review of the attestation surfaces", () => {
     expect(ruleText("a.info-link:focus-visible")).toContain("outline: 2px solid var(--link)");
   });
 
-  // A control's edge and a focus mark need 3:1 against the ground. On the
-  // light ground the hairline reaches 1.5:1 and the accent 2:1, so there the
-  // unchecked edge takes the meta tone and the focus mark the link tone, and
-  // the dark theme keeps the hairline and the accent it had.
-  it("gives the unchecked control edge and the focus mark 3:1 on the light ground", () => {
+  // A control's edge and a focus mark need 3:1 against the ground. The
+  // hairline reaches 1.5:1 on the light ground and 1.3:1 on the dark one, so
+  // the unchecked edge takes the meta tone on the light ground and the faint
+  // tone on the dark one. The accent reaches 2:1 on the light ground, so the
+  // focus mark takes the link tone, which is the accent on the dark ground.
+  it("gives the unchecked control edge and the focus mark 3:1 on both grounds", () => {
     expect(ruleText('input[type="checkbox"]:not([role="switch"])')).toContain("border: 1.5px solid var(--control-bd)");
     expect(ruleText(':root, :root[data-theme="light"]')).toContain("--control-bd: var(--meta)");
-    expect(ruleText(':root[data-theme="dark"]')).toContain("--control-bd: var(--bd)");
-    expect(mediaRule("(prefers-color-scheme: dark)", ":root")).toContain("--control-bd: var(--bd)");
+    expect(ruleText(':root[data-theme="dark"]')).toContain("--control-bd: var(--faint)");
+    expect(mediaRule("(prefers-color-scheme: dark)", ":root")).toContain("--control-bd: var(--faint)");
+    expect(contrast(tokenValue("--faint", "dark"), tokenValue("--surf", "dark"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokenValue("--faint", "dark"), tokenValue("--page", "dark"))).toBeGreaterThanOrEqual(3);
     expect(contrast(tokenValue("--meta", "light"), tokenValue("--surf", "light"))).toBeGreaterThanOrEqual(3);
     expect(contrast(tokenValue("--meta", "light"), tokenValue("--page", "light"))).toBeGreaterThanOrEqual(3);
     expect(contrast(tokenValue("--link", "light"), tokenValue("--surf", "light"))).toBeGreaterThanOrEqual(3);
