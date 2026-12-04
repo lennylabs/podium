@@ -1877,13 +1877,15 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 	serving := copies.copies[artifactID][0]
 	resolveIn(serving.layer, serving.rows)
 	if pin.Kind == version.PinContentHash {
-		if c, ok := contentPinMatch(serving.rows, "sha256:"+pin.Hash); ok {
+		// Spec: §4.7.6 — the pin's digits compare in lowercase, as every
+		// stored content_hash is written.
+		if c, ok := contentPinMatch(serving.rows, pin.ContentHash()); ok {
 			return assemble(c)
 		}
 		if opts.Layer != "" {
 			return nil, missingArtifact(artifactID)
 		}
-		return nil, fmt.Errorf("%w: no version with content hash sha256:%s", ErrNotFound, pin.Hash)
+		return nil, fmt.Errorf("%w: no version with content hash %s", ErrNotFound, pin.ContentHash())
 	}
 	versions := make([]string, 0, len(serving.rows))
 	for _, c := range serving.rows {

@@ -328,3 +328,22 @@ func TestResolutionCache_OpenFailureWarns(t *testing.T) {
 		t.Errorf("warning = %q; want one line naming %s", out, dir)
 	}
 }
+
+// Spec: §4.7.6, §6.5 (Resolution cache) — the registry resolves a content pin
+// whatever the case of its digits, so a resolution cached under one spelling
+// answers a lookup under the other.
+func TestResolutionCache_ContentPinEitherCase(t *testing.T) {
+	t.Parallel()
+	r := newResolutionCache(t.TempDir())
+	defer func() { _ = r.Close() }()
+	now := time.Unix(1_700_000_000, 0)
+	lower := "sha256:" + strings.Repeat("ab", 32)
+	upper := "sha256:" + strings.Repeat("AB", 32)
+	r.PutVersion("team/x", upper, "sha256:served", now)
+	if hash, hit := r.Resolve("team/x", lower, now, time.Hour, false); !hit || hash != "sha256:served" {
+		t.Errorf("lowercase lookup after an uppercase write = %q, %v", hash, hit)
+	}
+	if resolutionKey("s", "team/x", upper) != resolutionKey("s", "team/x", lower) {
+		t.Error("the two spellings of one content pin key different entries")
+	}
+}
