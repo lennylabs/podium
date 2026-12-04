@@ -1008,6 +1008,13 @@ func Run() error {
 // reads. run and sign-stored-rows both call it, so the one-shot command opens
 // the store, object storage, and signing key the serving process would.
 func loadBootConfig() (*Config, error) {
+	return loadConfigWith(nil)
+}
+
+// loadConfigWith is loadBootConfig with adjust applied to the resolved
+// configuration before it is validated, so a one-shot command that does not
+// use a backend can drop it before its required settings are checked.
+func loadConfigWith(adjust func(*Config)) (*Config, error) {
 	// §13.10: an explicitly named --config / PODIUM_CONFIG_FILE that
 	// does not exist is a hard error — the operator named a config, so a missing
 	// one is not a cue to invent standalone defaults.
@@ -1020,6 +1027,9 @@ func loadBootConfig() (*Config, error) {
 		}
 	}
 	cfg := LoadConfig()
+	if adjust != nil {
+		adjust(cfg)
+	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}

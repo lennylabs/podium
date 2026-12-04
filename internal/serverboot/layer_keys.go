@@ -125,6 +125,20 @@ func LayerKeysExitCode(stderr io.Writer, err error) int {
 	return 1
 }
 
+// withoutVectorSearch drops the vector backend, the embedding provider, and
+// the semantic overlap check from a configuration the layer-keys command
+// reads. The command makes no embedding request and reaches the collocated
+// vector tables through the store's own databases (vectorKeyTarget), so a
+// registry configured with an embedding provider migrates without that
+// provider's API key and without PODIUM_NO_EMBEDDINGS.
+//
+// Spec: §13.4 (Key migrations)
+func withoutVectorSearch(c *Config) {
+	c.vectorBackend, c.embeddingProvider = "none", "none"
+	c.embeddingProviderExplicit = false
+	c.semanticOverlap.Enabled = false
+}
+
 // runLayerKeys is RunLayerKeys with the summary writer injected.
 func runLayerKeys(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
@@ -133,7 +147,7 @@ func runLayerKeys(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) != 1 || args[0] != "migrate" {
 		return fmt.Errorf("%w: want the subcommand migrate and no other argument, got %q", ErrLayerKeysUsage, strings.Join(args, " "))
 	}
-	cfg, err := loadBootConfig()
+	cfg, err := loadConfigWith(withoutVectorSearch)
 	if err != nil {
 		return err
 	}
@@ -144,11 +158,7 @@ func runLayerKeys(ctx context.Context, args []string, stdout io.Writer) error {
 	if closer, ok := st.(io.Closer); ok {
 		defer func() { _ = closer.Close() }()
 	}
-	vec, _, _ := openVectorAndEmbedder(cfg)
-	if closer, ok := vec.(io.Closer); ok {
-		defer func() { _ = closer.Close() }()
-	}
-	target, closeTarget := vectorKeyTarget(cfg, vec)
+	target, closeTarget := vectorKeyTarget(cfg, nil)
 	defer closeTarget()
 	report, err := st.MigrateKeys(ctx, true, target)
 	if err != nil {
