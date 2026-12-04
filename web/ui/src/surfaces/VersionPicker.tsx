@@ -5,201 +5,34 @@
 // arrow keys, and opens a version with Enter, and a version the list does not
 // hold can still be typed and opened (§13.10).
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 
 import type { KeyboardEvent, ReactNode, RefObject, UIEvent } from 'react';
 
-import type { VersionEntry, VersionList } from '../api';
+import type { VersionEntry } from '../api';
 import { artifactVersions } from '../api';
 import { OptionOutcome, optionOutcomeName } from '../components/AttestationMarks';
 import { usePopupDismiss } from '../components/focus';
 import { formatVersion } from '../components/primitives';
 import { since } from '../time';
-
-/** ListRead is the state of the version list read for one query: the rows
- * read so far, in the order of the read, the response's latest version and
- * count, the cursor of the next page, and whether a page is in flight or the
- * read failed. */
-interface ListRead {
-  rows: VersionEntry[];
-  latest: string;
-  count: number;
-  cursor: string | null;
-  loading: boolean;
-  failed: boolean;
-}
-
- /** filteredPage is the page size of a read of typed text, the largest the
- * version list serves. */
-const filteredPage = 200;
+import type { ListRead } from './versionreads';
+import { VersionReads, heldRows } from './versionreads';
 
 /** filterDelay is how long the control waits after a keystroke before it
  * reads the list for the typed text, so a version typed in one burst reads
  * once rather than once per character. */
 export const filterDelay = 200;
 
-const pending: ListRead = { rows: [], latest: '', count: 0, cursor: null, loading: true, failed: false };
-
-/** holdsEqual reports whether a read holds the row whose version equals the
- * typed text. */
-function holdsEqual(read: ListRead | undefined, typed: string): boolean {
-  return read !== undefined && read.rows.some((row) => row.version === typed);
+/** useVersionReads holds the reads of one copy for the life of the control,
+ * which the viewer mounts once per copy, and renders each change. */
+function useVersionReads(id: string, layer: string): { reads: VersionReads; entries: Readonly<Record<string, ListRead>> } {
+  const [reads] = useState(() => new VersionReads(id, layer, artifactVersions));
+  const entries = useSyncExternalStore(
+    (listener) => reads.subscribe(listener),
+    () => reads.snapshot(),
+  );
+  return { reads, entries };
 }
-
-/** useVersionReads holds the version list reads of one copy, one entry per
- * query text, so a reader who reopens the control or clears the filter is
- * shown what was read rather than waiting on the same read again. The viewer
- * mounts the control once per copy, so the entries never describe another
- * copy. `read` issues the first page of a query that has none, `more` reads
- * the page after the last one held, once at a time, and `search` runs the
- * chain of pages that decides the active row of typed text.
- *
- * The entries live in a ref that every read updates synchronously, and the
- * state is a copy of it that renders them, because the search chain and the
- * handlers act between renders: they must see a page the moment it arrives
- * rather than at the next render. */
-function useVersionReads(id: string, layer: string) {
-  const store = useRef<Record<string, ListRead>>({});
-  const [reads, setReads] = useState(store.current);
-  // The page in flight for each query, so two presses of an arrow key inside
-  // one render, or a scroll during a search, never read the same page twice.
-  const inflight = useRef(new Map<string, Promise<void>>());
-  // The search chain of each query, at most one of which runs: a new text
-  // aborts the chain of the old one.
-  const chains = useRef(new Map<string, { controller: AbortController; done: Promise<boolean>; finished: boolean }>());
-  const update = (query: string, next: (prev: ListRead) => ListRead) => {
-    store.current = { ...store.current, [query]: next(store.current[query] ?? pending) };
-    setReads(store.current);
-  };
-  const fetchPage = (query: string, cursor: string | undefined, signal?: AbortSignal): Promise<void> => {
-    const running = inflight.current.get(query);
-    if (running !== undefined) {
-      return running;
-    }
-    update(query, (prev) => ({ ...prev, loading: true }));
-    // A read of typed text asks for the largest page, so the search for the
-    // row whose version equals the text takes as few reads as it can.
-    const limit = query === '' ? undefined : filteredPage;
-    const page = artifactVersions({ id, layer: layer === '' ? undefined : layer, query, cursor, limit, signal }).then(
-      (answer: VersionList) => {
-        inflight.current.delete(query);
-        update(query, (prev) => ({
-          rows: cursor === undefined ? answer.versions : [...prev.rows, ...answer.versions],
-          latest: answer.latest,
-          count: answer.version_count,
-          cursor: answer.next_cursor,
-          loading: false,
-          failed: false,
-        }));
-      },
-      () => {
-        inflight.current.delete(query);
-        // An aborted page is no failure: the text it was read for is gone.
-        if (signal?.aborted === true) {
-          update(query, (prev) => ({ ...prev, loading: false }));
-          return;
-        }
-        // The read's answer changes nothing else the viewer draws, a
-        // not-found answer included, so the failure is recorded as a fact
-        // about the list alone and its code is not kept (§13.10).
-        update(query, (prev) => ({ ...prev, loading: false, failed: true }));
-      },
-    );
-    inflight.current.set(query, page);
-    return page;
-  };
-  return {
-    get: (query: string): ListRead | undefined => reads[query],
-    /** now is the entry as the latest page left it, between renders. */
-    now: (query: string): ListRead | undefined => store.current[query],
-    // forgetFailed drops every read that failed, so the next opening of the
-    // control reads again rather than repeating an outage that has passed.
-    forgetFailed: () => {
-      const failed = Object.keys(store.current).filter((query) => store.current[query].failed);
-      if (failed.length === 0) {
-        return;
-      }
-      for (const query of failed) {
-        chains.current.delete(query);
-      }
-      store.current = Object.fromEntries(Object.entries(store.current).filter(([, held]) => !held.failed));
-      setReads(store.current);
-    },
-    read: (query: string) => {
-      if (store.current[query] === undefined) {
-        void fetchPage(query, undefined);
-      }
-    },
-    more: (query: string) => {
-      const held = store.current[query];
-      if (held !== undefined && !held.loading && !held.failed && held.cursor !== null) {
-        void fetchPage(query, held.cursor);
-      }
-    },
-    /** search reads the pages of typed text until one holds the row whose
-     * version equals the text or the matches run out, and resolves then. The
-     * matches are newest first, so the equal row can lie on the last page;
-     * the spec bounds nothing, so neither does the chain. A chain for other
-     * text is aborted, so only the current text's chain reads. It resolves
-     * true when the chain finished and false when it was aborted.
-     *
-     * Spec: §13.10 (Artifact viewer) */
-    search: (query: string): Promise<boolean> => {
-      const held = chains.current.get(query);
-      if (held !== undefined && !held.controller.signal.aborted) {
-        return held.done;
-      }
-      for (const [other, chain] of chains.current) {
-        if (other !== query) {
-          chain.controller.abort();
-          chains.current.delete(other);
-        }
-      }
-      const controller = new AbortController();
-      const entry = { controller, done: Promise.resolve(false), finished: false };
-      entry.done = (async () => {
-        for (;;) {
-          if (controller.signal.aborted) {
-            return false;
-          }
-          const read = store.current[query];
-          if (read === undefined) {
-            await fetchPage(query, undefined, controller.signal);
-          } else if (read.loading) {
-            await (inflight.current.get(query) ?? fetchPage(query, read.cursor ?? undefined, controller.signal));
-          } else if (read.failed || read.cursor === null || holdsEqual(read, query)) {
-            return !controller.signal.aborted;
-          } else {
-            await fetchPage(query, read.cursor, controller.signal);
-          }
-        }
-      })().finally(() => {
-        entry.finished = true;
-      });
-      chains.current.set(query, entry);
-      return entry.done;
-    },
-    /** abortSearches stops every running search, which the control does when
-     * the popover closes: nobody is left to read the result. */
-    abortSearches: () => {
-      for (const chain of chains.current.values()) {
-        chain.controller.abort();
-      }
-      chains.current.clear();
-    },
-    /** searched reports whether the search of typed text has finished: its
-     * chain ran to its end, or the rows held for the text already decide
-     * the active row, because the matches ran out or the equal row is
-     * among them. A failed read decides nothing, and is read again. */
-    searched: (query: string): boolean => {
-      const held = store.current[query];
-      const decided = held !== undefined && !held.loading && !held.failed && (held.cursor === null || holdsEqual(held, query));
-      return decided || chains.current.get(query)?.finished === true;
-    },
-  };
-}
-
-type VersionReads = ReturnType<typeof useVersionReads>;
 
 /** VersionPicker is the version control in the artifact header: the version
  * badge, and the combobox it discloses. Its list holds the versions of the
@@ -228,7 +61,7 @@ export function VersionPicker({
   onView: (version: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const reads = useVersionReads(id, layer);
+  const { reads, entries } = useVersionReads(id, layer);
   // The badge points aria-controls at the popover it discloses and names its
   // kind. The popover holds the combobox and its own list, takes focus on
   // opening, returns it on Escape, and closes on a press outside it, so it is
@@ -271,6 +104,7 @@ export function VersionPicker({
           fieldId={fieldId}
           current={current}
           reads={reads}
+          entries={entries}
           onView={(version) => {
             setOpen(false);
             onView(version);
@@ -281,18 +115,21 @@ export function VersionPicker({
   );
 }
 
-/** shownRows is what the list draws for the typed text: the rows of the read
- * of that text once it has rows or has settled, and until then the rows
- * already held for the unfiltered list that contain the text, so a keystroke
- * narrows the list at once rather than emptying it while the read is in
- * flight. */
-function shownRows(reads: VersionReads, typed: string): { rows: VersionEntry[]; read: ListRead | undefined } {
-  const read = reads.get(typed);
-  if (read !== undefined && (read.rows.length > 0 || !read.loading)) {
-    return { rows: read.rows, read };
+/** shownRows is what the list draws for the typed text: the rows the read of
+ * that text holds, nothing for a failed read, and until a first page arrives
+ * the rows already held for the unfiltered list that contain the text, so a
+ * keystroke narrows the list at once rather than emptying it while the read
+ * is in flight. */
+function shownRows(entries: Readonly<Record<string, ListRead>>, typed: string): VersionEntry[] {
+  const read = entries[typed];
+  if (read?.state === 'failed') {
+    return [];
   }
-  const all = reads.get('')?.rows ?? [];
-  return { rows: typed === '' ? all : all.filter((row) => row.version.includes(typed)), read };
+  if (heldRows(read)) {
+    return read.rows;
+  }
+  const all = heldRows(entries['']) ? entries[''].rows : [];
+  return typed === '' ? all : all.filter((row) => row.version.includes(typed));
 }
 
 /** VersionField is one opening of the combobox. It is mounted only while the
@@ -306,12 +143,14 @@ function VersionField({
   fieldId,
   current,
   reads,
+  entries,
   onView,
 }: {
   field: RefObject<HTMLSpanElement | null>;
   fieldId: string;
   current: string;
   reads: VersionReads;
+  entries: Readonly<Record<string, ListRead>>;
   onView: (version: string) => void;
 }) {
   const [text, setText] = useState('');
@@ -344,9 +183,10 @@ function VersionField({
     };
     // reads is rebuilt on every render; the search is keyed by the text.
   }, [typed]);
-  const { rows, read } = shownRows(reads, typed);
-  const all = reads.get('');
-  const failed = read?.failed === true || (typed === '' && all?.failed === true);
+  const read = entries[typed];
+  const all = entries[''];
+  const rows = shownRows(entries, typed);
+  const failed = read?.state === 'failed' || (typed === '' && all?.state === 'failed');
   // Typing makes the row whose version equals the typed text the active row,
   // or, where no row's version equals it, the first matching row (§13.10).
   const exact = typed === '' ? -1 : rows.findIndex((row) => row.version === typed);
@@ -354,7 +194,7 @@ function VersionField({
   // A read still in flight has no latest version yet, so the unfiltered
   // read's stands until it answers.
   const latest = read?.latest || all?.latest || '';
-  const cursorRead = read !== undefined && read.rows.length > 0 ? typed : '';
+  const cursorRead = heldRows(read) ? typed : '';
   useEffect(() => {
     if (at >= 0) {
       document.getElementById(optionId(at))?.scrollIntoView?.({ block: 'nearest' });
@@ -421,8 +261,8 @@ function VersionField({
         return;
       }
       pending.current = null;
-      const read = reads.now(wanted);
-      const held = read === undefined || read.failed ? [] : read.rows;
+      const answer = reads.get(wanted);
+      const held = answer === undefined || answer.state === 'failed' ? [] : answer.rows;
       const equal = held.find((row) => row.version === wanted);
       onView(equal?.version ?? held[0]?.version ?? wanted);
     });
@@ -466,7 +306,16 @@ function VersionField({
   };
   const now = Date.now();
   return (
-    <span className="version-picker-field" id={fieldId} role="dialog" aria-label="Read another version" ref={field}>
+    <span
+      className="version-picker-field"
+      id={fieldId}
+      role="dialog"
+      aria-label="Read another version"
+      ref={field}
+      // The state of the typed text's read, which the tests read to check that
+      // no read stands as complete before every page was read.
+      data-read-state={read?.state ?? 'unread'}
+    >
       <label className="label" htmlFor={`${listId}-input`}>
         Version
       </label>
@@ -499,7 +348,7 @@ function VersionField({
         <p className="version-list-state" data-testid="version-list-failed">
           The versions could not be read. Type a version and press Enter to open it.
         </p>
-      ) : rows.length === 0 && (read === undefined || read.loading) ? (
+      ) : rows.length === 0 && (read === undefined || read.state === 'loading') ? (
         <p className="version-list-state quiet">Reading the versions.</p>
       ) : rows.length === 0 ? (
         <p className="version-list-state" data-testid="version-list-empty">
@@ -537,8 +386,8 @@ function VersionField({
       </ul>
       <VersionListFoot
         typed={typed}
-        total={all !== undefined && !all.loading && !all.failed ? all.count : null}
-        matched={typed !== '' && read !== undefined && !read.loading && !read.failed ? read.count : null}
+        total={heldRows(all) ? all.count : null}
+        matched={typed !== '' && heldRows(read) ? read.count : null}
         opens={at >= 0 ? formatVersion(rows[at].version) : typed}
         waiting={waiting}
       />

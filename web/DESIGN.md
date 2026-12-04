@@ -352,7 +352,12 @@ list read serves (`GET /v1/artifact_versions`, §7.3.6, documented under
 "Version list" in `docs/reference/http-api.md`, with the handler
 `handleArtifactVersions` in `pkg/registry/server/artifact_versions.go` and the
 response `VersionList` in `pkg/registry/core/version_list.go`). The control
-lives in `web/ui/src/surfaces/VersionPicker.tsx`. It reads the list with the
+lives in `web/ui/src/surfaces/VersionPicker.tsx`, and its reads in
+`web/ui/src/surfaces/versionreads.ts`, where each typed text's read is unread,
+loading, partial, complete, or failed, and an aborted page returns the read to
+the state it held before that page, so an aborted first page leaves the text
+unread. Only a complete read, or a partial one that holds the row equal to the
+text, decides the active row. It reads the list with the
 address's layer, or with none on an address that names none, when the reader
 first opens it, because most readers never do, and it keeps what it read for the
 copy while the page stands. The list is newest first in the order of the read,

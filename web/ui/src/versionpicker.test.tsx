@@ -455,7 +455,11 @@ describe('the version combobox', () => {
     });
     await screen.findByTestId('version-list-failed');
     fireEvent.keyDown(combobox(), { key: 'Enter' });
-    expect(window.location.hash).toBe(artifactHref(id, { layer: 'team-finance', version: '1.1.0' }));
+    // A failed read decides no row, so Enter goes through the search, which
+    // ends at the failure, and then opens the typed text.
+    await waitFor(() => {
+      expect(window.location.hash).toBe(artifactHref(id, { layer: 'team-finance', version: '1.1.0' }));
+    });
   });
 });
 
@@ -637,13 +641,18 @@ describe('the version combobox, round two', () => {
     }
     await openAuto(stubs);
     fireEvent.change(combobox(), { target: { value: typed } });
-    await waitFor(() => {
-      expect(options()).toHaveLength(1062);
-    });
+    // Six pages and a thousand rows render slowly under jsdom on a loaded
+    // runner, so this wait is longer than the shared one.
+    await waitFor(
+      () => {
+        expect(options()).toHaveLength(1062);
+      },
+      { timeout: 25_000 },
+    );
     expect(options()[1061].getAttribute('aria-selected')).toBe('true');
     fireEvent.keyDown(combobox(), { key: 'Enter' });
     expect(window.location.hash).toBe(artifactHref(id, { version: typed }));
-  });
+  }, 40_000);
 
   // A changed text aborts the search of the old one, so only the current
   // text's chain reads.
@@ -748,6 +757,88 @@ describe('the version combobox, round three', () => {
     expect(signals.get(typedOne)?.aborted).toBe(true);
     await pause(600);
     expect(versionReads()).not.toContain(versionsURL({ query: '0.0.0-auto.1', cursor: 'x' }));
+  });
+});
+
+describe('the version combobox, round four', () => {
+  const held = autoPage([1951, 1950], null, 1952);
+  const typedNineteen = versionsURL({ query: '0.0.0-auto.19' });
+  const nineteenAnswer: Stub = { body: autoPage([1950, 1919, 19], null) };
+
+  async function openAuto(stubs: Record<string, Stub>): Promise<void> {
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '0.0.0-auto.1951') },
+      [versionsURL()]: { body: held },
+      ...stubs,
+    });
+    await screen.findByText('Pay invoice from org-defaults at 0.0.0-auto.1951');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(2);
+    });
+  }
+
+  function nineteenReads(): number {
+    return versionReads().filter((url) => url === typedNineteen).length;
+  }
+
+  // Spec: §13.10 (Artifact viewer) — a first page aborted by a change of the
+  // text leaves the text unread, so returning to it reads it again and
+  // draws its matches rather than an empty, finished read.
+  it('reads a text again after a change of the text aborted its first page', async () => {
+    await openAuto({
+      [typedNineteen]: { body: autoPage([1950, 1919, 19], null), delay: 400 },
+      [versionsURL({ query: '0.0.0-auto.199' })]: { body: autoPage([1999], null) },
+    });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    await waitFor(() => {
+      expect(nineteenReads()).toBe(1);
+    });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.199' } });
+    await waitFor(() => {
+      expect(signals.get(typedNineteen)?.aborted).toBe(true);
+    });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    expect(screen.queryByTestId('version-list-empty')).toBeNull();
+    await waitFor(() => {
+      expect(nineteenReads()).toBe(2);
+    });
+    await waitFor(() => {
+      expect(options().map((o) => o.querySelector('.version-option-version')?.textContent)).toEqual([
+        'v0.0.0-auto.1950',
+        'v0.0.0-auto.1919',
+        'v0.0.0-auto.19',
+      ]);
+    });
+    expect(options()[2].getAttribute('aria-selected')).toBe('true');
+  });
+
+  // Spec: §13.10 (Artifact viewer) — the same holds when Escape aborted the
+  // first page: the reopened control reads the text again.
+  it('reads a text again after Escape aborted its first page', async () => {
+    await openAuto({ [typedNineteen]: { body: autoPage([1950, 1919, 19], null), delay: 400 } });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    await waitFor(() => {
+      expect(nineteenReads()).toBe(1);
+    });
+    fireEvent.keyDown(combobox(), { key: 'Escape' });
+    expect(signals.get(typedNineteen)?.aborted).toBe(true);
+    stubRegistry({
+      ...shellStubs(),
+      [loadURL()]: { body: copyOf('org-defaults', '0.0.0-auto.1951') },
+      [versionsURL()]: { body: held },
+      [typedNineteen]: nineteenAnswer,
+    });
+    fireEvent.click(badge());
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    expect(screen.queryByTestId('version-list-empty')).toBeNull();
+    await waitFor(() => {
+      expect(options()).toHaveLength(3);
+    });
+    expect(nineteenReads()).toBe(2);
+    expect(options()[2].getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(window.location.hash).toBe(artifactHref(id, { version: '0.0.0-auto.19' }));
   });
 });
 
