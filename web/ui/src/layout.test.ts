@@ -2727,3 +2727,35 @@ describe("usage tables", () => {
     expect(minWidth - fixed - gaps - padding).toBeGreaterThanOrEqual(120);
   });
 });
+
+// The held page's refusal banner draws "Show latest" only where the address
+// names a version. Without it the banner ended on its last paragraph, whose
+// bottom margin stood inside the padding and left about twice the space under
+// the last line that stood above the title. The last child of a banner gives
+// up its bottom margin, and a paragraph followed by a control keeps the
+// margin that separates the two.
+//
+// Spec: §13.10 (Artifact viewer)
+describe("banner spacing", () => {
+  function banner(...tags: string[]): HTMLElement[] {
+    const box = document.createElement("div");
+    box.className = "banner banner-danger";
+    const children = tags.map((tag) => box.appendChild(document.createElement(tag)));
+    document.body.appendChild(box);
+    mounted.push(box);
+    return children;
+  }
+
+  it("draws no margin under the last paragraph of a banner without a control", () => {
+    const [title, still] = banner("p", "p");
+    title.className = "banner-title";
+    still.className = "quiet";
+    expect(window.getComputedStyle(still).marginBottom).toBe("0px");
+  });
+
+  it("keeps the space between a paragraph and the control that ends the banner", () => {
+    const [, still, button] = banner("p", "p", "button");
+    expect(window.getComputedStyle(still).marginBottom).not.toBe("0px");
+    expect(window.getComputedStyle(button).marginBottom).toBe("0px");
+  });
+});

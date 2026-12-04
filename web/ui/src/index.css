@@ -1023,6 +1023,17 @@ h2.label {
   background: var(--surf2);
 }
 
+/* A banner ends with the padding it starts with. Its statements are
+   paragraphs, and a banner whose control is drawn only on some addresses,
+   such as the held page's "Show latest", ended on the last paragraph's own
+   bottom margin when the control was absent, which left about twice the
+   space under the last line that stood above the title. The last child
+   gives up its bottom margin, so the box closes the same distance below its
+   content whether or not a control ends it (§13.10). */
+.banner > :last-child {
+  margin-bottom: 0;
+}
+
 .banner-accent {
   background: var(--wash);
   border-color: var(--cbd);
