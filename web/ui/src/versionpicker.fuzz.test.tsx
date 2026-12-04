@@ -7,7 +7,10 @@
 //   withdrew, and it opens the version equal to the Enter's text when the full
 //   set holds one, otherwise the first match in the full set, otherwise the
 //   typed text, or the typed text after a failed read. An Enter after the
-//   arrow keys chose a row opens a version that contains the text.
+//   arrow keys chose a row opens exactly that row, at once, and an arrow key
+//   withdraws a waiting Enter.
+// - At the end of a sequence, once every read has answered, the last Enter no
+//   edit, arrow key, or close withdrew has navigated.
 // - At most one search chain is live: the requests in flight that a search
 //   issued, which carry an abort signal, are for one text at most.
 // - No read stands as complete unless every page was read: a complete read
@@ -120,13 +123,15 @@ async function flush(): Promise<void> {
 
 interface EnterRecord {
   text: string;
-  arrows: boolean;
+  /** chosen is the active row's version when the arrow keys chose it before
+   * this Enter, which the Enter must open exactly, and null otherwise. */
+  chosen: string | null;
 }
 
 /** allowed is what an Enter on text may open. */
 function allowed(e: EnterRecord, failed: boolean): string[] {
-  if (e.arrows) {
-    return [...matches(e.text), e.text];
+  if (e.chosen !== null) {
+    return [e.chosen];
   }
   if (e.text === '') {
     return ['', full[0]];
@@ -163,6 +168,44 @@ async function runSequence(seed: number, steps: number): Promise<number> {
     arrows = false;
     enters = [];
     await flush();
+  };
+  const check = () => {
+    // A navigation answers the latest Enter no edit or close withdrew.
+    if (views.length > seen) {
+      if (views.length > seen + 1) {
+        throw fail(`one step opened ${String(views.length - seen)} versions`);
+      }
+      const opened = views[seen];
+      seen = views.length;
+      const e = enters.at(-1);
+      if (e === undefined) {
+        throw fail(`opened "${opened}" with no live Enter`);
+      }
+      const ok = allowed(e, failed.has(e.text));
+      if (!ok.includes(opened)) {
+        throw fail(`Enter on "${e.text}" opened "${opened}", want one of ${JSON.stringify(ok.slice(0, 4))}`);
+      }
+      enters = [];
+      if (input() !== null) {
+        throw fail('the popover stayed open after a navigation');
+      }
+    }
+    // At most one search chain is live.
+    const chained = new Set(live.filter((p) => p.signal !== undefined && p.query !== '').map((p) => p.query));
+    if (chained.size > 1) {
+      throw fail(`search chains live for ${JSON.stringify([...chained])}`);
+    }
+    // A complete read draws every match, in order.
+    const dialog = document.querySelector('[data-read-state]');
+    if (dialog?.getAttribute('data-read-state') === 'complete') {
+      const drawn = [...document.querySelectorAll('[role="option"]')].map((o) =>
+        (o.querySelector('.version-option-version')?.textContent ?? '').replace(/^v/, ''),
+      );
+      const want = matches(text);
+      if (drawn.join(',') !== want.join(',')) {
+        throw fail(`"${text}" reads as complete with ${String(drawn.length)} rows, the full set has ${String(want.length)}`);
+      }
+    }
   };
   await open();
   for (let step = 0; step < steps; step++) {
@@ -209,17 +252,25 @@ async function runSequence(seed: number, steps: number): Promise<number> {
         enters = [];
         arrows = false;
         break;
-      case 'enter':
-        enters.push({ text, arrows });
+      case 'enter': {
+        const active = document.querySelector('[role="option"][aria-selected="true"]');
+        const chosen = arrows && active !== null ? (active.querySelector('.version-option-version')?.textContent ?? '').replace(/^v/, '') : null;
+        enters.push({ text, chosen });
         fireEvent.keyDown(field as HTMLElement, { key: 'Enter' });
         break;
+      }
       case 'escape':
         fireEvent.keyDown(field as HTMLElement, { key: 'Escape' });
         enters = [];
         break;
       case 'down':
       case 'up':
-        arrows = true;
+        // An arrow key over a drawn row chooses that row by hand, which
+        // withdraws a waiting Enter; over an empty list it does nothing.
+        if (document.querySelectorAll('[role="option"]').length > 0) {
+          arrows = true;
+          enters = [];
+        }
         fireEvent.keyDown(field as HTMLElement, { key: action === 'down' ? 'ArrowDown' : 'ArrowUp' });
         break;
       case 'resolve':
@@ -246,42 +297,23 @@ async function runSequence(seed: number, steps: number): Promise<number> {
     actions.push(action === 'type' || action === 'backspace' ? `${action}→"${text}"` : action);
     await flush();
 
-    // A navigation answers the latest Enter no edit or close withdrew.
-    if (views.length > seen) {
-      if (views.length > seen + 1) {
-        throw fail(`one step opened ${String(views.length - seen)} versions`);
-      }
-      const opened = views[seen];
-      seen = views.length;
-      const e = enters.at(-1);
-      if (e === undefined) {
-        throw fail(`opened "${opened}" with no live Enter`);
-      }
-      const ok = allowed(e, failed.has(e.text));
-      if (!ok.includes(opened)) {
-        throw fail(`Enter on "${e.text}" opened "${opened}", want one of ${JSON.stringify(ok.slice(0, 4))}`);
-      }
-      enters = [];
-      if (input() !== null) {
-        throw fail('the popover stayed open after a navigation');
-      }
+    check();
+  }
+  // Liveness: every read answers and every timer fires, and then the last
+  // Enter nobody withdrew has navigated.
+  for (let round = 0; round < 40 && (live.length > 0 || round < 2); round++) {
+    for (const p of live.splice(0)) {
+      failed.delete(p.query);
+      p.resolve(answer(p));
     }
-    // At most one search chain is live.
-    const chained = new Set(live.filter((p) => p.signal !== undefined && p.query !== '').map((p) => p.query));
-    if (chained.size > 1) {
-      throw fail(`search chains live for ${JSON.stringify([...chained])}`);
-    }
-    // A complete read draws every match, in order.
-    const dialog = document.querySelector('[data-read-state]');
-    if (dialog?.getAttribute('data-read-state') === 'complete') {
-      const drawn = [...document.querySelectorAll('[role="option"]')].map((o) =>
-        (o.querySelector('.version-option-version')?.textContent ?? '').replace(/^v/, ''),
-      );
-      const want = matches(text);
-      if (drawn.join(',') !== want.join(',')) {
-        throw fail(`"${text}" reads as complete with ${String(drawn.length)} rows, the full set has ${String(want.length)}`);
-      }
-    }
+    act(() => {
+      vi.advanceTimersByTime(filterDelay + 50);
+    });
+    await flush();
+    check();
+  }
+  if (enters.length > 0) {
+    throw fail(`the Enter on "${enters[enters.length - 1].text}" never navigated after every read answered`);
   }
   cleanup();
   return seen;

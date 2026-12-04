@@ -280,11 +280,18 @@ function VersionField({
         if (next === rows.length - 1) {
           reads.more(cursorRead);
         }
+        // A row chosen by hand replaces the choice a waiting Enter left to
+        // the search, so the next Enter opens that row at once.
+        cancelPending();
         setActive(next);
         return;
       }
       case 'ArrowUp':
         event.preventDefault();
+        if (rows.length === 0) {
+          return;
+        }
+        cancelPending();
         setActive(Math.max(at - 1, 0));
         return;
       case 'Enter':

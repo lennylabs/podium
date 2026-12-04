@@ -380,7 +380,8 @@ the pause, waits for it, and opens the equal row, the first match, or, where
 the read fails or nothing matches, the typed text. While it waits, the hint
 reads "Searching the versions…" and names no row. A keystroke cancels the wait,
 so it opens nothing for text the reader has changed, and an aborted search
-opens nothing. Closing the popover stops the search. The footer states the count of
+opens nothing. An arrow key cancels the wait as well, and the next Enter opens
+the row the reader chose. Closing the popover stops the search. The footer states the count of
 the unfiltered read and, while text is typed, the count that matches. Enter
 opens the active row, or the typed text where no row is drawn, and a read that
 fails or is refused, `registry.not_found` included, states that the versions

@@ -842,6 +842,36 @@ describe('the version combobox, round four', () => {
   });
 });
 
+describe('the version combobox, round five', () => {
+  // Spec: §13.10 (Artifact viewer) — Enter opens the active row's version.
+  // An arrow key cancels an Enter that waits on the search, so the row the
+  // reader then chooses by hand opens at once, and the search opens nothing
+  // when it settles.
+  it('opens the row the arrow keys chose over a waiting Enter', async () => {
+    const typed = versionsURL({ query: '0.0.0-auto.19' });
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '0.0.0-auto.1951') },
+      [versionsURL()]: { body: autoPage([1951, 1950], null, 1952) },
+      [typed]: { body: autoPage([1951, 1950, 19], null), delay: 400 },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 0.0.0-auto.1951');
+    fireEvent.click(badge());
+    await waitFor(() => {
+      expect(options()).toHaveLength(2);
+    });
+    fireEvent.change(combobox(), { target: { value: '0.0.0-auto.19' } });
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(screen.getByTestId('version-list-searching')).toBeTruthy();
+    fireEvent.keyDown(combobox(), { key: 'ArrowDown' });
+    expect(screen.queryByTestId('version-list-searching')).toBeNull();
+    expect(options()[1].getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(combobox(), { key: 'Enter' });
+    expect(window.location.hash).toBe(artifactHref(id, { version: '0.0.0-auto.1950' }));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(window.location.hash).toBe(artifactHref(id, { version: '0.0.0-auto.1950' }));
+  });
+});
+
 describe('the similarity note on an older version', () => {
   function railNote(): HTMLElement | null {
     const rail = screen.getByRole('complementary', { name: 'Artifact details' });
