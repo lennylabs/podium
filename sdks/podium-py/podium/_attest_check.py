@@ -45,9 +45,13 @@ from ._attest_failure import (
     fail,
     policy_unavailable,
 )
-from ._errors import RegistryError
+from ._errors import ClientVersionUnsupported, RegistryError, _floor_refusal_from_body
 
 DEFAULT_MAX_BYTES = 1 << 20
+
+# _REFUSAL_BODY_MAX is how much of a 400 body the bundle fetch reads to look
+# for a §7.2.3 client version refusal, as the Go consumer does.
+_REFUSAL_BODY_MAX = 64 << 10
 MAX_BYTES_LIMIT = 1 << 30
 DEFAULT_FETCH_TIMEOUT = 30.0
 _RESPONSE_SLACK = 1024
@@ -209,7 +213,20 @@ def http_bundle_fetcher(
         def run() -> None:
             try:
                 with _opener(held).open(req, timeout=timeout) as resp:  # noqa: S310 - the configured registry
-                    held["body"] = resp.read(limit + 1)
+                    held["body"] = _read_bounded(resp, limit + 1)
+            except urllib.error.HTTPError as exc:
+                # spec: §7.2.3 — the body of a 400, which can carry a client
+                # version refusal, is read here, inside the deadline, and up
+                # to the size the Go consumer reads.
+                # A 400 body that cannot be read in full carries no readable
+                # refusal, so the answer stays the 4xx that step 8 makes
+                # invalid (fetch), as in the Go and TypeScript consumers.
+                if exc.code == 400:
+                    try:
+                        held["error_body"] = _read_bounded(exc, _REFUSAL_BODY_MAX + 1)
+                    except BaseException:  # noqa: BLE001 - an unreadable body carries no refusal
+                        pass
+                held["error"] = exc
             except BaseException as exc:  # noqa: BLE001 - handed to the caller below
                 held["error"] = exc
 
@@ -233,12 +250,21 @@ def http_bundle_fetcher(
                 raise held["error"]  # type: ignore[misc]
             body = held["body"]  # type: ignore[assignment]
         except urllib.error.HTTPError as exc:
+            # spec: §7.2.3 — a bundle fetch the client version floor refuses
+            # raises ClientVersionUnsupported, which the check passes on.
+            body_400 = held.get("error_body", b"")
+            if exc.code == 400 and isinstance(body_400, bytes) and len(body_400) <= _REFUSAL_BODY_MAX:
+                refusal = _floor_refusal_from_body(body_400)
+                if refusal is not None:
+                    raise refusal from exc
             if exc.code == 404:
                 raise BundleNotFound(digest) from exc
             if exc.code >= 500:
                 raise BundleUnavailable(digest) from exc
             raise fail(CODE_ATTESTATION_INVALID, C_FETCH, f"the registry answered the bundle fetch with {exc.code}") from exc
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            # A body the connection cut short, an IncompleteRead, is a
+            # transport failure as a connection that never opened is.
             raise fail(CODE_REGISTRY_UNREACHABLE, "", "the bundle fetch did not reach the registry") from exc
         assert isinstance(body, bytes)
         if len(body) > limit:
@@ -246,6 +272,26 @@ def http_bundle_fetcher(
         return decode_bundle_response(body)
 
     return fetch
+
+
+def _read_bounded(resp: Any, n: int) -> bytes:
+    """Read at most n bytes of a response body, refusing a body cut short.
+
+    ``HTTPResponse.read(amt)`` returns a short read without an error when the
+    connection closes before the length the ``Content-Length`` header names,
+    and raises ``IncompleteRead`` only for a chunked body. A short read of a
+    body whose length the header names is raised as ``IncompleteRead`` here,
+    so every truncated body is the same transport failure.
+    """
+    body = resp.read(n)
+    length = resp.headers.get("Content-Length") if resp.headers is not None else None
+    try:
+        expected = int(length) if length is not None else None
+    except ValueError:
+        expected = None
+    if expected is not None and len(body) < min(expected, n):
+        raise http.client.IncompleteRead(body, min(expected, n) - len(body))
+    return body
 
 
 class Checker:
@@ -311,7 +357,10 @@ class Checker:
         try:
             try:
                 self._check(requested_id, rec, members, res)
-            except AttestationFailure:
+            except (AttestationFailure, ClientVersionUnsupported):
+                # spec: §7.2.3 — a client version refusal of a bundle fetch is
+                # raised as it is under every mode, never turned into an
+                # attestation code or a warning.
                 raise
             except Exception as exc:  # noqa: BLE001 - no error leaves the check without a code
                 raise fail(CODE_ATTESTATION_INVALID, "", "the attestation check failed") from exc

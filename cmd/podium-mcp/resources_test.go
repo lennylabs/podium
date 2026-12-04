@@ -117,21 +117,21 @@ func TestResources_ReadReturnsManifestBody(t *testing.T) {
 	}
 }
 
-// spec: §5.0 — a URI that does not carry the podium artifact scheme is
-// rejected without a registry round-trip.
+// spec: §5.0, §6.1.1 — a URI that does not carry the podium artifact scheme
+// is rejected with registry.invalid_argument without a registry round-trip.
 func TestResources_ReadRejectsBadURI(t *testing.T) {
 	t.Parallel()
 	s := &mcpServer{cfg: &config{registry: "http://127.0.0.1:0"}, http: &http.Client{}}
 	for _, uri := range []string{"", "file:///etc/passwd", "podium://artifact/"} {
 		out := s.handleResourcesRead(json.RawMessage(`{"uri":"` + uri + `"}`))
-		if !strings.Contains(errorMessageText(out), "resources.invalid_argument") {
-			t.Errorf("uri %q: got %v, want resources.invalid_argument", uri, out)
+		if !strings.Contains(errorMessageText(out), "registry.invalid_argument") {
+			t.Errorf("uri %q: got %v, want registry.invalid_argument", uri, out)
 		}
 	}
 }
 
-// spec: §5.0 — a syntactically valid URI for an absent artifact returns
-// resources.not_found when the registry yields an empty result.
+// spec: §5.0, §6.1.1 — a syntactically valid URI for an absent artifact
+// returns registry.not_found when the registry yields an empty result.
 func TestResources_ReadNotFound(t *testing.T) {
 	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,8 +142,8 @@ func TestResources_ReadNotFound(t *testing.T) {
 	t.Cleanup(ts.Close)
 	s := &mcpServer{cfg: &config{registry: ts.URL}, http: &http.Client{}}
 	out := s.handleResourcesRead(json.RawMessage(`{"uri":"podium://artifact/absent"}`))
-	if !strings.Contains(errorMessageText(out), "resources.not_found") {
-		t.Errorf("got %v, want resources.not_found", out)
+	if !strings.Contains(errorMessageText(out), "registry.not_found") {
+		t.Errorf("got %v, want registry.not_found", out)
 	}
 }
 

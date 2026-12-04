@@ -469,6 +469,29 @@ The registry counts loads, syncs, and search hits for the [usage report](../mana
 | `PODIUM_USAGE_RETENTION_DAYS` | integer | `365` | Number of UTC days of usage counts the registry keeps, counting today, as a positive integer. A pass at startup and every 24 hours deletes older days. It is also the longest window the usage report accepts. Read by the registry only. |
 | `PODIUM_USAGE_MAX_CLIENT_KEYS` | integer | `32` | Most distinct clients, and most distinct harnesses, that one tenant records per UTC day, not counting `unknown` and `other`, as an integer from 1 to 1000. A call whose client or harness would add a value beyond it is counted under `other` for that value. It also bounds the distinct values each replica holds in memory between flushes. Replicas that flush at the same time can together record more distinct values. Read by the registry only. |
 
+## Client versions
+
+These settings raise the minimum version of Podium's own clients that the registry serves. A request from an older release of the `podium` CLI (client name `cli`), the MCP server (`mcp`), or an SDK (`sdk`) is refused with `400 registry.client_version_unsupported` and the upgrade message, as [Client version floor](http-api#client-version-floor) describes. Each registry release also carries a built-in minimum for each client name, which the [upgrade notes](../deployment/operations/upgrade-notes) of the release state. An operator minimum can raise the built-in minimum and cannot lower it, and the registry applies the higher of the two. No built-in minimum is set in 0.8.0, so with both settings unset the registry refuses no client.
+
+| Variable | `registry.yaml` key | Default | Description |
+|:--|:--|:--|:--|
+| `PODIUM_CLIENT_MIN_VERSIONS` | `client_min_versions` | none | The operator minimum of each client name. The variable is a comma-separated list of `<client>=<version>` entries, such as `cli=0.8.0,mcp=0.8.0`. The key is a mapping, such as `client_min_versions: {cli: 0.8.0, mcp: 0.8.0}`. Each version is a Semantic Versioning 2.0.0 version with no leading `v`, so `0.8.0-rc.1` is a valid minimum and is lower than `0.8.0`. A client name that the setting does not list keeps its built-in minimum. When the variable holds a value it replaces the whole key, and the two are not merged. |
+| `PODIUM_CLIENT_UPGRADE_MESSAGE` | `client_upgrade_message` | the default sentence | The message of every refusal, whichever minimum caused it. The registry replaces `{version}` with the version the client reported and `{minimum}` with the minimum. It is at most 512 code points and holds no control character, so it is one line. Unset, the message is `Podium client version {version} is no longer supported by this registry; update to version {minimum} or later.` |
+
+The registry refuses to start with `config.invalid`, naming the variable or the key, for an entry without `=` or with an empty side, a client name other than `cli`, `mcp`, and `sdk`, a client name listed twice, a version that is not a Semantic Versioning 2.0.0 version, a key value that is not a string, an operator minimum lower than the built-in minimum of its client name, and a message that breaks its rules. The refusal for an operator minimum below the built-in one names both versions. Neither variable is a security setting, so a value of white space alone counts as unset.
+
+`podium config show --server` reports the settings as `client_min_versions`, which shows the minimum in effect for each client name with the built-in minimums included, or `none`, and `client_upgrade_message`, which shows the default sentence when no message is set. A minimums value the registry would refuse is shown in double quotes, with any control character escaped, and marked `(invalid)`, and the refusal is printed as a warning. An invalid message is shown as `(invalid)` without its text.
+
+```yaml
+registry:
+  client_min_versions:
+    cli: 0.8.0
+    mcp: 0.8.0
+  client_upgrade_message: "Your current version ({version}) is no longer supported. Please update podium. More info: https://wiki.acme.com/podium"
+```
+
+The registry checks the minimum before it authenticates a request, so a caller with no credential can read each minimum and the message by sending an old version. Do not put internal information in the message.
+
 ## Store retention
 
 These settings are environment variables only.

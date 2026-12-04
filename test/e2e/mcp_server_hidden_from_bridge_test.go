@@ -132,8 +132,8 @@ func TestMCPBridge_HidesOverlayAndResourceMCPServers(t *testing.T) {
 			t.Errorf("resources/list names an mcp-server: %v", m)
 		}
 	}
-	if read := rpcResult(t, res.Stdout, 4); read["code"] != "registry.not_found" {
-		t.Errorf("resources/read of an mcp-server = %v, want registry.not_found", read)
+	if code, _, data := rpcResourceError(t, res.Stdout, 4); code != -32002 || data["code"] != "registry.not_found" {
+		t.Errorf("resources/read of an mcp-server = %d %v, want -32002 carrying registry.not_found", code, data)
 	}
 	if notable := resultIDs(rpcResult(t, res.Stdout, 5), "notable"); notable["acme/local/cache"] {
 		t.Errorf("load_domain(acme/local) notable = %v, want no overlay mcp-server", notable)
