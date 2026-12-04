@@ -5,7 +5,7 @@
 //
 // Spec: §13.10 (Artifact viewer, Similarity), §7.3.6 (Version list)
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from './App';
@@ -869,6 +869,108 @@ describe('the version combobox, round five', () => {
     expect(window.location.hash).toBe(artifactHref(id, { version: '0.0.0-auto.1950' }));
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(window.location.hash).toBe(artifactHref(id, { version: '0.0.0-auto.1950' }));
+  });
+});
+
+describe('the version popover in the page', () => {
+  // The badge can stand near the viewport's right edge, at phone width it
+  // always does, and the popover then shifts left until it keeps the page's
+  // 16px gutter, so the page never pans sideways.
+  it('keeps the popover inside the viewport with its gutter', async () => {
+    const rect = Element.prototype.getBoundingClientRect;
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 375 });
+    // The badge's left edge is at 300px, so a 320px popover drawn from it
+    // runs to 620px.
+    Element.prototype.getBoundingClientRect = function box(this: Element) {
+      if (this instanceof HTMLElement && this.classList.contains('version-picker-field')) {
+        const left = 300 + parseFloat(this.style.left || '0');
+        return { left, right: left + 320, top: 0, bottom: 0, width: 320, height: 0, x: left, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      return rect.call(this);
+    };
+    try {
+      await openViewer(artifactHref(id), {
+        [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+        [versionsURL()]: { body: firstPage() },
+      });
+      await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+      fireEvent.click(badge());
+      const popover = screen.getByRole('dialog', { name: 'Read another version' });
+      // 375 - 16 = 359 is the right bound, and 620 - 359 = 261.
+      expect(popover.style.left).toBe('-261px');
+    } finally {
+      Element.prototype.getBoundingClientRect = rect;
+      delete (document.documentElement as { clientWidth?: number }).clientWidth;
+    }
+  });
+
+  // The popover is placed in page coordinates and its text box is focused
+  // without scrolling only after it is placed. Focusing a box past the right
+  // edge scrolls the page sideways, and a placement measured in the scrolled
+  // page shifted the popover too little: here the page stands scrolled by
+  // 125px, and the shift must still bring the popover's right edge, at 938px
+  // of the page, inside 768 - 16 = 752.
+  it('places the popover in page coordinates and focuses it without scrolling', async () => {
+    const rect = Element.prototype.getBoundingClientRect;
+    const focus = HTMLElement.prototype.focus;
+    const calls: { options: FocusOptions | undefined; left: string }[] = [];
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: 768 });
+    Object.defineProperty(window, 'scrollX', { configurable: true, value: 125 });
+    Element.prototype.getBoundingClientRect = function box(this: Element) {
+      if (this instanceof HTMLElement && this.classList.contains('version-picker-field')) {
+        const left = 618 - 125 + parseFloat(this.style.left || '0');
+        return { left, right: left + 320, top: 0, bottom: 0, width: 320, height: 0, x: left, y: 0, toJSON: () => ({}) } as DOMRect;
+      }
+      return rect.call(this);
+    };
+    HTMLElement.prototype.focus = function spy(this: HTMLElement, options?: FocusOptions) {
+      if (this.classList.contains('version-picker-input')) {
+        calls.push({ options, left: this.closest<HTMLElement>('.version-picker-field')?.style.left ?? '' });
+      }
+      focus.call(this, options);
+    };
+    try {
+      await openViewer(artifactHref(id), {
+        [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+        [versionsURL()]: { body: firstPage() },
+      });
+      await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+      fireEvent.click(badge());
+      const popover = screen.getByRole('dialog', { name: 'Read another version' });
+      expect(popover.style.left).toBe('-186px');
+      expect(calls[0]).toEqual({ options: { preventScroll: true }, left: '-186px' });
+      expect(document.activeElement).toBe(combobox());
+    } finally {
+      Element.prototype.getBoundingClientRect = rect;
+      HTMLElement.prototype.focus = focus;
+      delete (document.documentElement as { clientWidth?: number }).clientWidth;
+      delete (window as { scrollX?: number }).scrollX;
+    }
+  });
+
+  // A change of the page's address, a step back or forward or a link to
+  // another version, closes the popover and stops its search.
+  it('closes the popover and stops its search when the address changes', async () => {
+    const typed = versionsURL({ query: '1.0' });
+    await openViewer(artifactHref(id), {
+      [loadURL()]: { body: copyOf('org-defaults', '1.2.0') },
+      [loadURL('1.1.0')]: { body: copyOf('org-defaults', '1.1.0') },
+      [versionsURL()]: { body: firstPage() },
+      [typed]: { body: firstPage(), delay: 2000 },
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.2.0');
+    fireEvent.click(badge());
+    fireEvent.change(combobox(), { target: { value: '1.0' } });
+    await waitFor(() => {
+      expect(versionReads()).toContain(typed);
+    });
+    act(() => {
+      window.location.hash = artifactHref(id, { version: '1.1.0' });
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    await screen.findByText('Pay invoice from org-defaults at 1.1.0');
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(signals.get(typed)?.aborted).toBe(true);
   });
 });
 

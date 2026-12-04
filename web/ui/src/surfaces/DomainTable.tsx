@@ -259,7 +259,7 @@ function Row({
   return (
     <tr>
       <td className="mono">
-        <a href={artifactHref(row.id)} title={row.id}>
+        <a className="artifact-name" href={artifactHref(row.id)} title={row.id}>
           {pathUnder(row.id, row.domain)}
         </a>
         <RowOutcome outcome={row.attestation_outcome} />
@@ -277,7 +277,7 @@ function Row({
       </td>
       <td className="mono quiet">{row.version === '' ? 'unversioned' : formatVersion(row.version)}</td>
       <LoadsCell cell={usage} />
-      <td className="quiet">
+      <td className="quiet description-cell">
         <span className={`clipped${row.description === '' ? ' absent-description' : ''}`}>
           {row.description === '' ? 'No description.' : row.description}
         </span>

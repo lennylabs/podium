@@ -5,7 +5,7 @@
 // arrow keys, and opens a version with Enter, and a version the list does not
 // hold can still be typed and opened (§13.10).
 
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import type { KeyboardEvent, ReactNode, RefObject, UIEvent } from 'react';
 
@@ -22,6 +22,10 @@ import { VersionReads, heldRows } from './versionreads';
  * reads the list for the typed text, so a version typed in one burst reads
  * once rather than once per character. */
 export const filterDelay = 200;
+
+/** viewportGutter is the page's side gutter at every width, which the popover
+ * keeps clear of. */
+const viewportGutter = 16;
 
 /** useVersionReads holds the reads of one copy for the life of the control,
  * which the viewer mounts once per copy, and renders each change. */
@@ -74,6 +78,23 @@ export function VersionPicker({
     },
     trigger,
   );
+  // A change of the page's address, a step back or forward or a link to
+  // another version, leaves the copy the popover was opened over, so the
+  // popover closes, which also stops its search. The control survives a
+  // move to another version of the same copy, so without this the popover
+  // stood open over the new page.
+  useEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+    const close = () => {
+      setOpen(false);
+    };
+    window.addEventListener('hashchange', close);
+    return () => {
+      window.removeEventListener('hashchange', close);
+    };
+  }, [open]);
   const label = formatVersion(current);
   return (
     <span className="version-picker">
@@ -237,6 +258,52 @@ function VersionField({
     // reads is rebuilt on every render; the cleanup runs once, on unmount.
     [],
   );
+  // The popover opens under the badge, and the badge can stand near the
+  // viewport's right edge, where a 320px popover would run past it and pan
+  // the page sideways at phone width. It is shifted left until it keeps the
+  // page's 16px gutter, after every render, because the header row can
+  // reflow under it, and whenever the viewport changes size.
+  //
+  // The popover is placed in page coordinates, and its text box takes the
+  // focus only once it is placed, without scrolling: focusing a box that lies
+  // past the right edge scrolls the page sideways, and a placement measured
+  // in the scrolled page shifts the popover too little and leaves the page
+  // panned. Should the opening have scrolled the page sideways anyway, it is
+  // scrolled back to where it stood when the popover opened.
+  const [openedAt] = useState(() => window.scrollX);
+  const input = useRef<HTMLInputElement>(null);
+  const focused = useRef(false);
+  useLayoutEffect(() => {
+    const place = () => {
+      const popover = field.current;
+      if (popover === null) {
+        return;
+      }
+      popover.style.left = '0px';
+      const box = popover.getBoundingClientRect();
+      const left = box.left + window.scrollX;
+      const right = box.right + window.scrollX;
+      // The document's client width is the layout viewport. A phone browser
+      // zooms out to fit content that overflows, which widens innerWidth to
+      // the overflowing popover itself, so innerWidth cannot be the bound.
+      const bound = document.documentElement.clientWidth - viewportGutter;
+      const shift = Math.max(Math.min(0, bound - right), viewportGutter - left);
+      popover.style.left = `${String(shift)}px`;
+      if (focused.current) {
+        return;
+      }
+      focused.current = true;
+      input.current?.focus({ preventScroll: true });
+      if (window.scrollX !== openedAt) {
+        window.scrollTo({ left: openedAt, top: window.scrollY });
+      }
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('resize', place);
+    };
+  });
   const commit = () => {
     if (pending.current !== null) {
       return;
@@ -332,7 +399,7 @@ function VersionField({
         type="text"
         value={text}
         placeholder="Filter or type a version"
-        autoFocus
+        ref={input}
         autoComplete="off"
         spellCheck={false}
         role="combobox"
