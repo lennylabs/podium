@@ -42,8 +42,8 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 	file := floorNode(t, "client_min_versions: {cli: 0.8.0, mcp: 0.9.0}\n")
 
 	c := resolveClientFloor(floorEnv(nil), file, "from the file {version}", none)
-	if c.err != nil {
-		t.Fatalf("file: %v", c.err)
+	if c.err() != nil {
+		t.Fatalf("file: %v", c.err())
 	}
 	if c.policy.Minimum("cli") != "0.8.0" || c.policy.Minimum("mcp") != "0.9.0" || c.policy.Minimum("sdk") != "" {
 		t.Errorf("file minimums = %q %q %q", c.policy.Minimum("cli"), c.policy.Minimum("mcp"), c.policy.Minimum("sdk"))
@@ -56,8 +56,8 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 		clientMinVersionsEnv:    "sdk=1.0.0",
 		clientUpgradeMessageEnv: "from the env {minimum}",
 	}), file, "from the file", none)
-	if c.err != nil {
-		t.Fatalf("env: %v", c.err)
+	if c.err() != nil {
+		t.Fatalf("env: %v", c.err())
 	}
 	if c.policy.Minimum("cli") != "" || c.policy.Minimum("sdk") != "1.0.0" {
 		t.Errorf("the variable did not replace the key: cli=%q sdk=%q", c.policy.Minimum("cli"), c.policy.Minimum("sdk"))
@@ -67,8 +67,8 @@ func TestResolveClientFloor_Sources(t *testing.T) {
 	}
 
 	c = resolveClientFloor(floorEnv(nil), yaml.Node{}, "", none)
-	if c.err != nil || c.policy.Active() {
-		t.Errorf("unset: active=%v err=%v", c.policy.Active(), c.err)
+	if c.err() != nil || c.policy.Active() {
+		t.Errorf("unset: active=%v err=%v", c.policy.Active(), c.err())
 	}
 }
 
@@ -86,8 +86,8 @@ func TestResolveClientFloor_Refusals(t *testing.T) {
 	}
 	for name, raw := range envCases {
 		c := resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: raw}), yaml.Node{}, "", none)
-		if c.err == nil || !strings.HasPrefix(c.err.Error(), "config.invalid: PODIUM_CLIENT_MIN_VERSIONS") {
-			t.Errorf("%s (%q): err = %v", name, raw, c.err)
+		if c.err() == nil || !strings.HasPrefix(c.err().Error(), "config.invalid: PODIUM_CLIENT_MIN_VERSIONS") {
+			t.Errorf("%s (%q): err = %v", name, raw, c.err())
 		}
 	}
 	fileCases := map[string]string{
@@ -103,24 +103,24 @@ func TestResolveClientFloor_Refusals(t *testing.T) {
 	}
 	for name, doc := range fileCases {
 		c := resolveClientFloor(floorEnv(nil), floorNode(t, doc), "", none)
-		if c.err == nil || !strings.HasPrefix(c.err.Error(), "config.invalid: registry.yaml client_min_versions") {
-			t.Errorf("%s: err = %v", name, c.err)
+		if c.err() == nil || !strings.HasPrefix(c.err().Error(), "config.invalid: registry.yaml client_min_versions") {
+			t.Errorf("%s: err = %v", name, c.err())
 		}
 	}
 	dup := yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
 		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "cli"}, {Kind: yaml.ScalarNode, Tag: "!!str", Value: "0.8.0"},
 		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "cli"}, {Kind: yaml.ScalarNode, Tag: "!!str", Value: "0.9.0"},
 	}}
-	if c := resolveClientFloor(floorEnv(nil), dup, "", none); c.err == nil || !strings.Contains(c.err.Error(), "listed twice") {
-		t.Errorf("duplicate key: err = %v", c.err)
+	if c := resolveClientFloor(floorEnv(nil), dup, "", none); c.err() == nil || !strings.Contains(c.err().Error(), "listed twice") {
+		t.Errorf("duplicate key: err = %v", c.err())
 	}
 	c := resolveClientFloor(floorEnv(map[string]string{clientUpgradeMessageEnv: "bad\x1b[2J"}), yaml.Node{}, "", none)
-	if c.err == nil || !strings.HasPrefix(c.err.Error(), "config.invalid: PODIUM_CLIENT_UPGRADE_MESSAGE") || strings.Contains(c.err.Error(), "[2J") {
-		t.Errorf("env message: err = %v", c.err)
+	if c.err() == nil || !strings.HasPrefix(c.err().Error(), "config.invalid: PODIUM_CLIENT_UPGRADE_MESSAGE") || strings.Contains(c.err().Error(), "[2J") {
+		t.Errorf("env message: err = %v", c.err())
 	}
 	c = resolveClientFloor(floorEnv(nil), yaml.Node{}, strings.Repeat("x", 513), none)
-	if c.err == nil || !strings.HasPrefix(c.err.Error(), "config.invalid: registry.yaml client_upgrade_message") {
-		t.Errorf("file message: err = %v", c.err)
+	if c.err() == nil || !strings.HasPrefix(c.err().Error(), "config.invalid: registry.yaml client_upgrade_message") {
+		t.Errorf("file message: err = %v", c.err())
 	}
 }
 
@@ -131,8 +131,8 @@ func TestResolveClientFloor_BuiltinMinimum(t *testing.T) {
 	t.Parallel()
 	builtin := map[string]string{"cli": "0.8.0", "mcp": "", "sdk": "0.8.0"}
 	c := resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: "cli=0.9.0"}), yaml.Node{}, "", builtin)
-	if c.err != nil {
-		t.Fatalf("raise: %v", c.err)
+	if c.err() != nil {
+		t.Fatalf("raise: %v", c.err())
 	}
 	if c.policy.Minimum("cli") != "0.9.0" || c.policy.Minimum("sdk") != "0.8.0" || c.policy.Minimum("mcp") != "" {
 		t.Errorf("effective = %q %q %q", c.policy.Minimum("cli"), c.policy.Minimum("sdk"), c.policy.Minimum("mcp"))
@@ -141,17 +141,17 @@ func TestResolveClientFloor_BuiltinMinimum(t *testing.T) {
 		t.Error("the built-in sdk minimum did not apply without an operator value")
 	}
 	c = resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: "cli=0.7.0"}), yaml.Node{}, "", builtin)
-	if c.err == nil {
+	if c.err() == nil {
 		t.Fatal("an operator minimum below the built-in one started")
 	}
 	for _, want := range []string{"config.invalid: PODIUM_CLIENT_MIN_VERSIONS", "cli", "operator minimum 0.7.0", "built-in minimum 0.8.0"} {
-		if !strings.Contains(c.err.Error(), want) {
-			t.Errorf("error %q does not name %q", c.err, want)
+		if !strings.Contains(c.err().Error(), want) {
+			t.Errorf("error %q does not name %q", c.err(), want)
 		}
 	}
 	c = resolveClientFloor(floorEnv(nil), floorNode(t, "client_min_versions: {sdk: 0.8.0-rc.1}\n"), "", builtin)
-	if c.err == nil || !strings.HasPrefix(c.err.Error(), "config.invalid: registry.yaml client_min_versions") {
-		t.Errorf("file below built-in: err = %v", c.err)
+	if c.err() == nil || !strings.HasPrefix(c.err().Error(), "config.invalid: registry.yaml client_min_versions") {
+		t.Errorf("file below built-in: err = %v", c.err())
 	}
 }
 
@@ -169,8 +169,8 @@ func TestLoadConfig_ClientFloorFromFile(t *testing.T) {
 	t.Setenv(clientMinVersionsEnv, "")
 	t.Setenv(clientUpgradeMessageEnv, "  ")
 	cfg := LoadConfig()
-	if cfg.clientFloor.err != nil {
-		t.Fatalf("clientFloor: %v", cfg.clientFloor.err)
+	if cfg.clientFloor.err() != nil {
+		t.Fatalf("clientFloor: %v", cfg.clientFloor.err())
 	}
 	if r, ok := cfg.clientFloor.policy.Check("name=cli&version=0.7.0"); !ok || r.Message != "Update podium (0.7.0 < 0.8.0)." {
 		t.Errorf("refusal = %+v %v", r, ok)
@@ -271,5 +271,101 @@ func TestRun_ClientFloorRefusesStart(t *testing.T) {
 	_, err := f.boot(t)
 	if err == nil || !strings.HasPrefix(err.Error(), "config.invalid: PODIUM_CLIENT_MIN_VERSIONS") {
 		t.Fatalf("run = %v, want config.invalid naming PODIUM_CLIENT_MIN_VERSIONS", err)
+	}
+}
+
+// settingRow returns the row config show prints for name.
+func floorSettingRow(t *testing.T, c *Config, name string) Setting {
+	t.Helper()
+	for _, s := range c.Settings() {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("Settings has no %s row", name)
+	return Setting{}
+}
+
+// Spec: §13.12 — `podium config show --server` prints both client version
+// settings with their source, the effective minimums including the built-in
+// ones, the default message when none is set, and an invalid value marked
+// invalid with its refusal among the warnings; an invalid message is not
+// printed.
+func TestConfigShow_ClientFloorRows(t *testing.T) {
+	cases := []struct {
+		name         string
+		cfg          clientFloorConfig
+		wantMin      Setting
+		wantMsg      Setting
+		wantWarnings int
+		warnContains string
+	}{
+		{
+			name:    "unset",
+			cfg:     resolveClientFloor(floorEnv(nil), yaml.Node{}, "", clientfloor.BuiltinMinimums()),
+			wantMin: Setting{clientMinVersionsKey, "none", "default"},
+			wantMsg: Setting{clientUpgradeMessageKey, clientfloor.DefaultMessage, "default"},
+		},
+		{
+			name: "built-in and variable",
+			cfg: resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: "cli=0.9.0", clientUpgradeMessageEnv: "Update {version}"}),
+				yaml.Node{}, "", map[string]string{"sdk": "0.8.0"}),
+			wantMin: Setting{clientMinVersionsKey, "cli=0.9.0,sdk=0.8.0", clientMinVersionsEnv},
+			wantMsg: Setting{clientUpgradeMessageKey, "Update {version}", clientUpgradeMessageEnv},
+		},
+		{
+			name:    "file keys",
+			cfg:     resolveClientFloor(floorEnv(nil), floorNode(t, "client_min_versions: {mcp: 0.8.0}\n"), "From the file", clientfloor.BuiltinMinimums()),
+			wantMin: Setting{clientMinVersionsKey, "mcp=0.8.0", "registry.yaml:client_min_versions"},
+			wantMsg: Setting{clientUpgradeMessageKey, "From the file", "registry.yaml:client_upgrade_message"},
+		},
+		{
+			name: "invalid variable and message",
+			cfg: resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: "cli=0.8", clientUpgradeMessageEnv: "bad\x1b[2J"}),
+				yaml.Node{}, "", clientfloor.BuiltinMinimums()),
+			wantMin:      Setting{clientMinVersionsKey, "cli=0.8 (invalid)", clientMinVersionsEnv},
+			wantMsg:      Setting{clientUpgradeMessageKey, "(invalid)", clientUpgradeMessageEnv},
+			wantWarnings: 2,
+			warnContains: "config.invalid: PODIUM_CLIENT_MIN_VERSIONS",
+		},
+		{
+			name:         "invalid file key",
+			cfg:          resolveClientFloor(floorEnv(nil), floorNode(t, "client_min_versions: {cli: \"\"}\n"), "", clientfloor.BuiltinMinimums()),
+			wantMin:      Setting{clientMinVersionsKey, "cli= (invalid)", "registry.yaml:client_min_versions"},
+			wantMsg:      Setting{clientUpgradeMessageKey, clientfloor.DefaultMessage, "default"},
+			wantWarnings: 1,
+			warnContains: "config.invalid: registry.yaml client_min_versions",
+		},
+		{
+			name:         "below the built-in minimum",
+			cfg:          resolveClientFloor(floorEnv(map[string]string{clientMinVersionsEnv: "cli=0.7.0"}), yaml.Node{}, "", map[string]string{"cli": "0.8.0"}),
+			wantMin:      Setting{clientMinVersionsKey, "cli=0.7.0 (invalid)", clientMinVersionsEnv},
+			wantMsg:      Setting{clientUpgradeMessageKey, clientfloor.DefaultMessage, "default"},
+			wantWarnings: 1,
+			warnContains: "built-in minimum 0.8.0",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Config{clientFloor: tc.cfg}
+			if got := floorSettingRow(t, c, clientMinVersionsKey); got != tc.wantMin {
+				t.Errorf("minimums row = %+v, want %+v", got, tc.wantMin)
+			}
+			if got := floorSettingRow(t, c, clientUpgradeMessageKey); got != tc.wantMsg {
+				t.Errorf("message row = %+v, want %+v", got, tc.wantMsg)
+			}
+			var floorWarnings []error
+			for _, err := range c.SettingErrors() {
+				if strings.Contains(err.Error(), "CLIENT_") || strings.Contains(err.Error(), "client_") {
+					floorWarnings = append(floorWarnings, err)
+				}
+			}
+			if len(floorWarnings) != tc.wantWarnings {
+				t.Errorf("floor warnings = %v, want %d", floorWarnings, tc.wantWarnings)
+			}
+			if tc.warnContains != "" && (len(floorWarnings) == 0 || !strings.Contains(floorWarnings[0].Error(), tc.warnContains)) {
+				t.Errorf("warnings %v do not contain %q", floorWarnings, tc.warnContains)
+			}
+		})
 	}
 }

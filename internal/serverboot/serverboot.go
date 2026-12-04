@@ -2857,6 +2857,8 @@ func (c *Config) Settings() []Setting {
 		{"shutdown.timeout", c.shutdown.display(), c.shutdown.source},
 		{"session_pins.limit", c.sessionPins.limitDisplay(), c.sessionPins.limitSource},
 		{"session_pins.idle_timeout", c.sessionPins.idleDisplay(), c.sessionPins.idleSource},
+		{clientMinVersionsKey, c.clientFloor.minimumsDisplay(), c.clientFloor.minSource},
+		{clientUpgradeMessageKey, c.clientFloor.messageDisplay(), c.clientFloor.msgSource},
 		{"tenant.expose_scope_preview", boolStr(c.exposeScopePreview == nil || *c.exposeScopePreview), source("tenant.expose_scope_preview", "PODIUM_EXPOSE_SCOPE_PREVIEW")},
 		{"read_only.probe_failures", intDisplay("PODIUM_READONLY_PROBE_FAILURES", intStr(c.readOnlyProbeFailures)), source("read_only.probe_failures", "PODIUM_READONLY_PROBE_FAILURES")},
 		{"read_only.probe_interval_seconds", intDisplay("PODIUM_READONLY_PROBE_INTERVAL", intStr(c.readOnlyProbeInterval)), source("read_only.probe_interval_seconds", "PODIUM_READONLY_PROBE_INTERVAL")},
@@ -3385,6 +3387,7 @@ func (c *Config) SettingErrors() []error {
 	if err := c.defaultLayerVisibilityError(); err != nil {
 		errs = append(errs, err)
 	}
+	errs = append(errs, c.clientFloor.errs()...)
 	return append(errs, c.attestation.errs...)
 }
 
@@ -3536,8 +3539,8 @@ func (c *Config) validate() error {
 	if c.usage.err != nil {
 		return c.usage.err
 	}
-	if c.clientFloor.err != nil {
-		return c.clientFloor.err
+	if err := c.clientFloor.err(); err != nil {
+		return err
 	}
 	if c.gitFetch.err != nil {
 		return c.gitFetch.err

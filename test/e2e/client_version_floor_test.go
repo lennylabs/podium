@@ -318,3 +318,41 @@ func TestClientFloor_RetireAClientVersion(t *testing.T) {
 		t.Errorf("an sdk request = %d, want 200 because the procedure retires cli and mcp only", status)
 	}
 }
+
+// Spec: §13.12 — `podium config show --server` prints both client version
+// settings with their source, and for a value `podium serve` would refuse it
+// marks the row invalid, prints the refusal as a warning, and exits 0.
+func TestClientFloor_ConfigShowServer(t *testing.T) {
+	t.Parallel()
+	absent := filepath.Join(t.TempDir(), "absent.yaml")
+	res := runPodium(t, "", []string{
+		"HOME=" + t.TempDir(),
+		"PODIUM_CONFIG_FILE=" + absent,
+		"PODIUM_CLIENT_MIN_VERSIONS=cli=0.8.0,mcp=0.8.0",
+		"PODIUM_CLIENT_UPGRADE_MESSAGE=Update",
+	}, "config", "show", "--server")
+	if res.Exit != 0 {
+		t.Fatalf("config show exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	if v, src := settingRow(t, res.Stdout, "client_min_versions"); v != "cli=0.8.0,mcp=0.8.0" || src != "PODIUM_CLIENT_MIN_VERSIONS" {
+		t.Errorf("client_min_versions = (%q, %q)\n%s", v, src, res.Stdout)
+	}
+	if v, src := settingRow(t, res.Stdout, "client_upgrade_message"); v != "Update" || src != "PODIUM_CLIENT_UPGRADE_MESSAGE" {
+		t.Errorf("client_upgrade_message = (%q, %q)\n%s", v, src, res.Stdout)
+	}
+
+	bad := runPodium(t, "", []string{
+		"HOME=" + t.TempDir(),
+		"PODIUM_CONFIG_FILE=" + absent,
+		"PODIUM_CLIENT_MIN_VERSIONS=cli=0.8",
+	}, "config", "show", "--server")
+	if bad.Exit != 0 {
+		t.Fatalf("config show exit=%d stderr=%s", bad.Exit, bad.Stderr)
+	}
+	if !strings.Contains(bad.Stderr, "warning: config.invalid: PODIUM_CLIENT_MIN_VERSIONS") {
+		t.Errorf("stderr lacks the warning:\n%s", bad.Stderr)
+	}
+	if !strings.Contains(bad.Stdout, "cli=0.8 (invalid)") {
+		t.Errorf("stdout lacks the marked row:\n%s", bad.Stdout)
+	}
+}
