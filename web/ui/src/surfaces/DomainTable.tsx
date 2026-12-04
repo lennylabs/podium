@@ -234,7 +234,15 @@ export function DomainTable({
                   <span className="usage-more-status" role="alert">
                     The next artifacts did not load.
                   </span>
-                  <button type="button" className="button" ref={retry.button} onClick={retry.press}>
+                  <button
+                    type="button"
+                    className="button"
+                    ref={retry.button}
+                    onPointerDown={retry.pointerDown}
+                    onKeyDown={retry.keyDown}
+                    onBlur={retry.blur}
+                    onClick={retry.press}
+                  >
                     Try again
                   </button>
                 </>
@@ -365,6 +373,14 @@ interface Pages {
  * again. A page that adds no row moves focus to the table's scroll region. A
  * pointer press leaves focus where the pointer put it.
  *
+ * The press is a pointer press only when a pointer went down on the control
+ * before the click. The click's `detail` does not tell the two apart: a
+ * keyboard activation carries 0, but an assistive tool that activates the
+ * control sends a full click with a detail of 1 and no pointer before it, and
+ * read from `detail` that reader lost their place as a pointer would. A key
+ * that activates the control clears a pointer that went down earlier without
+ * pressing it.
+ *
  * Spec: §13.10 (Domain browser) */
 function useRetryFocus(paged: Pages) {
   const button = useRef<HTMLButtonElement | null>(null);
@@ -384,9 +400,24 @@ function useRetryFocus(paged: Pages) {
     }
     setTarget(null);
   }, [target, paged.moreFailed, paged.rows.length]);
-  const press = (event: React.MouseEvent<HTMLButtonElement>) => {
-    // A keyboard activation of a button fires a click whose detail is 0.
-    const keyboard = event.detail === 0;
+  const pointer = useRef(false);
+  const pointerDown = () => {
+    pointer.current = true;
+  };
+  const keyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      pointer.current = false;
+    }
+  };
+  // A pointer that went down on the control and was released elsewhere
+  // pressed nothing, and it leaves the control holding focus. Focus leaving
+  // the control ends that pointer's claim on the next press.
+  const blur = () => {
+    pointer.current = false;
+  };
+  const press = () => {
+    const keyboard = !pointer.current;
+    pointer.current = false;
     paged.showMore(
       keyboard
         ? (added) => {
@@ -395,7 +426,7 @@ function useRetryFocus(paged: Pages) {
         : undefined,
     );
   };
-  return { button, table, press };
+  return { button, table, press, pointerDown, keyDown, blur };
 }
 
 /** useReach reads the next page when the sentinel under the last row comes

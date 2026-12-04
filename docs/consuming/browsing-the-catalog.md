@@ -140,7 +140,9 @@ with the reader's identity, 25 rows at a time. When the reader scrolls to
 within one screen of the last row, the table reads the next page and adds its
 rows, so it grows as the reader scrolls. It reads one page at a time, and a line
 under the last row states that a page is loading. A next page that fails to
-load is stated under the rows, which stay, with **Try again**. When a page adds
+load is stated under the rows, which stay, with **Try again**. Pressed from the
+keyboard or activated by an assistive tool, **Try again** moves focus to the
+first row the page added, or back to itself when the page fails again. When a page adds
 rows or the filter changes, a screen reader is told how many artifacts the
 table shows and how many match, as in "Showing 0 of 0 artifacts." The page lists
 artifacts nowhere else, so the capped notable list does not appear.

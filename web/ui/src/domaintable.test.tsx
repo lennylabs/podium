@@ -669,6 +669,7 @@ describe('the domain table', () => {
     inReach = false;
     const button = await screen.findByRole('button', { name: 'Try again' });
     await act(async () => {
+      fireEvent.pointerDown(button);
       fireEvent.click(button, { detail: 1 });
     });
     const added = await within(table()).findByRole('link', { name: 'a25' });
@@ -676,6 +677,56 @@ describe('the domain table', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(document.activeElement).not.toBe(added);
+  });
+
+
+  // Spec: §13.10 — an assistive tool that activates "Try again" sends a full
+  // click, whose detail is 1 as a pointer's is, with no pointer pressed on the
+  // control before it, and a key that activates the control after a pointer
+  // went down on it is a keyboard press. Both keep the reader's place.
+  it.each([
+    ['an assistive full click', (button: HTMLElement) => {
+      fireEvent.click(button, { detail: 1 });
+    }],
+    ['a key after a pointer went down', (button: HTMLElement) => {
+      fireEvent.pointerDown(button);
+      fireEvent.keyDown(button, { key: 'Enter' });
+      fireEvent.click(button, { detail: 1 });
+    }],
+    ['a full click after a pointer left the control', (button: HTMLElement) => {
+      fireEvent.pointerDown(button);
+      fireEvent.blur(button);
+      fireEvent.click(button, { detail: 1 });
+    }],
+  ])('moves focus to the first added row after %s on "Try again"', async (_name, activate) => {
+    const rows = artifactsOf('big', 30);
+    let failures = 1;
+    const answer = listingAnswer('big', rows, rows);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': (url) => {
+        if (url.searchParams.has('cursor') && failures > 0) {
+          failures -= 1;
+          return { status: 503, body: { code: 'registry.unavailable', message: 'down' } };
+        }
+        return answer(url);
+      },
+      '/v1/usage': usageEmpty,
+    });
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a24' });
+    await reach();
+    inReach = false;
+    const button = await screen.findByRole('button', { name: 'Try again' });
+    button.focus();
+    await act(async () => {
+      activate(button);
+    });
+    const added = await within(table()).findByRole('link', { name: 'a25' });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(added);
+    });
   });
 
   // Spec: §13.10 — when a page adds rows, the page announces the number of
