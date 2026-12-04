@@ -2,7 +2,7 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 16 |
+| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 17 |
 | Date | 2026-12-04 |
 | Branch | `design/pqc-cnsa2-plan` |
 | Releases | 0.8.0 ships option B and, in a separate pull request, SHA-384 digests in delivery record `/3`. Release N, the first release after 0.8.0, ships the rest of the plan's Tier 1. Release N+1 ships Tier 2. |
@@ -39,7 +39,7 @@ Rules for both settings:
 - **Name checks.**
   - An unknown surface name refuses startup with a message that lists the valid names.
   - A name that a later release retires produces a warning.
-  - An exception on a surface that startup decides produces a warning when it covers no violation. These are `signing`, `postgres`, `objectstore`, `git-objects`, `webhook-receiver`, and `attestation`.
+  - An exception on a surface that startup decides produces a warning when it covers no violation. These are `signing`, the `sslmode`, password, and client certificate of `postgres`, `objectstore`, `git-objects`, and `attestation`.
   - The other surfaces are checked per connection or per request, so startup cannot tell whether their exceptions are still needed.
 - **SDK entries.** The SDKs accept only bare entries for their own transport surfaces, refuse a `:cnsa1` entry on those surfaces, and ignore entries for surfaces they do not use.
 - **Posture flags.** The startup posture table gives each surface one or more flags. The table reflects configuration, and per-connection flags accumulate at run time. Only a non-CNSA use without an exception refuses. The flags are:
@@ -59,14 +59,14 @@ Rules for both settings:
 | Surface | Covers | Evaluated | Levels |
 |:--|:--|:--|:--|
 | `signing` | Registry, delivery, and anchor keys that are not ML-DSA-87 | startup | bare |
-| `stored-rows` | Stored-row signatures that cover `content_hash` (SHA-256). Reported automatically on release N, with no entry needed, until the first N+1 start. | by release | none |
+| `stored-rows` | Stored-row signatures that cover `content_hash` (SHA-256). Reported automatically on release N until the first N+1 start. It is not a valid entry; naming it produces a warning. | by release | none |
 | `content-pin` | `sha256:` content pins in requests and artifact references | per request | bare |
 | `identity` | Token signatures from OIDC providers and runtime issuers, PKCE, and the TLS of discovery, JWKS, the device flow, and the web UI code exchange | per connection | bare or `:cnsa1` (bare only in the SDKs) |
 | `objectstore` | The registry's object store and its IAM credentials client, SigV4 request signing (always used), and consumers' presigned fetches | startup (SigV4) and per connection | bare or `:cnsa1` (bare only in the SDKs) |
-| `postgres` | The metadata store and pgvector: TLS, the client certificate, password authentication (SCRAM-SHA-256 or MD5, whatever `sslmode` says), and the fallback modes `prefer` and `allow` | startup | bare or `:cnsa1` (bare only for `prefer` and `allow`) |
+| `postgres` | The metadata store and pgvector: TLS, the client certificate, password authentication (SCRAM-SHA-256 or MD5, whatever `sslmode` says), and the fallback modes `prefer` and `allow` | startup (`sslmode`, password, client certificate) and per connection (server TLS) | bare or `:cnsa1` (bare only for `prefer` and `allow`) |
 | `git-transport` | Git over HTTPS and SSH | per connection | bare or `:cnsa1` |
 | `git-objects` | SHA-1 Git object IDs | startup | bare |
-| `webhook-receiver` | Inbound webhook HMAC-SHA256 from Git forges | startup, from the registered layers | bare |
+| `webhook-receiver` | Inbound webhook HMAC-SHA256 from Git forges | per delivery, so a deployment without push webhooks needs no entry | bare |
 | `attestation` | Keyless, certificate, and P-256 attestation signers. `:cnsa1` admits P-384 signers, key-based or certificate with P-384 leaf, log, and timestamp keys. | startup | bare or `:cnsa1` |
 | `sigstore` | TLS to the Sigstore and TUF endpoints, attestation fetch from GitHub, and Rekor log hashing | per connection | bare or `:cnsa1` (bare only in the SDKs) |
 | `webhooks` | Outbound webhook and notification webhook deliveries | per connection | bare or `:cnsa1` |
@@ -101,7 +101,7 @@ The SDKs use `registry-client`, `identity`, `sigstore`, and `objectstore` for th
 | `OTEL_EXPORTER_OTLP[_TRACES]_CERTIFICATE`, `_CLIENT_CERTIFICATE`, `_CLIENT_KEY`, and `_TIMEOUT` | Read by Podium's policy package, with the same meaning as today | Same, plus the client certificate check |
 | `PODIUM_REGISTRY`, webhook receiver URLs, and every other outbound URL | unchanged | An `https` URL negotiates CNSA TLS. A plain-HTTP URL or a `git://` remote works as configured and is flagged *no TLS*. |
 | `PODIUM_NOTIFICATION_SMTP_TLS` (new, independent of the profile) | `opportunistic` (default): STARTTLS when the server offers it, as today. `required`: a notification is not sent without STARTTLS. An empty value refuses startup. | Same values. STARTTLS uses the CNSA configuration. `opportunistic` is flagged *opportunistic*. |
-| Git over SSH | `golang.org/x/crypto/ssh` defaults | CNSA 1.0 lists only: `ecdh-sha2-nistp384`, `aes256-gcm`, `ecdsa-sha2-nistp384` host keys, and P-384 agent signers. Other servers need `git-transport`. |
+| Git over SSH | `golang.org/x/crypto/ssh` defaults | CNSA 1.0 lists only: `ecdh-sha2-nistp384`, `aes256-gcm`, `ecdsa-sha2-nistp384` host keys, and P-384 agent signers. A server that negotiates these needs `git-transport:cnsa1`; any other server needs bare `git-transport`. |
 
 ### Delivery record `/3` (0.8.0)
 
@@ -120,7 +120,7 @@ Every outbound webhook and notification delivery carries a second header with `s
 
 | SDK | Without an ML-DSA-87 key | With an ML-DSA-87 key | Under `cnsa2` |
 |:--|:--|:--|:--|
-| TypeScript | Node 20 or later, as today | Node 24.8.0 or later, with OpenSSL 3.5 or later | Plain-HTTP URLs go through `node:http`. Each TLS surface without an exception goes through a CNSA agent, which needs Node 24.8.0 or later and `node:https`. A caller-supplied `fetcher` is refused unless every surface it serves is excepted. |
+| TypeScript | Node 20 or later, as today | Node 24.8.0 or later, with OpenSSL 3.5 or later | Plain-HTTP URLs go through `node:http`. Each TLS surface without an exception goes through a CNSA agent, which needs Node 24.8.0 or later and `node:https`. Presigned URLs arrive in responses and are checked per connection. A caller-supplied `fetcher` is refused unless every surface it serves is excepted. |
 | Python | cryptography 42 or later for the `verify` extra, as today | cryptography 48 or later, with OpenSSL 3.5 or later | Construction is refused only when one of its surfaces would negotiate TLS without an exception, because Python restricts TLS 1.3 only process-wide, through `OPENSSL_CONF`. Plain-HTTP URLs need no exception. |
 
 An SDK runs a known-answer test at construction when a configured delivery key, or a signer in its attestation policy, is ML-DSA-87. It refuses with `config.signature_provider_unavailable` if the runtime fails the test. The test rejects Node 24.6 and 24.7, which ignore the context string. `selfTest()` runs the same test on demand. The declared runtime floors do not change.
@@ -195,7 +195,7 @@ Such a deployment still needs:
 - `objectstore`, because S3-compatible stores always sign requests with SigV4;
 - `url-probes`, or `PODIUM_INGEST_OFFLINE=true`, whenever artifacts link public URLs;
 - `content-pin` if it uses content pins;
-- `git-objects` and `webhook-receiver` if it has Git layers.
+- `git-objects` if it has Git layers, and `webhook-receiver` if Git forges send it push webhooks.
 
 A dependency that runs a Go TLS server (MinIO, the OpenTelemetry Collector, Caddy, or Traefik) selects AES-128-GCM, so it needs an OpenSSL front end or an exception. The inbound path is outside the profile. The plan's T1.11 describes an OpenSSL front end for it.
 
@@ -207,7 +207,7 @@ A workstation registry under `cnsa2` sets `PODIUM_CRYPTO_PROFILE=cnsa2` before i
 - `content-pin` if it uses content pins;
 - `objectstore` if it uses an S3-compatible store;
 - `postgres` if it uses Postgres with a password;
-- `git-objects` for any Git layer, and `git-transport` for a Git host without CNSA TLS.
+- `git-objects` for any Git layer, `git-transport` for a Git host without CNSA TLS, and `webhook-receiver` if Git forges send it push webhooks.
 
 Its bind and the bind guards behave as they do without the profile. A registry started earlier with Ed25519 keys names `signing` until it rotates.
 
@@ -254,7 +254,7 @@ A `podium-mcp`, `podium sync`, or SDK consumer under `cnsa2` names these excepti
 7. Remove the Ed25519 key from each consumer while it runs in `always-revalidate` or `offline-first` mode. A consumer that returns to `offline-only` first empties its content cache, or loads every cached artifact once.
 8. When `sign-stored-rows` reports no row under the Ed25519 `key_id`, delete the Ed25519 `verify:` line from the registry key file, and restart the registry.
 
-From step 4 for consumers and step 5 for the registry, a rollback below release N needs the reverse procedure in [Rolling back](#rolling-back), or the backup from step 2.
+From step 3 for the registry, which rewrites its key file in place, and step 4 for consumers, a rollback below release N needs the reverse procedure in [Rolling back](#rolling-back), or the backup from step 2.
 
 Each ML-DSA-87 signature adds about 6.2 KB to a response or a stored row, and a 100-entry batch grows by about 617 KB.
 
@@ -354,7 +354,7 @@ Release N+1 or N+2 makes new audit links SHA-384 for every deployment, as `cnsa2
 
 ### Steps that a binary revert does not undo
 
-- Giving consumers an ML-DSA-87 key (rotation step 4), or restarting the registry under one (rotation step 5).
+- Rotating the registry key file to ML-DSA-87 (rotation step 3), or giving consumers an ML-DSA-87 key (rotation step 4).
 - The first N+1 start.
 - A retention or erasure rewrite of an audit file under SHA-384, after which no SHA-256 link remains for an older verifier.
 - Any rollback below 0.8.0.
