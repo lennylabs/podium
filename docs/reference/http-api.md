@@ -464,7 +464,7 @@ The version resolves within the serving layer's copy. A pin that the serving lay
 
 #### Layer-qualified loads
 
-Several layers can hold an artifact with the same ID. A load that names a `layer` reads that layer's copy and resolves the version over that layer's versions alone. A pin that the layer's versions cannot meet is answered with `404 registry.not_found`, even when another layer the caller can see holds a matching version. Under `as_admin`, every layer of the tenant can be named, so an admin reaches another user's personal copy.
+Several layers can hold an artifact with the same ID. A load that names a `layer` reads that layer's copy and resolves the version over that layer's versions alone. A pin that the layer's versions cannot meet is answered with `404 registry.not_found`, even when another layer the caller can see holds a matching version. The body is the body of a load of a layer that does not exist, and its message names the artifact rather than the pin. Under `as_admin`, every layer of the tenant can be named, so an admin reaches another user's personal copy.
 
 A load that names a layer that does not exist, that the caller cannot see, or that was unregistered gets the answer of an artifact that does not exist: the same `404 registry.not_found` body, the same audit events, and no usage count. A caller therefore learns nothing about a layer it cannot see by naming it. A layer of another tenant reads as a layer that does not exist.
 

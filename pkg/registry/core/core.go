@@ -1738,7 +1738,7 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		return nil, err
 	}
 	if len(copies.ids) == 0 {
-		return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
+		return nil, missingArtifact(artifactID)
 	}
 	// §6.3.1 fine-grained scopes: a load grant (with any "@version" pin)
 	// must cover the resolved record, otherwise the load is outside the
@@ -1768,10 +1768,10 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		// exist: the same registry.not_found message, a read event of result
 		// size 0, and no §8.7 load count.
 		if bridgeRefuses(ctx, rec) {
-			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
+			return nil, missingArtifact(artifactID)
 		}
 		if scopes.Active() && !scopes.AllowsLoad(artifactID, rec.Version) {
-			return nil, fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
+			return nil, missingArtifact(artifactID)
 		}
 		// §8.2 manifest-declared redaction + §4.7.5 read-event context:
 		// record the resolved version/content_hash/layer and carry the
@@ -1869,6 +1869,9 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		if c, ok := contentPinMatch(serving.rows, "sha256:"+pin.Hash); ok {
 			return assemble(c)
 		}
+		if opts.Layer != "" {
+			return nil, missingArtifact(artifactID)
+		}
 		return nil, fmt.Errorf("%w: no version with content hash sha256:%s", ErrNotFound, pin.Hash)
 	}
 	versions := make([]string, 0, len(serving.rows))
@@ -1899,6 +1902,9 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		resolved, err = version.Resolve(pin, versions)
 	}
 	if err != nil {
+		if opts.Layer != "" {
+			return nil, missingArtifact(artifactID)
+		}
 		return nil, fmt.Errorf("%w: %v", ErrNotFound, err)
 	}
 	rec, _ := rowOfVersion(serving.rows, resolved)
@@ -1909,6 +1915,19 @@ func (r *Registry) LoadArtifact(ctx context.Context, id layer.Identity, artifact
 		r.recordSessionPin(sessionPin, sessionCopy{layer: rec.Layer, version: rec.Version})
 	}
 	return assemble(rec)
+}
+
+// missingArtifact is the answer of a load of an ID that does not exist, which
+// every load that must not tell its case apart gives: a hidden or out-of-scope
+// ID, a record refused to the bridge, and each layer-qualified load that
+// resolves nothing. A qualified load of a layer that does not exist, is not
+// visible, or is soft-deleted reads as a missing ID, so a visible layer that
+// holds the ID and no version meeting the pin answers with the same message;
+// a message that named the pin would tell those cases apart.
+//
+// Spec: §4.6 (Layer-qualified reads)
+func missingArtifact(artifactID string) error {
+	return fmt.Errorf("%w: artifact %s", ErrNotFound, artifactID)
 }
 
 // rowOfVersion returns the row of rows, one layer's copy of an ID, that holds
