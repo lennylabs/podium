@@ -2,7 +2,7 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 14 |
+| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 15 |
 | Date | 2026-12-04 |
 | Branch | `design/pqc-cnsa2-plan` |
 | Releases | Release N is the first release after option B's 0.8.0 and ships the plan's Tier 1. Release N+1 ships Tier 2. |
@@ -44,7 +44,7 @@ Rules for both settings:
   - *compliant*: CNSA 2.0;
   - *excepted*: non-CNSA cryptography under a named exception;
   - *unprotected*: no cryptography, by the deployer's configuration. Examples are a consumer verification policy of `never`, a plain-HTTP URL, and `sslmode=disable`.
-  - *opportunistic*: TLS that a party on the network can strip, namely Postgres `prefer` and `allow`, and SMTP's opportunistic STARTTLS;
+  - *opportunistic*: TLS that a party on the network can strip, namely Postgres `prefer` and `allow`, and SMTP's STARTTLS unless `PODIUM_NOTIFICATION_SMTP_TLS=required`;
   - *identifier*: a SHA-256 value with no security role.
 
   Unprotected and opportunistic surfaces do not refuse startup.
@@ -97,7 +97,7 @@ The SDKs use `registry-client`, `identity`, `sigstore`, and `objectstore` for th
 | `PODIUM_AUDIT_TLS_CERT_FILE` and the OTLP client certificate | unchanged | The key must be ML-DSA-87, or P-384 at the `:cnsa1` level of its surface. |
 | `OTEL_EXPORTER_OTLP[_TRACES]_CERTIFICATE`, `_CLIENT_CERTIFICATE`, `_CLIENT_KEY`, and `_TIMEOUT` | Read by Podium's policy package, with the same meaning as today | Same, plus the client certificate check |
 | `PODIUM_REGISTRY`, webhook receiver URLs, and every other outbound URL | unchanged | An `https` URL negotiates CNSA TLS. A plain-HTTP URL or a `git://` remote works as configured and is reported as unprotected. |
-| Notification email | unchanged | STARTTLS stays opportunistic and uses the CNSA configuration when the server offers it. The surface is reported as opportunistic. A setting that requires STARTTLS is open question 9 of the plan. |
+| `PODIUM_NOTIFICATION_SMTP_TLS` (new, independent of the profile) | `opportunistic` (default): STARTTLS when the server offers it, as today. `required`: a notification is not sent without STARTTLS. An empty value refuses startup. | Same values. STARTTLS uses the CNSA configuration. `opportunistic` is reported as opportunistic. |
 
 ### Wire signals
 
@@ -316,6 +316,7 @@ The upgrade notes and the changelog for each release state these items.
 - The key minimums for JWKS and runtime keys, with the skip and refusal behavior.
 - Ignored third-party bundles, and their effect under `require`.
 - The second webhook header.
+- `PODIUM_NOTIFICATION_SMTP_TLS`.
 - The digest tag strictness of `podium verify --content-hash`.
 - The ML-DSA-87 rotation procedure, its runtime checks, and its rollback remedies.
 - The `cnsa2` profile, its surfaces, and its enablement procedure.
