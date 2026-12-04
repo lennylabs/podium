@@ -1213,18 +1213,17 @@ func TestServerOps_CacheDirDefault(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	srv := startServer(t, "")
+	// An empty PODIUM_CACHE_DIR reads as unset, and its presence keeps
+	// cmdharness.IsolatedEnv from supplying an explicit cache directory, so
+	// status prints the default.
 	res := runPodium(t, "",
-		[]string{"HOME=" + home},
+		[]string{"HOME=" + home, "PODIUM_CACHE_DIR="},
 		"status", "--registry", srv.BaseURL)
 	if res.Exit != 0 {
 		t.Fatalf("status exit=%d stderr=%s", res.Exit, res.Stderr)
 	}
-	if !strings.Contains(res.Stdout, "cache dir:") {
-		t.Errorf("status missing 'cache dir:' line:\n%s", res.Stdout)
-	}
-	// The default should point to ~/.podium/cache/ (resolved under our temp home).
-	if !strings.Contains(res.Stdout, ".podium/cache") {
-		t.Errorf("cache dir not pointing to .podium/cache:\n%s", res.Stdout)
+	if !strings.Contains(res.Stdout, "cache dir:          ~/.podium/cache/\n") {
+		t.Errorf("status does not print the default cache dir ~/.podium/cache/:\n%s", res.Stdout)
 	}
 }
 
