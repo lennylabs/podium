@@ -162,3 +162,33 @@ def test_refusal_body_is_capped(stub_server):
         fetch(d)
     assert not isinstance(info.value, ClientVersionUnsupported)
     assert info.value.code == "materialize.attestation_invalid"
+
+
+# spec: §7.2.3, §4.7.11 — a 400 whose body the connection cuts short is a
+# transport failure: the fetch reports network.registry_unreachable rather
+# than letting http.client's IncompleteRead escape.
+def test_truncated_refusal_body_is_a_transport_failure():
+    port = _raw_server(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{\"code\":", 0.0)
+    fetch = ac.http_bundle_fetcher(f"http://127.0.0.1:{port}", dict, 1 << 20, 5.0)
+    with pytest.raises(RegistryError) as info:
+        fetch("sha256:" + "e" * 64)
+    assert info.value.code == "network.registry_unreachable"
+
+
+# spec: §4.7.11 (Attestation check step 8) — a 200 bundle body cut short,
+# mid-chunk or before the length its Content-Length names, is also a
+# transport failure, so the reference is unusable rather than invalid.
+@pytest.mark.parametrize(
+    "response",
+    [
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n{\"bundle\":",
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{\"bundle\":",
+    ],
+    ids=["chunked", "content-length"],
+)
+def test_truncated_bundle_body_is_a_transport_failure(response):
+    port = _raw_server(response, 0.0)
+    fetch = ac.http_bundle_fetcher(f"http://127.0.0.1:{port}", dict, 1 << 20, 5.0)
+    with pytest.raises(RegistryError) as info:
+        fetch("sha256:" + "f" * 64)
+    assert info.value.code == "network.registry_unreachable"
