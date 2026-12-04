@@ -115,6 +115,7 @@ The rollback also returns the 0.7.0 behavior of controls that 0.8.0 added, whate
 - 0.7.0 ignores `PODIUM_IDP_GROUP_MAPPING_STRICT`, so a group claim value with no entry in the mapping table passes through ([Strict group mapping](#strict-group-mapping)).
 - 0.7.0 grants a deactivated SCIM user every group it belongs to ([SCIM deactivation and PATCH](#scim-deactivation-and-patch)).
 - On a single-tenant registry, 0.7.0 ignores `PODIUM_EXPECTED_ORGANIZATION` and admits callers of every organization through `organization: true` ([Organization visibility on a single-tenant registry](#organization-visibility-on-a-single-tenant-registry)).
+- 0.7.0 ignores `PODIUM_CLIENT_MIN_VERSIONS` and `client_min_versions`, so it admits again every client release that an operator minimum retired ([Client version floor](#client-version-floor)).
 
 #### What a rollback loses
 
