@@ -2002,8 +2002,8 @@ podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <na
 
 | Form | What it verifies |
 |:--|:--|
-| `<artifact>` without `--signature` | Resolves the artifact's delivery hash and delivery signature through the registry and verifies that pair, which is the pair `podium-mcp` verifies on a load. It uses the verification key set the resolution order below finds. It refuses a response that carries no delivery hash or no delivery signature. |
-| `<artifact>` with `--signature` | Verifies the explicit envelope against the artifact's resolved content hash, which is what `podium sign <artifact>` signs. |
+| `<artifact>` without `--signature` | Resolves the artifact's delivery record, delivery hash, and delivery signature through the registry, recomputes the delivery hash from the record, and verifies the signature over that hash, which is the check `podium-mcp` makes on a load. It uses the verification key set the resolution order below finds. It refuses a response that carries no delivery hash or no delivery signature, and a record that does not reproduce its delivery hash, with `materialize.content_hash_mismatch`. |
+| `<artifact>` with `--signature` | Recomputes the delivery hash from the resolved record as the form without `--signature` does, and verifies the explicit envelope against the record's content hash, which is what `podium sign <artifact>` signs. |
 | `--content-hash` with `--signature` | Verifies an explicit pair. |
 
 | Flag | Effect |
@@ -2016,7 +2016,7 @@ podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <na
 | Exit code | Meaning |
 |:--|:--|
 | `0` | The signature is valid, and in the `<artifact>` form the request binding passed and the author attestation check did not refuse the record. |
-| `1` | Mismatch or other error, an ID that breaks the well-formed rule, a failed request binding, or a refusal of the attestation check under `require`. |
+| `1` | Mismatch or other error, a record that does not reproduce its delivery hash, an ID that breaks the well-formed rule, a failed request binding, or a refusal of the attestation check under `require`. Standard error then carries a `verify failed:` or `error:` line, and `verify ok` appears only on exit status `0`. |
 | `2` | Usage error, a consumer trust policy that does not load (`config.attestation_policy_unavailable`), or a layer verification setting other than `true` or `false`. |
 
 The `<artifact>` form asks the registry for a version 3 delivery record. It resolves the layer verification setting from `PODIUM_REQUIRE_LAYER_VERIFICATION`, then `defaults.require_layer_verification` in `sync.yaml`, then `false`, after it loads the consumer trust policy and before it sends the request. Under `true`, a version 2 record fails the request binding with `materialize.request_mismatch` and the constraint `delivery_record`, and the command exits 1. Under `false`, a version 2 record passes the binding. [Configuration](configuration#layer-verification-setting) describes the setting.

@@ -56,8 +56,12 @@ An argument of the form `<id>@layer:<layer-ref>` checks that layer's copy and re
 
 It loads the policy that `podium sync` loads before anything
 else, so a policy that does not load exits with status 2. It exits with status
-1 when the response does not decode, the binding or the delivery signature
-fails, or the check refuses the record under `require`. Under `none` it reports
+1 when the response does not decode, the record does not reproduce its
+delivery hash, the binding or the delivery signature fails, or the check
+refuses the record under `require`. A record that does not reproduce its
+delivery hash fails with `materialize.content_hash_mismatch` before the binding
+runs, and standard output reports that the binding did not run. Standard error
+carries `verify ok` only when the command exits with status 0. Under `none` it reports
 that the attestation check did not run, after a binding that passed.
 
 ---

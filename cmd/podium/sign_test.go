@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/pkg/sign"
 )
 
@@ -91,6 +92,30 @@ func loadArtifactStub(t *testing.T, contentHash, deliveryHash, deliverySignature
 	return srv, &hits
 }
 
+// sealedArtifactStub serves /v1/load_artifact as a registry does: a record of
+// the requested ID with the given content hash, sealed with the §4.7.10
+// delivery hash its members reproduce, and signed by signer over that hash.
+// A signer that returns "" serves no delivery signature. The last delivery
+// hash served is stored in *delivery.
+func sealedArtifactStub(t *testing.T, contentHash string, signer func(string) string) (srv *httptest.Server, hits *int, delivery *string) {
+	t.Helper()
+	hits, delivery = new(int), new(string)
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*hits++
+		resp := testharness.SealDelivery(map[string]any{
+			"id": r.URL.Query().Get("id"), "type": "agent", "version": "1.0.0", "content_hash": contentHash,
+			"frontmatter": "---\ntype: agent\nversion: 1.0.0\n---\nbody\n", "manifest_body": "body\n",
+		})
+		*delivery = resp["delivery_hash"].(string)
+		if sig := signer(*delivery); sig != "" {
+			resp["delivery_signature"] = sig
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, hits, delivery
+}
+
 // spec: §4.7.9 — `podium sign <artifact>` resolves the artifact's
 // canonical content hash and signs it. The doc example
 // `podium sign finance/ap/pay-invoice` must not be a usage error.
@@ -122,8 +147,7 @@ const noopRefusal = "the noop provider does not verify"
 func TestVerifyCmd_PositionalArtifactVerifiesDeliverySignature(t *testing.T) {
 	priv, _ := writeRegistryKeyFile(t)
 	hash := "sha256:" + strings.Repeat("b", 64)
-	delivery := "sha256:" + strings.Repeat("8", 64)
-	srv, hits := loadArtifactStub(t, hash, delivery, signWith(t, priv, delivery))
+	srv, hits, _ := sealedArtifactStub(t, hash, func(d string) string { return signWith(t, priv, d) })
 	t.Setenv("PODIUM_REGISTRY", srv.URL)
 	var code int
 	stderr := captureStderr(t, func() {
@@ -143,8 +167,7 @@ func TestVerifyCmd_PositionalArtifactVerifiesDeliverySignature(t *testing.T) {
 func TestVerifyCmd_PositionalArtifactRejectsTamperedSignature(t *testing.T) {
 	priv, _ := writeRegistryKeyFile(t)
 	hash := "sha256:" + strings.Repeat("c", 64)
-	delivery := "sha256:" + strings.Repeat("7", 64)
-	srv, _ := loadArtifactStub(t, hash, delivery, signWith(t, priv, "sha256:"+strings.Repeat("d", 64)))
+	srv, _, _ := sealedArtifactStub(t, hash, func(string) string { return signWith(t, priv, "sha256:"+strings.Repeat("d", 64)) })
 	t.Setenv("PODIUM_REGISTRY", srv.URL)
 	var code int
 	stderr := captureStderr(t, func() {
@@ -163,7 +186,7 @@ func TestVerifyCmd_PositionalArtifactRejectsTamperedSignature(t *testing.T) {
 // passing.
 func TestVerifyCmd_PositionalArtifactNoDeliverySignature(t *testing.T) {
 	hash := "sha256:" + strings.Repeat("e", 64)
-	srv, _ := loadArtifactStub(t, hash, "sha256:"+strings.Repeat("6", 64), "")
+	srv, _, _ := sealedArtifactStub(t, hash, func(string) string { return "" })
 	t.Setenv("PODIUM_REGISTRY", srv.URL)
 	var code int
 	stderr := captureStderr(t, func() {
@@ -174,15 +197,15 @@ func TestVerifyCmd_PositionalArtifactNoDeliverySignature(t *testing.T) {
 	}
 }
 
-// spec: §4.7.9 — `podium verify <artifact> --signature "$(podium sign
-// <artifact>)"` round-trips: the explicit envelope is verified over the
-// content hash `podium sign` signed, never over the delivery hash, and the
-// explicit form reads neither delivery field.
+// spec: §4.7.9, §4.7.10 — `podium verify <artifact> --signature "$(podium
+// sign <artifact>)"` round-trips: the explicit envelope is verified over the
+// content hash `podium sign` signed, never over the delivery hash, and it
+// needs no delivery signature. The record still passes the §4.7.10 step 7
+// comparison first, so a response with no delivery_hash fails the command.
 func TestSignVerifyCmd_PositionalArtifactExplicitSignatureRoundTrips(t *testing.T) {
 	priv, _ := writeRegistryKeyFile(t)
 	hash := "sha256:" + strings.Repeat("a", 64)
-	delivery := "sha256:" + strings.Repeat("5", 64)
-	srv, _ := loadArtifactStub(t, hash, delivery, signWith(t, priv, delivery))
+	srv, _, delivery := sealedArtifactStub(t, hash, func(d string) string { return signWith(t, priv, d) })
 	t.Setenv("PODIUM_REGISTRY", srv.URL)
 	sigOut := captureStdout(t, func() {
 		withStderr(t, func() {
@@ -195,20 +218,25 @@ func TestSignVerifyCmd_PositionalArtifactExplicitSignatureRoundTrips(t *testing.
 	verify := func(sig string) (int, string) {
 		var code int
 		stderr := captureStderr(t, func() {
-			code = verifyCmd([]string{"finance/ap/pay-invoice", "--signature", sig})
+			_ = captureStdout(t, func() { code = verifyCmd([]string{"finance/ap/pay-invoice", "--signature", sig}) })
 		})
 		return code, stderr
 	}
 	if code, stderr := verify(signed); code != 0 {
 		t.Errorf("explicit envelope over the content hash = %d, want 0; stderr %q", code, stderr)
 	}
-	if code, _ := verify(signWith(t, priv, delivery)); code != 1 {
+	if code, _ := verify(signWith(t, priv, *delivery)); code != 1 {
 		t.Errorf("explicit envelope over the delivery hash = %d, want 1", code)
+	}
+	unsigned, _, _ := sealedArtifactStub(t, hash, func(string) string { return "" })
+	t.Setenv("PODIUM_REGISTRY", unsigned.URL)
+	if code, stderr := verify(signed); code != 0 {
+		t.Errorf("explicit envelope against a stub with no delivery signature = %d, want 0; stderr %q", code, stderr)
 	}
 	bare, _ := loadArtifactStub(t, hash, "", "")
 	t.Setenv("PODIUM_REGISTRY", bare.URL)
-	if code, stderr := verify(signed); code != 0 {
-		t.Errorf("explicit envelope against a stub with no delivery fields = %d, want 0; stderr %q", code, stderr)
+	if code, stderr := verify(signed); code != 1 || !strings.Contains(stderr, "materialize.content_hash_mismatch") {
+		t.Errorf("explicit envelope against a stub with no delivery_hash = %d, stderr %q; want 1 and materialize.content_hash_mismatch", code, stderr)
 	}
 }
 
