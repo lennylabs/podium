@@ -64,6 +64,16 @@ The envelope reaches each consumer as follows:
 
 For `registry.client_version_unsupported`, the MCP server's tool error carries the upgrade message alone as its text, so the host shows the notice, and the payload keeps the envelope.
 
+A failed `resources/list` or `resources/read` request to the MCP server is answered with a JSON-RPC error in place of a result, because an MCP resource result has no member that marks a failure. The error carries:
+
+- `code`: `-32002` (resource not found) for `registry.not_found`, `-32602` (invalid parameters) for `registry.invalid_argument`, which the MCP server also returns for parameters that do not decode and for a URI outside `podium://artifact/<id>`, and `-32603` (internal error) for every other code.
+- `message`: the envelope's `message`, with control characters removed, invalid UTF-8 replaced, and at most 1024 code points kept, or the code when nothing is left. For `registry.client_version_unsupported` this is the upgrade message.
+- `data`: the envelope, with `code`, `message`, `details`, `retryable`, `suggested_action`, and `trace_id` when the registry set one. A refused `resources/read` also carries the attestation notices in `data.attestation_warning`.
+
+A failure with no Podium code, such as a registry response the MCP server cannot decode or an HTTP error page in place of an envelope, is answered with `-32603`, its text rendered the same way as `message`, and no `data`. A refused `resources/read` of that kind still carries `data`, holding only `attestation_warning`, when the attestation notices apply.
+
+A resource request whose credential the MCP server cannot obtain, such as a device-code sign-in the identity provider refuses, is answered with `auth.token_expired`, because the remedy is to sign in again; the registry is not contacted.
+
 ---
 
 ## Namespaces
@@ -92,7 +102,7 @@ For `registry.client_version_unsupported`, the MCP server's tool error carries t
 | `auth.untrusted_runtime` | An `injected-session-token` JWT was signed by a runtime whose signing key is absent from the registry's trusted key set. The deployment adds the key to the file named by `PODIUM_RUNTIME_KEYS_PATH` and restarts the registry. |
 | `auth.untrusted_token` | An `oidc-jwt` token failed signature, `iss`, or `aud` validation against the accepted issuers and the issuer JWKS, in either accepted credential location. `details.token_iss` carries the rejected token's issuer. Correct a gateway-forwarded token at the gateway. Re-establish a browser session by signing in again. |
 | `auth.tenant_unknown` | A verified `oidc-jwt` token's `org_id` names no provisioned tenant on a multi-tenant registry. `details.token_org_id` carries the unresolved organization. |
-| `auth.token_expired` | The OAuth access token, or the injected or forwarded JWT, has passed its `exp`. The recovery depends on the provider; see [auth.token_expired recovery](#authtoken_expired-recovery). |
+| `auth.token_expired` | The OAuth access token, or the injected or forwarded JWT, has passed its `exp`. The MCP server also returns it for a `resources/list` or `resources/read` whose device-code credential it cannot obtain, for example because the identity provider refuses the sign-in. The recovery depends on the provider; see [auth.token_expired recovery](#authtoken_expired-recovery). |
 | `auth.forbidden` | The caller is not authorized for the operation. The code covers several authorization rules, listed in [auth.forbidden arms](#authforbidden-arms). |
 | `auth.csrf_invalid` | Refused with `403`. Either a state-changing request carried cross-site browser-origin evidence, or a browser sign-in callback's single-use pre-authorization transaction is absent, expired, or carries a different `state`. The first case is refused before the handler runs, whatever credential authenticated the request. The [browser-origin gate](http-api#browser-origin-gate) states each predicate. |
 | `auth.exchange_failed` | Refused with `502`. A browser sign-in callback's authorization-code exchange was answered and refused by the identity provider, for example with an `invalid_grant` response or because of a wrong client credential. The failure is permanent for that request, so the envelope carries `retryable: false`. An identity provider the registry could not reach, or whose token endpoint answered with a `5xx`, returns `registry.unavailable` instead. |

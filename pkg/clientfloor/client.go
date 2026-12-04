@@ -28,10 +28,23 @@ const maxRefusalBody = 64 << 10
 //
 // Spec: §7.2.3
 func RenderMessage(message string) string {
-	message = strings.ToValidUTF8(message, "\uFFFD")
+	if out := Render(message); out != "" {
+		return out
+	}
+	return Code
+}
+
+// Render applies the §7.2.3 client rendering to any text a client shows: it
+// replaces invalid UTF-8 with U+FFFD, removes every control character, and
+// keeps the first 1024 code points. Unlike RenderMessage it returns an empty
+// result as it is, so the caller chooses the fallback.
+//
+// Spec: §6.1.1 (Resource requests), §7.2.3
+func Render(text string) string {
+	text = strings.ToValidUTF8(text, "\uFFFD")
 	var b strings.Builder
 	n := 0
-	for _, r := range message {
+	for _, r := range text {
 		if isControl(r) {
 			continue
 		}
@@ -40,9 +53,6 @@ func RenderMessage(message string) string {
 		}
 		b.WriteRune(r)
 		n++
-	}
-	if b.Len() == 0 {
-		return Code
 	}
 	return b.String()
 }
