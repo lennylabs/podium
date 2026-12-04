@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/lennylabs/podium/pkg/attest"
@@ -24,7 +25,9 @@ import (
 // verified next and reported on stderr (§4.7.9): the delivery signature over
 // the compared hash, and with explicitSig also the explicit envelope over the
 // content hash that the compared record frames, which is what `podium sign
-// <artifact>` signs. A --signature run whose response carries no delivery
+// <artifact>` signs. --provider names the provider of the envelope; with
+// one, the delivery signature is checked under the registry-managed
+// verification key set. A --signature run whose response carries no delivery
 // signature verifies the envelope and stops there, because nothing
 // authenticates the rest of the record. Only an authenticated record is
 // bound to the request, and the binding and the attestation check report on
@@ -58,23 +61,45 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 		_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", err)
 		return 1
 	}
+	unauthenticated := "request binding: not run: the record is not authenticated; the response carries no delivery signature"
 	if served.Signature == "" && explicitSig == "" {
-		return notRun(fmt.Errorf("artifact %s has no delivery signature; the registry runs without a signing key", request.ID))
+		_, _ = fmt.Fprintln(stdout, unauthenticated)
+		_, _ = fmt.Fprintf(stderr, "verify failed: artifact %s has no delivery signature; the registry runs without a signing key\n", request.ID)
+		return 1
 	}
 	provider, err := loadSignatureProvider(providerName, keyForVerify)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
-	if err := verifyServedSignature(ctx, served, provider, explicitSig); err != nil {
-		return notRun(err)
+	// Spec: §4.7.9 — without --signature the delivery signature is checked
+	// under the provider the invocation names. With --signature, --provider
+	// names the provider of the envelope, and the delivery signature, always
+	// a registry-managed envelope, is checked by the step 7 policy under the
+	// verification key set, so a Sigstore bundle can accompany it.
+	delivery := provider
+	if explicitSig != "" && served.Signature != "" {
+		if delivery, err = registryManagedVerifier(); err != nil {
+			_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+	}
+	if served.Signature != "" {
+		if err := (sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: delivery}).Verify(ctx, served.Record, served.Hash, served.Signature); err != nil {
+			return notRun(signatureFailure("the delivery signature", err))
+		}
+	}
+	if explicitSig != "" {
+		if err := provider.Verify(ctx, served.Record.ContentHash, explicitSig); err != nil {
+			return notRun(signatureFailure("the envelope", err))
+		}
 	}
 	// Spec: §4.7.9 — with --signature, a response that carries no delivery
 	// signature leaves the record unauthenticated: the envelope covers the
 	// content hash alone, not the ID, the version, the layer, or the served
 	// documents, so neither the binding nor the attestation check runs.
 	if served.Signature == "" {
-		_, _ = fmt.Fprintln(stdout, "request binding: not run: the record is not authenticated; the response carries no delivery signature")
+		_, _ = fmt.Fprintln(stdout, unauthenticated)
 		_, _ = fmt.Fprintln(stderr, "verify failed: the envelope verifies over the content hash, and the record is not authenticated because the response carries no delivery signature")
 		return 1
 	}
@@ -86,24 +111,18 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 	return 0
 }
 
-// verifyServedSignature checks the signature half of `podium verify
-// <artifact>` on a record whose hash comparison passed. A served delivery
-// signature is verified under the always policy through sign.DeliveryCheck,
-// and with explicitSig the provider also verifies the explicit envelope over
-// the framed content hash, so the --signature form authenticates the record
-// by the delivery signature and checks the envelope in addition.
+// signatureFailure gives a failed signature check of `podium verify
+// <artifact>` one format: the §6.10 code, the signature that failed, and the
+// provider's reason with the code words it already carries removed, so the
+// delivery signature and the envelope read alike and no code is repeated.
 //
-// Spec: §4.7.9, §4.7.10 (step 7)
-func verifyServedSignature(ctx context.Context, served version.Served, provider sign.Provider, explicitSig string) error {
-	if served.Signature != "" {
-		if err := (sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: provider}).Verify(ctx, served.Record, served.Hash, served.Signature); err != nil {
-			return err
-		}
+// Spec: §4.7.9, §6.10
+func signatureFailure(what string, err error) error {
+	detail := err.Error()
+	for _, prefix := range []string{"materialize.signature_invalid: ", "signature_invalid: "} {
+		detail = strings.TrimPrefix(detail, prefix)
 	}
-	if explicitSig != "" {
-		return provider.Verify(ctx, served.Record.ContentHash, explicitSig)
-	}
-	return nil
+	return fmt.Errorf("materialize.signature_invalid: %s does not verify: %s", what, detail)
 }
 
 // verifyAttestation is the §4.7.11 part of `podium verify <artifact>`. It

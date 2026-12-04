@@ -176,8 +176,9 @@ func TestVerifyCmd_PositionalArtifactRejectsTamperedSignature(t *testing.T) {
 	if code != 1 {
 		t.Errorf("verifyCmd = %d, want 1 for a mismatched signature", code)
 	}
-	if !strings.Contains(stderr, "verify failed") || !strings.Contains(stderr, "signature does not verify") {
-		t.Errorf("stderr = %q, want the failed verification of the envelope", stderr)
+	if !strings.Contains(stderr, "verify failed: materialize.signature_invalid: the delivery signature does not verify: ") ||
+		!strings.Contains(stderr, "signature does not verify under any trusted key") || strings.Count(stderr, "signature_invalid") != 1 {
+		t.Errorf("stderr = %q, want the failed delivery signature named once with its code", stderr)
 	}
 }
 
@@ -189,11 +190,15 @@ func TestVerifyCmd_PositionalArtifactNoDeliverySignature(t *testing.T) {
 	srv, _, _ := sealedArtifactStub(t, hash, func(string) string { return "" })
 	t.Setenv("PODIUM_REGISTRY", srv.URL)
 	var code int
+	var stdout string
 	stderr := captureStderr(t, func() {
-		code = verifyCmd([]string{"unsigned-artifact"})
+		stdout = captureStdout(t, func() { code = verifyCmd([]string{"unsigned-artifact"}) })
 	})
 	if code != 1 || !strings.Contains(stderr, "has no delivery signature") {
 		t.Errorf("verifyCmd = %d, stderr %q; want 1 naming the missing delivery signature", code, stderr)
+	}
+	if !strings.Contains(stdout, "request binding: not run: the record is not authenticated; the response carries no delivery signature") {
+		t.Errorf("stdout = %q, want the unauthenticated record", stdout)
 	}
 }
 
@@ -226,8 +231,9 @@ func TestSignVerifyCmd_PositionalArtifactExplicitSignatureRoundTrips(t *testing.
 	if code, stderr := verify(signed); code != 0 {
 		t.Errorf("explicit envelope over the content hash = %d, want 0; stderr %q", code, stderr)
 	}
-	if code, _ := verify(signWith(t, priv, *delivery)); code != 1 {
-		t.Errorf("explicit envelope over the delivery hash = %d, want 1", code)
+	if code, stderr := verify(signWith(t, priv, *delivery)); code != 1 ||
+		!strings.Contains(stderr, "verify failed: materialize.signature_invalid: the envelope does not verify: ") || strings.Count(stderr, "signature_invalid") != 1 {
+		t.Errorf("explicit envelope over the delivery hash = %d, stderr %q; want 1 and the envelope failure named once with its code", code, stderr)
 	}
 	// A delivery signature that does not verify fails the command whatever
 	// the envelope, because it authenticates the rest of the record.
