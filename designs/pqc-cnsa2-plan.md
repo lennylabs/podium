@@ -124,7 +124,7 @@ A single policy package builds every outbound HTTP client and transport, `tls.Co
 | Dual path | Removal condition |
 |:--|:--|
 | Verifiers accept `sha256:` and `sha384:` integrity digests | Podium drops SHA-256 integrity digests, announced in the changelog |
-| Consumers accept delivery records `/2`, `/4`, and `/4` | The same release |
+| Consumers accept delivery records `/2` and `/3` beside `/4` | The same release |
 | Verifiers compute package and layer digests `/1` and `/2` for committed bundles | The same release |
 | `sha256:` and `sha384:` content pins | The same release |
 | Audit verifiers accept 64-digit and 96-digit links | Audit retention has expired every SHA-256 record |
