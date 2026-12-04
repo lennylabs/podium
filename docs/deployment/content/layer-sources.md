@@ -261,7 +261,7 @@ Each Git host sends the secret in its own way. The layer's `git_provider` select
 |:--|:--|:--|:--|
 | GitHub | `github` (default) | Secret | The HMAC-SHA256 signature in `X-Hub-Signature-256` (`sha256=`). The legacy `X-Hub-Signature` (`sha1=`) header is not read. |
 | GitLab | `gitlab` | Secret token | That `X-Gitlab-Token` equals the secret |
-| Bitbucket | `bitbucket` | Secret | The HMAC-SHA256 hex digest in `X-Hub-Signature` |
+| Bitbucket | `bitbucket` | Secret | The HMAC-SHA256 signature in `X-Hub-Signature` (`sha256=`), the form Bitbucket Cloud, Bitbucket Server, and Bitbucket Data Center send. A value with another method or with no method is refused, and `X-Hub-Signature-256` is not read. On Bitbucket Server and Data Center, keep the webhook's default HMAC-SHA256 algorithm. |
 
 A layer whose `git_provider` names a custom provider plugin receives the signature from `X-Hub-Signature-256` alone. The registry does not read `X-Hub-Signature` for such a layer.
 
