@@ -97,6 +97,9 @@ func TestResolveClientFloor_Refusals(t *testing.T) {
 		"nested":         "client_min_versions: {cli: {v: 1}}\n",
 		"unknown client": "client_min_versions: {web: 1.0.0}\n",
 		"not semver":     "client_min_versions: {cli: '0.8'}\n",
+		"empty version":  "client_min_versions: {cli: \"\"}\n",
+		"blank version":  "client_min_versions: {cli: \" \"}\n",
+		"null version":   "client_min_versions: {cli: }\n",
 	}
 	for name, doc := range fileCases {
 		c := resolveClientFloor(floorEnv(nil), floorNode(t, doc), "", none)

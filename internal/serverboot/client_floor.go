@@ -64,8 +64,8 @@ func clientMinimums(raw string, file yaml.Node) (map[string]string, string, erro
 
 // fileClientMinimums decodes the client_min_versions mapping. Each key and
 // value must be a string scalar, so a value YAML reads as a number, such as
-// 1, is refused with the key rather than compared as text, and a key given
-// twice is refused.
+// 1, is refused with the key rather than compared as text. An empty version
+// and a key given twice are refused.
 //
 // Spec: §13.12
 func fileClientMinimums(n yaml.Node) (map[string]string, error) {
@@ -80,6 +80,12 @@ func fileClientMinimums(n yaml.Node) (map[string]string, error) {
 		k, v := n.Content[i], n.Content[i+1]
 		if !isStringScalar(k) || !isStringScalar(v) {
 			return nil, fmt.Errorf("line %d: each client name and version is a string, such as cli: 0.8.0", k.Line)
+		}
+		// An empty version is no Semantic Versioning version. NewPolicy reads
+		// an empty minimum as absent, so it is refused here, as the
+		// variable's syntax refuses "cli=".
+		if v.Value == "" {
+			return nil, fmt.Errorf("line %d: client %s has an empty version", v.Line, k.Value)
 		}
 		if _, dup := out[k.Value]; dup {
 			return nil, fmt.Errorf("line %d: client %s is listed twice", k.Line, k.Value)
