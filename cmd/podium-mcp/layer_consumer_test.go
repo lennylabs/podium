@@ -19,6 +19,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/revmark"
 	"github.com/lennylabs/podium/pkg/manifest"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -176,6 +177,33 @@ func TestLoadArtifact_LayerArgument(t *testing.T) {
 	}
 	if out := envelope(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": "org-defaults"})); out["code"] != "registry.not_found" {
 		t.Errorf("a layer with no copy = %v, want registry.not_found", out)
+	}
+}
+
+// Spec: §6.4 (Collisions with registry-side artifacts), §5 (Layer in
+// load_artifact) — with the workspace overlay holding team/x, a bare load is
+// answered by the overlay, and a load that names a registry layer is answered
+// by that layer's copy and never by the overlay.
+func TestLoadArtifact_LayerBypassesOverlay(t *testing.T) {
+	t.Parallel()
+	stub := twoCopies()
+	s := newCopyBridge(t, stub, "")
+	s.overlay = []filesystem.ArtifactRecord{{
+		ID:            "team/x",
+		ArtifactBytes: []byte("---\ntype: agent\nversion: 9.0.0\n---\n"),
+		AuthoredBytes: []byte("---\ntype: agent\nversion: 9.0.0\n---\n"),
+		Artifact:      &manifest.Artifact{Type: manifest.TypeAgent, Version: "9.0.0", Body: "body of the overlay\n"},
+	}}
+	if bare := envelope(t, s.loadArtifact(loadArgs("team/x", ""))); bare["layer"] != "overlay" {
+		t.Errorf("bare load = %v, want the overlay copy", bare)
+	}
+	named := envelope(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": "team-finance"}))
+	if named["layer"] != "team-finance" || named["manifest_body"] != "body of team-finance\n" {
+		t.Errorf("named load = %v, want the team-finance copy", named)
+	}
+	reqs := stub.seen()
+	if len(reqs) == 0 || reqs[len(reqs)-1].URL.Query().Get("layer") != "team-finance" {
+		t.Errorf("the named load sent no request for team-finance: %v", reqs)
 	}
 }
 

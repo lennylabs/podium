@@ -91,6 +91,8 @@ The workspace local overlay is the exception. It is merged on the client and rep
 
 The workspace local overlay (`<workspace>/.podium/overlay/`) holds a developer's own artifacts on top of the registry's layers. An overlay artifact replaces the registry-side artifact with the same ID in `podium-mcp`, in `podium sync`, and in the SDKs, and no consumer reports the replacement.
 
+- A load that names a registry layer is answered by that layer's copy, and the overlay does not answer it. Such a load is a `load_artifact` call with the `layer` argument on `podium-mcp` or an SDK, the `podium://artifact/<id>@layer:<layer-ref>` resource, and an entry that a [layer-qualified include](../../reference/cli#layer-qualified-includes) of `podium sync` selects.
+
 - The consumer applies no ingest rule to an overlay artifact and serves it as authored.
 - The overlay is per-developer and is never ingested or shared, so a replacement affects only the developer who wrote it.
 - Copying an overlay artifact into a shared layer makes it a copy of that layer and subjects it to the [no-inheritance rule](#inheritance).

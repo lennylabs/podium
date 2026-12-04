@@ -2128,8 +2128,10 @@ export class Client {
     // spec §6.4 — the overlay is the highest-precedence layer, so an
     // in-progress overlay artifact resolves ahead of the registry. A pinned
     // version still goes to the registry: the overlay carries a single
-    // working copy, not a version history.
-    if (!version) {
+    // working copy, not a version history. A load that names a registry
+    // layer is answered by that layer's copy, and the overlay does not
+    // answer it.
+    if (!version && !opts.layer) {
       const index = await this.overlayIndex(opts.sessionID ?? "");
       const art = index?.get(id);
       if (art) {

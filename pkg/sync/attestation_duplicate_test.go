@@ -236,7 +236,7 @@ func TestApplyOverlay_ReplacesEveryCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	refusal := attest.NewFailure(attest.CodeRequestMismatch, attest.ConstraintDuplicateID, "repeated")
-	out, _, err := applyOverlay([]materialRecord{{ID: "finance/pay", refusal: refusal}, {ID: "finance/pay", refusal: refusal}, {ID: "b"}}, dir, &Attestation{})
+	out, _, err := applyOverlay([]materialRecord{{ID: "finance/pay", refusal: refusal}, {ID: "finance/pay", refusal: refusal}, {ID: "b"}}, dir, &Attestation{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,5 +251,35 @@ func TestApplyOverlay_ReplacesEveryCopy(t *testing.T) {
 	}
 	if n != 1 || len(out) != 2 {
 		t.Fatalf("records = %+v", out)
+	}
+}
+
+// Spec: §6.4, §7.5, §7.5.1 (Layer-qualified includes) — a record that a
+// layer-qualified include selects keeps the named layer's copy, and the
+// overlay still replaces the record of an ID that no qualified include
+// selects.
+func TestApplyOverlay_KeepsAQualifiedRecord(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, id := range []string{"finance/pay", "finance/other"} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(id)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(id), "ARTIFACT.md"), []byte(agentArtifactSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := newLayerPlan(ScopeFilter{Include: []string{"finance/pay@layer:team-finance", "finance/other"}}, nil)
+	out, _, err := applyOverlay([]materialRecord{{ID: "finance/pay", LayerID: "team-finance"}, {ID: "finance/other", LayerID: "team-finance"}},
+		dir, &Attestation{}, plan.selectsQualified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layers := map[string]string{}
+	for _, r := range out {
+		layers[r.ID] = r.LayerID
+	}
+	if layers["finance/pay"] != "team-finance" || layers["finance/other"] == "team-finance" || len(out) != 2 {
+		t.Fatalf("records = %+v, want finance/pay kept from team-finance and finance/other from the overlay", out)
 	}
 }

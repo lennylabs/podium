@@ -244,6 +244,51 @@ func TestCoreConcept_OverlayHighestPrecedence(t *testing.T) {
 	}
 }
 
+// Spec: §6.4 (Collisions with registry-side artifacts), §7.5, §7.5.1 — the
+// workspace overlay replaces the copy of an ID that an unqualified scope
+// selects, and the entry that a layer-qualified include selects keeps the
+// named layer's copy, against a filesystem source and against a server
+// started on the same directory.
+func TestCoreConcept_OverlayDoesNotAnswerAQualifiedInclude(t *testing.T) {
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{
+		".registry-config":                 "multi_layer: true\nlayer_order: [layer-a, layer-b]\n",
+		"layer-a/shared/thing/ARTIFACT.md": agentArtifact("from-layer-a"),
+		"layer-b/shared/thing/ARTIFACT.md": agentArtifact("from-layer-b"),
+	})
+	overlay := writeRegistry(t, map[string]string{
+		"shared/thing/ARTIFACT.md": agentArtifact("from-overlay"),
+	})
+	srv := startServer(t, reg)
+	for _, source := range []struct {
+		name, registry string
+		env            []string
+	}{
+		{"filesystem", reg, nil},
+		{"server", srv.BaseURL, srvSyncEnv(srv)},
+	} {
+		for _, c := range []struct {
+			name, want string
+			scope      []string
+		}{
+			{"unqualified", "from-overlay", nil},
+			{"qualified", "from-layer-a", []string{"--include", "shared/thing@layer:layer-a"}},
+			{"qualified serving layer", "from-layer-b", []string{"--include", "shared/thing@layer:layer-b"}},
+		} {
+			t.Run(source.name+"/"+c.name, func(t *testing.T) {
+				tgt := t.TempDir()
+				args := append([]string{"sync", "--registry", source.registry, "--target", tgt, "--overlay", overlay, "--harness", "none"}, c.scope...)
+				if res := runPodium(t, "", append(source.env, "HOME="+t.TempDir()), args...); res.Exit != 0 {
+					t.Fatalf("sync exit=%d stderr=%s", res.Exit, res.Stderr)
+				}
+				if got := readFile(t, filepath.Join(tgt, "shared/thing/ARTIFACT.md")); !strings.Contains(got, "description: "+c.want) {
+					t.Errorf("materialized %q, want the %s copy", got, c.want)
+				}
+			})
+		}
+	}
+}
+
 // Spec: §4.6 (Same-ID copies), §13.11.3 — layer ordering defaults to
 // alphabetical by subdirectory. b-layer sorts after a-layer, so it has the
 // higher precedence: its copy of an ID both layers hold is the one the sync

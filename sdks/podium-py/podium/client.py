@@ -1745,8 +1745,10 @@ class Client:
         # spec §6.4 — the overlay is the highest-precedence layer, so an
         # in-progress overlay artifact resolves ahead of the registry. A
         # pinned --version still goes to the registry: the overlay carries a
-        # single working copy, not a version history.
-        if not version:
+        # single working copy, not a version history. A load that names a
+        # registry layer is answered by that layer's copy, and the overlay
+        # does not answer it.
+        if not version and not layer:
             index = self._overlay_index(session_id)
             if index is not None:
                 art = index.get(artifact_id)

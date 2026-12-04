@@ -196,8 +196,10 @@ func TestLayerConsumers_ShowAndVerify_E2E(t *testing.T) {
 	}
 }
 
-// Spec: §5 (Layer in load_artifact), §6.2, §4.7.10 — podium-mcp forwards the
-// layer argument and returns the serving layer; with
+// Spec: §5 (Layer in load_artifact), §6.2, §6.4, §4.7.10 — podium-mcp
+// forwards the layer argument, refuses one that is not a string, answers a
+// named load from that layer rather than the workspace overlay, and returns
+// the serving layer; with
 // --require-layer-verification set to a value other than true or false it
 // refuses to start.
 func TestLayerConsumers_MCP_E2E(t *testing.T) {
@@ -226,6 +228,21 @@ func TestLayerConsumers_MCP_E2E(t *testing.T) {
 		if got := rpcResult(t, typed.Stdout, id); got["code"] != "registry.invalid_argument" {
 			t.Errorf("non-string layer call %d = %v, want registry.invalid_argument", id, got)
 		}
+	}
+	// Spec: §6.4 — with the workspace overlay holding the ID, a bare load is
+	// answered by the overlay, and a load that names a layer by that
+	// layer's copy.
+	overlay := writeRegistry(t, map[string]string{
+		"finance/secret/ledger/ARTIFACT.md": agentArtifact("overlay ledger"),
+	})
+	withOverlay := mcpExec(t, append(env, "PODIUM_OVERLAY_PATH="+overlay),
+		toolCall(1, "load_artifact", map[string]any{"id": "finance/secret/ledger"}),
+		toolCall(2, "load_artifact", map[string]any{"id": "finance/secret/ledger", "layer": "restricted"}))
+	if got := rpcResult(t, withOverlay.Stdout, 1); got["layer"] != "overlay" {
+		t.Errorf("bare load with the overlay = %v, want the overlay copy", got)
+	}
+	if got := rpcResult(t, withOverlay.Stdout, 2); got["layer"] != "restricted" {
+		t.Errorf("named load with the overlay = %v, want the restricted copy", got)
 	}
 	bad := mcpExec(t, append(env, "PODIUM_REQUIRE_LAYER_VERIFICATION=yes"), toolCall(1, "load_artifact", map[string]any{"id": "x"}))
 	if bad.Exit != 2 || !strings.Contains(bad.Stderr, "layer verification setting must be true | false") {

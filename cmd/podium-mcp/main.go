@@ -1582,8 +1582,9 @@ func (s *mcpServer) loadRequested(args map[string]any) any {
 	// §6.4 workspace overlay precedence: the overlay layer sits at the
 	// highest precedence in the effective view. When an overlay record
 	// matches the requested ID, return it directly without consulting
-	// the registry.
-	if rec := s.overlayMatch(id); rec != nil {
+	// the registry. A load that names a registry layer is answered by that
+	// layer's copy, so the overlay does not answer it.
+	if rec := s.overlayMatch(id); rec != nil && argLayer(args) == "" {
 		return s.loadArtifactFromOverlay(rec, args)
 	}
 	request := s.loadRequest(id, version, args)
