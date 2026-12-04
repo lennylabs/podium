@@ -40,3 +40,25 @@ func TestLayerPlan_ChooseCopy(t *testing.T) {
 		t.Errorf("one of the two qualified layers holds a copy: %q, %v; want layer-b", got, err)
 	}
 }
+
+// Spec: §6.4, §7.5.1, §7.5.5 — a record names a layer explicitly when a
+// qualified include or a toggles.add entry names that layer for its ID; a
+// record with no layer is never so named.
+func TestLayerPlan_SelectsNamedLayer(t *testing.T) {
+	t.Parallel()
+	plan := newLayerPlan(ScopeFilter{Include: []string{"shared/**@layer:layer-a"}}, map[string]string{"t/x": "layer-b"})
+	for _, c := range []struct {
+		id, layer string
+		want      bool
+	}{
+		{"shared/thing", "layer-a", true},
+		{"shared/thing", "layer-b", false},
+		{"t/x", "layer-b", true},
+		{"t/x", "layer-a", false},
+		{"t/x", "", false},
+	} {
+		if got := plan.selectsNamedLayer(c.id, c.layer); got != c.want {
+			t.Errorf("selectsNamedLayer(%s, %q) = %v, want %v", c.id, c.layer, got, c.want)
+		}
+	}
+}
