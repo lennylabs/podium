@@ -356,3 +356,21 @@ func TestClientFloor_ConfigShowServer(t *testing.T) {
 		t.Errorf("stdout lacks the marked row:\n%s", bad.Stdout)
 	}
 }
+
+// Spec: §7.2.3 — podium status prints its local lines and the reachability
+// of /healthz, which the floor admits, and then, on the refused scope
+// preview, the message alone: no scope-preview header is left behind.
+func TestClientFloor_StatusLeavesNoDanglingHeader(t *testing.T) {
+	t.Parallel()
+	srv := floorRegistry(t)
+	res := runPodium(t, "", nil, "status", "--registry", srv.BaseURL)
+	if res.Exit != 1 || res.Stderr != floorWant()+"\n" {
+		t.Errorf("exit=%d stderr=%q, want exit 1 and the message alone", res.Exit, res.Stderr)
+	}
+	if !strings.Contains(res.Stdout, "reachability:       OK") {
+		t.Errorf("stdout lacks the reachability line:\n%s", res.Stdout)
+	}
+	if strings.Contains(res.Stdout, "scope preview:") {
+		t.Errorf("stdout carries the scope preview header of a refused request:\n%s", res.Stdout)
+	}
+}
