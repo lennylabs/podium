@@ -283,7 +283,8 @@ func (r *Registry) LoadAttestation(ctx context.Context, id layer.Identity, diges
 // outside the caller's view while no row the caller sees carries that ID and
 // package digest. A subject that a visible row matches withholds nothing,
 // because the caller already holds that name and digest, so the answer does
-// not depend on whether a hidden layer holds the same package. A subject that
+// not depend on whether a hidden layer holds the same package. A subject whose
+// sha256 member is not a well-formed digest names no version. A subject that
 // names no served version, such as an artifact removed after signing, names
 // nothing hidden, so a stale link keeps serving, and a row that stores no
 // package digest matches no subject. A bundle that does not parse is treated
@@ -301,8 +302,18 @@ func namesHiddenVersion(raw []byte, view callerView) bool {
 		if strings.HasPrefix(s.Name, ".podium/") {
 			continue
 		}
+		// A sha256 member that is not 64 lowercase hexadecimal digits, an
+		// empty or absent one included, names no package digest under the
+		// §4.7.11 subject rules. Matching it would pair it with a stored row
+		// that holds no package digest, so a bundle placed in a layer the
+		// caller controls could learn whether a hidden ID exists without
+		// holding its content.
+		d := s.Digest["sha256"]
+		if !isLowerHex64(d) {
+			continue
+		}
 		id, _ := attest.ParseSubjectName(s.Name)
-		named[[2]string{id, s.Digest["sha256"]}] = true
+		named[[2]string{id, d}] = true
 	}
 	packageOf := func(m store.ManifestRecord) [2]string {
 		return [2]string{m.ArtifactID, strings.TrimPrefix(m.PackageDigest, "sha256:")}
@@ -363,10 +374,16 @@ func scopeAdmitsSubjects(scopes layer.ScopeSet, raw []byte) bool {
 // lowercase hexadecimal digits, the form of an attestation digest.
 func validAttestationDigest(d string) bool {
 	const prefix = "sha256:"
-	if len(d) != len(prefix)+64 || d[:len(prefix)] != prefix {
+	return strings.HasPrefix(d, prefix) && isLowerHex64(d[len(prefix):])
+}
+
+// isLowerHex64 reports whether s is 64 lowercase hexadecimal digits, the form
+// of the hexadecimal part of a sha256 digest.
+func isLowerHex64(s string) bool {
+	if len(s) != 64 {
 		return false
 	}
-	for _, c := range d[len(prefix):] {
+	for _, c := range s {
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}

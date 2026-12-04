@@ -173,7 +173,7 @@ func gwExpectStartupFailure(t *testing.T, wantCode string, extraEnv ...string) s
 	defer cancel()
 	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
 	cmd := exec.CommandContext(ctx, bin, "serve", "--standalone", "--layer-path", reg)
-	cmd.Env = mergeEnv(append([]string{"HOME=" + t.TempDir()}, extraEnv...)...)
+	cmd.Env = isolatedEnv(t, append([]string{"HOME=" + t.TempDir()}, extraEnv...)...)
 	cmd.Stdin = bytes.NewReader(nil)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -399,7 +399,7 @@ func TestGateway_TrustedHeadersNonLoopbackBindRefused(t *testing.T) {
 	defer cancel()
 	reg := writeRegistry(t, map[string]string{"seed/ARTIFACT.md": agentArtifact("seed")})
 	cmd := exec.CommandContext(ctx, bin, "serve", "--standalone", "--layer-path", reg, "--bind", "0.0.0.0:0")
-	cmd.Env = mergeEnv("HOME="+t.TempDir(), "PODIUM_IDENTITY_PROVIDER=trusted-headers")
+	cmd.Env = isolatedEnv(t, "HOME="+t.TempDir(), "PODIUM_IDENTITY_PROVIDER=trusted-headers")
 	cmd.Stdin = bytes.NewReader(nil)
 	var out bytes.Buffer
 	cmd.Stdout = &out

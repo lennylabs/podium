@@ -5,13 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 	"github.com/lennylabs/podium/internal/testharness/registryharness"
 )
 
@@ -40,8 +40,9 @@ func TestPodiumMCP_OverlayWatchReindexesOnChange(t *testing.T) {
 	defer cancel()
 
 	bin := buildMCP(t)
-	cmd := exec.CommandContext(ctx, bin, mcpSeamArgs(t)...)
-	cmd.Env = append(os.Environ(),
+	cmd := exec.CommandContext(ctx, bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = inheritedEnv(t,
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY="+h.URL,
 		"PODIUM_CACHE_DIR="+t.TempDir(),

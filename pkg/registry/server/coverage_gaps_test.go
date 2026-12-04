@@ -339,9 +339,9 @@ func TestWriteReingestError_SentinelMapping(t *testing.T) {
 }
 
 // webhookSignatureHeader selects the signature credential header for the named
-// GitProvider. GitLab reads X-Gitlab-Token; Bitbucket prefers X-Hub-Signature
-// and falls back to X-Hub-Signature-256; GitHub and custom providers prefer
-// X-Hub-Signature-256 and fall back to X-Hub-Signature.
+// GitProvider. GitLab reads X-Gitlab-Token; Bitbucket reads X-Hub-Signature
+// alone and never X-Hub-Signature-256; GitHub and custom providers read
+// X-Hub-Signature-256 alone.
 //
 // Spec: §9.1
 func TestWebhookSignatureHeader_ProviderSelection(t *testing.T) {
@@ -369,10 +369,10 @@ func TestWebhookSignatureHeader_ProviderSelection(t *testing.T) {
 		}
 	})
 
-	t.Run("bitbucket_falls_back_to_256", func(t *testing.T) {
+	t.Run("bitbucket_reads_no_256", func(t *testing.T) {
 		r := newReq(map[string]string{"X-Hub-Signature-256": "v256"})
-		if got := webhookSignatureHeader(r, "bitbucket"); got != "v256" {
-			t.Errorf("bitbucket fallback: got %q, want v256", got)
+		if got := webhookSignatureHeader(r, "bitbucket"); got != "" {
+			t.Errorf("bitbucket with X-Hub-Signature-256 alone: got %q, want empty", got)
 		}
 	})
 

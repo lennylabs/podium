@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"testing"
+
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 )
 
 // Spec: §6.10 — when the registry answers a meta-tool call
@@ -29,7 +31,8 @@ func TestPodiumMCP_StructuredErrorEnvelopeReachesClient(t *testing.T) {
 	t.Cleanup(reg.Close)
 
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
 	cmd.Env = append(cmd.Env,
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY="+reg.URL,

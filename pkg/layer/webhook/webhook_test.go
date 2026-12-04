@@ -2,6 +2,7 @@ package webhook_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/pkg/layer/webhook"
@@ -79,14 +80,55 @@ func TestGitLab_TokenEquality(t *testing.T) {
 	}
 }
 
-// Spec: §7.3.1 — Bitbucket uses HMAC-SHA256 without the sha256= prefix.
+// Spec: §7.3.1 — Bitbucket signs with HMAC-SHA256 and sends "sha256=<hex>".
 func TestBitbucket_VerifiesValid(t *testing.T) {
 	t.Parallel()
 	body := []byte(`{"ref":"refs/heads/main"}`)
 	secret := "a-secret"
 	sig, _ := webhook.Sign("bitbucket", body, secret)
+	if !strings.HasPrefix(sig, "sha256=") {
+		t.Errorf("Sign(bitbucket) = %q, want the sha256= form Bitbucket sends", sig)
+	}
 	if err := (webhook.Bitbucket{}).Verify(body, sig, secret); err != nil {
 		t.Errorf("Verify: %v", err)
+	}
+}
+
+// Spec: §7.3.1 — a delivery signed in the format Bitbucket Cloud sends in
+// X-Hub-Signature verifies. The vector is the one Bitbucket's webhook
+// documentation publishes, so the check does not round-trip through Sign.
+func TestBitbucket_VerifiesDocumentedSignature(t *testing.T) {
+	t.Parallel()
+	const (
+		secret = "It's a Secret to Everybody"
+		header = "sha256=a4771c39fbe90f317c7824e83ddef3caae9cb3d976c214ace1f2937e133263c9"
+	)
+	body := []byte("Hello World!")
+	if err := (webhook.Bitbucket{}).Verify(body, header, secret); err != nil {
+		t.Errorf("Verify(documented Bitbucket signature): %v", err)
+	}
+	if err := (webhook.Bitbucket{}).Verify([]byte("Hello World?"), header, secret); !errors.Is(err, webhook.ErrInvalidSignature) {
+		t.Errorf("Verify(tampered body) = %v, want ErrInvalidSignature", err)
+	}
+}
+
+// Spec: §7.3.1 (Inbound webhook refusals) — the bitbucket provider checks
+// HMAC-SHA256 alone, so a signature with no method or with another method is
+// refused as an unsupported scheme, even when its digest is correct.
+func TestBitbucket_RefusesOtherSchemes(t *testing.T) {
+	t.Parallel()
+	body := []byte("Hello World!")
+	const secret = "It's a Secret to Everybody"
+	const digest = "a4771c39fbe90f317c7824e83ddef3caae9cb3d976c214ace1f2937e133263c9"
+	for _, sig := range []string{
+		digest,
+		"sha1=" + computeHMACSHA1(body, secret),
+		"sha512=" + digest,
+		"SHA256=" + digest,
+	} {
+		if err := (webhook.Bitbucket{}).Verify(body, sig, secret); !errors.Is(err, webhook.ErrUnsupportedScheme) {
+			t.Errorf("Verify(%q) = %v, want ErrUnsupportedScheme", sig, err)
+		}
 	}
 }
 

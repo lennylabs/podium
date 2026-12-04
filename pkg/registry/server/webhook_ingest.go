@@ -179,21 +179,21 @@ func (e *LayerEndpoint) webhookLayer(r *http.Request, id string) (cfg store.Laye
 }
 
 // webhookSignatureHeader returns the signature credential for the named
-// GitProvider from the delivery headers. GitHub signs in X-Hub-Signature-256,
-// which the github provider reads alone (§7.3.1 Inbound webhook refusals);
-// Bitbucket signs in X-Hub-Signature / X-Hub-Signature-256; GitLab sends a
-// shared token in X-Gitlab-Token. A custom provider's deliveries are read from
-// X-Hub-Signature-256 alone, so a sender cannot steer a provider's check to
-// another hash algorithm through the legacy X-Hub-Signature (sha1) header.
+// GitProvider from the delivery headers. Each provider reads one header, the
+// one its Git host sends. GitHub signs in X-Hub-Signature-256, which the github
+// provider reads alone (§7.3.1 Inbound webhook refusals). Bitbucket Cloud,
+// Server, and Data Center sign in X-Hub-Signature as "sha256=<hex>" and send
+// no X-Hub-Signature-256, so the bitbucket provider reads X-Hub-Signature
+// alone. GitLab sends a shared token in X-Gitlab-Token. A custom provider's
+// deliveries are read from X-Hub-Signature-256 alone, so a sender cannot steer
+// a provider's check to another hash algorithm through the legacy
+// X-Hub-Signature (sha1) header.
 func webhookSignatureHeader(r *http.Request, provID string) string {
 	switch provID {
 	case "gitlab":
 		return r.Header.Get("X-Gitlab-Token")
 	case "bitbucket":
-		if v := r.Header.Get("X-Hub-Signature"); v != "" {
-			return v
-		}
-		return r.Header.Get("X-Hub-Signature-256")
+		return r.Header.Get("X-Hub-Signature")
 	default: // github and custom providers
 		return r.Header.Get("X-Hub-Signature-256")
 	}

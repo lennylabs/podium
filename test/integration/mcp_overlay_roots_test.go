@@ -3,12 +3,12 @@ package integration
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/internal/testharness/cmdharness"
 	"github.com/lennylabs/podium/internal/testharness/registryharness"
 )
 
@@ -26,8 +26,9 @@ func TestPodiumMCP_RootsListResolvesWorkspaceOverlay(t *testing.T) {
 	})
 
 	bin := buildMCP(t)
-	cmd := exec.Command(bin, mcpSeamArgs(t)...)
-	cmd.Env = append(os.Environ(),
+	cmd := exec.Command(bin, cmdharness.MCPSeamArgs(t)...)
+	cmd.Dir = cmdharness.IsolatedHome(t)
+	cmd.Env = inheritedEnv(t,
 		"PODIUM_VERIFY_SIGNATURES=never",
 		"PODIUM_REGISTRY="+h.URL,
 		"PODIUM_CACHE_DIR="+t.TempDir(),
