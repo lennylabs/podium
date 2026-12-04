@@ -9,7 +9,7 @@ import { useState } from 'react';
 
 import { MessageBox, OverlapEmpty, ThinNotice } from '../components/MessageBox';
 import { DescriptionCompare, OverlapTable } from '../components/OverlapTable';
-import { EmptyState, ErrorState, Loading } from '../components/primitives';
+import { EmptyState, ErrorState, Loading, formatVersion } from '../components/primitives';
 import { RangeSlider } from '../components/RangeSlider';
 import { artifactHref, similarityHref } from '../route';
 import type { ClusterEntry } from '../similarity';
@@ -40,6 +40,47 @@ export function similarityCount(read: OverlapRead, id: string): string {
   return entry === null ? '' : String(entry.peers.length);
 }
 
+/** LatestScope says which version the overlap figures describe on a page that
+ * shows another one. The overlap report describes the current served version
+ * of each copy, which is the latest version of that copy (§7.3.1, §4.7.6), so
+ * on a page whose address names an older version the figures are not about
+ * the version on screen. `latest` is that latest version, and the empty
+ * string while the read that compares the two is pending or where it failed.
+ * `shown` is the version on screen, and `href` is the address of the latest
+ * version, which keeps the address's layer and names no version. */
+export interface LatestScope {
+  latest: string;
+  shown: string;
+  href: string;
+}
+
+/** LatestNote states that the figures beside it describe the latest version
+ * and links to it. It names both versions where the latest one is known, and
+ * neither while the comparison is pending or where it failed. The tab states
+ * it as a sentence about the figures below it, and the rail in the short form
+ * its section heading carries.
+ *
+ * Spec: §13.10 (Similarity) */
+function LatestNote({ scope, form }: { scope: LatestScope; form: 'tab' | 'rail' }) {
+  const lead = form === 'tab' ? 'These figures describe the' : 'For the';
+  if (scope.latest === '') {
+    return (
+      <p className={`similarity-scope similarity-scope-${form}`} data-testid="similarity-scope">
+        {lead} <a href={scope.href}>latest version</a> of this copy.
+      </p>
+    );
+  }
+  return (
+    <p className={`similarity-scope similarity-scope-${form}`} data-testid="similarity-scope">
+      {lead} latest version,{' '}
+      <a className="mono" href={scope.href}>
+        {formatVersion(scope.latest)}
+      </a>
+      . This page shows <bdi className="mono">{formatVersion(scope.shown)}</bdi>.
+    </p>
+  );
+}
+
 /** SimilarityTab is the viewer's Similarity tab: a line stating how many
  * artifacts read like this one beside the threshold control, the registry's
  * messages, the table of overlapping artifacts, the comparison a selected row
@@ -51,9 +92,13 @@ export function SimilarityTab({
   id,
   description,
   now,
+  scope = null,
 }: {
   read: OverlapRead;
   id: string;
+  /** scope is set on a page that shows a version other than the latest one,
+   * and the tab then states which version its figures describe. */
+  scope?: LatestScope | null;
   /** description is the artifact's own description as the viewer states it.
    * The description-length check skips an empty description, so the tab
    * reads it to avoid calling an absent description long enough. */
@@ -75,6 +120,7 @@ export function SimilarityTab({
   const row = entry?.peers.find((peer) => peer.peer.artifact_id === selected);
   return (
     <div className="similarity-tab">
+      {scope !== null && <LatestNote scope={scope} form="tab" />}
       <div className="similarity-intro">
         {entry !== null && <p className="similarity-intro-text">{introSentence(entry)}</p>}
         {on && read.threshold !== null && (
@@ -156,12 +202,25 @@ function LengthStatus({ description }: { description: string }) {
  * semantic check the similarity line is not drawn.
  *
  * Spec: §13.10 */
-export function RailSimilarity({ read, id, description }: { read: OverlapRead; id: string; description: string }) {
+export function RailSimilarity({
+  read,
+  id,
+  description,
+  scope = null,
+}: {
+  read: OverlapRead;
+  id: string;
+  description: string;
+  /** scope is set on a page that shows a version other than the latest one,
+   * as it is for the tab. */
+  scope?: LatestScope | null;
+}) {
   return (
     <section aria-label="Similarity">
       <p className="label">Similarity</p>
       {read.report === null && read.error === null && <Loading label="Loading the overlap report." />}
       {read.report === null && read.error !== null && <ErrorState error={read.error} onRetry={read.reload} />}
+      {read.report !== null && scope !== null && <LatestNote scope={scope} form="rail" />}
       {read.report !== null && <RailSimilarityFacts read={read} id={id} description={description} />}
     </section>
   );

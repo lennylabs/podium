@@ -20,6 +20,7 @@ export const paths = {
   quota: '/v1/quota',
   attestations: '/v1/attestations',
   attestationCoverage: '/v1/attestation_coverage',
+  artifactVersions: '/v1/artifact_versions',
   trustFloor: '/v1/layers/trust_floor',
 } as const;
 
@@ -390,6 +391,61 @@ export interface AttestationOutcome {
   outcome: string;
   failure?: AttestationFailure;
   evaluated_at?: string;
+}
+
+/** VersionEntry is one element of the §7.3.6 version list. `deprecated` and
+ * `attestation_outcome` are absent where the version is not deprecated and
+ * where its outcome is `not_evaluated`. */
+export interface VersionEntry {
+  version: string;
+  ingested_at: string;
+  deprecated?: boolean;
+  attestation_outcome?: AttestationOutcome;
+}
+
+/** VersionList is one page of the §7.3.6 version list of a copy. `latest` is
+ * the version a load naming no version serves, whatever the query and the
+ * page hold, and `version_count` counts the versions that match the request
+ * across every page. */
+export interface VersionList {
+  id: string;
+  layer?: string;
+  latest: string;
+  version_count: number;
+  versions: VersionEntry[];
+  next_cursor: string | null;
+}
+
+/** VersionListQuery is a version list request. `layer` is the raw ID of the
+ * layer whose copy to list, and an absent one lists the copy of the caller's
+ * serving layer. */
+export interface VersionListQuery {
+  id: string;
+  layer?: string;
+  query?: string;
+  cursor?: string;
+  limit?: number;
+  /** signal aborts the read, which a search for text the reader has since
+   * changed no longer needs. */
+  signal?: AbortSignal;
+}
+
+/** artifactVersions reads one page of the §7.3.6 version list. The read loads
+ * no artifact, so §8.7 counts nothing for it. */
+export async function artifactVersions(params: VersionListQuery): Promise<VersionList> {
+  const body = await request<Partial<VersionList>>(
+    paths.artifactVersions +
+      query({ id: params.id, layer: params.layer, query: params.query, cursor: params.cursor, limit: params.limit }),
+    params.signal === undefined ? undefined : { signal: params.signal },
+  );
+  return {
+    id: body.id ?? params.id,
+    layer: body.layer,
+    latest: body.latest ?? '',
+    version_count: body.version_count ?? 0,
+    versions: body.versions ?? [],
+    next_cursor: body.next_cursor ?? null,
+  };
 }
 
 /** DependencyEdge is one graph edge served by the dependents endpoint. */

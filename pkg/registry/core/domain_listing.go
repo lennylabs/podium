@@ -185,13 +185,15 @@ func compareCounts(a, b int64) int {
 	return 0
 }
 
-// compareVersions orders two versions by semver precedence. A version that
-// does not parse as semver, which only a row an earlier release stored can
-// carry, compares below every version that does, and two such versions
-// compare byte for byte, so the order is total and a cursor lists each
-// artifact once.
+// compareVersions orders two versions by semver precedence, the order that
+// breaks an ingest-time tie when §4.7.6 selects latest. A version that does
+// not parse as semver, which only a row an earlier release stored can carry,
+// compares below every version that does, and two such versions compare byte
+// for byte, so the order is total and a cursor lists each artifact or
+// version once. The domain listing's version key and the version list's tie
+// order both read it.
 //
-// Spec: §7.3.6 (Domain listing)
+// Spec: §7.3.6 (Domain listing, Version list), §4.7.6
 func compareVersions(a, b string) int {
 	if c, ok := version.CompareExact(a, b); ok {
 		return c
@@ -437,9 +439,11 @@ func featuredIn(d *manifest.Domain, artifactID string) bool {
 // servedDeprecated reports the deprecated member a load of m carries: the
 // flag that §4.3.4 resolves from the row's stored manifest and SKILL.md, or
 // the stored flag of a row whose bytes resolve to nothing, which admission
-// serves with its stored values.
+// serves with its stored values. The domain listing and the version list
+// both mark a version with it.
 //
-// Spec: §7.2 (Deprecation members), §4.3.4, §13.4
+// Spec: §7.2 (Deprecation members), §7.3.6 (Domain listing, Version list),
+// §4.3.4, §13.4
 func servedDeprecated(m store.ManifestRecord) bool {
 	if a := admittedArtifact(m); a != nil {
 		return a.Deprecated

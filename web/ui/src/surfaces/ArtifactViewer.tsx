@@ -12,15 +12,14 @@
 // nothing overlaps, because a hidden artifact and one with no overlap must
 // read the same (§13.10).
 
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 
-import type { ReactNode, RefObject } from 'react';
+import type { ReactNode } from 'react';
 
 import { ArtifactBody } from '../components/ArtifactBody';
 import { Breadcrumb } from '../components/Breadcrumb';
 import { CodeBlock, codeLines } from '../components/CodeBlock';
 import { ContentHash } from '../components/ContentHash';
-import { usePopupDismiss } from '../components/focus';
 import { Lead } from '../components/Lead';
 import type { TabCountTone } from '../components/primitives';
 import {
@@ -46,10 +45,12 @@ import { since } from '../time';
 import type { Async } from '../useAsync';
 import { useAsync, useErrorReport } from '../useAsync';
 import { AttestationsTab, Authorship } from './ArtifactAuthorship';
+import type { LatestScope } from './ArtifactSimilarity';
 import { RailSimilarity, SimilarityTab, similarityCount } from './ArtifactSimilarity';
 import { ingestedRef, visibilitySummary } from './layerfacts';
 import type { OverlapRead } from './overlapread';
 import { useOverlapRead } from './overlapread';
+import { VersionPicker } from './VersionPicker';
 import { UsageSummary } from '../components/Usage';
 import type { RailUsage } from '../usage';
 import { useRailUsage } from '../usage';
@@ -350,6 +351,16 @@ export function ArtifactViewer({
     setLatest(current.response.version);
   }
   const older = latest !== '' && body.version !== latest;
+  // On a page whose address names a version, the overlap figures describe the
+  // latest version of the copy rather than the version on screen, so the
+  // Similarity tab and the rail say so wherever the two differ, and also
+  // while the read that compares them is pending or where it failed, without
+  // naming a version then. The way to the latest version keeps the layer and
+  // the open tab and names no version (§13.10 Similarity).
+  const similarityScope: LatestScope | null =
+    viewing === '' || (latest !== '' && latest === body.version)
+      ? null
+      : { latest, shown: body.version, href: artifactHref(id, { layer, tab: opened }) };
   // A not-found answer to an address that names a layer is stated from the
   // address alone, as the message that replaces a page is (§13.10).
   const copyRefused = layer !== '' && artifact.error !== null && isConcealedNotFound(artifact.error);
@@ -383,10 +394,14 @@ export function ArtifactViewer({
         <div className="page-title">
           <h1>{artifactName(body.id)}</h1>
           <TypeBadge type={body.type} />
+          {/* The control is mounted once per copy, so the versions it read
+              for one copy are never listed under another. */}
           <VersionPicker
+            key={copyKey}
             trigger={versionTrigger}
+            id={id}
+            layer={layer}
             current={body.version}
-            viewing={viewing}
             onView={readVersion}
           />
           <DeprecatedBadge deprecated={body.deprecated} />
@@ -484,6 +499,7 @@ export function ArtifactViewer({
             overlap={overlap}
             description={description}
             latest={viewing === '' ? body.version : latest}
+            similarityScope={similarityScope}
             layer={layer}
             address={window.location.hash}
             onShown={shownTab}
@@ -499,6 +515,7 @@ export function ArtifactViewer({
         usage={railUsage}
         description={description}
         attestationsHref={artifactHref(id, { version: viewing, layer, tab: 'attestations' })}
+        similarityScope={similarityScope}
       />
     </section>
   );
@@ -704,158 +721,6 @@ interface ManifestHalves {
   frontmatter: string;
 }
 
-/** VersionPicker takes the version the reader wants. load_artifact defaults
- * to the latest version and takes any other, and no response reports which
- * versions exist, so the picker takes one rather than listing a set the
- * registry does not serve.
- *
- * The closed control is the version badge in the header. Standing the field
- * and its button on a row of their own put a form under every artifact's
- * description, including the artifacts that carry one published version,
- * which is the common case and the one that has nothing to pick. The entry
- * field is disclosed from the badge instead, so the header states the version
- * and the reader who wants another one asks for it.
- *
- * Spec: §13.10
- */
-function VersionPicker({
-  trigger,
-  current,
-  viewing,
-  onView,
-}: {
-  trigger: RefObject<HTMLButtonElement | null>;
-  current: string;
-  viewing: string;
-  onView: (version: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  // aria-expanded alone states that something opened without stating what or
-  // where, and the popover it discloses stands several elements away in the
-  // document. The popover therefore takes a generated id the badge points
-  // aria-controls at, and the badge names the kind it opens. The popover is a
-  // labelled entry field with its own submit, which takes focus on opening,
-  // returns it on Escape, and closes on a press outside it, so it is a
-  // non-modal dialog and says so on both ends.
-  const fieldId = useId();
-  // The field is a transient popup, so it carries the dismissal paths the
-  // other popups in this shell carry: Escape closes it and hands focus back to
-  // the badge it was disclosed from, and a press or a focus move outside it
-  // closes it. A reader who abandoned it on Escape was otherwise left on the
-  // document body, at the top of the page, with the header row they were
-  // reading gone from under them.
-  const field = usePopupDismiss<HTMLSpanElement>(
-    open,
-    () => {
-      setOpen(false);
-    },
-    trigger,
-  );
-  const label = formatVersion(current);
-  return (
-    <span className="version-picker">
-      <button
-        type="button"
-        ref={trigger}
-        className="badge version-picker-open"
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        aria-controls={fieldId}
-        aria-label={`Version ${label === '' ? 'unstated' : label}. Read another version.`}
-        onClick={() => {
-          setOpen(!open);
-        }}
-      >
-        {label === '' ? 'version' : label}
-        <span aria-hidden="true" className="version-picker-caret">
-          ▾
-        </span>
-      </button>
-      {open && (
-        <VersionField
-          field={field}
-          fieldId={fieldId}
-          viewing={viewing}
-          onView={(version) => {
-            setOpen(false);
-            onView(version);
-          }}
-        />
-      )}
-    </span>
-  );
-}
-
-/** VersionField is one opening of the picker's entry field. It is mounted
- * only while the popover is open, so the string the reader last submitted is
- * discarded with it rather than reappearing with the caret at its end. A pin
- * the registry refused stays the version the page asked for, so the field
- * still opens on it, and the seeded text is selected on mount: the next
- * keystroke replaces the refused pin instead of extending it into a longer
- * one the registry refuses again.
- *
- * Spec: §13.10
- */
-function VersionField({
-  field,
-  fieldId,
-  viewing,
-  onView,
-}: {
-  field: RefObject<HTMLSpanElement | null>;
-  /** fieldId is the id the badge points aria-controls at. */
-  fieldId: string;
-  viewing: string;
-  onView: (version: string) => void;
-}) {
-  const [typed, setTyped] = useState(viewing);
-  const view = () => {
-    onView(typed.trim());
-  };
-  // Selecting on mount rather than from an inline ref callback: React
-  // reattaches an inline callback on every render, which would reselect the
-  // whole field after each keystroke.
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    input.current?.select();
-  }, []);
-  return (
-    <span className="version-picker-field" id={fieldId} role="dialog" aria-label="Read another version" ref={field}>
-      <label className="label" htmlFor="version-picker-input">
-        Version
-      </label>
-      <input
-        id="version-picker-input"
-        type="text"
-        value={typed}
-        placeholder="latest"
-        ref={input}
-        autoFocus
-        onChange={(event) => {
-          setTyped(event.target.value);
-        }}
-        // A single-field entry control takes Enter as its commit, because a
-        // reader who typed a version reaches for the return key before the
-        // adjacent button. Escape is the disclosure's own dismissal and is
-        // handled with the rest of them. The commit is the key's whole
-        // meaning here, so its default action is refused: the commit hands
-        // the focus back to the badge while the press is still being
-        // processed, and the browser would otherwise carry the same Enter on
-        // to that button and disclose the field again.
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            view();
-          }
-        }}
-      />
-      <button type="button" onClick={view}>
-        View
-      </button>
-    </span>
-  );
-}
-
 /** Manifest is the content column's tabbed body: the manifest rendered as a
  * document, its frontmatter as a full-width property table, the authored
  * skill file where the artifact carries one, and the bundled files. A tab
@@ -869,6 +734,7 @@ function Manifest({
   overlap,
   description,
   latest,
+  similarityScope,
   layer,
   address,
   onShown,
@@ -884,6 +750,9 @@ function Manifest({
    * `podium verify` checks the latest version whatever version is on
    * screen. */
   latest: string;
+  /** similarityScope states which version the Similarity tab's figures
+   * describe on a page that shows another one, and is null elsewhere. */
+  similarityScope: LatestScope | null;
   /** layer is the raw ID of the layer the page's address names, and the
    * empty string where it names none. The Attestations tab's command names
    * it, so the command checks the copy on the page (§13.10). */
@@ -958,7 +827,13 @@ function Manifest({
         {open === 'source' && <AuthoredSource name="SKILL.md" value={skillRaw} />}
         {open === 'resources' && <ResourceTable rows={resources} selected={selected} onSelect={setSelected} />}
         {open === 'similarity' && (
-          <SimilarityTab read={overlap} id={artifact.id} description={description} now={Date.now()} />
+          <SimilarityTab
+            read={overlap}
+            id={artifact.id}
+            description={description}
+            now={Date.now()}
+            scope={similarityScope}
+          />
         )}
         {open === 'attestations' && <AttestationsTab artifact={artifact} latest={latest} layer={layer} />}
       </>
@@ -1029,6 +904,7 @@ function ArtifactRail({
   usage,
   description,
   attestationsHref,
+  similarityScope,
 }: {
   artifact: LoadArtifactResponse;
   layer: LayerRecord | null;
@@ -1041,6 +917,9 @@ function ArtifactRail({
   /** attestationsHref addresses the Attestations tab of the version on
    * screen, which the Authorship section links to. */
   attestationsHref: string;
+  /** similarityScope states which version the similarity section's figures
+   * describe on a page that shows another one, and is null elsewhere. */
+  similarityScope: LatestScope | null;
 }) {
   const pairs = parseFrontmatter(frontmatter);
   const hasFrontmatter = showFrontmatter && (pairs.error !== '' || pairs.properties.length > 0);
@@ -1096,7 +975,7 @@ function ArtifactRail({
           of the artifact rather than of the panel being read. A usage read
           that failed draws no section, and the rail closes up (§13.10). */}
       <UsageSummary id={artifact.id} usage={usage} />
-      <RailSimilarity read={overlap} id={artifact.id} description={description} />
+      <RailSimilarity read={overlap} id={artifact.id} description={description} scope={similarityScope} />
       {hasFrontmatter && (
         <section aria-label="Frontmatter">
           <p className="label">Frontmatter</p>

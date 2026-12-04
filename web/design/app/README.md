@@ -2,7 +2,7 @@
 
 ## Overview
 
-The web UI for a Podium registry — the read surface for people who do not use the CLI or SDK, plus the layer-management surface for administrators and layer owners. Core surfaces (domain browser, search, artifact viewer, similarity analysis, usage, and layer panel), a ⌘K palette, the write flows around layer registration and reingest, and the attestation and trust surfaces: the Attestations tab, the row outcome marks, the layer trust policy and its last check, the Trust page, and Trust coverage. The serving layers of same-ID copies are in §17.
+The web UI for a Podium registry — the read surface for people who do not use the CLI or SDK, plus the layer-management surface for administrators and layer owners. Core surfaces (domain browser, search, artifact viewer, similarity analysis, usage, and layer panel), a ⌘K palette, the write flows around layer registration and reingest, and the attestation and trust surfaces: the Attestations tab, the row outcome marks, the layer trust policy and its last check, the Trust page, and Trust coverage. The serving layers of same-ID copies are in §17, and the version picker in §18.
 
 The authority for what the UI does is `spec/13-deployment.md` §13.10 and the design brief derived from it. Where this handoff and the spec disagree, the spec wins.
 
@@ -16,8 +16,8 @@ Do not copy the inline styles out of these files. They are inline because of how
 
 | File | What it holds |
 |:--|:--|
-| `Podium App.dc.html` | 93 screen mockups, grouped in numbered turns. Open it and read the board ids (14a, 17c, 22a…) — this README refers to them. |
-| `Podium UI Inventory.dc.html` | 89 components, every state, in both themes, plus a complete "what uses what" dependency table. Build from this file. |
+| `Podium App.dc.html` | 99 screen mockups, grouped in numbered turns. Open it and read the board ids (14a, 17c, 22a…) — this README refers to them. |
+| `Podium UI Inventory.dc.html` | 90 components, every state, in both themes, plus a complete "what uses what" dependency table. Build from this file. |
 | `support.js` | Runtime for the two HTML files. Not part of the design. |
 
 Open either file directly in a browser. No build step, no server.
@@ -148,8 +148,8 @@ Header is breadcrumb, h1, type and version badges, description. Then tabs: **Ren
 - **Rail** — PROVENANCE (layer, visibility, ingest ref, content hash), FRONTMATTER as a property table, RELATIONS (extends / extended by, fetched on a second request via `handleDependents`), RESOURCES split into inline and fetched-on-demand. Each section needs an absent state; use the inline EmptyState ("Nothing extends this artifact").
 - **Authorship in the rail** — a short AUTHORSHIP section directly after PROVENANCE on every tab; see §11.
 - **Usage in the rail** — a USAGE section after AUTHORSHIP on every tab: 30 daily on-demand load bars (today in accent), on-demand loads, preloads, search hits, last loaded on demand, last preloaded, and an "Open in Usage" link. It loads on its own request after the page. No activity reads "No on-demand loads, preloads, or search hits in the last 30 days." — also what a hidden or unknown artifact returns. If the request fails the section is not rendered.
-- **Similarity in the rail** — a SIMILARITY section after USAGE on every tab: how many artifacts overlap and the strongest similarity, how many share wording, whether the description is long enough, and a link to Similarity analysis. Absent state: "No overlapping artifacts".
-- **Versions.** `load_artifact` defaults to latest but takes any version. The picker sits in the header, and viewing an older version puts an accent notice across the page with a "Go to v2.3.0" link.
+- **Similarity in the rail** — a SIMILARITY section after USAGE on every tab: how many artifacts overlap and the strongest similarity, how many share wording, whether the description is long enough, and a link to Similarity analysis. Absent state: "No overlapping artifacts". On an older version the section opens with a note that names the version its figures describe (§18).
+- **Versions.** `load_artifact` defaults to latest but takes any version. The version badge in the header opens a combobox over the copy's versions (§18), and viewing an older version puts an accent notice across the page with a "Go to v2.3.0" link.
 
 ### 4. Layer panel — 14d, 14e, 17f, 17g
 
@@ -326,6 +326,16 @@ Several layers can hold the same artifact ID. Each reader is served the copy of 
 **Per-copy figures.** On a layer address the Similarity tab reads the overlap report with `layer`, and the rail's usage reads with `copy_layer` set to the address's layer. On a bare address the usage read waits for the page's response and uses its `layer`.
 
 Every layer name these surfaces draw goes through BoundedValue: escaped, bounded to 96 characters with the whole name on its title, and isolated as its own bidirectional run.
+
+### 18. Version picker — 28a–28f
+
+Backed by `GET /v1/artifact_versions?id=&layer=&query=&cursor=`, the version list of one copy: newest first by ingest time, `latest`, `version_count`, and per version `version`, `ingested_at`, `deprecated`, and `attestation_outcome`, with `next_cursor` for the next page. It loads no artifact, so it counts no use.
+
+**Combobox (28a, 28b).** The version badge in the header opens a 320px popover under it: a `VERSION` label, a mono text box with the placeholder "Filter or type a version", the list, and a footer. The list is read when the popover first opens, with the address's layer where the address names one and without it otherwise, and it is kept for the copy while the page stands. Rows are 34px, newest first, and the list scrolls past eight rows; reaching its end, by scrolling or by the arrow keys on the last row, reads the next page. A row holds a 12px column with a `ok` check on the version on screen, the version in mono (600 on the version on screen), a "latest" tag (`wash` fill, `cbd` border) on the response's `latest`, a "deprecated" tag (`bd` border, `meta` text), the row outcome mark without its focus stop, and the ingest time right-aligned in 11.5px mono `meta`. The active row takes the `wash` tint and a 2px `acc` bar at its leading edge, so the version on screen and the active row stay apart and can share a row. The footer states "27 versions" and "↵ opens v1.2.0".
+
+**States (28c, 28d).** Typing reads the list with the text in `query` after a 200 ms pause, bolds the match in `link`, makes the row whose version equals the text active (the first row where none does, after reading every page of matches the equal row could lie on), and states "4 of 27 versions match". No match reads "No version matches. Press Enter to open 2.4.0 anyway." A read that fails or is refused, `registry.not_found` included, reads "The versions could not be read. Type a version and press Enter to open it." with no code, and Enter still opens the typed text; reopening the badge reads the list again. Enter pressed before the read of the typed text has answered waits for it, with the hint reading "Searching the versions…", then opens the equal row, the first match, or the typed text. A keystroke cancels the wait, an arrow key cancels it so the next Enter opens the chosen row, and closing the popover stops the search. The first read in flight reads "Reading the versions." The arrow keys move the active row, Enter opens it or the typed text where no row is drawn, and Escape closes the popover and returns focus to the badge. The chosen version opens in the address's layer with the open tab kept.
+
+**Similarity on an older version (28e, 28f).** The overlap report describes the latest version of each copy. On a page whose address names another version, the Similarity tab opens with "These figures describe the latest version, v1.2.0. This page shows v1.0.0." and the rail section with "For the latest version, v1.2.0. This page shows v1.0.0.", each linking the latest version to its address with the layer and the open tab kept. While the read of the latest version is pending, or where it failed, they read "These figures describe the latest version of this copy." and "For the latest version of this copy." The latest version draws no note.
 
 ---
 
