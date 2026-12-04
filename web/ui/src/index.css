@@ -8242,7 +8242,14 @@ button.cluster-row-selected:hover {
   font-size: 11.5px;
 }
 
-.usage-artifact-table .empty {
+/* The card holds the scroll region and, under it, the empty state, so the
+   message spans the card's visible width; the card clips the scrolled header
+   to its rounded corners. */
+.usage-table-card {
+  overflow: hidden;
+}
+
+.usage-table-card > .empty {
   padding: 14px 18px;
   border-top: 1px solid var(--b2);
 }

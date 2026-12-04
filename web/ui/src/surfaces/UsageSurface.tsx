@@ -604,39 +604,44 @@ function ArtifactUsage({
       )}
       {list.loading && first === null && list.error === null && <Loading label="Loading the artifact list." />}
       {first !== null && (
-        <ScrollRegion className="usage-card usage-table-scroll" label="Usage by artifact">
-          <div className="usage-table usage-artifact-table" role="table" aria-label="Usage by artifact">
-            <div className="usage-row usage-row-head" role="row">
-              <span role="columnheader">ARTIFACT</span>
-              <span role="columnheader">LAYER</span>
-              {columns.map((column) => (
-                <span
-                  key={column.key}
-                  role="columnheader"
-                  className="num"
-                  aria-sort={column.key === sort ? (order === 'desc' ? 'descending' : 'ascending') : 'none'}
-                >
-                  <button
-                    type="button"
-                    className={column.key === sort ? 'usage-sort usage-sort-on' : 'usage-sort'}
-                    title={column.hint}
-                    onClick={() => {
-                      sortBy(column.key);
-                    }}
+        <div className="usage-card usage-table-card">
+          <ScrollRegion className="usage-table-scroll" label="Usage by artifact">
+            <div className="usage-table usage-artifact-table" role="table" aria-label="Usage by artifact">
+              <div className="usage-row usage-row-head" role="row">
+                <span role="columnheader">ARTIFACT</span>
+                <span role="columnheader">LAYER</span>
+                {columns.map((column) => (
+                  <span
+                    key={column.key}
+                    role="columnheader"
+                    className="num"
+                    aria-sort={column.key === sort ? (order === 'desc' ? 'descending' : 'ascending') : 'none'}
                   >
-                    {column.label}
-                    {column.key === sort ? (order === 'desc' ? ' ↓' : ' ↑') : ''}
-                  </button>
-                </span>
+                    <button
+                      type="button"
+                      className={column.key === sort ? 'usage-sort usage-sort-on' : 'usage-sort'}
+                      title={column.hint}
+                      onClick={() => {
+                        sortBy(column.key);
+                      }}
+                    >
+                      {column.label}
+                      {column.key === sort ? (order === 'desc' ? ' ↓' : ' ↑') : ''}
+                    </button>
+                  </span>
+                ))}
+              </div>
+              {rows.map((row) => (
+                <ArtifactUsageRow key={row.artifact_id} row={row} peak={peak} today={today} />
               ))}
             </div>
-            {rows.length === 0 ? (
-              <EmptyState scope="inline">No artifacts match.</EmptyState>
-            ) : (
-              rows.map((row) => <ArtifactUsageRow key={row.artifact_id} row={row} peak={peak} today={today} />)
-            )}
-          </div>
-        </ScrollRegion>
+          </ScrollRegion>
+          {/* The empty state stands under the scroll region rather than in
+              the table, so it spans the card the reader sees: inside the
+              table it was centred in the table's minimum width, off screen on
+              a narrow viewport. */}
+          {rows.length === 0 && <EmptyState scope="inline">No artifacts match.</EmptyState>}
+        </div>
       )}
       {next !== null && first !== null && (
         <div className="usage-more" ref={sentinel}>

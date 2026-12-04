@@ -730,6 +730,27 @@ describe('the usage tables', () => {
     Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
   });
 
+  // Spec: §13.10 (Usage) — a list with no match says so where the reader
+  // looks: the message spans the card under the scroll region rather than
+  // the table's minimum width, which put it off screen at 375px, and the card
+  // clips the scrolled header to its corners.
+  it('states an empty list across the card rather than inside the scrolled table', async () => {
+    stubRegistry(shellStubs());
+    window.location.hash = usageHref('zzz-nothing');
+    render(<App />);
+    const message = await screen.findByText('No artifacts match.');
+    const list = screen.getByRole('table', { name: 'Usage by artifact' });
+    const region = list.closest('.usage-table-scroll') as HTMLElement;
+    const card = region.parentElement as HTMLElement;
+    expect(region.contains(message)).toBe(false);
+    expect(list.contains(message)).toBe(false);
+    expect(card.classList.contains('usage-table-card')).toBe(true);
+    expect(card.contains(message)).toBe(true);
+    expect(window.getComputedStyle(card).overflow).toBe('hidden');
+    const empty = message.closest('.empty') as HTMLElement;
+    expect(empty.parentElement).toBe(card);
+  });
+
   // Spec: §13.10 (Usage) — a table that scrolls sideways sits in a named
   // region in the tab order, so a keyboard reader can scroll it, and a table
   // that fits its card is neither a tab stop nor named as scrolling.
