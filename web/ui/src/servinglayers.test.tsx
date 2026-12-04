@@ -973,6 +973,55 @@ describe('a held page', () => {
       expect(document.activeElement).toBe(within(viewer).getByRole('button', { name: /^Version / }));
     });
   });
+
+  // Spec: §13.10 — a held page under an address that names no version, which
+  // already shows the latest version, has no older-version notice and no pin
+  // to drop. The banner for a failed read offers "Try again", which reads the
+  // address on screen again, so the outage is recoverable without a reload.
+  it('retries a failed read on a held page that already shows the latest version', async () => {
+    const viewer = await openViewer(artifactHref(id, { version: '2.0.0' }), {
+      [loadURL('2.0.0')]: { body: copyOf('team-finance', '2.0.0') },
+      [loadURL()]: {
+        body: copyOf('team-finance', '2.0.0'),
+        later: {
+          status: 503,
+          body: { code: 'registry.unavailable', message: 'down', retryable: true },
+          later: { body: copyOf('team-finance', '2.0.0') },
+        },
+      },
+    });
+    await within(viewer).findByText('Pay invoice from team-finance at 2.0.0');
+    navigate(artifactHref(id));
+    const refused = await within(viewer).findByTestId('version-refused');
+    expect(within(viewer).queryByTestId('older-version')).toBeNull();
+    expect(within(refused).queryByRole('button', { name: 'Show latest' })).toBeNull();
+    const reads = loads().filter((r) => r.url === loadURL()).length;
+    fireEvent.click(within(refused).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => {
+      expect(within(viewer).queryByTestId('version-refused')).toBeNull();
+    });
+    expect(loads().filter((r) => r.url === loadURL())).toHaveLength(reads + 1);
+    expect(window.location.hash).toBe(artifactHref(id));
+    expect(within(viewer).getByText('Pay invoice from team-finance at 2.0.0')).toBeTruthy();
+  });
+
+  // Spec: §13.10 — where the older-version notice already offers "Load the
+  // latest version", which issues the same read, the banner offers no second
+  // control for it.
+  it('offers no second retry beside the read of the latest version', async () => {
+    const viewer = await openViewer(artifactHref(id, { version: '1.0.0' }), {
+      [loadURL('1.0.0')]: { body: copyOf('team-finance', '1.0.0') },
+      [loadURL()]: {
+        body: copyOf('team-finance', '2.0.0'),
+        later: { status: 503, body: { code: 'registry.unavailable', message: 'down', retryable: true } },
+      },
+    });
+    await within(viewer).findByTestId('older-version');
+    navigate(artifactHref(id));
+    const refused = await within(viewer).findByTestId('version-refused');
+    expect(within(viewer).getByRole('button', { name: 'Load the latest version' })).toBeTruthy();
+    expect(within(refused).queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
 });
 
 // The serving-layer reads of #385 and the Attestations tab of #392 meet on one
