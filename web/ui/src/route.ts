@@ -43,7 +43,13 @@ export type Route =
   // query is the artifact ID text the usage page's artifact list opens
   // filtered by, which is how the artifact viewer's "Open in Usage" link
   // lands on that artifact's row; the empty string opens it unfiltered.
-  | { name: 'usage'; query: string }
+  //
+  // copy names the layer whose copy of the artifact `query` names the list
+  // counts, as the raw layer ID, which the list reads as `copy_layer` (§8.7).
+  // The artifact viewer's rail counts the copy on screen that way, so its
+  // link lands on the figure it states. The empty string counts the ID in
+  // every layer the reader can see.
+  | { name: 'usage'; query: string; copy: string }
   // deleted selects the recovery surface, which is a page of its own under
   // the panel rather than a section inside it: it carries its own table, and
   // stacking that table above the panel's pushes the precedence label and the
@@ -105,7 +111,7 @@ function readRoute(hash: string): Route | null {
     case 'similarity':
       return { name: 'similarity', selected: tail };
     case 'usage':
-      return { name: 'usage', query: tail };
+      return usageRoute(rest.join('/'));
     case 'domain':
       return domainRoute(rest.join('/'));
     case 'admin':
@@ -294,9 +300,29 @@ export function similarityHref(selected = ''): string {
 }
 
 /** usageHref addresses the usage page, with its artifact list filtered by
- * the ID text given, or unfiltered where none is. */
-export function usageHref(query = ''): string {
-  return query === '' ? '#/usage' : `#/usage/${encodeURIComponent(query)}`;
+ * the ID text given, or unfiltered where none is. A copy layer follows the ID
+ * as the artifact address writes one, `@layer:` and the layer's canonical
+ * layer-ref, and the list then counts that layer's copy of the ID. The ID is
+ * percent-encoded, which escapes each `@` it holds, so the first literal `@`
+ * opens the layer part. */
+export function usageHref(query = '', copy = ''): string {
+  if (query === '') {
+    return '#/usage';
+  }
+  const layerPart = copy === '' ? '' : `${versionMark}${layerMark}${encodeLayerRef(copy)}`;
+  return `#/usage/${encodeURIComponent(query)}${layerPart}`;
+}
+
+/** usageRoute reads a usage address. A layer part that does not decode to a
+ * layer ID names no copy, and the list counts the ID in every layer. */
+function usageRoute(encoded: string): Route {
+  const at = encoded.indexOf(versionMark);
+  if (at < 0) {
+    return { name: 'usage', query: decodeURIComponent(encoded), copy: '' };
+  }
+  const part = encoded.slice(at + versionMark.length);
+  const copy = part.startsWith(layerMark) ? decodeLayerRef(part.slice(layerMark.length)) : null;
+  return { name: 'usage', query: decodeURIComponent(encoded.slice(0, at)), copy: copy ?? '' };
 }
 
 /** domainTitle is what a domain page is titled. The breadcrumb above the
@@ -313,15 +339,24 @@ export function domainTitle(path: string): string {
   return path === '' ? 'All domains' : artifactLeaf(path);
 }
 
-/** isolatedLayer is a layer ID as a document title or a live region states
- * it: each control character escaped, its length bounded, and the whole held
- * in a first-strong isolate, so a layer ID cannot reorder the words around it.
- * The address takes the ID from whoever wrote the link, so its text is not
- * the registry's to vouch for.
+/** titledLayer is a layer ID as a document title states it: each control
+ * character escaped and its length bounded. The address takes the ID from
+ * whoever wrote the link, so its text is not the registry's to vouch for. A
+ * title carries no isolate characters, because a window title, a bookmark, or
+ * a history list can draw them as boxes.
  *
- * Spec: §13.10, §4.7.11 (Reported strings) */
+ * Spec: §13.10 */
+export function titledLayer(layer: string): string {
+  return bounded(escapeControls(layer));
+}
+
+/** isolatedLayer is a layer ID as a live region states it: the title's text
+ * held in a first-strong isolate, so a layer ID cannot reorder the words
+ * around it.
+ *
+ * Spec: §13.10 */
 export function isolatedLayer(layer: string): string {
-  return `\u2068${bounded(escapeControls(layer))}\u2069`;
+  return `\u2068${titledLayer(layer)}\u2069`;
 }
 
 export const layersHref = '#/layers';
@@ -393,7 +428,7 @@ export function routeKey(route: Route): string {
     case 'similarity':
       return `similarity/${route.selected}`;
     case 'usage':
-      return `usage/${route.query}`;
+      return route.copy === '' ? `usage/${route.query}` : `usage/${route.query}${versionMark}${layerMark}${encodeLayerRef(route.copy)}`;
   }
 }
 
@@ -426,7 +461,7 @@ export function routeTitle(route: Route): string {
       // another page than the copy the reader is served, so the title names
       // the layer as the page does.
       const name = route.id === '' ? 'Artifact' : artifactLeaf(route.id);
-      return route.layer === '' ? name : `${name} in ${isolatedLayer(route.layer)}`;
+      return route.layer === '' ? name : `${name} in ${titledLayer(route.layer)}`;
     }
     case 'layers':
       return route.deleted ? 'Recently unregistered' : 'Layers';
@@ -606,8 +641,13 @@ export function routeAnnouncement(route: Route): string {
       return routeTitle(route);
     case 'similarity':
       return route.selected === '' ? routeTitle(route) : `${routeTitle(route)} for ${route.selected}`;
-    case 'usage':
-      return route.query === '' ? routeTitle(route) : `${routeTitle(route)} for ${route.query}`;
+    case 'usage': {
+      if (route.query === '') {
+        return routeTitle(route);
+      }
+      const sentence = `${routeTitle(route)} for ${route.query}`;
+      return route.copy === '' ? sentence : `${sentence} in layer ${isolatedLayer(route.copy)}`;
+    }
   }
 }
 

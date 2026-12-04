@@ -767,6 +767,35 @@ describe('the domain table', () => {
     expect(await within(table()).findByText('Nothing matched')).toBeTruthy();
   });
 
+  // Spec: §13.10 (Domain browser) — the table's count reaches a reader who
+  // cannot see it: a change of the filter announces the rows shown and the
+  // rows matched through the live region, "0 of 0" included.
+  it('announces the count through the live region when the filter changes', async () => {
+    const rows = artifactsOf('big', 30);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': listingAnswer('big', rows, rows),
+      '/v1/usage': usageEmpty,
+    });
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a24' });
+    const region = screen.getByTestId('domain-table-announcement');
+    expect(region.textContent).toBe('');
+    fireEvent.change(screen.getByLabelText('Filter by ID, name, or tag'), { target: { value: 'a2' } });
+    await waitFor(() => {
+      expect(region.textContent).toBe('Showing 10 of 10 artifacts.');
+    });
+    fireEvent.change(screen.getByLabelText('Filter by ID, name, or tag'), { target: { value: 'zzz' } });
+    await waitFor(() => {
+      expect(region.textContent).toBe('Showing 0 of 0 artifacts.');
+    });
+    fireEvent.change(screen.getByLabelText('Filter by ID, name, or tag'), { target: { value: '' } });
+    await waitFor(() => {
+      expect(region.textContent).toBe('Showing 25 of 30 artifacts.');
+    });
+  });
+
   // Spec: §13.10 (Usage) — the Loads column shows each row's loads for the
   // last 30 days, read in one request for the rows on screen without
   // copy_layer.
@@ -799,6 +828,103 @@ describe('the domain table', () => {
       'finance/ap/vendor-lookup',
       'finance/ap/accruals/post',
     ]);
+  });
+
+  // Spec: §13.10 (Usage), §8.7 — every row of a list longer than one usage
+  // read can name gets the figure the report answered for it, and a row is
+  // never drawn as 0 before its read answered.
+  it('states the read loads of a row past the 500th', async () => {
+    const rows = artifactsOf('bulk', 520);
+    const reads: string[][] = [];
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'bulk', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': (url) => {
+        // One page holds the whole domain, so a single answer puts 520 rows
+        // on screen at once.
+        url.searchParams.set('limit', '600');
+        return listingAnswer('bulk', rows, rows)(url);
+      },
+      '/v1/usage': (_url, body) => {
+        const named = (JSON.parse(body) as { artifacts: string[] }).artifacts;
+        reads.push(named);
+        const answered = named.filter((id) => id === 'bulk/a510' || id === 'bulk/a07');
+        return {
+          body: {
+            artifacts: answered.map((id) => ({ artifact_id: id, type: 'skill', layer: 'org', loads: id === 'bulk/a510' ? 5 : 2, syncs: 0, search_hits: 0 })),
+            next_cursor: null,
+          },
+        };
+      },
+    });
+    await openPage(domainHref('bulk'));
+    const late = (await within(table()).findByRole('link', { name: 'a510' })).closest('tr') as HTMLElement;
+    const loads = () => late.querySelectorAll('td')[3];
+    await waitFor(() => {
+      expect(loads().textContent).toBe('5');
+    });
+    expect(reads.flat()).toContain('bulk/a510');
+    expect(new Set(reads.flat()).size).toBe(520);
+    for (const named of reads) {
+      expect(named.length).toBeLessThanOrEqual(500);
+    }
+  });
+
+  // Spec: §13.10 (Usage) — the figures are read for the artifacts on screen,
+  // so a page added by scrolling reads its own rows alone, and the rows
+  // already shown keep their figures while it is read.
+  it('reads the usage of an added page alone and keeps the shown figures', async () => {
+    const rows = artifactsOf('big', 30);
+    const reads: string[][] = [];
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': listingAnswer('big', rows, rows),
+      '/v1/usage': (_url, body) => {
+        const named = (JSON.parse(body) as { artifacts: string[] }).artifacts;
+        reads.push(named);
+        return {
+          body: {
+            artifacts: named.map((id) => ({ artifact_id: id, type: 'skill', layer: 'org', loads: 7, syncs: 0, search_hits: 0 })),
+            next_cursor: null,
+          },
+        };
+      },
+    });
+    const fetchStub = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    const plain = fetchStub.getMockImplementation() as (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+    fetchStub.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://registry.test');
+      // The second usage read, the added page's, is held so the test can look
+      // at the rows already shown while it is in flight.
+      return url.pathname === '/v1/usage' && reads.length >= 1 ? held.then(() => plain(input, init)) : plain(input, init);
+    });
+    await openPage(domainHref('big'));
+    const firstRow = (await within(table()).findByRole('link', { name: 'a00' })).closest('tr') as HTMLElement;
+    await waitFor(() => {
+      expect(firstRow.querySelectorAll('td')[3].textContent).toBe('7');
+    });
+    await reach();
+    inReach = false;
+    await within(table()).findByRole('link', { name: 'a29' });
+    expect(firstRow.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(firstRow.querySelectorAll('td')[3].textContent).toBe('7');
+    const added = within(table()).getByRole('link', { name: 'a29' }).closest('tr') as HTMLElement;
+    expect(added.querySelector('[aria-busy="true"]')).not.toBeNull();
+    await act(async () => {
+      release();
+      await held;
+    });
+    await waitFor(() => {
+      expect(added.querySelectorAll('td')[3].textContent).toBe('7');
+    });
+    expect(reads).toHaveLength(2);
+    expect(reads[0]).toEqual(rows.slice(0, 25).map((r) => r.id));
+    expect(reads[1]).toEqual(rows.slice(25).map((r) => r.id));
   });
 
   // Spec: §13.10 (Usage) — a usage read that fails leaves the figures out

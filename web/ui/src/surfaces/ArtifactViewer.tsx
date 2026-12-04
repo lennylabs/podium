@@ -35,6 +35,7 @@ import {
   isConcealedNotFound,
 } from '../components/primitives';
 import { BoundedValue } from '../components/AttestationMarks';
+import { LayerLabel } from '../components/ArtifactRow';
 import { PropertyTable } from '../components/PropertyTable';
 import { parseFrontmatter, splitDocument } from '../frontmatter';
 import type { DependencyEdge, LargeResourceLink, LayerRecord, LoadArtifactResponse } from '../api';
@@ -589,15 +590,6 @@ function ServedFrom({ artifact, id }: { artifact: LoadArtifactResponse; id: stri
       .
     </p>
   );
-}
-
-/** LayerLabel is a layer ID as the viewer states it in a sentence: in mono,
- * isolated as its own bidirectional run, escaped, and bounded in length,
- * because the ID comes from the address or from the registry rather than from
- * the page. The empty ID, which rows an earlier release stored carry, is
- * stated as such rather than as an empty run. */
-function LayerLabel({ layer }: { layer: string }) {
-  return layer === '' ? <span>a layer with no ID</span> : <BoundedValue className="mono" text={layer} />;
 }
 
 /** CopyBanner states, on a page whose address names a layer, that the copy on

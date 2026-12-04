@@ -1247,8 +1247,8 @@ export function updateLayer(id: string, patch: LayerUpdate): Promise<LayerSecret
  * named layer an absolute order value taken from its position in the array
  * rather than swapping two stored values, so the array is the resulting order
  * of the whole class block rather than a single move. The composition order
- * decides precedence for the collision rule and for `DOMAIN.md` merging
- * (§4.6), and a request that named a subset would leave the rows it omitted holding order values
+ * decides which layer's copy of an artifact ID a caller is served and the
+ * order of `DOMAIN.md` merging (§4.6), and a request that named a subset would leave the rows it omitted holding order values
  * that tie or invert against the ones it rewrote. Each layer in the array is
  * authorized on its own under the §7.3.1 layer-write rule. */
 export function reorderLayers(order: string[]): Promise<unknown> {

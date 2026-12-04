@@ -607,11 +607,12 @@ any state the CLI can reach is a state the panel must render.
   and it is recoverable rather than final. The panel also needs a surface for what
   is still recoverable, because an unregistered layer has not been erased.
 - **Reorder** layers, which changes the order the effective view is composed in
-  (spec §4.6, "Composition order"). Two layers cannot simply carry the same
-  artifact ID: every same-ID collision between registry-side layers is rejected
-  at ingest (spec §4.6, "Collisions"). The order sets precedence for the
-  collision rule and for `DOMAIN.md` merging, which is why the control has to
-  show the resulting order rather than treat the list as unordered.
+  (spec §4.6, "Composition order"). Several layers can carry the same artifact
+  ID: each stores its own copy, and each caller is served the copy of the
+  highest-precedence layer it can see that holds the ID (spec §4.6, "Same-ID
+  copies"). The order therefore decides which copy a caller is served, and it
+  orders `DOMAIN.md` merging, which is why the control has to show the
+  resulting order rather than treat the list as unordered.
 
 Roles differ. An administrator manages every layer in the tenant, which is the
 panel §13.10 describes, because a tenant admin is authorized on both layer

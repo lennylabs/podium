@@ -372,8 +372,6 @@ The values are `true` and `false`. A variable or key set to the empty string, an
 - `podium sync` and `podium verify` exit 2 before any request to the registry.
 - An SDK client fails its resolution, at construction in Python and before the first registry request in TypeScript.
 
-0.9.0 requires a version 3 delivery record on every response and removes the setting.
-
 ## Author attestation
 
 These settings name the Sigstore instances and the trusted roots that author attestations are verified against. The registry reads them at its start and reports the digest and root time of each root in its log. Every ingest cycle of a layer whose trust mode resolves to `warn` or `require` verifies the layer's bundles under them ([Ingest verification](../signing-and-attestation/registry/ingest)).
