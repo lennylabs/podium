@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/lennylabs/podium/pkg/audit"
 )
 
 // MaxRenderedCodePoints is the number of code points a client keeps of a
@@ -77,9 +79,13 @@ func ParseRefusal(body []byte) (ClientRefusal, bool) {
 
 // Transport is an http.RoundTripper that reports a floor refusal to
 // OnRefusal. The podium CLI installs it so every command, whatever its
-// call site, reacts to a refusal the same way. Only a 400 response is read,
-// because the registry answers every refusal with 400; the response is
-// returned with its body intact when OnRefusal returns.
+// call site, reacts to a refusal the same way. Only the answer to a request
+// that carried X-Podium-Client is examined: a Podium client sends the header
+// on every request to the registry's control plane and on no other request
+// (§7.2.2), so a 400 from object storage, an identity provider, or any
+// other host, whatever its body, never ends a command. Only a 400 response
+// is read, because the registry answers every refusal with 400; the
+// response is returned with its body intact when OnRefusal returns.
 //
 // Spec: §7.2.3
 type Transport struct {
@@ -97,7 +103,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		base = http.DefaultTransport
 	}
 	resp, err := base.RoundTrip(req)
-	if err != nil || resp.StatusCode != http.StatusBadRequest || t.OnRefusal == nil {
+	if err != nil || resp.StatusCode != http.StatusBadRequest || t.OnRefusal == nil || req.Header.Get(audit.ClientHeader) == "" {
 		return resp, err
 	}
 	head, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody))

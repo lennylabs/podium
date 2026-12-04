@@ -6,11 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/lennylabs/podium/pkg/audit"
 )
 
 // Spec: §7.2.3 — the CLI's check writes the rendered message alone on
 // standard error and exits 1 for a refusal reached through http.DefaultClient
-// or doJSONClient, and leaves other responses alone; serve installs nothing.
+// or doJSONClient on a registry request, which carries X-Podium-Client, and
+// leaves other responses alone; serve installs nothing.
 func TestInstallClientFloor(t *testing.T) {
 	prevDefault, prevJSON := http.DefaultClient.Transport, doJSONClient.Transport
 	t.Cleanup(func() { http.DefaultClient.Transport, doJSONClient.Transport = prevDefault, prevJSON })
@@ -33,12 +36,26 @@ func TestInstallClientFloor(t *testing.T) {
 	var stderr bytes.Buffer
 	var exits []int
 	installClientFloor(&stderr, func(code int) { exits = append(exits, code) })
-	for _, c := range []*http.Client{http.DefaultClient, doJSONClient} {
-		resp, err := c.Get(srv.URL + "/refuse")
+	send := func(c *http.Client, path string, withHeader bool) {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		if withHeader {
+			req.Header.Set(audit.ClientHeader, cliClientHeader())
+		}
+		resp, err := c.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = resp.Body.Close()
+	}
+	// A request without X-Podium-Client goes to object storage or an
+	// identity provider, never to the registry's control plane, so its
+	// answer cannot end the command whatever it carries.
+	send(http.DefaultClient, "/refuse", false)
+	if len(exits) != 0 || stderr.Len() != 0 {
+		t.Fatalf("a response to a request without the header ended the command: %v %q", exits, stderr.String())
+	}
+	for _, c := range []*http.Client{http.DefaultClient, doJSONClient} {
+		send(c, "/refuse", true)
 	}
 	resp, err := http.DefaultClient.Get(srv.URL + "/ok")
 	if err != nil {

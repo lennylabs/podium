@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/lennylabs/podium/pkg/audit"
 )
 
 // Spec: §7.2.3 — a client renders the message by replacing invalid UTF-8,
@@ -72,9 +74,10 @@ type fixedRoundTripper struct{ resp *http.Response }
 
 func (f fixedRoundTripper) RoundTrip(*http.Request) (*http.Response, error) { return f.resp, nil }
 
-// Spec: §7.2.3 — the client transport reports a refusal and returns every
-// response with its body intact, a non-refusal 400 and a body that fails to
-// read included.
+// Spec: §7.2.2, §7.2.3 — the client transport reports a refusal only for a
+// request that carried X-Podium-Client, the control-plane requests to the
+// registry, and returns every response with its body intact, a non-refusal
+// 400 and a body that fails to read included.
 func TestTransport(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,11 +95,29 @@ func TestTransport(t *testing.T) {
 	t.Cleanup(srv.Close)
 	var got []string
 	client := &http.Client{Transport: &Transport{OnRefusal: func(r ClientRefusal) { got = append(got, r.Message) }}}
-	for _, path := range []string{"/refuse", "/other400", "/ok"} {
-		resp, err := client.Get(srv.URL + path)
+	get := func(url string, withHeader bool) *http.Response {
+		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		if withHeader {
+			req.Header.Set(audit.ClientHeader, "name=cli&version=0.7.0")
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		return resp
+	}
+	// A refusal body from a request without X-Podium-Client, such as a
+	// presigned object-store link or an identity provider, is not examined.
+	if resp := get(srv.URL+"/refuse", false); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("status = %d", resp.StatusCode)
+	} else {
+		_ = resp.Body.Close()
+	}
+	if len(got) != 0 {
+		t.Fatalf("a response to a request without the header was reported: %v", got)
+	}
+	for _, path := range []string{"/refuse", "/other400", "/ok"} {
+		resp := get(srv.URL+path, true)
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		if !strings.Contains(string(body), `"code"`) || (path == "/other400" && len(body) < maxRefusalBody) {
@@ -107,7 +128,9 @@ func TestTransport(t *testing.T) {
 		t.Errorf("refusals reported = %v, want [update]", got)
 	}
 	noHook := &http.Client{Transport: &Transport{}}
-	if resp, err := noHook.Get(srv.URL + "/refuse"); err != nil || resp.StatusCode != 400 {
+	hookReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/refuse", nil)
+	hookReq.Header.Set(audit.ClientHeader, "name=cli&version=0.7.0")
+	if resp, err := noHook.Do(hookReq); err != nil || resp.StatusCode != 400 {
 		t.Errorf("no hook: %v %v", resp, err)
 	} else {
 		_ = resp.Body.Close()
@@ -117,6 +140,7 @@ func TestTransport(t *testing.T) {
 		OnRefusal: func(ClientRefusal) { t.Error("a broken body reported a refusal") },
 	}
 	req, _ := http.NewRequest(http.MethodGet, "http://example.invalid", nil)
+	req.Header.Set(audit.ClientHeader, "name=cli&version=0.7.0")
 	resp, err := broken.RoundTrip(req)
 	if err != nil {
 		t.Fatalf("RoundTrip: %v", err)

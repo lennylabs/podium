@@ -219,7 +219,7 @@ The refusal is answered with `400` and the `registry.client_version_unsupported`
 
 The `message` is the operator message set by `PODIUM_CLIENT_UPGRADE_MESSAGE`, with `{version}` and `{minimum}` replaced by the reported version and the minimum. Without an operator message it is `Podium client version {version} is no longer supported by this registry; update to version {minimum} or later.` with the same replacements.
 
-Podium's clients identify the refusal by its code. They remove every control character from the message, replace invalid UTF-8, and keep the first 1024 code points before they show it. The `podium` CLI writes the message alone on standard error and exits 1, the MCP server returns it as the text of the tool error, and the SDKs raise `ClientVersionUnsupported`.
+Podium's clients identify the refusal by its code in the answer to a request that carried `X-Podium-Client`, so a response from object storage or an identity provider never counts as a refusal. They remove every control character from the message, replace invalid UTF-8, and keep the first 1024 code points before they show it. The `podium` CLI writes the message alone on standard error and exits 1, the MCP server returns it as the text of the tool error, and the SDKs raise `ClientVersionUnsupported`.
 
 ## Trace ID header
 
