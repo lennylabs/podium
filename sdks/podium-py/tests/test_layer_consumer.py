@@ -98,7 +98,29 @@ def test_named_layer_refuses_version_2(stub_server):
     err = exc.value
     assert err.code == "materialize.request_mismatch"
     assert err.details == {"constraint": "delivery_record", "served": 2, "required": 3}
-    assert "0.8.0" in err.message
+    # §6.10 — the message names both causes of a version 2 record.
+    assert "release before 0.8.0" in err.message
+    assert "removed the request header" in err.message
+
+
+# Spec: §6.4 (Collisions with registry-side artifacts), §7.6 — with the
+# workspace overlay holding the ID, a bare load is answered by the overlay, and
+# a load that names a registry layer is answered by that layer's copy.
+def test_named_layer_bypasses_the_overlay(stub_server, tmp_path):
+    pkg = tmp_path / "overlay" / "finance" / "ap" / "pay-invoice"
+    pkg.mkdir(parents=True)
+    (pkg / "ARTIFACT.md").write_text(
+        "---\ntype: rule\nversion: 9.0.0\nrule_mode: always\n---\n\nOverlay.\n", encoding="utf-8"
+    )
+    client = _client(stub_server, overlay_path=str(tmp_path / "overlay"))
+    bare = client.load_artifact("finance/ap/pay-invoice")
+    assert bare.version == "9.0.0"
+    assert bare.delivery_record == 0 and stub_server.requests == []
+    stub_server.next_response = _v3("team-finance")
+    named = client.load_artifact("finance/ap/pay-invoice", layer="team-finance")
+    assert named.layer == "team-finance"
+    assert named.version == "1.2.0"
+    assert _query(stub_server)["layer"] == ["team-finance"]
 
 
 # Spec: §4.7.11 (Request binding) — a version 3 record of another layer than
@@ -221,18 +243,6 @@ def test_batch_under_the_required_setting(stub_server):
     out = _client(stub_server, require_layer_verification=True).load_artifacts(["a", "b"])
     assert out[0].status == "error" and out[0].error.details["constraint"] == "delivery_record"
     assert out[1].status == "ok"
-
-
-# Spec: §6.4 — the workspace overlay replaces the copy the registry serves,
-# from whichever layer, so a load that names a layer is answered from it.
-def test_overlay_answers_a_load_that_names_a_layer(stub_server, tmp_path):
-    pkg = tmp_path / "overlay" / "finance" / "ap" / "pay-invoice"
-    pkg.mkdir(parents=True)
-    (pkg / "ARTIFACT.md").write_text("---\ntype: rule\nversion: 9.0.0\ndescription: local\n---\nLocal.\n")
-    client = _client(stub_server, overlay_path=str(tmp_path / "overlay"))
-    art = client.load_artifact("finance/ap/pay-invoice", layer="team-finance")
-    assert art.manifest_body.strip() == "Local."
-    assert art.delivery_record == 0 and stub_server.requests == []
 
 
 # ---------------------------------------------------------------------------

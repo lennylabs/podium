@@ -796,7 +796,7 @@ func resolveRecords(opts Options) (resolvedView, error) {
 	// the overlay client-side because the developer's overlay directory is
 	// local; a server source has no access to it.
 	if opts.OverlayPath != "" {
-		view.records, view.warnings, err = applyOverlay(view.records, opts.OverlayPath, view.att)
+		view.records, view.warnings, err = applyOverlay(view.records, opts.OverlayPath, view.att, newLayerPlan(opts.Scope, opts.toggleLayers).selectsNamedLayer)
 		if err != nil {
 			return view, err
 		}
@@ -839,8 +839,11 @@ func withoutIDs(records []materialRecord, ids map[string]bool) []materialRecord 
 // Each overlay package meets the §4.7.11 well-formed rule, and an overlay
 // artifact applies only to the IDs att admits it for (§7.5 Author
 // attestation). A package that is skipped leaves the base record of its ID
-// in place and is returned as a warning.
-func applyOverlay(base []materialRecord, overlayPath string, att *Attestation) ([]materialRecord, []string, error) {
+// in place and is returned as a warning. An ID whose base record a
+// layer-qualified include or a toggles.add entry recording a layer selected,
+// which qualified reports, keeps the named layer's copy, and the overlay does
+// not apply to it (§6.4).
+func applyOverlay(base []materialRecord, overlayPath string, att *Attestation, qualified func(id, layerID string) bool) ([]materialRecord, []string, error) {
 	overlayRecords, oerr := overlay.Filesystem{Path: overlayPath}.Resolve(context.Background())
 	if oerr != nil && !errors.Is(oerr, overlay.ErrNoOverlay) {
 		return nil, nil, fmt.Errorf("overlay: %w", oerr)
@@ -848,10 +851,22 @@ func applyOverlay(base []materialRecord, overlayPath string, att *Attestation) (
 	if len(overlayRecords) == 0 {
 		return base, nil, nil
 	}
+	kept := map[string]bool{}
+	for _, rec := range base {
+		if qualified != nil && qualified(rec.ID, rec.LayerID) {
+			kept[rec.ID] = true
+		}
+	}
 	var warnings []string
 	var applied []materialRecord
 	replaced := map[string]bool{}
 	for _, rec := range overlayRecords {
+		// Spec: §6.4, §7.5 — the entry that a layer-qualified include or a
+		// toggles.add entry recording a layer selects is answered by that
+		// layer's copy.
+		if kept[rec.ID] {
+			continue
+		}
 		if err := wellFormedPackage(rec.ID, rec.Resources); err != nil {
 			warnings = append(warnings, fmt.Sprintf("overlay package %s skipped: %v", attest.ReportString(rec.ID), err))
 			continue
@@ -901,10 +916,16 @@ func filesystemRecords(opts Options, att *Attestation) ([]materialRecord, []laye
 	// a server never stores it.
 	var dropped []layer.Drop
 	var shadowed []filesystem.Shadow
+	plan := newLayerPlan(opts.Scope, opts.toggleLayers)
 	records, err := reg.Walk(filesystem.WalkOptions{
 		CollisionPolicy: filesystem.CollisionPolicyDefault,
 		OnDrop:          func(d layer.Drop) { dropped = append(dropped, d) },
 		OnShadow:        func(s filesystem.Shadow) { shadowed = append(shadowed, s) },
+		// Spec: §7.5.1, §13.11.3 — a qualified include and a toggles.add
+		// entry that records a layer select that layer's copy, including
+		// a copy the composition overrides, as a server-source sync loads
+		// it, so the two sources stay equivalent.
+		Choose: plan.chooseCopy,
 		// Spec: §13.11.3 — the layer digest lists the packages the walk
 		// read, so the digested bytes are the bytes the run writes.
 		OnLayer: func(l filesystem.Layer, all []filesystem.ArtifactRecord, fsys fs.FS) {

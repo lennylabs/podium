@@ -145,9 +145,66 @@ func TestCoreConcept_FilesystemSyncNoServer(t *testing.T) {
 	mustExist(t, filepath.Join(tgt, "greetings/hi/ARTIFACT.md"))
 }
 
-// filesystem and standalone modes produce equivalent content.
+// Spec: §13.11.3 (Same-ID copies), §13.11.6, §7.5.1 (Layer-qualified
+// includes) — filesystem-source sync and a sync against a server started on
+// the same directory write the same files and record the same layer: for the
+// full view, which keeps the higher layer's copy of an ID two layers hold, and
+// for a qualified include of the overridden layer, which selects that layer's
+// copy from both sources. The filesystem source's overridden-copy line names
+// the copy that run keeps.
 func TestCoreConcept_FilesystemVsStandaloneEquivalent(t *testing.T) {
-	t.Skip("blocked by a known gap: the server-source sync path is unimplemented, so the filesystem-vs-server content comparison cannot run")
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{
+		".registry-config":                 "multi_layer: true\nlayer_order: [layer-a, layer-b]\n",
+		"layer-a/shared/thing/ARTIFACT.md": agentArtifact("from-layer-a"),
+		"layer-a/a/only/ARTIFACT.md":       agentArtifact("only-in-a"),
+		"layer-b/shared/thing/ARTIFACT.md": agentArtifact("from-layer-b"),
+	})
+	srv := startServer(t, reg)
+	for _, c := range []struct {
+		name, want, layer, line string
+		scope                   []string
+	}{
+		{"full view", "from-layer-b", "layer: layer-b",
+			`overridden: shared/thing in layer "layer-a"; the copy of layer "layer-b" is kept`, nil},
+		{"qualified include of the overridden layer", "from-layer-a", "layer: layer-a",
+			`overridden: shared/thing in layer "layer-b"; the copy of layer "layer-a" is kept`, []string{"--include", "shared/thing@layer:layer-a"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fsTarget, srvTarget := t.TempDir(), t.TempDir()
+			args := append([]string{"sync", "--target", fsTarget, "--harness", "none", "--registry", reg}, c.scope...)
+			res := runPodium(t, "", []string{"HOME=" + t.TempDir()}, args...)
+			if res.Exit != 0 {
+				t.Fatalf("filesystem sync exit=%d stderr=%s", res.Exit, res.Stderr)
+			}
+			// Spec: §13.11.3 — the overridden-copy line names the copy the
+			// run keeps.
+			if strings.Count(res.Stderr, "overridden: shared/thing") != 1 || !strings.Contains(res.Stderr, c.line) {
+				t.Errorf("stderr = %s, want the one line %q", res.Stderr, c.line)
+			}
+			args = append([]string{"sync", "--target", srvTarget, "--harness", "none", "--registry", srv.BaseURL}, c.scope...)
+			if res := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()), args...); res.Exit != 0 {
+				t.Fatalf("server-source sync exit=%d stderr=%s", res.Exit, res.Stderr)
+			}
+			fsFiles, srvFiles := readTreeFiltered(t, fsTarget), readTreeFiltered(t, srvTarget)
+			if got := fsFiles["shared/thing/ARTIFACT.md"]; !strings.Contains(got, "description: "+c.want) {
+				t.Errorf("filesystem source wrote %q, want the %s copy", got, c.want)
+			}
+			if len(fsFiles) != len(srvFiles) {
+				t.Errorf("filesystem wrote %d files, server %d", len(fsFiles), len(srvFiles))
+			}
+			for path, content := range fsFiles {
+				if srvFiles[path] != content {
+					t.Errorf("%s differs:\nfs:     %q\nserver: %q", path, content, srvFiles[path])
+				}
+			}
+			for _, target := range []string{fsTarget, srvTarget} {
+				if lock := readFile(t, filepath.Join(target, ".podium", "sync.lock")); !strings.Contains(lock, c.layer) {
+					t.Errorf("lock of %s lacks %q:\n%s", target, c.layer, lock)
+				}
+			}
+		})
+	}
 }
 
 // Spec: §4.6 (Same-ID copies), §13.11.3 — two layers that contribute the same
@@ -193,6 +250,51 @@ func TestCoreConcept_OverlayHighestPrecedence(t *testing.T) {
 	got := readFile(t, filepath.Join(tgt, "shared/glossary/ARTIFACT.md"))
 	if !strings.Contains(got, "overlay-version") || strings.Contains(got, "registry-version") {
 		t.Errorf("overlay did not take precedence:\n%s", got)
+	}
+}
+
+// Spec: §6.4 (Collisions with registry-side artifacts), §7.5, §7.5.1 — the
+// workspace overlay replaces the copy of an ID that an unqualified scope
+// selects, and the entry that a layer-qualified include selects keeps the
+// named layer's copy, against a filesystem source and against a server
+// started on the same directory.
+func TestCoreConcept_OverlayDoesNotAnswerAQualifiedInclude(t *testing.T) {
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{
+		".registry-config":                 "multi_layer: true\nlayer_order: [layer-a, layer-b]\n",
+		"layer-a/shared/thing/ARTIFACT.md": agentArtifact("from-layer-a"),
+		"layer-b/shared/thing/ARTIFACT.md": agentArtifact("from-layer-b"),
+	})
+	overlay := writeRegistry(t, map[string]string{
+		"shared/thing/ARTIFACT.md": agentArtifact("from-overlay"),
+	})
+	srv := startServer(t, reg)
+	for _, source := range []struct {
+		name, registry string
+		env            []string
+	}{
+		{"filesystem", reg, nil},
+		{"server", srv.BaseURL, srvSyncEnv(srv)},
+	} {
+		for _, c := range []struct {
+			name, want string
+			scope      []string
+		}{
+			{"unqualified", "from-overlay", nil},
+			{"qualified", "from-layer-a", []string{"--include", "shared/thing@layer:layer-a"}},
+			{"qualified serving layer", "from-layer-b", []string{"--include", "shared/thing@layer:layer-b"}},
+		} {
+			t.Run(source.name+"/"+c.name, func(t *testing.T) {
+				tgt := t.TempDir()
+				args := append([]string{"sync", "--registry", source.registry, "--target", tgt, "--overlay", overlay, "--harness", "none"}, c.scope...)
+				if res := runPodium(t, "", append(source.env, "HOME="+t.TempDir()), args...); res.Exit != 0 {
+					t.Fatalf("sync exit=%d stderr=%s", res.Exit, res.Stderr)
+				}
+				if got := readFile(t, filepath.Join(tgt, "shared/thing/ARTIFACT.md")); !strings.Contains(got, "description: "+c.want) {
+					t.Errorf("materialized %q, want the %s copy", got, c.want)
+				}
+			})
+		}
 	}
 }
 
@@ -612,14 +714,61 @@ func TestCoreConcept_WatchRematerializes(t *testing.T) {
 	}
 }
 
-// eager and lazy produce identical adapter output.
+// Spec: §2.2 (Shared library code), §6.6, §7.5 — the eager path, podium sync
+// against a server URL, and the lazy path, a podium-mcp load_artifact, write
+// identical claude-code adapter output for the same artifact.
 func TestCoreConcept_EagerLazyIdentical(t *testing.T) {
-	t.Skip("blocked by a known gap: the eager path (podium sync against a server URL) is unimplemented, so eager-vs-lazy adapter output cannot be compared")
+	t.Parallel()
+	srv := startServer(t, writeRegistry(t, map[string]string{
+		"team/ts-style/ARTIFACT.md": "---\ntype: rule\nversion: 1.0.0\ndescription: TS style rule.\nsensitivity: low\n---\n\nUse tabs.\n",
+	}))
+	eager := t.TempDir()
+	if res := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()),
+		"sync", "--registry", srv.BaseURL, "--target", eager, "--harness", "claude-code"); res.Exit != 0 {
+		t.Fatalf("server-source sync exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	lazy := t.TempDir()
+	res := mcpExec(t, append(srvSyncEnv(srv),
+		"PODIUM_REGISTRY="+srv.BaseURL, "PODIUM_HARNESS=claude-code",
+		"PODIUM_MATERIALIZE_ROOT="+lazy, "PODIUM_CACHE_DIR="+t.TempDir()),
+		toolCall(1, "load_artifact", map[string]any{"id": "team/ts-style"}))
+	if got := rpcResult(t, res.Stdout, 1); got == nil || got["code"] != nil {
+		t.Fatalf("load_artifact = %v, stderr=%s", got, res.Stderr)
+	}
+	eagerFiles, lazyFiles := readTreeFiltered(t, eager), readTreeFiltered(t, lazy)
+	if len(eagerFiles) == 0 {
+		t.Fatal("the eager path wrote nothing")
+	}
+	if len(eagerFiles) != len(lazyFiles) {
+		t.Errorf("eager wrote %v, lazy %v", keysOf(eagerFiles), keysOf(lazyFiles))
+	}
+	for path, content := range eagerFiles {
+		if lazyFiles[path] != content {
+			t.Errorf("%s differs:\neager: %q\nlazy:  %q", path, content, lazyFiles[path])
+		}
+	}
 }
 
-// sync works against a server registry.
+// Spec: §7.5, §7.5.2 — podium sync against a server URL reads the caller's
+// effective view over HTTP, materializes it, and records each artifact in
+// the lock.
 func TestCoreConcept_SyncServerRegistry(t *testing.T) {
-	t.Skip("blocked by a known gap: podium sync has no server-source HTTP path; a URL registry is treated as a filesystem path")
+	t.Parallel()
+	srv := startServer(t, writeRegistry(t, map[string]string{
+		"team/glossary/ARTIFACT.md": agentArtifact("glossary"),
+	}))
+	tgt := t.TempDir()
+	res := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()),
+		"sync", "--registry", srv.BaseURL, "--target", tgt, "--harness", "none")
+	if res.Exit != 0 {
+		t.Fatalf("server-source sync exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	if got := readFile(t, filepath.Join(tgt, "team/glossary/ARTIFACT.md")); !strings.Contains(got, "description: glossary") {
+		t.Errorf("materialized ARTIFACT.md = %q", got)
+	}
+	if lock := readFile(t, filepath.Join(tgt, ".podium", "sync.lock")); !strings.Contains(lock, "team/glossary") {
+		t.Errorf("lock lacks team/glossary:\n%s", lock)
+	}
 }
 
 // version prints a version string and exits cleanly.
@@ -867,4 +1016,48 @@ func TestCoreConcept_PerCallHarnessOverride(t *testing.T) {
 		t.Fatalf("load_artifact returned no result")
 	}
 	mustExist(t, filepath.Join(mat, ".cursor/rules/ts-style.mdc"))
+}
+
+// Spec: §6.4, §7.5, §7.5.5 — a watch cycle replays a toggles.add entry that
+// records a layer, and with a workspace overlay that holds the same ID the
+// toggle keeps the named layer's copy: the overlay applies to other IDs, and
+// the toggled artifact stays written rather than being removed.
+func TestCoreConcept_WatchKeepsAQualifiedToggleOverTheOverlay(t *testing.T) {
+	t.Parallel()
+	reg := writeRegistry(t, map[string]string{
+		".registry-config":                 "multi_layer: true\nlayer_order: [layer-a, layer-b]\n",
+		"layer-a/shared/thing/ARTIFACT.md": agentArtifact("from-layer-a"),
+		"layer-a/a/only/ARTIFACT.md":       agentArtifact("only-in-a"),
+		"layer-b/shared/thing/ARTIFACT.md": agentArtifact("from-layer-b"),
+	})
+	overlay := writeRegistry(t, map[string]string{
+		"shared/thing/ARTIFACT.md": agentArtifact("from-overlay"),
+		"ov/new/ARTIFACT.md":       agentArtifact("overlay-only"),
+	})
+	tgt := t.TempDir()
+	env := []string{"HOME=" + t.TempDir()}
+	if res := runPodium(t, "", env, "sync", "--registry", reg, "--target", tgt, "--harness", "none", "--include", "a/*"); res.Exit != 0 {
+		t.Fatalf("sync exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	if res := runPodium(t, tgt, env, "sync", "override", "--registry", reg, "--target", tgt, "--harness", "none",
+		"--add", "shared/thing@layer:layer-a"); res.Exit != 0 {
+		t.Fatalf("override exit=%d stderr=%s", res.Exit, res.Stderr)
+	}
+	thing := filepath.Join(tgt, "shared/thing/ARTIFACT.md")
+	if got := readFile(t, thing); !strings.Contains(got, "description: from-layer-a") {
+		t.Fatalf("override wrote %q, want the layer-a copy", got)
+	}
+	w := startWatchIn(t, "", env, "--registry", reg, "--target", tgt, "--harness", "none", "--include", "a/*", "--include", "ov/*", "--overlay", overlay)
+	// The overlay-only artifact marks the end of the first cycle.
+	if !pollFile(filepath.Join(tgt, "ov/new/ARTIFACT.md"), 10*time.Second) {
+		t.Fatalf("the watch cycle did not apply the overlay\nlog:\n%s", w.log())
+	}
+	got, err := os.ReadFile(thing)
+	code := w.stop(t)
+	if err != nil || !strings.Contains(string(got), "description: from-layer-a") {
+		t.Errorf("after the watch cycle shared/thing = %q (%v), want the layer-a copy\nlog:\n%s", got, err, w.log())
+	}
+	if code != 0 {
+		t.Errorf("watch exit=%d, want 0\nlog:\n%s", code, w.log())
+	}
 }

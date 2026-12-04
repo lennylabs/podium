@@ -87,7 +87,7 @@ func verifyCmd(args []string) int {
 	setUsage(fs, "Verify an artifact's delivery signature (or an explicit content hash + signature).")
 	registry := fs.String("registry", os.Getenv("PODIUM_REGISTRY"), "registry URL (resolves the <artifact> form)")
 	contentHash := fs.String("content-hash", "", "sha256:<hex> content hash (lower-level alternative to <artifact>)")
-	signature := fs.String("signature", "", "signature envelope; with <artifact>, verified over its content hash in place of the delivery signature")
+	signature := fs.String("signature", "", "signature envelope; with <artifact>, verified over its content hash in addition to the delivery signature")
 	providerName := fs.String("provider", envDefault("PODIUM_SIGNATURE_PROVIDER", "registry-managed"), "noop|registry-managed|sigstore-keyless")
 	fs.SetOutput(os.Stderr)
 	artifact, _, err := parsePositional(fs, args)
@@ -97,9 +97,6 @@ func verifyCmd(args []string) int {
 
 	hash := *contentHash
 	sig := *signature
-	// attestCode is the exit status of the §4.7.11 part of the <artifact>
-	// form, which reports apart from the delivery signature result.
-	attestCode := 0
 	if artifact != "" {
 		if *contentHash != "" {
 			fmt.Fprintln(os.Stderr, "error: pass either <artifact> or --content-hash, not both")
@@ -131,14 +128,11 @@ func verifyCmd(args []string) int {
 			return 1
 		}
 		request.RequireLayerVerification = requireV3
-		served, body, code := resolveCopySignature(*registry, request.ID, request.Layer)
+		_, body, code := resolveCopySignature(*registry, request.ID, request.Layer)
 		if code != 0 {
 			return code
 		}
-		attestCode = verifyAttestation(os.Stdout, att, *registry, request, body)
-		if hash, sig, code = verifiedPair(artifact, served, sig); code != 0 {
-			return code
-		}
+		return verifyArtifact(os.Stdout, os.Stderr, att, *registry, request, body, *providerName, sig)
 	}
 	if hash == "" || sig == "" {
 		fmt.Fprintln(os.Stderr, "error: provide <artifact>, or --content-hash and --signature")
@@ -155,31 +149,7 @@ func verifyCmd(args []string) int {
 		return 1
 	}
 	fmt.Fprintln(os.Stderr, "verify ok")
-	return attestCode
-}
-
-// verifiedPair selects the (hash, signature) pair the <artifact> form of
-// verifyCmd checks. An explicit envelope is checked over the content hash,
-// which is what `podium sign <artifact>` signs; only the registry mints a
-// signature over a per-response delivery hash. Without one, the served
-// delivery pair is checked, and a response missing either half is refused
-// here rather than in resolveArtifactSignature, because `podium sign` reads
-// only the content hash.
-//
-// Spec: §4.7.9, §4.7.10.
-func verifiedPair(artifact string, served servedAttestation, explicitSig string) (hash, sig string, code int) {
-	if explicitSig != "" {
-		return served.ContentHash, explicitSig, 0
-	}
-	if served.DeliveryHash == "" {
-		fmt.Fprintf(os.Stderr, "verify failed: resolve %s: registry returned no delivery hash\n", artifact)
-		return "", "", 1
-	}
-	if served.DeliverySignature == "" {
-		fmt.Fprintf(os.Stderr, "verify failed: artifact %s has no delivery signature; the registry runs without a signing key\n", artifact)
-		return "", "", 1
-	}
-	return served.DeliveryHash, served.DeliverySignature, 0
+	return 0
 }
 
 // servedAttestation is the integrity material a load_artifact response

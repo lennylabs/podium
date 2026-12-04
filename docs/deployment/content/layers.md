@@ -80,7 +80,7 @@ An ingest answer therefore reveals nothing about a layer the caller cannot see.
 
 A local catalog holds admin-defined layers only, and the commands that read it keep the copy that a server started on the same directory serves:
 
-- `podium sync` against a local catalog keeps the copy of the highest-precedence layer that holds the ID, records that layer in the lock file, and names each overridden copy on standard error with a line `overridden: <id> in layer "<overridden layer>"; the copy of layer "<kept layer>" is kept`. An overridden copy does not change the exit status. `podium sync --dry-run`, `podium sync override`, a `--config` target, and a marketplace render report it the same way.
+- `podium sync` against a local catalog keeps the copy of the highest-precedence layer that holds the ID, records that layer in the lock file, and names each overridden copy on standard error with a line `overridden: <id> in layer "<overridden layer>"; the copy of layer "<kept layer>" is kept`. An overridden copy does not change the exit status. `podium sync --dry-run`, `podium sync override`, a `--config` target, and a marketplace render report it the same way. A [layer-qualified include](../../reference/cli#layer-qualified-includes) of the overridden layer selects that layer's copy, as it does against a server.
 - `podium lint` reports each overridden copy with the warning `lint.shadowed_artifact`, which names the ID and both layers.
 
 The workspace local overlay is the exception. It is merged on the client and replaces a registry-side artifact that carries the same ID, as the next section describes.
@@ -90,6 +90,8 @@ The workspace local overlay is the exception. It is merged on the client and rep
 ## Workspace local overlay
 
 The workspace local overlay (`<workspace>/.podium/overlay/`) holds a developer's own artifacts on top of the registry's layers. An overlay artifact replaces the registry-side artifact with the same ID in `podium-mcp`, in `podium sync`, and in the SDKs, and no consumer reports the replacement.
+
+- A load that names a registry layer is answered by that layer's copy, and the overlay does not answer it. Such a load is a `load_artifact` call with the `layer` argument on `podium-mcp` or an SDK, the `podium://artifact/<id>@layer:<layer-ref>` resource, an entry that a [layer-qualified include](../../reference/cli#layer-qualified-includes) of `podium sync` selects, and an entry that a `toggles.add` entry recording a layer selects, which a `--watch` cycle and a later override replay.
 
 - The consumer applies no ingest rule to an overlay artifact and serves it as authored.
 - The overlay is per-developer and is never ingested or shared, so a replacement affects only the developer who wrote it.

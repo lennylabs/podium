@@ -72,7 +72,7 @@ An artifact ID can exist in several registry layers, and a load that names no la
 - Every single load sends `X-Podium-Delivery-Record: 3`, and every bulk load sends `delivery_record: 3`, to ask for a version 3 delivery record, which frames the layer. A registry before 0.8.0 ignores the request and serves version 2.
 - A load that names a layer refuses a version 2 record with `materialize.request_mismatch` and the constraint `delivery_record`, and a version 3 record of another layer with the constraint `layer`. A load that names no layer accepts a version 2 record unless the [layer verification setting](../reference/configuration#layer-verification-setting) is true.
 - A loaded artifact and a bulk-load item carry the serving layer, the record version, and the overridden layers. The Python fields are `layer`, `delivery_record`, and `overrides`, and `overrides` is an empty list when the response omits it. The TypeScript fields are `layer`, `deliveryRecord`, and `overrides`, and a member the response omits is `undefined`. The layer of a version 3 record is the layer the record frames. The layer of a version 2 record and the overridden layers lie outside the delivery record, so the delivery check does not cover them.
-- A workspace overlay package replaces the registry's copy of its ID, whatever layer the call names.
+- A workspace overlay package replaces the registry's copy of its ID on a load that names no layer. A load that names a layer is answered by that layer's copy, and the overlay does not answer it.
 
 ---
 

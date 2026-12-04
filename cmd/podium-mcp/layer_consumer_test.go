@@ -19,6 +19,7 @@ import (
 
 	"github.com/lennylabs/podium/internal/revmark"
 	"github.com/lennylabs/podium/pkg/manifest"
+	"github.com/lennylabs/podium/pkg/registry/filesystem"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -179,6 +180,62 @@ func TestLoadArtifact_LayerArgument(t *testing.T) {
 	}
 }
 
+// Spec: §6.4 (Collisions with registry-side artifacts), §5 (Layer in
+// load_artifact) — with the workspace overlay holding team/x, a bare load is
+// answered by the overlay, and a load that names a registry layer is answered
+// by that layer's copy and never by the overlay.
+func TestLoadArtifact_LayerBypassesOverlay(t *testing.T) {
+	t.Parallel()
+	stub := twoCopies()
+	s := newCopyBridge(t, stub, "")
+	s.overlay = []filesystem.ArtifactRecord{{
+		ID:            "team/x",
+		ArtifactBytes: []byte("---\ntype: agent\nversion: 9.0.0\n---\n"),
+		AuthoredBytes: []byte("---\ntype: agent\nversion: 9.0.0\n---\n"),
+		Artifact:      &manifest.Artifact{Type: manifest.TypeAgent, Version: "9.0.0", Body: "body of the overlay\n"},
+	}}
+	if bare := envelope(t, s.loadArtifact(loadArgs("team/x", ""))); bare["layer"] != "overlay" {
+		t.Errorf("bare load = %v, want the overlay copy", bare)
+	}
+	named := envelope(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": "team-finance"}))
+	if named["layer"] != "team-finance" || named["manifest_body"] != "body of team-finance\n" {
+		t.Errorf("named load = %v, want the team-finance copy", named)
+	}
+	reqs := stub.seen()
+	if len(reqs) == 0 || reqs[len(reqs)-1].URL.Query().Get("layer") != "team-finance" {
+		t.Errorf("the named load sent no request for team-finance: %v", reqs)
+	}
+}
+
+// Spec: §5 (Layer in load_artifact) — a layer argument that is not a string
+// is refused with registry.invalid_argument before any request, rather than
+// sent as its printed form; a null layer reads as absent.
+// Matrix: §6.10 (registry.invalid_argument)
+func TestLoadArtifact_NonStringLayerRefused(t *testing.T) {
+	t.Parallel()
+	stub := twoCopies()
+	s := newCopyBridge(t, stub, "")
+	for _, c := range []struct {
+		v    any
+		want string
+	}{
+		{5, "got a number"}, {float64(5), "got a number"}, {true, "got a boolean"},
+		{[]any{"team-finance"}, "got an array"}, {map[string]any{"id": "team-finance"}, "got an object"},
+		{struct{}{}, "got a value that is not a string"},
+	} {
+		out := envelope(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": c.v}))
+		if msg, _ := out["message"].(string); out["code"] != "registry.invalid_argument" || !strings.Contains(msg, c.want) {
+			t.Errorf("layer %#v = %v, want registry.invalid_argument naming %q", c.v, out, c.want)
+		}
+	}
+	if n := len(stub.seen()); n != 0 {
+		t.Errorf("the refused loads sent %d requests, want none", n)
+	}
+	if out := envelope(t, s.loadArtifact(map[string]any{"id": "team/x", "layer": nil})); out["layer"] != "alice-personal" {
+		t.Errorf("a null layer = %v, want the serving copy", out)
+	}
+}
+
 // Spec: §4.7.10 (Record version negotiation, Layer verification setting),
 // §4.7.11 (Request binding) — against a registry before 0.8.0, a bare load
 // accepts the version 2 record under the default setting and refuses it when
@@ -220,8 +277,8 @@ func wantVersion2Refusal(t *testing.T, out any) {
 	if d["served"] != 2 || d["required"] != 3 {
 		t.Errorf("details = %v, want served 2 and required 3", d)
 	}
-	if msg, _ := envelope(t, out)["message"].(string); !strings.Contains(msg, "before 0.8.0") {
-		t.Errorf("message %q does not name a release before 0.8.0", msg)
+	if msg, _ := envelope(t, out)["message"].(string); !strings.Contains(msg, "before 0.8.0") || !strings.Contains(msg, "removed the request header") {
+		t.Errorf("message %q does not name both causes of a version 2 record", msg)
 	}
 }
 
@@ -533,8 +590,10 @@ func TestQualifiedRevalidation(t *testing.T) {
 	if heads < 4 {
 		t.Errorf("HEAD revalidations = %d, want one per repeated load", heads)
 	}
-	if got := argLayer(map[string]any{"layer": 7}); got != "7" {
-		t.Errorf("argLayer(7) = %q", got)
+	// A layer argument that is not a string reads as empty; the load
+	// refuses it before any caller reads it (checkLayerArg).
+	if got := argLayer(map[string]any{"layer": 7}); got != "" {
+		t.Errorf("argLayer(7) = %q, want empty", got)
 	}
 }
 

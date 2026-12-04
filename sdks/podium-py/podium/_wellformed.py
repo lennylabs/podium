@@ -305,9 +305,9 @@ def _bind_layer(record: Mapping[str, Any], layer: str, require_layer_verificatio
     """Apply the two layer conditions of the binding.
 
     A version 2 record attests no layer, so a request that needs one refuses
-    it with ``details.served`` 2 and ``details.required`` 3. A registry that
-    runs a release before 0.8.0 serves only version 2, and a party that
-    strips the request header downgrades the answer the same way.
+    it with ``details.served`` 2 and ``details.required`` 3, and the message
+    names both causes §6.10 gives: a registry that runs a release before
+    0.8.0, and a party on the network path that removed the request header.
 
     Spec: §4.7.10 (Record version negotiation), §4.7.11 (Request binding)
     """
@@ -315,8 +315,9 @@ def _bind_layer(record: Mapping[str, Any], layer: str, require_layer_verificatio
         failure = fail(
             CODE_REQUEST_MISMATCH,
             C_DELIVERY_RECORD,
-            "the registry served a version 2 delivery record, which attests no layer; it serves no "
-            "version 3 record because it runs a release before 0.8.0",
+            "the registry served a version 2 delivery record, which attests no layer; a registry "
+            "serves no version 3 record when it runs a release before 0.8.0 or when a party on the "
+            "network path removed the request header",
         )
         failure.details.update({"served": _RECORD_V2, "required": _RECORD_V3})
         raise failure

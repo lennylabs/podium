@@ -44,7 +44,7 @@ gives the full sequence.
 podium verify --registry https://podium.acme.com finance/close-books
 ```
 
-`podium verify` resolves the key set as `podium sync` does and writes `verify ok` on standard error when the delivery signature verifies. For `podium-mcp`, a load that passes returns the artifact, and a start that resolves no usable key refuses with `config.signature_provider_unavailable`.
+`podium verify` resolves the key set as `podium sync` does and writes `verify ok` on standard error when the served record reproduces its delivery hash, the delivery signature verifies, and the request binding passes. For `podium-mcp`, a load that passes returns the artifact, and a start that resolves no usable key refuses with `config.signature_provider_unavailable`.
 
 ---
 

@@ -175,6 +175,93 @@ func TestWalk_CopiesKeepTheHigherLayer(t *testing.T) {
 	}
 }
 
+// Spec: §7.5.1 (Layer-qualified includes), §13.11.3 (Same-ID copies) —
+// Choose selects which copy of an ID the walk returns: it receives the
+// layers that hold a copy after the refusals, highest precedence first, and
+// the walk returns the named layer's copy, the highest copy for "", and
+// stops on an error. The overridden-copy report of a chosen ID names the
+// returned copy as the kept one.
+func TestWalk_ChooseSelectsACopy(t *testing.T) {
+	t.Parallel()
+	reg := openDropFixture(t, []string{"team-shared", "personal"}, map[string]string{
+		"team-shared/x": dropFixtureArtifact("shared", ""),
+		"personal/x":    dropFixtureArtifact("personal", ""),
+		"team-shared/y": dropFixtureArtifact("only", ""),
+	})
+	var offered [][]string
+	var shadows []Shadow
+	got, err := reg.Walk(WalkOptions{
+		OnShadow: func(s Shadow) { shadows = append(shadows, s) },
+		Choose: func(id string, layers []string) (string, error) {
+			offered = append(offered, layers)
+			if id == "x" {
+				return "team-shared", nil
+			}
+			return "", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	byID := map[string]ArtifactRecord{}
+	for _, r := range got {
+		byID[r.ID] = r
+	}
+	if byID["x"].Layer.ID != "team-shared" || byID["x"].Artifact.Description != "shared" || byID["y"].Layer.ID != "team-shared" {
+		t.Fatalf("got %v, want team-shared's copy of x and y", idsOf(got))
+	}
+	if want := [][]string{{"personal", "team-shared"}, {"team-shared"}}; !reflect.DeepEqual(offered, want) {
+		t.Errorf("Choose offered %v, want %v", offered, want)
+	}
+	if want := []Shadow{{ArtifactID: "x", Layer: "team-shared", Overridden: "personal"}}; !reflect.DeepEqual(shadows, want) {
+		t.Errorf("shadows = %+v, want %+v", shadows, want)
+	}
+	boom := errors.New("boom")
+	if _, err := reg.Walk(WalkOptions{Choose: func(string, []string) (string, error) { return "", boom }}); !errors.Is(err, boom) {
+		t.Errorf("Walk with a failing Choose = %v, want boom", err)
+	}
+}
+
+// Spec: §13.11.3 (Same-ID copies) — with three layers holding x, choosing
+// the lowest copy reports each other copy once as overridden by it, and the
+// report of an ID whose copy was not chosen stays as the composition made it.
+func TestWalk_ChooseRewritesOnlyTheChosenReports(t *testing.T) {
+	t.Parallel()
+	reg := openDropFixture(t, []string{"low", "mid", "high"}, map[string]string{
+		"low/x":  dropFixtureArtifact("low", ""),
+		"mid/x":  dropFixtureArtifact("mid", ""),
+		"high/x": dropFixtureArtifact("high", ""),
+		"low/y":  dropFixtureArtifact("low y", ""),
+		"high/y": dropFixtureArtifact("high y", ""),
+	})
+	var shadows []Shadow
+	got, err := reg.Walk(WalkOptions{
+		OnShadow: func(s Shadow) { shadows = append(shadows, s) },
+		Choose: func(id string, _ []string) (string, error) {
+			if id == "x" {
+				return "low", nil
+			}
+			return "", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	for _, r := range got {
+		if r.ID == "x" && r.Layer.ID != "low" {
+			t.Errorf("x from %s, want low", r.Layer.ID)
+		}
+	}
+	want := []Shadow{
+		{ArtifactID: "x", Layer: "low", Overridden: "mid"},
+		{ArtifactID: "x", Layer: "low", Overridden: "high"},
+		{ArtifactID: "y", Layer: "high", Overridden: "low"},
+	}
+	if !reflect.DeepEqual(shadows, want) {
+		t.Errorf("shadows = %+v, want %+v", shadows, want)
+	}
+}
+
 // Spec: §4.6 — a higher-precedence copy of x that declares extends: x is
 // refused with extends_removed before the walk chooses among the copies of
 // x, so it overrides nothing: the lower copy is kept and no overridden copy is

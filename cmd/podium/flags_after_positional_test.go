@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lennylabs/podium/internal/testharness"
 )
 
 // Spec: §7.6.1 / §7.3 — every subcommand that takes a positional accepts its
@@ -151,7 +153,8 @@ const signableArtifact = `{"content_hash":"sha256:abc","delivery_hash":"sha256:d
 
 // Spec: §4.7.9 — a response without a delivery hash does not stop `podium
 // sign`, which reads only the content hash and still reaches the provider
-// check, while `podium verify` refuses it naming the missing delivery hash.
+// check, while `podium verify` refuses it under §4.7.10 step 7, naming the
+// missing delivery_hash, before it resolves a provider.
 func TestSignVerifyCmd_MissingDeliveryHashRefusedByVerifyOnly(t *testing.T) {
 	ts, _ := recordingRegistry(t, `{"content_hash":"sha256:abc"}`)
 	var rc int
@@ -162,9 +165,9 @@ func TestSignVerifyCmd_MissingDeliveryHashRefusedByVerifyOnly(t *testing.T) {
 		t.Errorf("signCmd rc = %d, stderr = %q; want the provider check", rc, stderr)
 	}
 	stderr = captureStderr(t, func() {
-		rc = verifyCmd([]string{"--registry", ts.URL, "finance/run-close", "--provider", "bogus"})
+		_ = captureStdout(t, func() { rc = verifyCmd([]string{"--registry", ts.URL, "finance/run-close", "--provider", "bogus"}) })
 	})
-	if rc != 1 || !strings.Contains(stderr, "registry returned no delivery hash") {
+	if rc != 1 || !strings.Contains(stderr, "the response carries no delivery_hash") {
 		t.Errorf("verifyCmd rc = %d, stderr = %q; want the missing delivery hash refusal", rc, stderr)
 	}
 }
@@ -199,8 +202,22 @@ func TestSignCmd_FlagsAfterPositional(t *testing.T) {
 		"error: provide <artifact> or --content-hash sha256:<hex>")
 }
 
+// verifiableArtifact is a signed load_artifact response for finance/run-close
+// whose members reproduce its delivery hash, so podium verify reaches the
+// provider after the §4.7.10 step 7 comparison.
+func verifiableArtifact(t *testing.T) string {
+	t.Helper()
+	resp := testharness.SealDelivery(map[string]any{"id": "finance/run-close", "content_hash": "sha256:abc"})
+	resp["delivery_signature"] = "noop:" + resp["delivery_hash"].(string)
+	b, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func TestVerifyCmd_FlagsAfterPositional(t *testing.T) {
-	ts, _ := recordingRegistry(t, signableArtifact)
+	ts, _ := recordingRegistry(t, verifiableArtifact(t))
 
 	var rc int
 	stderr := captureStderr(t, func() {

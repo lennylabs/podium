@@ -270,7 +270,7 @@ function bindLayer(req: Request, served: ServedIdentity): void {
     throw fail(
       CODE_REQUEST_MISMATCH,
       C.deliveryRecord,
-      "the registry served a version 2 delivery record, which attests no layer; it serves no version 3 record because it runs a release before 0.8.0",
+      "the registry served a version 2 delivery record, which attests no layer; a registry serves no version 3 record when it runs a release before 0.8.0 or when a party on the network path removed the request header",
       { served: RECORD_V2, required: RECORD_V3 },
     );
   }

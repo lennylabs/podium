@@ -2,6 +2,7 @@ package sync
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -137,6 +138,48 @@ func (p layerPlan) qualifiedLayers(id string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// chooseCopy is the filesystem-source counterpart of serverFetcher.fetchEntry:
+// of the layers that hold a copy of id, highest precedence first, it picks
+// the layer that the toggles.add entry of id names, then the one layer of the
+// qualified includes that match id and hold a copy, and otherwise "", the
+// highest-precedence copy. A named layer that holds no copy selects nothing,
+// so the next choice applies. Two qualified includes that both select a copy
+// of id refuse the run with a *ScopeError, as they refuse a server-source run.
+//
+// Spec: §7.5, §7.5.1 (Layer-qualified includes), §7.5.5, §13.11.3
+func (p layerPlan) chooseCopy(id string, layers []string) (string, error) {
+	holds := func(l string) bool { return slices.Contains(layers, l) }
+	if l := p.toggleLayer(id); l != "" && holds(l) {
+		return l, nil
+	}
+	var selected []string
+	for _, l := range p.qualifiedLayers(id) {
+		if holds(l) {
+			selected = append(selected, l)
+		}
+	}
+	switch len(selected) {
+	case 0:
+		return "", nil
+	case 1:
+		return selected[0], nil
+	}
+	return "", &ScopeError{Err: fmt.Errorf("config.invalid: two layer-qualified includes select two layers for %s (%s and %s)",
+		id, selected[0], selected[1])}
+}
+
+// selectsNamedLayer reports whether the plan names layerID for id
+// explicitly: a qualified include whose glob matches id and whose qualifier
+// names layerID, or the toggles.add entry of id that records layerID.
+//
+// Spec: §7.5.1 (Layer-qualified includes), §7.5.5, §6.4
+func (p layerPlan) selectsNamedLayer(id, layerID string) bool {
+	if layerID == "" {
+		return false
+	}
+	return p.toggleLayer(id) == layerID || slices.Contains(p.qualifiedLayers(id), layerID)
 }
 
 // toggleLayer returns the layer the toggles.add entry of id names, empty

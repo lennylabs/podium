@@ -33,6 +33,10 @@ type copiesStub struct {
 	// v2IDs answers the load of each listed ID with a version 2 record, as
 	// a request whose header a party on the path removed is answered.
 	v2IDs map[string]bool
+	// v2Loads, when it is greater than zero, answers that many of the first
+	// loads with a version 2 record and every later load with version 3, as
+	// a party on the path that removes the header from early requests.
+	v2Loads int
 	// loadServing, when it lists an ID, is the layer a legacy load serves
 	// in place of serving, as when the registry's rows changed between the
 	// manifest read and the load.
@@ -86,9 +90,10 @@ func (c *copiesStub) handler(t *testing.T) http.Handler {
 		id, layer := q.Get("id"), q.Get("layer")
 		c.mu.Lock()
 		c.loads = append(c.loads, copiesLoad{id: id, layer: layer, recordHeader: r.Header.Get("X-Podium-Delivery-Record")})
+		stripped := len(c.loads) <= c.v2Loads
 		c.mu.Unlock()
 		header := r.Header
-		legacy := c.legacy || c.v2IDs[id]
+		legacy := c.legacy || c.v2IDs[id] || stripped
 		if c.legacy || layer == "" {
 			layer = c.serving[id]
 			if moved, ok := c.loadServing[id]; ok && c.legacy {
@@ -667,9 +672,86 @@ func TestRender_QualifiedPluginInclude(t *testing.T) {
 	}
 }
 
-// Spec: §7.8, §7.5.1 (Layer-qualified includes) — a plugin exclude with a
-// qualifier is config.invalid before any request, and two qualified plugin
-// includes that select two layers for one ID refuse the render.
+// Spec: §7.8 (Plugin composition), §7.5.1 (Layer-qualified includes) — each
+// plugin's includes resolve independently: a plugin with an unqualified
+// include renders the serving copy of an ID that another plugin's qualified
+// include names in another layer, whichever plugin is declared first, and the
+// plugin that the ID is assigned to renders the copy its own includes select.
+func TestRender_PluginIncludesResolveIndependently(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		plugins []PluginFilter
+		want    string
+	}{
+		{"unqualified plugin first", []PluginFilter{
+			{Name: "wide", Include: []string{"finance/**"}},
+			{Name: "pinned", Include: []string{"finance/ap/pay-invoice@layer:team-finance"}},
+		}, "Body of alice-personal"},
+		{"qualified plugin first", []PluginFilter{
+			{Name: "pinned", Include: []string{"finance/ap/pay-invoice@layer:team-finance"}},
+			{Name: "wide", Include: []string{"finance/**"}},
+		}, "Body of team-finance"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			stub := payInvoiceCopies()
+			workdir := t.TempDir()
+			res, err := Render(t.Context(), RenderOptions{OutputID: "acme", Registry: stub.start(t), Workdir: workdir,
+				Harnesses: []string{"claude-code"}, Delivery: neverDelivery, Plugins: c.plugins})
+			if err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			path := renderedPath(t, res, "pay-invoice")
+			if !strings.Contains(path, "/"+c.plugins[0].Name+"/") {
+				t.Errorf("pay-invoice rendered at %s, want under the first plugin %s", path, c.plugins[0].Name)
+			}
+			body, err := os.ReadFile(filepath.Join(workdir, path))
+			if err != nil || !strings.Contains(string(body), c.want) {
+				t.Errorf("rendered %q (%v), want %q", body, err, c.want)
+			}
+			// finance/close is selected by the wide plugin alone, from its
+			// serving copy.
+			renderedPath(t, res, "close")
+		})
+	}
+}
+
+// Spec: §7.8, §7.5 (Record version floor) — a render is one
+// materialization, so a version 2 record of its serving view is refused when
+// a plugin's own view received version 3, although each view alone is
+// uniform.
+// Matrix: §6.10 (materialize.request_mismatch)
+func TestRender_RecordVersionsAcrossPluginViews(t *testing.T) {
+	t.Parallel()
+	stub := payInvoiceCopies()
+	stub.v2Loads = 2 // the serving view's two loads lose the header
+	_, err := Render(t.Context(), RenderOptions{OutputID: "acme", Registry: stub.start(t), Workdir: t.TempDir(),
+		Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
+		Plugins: []PluginFilter{{Name: "pinned", Include: []string{"finance/ap/pay-invoice@layer:team-finance"}}}})
+	if err == nil || !strings.Contains(err.Error(), "served version 3 to other requests of this materialization") {
+		t.Fatalf("err = %v, want the in-materialization refusal across the plugin views", err)
+	}
+}
+
+// Spec: §7.8 (Plugin composition) — a plugin selects from its own view, so a
+// plugin whose view does not hold an ID, as when the registry's view changed
+// between two loads of the render, is passed over for that ID and the next
+// plugin that selects it takes it.
+func TestAssignPlugins_PluginViewWithoutTheID(t *testing.T) {
+	t.Parallel()
+	rec := materialRecord{ID: "finance/pay", LayerID: "team"}
+	plugins := []PluginFilter{{Name: "first"}, {Name: "second"}}
+	got := assignPlugins([]materialRecord{rec}, [][]materialRecord{nil, {rec}}, plugins)
+	if len(got) != 1 || got[0].plugin.Name != "second" || got[0].source.ID != "finance/pay" {
+		t.Fatalf("assignments = %+v, want finance/pay under second", got)
+	}
+}
+
+// Spec: §7.8 (Plugin composition), §7.5.1 (Layer-qualified includes) — a
+// plugin exclude with a qualifier is config.invalid before any request, two
+// qualified includes of one plugin that select two layers for one ID refuse
+// the render, and qualified includes of two plugins do not.
 func TestRender_QualifiedPluginRefusals(t *testing.T) {
 	t.Parallel()
 	stub := payInvoiceCopies()
@@ -687,11 +769,18 @@ func TestRender_QualifiedPluginRefusals(t *testing.T) {
 	_, err = Render(t.Context(), RenderOptions{OutputID: "acme", Registry: url, Workdir: t.TempDir(),
 		Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
 		Plugins: []PluginFilter{
+			{Name: "a", Include: []string{"finance/**@layer:team-finance", "finance/ap/*@layer:alice-personal"}},
+		}})
+	if !errors.As(err, &se) || !strings.Contains(err.Error(), "finance/ap/pay-invoice") || !strings.Contains(err.Error(), `plugin "a"`) {
+		t.Fatalf("two layers for one ID in one plugin err = %v, want a ScopeError naming the plugin and the ID", err)
+	}
+	if _, err = Render(t.Context(), RenderOptions{OutputID: "acme", Registry: url, Workdir: t.TempDir(),
+		Harnesses: []string{"claude-code"}, Delivery: neverDelivery,
+		Plugins: []PluginFilter{
 			{Name: "a", Include: []string{"finance/**@layer:team-finance"}},
 			{Name: "b", Include: []string{"finance/ap/*@layer:alice-personal"}},
-		}})
-	if !errors.As(err, &se) || !strings.Contains(err.Error(), "finance/ap/pay-invoice") {
-		t.Fatalf("two layers for one ID err = %v, want a ScopeError naming the ID", err)
+		}}); err != nil {
+		t.Fatalf("two layers for one ID in two plugins err = %v, want the render to pass", err)
 	}
 	out := ResolvedOutput{ID: "acme", Harnesses: []string{"claude-code"},
 		Plugins: []PluginFilter{{Name: "p", Include: []string{"finance/**"}, Exclude: []string{"finance/close@layer:team-finance"}}}}

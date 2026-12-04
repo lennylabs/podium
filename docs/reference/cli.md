@@ -577,7 +577,7 @@ A registry before 0.8.0 ignores the request for a version 3 record and serves ve
 
 ##### Record version floor
 
-A target whose lock records the top-level `delivery_record: 3` refuses every version 2 record. The lock gains the member when a run writes an artifact from a version 3 record, and every later run keeps it, a manual sync and a run whose view is empty included. A 0.8.0 registry serves version 3 to every request that asks for it, so on such a target a version 2 record means that a party on the network path removed the request header, that the target now reads another registry, or that the registry was restored to a release before 0.8.0.
+A target whose lock records the top-level `delivery_record: 3` refuses every version 2 record. The lock gains the member when a run writes an artifact from a version 3 record, and every later run keeps it, a manual sync and a run whose view is empty included. A release before 0.8.0 drops the member when it rewrites the lock, so the target holds no floor until a later run writes an artifact from a version 3 record again. A 0.8.0 registry serves version 3 to every request that asks for it, so on such a target a version 2 record means that a party on the network path removed the request header, that the target now reads another registry, or that the registry was restored to a release before 0.8.0.
 
 Within one materialization, which is a one-shot sync, one target of a `--config` run, one `--watch` cycle, one `podium sync override`, or one marketplace render, a version 2 record is also refused when another load of the same materialization received a version 3 record, whichever arrived first.
 
@@ -591,6 +591,8 @@ An include pattern can end in a layer qualifier, `@layer:<layer-ref>`, such as `
 
 - A qualified include selects the named layer's copy of each matching ID that the caller can see, in place of the copy of the serving layer, and the sync loads that copy by naming the layer.
 - A qualified include of a layer that holds no copy of a matching ID selects nothing for that ID. An unqualified include that also matches the ID still selects the serving copy.
+- The workspace overlay does not replace the copy that a qualified include selects, nor the copy that a `toggles.add` entry recording a layer selects.
+- Against a local catalog, a qualified include selects the named layer's copy even when a higher-precedence layer overrides it, which is the copy a server started on the same directory serves for the include, and the lock records the named layer. The `overridden:` line then names the named layer's copy as the kept one and each other copy as overridden.
 - Two qualified includes that select copies from two layers for one ID make the run exit 2, and the message names the ID.
 - An exclude pattern with a qualifier, and a qualifier that is not in the canonical encoding, make the run exit 2 with `config.invalid` before any request.
 
@@ -2002,21 +2004,21 @@ podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <na
 
 | Form | What it verifies |
 |:--|:--|
-| `<artifact>` without `--signature` | Resolves the artifact's delivery hash and delivery signature through the registry and verifies that pair, which is the pair `podium-mcp` verifies on a load. It uses the verification key set the resolution order below finds. It refuses a response that carries no delivery hash or no delivery signature. |
-| `<artifact>` with `--signature` | Verifies the explicit envelope against the artifact's resolved content hash, which is what `podium sign <artifact>` signs. |
+| `<artifact>` without `--signature` | Resolves the artifact's delivery record, delivery hash, and delivery signature through the registry, recomputes the delivery hash from the record, and verifies the signature over that hash, which is the check `podium-mcp` makes on a load. It uses the verification key set the resolution order below finds. It refuses a response that carries no delivery hash or no delivery signature, and a record that does not reproduce its delivery hash, with `materialize.content_hash_mismatch`. |
+| `<artifact>` with `--signature` | Makes every check of the form without `--signature`, and also verifies the explicit envelope against the record's content hash, which is what `podium sign <artifact>` signs. `--provider` names the provider of the envelope, such as `sigstore-keyless` for a keyless bundle, and the delivery signature is verified under the registry-managed verification key set whatever `--provider` names. The envelope covers the content hash alone, so the delivery signature is what authenticates the ID, the version, the layer, and the served documents. When the response carries no delivery signature, the command verifies the envelope, runs neither the request binding nor the author attestation check, prints `request binding: not run: the record is not authenticated; the response carries no delivery signature`, and exits 1. |
 | `--content-hash` with `--signature` | Verifies an explicit pair. |
 
 | Flag | Effect |
 |:--|:--|
 | `--registry <url>` | Registry URL used to resolve the `<artifact>` form. Defaults to `PODIUM_REGISTRY`. |
 | `--content-hash sha256:<hex>` | Verify against this content hash directly, instead of resolving an artifact. |
-| `--signature <envelope>` | Signature envelope to verify. Pairs with `--content-hash`. In the `<artifact>` form, it is verified against the resolved content hash in place of the served delivery signature. |
+| `--signature <envelope>` | Signature envelope to verify. Pairs with `--content-hash`. In the `<artifact>` form, it is verified against the resolved content hash in addition to the served delivery signature. |
 | `--provider <name>` | Signature provider: `registry-managed`, `sigstore-keyless`, or `noop`. Defaults to `PODIUM_SIGNATURE_PROVIDER`, then `registry-managed`. |
 
 | Exit code | Meaning |
 |:--|:--|
 | `0` | The signature is valid, and in the `<artifact>` form the request binding passed and the author attestation check did not refuse the record. |
-| `1` | Mismatch or other error, an ID that breaks the well-formed rule, a failed request binding, or a refusal of the attestation check under `require`. |
+| `1` | Mismatch or other error, a record that does not reproduce its delivery hash, an ID that breaks the well-formed rule, a failed request binding, or a refusal of the attestation check under `require`. Standard error then carries a `verify failed:` or `error:` line, and `verify ok` appears only on exit status `0`. |
 | `2` | Usage error, a consumer trust policy that does not load (`config.attestation_policy_unavailable`), or a layer verification setting other than `true` or `false`. |
 
 The `<artifact>` form asks the registry for a version 3 delivery record. It resolves the layer verification setting from `PODIUM_REQUIRE_LAYER_VERIFICATION`, then `defaults.require_layer_verification` in `sync.yaml`, then `false`, after it loads the consumer trust policy and before it sends the request. Under `true`, a version 2 record fails the request binding with `materialize.request_mismatch` and the constraint `delivery_record`, and the command exits 1. Under `false`, a version 2 record passes the binding. [Configuration](configuration#layer-verification-setting) describes the setting.
@@ -2032,7 +2034,7 @@ The `<artifact>` form also reports the request binding and the author attestatio
 - A set variable with an entry that is empty or does not decode is an error naming it.
 - `podium verify` reads no private key. An invocation that cannot resolve the key exits non-zero naming `config.signature_provider_unavailable`.
 - `--provider noop` refuses every envelope.
-- The delivery signature is always a registry-managed envelope. The form without `--signature` therefore verifies with `--provider registry-managed`, and `--provider sigstore-keyless` refuses it.
+- The delivery signature is always a registry-managed envelope. The form without `--signature` therefore verifies with `--provider registry-managed`, and `--provider sigstore-keyless` refuses it. With `--signature`, `--provider` applies to the envelope alone.
 
 #### Sigstore keyless verification
 

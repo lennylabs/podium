@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -494,10 +495,37 @@ func TestSDK_PyDependentsOfEmpty(t *testing.T) {
 	csWantStdout(t, res, "LEN 0")
 }
 
-// Python curation pattern (search then podium sync).
+// Spec: §7.6, §7.5.1 — the Python curation pattern: a search through the SDK
+// picks the IDs, and podium sync --include materializes exactly those IDs
+// from the same registry.
 func TestSDK_PyCuration(t *testing.T) {
 	t.Parallel()
-	t.Skip("blocked by a known gap: `podium sync --include` is never applied, so programmatic curation cannot scope the materialized set")
+	py := csPython(t)
+	srv := startServer(t, csSkillReg(t))
+	res := csRunPy(t, py, srv.BaseURL,
+		"from podium import Client\nc = Client.from_env()\nr = c.search_artifacts('variance analysis', type='skill', top_k=15)\nprint('IDS', ' '.join(sorted({d.id for d in r.results})))\n")
+	csWantStdout(t, res, "IDS finance/close-reporting/run-variance-analysis")
+	var ids []string
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if rest, ok := strings.CutPrefix(line, "IDS "); ok {
+			ids = strings.Fields(rest)
+		}
+	}
+	tgt := t.TempDir()
+	args := []string{"sync", "--registry", srv.BaseURL, "--target", tgt, "--harness", "none"}
+	for _, id := range ids {
+		args = append(args, "--include", id)
+	}
+	if sync := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()), args...); sync.Exit != 0 {
+		t.Fatalf("sync exit=%d stderr=%s", sync.Exit, sync.Stderr)
+	}
+	files := readTreeFiltered(t, tgt)
+	if _, ok := files["finance/close-reporting/run-variance-analysis/SKILL.md"]; !ok {
+		t.Errorf("the curated skill was not written: %v", files)
+	}
+	if _, ok := files["finance/ap/pay-invoice/ARTIFACT.md"]; ok && !slices.Contains(ids, "finance/ap/pay-invoice") {
+		t.Errorf("an ID the search did not pick was written: %v", files)
+	}
 }
 
 // Python curation with empty results skips the sync call.

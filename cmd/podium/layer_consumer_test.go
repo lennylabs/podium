@@ -215,7 +215,9 @@ func copyVerifyStub(t *testing.T, v3 bool, served string, signer func(string) st
 // record and a record of another layer fail with status 1 and
 // materialize.request_mismatch, whatever the layer verification setting. A
 // pin, with or without a layer, and a layer-ref that is not canonical are
-// refused before any request.
+// refused before any request. Standard error reads verify ok only when the
+// command exits 0, so a refused binding beside a delivery signature that
+// verifies does not read as success.
 // Matrix: §6.10 (materialize.request_mismatch)
 func TestVerifyCmd_LayerQualifiedArgument(t *testing.T) {
 	priv, _ := writeRegistryKeyFile(t)
@@ -241,11 +243,16 @@ func TestVerifyCmd_LayerQualifiedArgument(t *testing.T) {
 			srv, queries := copyVerifyStub(t, c.v3, c.served, sign)
 			var code int
 			var stdout string
-			withStderr(t, func() {
+			stderr := captureStderr(t, func() {
 				stdout = captureStdout(t, func() { code = verifyCmd([]string{"--registry", srv.URL, c.arg}) })
 			})
 			if code != c.want || !strings.Contains(stdout, c.stdout) {
 				t.Errorf("verify %s = %d, stdout %q; want %d and %q", c.arg, code, stdout, c.want, c.stdout)
+			}
+			// The delivery signature verifies in every case, so the result
+			// line is the only part that tells a refused binding apart.
+			if wantOK := c.want == 0; strings.Contains(stderr, "verify ok") != wantOK {
+				t.Errorf("verify %s stderr %q; want verify ok only when the command exits 0", c.arg, stderr)
 			}
 			if len(*queries) != 1 || (*queries)[0] != c.query {
 				t.Errorf("queries = %q; want one request with %q", *queries, c.query)

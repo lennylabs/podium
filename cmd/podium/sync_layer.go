@@ -45,9 +45,11 @@ func escapeLine(s string) string {
 	return strings.NewReplacer("\n", `\u000a`, "\t", `\u0009`).Replace(string(escapeControls([]byte(s))))
 }
 
-// overrideToken is the caller credential of the re-materialization an
-// override runs: the read CLI credential of a server-source registry, and
-// none for a filesystem source or a dry run, which sends no request.
+// overrideToken is the caller credential of a request an override sends: the
+// read CLI credential of a server-source registry, and none for a filesystem
+// source. dryRun is set for the apply step of a dry run, which sends no
+// request; the effective view that the interactive checklist reads is
+// requested under --dry-run as well, so its caller passes false.
 //
 // Spec: §7.5.5, §6.3.2
 func overrideToken(registryPath string, dryRun bool) string {

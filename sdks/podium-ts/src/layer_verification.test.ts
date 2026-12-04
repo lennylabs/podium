@@ -53,7 +53,8 @@ async function resolveLayerVerificationValue(text: string): Promise<boolean | un
   return s.set ? s.required : undefined;
 }
 
-const V2_MESSAGE = /registry served a version 2 delivery record.*release before 0\.8\.0/;
+// §6.10 — the message names both causes of a version 2 record.
+const V2_MESSAGE = /registry served a version 2 delivery record.*release before 0\.8\.0 or when a party on the network path removed the request header/;
 
 // A captured request: its URL, the X-Podium-Delivery-Record header, and its
 // body.
@@ -163,6 +164,25 @@ describe("layer-qualified loadArtifact", () => {
     expect(err.details).toEqual({ constraint: "delivery_record", served: 2, required: 3 });
     expect(err.message).toMatch(V2_MESSAGE);
     expect(c.requireLayerVerification).toBe(false);
+  });
+
+  // Spec: §6.4 (Collisions with registry-side artifacts), §7.6
+  it("answers a load that names a layer with that layer's copy, not the overlay", async () => {
+    const overlayPath = join(iso.cwd, "overlay");
+    await mkdir(join(overlayPath, "finance", "pay"), { recursive: true });
+    await writeFile(
+      join(overlayPath, "finance", "pay", "ARTIFACT.md"),
+      "---\ntype: rule\nversion: 9.0.0\nrule_mode: always\n---\n\nOverlay.\n",
+    );
+    const reg = registry(() => record("finance/pay", "team-finance"));
+    const c = new Client({ registry: "http://reg", fetcher: reg.fetcher, overlayPath });
+    const bare = await c.loadArtifact("finance/pay");
+    expect(bare.version).toBe("9.0.0");
+    expect(reg.sent).toHaveLength(0);
+    const named = await c.loadArtifact("finance/pay", undefined, { layer: "team-finance" });
+    expect(named.layer).toBe("team-finance");
+    expect(named.version).toBe("1.0.0");
+    expect(reg.sent[0].url.searchParams.get("layer")).toBe("team-finance");
   });
 
   // Spec: §4.7.11 (Request binding)
