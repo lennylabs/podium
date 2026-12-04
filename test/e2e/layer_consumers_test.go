@@ -9,6 +9,9 @@ package e2e
 // 2 records.
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/lennylabs/podium/internal/testharness"
+	"github.com/lennylabs/podium/pkg/sign"
 	"github.com/lennylabs/podium/pkg/version"
 )
 
@@ -67,9 +71,15 @@ func lcClientEnv(t *testing.T, home, bob string, extra ...string) []string {
 
 // lcLegacyRegistry is a stub registry of a release before 0.8.0: its sync
 // manifest names the layer, and every load is answered with a version 2
-// record whatever layer or record version the request names.
-func lcLegacyRegistry(t *testing.T) string {
+// record whatever layer or record version the request names, signed under a
+// registry-managed key whose public half it returns base64-encoded for
+// PODIUM_SIGNATURE_VERIFY_KEY.
+func lcLegacyRegistry(t *testing.T) (string, string) {
 	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -77,17 +87,21 @@ func lcLegacyRegistry(t *testing.T) string {
 			_, _ = w.Write([]byte(`{"artifacts":[{"id":"team/glossary","type":"agent","version":"1.0.0","layer":"team"}]}`))
 		case "/v1/load_artifact":
 			fm := "---\ntype: agent\nversion: 1.0.0\ndescription: glossary\n---\n\nglossary body\n"
-			_ = json.NewEncoder(w).Encode(testharness.SealDelivery(map[string]any{
+			resp := testharness.SealDelivery(map[string]any{
 				"id": "team/glossary", "type": "agent", "version": "1.0.0", "layer": "team",
 				"content_hash": "sha256:" + version.CanonicalContentHash([]byte(fm), nil, nil),
 				"frontmatter":  fm, "manifest_body": "glossary body\n",
-			}))
+			})
+			if sig, err := (sign.RegistryManagedKey{PrivateKey: priv}).Sign(r.Context(), resp["delivery_hash"].(string)); err == nil {
+				resp["delivery_signature"] = sig
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 		default:
 			http.Error(w, `{"code":"registry.not_found","message":"x"}`, http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(srv.Close)
-	return srv.URL
+	return srv.URL, base64.StdEncoding.EncodeToString(pub)
 }
 
 // Spec: §7.5, §7.5.1, §7.5.3, §4.7.10 — podium sync loads each manifest entry
@@ -258,7 +272,7 @@ func TestLayerConsumers_MCP_E2E(t *testing.T) {
 // records no record version floor.
 func TestLayerConsumers_AgainstPre080Registry_E2E(t *testing.T) {
 	t.Parallel()
-	legacy := lcLegacyRegistry(t)
+	legacy, legacyKey := lcLegacyRegistry(t)
 	base := []string{"HOME=" + t.TempDir(), "PODIUM_REGISTRY=" + legacy, "PODIUM_VERIFY_SIGNATURES=never", "PODIUM_HARNESS=none"}
 	ok := mcpExec(t, append(base, "PODIUM_CACHE_DIR="+t.TempDir()), toolCall(1, "load_artifact", map[string]any{"id": "team/glossary"}))
 	if got := rpcResult(t, ok.Stdout, 1); got["manifest_body"] != "glossary body\n" {
@@ -281,8 +295,8 @@ func TestLayerConsumers_AgainstPre080Registry_E2E(t *testing.T) {
 	if !strings.Contains(lock, "layer: team") || strings.Contains(lock, "delivery_record") {
 		t.Errorf("lock = %s, want the manifest's layer and no floor", lock)
 	}
-	res = runPodium(t, "", []string{"HOME=" + t.TempDir()}, "verify", "--registry", legacy, "--provider", "noop", "team/glossary")
-	if !strings.Contains(res.Stdout, "request binding: ok") {
+	res = runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_SIGNATURE_VERIFY_KEY=" + legacyKey}, "verify", "--registry", legacy, "team/glossary")
+	if res.Exit != 0 || !strings.Contains(res.Stdout, "request binding: ok") {
 		t.Errorf("verify stdout=%s stderr=%s, want the binding to pass under the default", res.Stdout, res.Stderr)
 	}
 }
@@ -429,8 +443,8 @@ func TestLayerConsumers_VerifyLayerQualified_E2E(t *testing.T) {
 	if res.Exit != 1 || !strings.Contains(res.Stderr, "materialize.request_mismatch") {
 		t.Errorf("verify with a pin exit=%d stderr=%s, want 1 and materialize.request_mismatch", res.Exit, res.Stderr)
 	}
-	legacy := lcLegacyRegistry(t)
-	res = runPodium(t, "", []string{"HOME=" + t.TempDir()}, "verify", "--registry", legacy, "--provider", "noop", "team/glossary@layer:team")
+	legacy, legacyKey := lcLegacyRegistry(t)
+	res = runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_SIGNATURE_VERIFY_KEY=" + legacyKey}, "verify", "--registry", legacy, "team/glossary@layer:team")
 	if res.Exit != 1 || !strings.Contains(res.Stdout, "materialize.request_mismatch (delivery_record)") {
 		t.Errorf("qualified verify against a release before 0.8.0 exit=%d stdout=%s stderr=%s, want the version 2 record refused",
 			res.Exit, res.Stdout, res.Stderr)
