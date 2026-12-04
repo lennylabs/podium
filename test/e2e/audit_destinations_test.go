@@ -32,7 +32,7 @@ func launchWithStdout(t *testing.T, env []string, stdout *os.File) *serverProc {
 		t.Fatalf("server log: %v", err)
 	}
 	cmd := exec.Command(cmdharness.Bin(t, "podium"), "serve", "--standalone", "--layer-path", reg, "--bind", "127.0.0.1:0")
-	cmd.Env = mergeEnv(append([]string{"HOME=" + t.TempDir()}, env...)...)
+	cmd.Env = isolatedEnv(t, append([]string{"HOME=" + t.TempDir()}, env...)...)
 	cmd.Stdout = stdout
 	cmd.Stderr = logf
 	if err := cmd.Start(); err != nil {

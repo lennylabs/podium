@@ -9,6 +9,7 @@ import (
 	"github.com/lennylabs/podium/internal/testenv"
 	"github.com/lennylabs/podium/internal/testharness"
 	"github.com/lennylabs/podium/internal/testharness/cmdharness"
+	"github.com/lennylabs/podium/internal/testharness/homeguard"
 )
 
 // TestMain loads the optional test.env (see internal/testenv) before the e2e
@@ -31,18 +32,28 @@ import (
 // fails with "transport connection broken: http: CloseIdleConnections
 // called". With keep-alives off, no connection enters the pool. No test in
 // the suite depends on connection reuse.
+//
+// The suite runs under homeguard.Run: HOME is a temporary directory for the
+// test binary and for every subprocess that inherits its environment, and
+// the run fails when the real ~/.podium changed while it ran.
 func TestMain(m *testing.M) {
 	testharness.DisableDefaultKeepAlives()
+	os.Exit(homeguard.Run(func() int { return runSuite(m) }))
+}
+
+// runSuite loads test.env, creates the shared signing-key directory, and
+// runs the suite with cmdharness set up.
+func runSuite(m *testing.M) int {
 	testenv.Load()
 	dir, err := os.MkdirTemp("", "podium-e2e-signing-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: create the signing-key directory: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	msSigningKeyDir = dir
 	code := cmdharness.RunMain(m)
 	_ = os.RemoveAll(dir)
-	os.Exit(code)
+	return code
 }
 
 // TestMain_BodilessResponseSurvivesCloseIdle pins the TestMain setting: a

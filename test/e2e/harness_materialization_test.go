@@ -1577,7 +1577,7 @@ func TestHarness_MCPRefusesBelowMinServerVersion(t *testing.T) {
 	}
 	// loadConfig refuses before the serve loop, so the bridge exits without
 	// reading stdin; a bounded deadline guards against any hang.
-	res := runBin(t, cmdharness.Bin(t, "podium-mcp"), ws, env, nil, 30*time.Second, mcpSeamArgs(t)...)
+	res := runBin(t, cmdharness.Bin(t, "podium-mcp"), ws, env, nil, 30*time.Second)
 	if res.Exit != 2 {
 		t.Fatalf("podium-mcp exit=%d, want 2\nstderr=%s", res.Exit, res.Stderr)
 	}
