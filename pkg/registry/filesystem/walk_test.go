@@ -179,8 +179,8 @@ func TestWalk_CopiesKeepTheHigherLayer(t *testing.T) {
 // Choose selects which copy of an ID the walk returns: it receives the
 // layers that hold a copy after the refusals, highest precedence first, and
 // the walk returns the named layer's copy, the highest copy for "", and
-// stops on an error. The overridden copy is still reported against the
-// composition, which keeps the higher layer.
+// stops on an error. The overridden-copy report of a chosen ID names the
+// returned copy as the kept one.
 func TestWalk_ChooseSelectsACopy(t *testing.T) {
 	t.Parallel()
 	reg := openDropFixture(t, []string{"team-shared", "personal"}, map[string]string{
@@ -213,7 +213,7 @@ func TestWalk_ChooseSelectsACopy(t *testing.T) {
 	if want := [][]string{{"personal", "team-shared"}, {"team-shared"}}; !reflect.DeepEqual(offered, want) {
 		t.Errorf("Choose offered %v, want %v", offered, want)
 	}
-	if want := []Shadow{{ArtifactID: "x", Layer: "personal", Overridden: "team-shared"}}; !reflect.DeepEqual(shadows, want) {
+	if want := []Shadow{{ArtifactID: "x", Layer: "team-shared", Overridden: "personal"}}; !reflect.DeepEqual(shadows, want) {
 		t.Errorf("shadows = %+v, want %+v", shadows, want)
 	}
 	boom := errors.New("boom")

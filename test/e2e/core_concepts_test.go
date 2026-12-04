@@ -150,7 +150,8 @@ func TestCoreConcept_FilesystemSyncNoServer(t *testing.T) {
 // the same directory write the same files and record the same layer: for the
 // full view, which keeps the higher layer's copy of an ID two layers hold, and
 // for a qualified include of the overridden layer, which selects that layer's
-// copy from both sources.
+// copy from both sources. The filesystem source's overridden-copy line names
+// the copy that run keeps.
 func TestCoreConcept_FilesystemVsStandaloneEquivalent(t *testing.T) {
 	t.Parallel()
 	reg := writeRegistry(t, map[string]string{
@@ -161,17 +162,25 @@ func TestCoreConcept_FilesystemVsStandaloneEquivalent(t *testing.T) {
 	})
 	srv := startServer(t, reg)
 	for _, c := range []struct {
-		name, want, layer string
-		scope             []string
+		name, want, layer, line string
+		scope                   []string
 	}{
-		{"full view", "from-layer-b", "layer: layer-b", nil},
-		{"qualified include of the overridden layer", "from-layer-a", "layer: layer-a", []string{"--include", "shared/thing@layer:layer-a"}},
+		{"full view", "from-layer-b", "layer: layer-b",
+			`overridden: shared/thing in layer "layer-a"; the copy of layer "layer-b" is kept`, nil},
+		{"qualified include of the overridden layer", "from-layer-a", "layer: layer-a",
+			`overridden: shared/thing in layer "layer-b"; the copy of layer "layer-a" is kept`, []string{"--include", "shared/thing@layer:layer-a"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fsTarget, srvTarget := t.TempDir(), t.TempDir()
 			args := append([]string{"sync", "--target", fsTarget, "--harness", "none", "--registry", reg}, c.scope...)
-			if res := runPodium(t, "", []string{"HOME=" + t.TempDir()}, args...); res.Exit != 0 {
+			res := runPodium(t, "", []string{"HOME=" + t.TempDir()}, args...)
+			if res.Exit != 0 {
 				t.Fatalf("filesystem sync exit=%d stderr=%s", res.Exit, res.Stderr)
+			}
+			// Spec: §13.11.3 — the overridden-copy line names the copy the
+			// run keeps.
+			if strings.Count(res.Stderr, "overridden: shared/thing") != 1 || !strings.Contains(res.Stderr, c.line) {
+				t.Errorf("stderr = %s, want the one line %q", res.Stderr, c.line)
 			}
 			args = append([]string{"sync", "--target", srvTarget, "--harness", "none", "--registry", srv.BaseURL}, c.scope...)
 			if res := runPodium(t, "", append(srvSyncEnv(srv), "HOME="+t.TempDir()), args...); res.Exit != 0 {
