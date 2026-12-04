@@ -217,9 +217,14 @@ page read for the old query that is still in flight is dropped on its return.
 The table grows as the reader scrolls: a sentinel under the last row, watched
 with a root margin of one viewport, reads the next page with the response's
 cursor when it comes within a screen of the viewport, and no control reads it.
+A browser without IntersectionObserver runs the same check from passive scroll
+and resize listeners.
 One page is read at a time, and a line under the last row states the read in
 flight. A failed next-page read is stated under the rows, which stay, with
-"Try again", and the table does not read that page again on its own. A first
+"Try again", and the table does not read that page again on its own. Pressed
+from the keyboard, "Try again" moves focus to the link of the first row its page
+adds, or back to itself when the retry fails again, so the reader keeps their
+place in the table. A first
 page too short to fill the screen leaves the sentinel in reach, so the table
 keeps reading until the sentinel leaves the margin or the list ends. When a page
 adds rows, a polite live region announces the shown count, and "Showing N of M"

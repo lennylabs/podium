@@ -2029,6 +2029,26 @@ describe("domain table columns", () => {
     // The name keeps its own 32-character cap, which the floor holds.
     expect(window.getComputedStyle(wrap.querySelector(".artifact-name") as HTMLElement).maxWidth).toBe("32ch");
   });
+
+  // Spec: §13.10 — a mark that wraps to its own line, such as
+  // `from <layer>`, the curated mark, or the folded mark, starts at the
+  // name's left edge. The marks' leading margins put it one gap in, so the
+  // name and its marks wrap as a flex line whose gap falls between items.
+  it("starts a wrapped mark at the name's left edge", () => {
+    const wrap = document.createElement("div");
+    wrap.className = "domain-table";
+    wrap.innerHTML =
+      '<table class="data-table artifact-rows"><tbody><tr><td class="mono artifact-cell"><div class="artifact-line"><a class="artifact-name">pay</a><span class="tooltip-anchor"></span><span class="mono quiet artifact-layer">from <bdi>team</bdi></span><span class="badge badge-folded">FROM x</span></div></td></tr></tbody></table>';
+    document.body.appendChild(wrap);
+    mounted.push(wrap);
+    const line = window.getComputedStyle(wrap.querySelector(".artifact-line") as HTMLElement);
+    expect(line.display).toBe("flex");
+    expect(line.flexWrap).toBe("wrap");
+    expect(line.columnGap).toBe("8px");
+    for (const selector of [".tooltip-anchor", ".artifact-layer", ".badge-folded"]) {
+      expect(window.getComputedStyle(wrap.querySelector(selector) as HTMLElement).marginLeft).toBe("0px");
+    }
+  });
 });
 
 describe("subdomain tiles", () => {
@@ -2047,6 +2067,11 @@ describe("subdomain tiles", () => {
     const count = head.querySelector(".section-count") as HTMLElement;
     const filter = head.querySelector(".filter-field") as HTMLElement;
     expect(window.getComputedStyle(count).marginLeft).not.toBe("auto");
+    // The boards draw the count at 11px, regular weight, in the faint tone,
+    // over the quiet class's darker one.
+    expect(window.getComputedStyle(count).fontSize).toBe("11px");
+    expect(window.getComputedStyle(count).fontWeight).toBe("400");
+    expect(window.getComputedStyle(count).color).toBe("var(--faint)");
     expect(window.getComputedStyle(filter).marginLeft).toBe("auto");
 
     const link = document.createElement("a");

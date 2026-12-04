@@ -108,6 +108,7 @@ export function DomainTable({
   const rows = paged.rows;
   const usage = useArtifactUsage(rows.map((row) => row.id));
   const sentinel = useReach(paged);
+  const retry = useRetryFocus(paged);
   // The counts stay on screen while a new first page is read, so the control
   // does not blink out on every change of the order or the filter.
   const [counts, setCounts] = useState<DomainListing | null>(null);
@@ -160,7 +161,7 @@ export function DomainTable({
       ) : (
         <>
           <div className="table-scroll" tabIndex={0} role="region" aria-label="Artifacts of this domain">
-            <table className="data-table artifact-rows" aria-label="Artifacts">
+            <table className="data-table artifact-rows" aria-label="Artifacts" ref={retry.table}>
               <thead>
                 <tr>
                   {columns.map((column) => (
@@ -233,7 +234,7 @@ export function DomainTable({
                   <span className="usage-more-status" role="alert">
                     The next artifacts did not load.
                   </span>
-                  <button type="button" className="button" onClick={paged.showMore}>
+                  <button type="button" className="button" ref={retry.button} onClick={retry.press}>
                     Try again
                   </button>
                 </>
@@ -272,13 +273,17 @@ function Row({
   return (
     <tr>
       <td className="mono artifact-cell">
-        <a className="artifact-name" href={artifactHref(row.id)} title={row.id}>
-          {pathUnder(row.id, row.domain)}
-        </a>
-        <RowOutcome outcome={row.attestation_outcome} />
-        <LayerMark layer={row.layer} />
-        {row.featured === true && <CuratedBadge />}
-        <FoldedFromBadge foldedFrom={row.folded_from} />
+        {/* The name and its marks are one wrapping line whose gaps fall only
+            between items, so a mark that wraps starts at the name's edge. */}
+        <div className="artifact-line">
+          <a className="artifact-name" href={artifactHref(row.id)} title={row.id} data-row-id={row.id}>
+            {pathUnder(row.id, row.domain)}
+          </a>
+          <RowOutcome outcome={row.attestation_outcome} />
+          <LayerMark layer={row.layer} />
+          {row.featured === true && <CuratedBadge />}
+          <FoldedFromBadge foldedFrom={row.folded_from} />
+        </div>
       </td>
       {withDomain && (
         <td className="mono quiet" data-testid="row-domain">
@@ -345,7 +350,51 @@ interface Pages {
   loadingMore: boolean;
   moreFailed: boolean;
   announcement: string;
-  showMore: () => void;
+  /** showMore reads the next page. onSettled, when given, receives the rows
+   * the page added, or null when the read failed; a read dropped because the
+   * list started over settles nothing. */
+  showMore: (onSettled?: (added: DomainListingEntry[] | null) => void) => void;
+}
+
+/** useRetryFocus keeps a keyboard reader's place across "Try again". The
+ * control is drawn only while a next page has failed, so pressing it removes
+ * it and focus would fall to the document body. Pressed from the keyboard, the
+ * retry moves focus to the link of the first row the page added, so the next
+ * Tab continues in the table, and back to the control when the retry fails
+ * again. A page that adds no row moves focus to the table's scroll region. A
+ * pointer press leaves focus where the pointer put it.
+ *
+ * Spec: §13.10 (Domain browser) */
+function useRetryFocus(paged: Pages) {
+  const button = useRef<HTMLButtonElement | null>(null);
+  const table = useRef<HTMLTableElement | null>(null);
+  const [target, setTarget] = useState<{ row: string } | 'retry' | 'region' | null>(null);
+  useEffect(() => {
+    if (target === null) {
+      return;
+    }
+    if (target === 'retry') {
+      button.current?.focus();
+    } else if (target === 'region') {
+      table.current?.closest<HTMLElement>('.table-scroll')?.focus();
+    } else {
+      const links = table.current?.querySelectorAll<HTMLAnchorElement>('a.artifact-name') ?? [];
+      [...links].find((link) => link.dataset.rowId === target.row)?.focus();
+    }
+    setTarget(null);
+  }, [target, paged.moreFailed, paged.rows.length]);
+  const press = (event: React.MouseEvent<HTMLButtonElement>) => {
+    // A keyboard activation of a button fires a click whose detail is 0.
+    const keyboard = event.detail === 0;
+    paged.showMore(
+      keyboard
+        ? (added) => {
+            setTarget(added === null ? 'retry' : added.length > 0 ? { row: added[0].id } : 'region');
+          }
+        : undefined,
+    );
+  };
+  return { button, table, press };
 }
 
 /** useReach reads the next page when the sentinel under the last row comes
@@ -369,11 +418,16 @@ function useReach(paged: Pages) {
   showMore.current = paged.showMore;
   useEffect(() => {
     const target = sentinel.current;
-    if (target === null || typeof IntersectionObserver === 'undefined' || paged.next === null) {
+    if (target === null || paged.next === null) {
       return;
     }
     if (paged.loadingMore || paged.moreFailed) {
       return;
+    }
+    if (typeof IntersectionObserver === 'undefined') {
+      return watchScroll(target, () => {
+        showMore.current();
+      });
     }
     const observer = new IntersectionObserver(
       (entries) => {
@@ -389,6 +443,31 @@ function useReach(paged: Pages) {
     };
   }, [paged.next, paged.loadingMore, paged.moreFailed, paged.rows.length]);
   return sentinel;
+}
+
+/** watchScroll is the reach check for a browser without IntersectionObserver:
+ * passive scroll and resize listeners run the same test the observer's root
+ * margin makes, whether the sentinel's top lies within one screen below the
+ * viewport, and the check runs once at once, as an observer's first callback
+ * does, so a short first page still fills. It returns the cleanup that removes
+ * the listeners; the caller removes them while a read is in flight, as it
+ * disconnects the observer.
+ *
+ * Spec: §13.10 (Domain browser) */
+function watchScroll(target: HTMLElement, read: () => void): () => void {
+  const check = () => {
+    if (target.getBoundingClientRect().top <= window.innerHeight * 2) {
+      read();
+    }
+  };
+  const options: AddEventListenerOptions = { passive: true, capture: true };
+  window.addEventListener('scroll', check, options);
+  window.addEventListener('resize', check, { passive: true });
+  check();
+  return () => {
+    window.removeEventListener('scroll', check, options);
+    window.removeEventListener('resize', check);
+  };
 }
 
 /** usePages follows the listing's cursor from the first page the table read.
@@ -422,7 +501,7 @@ function usePages(key: string, first: DomainListing | null, params: DomainListin
   const generationRef = useRef(generation);
   generationRef.current = generation;
   const rows = first === null ? [] : [...first.artifacts, ...more];
-  const showMore = () => {
+  const showMore = (onSettled?: (added: DomainListingEntry[] | null) => void) => {
     if (next === null || inFlight.current || first === null) {
       return;
     }
@@ -453,6 +532,7 @@ function usePages(key: string, first: DomainListing | null, params: DomainListin
           const shown = listed.size + added.length;
           setAnnouncement(`Showing ${formatCount(shown)} of ${formatCount(Math.max(page.matched, shown))} artifacts.`);
         }
+        onSettled?.(added);
       },
       () => {
         if (generationRef.current !== askedIn) {
@@ -461,6 +541,7 @@ function usePages(key: string, first: DomainListing | null, params: DomainListin
         inFlight.current = false;
         setLoadingMore(false);
         setMoreFailed(true);
+        onSettled?.(null);
       },
     );
   };

@@ -558,6 +558,126 @@ describe('the domain table', () => {
     expect(screen.queryByTestId('domain-table-sentinel')).toBeNull();
   });
 
+  // Spec: §13.10 — without IntersectionObserver the table still grows as the
+  // reader scrolls, with no next-page control: passive scroll and resize
+  // listeners run the same within-one-screen check, once at once as well, so
+  // a short first page fills.
+  it('grows on scroll without IntersectionObserver', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined);
+    const rows = artifactsOf('big', 60);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': listingAnswer('big', rows, rows),
+      '/v1/usage': usageEmpty,
+    });
+    let sentinelTop = 5000;
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.testid === 'domain-table-sentinel') {
+        return { top: sentinelTop, bottom: sentinelTop + 1, left: 0, right: 0, width: 0, height: 1, x: 0, y: sentinelTop, toJSON: () => ({}) } as DOMRect;
+      }
+      return rect.call(this);
+    });
+    try {
+      await openPage(domainHref('big'));
+      await within(table()).findByRole('link', { name: 'a24' });
+      await act(async () => {
+        window.dispatchEvent(new Event('scroll'));
+        await Promise.resolve();
+      });
+      // The sentinel lies more than a screen below the viewport.
+      expect(cursorReads()).toEqual([]);
+      expect(screen.queryByRole('button', { name: /^Show/ })).toBeNull();
+      sentinelTop = window.innerHeight + 100;
+      await act(async () => {
+        window.dispatchEvent(new Event('scroll'));
+        await Promise.resolve();
+      });
+      await within(table()).findByRole('link', { name: 'a59' });
+      // The sentinel stayed in reach, so the table read on to the end, one
+      // page at a time, and stopped there.
+      expect(cursorReads()).toEqual(['25', '50']);
+      expect(screen.getByTestId('domain-table-count').textContent).toBe('Showing 60 of 60');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  // Spec: §13.10 — "Try again" pressed from the keyboard keeps the reader's
+  // place: when its page arrives, focus moves to the link of the first row the
+  // page added; when the retry fails again, focus returns to the control. A
+  // pointer press leaves focus alone.
+  it('moves focus after a keyboard "Try again" to the first added row, or back to the control', async () => {
+    const rows = artifactsOf('big', 30);
+    let failures = 2;
+    const answer = listingAnswer('big', rows, rows);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': (url) => {
+        if (url.searchParams.has('cursor') && failures > 0) {
+          failures -= 1;
+          return { status: 503, body: { code: 'registry.unavailable', message: 'down' } };
+        }
+        return answer(url);
+      },
+      '/v1/usage': usageEmpty,
+    });
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a24' });
+    await reach();
+    inReach = false;
+    const first = await screen.findByRole('button', { name: 'Try again' });
+    first.focus();
+    // A keyboard activation fires a click whose detail is 0.
+    await act(async () => {
+      fireEvent.click(first, { detail: 0 });
+    });
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(again);
+    });
+    await act(async () => {
+      fireEvent.click(again, { detail: 0 });
+    });
+    const added = await within(table()).findByRole('link', { name: 'a25' });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(added);
+    });
+  });
+
+  it('leaves focus alone after a pointer "Try again"', async () => {
+    const rows = artifactsOf('big', 30);
+    let failures = 1;
+    const answer = listingAnswer('big', rows, rows);
+    stubRegistry({
+      '/v1/load_domain': { body: { path: 'big', subdomains: [], notable: [] } },
+      '/v1/catalog': { body: { ids: rows.map((r) => r.id) } },
+      '/v1/domain_artifacts': (url) => {
+        if (url.searchParams.has('cursor') && failures > 0) {
+          failures -= 1;
+          return { status: 503, body: { code: 'registry.unavailable', message: 'down' } };
+        }
+        return answer(url);
+      },
+      '/v1/usage': usageEmpty,
+    });
+    await openPage(domainHref('big'));
+    await within(table()).findByRole('link', { name: 'a24' });
+    await reach();
+    inReach = false;
+    const button = await screen.findByRole('button', { name: 'Try again' });
+    await act(async () => {
+      fireEvent.click(button, { detail: 1 });
+    });
+    const added = await within(table()).findByRole('link', { name: 'a25' });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(document.activeElement).not.toBe(added);
+  });
+
   // Spec: §13.10 — when a page adds rows, the page announces the number of
   // artifacts the table shows to assistive technology.
   it('announces the shown count through a polite live region when a page adds rows', async () => {
