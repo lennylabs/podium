@@ -66,7 +66,7 @@ For `registry.client_version_unsupported`, the MCP server's tool error carries t
 
 A failed `resources/list` or `resources/read` request to the MCP server is answered with a JSON-RPC error in place of a result, because an MCP resource result has no member that marks a failure. The error carries:
 
-- `code`: `-32002` (resource not found) for `registry.not_found`, `-32602` (invalid parameters) for `registry.invalid_argument`, which the MCP server also returns for parameters that do not decode and for a URI outside `podium://artifact/<id>`, and `-32603` (internal error) for every other code.
+- `code`: `-32002` (resource not found) for `registry.not_found`, `-32602` (invalid parameters) for `registry.invalid_argument`, which the MCP server also returns for parameters that do not decode and for a URI that is neither `podium://artifact/<id>` nor `podium://artifact/<id>@layer:<layer-ref>`, and `-32603` (internal error) for every other code.
 - `message`: the envelope's `message`, with control characters removed, invalid UTF-8 replaced, and at most 1024 code points kept, or the code when nothing is left. For `registry.client_version_unsupported` this is the upgrade message.
 - `data`: the envelope, with `code`, `message`, `details`, `retryable`, `suggested_action`, and `trace_id` when the registry set one. A refused `resources/read` also carries the attestation notices in `data.attestation_warning`.
 
