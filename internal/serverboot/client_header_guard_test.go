@@ -18,11 +18,13 @@ var clientHeaderRead = regexp.MustCompile(`\.ParseClientHeader\b|Header\.Get\(\s
 // §7.2.3 client version floor, which reads the name and version to refuse an
 // old client release before authentication. The floor answers the request
 // itself and hands nothing to a later decision, so it feeds none of the
-// inputs §7.2.2 lists.
+// inputs §7.2.2 lists. The floor's client transport reads only whether an
+// outgoing request carries the header, to examine registry answers alone.
 var clientHeaderReaders = map[string]bool{
 	"pkg/registry/server/audit_context.go": true,
 	"pkg/clientfloor/middleware.go":        true,
 	"pkg/clientfloor/policy.go":            true,
+	"pkg/clientfloor/client.go":            true,
 }
 
 // moduleGoFiles enumerates every non-test Go file of the module as a
