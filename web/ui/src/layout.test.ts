@@ -2009,6 +2009,31 @@ describe("attention row", () => {
 // indistinguishable from the domain's own artifacts. jsdom performs no layout,
 // so the cases pin the declarations that reach the elements.
 describe("subdomain tiles", () => {
+  // Spec: §13.10 — the subdomain count follows its label, as the Artifacts
+  // heading's controls follow theirs. The sidebar's count rule pushed it to
+  // the far edge with an automatic margin of its own, which split the row's
+  // free space with the filter's and stranded the figure midway. The sidebar
+  // keeps the far-edge figure on its own rows.
+  it("sets the subdomain count right after its label", () => {
+    const head = document.createElement("div");
+    head.className = "subdomain-tiles";
+    head.innerHTML =
+      '<div class="section-head"><h2 class="label">Subdomains</h2><span class="mono quiet section-count">6</span><div class="filter-field"></div></div>';
+    document.body.appendChild(head);
+    mounted.push(head);
+    const count = head.querySelector(".section-count") as HTMLElement;
+    const filter = head.querySelector(".filter-field") as HTMLElement;
+    expect(window.getComputedStyle(count).marginLeft).not.toBe("auto");
+    expect(window.getComputedStyle(filter).marginLeft).toBe("auto");
+
+    const link = document.createElement("a");
+    link.className = "section-link";
+    link.innerHTML = '<span class="mono section-count">3</span>';
+    document.body.appendChild(link);
+    mounted.push(link);
+    expect(window.getComputedStyle(link.firstElementChild as HTMLElement).marginLeft).toBe("auto");
+  });
+
   // Spec: §13.10 — every domain page draws its subdomains as tiles. Six
   // columns of a phone's content column leave a tile a few characters wide,
   // so below the narrow breakpoint the grid fits tiles of at least 140px,

@@ -6425,7 +6425,7 @@ button.stat-open {
   gap: 9px;
 }
 
-.section-count {
+.section-link .section-count {
   margin-left: auto;
   font-size: 10.5px;
   font-weight: 500;
@@ -8714,8 +8714,14 @@ button.cluster-row-selected:hover {
   max-width: none;
 }
 
+/* The sentinel under the last row takes no space: the observer that watches
+   it reads the next page as it comes within a screen of the viewport. */
+.table-sentinel {
+  height: 1px;
+}
+
 /* What closes the table: how many of the matched artifacts it shows, and the
-   control that reads the next page beside it. */
+   line that states a page read in flight or a failed one beside it. */
 .table-foot {
   display: flex;
   align-items: center;
