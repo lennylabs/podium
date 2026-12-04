@@ -16,7 +16,7 @@ The current release is 0.7.0. The notes in this section describe behavior on `ma
 
 From 0.8.0, `podium-mcp` answers a failed `resources/list` or `resources/read` with a JSON-RPC error, where 0.7.0 put the error envelope in the JSON-RPC `result`, which a host could not read as a resource result.
 
-- The error's `code` is `-32002` for `registry.not_found`, `-32602` for `registry.invalid_argument`, and `-32603` for every other failure. Its `message` is the envelope's message, and its `data` is the envelope. [Error codes](../../reference/error-codes#error-envelope) describes the members.
+- The error's `code` is `-32002` for `registry.not_found`, `-32602` for `registry.invalid_argument`, and `-32603` for every other failure. Its `message` is the envelope's message with control characters removed and at most 1024 code points kept, and its `data` is the envelope. A credential the MCP server cannot obtain, such as a refused device-code sign-in, is `auth.token_expired`, and a registry that cannot be reached is `network.registry_unreachable`. [Error codes](../../reference/error-codes#error-envelope) describes the members.
 - A URI outside `podium://artifact/<id>` is refused with `registry.invalid_argument`, where 0.7.0 used `resources.invalid_argument`, and a registry answer that names no artifact with `registry.not_found`, where 0.7.0 used `resources.not_found`. An MCP client that matched the old strings reads `error.data.code` instead.
 - A successful `resources/read` is unchanged, and its `attestation_warning` stays in the result. A refused read carries the notices in `error.data.attestation_warning`.
 - `tools/call` is unchanged.
