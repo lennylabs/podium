@@ -148,8 +148,9 @@ func TestResources_ReadNotFound(t *testing.T) {
 }
 
 // Spec: §5.0, §4.2 (Layer-qualified references) — resources/read accepts
-// the serving copy's URI and a URI that names a layer in the canonical
-// encoding, and refuses a pin, a malformed qualifier, and an empty part.
+// the serving copy's URI and a URI that names a layer by its layer ID, and
+// refuses a pin, a qualifier that breaks the §4.6 layer ID rule (a
+// percent-encoded one and the reserved ID included), and an empty part.
 func TestArtifactFromResourceURI(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -159,7 +160,10 @@ func TestArtifactFromResourceURI(t *testing.T) {
 		{"podium://artifact/finance/close/checklist", "finance/close/checklist", "", true},
 		{"podium://artifact/x", "x", "", true},
 		{"podium://artifact/finance/ap/pay-invoice@layer:team-finance", "finance/ap/pay-invoice", "team-finance", true},
-		{"podium://artifact/finance/ap/pay-invoice@layer:acme%2Flegal%20team", "finance/ap/pay-invoice", "acme/legal team", true},
+		{"podium://artifact/finance/ap/pay-invoice@layer:acme.legal_2", "finance/ap/pay-invoice", "acme.legal_2", true},
+		{"podium://artifact/finance/ap/pay-invoice@layer:acme%2Flegal%20team", "", "", false},
+		{"podium://artifact/x@layer:Team", "", "", false},
+		{"podium://artifact/x@layer:overlay", "", "", false},
 		{"podium://artifact/x@layer:team%2ffinance", "", "", false},
 		{"podium://artifact/x@layer:team%2Dfinance", "", "", false},
 		{"podium://artifact/x@1.0.0", "", "", false},

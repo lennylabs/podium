@@ -1,55 +1,48 @@
-// The canonical layer-ref encoding the artifact address writes its layer in.
-// The cases read the vector file the registry's own encoding is tested
-// against (TestLayerRefVectors in pkg/version), so the address the UI writes
-// for a layer is the layer-ref every other surface writes for it, and an
-// address the UI accepts names the layer the registry would read.
+// The layer-ref the artifact address writes its layer in, which is the layer
+// ID as it is under the §4.6 layer ID rule. The cases read the vector file the
+// registry's own parser is tested against (TestLayerRefVectors in
+// pkg/version), so an address the UI accepts names the layer the registry
+// would read.
 //
-// Spec: §4.2 (Layer-qualified references), §13.10
+// Spec: §4.2 (Layer-qualified references), §4.6 (Layer IDs), §13.10
 
 import { describe, expect, it } from 'vitest';
 
 import vectors from '../../../pkg/version/testdata/layer_ref_vectors.json?raw';
-import { decodeLayerRef, encodeLayerRef } from './layerref';
+import { encodeLayerRef, parseLayerRef, validLayerID } from './layerref';
 
 interface Vectors {
-  encode: { raw: string; ref: string }[];
+  valid: string[];
   refuse: string[];
-  not_text: string[];
 }
 
 const shared = JSON.parse(vectors) as Vectors;
 
-describe('the layer-ref encoding', () => {
+describe('the layer-ref', () => {
   it('reads a vector file that holds every list', () => {
-    expect(shared.encode.length).toBeGreaterThan(0);
+    expect(shared.valid.length).toBeGreaterThan(0);
     expect(shared.refuse.length).toBeGreaterThan(0);
-    expect(shared.not_text.length).toBeGreaterThan(0);
   });
 
-  it.each(shared.encode)('encodes $raw as the registry does', ({ raw, ref }) => {
-    expect(encodeLayerRef(raw)).toBe(ref);
+  it.each(shared.valid)('accepts %j and writes it as it is', (ref) => {
+    expect(parseLayerRef(ref)).toBe(ref);
+    expect(validLayerID(ref)).toBe(true);
+    expect(encodeLayerRef(ref)).toBe(ref);
   });
 
-  it.each(shared.encode.filter((c) => c.raw !== ''))('decodes $ref back to its layer ID', ({ raw, ref }) => {
-    expect(decodeLayerRef(ref)).toBe(raw);
+  it.each(shared.refuse)('refuses %j, which breaks the layer ID rule', (ref) => {
+    expect(parseLayerRef(ref)).toBeNull();
+    expect(validLayerID(ref)).toBe(false);
   });
 
-  it.each(shared.refuse)('refuses %j, which is not in the canonical encoding', (ref) => {
-    expect(decodeLayerRef(ref)).toBeNull();
-  });
-
-  // The registry decodes these to bytes that are not UTF-8. A layer ID is
-  // text, so no layer has such an ID, and the UI cannot send one either.
-  it.each(shared.not_text)('refuses %j, whose bytes are not UTF-8', (ref) => {
-    expect(decodeLayerRef(ref)).toBeNull();
-  });
-
-  // encodeURIComponent leaves these unescaped, so an address written with it
-  // names a layer-ref no other surface writes for the same layer.
-  it('escapes the characters encodeURIComponent leaves as they are', () => {
-    for (const ch of ["!", "'", '(', ')', '*']) {
-      expect(encodeURIComponent(ch)).toBe(ch);
-      expect(encodeLayerRef(ch)).toMatch(/^%[0-9A-F]{2}$/);
+  // An ID the rule refuses can still reach a href from a stale value; the
+  // encoder escapes it so no raw control character enters an address, and the
+  // escaped text parses as no layer.
+  it('escapes an ID that breaks the rule', () => {
+    for (const id of ['team finance', 'a\nb', "it's (new)*!"]) {
+      const ref = encodeLayerRef(id);
+      expect(ref).not.toMatch(/[\s'()*!]/);
+      expect(parseLayerRef(ref)).toBeNull();
     }
   });
 });

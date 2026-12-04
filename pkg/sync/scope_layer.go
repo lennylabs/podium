@@ -24,9 +24,9 @@ func (e *ScopeError) Error() string { return e.Err.Error() }
 func (e *ScopeError) Unwrap() error { return e.Err }
 
 // SplitIncludePattern splits a §7.5.1 include pattern into its glob and the
-// raw layer ID its qualifier names, empty for an unqualified pattern. A
-// pattern that holds @ other than as one canonical qualifier at its end is
-// refused.
+// layer ID its qualifier names, empty for an unqualified pattern. A pattern
+// that holds @ other than as one qualifier at its end, or whose qualifier
+// breaks the §4.6 layer ID rule, is refused.
 //
 // Spec: §7.5.1 (Layer-qualified includes), §4.2 (Layer-qualified
 // references)
@@ -38,7 +38,7 @@ func SplitIncludePattern(pattern string) (glob, layerID string, err error) {
 	if !strings.HasPrefix(rest, version.LayerQualifier) {
 		return "", "", fmt.Errorf("config.invalid: include %q: the text after @ must be a layer qualifier, layer:<layer-ref>", pattern)
 	}
-	layerID, err = version.DecodeLayerRef(strings.TrimPrefix(rest, version.LayerQualifier))
+	layerID, err = version.ParseLayerRef(strings.TrimPrefix(rest, version.LayerQualifier))
 	if err != nil || glob == "" {
 		return "", "", fmt.Errorf("config.invalid: include %q: %v", pattern, refOrEmpty(err))
 	}

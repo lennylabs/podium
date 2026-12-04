@@ -339,7 +339,7 @@ describe("routeTitle", () => {
 });
 
 // The artifact address names a layer's copy with the §4.2 qualifier and the
-// layer's canonical layer-ref. Each literal `@` opens a part, so the parser
+// layer's layer-ref, which is the layer ID as it is under the §4.6 rule. Each literal `@` opens a part, so the parser
 // splits at every one, and a malformed address opens the catalog rather than
 // a page that reads something the address does not say.
 //
@@ -352,8 +352,8 @@ describe("the layer-qualified artifact address", () => {
     ["finance%2Fap%2Fpay-invoice@1.2.0", { version: "1.2.0", layer: "" }],
     ["finance%2Fap%2Fpay-invoice@layer:team-finance", { version: "", layer: "team-finance" }],
     ["finance%2Fap%2Fpay-invoice@layer:team-finance@1.2.0", { version: "1.2.0", layer: "team-finance" }],
-    ["finance%2Fap%2Fpay-invoice@layer:team%20finance@1.x", { version: "1.x", layer: "team finance" }],
-    ["finance%2Fap%2Fpay-invoice@layer:acme%2Flegal@sha256%3A9f", { version: "sha256:9f", layer: "acme/legal" }],
+    ["finance%2Fap%2Fpay-invoice@layer:acme.legal@1.x", { version: "1.x", layer: "acme.legal" }],
+    ["finance%2Fap%2Fpay-invoice@layer:team_finance@sha256%3A9f", { version: "sha256:9f", layer: "team_finance" }],
     // The qualifier is lowercase only, so `Layer:` opens a version part.
     ["finance%2Fap%2Fpay-invoice@Layer:x", { version: "Layer:x", layer: "" }],
   ])("reads #/artifact/%s", (tail, want) => {
@@ -368,12 +368,13 @@ describe("the layer-qualified artifact address", () => {
     expect(artifactHref(id, { version: "1.2.0" })).toBe("#/artifact/finance%2Fap%2Fpay-invoice@1.2.0");
   });
 
-  // The layer is written as its layer-ref rather than through
-  // encodeURIComponent, which leaves `!'()*` as they are.
-  it("writes the layer in the canonical encoding", () => {
-    expect(artifactHref(id, { layer: "it's (new)*!" })).toBe(
-      "#/artifact/finance%2Fap%2Fpay-invoice@layer:it%27s%20%28new%29%2A%21",
-    );
+  // A layer ID is its own layer-ref. An ID the rule refuses is escaped, so
+  // the address carries none of its characters raw and opens no layer.
+  it("writes the layer ID as it is and escapes an ID the rule refuses", () => {
+    expect(artifactHref(id, { layer: "acme.legal_2" })).toBe("#/artifact/finance%2Fap%2Fpay-invoice@layer:acme.legal_2");
+    const refused = artifactHref(id, { layer: "it's (new)*!" });
+    expect(refused).toBe("#/artifact/finance%2Fap%2Fpay-invoice@layer:it%27s%20%28new%29%2A%21");
+    expect(parseRoute(refused)).toBeNull();
   });
 
   // Spec: §13.10 (Artifact viewer). The page address names the open tab
@@ -401,15 +402,9 @@ describe("the layer-qualified artifact address", () => {
       layer: "team-finance",
       tab: "source",
     });
-    // The layer-ref encoding escapes `?` and `=`, so a layer whose ID holds a
-    // tab mark round-trips as that layer and opens no tab.
-    expect(parseRoute(artifactHref(id, { layer: "a?tab=attestations", tab: "frontmatter" }))).toEqual({
-      name: "artifact",
-      id,
-      version: "",
-      layer: "a?tab=attestations",
-      tab: "frontmatter",
-    });
+    // A layer ID cannot hold `?` or `=`, and the encoder escapes them in an
+    // ID the rule refuses, so such a value opens no layer and no tab.
+    expect(parseRoute(artifactHref(id, { layer: "a?tab=attestations", tab: "frontmatter" }))).toBeNull();
     // The open tab is not part of the surface key, so a tab move under a
     // named layer does not enter another surface.
     expect(routeKey(parseRoute(artifactHref(id, { layer: "team-finance", tab: "attestations" }))!)).toBe(
@@ -426,11 +421,10 @@ describe("the layer-qualified artifact address", () => {
   });
 
   it.each([
-    ["a@b:c/d e!'()*", "x@y:z/w v!'()*", "1.0.0@x:y"],
-    ["platform/ci/deploy", "acme/legal", ""],
-    ["finance/ap/pay-invoice", "café 日本 🚀", "sha256:9f"],
-    ["x", "100%", "^1.2"],
-    ["x", "layer:inner@ok", ""],
+    ["a@b:c/d e!'()*", "team-finance", "1.0.0@x:y"],
+    ["platform/ci/deploy", "acme.legal", ""],
+    ["finance/ap/pay-invoice", "team_finance.v2", "sha256:9f"],
+    ["x", "0", "^1.2"],
     ["x", "", "1.0.0"],
   ])("round-trips the ID %j in the layer %j at the version %j", (rawID, layer, version) => {
     expect(parseRoute(artifactHref(rawID, { version, layer }))).toEqual({
@@ -451,6 +445,10 @@ describe("the layer-qualified artifact address", () => {
     ["an empty version part after the layer", "x@layer:a@"],
     ["an empty layer part", "x@layer:"],
     ["a layer with a lowercase escape", "x@layer:acme%2flegal"],
+    ["a percent-encoded layer", "x@layer:team%20finance"],
+    ["a layer with an uppercase letter", "x@layer:Team-Finance"],
+    ["a layer with a tilde", "x@layer:a~b"],
+    ["the reserved layer ID", "x@layer:overlay"],
     ["a layer that escapes an unreserved byte", "x@layer:team%2Dfinance"],
     ["a layer with a truncated escape", "x@layer:team%2"],
     ["a layer with a reserved byte unescaped", "x@layer:it's"],
@@ -477,10 +475,11 @@ describe("the layer-qualified artifact address", () => {
   it("reads and writes the copy of a usage address", () => {
     const id = "finance/ap/pay-invoice";
     expect(usageHref(id, "org-defaults")).toBe("#/usage/finance%2Fap%2Fpay-invoice@layer:org-defaults");
-    expect(usageHref(id, "a b")).toBe("#/usage/finance%2Fap%2Fpay-invoice@layer:a%20b");
+    expect(usageHref(id, "acme.legal")).toBe("#/usage/finance%2Fap%2Fpay-invoice@layer:acme.legal");
     expect(usageHref(id)).toBe("#/usage/finance%2Fap%2Fpay-invoice");
     expect(usageHref("", "org-defaults")).toBe("#/usage");
-    expect(parseRoute(usageHref(id, "a b"))).toEqual({ name: "usage", query: id, copy: "a b" });
+    expect(parseRoute(usageHref(id, "acme.legal"))).toEqual({ name: "usage", query: id, copy: "acme.legal" });
+    expect(parseRoute(usageHref(id, "a b"))).toEqual({ name: "usage", query: id, copy: "" });
     expect(parseRoute(usageHref("x@y", "l"))).toEqual({ name: "usage", query: "x@y", copy: "l" });
     expect(parseRoute(usageHref(id))).toEqual({ name: "usage", query: id, copy: "" });
     // A layer part that is no canonical layer-ref names no copy.
