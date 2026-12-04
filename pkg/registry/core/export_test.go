@@ -33,7 +33,7 @@ func UsagePendingNames(u *UsageCounter) (clients, harnesses int) {
 // admitted row. A load result carries no tags member, so the admission tests
 // read through this export the tags a reader of the admitted row sees.
 func AdmittedTags(ctx context.Context, r *Registry, rec store.ManifestRecord) ([]string, error) {
-	served, err := r.admit(ctx, rec)
+	served, _, err := r.admit(ctx, rec)
 	if err != nil {
 		return nil, err
 	}

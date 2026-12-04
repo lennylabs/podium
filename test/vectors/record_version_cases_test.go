@@ -1,13 +1,18 @@
 package vectors_test
 
 import (
+	"strings"
+
 	"github.com/lennylabs/podium/pkg/version"
 )
 
-// v3 returns rec as a version 3 record that frames layer.
+// v3 returns rec as a version 3 record that frames layer and the content
+// digest of the stored package rule names. Apply it before the resources, so
+// the resource helpers fill the resource digest map.
 func v3(rec version.DeliveryRecord, layer string) version.DeliveryRecord {
 	rec.RecordVersion = version.DeliveryRecordV3
 	rec.Layer = layer
+	rec.ContentDigest = digest384("stored package " + strings.TrimPrefix(rec.ID, "acme/"))
 	return rec
 }
 

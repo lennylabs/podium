@@ -420,7 +420,8 @@ func servedLayer(members map[string]json.RawMessage) (string, error) {
 }
 
 // restoreManifestDocument follows a manifest_body_url, checks the fetched
-// document against the link's content hash (§4.7.10 step 6), and completes
+// document against the link's content hash and, in a version 3 response, its
+// content digest (§4.7.10 step 6), and completes
 // the record with the document and the body manifest.ManifestBodyOf derives
 // from it. A no-op when the document arrived inline.
 //
@@ -434,7 +435,7 @@ func (f serverFetcher) restoreManifestDocument(ctx context.Context, served *vers
 	if err != nil {
 		return fmt.Errorf("fetch manifest body: %w", err)
 	}
-	if err := version.CheckLinked(doc, link.ContentHash); err != nil {
+	if err := version.CheckLinked(doc, link.ContentHash, link.ContentDigest); err != nil {
 		return fmt.Errorf("materialize.content_hash_mismatch: manifest body: %w", err)
 	}
 	body, err := manifest.ManifestBodyOf(doc)
@@ -449,7 +450,8 @@ func (f serverFetcher) restoreManifestDocument(ctx context.Context, served *vers
 
 // fetchLargeResources returns the inline bodies together with each §7.2
 // large resource fetched from its presigned URL and checked against the
-// link's content hash (§4.7.10 step 6), so the materialized package is
+// link's content hash and, in a version 3 response, its content digest
+// (§4.7.10 step 6), so the materialized package is
 // complete on disk. Paths are fetched in sorted order.
 func (f serverFetcher) fetchLargeResources(ctx context.Context, served version.Served) (map[string][]byte, error) {
 	resources := make(map[string][]byte, len(served.Inline)+len(served.Links))
@@ -467,7 +469,7 @@ func (f serverFetcher) fetchLargeResources(ctx context.Context, served version.S
 		if err != nil {
 			return nil, fmt.Errorf("fetch resource %q: %w", path, err)
 		}
-		if err := version.CheckLinked(body, link.ContentHash); err != nil {
+		if err := version.CheckLinked(body, link.ContentHash, link.ContentDigest); err != nil {
 			return nil, fmt.Errorf("materialize.content_hash_mismatch: large resource %s: %w", path, err)
 		}
 		resources[path] = body

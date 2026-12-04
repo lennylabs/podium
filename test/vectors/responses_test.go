@@ -33,12 +33,14 @@ const revision = "2025-06-01T12:34:56.789012Z"
 const epoch = "1970-01-01T00:00:00.000000Z"
 
 // link is one large-resource or manifest_body_url link of a load_artifact
-// body and the bytes its presigned URL serves.
+// body and the bytes its presigned URL serves. digest is the link's
+// content_digest, which a version 3 body serves and an empty value omits.
 type link struct {
-	url   string
-	hash  string
-	body  string
-	extra object
+	url    string
+	hash   string
+	digest string
+	body   string
+	extra  object
 }
 
 // loadSpec is the wire form of one load_artifact body. rec is the record the
@@ -76,21 +78,37 @@ func rule(name string) version.DeliveryRecord {
 }
 
 // withInline returns a spec whose resources member serves bodies as text,
-// with the record's resource map holding each body's digest.
+// with the record's resource map holding each body's digest and, for a
+// version 3 record, its resource digest map each body's SHA-384 digest.
 func withInline(rec version.DeliveryRecord, bodies map[string]string) loadSpec {
 	rec.Resources = map[string]string{}
+	v3 := rec.RecordVersion == version.DeliveryRecordV3
+	if v3 {
+		rec.ResourceDigests = map[string]string{}
+	}
 	for path, body := range bodies {
 		rec.Resources[path] = digest(body)
+		if v3 {
+			rec.ResourceDigests[path] = digest384(body)
+		}
 	}
 	return loadSpec{rec: rec, inline: bodies}
 }
 
 // withLinks returns a spec whose large_resources member serves links, with
-// the record's resource map holding each link's content_hash.
+// the record's resource map holding each link's content_hash and, for a
+// version 3 record, its resource digest map each link's content_digest.
 func withLinks(rec version.DeliveryRecord, links map[string]link) loadSpec {
 	rec.Resources = map[string]string{}
+	v3 := rec.RecordVersion == version.DeliveryRecordV3
+	if v3 {
+		rec.ResourceDigests = map[string]string{}
+	}
 	for path, l := range links {
 		rec.Resources[path] = l.hash
+		if v3 {
+			rec.ResourceDigests[path] = l.digest
+		}
 	}
 	return loadSpec{rec: rec, links: links}
 }
@@ -109,6 +127,9 @@ func (s loadSpec) object(t testing.TB) object {
 		o = o.set("delivery_record", "3")
 		if r.Layer != "" {
 			o = o.set("layer", str(r.Layer))
+		}
+		if r.ContentDigest != "" {
+			o = o.set("content_digest", str(r.ContentDigest))
 		}
 	}
 	o = s.manifestMembers(o)
@@ -151,11 +172,15 @@ func (s loadSpec) manifestMembers(o object) object {
 }
 
 // object encodes a link with the size and content_type members the registry
-// serves beside the two the procedure reads, followed by the case's extras.
+// serves beside the ones the procedure reads, followed by the case's extras.
 func (l link) object() string {
 	o := object{}.
 		set("presigned_url", str(l.url)).
-		set("content_hash", str(l.hash)).
+		set("content_hash", str(l.hash))
+	if l.digest != "" {
+		o = o.set("content_digest", str(l.digest))
+	}
+	o = o.
 		set("size", strconv.Itoa(len(l.body))).
 		set("content_type", str("application/octet-stream"))
 	return append(o, l.extra...).String()
@@ -184,7 +209,7 @@ func (s loadSpec) fetched() map[string]string {
 
 // responseVectors builds the responses section and checks each case.
 func responseVectors(t *testing.T) []responseVector {
-	cases := append(append(okResponseCases(), recordVersionCases()...), refusedResponseCases()...)
+	cases := append(append(append(okResponseCases(), recordVersionCases()...), digestCases()...), refusedResponseCases()...)
 	out := make([]responseVector, 0, len(cases))
 	names := make([]string, 0, len(cases))
 	for _, c := range cases {
@@ -238,7 +263,7 @@ func verifyResponse(body []byte, fetched map[string]string) (version.DeliveryRec
 		if err != nil {
 			return version.DeliveryRecord{}, "", err
 		}
-		if err := version.CheckLinked(doc, l.ContentHash); err != nil {
+		if err := version.CheckLinked(doc, l.ContentHash, l.ContentDigest); err != nil {
 			return version.DeliveryRecord{}, "", fmt.Errorf("resource %q: %w", path, err)
 		}
 	}
@@ -255,7 +280,7 @@ func placeManifest(s *version.Served, fetched map[string]string) error {
 	if err != nil {
 		return err
 	}
-	if err := version.CheckLinked(doc, s.ManifestLink.ContentHash); err != nil {
+	if err := version.CheckLinked(doc, s.ManifestLink.ContentHash, s.ManifestLink.ContentDigest); err != nil {
 		return fmt.Errorf("manifest document: %w", err)
 	}
 	body, err := manifest.ManifestBodyOf(doc)

@@ -45,37 +45,52 @@ type batchCase struct {
 }
 
 // ref is one batch reference: its path, the content hash the entry frames for
-// it, and its encoded object.
+// it, and its encoded object. dig is the content digest a version 3 entry
+// serves and frames for it; okEntry adds it to the object of a version 3
+// entry's reference, and a version 2 entry ignores it.
 type ref struct {
 	path, hash string
 	obj        object
+	dig        string
 }
 
 // inlineRef is a text inline reference carrying its body's digest.
 func inlineRef(path, body string) ref {
 	return ref{path, digest(body), object{}.set("path", str(path)).
-		set("content_hash", str(digest(body))).set("inline", str(body))}
+		set("content_hash", str(digest(body))).set("inline", str(body)), digest384(body)}
 }
 
 // base64Ref is an inline reference carrying its body as base64.
 func base64Ref(path, body string) ref {
 	return ref{path, digest(body), object{}.set("path", str(path)).set("content_hash", str(digest(body))).
-		set("inline", str(b64([]byte(body)))).set("inline_base64", "true")}
+		set("inline", str(b64([]byte(body)))).set("inline_base64", "true"), digest384(body)}
 }
 
 // linkRef is a presigned reference.
 func linkRef(path, hash string) ref {
 	return ref{path, hash, object{}.set("path", str(path)).
-		set("presigned_url", str(objectURL(path))).set("content_hash", str(hash))}
+		set("presigned_url", str(objectURL(path))).set("content_hash", str(hash)), ""}
 }
 
-// okEntry returns an entry whose record frames each reference's content hash.
+// okEntry returns an entry whose record frames each reference's content hash
+// and, for a version 3 record, each reference's content digest, which the
+// reference object then serves.
 func okEntry(rec version.DeliveryRecord, refs ...ref) entrySpec {
 	rec.Resources = map[string]string{}
+	v3 := rec.RecordVersion == version.DeliveryRecordV3
+	if v3 {
+		rec.ResourceDigests = map[string]string{}
+	}
 	objs := make([]object, len(refs))
 	for i, r := range refs {
 		rec.Resources[r.path] = r.hash
 		objs[i] = r.obj
+		if v3 {
+			rec.ResourceDigests[r.path] = r.dig
+			if r.dig != "" {
+				objs[i] = r.obj.set("content_digest", str(r.dig))
+			}
+		}
 	}
 	return entrySpec{rec: rec, refs: objs}
 }
@@ -93,7 +108,7 @@ func (e entrySpec) object(t testing.TB) object {
 	}
 	for _, m := range []struct{ name, value string }{
 		{"type", r.Type}, {"version", r.Version}, {"content_hash", r.ContentHash},
-		{"sensitivity", r.Sensitivity}, {"manifest_body", r.ManifestBody},
+		{"content_digest", r.ContentDigest}, {"sensitivity", r.Sensitivity}, {"manifest_body", r.ManifestBody},
 		{"frontmatter", r.Frontmatter}, {"skill_raw", r.SkillRaw},
 	} {
 		if m.value != "" {

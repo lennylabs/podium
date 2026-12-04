@@ -5,6 +5,7 @@ package version
 
 import (
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -366,18 +367,41 @@ func less(a, b Pin) bool {
 // frontmatter, so no stored artifact carries a zero-byte SKILL.md.
 func CanonicalContentHash(artifactBytes, skillBytes []byte, resources map[string][]byte) string {
 	h := sha256.New()
-	WriteFramed(h, artifactBytes)
-	WriteFramed(h, skillBytes)
+	WriteCanonicalSerialization(h, artifactBytes, skillBytes, resources)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// CanonicalDigests returns the §4.7.6 content hash and the §4.7.10 content
+// digest of one artifact from a single pass over its canonical serialization:
+// "sha256:" followed by the SHA-256 digest and "sha384:" followed by the
+// SHA-384 digest, both in lowercase hexadecimal. The registry's stored-row
+// admission compares the first with the stored content hash and serves the
+// second in a version 3 delivery record, so both come from the bytes it read
+// once.
+// Spec: §4.7.6, §4.7.10
+func CanonicalDigests(artifactBytes, skillBytes []byte, resources map[string][]byte) (contentHash, contentDigest string) {
+	h256, h384 := sha256.New(), sha512.New384()
+	WriteCanonicalSerialization(io.MultiWriter(h256, h384), artifactBytes, skillBytes, resources)
+	return "sha256:" + hex.EncodeToString(h256.Sum(nil)), "sha384:" + hex.EncodeToString(h384.Sum(nil))
+}
+
+// WriteCanonicalSerialization writes the §4.7.6 canonical serialization of one
+// artifact to w: the framed manifest bytes, the framed SKILL.md bytes, and
+// each bundled resource's framed path and framed body in ascending byte-wise
+// path order.
+// Spec: §4.7.6
+func WriteCanonicalSerialization(w io.Writer, artifactBytes, skillBytes []byte, resources map[string][]byte) {
+	WriteFramed(w, artifactBytes)
+	WriteFramed(w, skillBytes)
 	keys := make([]string, 0, len(resources))
 	for k := range resources {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		WriteFramed(h, []byte(k))
-		WriteFramed(h, resources[k])
+		WriteFramed(w, []byte(k))
+		WriteFramed(w, resources[k])
 	}
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 // WriteFramed writes v's length as an unsigned 64-bit big-endian integer
@@ -393,8 +417,9 @@ func WriteFramed(w io.Writer, v []byte) {
 }
 
 // The §4.7.10 delivery record versions. A record of version 3 frames the
-// serving layer, and a record of version 2 frames none. A client selects the
-// version per request (§7.2 Delivery record version).
+// serving layer and the SHA-384 digests and is hashed with SHA-384, and a
+// record of version 2 frames neither and is hashed with SHA-256. A client
+// selects the version per request (§7.2 Delivery record version).
 const (
 	DeliveryRecordV2 = 2
 	DeliveryRecordV3 = 3
@@ -414,8 +439,9 @@ const (
 // zero-length ARTIFACT.md.
 type DeliveryRecord struct {
 	// RecordVersion is the record version the response carries:
-	// DeliveryRecordV3 frames Layer, and every other value, the zero value
-	// included, is a version 2 record, which frames no layer.
+	// DeliveryRecordV3 frames Layer, ContentDigest, and ResourceDigests, and
+	// every other value, the zero value included, is a version 2 record,
+	// which frames none of them.
 	RecordVersion int
 	// ID is the canonical artifact ID the response carries.
 	ID string
@@ -430,6 +456,10 @@ type DeliveryRecord struct {
 	// ContentHash is the §4.7.6 content hash of the stored artifact the
 	// response was composed from, as served.
 	ContentHash string
+	// ContentDigest is the content digest a version 3 record frames after
+	// ContentHash: "sha384:" followed by the lowercase hexadecimal SHA-384
+	// digest of the same §4.7.6 canonical serialization, as served.
+	ContentDigest string
 	// Sensitivity is the served sensitivity value.
 	Sensitivity string
 	// ArtifactRevision is the §4.7.10 ingest time of the served version in
@@ -441,37 +471,55 @@ type DeliveryRecord struct {
 	ManifestBody string
 	// SkillRaw is the served SKILL.md, empty when the artifact has none.
 	SkillRaw string
-	// Resources maps each bundled resource's path to its content hash.
+	// Resources maps each bundled resource's path to its content hash, the
+	// "sha256:" value of its body.
 	Resources map[string]string
+	// ResourceDigests maps each bundled resource's path to its resource
+	// content digest, the "sha384:" value of its body, which a version 3
+	// record frames after the path's content hash. A path absent from it
+	// frames a zero-length value.
+	ResourceDigests map[string]string
 }
 
-// DeliveryHash returns the §4.7.10 delivery hash of rec as "sha256:<hex>":
-// the SHA-256 digest over the framed tag of the record version, the framed ID,
-// for a version 3 record the framed layer, the framed version, type, content
-// hash, sensitivity, and ingest time, the framed ARTIFACT.md document, manifest
+// DeliveryHash returns the §4.7.10 delivery hash of rec. A version 2 record
+// is "sha256:<hex>", the SHA-256 digest over the framed tag
+// "podium/delivery-record/2", the framed ID, version, type, content hash,
+// sensitivity, and ingest time, the framed ARTIFACT.md document, manifest
 // body, and SKILL.md, and then each bundled resource's framed path and framed
-// content hash in ascending path order. An absent SKILL.md frames a
-// zero-length value.
+// content hash in ascending byte-wise path order. A version 3 record is
+// "sha384:<hex>", the SHA-384 digest over the framed tag
+// "podium/delivery-record/3", the framed ID, layer, version, type, content
+// hash, content digest, sensitivity, and ingest time, the same three
+// documents, and then each bundled resource's framed path, framed content
+// hash, and framed resource content digest in the same order. An absent
+// SKILL.md frames a zero-length value.
 //
 // The delivery digest and the §4.7.6 content hash use the same framing and the
 // same hex encoding, and both are signed under the same registry-managed key,
 // so a stream that framed to the bytes of a stored package would give one
-// digest two meanings. Equal framed streams frame the same number of values,
-// and a §4.7.6 stream frames an even count. A version 3 stream frames eleven
-// scalar values plus two per resource, an odd count, so no version 3 stream
-// reproduces one. The untagged version 2 stream frames nine scalar values plus
-// two per resource, also an odd count. The tagged version 2 stream frames an
-// even count and reproduces only the content hash of a package whose
-// ARTIFACT.md bytes equal the tag. Ingest refuses that package, because the tag
-// carries no frontmatter and manifest.ParseArtifact returns
-// manifest.ErrNoFrontmatter, so no stored version has that content hash. The
-// two record versions start with different tags, so a record of one version
-// never reproduces the digest of a record of the other.
+// signature two meanings. Two arguments keep them apart.
 //
-// Resources contribute their content hash rather than their body so that
-// composing the digest reads nothing from object storage on each load. The
-// consumer checks every resource body it fetches or decodes against the hash
-// the verified record carries, which binds the body to the attestation.
+// A version 3 delivery hash is a SHA-384 digest, and the §4.7.9 envelope signs
+// the decoded digest, so its signed message is 48 bytes against the 32 bytes
+// of a content-hash signature, and a signature over one never verifies for the
+// other.
+//
+// A version 2 stream is hashed with SHA-256, as the content hash is. Equal
+// framed streams frame the same number of values, and a §4.7.6 stream frames
+// an even count. The tagged version 2 stream frames an even count too, and it
+// reproduces only the content hash of a package whose ARTIFACT.md bytes equal
+// the tag. Ingest refuses that package, because the tag carries no frontmatter
+// and manifest.ParseArtifact returns manifest.ErrNoFrontmatter, so no stored
+// version has that content hash. The same tag argument also separates a
+// version 3 stream from a §4.7.6 stream on its own, which matters once a
+// SHA-384 value is signed for stored content as well. The two record versions
+// start with different tags and use different digests, so a record of one
+// version never reproduces the digest of a record of the other.
+//
+// Resources contribute their content hash, and in version 3 their resource
+// content digest, rather than their body. The consumer checks every resource
+// body it fetches or decodes against the values the verified record carries,
+// which binds the body to the attestation.
 //
 // The lifecycle fields are absent from the record: the digest must not depend
 // on when the record is read, so the single-load path, the batch path, and
@@ -480,28 +528,60 @@ type DeliveryRecord struct {
 //
 // Spec: §4.7.10
 func DeliveryHash(rec DeliveryRecord) string {
-	h := sha256.New()
-	head := []string{deliveryRecordTagV2, rec.ID}
 	if rec.RecordVersion == DeliveryRecordV3 {
-		head = []string{deliveryRecordTagV3, rec.ID, rec.Layer}
+		return deliveryHashV3(rec)
 	}
-	for _, v := range append(head,
+	h := sha256.New()
+	for _, v := range []string{
+		deliveryRecordTagV2, rec.ID,
 		rec.Version, rec.Type, rec.ContentHash, rec.Sensitivity,
 		rec.ArtifactRevision,
 		rec.Frontmatter, rec.ManifestBody, rec.SkillRaw,
-	) {
+	} {
 		WriteFramed(h, []byte(v))
 	}
-	paths := make([]string, 0, len(rec.Resources))
-	for p := range rec.Resources {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	for _, p := range paths {
+	for _, p := range sortedPaths(rec.Resources, nil) {
 		WriteFramed(h, []byte(p))
 		WriteFramed(h, []byte(rec.Resources[p]))
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// deliveryHashV3 is DeliveryHash for a version 3 record. A path that only one
+// of the two resource maps names frames a zero-length value for the other, so
+// a consumer that dropped a digest cannot reproduce the registry's hash.
+func deliveryHashV3(rec DeliveryRecord) string {
+	h := sha512.New384()
+	for _, v := range []string{
+		deliveryRecordTagV3, rec.ID, rec.Layer,
+		rec.Version, rec.Type, rec.ContentHash, rec.ContentDigest, rec.Sensitivity,
+		rec.ArtifactRevision,
+		rec.Frontmatter, rec.ManifestBody, rec.SkillRaw,
+	} {
+		WriteFramed(h, []byte(v))
+	}
+	for _, p := range sortedPaths(rec.Resources, rec.ResourceDigests) {
+		WriteFramed(h, []byte(p))
+		WriteFramed(h, []byte(rec.Resources[p]))
+		WriteFramed(h, []byte(rec.ResourceDigests[p]))
+	}
+	return "sha384:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// sortedPaths returns the union of the keys of a and b in ascending byte-wise
+// order, which sort.Strings gives for Go strings.
+func sortedPaths(a, b map[string]string) []string {
+	paths := make([]string, 0, len(a))
+	for p := range a {
+		paths = append(paths, p)
+	}
+	for p := range b {
+		if _, ok := a[p]; !ok {
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 // artifactRevisionLayout is the §7.2.1 control-plane timestamp layout: RFC 3339

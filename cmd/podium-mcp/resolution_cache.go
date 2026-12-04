@@ -1089,6 +1089,7 @@ func (s *mcpServer) loadCopyFromCache(contentHash, layerRef, idHint, deliveryHas
 		Layer:             d.Layer,
 		ID:                idHint,
 		ContentHash:       contentHash,
+		ContentDigest:     d.ContentDigest,
 		Frontmatter:       d.Frontmatter,
 		ManifestBody:      d.Body,
 		Sensitivity:       d.Sensitivity,
@@ -1163,9 +1164,17 @@ func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 	// Spec: §6.5 — the layer file holds the layer a version 3 record
 	// frames; the layer member of a version 2 answer depends on the caller
 	// and is never read from the directory.
-	layer := ""
+	layer, contentDigest := "", ""
 	if recordVersion == version.DeliveryRecordV3 {
-		layer = required["layer"]
+		layer, contentDigest = required["layer"], required["content_digest"]
+		// Spec: §4.7.10, §6.5 — every version 3 record the registry serves
+		// carries a content digest. A record without one was cached by a
+		// build that framed version 3 with SHA-256, and its delivery check
+		// would refuse it with materialize.content_hash_mismatch; a miss
+		// fetches the record again instead.
+		if contentDigest == "" {
+			return deliveryFiles{}, errors.New("version 3 delivery record carries no content digest")
+		}
 	}
 	return deliveryFiles{
 		RecordVersion:     recordVersion,
@@ -1179,6 +1188,7 @@ func readDeliveryFiles(dir, id string) (deliveryFiles, error) {
 		Version:           required["version"],
 		Type:              required["type"],
 		Attestations:      required["attestations"],
+		ContentDigest:     contentDigest,
 	}, nil
 }
 
