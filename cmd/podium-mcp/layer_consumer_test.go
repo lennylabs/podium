@@ -583,8 +583,10 @@ func TestQualifiedRevalidation(t *testing.T) {
 	if heads < 4 {
 		t.Errorf("HEAD revalidations = %d, want one per repeated load", heads)
 	}
-	if got := argLayer(map[string]any{"layer": 7}); got != "7" {
-		t.Errorf("argLayer(7) = %q", got)
+	// A layer argument that is not a string reads as empty; the load
+	// refuses it before any caller reads it (checkLayerArg).
+	if got := argLayer(map[string]any{"layer": 7}); got != "" {
+		t.Errorf("argLayer(7) = %q, want empty", got)
 	}
 }
 
