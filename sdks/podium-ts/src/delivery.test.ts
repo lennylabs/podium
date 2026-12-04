@@ -96,12 +96,12 @@ async function verifyResponse(body: Uint8Array, fetched: Record<string, Uint8Arr
   const parsed = await parseLoadResponse(body);
   if (parsed.manifestLink) {
     const doc = get(parsed.manifestLink.presigned_url);
-    await checkLinked(doc, parsed.manifestLink.content_hash, "manifest document");
+    await checkLinked(doc, parsed.manifestLink.content_hash, "manifest document", parsed.manifestLink.content_digest);
     placeManifestDocument(parsed.served, doc, manifestBodyOf(doc));
   }
   for (const path of Object.keys(parsed.largeResources).sort()) {
     const link = parsed.largeResources[path];
-    await checkLinked(get(link.url), link.content_hash ?? "", path);
+    await checkLinked(get(link.url), link.content_hash ?? "", path, link.content_digest ?? "");
   }
   await checkDelivery(parsed.served, NEVER);
   return parsed.served;

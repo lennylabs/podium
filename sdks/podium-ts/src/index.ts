@@ -18,6 +18,7 @@ import {
   placeManifestDocument,
   plainJson,
   type BatchEntry,
+  type ManifestLink,
   type ParsedLoad,
   type Verification,
   type VerifyPolicy,
@@ -461,6 +462,9 @@ function mergeSubdomains(
 export interface LargeResourceLink {
   url: string;
   content_hash?: string;
+  // content_digest is the §4.7.10 resource content digest a version 3
+  // response serves for the linked bytes, absent in a version 2 response.
+  content_digest?: string;
   size?: number;
   content_type?: string;
 }
@@ -619,7 +623,7 @@ async function materializeCanonical(args: {
       throw new MaterializeError(`fetch large resource ${rel}: HTTP ${resp.status}`);
     }
     const body = new Uint8Array(await resp.arrayBuffer());
-    await checkLinked(body, link.content_hash ?? "", `large resource ${JSON.stringify(rel)}`);
+    await checkLinked(body, link.content_hash ?? "", `large resource ${JSON.stringify(rel)}`, link.content_digest ?? "");
     files.push([target, body]);
   }
 
@@ -924,11 +928,13 @@ export class BatchResult {
   // carries presigned_url (§7.6.2). A loaded entry holds only the members
   // §4.7.10 step 2 reads: a link reference {path, presigned_url,
   // content_hash}, and an inline reference {path, content_hash, inline,
-  // inline_base64} whose body passed step 6.
+  // inline_base64} whose body passed step 6. A reference of a version 3 entry
+  // also holds content_digest.
   resources?: {
     path: string;
     presigned_url?: string;
     content_hash?: string;
+    content_digest?: string;
     inline?: string;
     inline_base64?: boolean;
   }[];
@@ -1008,7 +1014,10 @@ export class BatchResult {
     const large: Record<string, LargeResourceLink> = Object.fromEntries(
       refs
         .filter((r) => r.presigned_url)
-        .map((r) => [r.path, { url: r.presigned_url as string, content_hash: r.content_hash }]),
+        .map((r) => [
+          r.path,
+          { url: r.presigned_url as string, content_hash: r.content_hash, content_digest: r.content_digest },
+        ]),
     );
     const inline: Record<string, string | Uint8Array> = Object.fromEntries(
       refs
@@ -2217,12 +2226,13 @@ export class Client {
   // arrives as a link with the inline manifest fields cleared. The document is
   // fetched from the link's exact-name presigned_url, so an unknown url member
   // is ignored as the Go consumers ignore it, and the fetched bytes are checked
-  // against the link's content_hash before the body is derived. The record
+  // against the link's content_hash and, in a version 3 response, its
+  // content_digest before the body is derived. The record
   // keeps the fetched bytes rather than decoded text, because the registry
   // frames the raw document and a document that is not valid UTF-8 would
   // otherwise fail the delivery hash.
   private async placeManifestBody(parsed: ParsedLoad, fetcher: typeof fetch): Promise<void> {
-    const link = parsed.manifestLink as { presigned_url: string; content_hash: string };
+    const link = parsed.manifestLink as ManifestLink;
     // The client's token goes to a URL that is not SigV4 presigned (§13.12).
     const resp = await fetcher(link.presigned_url, {
       headers: presignedSigV4(link.presigned_url) ? {} : this.headers(),
@@ -2231,7 +2241,7 @@ export class Client {
       throw new RegistryError("registry.unknown", `fetch manifest body: HTTP ${resp.status}`);
     }
     const doc = new Uint8Array(await resp.arrayBuffer());
-    await checkLinked(doc, link.content_hash, "manifest_body_url document");
+    await checkLinked(doc, link.content_hash, "manifest_body_url document", link.content_digest);
     placeManifestDocument(parsed.served, doc, manifestBodyOf(doc));
   }
 
