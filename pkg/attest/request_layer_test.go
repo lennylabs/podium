@@ -60,8 +60,8 @@ func TestBindRequest_Layer(t *testing.T) {
 		if got := f.Details(); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: details = %v, want %v", c.name, got, want)
 		}
-		if !strings.Contains(f.Error(), "before 0.8.0") {
-			t.Errorf("%s: message %q does not name a release before 0.8.0", c.name, f.Error())
+		if !strings.Contains(f.Error(), "before 0.8.0") || !strings.Contains(f.Error(), "removed the request header") {
+			t.Errorf("%s: message %q does not name both causes of a version 2 record", c.name, f.Error())
 		}
 	}
 }

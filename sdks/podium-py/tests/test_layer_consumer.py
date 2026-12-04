@@ -98,7 +98,9 @@ def test_named_layer_refuses_version_2(stub_server):
     err = exc.value
     assert err.code == "materialize.request_mismatch"
     assert err.details == {"constraint": "delivery_record", "served": 2, "required": 3}
-    assert "0.8.0" in err.message
+    # §6.10 — the message names both causes of a version 2 record.
+    assert "release before 0.8.0" in err.message
+    assert "removed the request header" in err.message
 
 
 # Spec: §4.7.11 (Request binding) — a version 3 record of another layer than

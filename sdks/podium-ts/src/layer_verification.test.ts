@@ -53,7 +53,8 @@ async function resolveLayerVerificationValue(text: string): Promise<boolean | un
   return s.set ? s.required : undefined;
 }
 
-const V2_MESSAGE = /registry served a version 2 delivery record.*release before 0\.8\.0/;
+// §6.10 — the message names both causes of a version 2 record.
+const V2_MESSAGE = /registry served a version 2 delivery record.*release before 0\.8\.0 or when a party on the network path removed the request header/;
 
 // A captured request: its URL, the X-Podium-Delivery-Record header, and its
 // body.

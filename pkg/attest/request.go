@@ -157,15 +157,15 @@ func BindRequest(req Request, rec version.DeliveryRecord) error {
 
 // bindLayer applies the two layer conditions of the binding. A version 2
 // record attests no layer, so a request that needs one refuses it, and the
-// message names the cause the spec gives: a registry before 0.8.0, which
-// serves no version 3 record. A party that strips the request header
-// downgrades the answer the same way.
+// message names both causes §6.10 gives: a registry before 0.8.0, which
+// serves no version 3 record, and a party on the network path that removed
+// the request header.
 //
 // Spec: §4.7.10 (Record version negotiation, Layer verification setting),
 // §4.7.11 (Request binding)
 func bindLayer(req Request, rec version.DeliveryRecord) error {
 	if req.RequiresRecordV3() && rec.RecordVersion != version.DeliveryRecordV3 {
-		return NewVersion2Failure("the registry served a version 2 delivery record, which attests no layer; it serves no version 3 record because it runs a release before 0.8.0")
+		return NewVersion2Failure("the registry served a version 2 delivery record, which attests no layer; a registry serves no version 3 record when it runs a release before 0.8.0 or when a party on the network path removed the request header")
 	}
 	// Only a version 3 record frames a layer. A version 2 record reaches
 	// here only for a request that names no layer or names it implicitly.

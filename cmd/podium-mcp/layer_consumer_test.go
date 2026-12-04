@@ -242,8 +242,8 @@ func wantVersion2Refusal(t *testing.T, out any) {
 	if d["served"] != 2 || d["required"] != 3 {
 		t.Errorf("details = %v, want served 2 and required 3", d)
 	}
-	if msg, _ := envelope(t, out)["message"].(string); !strings.Contains(msg, "before 0.8.0") {
-		t.Errorf("message %q does not name a release before 0.8.0", msg)
+	if msg, _ := envelope(t, out)["message"].(string); !strings.Contains(msg, "before 0.8.0") || !strings.Contains(msg, "removed the request header") {
+		t.Errorf("message %q does not name both causes of a version 2 record", msg)
 	}
 }
 
