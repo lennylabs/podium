@@ -227,6 +227,11 @@ func TestResourceErrors_IdentityProviderRefusal(t *testing.T) {
 	if hits != 0 {
 		t.Errorf("the registry received %d requests", hits)
 	}
+	// The credential error keeps its cause inspectable.
+	cause := errors.New("device-code: access_denied")
+	if !errors.Is(&credentialError{err: cause}, cause) {
+		t.Error("credentialError does not unwrap to its cause")
+	}
 }
 
 // Spec: §6.1.1 (Resource requests), §7.2.3 — every error message is
