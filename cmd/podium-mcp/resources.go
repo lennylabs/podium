@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/lennylabs/podium/pkg/attest"
+	"github.com/lennylabs/podium/pkg/clientfloor"
 )
 
 // resourceURIPrefix is the scheme + path the bridge uses to address an
@@ -178,10 +180,38 @@ func artifactIDFromResourceURI(uri string) (string, bool) {
 //
 // Spec: §6.1.1 (Resource requests), §6.9
 func resourceFetchFailure(err error) map[string]any {
-	if isRegistryUnreachable(err) {
+	var cred *credentialError
+	switch {
+	case errors.As(err, &cred):
+		return credentialFailure(cred)
+	case isRegistryUnreachable(err):
 		return errorResult("network.registry_unreachable: " + err.Error())
 	}
 	return errorResultFrom(err)
+}
+
+// credentialError is a failure to obtain the caller's credential before a
+// registry request is sent, such as a device-code flow the identity
+// provider refuses. The registry was never contacted, so the failure is no
+// unreachable registry. The meta-tools keep classifying it as before; the
+// resource methods report it through credentialFailure.
+type credentialError struct {
+	err error
+}
+
+func (e *credentialError) Error() string { return e.err.Error() }
+func (e *credentialError) Unwrap() error { return e.err }
+
+// credentialFailure is the error result of a resource request whose
+// credential could not be obtained. It carries auth.token_expired, the code
+// of the §6.9 oauth-device-code row: the cached token could not be used or
+// refreshed and the interactive reauthentication did not complete, so the
+// remedy is a new sign-in, which the hint names.
+//
+// Spec: §6.1.1 (Resource requests), §6.9, §6.10
+func credentialFailure(err *credentialError) map[string]any {
+	return errorEnvelope("auth.token_expired", err.Error(), nil, false,
+		"Complete the device-code sign-in that the MCP server starts on the next request. If the identity provider keeps refusing it, check PODIUM_OAUTH_AUTHORIZATION_ENDPOINT, the OAuth client ID, and the audience.")
 }
 
 // The JSON-RPC error codes of a failed resource request.
@@ -199,10 +229,10 @@ const (
 // resourceResponse splits the outcome of a resource method into the
 // JSON-RPC result and error. A resource result has no member that marks a
 // failure, so an error result becomes a JSON-RPC error: its code follows the
-// envelope's code, its message is the envelope's message, already rendered
-// for a client version refusal, and its data is the §6.10 envelope, which
-// keeps the attestation_warning member an error result carries. A failure
-// with no §6.10 code is an internal error with its text as the message.
+// envelope's code, its message is the envelope's message rendered by the
+// §7.2.3 client rules, and its data is the §6.10 envelope, which keeps the
+// attestation_warning member an error result carries. A failure with no
+// §6.10 code is an internal error with its rendered text as the message.
 //
 // Spec: §6.1.1 (Resource requests), §7.2.3
 func resourceResponse(result any) (any, *rpcError) {
@@ -213,7 +243,11 @@ func resourceResponse(result any) (any, *rpcError) {
 	code, _ := m["code"].(string)
 	if code == "" {
 		text, _ := m["error"].(string)
-		e := &rpcError{Code: rpcInternalError, Message: text}
+		message := clientfloor.Render(text)
+		if message == "" {
+			message = "the resource request failed"
+		}
+		e := &rpcError{Code: rpcInternalError, Message: message}
 		if w, ok := m["attestation_warning"]; ok {
 			e.Data = map[string]any{"attestation_warning": w}
 		}
@@ -225,7 +259,10 @@ func resourceResponse(result any) (any, *rpcError) {
 			data[k] = v
 		}
 	}
-	message, _ := m["message"].(string)
+	// §6.1.1: the message reaches the host's display, so it is rendered as a
+	// client renders a refusal message whatever the code.
+	raw, _ := m["message"].(string)
+	message := clientfloor.Render(raw)
 	if message == "" {
 		message = code
 	}

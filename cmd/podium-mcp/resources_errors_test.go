@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // registryAnswering serves every request with status and body.
@@ -189,5 +190,67 @@ func TestResourceErrors_AttestationRefusalAndWarning(t *testing.T) {
 	}
 	if aw, _ := m["attestation_warning"].(string); !strings.Contains(aw, "materialize.attestation_untrusted") {
 		t.Errorf("warn: attestation_warning = %q", aw)
+	}
+}
+
+// Spec: §6.1.1 (Resource requests), §6.9 (Auth token expired,
+// oauth-device-code) — a resource request whose credential the identity
+// provider refuses to issue is no unreachable registry: the device-code
+// failure carries auth.token_expired with the reauthentication hint, and
+// the registry receives no request.
+func TestResourceErrors_IdentityProviderRefusal(t *testing.T) {
+	t.Parallel()
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"access_denied"}`)
+	}))
+	t.Cleanup(idp.Close)
+	hits := 0
+	reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(reg.Close)
+	s := newTestServer(t, &config{registry: reg.URL, harness: "none", cacheMode: "always-revalidate", verifyPolicy: "never",
+		identityProvider: "oauth-device-code", oauthAuthEndpoint: idp.URL})
+	for _, call := range []struct{ method, params string }{{"resources/list", `{}`}, {"resources/read", `{"uri":"podium://artifact/x"}`}} {
+		resp := resourceCall(t, s, call.method, call.params)
+		data := wantResourceError(t, "identity provider "+call.method, resp, rpcInternalError, "", "auth.token_expired")
+		if !strings.Contains(resp.Error.Message, "access_denied") || data["retryable"] != false {
+			t.Errorf("%s: error = %+v", call.method, resp.Error)
+		}
+		if hint, _ := data["suggested_action"].(string); !strings.Contains(hint, "sign-in") {
+			t.Errorf("%s: suggested_action = %q", call.method, hint)
+		}
+	}
+	if hits != 0 {
+		t.Errorf("the registry received %d requests", hits)
+	}
+}
+
+// Spec: §6.1.1 (Resource requests), §7.2.3 — every error message is
+// rendered as a client renders a refusal message: an envelope message with
+// ESC and BEL loses them, and a failure with no §6.10 code, such as a 500
+// with a long HTML body, is rendered and cut to 1024 code points.
+func TestResourceErrors_MessagesAreRendered(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t, &config{registry: registryAnswering(t, 500, `{"code":"registry.unavailable","message":"bad\u001b[2J\u0007msg"}`), harness: "none", cacheMode: "always-revalidate", verifyPolicy: "never"})
+	resp := resourceCall(t, s, "resources/list", `{}`)
+	wantResourceError(t, "control characters", resp, rpcInternalError, "bad[2Jmsg", "registry.unavailable")
+
+	// Text that renders to nothing keeps a fixed message.
+	if _, e := resourceResponse(map[string]any{"error": "\x1b\x07"}); e.Message != "the resource request failed" {
+		t.Errorf("empty rendered text: message = %q", e.Message)
+	}
+
+	html := "<html>" + strings.Repeat("<p>oops\x1b</p>", 400) + "</html>"
+	h := newTestServer(t, &config{registry: registryAnswering(t, 500, html), harness: "none", cacheMode: "always-revalidate", verifyPolicy: "never"})
+	for _, call := range []struct{ method, params string }{{"resources/list", `{}`}, {"resources/read", `{"uri":"podium://artifact/x"}`}} {
+		r := resourceCall(t, h, call.method, call.params)
+		wantResourceError(t, "html 500 "+call.method, r, rpcInternalError, "", "")
+		if n := utf8.RuneCountInString(r.Error.Message); n != 1024 || strings.ContainsRune(r.Error.Message, 0x1b) || !strings.HasPrefix(r.Error.Message, "HTTP 500: <html>") {
+			t.Errorf("%s: message has %d code points: %q", call.method, n, r.Error.Message[:40])
+		}
 	}
 }

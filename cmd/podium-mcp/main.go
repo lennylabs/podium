@@ -2984,7 +2984,7 @@ func (s *mcpServer) newRegistryRequest(method, path string, args map[string]any)
 	// (cached in the keychain, acquired via the device flow on first use).
 	tok, err := s.bearerToken()
 	if err != nil {
-		return nil, err
+		return nil, &credentialError{err: err}
 	}
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
