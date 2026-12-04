@@ -2,7 +2,7 @@
 
 | Field | Value |
 |:--|:--|
-| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 13 |
+| Status | Draft, companion to `designs/pqc-cnsa2-plan.md` revision 14 |
 | Date | 2026-12-04 |
 | Branch | `design/pqc-cnsa2-plan` |
 | Releases | Release N is the first release after option B's 0.8.0 and ships the plan's Tier 1. Release N+1 ships Tier 2. |
@@ -20,7 +20,7 @@ This page describes what changes when a deployment upgrades through releases N a
 - **ML-DSA-87 signing.** It is opt-in on release N through the existing key rotation, and the default for newly generated keys on release N+1.
 - **SHA-384 delivery digests** arrive on release N without configuration. A release-N consumer asks for delivery record `/4`, and a release-N registry serves it.
 - **Stored SHA-384 values** arrive on release N+1 through the first-start rewrite. N+1 is a release that migrates stored values, so rolling it back means restoring a backup.
-- **The `cnsa2` profile** is opt-in. It refuses every surface that does not meet CNSA 2.0 unless the operator names that surface as an exception, and it reports the result at startup.
+- **The `cnsa2` profile** is opt-in and constrains cryptographic algorithms only. Wherever Podium uses cryptography, the profile refuses anything other than CNSA 2.0 unless the operator names that surface as an exception. It does not turn on protections. Whether a connection uses TLS, whether a consumer verifies signatures, and which addresses Podium binds stay with the existing settings. The posture table reports every surface that uses no cryptography, or TLS that can fall back to plaintext.
 
 ## Configuration space
 
@@ -38,8 +38,16 @@ Rules for both settings:
 - **Name checks.**
   - An unknown surface name refuses startup with a message that lists the valid names.
   - A name that a later release retires produces a warning.
-  - An exception on a surface that startup decides produces a warning when it covers no violation. The surfaces that startup decides are `signing`, `stored-rows`, `content-pin`, `listener`, `postgres` (its `sslmode` and client certificate), `git-objects`, `verify-policy`, and `attestation`. The other surfaces are checked per connection, so startup cannot tell whether their exceptions are still needed.
+  - An exception on a surface that startup decides produces a warning when it covers no violation. The surfaces that startup decides are `signing`, `stored-rows`, `content-pin`, `postgres` (its `sslmode` and client certificate), `git-objects`, and `attestation`. The other surfaces are checked per connection, so startup cannot tell whether their exceptions are still needed.
 - **SDK entries.** The SDKs accept only bare entries for their own transport surfaces, refuse a `:cnsa1` entry on those surfaces, and ignore entries for surfaces they do not use.
+- **Posture classes.** The startup posture table marks each surface with one of these classes:
+  - *compliant*: CNSA 2.0;
+  - *excepted*: non-CNSA cryptography under a named exception;
+  - *unprotected*: no cryptography, by the deployer's configuration. Examples are a consumer verification policy of `never`, a plain-HTTP URL, and `sslmode=disable`.
+  - *opportunistic*: TLS that a party on the network can strip, namely Postgres `prefer` and `allow`, and SMTP's opportunistic STARTTLS;
+  - *identifier*: a SHA-256 value with no security role.
+
+  Unprotected and opportunistic surfaces do not refuse startup.
 - **No profile push.** Each process reads its own profile. The registry never sends its profile to consumers.
 - **Older releases.** A release older than N ignores both variables and runs `default` without a warning. Each release-N process reports its profile in its startup posture line, in `podium version`, and in the SDK client's string form.
 - **Shared environment.** An SDK reads `PODIUM_CRYPTO_PROFILE` from the process environment. A shell that exports `cnsa2` for `podium-mcp` also applies it to an SDK application started from that shell.
@@ -51,10 +59,9 @@ Rules for both settings:
 | `signing` | Registry, delivery, and anchor keys that are not ML-DSA-87 | bare |
 | `stored-rows` | Stored-row signatures that cover `content_hash` (SHA-256), until the first N+1 start | bare |
 | `content-pin` | `sha256:` content pins | bare |
-| `listener` | A non-loopback bind of the registry, the registry metrics listener, or the MCP server metrics listener | bare |
 | `identity` | Token signatures from OIDC providers and runtime issuers, and the TLS of discovery, JWKS, the device flow, and the web UI code exchange | bare or `:cnsa1` |
 | `objectstore` | The registry's object store, its IAM credentials client, and consumers' presigned fetches | bare or `:cnsa1` |
-| `postgres` | The metadata store and pgvector: TLS, `sslmode`, the client certificate, and SCRAM-SHA-256 authentication | bare or `:cnsa1` |
+| `postgres` | The metadata store and pgvector: TLS, the client certificate, SCRAM-SHA-256 authentication, and the fallback modes `sslmode=prefer` and `allow`, which cannot carry the CNSA configuration | bare or `:cnsa1` |
 | `git-transport` | Git over HTTPS and SSH | bare or `:cnsa1` |
 | `git-objects` | SHA-1 Git object IDs | bare |
 | `attestation` | Keyless, certificate, and P-256 attestation signers. `:cnsa1` admits P-384 signers, key-based or certificate with P-384 leaf, log, and timestamp keys. | bare or `:cnsa1` |
@@ -67,7 +74,6 @@ Rules for both settings:
 | `vector` | The external vector store | bare or `:cnsa1` |
 | `registry-client` | A consumer's connection to the registry | bare or `:cnsa1` (bare only in the SDKs) |
 | `url-probes` | The HEAD probes that ingest sends to every link target in an artifact body. They reach whatever URLs authors write, so the surface applies whenever ingest runs online. `PODIUM_INGEST_OFFLINE=true` turns the probes off. | bare or `:cnsa1` |
-| `verify-policy` | A consumer verification policy of `never` | bare |
 
 The SDKs use `registry-client`, `identity`, `sigstore`, and `objectstore` for their transport surfaces. `attestation` is a signer surface, so the SDKs accept `attestation:cnsa1`.
 
@@ -86,14 +92,12 @@ The SDKs use `registry-client`, `identity`, `sigstore`, and `objectstore` for th
 
 | Setting | Under `default` | Under `cnsa2` |
 |:--|:--|:--|
-| `PODIUM_VERIFY_SIGNATURES` | unchanged | Forced to `always`. A value of `never` needs `verify-policy`. |
-| `PODIUM_POSTGRES_DSN` and the pgvector DSN | unchanged, including every `sslmode` value | `sslmode=verify-full` is required, and the client certificate (the DSN's `sslcert`, `PGSSLCERT`, or `~/.postgresql/postgresql.crt`) must hold an ML-DSA-87 key, or a P-384 key at `postgres:cnsa1`. Password authentication uses SCRAM-SHA-256 and needs `postgres`. |
-| `PODIUM_BIND`, `PODIUM_METRICS_ADDR`, and the MCP server metrics address | unchanged | A non-loopback address refuses startup unless `listener` is excepted. A registry loopback bind counts as fronted, so the bind guards treat it as non-loopback. |
-| `PODIUM_ALLOW_PUBLIC_BIND` | unchanged | Required for a loopback-only `cnsa2` registry with no identity provider |
-| `PODIUM_METRICS_TOKEN` | unchanged | Required for the registry's `/metrics` on a loopback bind |
+| `PODIUM_VERIFY_SIGNATURES` | unchanged | Unchanged. When the consumer verifies, it accepts only ML-DSA-87 keys and SHA-384 records. A value of `never` is reported as unprotected. |
+| `PODIUM_POSTGRES_DSN` and the pgvector DSN | unchanged, including every `sslmode` value | `sslmode` keeps its meaning. `require`, `verify-ca`, and `verify-full` negotiate CNSA TLS, and `verify-ca` and `verify-full` also check the server's chain algorithms. `prefer` and `allow` need `postgres`. `disable` is reported as unprotected. A configured client certificate (the DSN's `sslcert`, `PGSSLCERT`, or `~/.postgresql/postgresql.crt`) must hold an ML-DSA-87 key, or a P-384 key at `postgres:cnsa1`. Password authentication uses SCRAM-SHA-256 and needs `postgres`. |
 | `PODIUM_AUDIT_TLS_CERT_FILE` and the OTLP client certificate | unchanged | The key must be ML-DSA-87, or P-384 at the `:cnsa1` level of its surface. |
 | `OTEL_EXPORTER_OTLP[_TRACES]_CERTIFICATE`, `_CLIENT_CERTIFICATE`, `_CLIENT_KEY`, and `_TIMEOUT` | Read by Podium's policy package, with the same meaning as today | Same, plus the client certificate check |
-| `PODIUM_REGISTRY`, webhook receiver URLs, and every other outbound URL | unchanged | A plain-HTTP URL to a non-loopback host is refused unless its surface is excepted. Git refuses `git://` remotes and non-loopback `http://` remotes. |
+| `PODIUM_REGISTRY`, webhook receiver URLs, and every other outbound URL | unchanged | An `https` URL negotiates CNSA TLS. A plain-HTTP URL or a `git://` remote works as configured and is reported as unprotected. |
+| Notification email | unchanged | STARTTLS stays opportunistic and uses the CNSA configuration when the server offers it. The surface is reported as opportunistic. A setting that requires STARTTLS is open question 9 of the plan. |
 
 ### Wire signals
 
@@ -115,7 +119,7 @@ An SDK runs a known-answer test at construction when a configured delivery key, 
 
 ### Helm chart values
 
-The chart gains values for `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS`, and omits both variables when the values are unset. Under `cnsa2` the chart refuses to render unless `listener` is excepted, because the chart binds `0.0.0.0` for kubelet probes and may render an Ingress that terminates client TLS outside Podium's view. It also refuses the bundled Postgres, which runs with `sslmode=disable`, unless `postgres` is excepted. An external Postgres follows the per-connection rules of the `postgres` surface. A chart-rendered TLS front end inside the pod is open question 6 of the plan.
+The chart gains values for `PODIUM_CRYPTO_PROFILE` and `PODIUM_CRYPTO_EXCEPTIONS`, and omits both variables when the values are unset. It refuses nothing on behalf of the profile. The bundled Postgres, with `sslmode=disable`, and the chart's plaintext service port are reported as unprotected, and an Ingress that terminates client TLS is outside Podium's view. A chart-rendered TLS front end inside the pod is open question 6 of the plan.
 
 ### Behavior with no setting
 
@@ -150,11 +154,12 @@ It sets:
 
 ```text
 PODIUM_CRYPTO_PROFILE=cnsa2
-PODIUM_CRYPTO_EXCEPTIONS=listener,identity,objectstore,postgres,git-transport,git-objects,attestation,sigstore,url-probes,signing,stored-rows
+PODIUM_CRYPTO_EXCEPTIONS=identity,objectstore,git-transport,git-objects,attestation,sigstore,url-probes,signing,stored-rows
 ```
 
 Add these entries as they apply:
 
+- `postgres` when the deployment uses a managed Postgres over TLS, password authentication, or `sslmode=prefer`. The bundled Postgres with `sslmode=disable` needs no exception and is reported as unprotected.
 - `content-pin` when the deployment uses content pins;
 - `webhooks`, `smtp`, `audit-export`, `tracing`, `embedding`, or `vector` for each of those surfaces it configures against a peer without CNSA key exchange.
 
@@ -182,10 +187,7 @@ Such a deployment needs `stored-rows` on release N, and `content-pin` on release
 
 A workstation registry under `cnsa2` sets `PODIUM_CRYPTO_PROFILE=cnsa2` before its first start, so that the keys it generates are ML-DSA-87. It names `stored-rows` on release N, `url-probes` (or sets `PODIUM_INGEST_OFFLINE=true`), `content-pin` if it uses content pins, and `git-transport` and `git-objects` if it has Git layers on a public forge.
 
-Its `127.0.0.1` bind counts as fronted, which has two consequences:
-
-- without an identity provider, it sets `PODIUM_ALLOW_PUBLIC_BIND=true` (or passes `--allow-public-bind`);
-- its `/metrics` needs `PODIUM_METRICS_TOKEN`.
+Its bind and the bind guards behave as they do without the profile.
 
 A registry started earlier with Ed25519 keys names `signing` until it rotates.
 
@@ -225,7 +227,7 @@ Each ML-DSA-87 signature adds about 6.2 KB to a response or a stored row, and a 
 
 1. Upgrade every process that should honor the profile to release N, and confirm that each one reports the profile.
 2. Start with the exceptions that the startup refusal lists, plus every per-connection surface whose peer lacks CNSA support.
-3. Fix the stored registrations it names, such as a `git://` layer remote, through the running registry.
+3. Fix the stored registrations it names through the running registry. An example is a layer whose Git transport needs an exception.
 4. Remove each startup-decided exception that the warning names. Remove a per-connection exception only after its peer is known to support CNSA 2.0, because a run-time refusal is the first sign of a mistake.
 5. Restart every other writer of a shared audit file, so that it continues with SHA-384 links.
 
