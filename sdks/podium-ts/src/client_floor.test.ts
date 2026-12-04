@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { Client, ClientVersionUnsupported, RegistryError, registryErrorFromEnvelope } from "./index";
-import { renderFloorMessage } from "./errors.js";
+import { errorFromResponse, renderFloorMessage } from "./errors.js";
 import { isolateVerification } from "./test_support.js";
 
 isolateVerification();
@@ -78,6 +78,30 @@ describe("client version floor (§7.2.3)", () => {
     );
     expect((unparsed as RegistryError).code).toBe("registry.unavailable");
     expect((unparsed as RegistryError).message).toContain("subscribe HTTP 502");
+  });
+
+  // spec: §7.2.3 — an error body is read up to 64 KiB, as the Go consumer
+  // reads it: a longer body is no envelope, and a body that never ends does
+  // not hold the call.
+  it("caps the error body it reads", async () => {
+    const padded = JSON.stringify({ ...refusal, padding: "x".repeat(70 * 1024) });
+    const big = await errorFromResponse(new Response(padded, { status: 400 }), "registry.unavailable", "fallback");
+    expect(big).not.toBeInstanceOf(ClientVersionUnsupported);
+    expect(big.code).toBe("registry.unavailable");
+
+    let pulled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new Uint8Array(4096).fill(0x20));
+      },
+    });
+    const err = await errorFromResponse(new Response(endless, { status: 400 }), "registry.unavailable", "fallback");
+    expect(err.code).toBe("registry.unavailable");
+    expect(pulled).toBeLessThan(40);
+
+    const small = await errorFromResponse(new Response(JSON.stringify(refusal), { status: 400 }), "registry.unavailable", "fallback");
+    expect(small).toBeInstanceOf(ClientVersionUnsupported);
   });
 
   // spec: §7.2.3 — the message is rendered whatever the registry sends:

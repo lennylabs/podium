@@ -112,8 +112,39 @@ export function registryErrorFromEnvelope(env: {
   return new RegistryError(code, message, retryable, details, suggestedAction);
 }
 
+// MAX_ERROR_BODY is how much of an error body the SDK reads, as the Go
+// consumer reads at most 64 KiB of a refusal.
+const MAX_ERROR_BODY = 64 * 1024;
+
+// readCapped reads at most max bytes of the response body. It returns
+// undefined, and cancels the stream, for a longer body, so a body that never
+// ends cannot hold the call.
+async function readCapped(resp: Response, max: number): Promise<Uint8Array | undefined> {
+  if (!resp.body) return new Uint8Array();
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
 // errorFromResponse builds the §6.10 error of a non-OK registry response
-// from its envelope, so a refusal of any request surfaces as its most
+// from its envelope, reading at most 64 KiB of its body, so a refusal of any request surfaces as its most
 // specific error, ClientVersionUnsupported included (§7.2.3). A body that is
 // no envelope yields fallbackCode with fallbackMessage.
 //
@@ -125,7 +156,8 @@ export async function errorFromResponse(
 ): Promise<RegistryError> {
   let envelope: Record<string, unknown> = {};
   try {
-    const parsed: unknown = await resp.json();
+    const body = await readCapped(resp, MAX_ERROR_BODY);
+    const parsed: unknown = body === undefined ? undefined : JSON.parse(new TextDecoder().decode(body));
     if (parsed && typeof parsed === "object") envelope = parsed as Record<string, unknown>;
   } catch {
     // A body that is not JSON keeps the fallback.

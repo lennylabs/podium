@@ -48,6 +48,10 @@ from ._attest_failure import (
 from ._errors import ClientVersionUnsupported, RegistryError, _floor_refusal_from_body
 
 DEFAULT_MAX_BYTES = 1 << 20
+
+# _REFUSAL_BODY_MAX is how much of a 400 body the bundle fetch reads to look
+# for a §7.2.3 client version refusal, as the Go consumer does.
+_REFUSAL_BODY_MAX = 64 << 10
 MAX_BYTES_LIMIT = 1 << 30
 DEFAULT_FETCH_TIMEOUT = 30.0
 _RESPONSE_SLACK = 1024
@@ -210,6 +214,19 @@ def http_bundle_fetcher(
             try:
                 with _opener(held).open(req, timeout=timeout) as resp:  # noqa: S310 - the configured registry
                     held["body"] = resp.read(limit + 1)
+            except urllib.error.HTTPError as exc:
+                # spec: §7.2.3 — the body of a 400, which can carry a client
+                # version refusal, is read here, inside the deadline, and up
+                # to the size the Go consumer reads.
+                # A body that cannot be read is a transport failure, as an
+                # unreadable bundle body is.
+                if exc.code == 400:
+                    try:
+                        held["error_body"] = exc.read(_REFUSAL_BODY_MAX + 1)
+                    except BaseException as read_exc:  # noqa: BLE001 - handed to the caller below
+                        held["error"] = read_exc
+                        return
+                held["error"] = exc
             except BaseException as exc:  # noqa: BLE001 - handed to the caller below
                 held["error"] = exc
 
@@ -235,8 +252,9 @@ def http_bundle_fetcher(
         except urllib.error.HTTPError as exc:
             # spec: §7.2.3 — a bundle fetch the client version floor refuses
             # raises ClientVersionUnsupported, which the check passes on.
-            if exc.code == 400:
-                refusal = _floor_refusal_from_body(exc.read(limit + 1))
+            body_400 = held.get("error_body", b"")
+            if exc.code == 400 and isinstance(body_400, bytes) and len(body_400) <= _REFUSAL_BODY_MAX:
+                refusal = _floor_refusal_from_body(body_400)
                 if refusal is not None:
                     raise refusal from exc
             if exc.code == 404:

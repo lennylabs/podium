@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import socket
+import threading
+import time
 import warnings
 
 import pytest
@@ -9,6 +12,7 @@ from attest_helpers import key_policy_text
 from conftest import served
 
 from podium import Client, ClientVersionUnsupported, RegistryError
+from podium import _attest_check as ac
 from podium.client import _registry_error_from_envelope, _render_floor_message
 
 _REFUSAL = {
@@ -114,3 +118,47 @@ def test_subscribe_raises_client_version_unsupported(stub_server):
     with pytest.raises(ClientVersionUnsupported) as info:
         next(iter(client.subscribe(["artifact.published"])))
     assert str(info.value) == _REFUSAL["message"]
+
+
+def _raw_server(response: bytes, hold: float):
+    """Serve one connection: send response, then hold it open for hold seconds."""
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def serve() -> None:
+        conn, _ = srv.accept()
+        conn.recv(65536)
+        conn.sendall(response)
+        time.sleep(hold)
+        conn.close()
+        srv.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+# spec: §7.2.3, §4.7.11 — the body of a 400 is read inside the bundle fetch's
+# deadline: a registry that sends the headers of a 400 and then stalls ends
+# the fetch at the deadline as network.registry_unreachable.
+def test_refusal_body_is_read_inside_the_fetch_deadline():
+    port = _raw_server(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{", 3.0)
+    fetch = ac.http_bundle_fetcher(f"http://127.0.0.1:{port}", dict, 1 << 20, 0.5)
+    start = time.monotonic()
+    with pytest.raises(RegistryError) as info:
+        fetch("sha256:" + "c" * 64)
+    assert info.value.code == "network.registry_unreachable"
+    assert time.monotonic() - start < 2.5
+
+
+# spec: §7.2.3 — the refusal body is read up to 64 KiB, as the Go consumer
+# reads it; a longer body is no refusal.
+def test_refusal_body_is_capped(stub_server):
+    padded = dict(_REFUSAL, padding="x" * (70 * 1024))
+    d = "sha256:" + "d" * 64
+    stub_server.routes[f"/v1/attestations/{d}"] = (400, padded)
+    fetch = ac.http_bundle_fetcher(f"http://127.0.0.1:{stub_server.server_port}", dict, 1 << 20, 5.0)
+    with pytest.raises(RegistryError) as info:
+        fetch(d)
+    assert not isinstance(info.value, ClientVersionUnsupported)
+    assert info.value.code == "materialize.attestation_invalid"
