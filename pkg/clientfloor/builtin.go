@@ -31,7 +31,10 @@ import "github.com/lennylabs/podium/pkg/audit"
 // The mcp value is set in the 0.8.0 release prep commit with the version
 // bump rather than here ahead of it. An untagged build reports the previous
 // release's version in X-Podium-Client, so a minimum equal to the release
-// being prepared would refuse the podium-mcp built from the same source.
+// being prepared would refuse the podium-mcp built from the same source. A
+// pre-release prep sets it to the pre-release version, such as 0.8.0-rc.1,
+// which semver orders below 0.8.0, and the release prep sets it to 0.8.0.
+// TestBuiltinMinimums_TrackTheRelease enforces both.
 //
 // Spec: §7.2.3
 var builtinMinimums = map[string]string{
