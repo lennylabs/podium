@@ -459,7 +459,7 @@ The `pii_redaction:` block is the one audit setting with file keys:
 
 ## Usage report
 
-The registry counts loads, syncs, and search hits for the [usage report](../managing/usage#built-in-usage-report). These settings are environment variables only, and a value outside its range refuses startup with `config.invalid` and a message that names the variable.
+The registry counts loads, syncs, and search hits for the [usage report](../managing/usage#built-in-usage-report). These settings are environment variables only, and a value outside its range refuses startup with `config.invalid` and a message that names the variable. `podium config show --server` reports them as `usage.flush_interval`, `usage.retention_days`, and `usage.max_client_keys`, and an invalid value as set, marked `(invalid)`, with the refusal as a warning.
 
 | Variable | Type | Default | Description |
 |:--|:--|:--|:--|

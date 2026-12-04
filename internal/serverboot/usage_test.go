@@ -53,6 +53,48 @@ func TestUsageConfigFromEnv(t *testing.T) {
 	}
 }
 
+// Spec: §8.7, §13.12 — `podium config show --server` lists each usage
+// setting with the value in effect and its source, and a value the registry
+// refuses to start with as the value set, marked invalid, with each refusal
+// among the setting errors, the other settings shown as set.
+func TestUsageConfig_Settings(t *testing.T) {
+	t.Parallel()
+	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+	rows := func(c usageConfig) string {
+		var out []string
+		for _, s := range (&Config{usage: c}).Settings() {
+			if strings.HasPrefix(s.Name, "usage.") {
+				out = append(out, s.Name+"="+s.Value+" <"+s.Source+">")
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+	want := func(label, got string, lines ...string) {
+		t.Helper()
+		if w := strings.Join(lines, "\n"); got != w {
+			t.Errorf("%s:\n%s\nwant:\n%s", label, got, w)
+		}
+	}
+	want("defaults", rows(usageConfigFromEnv(env(nil))),
+		"usage.flush_interval=1m0s <default>", "usage.retention_days=365 <default>", "usage.max_client_keys=32 <default>")
+	want("zero config", rows(usageConfig{}),
+		"usage.flush_interval=1m0s <default>", "usage.retention_days=365 <default>", "usage.max_client_keys=32 <default>")
+	want("set", rows(usageConfigFromEnv(env(map[string]string{"PODIUM_USAGE_FLUSH_INTERVAL": "5s", "PODIUM_USAGE_RETENTION_DAYS": "90", "PODIUM_USAGE_MAX_CLIENT_KEYS": "100"}))),
+		"usage.flush_interval=5s <PODIUM_USAGE_FLUSH_INTERVAL>", "usage.retention_days=90 <PODIUM_USAGE_RETENTION_DAYS>", "usage.max_client_keys=100 <PODIUM_USAGE_MAX_CLIENT_KEYS>")
+	bad := usageConfigFromEnv(env(map[string]string{"PODIUM_USAGE_FLUSH_INTERVAL": "soon", "PODIUM_USAGE_RETENTION_DAYS": "30", "PODIUM_USAGE_MAX_CLIENT_KEYS": "5000"}))
+	want("invalid", rows(bad),
+		"usage.flush_interval=soon (invalid) <PODIUM_USAGE_FLUSH_INTERVAL>", "usage.retention_days=30 <PODIUM_USAGE_RETENTION_DAYS>", "usage.max_client_keys=5000 (invalid) <PODIUM_USAGE_MAX_CLIENT_KEYS>")
+	errs := (&Config{usage: bad}).SettingErrors()
+	var named []string
+	for _, err := range errs {
+		named = append(named, err.Error())
+	}
+	if len(errs) != 2 || !strings.Contains(named[0], "PODIUM_USAGE_FLUSH_INTERVAL") || !strings.Contains(named[1], "PODIUM_USAGE_MAX_CLIENT_KEYS") ||
+		bad.err == nil || !strings.Contains(bad.err.Error(), "PODIUM_USAGE_FLUSH_INTERVAL") {
+		t.Errorf("setting errors = %v, first %v", named, bad.err)
+	}
+}
+
 // Spec: §8.7 — the retention pass at startup deletes the rows of every day
 // before the last retentionDays days, and the flush loop adds buffered counts
 // to the store and flushes once more at shutdown.

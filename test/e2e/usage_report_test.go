@@ -191,6 +191,45 @@ func TestUsageReport_StartupRefusesBadSettings(t *testing.T) {
 	}
 }
 
+// Spec: §8.7, §13.12 — through the binary, `podium config show --server`
+// reports each usage setting with the value in effect and its source, and a
+// value the registry refuses to start with as the value set, marked invalid,
+// with the config.invalid refusal as a warning.
+func TestUsageReport_ConfigShowReportsTheSettings(t *testing.T) {
+	t.Parallel()
+	out := runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_USAGE_FLUSH_INTERVAL=30s", "PODIUM_USAGE_RETENTION_DAYS=", "PODIUM_USAGE_MAX_CLIENT_KEYS="}, "config", "show", "--server")
+	cliWantExit(t, out, 0, "config show --server with a usage setting set")
+	for _, line := range [][]string{
+		{"usage.flush_interval", "30s", "PODIUM_USAGE_FLUSH_INTERVAL"},
+		{"usage.retention_days", "365", "default"},
+		{"usage.max_client_keys", "32", "default"},
+	} {
+		if !hasRow(out.Stdout, line...) {
+			t.Errorf("config show --server has no row %v:\n%s", line, out.Stdout)
+		}
+	}
+
+	out = runPodium(t, "", []string{"HOME=" + t.TempDir(), "PODIUM_USAGE_RETENTION_DAYS=0", "PODIUM_USAGE_MAX_CLIENT_KEYS=2000"}, "config", "show", "--server")
+	cliWantExit(t, out, 0, "config show --server with invalid usage settings")
+	cliContains(t, out.Stderr, "warning: config.invalid: PODIUM_USAGE_RETENTION_DAYS must be a positive integer", "config show warning")
+	cliContains(t, out.Stderr, "warning: config.invalid: PODIUM_USAGE_MAX_CLIENT_KEYS must be an integer from 1 to 1000", "config show warning")
+	if !hasRow(out.Stdout, "usage.retention_days", "0", "(invalid)", "PODIUM_USAGE_RETENTION_DAYS") ||
+		!hasRow(out.Stdout, "usage.max_client_keys", "2000", "(invalid)", "PODIUM_USAGE_MAX_CLIENT_KEYS") {
+		t.Errorf("config show --server does not mark the invalid usage settings:\n%s", out.Stdout)
+	}
+}
+
+// hasRow reports whether a line of the settings table holds each of fields,
+// separated by white space, in order.
+func hasRow(table string, fields ...string) bool {
+	for _, line := range strings.Split(table, "\n") {
+		if strings.Join(strings.Fields(line), " ") == strings.Join(fields, " ") {
+			return true
+		}
+	}
+	return false
+}
+
 // searchOrder returns the IDs of a search_artifacts call in ranked order.
 func searchOrder(t *testing.T, base, query string) []string {
 	t.Helper()
