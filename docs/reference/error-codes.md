@@ -363,6 +363,7 @@ A filesystem-source `podium sync` reports the same code for an artifact whose `A
 - A Sigstore-keyless bundle does not verify or match: its certificate identity, OIDC issuer, timestamp, inclusion proof, checkpoint signature, or log entry fails, or its certificate was not valid at the timestamp's time. A keyless envelope in the format of 0.7.0 and earlier is refused as well.
 - `podium-mcp`, server-source `podium sync`, or a language SDK, under any policy above `never`, received a signature that does not verify under the key set it resolved.
 - The same consumers, under any policy above `never`, received a malformed `delivery_signature` envelope. An envelope is malformed when it is not a JSON object, has no string `signature`, has a non-string `key_id`, or has a `signature` that is not the canonical base64 encoding of 64 bytes.
+- The registry-managed verifier was asked to verify a signature over a value other than `sha256:` followed by 64 lowercase hexadecimal digits or `sha384:` followed by 96, such as a `podium verify --content-hash` value with an uppercase digit or another tag. The verifier refuses it before it checks the signature.
 - The registry's [stored-row admission check](#stored-row-admission-refusals) refused the row.
 
 Under `never`, a consumer does not decode the envelope and returns neither refusal.
@@ -374,7 +375,8 @@ The delivery check runs in `podium-mcp`, server-source `podium sync`, and the la
 - The received record does not reproduce the `delivery_hash` the registry served.
 - The response carries no `delivery_hash`.
 - A `load_artifact` response or batch item fails steps 1 to 4 of [Verifying a response](http-api#verifying-a-response): the JSON rule, the typed members, canonical base64, or distinct resource paths.
-- A fetched manifest document, large-resource body, or inline batch body fails step 6 of [Verifying a response](http-api#verifying-a-response) against its `content_hash`.
+- A fetched manifest document, large-resource body, or inline batch body fails step 6 of [Verifying a response](http-api#verifying-a-response) against its `content_hash` or, in a version 3 record, against its `content_digest`.
+- The `delivery_hash` carries the algorithm of the other record version: a `sha256:` value on a version 3 record, or a `sha384:` value on a version 2 record.
 - `podium-mcp` received a `resources_base64` value that is not canonical base64.
 - The registry's [stored-row admission check](#stored-row-admission-refusals) refused the row.
 

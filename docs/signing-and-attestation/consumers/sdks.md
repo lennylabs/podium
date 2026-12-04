@@ -14,7 +14,7 @@ This page is for the developers who build a consumer on the Python or TypeScript
 
 Both SDKs run the same delivery check that `podium-mcp` and server-source `podium sync` run. For every `load_artifact` response and every `ok` batch item, the SDK performs these steps:
 
-1. It recomputes `delivery_hash` from the bytes it received, under every signature policy including `never`. It refuses a response whose recomputed hash differs, or that carries no `delivery_hash`, with `materialize.content_hash_mismatch`.
+1. It recomputes `delivery_hash` from the bytes it received, under every signature policy including `never`, with SHA-256 for a version 2 record and SHA-384 for a version 3 record. It refuses a response whose recomputed hash differs, or that carries no `delivery_hash`, with `materialize.content_hash_mismatch`. Before that comparison, it checks each inline batch body against its reference, and at materialization it checks each fetched resource body and manifest document against its link: against the SHA-256 `content_hash` and, in a version 3 record, against the SHA-384 `content_digest`. A body that does not match either value is refused with the same code.
 2. It applies its signature policy to `delivery_signature` with the registry-managed verifier.
 
 A response loaded from the [workspace overlay](../../deployment/content/layers#workspace-local-overlay) comes from the local filesystem, and the SDK runs no check on it. [Verifying a response](../../reference/http-api#verifying-a-response) states the full procedure.
@@ -149,7 +149,7 @@ Under `true`, every single load and every bulk-load item refuses a version 2 del
 
 The Python SDK verifies Ed25519 signatures through the `cryptography` package, which the `podium-sdk[verify]` extra installs. Hash recomputation needs no extra. A client on the standalone registry's machine resolves `always` from the default key file, so it needs the extra. Install the SDK with `pip install 'podium-sdk[verify]'`.
 
-The TypeScript SDK computes SHA-256 and verifies Ed25519 through the Web Crypto API (`globalThis.crypto.subtle`). It adds no dependency on the Node versions its `engines` field names, which are Node 20 and later.
+The TypeScript SDK computes SHA-256 and SHA-384 and verifies Ed25519 through the Web Crypto API (`globalThis.crypto.subtle`). It adds no dependency on the Node versions its `engines` field names, which are Node 20 and later.
 
 ### When the policy resolves
 
