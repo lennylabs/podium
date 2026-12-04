@@ -2005,14 +2005,14 @@ podium verify --content-hash sha256:<hex> --signature <envelope> [--provider <na
 | Form | What it verifies |
 |:--|:--|
 | `<artifact>` without `--signature` | Resolves the artifact's delivery record, delivery hash, and delivery signature through the registry, recomputes the delivery hash from the record, and verifies the signature over that hash, which is the check `podium-mcp` makes on a load. It uses the verification key set the resolution order below finds. It refuses a response that carries no delivery hash or no delivery signature, and a record that does not reproduce its delivery hash, with `materialize.content_hash_mismatch`. |
-| `<artifact>` with `--signature` | Recomputes the delivery hash from the resolved record as the form without `--signature` does, and verifies the explicit envelope against the record's content hash, which is what `podium sign <artifact>` signs. |
+| `<artifact>` with `--signature` | Makes every check of the form without `--signature`, and also verifies the explicit envelope against the record's content hash, which is what `podium sign <artifact>` signs. The envelope covers the content hash alone, so the delivery signature is what authenticates the ID, the version, the layer, and the served documents. When the response carries no delivery signature, the command verifies the envelope, runs neither the request binding nor the author attestation check, prints `request binding: not run: the record is not authenticated; the response carries no delivery signature`, and exits 1. |
 | `--content-hash` with `--signature` | Verifies an explicit pair. |
 
 | Flag | Effect |
 |:--|:--|
 | `--registry <url>` | Registry URL used to resolve the `<artifact>` form. Defaults to `PODIUM_REGISTRY`. |
 | `--content-hash sha256:<hex>` | Verify against this content hash directly, instead of resolving an artifact. |
-| `--signature <envelope>` | Signature envelope to verify. Pairs with `--content-hash`. In the `<artifact>` form, it is verified against the resolved content hash in place of the served delivery signature. |
+| `--signature <envelope>` | Signature envelope to verify. Pairs with `--content-hash`. In the `<artifact>` form, it is verified against the resolved content hash in addition to the served delivery signature. |
 | `--provider <name>` | Signature provider: `registry-managed`, `sigstore-keyless`, or `noop`. Defaults to `PODIUM_SIGNATURE_PROVIDER`, then `registry-managed`. |
 
 | Exit code | Meaning |

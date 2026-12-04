@@ -87,7 +87,7 @@ func verifyCmd(args []string) int {
 	setUsage(fs, "Verify an artifact's delivery signature (or an explicit content hash + signature).")
 	registry := fs.String("registry", os.Getenv("PODIUM_REGISTRY"), "registry URL (resolves the <artifact> form)")
 	contentHash := fs.String("content-hash", "", "sha256:<hex> content hash (lower-level alternative to <artifact>)")
-	signature := fs.String("signature", "", "signature envelope; with <artifact>, verified over its content hash in place of the delivery signature")
+	signature := fs.String("signature", "", "signature envelope; with <artifact>, verified over its content hash in addition to the delivery signature")
 	providerName := fs.String("provider", envDefault("PODIUM_SIGNATURE_PROVIDER", "registry-managed"), "noop|registry-managed|sigstore-keyless")
 	fs.SetOutput(os.Stderr)
 	artifact, _, err := parsePositional(fs, args)

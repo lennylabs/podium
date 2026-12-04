@@ -199,9 +199,10 @@ func TestVerifyCmd_PositionalArtifactNoDeliverySignature(t *testing.T) {
 
 // spec: §4.7.9, §4.7.10 — `podium verify <artifact> --signature "$(podium
 // sign <artifact>)"` round-trips: the explicit envelope is verified over the
-// content hash `podium sign` signed, never over the delivery hash, and it
-// needs no delivery signature. The record still passes the §4.7.10 step 7
-// comparison first, so a response with no delivery_hash fails the command.
+// content hash `podium sign` signed, never over the delivery hash, in
+// addition to the delivery signature. A response with no delivery signature
+// leaves the record unauthenticated, so the command runs no binding and
+// exits 1, and a response with no delivery_hash fails the step 7 comparison.
 func TestSignVerifyCmd_PositionalArtifactExplicitSignatureRoundTrips(t *testing.T) {
 	priv, _ := writeRegistryKeyFile(t)
 	hash := "sha256:" + strings.Repeat("a", 64)
@@ -228,10 +229,28 @@ func TestSignVerifyCmd_PositionalArtifactExplicitSignatureRoundTrips(t *testing.
 	if code, _ := verify(signWith(t, priv, *delivery)); code != 1 {
 		t.Errorf("explicit envelope over the delivery hash = %d, want 1", code)
 	}
+	// A delivery signature that does not verify fails the command whatever
+	// the envelope, because it authenticates the rest of the record.
+	forged, _, _ := sealedArtifactStub(t, hash, func(string) string { return signWith(t, priv, "sha256:"+strings.Repeat("0", 64)) })
+	t.Setenv("PODIUM_REGISTRY", forged.URL)
+	if code, stderr := verify(signed); code != 1 || !strings.Contains(stderr, "materialize.signature_invalid") {
+		t.Errorf("explicit envelope beside an invalid delivery signature = %d, stderr %q; want 1 and materialize.signature_invalid", code, stderr)
+	}
+	// With no delivery signature the envelope verifies, the record stays
+	// unauthenticated, no binding runs, and the command exits 1.
 	unsigned, _, _ := sealedArtifactStub(t, hash, func(string) string { return "" })
 	t.Setenv("PODIUM_REGISTRY", unsigned.URL)
-	if code, stderr := verify(signed); code != 0 {
-		t.Errorf("explicit envelope against a stub with no delivery signature = %d, want 0; stderr %q", code, stderr)
+	var code int
+	var stdout string
+	stderr := captureStderr(t, func() {
+		stdout = captureStdout(t, func() { code = verifyCmd([]string{"finance/ap/pay-invoice", "--signature", signed}) })
+	})
+	if code != 1 || !strings.Contains(stdout, "request binding: not run: the record is not authenticated") ||
+		strings.Contains(stdout, "request binding: ok") || strings.Contains(stderr, "verify ok") {
+		t.Errorf("explicit envelope with no delivery signature = %d, stdout %q, stderr %q; want 1 and an unauthenticated record", code, stdout, stderr)
+	}
+	if code, _ := verify(signWith(t, priv, "sha256:"+strings.Repeat("1", 64))); code != 1 {
+		t.Errorf("a wrong envelope with no delivery signature = %d, want 1", code)
 	}
 	bare, _ := loadArtifactStub(t, hash, "", "")
 	t.Setenv("PODIUM_REGISTRY", bare.URL)

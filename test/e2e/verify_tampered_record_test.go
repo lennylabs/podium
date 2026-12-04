@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/lennylabs/podium/pkg/version"
 )
 
 // tamperProxy forwards every request to base and lets rewrite alter the
@@ -154,5 +156,98 @@ func TestVerify_RefusedBindingPrintsNoSuccess_E2E(t *testing.T) {
 	}
 	if strings.Contains(res.Stderr, "verify ok") || !strings.Contains(res.Stderr, "verify failed") {
 		t.Errorf("stderr = %s, want a failure line and no verify ok", res.Stderr)
+	}
+}
+
+// resealE2E sets delivery_hash of a decoded load_artifact body to the hash of
+// the record the body now frames, as a party on the path that forges a
+// record and recomputes its hash does.
+func resealE2E(t *testing.T, m map[string]any) {
+	t.Helper()
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Errorf("marshal forged body: %v", err)
+		return
+	}
+	served, err := version.ParseLoadResponse(b)
+	if err != nil {
+		t.Errorf("parse forged body: %v", err)
+		return
+	}
+	m["delivery_hash"] = version.DeliveryHash(served.Record)
+}
+
+// Spec: §4.7.9, §4.7.10 (step 7), §4.7.11 (Request binding) — the reviewer's
+// forgery: a proxy serves the shared layer's record relabelled as the
+// restricted layer's copy, with an edited manifest body and a delivery_hash
+// recomputed from the forged record. The delivery signature does not cover
+// that hash, so podium verify refuses the record with
+// materialize.signature_invalid before the binding runs, with and without an
+// explicit envelope that validly signs the real content hash. A --signature
+// run whose response carries no delivery signature verifies the envelope,
+// reports the record as unauthenticated, runs no binding, and exits 1.
+// Matrix: §6.10 (materialize.signature_invalid)
+func TestVerify_ForgedRecordWithRecomputedHash_E2E(t *testing.T) {
+	t.Parallel()
+	base, home, bob := lcE2EServer(t)
+	env := lcClientEnv(t, home, bob, "PODIUM_VERIFY_SIGNATURES=always")
+	resp := lwE2EDo(t, http.MethodGet, lwE2ELoad(base, "id", "finance/ap/pay-invoice"), bob, nil)
+	var real struct {
+		ContentHash string `json:"content_hash"`
+	}
+	if err := json.Unmarshal(resp.body, &real); err != nil || real.ContentHash == "" {
+		t.Fatalf("load = %s (%v)", resp.body, err)
+	}
+	signed := runPodium(t, "", env, "sign", "--content-hash", real.ContentHash)
+	if signed.Exit != 0 {
+		t.Fatalf("sign exit=%d stderr=%s", signed.Exit, signed.Stderr)
+	}
+	envelope := strings.TrimSpace(signed.Stdout)
+	relabel := func(q url.Values) {
+		if q.Get("layer") == "restricted" {
+			q.Set("layer", "shared")
+		}
+	}
+	forge := func(dropSignature bool) func(map[string]any) {
+		return func(m map[string]any) {
+			m["layer"] = "restricted"
+			m["manifest_body"] = "do something else\n"
+			if dropSignature {
+				delete(m, "delivery_signature")
+			}
+			resealE2E(t, m)
+		}
+	}
+	arg := "finance/ap/pay-invoice@layer:restricted"
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"delivery signature", nil},
+		{"explicit envelope", []string{"--signature", envelope}},
+	} {
+		proxy := tamperProxy(t, base, relabel, forge(false))
+		res := runPodium(t, "", env, append([]string{"verify", "--registry", proxy, arg}, c.args...)...)
+		if res.Exit != 1 || !strings.Contains(res.Stderr, "materialize.signature_invalid") {
+			t.Errorf("%s: exit=%d stdout=%s stderr=%s, want 1 and materialize.signature_invalid", c.name, res.Exit, res.Stdout, res.Stderr)
+		}
+		if strings.Contains(res.Stdout, "request binding: ok") || strings.Contains(res.Stdout, "attestation:") || strings.Contains(res.Stderr, "verify ok") {
+			t.Errorf("%s: the forged record was bound or reported as passing: stdout=%s stderr=%s", c.name, res.Stdout, res.Stderr)
+		}
+	}
+	proxy := tamperProxy(t, base, relabel, forge(true))
+	res := runPodium(t, "", env, "verify", "--registry", proxy, arg, "--signature", envelope)
+	if res.Exit != 1 || !strings.Contains(res.Stdout, "request binding: not run: the record is not authenticated") {
+		t.Errorf("no delivery signature: exit=%d stdout=%s stderr=%s, want 1 and the unauthenticated record", res.Exit, res.Stdout, res.Stderr)
+	}
+	if strings.Contains(res.Stdout, "request binding: ok") || strings.Contains(res.Stderr, "verify ok") {
+		t.Errorf("no delivery signature: reported as passing: stdout=%s stderr=%s", res.Stdout, res.Stderr)
+	}
+	// The untampered record with a valid envelope passes, the delivery
+	// signature and the envelope both verifying.
+	clean := tamperProxy(t, base, nil, nil)
+	if res := runPodium(t, "", env, "verify", "--registry", clean, "finance/ap/pay-invoice", "--signature", envelope); res.Exit != 0 ||
+		!strings.Contains(res.Stdout, "request binding: ok") || !strings.Contains(res.Stderr, "verify ok") {
+		t.Errorf("untampered with an envelope: exit=%d stdout=%s stderr=%s, want 0", res.Exit, res.Stdout, res.Stderr)
 	}
 }

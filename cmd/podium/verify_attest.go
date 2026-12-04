@@ -20,15 +20,17 @@ import (
 // serialized, hashed, and compared with delivery_hash through the
 // sign.DeliveryCheck that podium-mcp and server-source podium sync run. A
 // record that fails is not bound to the request, because its members are
-// not the ones the hash, and so the signature, covers. The binding and the
-// attestation check then report on stdout, and the signature is checked
-// apart and reported on stderr (§4.7.9): without explicitSig the delivery
-// signature over the compared hash, and with it the explicit envelope over
-// the content hash that the compared record frames, which is what `podium
-// sign <artifact>` signs. The provider that providerName names resolves
-// after the comparison, so a response that fails it is refused whatever the
-// provider. The result line on stderr reads as success only when the command
-// exits 0.
+// not the ones the hash, and so the signature, covers. The signature is
+// verified next and reported on stderr (§4.7.9): the delivery signature over
+// the compared hash, and with explicitSig also the explicit envelope over the
+// content hash that the compared record frames, which is what `podium sign
+// <artifact>` signs. A --signature run whose response carries no delivery
+// signature verifies the envelope and stops there, because nothing
+// authenticates the rest of the record. Only an authenticated record is
+// bound to the request, and the binding and the attestation check report on
+// stdout. The provider that providerName names resolves after the
+// comparison, so a response that fails it is refused whatever the provider.
+// The result line on stderr reads as success only when the command exits 0.
 //
 // Spec: §4.7.9, §4.7.10 (step 7), §4.7.11 (Request binding)
 func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry string, request attest.Request,
@@ -48,42 +50,58 @@ func verifyArtifact(stdout, stderr io.Writer, att *sync.Attestation, registry st
 		_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", err)
 		return 1
 	}
-	attestCode := verifyAttestation(ctx, stdout, att, registry, token, request, served)
-	if err := verifyServedSignature(ctx, served, providerName, explicitSig, request.ID); err != nil {
-		_, _ = fmt.Fprintf(stderr, "%v\n", err)
+	// Spec: §4.7.10 (step 7), §4.7.11 — the signature is verified before
+	// the binding and the attestation check, which neither print nor fetch
+	// a bundle for a record whose signature does not verify.
+	notRun := func(err error) int {
+		_, _ = fmt.Fprintln(stdout, "request binding: not run: the signature does not verify")
+		_, _ = fmt.Fprintf(stderr, "verify failed: %v\n", err)
 		return 1
 	}
-	if attestCode != 0 {
+	if served.Signature == "" && explicitSig == "" {
+		return notRun(fmt.Errorf("artifact %s has no delivery signature; the registry runs without a signing key", request.ID))
+	}
+	provider, err := loadSignatureProvider(providerName, keyForVerify)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	if err := verifyServedSignature(ctx, served, provider, explicitSig); err != nil {
+		return notRun(err)
+	}
+	// Spec: §4.7.9 — with --signature, a response that carries no delivery
+	// signature leaves the record unauthenticated: the envelope covers the
+	// content hash alone, not the ID, the version, the layer, or the served
+	// documents, so neither the binding nor the attestation check runs.
+	if served.Signature == "" {
+		_, _ = fmt.Fprintln(stdout, "request binding: not run: the record is not authenticated; the response carries no delivery signature")
+		_, _ = fmt.Fprintln(stderr, "verify failed: the envelope verifies over the content hash, and the record is not authenticated because the response carries no delivery signature")
+		return 1
+	}
+	if code := verifyAttestation(ctx, stdout, att, registry, token, request, served); code != 0 {
 		_, _ = fmt.Fprintln(stderr, "verify failed: the delivery signature verifies, and the record is refused on standard output")
-		return attestCode
+		return code
 	}
 	_, _ = fmt.Fprintln(stderr, "verify ok")
 	return 0
 }
 
 // verifyServedSignature checks the signature half of `podium verify
-// <artifact>` on a record whose hash comparison passed. Without explicitSig
-// it applies the always policy to the served delivery pair through
-// sign.DeliveryCheck, refusing an absent signature before it resolves a
-// provider; with it, the provider verifies the explicit envelope over the
-// framed content hash. The error is the line the command writes on stderr.
+// <artifact>` on a record whose hash comparison passed. A served delivery
+// signature is verified under the always policy through sign.DeliveryCheck,
+// and with explicitSig the provider also verifies the explicit envelope over
+// the framed content hash, so the --signature form authenticates the record
+// by the delivery signature and checks the envelope in addition.
 //
 // Spec: §4.7.9, §4.7.10 (step 7)
-func verifyServedSignature(ctx context.Context, served version.Served, providerName, explicitSig, artifact string) error {
-	if explicitSig == "" && served.Signature == "" {
-		return fmt.Errorf("verify failed: artifact %s has no delivery signature; the registry runs without a signing key", artifact)
-	}
-	provider, err := loadSignatureProvider(providerName, keyForVerify)
-	if err != nil {
-		return fmt.Errorf("error: %w", err)
+func verifyServedSignature(ctx context.Context, served version.Served, provider sign.Provider, explicitSig string) error {
+	if served.Signature != "" {
+		if err := (sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: provider}).Verify(ctx, served.Record, served.Hash, served.Signature); err != nil {
+			return err
+		}
 	}
 	if explicitSig != "" {
-		err = provider.Verify(ctx, served.Record.ContentHash, explicitSig)
-	} else {
-		err = sign.DeliveryCheck{Policy: sign.PolicyAlways, Verifier: provider}.Verify(ctx, served.Record, served.Hash, served.Signature)
-	}
-	if err != nil {
-		return fmt.Errorf("verify failed: %w", err)
+		return provider.Verify(ctx, served.Record.ContentHash, explicitSig)
 	}
 	return nil
 }

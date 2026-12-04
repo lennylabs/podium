@@ -59,8 +59,12 @@ else, so a policy that does not load exits with status 2. It exits with status
 1 when the response does not decode, the record does not reproduce its
 delivery hash, the binding or the delivery signature fails, or the check
 refuses the record under `require`. A record that does not reproduce its
-delivery hash fails with `materialize.content_hash_mismatch` before the binding
-runs, and standard output reports that the binding did not run. Standard error
+delivery hash fails with `materialize.content_hash_mismatch`, and a delivery
+signature that does not verify fails with `materialize.signature_invalid`, both
+before the binding runs, and standard output reports that the binding did not
+run. With `--signature`, a response that carries no delivery signature leaves
+the record unauthenticated, so the command runs neither the binding nor the
+attestation check and exits with status 1. Standard error
 carries `verify ok` only when the command exits with status 0. Under `none` it reports
 that the attestation check did not run, after a binding that passed.
 
