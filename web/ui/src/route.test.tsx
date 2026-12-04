@@ -19,6 +19,7 @@ import {
   routeAnnouncement,
   isolatedLayer,
   searchHref,
+  usageHref,
   useRoute,
   useTopOfNewRoute,
 } from "./route";
@@ -470,6 +471,31 @@ describe("the layer-qualified artifact address", () => {
     expect(parseRoute("#/usage/%FF")).toBeNull();
   });
 
+  // Spec: §13.10 (Usage), §4.2 — the usage address carries the copy whose
+  // figures the artifact viewer's rail states, as the artifact address writes
+  // a layer, so its "Open in Usage" link opens the list on that copy.
+  it("reads and writes the copy of a usage address", () => {
+    const id = "finance/ap/pay-invoice";
+    expect(usageHref(id, "org-defaults")).toBe("#/usage/finance%2Fap%2Fpay-invoice@layer:org-defaults");
+    expect(usageHref(id, "a b")).toBe("#/usage/finance%2Fap%2Fpay-invoice@layer:a%20b");
+    expect(usageHref(id)).toBe("#/usage/finance%2Fap%2Fpay-invoice");
+    expect(usageHref("", "org-defaults")).toBe("#/usage");
+    expect(parseRoute(usageHref(id, "a b"))).toEqual({ name: "usage", query: id, copy: "a b" });
+    expect(parseRoute(usageHref("x@y", "l"))).toEqual({ name: "usage", query: "x@y", copy: "l" });
+    expect(parseRoute(usageHref(id))).toEqual({ name: "usage", query: id, copy: "" });
+    // A layer part that is no canonical layer-ref names no copy.
+    expect(parseRoute(`#/usage/x@layer:a b`)).toEqual({ name: "usage", query: "x", copy: "" });
+    expect(parseRoute(`#/usage/x@1.0.0`)).toEqual({ name: "usage", query: "x", copy: "" });
+    const copy = parseRoute(usageHref(id, "org-defaults"));
+    const bare = parseRoute(usageHref(id));
+    if (copy === null || bare === null) {
+      throw new Error("unparsed");
+    }
+    expect(routeKey(copy)).not.toBe(routeKey(bare));
+    expect(routeTitle(copy)).toBe("Usage");
+    expect(routeAnnouncement(copy)).toBe(`Usage for ${id} in layer \u2068org-defaults\u2069`);
+  });
+
   it("corrects a malformed address to the catalog", () => {
     window.location.hash = "#/artifact/x@1.0.0@layer:a";
     render(<Probe />);
@@ -497,8 +523,8 @@ describe("the layer-qualified artifact address", () => {
     ).toBe(4);
 
     expect(routeTitle(bare)).toBe("pay-invoice");
-    expect(routeTitle(copy)).toBe("pay-invoice in ⁨team-finance⁩");
-    expect(routeTitle({ ...copy, id: "" })).toBe("Artifact in ⁨team-finance⁩");
+    expect(routeTitle(copy)).toBe("pay-invoice in team-finance");
+    expect(routeTitle({ ...copy, id: "" })).toBe("Artifact in team-finance");
 
     expect(routeAnnouncement(bare)).toBe("Artifact finance/ap/pay-invoice");
     expect(routeAnnouncement(copy)).toBe("Artifact finance/ap/pay-invoice in layer ⁨team-finance⁩");
@@ -508,12 +534,16 @@ describe("the layer-qualified artifact address", () => {
   });
 
   // The layer comes from whoever wrote the link, so the title and the live
-  // region state it as an isolated, escaped, and bounded run: a right-to-left
-  // override in it cannot reorder the words around it, and a kilobyte of name
-  // cannot fill the tab strip.
-  it("isolates, escapes, and bounds the layer it titles and announces", () => {
+  // region state it escaped and bounded: a right-to-left override in it cannot
+  // reorder the words around it, and a kilobyte of name cannot fill the tab
+  // strip. The live region holds it in an isolate as well. The title carries
+  // no isolate characters, which a window title or a bookmark can draw as
+  // boxes.
+  it("escapes and bounds the layer it titles and announces, and isolates it in the announcement", () => {
     const hostile = { name: "artifact" as const, id, version: "", layer: "‮evil‬", tab: "" as const };
-    expect(routeTitle(hostile)).toBe("pay-invoice in ⁨\\u202eevil\\u202c⁩");
+    expect(routeTitle(hostile)).toBe("pay-invoice in \\u202eevil\\u202c");
+    expect(routeTitle(hostile)).not.toMatch(/[\u2068\u2069]/);
+    expect(routeTitle({ ...hostile, layer: "x".repeat(500) })).toBe(`pay-invoice in ${"x".repeat(48)}…${"x".repeat(47)}`);
     expect(routeAnnouncement(hostile)).toContain("⁨\\u202eevil\\u202c⁩");
     expect(isolatedLayer("x".repeat(500))).toBe(`⁨${"x".repeat(48)}…${"x".repeat(47)}⁩`);
   });

@@ -104,8 +104,8 @@ export function OutcomeBadge({
 
 /**
  * RowOutcome is the outcome mark of an artifact row in a list: the search
- * results, the domain browser's rows, the curated rows, and the compact
- * table, which read the outcome from the result or the notable entry. A
+ * results and the rows of the domain table, which read the outcome from the
+ * result or the listing entry. A
  * verified outcome is a shield holding a tick, and a failed one a shield
  * holding a cross followed by the word "Failed", so the two differ in shape
  * and in text as well as in colour, and a failure stands out in a list of

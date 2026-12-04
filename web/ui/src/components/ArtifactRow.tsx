@@ -74,6 +74,17 @@ export function LayerMark({ layer }: { layer?: string }) {
   );
 }
 
+/** LayerLabel is a layer ID as a sentence states it: in mono, isolated as
+ * its own bidirectional run, escaped, and bounded in length, because the ID
+ * comes from the address or from the registry rather than from the page. The
+ * empty ID, which rows an earlier release stored carry, is stated as such
+ * rather than as an empty run.
+ *
+ * Spec: §13.10 */
+export function LayerLabel({ layer }: { layer: string }) {
+  return layer === '' ? <span>a layer with no ID</span> : <BoundedValue className="mono" text={layer} />;
+}
+
 /** ArtifactRow draws one entry. ranked marks a row that arrived from a ranked
  * result set, which is what decides whether the row carries a relevance
  * indicator and where it places its type and version. */
@@ -171,8 +182,8 @@ export function ArtifactRow({
             column holds the row's height whether the line is drawn or not, so
             omitting it leaves blank space under the identifier that reads as a
             description that failed to render. The absent case therefore states
-            itself, in the quiet tone the subdomain card and the compact
-            listing already state it in. */}
+            itself, in the quiet tone the domain table's Description cell
+            states it in. */}
         {artifact.description !== undefined && artifact.description !== '' ? (
           <p className="artifact-description">{artifact.description}</p>
         ) : (
