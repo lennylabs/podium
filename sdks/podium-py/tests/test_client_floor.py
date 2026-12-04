@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import warnings
+
 import pytest
+from attest_helpers import key_policy_text
+from conftest import served
 
 from podium import Client, ClientVersionUnsupported, RegistryError
 from podium.client import _registry_error_from_envelope, _render_floor_message
@@ -69,3 +73,44 @@ def test_other_code_is_not_client_version_unsupported():
     assert isinstance(err, ClientVersionUnsupported)
     assert err.message == "registry.client_version_unsupported"
     assert err.suggested_action == ""
+
+
+# spec: §7.2.3 — a bundle fetch the client version floor refuses raises
+# ClientVersionUnsupported under warn and under require, rather than an
+# attestation code or a warning.
+def test_refused_bundle_fetch_raises_client_version_unsupported(stub_server, signing_key, tmp_path):
+    d = "sha256:" + "b" * 64
+    stub_server.routes[f"/v1/attestations/{d}"] = (400, _REFUSAL)
+    body = {
+        "id": "team/apply",
+        "type": "rule",
+        "version": "1.0.0",
+        "content_hash": "sha256:" + "1" * 64,
+        "frontmatter": "---\ntype: rule\nversion: 1.0.0\nrule_mode: always\n---\n\nApply.\n",
+        "manifest_body": "Apply.\n",
+        "attestations": [{"digest": d}],
+    }
+    for mode in ("warn", "require"):
+        stub_server.next_response = served(body)
+        policy = tmp_path / f"policy-{mode}.json"
+        policy.write_text(key_policy_text(signing_key.pem, mode), encoding="utf-8")
+        client = Client(
+            registry=f"http://127.0.0.1:{stub_server.server_port}",
+            verify_signatures="never",
+            attestation_policy_file=str(policy),
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(ClientVersionUnsupported) as info:
+                client.load_artifact("team/apply")
+        assert str(info.value) == _REFUSAL["message"], mode
+
+
+# spec: §7.2.3, §7.6 — the event stream raises the same error.
+def test_subscribe_raises_client_version_unsupported(stub_server):
+    stub_server.next_status = 400
+    stub_server.next_response = _REFUSAL
+    client = Client(registry=f"http://127.0.0.1:{stub_server.server_port}")
+    with pytest.raises(ClientVersionUnsupported) as info:
+        next(iter(client.subscribe(["artifact.published"])))
+    assert str(info.value) == _REFUSAL["message"]

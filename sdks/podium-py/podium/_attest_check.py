@@ -45,7 +45,7 @@ from ._attest_failure import (
     fail,
     policy_unavailable,
 )
-from ._errors import RegistryError
+from ._errors import ClientVersionUnsupported, RegistryError, _floor_refusal_from_body
 
 DEFAULT_MAX_BYTES = 1 << 20
 MAX_BYTES_LIMIT = 1 << 30
@@ -233,6 +233,12 @@ def http_bundle_fetcher(
                 raise held["error"]  # type: ignore[misc]
             body = held["body"]  # type: ignore[assignment]
         except urllib.error.HTTPError as exc:
+            # spec: §7.2.3 — a bundle fetch the client version floor refuses
+            # raises ClientVersionUnsupported, which the check passes on.
+            if exc.code == 400:
+                refusal = _floor_refusal_from_body(exc.read(limit + 1))
+                if refusal is not None:
+                    raise refusal from exc
             if exc.code == 404:
                 raise BundleNotFound(digest) from exc
             if exc.code >= 500:
@@ -301,7 +307,10 @@ class Checker:
         try:
             try:
                 self._check(requested_id, rec, members, res)
-            except AttestationFailure:
+            except (AttestationFailure, ClientVersionUnsupported):
+                # spec: §7.2.3 — a client version refusal of a bundle fetch is
+                # raised as it is under every mode, never turned into an
+                # attestation code or a warning.
                 raise
             except Exception as exc:  # noqa: BLE001 - no error leaves the check without a code
                 raise fail(CODE_ATTESTATION_INVALID, "", "the attestation check failed") from exc

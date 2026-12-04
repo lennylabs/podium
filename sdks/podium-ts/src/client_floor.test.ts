@@ -36,6 +36,50 @@ describe("client version floor (§7.2.3)", () => {
     expect(e.retryable).toBe(false);
   });
 
+  // spec: §7.2.3, §7.6 — the event stream raises the same error: a refused
+  // subscribe() rejects with ClientVersionUnsupported, and another refusal
+  // of the stream keeps the envelope's code.
+  it("raises ClientVersionUnsupported from subscribe()", async () => {
+    const fetcher: typeof fetch = async () => new Response(JSON.stringify(refusal), { status: 400 });
+    const c = new Client({ registry: "http://reg", fetcher });
+    const err = await (async () => {
+      for await (const _ of c.subscribe(["artifact.published"])) {
+        return undefined;
+      }
+      return undefined;
+    })().then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ClientVersionUnsupported);
+    expect((err as Error).message).toBe(refusal.message);
+    expect((err as ClientVersionUnsupported).details).toEqual(refusal.details);
+
+    const expired: typeof fetch = async () =>
+      new Response(JSON.stringify({ code: "auth.token_expired", message: "The authenticated token has expired." }), { status: 401 });
+    const other = new Client({ registry: "http://reg", fetcher: expired });
+    const otherErr = await (async () => {
+      for await (const _ of other.subscribe(["artifact.published"])) return undefined;
+      return undefined;
+    })().then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(otherErr).toBeInstanceOf(RegistryError);
+    expect((otherErr as RegistryError).code).toBe("auth.token_expired");
+
+    const bare: typeof fetch = async () => new Response("bad gateway", { status: 502 });
+    const unparsed = await (async () => {
+      for await (const _ of new Client({ registry: "http://reg", fetcher: bare }).subscribe(["artifact.published"])) return undefined;
+      return undefined;
+    })().then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect((unparsed as RegistryError).code).toBe("registry.unavailable");
+    expect((unparsed as RegistryError).message).toContain("subscribe HTTP 502");
+  });
+
   // spec: §7.2.3 — the message is rendered whatever the registry sends:
   // control characters removed and invalid UTF-8 replaced.
   it("renders the message it receives", async () => {

@@ -111,3 +111,33 @@ export function registryErrorFromEnvelope(env: {
   }
   return new RegistryError(code, message, retryable, details, suggestedAction);
 }
+
+// errorFromResponse builds the §6.10 error of a non-OK registry response
+// from its envelope, so a refusal of any request surfaces as its most
+// specific error, ClientVersionUnsupported included (§7.2.3). A body that is
+// no envelope yields fallbackCode with fallbackMessage.
+//
+// Spec: §6.10, §7.2.3
+export async function errorFromResponse(
+  resp: Response,
+  fallbackCode: string,
+  fallbackMessage: string,
+): Promise<RegistryError> {
+  let envelope: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = await resp.json();
+    if (parsed && typeof parsed === "object") envelope = parsed as Record<string, unknown>;
+  } catch {
+    // A body that is not JSON keeps the fallback.
+  }
+  if (typeof envelope.code !== "string" || envelope.code === "") {
+    return new RegistryError(fallbackCode, fallbackMessage);
+  }
+  return registryErrorFromEnvelope({
+    code: envelope.code,
+    message: envelope.message ?? fallbackMessage,
+    retryable: envelope.retryable,
+    details: envelope.details,
+    suggested_action: envelope.suggested_action,
+  });
+}

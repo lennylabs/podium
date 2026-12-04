@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { AttestationFailure, Client, RegistryError } from "./index.js";
+import { AttestationFailure, Client, ClientVersionUnsupported, RegistryError } from "./index.js";
 import { packageDigestCandidates, type CheckedRecord } from "./attest/record.js";
 import { keySignedBundle, newTestKey, statementOf, type TestKey } from "./attest/test_bundles.js";
 import { isolateVerification, served, stubRegistry } from "./test_support.js";
@@ -165,6 +165,33 @@ describe("attestation check through the client (§4.7.11)", () => {
     // The bundle is fetched once per digest.
     await c.loadArtifact("team/rule");
     expect(stub.requests.filter((u) => u.includes("/v1/attestations/"))).toHaveLength(1);
+  });
+
+  // spec: §7.2.3 — a bundle fetch the client version floor refuses raises
+  // ClientVersionUnsupported under warn and under require, rather than an
+  // attestation code or a warning.
+  it("raises ClientVersionUnsupported for a refused bundle fetch", async () => {
+    const body = ruleBody("team/rule");
+    const { response, ...bundles } = await attestedRoutes(key, body);
+    const refusal = new Response(
+      JSON.stringify({
+        code: "registry.client_version_unsupported",
+        message: "Update the SDK.",
+        details: { client: "sdk", version: "0.0.0-dev", minimum: "0.8.0" },
+      }),
+      { status: 400 },
+    );
+    const refused = Object.fromEntries(Object.keys(bundles).map((k) => [k, () => refusal.clone()]));
+    const stub = stubRegistry({ "/v1/load_artifact": response, ...refused });
+    for (const mode of ["warn", "require"]) {
+      const c = new Client({ registry: REGISTRY, fetcher: stub.fetcher, attestationPolicyFile: await policyFile(key, mode) });
+      const err = await c.loadArtifact("team/rule").then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err, mode).toBeInstanceOf(ClientVersionUnsupported);
+      expect((err as Error).message).toBe("Update the SDK.");
+    }
   });
 
   it("refuses under require, and warns and delivers under warn, a record its bundle does not list", async () => {
